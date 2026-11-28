@@ -670,9 +670,10 @@ final class PipelineSync {
         return c.rating.atLeast(e.item.floor ?? c.rating).isFastTrack && closesHold(e) == nil
     }
 
-    /// `e`'s first rating waits to be rated again: Rate is on, or a Rate now asked for it stands.
+    /// `e`'s first rating waits to be rated again: Rate is on, as the sync started or since, or a
+    /// Rate now asked for it stands.
     func rerating(_ e: PipelineEntry) -> Bool {
-        rateAgain(e) && (settings.rate && control().rate || state.rateAsks[e.id]?.forced == true)
+        rateAgain(e) && (settings.rate || control().rate || state.rateAsks[e.id]?.forced == true)
     }
 
     /// Each dimension wears `r`'s label and no other.
@@ -1239,9 +1240,9 @@ final class PipelineSync {
     }
 
     /// Finishes the rating kept pending for `entries[i]`, never lower than the labels on it
-    /// now, with no new rating asked for: with Rate off, only a first rating, as no first rating
-    /// if it was to be rated again (`rerating`). A PR's is dropped once its diff at the head this
-    /// sync read allows less.
+    /// now, with no new rating asked for: with Rate off, only a first rating, and one to be rated
+    /// again once nothing will rate it (`rerating`), as no first rating. A PR's is dropped once its
+    /// diff at the head this sync read allows less.
     func finish(_ i: Int) {
         let id = entries[i].id
         let again = rateAgain(entries[i])

@@ -2298,7 +2298,9 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     flaky.onItem = nil
     flaky.ghFails = false
     let fl2 = sync(flaky, rateFix, dir("recheck-failed-once"), later(5))
-    check(!fl1.writes.contains("+risk:low #1") && fl2.claude.isEmpty
+    check(!fl1.writes.contains("+risk:low #1") && fl1.result.effects.isEmpty
+          && stageOf(fl1.result, issueURL(1)) == "candidate/fast (its rating waits for a sync that reads it again)"
+          && fl2.claude.isEmpty
           && fl2.writes.contains("+risk:low #1") && fl2.writes.contains("+complexity:low #1")
           && fl2.result.effects == [fixFX(1)] && stageOf(fl2.result, issueURL(1)) == "candidate/fast",
           "read again after a failed read: \(fl1.writes) \(fl2.writes) \(stageOf(fl2.result, issueURL(1)))")
@@ -6953,7 +6955,7 @@ private func pipelineRatingPass2(base: URL, root: PipelineSettings.Root, t0: Dat
               "issue unwritable at the \(at), Fast track on: \(uf.result.effects) \(stageOf(uf.result, issueURL(1)))")
     }
     // A first rating waiting for Diplomat to write to the PR, or to read it again, as Rate is
-    // switched off: applied once it may, as no first rating if the PR was retargeted meanwhile, as
+    // switched off: applied once it may, as no first rating if the PR was retargeted meanwhile:
     // Rate off rates nothing again.
     let waiting: [(String, (Trackers) -> Void, (Trackers) -> Void)] = [
         ("given to someone else", { $0.prs[0].assignees = ["bob"] }, { $0.prs[0].assignees = [] }),
@@ -6995,37 +6997,46 @@ private func pipelineRatingPass2(base: URL, root: PipelineSettings.Root, t0: Dat
               "switched off as its first rating waits, Rate \(rate), pushed \(pushed): \(so.writes) \(on.writes) "
                 + stageOf(so.result, prURL(11)))
     }
-    // Its first rating pushed past as it was applied, then Rate switched off and a sync failing to
-    // read it again: a person's, no hold naming a rating to come; or with Rate off and a Rate now
-    // asked meanwhile, a sync before its answer waits for it, and the answer is the first rating.
-    for pressed in [false, true] {
-        let t = fix(), d = dir("rate-off-pushed-\(pressed)")
+    // Its first rating pushed past as it was applied, then with Rate off a sync failing to read it
+    // again: a person's, no hold naming a rating to come. With a Rate now asked meanwhile, or Rate on
+    // as a sync starts or since, a sync waits for the rating, and that is the first; a re-rating
+    // asked with Rate on is not waited for once it is off.
+    for mode in ["off", "Rate now", "switched off", "switched on", "asked, then off"] {
+        let t = fix(), d = dir("rate-off-pushed-" + mode)
         applying(t) { $0.prs[0].head = sha("a2") }
         _ = sync(t, rateTrack, d, t0)
-        let off = pressed ? rateOff : rateTrack
-        var now = off
-        if pressed {
-            now.force = .init(rate: [prURL(11)])
-        } else {
-            var live = rateTrack
+        let switched = mode.hasPrefix("switched")
+        var now = mode == "switched off" || mode == "asked, then off" ? rateTrack : rateOff
+        switch mode {
+        case "off": applying(t) { $0.ghFails = true }
+        case "Rate now": now.force = .init(rate: [prURL(11)])
+        case "asked, then off": break
+        default:
+            var live = mode == "switched off" ? rateOff : rateTrack
             (live.mirrorGitHub, live.mirrorLinear, live.mirrorScope) = (true, true, .all)
-            var switched = PipelineControl(settings: live)
-            switched.rate = false
-            switched.save(in: d)
-            applying(t) { $0.ghFails = true }
+            PipelineControl(settings: live).save(in: d)
         }
         let asked = sync(t, now, d, later(5), drain: false)
         t.ghFails = false
-        let mid = sync(t, off, d, later(10), drain: false)
-        for case .rate(_, _, let url, let stamp, _, _) in asked.result.effects {
-            _ = PipelineRateJob.run(item: url, stamp: stamp, dir: d, io: t.io())
+        try? FileManager.default.removeItem(at: d.appendingPathComponent("control.json"))
+        let after = switched ? rateTrack : rateOff
+        let mid = sync(t, after, d, later(10), drain: false)
+        for s in [asked, mid] {
+            for case .rate(_, _, let url, let stamp, _, _) in s.result.effects {
+                _ = PipelineRateJob.run(item: url, stamp: stamp, dir: d, io: t.io())
+            }
         }
-        let (held, end) = (pressed ? mid : asked, sync(t, off, d, later(15)))
-        check(held.writes.isEmpty && t.claudeCalls.count == (pressed ? 2 : 1)
-              && stageOf(held.result, prURL(11)) == "human/human" + (pressed ? " (off the fast track until it is rated again)" : "")
-              && end.writes == (pressed ? tracked : ["+risk:low #11", "+complexity:low #11"])
-              && end.result.effects == (pressed ? [reviewFX(11, sha("a2"))] : []),
-              "Rate off, pushed past, Rate now \(pressed): \(held.writes) \(stageOf(held.result, prURL(11))) \(end.writes)")
+        let end = sync(t, after, d, later(15))
+        let rated = mode != "off" && mode != "asked, then off"
+        let held = mode == "Rate now" ? mid : asked
+        let labels = ["+risk:low #11", "+complexity:low #11"]
+        check(held.writes.isEmpty && t.claudeCalls.count == (rated ? 2 : 1)
+              && stageOf(held.result, prURL(11))
+                == "human/human" + (mode == "off" ? "" : " (off the fast track until it is rated again)")
+              && (mode == "asked, then off" ? mid.writes == labels && end.writes.isEmpty
+                  : end.writes == (rated ? tracked : labels))
+              && end.result.effects == (rated ? [reviewFX(11, sha("a2"))] : []),
+              "Rate off, pushed past, \(mode): \(t.claudeCalls.count) \(held.writes) \(stageOf(held.result, prURL(11))) \(mid.writes) \(end.writes)")
     }
     // Its first rating left pending, then pushed to while given to someone else: rated at the new
     // head once it is yours again, and fast-tracked.
