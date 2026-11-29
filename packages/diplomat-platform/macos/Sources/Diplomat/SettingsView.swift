@@ -1416,7 +1416,7 @@ struct SettingsView: View {
     private static let terminalDetail = """
         Ghostty is used when installed, then iTerm, then Terminal. Ghostty runs its \
         agents inside tmux, which is the only way their screens can be read. With \
-        headless agents, it is where a clicked row opens.
+        headless agents, a clicked row opens here.
         """
 
     /// A picker segment: the terminal's name, and why it cannot be picked when it can't.

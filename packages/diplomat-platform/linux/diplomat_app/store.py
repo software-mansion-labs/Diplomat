@@ -4104,6 +4104,7 @@ class Store(QObject):
                    if reviewaudit.checked_on_retire(r)
                    and (getattr(t.states.get(r.run_id), "state", None) == agentstate.FINISHED
                         or agentregistry.finished_at(r.run_id) is not None)]
+        self._end_finished_sessions(gone, t)
         # Before anything is said or priced, because a run the book still holds is
         # retired again next tick: nothing below may happen to one that stays, or it is
         # logged and priced twice.
@@ -4177,6 +4178,18 @@ class Store(QObject):
                 logged = True
         if logged:
             self.refresh_activity()
+
+    @staticmethod
+    def _end_finished_sessions(gone: list[agentstate.RunRecord], t: agentstate.Tick) -> None:
+        """A run that is over leaves its agent at its prompt, in its tmux session. With
+        no window on it nothing can reach that agent again, so the session ends once none
+        is attached: at once, or when the last window on it detaches. Not a merged run's,
+        whose agent may still be working. Twin of ``Store.endFinishedSessions``."""
+        for r in gone:
+            v = t.states.get(r.run_id)
+            if (v is not None and v.state in (agentstate.FINISHED, agentstate.FAILED)
+                    and r.runs_here and not r.untracked):
+                tmuxwatch.end_when_unattached(tmuxwatch.session_name(r.run_id))
 
     def _close_finished_windows(
             self, t: agentstate.Tick) -> list[tuple[agentstate.RunRecord, bool]]:

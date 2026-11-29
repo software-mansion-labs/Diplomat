@@ -308,7 +308,8 @@ class SettingsView(QWidget):
             "How a spawn runs", self._headless_picker, stacked=True,
             detail="Windowed opens each agent in a SPAWN TERMINAL window. Headless opens "
                    "none: the agent runs in a tmux session of its own, which is read "
-                   "and nudged the same way. Attach with `tmux -L <session> attach`.",
+                   "and nudged the same way. Its server is a `diplomat-*` socket in tmux's "
+                   "socket directory: `tmux -L <it> attach`.",
         ))
         body.addWidget(self._headless_row)
 

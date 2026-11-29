@@ -79,8 +79,8 @@ enum SpawnTerminal: String, CaseIterable, Identifiable {
 
 // MARK: - Spawning a detached claude session in a terminal
 
-/// Opens a brand-new terminal window running `claude "<prompt>"`, fully detached
-/// from this applet. The prompt is written to a temp file and read back with
+/// Opens a brand-new terminal window running `claude "<prompt>"`, or headless a tmux
+/// session no window shows, fully detached from this applet. The prompt is written to a temp file and read back with
 /// `$(cat …)` so we never have to wrestle a multi-line prompt through nested
 /// shell + AppleScript quoting.
 enum AgentSpawner {
@@ -338,9 +338,9 @@ enum AgentSpawner {
     }
 
     /// Open a new terminal window running `command`, returning the captured
-    /// (windowID, sessionID, tty). The execution path shared by the real spawn and
-    /// the tracking self-test (`DIPLOMAT_TRACK_TEST`), so the one place a self-test is
-    /// refused a terminal (`refuseHeadless`). `restoreFocusTo` bounces focus back to
+    /// (windowID, sessionID, tty). The execution path shared by the real windowed spawn
+    /// and the tracking self-test (`DIPLOMAT_TRACK_TEST`), so where a self-test is refused
+    /// a terminal (`refuseHeadless`), as it is by `runDetachedSpawn` and `attach`. `restoreFocusTo` bounces focus back to
     /// that bundle id (background spawns) instead of activating the terminal.
     static func runSpawn(command: String, terminal term: SpawnTerminal,
                          restoreFocusTo restoreBID: String? = nil) throws -> (String, String, String) {
@@ -386,14 +386,18 @@ enum AgentSpawner {
     /// tmux server keeps the environment it starts with and Homebrew's `PATH` is set in
     /// `~/.zprofile`. Not interactive, so `.zshrc`, where an rc execs tmux, is not read. The `unset`
     /// keeps the tokens `shellCommand` keeps from the agent out of that environment too,
-    /// which any pane can read with `tmux show-environment -g`.
+    /// which any pane can read with `tmux show-environment -g`. `TMUX_TMPDIR` is this
+    /// app's, whatever a profile exports: it decides the socket the server is found by.
     static func runDetachedSpawn(command: String) throws -> (String, String) {
         try refuseHeadless()
         let session = tmuxSession()
         let launcher = try writeLauncher(tmuxLauncher(command: command, session: session))
-        let start = "unset TMUX TMUX_PANE \(SlackToken.envVar) \(LinearAPI.envVar); exec "
+        let env = ProcessInfo.processInfo.environment
+        let socketDir = env["TMUX_TMPDIR"].flatMap { $0.isEmpty ? nil : "TMUX_TMPDIR=\(shq($0)) " }
+        let start = "unset TMUX TMUX_PANE TMUX_TMPDIR \(SlackToken.envVar) \(LinearAPI.envVar); "
+            + "\(socketDir ?? "")exec "
             + tmuxCommand(session: session, launcher: launcher.path, detached: true)
-        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let shell = env["SHELL"] ?? "/bin/zsh"
         guard OpenCodeCLI.run(shell, ["-l", "-c", start], within: LoginShell.timeout) != nil
         else { throw SpawnError.detached }
         return (session, paneTTY(session: session))
@@ -419,10 +423,17 @@ enum AgentSpawner {
     /// `shellCommand` built, which invokes `"$SHELL" -i -c` itself. Running it under the
     /// login shell too would put an interactive zsh outside that one — and on a box whose
     /// zshrc execs tmux, an interactive zsh inside tmux nests a second server.
+    ///
+    /// A detached session would not outlive an operator's `destroy-unattached` or
+    /// `exit-unattached`, which end what no client is on, so both are off on its server,
+    /// which is the run's alone.
     static func tmuxCommand(session: String, launcher: String, detached: Bool = false,
                             tmux: String = TerminalFocus.binary ?? "tmux") -> String {
-        "\(shq(tmux)) -L \(shq(session)) new-session \(detached ? "-d " : "")-s \(shq(session)) "
-            + "/bin/sh \(shq(launcher))"
+        let new = "\(shq(tmux)) -L \(shq(session)) new-session \(detached ? "-d " : "")"
+            + "-s \(shq(session)) /bin/sh \(shq(launcher))"
+        guard detached else { return new }
+        return new + " \\; set-option -t \(shq("=\(session):")) destroy-unattached off"
+            + " \\; set-option -s exit-unattached off"
     }
 
     /// What the staged file runs: the agent's command, under the two tmux options that
@@ -458,8 +469,8 @@ enum AgentSpawner {
         return url
     }
 
-    /// The tty of the pane the spawn just opened, polled because tmux takes a moment to
-    /// come up inside a new window. "" when it never appears, which costs the run the
+    /// The tty of the pane the spawn just opened, polled because a window's tmux takes a
+    /// moment to come up. "" when it never appears, which costs the run the
     /// head start and nothing else — the pid file lands next, and the tty comes off that.
     static func paneTTY(session: String) -> String {
         let deadline = Date().addingTimeInterval(paneTimeout)
@@ -487,8 +498,8 @@ enum AgentSpawner {
     ///
     /// Not through `runSpawn`, whose Ghostty spawn would put the attach inside a tmux
     /// session of its own. iTerm and Terminal type it into a login shell, so it is
-    /// `exec`ed there and the window goes when the session does; `TMUX` is dropped for
-    /// the rc that put that shell inside the operator's own tmux.
+    /// `exec`ed there and their window goes with it; `TMUX` is dropped for the rc that
+    /// put that shell inside the operator's own tmux.
     static func attach(_ session: TerminalFocus.Session, terminal preferred: SpawnTerminal) -> Bool {
         guard (try? refuseHeadless()) != nil else { return false }
         let term = resolved(preferred)
@@ -496,11 +507,14 @@ enum AgentSpawner {
         return (try? runOsascriptCapturing(appleScript(for: term, shellCommand: command))) != nil
     }
 
-    /// `tmux attach-session` on `session`'s own server, by exact name.
+    /// `tmux attach-session` on `session`'s server, by its socket's path rather than its
+    /// label, which the window's shell would resolve against a `TMUX_TMPDIR` of its own;
+    /// and by exact name.
     static func attachCommand(_ session: TerminalFocus.Session,
+                              socketDirectory: String = TerminalFocus.socketDirectory(),
                               tmux: String = TerminalFocus.binary ?? "tmux") -> String {
-        let server = session.server.map { "-L \(shq($0)) " } ?? ""
-        return "env -u TMUX \(shq(tmux)) \(server)attach-session -t \(shq("=" + session.name))"
+        let socket = "\(socketDirectory)/\(session.server ?? "default")"
+        return "env -u TMUX \(shq(tmux)) -S \(shq(socket)) attach-session -t \(shq("=" + session.name))"
     }
 
     static func writePrompt(_ prompt: String) throws -> URL {

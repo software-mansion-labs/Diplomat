@@ -338,7 +338,7 @@ def test_the_headless_row_opens_on_the_stored_choice_and_writes_a_json_bool(make
 
     view._explain.setChecked(True)
     assert view._headless_row._detail.isVisibleTo(view)
-    assert "tmux -L <session> attach" in view._headless_row._detail.text()
+    assert "`diplomat-*` socket" in view._headless_row._detail.text()
 
 
 _NO_TMUX = "Headless needs tmux. Until then agents open windowed."

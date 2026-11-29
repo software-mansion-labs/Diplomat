@@ -1107,7 +1107,7 @@ final class Store: ObservableObject {
     @Published private(set) var agentRows: [AgentRow] = []
 
     /// One row of the Agent-tasks list: the record, what this tick resolved it to, and
-    /// the window handle — nil for a run this applet did not open a window for.
+    /// the handle its spawn kept — nil for a run this applet did not spawn.
     struct AgentRow: Identifiable, Equatable {
         var record: AgentState.RunRecord
         var state: AgentState.RunState
@@ -2322,6 +2322,7 @@ final class Store: ObservableObject {
             .map { (label: $0.label.isEmpty ? $0.runID : $0.label, source: $0.source,
                     url: $0.prURL, since: $0.dispatchedAt) }
         await Store.interrupt(stops)
+        Store.endFinishedSessions(gone, states: t.states)
         // Before anything is said or priced, because a run the book still holds (a full
         // disk) is retired again next tick: nothing below may happen to one that stays,
         // or it is logged and priced twice.
@@ -2549,6 +2550,22 @@ final class Store: ObservableObject {
         await Task.detached(priority: .utility) {
             for session in sessions { OpenCodeProbe.interrupt(sessionID: session) }
         }.value
+    }
+
+    /// A run that is over leaves its agent at its prompt. In a tmux session (headless, or
+    /// Ghostty) with no window on it, nothing can reach that agent again, so the session
+    /// ends once none is attached: at once, or when the last window on it detaches. Not a
+    /// merged run's, whose agent may still be working. Before `forget` deletes the handle
+    /// the session is named in. Linux twin: `Store._end_finished_sessions`.
+    private static func endFinishedSessions(_ gone: [AgentState.RunRecord],
+                                            states: [String: AgentState.Resolution]) {
+        for r in gone {
+            guard let state = states[r.runID]?.state, state == .finished || state == .failed,
+                  let handle = AgentWindows.handle(r.runID),
+                  [AgentWindows.detached, SpawnTerminal.ghostty.rawValue].contains(handle.terminal)
+            else { continue }
+            TerminalFocus.endWhenUnattached(handle.sessionID)
+        }
     }
 
     /// Close each `AgentState.closeOnRetire` run's window, before `forget` deletes its
@@ -5568,6 +5585,9 @@ final class Store: ObservableObject {
         refreshTelemetry()
     }
 
+    /// Rows whose click is still being answered.
+    private var activating: Set<String> = []
+
     /// Click a row: bring its terminal window to the front.
     ///
     /// The handle is exact, and belongs to a run this applet spawned. Failing it — a run
@@ -5583,6 +5603,10 @@ final class Store: ObservableObject {
     /// never hitches.
     func activate(_ row: AgentRow) async -> FocusOutcome {
         guard row.isFocusable else { return .dismissed }
+        // A second click while the first is opening a window would open another: iTerm
+        // and Terminal attach only after their input settle.
+        guard activating.insert(row.id).inserted else { return .focused }
+        defer { activating.remove(row.id) }
         let (handle, tty, pid, term) = (row.window, row.record.tty, row.record.pid, terminal)
         let focused = await Task.detached(priority: .userInitiated) {
             if let handle, AgentWindows.focus(handle) { return true }

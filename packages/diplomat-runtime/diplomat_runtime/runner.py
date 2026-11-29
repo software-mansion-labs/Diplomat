@@ -1,8 +1,8 @@
 """Which agent CLI a spawn actually runs.
 
-Diplomat opens a terminal window and runs an agent in it. *Which* agent is one
-setting, because the applet's whole job — dispatch, track, price, reap — is the
-same whichever it is:
+Diplomat opens a terminal window, or a tmux session, and runs an agent in it.
+*Which* agent is one setting, because the applet's whole job — dispatch, track,
+price, reap — is the same whichever it is:
 
 * ``claude`` — Claude Code, the default and what every existing run used;
 * ``opencode`` — OpenCode, whose model comes from whichever provider the user

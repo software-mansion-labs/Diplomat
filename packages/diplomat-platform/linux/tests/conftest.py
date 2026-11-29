@@ -53,8 +53,8 @@ def isolated_qsettings(tmp_path):
 def no_host_agent_spawn(monkeypatch):
     """Fail loudly instead of launching a real agent on the machine running the tests.
 
-    ``review.spawn`` is the path that detaches a terminal window running ``claude``
-    in :func:`review.repo_path` - the operator's own checkout, with their
+    ``review.spawn`` is the path that detaches a terminal window or tmux session
+    running ``claude`` in :func:`review.repo_path` - the operator's own checkout, with their
     credentials. A test that reaches a dispatch path without stubbing it therefore
     turns a *stub* prompt into a live agent in a real repo, and the suite still
     passes green because the spawn is fire-and-forget. Tests that exercise dispatch

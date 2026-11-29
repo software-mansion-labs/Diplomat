@@ -76,9 +76,7 @@ enum AgentWindows {
     /// its window: that is their session.
     @discardableResult
     static func close(_ handle: Handle) -> Bool {
-        // A headless run's session is all there is of it, and any window attached to it
-        // since is a tmux client that goes with it.
-        if handle.terminal == detached { return TerminalFocus.killSession(named: handle.sessionID) }
+        if handle.terminal == detached { return TerminalFocus.endSession(handle.sessionID) }
         guard !handle.windowID.isEmpty else { return false }
         let term = SpawnTerminal(rawValue: handle.terminal) ?? .iterm
         // Closing a Ghostty window does not end what is running in it (measured on

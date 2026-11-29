@@ -804,7 +804,9 @@ def terminal_argv(command: str, session: str | None = None,
     operator's tmux. :mod:`tmuxwatch` reads these servers beside the default one.
 
     ``detached`` opens the session with no client attached, for a spawn with no
-    window (:func:`detaches`); its panes are read, nudged and killed all the same.
+    window (:func:`detaches`); its panes are read, nudged and killed all the same. It
+    would not outlive an operator's ``destroy-unattached`` or ``exit-unattached``, which
+    end what no client is on, so both are off on its server, which is the run's alone.
     """
     shell = user_shell()
     if shutil.which("tmux") is None:
@@ -812,8 +814,12 @@ def terminal_argv(command: str, session: str | None = None,
     name = session or tmuxwatch.SESSION_PREFIX + uuid.uuid4().hex[:8]
     # One string, because that is the single shell-command argument `new-session`
     # takes; tmux hands it to `sh -c`, which splits it back into the argv above.
-    return ["tmux", "-L", name, "new-session", *(["-d"] if detached else []), "-s", name,
+    argv = ["tmux", "-L", name, "new-session", *(["-d"] if detached else []), "-s", name,
             f"{shlex.quote(shell)} -i -c {shlex.quote(command)}"]
+    if detached:
+        argv += [";", "set-option", "-t", f"={name}:", "destroy-unattached", "off",
+                 ";", "set-option", "-s", "exit-unattached", "off"]
+    return argv
 
 
 def open_terminal(command: str, preferred: SpawnTerminal | None) -> None:

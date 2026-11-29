@@ -315,7 +315,7 @@ Two failure directions, both deliberate:
   next poll offers it again; it sits in the Agent-tasks list and starts when the
   window refills. *Execute now* overrides the budget exactly as it overrides the
   cap - you are looking at the row and know something the ledger does not. A wizard
-  SPAWN that opens a terminal on the spot is never gated at all: spending your own
+  SPAWN that starts on the spot is never gated at all: spending your own
   last slice of the limit is your call. A review that same wizard queues instead is
   priced like the rest of the queue, because what starting it costs is the same
   whoever wanted it.

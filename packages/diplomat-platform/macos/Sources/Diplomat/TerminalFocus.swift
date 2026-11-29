@@ -60,7 +60,8 @@ enum TerminalFocus {
     /// is closed, the agent is not in a terminal at all, or automation is not granted.
     ///
     /// `attachIn` opens a window in that terminal on a session this applet named that no
-    /// client shows, which is how a headless run is watched (`AgentSpawner.attach`).
+    /// client shows (`AgentSpawner.attach`): a headless run's, or a Ghostty run's whose
+    /// window was closed.
     @discardableResult
     static func focus(tty: String, pid: Int? = nil, attachIn terminal: SpawnTerminal? = nil) -> Bool {
         let panes = panes(), clients = clients()
@@ -166,7 +167,7 @@ enum TerminalFocus {
            OSAScript.runSilently(itermCloseScript(paths)) { return true }
         if isRunning("com.apple.Terminal"),
            OSAScript.runSilently(terminalCloseScript(paths)) { return true }
-        return ownSession(on: walk.ttys, panes).map(endGhostty(session:)) ?? false
+        return ownSession(on: walk.ttys, panes).map(endSession) ?? false
     }
 
     /// Hang up the job `pid` runs in, as Terminate in a closing window's sheet would, and
@@ -185,8 +186,9 @@ enum TerminalFocus {
         for _ in 0..<20 where killpg(group, 0) == 0 { usleep(50_000) }
     }
 
-    /// End a Ghostty run this applet named: the session, which takes the agent with it,
-    /// and then the window, which ending the session does not. Closing a Ghostty window
+    /// End a Ghostty or headless run this applet named: the session, which takes the agent
+    /// with it, and then the Ghostty window on it, if any, which ending the session does
+    /// not. A headless run has one once a click attached it. Closing a Ghostty window
     /// leaves what runs in it running, and the reverse holds too — kill the session and
     /// the window stays, showing a dead shell for as long as the operator leaves it there.
     /// Both halves are the reap; only together are they the act a hand on that window
@@ -200,10 +202,9 @@ enum TerminalFocus {
     /// Answers on the kill. The window is what the operator sees, but the agent is what
     /// the backstop was ending, and a run whose agent is gone must be priced rather than
     /// held back over a window that would not close.
-    private static func endGhostty(session: String) -> Bool {
+    static func endSession(_ session: String) -> Bool {
         let killed = killSession(named: session)
-        // Not asked of a Ghostty that is not running, which it would launch: a headless
-        // run's session is reaped here too, and has no window anywhere.
+        // Not asked of a Ghostty that is not running, which it would launch.
         if isRunning("com.mitchellh.ghostty") {
             OSAScript.runSilently(ghosttyCloseScript(session: session))
         }
@@ -358,7 +359,7 @@ enum TerminalFocus {
     }
 
     /// Where tmux keeps its sockets, resolved as tmux resolves it.
-    private static func socketDirectory() -> String {
+    static func socketDirectory() -> String {
         func resolved(_ path: String) -> String? {
             guard let p = realpath(path, nil) else { return nil }
             defer { free(p) }
@@ -504,7 +505,7 @@ enum TerminalFocus {
 
     /// End the tmux session by name, taking the agent running in it with it.
     ///
-    /// The whole of a headless run's reap, and the Ghostty half of one. A Ghostty run
+    /// The half of a Ghostty or headless run's reap that ends the agent. A Ghostty run
     /// needs it because closing a Ghostty window does not end what is running in it.
     /// Measured on Ghostty 1.3.1 — the window goes, the session stays, and the agent keeps
     /// running on a pane whose client is no longer on screen, holding a bay that nothing
@@ -521,6 +522,15 @@ enum TerminalFocus {
         guard !session.isEmpty else { return false }
         let kill = ["kill-session", "-t", "=" + session]
         return tmux(on: session, kill) != nil || tmux(on: nil, kill) != nil
+    }
+
+    /// Have a session this applet named end once no client is attached to it: at once if
+    /// none is, else when the last window on it detaches. False when no such session is
+    /// on its own server.
+    @discardableResult
+    static func endWhenUnattached(_ session: String) -> Bool {
+        guard !session.isEmpty else { return false }
+        return tmux(on: session, ["set-option", "-t", "=\(session):", "destroy-unattached", "on"]) != nil
     }
 
     /// Whether a tmux server is up. Separates "no panes because nothing is running" from

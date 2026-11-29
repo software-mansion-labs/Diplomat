@@ -40,10 +40,13 @@ swaps the panel to a settings screen:
     session of its own that nothing is attached to (`tmux -L diplomat-<id> new-session
     -d`), and is read, nudged and reaped through it as a Ghostty run is. On macOS the
     session is started from your login shell, as a window's would be, and clicking the
-    run's row opens a spawn terminal window on it; a second click raises that one, and
-    it goes when the session does. Linux rows are not clickable: `tmux -L <session>
-    attach`. Needs tmux; without it agents open windowed. The provider-login wizard and
-    the device allocator's repair agents always open a window. `agentHeadless` in
+    run's row opens a spawn terminal window on it; a second click raises that one. Linux
+    rows are not clickable: each run's server is a `diplomat-*` socket in tmux's socket
+    directory, `tmux -L <it> attach`. Once a run is over (not merely its PR merged), its
+    session ends as soon as no window is attached to it, so a headless one nobody is
+    watching ends with its turn; that holds for a windowed run's session too. Needs
+    tmux; without it agents open windowed. The provider-login wizard and the device
+    allocator's repair agents always open a window. `agentHeadless` in
     `~/.diplomat/config.json`.
   - **Model** (OpenCode, Hermes) - a model id such as
     `openrouter/moonshotai/kimi-k2` or `ollama-cloud/glm-5.2`. Blank leaves the
@@ -206,7 +209,7 @@ swaps the panel to a settings screen:
   both of the OpenRouter ceilings. Held work waits under [Agent tasks](panel.md#agent-tasks)
   and starts when a window refills or the balance is topped up; *execute now*
   overrides it, a wizard spawn that
-  opens a terminal on the spot is never gated, and nothing is held at all while the
+  starts on the spot is never gated, and nothing is held at all while the
   probe cannot read a limit. In `~/.diplomat/config.json` for the same reason as the
   cap above.
 - **Auto-continue agents on API errors** - the terminal watcher toggle, plus a

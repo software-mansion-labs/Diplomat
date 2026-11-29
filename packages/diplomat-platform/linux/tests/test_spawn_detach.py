@@ -320,7 +320,9 @@ def test_a_headless_spawn_opens_its_session_detached_with_no_terminal(
     argv = args[0]
     assert argv[:7] == ["tmux", "-L", "diplomat-17-abc", "new-session", "-d",
                         "-s", "diplomat-17-abc"]
-    assert len(argv) == 8
+    # On a server that ends nothing for want of a client.
+    assert argv[8:] == [";", "set-option", "-t", "=diplomat-17-abc:", "destroy-unattached",
+                        "off", ";", "set-option", "-s", "exit-unattached", "off"]
     shell, i, c, command = shlex.split(argv[7])
     assert (shell, i, c) == ("/usr/bin/zsh", "-i", "-c")
     assert _windowed_command() == command + 'exec "$SHELL" -i'
@@ -482,3 +484,52 @@ def test_a_headless_session_ends_with_its_agent(headless_spawn):
     _until(lambda: _tmux(name, "has-session").returncode != 0, "ended its server")
     assert name not in tmuxwatch._diplomat_servers()
 
+
+
+@needs_tmux
+def test_a_headless_session_outlives_a_tmux_conf_that_ends_what_no_client_is_on(
+        headless_spawn, monkeypatch, tmp_path):
+    """And ends once its run is over, nothing being attached to it."""
+    from diplomat_runtime import tmuxwatch
+
+    (tmp_path / ".tmux.conf").write_text("set -g destroy-unattached on\n"
+                                         "set -s exit-unattached on\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    name, paths = headless_spawn("sleep 120")
+
+    _until(lambda: paths["pid_path"].exists() and paths["pid_path"].read_text(),
+           "wrote its pid")
+    time.sleep(0.3)
+    assert _tmux(name, "has-session", "-t", f"={name}").returncode == 0
+
+    assert tmuxwatch.end_when_unattached(name) is True
+    _until(lambda: _tmux(name, "has-session").returncode != 0, "ended its session")
+
+
+@pytest.mark.parametrize("state, network, untracked, ends", [
+    ("finished", None, False, True),
+    ("failed", None, False, True),
+    ("merged", None, False, False),
+    ("finished", "task-1", False, False),
+    ("finished", None, True, False),
+], ids=["finished", "failed", "merged", "network", "untracked"])
+def test_a_run_that_is_over_ends_its_session_once_nothing_is_attached(
+        monkeypatch, state, network, untracked, ends):
+    """A merged run's agent may still be working; a network run and an untracked agent
+    have no session of this applet's."""
+    import types
+
+    from diplomat_app.store import Store
+    from diplomat_runtime import agentstate, tmuxwatch
+
+    ended: list[str] = []
+    monkeypatch.setattr(tmuxwatch, "end_when_unattached", ended.append)
+    record = agentstate.RunRecord(run_id="r1", dispatched_at=0.0, network=network,
+                                  untracked=untracked)
+    tick = types.SimpleNamespace(
+        reapable=[], close_on_retire=[], retirable=[record], now=0.0,
+        states={"r1": types.SimpleNamespace(state=state, reason="test", spent=False,
+                                            reported=False)})
+    Store._retire_finished(Store(), tick)
+    assert ended == ([tmuxwatch.session_name("r1")] if ends else [])

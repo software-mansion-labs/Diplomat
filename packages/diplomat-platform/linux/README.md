@@ -262,7 +262,7 @@ four knobs and the run deadline beside the cap, which live in the shared `~/.dip
   shows, against the 7-day rate-limit window or both of the OpenRouter ceilings. Held work waits under [Agent tasks](#agent-tasks) and
   starts when a window refills or the balance is topped up; *execute now* overrides
   it, a wizard spawn that
-  opens a terminal on the spot is never gated, and nothing is held at all while the
+  starts on the spot is never gated, and nothing is held at all while the
   usage probe cannot read a window. In `~/.diplomat/config.json`, like the cap above.
 - **Pipeline** - the [Pipeline](../../../docs/pipeline.md) (default **off**): the master
   switch, one per thing it may do, each GitHub root's fast-track limits, the Linear teams,
@@ -271,8 +271,9 @@ four knobs and the run deadline beside the cap, which live in the shared `~/.dip
 - **Tools — colour & visibility** — retint or hide any tool card. (SKILL.md PRs
   and Installer/CLI PRs ship hidden.)
 - **Spawn terminal** — which terminal SPAWN AGENT opens. Headless (AGENT RUNNER)
-  opens none: the agent runs in a detached tmux session (`tmux -L <session> attach`
-  to watch it), and without tmux it opens windowed.
+  opens none: the agent runs in a detached tmux session (`tmux -L <it> attach`, its
+  server being a `diplomat-*` socket in tmux's socket directory), and without tmux it
+  opens windowed.
 - **Device allocator (MCP)** - install/uninstall the bundled allocator daemon +
   MCP server (drives the Node installer in `../../device-allocator/`), with status.
 - **Update** — bring this checkout up to the latest GitHub commit (merging when

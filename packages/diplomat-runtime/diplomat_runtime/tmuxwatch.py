@@ -306,6 +306,16 @@ def _window_on(tty: str) -> tuple[str | None, str] | None:
     return None
 
 
+def end_when_unattached(name: str) -> bool:
+    """Have the session ``name`` end once no client is attached to it: at once if none
+    is, else when the last window on it detaches. On its own server only; False when no
+    such session is there. Twin of ``TerminalFocus.endWhenUnattached``."""
+    if not name or shutil.which("tmux") is None:
+        return False
+    return _run(_argv(name, "set-option", "-t", f"={name}:",
+                      "destroy-unattached", "on")) is not None
+
+
 def _argv(server: str | None, *args: str) -> list[str]:
     """A tmux command on ``server`` (a ``-L`` label; None = the default server)."""
     return ["tmux", *(["-L", server] if server else []), *args]

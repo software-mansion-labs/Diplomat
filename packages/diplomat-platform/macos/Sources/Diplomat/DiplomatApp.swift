@@ -140,7 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in if Render.run(what, store: Store()) { exit(0) } }
         }
         // End-to-end self-test of the agent-session tracking path (capture, status,
-        // liveness, focus, completion). Drives a real throwaway terminal window.
+        // liveness, focus, completion). Drives a real throwaway terminal window, and a
+        // headless session a click opens one on.
         // Exit code reflects the outcome so scripts/hooks can gate on it.
         if env["DIPLOMAT_TRACK_TEST"] == "1" {
             Task { let ok = await TrackTest.run(); exit(ok ? 0 : 1) }
