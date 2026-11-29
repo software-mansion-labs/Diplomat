@@ -203,12 +203,9 @@ enum TerminalFocus {
     /// the backstop was ending, and a run whose agent is gone must be priced rather than
     /// held back over a window that would not close.
     static func endSession(_ session: String) -> Bool {
-        // A Ghostty window on it is an attached client, even once the window is closed; a
-        // session none was ever on has no window to close.
-        let shown = attached(session) == true
         let killed = killSession(named: session)
         // Not asked of a Ghostty that is not running, which it would launch.
-        if shown, isRunning("com.mitchellh.ghostty") {
+        if isRunning("com.mitchellh.ghostty") {
             OSAScript.runSilently(ghosttyCloseScript(session: session))
         }
         return killed
@@ -535,12 +532,16 @@ enum TerminalFocus {
     }
 
     /// Whether a client is attached to `session`, on its own server or else the default
-    /// one; nil when neither holds it.
+    /// one; nil when neither holds it. A server without it answers with nothing.
     private static func attached(_ session: String) -> Bool? {
         guard !session.isEmpty else { return nil }
         let ask = ["display-message", "-p", "-t", "=\(session):", "#{session_attached}"]
-        guard let n = tmux(on: session, ask) ?? tmux(on: nil, ask) else { return nil }
-        return n.trimmingCharacters(in: .whitespacesAndNewlines) != "0"
+        for server in [session, nil] {
+            guard let n = tmux(on: server, ask)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !n.isEmpty else { continue }
+            return n != "0"
+        }
+        return nil
     }
 
     /// Whether a tmux server is up. Separates "no panes because nothing is running" from

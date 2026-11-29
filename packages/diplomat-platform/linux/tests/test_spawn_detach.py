@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import pty
 import shlex
 import shutil
 import subprocess
@@ -521,10 +522,12 @@ def test_a_run_that_is_over_leaves_a_session_a_window_is_on(
     name, paths = headless_spawn("sleep 120")
     _until(lambda: paths["pid_path"].exists() and paths["pid_path"].read_text(),
            "wrote its pid")
-    client = subprocess.Popen(
-        ["script", "-q", "/dev/null", "tmux", "-L", name, "attach-session", "-t", f"={name}"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        env={**os.environ, "TERM": "xterm-256color"})
+    # A terminal for the client, as a window would give it.
+    terminal, pane = pty.openpty()
+    client = subprocess.Popen(["tmux", "-L", name, "attach-session", "-t", f"={name}"],
+                              stdin=pane, stdout=pane, stderr=pane, start_new_session=True,
+                              env={**os.environ, "TERM": "xterm-256color"})
+    os.close(pane)
     try:
         _until(lambda: _tmux(name, "list-clients").stdout.strip(), "attached a client")
         assert tmuxwatch.end_if_unattached(name) is False
@@ -532,6 +535,7 @@ def test_a_run_that_is_over_leaves_a_session_a_window_is_on(
     finally:
         client.terminate()
         client.wait()
+        os.close(terminal)
     _until(lambda: not _tmux(name, "list-clients").stdout.strip(), "detached its client")
     assert _tmux(name, "has-session", "-t", f"={name}").returncode == 0
 
