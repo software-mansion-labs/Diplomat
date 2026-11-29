@@ -121,8 +121,8 @@ public enum AutofixDiff {
 ///   against — a human spending their own last slice is their call (`decide`);
 /// - counters: only a monitor's FIRST dispatch counts as auto-handled work
 ///   (`bumpsCounter`);
-/// - label: rows a monitor found carry the "Auto · " prefix, retries are surfaced
-///   the same way on both (`label`).
+/// - label: auto work carries the "Auto · " prefix unless it is an ask, retries are
+///   surfaced the same way on both (`label`).
 ///
 /// Python twin: `autofix.dispatch_decide` etc. — keep byte-equivalent semantics
 /// (see the parity tests on both sides).

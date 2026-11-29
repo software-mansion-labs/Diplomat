@@ -4147,7 +4147,7 @@ final class Store: ObservableObject {
     ///
     /// Carries no `ledgerKey`, and no `counter` but the pipeline's: no monitor owns it (so
     /// no toggle pauses it and no auto-handled counter counts it), and the telemetry
-    /// ledger measures the monitors, not the operator. The pipeline's asks wait while its
+    /// ledger measures the monitors, not the asks. The pipeline's asks wait while its
     /// master switch is off (`AutoCounter.pipeline`).
     ///
     /// The prompt is rebuilt in the root the ask's repo is now, since the root path a
@@ -4322,9 +4322,10 @@ final class Store: ObservableObject {
         case .reviewRequests:        return !reviewRequestsEnabled
         case .myReviews, .conflicts: return !prAutofixEnabled
         case .pipeline:              return !pipelineEnabled
-        // Any other ask: no monitor owns it, so neither toggle speaks for it. Switching the
-        // monitors off says what this machine may go looking for, not that it should
-        // stop doing what it was told — for an ask, that is what `queueAutoRun` says.
+        // Any other ask, the community-issue monitor's fixes among them: no toggle speaks
+        // for it. Switching a monitor off says what this machine may go looking for, not
+        // that it should drop what it already took on — for an ask, that is what
+        // `queueAutoRun` says.
         case nil:                    return false
         }
     }
@@ -4580,8 +4581,8 @@ final class Store: ObservableObject {
         /// review request, a constant for the two level-triggered reconcilers.
         /// Carried on the job so a dispatch the *queue* runs later starts the same
         /// retry backoff the reconciler's own dispatch would have. Read only on that
-        /// path: a panel spawn keeps no attempt record, and a job with no monitor
-        /// behind it (an ask) has no stamp to carry.
+        /// path: a panel spawn keeps no attempt record, and an ask has no stamp to
+        /// carry.
         var attemptStamp: String = ""
         /// The checkout the agent works in: its repo root, or the checkout of a repo
         /// listed under Settings → OTHER REPOS. nil is the primary root.

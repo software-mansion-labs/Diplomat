@@ -3471,10 +3471,10 @@ class Store(QObject):
             return not self.pr_autofix_enabled
         if counter == PIPELINE_COUNTER:
             return not self.pipeline_enabled
-        # Any other ask: no monitor owns it, so neither toggle speaks for it. Switching the
-        # monitors off says what this machine may go looking for, not that it should
-        # stop doing what it was told — for an ask, that is what :attr:`queue_auto_run`
-        # says.
+        # Any other ask, the community-issue monitor's fixes among them: no toggle speaks
+        # for it. Switching a monitor off says what this machine may go looking for, not
+        # that it should drop what it already took on — for an ask, that is what
+        # :attr:`queue_auto_run` says.
         return False
 
     @property

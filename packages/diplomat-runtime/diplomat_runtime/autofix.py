@@ -437,8 +437,8 @@ def ledger_key(kind: str, pr_url: str, head_sha: str) -> str:
 #   against - a human spending their own last slice is their call (dispatch_decide);
 # - counters: only a monitor's FIRST dispatch counts as auto-handled work
 #   (dispatch_bumps_counter);
-# - label: rows a monitor found carry the "Auto · " prefix, retries are surfaced
-#   the same way on both (dispatch_label).
+# - label: auto work carries the "Auto · " prefix unless it is an ask, retries are
+#   surfaced the same way on both (dispatch_label).
 #
 # Swift twin: AgentDispatchGate in DiplomatCore/Autofix.swift - keep semantics
 # byte-equivalent (see the parity tests on both sides).
@@ -994,8 +994,8 @@ class AgentJob:
     # request, one of the STAMP_* constants for the two level-triggered reconcilers.
     # Carried on the job so a dispatch the *queue* runs later starts the same retry
     # backoff the reconciler's own dispatch would have. Read only on that path: a
-    # panel spawn keeps no attempt record, and a job with no monitor behind it (an
-    # ask) has no stamp to carry. A rating's is the stamp its job runs at.
+    # panel spawn keeps no attempt record, and of the asks only a rating carries one:
+    # the stamp its job runs at.
     attempt_stamp: str = ""
     # The checkout the agent works in: a repo root's, or another one listed in Settings.
     # None is whichever root is primary at spawn time, so a monitor job, which can wait
