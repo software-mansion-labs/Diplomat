@@ -85,8 +85,10 @@ MAX_LEDGER_BYTES = int(_model_get("maxLedgerBytes", 4 * 1024 * 1024))
 
 #: How long a quota reading stays an answer to "what is left right now" — the silence
 #: the chart draws through, and the age past which the headline reads "—". One bound
-#: for both, or a line that has broken ends up captioned with a figure.
-QUOTA_FRESH_SECS = float(_model_get("quotaFreshSamples", 4)) * SAMPLE_INTERVAL_SECS
+#: for both, or a line that has broken ends up captioned with a figure. N missed
+#: samples leave N + 1 intervals between two readings; the half absorbs late stamps.
+QUOTA_FRESH_SECS = ((float(_model_get("quotaFreshSamples", 4)) + 1.5)
+                    * SAMPLE_INTERVAL_SECS)
 
 #: Points the fitted normal is sampled at, per histogram bin (twin of
 #: ``Telemetry.curveResolution``).

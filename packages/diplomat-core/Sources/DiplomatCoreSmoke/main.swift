@@ -2879,6 +2879,11 @@ check(headline(lastGoodAgo: fresh - 60) == 80,
 // printing the last live reading as the current one on every lookback offered.
 check(headline(lastGoodAgo: fresh + 60) == nil,
       "a reading the chart will not bridge was still printed as the current one")
+// quotaFreshSamples missed samples, each landing a few seconds past its interval:
+// the reading still answers until the next sample is due.
+check(headline(lastGoodAgo: ((tModel?.quotaFreshSamples ?? 4) + 1)
+                   * ((tModel?.sampleIntervalSecs ?? 900) + 5) - 1) == 80,
+      "the headline survived fewer missed samples than quotaFreshSamples names")
 print("telemetry assertions passed")
 
 // ---- known-mine single-PR review prompt (auto-fix monitor) ----

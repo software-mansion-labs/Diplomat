@@ -299,6 +299,17 @@ def test_a_probe_that_missed_a_few_rounds_keeps_the_figure_it_did_measure(ledger
     ], now=now) == 80.0
 
 
+def test_the_headline_survives_the_missed_samples_the_model_names(ledger):
+    """After ``quotaFreshSamples`` missed samples, each landing a few seconds past its
+    interval, the reading still answers until the next sample is due."""
+    n = int(telemetry.model()["quotaFreshSamples"])
+    step = telemetry.SAMPLE_INTERVAL_SECS + 5
+    age = (n + 1) * step - 1
+    assert _quota_headline(ledger, [(age, 0.42, 0.80)] + [
+        (age - i * step, None, None) for i in range(1, n + 1)
+    ], now=1_785_000_000.0) == 80.0
+
+
 def test_a_reading_older_than_the_chart_bridges_stops_being_the_headline(ledger):
     """The card's percentage says what is left RIGHT NOW and carries no age. Once the
     probe has been silent longer than the chart will draw through, the newest reading

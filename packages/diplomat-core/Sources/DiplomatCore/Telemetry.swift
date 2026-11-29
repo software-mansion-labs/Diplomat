@@ -450,10 +450,11 @@ public enum Telemetry {
     /// How long a quota reading stays an answer to "what is left right now" — the
     /// silence the chart draws through, and the age past which the headline reads
     /// "—". One bound for both, or a line that has broken ends up captioned with a
-    /// figure.
+    /// figure. N missed samples leave N + 1 intervals between two readings; the half
+    /// absorbs late stamps.
     public static var quotaFreshSecs: Double {
         let model = try? CoreAssets.telemetry()
-        return (model?.quotaFreshSamples ?? 4) * (model?.sampleIntervalSecs ?? 900)
+        return ((model?.quotaFreshSamples ?? 4) + 1.5) * (model?.sampleIntervalSecs ?? 900)
     }
 
     /// One quota reading: what fraction of each rate-limit window was still unspent.

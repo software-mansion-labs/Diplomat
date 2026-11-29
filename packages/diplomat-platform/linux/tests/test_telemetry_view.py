@@ -667,13 +667,13 @@ def test_the_card_names_the_slice_of_time_a_bar_counts(store):
 # MARK: - The quota chart's gaps
 
 
-def _quota_runs(readings: list[float | None]):
+def _quota_runs(readings: list[float | None],
+                step: float = telemetry.SAMPLE_INTERVAL_SECS):
     """The runs ``QuotaChart`` would draw the 5-hour series as, over readings taken
-    one sample interval apart with ``None`` where the probe could not answer."""
+    ``step`` apart with ``None`` where the probe could not answer."""
     from diplomat_app.telemetryview import QuotaChart
 
     now = 1_785_000_000.0
-    step = telemetry.SAMPLE_INTERVAL_SECS
     points = tuple(
         telemetry.QuotaPoint(at=now - (len(readings) - i) * step,
                              session_pct=v, week_pct=v)
@@ -694,6 +694,18 @@ def test_a_long_silence_still_breaks_the_line():
     slope nobody measured."""
     runs = _quota_runs([80.0, 70.0] + [None] * 8 + [60.0, 50.0])
     assert [len(r) for r in runs] == [2, 2]
+
+
+@pytest.mark.parametrize("step", [telemetry.SAMPLE_INTERVAL_SECS,
+                                  telemetry.SAMPLE_INTERVAL_SECS + 5])
+def test_the_line_survives_exactly_the_missed_samples_the_model_names(step):
+    """``quotaFreshSamples`` counts missed samples, at the nominal spacing and at the
+    few seconds later a sample lands once its probe returns."""
+    n = int(telemetry.model()["quotaFreshSamples"])
+    runs = [len(r) for r in _quota_runs([80.0] + [None] * n + [60.0], step)]
+    assert runs == [2]
+    runs = [len(r) for r in _quota_runs([80.0] + [None] * (n + 1) + [60.0], step)]
+    assert runs == [1, 1]
 
 
 def test_a_reading_alone_between_two_silences_is_still_a_reading():
