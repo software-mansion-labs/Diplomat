@@ -36,6 +36,7 @@ def test_category_of_matches_swift_taxonomy() -> None:
         "comms-fix": "comms",
         "comms-bump": "comms",
         "comms-investigate": "comms",
+        "investigate": "comms",
         "comms-error": "comms",
         "comms-recovered": "comms",
         "comms-notice": "comms",

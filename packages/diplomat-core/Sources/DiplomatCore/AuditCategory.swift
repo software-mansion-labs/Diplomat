@@ -27,7 +27,7 @@ public enum AuditCategory: String, CaseIterable, Sendable {
     case merge
     /// Prompt-injection bans / un-bans.
     case bans
-    /// The Slack watcher: pings, triage outcomes, poll health.
+    /// The Slack watcher: pings, triage outcomes, the investigations it queues, poll health.
     case comms
     /// The Diplomacy Network: offers and their outcomes, pools joined and left, the daemon.
     case network
@@ -101,7 +101,7 @@ public enum AuditCategory: String, CaseIterable, Sendable {
              NetworkAudit.start, NetworkAudit.stop:
             return .network
         case "comms-ping", "comms-review", "comms-fix", "comms-bump", "comms-investigate",
-             "comms-error", "comms-recovered", "comms-notice":
+             "investigate", "comms-error", "comms-recovered", "comms-notice":
             return .comms
         default:
             return .system
