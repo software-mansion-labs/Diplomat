@@ -1,7 +1,8 @@
 """Review-PRs config + prompt builder, and the Linux terminal spawner.
 
-The prompt text (depth fragments, scope templates, action blocks) all comes from
-the shared ``assets/review.json``; the *assembly* order/conditions live in Swift
+The prompt text (depth fragments, scope templates, action blocks) comes from the
+shared ``assets/review.json``, plus ``pipeline.json`` for a fast-track review and
+``gitlab.json`` for a GitLab repo; the *assembly* order/conditions live in Swift
 (DiplomatCore/Review.swift) and are reached by shelling out to the
 ``diplomat-core`` CLI, so the two front-ends can't drift. ``ReviewConfig`` mirrors
 the Swift struct's inputs and derived toggles, including the specific-PR author

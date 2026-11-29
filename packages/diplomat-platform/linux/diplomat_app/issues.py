@@ -1,8 +1,9 @@
 """Fix-issues config + prompt builder.
 
-The prompt text (depth fragments, the one-issue scope sentence, action blocks) all
-comes from the shared ``assets/issues.json``; the *assembly* order/conditions live
-in Swift (DiplomatCore/Issues.swift) and are reached by shelling out to the
+The prompt text (depth fragments, the one-issue scope sentence, action blocks)
+comes from the shared ``assets/issues.json``, plus ``pipeline.json`` for a Pipeline
+or Linear fix and ``gitlab.json`` for a GitLab repo; the *assembly* order/conditions
+live in Swift (DiplomatCore/Issues.swift) and are reached by shelling out to the
 ``diplomat-core`` CLI, so the two front-ends can't drift. ``IssueConfig`` mirrors
 the Swift struct's inputs and derived toggles. The terminal spawner is shared with
 :mod:`diplomat_runtime.review` (``review.spawn`` / ``review.resolved``).
