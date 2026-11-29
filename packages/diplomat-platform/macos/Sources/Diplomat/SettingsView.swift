@@ -164,8 +164,8 @@ struct SettingsView: View {
         }
     }
 
-    /// Windowed or headless. Without tmux, headless is still offered and stored, says so,
-    /// and spawns windowed (`AgentSpawner.detaches`), as SPAWN TERMINAL does for Ghostty.
+    /// Without tmux, headless is still offered and stored, says so, and spawns windowed
+    /// (`AgentSpawner.detaches`).
     private var headlessRow: some View {
         let tmux = TerminalFocus.tmuxAvailable
         let summary: String? = store.agentHeadless && !tmux

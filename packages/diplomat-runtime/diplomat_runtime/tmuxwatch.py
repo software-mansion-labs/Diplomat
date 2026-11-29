@@ -312,9 +312,10 @@ def end_if_unattached(name: str) -> bool:
     ``TerminalFocus.endIfUnattached``."""
     if not name or shutil.which("tmux") is None:
         return False
+    # A server without the session answers with nothing.
     ask = ("display-message", "-p", "-t", f"={name}:", "#{session_attached}")
-    attached = _run(_argv(name, *ask)) or _run(_argv(None, *ask))
-    return attached is not None and attached.strip() == "0" and kill_session(name)
+    answers = ((_run(_argv(server, *ask)) or "").strip() for server in (name, None))
+    return next((a for a in answers if a), None) == "0" and kill_session(name)
 
 
 def _argv(server: str | None, *args: str) -> list[str]:

@@ -394,7 +394,6 @@ final class Store: ObservableObject {
     var spawnTitle: String {
         AgentSpawner.detaches(agentHeadless) ? "headless" : AgentSpawner.resolved(terminal).title
     }
-    /// What SPAWN AGENT's tooltip says it does.
     var spawnTooltip: String {
         AgentSpawner.detaches(agentHeadless)
             ? "Start the agent runner on this prompt headless. Click its row to watch it."

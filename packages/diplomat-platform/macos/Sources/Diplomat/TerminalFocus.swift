@@ -188,8 +188,8 @@ enum TerminalFocus {
 
     /// End a Ghostty or headless run this applet named: the session, which takes the agent
     /// with it, and then the Ghostty window on it, if any, which ending the session does
-    /// not. A headless run has one once a click attached it. Closing a Ghostty window
-    /// leaves what runs in it running, and the reverse holds too — kill the session and
+    /// not. A headless run has one once a click attached it in Ghostty. Closing a Ghostty
+    /// window leaves what runs in it running, and the reverse holds too — kill the session and
     /// the window stays, showing a dead shell for as long as the operator leaves it there.
     /// Both halves are the reap; only together are they the act a hand on that window
     /// would perform.
