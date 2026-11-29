@@ -79,7 +79,8 @@ always there: an idle machine with a cap of two reads `0 · 2 free` over two emp
 bays.
 
 - **Sessions** are every spawned agent, wizard- or monitor-launched. Click a row
-  to focus its terminal window, ✕ to stop tracking it.
+  to focus its terminal window, or open one on a [headless](settings.md#headless) run,
+  ✕ to stop tracking it.
 
   (macOS only - a Linux spawn is a detached `Popen` with no window handle to track
   a session by. Linux draws an agent as a row all the same, from the in-flight book

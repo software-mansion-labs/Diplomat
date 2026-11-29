@@ -252,7 +252,7 @@ DIPLOMAT_RENDER=panel    ./Diplomat.app/Contents/MacOS/Diplomat  # snapshot a sc
                                                      #   drive the queue's drag + execute now with a mouse;
                                                      #   its queued rows resolve in-flight, so no spawn)
 DIPLOMAT_TRACK_TEST=1    ...                     # E2E of session tracking via a real throwaway terminal
-                                                     #   window; exits non-zero on failure
+                                                     #   window and a headless session; exits non-zero on failure
 DIPLOMAT_SPAWN_FOCUS_TEST=1 ...                  # E2E that background spawns keep focus and foreground ones
                                                      #   don't - drives two throwaway windows; exit code = verdict
 DIPLOMAT_DEVICE_DUMP=1   ...                     # device-allocator paths + daemon state, printed, plus the

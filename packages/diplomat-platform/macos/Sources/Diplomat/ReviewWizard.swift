@@ -385,8 +385,8 @@ enum AgentSpawner {
     /// Started from the login shell a terminal window would have run first, because the
     /// tmux server keeps the environment it starts with and Homebrew's `PATH` is set in
     /// `~/.zprofile`. Not interactive, so an rc that execs tmux never runs. The `unset`
-    /// keeps out of that environment, which `tmux show-environment -g` hands any pane,
-    /// what `shellCommand` keeps out of the agent's.
+    /// keeps the tokens `shellCommand` keeps from the agent out of that environment too,
+    /// which any pane can read with `tmux show-environment -g`.
     static func runDetachedSpawn(command: String) throws -> (String, String) {
         try refuseHeadless()
         let session = tmuxSession()

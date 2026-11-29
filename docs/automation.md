@@ -6,7 +6,8 @@ The monitors that dispatch agents without being asked, the task cap, how a run i
 
 The applets don't just render lists - they act on them. Four background
 monitors ship **ON by default** (opt out in Settings). Know what that means
-before running it: they **spawn real terminal windows** running agents,
+before running it: they **spawn real terminal windows** running agents (tmux
+sessions nothing shows, [headless](settings.md#headless)),
 and the auto-fix agents **push to your PR branches**. Those background windows
 open **without stealing focus** - a monitor spawn opens the terminal behind
 whatever you're working in and bounces focus straight back; only a spawn *you*

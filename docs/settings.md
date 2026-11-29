@@ -13,8 +13,8 @@ swaps the panel to a settings screen:
   for OpenCode 2.x a short chain of `opencode api` calls ahead of its TUI (below);
   the prompt, the staged file, the completion sentinel, the pid a run is identified
   by and every monitor above it are the same whichever it is, which is the point of having one setting
-  rather than a second pipeline. All three are windowed, so a run can be watched and
-  typed into. Like the repo roots the setting lives in the shared
+  rather than a second pipeline. Any of the three can be watched and typed into,
+  [headless](#headless) or not. Like the repo roots the setting lives in the shared
   `~/.diplomat/config.json`, and which runner a given run *started* under is written
   into its run directory, so switching mid-flight can't interrogate a live agent
   through the wrong store.
@@ -35,6 +35,16 @@ swaps the panel to a settings screen:
     `opencode api session.create … && opencode api session.prompt … || exit; opencode
     --session <id>` - the turn is already running when the TUI attaches to it, and the
     TUI is the process the run's pid file names.
+  - <a id="headless"></a>**Windowed / Headless** (**default windowed**) - whether a spawn
+    opens a [spawn terminal](#spawn-terminal) window. A headless agent runs in a tmux
+    session of its own that nothing is attached to (`tmux -L diplomat-<id> new-session
+    -d`), and is read, nudged and reaped through it as a Ghostty run is. On macOS the
+    session is started from your login shell, as a window's would be, and clicking the
+    run's row opens a spawn terminal window on it; a second click raises that one, and
+    it goes when the session does. Linux rows are not clickable: `tmux -L <session>
+    attach`. Needs tmux; without it agents open windowed. The provider-login wizard and
+    the device allocator's repair agents always open a window. `agentHeadless` in
+    `~/.diplomat/config.json`.
   - **Model** (OpenCode, Hermes) - a model id such as
     `openrouter/moonshotai/kimi-k2` or `ollama-cloud/glm-5.2`. Blank leaves the
     choice to that runner rather than overriding it with a guess: its own picker, or
@@ -221,6 +231,7 @@ swaps the panel to a settings screen:
   cannot be read holds its task-cap slot until a human closes the window.
   The device allocator opens its repair agents in the same terminal: the applet
   publishes the one its spawns resolve to as `spawnTerminal` in `~/.diplomat/config.json`.
+  Under [headless](#headless) it is where a clicked row opens.
 - **Device allocator (MCP)** - install/uninstall the bundled allocator daemon +
   MCP server (see [`packages/device-allocator/README.md`](../packages/device-allocator/README.md)), with
   install status, the installed version, and whether it is still current. It
@@ -271,7 +282,7 @@ swaps the panel to a settings screen:
   **unattended daily at 06:00** - see [Autostart on login](development.md#autostart-on-login).
 
 All of it persists across launches: in UserDefaults (`com.ignacy.diplomat`), except
-repo roots, agent runner and model, the automatic-task cap, the 4h give-up switch,
+repo roots, agent runner, model and windowed/headless, the automatic-task cap, the 4h give-up switch,
 the spending budget's four knobs, where the Slack token is read from (never the
 token itself), the allocator daemon's two idle limits and the Diplomacy Network's four
 settings (its switch, the two hours limits and the devices switch), which live in the shared `~/.diplomat/config.json` ([`AppConfig.swift`](../packages/diplomat-platform/macos/Sources/Diplomat/AppConfig.swift)).

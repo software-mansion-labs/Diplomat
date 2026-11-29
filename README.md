@@ -128,6 +128,7 @@ Everything here can be changed in Settings (⚙︎).
 | Give up on an automatic run after 4 h | **on** |
 | Offer every job to the Diplomacy Network | **off** |
 | Agent runner | **Claude Code** (or OpenCode, Hermes) |
+| Where agents run | **a terminal window each** (or headless, in tmux) |
 | Comms (Slack watcher) | **off** |
 | Pipeline: rating, fix PRs, fast track, merges with admin rights | **off**, each switch |
 
