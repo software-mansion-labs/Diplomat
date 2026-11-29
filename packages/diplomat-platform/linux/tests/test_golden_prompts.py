@@ -172,12 +172,8 @@ GITLAB_EXTRAS = {
 def _leaves(v):
     if isinstance(v, str):
         yield v
-    elif isinstance(v, dict):
-        for k, x in v.items():
-            if k != "_comment":
-                yield from _leaves(x)
-    elif isinstance(v, list):
-        for x in v:
+    elif isinstance(v, (dict, list)):
+        for x in v.values() if isinstance(v, dict) else v:
             yield from _leaves(x)
 
 
@@ -204,5 +200,7 @@ def test_a_builders_docs_name_every_asset_its_prompts_take_text_from(kind: str):
             if any(m in p for m in marks for p in prompts)}
     swift_doc = re.search(rf"((?:^///.*\n)+)public struct {config.__name__}\b",
                           (SWIFT_CORE / swift).read_text(encoding="utf-8"), re.M).group(1)
-    for doc in (sys.modules[config.__module__].__doc__, swift_doc):
-        assert set(re.findall(r"[\w-]+\.json", doc)) == used
+    for where, doc in ((config.__module__, sys.modules[config.__module__].__doc__),
+                       (swift, swift_doc.replace("///", ""))):
+        claim = re.search(r"prompt text [^;]*;", " ".join(doc.split())).group(0)
+        assert set(re.findall(r"[\w-]+\.json\b", claim)) == used, where
