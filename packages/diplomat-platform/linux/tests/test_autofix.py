@@ -1305,10 +1305,13 @@ def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
         return 100 * sum(c > bound for c in costs) / n
 
     root = Path(__file__).resolve().parents[4]
-    for path in (root / "docs" / "automation.md",
-                 root / "packages" / "diplomat-core" / "Sources" / "DiplomatCore"
-                 / "Autofix.swift",
-                 Path(autofix.__file__)):
+    swift = root / "packages" / "diplomat-core" / "Sources" / "DiplomatCore" / "Autofix.swift"
+    # The Swift comment's claim holds only if its gate uses the same quantiles.
+    table = re.search(r"budgetConfidenceZ: \[Int: Double\] = \[([^\]]*)\]",
+                      swift.read_text(encoding="utf-8"))[1]
+    assert {int(k): float(v) for k, v in re.findall(r"(\d+): ([\d.]+)", table)} == (
+        autofix.BUDGET_CONFIDENCE_Z)
+    for path in (root / "docs" / "automation.md", swift, Path(autofix.__file__)):
         text = re.sub(r"\s*\n[ \t]*(?://|#)?[ \t]*", " ", path.read_text(encoding="utf-8"))
         claims = re.findall(r"(more|fewer) than (\d+)% (?:of tasks )?overrun the (\d+)% ",
                             text)

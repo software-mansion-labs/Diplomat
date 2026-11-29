@@ -253,9 +253,10 @@ so the question has a statistical answer - and the one worth asking is about the
 few enormous), so a gate set at the mean would wave the expensive tail through every
 time. Diplomat therefore computes a one-sided upper **prediction bound**,
 `mean + z·sd·√(1 + 1/n)`, with `z` the normal quantile for the confidence you pick.
-Costs are not normal, so the confidence sets how strict the gate is rather than how
-many tasks overrun it: on real ledgers more than 1% of tasks overrun the 99% bound,
-and fewer than 20% overrun the 80% one.
+Costs are not normal, and `z` takes a short ledger's spread as exact, so the
+confidence sets how strict the gate is rather than how many tasks overrun it: on real
+ledgers of ten tasks or more, more than 1% of tasks overrun the 99% bound, and fewer
+than 20% overrun the 80% one.
 
 **Two currencies, because there are two ways an agent is paid for.** Which one
 applies follows from the [runner](settings.md#agent-runner) a spawn uses (a

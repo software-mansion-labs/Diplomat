@@ -754,8 +754,8 @@ struct SettingsView: View {
         """
 
     /// The rate-limit budget: whether automatic work waits when the account is running
-    /// low, how sure of that it has to be, and what to keep in hand while the ledger
-    /// cannot yet price a task.
+    /// low, how strict a bound a task must fit under, and what to keep in hand while
+    /// the ledger cannot yet price a task.
     ///
     /// Under the task cap because they are the two halves of one question — the cap
     /// bounds how many automatic agents run at once, this bounds whether any of them
