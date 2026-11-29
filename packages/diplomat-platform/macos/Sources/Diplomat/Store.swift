@@ -265,9 +265,7 @@ final class Store: ObservableObject {
     /// `rootGone` for the task queued as `key`: its item's repo, or for an investigation
     /// the repo it was asked in.
     func queuedRootGone(_ key: String) -> Bool {
-        if let root = AgentTaskQueue.item(ofKey: key).flatMap(PRRef.splitItemKey)?.root {
-            return rootGone(root)
-        }
+        if let root = Store.queuedItemRoot(key) { return rootGone(root) }
         return requestedWork.first { $0.key == key }.map(askRootGone) ?? false
     }
 
@@ -956,8 +954,9 @@ final class Store: ObservableObject {
             pipelineSwitched(on: pipelineEnabled && !oldValue)
         }
     }
-    /// `PipelineSettings.rate`, `.mirrorGitHub`, `.mirrorLinear`, `.mirrorScope`, `.fix`,
-    /// `.fastTrack`, `.merge`, `.fracture`; moot while `pipelineEnabled` is off.
+    /// `PipelineSettings.rate`, `.mirrorGitHub`, `.mirrorLinear`, `.mirrorGitLab`,
+    /// `.mirrorScope`, `.fix`, `.fastTrack`, `.merge`, `.fracture`; moot while
+    /// `pipelineEnabled` is off.
     @Published var pipelineRate: Bool {
         didSet {
             persist(pipelineRate, forKey: Keys.pipelineRate)
@@ -978,6 +977,13 @@ final class Store: ObservableObject {
             persist(pipelineMirrorLinear, forKey: Keys.pipelineMirrorLinear)
             writePipelineControl()
             pipelineSwitched(on: pipelineMirrorLinear && !oldValue)
+        }
+    }
+    @Published var pipelineMirrorGitLab: Bool {
+        didSet {
+            persist(pipelineMirrorGitLab, forKey: Keys.pipelineMirrorGitLab)
+            writePipelineControl()
+            pipelineSwitched(on: pipelineMirrorGitLab && !oldValue)
         }
     }
     @Published var pipelineMirrorScope: PipelineMirrorScope {
@@ -1019,7 +1025,7 @@ final class Store: ObservableObject {
             pipelineSwitched(on: pipelineFracture && !oldValue)
         }
     }
-    /// Each GitHub root's fast-track limit by its `LocalRepo.key`; a root missing from it
+    /// Each root's fast-track limit by its `LocalRepo.key`; a root missing from it
     /// is low/low (`PipelineSettings.Root.limit`).
     @Published var pipelineLimits: [String: PipelineRating] {
         didSet {
@@ -1219,6 +1225,7 @@ final class Store: ObservableObject {
         static let pipelineRate = "pipelineRate"
         static let pipelineMirrorGitHub = "pipelineMirrorGitHub"
         static let pipelineMirrorLinear = "pipelineMirrorLinear"
+        static let pipelineMirrorGitLab = "pipelineMirrorGitLab"
         static let pipelineMirrorScope = "pipelineMirrorScope"
         static let pipelineFix = "pipelineFix"
         static let pipelineFastTrack = "pipelineFastTrack"
@@ -1450,6 +1457,7 @@ final class Store: ObservableObject {
         pipelineRate = defaults.bool(forKey: Keys.pipelineRate)
         pipelineMirrorGitHub = defaults.bool(forKey: Keys.pipelineMirrorGitHub)
         pipelineMirrorLinear = defaults.bool(forKey: Keys.pipelineMirrorLinear)
+        pipelineMirrorGitLab = defaults.bool(forKey: Keys.pipelineMirrorGitLab)
         pipelineMirrorScope = defaults.string(forKey: Keys.pipelineMirrorScope)
             .flatMap(PipelineMirrorScope.init(rawValue:)) ?? .prs
         pipelineFix = defaults.bool(forKey: Keys.pipelineFix)
@@ -3745,8 +3753,9 @@ final class Store: ObservableObject {
                           read: [PRRef.LocalRepo]? = nil) async {
         let polled = Set((read ?? roots).map(\.key))
         func outside(_ entry: QueuedAgentTask) -> Bool {
-            guard let key = AgentTaskQueue.item(ofKey: entry.id).flatMap(PRRef.splitItemKey)?
-                .root.lowercased() else { return queuedRootGone(entry.id) }
+            guard let key = Store.queuedItemRoot(entry.id)?.lowercased() else {
+                return queuedRootGone(entry.id)
+            }
             return !polled.contains(key)
                 || (entry.job.auditAction == "review-req"
                     && rootsUnread.contains("\(Store.reviewRequestsRead):\(key)"))
@@ -3958,8 +3967,10 @@ final class Store: ObservableObject {
             if case .investigate(let cfg) = config { return cfg.label }
             if case .rate = config {
                 let linear = Store.linearItem("")
-                return "\(config.noun) · " + (item.hasPrefix(linear) ? String(item.dropFirst(linear.count))
-                                                : PRRef.itemLabel(item: item, roots: roots))
+                if item.hasPrefix(linear) { return "\(config.noun) · " + item.dropFirst(linear.count) }
+                let (key, mr) = Store.pipelineItemKey(item)
+                let label = PRRef.itemLabel(item: key, roots: roots)
+                return "\(config.noun) · " + (mr ? label.replacingOccurrences(of: "#", with: "!") : label)
             }
             if case .issues(let cfg) = config, let linear = cfg.linear {
                 return "\(config.noun) · \(linear.identifier) · \(config.depth)"
