@@ -541,8 +541,8 @@ enum SpawnScriptTest {
         let lone = spawn()
         check("a headless session outlives a tmux.conf that ends what no client is on",
               alive(lone), lone)
-        check("…until its run is over, when it ends at once with no client on it",
-              TerminalFocus.endWhenUnattached(lone) && !alive(lone), lone)
+        check("…until its run is over, when it ends with no client on it",
+              TerminalFocus.endIfUnattached(lone) && !alive(lone), lone)
 
         let watched = spawn()
         let client = Process()
@@ -559,11 +559,12 @@ enum SpawnScriptTest {
             attached = TerminalFocus.clients()[.init(name: watched, server: watched)] != nil
         }
         check("a client attaches to it", attached, watched)
-        TerminalFocus.endWhenUnattached(watched)
-        check("…and with a window on it, stays until that window goes", alive(watched), watched)
+        check("…and with a window on it, it is left to that window",
+              !TerminalFocus.endIfUnattached(watched) && alive(watched), watched)
         client.terminate()
         client.waitUntilExit()
-        check("…then ends", !alive(watched), watched)
+        // Where the operator may have given its agent more to do.
+        check("…and outlives the window going", alive(watched), watched)
         _ = TerminalFocus.killSession(named: watched)
     }
 }

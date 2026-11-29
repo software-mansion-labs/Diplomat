@@ -60,8 +60,8 @@ enum TerminalFocus {
     /// is closed, the agent is not in a terminal at all, or automation is not granted.
     ///
     /// `attachIn` opens a window in that terminal on a session this applet named that no
-    /// client shows (`AgentSpawner.attach`): a headless run's, or a Ghostty run's whose
-    /// window was closed.
+    /// client shows (`AgentSpawner.attach`): a headless run's, or one whose last client
+    /// has gone.
     @discardableResult
     static func focus(tty: String, pid: Int? = nil, attachIn terminal: SpawnTerminal? = nil) -> Bool {
         let panes = panes(), clients = clients()
@@ -203,9 +203,12 @@ enum TerminalFocus {
     /// the backstop was ending, and a run whose agent is gone must be priced rather than
     /// held back over a window that would not close.
     static func endSession(_ session: String) -> Bool {
+        // A Ghostty window on it is an attached client, even once the window is closed; a
+        // session none was ever on has no window to close.
+        let shown = attached(session) == true
         let killed = killSession(named: session)
         // Not asked of a Ghostty that is not running, which it would launch.
-        if isRunning("com.mitchellh.ghostty") {
+        if shown, isRunning("com.mitchellh.ghostty") {
             OSAScript.runSilently(ghosttyCloseScript(session: session))
         }
         return killed
@@ -524,13 +527,20 @@ enum TerminalFocus {
         return tmux(on: session, kill) != nil || tmux(on: nil, kill) != nil
     }
 
-    /// Have a session this applet named end once no client is attached to it: at once if
-    /// none is, else when the last window on it detaches. False when no such session is
-    /// on its own server.
+    /// End a session this applet named if no client is attached to it. One a window is on
+    /// is left to whoever is at that window. False when it was not ended.
     @discardableResult
-    static func endWhenUnattached(_ session: String) -> Bool {
-        guard !session.isEmpty else { return false }
-        return tmux(on: session, ["set-option", "-t", "=\(session):", "destroy-unattached", "on"]) != nil
+    static func endIfUnattached(_ session: String) -> Bool {
+        attached(session) == false && killSession(named: session)
+    }
+
+    /// Whether a client is attached to `session`, on its own server or else the default
+    /// one; nil when neither holds it.
+    private static func attached(_ session: String) -> Bool? {
+        guard !session.isEmpty else { return nil }
+        let ask = ["display-message", "-p", "-t", "=\(session):", "#{session_attached}"]
+        guard let n = tmux(on: session, ask) ?? tmux(on: nil, ask) else { return nil }
+        return n.trimmingCharacters(in: .whitespacesAndNewlines) != "0"
     }
 
     /// Whether a tmux server is up. Separates "no panes because nothing is running" from

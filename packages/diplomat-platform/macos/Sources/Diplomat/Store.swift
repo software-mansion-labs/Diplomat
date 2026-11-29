@@ -2554,10 +2554,10 @@ final class Store: ObservableObject {
 
     /// A run that is over leaves its agent at its prompt. In a tmux session (headless, or
     /// Ghostty) with no window on it, nobody is watching it and no row is left to click,
-    /// so the session ends once none is attached: at once, or when the last window on it
-    /// detaches. Not a
-    /// merged run's, whose agent may still be working. Before `forget` deletes the handle
-    /// the session is named in. Linux twin: `Store._end_finished_sessions`.
+    /// so that session ends with the run; one a window is on is the operator's, as a
+    /// windowed run's is. Not a merged run's, whose agent may still be working. Before
+    /// `forget` deletes the handle the session is named in. Linux twin:
+    /// `Store._end_finished_sessions`.
     private static func endFinishedSessions(_ gone: [AgentState.RunRecord],
                                             states: [String: AgentState.Resolution]) {
         for r in gone {
@@ -2565,7 +2565,7 @@ final class Store: ObservableObject {
                   let handle = AgentWindows.handle(r.runID),
                   [AgentWindows.detached, SpawnTerminal.ghostty.rawValue].contains(handle.terminal)
             else { continue }
-            TerminalFocus.endWhenUnattached(handle.sessionID)
+            TerminalFocus.endIfUnattached(handle.sessionID)
         }
     }
 

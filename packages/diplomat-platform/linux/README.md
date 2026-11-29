@@ -273,7 +273,7 @@ four knobs and the run deadline beside the cap, which live in the shared `~/.dip
 - **Spawn terminal** — which terminal SPAWN AGENT opens. Headless (AGENT RUNNER)
   opens none: the agent runs in a detached tmux session (`tmux -L <it> attach`, its
   server being a `diplomat-*` socket in tmux's socket directory), which ends with its
-  run when nothing is attached to it; without tmux it opens windowed.
+  run if nothing is attached to it then; without tmux it opens windowed.
 - **Device allocator (MCP)** - install/uninstall the bundled allocator daemon +
   MCP server (drives the Node installer in `../../device-allocator/`), with status.
 - **Update** — bring this checkout up to the latest GitHub commit (merging when

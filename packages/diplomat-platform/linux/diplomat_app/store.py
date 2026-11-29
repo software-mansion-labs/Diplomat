@@ -4182,14 +4182,14 @@ class Store(QObject):
     @staticmethod
     def _end_finished_sessions(gone: list[agentstate.RunRecord], t: agentstate.Tick) -> None:
         """A run that is over leaves its agent at its prompt, in its tmux session. With
-        no window on it nobody is watching it and no row is left, so the session ends once
-        none is attached: at once, or when the last window on it detaches. Not a merged run's,
-        whose agent may still be working. Twin of ``Store.endFinishedSessions``."""
+        no window on it nobody is watching it and no row is left, so that session ends with
+        the run; one a window is on is the operator's. Not a merged run's, whose agent may
+        still be working. Twin of ``Store.endFinishedSessions``."""
         for r in gone:
             v = t.states.get(r.run_id)
             if (v is not None and v.state in (agentstate.FINISHED, agentstate.FAILED)
                     and r.runs_here and not r.untracked):
-                tmuxwatch.end_when_unattached(tmuxwatch.session_name(r.run_id))
+                tmuxwatch.end_if_unattached(tmuxwatch.session_name(r.run_id))
 
     def _close_finished_windows(
             self, t: agentstate.Tick) -> list[tuple[agentstate.RunRecord, bool]]:

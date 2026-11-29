@@ -42,9 +42,9 @@ swaps the panel to a settings screen:
     session is started from your login shell, as a window's would be, and clicking the
     run's row opens a spawn terminal window on it; a second click raises that one. Linux
     rows are not clickable: each run's server is a `diplomat-*` socket in tmux's socket
-    directory, `tmux -L <it> attach`. Once a run is over (not merely its PR merged), its
-    session ends as soon as no window is attached to it, so a headless one nobody is
-    watching ends with its turn; that holds for a windowed run's session too. Needs
+    directory, `tmux -L <it> attach`. A run that is over (not merely its PR
+    merged) with no window attached ends its session, so a headless one nobody is
+    watching ends with its turn; one a window is on is left to you. Needs
     tmux; without it agents open windowed. The provider-login wizard and the device
     allocator's repair agents always open a window. `agentHeadless` in
     `~/.diplomat/config.json`.
