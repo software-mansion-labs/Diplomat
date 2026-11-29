@@ -795,11 +795,15 @@ def linear_item(identifier: str) -> str:
     return "linear:" + identifier
 
 
+_MERGE_REQUEST = re.compile(r"(?:https?://)?[A-Za-z0-9.-]+(?::[0-9]+)?/(?:[\w.-]+/)+[\w.-]+"
+                            r"/-/merge_requests/[0-9]+(?:[/?#]|$)", re.IGNORECASE)
+
+
 def merge_request(url: str) -> bool:
     """Whether ``url`` links a GitLab merge request. GitLab numbers those apart from its
     issues, so the Pipeline knows one by ``<root key>!<n>``, GitLab's own reference, not by
     the :func:`prref.item_key` its issue of that number has too."""
-    return "/-/merge_requests/" in url
+    return _MERGE_REQUEST.match(url.strip()) is not None
 
 
 def item_of_key(key: str) -> str | None:

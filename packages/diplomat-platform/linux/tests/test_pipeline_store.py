@@ -31,7 +31,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 ROOT =LocalRepo("o", "r", "/src/r")
 LAB = LocalRepo("group/sub", "r", "/src/lab", host="gitlab.example.com")
-LAB_ISSUE = "https://gitlab.example.com/group/sub/r/-/issues/5"
+LAB_ISSUE = "https://gitlab.example.com/group/sub/r/-/work_items/5"
 LAB_MR = "https://gitlab.example.com/group/sub/r/-/merge_requests/5"
 ISSUE = "https://github.com/o/r/issues/12"
 PR = "https://github.com/o/r/pull/7"
@@ -1221,11 +1221,12 @@ def test_a_pipeline_identity_names_an_item_across_its_links():
         "https://linear.app/acme/issue/ENG-12", "https://linear.app/acme/project/x",
         "not a link", LAB_ISSUE, LAB_MR,
         "https://GitLab.example.com/Group/Sub/R/-/merge_requests/5/diffs",
-        "https://gitlab.example.com/group/sub/r/-/work_items/5")] == [
+        "https://gitlab.example.com/group/sub/r/-/issues/5",
+        "https://gitlab.example.com/group/sub/r/-/issues/5?from=/-/merge_requests/9")] == [
         "o/r#12", "o/r#12", "linear:ENG-12", "linear:ENG-12",
         "https://linear.app/acme/project/x", "not a link", "gitlab.example.com/group/sub/r#5",
         "gitlab.example.com/group/sub/r!5", "gitlab.example.com/group/sub/r!5",
-        "gitlab.example.com/group/sub/r#5"]
+        "gitlab.example.com/group/sub/r#5", "gitlab.example.com/group/sub/r#5"]
 
 
 def test_a_record_of_a_merge_request_in_a_root_read_in_part_is_kept():
@@ -2676,8 +2677,8 @@ def test_a_gitlab_issue_and_merge_request_of_one_number_are_two_ratings(pipe, ra
     _sync(pipe, _result(issue, {**mr, "stamp": "s2"}))
     assert [(w.key, w.config["stamp"]) for w in pipe.requested_work] == [
         (f"rate:{lab}#5", "s1"), (f"rate:{lab}!5", "s2")]
-    _sync(pipe, _result(issue))
-    assert _keys(pipe) == [f"rate:{lab}#5"]
+    _sync(pipe, _result({**issue, "stamp": "s2"}))
+    assert [(w.key, w.config["stamp"]) for w in pipe.requested_work] == [(f"rate:{lab}#5", "s2")]
 
 
 def test_no_rating_is_queued_while_rate_is_off_unless_rate_now_forced_it(pipe):

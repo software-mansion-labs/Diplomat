@@ -5036,10 +5036,12 @@ class Store(QObject):
             repo=root.key)
 
     def _comms_bump(self, number: int, repo: str) -> str:
-        """Moves whatever is queued for that item ("" = the primary root's)."""
+        """Moves whatever is queued for that item ("" = the primary root's), a GitLab merge
+        request's rating, keyed by its ``!``, too."""
         root = self._comms_root(repo)
         item = f"{root.key if root else repo.lower()}#{number}"
-        moved = [t.id for t in self.queued_tasks if autofix.item_of_key(t.id) == item]
+        moved = [t.id for t in self.queued_tasks
+                 if autofix.item_of_key(t.id.replace("!", "#")) == item]
         for key in moved:
             self._move_to_band_front(key)
         if not moved:

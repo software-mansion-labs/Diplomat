@@ -1119,14 +1119,14 @@ def test_a_gitlab_item_is_named_and_rated_as_glabs_user_sees_it(store, monkeypat
     lab = LocalRepo("g", "third", "/src/third", host="gitlab.com")
     monkeypatch.setattr(review, "repo_roots", lambda: [lab])
     url = "https://gitlab.com/g/third/-/merge_requests/"
+    issue = "https://gitlab.com/g/third/-/work_items/13"
     result = _result()
     gl = {"source": "gitlab", "repo": "gitlab.com/g/third"}
     result["items"] += [{**result["items"][2], **gl, "id": f"{url}11", "label": "!11",
                          "author": "gl-me"},
                         {**result["items"][2], **gl, "id": f"{url}12", "label": "!12",
                          "author": "me"},
-                        {**result["items"][5], **gl, "id": "https://gitlab.com/g/third/-/issues/13",
-                         "label": "#13"}]
+                        {**result["items"][5], **gl, "id": issue, "label": "#13"}]
     store.pipeline_result = result
     view = PipelineView(store)
     view.select(f"{url}11")
@@ -1137,7 +1137,7 @@ def test_a_gitlab_item_is_named_and_rated_as_glabs_user_sees_it(store, monkeypat
     assert "rate" in view.buttons
     view.select(f"{url}12")
     assert "rate" not in view.buttons
-    view.select("https://gitlab.com/g/third/-/issues/13")
+    view.select(issue)
     assert "GitLab issue" in _labels(view.detail)
 
 
