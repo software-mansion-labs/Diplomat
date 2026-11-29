@@ -171,7 +171,7 @@ enum WindowTest {
                   short.contentView?.bounds.contains($0.convert($0.bounds, to: nil)) == true
               },
               "\(beside.map { $0.convert($0.bounds, to: nil) })")
-        // The detail's id line, and an action's tooltip that holds whatever the switches.
+        // The detail's id line, and Start fix's tooltip, which on an unrated issue holds whatever the switches.
         let fixTip = "Only for a candidate issue Diplomat may write to"
         let depths = { (w: NSWindow) in [scrollDepth(of: ids[0], in: w.contentView), scrollDepth(of: fixTip, in: w.contentView)] }
         check("…its actions with it, too short a window leaving the detail no room under them",
