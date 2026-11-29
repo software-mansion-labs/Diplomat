@@ -61,9 +61,10 @@ def autofix_poll_secs() -> float:
 
 def telemetry_poll_secs() -> float:
     """Cadence at which the telemetry sampler is *offered* a turn (matches the macOS
-    8s process poll). A sample is written on the first turn past the ledger's own
-    interval (assets/telemetry.json), so it lands up to a turn late. Overridable
-    with DIPLOMAT_TELEMETRY_SECS; floored at 2s."""
+    8s process poll). A sample starts on the first turn past the ledger's own
+    interval (assets/telemetry.json) and is stamped once its probe returns, so each
+    lands up to a turn plus a probe late. Overridable with DIPLOMAT_TELEMETRY_SECS;
+    floored at 2s."""
     raw = os.environ.get("DIPLOMAT_TELEMETRY_SECS")
     try:
         secs = float(raw) if raw else 8.0

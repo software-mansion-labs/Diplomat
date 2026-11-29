@@ -17,6 +17,7 @@ import math
 import os
 import re
 import shlex
+import threading
 import time
 
 import pytest
@@ -266,22 +267,10 @@ def test_a_future_event_verb_does_not_suppress_the_queue_record(ledger):
     assert len(tasks) == 1 and tasks[0].queued_at is not None
 
 
-def test_sampling_is_paced_by_the_ledger_not_by_the_caller(ledger):
-    """An applet that restarts every few minutes must not sample every launch — the
-    pacing is the last sample's own timestamp."""
-    assert telemetry.sample_due(), "an empty ledger should take its first sample"
-    telemetry.record_sample(0.9, 1000.0, 500.0)
-    assert "sessionLeft" not in json.loads(telemetry.read_lines()[-1])
-    telemetry._reset_cache()
-    assert not telemetry.sample_due()
-    assert telemetry.sample_due(time.time() + telemetry.SAMPLE_INTERVAL_SECS + 1)
-
-
 def test_the_applet_samples_once_per_interval(ledger, monkeypatch):
-    """A day of the applet's sampler turns, each probe taking two seconds, writes a
-    day's worth of 15-minute samples. A sample stamps itself once its probe is back,
-    so a turn period that divides the interval lands a turn short of it and the
-    sample waits a whole period more."""
+    """A day of the applet's sampler turns, each probe taking 2 s, writes one sample
+    per 15 minutes. A sample is stamped once its probe is back, so the turn a whole
+    interval later finds it not yet due and it waits for the next turn."""
     from diplomat_app.app import telemetry_poll_secs
     from diplomat_app.store import Store
 
@@ -295,6 +284,7 @@ def test_the_applet_samples_once_per_interval(ledger, monkeypatch):
     monkeypatch.setattr(quota, "week_left", probe)
     monkeypatch.setattr(usagescan, "totals", lambda: usagescan.Totals(repo=0.0, other=0.0))
     monkeypatch.setattr(telemetry, "SAMPLE_INTERVAL_SECS", 900.0)
+    monkeypatch.delenv("DIPLOMAT_TELEMETRY_SECS", raising=False)
     store = Store()
     start, turn = clock[0], telemetry_poll_secs()
     for k in range(int(86400 // turn)):
@@ -302,6 +292,39 @@ def test_the_applet_samples_once_per_interval(ledger, monkeypatch):
         store.run_telemetry_sample_async()
         assert store.wait_for_background() == []
     assert len(telemetry.load().samples) == 96
+
+
+def test_a_turn_while_the_probe_is_out_takes_no_second_sample(ledger, monkeypatch):
+    """An insisting probe outlives many turns, and until it writes, a sample is due."""
+    from diplomat_app.store import Store
+
+    back = threading.Event()
+    probes = []
+
+    def probe(*, insist=False):
+        probes.append(insist)
+        back.wait(5)
+        return 0.5
+
+    monkeypatch.setattr(quota, "week_left", probe)
+    monkeypatch.setattr(usagescan, "totals", lambda: usagescan.Totals(repo=0.0, other=0.0))
+    store = Store()
+    for _ in range(3):
+        store.run_telemetry_sample_async()
+    back.set()
+    assert store.wait_for_background() == []
+    assert (len(probes), len(telemetry.load().samples)) == (1, 1)
+
+
+def test_sampling_is_paced_by_the_ledger_not_by_the_caller(ledger):
+    """An applet that restarts every few minutes must not sample every launch — the
+    pacing is the last sample's own timestamp."""
+    assert telemetry.sample_due(), "an empty ledger should take its first sample"
+    telemetry.record_sample(0.9, 1000.0, 500.0)
+    assert "sessionLeft" not in json.loads(telemetry.read_lines()[-1])
+    telemetry._reset_cache()
+    assert not telemetry.sample_due()
+    assert telemetry.sample_due(time.time() + telemetry.SAMPLE_INTERVAL_SECS + 1)
 
 
 def _quota_headline(ledger, readings, *, now):
