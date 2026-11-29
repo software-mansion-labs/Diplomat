@@ -72,19 +72,19 @@ slot**, then the **queue** that has no bay yet.
   honoured at the top of the next poll, *before* the monitors go looking for more
   work, so a slot that just freed goes to whatever you put first rather than to
   whichever PR GitHub happened to list first.
-- **Requested work** - one row per PR of a Review-PRs sweep, one per issue of a
-  Fix-issues sweep - runs after every auto-fix and auto-review and before the
-  conflict fixes, swept reviews ahead of swept issue fixes, because what the monitors
-  find is a debt other people can see and a sweep is work you started when you had
-  the time for it. Each also carries **cancel**: you asked for it, so nothing else
-  will ever take it off the list.
-- **Ratings** - the [Pipeline's](../../../docs/pipeline.md#ratings), one row per item - wait
-  in a band of their own between the swept reviews and the swept issue fixes: a rating
-  takes minutes and decides whether a fix is owed at all. **cancel** keeps the Pipeline
-  from asking again until **Rate now**.
-- **Investigations** - [Comms'](../../../docs/comms.md), one row per Slack message asking
-  for one - wait in a band of their own after the swept issue fixes and before the
-  conflict fixes: a person is waiting on the answer. Each carries **cancel**.
+- **Requested work** - the reviews and issue fixes asked for, such as one row per PR
+  of a Review-PRs sweep or per issue of a Fix-issues sweep - runs after every auto-fix
+  and auto-review and before the conflict fixes, reviews ahead of issue fixes, because
+  what the monitors find is a debt other people can see and a sweep is work you
+  started when you had the time for it. Each also carries **cancel**: you asked for
+  it, so nothing else will ever take it off the list.
+- **Ratings** - the [Pipeline's](../../../docs/pipeline.md#ratings), one row per
+  item - wait in a band of their own between the requested reviews and the requested
+  issue fixes: a rating takes minutes and decides whether a fix is owed at all.
+  **cancel** keeps the Pipeline from asking again until **Rate now**.
+- **Investigations** - [Comms'](../../../docs/comms.md), one row per Slack message -
+  wait in a band of their own after the requested issue fixes and before the conflict
+  fixes: a person is waiting on the answer. Each carries **cancel**.
 - **Resolve-conflicts** rows run last of all, whatever order
   the monitors found them in, and no drag lifts one out of its band (that drag is
   refused rather than sprung back on the next poll). An agent working the same branch
@@ -101,7 +101,7 @@ own work indefinitely: it
 keeps polling and keeps listing what it finds (reading *queued · monitor off*), but
 nothing starts by itself — only *execute now* does. So the toggles decide who starts
 the work, not whether you get to see it, and turning both off does not stop the
-3-minute GitHub poll. **Auto-execute queue** holds every kind at once, the reviews you
+3-minute GitHub poll. **Auto-execute queue** holds every kind at once, the work
 asked for included — which is the one thing no monitor toggle speaks for. While the
 **ban list** cannot be read, every task naming an author is held, whoever asked for it
 (reading *queued · ban list unreadable*). The
@@ -122,13 +122,14 @@ respect: same label, same auto-handled counter, same retry record, and once
 running it occupies a slot like any other automatic agent, so the rest of the queue
 waits behind it.
 
-The exception is the work **you** ask for by sweeping your PRs in the Review
+The exception is the work asked for, such as the ratings and investigations above
+or the work **you** ask for by sweeping your PRs in the Review
 wizard or your issues in the Fix-issues wizard, which queues one task per PR or
 issue instead of handing them all to a single agent. Nothing on GitHub records that a PR was swept, so those asks are remembered
 (`QSettings`, beside the arrangement) and re-offered every poll until each is
 dispatched, they carry your own label rather than `Auto · `, and each row has a
 **cancel** beside *execute now* — short of a ban on the PR's author, nothing else
-will ever retire one. They wait in two
+will ever retire one. Swept ones wait in two
 bands between the monitors' finds and the conflict fixes, reviews ahead of issue
 fixes, so a fifty-draft sweep never
 holds up a review GitHub is already owed.

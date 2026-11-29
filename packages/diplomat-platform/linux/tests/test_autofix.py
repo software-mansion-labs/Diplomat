@@ -2193,10 +2193,11 @@ def test_a_conflict_fix_sorts_last_whatever_the_arrangement_says():
 
 
 def test_requested_work_waits_behind_the_monitors_and_ahead_of_a_conflict_fix():
-    """Four bands, in the order the operator would have chosen by hand: what GitHub is
-    already owed, then the review they asked for, then the issue fix they asked for,
-    then the conflict fix another agent's run may make unnecessary. Sweeping fifty
-    drafts otherwise buries every review request behind them for a day.
+    """Six bands, in the order the operator would have chosen by hand: what GitHub is
+    already owed, then the review they asked for, a rating, the issue fix they asked
+    for, an investigation, then the conflict fix another agent's run may make
+    unnecessary. Sweeping fifty drafts otherwise buries every review request behind
+    them for a day.
 
     A requested review outranks a requested issue fix: someone else's PR is waiting on
     the read, where a Fix-issues sweep is our own backlog with nothing blocked on it —
@@ -2276,11 +2277,11 @@ def test_a_rating_is_asked_for_work_keyed_and_labelled_by_its_item():
 
 def test_requested_names_every_verb_it_is_read_off():
     named = set(re.findall(r"``([a-z-]+)``", autofix.AgentJob.requested.__doc__))
-    assert named == autofix.QUEUE_REQUESTED_ACTIONS | {"review-req", "review-reply"}
+    assert named == autofix.QUEUE_REQUESTED_ACTIONS | {"review-req", "review-reply", "conflicts"}
 
 
 @pytest.mark.parametrize("doc", ["packages/diplomat-platform/linux/README.md", "docs/panel.md"])
-def test_the_queue_docs_give_each_band_a_bullet_in_band_order(doc):
+def test_the_queue_docs_bullet_the_bands_in_band_order(doc):
     bullet = {"review": "Requested work", "issues": "Requested work", "rate": "Ratings",
               "investigate": "Investigations", "conflicts": "Resolve-conflicts"}
     text = (Path(__file__).resolve().parents[4] / doc).read_text(encoding="utf-8")
@@ -2309,7 +2310,7 @@ def test_queue_reorder_can_reach_every_position():
     # Within the conflict band a drag works like any other.
     assert (ro(["conflicts:o/r#1", "conflicts:o/r#2"], "conflicts:o/r#1", "conflicts:o/r#2")
             == ["conflicts:o/r#2", "conflicts:o/r#1"])
-    # The requested-review band is a band like the other three: a drag out of it is
+    # The requested-review band is a band like the others: a drag out of it is
     # refused whichever side it is heading for.
     three = ["review-req:o/r#1", "review:o/r#2", "conflicts:o/r#3"]
     assert ro(three, "review:o/r#2", "review-req:o/r#1") == three

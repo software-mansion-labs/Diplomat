@@ -735,11 +735,11 @@ def dispatch_label(source: str, core: str, attempt: int = 1,
     """The activity/session label both interfaces produce: same core, the source
     prefix and retry suffix applied identically everywhere.
 
-    ``requested`` drops the prefix for work the operator asked for by name and the
-    queue merely chose the moment for — a review from a PR sweep. Such a job is
-    dispatched as ``SOURCE_AUTO`` in every other respect (it waits for the cap, it
-    holds a bay while it runs), but "Auto · " answers *who decided there was work
-    here*, and for this one that was the operator. Without it a requested review of
+    ``requested`` drops the prefix for work somebody asked for and the queue merely
+    chose the moment for — a review from a PR sweep. Such a job is dispatched as
+    ``SOURCE_AUTO`` in every other respect (it waits for the cap, it holds a bay while
+    it runs), but "Auto · " answers *who decided there was work
+    here*, and for this one that was whoever asked. Without it a requested review of
     #12 and the review-reply monitor's own dispatch on #12 read as the same row."""
     retry = f" · retry {attempt}" if attempt > 1 else ""
     prefix = "Auto · " if source == SOURCE_AUTO and not requested else ""
@@ -768,23 +768,23 @@ def dispatch_bumps_counter(source: str, attempt: int) -> bool:
 # poll cannot reconstruct.
 #
 # The exception is the work asked for (QUEUE_REQUESTED_ACTIONS) — reviews, issue
-# fixes, investigations and ratings, by a sweep, a Slack message or a Pipeline sync.
-# GitHub has nothing to re-offer them from — a PR does not record that someone
-# wanted it reviewed, nor an issue that someone swept it — so that ask is the
-# front-end's own list (``Store.requested_work``), and it is the front-end that offers
-# one task per item on each poll until each is dispatched.
+# fixes, investigations and ratings. GitHub has nothing to re-offer them from — a PR
+# does not record that someone wanted it reviewed, nor an issue that someone swept it
+# — so that ask is the front-end's own list (``Store.requested_work``), and it is the
+# front-end that offers one task per item on each poll until each is dispatched.
 
 
 def queue_key(audit_action: str, item: str) -> str:
     """A queued task's identity, stable across polls and applet restarts: the
-    monitor's verb plus the item key (:func:`prref.item_key`) it is about. Not the
-    ledger key (:func:`ledger_key`) - that one is scoped to a head sha, so a push during
-    the wait would read as a different task and lose the operator's place for it.
+    monitor's verb plus the item key (:func:`prref.item_key`) it is about, or an
+    investigation's Slack ts. Not the ledger key (:func:`ledger_key`) - that one is
+    scoped to a head sha, so a push during the wait would read as a different task and
+    lose the operator's place for it.
 
     The verb is part of the key because a PR can owe two different monitors at once
     (a conflict *and* an unaddressed review); they are two tasks, and the one that
     dispatches first makes the other read as in-flight rather than overwriting it. It
-    is also what keeps the two numbering spaces apart: issue #421 and PR #421 are
+    is also what keeps the numbering spaces apart: issue #421 and PR #421 are
     unrelated pieces of work, and only the verb says which one a key names."""
     return f"{audit_action}:{item}"
 
@@ -921,12 +921,12 @@ def queue_order(offered: list[str], saved: list[str]) -> list[str]:
     resolved, or its author banned — because a queue that outlived its evidence
     would hand "execute now" a task GitHub no longer owes.
 
-    Requested reviews, then requested issue fixes, then investigations, then conflict
-    fixes fall to the back whatever order they were found in (:func:`queue_band`). The
-    monitors find their work mid-cycle — the conflict reconciler runs before the
-    review-request fetch even begins — so without the bands a poll's own sequence would
-    decide, and a sweep of fifty drafts offered first would hold up every review GitHub
-    is waiting on."""
+    Requested reviews, then ratings, then requested issue fixes, then investigations,
+    then conflict fixes fall to the back whatever order they were found in
+    (:func:`queue_band`). The monitors find their work mid-cycle — the conflict
+    reconciler runs before the review-request fetch even begins — so without the bands
+    a poll's own sequence would decide, and a sweep of fifty drafts offered first would
+    hold up every review GitHub is waiting on."""
     live = set(offered)
     out: list[str] = []
     seen: set[str] = set()
@@ -1017,20 +1017,20 @@ class AgentJob:
 
     @property
     def requested(self) -> bool:
-        """Whether this exact unit of work was asked for, as opposed to a monitor
-        having found it. Read off the verb, which already distinguishes them: the
-        monitors dispatch under ``review-req`` and ``review-reply``, while a plain
-        ``review`` or ``issues``, an ``investigate`` or a ``rate`` is an ask — a click,
-        one item of the sweep a click queued, a Slack message's or a Pipeline sync's.
-        It decides the label (:func:`dispatch_label`) and, in the
-        front-end, which queued rows can be cancelled."""
+        """Whether this exact unit of work is an ask, as opposed to a find the monitors
+        re-derive every poll. Read off the verb, which already distinguishes them: the
+        monitors dispatch under ``review-req``, ``review-reply`` and ``conflicts``,
+        while a plain ``review`` or ``issues``, an ``investigate`` or a ``rate`` is an
+        ask — a wizard click, or one of ``Store.requested_work``. It decides the label
+        (:func:`dispatch_label`) and, in the front-end, which queued rows can be
+        cancelled."""
         return self.audit_action in QUEUE_REQUESTED_ACTIONS
 
 
 @dataclass(frozen=True)
 class RequestedWork:
-    """One PR to review, issue to fix or investigation to run that a sweep or a Slack
-    message asked for, or a Pipeline sync's ask, waiting for a free slot.
+    """One PR to review, issue to fix, investigation to run or item to rate that was
+    asked for, waiting for a free slot.
 
     A sweep is expanded into one of these per item it covers instead of one agent told
     to work through all fifty, so each gets a bay of the task cap to itself and the
@@ -1047,8 +1047,9 @@ class RequestedWork:
     Twin of Store.RequestedWork on macOS.
     """
 
-    #: The PR number, the issue number, or an investigation's Slack ts — three numbering
-    #: spaces, told apart by the verb in :attr:`key` and nowhere else. 0 for a Linear issue's fix or rating.
+    #: The PR number, the issue number, or an investigation's Slack ts — three
+    #: numbering spaces, told apart by the verb in :attr:`key` and nowhere else. 0 for
+    #: a Linear issue's fix or rating.
     number: int
     url: str
     #: Whose PR / issue — the pipeline's ban dimension. Empty where the sweep names

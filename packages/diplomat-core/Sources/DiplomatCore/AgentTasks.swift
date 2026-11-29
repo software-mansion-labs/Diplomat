@@ -94,11 +94,10 @@ public enum AgentTaskStatus: Int, Comparable, CaseIterable {
 /// thing a poll cannot reconstruct.
 ///
 /// The exception is the work asked for (`requestedActions`) — reviews, issue fixes,
-/// investigations and ratings, by a sweep, a Slack message or a Pipeline sync.
-/// GitHub has nothing to re-offer them from — a PR does not record that someone
-/// wanted it reviewed, nor an issue that someone swept it — so that ask is the
-/// front-end's own list, and it is the front-end that offers one task per item on
-/// each poll until each is dispatched.
+/// investigations and ratings. GitHub has nothing to re-offer them from — a PR does
+/// not record that someone wanted it reviewed, nor an issue that someone swept it — so
+/// that ask is the front-end's own list, and it is the front-end that offers one task
+/// per item on each poll until each is dispatched.
 public enum AgentTaskQueue {
     /// A queued task's identity, stable across polls and applet restarts: the
     /// monitor's verb plus the item it is about. Not the ledger key - that one is
@@ -108,7 +107,7 @@ public enum AgentTaskQueue {
     /// The verb is part of the key because a PR can owe two different monitors at
     /// once (a conflict *and* an unaddressed review); they are two tasks, and the
     /// one that dispatches first makes the other read as in-flight rather than
-    /// overwriting it. It is also what keeps the two numbering spaces apart: issue
+    /// overwriting it. It is also what keeps the numbering spaces apart: issue
     /// #421 and PR #421 are unrelated pieces of work, and only the verb says which
     /// one a key names.
     ///

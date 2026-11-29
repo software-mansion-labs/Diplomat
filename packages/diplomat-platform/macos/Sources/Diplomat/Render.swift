@@ -967,12 +967,12 @@ enum Render {
                           label: "Review-req · #512 (@octocat) −verdict (auto-approvals off)",
                           counter: .reviewRequests),
             // One PR of a sweep the operator asked for: no "Auto · " on its label, and
-            // the one kind of row that can be cancelled.
+            // cancellable, as every ask is.
             queuedFixture(number: 503, kind: "review",
                           auditAction: AgentTaskQueue.reviewAction,
                           label: "Review · #503 · deep", counter: nil),
-            // …and one issue of a Fix-issues sweep, which shares that band and is
-            // cancellable for the same reason.
+            // …and one issue of a Fix-issues sweep, banded behind it and cancellable
+            // for the same reason.
             queuedFixture(number: 421, kind: "issues",
                           auditAction: AgentTaskQueue.issuesAction,
                           label: "Issues · #421 · deep", counter: nil),

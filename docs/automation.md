@@ -339,14 +339,15 @@ the fix's own prompt re-reads the issue when its turn comes and stops if somebod
 closed it since.) The key order is remembered, so your
 arrangement survives the rebuild and a restart.
 
-The one exception is the work **you** ask for by sweeping - a review per PR, or a
-fix per issue (see [Review PRs](actions.md#review-prs) and [Fix
+The one exception is the work asked for, such as a [rating](pipeline.md#ratings),
+an [investigation](comms.md) or the work **you** ask for by sweeping - a review per
+PR, or a fix per issue (see [Review PRs](actions.md#review-prs) and [Fix
 issues](actions.md#fix-issues)): nothing on GitHub records that a PR or an issue was
 swept, so those are remembered instead of re-derived, offered on every poll until
 each is dispatched, wear your own label rather than `Auto · `, and carry a
 **cancel** button beside *execute now* because otherwise only a ban on the author
-would retire one while the PR is open - and nothing at all would retire a fix. They
-wait in two bands of their own, swept reviews ahead of swept issue fixes - both
+would retire one while the PR is open - and nothing at all would retire a fix. Swept
+ones wait in two bands of their own, swept reviews ahead of swept issue fixes - both
 behind everything GitHub is already owed (a review requested of you, a thread
 waiting on your reply), both ahead of the conflict fixes - so sweeping fifty drafts
 does not bury a review request behind them for a day, and sweeping fifty issues does

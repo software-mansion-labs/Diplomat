@@ -553,11 +553,11 @@ def _queue_fixture(store: Store) -> None:
         task(512, "review", "review-req",
              "Review-req · #512 (@octocat) −verdict (auto-approvals off)",
              "review_requests"),
-        # One PR of a sweep the operator asked for: no "Auto · " on its label, and the
-        # one kind of row that can be cancelled.
+        # One PR of a sweep the operator asked for: no "Auto · " on its label, and
+        # cancellable, as every ask is.
         task(503, "review", autofix.QUEUE_REVIEW_ACTION, "Review · #503 · deep", None),
-        # …and one issue of a Fix-issues sweep, which shares that band and is
-        # cancellable for the same reason.
+        # …and one issue of a Fix-issues sweep, banded behind it and cancellable for
+        # the same reason.
         task(421, "issues", autofix.QUEUE_ISSUES_ACTION, "Issues · #421 · deep", None),
         task(508, "conflicts", "conflicts", "Resolve · #508", "conflicts", attempt=2),
         starting,

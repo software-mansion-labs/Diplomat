@@ -6,8 +6,8 @@ reviews in one session on a repo with fifty drafts. That puts them through the
 machinery the monitors' own work already goes through: the task cap starts them a bay
 at a time, the panel draws and reorders them, "execute now" jumps one ahead.
 
-What is theirs alone is that they are the only queued tasks the applet has to
-REMEMBER. Every other row is re-derived from GitHub each poll, and neither a PR nor an
+What is theirs, as every ask's, is that the applet has to REMEMBER them. A
+monitor's row is re-derived from GitHub each poll, and neither a PR nor an
 issue records anything about somebody having swept it — so the ask is stored,
 re-offered until it is dispatched, and dropped when something answers for it. That
 cycle is most of what is tested here.
