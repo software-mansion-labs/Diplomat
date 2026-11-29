@@ -7,6 +7,7 @@ import dataclasses
 import inspect
 import math
 import re
+import statistics
 import time
 from pathlib import Path
 
@@ -1287,6 +1288,35 @@ def test_task_cost_bound_is_a_prediction_interval_not_one_on_the_mean():
     assert bound > 2.0 + z
     assert autofix.task_cost_bound(2.0, 1.0, 10_000, z=z, min_sample=2) > 2.0 + z
     assert autofix.task_cost_bound(2.0, float("nan"), 9, z=z, min_sample=2) is None
+
+
+def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
+    """The share of tasks over the bound is not 100% minus the confidence: the docs
+    and both gate comments say which way it misses, and that holds on a lognormal
+    shaped like the render fixtures' task costs (σ 0.55)."""
+    n = 1000
+    costs = [math.exp(0.55 * statistics.NormalDist().inv_cdf((i + 0.5) / n))
+             for i in range(n)]
+    mean, sd = statistics.mean(costs), statistics.stdev(costs)
+
+    def overrun_pct(level: int) -> float:
+        bound = autofix.task_cost_bound(mean, sd, n, z=autofix.budget_z(level),
+                                        min_sample=2)
+        return 100 * sum(c > bound for c in costs) / n
+
+    root = Path(__file__).resolve().parents[4]
+    for path in (root / "docs" / "automation.md",
+                 root / "packages" / "diplomat-core" / "Sources" / "DiplomatCore"
+                 / "Autofix.swift",
+                 Path(autofix.__file__)):
+        text = re.sub(r"\s*\n[ \t]*(?://|#)?[ \t]*", " ", path.read_text(encoding="utf-8"))
+        claims = re.findall(r"(more|fewer) than (\d+)% (?:of tasks )?overrun the (\d+)% ",
+                            text)
+        assert claims == [("more", "1", "99"), ("fewer", "20", "80")], path.name
+        for word, share, level in claims:
+            measured = overrun_pct(int(level))
+            assert (measured > int(share)) if word == "more" else (measured < int(share)), (
+                path.name, level, measured)
 
 
 _FIRST = "first"
