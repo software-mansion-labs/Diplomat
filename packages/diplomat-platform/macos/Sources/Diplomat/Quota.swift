@@ -232,7 +232,8 @@ enum Quota {
     }
 
     /// The unspent fraction of the 7-day window, or nil when unavailable (probe
-    /// disabled, no credentials, or offline past the keep window). Never throws.
+    /// disabled, no credentials, or offline past the keep window, or past the TTL for a
+    /// caller that insists). Never throws.
     ///
     /// `insist` keeps trying (`insistAttempts`) rather than settling for one refused
     /// attempt, so the call blocks for up to two and a half minutes. It is for a caller

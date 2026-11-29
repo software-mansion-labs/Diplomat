@@ -196,7 +196,8 @@ def _fresh(now: float) -> bool:
 
 def week_left(*, insist: bool = False) -> float | None:
     """The unspent fraction of the 7-day window, or None when unavailable (probe
-    disabled, no credentials, or offline past the keep window). Never raises.
+    disabled, no credentials, or offline past the keep window, or past the TTL for a
+    caller that insists). Never raises.
 
     ``insist`` keeps trying (:data:`_INSIST_ATTEMPTS`) rather than settling for one
     refused attempt, so the call blocks for up to two and a half minutes. It is for a
