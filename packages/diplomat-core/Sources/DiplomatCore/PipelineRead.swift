@@ -29,7 +29,7 @@ struct PipelineEntry {
     var links: [String] = []
     /// A Linear issue's attachments run past the read's page.
     var linksPast = false
-    /// An issue's: the operator opened it or is assigned it (on Linear, the login's user).
+    /// The operator opened it or is assigned it (on Linear, the login's user).
     var mine = false
     /// The operator's issue says it is a part Diplomat split off.
     var isPart = false
@@ -218,6 +218,7 @@ enum PipelineRead {
                                    writable: false, stage: merged ? .merged : .closed, lane: .done,
                                    updatedAt: date(n["updatedAt"])),
                 labels: labels, body: "", root: root, number: number)
+            e.mine = !root.me.isEmpty && login(n).lowercased() == root.me.lowercased()
             e.links = nodes(n, "closingIssuesReferences").compactMap { $0["url"] as? String }
             e.headRef = n["headRefName"] as? String ?? ""
             e.baseRef = n["baseRefName"] as? String ?? ""
@@ -329,6 +330,7 @@ enum PipelineRead {
                                writable: unwritable == nil, stage: .unrated, lane: .unrated,
                                headSha: head, updatedAt: date(n["updatedAt"])),
             labels: labels, body: n["body"] as? String ?? "", root: root, number: number)
+        e.mine = !me.isEmpty && ([author] + assignees).contains { $0.lowercased() == me }
         let closing = nodes(n, "closingIssuesReferences")
         e.links = closing.compactMap { $0["url"] as? String }
         e.closes = closing.compactMap { $0["state"] as? String == "OPEN" ? $0["url"] as? String : nil }

@@ -250,6 +250,7 @@ final class PipelineSync {
             let taken = takenOver(entries[i]) && open(entries[i])
             entries[i].item.takenOver = taken ? true : nil
             entries[i].item.takeoverRefused = taken ? nil : takeoverRefusal(entries[i])
+            entries[i].item.mine = entries[i].mine ? true : nil
         }
 
         for n in notices where !state.notices.contains(n) { log("", .error, n) }
