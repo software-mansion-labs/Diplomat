@@ -8,11 +8,11 @@ live in Swift (DiplomatCore/Issues.swift) and are reached by shelling out to the
 the Swift struct's inputs and derived toggles. The terminal spawner is shared with
 :mod:`diplomat_runtime.review` (``review.spawn`` / ``review.resolved``).
 
-**Every prompt this builds works ONE issue** — ``specific_issue`` names it. A scope
-is never handed to an agent as a scope: the front-end enumerates it against the
-repo's open issues (``Filters.swept_issues``) and queues one run per issue, each
-built from :meth:`IssueConfig.for_issue`. So the axes below are read by different
-readers:
+**Every prompt this builds works ONE issue** — ``specific_issue`` or ``linear`` names
+it. A scope is never handed to an agent as a scope: the front-end enumerates it
+against the repo's open issues (``Filters.swept_issues``) and queues one run per
+issue, each built from :meth:`IssueConfig.for_issue`. So the axes below are read by
+different readers:
 
 * ``target`` / ``username`` / ``unassigned_only`` — WHICH issues the sweep picks up
   (all / mine / one user's / the community's / the org's / one specific issue,
