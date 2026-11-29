@@ -1878,9 +1878,9 @@ class Store(QObject):
     def _queued_root_gone(self, key: str) -> bool:
         """:meth:`_root_gone` for the task queued as ``key``: its item's repo, or for an
         investigation the repo it was asked in."""
-        split = split_item_key(key.partition(":")[2])
-        if split is not None:
-            return self._root_gone(split[0])
+        root = autofix.queued_root(key)
+        if root is not None:
+            return self._root_gone(root)
         ask = next((w for w in self.requested_work if w.key == key), None)
         return ask is not None and bool(ask.repo) and self._root_gone(ask.repo)
 
@@ -3379,11 +3379,11 @@ class Store(QObject):
         lab = {r.key for r in roots if r.is_gitlab}
 
         def outside(entry: autofix.QueuedTask) -> bool:
-            action, _, item = entry.id.partition(":")
-            split = split_item_key(item)
-            if split is None:
+            root = autofix.queued_root(entry.id)
+            if root is None:
                 return self._queued_root_gone(entry.id)
-            key = split[0].lower()
+            key = root.lower()
+            action = entry.id.partition(":")[0]
             return key not in polled or (
                 action == REVIEW_REQ_ACTION and f"Review requests:{key}" in self._roots_unread)
 

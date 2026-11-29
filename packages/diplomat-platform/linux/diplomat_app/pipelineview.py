@@ -89,7 +89,8 @@ DETAIL_W = 290
 
 
 def _plain(text: str) -> QLabel:
-    """Never markup: titles, names and holds come from GitHub, Linear and the rater."""
+    """Never markup: titles, names and holds come from GitHub, GitLab, Linear and the
+    rater."""
     label = QLabel(text)
     label.setTextFormat(Qt.TextFormat.PlainText)
     return label
