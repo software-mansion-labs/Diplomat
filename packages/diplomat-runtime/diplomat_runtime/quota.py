@@ -190,7 +190,6 @@ def _attempt(now: float) -> bool:
 
 
 def _fresh(now: float) -> bool:
-    """Whether the cache holds a reading under :data:`_TTL_SECS` old."""
     return _cache["week"] is not None and now - _cache["good"] < _TTL_SECS
 
 

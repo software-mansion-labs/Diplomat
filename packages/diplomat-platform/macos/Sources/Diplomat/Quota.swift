@@ -226,7 +226,7 @@ enum Quota {
         return false
     }
 
-    /// Whether the cache holds a reading under `ttlSecs` old. Called with `lock` held.
+    /// Called with `lock` held.
     private static func fresh(_ now: TimeInterval) -> Bool {
         cache.week != nil && now - cache.good < ttlSecs
     }
