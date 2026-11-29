@@ -76,8 +76,8 @@ slot**, then the **queue** that has no bay yet.
   of a Review-PRs sweep or per issue of a Fix-issues sweep - runs after every auto-fix
   and auto-review and before the conflict fixes, reviews ahead of issue fixes, because
   what the monitors find is a debt other people can see and a sweep is work you
-  started when you had the time for it. Each also carries **cancel**: you asked for
-  it, so nothing else will ever take it off the list.
+  started when you had the time for it. Each also carries **cancel**: nothing GitHub
+  does takes one off the list while its PR is open, and nothing does at all for a fix.
 - **Ratings** - the [Pipeline's](../../../docs/pipeline.md#ratings), one row per
   item - wait in a band of their own between the requested reviews and the requested
   issue fixes: a rating takes minutes and decides whether a fix is owed at all. One
