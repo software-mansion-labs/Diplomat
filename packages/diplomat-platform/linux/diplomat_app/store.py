@@ -1418,7 +1418,7 @@ class Store(QObject):
 
     @property
     def pipeline_fix(self) -> bool:
-        """Queue a fix PR for each low/low issue."""
+        """Queue a fix PR for each issue within its root's limit."""
         return self._settings.value("pipelineFix", False, bool)
 
     @pipeline_fix.setter
@@ -1432,7 +1432,8 @@ class Store(QObject):
 
     @property
     def pipeline_fast_track(self) -> bool:
-        """Label my low/low PRs fast-track and queue their reviews until clean."""
+        """Label my PRs within their root's limit fast-track and queue their reviews until
+        clean."""
         return self._settings.value("pipelineFastTrack", False, bool)
 
     @pipeline_fast_track.setter
@@ -1456,12 +1457,28 @@ class Store(QObject):
 
     @property
     def pipeline_fracture(self) -> bool:
-        """Split writable medium/high-complexity issues into low-complexity children."""
+        """Split writable issues more complex than their root's limit into low-complexity
+        children."""
         return self._settings.value("pipelineFracture", False, bool)
 
     @pipeline_fracture.setter
     def pipeline_fracture(self, value: bool) -> None:
         self._settings.setValue("pipelineFracture", bool(value))
+        self._write_pipeline_control()
+
+    @property
+    def pipeline_limits(self) -> dict:
+        """Each GitHub root's fast-track limit by its ``owner/repo`` lowercased, a root
+        missing from it at low/low (:func:`pipeline.read_limits`)."""
+        return pipeline.read_limits(str(self._settings.value("pipelineLimits", "", str) or ""))
+
+    def set_pipeline_limit(self, slug: str, limit: dict) -> None:
+        """Twin of ``Store.pipelineLimits``' ``didSet``."""
+        old = self.pipeline_limits
+        key, new = slug.lower(), pipeline.limit(limit)
+        if pipeline.lowered(pipeline.limit(old.get(key)), new):
+            self._pipeline_cut()
+        self._settings.setValue("pipelineLimits", json.dumps({**old, key: new}, sort_keys=True))
         self._write_pipeline_control()
 
     def _pipeline_cut(self, *, master: bool = False) -> None:
@@ -1472,14 +1489,15 @@ class Store(QObject):
                 self._pipeline_stale = {w.key for w in self.requested_work if w.pipeline}
 
     def pipeline_control(self) -> dict:
-        """``control.json``'s switches and revokes as they stand (:func:`pipeline.write_control`)."""
+        """``control.json``'s switches, limits and revokes as they stand
+        (:func:`pipeline.write_control`)."""
         return {"enabled": self.pipeline_enabled, "rate": self.pipeline_rate,
                 "mirrorGitHub": self.pipeline_mirror_github,
                 "mirrorLinear": self.pipeline_mirror_linear,
                 "mirrorScope": self.pipeline_mirror_scope,
                 "fix": self.pipeline_fix, "fastTrack": self.pipeline_fast_track,
                 "merge": self.pipeline_merge, "fracture": self.pipeline_fracture,
-                "revoke": sorted(self.pipeline_forced("revoke"))}
+                "limits": self.pipeline_limits, "revoke": sorted(self.pipeline_forced("revoke"))}
 
     def _write_pipeline_control(self) -> None:
         """Headless only into a ``DIPLOMAT_PIPELINE_DIR``, so a render never steers the
@@ -2314,7 +2332,8 @@ class Store(QObject):
                     self._spawn_tracked(job.prompt, job.pr_url, job.pr_number,
                                         source, job.ledger_key,
                                         label=row_label, kind=job.kind,
-                                        checkout=job.checkout)
+                                        checkout=job.checkout,
+                                        pipeline=job.counter == PIPELINE_COUNTER)
                 except review.SpawnError as exc:
                     activity.log(source, "spawn-failed",
                                  f"{job.label} failed to spawn: {exc}")
@@ -2464,7 +2483,8 @@ class Store(QObject):
 
     def _spawn_tracked(self, prompt: str, url: str | None, number: int | None,
                        source: str, ledger_key: str = "", label: str = "",
-                       kind: str = "", checkout: str | None = None) -> None:
+                       kind: str = "", checkout: str | None = None,
+                       pipeline: bool = False) -> None:
         """Register a run, then spawn its agent into it. Raises
         :class:`review.SpawnError` when the run can't be booked or no terminal
         launched; the run is forgotten unless the book refuses that write too.
@@ -2514,7 +2534,7 @@ class Store(QObject):
                 agentstate.RunRecord(
                     run_id=agentregistry.new_run_id(now), dispatched_at=now,
                     pr_number=number, pr_url=url or "", kind=kind, label=label,
-                    source=source, ledger_key=ledger_key),
+                    source=source, ledger_key=ledger_key, pipeline=pipeline),
                 prompt)
         except OSError as exc:
             raise review.SpawnError(
@@ -2634,7 +2654,7 @@ class Store(QObject):
                     run_id=agentregistry.new_run_id(now), dispatched_at=now,
                     pr_number=job.pr_number, pr_url=job.pr_url or "", kind=job.kind,
                     label=row_label, source=source, ledger_key=job.ledger_key,
-                    network=task),
+                    network=task, pipeline=job.counter == PIPELINE_COUNTER),
                 job.prompt)
         except OSError:
             # An offer nothing here tracks is work nobody waits for.
@@ -3015,7 +3035,8 @@ class Store(QObject):
         pressing SPAWN twice, or sweeping a scope that overlaps an earlier one,
         idempotent rather than a way to double up. Any other ask takes the place of a
         Pipeline ask nothing has started, which the Pipeline's switches would withdraw or
-        pause."""
+        pause. Unless the network carries that ask, whose run stays the Pipeline's, the
+        Pipeline's next ask for that item is a first attempt (:func:`pipeline.preempted`)."""
         def fresh_of(candidates: list[autofix.RequestedWork]) -> list[autofix.RequestedWork]:
             held = {r.key: r.pipeline for r in self.requested_work}
             starting = {e.id for e in self.starting_tasks}
@@ -3039,6 +3060,10 @@ class Store(QObject):
                 if not self._pipeline_judged:
                     self._pipeline_stale |= {a.key for a in fresh if a.pipeline}
                 taken = {a.key for a in fresh}
+                replaced = [r for r in self.requested_work if r.key in taken and not r.offered]
+                if replaced:
+                    self._save_attempts(PIPELINE_ATTEMPTS, pipeline.preempted(
+                        self._load_attempts(PIPELINE_ATTEMPTS), replaced))
                 self.requested_work = [r for r in self.requested_work
                                        if r.key not in taken] + fresh
                 # Under the lock too: queued_tasks is read-modify-written, so a press
@@ -5252,9 +5277,11 @@ class Store(QObject):
         teams, _ = pipeline.parse_linear_teams(self.pipeline_linear_teams_raw)
         with self._pipeline_lock:
             force = {kind: sorted(ids) for kind, ids in self._pipeline_force.items()}
+        limits = self.pipeline_limits
         return {
             "roots": [{"owner": r.owner, "repo": r.repo, "path": r.path,
-                       "me": self.known_me(r)}
+                       "me": self.known_me(r),
+                       "limit": pipeline.limit(limits.get(r.slug.lower()))}
                       for r in review.repo_roots() if not r.is_gitlab],
             "linearTeams": teams,
             "rate": self.pipeline_rate,
