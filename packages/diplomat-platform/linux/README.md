@@ -63,8 +63,8 @@ slot**, then the **queue** that has no bay yet.
   finding work and queueing it either way. It stays on screen while it is off even
   with the list empty — otherwise the state that empties the list would be the one you
   cannot leave.
-- **Queued** rows are auto-fixes, auto-reviews and the reviews and issue fixes you
-  asked for that nothing
+- **Queued** rows are auto-fixes, auto-reviews and the reviews, issue fixes, ratings
+  and investigations asked for that nothing
   has started yet. Each
   carries **execute now** — start it immediately, past whatever is holding it but an
   unreadable ban list, on a row naming an author — and a
@@ -78,6 +78,13 @@ slot**, then the **queue** that has no bay yet.
   find is a debt other people can see and a sweep is work you started when you had
   the time for it. Each also carries **cancel**: you asked for it, so nothing else
   will ever take it off the list.
+- **Ratings** - the [Pipeline's](../../../docs/pipeline.md#ratings), one row per item - wait
+  in a band of their own between the swept reviews and the swept issue fixes: a rating
+  takes minutes and decides whether a fix is owed at all. **cancel** keeps the Pipeline
+  from asking again until **Rate now**.
+- **Investigations** - [Comms'](../../../docs/comms.md), one row per Slack message asking
+  for one - wait in a band of their own after the swept issue fixes and before the
+  conflict fixes: a person is waiting on the answer. Each carries **cancel**.
 - **Resolve-conflicts** rows run last of all, whatever order
   the monitors found them in, and no drag lifts one out of its band (that drag is
   refused rather than sprung back on the next poll). An agent working the same branch

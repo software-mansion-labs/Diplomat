@@ -767,9 +767,9 @@ def dispatch_bumps_counter(source: str, attempt: int) -> bool:
 # the operator's arrangement of it is remembered, because that is the one thing a
 # poll cannot reconstruct.
 #
-# The exception is the work the operator asks for by sweeping a scope
-# (QUEUE_REQUESTED_ACTIONS) — a Review-PRs sweep's reviews, a Fix-issues sweep's
-# fixes. GitHub has nothing to re-offer them from — a PR does not record that someone
+# The exception is the work asked for (QUEUE_REQUESTED_ACTIONS) — reviews, issue
+# fixes, investigations and ratings, by a sweep, a Slack message or a Pipeline sync.
+# GitHub has nothing to re-offer them from — a PR does not record that someone
 # wanted it reviewed, nor an issue that someone swept it — so that ask is the
 # front-end's own list (``Store.requested_work``), and it is the front-end that offers
 # one task per item on each poll until each is dispatched.
@@ -1017,19 +1017,20 @@ class AgentJob:
 
     @property
     def requested(self) -> bool:
-        """Whether the operator asked for this exact unit of work, as opposed to a
-        monitor having found it. Read off the verb, which already distinguishes them:
-        the monitors dispatch under ``review-req`` and ``review-reply``, while a plain
-        ``review`` or ``issues`` is a wizard spawn — a click, or one item of the sweep
-        a click queued. It decides the label (:func:`dispatch_label`) and, in the
+        """Whether this exact unit of work was asked for, as opposed to a monitor
+        having found it. Read off the verb, which already distinguishes them: the
+        monitors dispatch under ``review-req`` and ``review-reply``, while a plain
+        ``review`` or ``issues``, an ``investigate`` or a ``rate`` is an ask — a click,
+        one item of the sweep a click queued, a Slack message's or a Pipeline sync's.
+        It decides the label (:func:`dispatch_label`) and, in the
         front-end, which queued rows can be cancelled."""
         return self.audit_action in QUEUE_REQUESTED_ACTIONS
 
 
 @dataclass(frozen=True)
 class RequestedWork:
-    """One PR a Review-PRs sweep asked to have reviewed, or one issue a Fix-issues
-    sweep asked to have fixed, waiting for a free slot.
+    """One PR to review, issue to fix or investigation to run that a sweep or a Slack
+    message asked for, or a Pipeline sync's ask, waiting for a free slot.
 
     A sweep is expanded into one of these per item it covers instead of one agent told
     to work through all fifty, so each gets a bay of the task cap to itself and the
@@ -1046,8 +1047,8 @@ class RequestedWork:
     Twin of Store.RequestedWork on macOS.
     """
 
-    #: The PR number, or the issue number — two numbering spaces, told apart by the
-    #: verb in :attr:`key` and nowhere else. 0 for a Linear issue's fix or rating.
+    #: The PR number, the issue number, or an investigation's Slack ts — three numbering
+    #: spaces, told apart by the verb in :attr:`key` and nowhere else. 0 for a Linear issue's fix or rating.
     number: int
     url: str
     #: Whose PR / issue — the pipeline's ban dimension. Empty where the sweep names

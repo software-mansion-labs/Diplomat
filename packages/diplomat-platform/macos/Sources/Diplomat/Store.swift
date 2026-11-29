@@ -1124,12 +1124,12 @@ final class Store: ObservableObject {
     /// be a staler answer to a question already being re-asked, and would hand
     /// "execute now" a prompt assembled against a PR that has since moved on. What
     /// IS persisted is `queuedTaskOrder` — the operator's arrangement — and
-    /// `requestedWork`, the sweeps the operator asked for, both being things a
+    /// `requestedWork`, the work asked for, both being things a
     /// poll cannot reconstruct.
     @Published var queuedTasks: [QueuedAgentTask] = []
 
-    /// The work the operator has asked for by sweeping a scope and nothing has
-    /// started yet, in the order their sweeps asked for it.
+    /// The work a sweep, a Slack message or a Pipeline sync has asked for and nothing
+    /// has started yet, in the order it was asked for.
     ///
     /// Persisted, alone among the things the queue is built from, because it is the
     /// only one GitHub cannot answer for: a poll can always re-derive that a PR
@@ -4613,11 +4613,12 @@ final class Store: ObservableObject {
             init(audit cfg: AuditConfig) { readOnly = !cfg.openPRs }
         }
 
-        /// Whether the operator asked for this exact unit of work, as opposed to a
-        /// monitor having found it. Read off the verb, which already distinguishes
-        /// them: the monitors dispatch under `review-req` and `review-reply`, while a
-        /// plain `review` or `issues` is a wizard spawn — a click, or one item of the
-        /// sweep a click queued. It decides the label (`AgentDispatchGate.label`) and,
+        /// Whether this exact unit of work was asked for, as opposed to a monitor
+        /// having found it. Read off the verb, which already distinguishes them: the
+        /// monitors dispatch under `review-req` and `review-reply`, while a plain
+        /// `review` or `issues`, an `investigate` or a `rate` is an ask — a click, one
+        /// item of the sweep a click queued, a Slack message's or a Pipeline sync's. It
+        /// decides the label (`AgentDispatchGate.label`) and,
         /// in the panel, which queued rows can be cancelled.
         var requested: Bool { AgentTaskQueue.requestedActions.contains(auditAction) }
 

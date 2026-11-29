@@ -477,7 +477,7 @@ class Store(QObject):
         # be a staler answer to a question already being re-asked, and would hand
         # "execute now" a prompt assembled against a PR that has since moved on. What
         # IS persisted is `queued_task_order` — the operator's arrangement — and
-        # `requested_work`, the sweeps the operator asked for, both being things a
+        # `requested_work`, the work asked for, both being things a
         # poll cannot reconstruct. Always REPLACED, never mutated in place: the poll
         # worker writes it while the GUI thread reads it to draw the rows.
         self.queued_tasks: list[autofix.QueuedTask] = []
@@ -1083,8 +1083,8 @@ class Store(QObject):
 
     @property
     def requested_work(self) -> list[autofix.RequestedWork]:
-        """The work the operator has asked for by sweeping a scope and nothing has
-        started yet, in the order their sweeps asked for it.
+        """The work a sweep, a Slack message or a Pipeline sync has asked for and nothing
+        has started yet, in the order it was asked for.
 
         Persisted, alone among the things the queue is built from, because it is the
         only one GitHub cannot answer for: a poll can always re-derive that a PR

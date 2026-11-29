@@ -100,8 +100,8 @@ bays.
   finding work and queueing it either way. It stays on screen while it is off even
   with the list empty - otherwise the state that empties the list would be the one
   you cannot leave.
-- **Queued** rows are auto-fixes, auto-reviews and the work you asked for by
-  sweeping that nothing has started yet. Each
+- **Queued** rows are auto-fixes, auto-reviews and the work asked for - by a sweep,
+  in Slack or by the Pipeline - that nothing has started yet. Each
   carries **execute now** - start it immediately, past whatever is holding it but an
   unreadable ban list, on a row naming an author -
   and a drag grip: drop a row on another in its band to set the order the queue runs
@@ -123,6 +123,9 @@ bays.
   decides whether a fix is owed at all. One runs headless, with no window to focus, its row
   reading *running* until it returns. **cancel** keeps the Pipeline from asking again until
   **Rate now**.
+- **Investigations** - [Comms'](comms.md), one row per Slack message asking for one - wait in a
+  band of their own after the swept issue fixes and before the conflict fixes: a person is
+  waiting on the answer. Each carries **cancel**.
 - **Resolve-conflicts** rows run last of all, whatever
   order the monitors found them in, and no drag lifts one out of its band (a drag
   between bands is refused rather than sprung back on the next poll). An agent

@@ -93,8 +93,8 @@ public enum AgentTaskStatus: Int, Comparable, CaseIterable {
 /// Only the operator's arrangement of it is remembered, because that is the one
 /// thing a poll cannot reconstruct.
 ///
-/// The exception is the work the operator asks for by sweeping a scope
-/// (`requestedActions`) — a Review-PRs sweep's reviews, a Fix-issues sweep's fixes.
+/// The exception is the work asked for (`requestedActions`) — reviews, issue fixes,
+/// investigations and ratings, by a sweep, a Slack message or a Pipeline sync.
 /// GitHub has nothing to re-offer them from — a PR does not record that someone
 /// wanted it reviewed, nor an issue that someone swept it — so that ask is the
 /// front-end's own list, and it is the front-end that offers one task per item on

@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -2270,6 +2272,21 @@ def test_a_rating_is_asked_for_work_keyed_and_labelled_by_its_item():
         None, "rate:linear:ENG-12", "Rating · ENG-12")
     assert autofix.AgentJob(kind="rate", audit_action="rate", label=pr.label,
                             prompt="").requested
+
+
+def test_requested_names_every_verb_it_is_read_off():
+    named = set(re.findall(r"``([a-z-]+)``", autofix.AgentJob.requested.__doc__))
+    assert named == autofix.QUEUE_REQUESTED_ACTIONS | {"review-req", "review-reply"}
+
+
+@pytest.mark.parametrize("doc", ["packages/diplomat-platform/linux/README.md", "docs/panel.md"])
+def test_the_queue_docs_give_each_band_a_bullet_in_band_order(doc):
+    bullet = {"review": "Requested work", "issues": "Requested work", "rate": "Ratings",
+              "investigate": "Investigations", "conflicts": "Resolve-conflicts"}
+    text = (Path(__file__).resolve().parents[4] / doc).read_text(encoding="utf-8")
+    heads = [h for h in re.findall(r"^- \*\*([^*]+)\*\*", text, re.M) if h in bullet.values()]
+    expected = dict.fromkeys(bullet[v] for b in autofix.QUEUE_LAST_BANDS for v in sorted(b))
+    assert heads == list(expected)
 
 
 def test_queue_reorder_can_reach_every_position():
