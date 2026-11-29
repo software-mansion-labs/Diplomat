@@ -225,6 +225,11 @@ enum PipelineTest {
         check("Fast-track limits: a Complexity slider per root, in their order, each writing its root's by its key",
               written == ["o/r", "gitlab.com/g/third", "g/third"]
                   && store.pipelineLimits == ["g/third": PipelineRating(risk: .low, complexity: .medium)])
+        check("…each titled by its slug, a GitLab one sharing a GitHub one's by its host too",
+              SettingsView.pipelineLimitRows([PRRef.LocalRepo(owner: "o", repo: "r", path: ""),
+                                              PRRef.LocalRepo(owner: "o", repo: "r", path: "",
+                                                              host: "gitlab.example.com")]).map(\.title)
+                  == ["o/r", "gitlab.example.com/o/r"])
         store.pipelineLimits = [:]
         store.pinRoots(rootsShown)
         settingsWindow.close()
@@ -2034,6 +2039,18 @@ enum PipelineTest {
                   && rateFeed().last == "auto Rating · r#90010 rated: low risk, low complexity"
                   && rateAnswer(issue, "500").map { $0["status"] as? Int == 0 } == true)
         check("…a sync's starting no sync", ticks.isEmpty)
+        clearQueue()
+        // No job written: a rating started answers superseded, running no claude.
+        let labMR = "https://gitlab.com/g/third/-/merge_requests/5", labRateKey = "rate:gitlab.com/g/third!5"
+        store.requestOne(Store.RequestedWork(number: 5, url: labMR, author: "",
+                                             config: .rate(Store.RateConfig(url: labMR, stamp: "s1", forced: false)),
+                                             repo: "gitlab.com/g/third"))
+        await store.drainQueuedTasks(snaps: [], closed: [], read: store.roots.filter { !$0.isGitLab })
+        let unreadLab = ids() == [labRateKey] && store.pipelineRateRuns.isEmpty
+        await store.drainQueuedTasks(snaps: [], closed: [], read: store.roots)
+        check("a merge request's rating waits out a drain that did not read its GitLab root, and one that did starts it",
+              unreadLab && ids().isEmpty && store.requestedWork.isEmpty)
+        await untilRated()
         clearQueue()
         writeRateJob(issue, "600")
         await store.applyPipeline(result([rate(stamp: "600", forced: true)]), now: now)
