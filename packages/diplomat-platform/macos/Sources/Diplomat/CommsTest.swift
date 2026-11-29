@@ -1527,6 +1527,14 @@ enum CommsTest {
         check("…and a merged one is not open: \(outcome(glabMisses[2][0]))",
               outcome(glabMisses[2][0]) == "PR third#90303 is merged, so nothing was queued"
                 && asked("review:gitlab.example.com/g/sub/third#90303") == nil)
+        let mrLink = "https://gitlab.example.com/g/sub/third/-/merge_requests/90305"
+        store.requestOne(Store.RequestedWork(number: 90305, url: mrLink, author: "",
+                                             config: .rate(Store.RateConfig(url: mrLink, stamp: "s1", forced: false)),
+                                             repo: "gitlab.example.com/g/sub/third"))
+        let bumpRating = targeted([CommsAsk(.bump, 90305, repo: "gitlab.example.com/g/sub/third")])
+        await apply(bumpRating)
+        check("a bump moves a merge request's rating, keyed by its !n: \(outcome(bumpRating[0]))",
+              outcome(bumpRating[0]) == "moved rate:gitlab.example.com/g/sub/third!90305 to the front of its band")
         store.requestedWork.removeAll { $0.key.contains("g/sub/third") }
         store.queuedTasks.removeAll { $0.id.contains("g/sub/third") }
         await useRoots([primaryRoot, secondRoot])
