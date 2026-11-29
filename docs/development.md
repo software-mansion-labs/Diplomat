@@ -448,7 +448,7 @@ packages/
                                    hours, and what of the network does not work (NetworkTrouble)
         Pipeline.swift             the Pipeline's model: items, stages, lanes, the graph, effects, settings
         PipelineTick.swift         one pipeline sync: read, rate, fast-track, split, merge, the effects owed
-        PipelineRead.swift         a sync's GitHub and Linear reads, and the edges between what they read
+        PipelineRead.swift         a sync's GitHub, GitLab and Linear reads, and the edges between what they read
         PipelineGate.swift         the floor a PR's diff puts under its rating, and the merge holds
         PipelineRater.swift        the sandboxed `claude -p` rating and split calls (assets/pipeline.json)
         PipelineRateJob.swift      a rating a sync asked for, as the queued job a front-end runs

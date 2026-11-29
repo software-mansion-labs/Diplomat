@@ -361,8 +361,8 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
         public let limit: PipelineRating
         /// A GitLab root's host; nil on GitHub.
         public var host: String?
-        /// The forge's `owner/repo` for it as a sync read it, which a rename or transfer makes
-        /// differ from the configured one; never encoded.
+        /// Its `owner/repo` as the forge spells it to a sync, which on GitHub a rename or
+        /// transfer makes differ from the configured one; never encoded.
         var nameWithOwner: String?
 
         public init(owner: String, repo: String, path: String, me: String, limit: PipelineRating = .low,

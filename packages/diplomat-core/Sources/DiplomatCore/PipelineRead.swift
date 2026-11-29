@@ -417,9 +417,8 @@ enum PipelineRead {
 
     /// One page of `pipeline-gitlab.graphql`'s `Repo`, or of `Issues` or `MergeRequests` given
     /// the `repo` `Repo` read, as `github` reads its twin: each node in GitHub's shape, so the
-    /// same rules judge whether Diplomat may write to it. `primary` labels items `#N` and `!N`
-    /// rather than with the project's path.
-    static func gitlab(_ response: [String: Any], root: PipelineSettings.Root, primary: Bool,
+    /// same rules judge whether Diplomat may write to it. Items are labelled after `prefix`.
+    static func gitlab(_ response: [String: Any], root: PipelineSettings.Root, prefix: String,
                        model: CoreAssets.PipelineModel, repo known: PipelineRepo? = nil)
         -> (repo: PipelineRepo, entries: [PipelineEntry], issuesAfter: String?, prsAfter: String?) {
         let project = (response["data"] as? [String: Any])?["project"] as? [String: Any]
@@ -431,10 +430,10 @@ enum PipelineRead {
         }
         var out: [PipelineEntry] = []
         for n in nodes(project, "issues") {
-            if let e = gitlabIssue(n, root: root, label: gitlabLabel(root, .issue, primary)) { out.append(e) }
+            if let e = gitlabIssue(n, root: root, label: gitlabLabel(prefix, .issue)) { out.append(e) }
         }
         for n in nodes(project, "mergeRequests") {
-            if let e = gitlabMR(n, root: root, label: gitlabLabel(root, .pr, primary), defaultBranch: read.defaultBranch,
+            if let e = gitlabMR(n, root: root, label: gitlabLabel(prefix, .pr), defaultBranch: read.defaultBranch,
                                 model: model) { out.append(e) }
         }
         let pipelineLabels = Set(model.all.map { $0.lowercased() })
@@ -447,7 +446,7 @@ enum PipelineRead {
             guard labels.contains(where: { pipelineLabels.contains($0.lowercased()) }) else { continue }
             let merged = g["state"] as? String == "MERGED"
             var e = PipelineEntry(
-                item: PipelineItem(id: url, source: .gitlab, kind: .pr, label: gitlabLabel(root, .pr, primary)(number),
+                item: PipelineItem(id: url, source: .gitlab, kind: .pr, label: gitlabLabel(prefix, .pr)(number),
                                    title: g["title"] as? String ?? "", repo: root.slug,
                                    state: merged ? "merged" : "closed", author: login(g),
                                    writable: false, stage: merged ? .merged : .closed, lane: .done,
@@ -487,11 +486,9 @@ enum PipelineRead {
         return e
     }
 
-    /// `#N` for an issue and `!N` for a merge request, as GitLab references them, after the
-    /// project's path outside the primary root.
-    static func gitlabLabel(_ root: PipelineSettings.Root, _ kind: PipelineKind, _ primary: Bool) -> (Int) -> String {
-        let prefix = (primary ? "" : root.name) + (kind == .pr ? "!" : "#")
-        return { prefix + String($0) }
+    /// `#N` for an issue and `!N` for a merge request, as GitLab references them, after `prefix`.
+    static func gitlabLabel(_ prefix: String, _ kind: PipelineKind) -> (Int) -> String {
+        { prefix + (kind == .pr ? "!" : "#") + String($0) }
     }
 
     /// A GitLab issue or merge request node in the shape of its GitHub twin's, as `issue` and

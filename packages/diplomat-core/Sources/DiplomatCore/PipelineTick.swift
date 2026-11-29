@@ -456,7 +456,7 @@ final class PipelineSync {
         }
     }
 
-    /// Whether a read failed as one past GitHub's ten-second limit does.
+    /// Whether a read failed as one past GitHub's ten-second limit, or GitLab's time limit, does.
     static func overloaded(_ out: PipelineIO.Exit, _ errors: [[String: Any]]) -> Bool {
         let stderr = out.stderr.lowercased()
         if !out.ok, stderr.contains("unexpected end of json")
@@ -464,7 +464,7 @@ final class PipelineSync {
         return errors.contains {
             let message = ($0["message"] as? String ?? "").lowercased()
             return $0["type"] as? String == "RESOURCE_LIMITS_EXCEEDED" || message.contains("timeout")
-                || message.contains("respond to your request in time")
+                || message.contains("timed out") || message.contains("respond to your request in time")
         }
     }
 
@@ -505,8 +505,8 @@ final class PipelineSync {
                 readInPart("\(lab ? root.host ?? "" : "GitHub") did not say which account \(tool) acts as")
             } else if login.lowercased() != root.me.lowercased() {
                 if !root.me.isEmpty {
-                    notice("\(tool) acts as @\(login)\(lab ? " on \(root.host ?? "")" : ""), not the @\(root.me) "
-                           + "Settings names, so Diplomat judges by @\(login)")
+                    notice(lab ? "glab acts as @\(login) on \(root.host ?? ""), not @\(root.me), so Diplomat judges by @\(login)"
+                           : "gh acts as @\(login), not the @\(root.me) Settings names, so Diplomat judges by @\(login)")
                 }
                 roots[n].me = login
             }
@@ -516,7 +516,7 @@ final class PipelineSync {
             }
             func parse(_ r: [String: Any], _ known: PipelineRepo?)
                 -> (repo: PipelineRepo, entries: [PipelineEntry], issuesAfter: String?, prsAfter: String?) {
-                lab ? PipelineRead.gitlab(r, root: roots[n], primary: n == 0, model: model, repo: known)
+                lab ? PipelineRead.gitlab(r, root: roots[n], prefix: labelPrefix(n), model: model, repo: known)
                     : PipelineRead.github(r, root: roots[n], primary: n == 0, model: model, repo: known)
             }
             let page = parse(response, nil)
@@ -562,6 +562,14 @@ final class PipelineSync {
         return (settings.queued + asked).filter { !listed.contains(PipelineRead.norm($0)) }
     }
 
+    /// What a GitLab root's items are labelled after: nothing in the first root, else its
+    /// path, with its host when a GitHub root bears that name too (`PRRef.rootLabel`).
+    func labelPrefix(_ n: Int) -> String {
+        guard n > 0 else { return "" }
+        let name = roots[n].name.lowercased()
+        return roots.contains { $0.host == nil && $0.slug.lowercased() == name } ? roots[n].slug : roots[n].name
+    }
+
     func readQueued(_ n: Int) {
         let root = roots[n]
         for id in unlisted() where PipelineRead.root(of: id, in: [root]) != nil {
@@ -572,7 +580,7 @@ final class PipelineSync {
                 let kind: PipelineKind = id.contains("/-/merge_requests/") ? .pr : .issue
                 r = graphql(root, kind == .pr ? "MergeRequest" : "Issue", ["-f", "iid=\(number)"])
                 e = r.response.flatMap {
-                    PipelineRead.gitlabItem($0, root: root, label: PipelineRead.gitlabLabel(root, kind, n == 0)(number),
+                    PipelineRead.gitlabItem($0, root: root, label: PipelineRead.gitlabLabel(labelPrefix(n), kind)(number),
                                             model: model)
                 }
             } else {
@@ -763,8 +771,8 @@ final class PipelineSync {
         case .gitlab:
             guard let path = gitlabPath(e), ensureLabel(path.root, name) else { return false }
             let out = io.glab(["api", "--hostname", path.host, "-X", "PUT", path.item, "-f", "add_labels=\(name)"])
-            guard out.ok else {
-                notice("\(e.item.label): could not add \(name): \(out.why)")
+            guard out.ok, gitlabLabels(out)?.contains(where: { $0.lowercased() == name.lowercased() }) == true else {
+                notice("\(e.item.label): could not add \(name): \(out.ok ? Self.gitlabIgnored : out.why)")
                 return false
             }
         case .linear:
@@ -808,8 +816,8 @@ final class PipelineSync {
         case .gitlab:
             guard let path = gitlabPath(e) else { return nil }
             let out = io.glab(["api", "--hostname", path.host, "-X", "PUT", path.item, "-f", "remove_labels=\(actual)"])
-            guard out.ok else {
-                notice("\(e.item.label): could not remove \(actual): \(out.why)")
+            guard out.ok, gitlabLabels(out)?.contains(actual) == false else {
+                notice("\(e.item.label): could not remove \(actual): \(out.ok ? Self.gitlabIgnored : out.why)")
                 return nil
             }
         case .linear:
@@ -918,6 +926,14 @@ final class PipelineSync {
         }
         state.labelsMade[slug, default: []].append(name)
         return true
+    }
+
+    /// GitLab answers 200 to a label write it drops, as for a role that may not set labels.
+    static let gitlabIgnored = "GitLab answered it without applying it"
+
+    /// The labels a GitLab item's answer to a write says it wears.
+    func gitlabLabels(_ out: PipelineIO.Exit) -> [String]? {
+        ((try? JSONSerialization.jsonObject(with: out.stdout)) as? [String: Any])?["labels"] as? [String]
     }
 
     /// A GitLab item's REST path, `projects/:id/issues/:iid` or `…/merge_requests/:iid`, with
@@ -1434,7 +1450,8 @@ final class PipelineSync {
         var diff: String?
         var floor: (rating: PipelineRating, reasons: [String])?
         if e.item.kind == .pr {
-            switch head(e).map({ self.diff(e, at: $0) }) ?? .failure(.init("it has no head")) {
+            // GitLab names no head until it has worked out the diff.
+            switch head(e).flatMap({ $0.isEmpty ? nil : self.diff(e, at: $0) }) ?? .failure(.init("it has no head")) {
             case .failure(let f):
                 notice("\(e.item.label) was not rated: its diff could not be read: \(f.message)")
                 failed(e.id)

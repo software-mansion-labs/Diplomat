@@ -252,7 +252,7 @@ Each label, part and merge waits on a read of its item made right before it, and
 that read fails or the item is no longer one of these.
 
 "You" is the account `gh` (on GitLab, `glab`) acts as in that root, and a notice says so when the
-[GitHub username](settings.md#settings) names another. Everything else
+[GitHub username](settings.md#settings) names another on GitHub. Everything else
 is read, shown with a lock, and left alone: a rating Diplomat made of it stays on this machine, and
 someone else's PR is rated only by the labels a person put on it. A PR of yours into another branch
 (stacked on another PR) is never fast-tracked.
@@ -392,7 +392,8 @@ team's repo, and each group with no card in any root, whole.
 
 - **Status line** - when the last sync ran (on macOS also what it reads, how often, and which
   switches are off), and **Sync now** to run one at once. Under it, why no sync can run, if none
-  can (no repo root resolves, the GitHub login is unknown), and the last sync's notices: a source
+  can (no repo root resolves, or with a GitHub root the GitHub login is unknown), and the last
+  sync's notices: a source
   that could not be read, a rating that failed, no Linear login.
 - **Lanes** - **All**, **Fast**, **Human**, **Unrated**, **Fractured** and **Done**, with their
   counts. A lane shows every group with a card in it, whole.
@@ -461,7 +462,7 @@ it takes and every `claude` call.
 - **Linear teams** - `ENG=owner/repo, OPS=owner/other`, commas, semicolons or new lines between
   them: each Linear team key (ASCII letters and digits, read in capitals as Linear spells it) and the
   GitHub repo root its issues are fixed in. An entry that is not `KEY=owner/repo` is listed in red
-  and not tracked; a team named twice keeps its first repo. Blank = GitHub only.
+  and not tracked; a team named twice keeps its first repo. Blank = repo roots only.
 - **Linear login** - who Diplomat is signed in to Linear as, with **Sign in…** and **Sign out**; see
   [Linear](#linear).
 
@@ -496,7 +497,7 @@ The app is an OAuth application a Linear workspace admin registers once, with th
 `linearOAuth.clientID` in `assets/pipeline.json`, and only its own workspace can sign in to it
 unless it is made public. `DIPLOMAT_LINEAR_TOKEN`, a personal API key, wins over the login. With
 teams set and no login, or one Linear no longer accepts (its refresh unused for 30 days, or
-revoked), Linear is skipped with a notice and GitHub still syncs, but a root a team maps to is only
+revoked), Linear is skipped with a notice and the repo roots still sync, but a root a team maps to is only
 read and shown, and no PR is merged.
 
 A sync reads the tracked teams' issues in any state but completed or canceled. A PR closes a Linear
@@ -518,7 +519,10 @@ or a compare it stops past its time limit, makes risk high.
 
 Nothing else happens there: no fix, fast track, review, merge, split or takeover. An issue within its
 root's limit is a `candidate` held `on GitLab, Diplomat only rates and labels`, and a merge request is
-a person's, whatever labels it carries. A Linear team maps to a GitHub root only.
+a person's, whatever labels it carries. A merge request is linked to the merge request stacked on it
+only, not to the issues it closes, nor an issue to its parent or children, so an issue being fixed
+is rated as any other. A merge request's card shows no diff floor: it shows in the rating's log
+line. A Linear team maps to a GitHub root only.
 
 ## Where it keeps things
 
@@ -562,8 +566,9 @@ binaries.
 
 - Per root: the 300 open issues and the 300 open PRs created last, read 100 issues and 12 PRs a
   page; a page GitHub or GitLab times out on is read again at half its size, down to 3, and the
-  root's later pages keep that size. A root renamed or moved is first read by its configured name,
-  which the forge follows; its later reads, writes and links use the name it answers. Each GitHub
+  root's later pages keep that size. A GitHub root renamed or moved is first read by its configured name,
+  which GitHub follows; its later reads, writes and links use the name it answers. GitLab's read
+  follows no rename: a moved GitLab project is read once its checkout's remote names it. Each GitHub
   PR's first 20 files, last 40 reviews, last 40 comments, first 50 review threads and first 10
   closing references (more of any of the last four holds its merge), and when it is read again to
   merge, its first 100 commits and each review thread's first 50 comments (more holds it); and the 20

@@ -47,8 +47,13 @@ private final class GitLabProject {
     var me = "op"
     /// The project reads as GitLab answers one it does not find.
     var missing = false
-    /// Label adds GitLab refuses, by `"<#|!><iid>"`.
+    /// Label adds GitLab refuses, by `"<#|!><iid>"`, and those it answers without making.
     var refuse: Set<String> = []
+    var ignore: Set<String> = []
+    /// Label removals GitLab answers without making, by `"<#|!><iid>"`.
+    var keep: Set<String> = []
+    /// A read of more open issues a page than this times out, as GitLab's GraphQL does.
+    var timeOutAbove: Int?
 
     var glabCalls: [[String]] = []
     var ghCalls: [[String]] = []
@@ -90,7 +95,7 @@ private final class GitLabProject {
         ["iid": String(m.iid), "title": m.title, "description": "", "webUrl": mrURL(m.iid),
          "updatedAt": "2026-11-20T11:0\(m.iid % 10):00+01:00", "state": m.state, "draft": false,
          "sourceProjectId": m.fork ? 9 : 1, "targetProjectId": 1, "sourceBranch": "fix-\(m.iid)",
-         "targetBranch": m.target, "diffHeadSha": m.head, "author": ["username": m.author],
+         "targetBranch": m.target, "diffHeadSha": m.head.isEmpty ? NSNull() : m.head, "author": ["username": m.author],
          "assignees": ["nodes": [Any]()], "labels": labels(m.labels), "diffStatsSummary": ["fileCount": m.files.count]]
     }
 
@@ -104,6 +109,10 @@ private final class GitLabProject {
         }
         if args[3] == "graphql" {
             guard field("path") == path, !missing else { return ok(["data": ["project": NSNull()]]) }
+            if let most = timeOutAbove, let asked = field("issues").flatMap({ Int($0) }), asked > most {
+                let why = "Request timed out. Please try a less complex query or a smaller set of records."
+                return .init(status: 1, stdout: json(["errors": [["message": why]]]), stderr: "glab: \(why)\n")
+            }
             var project: [String: Any] = ["repository": ["rootRef": "main"]]
             let size = field("issues").flatMap { Int($0) } ?? field("prs").flatMap { Int($0) } ?? 100
             func page(_ nodes: [[String: Any]]) -> [String: Any] {
@@ -161,10 +170,12 @@ private final class GitLabProject {
             else { return failed("404 Not found (HTTP 404)") }
             if let add = field("add_labels") {
                 if refuse.contains(ref) { return failed("403 Forbidden (HTTP 403)") }
+                if ignore.contains(ref) { return ok(["iid": iid, "labels": have]) }
                 if !have.contains(add) { have.append(add) }
                 writes.append("+\(add) \(ref)")
             }
             if let remove = field("remove_labels") {
+                if keep.contains(ref) { return ok(["iid": iid, "labels": have]) }
                 have.removeAll { $0 == remove }
                 writes.append("-\(remove) \(ref)")
             }
@@ -394,6 +405,51 @@ func pipelineGitLabSmoke() throws {
           && banned.mrs[0].labels == ["risk:low", "complexity:low"],
           "a banned author's GitLab issue is neither rated nor labelled: \(String(describing: bnr.items.first { $0.id == issueURL(5) }))")
 
+    // ---- A label GitLab answers without making ----
+    let dropped = project()
+    dropped.ignore = ["!5"]
+    let dpr = sync(dropped, all, dir("dropped"), t0)
+    let puts = { dropped.glabCalls.filter { $0.contains("\(project)/merge_requests/5") }.count }
+    let first = puts()
+    _ = sync(dropped, all, dir("dropped"), t0.addingTimeInterval(600))
+    check(dpr.notices.contains("!5: could not add risk:low: GitLab answered it without applying it")
+          && !dpr.events.contains { $0.item == mrURL(5) && $0.kind == .labelled } && puts() == first,
+          "a label GitLab drops is a notice, not a label, and waits to be tried again: \(dpr.notices)")
+
+    let kept = project()
+    kept.keep = ["#5"]
+    kept.issues[0].labels = ["risk:low"]
+    kept.ratings["Typo in the footer"] = ("medium", "low")
+    let kr = sync(kept, all, dir("kept"), t0)
+    check(kr.notices.contains("#5: could not remove risk:low: GitLab answered it without applying it"),
+          "a label removal GitLab drops is a notice: \(kr.notices)")
+
+    // ---- A merge request GitLab names no head for ----
+    let headless = project()
+    headless.mrs[0].head = ""
+    let hr = PipelineTick.run(settings: all, now: t0, dir: dir("headless"), io: headless.io)
+    check(hr.notices.contains("!5 was not rated: its diff could not be read: it has no head")
+          && !headless.glabCalls.contains { $0.last?.contains("&to=&") == true },
+          "a merge request with no head is not compared: \(hr.notices)")
+
+    // ---- A page GitLab times out on ----
+    let slow = project()
+    slow.timeOutAbove = 50
+    let sr = PipelineTick.run(settings: all, now: t0, dir: dir("slow"), io: slow.io)
+    let sizes = slow.glabCalls.compactMap { $0.first { $0.hasPrefix("issues=") } }
+    check(sizes == ["issues=100", "issues=50"] && sr.unread.isEmpty && sr.notices.isEmpty
+          && sr.items.contains { $0.id == issueURL(5) },
+          "a page GitLab times out on is read again at half its size: \(sizes) \(sr.notices)")
+
+    // ---- A project bearing a GitHub root's name ----
+    let twin = project()
+    var named2 = all
+    named2.roots = [hub, PipelineSettings.Root(owner: "group/sub", repo: "proj", path: "/tmp/gh-proj", me: "op"), root]
+    let tr = PipelineTick.run(settings: named2, now: t0, dir: dir("twin"), io: twin.io)
+    check(tr.items.first { $0.id == issueURL(5) }?.label == "\(slug)#5" && tr.items.first { $0.id == mrURL(5) }?.label == "\(slug)!5",
+          "a GitLab project bearing a GitHub root's name is labelled with its host: "
+          + "\(String(describing: tr.items.first { $0.id == issueURL(5) }?.label))")
+
     // ---- A project that cannot be read ----
     let gone = project()
     gone.missing = true
@@ -406,7 +462,7 @@ func pipelineGitLabSmoke() throws {
     var named = all
     named.roots = [PipelineSettings.Root(owner: "group/sub", repo: "proj", path: "/tmp/proj", me: "someone", host: host)]
     let nr = PipelineTick.run(settings: named, now: t0, dir: dir("me"), io: other.io)
-    check(nr.notices.contains("glab acts as @op on \(host), not the @someone Settings names, so Diplomat judges by @op")
+    check(nr.notices.contains("glab acts as @op on \(host), not @someone, so Diplomat judges by @op")
           && nr.items.first { $0.id == mrURL(5) }?.writable == true,
           "a GitLab root is judged by glab's account: \(nr.notices)")
 
