@@ -164,6 +164,42 @@ enum SpawnScriptTest {
               byTitle.contains("close window (first window whose name is \"diplomat-abc\")")
                 && byTitle.contains("try"))
 
+        // A headless spawn runs the Ghostty command with no window to run it in.
+        print("\nheadless spawn: the same session, detached, and a window only on a click")
+        let detached = AgentSpawner.tmuxCommand(session: "diplomat-abc", launcher: launcher,
+                                                detached: true, tmux: "/opt/homebrew/bin/tmux")
+        check("it is the Ghostty command with the session detached",
+              detached == cmd.replacingOccurrences(of: "new-session -s", with: "new-session -d -s"),
+              detached)
+        check("…and the Ghostty command opens one attached", !cmd.contains(" -d "))
+        check("headless is asked for and tmux decides",
+              !AgentSpawner.detaches(false)
+                  && AgentSpawner.detaches(true) == TerminalFocus.tmuxAvailable)
+        check("a click attaches to the run's own server by the session's exact name",
+              AgentSpawner.attachCommand(.init(name: "diplomat-abc", server: "diplomat-abc"),
+                                         tmux: "/opt/homebrew/bin/tmux")
+                  == "env -u TMUX '/opt/homebrew/bin/tmux' -L 'diplomat-abc' "
+                  + "attach-session -t '=diplomat-abc'")
+        check("…and to the default server for a session an older build opened there",
+              AgentSpawner.attachCommand(.init(name: "diplomat-abc"), tmux: "tmux")
+                  == "env -u TMUX 'tmux' attach-session -t '=diplomat-abc'")
+        check("a spawn that opened no window says so when it never starts",
+              AgentSpawner.SpawnError.neverStarted(terminal: nil, waited: 20).errorDescription
+                  == "tmux opened a session but never ran the command (no pid file after 20s)")
+        if TerminalFocus.tmuxAvailable {
+            // The reap of a headless run is its handle's close, which has no window id to
+            // go by: a close that stopped at that would leave the agent running.
+            let name = AgentSpawner.tmuxSession()
+            _ = OpenCodeCLI.run(TerminalFocus.binary!, ["-L", name, "new-session", "-d", "-s",
+                                                        name, "sleep 60"], within: 10)
+            let alive = { TerminalFocus.panes().values.contains { $0.session.name == name } }
+            let up = alive()
+            let closed = AgentWindows.close(.init(terminal: AgentWindows.detached, windowID: "",
+                                                  sessionID: name))
+            check("closing a headless run's handle ends its session",
+                  up && closed && !alive(), "up \(up), closed \(closed), alive \(alive())")
+        }
+
         // Which terminal a spawn lands on. Ghostty leads because its window is created
         // WITH its command and so cannot drop one — but only where tmux can read the
         // screen, since a run nothing can watch holds its bay until a human closes it.
@@ -447,6 +483,17 @@ enum SpawnScriptTest {
               refusal.map { "\($0)" } == "\(AgentSpawner.SpawnError.headless)"
                   && AgentSpawner.refusedTerminals == refusedBefore + 1,
               "got \(refusal.map { "\($0)" } ?? "no error")")
+        // A headless spawn opens no terminal, and starts an agent all the same.
+        var detachedRefusal: Error?
+        do {
+            _ = try AgentSpawner.spawn(AgentSpawner.SpawnPlan(
+                promptFile: URL(fileURLWithPath: "/tmp/p.txt"), donePath: "/tmp/d",
+                pidPath: "/tmp/pid", runner: .claude, port: 0), terminal: .terminal, detached: true)
+        } catch { detachedRefusal = error }
+        check("…and so does a headless one",
+              detachedRefusal.map { "\($0)" } == "\(AgentSpawner.SpawnError.headless)"
+                  && AgentSpawner.refusedTerminals == refusedBefore + 2,
+              "got \(detachedRefusal.map { "\($0)" } ?? "no error")")
 
         print(failures.isEmpty
               ? "\nSPAWN_SCRIPT_TEST OK"

@@ -276,6 +276,8 @@ enum TrackTest {
 
         // 6. Live cycle against a real, self-closing terminal window.
         await liveCycle(check: check)
+        // 7. The same against a headless spawn, which opens a window only when clicked.
+        await headlessCycle(check: check)
 
         print(pass ? "\nTRACK_TEST OK" : "\nTRACK_TEST FAILED")
         return pass
@@ -544,6 +546,213 @@ enum TrackTest {
         // On `emptied` rather than on `closed`: a terminal that answered ok and left the
         // window standing has to be tidied up too.
         if !emptied { closeWindow(term: term, windowID: cap.0) }
+    }
+
+    /// A headless run through `AgentSpawner.spawn` itself, with the real `claude` agent
+    /// word: no window, and the pid, screen, nudge and reap a windowed run has; a click
+    /// opens one window on it and a second click raises that one; and the session goes
+    /// with the agent. `$SHELL` is a stand-in that resolves `claude` to a stand-in agent,
+    /// so neither the operator's rc nor their real CLI is involved — the login shell a real
+    /// spawn starts tmux from is checked on its own at the end.
+    private static func headlessCycle(check: (String, Bool) -> Void) async {
+        guard let tmux = TerminalFocus.binary else {
+            print("SKIP — no tmux, so no headless spawn")
+            return
+        }
+        let term = AgentSpawner.resolved(.ghostty)
+        let fm = FileManager.default
+        let bin = fm.temporaryDirectory.appendingPathComponent("diplomat-headless-\(UUID().uuidString)")
+        try? fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: bin) }
+        let release = bin.appendingPathComponent("release")
+        func stage(_ name: String, _ body: String) {
+            fm.createFile(atPath: bin.appendingPathComponent(name).path,
+                          contents: Data("#!/bin/sh\n\(body)\n".utf8),
+                          attributes: [.posixPermissions: 0o755])
+        }
+        // Every shell a spawn starts: the login one tmux is started from, the one tmux
+        // runs the launcher with, and the agent's own. Each ends in `-c <command>`.
+        stage("shell", """
+            while [ $# -gt 1 ]; do case "$1" in -c) shift; break;; *) shift;; esac; done
+            PATH=\(AgentSpawner.shq(bin.path)):/usr/bin:/bin exec /bin/sh -c "$1"
+            """)
+        stage(AgentRunner.claude.rawValue, """
+            echo 'diplomat headless self-test'
+            n=0
+            while [ ! -f \(AgentSpawner.shq(release.path)) ] && [ "$n" -lt 1500 ]; do
+                sleep 0.2
+                n=$((n + 1))
+            done
+            """)
+        let env = ProcessInfo.processInfo.environment
+        setenv("SHELL", bin.appendingPathComponent("shell").path, 1)
+        // What the app may have been started with, and the server must not hold.
+        setenv(SlackToken.envVar, "diplomat-selftest-secret", 1)
+        defer {
+            if let shell = env["SHELL"] { setenv("SHELL", shell, 1) } else { unsetenv("SHELL") }
+            if let token = env[SlackToken.envVar] { setenv(SlackToken.envVar, token, 1) }
+            else { unsetenv(SlackToken.envVar) }
+        }
+
+        func book() -> AgentState.RunRecord {
+            let now = Date().timeIntervalSince1970
+            return AgentRegistry.createRun(
+                AgentState.RunRecord(runID: AgentRegistry.newRunID(now: now), dispatchedAt: now,
+                                     prNumber: 2, prURL: "https://github.com/o/r/pull/2",
+                                     kind: "review", label: "headless self-test"),
+                prompt: "self-test")!
+        }
+        func plan(_ r: AgentState.RunRecord) -> AgentSpawner.SpawnPlan {
+            .init(promptFile: AgentRegistry.promptPath(r.runID),
+                  donePath: AgentRegistry.donePath(r.runID).path,
+                  pidPath: AgentRegistry.pidPath(r.runID).path,
+                  runner: .claude, port: 0, directory: bin.path)
+        }
+        func panes(_ session: String) -> [String] {
+            TerminalFocus.panes().filter { $0.value.session.name == session }.map(\.key)
+        }
+        func clients(_ session: String) -> [String] {
+            let out = OpenCodeCLI.run(tmux, ["-L", session, "list-clients", "-F", "#{client_tty}"],
+                                      within: 5).map { String(decoding: $0, as: UTF8.self) }
+            return (out ?? "").split(separator: "\n").map(String.init)
+        }
+        func eventually(within seconds: Int = 5, _ cond: () -> Bool) async -> Bool {
+            for _ in 0..<(seconds * 5) {
+                if cond() { return true }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            return cond()
+        }
+
+        let record = book()
+        defer { AgentRegistry.forget([record.runID]) }
+        let result: AgentSpawner.SpawnResult
+        do {
+            result = try AgentSpawner.spawn(plan(record), terminal: term, detached: true)
+        } catch {
+            check("a headless spawn starts (\(error))", false)
+            return
+        }
+        let session = result.window.sessionID
+        defer { _ = TerminalFocus.killSession(named: session) }
+        check("a headless spawn opens no terminal and keeps its session as its handle",
+              result.terminal == nil && result.window.terminal == AgentWindows.detached
+                  && result.window.windowID.isEmpty && session.hasPrefix(TerminalFocus.sessionPrefix))
+        check("…on a server of its own, with nothing attached",
+              panes(session) == [result.tty] && clients(session).isEmpty)
+        let secret = OpenCodeCLI.run(tmux, ["-L", session, "show-environment", "-g"], within: 5)
+            .map { String(decoding: $0, as: UTF8.self) } ?? ""
+        check("…whose environment holds none of the overrides the agent may not",
+              !secret.isEmpty && !secret.contains("diplomat-selftest-secret"))
+        AgentWindows.stage(record.runID, result.window)
+        var seeded = record
+        seeded.tty = result.tty
+        _ = AgentRegistry.save([seeded])
+
+        func resolve() -> AgentState.Resolution? {
+            AgentProbes.resetCache()
+            let at = Date().timeIntervalSince1970
+            let records = AgentRegistry.adoptPids(AgentRegistry.load())
+            let evidence = AgentProbes.gather(records: records, now: at, keys: ["o/r"],
+                                              directory: AgentSpawner.repoPath,
+                                              merged: .present([]),
+                                              tokens: .present(false)).evidence
+            return AgentState.resolve(records: records, evidence: evidence, now: at)[record.runID]
+        }
+        var found: AgentState.Resolution?
+        for _ in 0..<15 where found == nil {
+            if let r = resolve(), r.state != .starting { found = r; break }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        check("a headless run is found by the pid its own shell wrote",
+              found.map { AgentState.blocking.contains($0.state) } == true
+                  && found?.reason.contains("alive") == true)
+        let pid = AgentRegistry.adoptPids(AgentRegistry.load()).first { $0.runID == record.runID }?.pid
+        let tty = result.tty
+        check("its screen is read with no window showing it", await eventually {
+            ApiErrorWatcher.dumpSessions().value?.contains {
+                AgentProbes.shortTTY($0.tty) == tty && $0.tail.contains("diplomat headless self-test")
+            } ?? false
+        })
+        check("the continue nudge lands in it", ApiErrorWatcher.sendContinue(tty: tty))
+        check("…and is read back off its screen", await eventually {
+            ApiErrorWatcher.dumpSessions().value?.contains {
+                AgentProbes.shortTTY($0.tty) == tty && $0.tail.contains(ApiErrorWatcher.continueMessage)
+            } ?? false
+        })
+
+        // The click. Without a terminal to open there is no window to raise.
+        check("with no window on it, there is nothing to raise",
+              !TerminalFocus.focus(tty: tty, pid: pid))
+        check("a click opens a window on it", TerminalFocus.focus(tty: tty, pid: pid, attachIn: term))
+        // iTerm and Terminal type the attach in after their input settle.
+        let attached = await eventually(within: AgentSpawner.inputSettleDelay + 10) {
+            clients(session).count == 1
+        }
+        check("…attached to the run's own session", attached)
+        if attached {
+            check("a second click raises that window", TerminalFocus.focus(tty: tty, pid: pid,
+                                                                            attachIn: term))
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            check("…rather than opening another", clients(session).count == 1)
+        }
+        let window = clients(session).first.map(AgentProbes.shortTTY)
+
+        fm.createFile(atPath: release.path, contents: nil)
+        var finished = false
+        for _ in 0..<25 where !finished {
+            finished = resolve()?.state == .finished
+            if !finished { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+        }
+        check("the sentinel its shell writes retires the run", finished)
+        check("…and the session goes with the agent", await eventually { panes(session).isEmpty })
+        if let window {
+            check("…leaving nothing running in the window a click opened", await eventually {
+                !TerminalFocus.processes().values.contains { $0.tty == window }
+            })
+        }
+
+        // The reap, both ways: by the handle a spawn kept, and by the tty alone.
+        try? fm.removeItem(at: release)
+        let ghosttyWasRunning = TerminalFocus.isRunning(SpawnTerminal.ghostty.bundleID)
+        for byHandle in [true, false] {
+            let r = book()
+            defer { AgentRegistry.forget([r.runID]) }
+            guard let spawned = try? AgentSpawner.spawn(plan(r), terminal: term, detached: true) else {
+                check("a headless spawn starts for the reap", false)
+                continue
+            }
+            let s = spawned.window.sessionID
+            defer { _ = TerminalFocus.killSession(named: s) }
+            let closed = byHandle ? AgentWindows.close(spawned.window)
+                : TerminalFocus.close(tty: spawned.tty, pid: nil)
+            check("a headless run is reaped by its \(byHandle ? "handle" : "tty alone")",
+                  closed && panes(s).isEmpty)
+        }
+        check("…and the reap launches no Ghostty to close a window that was never there",
+              TerminalFocus.isRunning(SpawnTerminal.ghostty.bundleID) == ghosttyWasRunning)
+
+        // The real login shell, which a real spawn starts tmux from: its PATH is the
+        // agent's, as a terminal window's login shell would make it.
+        if let shell = env["SHELL"] {
+            setenv("SHELL", shell, 1)
+            let seen = bin.appendingPathComponent("path")
+            let login = OpenCodeCLI.run(shell, ["-l", "-c", "printf %s \"$PATH\""],
+                                        within: LoginShell.timeout)
+                .map { String(decoding: $0, as: UTF8.self) } ?? ""
+            if let started = try? AgentSpawner.runDetachedSpawn(
+                command: "printf %s \"$PATH\" > \(AgentSpawner.shq(seen.path)); sleep 5") {
+                defer { _ = TerminalFocus.killSession(named: started.0) }
+                _ = await eventually { fm.fileExists(atPath: seen.path) }
+                let pane = (try? String(contentsOf: seen, encoding: .utf8)) ?? ""
+                let paneDirs = Set(pane.split(separator: ":"))
+                let ok = !login.isEmpty && login.split(separator: ":").allSatisfy(paneDirs.contains)
+                if !ok { print("  login PATH \(login)\n  pane PATH  \(pane)") }
+                check("the agent's PATH is the login shell's", ok)
+            } else {
+                check("a headless spawn starts from the real login shell", false)
+            }
+        }
     }
 
     /// Best-effort cleanup of a throwaway window: a window the user already closed makes

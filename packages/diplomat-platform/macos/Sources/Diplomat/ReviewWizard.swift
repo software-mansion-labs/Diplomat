@@ -387,7 +387,7 @@ enum AgentSpawner {
     /// `~/.zprofile`. Not interactive, so an rc that execs tmux never runs. The `unset`
     /// keeps out of that environment, which `tmux show-environment -g` hands any pane,
     /// what `shellCommand` keeps out of the agent's.
-    private static func runDetachedSpawn(command: String) throws -> (String, String) {
+    static func runDetachedSpawn(command: String) throws -> (String, String) {
         try refuseHeadless()
         let session = tmuxSession()
         let launcher = try writeLauncher(tmuxLauncher(command: command, session: session))
