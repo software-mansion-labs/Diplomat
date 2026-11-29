@@ -2194,10 +2194,9 @@ def test_a_conflict_fix_sorts_last_whatever_the_arrangement_says():
 
 def test_requested_work_waits_behind_the_monitors_and_ahead_of_a_conflict_fix():
     """Six bands, in the order the operator would have chosen by hand: what GitHub is
-    already owed, then the review they asked for, a rating, the issue fix they asked
-    for, an investigation, then the conflict fix another agent's run may make
-    unnecessary. Sweeping fifty drafts otherwise buries every review request behind
-    them for a day.
+    already owed, then a requested review, a rating, a requested issue fix, an
+    investigation, then the conflict fix another agent's run may make unnecessary.
+    Sweeping fifty drafts otherwise buries every review request behind them for a day.
 
     A requested review outranks a requested issue fix: someone else's PR is waiting on
     the read, where a Fix-issues sweep is our own backlog with nothing blocked on it —

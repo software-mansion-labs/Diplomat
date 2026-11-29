@@ -2015,7 +2015,7 @@ check(AgentTaskQueue.band("conflicts:1") == 5 && AgentTaskQueue.band("investigat
 check(AgentTaskQueue.order(offered: ["conflicts:1", "investigate:6", "review:2", "review-req:3",
                                      "review-reply:4", "issues:5"], saved: [])
       == ["review-req:3", "review-reply:4", "review:2", "issues:5", "investigate:6", "conflicts:1"],
-      "what GitHub is owed runs before the sweeps the operator asked for, which run "
+      "what GitHub is owed runs before the reviews and fixes asked for, which run "
       + "before an investigation, which runs before the conflict fix another agent may "
       + "make unnecessary")
 check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1"],

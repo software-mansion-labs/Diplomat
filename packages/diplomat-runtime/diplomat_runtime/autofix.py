@@ -735,12 +735,11 @@ def dispatch_label(source: str, core: str, attempt: int = 1,
     """The activity/session label both interfaces produce: same core, the source
     prefix and retry suffix applied identically everywhere.
 
-    ``requested`` drops the prefix for an ask (:attr:`AgentJob.requested`), which the
-    queue merely chose the moment for — a review from a PR sweep, say. Such a job is
-    dispatched as ``SOURCE_AUTO`` in every other respect (it waits for the cap, it holds
-    a bay while it runs), but "Auto · " answers *who decided there was work here*, and
-    for that one it was the operator. Without it a requested review of #12 and the
-    review-reply monitor's own dispatch on #12 read as the same row."""
+    ``requested`` drops the prefix for an ask (:attr:`AgentJob.requested`). A review from
+    a PR sweep, say, is dispatched as ``SOURCE_AUTO`` in every other respect (it waits
+    for the cap, it holds a bay while it runs), but "Auto · " answers *who decided there
+    was work here*, and for that one it was the operator. Without it a requested review
+    of #12 and the review-reply monitor's own dispatch on #12 read as the same row."""
     retry = f" · retry {attempt}" if attempt > 1 else ""
     prefix = "Auto · " if source == SOURCE_AUTO and not requested else ""
     return f"{prefix}{core}{retry}"
@@ -776,8 +775,8 @@ def dispatch_bumps_counter(source: str, attempt: int) -> bool:
 
 def queue_key(audit_action: str, item: str) -> str:
     """A queued task's identity, stable across polls and applet restarts: the
-    monitor's verb plus the item it is about: an item key (:func:`prref.item_key`), a
-    Linear issue's (:func:`linear_item`) or an investigation's Slack ts. Not the ledger
+    verb plus the item it is about: an item key (:func:`prref.item_key`), a Linear
+    issue's :func:`linear_item` or an investigation's Slack ts. Not the ledger
     key (:func:`ledger_key`) - that one is scoped to a head sha, so a push during the
     wait would read as a different task and lose the operator's place for it.
 

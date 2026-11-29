@@ -3820,7 +3820,7 @@ final class Store: ObservableObject {
         }
     }
 
-    // MARK: - the work the operator asks for
+    // MARK: - the work asked for
     //
     // A Review-PRs or Fix-issues sweep is expanded here into one queued task per PR /
     // per issue, rather than handed to a single agent as "review every draft PR of
@@ -4459,7 +4459,7 @@ final class Store: ObservableObject {
     /// The queued row's "execute now": start this task immediately, past the two holds
     /// that are the machine's own judgement.
     ///
-    /// It stays AUTO work - same `Auto · ` label, same auto-handled counter, and once
+    /// It stays AUTO work - the label and counter the queue would have given it, and once
     /// running it occupies a slot like any other automatic agent, so the rest of the
     /// queue waits behind it. Of the six
     /// asymmetries the gate draws between a click and a monitor tick (focus, capacity,

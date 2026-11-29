@@ -117,7 +117,7 @@ public enum AgentTaskQueue {
         "\(auditAction):\(item)"
     }
 
-    /// The item a queue key is about; nil for an investigation's.
+    /// The item a queue key is about; nil for an investigation's or a Linear issue's.
     public static func item(ofKey key: String) -> String? {
         guard let colon = key.firstIndex(of: ":") else { return nil }
         let item = String(key[key.index(after: colon)...])
@@ -159,8 +159,8 @@ public enum AgentTaskQueue {
     /// whether a fix is owed at all, so it goes ahead of the fixes.
     ///
     /// An investigation comes after both, being a triage's guess at a Slack message, not
-    /// the operator's ask of a known PR or issue; but ahead of a conflict, since someone
-    /// is waiting on its answer.
+    /// an ask of a known PR or issue; but ahead of a conflict, since someone is waiting
+    /// on its answer.
     ///
     /// Resolving a conflict stays last: it is the one unit of work that another
     /// agent's run routinely makes unnecessary — a review-reply agent works the same

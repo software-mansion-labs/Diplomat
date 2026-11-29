@@ -2962,7 +2962,7 @@ class Store(QObject):
         if self.queued_tasks != before:
             self.tasks_changed.emit()
 
-    # MARK: - the work the operator asks for
+    # MARK: - the work asked for
     #
     # A Review-PRs or Fix-issues sweep is expanded here into one queued task per PR /
     # per issue, rather than handed to a single agent as "review every draft PR of
@@ -3159,7 +3159,7 @@ class Store(QObject):
     def _publish_requested(self, entries: list[autofix.QueuedTask]) -> None:
         """Put freshly asked-for work into the queue there and then.
 
-        Without this they would appear on the next poll, up to a poll period after the
+        Without this it would appear on the next poll, up to a poll period after the
         press — and a press that leaves the panel exactly as it was reads as a press
         that did nothing. Re-arranged through the same :func:`autofix.queue_order` the
         commit uses, so the rows land in their band and in the operator's arrangement,
@@ -3603,7 +3603,7 @@ class Store(QObject):
         """The queued row's "execute now": start this task immediately, past the
         holds that are the machine's own judgement.
 
-        It stays AUTO work - same ``Auto · `` label, same auto-handled counter, and once
+        It stays AUTO work - the label and counter the queue would have given it, and once
         running it occupies a slot like any other automatic agent, so the rest of the
         queue waits behind it. Of the five asymmetries the gate draws between a click
         and a monitor tick (capacity, disk, budget, counters, label) this borrows
