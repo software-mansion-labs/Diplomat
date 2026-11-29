@@ -41,7 +41,8 @@ extension Store {
                                            revoke: pipelineForce.revoke.sorted())
         return PipelineSettings(
             roots: roots.filter { !$0.isGitLab }.map {
-                PipelineSettings.Root(owner: $0.owner, repo: $0.repo, path: $0.path, me: knownMe(for: $0))
+                PipelineSettings.Root(owner: $0.owner, repo: $0.repo, path: $0.path, me: knownMe(for: $0),
+                                      limit: pipelineLimit($0))
             },
             linearTeams: Store.pipelineTeams(pipelineLinearTeamsRaw),
             rate: pipelineRate, mirrorGitHub: pipelineMirrorGitHub, mirrorLinear: pipelineMirrorLinear,
@@ -58,9 +59,9 @@ extension Store {
             + attempts.keys.map { String($0.drop { $0 != ":" }.dropFirst()) }).sorted()
     }
 
-    /// The switches as they stand, which a running sync re-reads before each of its writes,
-    /// merges and ratings (one that cannot read them keeps those it started with), and the
-    /// revokes asked, which it applies right before each merge and its asks. Headless
+    /// The switches and limits as they stand, which a running sync re-reads before each of
+    /// its writes, merges and ratings (one that cannot read them keeps those it started with),
+    /// and the revokes asked, which it applies right before each merge and its asks. Headless
     /// only into a `DIPLOMAT_PIPELINE_DIR`, so a render or self-test never steers the live
     /// app's sync. Twin of `pipeline.write_control`.
     func writePipelineControl() {
@@ -70,7 +71,7 @@ extension Store {
         PipelineControl(enabled: pipelineEnabled, rate: pipelineRate, mirrorGitHub: pipelineMirrorGitHub,
                         mirrorLinear: pipelineMirrorLinear, mirrorScope: pipelineMirrorScope, fix: pipelineFix,
                         fastTrack: pipelineFastTrack, merge: pipelineMerge, fracture: pipelineFracture,
-                        revoke: revoke.isEmpty ? nil : revoke).save()
+                        revoke: revoke.isEmpty ? nil : revoke, limits: pipelineLimits).save()
     }
 
     /// The revokes `control.json` holds that no sync answered before the app quit, asked
@@ -85,6 +86,37 @@ extension Store {
 
     nonisolated static func pipelineTeams(_ raw: String) -> [PipelineSettings.LinearTeam] {
         PipelineSettings.LinearTeam.parse(raw).teams
+    }
+
+    func pipelineLimit(_ root: PRRef.LocalRepo) -> PipelineRating { pipelineLimits[root.key] ?? .low }
+
+    /// `pipelineLimits` as stored, the Linux store's shape:
+    /// `{"owner/repo": {"complexity": "medium", "risk": "low"}}`.
+    nonisolated static func pipelineLimitsJSON(_ limits: [String: PipelineRating]) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(limits)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+
+    /// By slug lowercased; text that is no JSON object reads as none, a dimension missing or
+    /// not a level as low, and each is held to `PipelineRating.maxLimit`. Twin of
+    /// `pipeline.read_limits`.
+    nonisolated static func pipelineLimits(_ json: String?) -> [String: PipelineRating] {
+        guard let object = json.flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) })
+                as? [String: Any] else { return [:] }
+        func level(_ entry: Any, _ key: String, _ cap: PipelineLevel) -> PipelineLevel {
+            min(((entry as? [String: Any])?[key] as? String).flatMap(PipelineLevel.init(rawValue:)) ?? .low, cap)
+        }
+        let top = PipelineRating.maxLimit
+        return Dictionary(object.map { slug, entry in
+            (slug.lowercased(), PipelineRating(risk: level(entry, "risk", top.risk),
+                                               complexity: level(entry, "complexity", top.complexity)))
+        }) { a, _ in a }
+    }
+
+    nonisolated static func pipelineLimitLowered(from old: [String: PipelineRating],
+                                                 to new: [String: PipelineRating]) -> Bool {
+        Set(old.keys).union(new.keys).contains { !(old[$0] ?? .low).fits(new[$0] ?? .low) }
     }
 
     // MARK: the loop
@@ -549,8 +581,8 @@ extension Store {
     /// full, of an item it did not `read`); each it still owes, so its retry ladder and
     /// conclusion stand; each for the backoff ceiling after its last dispatch, so an effect
     /// a failed read left out is not taken for a new one when back; and a concluded one for
-    /// `pipelineConcludedKeep`, so a fix whose PR was closed unmerged is not asked for again.
-    /// Twin of `pipeline.retained`.
+    /// `pipelineConcludedKeep`, so a fix of its own whose PR was closed unmerged is not asked
+    /// for again. Twin of `pipeline.retained`.
     nonisolated static func retainedPipelineAttempts(_ attempts: [String: ReviewAttempt],
                                                      after result: PipelineTickResult,
                                                      handed: Set<String>? = nil,
@@ -618,13 +650,13 @@ extension Store {
         }.map(\.key)
     }
 
-    /// A monitor's run (its `ledgerKey`) answers that monitor, not the pipeline, whose runs
-    /// carry none.
+    /// Only a run the pipeline dispatched (`RunRecord.pipeline`) answers it: a monitor's,
+    /// another asker's or a wizard's answers its own.
     nonisolated static func pipelineConcluded(_ attempts: [String: ReviewAttempt],
                                               runs: [AgentState.RunRecord],
                                               at now: Date) -> [String: ReviewAttempt] {
         var out = attempts
-        for run in runs where run.ledgerKey.isEmpty {
+        for run in runs where run.pipeline {
             for key in pipelineOpenKeys(attempts, kind: run.kind, url: run.prURL) { out[key]?.concludedAt = now }
         }
         return out
@@ -637,6 +669,18 @@ extension Store {
         var out = attempts
         for key in pipelineOpenKeys(attempts, kind: job.kind, url: job.prURL ?? "") {
             out[key]?.lastDispatchedAt = now
+        }
+        return out
+    }
+
+    /// Sets the open record of each of the pipeline's `asks` another asker's took the place
+    /// of to no attempts, its stamp and date kept: the pipeline's next ask for it is its
+    /// first. Twin of `pipeline.preempted`.
+    nonisolated static func pipelinePreempted(_ attempts: [String: ReviewAttempt],
+                                              by asks: [RequestedWork]) -> [String: ReviewAttempt] {
+        var out = attempts
+        for ask in asks {
+            for key in pipelineOpenKeys(out, kind: ask.config.action, url: ask.url) { out[key]?.attempts = 0 }
         }
         return out
     }

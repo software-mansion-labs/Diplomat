@@ -1019,6 +1019,17 @@ final class Store: ObservableObject {
             pipelineSwitched(on: pipelineFracture && !oldValue)
         }
     }
+    /// Each GitHub root's fast-track limit by its `LocalRepo.key`; a root missing from it
+    /// is low/low (`PipelineSettings.Root.limit`).
+    @Published var pipelineLimits: [String: PipelineRating] {
+        didSet {
+            guard pipelineLimits != oldValue else { return }
+            if Store.pipelineLimitLowered(from: oldValue, to: pipelineLimits) { pipelineCut() }
+            persist(Store.pipelineLimitsJSON(pipelineLimits), forKey: Keys.pipelineLimits)
+            writePipelineControl()
+            pipelineSwitched(on: true)
+        }
+    }
     /// As typed: `ENG=owner/repo, OPS=owner/other` (`Store.pipelineTeams`).
     @Published var pipelineLinearTeamsRaw: String {
         didSet { persist(pipelineLinearTeamsRaw, forKey: Keys.pipelineLinearTeams) }
@@ -1213,6 +1224,7 @@ final class Store: ObservableObject {
         static let pipelineFastTrack = "pipelineFastTrack"
         static let pipelineMerge = "pipelineMerge"
         static let pipelineFracture = "pipelineFracture"
+        static let pipelineLimits = "pipelineLimits"
         static let pipelineLinearTeams = "pipelineLinearTeams"
         static let pipelineAttempts = "pipelineAttempts"
         /// The name this list has always been stored under. Kept when it widened
@@ -1444,6 +1456,7 @@ final class Store: ObservableObject {
         pipelineFastTrack = defaults.bool(forKey: Keys.pipelineFastTrack)
         pipelineMerge = defaults.bool(forKey: Keys.pipelineMerge)
         pipelineFracture = defaults.bool(forKey: Keys.pipelineFracture)
+        pipelineLimits = Store.pipelineLimits(defaults.string(forKey: Keys.pipelineLimits))
         pipelineLinearTeamsRaw = defaults.string(forKey: Keys.pipelineLinearTeams) ?? ""
         queuedTaskOrder = (defaults.stringArray(forKey: Keys.queuedTaskOrder) ?? [])
             .map { PRRef.migrateQueueKey($0, primary: primary) }
@@ -1954,7 +1967,7 @@ final class Store: ObservableObject {
     @discardableResult
     func spawnTracked(kind: String, label: String, prURL: String?, prNumber: Int?,
                       prompt: String, source: String, auditAction: String? = nil,
-                      ledgerKey: String = "", directory: String? = nil,
+                      ledgerKey: String = "", pipeline: Bool = false, directory: String? = nil,
                       terminal preferred: SpawnTerminal,
                       restoreFocusTo restoreBID: String? = nil) async throws -> SpawnTerminal {
         // Backstop for a caller that bypasses `dispatchAgent`'s network offer.
@@ -1963,7 +1976,8 @@ final class Store: ObservableObject {
         guard let record = AgentRegistry.createRun(
             AgentState.RunRecord(runID: AgentRegistry.newRunID(now: now), dispatchedAt: now,
                                  prNumber: prNumber, prURL: prURL ?? "", kind: kind,
-                                 label: label, source: source, ledgerKey: ledgerKey),
+                                 label: label, source: source, ledgerKey: ledgerKey,
+                                 pipeline: pipeline),
             prompt: prompt) else {
             throw AgentSpawner.SpawnError.write("could not register the run")
         }
@@ -4102,7 +4116,8 @@ final class Store: ObservableObject {
     /// pressing SPAWN twice, or sweeping a scope that overlaps an earlier one,
     /// idempotent rather than a way to double up. Any other ask takes the place of a
     /// Pipeline ask nothing has started, which the Pipeline's switches would withdraw or
-    /// pause.
+    /// pause. Unless the network carries that ask, whose run stays the Pipeline's, the
+    /// Pipeline's next ask for that item is a first attempt (`pipelinePreempted`).
     private func request(_ asks: [RequestedWork]) -> (queued: Int, already: Int) {
         let starting = Set(startingTasks.map(\.id))
         let fresh = asks.filter { ask in
@@ -4112,6 +4127,10 @@ final class Store: ObservableObject {
         guard !fresh.isEmpty else { return (0, asks.count) }
         if !pipelineJudged { pipelineStale.formUnion(fresh.filter(\.config.isPipeline).map(\.key)) }
         let taken = Set(fresh.map(\.key))
+        let replaced = requestedWork.filter { taken.contains($0.key) && $0.offered.isEmpty }
+        if !replaced.isEmpty {
+            savePipelineAttempts(Store.pipelinePreempted(loadPipelineAttempts(), by: replaced))
+        }
         requestedWork = requestedWork.filter { !taken.contains($0.key) } + fresh
         publishRequested(fresh)
         bringPollForward(capLoad: autoTasksMeasured)
@@ -4843,9 +4862,9 @@ final class Store: ObservableObject {
             let opened = try await spawnTracked(
                 kind: job.kind, label: rowLabel, prURL: job.prURL, prNumber: job.prNumber,
                 prompt: job.prompt, source: source.rawValue, auditAction: job.auditAction,
-                ledgerKey: source == .auto ? job.ledgerKey : "", directory: job.directory,
-                terminal: terminal, restoreFocusTo: AgentDispatchGate.stealsFocus(source) ? nil
-                    : frontmostAppBundleID)
+                ledgerKey: source == .auto ? job.ledgerKey : "", pipeline: job.counter == .pipeline,
+                directory: job.directory, terminal: terminal,
+                restoreFocusTo: AgentDispatchGate.stealsFocus(source) ? nil : frontmostAppBundleID)
             bumpAutoCounter(job, source: source, attemptNumber: attemptNumber)
             recordTelemetryStart(job, source: source, attemptNumber: attemptNumber)
             await settleAgents()
@@ -5021,7 +5040,7 @@ final class Store: ObservableObject {
             runID: AgentRegistry.newRunID(now: now), dispatchedAt: now,
             prNumber: job.prNumber, prURL: job.prURL ?? "", kind: job.kind, label: rowLabel,
             source: source.rawValue, ledgerKey: source == .auto ? job.ledgerKey : "",
-            network: task)
+            network: task, pipeline: job.counter == .pipeline)
         guard AgentRegistry.createRun(record, prompt: job.prompt) != nil else {
             // An offer nothing here tracks is work nobody waits for.
             let body = NetworkRoute.withdrawBody(task: task,
