@@ -237,8 +237,8 @@ struct PipelineCachedRating: Codable, Equatable {
     var pending: Bool?
     /// A PR's first rating, made while Fast track was on, with none kept for it before. It stays
     /// `pending` until a sync that may write to the PR reads it again, as an unread or unwritable
-    /// PR only waits. Pushed to or retargeted meanwhile, while Fast track is on, the rating is
-    /// low/low within the floor of the PR's files, and the PR wears no rating or fast-track label
+    /// PR only waits. Pushed to or retargeted meanwhile, while Fast track is on, the rating and the
+    /// floor of the PR's files are within its limit, and the PR wears no rating or fast-track label
     /// and would close only candidates, the PR is rated again, never lower, and that rating is its
     /// first; else it is finished there, as no first rating if only Rate being off kept it from
     /// being rated again. Applied, it can fast-track only a PR whose timeline shows no rating or
@@ -272,7 +272,8 @@ struct PipelineCachedRating: Codable, Equatable {
 extension PipelineControl {
     static func url(in dir: URL) -> URL { dir.appendingPathComponent("control.json") }
 
-    /// nil when `control.json` is missing or does not hold every switch as a boolean.
+    /// nil when `control.json` is missing, does not hold every switch as a boolean, or holds a
+    /// limit that is no rating.
     public static func read(in dir: URL = PipelineLog.dir) -> PipelineControl? {
         guard let data = try? Data(contentsOf: url(in: dir)) else { return nil }
         return try? JSONDecoder().decode(PipelineControl.self, from: data)
