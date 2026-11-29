@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from diplomat_app.audit import AuditConfig  # noqa: E402
 from diplomat_app.conflicts import ConflictConfig  # noqa: E402
 from diplomat_app.issues import IssueConfig  # noqa: E402
+from diplomat_runtime import appconfig  # noqa: E402
 from diplomat_runtime.issuetarget import IssueTarget  # noqa: E402
 from diplomat_runtime.prref import LocalRepo  # noqa: E402
 from diplomat_runtime.prtarget import PRTarget  # noqa: E402
@@ -139,6 +140,12 @@ def test_prompt_matches_golden(name: str):
     assert prompt == golden, f"prompt {name} drifted from its golden file"
 
 
+def _pin_model() -> None:
+    """A known model, so the prompt's tag names it out of models.json."""
+    appconfig.set_value(appconfig.AGENT_RUNNER, "opencode")
+    appconfig.set_value(appconfig.AGENT_MODEL, "anthropic/claude-opus-5")
+
+
 def _invalid(text: str) -> str:
     return text.replace("{", "{,", 1)
 
@@ -173,6 +180,7 @@ def _without_schema(section: str):
 ])
 def test_a_prompt_whose_asset_does_not_load_is_not_built(name, asset, spoil, error, tmp_path,
                                                          monkeypatch):
+    _pin_model()
     cfg = GOLDEN_MODES[name]()
     payload = dict(cfg) if isinstance(cfg, _CorePayload) else cfg.prompt_payload()
     shutil.copytree(core.assets_dir(), tmp_path / "assets")
@@ -184,12 +192,19 @@ def test_a_prompt_whose_asset_does_not_load_is_not_built(name, asset, spoil, err
         promptcore.build_prompt(payload)
 
 
-def test_a_fix_that_carries_no_pipeline_block_builds_past_a_broken_pipeline_json(tmp_path,
-                                                                                monkeypatch):
-    golden = (GOLDEN_DIR / "issues-swept.expected.txt").read_bytes()
-    payload = GOLDEN_MODES["issues-swept"]().prompt_payload()
+@pytest.mark.parametrize(("name", "asset"), [
+    ("issues-swept", "pipeline.json"),
+    ("audit-prs", "models.json"),
+    ("investigate", "config.json"),
+    ("comms-classifier", "config.json"),
+    ("comms-classifier-multi", "config.json"),
+])
+def test_a_prompt_builds_past_a_broken_asset_it_has_no_use_for(name, asset, tmp_path, monkeypatch):
+    golden = (GOLDEN_DIR / f"{name}.expected.txt").read_bytes()
+    cfg = GOLDEN_MODES[name]()
+    payload = dict(cfg) if isinstance(cfg, _CorePayload) else cfg.prompt_payload()
     shutil.copytree(core.assets_dir(), tmp_path / "assets")
-    broken = tmp_path / "assets" / "pipeline.json"
+    broken = tmp_path / "assets" / asset
     broken.write_text(_invalid(broken.read_text(encoding="utf-8")), encoding="utf-8")
     monkeypatch.setenv("DIPLOMAT_CORE", str(tmp_path / "assets"))
     assert promptcore.build_prompt(payload).encode("utf-8") == golden

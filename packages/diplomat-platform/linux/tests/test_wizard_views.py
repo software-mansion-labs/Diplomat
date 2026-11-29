@@ -26,7 +26,7 @@ import shutil
 
 import pytest
 
-from diplomat_runtime import autofix, core, review
+from diplomat_runtime import appconfig, autofix, core, review
 from diplomat_app import audit, conflicts, issues
 from diplomat_app.auditwizardview import AuditWizardView
 from diplomat_app.conflictwizardview import ConflictWizardView
@@ -557,6 +557,9 @@ def test_every_wizard_reports_a_dispatch_in_its_status_line(
 def test_every_wizard_reports_a_prompt_that_would_not_build(
     store, dispatched, build, asset, tmp_path, monkeypatch
 ):
+    # A known model, so the prompt's tag names it out of models.json.
+    appconfig.set_value(appconfig.AGENT_RUNNER, "opencode")
+    appconfig.set_value(appconfig.AGENT_MODEL, "anthropic/claude-opus-5")
     shutil.copytree(core.assets_dir(), tmp_path / "assets")
     broken = tmp_path / "assets" / asset
     broken.write_text(broken.read_text(encoding="utf-8").replace("{", "{,", 1), encoding="utf-8")
