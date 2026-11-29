@@ -795,6 +795,13 @@ def linear_item(identifier: str) -> str:
     return "linear:" + identifier
 
 
+def merge_request(url: str) -> bool:
+    """Whether ``url`` links a GitLab merge request. GitLab numbers those apart from its
+    issues, so the Pipeline knows one by ``<root key>!<n>``, GitLab's own reference, not by
+    the :func:`prref.item_key` its issue of that number has too."""
+    return "/-/merge_requests/" in url
+
+
 def item_of_key(key: str) -> str | None:
     """The item key a queue key (:func:`queue_key`) is about, or ``None`` for one about
     no item: an investigation's, numbered by a Slack ts, or a Linear issue's fix or
@@ -1081,12 +1088,14 @@ class RequestedWork:
 
     @property
     def item(self) -> str | None:
-        """The item key of the PR or issue asked about, or ``None`` for a row that names
-        no GitHub or GitLab item: an investigation, a Linear issue's fix, or a legacy row
-        not yet given a repo."""
+        """The item key of the PR or issue asked about, a GitLab merge request's rating its
+        ``<root key>!<n>`` (:func:`merge_request`), or ``None`` for a row that names no
+        GitHub or GitLab item: an investigation, a Linear issue's fix, or a legacy row not
+        yet given a repo."""
         if self.action == QUEUE_INVESTIGATE_ACTION or not self.repo or self.linear:
             return None
-        return f"{self.repo.lower()}#{self.number}"
+        mark = "!" if self.action == QUEUE_RATE_ACTION and merge_request(self.url) else "#"
+        return f"{self.repo.lower()}{mark}{self.number}"
 
     @property
     def action(self) -> str:
@@ -1120,7 +1129,9 @@ class RequestedWork:
         its number is a Slack ts, which reads as nothing on a row."""
         if self.action == QUEUE_INVESTIGATE_ACTION:
             return str(self.config.get("label", ""))
-        named = (item_label(self.item, roots) if self.item
+        root, mark, n = (self.item or "").rpartition("!")
+        named = (item_label(f"{root}#{n}", roots).replace("#", "!") if mark
+                 else item_label(self.item, roots) if self.item
                  else self.linear or f"#{self.number}")
         if self.action == QUEUE_RATE_ACTION:
             return f"Rating · {named}"

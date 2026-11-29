@@ -1358,9 +1358,10 @@ class SettingsView(QWidget):
                    "trackers' diplomat: labels. Diplomat writes labels, opens child issues "
                    "or merges only on an issue unassigned or assigned to you, or your own PR "
                    "from the repo itself into its default branch; everything else is read "
-                   "and shown. GitLab roots are not read. The agent work it asks for waits "
-                   "in the queue like any other, for the task cap, the ban list and the "
-                   "spending budget; while this is off it reads nothing and that work waits.",
+                   "and shown. On a GitLab root it only rates and labels. The agent work it "
+                   "asks for waits in the queue like any other, for the task cap, the ban "
+                   "list and the spending budget; while this is off it reads nothing and that "
+                   "work waits.",
         ))
         body.addWidget(self._pipeline_row)
 
@@ -1390,6 +1391,11 @@ class SettingsView(QWidget):
             "pipeline_mirror_linear",
             "Writes each rating as risk: and complexity: labels on the Linear issues picked "
             "below")
+        self._sw_pipeline_mirror_gitlab = self._pipeline_switch(
+            inner, "Mirror ratings to GitLab", st.pipeline_mirror_gitlab,
+            "pipeline_mirror_gitlab",
+            "Writes each rating as risk: and complexity: labels on the GitLab items picked "
+            "below")
         self._pipeline_scope = SegmentedControl(
             [("My PRs", "prs"), ("My PRs and issues", "mine"), ("All rated items", "all")],
             tint=_INDIGO)
@@ -1404,7 +1410,8 @@ class SettingsView(QWidget):
                    "the newest. Higher labels a person put on stay, and raise the rating; a "
                    "mirror switched off leaves the labels it wrote."))
         inner.addWidget(self._pipeline_scope_row)
-        for sw in (self._sw_pipeline_mirror_github, self._sw_pipeline_mirror_linear):
+        for sw in (self._sw_pipeline_mirror_github, self._sw_pipeline_mirror_linear,
+                   self._sw_pipeline_mirror_gitlab):
             sw.toggled.connect(lambda _on: self._refresh_pipeline_mirror())
         self._sw_pipeline_fix = self._pipeline_switch(
             inner, "Open fix PRs", st.pipeline_fix, "pipeline_fix",
@@ -1431,7 +1438,8 @@ class SettingsView(QWidget):
             summary="The highest rating each repo's fast track fixes, reviews and merges",
             detail="Low/low unless set. Risk stops at medium: a high-risk item goes down the "
                    "fast track only taken over. A Linear team's issues go by the repo it maps "
-                   "to.")))
+                   "to. On a GitLab root it only sorts issues into Fast and Human: nothing "
+                   "there is fixed, fast-tracked or merged.")))
         self.store.local_repos_changed.connect(self._refresh_pipeline_limits)
         self._refresh_pipeline_limits()
         self._sw_pipeline_merge = self._pipeline_switch(
@@ -1511,48 +1519,44 @@ class SettingsView(QWidget):
                 item.widget().deleteLater()
         self._pipeline_limit_sliders: dict[str, dict[str, SliderSetting]] = {}
         limits = self.store.pipeline_limits
-        roots = [r for r in review.repo_roots() if not r.is_gitlab]
+        roots = review.repo_roots()
         for r in roots:
-            self._pipeline_limits_list.addWidget(
-                self._pipeline_limit_row(r.slug, pipeline.limit(limits.get(r.slug.lower()))))
-        if not roots:
-            none = QLabel("No GitHub repo root is set")
-            none.setStyleSheet(muted(10))
-            self._pipeline_limits_list.addWidget(none)
+            self._pipeline_limits_list.addWidget(self._pipeline_limit_row(
+                r.key, root_label(r, roots), pipeline.limit(limits.get(r.key))))
 
-    def _pipeline_limit_row(self, slug: str, limit: dict) -> QWidget:
+    def _pipeline_limit_row(self, key: str, named: str, limit: dict) -> QWidget:
         host = QWidget()
         grid = QGridLayout(host)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(2)
         grid.setColumnStretch(1, 1)
-        name = QLabel(slug)
+        name = QLabel(named)
         name.setTextFormat(Qt.TextFormat.PlainText)
         name.setStyleSheet(muted(10, mono=True, bold=True))
         grid.addWidget(name, 0, 0, 1, 2)
         sliders = {}
         for row, (dim, title) in enumerate((("complexity", "Complexity"), ("risk", "Risk")), 1):
             levels = pipeline.LEVELS[:pipeline.LEVELS.index(pipeline.MAX_LIMIT[dim]) + 1]
-            slider = SliderSetting(label=f"{slug} {title.lower()} limit", minimum=0,
+            slider = SliderSetting(label=f"{named} {title.lower()} limit", minimum=0,
                                    maximum=len(levels) - 1, min_label=levels[0],
                                    max_label=levels[-1], tint=_INDIGO)
             slider.set_badge_text(lambda i, levels=levels: levels[i])
             slider.set_value(levels.index(limit[dim]))
-            slider.changed.connect(lambda _i, slug=slug: self._on_pipeline_limit(slug))
+            slider.changed.connect(lambda _i, key=key: self._on_pipeline_limit(key))
             label = QLabel(title)
             label.setStyleSheet(muted(10))
             grid.addWidget(label, row, 0, Qt.AlignmentFlag.AlignTop)
             grid.addWidget(slider, row, 1)
             sliders[dim] = slider
-        self._pipeline_limit_sliders[slug] = sliders
+        self._pipeline_limit_sliders[key] = sliders
         return host
 
-    def _on_pipeline_limit(self, slug: str) -> None:
+    def _on_pipeline_limit(self, key: str) -> None:
         """A raise acts at once too, not a sync period later."""
-        sliders = self._pipeline_limit_sliders[slug]
+        sliders = self._pipeline_limit_sliders[key]
         self.store.set_pipeline_limit(
-            slug, {dim: pipeline.LEVELS[s.value()] for dim, s in sliders.items()})
+            key, {dim: pipeline.LEVELS[s.value()] for dim, s in sliders.items()})
         self.store.run_pipeline_sync_async()
 
     def _on_pipeline_toggled(self, on: bool) -> None:
@@ -1588,7 +1592,7 @@ class SettingsView(QWidget):
             self._pipeline_teams_row.set_summary(
                 f"Not KEY=owner/repo, so not tracked: {', '.join(bad)}", color=_RED)
         elif not teams:
-            self._pipeline_teams_row.set_summary("None: GitHub only")
+            self._pipeline_teams_row.set_summary("None: repo roots only")
         else:
             self._pipeline_teams_row.set_summary(
                 " · ".join(f"{t['key']} → {t['repo']}" for t in teams))
@@ -1692,7 +1696,7 @@ class SettingsView(QWidget):
         else:
             self._pipeline_row.set_summary(
                 f"Every {Fmt.duration(pipeline.sync_secs())}, the open issues and PRs of "
-                "the GitHub repo roots and the Linear teams below")
+                "the GitHub and GitLab repo roots and the Linear teams below")
         self._pipeline_options.setVisible(st.pipeline_enabled)
         self._refresh_pipeline_mirror()
         self._refresh_pipeline_teams_summary()
@@ -1700,7 +1704,8 @@ class SettingsView(QWidget):
 
     def _refresh_pipeline_mirror(self) -> None:
         st = self.store
-        self._pipeline_scope_row.setVisible(st.pipeline_mirror_github or st.pipeline_mirror_linear)
+        self._pipeline_scope_row.setVisible(st.pipeline_mirror_github or st.pipeline_mirror_linear
+                                            or st.pipeline_mirror_gitlab)
 
     # MARK: tool colour & visibility
 
