@@ -777,7 +777,8 @@ def dispatch_bumps_counter(source: str, attempt: int) -> bool:
 
 def queue_key(audit_action: str, item: str) -> str:
     """A queued task's identity, stable across polls and applet restarts: the
-    monitor's verb plus the item key (:func:`prref.item_key`) it is about. Not the
+    monitor's verb plus the item key (:func:`prref.item_key`) it is about, a GitLab merge
+    request's rating its ``<root key>!<n>`` (:func:`merge_request`). Not the
     ledger key (:func:`ledger_key`) - that one is scoped to a head sha, so a push during
     the wait would read as a different task and lose the operator's place for it.
 
@@ -809,9 +810,17 @@ def merge_request(url: str) -> bool:
 def item_of_key(key: str) -> str | None:
     """The item key a queue key (:func:`queue_key`) is about, or ``None`` for one about
     no item: an investigation's, numbered by a Slack ts, or a Linear issue's fix or
-    rating."""
+    rating; and for a GitLab merge request's rating (:func:`queued_root`)."""
     _, _, rest = key.partition(":")
     return rest if split_item_key(rest) is not None else None
+
+
+def queued_root(key: str) -> str | None:
+    """The root key of the item the task queued as ``key`` is about, a GitLab merge
+    request's rating's too; ``None`` for an investigation's or a Linear issue's. Twin of
+    ``Store.queuedItemRoot``."""
+    split = split_item_key(key.partition(":")[2].replace("!", "#"))
+    return split[0] if split else None
 
 
 # The verbs asked-for work is queued under. The first two are a sweep's — the same

@@ -1222,11 +1222,13 @@ def test_a_pipeline_identity_names_an_item_across_its_links():
         "not a link", LAB_ISSUE, LAB_MR,
         "https://GitLab.example.com/Group/Sub/R/-/merge_requests/5/diffs",
         "https://gitlab.example.com/group/sub/r/-/issues/5",
-        "https://gitlab.example.com/group/sub/r/-/issues/5?from=/-/merge_requests/9")] == [
+        "https://gitlab.example.com/group/sub/r/-/issues/5?from=/-/merge_requests/9",
+        "https://gitlab.com/g/p/-/issues/3?next=gitlab.com/g/p/-/merge_requests/3")] == [
         "o/r#12", "o/r#12", "linear:ENG-12", "linear:ENG-12",
         "https://linear.app/acme/project/x", "not a link", "gitlab.example.com/group/sub/r#5",
         "gitlab.example.com/group/sub/r!5", "gitlab.example.com/group/sub/r!5",
-        "gitlab.example.com/group/sub/r#5", "gitlab.example.com/group/sub/r#5"]
+        "gitlab.example.com/group/sub/r#5", "gitlab.example.com/group/sub/r#5",
+        "gitlab.com/g/p#3"]
 
 
 def test_a_record_of_a_merge_request_in_a_root_read_in_part_is_kept():
@@ -2679,6 +2681,27 @@ def test_a_gitlab_issue_and_merge_request_of_one_number_are_two_ratings(pipe, ra
         (f"rate:{lab}#5", "s1"), (f"rate:{lab}!5", "s2")]
     _sync(pipe, _result({**issue, "stamp": "s2"}))
     assert [(w.key, w.config["stamp"]) for w in pipe.requested_work] == [(f"rate:{lab}#5", "s2")]
+
+
+def test_a_cycle_that_did_not_read_a_gitlab_root_starts_neither_rating_there(pipe, rater,
+                                                                            monkeypatch):
+    """A merge request's is read off its ``!`` as the issue's is off its ``#``."""
+    _spawn_recorder(monkeypatch)
+    lab = "gitlab.example.com/group/sub/r"
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
+    pipe.auto_task_limit = 2
+    _sync(pipe, _result(_rate(LAB_ISSUE, 5, repo=lab), _rate(LAB_MR, 5, repo=lab)))
+    pipe._drain_queued_tasks([], closed=set(), read=[ROOT])
+    assert (pipe.running_ratings, [t.id for t in pipe.queued_tasks]) == (
+        [], [f"rate:{lab}#5", f"rate:{lab}!5"])
+    pipe._drain_queued_tasks([], closed=set())
+    assert sorted(r.url for r in pipe.running_ratings) == sorted([LAB_ISSUE, LAB_MR])
+
+
+def test_a_merge_requests_rating_queued_in_a_root_taken_out_is_the_gone_roots(pipe):
+    """With no ask behind it, as with an issue's."""
+    assert [pipe._queued_root_gone(f"rate:gl.example.com/gone/x{mark}3") for mark in "#!"] == [
+        True, True]
 
 
 def test_no_rating_is_queued_while_rate_is_off_unless_rate_now_forced_it(pipe):
