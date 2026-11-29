@@ -3653,8 +3653,8 @@ final class Store: ObservableObject {
         // nothing can name is one the next poll cannot recognise as the same one, and a
         // task no monitor owns is one nothing would re-offer from here — so the refusal
         // would be the only record of it, and a poll that never happened would lose it.
-        // (Every monitor's find is both. Work the operator or the Pipeline asked for
-        // is re-offered from the list that remembers the ask instead —
+        // (Every PR monitor's find is both. Work the operator or the Pipeline asked
+        // for is re-offered from the list that remembers the ask instead —
         // `offerRequestedWork`. A wizard click is uncapped and never refused.)
         guard let item = job.item, let counter = job.counter, counter != .pipeline
         else { return }
