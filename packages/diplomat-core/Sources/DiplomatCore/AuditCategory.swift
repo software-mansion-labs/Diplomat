@@ -27,7 +27,7 @@ public enum AuditCategory: String, CaseIterable, Sendable {
     case merge
     /// Prompt-injection bans / un-bans.
     case bans
-    /// The Slack watcher: pings, triage outcomes, the investigations it queues, poll health.
+    /// The Slack watcher: pings, triage outcomes, investigations, poll health.
     case comms
     /// The Diplomacy Network: offers and their outcomes, pools joined and left, the daemon.
     case network
