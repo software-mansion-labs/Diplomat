@@ -195,6 +195,15 @@ def test_a_fix_that_carries_no_pipeline_block_builds_past_a_broken_pipeline_json
     assert promptcore.build_prompt(payload).encode("utf-8") == golden
 
 
+def test_build_prompt_names_the_kinds_the_core_expects():
+    with pytest.raises(RuntimeError, match="unknown kind") as err:
+        promptcore.build_prompt({"kind": "no-such-kind"})
+    expected = re.search(r"\(expected (.*)\)", str(err.value)).group(1).split(" | ")
+    doc = promptcore.build_prompt.__doc__
+    listed = re.search(r"``kind``\s+is\s+(.*?)\.", doc, re.S).group(1).split("|")
+    assert [k.strip(" `\n") for k in listed] == expected
+
+
 # MARK: - The assets README
 
 
