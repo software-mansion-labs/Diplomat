@@ -349,14 +349,15 @@ enum LowDiskTest {
         fm.createFile(atPath: ledger.path, contents: nil)
         try? fm.removeItem(at: TelemetryLog.url)
         try? fm.createSymbolicLink(at: TelemetryLog.url, withDestinationURL: ledger)
-        func clearedKeys() -> [String] {
+        func ledgerEvents(_ ev: String) -> [[String: Any]] {
             ((try? String(contentsOf: ledger, encoding: .utf8)) ?? "")
                 .split(separator: "\n").compactMap { line in
                     guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8)))
-                            as? [String: Any], obj["ev"] as? String == "cleared" else { return nil }
-                    return obj["key"] as? String
+                            as? [String: Any], obj["ev"] as? String == ev else { return nil }
+                    return obj
                 }
         }
+        func clearedKeys() -> [String] { ledgerEvents("cleared").compactMap { $0["key"] as? String } }
         func ledgerLines(_ action: String, _ prefix: String) -> Int {
             AuditLog.read().filter { $0.action == action && $0.detail.hasPrefix(prefix) }.count
         }
@@ -388,6 +389,22 @@ enum LowDiskTest {
         check("a line cut short is closed before the next",
               clearedKeys() == ["lowdisk-d", "lowdisk-e", "lowdisk-f", "lowdisk-g", "lowdisk-h"],
               "\(clearedKeys())")
+        fm.createFile(atPath: ledger.path, contents: nil)
+        check("fill for the ledger's pacing", filledFull())
+        let owed = ["lowdisk:o/r#1@aa": 1]
+        for _ in 0..<3 {
+            if TelemetryLog.sampleDue() {
+                TelemetryLog.sample(weekLeft: nil, repoTokens: 0, otherTokens: 0)
+            }
+            TelemetryLog.observeOwed(kind: "lowdisk", duty: "review", owed: owed)
+        }
+        check("a sample and owed work the full volume refuses are not on it",
+              ledgerEvents("sample").isEmpty && ledgerEvents("queued").isEmpty)
+        check("drain for the ledger's pacing", volume("drain") == 0)
+        TelemetryLog.cleared(key: "lowdisk-i")
+        check("what the full volume held paced the polls after it: one sample, one queued",
+              ledgerEvents("sample").count == 1 && ledgerEvents("queued").count == 1,
+              "\(ledgerEvents("sample").count) samples, \(ledgerEvents("queued").count) queued")
 
         // MARK: the operator's quit
 

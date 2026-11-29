@@ -208,8 +208,18 @@ enum TelemetryLog {
     /// own last sample rather than a timer, so an applet that restarts every few
     /// minutes doesn't sample every launch.
     static func sampleDue(now: Date = Date()) -> Bool {
-        guard let last = load().samples.last else { return true }
+        guard let last = withUnwritten().samples.last else { return true }
         return now.timeIntervalSince1970 - last.at >= sampleInterval
+    }
+
+    /// The ledger as this process has recorded it: the file, then the events a full
+    /// disk is still holding. What decides whether to record again reads this, or every
+    /// poll on a full disk would queue the same event once more.
+    private static func withUnwritten() -> Telemetry.Ledger {
+        appendLock.lock()
+        let held = unwritten.map { String(decoding: $0, as: UTF8.self) }
+        appendLock.unlock()
+        return held.isEmpty ? load() : Telemetry.fold(lines: readLines() + held)
     }
 
     /// Reconcile one poll's owed set against the ledger: record work newly seen as
@@ -227,7 +237,7 @@ enum TelemetryLog {
     /// make it look like the monitor dropped work it actually did.
     static func observeOwed(kind: String, duty: String, owed: [String: Int]) {
         let prefix = kind + ":"
-        let ledger = load()
+        let ledger = withUnwritten()
         let known = Set(ledger.tasks.filter { $0.key.hasPrefix(prefix) }.map(\.key))
         for (key, pr) in owed.sorted(by: { $0.key < $1.key }) where !key.isEmpty && !known.contains(key) {
             queued(key: key, duty: duty, pr: pr)
