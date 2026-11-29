@@ -185,7 +185,8 @@ public struct IssueConfig: Codable, Equatable {
         let scope = issues?.scope ?? [:]
         let blocks = issues?.blocks ?? [:]
         let (owner, repo) = targetRepo
-        let pipelineBlocks = (try? CoreAssets.pipeline())?.blocks ?? [:]
+        // Loaded only for the prompts that carry its blocks: build-prompt refuses any failed load.
+        let pipelineBlocks = linear != nil || pipeline == true ? (try? CoreAssets.pipeline())?.blocks ?? [:] : [:]
         let onGitHub = linear == nil
 
         func fill(_ s: String) -> String {

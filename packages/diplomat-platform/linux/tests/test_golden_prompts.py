@@ -10,6 +10,7 @@ the Python builder is wrong.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -138,30 +139,60 @@ def test_prompt_matches_golden(name: str):
     assert prompt == golden, f"prompt {name} drifted from its golden file"
 
 
-@pytest.mark.parametrize(("name", "asset"), [
-    ("review-mine-max", "review.json"),
-    ("review-fast-track", "pipeline.json"),
-    ("review-single-gitlab", "gitlab.json"),
-    ("conflicts-mine", "conflicts.json"),
-    ("conflicts-mine", "config.json"),
-    ("audit-prs", "audit.json"),
-    ("audit-prs", "models.json"),
-    ("issues-swept", "issues.json"),
-    ("issues-pipeline", "pipeline.json"),
-    ("issues-linear", "pipeline.json"),
-    ("investigate", "comms.json"),
-    ("comms-classifier", "comms.json"),
+def _invalid(text: str) -> str:
+    return text.replace("{", "{,", 1)
+
+
+def _without_schema(section: str):
+    def spoil(text: str) -> str:
+        doc = json.loads(text)
+        del doc[section]["schema"]
+        return json.dumps(doc)
+    return spoil
+
+
+@pytest.mark.parametrize(("name", "asset", "spoil", "error"), [
+    ("review-mine-max", "review.json", _invalid, "failed to read {path}: "),
+    ("review-fast-track", "pipeline.json", _invalid, "failed to read {path}: "),
+    ("review-fast-track", "pipeline.json", _without_schema("rater"),
+     "pipeline.json has no rater.schema object"),
+    ("review-single-gitlab", "gitlab.json", _invalid, "failed to read {path}: "),
+    ("conflicts-mine", "conflicts.json", _invalid, "failed to read {path}: "),
+    ("conflicts-mine", "config.json", _invalid, "failed to read {path}: "),
+    ("audit-prs", "audit.json", _invalid, "failed to read {path}: "),
+    ("audit-prs", "models.json", _invalid, "failed to read {path}: "),
+    ("issues-swept", "issues.json", _invalid, "failed to read {path}: "),
+    ("issues-pipeline", "pipeline.json", _invalid, "failed to read {path}: "),
+    ("issues-pipeline", "pipeline.json", _without_schema("fracture"),
+     "pipeline.json has no fracture.schema object"),
+    ("issues-linear", "pipeline.json", _invalid, "failed to read {path}: "),
+    ("investigate", "comms.json", _invalid, "failed to read {path}: "),
+    ("investigate", "comms.json", _without_schema("classifier"),
+     "comms.json has no classifier.schema object"),
+    ("comms-classifier", "comms.json", _invalid, "failed to read {path}: "),
 ])
-def test_a_prompt_whose_asset_does_not_decode_is_not_built(name, asset, tmp_path, monkeypatch):
+def test_a_prompt_whose_asset_does_not_load_is_not_built(name, asset, spoil, error, tmp_path,
+                                                         monkeypatch):
     cfg = GOLDEN_MODES[name]()
     payload = dict(cfg) if isinstance(cfg, _CorePayload) else cfg.prompt_payload()
     shutil.copytree(core.assets_dir(), tmp_path / "assets")
     broken = tmp_path / "assets" / asset
-    broken.write_text(broken.read_text(encoding="utf-8").replace("{", "{,", 1), encoding="utf-8")
+    broken.write_text(spoil(broken.read_text(encoding="utf-8")), encoding="utf-8")
     monkeypatch.setenv("DIPLOMAT_CORE", str(tmp_path / "assets"))
-    with pytest.raises(RuntimeError, match="^diplomat-core failed: diplomat-core: failed to read "
-                                           + re.escape(f"{broken}: ")):
+    with pytest.raises(RuntimeError, match="^diplomat-core failed: diplomat-core: "
+                                           + re.escape(error.format(path=broken))):
         promptcore.build_prompt(payload)
+
+
+def test_a_fix_that_carries_no_pipeline_block_builds_past_a_broken_pipeline_json(tmp_path,
+                                                                                monkeypatch):
+    golden = (GOLDEN_DIR / "issues-swept.expected.txt").read_bytes()
+    payload = GOLDEN_MODES["issues-swept"]().prompt_payload()
+    shutil.copytree(core.assets_dir(), tmp_path / "assets")
+    broken = tmp_path / "assets" / "pipeline.json"
+    broken.write_text(_invalid(broken.read_text(encoding="utf-8")), encoding="utf-8")
+    monkeypatch.setenv("DIPLOMAT_CORE", str(tmp_path / "assets"))
+    assert promptcore.build_prompt(payload).encode("utf-8") == golden
 
 
 # MARK: - The assets README
