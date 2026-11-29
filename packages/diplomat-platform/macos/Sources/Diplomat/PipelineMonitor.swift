@@ -634,7 +634,7 @@ extension Store {
     }
 
     /// The root key of the item the task queued as `key` is about, a GitLab merge request's
-    /// rating's too; nil for an investigation's.
+    /// rating's too; nil for an investigation's or a Linear issue's.
     nonisolated static func queuedItemRoot(_ key: String) -> String? {
         PRRef.splitItemKey(pipelineItemKey(String(key.drop { $0 != ":" }.dropFirst())).key)?.root
     }

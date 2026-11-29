@@ -633,7 +633,9 @@ enum PipelineTest {
               Store.pipelineIdentity(glIssue) == "gitlab.com/g/third#5"
                   && Store.pipelineIdentity(glMR) == "gitlab.com/g/third!5"
                   && Store.pipelineIdentity("https://gitlab.com/g/third/-/work_items/5") == "gitlab.com/g/third#5"
-                  && Store.pipelineIdentity(glIssue + "?from=/-/merge_requests/9") == "gitlab.com/g/third#5")
+                  && Store.pipelineIdentity(glIssue + "?from=/-/merge_requests/9") == "gitlab.com/g/third#5"
+                  && Store.pipelineIdentity("https://gitlab.com/g/p/-/issues/3?next=gitlab.com/g/p/-/merge_requests/3")
+                      == "gitlab.com/g/p#3")
         let rateIssue = PipelineEffect.rate(repo: "gitlab.com/g/third", number: 5, url: glIssue, stamp: "s1",
                                             forced: false, author: "bob")
         let rateMR = PipelineEffect.rate(repo: "gitlab.com/g/third", number: 5, url: glMR, stamp: "s1",
