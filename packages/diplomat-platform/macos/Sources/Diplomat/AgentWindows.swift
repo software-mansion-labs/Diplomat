@@ -1,7 +1,8 @@
 import Foundation
 import DiplomatCore
 
-/// Where a run's terminal window is, so the panel can raise it again.
+/// Where a run's terminal window is, or its headless tmux session, so the panel can
+/// raise it again.
 ///
 /// The run book is a cross-language contract and carries only what both front-ends mean
 /// by a run; a window id is neither — a Linux spawn is a detached process with no window
@@ -63,7 +64,8 @@ enum AgentWindows {
         return OSAScript.runSilently(script)
     }
 
-    /// Close a session's terminal window. Returns whether AppleScript accepted it.
+    /// Close a session's terminal window, or end a headless run's session. Returns whether
+    /// that landed.
     ///
     /// The mirror of `focus`, used for a run a BACKSTOP ended (`AgentState.reapable`)
     /// and for an automatic run its own runner reported done

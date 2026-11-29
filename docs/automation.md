@@ -145,7 +145,9 @@ the terminal's own clock, which is not the agent moving - is over whatever its s
 bar still claims, and its window is closed. That ends a session wedged mid-turn.
 A run its CLI reported over retires on the spot, and an automatic one has its window
 closed with it - what it produced is on GitHub or in its report, not on the screen -
-while one you started from the panel keeps its session. An agent a finished run
+while one you started from the panel keeps its session, unless that is a tmux session
+no window is attached to (a [headless](settings.md#headless) run's), which ends with
+it. An agent a finished run
 leaves at its prompt (a panel run's, a merged PR's, or one whose window would not
 close) becomes a *released* record - holding no bay and no PR, left off the
 [Agent tasks](panel.md#agent-tasks) list unless it starts working again - until twenty

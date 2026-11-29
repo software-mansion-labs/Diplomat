@@ -80,9 +80,9 @@ enum SpawnTerminal: String, CaseIterable, Identifiable {
 // MARK: - Spawning a detached claude session in a terminal
 
 /// Opens a brand-new terminal window running `claude "<prompt>"`, or headless a tmux
-/// session no window shows, fully detached from this applet. The prompt is written to a temp file and read back with
-/// `$(cat …)` so we never have to wrestle a multi-line prompt through nested
-/// shell + AppleScript quoting.
+/// session no window shows, fully detached from this applet. The prompt is written to a
+/// temp file and read back with `$(cat …)` so we never have to wrestle a multi-line
+/// prompt through nested shell + AppleScript quoting.
 enum AgentSpawner {
     /// The checkout an agent works in when its job names none: the primary of Settings →
     /// REPO ROOTS (see `RepoPaths.agentRepo` for the full resolution). Read per spawn, so
@@ -303,7 +303,7 @@ enum AgentSpawner {
             tty = pane
         }
         guard started(plan.pidPath, by: deadline) else {
-            // The window exists and is empty — a Ghostty surface that failed to
+            // The window or session exists and is empty — a Ghostty surface that failed to
             // initialise still gets one, and it would otherwise sit there for good.
             _ = AgentWindows.close(window)
             // A 2.x turn runs in the shared service, not the window, so one the command
@@ -339,8 +339,9 @@ enum AgentSpawner {
 
     /// Open a new terminal window running `command`, returning the captured
     /// (windowID, sessionID, tty). The execution path shared by the real windowed spawn
-    /// and the tracking self-test (`DIPLOMAT_TRACK_TEST`), so where a self-test is refused
-    /// a terminal (`refuseHeadless`), as it is by `runDetachedSpawn` and `attach`. `restoreFocusTo` bounces focus back to
+    /// and the tracking self-test (`DIPLOMAT_TRACK_TEST`), so one of the three places a
+    /// self-test is refused a terminal (`refuseHeadless`), with `runDetachedSpawn` and
+    /// `attach`. `restoreFocusTo` bounces focus back to
     /// that bundle id (background spawns) instead of activating the terminal.
     static func runSpawn(command: String, terminal term: SpawnTerminal,
                          restoreFocusTo restoreBID: String? = nil) throws -> (String, String, String) {
@@ -384,16 +385,18 @@ enum AgentSpawner {
     ///
     /// Started from the login shell a terminal window would have run first, because the
     /// tmux server keeps the environment it starts with and Homebrew's `PATH` is set in
-    /// `~/.zprofile`. Not interactive, so `.zshrc`, where an rc execs tmux, is not read. The `unset`
-    /// keeps the tokens `shellCommand` keeps from the agent out of that environment too,
-    /// which any pane can read with `tmux show-environment -g`. `TMUX_TMPDIR` is this
-    /// app's, whatever a profile exports: it decides the socket the server is found by.
+    /// `~/.zprofile`. Not interactive, so `.zshrc`, where an rc execs tmux, is not read.
+    /// The `unset` keeps the tokens `shellCommand` keeps from the agent out of that
+    /// environment too, which any pane can read with `tmux show-environment -g`.
+    /// `TMUX_TMPDIR` is this app's, whatever a profile exports: it decides the socket the
+    /// server is found by.
     static func runDetachedSpawn(command: String) throws -> (String, String) {
         try refuseHeadless()
         let session = tmuxSession()
         let launcher = try writeLauncher(tmuxLauncher(command: command, session: session))
         let env = ProcessInfo.processInfo.environment
-        let socketDir = env["TMUX_TMPDIR"].flatMap { $0.isEmpty ? nil : "TMUX_TMPDIR=\(shq($0)) " }
+        let socketDir = env["TMUX_TMPDIR"]
+            .flatMap { $0.isEmpty ? nil : "TMUX_TMPDIR=\(shq($0)) " }
         let start = "unset TMUX TMUX_PANE TMUX_TMPDIR \(SlackToken.envVar) \(LinearAPI.envVar); "
             + "\(socketDir ?? "")exec "
             + tmuxCommand(session: session, launcher: launcher.path, detached: true)
@@ -514,7 +517,8 @@ enum AgentSpawner {
                               socketDirectory: String = TerminalFocus.socketDirectory(),
                               tmux: String = TerminalFocus.binary ?? "tmux") -> String {
         let socket = "\(socketDirectory)/\(session.server ?? "default")"
-        return "env -u TMUX \(shq(tmux)) -S \(shq(socket)) attach-session -t \(shq("=" + session.name))"
+        return "env -u TMUX \(shq(tmux)) -S \(shq(socket)) "
+            + "attach-session -t \(shq("=" + session.name))"
     }
 
     static func writePrompt(_ prompt: String) throws -> URL {

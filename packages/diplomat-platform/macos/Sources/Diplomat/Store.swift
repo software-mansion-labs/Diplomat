@@ -2553,8 +2553,9 @@ final class Store: ObservableObject {
     }
 
     /// A run that is over leaves its agent at its prompt. In a tmux session (headless, or
-    /// Ghostty) with no window on it, nothing can reach that agent again, so the session
-    /// ends once none is attached: at once, or when the last window on it detaches. Not a
+    /// Ghostty) with no window on it, nobody is watching it and no row is left to click,
+    /// so the session ends once none is attached: at once, or when the last window on it
+    /// detaches. Not a
     /// merged run's, whose agent may still be working. Before `forget` deletes the handle
     /// the session is named in. Linux twin: `Store._end_finished_sessions`.
     private static func endFinishedSessions(_ gone: [AgentState.RunRecord],

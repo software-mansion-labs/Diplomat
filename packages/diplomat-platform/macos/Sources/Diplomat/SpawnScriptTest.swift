@@ -13,7 +13,8 @@ import DiplomatCore
 ///
 ///     DIPLOMAT_SPAWN_SCRIPT_TEST=1 swift run Diplomat
 ///
-/// Opens no window and runs no AppleScript. Exit code is pass/fail, so CI can gate on it.
+/// Opens no window. The tmux sessions it starts are its own, and end with it. Exit code is
+/// pass/fail, so CI can gate on it.
 /// Run it a second time with `DIPLOMAT_TMUX` pointed at nothing to take the other arm of
 /// the terminal ladder — the machine without tmux, where Ghostty must not be chosen.
 enum SpawnScriptTest {

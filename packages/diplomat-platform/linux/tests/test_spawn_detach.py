@@ -330,7 +330,7 @@ def test_a_headless_spawn_opens_its_session_detached_with_no_terminal(
 
 
 @pytest.mark.parametrize("stored", ["absent", False, 1, "true"])
-def test_a_spawn_not_asked_for_headless_opens_its_window_as_ever(
+def test_a_spawn_not_asked_for_headless_opens_a_window(
         with_tmux, popen_spy, spawn_paths, stored):
     """``1`` and ``"true"`` are not a bool, and read as the default."""
     if stored != "absent":
