@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import locale
 import os
 import re
 import selectors
@@ -625,7 +626,7 @@ def _shell_probe() -> tuple[str | None, str | None]:
     except OSError:
         return None, None
     try:
-        text = _answer(proc).decode()
+        text = _answer(proc).decode(locale.getpreferredencoding(False))
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None, None
     finally:
@@ -645,9 +646,9 @@ def _shell_probe() -> tuple[str | None, str | None]:
 
 def _answer(proc: subprocess.Popen) -> bytearray:
     """What the probe's shell printed: all of it by EOF, or once the shell has exited,
-    its marker is in and nothing more is waiting. A job the rc started can hold stdout
-    open, and write to it, long after the answer; a filter the rc put on it (``exec >
-    >(tee log)``) can still be passing the answer on after the shell exits.
+    its marker line is in and nothing more is waiting. A job the rc started can hold
+    stdout open, and write to it, long after the answer; a filter the rc put on it
+    (``exec > >(tee log)``) can still be passing the answer on after the shell exits.
     :class:`subprocess.TimeoutExpired` past :data:`_RESOLVE_TIMEOUT`."""
     deadline = time.monotonic() + _RESOLVE_TIMEOUT
     marker = _STATE_MARKER.encode()
@@ -655,9 +656,11 @@ def _answer(proc: subprocess.Popen) -> bytearray:
     with selectors.DefaultSelector() as ready:
         ready.register(proc.stdout, selectors.EVENT_READ)
         while (left := deadline - time.monotonic()) > 0:
-            # Taken before the pipe is looked at: once the shell is gone, an empty
-            # pipe holds nothing more it wrote.
-            done = proc.poll() is not None and marker in out
+            # Sampled before the pipe is: all the shell wrote itself is in it once it
+            # has exited.
+            exited = proc.poll() is not None
+            mark = out.rfind(marker)
+            done = exited and mark >= 0 and b"\n" in out[mark:]
             if not ready.select(0 if done else min(left, 0.05)):
                 if done:
                     return out

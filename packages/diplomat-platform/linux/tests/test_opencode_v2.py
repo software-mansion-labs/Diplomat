@@ -1198,21 +1198,43 @@ def test_a_job_the_rc_leaves_running_does_not_hide_the_binary(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("shell, rc", SHELL_RCS)
-def test_a_filter_the_rc_puts_on_stdout_does_not_hide_the_binary(tmp_path, monkeypatch,
-                                                                 shell, rc):
-    """``exec > >(tee log)`` passes the answer on after the shell has exited."""
-    exe = rc_only_install(tmp_path, monkeypatch, shell, rc, "exec > >(sleep 0.5; exec cat)")
-    assert usagescan.opencode_binary() == str(exe)
+@pytest.mark.parametrize("filter_", [
+    "sleep 0.5; exec cat",
+    "perl -e '$| = 1; while (read STDIN, $c, 1) { print $c; select undef, undef, undef, 0.002 }'",
+])
+def test_a_filter_the_rc_puts_on_stdout_does_not_hide_the_answer(tmp_path, monkeypatch,
+                                                                 shell, rc, filter_):
+    """``exec > >(tee log)`` passes the answer on after the shell has exited, and may
+    pass a line on in pieces."""
+    exe = rc_only_install(tmp_path, monkeypatch, shell, rc, f"exec > >({filter_})")
+    assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
 
 
 def test_a_shell_that_never_answers_is_given_up_on_at_the_timeout(tmp_path, monkeypatch,
                                                                   rc_jobs):
+    """What it printed before it hung is not an answer."""
     monkeypatch.setattr(usagescan, "_RESOLVE_TIMEOUT", 1.0)
     monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(
-        tmp_path, f"sleep 60 & echo $! >> {shlex.quote(str(rc_jobs))}\nwait\n"))
+        tmp_path, f"echo /bin/ls\nsleep 60 & echo $! >> {shlex.quote(str(rc_jobs))}\nwait\n"))
     started = time.monotonic()
     assert usagescan._shell_probe() == (None, None)
     assert time.monotonic() - started < 3
+
+
+def test_a_marker_the_rc_prints_does_not_end_the_answer(tmp_path, monkeypatch):
+    """The answer is in once the shell has exited, not at the first marker line."""
+    exe = fake_opencode(tmp_path, monkeypatch, V2)
+    monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(
+        tmp_path, "echo @@XDG_STATE_HOME=/rc\nsleep 0.2\n"))
+    assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
+
+
+def test_an_rc_that_writes_a_lot_to_stderr_still_answers(tmp_path, monkeypatch):
+    """stderr is not read, so it must not be a pipe the rc can fill."""
+    exe = fake_opencode(tmp_path, monkeypatch, V2)
+    monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(
+        tmp_path, "head -c 200000 /dev/zero | tr '\\0' x >&2\n"))
+    assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
 
 
 def test_the_service_is_found_under_the_state_home_the_shell_gives(tmp_path,
