@@ -121,8 +121,8 @@ enum SpawnScriptTest {
         // run, and the launcher file is what the prompt's quoting survives.
         print("\nghostty command: tmux, a named session, a staged file")
         let launcher = "/var/folders/t/diplomat-launch-1.sh"
-        let cmd = AgentSpawner.ghosttyCommand(session: "diplomat-abc", launcher: launcher,
-                                              tmux: "/opt/homebrew/bin/tmux")
+        let cmd = AgentSpawner.tmuxCommand(session: "diplomat-abc", launcher: launcher,
+                                           tmux: "/opt/homebrew/bin/tmux")
         check("it opens a tmux session by name on the staged file",
               cmd.contains("new-session -s 'diplomat-abc'") && cmd.contains("'\(launcher)'"))
         // A bare `tmux` inside the pane reaches whichever server `$TMUX` names, so an
@@ -134,14 +134,14 @@ enum SpawnScriptTest {
         check("…under /bin/sh, not the login shell",
               cmd.contains("/bin/sh") && !cmd.contains("$SHELL"))
         check("the session name is one a reap can recognise as ours",
-              AgentSpawner.ghosttySession().hasPrefix(TerminalFocus.sessionPrefix))
+              AgentSpawner.tmuxSession().hasPrefix(TerminalFocus.sessionPrefix))
 
         // The window's title, which is what ties a Ghostty window to the agent in it once
         // the run's handle is gone: no tty is on offer, and retirement deletes that handle
         // while the agent goes on working.
-        let staged = AgentSpawner.ghosttyLauncher(command: "run-the-agent",
-                                                  session: "diplomat-abc",
-                                                  tmux: "/opt/homebrew/bin/tmux")
+        let staged = AgentSpawner.tmuxLauncher(command: "run-the-agent",
+                                               session: "diplomat-abc",
+                                               tmux: "/opt/homebrew/bin/tmux")
         check("the staged file titles its window after the session",
               staged.contains("set-option set-titles on")
                 && staged.contains("set-option set-titles-string 'diplomat-abc'"))

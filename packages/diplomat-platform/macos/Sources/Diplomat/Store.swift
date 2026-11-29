@@ -380,6 +380,26 @@ final class Store: ObservableObject {
             readBack { agentModel = AppConfig.agentModel }
         }
     }
+    /// Whether spawns run headless, in a tmux session no window shows (Settings → AGENT
+    /// RUNNER). In `AppConfig` beside the runner, which the Linux front-end shares.
+    @Published var agentHeadless: Bool {
+        didSet {
+            guard writesConfig, !readingConfig,
+                  !configSaved(AppConfig.setBool(AppConfig.agentHeadlessKey, agentHeadless))
+            else { return }
+            readBack { agentHeadless = AppConfig.agentHeadless }
+        }
+    }
+    /// What a wizard says its spawn opens: "headless", or the terminal's name.
+    var spawnTitle: String {
+        AgentSpawner.detaches(agentHeadless) ? "headless" : AgentSpawner.resolved(terminal).title
+    }
+    /// What SPAWN AGENT's tooltip says it does.
+    var spawnTooltip: String {
+        AgentSpawner.detaches(agentHeadless)
+            ? "Start the agent runner on this prompt headless. Click its row to watch it."
+            : "Open a new \(spawnTitle) window running the agent runner with this prompt."
+    }
     /// Whether the in-process PR auto-fix monitor is on. Persisted; when turned on we
     /// kick an immediate poll rather than waiting for the next tick.
     @Published var prAutofixEnabled: Bool {
@@ -1236,7 +1256,7 @@ final class Store: ObservableObject {
 
     /// The persisted terminal choice, readable before a Store exists (the AppDelegate's
     /// first-launch automation prompt) — single-sourced so a key rename can't desync it.
-    static var storedTerminalChoice: String? {
+    nonisolated static var storedTerminalChoice: String? {
         UserDefaults.standard.string(forKey: Keys.terminalChoice)
     }
 
@@ -1390,6 +1410,7 @@ final class Store: ObservableObject {
         localRepoPaths = defaults.stringArray(forKey: Keys.localRepoPaths) ?? []
         agentRunner = AppConfig.agentRunner
         agentModel = AppConfig.agentModel
+        agentHeadless = AppConfig.agentHeadless
         autoTaskLimit = AppConfig.autoTaskLimit
         autoBudgetGate = AppConfig.autoBudgetGate
         let switchLastRead = AppConfig.networkEnabledLastRead
@@ -1940,7 +1961,8 @@ final class Store: ObservableObject {
     }
     private var processPollTask: Task<Void, Never>?
 
-    /// Register a run, then spawn its agent into it. Returns the terminal that opened.
+    /// Register a run, then spawn its agent into it. Returns the terminal that opened, or
+    /// nil for a headless run.
     ///
     /// The record is written BEFORE the spawn, not after. A terminal takes seconds to
     /// open and the poll that dispatched it can ask about the same PR again inside that
@@ -1969,7 +1991,7 @@ final class Store: ObservableObject {
                       prompt: String, source: String, auditAction: String? = nil,
                       ledgerKey: String = "", pipeline: Bool = false, directory: String? = nil,
                       terminal preferred: SpawnTerminal,
-                      restoreFocusTo restoreBID: String? = nil) async throws -> SpawnTerminal {
+                      restoreFocusTo restoreBID: String? = nil) async throws -> SpawnTerminal? {
         // Backstop for a caller that bypasses `dispatchAgent`'s network offer.
         guard !networkEnabled else { throw AgentSpawner.SpawnError.network }
         let now = Date().timeIntervalSince1970
@@ -2013,11 +2035,13 @@ final class Store: ObservableObject {
             runner: runner, port: port, serviceSession: session,
             settingsPath: AgentRegistry.stageHooks(record.runID),
             tokenItem: AppConfig.agentTokenKeychainItem, directory: directory)
+        let detached = AgentSpawner.detaches(AppConfig.agentHeadless)
         do {
             // Detached: the spawn's `osascript` blocks for `inputSettleDelay` seconds,
             // and this actor draws the panel.
             let result = try await Task.detached(priority: .userInitiated) {
-                try AgentSpawner.spawn(plan, terminal: preferred, restoreFocusTo: restoreBID)
+                try AgentSpawner.spawn(plan, terminal: preferred, detached: detached,
+                                       restoreFocusTo: restoreBID)
             }.value
             AgentWindows.stage(record.runID, result.window)
             // The tty the spawn captured is the window's, which is the agent's: known a
@@ -4868,7 +4892,7 @@ final class Store: ObservableObject {
             bumpAutoCounter(job, source: source, attemptNumber: attemptNumber)
             recordTelemetryStart(job, source: source, attemptNumber: attemptNumber)
             await settleAgents()
-            return .spawned(terminal: opened.rawValue)
+            return .spawned(terminal: opened?.rawValue ?? AgentWindows.detached)
         } catch {
             let msg = (error as? LocalizedError)?.errorDescription ?? "\(error)"
             AuditLog.log(source.rawValue, "spawn-failed",
@@ -5551,16 +5575,18 @@ final class Store: ObservableObject {
     /// walked out to whatever window is showing it (`TerminalFocus`), which is the only
     /// route to a live agent this applet did not open.
     ///
+    /// A headless run has no window to raise until it is clicked, which opens one on it.
+    ///
     /// A run with neither dismisses rather than pretending. If both fail the
     /// window is gone, so the tick is re-run to drop the dead row immediately rather than
     /// leaving it to linger. The AppleScript runs off the main thread so the panel
     /// never hitches.
     func activate(_ row: AgentRow) async -> FocusOutcome {
         guard row.isFocusable else { return .dismissed }
-        let (handle, tty, pid) = (row.window, row.record.tty, row.record.pid)
+        let (handle, tty, pid, term) = (row.window, row.record.tty, row.record.pid, terminal)
         let focused = await Task.detached(priority: .userInitiated) {
             if let handle, AgentWindows.focus(handle) { return true }
-            return TerminalFocus.focus(tty: tty, pid: pid)
+            return TerminalFocus.focus(tty: tty, pid: pid, attachIn: term)
         }.value
         if focused { return .focused }
         await settleAgents()

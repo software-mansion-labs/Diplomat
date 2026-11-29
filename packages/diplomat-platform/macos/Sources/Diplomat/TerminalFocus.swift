@@ -58,8 +58,11 @@ enum TerminalFocus {
     ///
     /// False means no terminal admitted to showing any tty on the way out: the window
     /// is closed, the agent is not in a terminal at all, or automation is not granted.
+    ///
+    /// `attachIn` opens a window in that terminal on a session this applet named that no
+    /// client shows, which is how a headless run is watched (`AgentSpawner.attach`).
     @discardableResult
-    static func focus(tty: String, pid: Int? = nil) -> Bool {
+    static func focus(tty: String, pid: Int? = nil, attachIn terminal: SpawnTerminal? = nil) -> Bool {
         let panes = panes(), clients = clients()
         let walk = walk(tty: AgentProbes.shortTTY(tty), pid: pid, processes: processes(),
                         panes: panes, clients: clients)
@@ -73,7 +76,11 @@ enum TerminalFocus {
            OSAScript.runSilently(itermScript(paths)) { return true }
         if isRunning("com.apple.Terminal"),
            OSAScript.runSilently(terminalScript(paths)) { return true }
-        return raiseGhostty(walk, panes: panes, clients: clients)
+        if raiseGhostty(walk, panes: panes, clients: clients) { return true }
+        guard let terminal, let unshown = walk.panes.map(\.session).first(where: {
+            $0.name.hasPrefix(sessionPrefix) && clients[$0] == nil
+        }) else { return false }
+        return AgentSpawner.attach(unshown, terminal: terminal)
     }
 
     /// The last route out, for a tty neither scriptable terminal admitted to showing.
@@ -81,7 +88,7 @@ enum TerminalFocus {
     /// Ghostty answers no question about which window is on which tty, so there is
     /// nothing here to match the way `itermScript` matches on one. The window's TITLE
     /// stands in: a spawn tells tmux to write the session's name there
-    /// (`AgentSpawner.ghosttyLauncher`), and that name is on the pane this walk has just
+    /// (`AgentSpawner.tmuxLauncher`), and that name is on the pane this walk has just
     /// come through. So a run this applet opened is raised exactly whether or not it
     /// still has the handle its run directory held — which retirement deletes out from
     /// under an agent that is still working, and which is the whole reason this path is
@@ -186,7 +193,7 @@ enum TerminalFocus {
     /// would perform.
     ///
     /// The window is addressable at all because the spawn titled it
-    /// (`AgentSpawner.ghosttyLauncher`), which is what a run with no handle has instead of
+    /// (`AgentSpawner.tmuxLauncher`), which is what a run with no handle has instead of
     /// a window id. One opened before titles loses its session and keeps its window, which
     /// is what every run through here used to get.
     ///
@@ -195,7 +202,11 @@ enum TerminalFocus {
     /// held back over a window that would not close.
     private static func endGhostty(session: String) -> Bool {
         let killed = killSession(named: session)
-        OSAScript.runSilently(ghosttyCloseScript(session: session))
+        // Not asked of a Ghostty that is not running, which it would launch: a headless
+        // run's session is reaped here too, and has no window anywhere.
+        if isRunning("com.mitchellh.ghostty") {
+            OSAScript.runSilently(ghosttyCloseScript(session: session))
+        }
         return killed
     }
 
@@ -493,11 +504,12 @@ enum TerminalFocus {
 
     /// End the tmux session by name, taking the agent running in it with it.
     ///
-    /// The Ghostty half of a reap, and the reason one is needed: closing a Ghostty window
-    /// does not end what is running in it. Measured on Ghostty 1.3.1 — the window goes,
-    /// the session stays, and the agent keeps running headless on a pane whose client is
-    /// no longer on screen, holding a bay that nothing left can retire. iTerm and Terminal
-    /// take a session's processes down with its window, so only this path needs it.
+    /// The whole of a headless run's reap, and the Ghostty half of one. A Ghostty run
+    /// needs it because closing a Ghostty window does not end what is running in it.
+    /// Measured on Ghostty 1.3.1 — the window goes, the session stays, and the agent keeps
+    /// running on a pane whose client is no longer on screen, holding a bay that nothing
+    /// left can retire. iTerm and Terminal take a session's processes down with its
+    /// window, so neither needs it.
     ///
     /// `=` is tmux's exact-match target prefix. Without it a name is matched as a prefix
     /// and then as a pattern, so reaping `diplomat-a1b2` could take the operator's own
@@ -552,7 +564,7 @@ enum TerminalFocus {
 
     /// Only queries an app that is ALREADY running — a bare `tell application` would
     /// LAUNCH iTerm/Terminal just to be told the tty isn't there.
-    private static func isRunning(_ bundleID: String) -> Bool {
+    static func isRunning(_ bundleID: String) -> Bool {
         !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
     }
 
