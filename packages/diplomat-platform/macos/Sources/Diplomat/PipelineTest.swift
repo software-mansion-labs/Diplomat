@@ -212,7 +212,7 @@ enum PipelineTest {
         let rootsShown = store.roots
         store.pinRoots(rootsShown + [PRRef.LocalRepo(owner: "g", repo: "third", path: scratch.path)])
         settle(settingsWindow)
-        // Each root's Complexity slider, low, medium and high; its Risk one stops at medium.
+        // A Complexity slider has three stops, a Risk one two.
         var written: [String] = []
         for slider in views(in: settingsWindow.contentView) as [NSSlider] where slider.numberOfTickMarks == 3 {
             store.pipelineLimits = [:]
