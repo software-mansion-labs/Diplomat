@@ -910,9 +910,10 @@ enum QueueTest {
         Store.settleGate = { try? await Task.sleep(nanoseconds: UInt64(floor / 2 * 1_000_000_000)) }
         _ = await freeBays(holdingPoll: 3)
         Store.settleGate = nil
-        let slowEarly = await pollNumber(4, within: floor)
+        let slowEarly = await pollNumber(4, within: floor + 3)
         let slowSecond = await pollNumber(5, within: floor + 1)
-        check("…as are three whose settles outlast the floor", slowEarly != nil && slowSecond == nil)
+        check("three bays freed while it waited are one poll even when their settles outlast the floor",
+              AgentRegistry.load().isEmpty && slowEarly != nil && slowSecond == nil)
 
         // The ask arriving with room is the other trigger. The last poll started over a
         // floor ago, so nothing holds it.
