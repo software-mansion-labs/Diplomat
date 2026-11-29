@@ -29,10 +29,8 @@ _USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 _BETA = "oauth-2025-04-20"
 _TIMEOUT_SECS = 4.0
 
-#: How old a reading may be before a caller probes again rather than taking it. The
-#: sample cadence is already 15 minutes, so this only guards a panel that opens
-#: repeatedly. An insisting caller's retries are inside the probe this gates, and
-#: pace themselves.
+#: How old a reading may be before a caller probes again rather than taking it. An
+#: insisting caller's retries are inside the probe this gates, and pace themselves.
 _TTL_SECS = 55.0
 #: Faster retry while there is no good reading yet, so a transient failure at
 #: startup doesn't leave the screen blank for a full TTL.
@@ -56,9 +54,8 @@ _cache: dict = {"attempt": 0.0, "good": 0.0, "week": None}
 #: affordable, so a probe that stops answering does not gate less — it stops gating,
 #: and nothing else on the machine looks wrong. Hence the ratio.
 _probes: dict = {"rounds": 0, "readings": 0}
-#: How long a last-good reading keeps answering a caller that does not insist
-#: through failures before the probe admits it doesn't know. Short, so a stale
-#: fraction can't wave through work the window can no longer afford.
+#: How long a last-good reading keeps answering through failures, for a caller that
+#: does not insist, before the probe admits it doesn't know.
 _KEEP_SECS = 1800.0
 
 
@@ -210,12 +207,15 @@ def week_left(*, insist: bool = False) -> float | None:
         return None
     now = time.monotonic()
     interval = _TTL_SECS if _cache["week"] is not None else _RETRY_SECS
-    if _cache["attempt"] == 0.0 or now - _cache["attempt"] >= interval:
+    fresh = _cache["week"] is not None and now - _cache["good"] < _TTL_SECS
+    if ((insist and not fresh) or _cache["attempt"] == 0.0
+            or now - _cache["attempt"] >= interval):
         # No token is the one failure retrying cannot fix.
         if not _attempt(now) and insist and _oauth_tokens():
             for _ in range(_INSIST_ATTEMPTS):
                 time.sleep(_INSIST_WAIT_SECS)
-                if _attempt(time.monotonic()):
+                # Another caller's probe may have answered during the wait.
+                if _cache["good"] > now or _attempt(time.monotonic()):
                     break
         now = time.monotonic()
     if _cache["week"] is not None and now - _cache["good"] > _KEEP_SECS:

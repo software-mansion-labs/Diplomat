@@ -23,9 +23,8 @@ enum Quota {
     private static let timeoutSecs: TimeInterval = 4
 
     /// How old a reading may be before a caller probes again rather than taking it.
-    /// The sample cadence is already 15 minutes, so this only guards a panel that
-    /// opens repeatedly. An insisting caller's retries are inside the probe this
-    /// gates, and pace themselves.
+    /// An insisting caller's retries are inside the probe this gates, and pace
+    /// themselves.
     private static let ttlSecs: TimeInterval = 55
     /// Faster retry while there is no good reading yet, so a transient failure at
     /// startup doesn't leave the screen blank for a full TTL.
@@ -41,9 +40,8 @@ enum Quota {
     /// it arrives.
     private static let insistAttempts = 5
     private static let insistWaitSecs: TimeInterval = 30
-    /// How long a last-good reading keeps answering a caller that does not insist
-    /// through failures before the probe admits it doesn't know. Short, so a stale
-    /// fraction can't wave through work the window can no longer afford.
+    /// How long a last-good reading keeps answering through failures, for a caller
+    /// that does not insist, before the probe admits it doesn't know.
     private static let keepSecs: TimeInterval = 1800
 
     private struct Cache {
@@ -246,7 +244,8 @@ enum Quota {
         defer { lock.unlock() }
         var now = Date().timeIntervalSinceReferenceDate
         let interval = cache.week != nil ? ttlSecs : retrySecs
-        if cache.attempt == 0 || now - cache.attempt >= interval {
+        let fresh = cache.week != nil && now - cache.good < ttlSecs
+        if (insist && !fresh) || cache.attempt == 0 || now - cache.attempt >= interval {
             // No token is the one failure retrying cannot fix.
             if !attempt(now), insist, !oauthTokens().isEmpty {
                 for _ in 0..<insistAttempts {
@@ -256,7 +255,8 @@ enum Quota {
                     lock.unlock()
                     Thread.sleep(forTimeInterval: insistWaitSecs)
                     lock.lock()
-                    if attempt(Date().timeIntervalSinceReferenceDate) { break }
+                    // Another caller's probe may have answered during the wait.
+                    if cache.good > now || attempt(Date().timeIntervalSinceReferenceDate) { break }
                 }
             }
             now = Date().timeIntervalSinceReferenceDate

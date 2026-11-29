@@ -1372,9 +1372,53 @@ def test_an_insisting_probe_is_not_answered_from_the_keep_window(refusals, monke
     refusals(0)
     assert quota.week_left(insist=True) == 0.9
     monkeypatch.setattr(quota, "_fetch", lambda _token: None)
-    clock[0] += quota._KEEP_SECS - 10
+    clock[0] += quota._TTL_SECS
     assert quota.week_left(insist=True) is None
     assert quota.week_left() == 0.9
+
+
+def test_an_insisting_probe_asks_however_recently_another_caller_was_refused(
+        refusals, monkeypatch):
+    """The gate probes on every poll. Its refusal seconds before the sample must not
+    cost the sample its own attempts, or the ledger gets a hole where the endpoint
+    would have answered."""
+    clock = [1000.0]
+    monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
+    refusals(0)
+    assert quota.week_left() == 0.9
+    answers = iter([None, {"five_hour": None, "seven_day": {"utilization": 20}}])
+    monkeypatch.setattr(quota, "_fetch", lambda _token: next(answers))
+    clock[0] += quota._TTL_SECS + 5
+    assert quota.week_left() == 0.9
+    clock[0] += 5
+    assert quota.week_left(insist=True) == 0.8
+
+
+def test_an_insisting_probe_takes_a_reading_another_caller_got_while_it_waited(
+        refusals, monkeypatch):
+    """Retrying past it would spend the shared bucket, and once those attempts were
+    refused, leave a hole where a reading seconds old was to hand."""
+    clock = [1000.0]
+    monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
+    refusals(0)
+    asked: list[bool] = []
+    gate = [False]
+
+    def fetch(_token):
+        asked.append(gate[0])
+        return {"five_hour": None, "seven_day": {"utilization": 20}} if gate[0] else None
+
+    def sleep(secs):
+        clock[0] += secs
+        if len(asked) == 1:
+            gate[0] = True
+            assert quota.week_left() == 0.8
+            gate[0] = False
+
+    monkeypatch.setattr(quota, "_fetch", fetch)
+    monkeypatch.setattr(quota.time, "sleep", sleep)
+    assert quota.week_left(insist=True) == 0.8
+    assert asked == [False, True]
 
 
 # MARK: - Which credential the probe spends
