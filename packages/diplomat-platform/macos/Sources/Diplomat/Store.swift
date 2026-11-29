@@ -4291,8 +4291,8 @@ final class Store: ObservableObject {
     /// A sweep is the one thing in this list that can be asked for by the fifty, and
     /// asks are the rows GitHub does not answer for: a monitor's row leaves when the
     /// work is no longer owed, while an ask on a PR that is still open stands until it
-    /// runs — and a fix stands whatever happens to its issue, the poll reading PRs
-    /// alone. Without a way back out, a mis-aimed sweep is a day of agents nobody can call off.
+    /// runs — and a fix stands whatever happens to its issue. Without a way back out, a
+    /// mis-aimed sweep is a day of agents nobody can call off.
     /// A pipeline ask's attempt record is concluded (`pipelineCancelled`), or its next sync
     /// would queue it again; a rating's job is cancelled instead, which its next sync
     /// reads as the operator's no (`PipelineRateJob.cancel`).
@@ -4324,7 +4324,7 @@ final class Store: ObservableObject {
         case .pipeline:              return !pipelineEnabled
         // Any other ask, the community-issue monitor's fixes among them: no toggle speaks
         // for it. Switching a monitor off says what this machine may go looking for, not
-        // that it should drop what it already took on — for an ask, that is what
+        // that it should hold what it already took on — for an ask, that is what
         // `queueAutoRun` says.
         case nil:                    return false
         }

@@ -737,9 +737,10 @@ def dispatch_label(source: str, core: str, attempt: int = 1,
 
     ``requested`` drops the prefix for an ask (:attr:`AgentJob.requested`). A review from
     a PR sweep, say, is dispatched as ``SOURCE_AUTO`` in every other respect (it waits
-    for the cap, it holds a bay while it runs), but "Auto · " answers *who decided there
-    was work here*, and for that one it was the operator. Without it a requested review
-    of #12 and the review-reply monitor's own dispatch on #12 read as the same row."""
+    for the cap, it holds a bay while it runs), but "Auto · " would pass it off as a
+    monitor's find, and the operator asked for that one. Without the flag a requested
+    review of #12 and the review-reply monitor's own dispatch on #12 read as the same
+    row."""
     retry = f" · retry {attempt}" if attempt > 1 else ""
     prefix = "Auto · " if source == SOURCE_AUTO and not requested else ""
     return f"{prefix}{core}{retry}"
@@ -881,11 +882,11 @@ def still_owed(audit_action: str, item: str, conflicting: set[str],
     are answerable — both are jobs on MY PRs, and ``snaps`` is the fetch of exactly
     those. A review requested of me lives in the other fetch, and nothing on this
     machine retires it: it is owed until I review it, which is what the agent is for.
-    A review the operator asked for is owed for the same reason, by their word rather
-    than GitHub's. Unanswerable is not stale, so it stands.
+    A requested review is owed for the same reason, by its asker's word rather than
+    GitHub's. Unanswerable is not stale, so it stands.
 
     ``item`` and the sets are item keys. Only ever asked about a task whose number is
-    a PR's. A Fix-issues ask the operator made is numbered in the other space entirely,
+    a PR's. An issue fix is numbered in the other space entirely,
     and the caller stands it down rather than pricing issue #421 against the PRs closed
     this cycle. An investigation is numbered by a Slack ts and is about no PR, so it
     always stands."""
@@ -994,8 +995,8 @@ class AgentJob:
     # request, one of the STAMP_* constants for the two level-triggered reconcilers.
     # Carried on the job so a dispatch the *queue* runs later starts the same retry
     # backoff the reconciler's own dispatch would have. Read only on that path: a
-    # panel spawn keeps no attempt record, and of the asks only a rating carries one:
-    # the stamp its job runs at.
+    # panel spawn keeps no attempt record, and an ask has no reconciler's stamp to
+    # carry. A rating's is instead the stamp its job runs at.
     attempt_stamp: str = ""
     # The checkout the agent works in: a repo root's, or another one listed in Settings.
     # None is whichever root is primary at spawn time, so a monitor job, which can wait

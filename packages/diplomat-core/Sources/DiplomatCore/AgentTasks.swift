@@ -196,11 +196,11 @@ public enum AgentTaskQueue {
     /// are answerable — both are jobs on MY PRs, and `snapshots` is the fetch of
     /// exactly those. A review requested of me lives in the other fetch, and nothing
     /// on this machine retires it: it is owed until I review it, which is what the
-    /// agent is for. A review the operator asked for is owed for the same reason, by
-    /// their word rather than GitHub's. Unanswerable is not stale, so it stands.
+    /// agent is for. A requested review is owed for the same reason, by its asker's
+    /// word rather than GitHub's. Unanswerable is not stale, so it stands.
     ///
-    /// Only ever asked about a task whose number is a PR's. An issue fix the operator
-    /// asked for is numbered in the other space entirely, and the caller stands it
+    /// Only ever asked about a task whose number is a PR's. An issue fix is numbered in
+    /// the other space entirely, and the caller stands it
     /// down rather than pricing issue #421 against the PRs closed this cycle. An
     /// investigation (numbered by a Slack ts) is always owed: no PR closing answers it.
     public static func stillOwed(auditAction: String, item: String,

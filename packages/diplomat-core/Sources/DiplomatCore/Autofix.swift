@@ -474,8 +474,8 @@ public enum AgentDispatchGate {
     ///
     /// `requested` drops the prefix for an ask (`Store.AgentJob.requested`). A review
     /// from a PR sweep, say, is dispatched as `.auto` in every other respect (it waits
-    /// for the cap, it holds a bay while it runs), but "Auto · " answers *who decided
-    /// there was work here*, and for that one it was the operator. Without it a
+    /// for the cap, it holds a bay while it runs), but "Auto · " would pass it off as a
+    /// monitor's find, and the operator asked for that one. Without the flag a
     /// requested review of #12 and the review-reply monitor's own dispatch on #12 read
     /// as the same row.
     public static func label(source: Source, core: String, attemptNumber: Int = 1,

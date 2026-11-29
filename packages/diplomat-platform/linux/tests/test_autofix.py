@@ -1054,8 +1054,8 @@ def test_dispatch_gate_matrix_parity():
     )
     assert autofix.dispatch_label(autofix.SOURCE_PANEL, "Review · #7") == "Review · #7"
     # A review the operator asked for is dispatched as auto work — it waits for the
-    # cap and holds a bay — but the prefix answers who found the work, and that was
-    # them. Without this it reads identically to the review-reply monitor's own row.
+    # cap and holds a bay — but the prefix would pass it off as a monitor's find.
+    # Without this it reads identically to the review-reply monitor's own row.
     assert (autofix.dispatch_label(autofix.SOURCE_AUTO, "Review · #7", requested=True)
             == "Review · #7")
     assert (autofix.dispatch_label(autofix.SOURCE_AUTO, "Review · #7", 2, requested=True)

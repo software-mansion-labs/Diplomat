@@ -3288,11 +3288,11 @@ class Store(QObject):
         A sweep is the one thing in this list that can be asked for by the fifty, and
         asks are the rows GitHub does not answer for: a monitor's row leaves when the
         work is no longer owed, while an ask on a PR that is still open stands until it
-        runs — and a fix stands whatever happens to its issue, the poll reading PRs
-        alone. Without a way back out, a mis-aimed sweep is a day of agents nobody can
-        call off. A pipeline ask's attempt record is concluded (:func:`pipeline.cancelled`),
-        or its next sync would queue it again; a rating, which keeps none, is cancelled in
-        the core instead, on a worker (:func:`pipeline.rate`)."""
+        runs — and a fix stands whatever happens to its issue. Without a way back out, a
+        mis-aimed sweep is a day of agents nobody can call off. A pipeline ask's attempt
+        record is concluded (:func:`pipeline.cancelled`), or its next sync would queue it
+        again; a rating, which keeps none, is cancelled in the core instead, on a worker
+        (:func:`pipeline.rate`)."""
         entry = next((e for e in self.queued_tasks if e.id == task_id), None)
         if entry is None or not entry.job.requested:
             return
@@ -3473,7 +3473,7 @@ class Store(QObject):
             return not self.pipeline_enabled
         # Any other ask, the community-issue monitor's fixes among them: no toggle speaks
         # for it. Switching a monitor off says what this machine may go looking for, not
-        # that it should drop what it already took on — for an ask, that is what
+        # that it should hold what it already took on — for an ask, that is what
         # :attr:`queue_auto_run` says.
         return False
 

@@ -115,8 +115,7 @@ bays.
   before the conflict fixes, because what the monitors find is a debt other people can see and a
   sweep is work you started when you had the time for it. Each also carries
   **cancel**: nothing GitHub does takes one off the list while its PR is open, and
-  nothing does at all for a fix, since the monitors read PRs and never look at an
-  issue. A fix is keyed by its ISSUE number, so it is a row of its
+  nothing does at all for a fix. A fix is keyed by its ISSUE number, so it is a row of its
   own beside a review of the PR that happens to share it.
 - **Ratings** - the [Pipeline's](pipeline.md#ratings), one row per item - wait in a band of
   their own between the requested reviews and the requested issue fixes: a rating takes
