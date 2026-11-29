@@ -27,7 +27,7 @@ enum Quota {
     /// themselves.
     private static let ttlSecs: TimeInterval = 55
     /// Faster retry while there is no good reading yet, so a transient failure at
-    /// startup doesn't leave the screen blank for a full TTL.
+    /// startup doesn't leave the gate blind for a full TTL.
     private static let retrySecs: TimeInterval = 10
     /// The extra attempts an *insisting* caller makes once the first is refused, and
     /// the wait between them: six attempts over two and a half minutes.
@@ -255,8 +255,9 @@ enum Quota {
                     lock.unlock()
                     Thread.sleep(forTimeInterval: insistWaitSecs)
                     lock.lock()
-                    // Another caller's probe may have answered during the wait.
-                    if cache.good > now || attempt(Date().timeIntervalSinceReferenceDate) { break }
+                    let t = Date().timeIntervalSinceReferenceDate
+                    // Another caller's probe may have answered meanwhile.
+                    if t - cache.good < ttlSecs || attempt(t) { break }
                 }
             }
             now = Date().timeIntervalSinceReferenceDate

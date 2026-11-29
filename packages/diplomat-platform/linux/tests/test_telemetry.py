@@ -1355,8 +1355,8 @@ def test_a_logged_out_machine_is_not_worth_insisting_to(refusals, monkeypatch):
 
 
 def test_an_insisting_probe_reads_the_cache_before_it_spends_an_attempt(refusals):
-    """The TTL still rules: a reading seconds old is answered from the cache, so an
-    open panel cannot turn into a burst of requests against the shared bucket."""
+    """The TTL still rules: a reading seconds old is answered from the cache, so
+    repeated calls cannot turn into a burst of requests against the shared bucket."""
     log = refusals(0)
     assert quota.week_left(insist=True) == 0.9
     assert quota.week_left(insist=True) == 0.9
@@ -1366,28 +1366,34 @@ def test_an_insisting_probe_reads_the_cache_before_it_spends_an_attempt(refusals
 def test_an_insisting_probe_is_not_answered_from_the_keep_window(refusals, monkeypatch):
     """The sample stamps its reading with the time it is written, so a reading kept
     through refusals would be charted, and headlined for another hour, as measured
-    up to half an hour after it was. The dispatch gate still gets the kept one."""
+    up to half an hour after it was. Nor may holding one cut the sample's retries
+    short. The dispatch gate still gets the kept one."""
     clock = [1000.0]
     monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
     refusals(0)
     assert quota.week_left(insist=True) == 0.9
-    monkeypatch.setattr(quota, "_fetch", lambda _token: None)
+    refused: list[str] = []
+    monkeypatch.setattr(quota, "_fetch", lambda token: refused.append(token))
     clock[0] += quota._TTL_SECS
     assert quota.week_left(insist=True) is None
+    assert len(refused) == quota._INSIST_ATTEMPTS + 1
     assert quota.week_left() == 0.9
 
 
 def test_an_insisting_probe_asks_however_recently_another_caller_was_refused(
         refusals, monkeypatch):
-    """The gate probes on every poll. Its refusal seconds before the sample must not
-    cost the sample its own attempts, or the ledger gets a hole where the endpoint
-    would have answered."""
-    clock = [1000.0]
+    """The gate probes on every poll, from launch on. Its refusal seconds before the
+    sample must not cost the sample its own attempts, or the ledger gets a hole where
+    the endpoint would have answered."""
+    clock = [20.0]   # monotonic seconds: just after boot
     monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
     refusals(0)
-    assert quota.week_left() == 0.9
-    answers = iter([None, {"five_hour": None, "seven_day": {"utilization": 20}}])
+    answers = iter([None, {"five_hour": None, "seven_day": {"utilization": 10}},
+                    None, {"five_hour": None, "seven_day": {"utilization": 20}}])
     monkeypatch.setattr(quota, "_fetch", lambda _token: next(answers))
+    assert quota.week_left() is None
+    clock[0] += 5
+    assert quota.week_left(insist=True) == 0.9
     clock[0] += quota._TTL_SECS + 5
     assert quota.week_left() == 0.9
     clock[0] += 5
@@ -1396,8 +1402,9 @@ def test_an_insisting_probe_asks_however_recently_another_caller_was_refused(
 
 def test_an_insisting_probe_takes_a_reading_another_caller_got_while_it_waited(
         refusals, monkeypatch):
-    """Retrying past it would spend the shared bucket, and once those attempts were
-    refused, leave a hole where a reading seconds old was to hand."""
+    """Even one whose request was already in flight when the sample began. Retrying
+    past it would spend the shared bucket, and once those attempts were refused,
+    leave a hole where a reading seconds old was to hand."""
     clock = [1000.0]
     monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
     refusals(0)
@@ -1412,7 +1419,7 @@ def test_an_insisting_probe_takes_a_reading_another_caller_got_while_it_waited(
         clock[0] += secs
         if len(asked) == 1:
             gate[0] = True
-            assert quota.week_left() == 0.8
+            assert quota._attempt(999.0)   # the gate's, begun a second before the sample
             gate[0] = False
 
     monkeypatch.setattr(quota, "_fetch", fetch)

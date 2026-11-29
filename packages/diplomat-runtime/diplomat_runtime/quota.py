@@ -33,7 +33,7 @@ _TIMEOUT_SECS = 4.0
 #: insisting caller's retries are inside the probe this gates, and pace themselves.
 _TTL_SECS = 55.0
 #: Faster retry while there is no good reading yet, so a transient failure at
-#: startup doesn't leave the screen blank for a full TTL.
+#: startup doesn't leave the gate blind for a full TTL.
 _RETRY_SECS = 10.0
 #: The extra attempts an *insisting* caller makes once the first is refused, and the
 #: wait between them: six attempts over two and a half minutes.
@@ -214,8 +214,9 @@ def week_left(*, insist: bool = False) -> float | None:
         if not _attempt(now) and insist and _oauth_tokens():
             for _ in range(_INSIST_ATTEMPTS):
                 time.sleep(_INSIST_WAIT_SECS)
-                # Another caller's probe may have answered during the wait.
-                if _cache["good"] > now or _attempt(time.monotonic()):
+                t = time.monotonic()
+                # Another caller's probe may have answered meanwhile.
+                if t - _cache["good"] < _TTL_SECS or _attempt(t):
                     break
         now = time.monotonic()
     if _cache["week"] is not None and now - _cache["good"] > _KEEP_SECS:
