@@ -320,6 +320,53 @@ def test_a_missing_opencode_is_not_promised_to_an_rc(make_view, monkeypatch):
         "check it if spawned runs finish instantly without doing anything.")
 
 
+def test_the_headless_row_opens_on_the_stored_choice_and_writes_a_json_bool(make_view):
+    """A bool, and under this key: macOS reads the same file and reads nothing else."""
+    from diplomat_runtime import appconfig
+
+    view = make_view()
+    picker = view._headless_picker
+    assert view._headless_row in view._rows
+    assert picker.accessibleName() == "How a spawn runs"
+    assert picker.value() == "windowed"
+
+    picker._group.button(1).click()
+    assert json.loads(appconfig.path().read_text())["agentHeadless"] is True
+    assert make_view()._headless_picker.value() == "headless"
+    picker._group.button(0).click()
+    assert json.loads(appconfig.path().read_text())["agentHeadless"] is False
+
+    view._explain.setChecked(True)
+    assert view._headless_row._detail.isVisibleTo(view)
+    assert "tmux -L <session> attach" in view._headless_row._detail.text()
+
+
+_NO_TMUX = "Headless needs tmux. Until then agents open windowed."
+
+
+@pytest.mark.parametrize("headless,tmux,line", [
+    (False, None, ""),
+    (True, "/usr/bin/tmux", ""),
+    (True, None, _NO_TMUX),
+])
+def test_the_headless_row_warns_only_of_a_headless_choice_with_no_tmux(
+        make_view, monkeypatch, headless, tmux, line):
+    from diplomat_app import settingsview
+
+    real_which = settingsview.shutil.which
+    monkeypatch.setattr(settingsview.shutil, "which",
+                        lambda n: tmux if n == "tmux" else real_which(n))
+    view = make_view(agent_headless=headless)
+    assert view._headless_row.summary() == line
+    assert view._headless_picker._group.button(1).text() == (
+        "Headless" if tmux else "Headless (needs tmux)")
+
+    view._headless_picker._group.button(0).click()
+    assert view._headless_row.summary() == ""
+    view._headless_picker._group.button(1).click()
+    assert view._headless_row.summary() == ("" if tmux else _NO_TMUX)
+
+
 def test_the_allocator_card_leaves_the_idle_limits_to_the_devices_screen(view):
     from diplomat_app.widgets import SliderSetting
 

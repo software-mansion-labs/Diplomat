@@ -427,7 +427,7 @@ def ledger_key(kind: str, pr_url: str, head_sha: str) -> str:
 #
 # The intended trigger asymmetries, in full (anything else is a bug):
 # - focus: a panel spawn brings the terminal forward, an auto spawn must not
-#   steal focus (moot on Linux - review.spawn is always a new window);
+#   steal focus (moot on Linux - review.spawn opens a new window or none);
 # - capacity: only auto work is held to the device's automatic-task cap - a
 #   human's click is one deliberate agent, not a monitor emptying its queue
 #   (dispatch_decide);

@@ -295,8 +295,37 @@ class SettingsView(QWidget):
         nest.addWidget(holder)
         body.addWidget(self._runner_nest)
 
+        # Without tmux, headless is still offered and stored, says so, and spawns
+        # windowed (`review.detaches`).
+        headless = "Headless" if shutil.which("tmux") else "Headless (needs tmux)"
+        self._headless_picker = SegmentedControl(
+            [("Windowed", "windowed"), (headless, "headless")], tint=_PURPLE
+        )
+        self._headless_picker.set_value(
+            "headless" if self.store.agent_headless else "windowed")
+        self._headless_picker.changed.connect(self._on_headless_changed)
+        self._headless_row = self._track(SettingRow(
+            "How a spawn runs", self._headless_picker, stacked=True,
+            detail="Windowed opens each agent in a SPAWN TERMINAL window. Headless opens "
+                   "none: the agent runs in a tmux session of its own, which is read "
+                   "and nudged the same way. Attach with `tmux -L <session> attach`.",
+        ))
+        body.addWidget(self._headless_row)
+
         self._refresh_runner_ui()
+        self._refresh_headless_ui()
         return card
+
+    def _on_headless_changed(self, key: object) -> None:
+        self._save(lambda: setattr(self.store, "agent_headless", key == "headless"))
+        self._refresh_headless_ui()
+        self.store.changed.emit()
+
+    def _refresh_headless_ui(self) -> None:
+        self._headless_row.set_summary(
+            "Headless needs tmux. Until then agents open windowed."
+            if self.store.agent_headless and not shutil.which("tmux") else "",
+            color=_ORANGE)
 
     def _on_runner_changed(self, key: object) -> None:
         self._save(lambda: setattr(self.store, "agent_runner", str(key)))
@@ -1826,7 +1855,8 @@ class SettingsView(QWidget):
         resolved = review.resolved(self.store.terminal)
         self._terminal_pill.set_state(resolved.title, _GREY)
         self._terminal_row.set_detail(
-            f"Runs the agent runner with the review prompt in {resolved.title}. A "
+            f"Runs the agent runner with the review prompt in {resolved.title}, unless "
+            "AGENT RUNNER runs it headless. A "
             "greyed chip is a terminal this machine does not have. The spawn resolves "
             "to the first installed one, and to xterm if none of them is."
         )

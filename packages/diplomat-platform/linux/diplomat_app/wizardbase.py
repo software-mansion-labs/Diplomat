@@ -168,9 +168,9 @@ class SpawnWizard(QWidget):
                 lambda: offered.emit(store.dispatch_agent(job, autofix.SOURCE_PANEL)),
                 name="network-offer")
             return
-        term = review.resolved(self.store.terminal)
+        title = self.store.spawn_title
         verdict = self.store.dispatch_agent(job, autofix.SOURCE_PANEL)
-        self.status.setText(widgets.dispatch_status_text(verdict, term.title))
+        self.status.setText(widgets.dispatch_status_text(verdict, title))
 
     def _offer_answered(self, verdict: object) -> None:
         self._dispatch_inflight = False

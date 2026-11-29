@@ -552,6 +552,26 @@ def test_every_wizard_reports_a_dispatch_in_its_status_line(
     pytest.param(lambda s: AuditWizardView(s), id="audit"),
     pytest.param(_issue_wizard, id="issues"),
 ])
+@pytest.mark.parametrize("tmux", ["/usr/bin/tmux", None])
+def test_a_headless_dispatch_names_the_window_only_when_one_opened(
+    store, dispatched, build, monkeypatch, tmux
+):
+    real_which = review.shutil.which
+    monkeypatch.setattr(review.shutil, "which",
+                        lambda n: tmux if n == "tmux" else real_which(n))
+    store.agent_headless = True
+    w = build(store)
+    w._spawn()
+    opened = "headless" if tmux else review.resolved(store.terminal).title
+    assert w.status.text() == f"Launched {opened}"
+
+
+@pytest.mark.parametrize("build", [
+    pytest.param(_review_wizard, id="review"),
+    pytest.param(lambda s: ConflictWizardView(s), id="conflicts"),
+    pytest.param(lambda s: AuditWizardView(s), id="audit"),
+    pytest.param(_issue_wizard, id="issues"),
+])
 def test_every_wizard_survives_refresh_identity(store, build):
     """The panel calls this on every data refresh, including on the audit wizard
     which has no identity to refresh."""

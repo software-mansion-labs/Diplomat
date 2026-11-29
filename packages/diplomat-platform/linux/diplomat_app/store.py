@@ -881,6 +881,21 @@ class Store(QObject):
         appconfig.set_value(appconfig.AGENT_MODEL, value)
 
     @property
+    def agent_headless(self) -> bool:
+        """Whether spawns are asked to run headless (Settings → AGENT RUNNER). In
+        :mod:`appconfig` beside the runner, which macOS shares."""
+        return appconfig.agent_headless()
+
+    @agent_headless.setter
+    def agent_headless(self, value: bool) -> None:
+        appconfig.set_bool(appconfig.AGENT_HEADLESS, value)
+
+    @property
+    def spawn_title(self) -> str:
+        """What a wizard says its spawn opens: "headless", or the terminal's name."""
+        return "headless" if review.detaches() else review.resolved(self.terminal).title
+
+    @property
     def allocator_setup_done(self) -> bool:
         """True once the one-time automatic device-allocator install has been
         settled — either it succeeded, or the user made an explicit choice in
