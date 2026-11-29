@@ -40,6 +40,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -611,19 +612,23 @@ def _shell_probe() -> tuple[str | None, str | None]:
     print above the answer; an alias or a shell function fails the test — ``command
     -v`` describes those rather than locating them — and reads the same as not
     installed. stdin is ``/dev/null``: an interactive shell that inherited a terminal
-    would try to drive it.
+    would try to drive it. stdout is a file, read once the shell exits: a job the rc
+    started keeps a pipe open long after the answer.
     """
     from . import review
 
     shell = review.user_shell()
     inner = f"{shlex.quote(shell)} -i -c {shlex.quote(_SHELL_PROBE)}"
     try:
-        out = subprocess.run(  # noqa: S603 - the user's own shell, quoted argument
-            [shell, "-l", "-c", inner], stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=_RESOLVE_TIMEOUT)
+        with tempfile.TemporaryFile("w+") as out:
+            subprocess.run(  # noqa: S603 - the user's own shell, quoted argument
+                [shell, "-l", "-c", inner], stdin=subprocess.DEVNULL, stdout=out,
+                stderr=subprocess.DEVNULL, timeout=_RESOLVE_TIMEOUT)
+            out.seek(0)
+            text = out.read()
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None, None
-    lines = _ESCAPE_SEQUENCE.sub("", out.stdout).splitlines()
+    lines = _ESCAPE_SEQUENCE.sub("", text).splitlines()
     marks = [i for i, line in enumerate(lines) if line.startswith(_STATE_MARKER)]
     state_home = lines[marks[-1]][len(_STATE_MARKER):].strip() if marks else None
     for line in reversed(lines[:marks[-1]] if marks else lines):

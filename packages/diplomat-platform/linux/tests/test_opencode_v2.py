@@ -15,10 +15,12 @@ tmp dir so nothing here can reach the operator's own service.
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import json
 import os
 import shlex
+import signal
 import stat
 import threading
 import types
@@ -1146,6 +1148,37 @@ def test_an_install_only_a_login_profile_names_is_found(tmp_path, monkeypatch,
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     monkeypatch.setenv("DIPLOMAT_SHELL", shell)
     assert usagescan.opencode_binary() == str(exe)
+
+
+@pytest.mark.parametrize("shell, rc", [
+    ("/bin/zsh", ".zshrc"),
+    ("/bin/bash", ".bashrc"),
+])
+def test_a_job_the_rc_leaves_running_does_not_hide_the_binary(tmp_path, monkeypatch,
+                                                              shell, rc):
+    """The job holds the shell's stdout open long past the shell's answer and exit."""
+    if not os.access(shell, os.X_OK):
+        pytest.skip(f"no {shell}")
+    exe = tmp_path / "rc-bin" / "opencode"
+    exe.parent.mkdir()
+    exe.write_text("#!/bin/sh\n" + V2, encoding="utf-8")
+    exe.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    pids = tmp_path / "job.pids"
+    (home / rc).write_text(f"export PATH={shlex.quote(str(exe.parent))}:$PATH\n"
+                           f"sleep 60 & echo $! >> {shlex.quote(str(pids))}\n",
+                           encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("ZDOTDIR", str(home))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("DIPLOMAT_SHELL", shell)
+    try:
+        assert usagescan.opencode_binary() == str(exe)
+    finally:
+        for pid in pids.read_text().split() if pids.exists() else []:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGKILL)
 
 
 def test_the_service_is_found_under_the_state_home_the_shell_gives(tmp_path,
