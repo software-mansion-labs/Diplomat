@@ -2683,6 +2683,20 @@ def test_a_gitlab_issue_and_merge_request_of_one_number_are_two_ratings(pipe, ra
     assert [(w.key, w.config["stamp"]) for w in pipe.requested_work] == [(f"rate:{lab}#5", "s2")]
 
 
+@pytest.mark.parametrize("kind, key", [
+    ("review", "review:gitlab.example.com/group/sub/r#5"),
+    ("issues", "issues:gitlab.example.com/group/sub/r#5"),
+    ("rate", "rate:gitlab.example.com/group/sub/r!5")])
+def test_only_a_rating_keys_a_gitlab_merge_request_by_its_bang(kind, key):
+    """Any other ask on one keeps the ``#`` key the monitors and Comms match it by."""
+    work = autofix.RequestedWork(number=5, url=LAB_MR, author="", config={"kind": kind},
+                                 repo="gitlab.example.com/group/sub/r")
+    assert work.key == key
+    if kind == "review":
+        assert Store._comms_twin_keys(work.key) == [
+            "review-req:gitlab.example.com/group/sub/r#5"]
+
+
 def test_a_cycle_that_did_not_read_a_gitlab_root_starts_neither_rating_there(pipe, rater,
                                                                             monkeypatch):
     """A merge request's is read off its ``!`` as the issue's is off its ``#``."""
