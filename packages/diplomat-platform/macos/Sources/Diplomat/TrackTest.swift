@@ -712,8 +712,40 @@ enum TrackTest {
             })
         }
 
-        // The reap, both ways: by the handle a spawn kept, and by the tty alone.
         try? fm.removeItem(at: release)
+        // The Store's spawn, which reads the setting from the config and keeps the handle
+        // beside the run. Its feed and config are scratch, and a self-test's Store
+        // writes no setting back.
+        let config = bin.appendingPathComponent("config.json")
+        try? Data(#"{"agentHeadless": true}"#.utf8).write(to: config)
+        for (name, path) in [("DIPLOMAT_CONFIG", config.path),
+                             ("DIPLOMAT_AUDIT_DIR", bin.appendingPathComponent("feed").path)] {
+            setenv(name, path, 1)
+        }
+        defer {
+            for name in ["DIPLOMAT_CONFIG", "DIPLOMAT_AUDIT_DIR"] {
+                if let value = env[name] { setenv(name, value, 1) } else { unsetenv(name) }
+            }
+        }
+        let store = await MainActor.run { Store() }
+        var windowless = false
+        do {
+            windowless = try await store.spawnTracked(
+                kind: "review", label: "headless store self-test", prURL: nil, prNumber: nil,
+                prompt: "self-test", source: "panel", directory: bin.path, terminal: term) == nil
+        } catch { print("  store spawn: \(error)") }
+        let booked = AgentRegistry.load().first { $0.label == "headless store self-test" }
+        let staged = booked.flatMap { AgentWindows.handle($0.runID) }
+        defer {
+            if let staged { _ = TerminalFocus.killSession(named: staged.sessionID) }
+            if let booked { AgentRegistry.forget([booked.runID]) }
+        }
+        check("the setting makes the Store's spawn headless, its session kept beside the run",
+              windowless && staged?.terminal == AgentWindows.detached
+                  && staged.map { !panes($0.sessionID).isEmpty } == true
+                  && booked?.tty.isEmpty == false)
+
+        // The reap, both ways: by the handle a spawn kept, and by the tty alone.
         let ghosttyWasRunning = TerminalFocus.isRunning(SpawnTerminal.ghostty.bundleID)
         for byHandle in [true, false] {
             let r = book()
