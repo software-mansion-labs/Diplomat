@@ -1,9 +1,10 @@
 # Pipeline
 
-Every open issue of the GitHub repo roots and the tracked Linear teams, and every open PR of yours,
-rated for risk and complexity and routed: an issue within its repo's [limit](#the-fast-track-limit),
-low/low by default, goes down the **fast track**, from issue to fix PR to merge with no person
-reading the change; everything else is left to a person, unless you [hand it to Diplomat](#takeover).
+Every open issue of the GitHub and GitLab repo roots and the tracked Linear teams, and every open PR
+of yours, rated for risk and complexity and routed: an issue within its repo's
+[limit](#the-fast-track-limit), low/low by default, goes down the **fast track**, from issue to fix PR
+to merge with no person reading the change; everything else is left to a person, unless you
+[hand it to Diplomat](#takeover). A [GitLab root](#gitlab)'s items are only rated and labelled.
 It ships **off**, every switch of it too, and its state is the ratings it keeps on this machine and
 the trackers' own labels.
 
@@ -11,9 +12,10 @@ the trackers' own labels.
 
 Every five minutes while it is on, a **sync**:
 
-1. **Reads** each GitHub root's open issues and PRs (`gh api graphql`, a page at a time) and the
-   tracked Linear teams' open issues, and links them: an issue to the PR that fixes it, a parent to
-   its children, a PR to the PR stacked on it.
+1. **Reads** each GitHub root's open issues and PRs (`gh api graphql`, a page at a time), each GitLab
+   root's open issues and merge requests (`glab api graphql`) and the tracked Linear teams' open
+   issues, and links them: an issue to the PR that fixes it, a parent to its children, a PR to the PR
+   stacked on it.
 2. **Rates** items, by the [definitions below](#ratings): each rating is a queued job, whose answer
    the next sync keeps on this machine, as labels too where you [mirror](#settings) it and Diplomat
    [may write](#who-diplomat-may-write-to).
@@ -51,7 +53,8 @@ What it does not do:
 - fast-track a PR of yours that closes no issue or one that is not a `candidate`, that was rated while
   **Fast-track my PRs** was off, or that a person took a fast-track label off, unless you take it over;
 - comment on, assign or close a Linear issue, or hand its login to an agent;
-- read GitLab roots.
+- fix, fast-track, review, merge, split or take over a GitLab item: it only [rates and labels](#gitlab)
+  one.
 
 ## Stages
 
@@ -203,8 +206,8 @@ labels it wrote.
 
 ### The diff floor
 
-An open PR's files, as GitHub lists them, put a floor under its rating in code (`pipeline.json`
-`floor`):
+An open PR's files, as GitHub lists them (a GitLab merge request's, as GitLab's compare at the head
+being rated lists them), put a floor under its rating in code (`pipeline.json` `floor`):
 
 | The diff | Floor |
 |---|---|
@@ -226,9 +229,10 @@ whatever its labels say, unless you [take it over](#takeover).
 
 ### The fast-track limit
 
-Each GitHub root has one: the highest risk and complexity its fast track takes, low/low unless
-**Fast-track limits** on the Pipeline card raises it. Complexity goes up to `high`, risk to
-`medium`: a high-risk item goes down the fast track only [taken over](#takeover). A Linear issue
+Each GitHub and GitLab root has one: the highest risk and complexity its fast track takes, low/low
+unless **Fast-track limits** on the Pipeline card raises it. On a GitLab root it only sorts issues
+into Fast and Human: nothing there is fixed, fast-tracked or merged. Complexity goes up to `high`,
+risk to `medium`: a high-risk item goes down the fast track only [taken over](#takeover). A Linear issue
 goes by the root its team maps to. An issue is a `candidate`, and a PR fast-tracked, cleared and
 merged, only with its rating, and a PR's diff floor, within it, unless taken over; **Split big
 issues** splits only an issue more complex than it. A fast-track PR whose re-rate is past it leaves
@@ -239,15 +243,15 @@ while a sync runs stops that sync's fix, fast-track and merge steps.
 
 Diplomat labels, splits, fixes and merges only:
 
-- a GitHub issue with no assignee, or assigned to you alone;
+- a GitHub or GitLab issue with no assignee, or assigned to you alone;
 - a Linear issue with no assignee, or assigned to the Linear login's user;
-- your own PR, from a branch of the repository itself (not a fork), into its default branch, with no
-  assignee or assigned to you alone.
+- your own PR (GitLab: merge request), from a branch of the repository itself (not a fork), into its
+  default branch, with no assignee or assigned to you alone.
 
 Each label, part and merge waits on a read of its item made right before it, and is not made if
 that read fails or the item is no longer one of these.
 
-"You" is the account `gh` acts as in that root, and a notice says so when the
+"You" is the account `gh` (on GitLab, `glab`) acts as in that root, and a notice says so when the
 [GitHub username](settings.md#settings) names another. Everything else
 is read, shown with a lock, and left alone: a rating Diplomat made of it stays on this machine, and
 someone else's PR is rated only by the labels a person put on it. A PR of yours into another branch
@@ -266,9 +270,9 @@ someone else's PR is rated only by the labels a person put on it. A PR of yours 
 They are read case-insensitively, the `diplomat:` ones the pipeline's state, and a person can set or
 remove any of them, but a rating label can only raise a rating Diplomat keeps, a `diplomat:cleared`
 this Diplomat did not give counts for nothing, and taking either fast-track label off a PR takes it
-off the [fast track](#the-fast-track). A missing GitHub label is created in its repo on first use;
-on Linear the team's label of that name in any case is used, else the workspace's, made if there is
-neither.
+off the [fast track](#the-fast-track). A missing GitHub or GitLab label is created in its repo on
+first use; on Linear the team's label of that name in any case is used, else the workspace's, made if
+there is neither.
 
 ## Fracturing
 
@@ -398,7 +402,8 @@ team's repo, and each group with no card in any root, whole.
   base is its head branch (dotted), the arrowhead at the second. Groups with an unrated or fast card
   come first and those with only merged or closed items last, newest first otherwise; at most 300
   items, whole groups.
-- **A card** - `#12` (the first GitHub root), `owner/repo#12` (another) or `ENG-12` (Linear), the title,
+- **A card** - `#12` (the first root), `owner/repo#12` (another), `!12` or `owner/repo!12` (a GitLab
+  merge request) or `ENG-12` (Linear), the title,
   risk and complexity (green low, orange medium, red high, `?` unrated) and the stage. A mark flags
   a hold, a lock an item Diplomat may not write to, **agent** or **queued** the queue's work on it;
   merged and closed cards are dimmed.
@@ -438,8 +443,8 @@ it takes and every `claude` call.
 - **Rate issues and PRs** - the ratings, kept on this machine. **Each rating is one `claude -p` call**,
   allowed five minutes, run from the queue like the fix and review runs, at most four waiting past
   the ones you force. Off, a sync drops the ones waiting that you did not force.
-- **Mirror ratings to GitHub**, **Mirror ratings to Linear** - each [rating](#ratings) as labels on
-  that tracker, onto the items **Mirror onto** takes in.
+- **Mirror ratings to GitHub**, **Mirror ratings to Linear**, **Mirror ratings to GitLab** - each
+  [rating](#ratings) as labels on that tracker, onto the items **Mirror onto** takes in.
 - **Mirror onto** - of the items Diplomat [may write to](#who-diplomat-may-write-to), **My PRs** (the
   default), **My PRs and issues** (also the issues you opened or are assigned; on Linear, created by
   or assigned to the Linear login's user) or **All rated items**.
@@ -448,7 +453,7 @@ it takes and every `claude` call.
   that closes only `candidate` issues, or taken over, a review run per head until clean, and `diplomat:cleared` taken
   off a PR whose head no marker names and carries no cleared change unchanged. A PR rated while it is
   off stays a person's.
-- **Fast-track limits** - a complexity and a risk slider per GitHub root:
+- **Fast-track limits** - a complexity and a risk slider per GitHub and GitLab root:
   [the fast-track limit](#the-fast-track-limit). Moving one syncs at once.
 - **Merge cleared PRs** - [the merge](#the-merge), with your admin rights, and, with **Fast-track my
   PRs** on, its base merged into a cleared PR behind it.
@@ -463,9 +468,9 @@ it takes and every `claude` call.
 The whole fast track, issue to merge, takes **Rate issues and PRs**, **Open fix PRs**,
 **Fast-track my PRs** and **Merge cleared PRs**. These settings are in UserDefaults (macOS) and
 QSettings (Linux) under the same keys: `pipelineEnabled`, `pipelineRate`, `pipelineMirrorGitHub`,
-`pipelineMirrorLinear`, `pipelineMirrorScope`, `pipelineFix`, `pipelineFastTrack`, `pipelineMerge`,
-`pipelineFracture`, `pipelineLinearTeams` and `pipelineLimits` (JSON, each root's limit by its
-`owner/repo` lowercased).
+`pipelineMirrorLinear`, `pipelineMirrorGitLab`, `pipelineMirrorScope`, `pipelineFix`,
+`pipelineFastTrack`, `pipelineMerge`, `pipelineFracture`, `pipelineLinearTeams` and `pipelineLimits`
+(JSON, each root's limit by its `owner/repo`, on GitLab `host/owner/repo`, lowercased).
 
 ## Linear
 
@@ -500,6 +505,20 @@ after one of Linear's closing words (any form of close, fix, resolve, complete o
 `Linear issue`), by identifier or link, alone or in a list: `Fixes ENG-12, ENG-13 and #4`. A bare
 mention closes nothing, and only a PR in the root its team maps to fixes it as a `candidate`. An issue is known by its link without the title's slug, so a
 retitle keeps what Diplomat recorded of it.
+
+## GitLab
+
+A GitLab repo root is read through `glab`, as the account `glab` acts as on its host. A sync reads its
+open issues and merge requests, rates them as it rates a GitHub root's, and with **Mirror ratings to
+GitLab** on writes the ratings as labels, making a label the project lacks first. A merge request is
+rated from its text and its diff against its target branch at its head, as GitLab's
+`repository/compare` answers it. That compare also lists the files its [diff floor](#the-diff-floor)
+is read from, as GitLab's read names no change types; a patch GitLab leaves out past its size limits,
+or a compare it stops past its time limit, makes risk high.
+
+Nothing else happens there: no fix, fast track, review, merge, split or takeover. An issue within its
+root's limit is a `candidate` held `on GitLab, Diplomat only rates and labels`, and a merge request is
+a person's, whatever labels it carries. A Linear team maps to a GitHub root only.
 
 ## Where it keeps things
 
@@ -536,18 +555,20 @@ concludes none, so the pipeline still asks for its own. On Linux a sync is
 `diplomat-core pipeline-tick`, the same core, stopped when the app quits.
 
 `DIPLOMAT_PIPELINE_SECS` overrides the five-minute sync (60 seconds to a day),
-`DIPLOMAT_LINEAR_API` Linear's endpoint, and `DIPLOMAT_CLAUDE` and `DIPLOMAT_GH` the binaries.
+`DIPLOMAT_LINEAR_API` Linear's endpoint, and `DIPLOMAT_CLAUDE`, `DIPLOMAT_GH` and `DIPLOMAT_GLAB` the
+binaries.
 
 ## Limits
 
 - Per root: the 300 open issues and the 300 open PRs created last, read 100 issues and 12 PRs a
-  page; a page GitHub times out on is read again at half its size, down to 3, and the root's later
-  pages keep that size. A root renamed or moved on GitHub is first read by its configured name,
-  which GitHub follows; its later reads, writes and links use the name GitHub answers. Each PR's
-  first 20 files, last 40 reviews, last 40 comments, first 50 review threads and first 10 closing
-  references (more of any of the last four holds its merge), and when it is read again to merge,
-  its first 100 commits and each review thread's first 50 comments (more holds it); and the 20
-  merged or closed PRs updated last, with the closed issues of the repo they link to.
+  page; a page GitHub or GitLab times out on is read again at half its size, down to 3, and the
+  root's later pages keep that size. A root renamed or moved is first read by its configured name,
+  which the forge follows; its later reads, writes and links use the name it answers. Each GitHub
+  PR's first 20 files, last 40 reviews, last 40 comments, first 50 review threads and first 10
+  closing references (more of any of the last four holds its merge), and when it is read again to
+  merge, its first 100 commits and each review thread's first 50 comments (more holds it); and the 20
+  merged or closed PRs updated last, with the closed issues of the repo they link to. On GitLab, the
+  20 merged or closed merge requests updated last.
 - Linear: the 300 open issues of the tracked teams updated last, and each one's first 10 attachments
   (more holds it).
 - Past either cap a notice says so. An item these reads miss (closed, archived on Linear, or past a cap) is read by

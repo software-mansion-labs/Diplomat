@@ -206,6 +206,11 @@ func pipelineGitLabSmoke() throws {
     let base = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-pipeline-gitlab-\(getpid())")
     defer { try? FileManager.default.removeItem(at: base) }
     func dir(_ name: String) -> URL { base.appendingPathComponent(name) }
+    let banDir = dir("ban")
+    try FileManager.default.createDirectory(at: banDir, withIntermediateDirectories: true)
+    let banEnv = ProcessInfo.processInfo.environment["DA_BAN_DIR"]
+    setenv("DA_BAN_DIR", banDir.path, 1)
+    defer { if let banEnv { setenv("DA_BAN_DIR", banEnv, 1) } else { unsetenv("DA_BAN_DIR") } }
     let t0 = CommsLog.parseISO("2026-11-20T12:00:00Z")!
     let root = PipelineSettings.Root(owner: "group/sub", repo: "proj", path: "/tmp/proj", me: "op", host: host)
     check(root.slug == slug, "a GitLab root is named by its host and path: \(root.slug)")
@@ -248,6 +253,9 @@ func pipelineGitLabSmoke() throws {
                                                     + "| +++ b/src/a.swift\n| @@ -1 +1 @@\n| -old\n| +new\n") == true
           && g.rated["Fix the footer typo"]?.contains("rate one merge request of \(slug)") == true,
           "the rater reads a merge request's compare as a git diff: \(g.rated["Fix the footer typo"] ?? "")")
+    check(g.rated["Add a module"]?.contains("| diff --git a/src/new.swift b/src/new.swift\n| new file mode 100644\n"
+                                             + "| --- /dev/null\n| +++ b/src/new.swift\n") == true,
+          "an added file reads as git prints one: \(g.rated["Add a module"] ?? "")")
     let mediumRisk = PipelineRating(risk: .medium, complexity: .low)
     check(mr5?.rating == .low && r.items.first { $0.id == mrURL(8) }?.rating == mediumRisk,
           "an added module floors its merge request's risk, as the compare tells: "
@@ -274,6 +282,20 @@ func pipelineGitLabSmoke() throws {
     let again = sync(g, all, dir("mirror"), t0.addingTimeInterval(600))
     check(g.writes.count == before && again.items.first { $0.id == issueURL(5) }?.ratedBy == "local",
           "labels already worn are not written again: \(g.writes.dropFirst(before))")
+
+    // ---- A patch GitLab leaves out, and a lower label a person put on ----
+    let big = project()
+    big.mrs[0].files[0].tooLarge = true
+    big.issues[0].labels = ["risk:low"]
+    big.ratings["Typo in the footer"] = ("medium", "low")
+    let br = sync(big, all, dir("big"), t0)
+    check(br.items.first { $0.id == mrURL(5) }?.rating == PipelineRating(risk: .high, complexity: .low)
+          && big.mrs[0].labels.contains("risk:high"),
+          "a file whose patch GitLab leaves out floors its merge request's risk high: "
+          + "\(String(describing: br.items.first { $0.id == mrURL(5) }))")
+    check(big.writes.contains("+risk:medium #5") && big.writes.contains("-risk:low #5")
+          && Set(big.issues[0].labels) == ["risk:medium", "complexity:low"],
+          "a rating above a person's label takes that label's place: \(big.writes) \(big.issues[0].labels)")
 
     // ---- Each tracker's mirror is its own ----
     let off = project()
@@ -361,6 +383,16 @@ func pipelineGitLabSmoke() throws {
     _ = sync(fork, all, dir("fork"), t0.addingTimeInterval(600))
     check(fork.rated.isEmpty && fork.mrs[0].labels == ["risk:low", "complexity:low"],
           "a GitLab rating is no first rating to take again at a new head: \(fork.rated.keys) \(fork.writes)")
+
+    // ---- A banned author's issue ----
+    try json(["banned": [["login": "reporter"]]]).write(to: banDir.appendingPathComponent("banned.json"))
+    let banned = project()
+    let bnr = sync(banned, all, dir("banned"), t0)
+    try FileManager.default.removeItem(at: banDir.appendingPathComponent("banned.json"))
+    check(banned.rated["Typo in the footer"] == nil && banned.issues[0].labels.isEmpty
+          && bnr.items.first { $0.id == issueURL(5) }?.hold == "@reporter is on the prompt-injection ban list"
+          && banned.mrs[0].labels == ["risk:low", "complexity:low"],
+          "a banned author's GitLab issue is neither rated nor labelled: \(String(describing: bnr.items.first { $0.id == issueURL(5) }))")
 
     // ---- A project that cannot be read ----
     let gone = project()

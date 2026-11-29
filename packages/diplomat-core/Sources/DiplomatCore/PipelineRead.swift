@@ -18,7 +18,7 @@ struct PipelineEntry {
     var item: PipelineItem
     var labels: [String]
     var body: String
-    /// The GitHub root it is in; for a Linear issue, its team's root, if it has one.
+    /// The root it is in; for a Linear issue, its team's root, if it has one.
     var root: PipelineSettings.Root?
     var number: Int?
     /// The id a mutation names it by: a GitHub issue's node id, a Linear issue's id.

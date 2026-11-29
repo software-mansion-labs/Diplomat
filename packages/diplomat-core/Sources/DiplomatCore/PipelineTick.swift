@@ -1383,7 +1383,7 @@ final class PipelineSync {
 
     /// `e`'s three-dot diff against its base, as `gh pr diff` reads it but pinned to `head`,
     /// and the floor it puts under `e`'s rating past the read's (`PipelineGate.diffFloor`); on
-    /// GitLab, whose read lists no change types, its files' floor too, and the read's none.
+    /// GitLab, whose read lists no change types, its files' floor too, in place of the read's.
     func diff(_ e: PipelineEntry, at head: String) -> Result<(text: String, floor: PipelineRating, reasons: [String]),
                                                              PipelineIO.Failure> {
         guard let root = e.root else { return .failure(.init("it is in no root")) }
