@@ -80,7 +80,7 @@ public struct PipelineItem: Codable, Equatable, Sendable {
     public var source: PipelineSource
     public var kind: PipelineKind
     /// `#12` in the first root, `o/r#12` in another, `ENG-12` on Linear; a GitLab merge
-    /// request's `!12`.
+    /// request's `!12`, and `host/o/r#12` on GitLab when another root has its `o/r`.
     public var label: String
     public var title: String
     /// Its root's `slug`; a Linear team key.

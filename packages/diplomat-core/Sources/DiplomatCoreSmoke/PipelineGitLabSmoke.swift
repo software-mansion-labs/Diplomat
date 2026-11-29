@@ -439,6 +439,15 @@ func pipelineGitLabSmoke() throws {
           && Set(pending.mrs[0].labels) == ["risk:low", "complexity:low"] && pr3.items.first { $0.id == mrURL(5) }?.rating == .low
           && !pr3.notices.contains { $0.contains("below what its diff allows") },
           "a merge request's rating left pending is finished by its compare's floor: \(pr2.notices) \(pr3.notices) \(pending.mrs[0].labels)")
+    let vanished = project()
+    let vr = PipelineTick.run(settings: all, now: t0, dir: dir("vanished"), io: vanished.io)
+    for case .rate(_, _, let url, let stamp, _, _) in vr.effects { _ = PipelineRateJob.run(item: url, stamp: stamp, dir: dir("vanished"), io: vanished.io) }
+    vanished.mrReadDown = true
+    _ = PipelineTick.run(settings: all, now: t0.addingTimeInterval(1), dir: dir("vanished"), io: vanished.io)
+    (vanished.mrReadDown, vanished.mrs[0].head) = (false, "")
+    _ = PipelineTick.run(settings: all, now: t0.addingTimeInterval(600), dir: dir("vanished"), io: vanished.io)
+    check(!vanished.glabCalls.contains { $0.last?.contains("&to=&") == true } && vanished.mrs[0].labels.isEmpty,
+          "a rating left pending is not finished at a head GitLab no longer names: \(vanished.mrs[0].labels)")
 
     // ---- A merge request GitLab names no head for ----
     let headless = project()

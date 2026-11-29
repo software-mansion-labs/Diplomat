@@ -403,7 +403,8 @@ team's repo, and each group with no card in any root, whole.
   base is its head branch (dotted), the arrowhead at the second. Groups with an unrated or fast card
   come first and those with only merged or closed items last, newest first otherwise; at most 300
   items, whole groups.
-- **A card** - `#12` (the first root), `owner/repo#12` (another), `!12` or `owner/repo!12` (a GitLab
+- **A card** - `#12` (the first root), `owner/repo#12` (another; `host/owner/repo#12` on GitLab
+  when another root has its `owner/repo`), `!12` or `owner/repo!12` (a GitLab
   merge request) or `ENG-12` (Linear), the title,
   risk and complexity (green low, orange medium, red high, `?` unrated) and the stage. A mark flags
   a hold, a lock an item Diplomat may not write to, **agent** or **queued** the queue's work on it;
@@ -522,7 +523,7 @@ root's limit is a `candidate` held `on GitLab, Diplomat only rates and labels`, 
 a person's, whatever labels it carries. A merge request is linked to the merge request stacked on it
 and to the [Linear](#linear) issues it closes, not to the GitLab issues it closes, nor a GitLab issue
 to its parent or children, so a GitLab issue being fixed is rated as any other. A merge request's
-card shows no diff floor: it shows in the rating's log line. A Linear team maps to a GitHub root
+card shows no diff floor: the rating's log line names it where it raised the rating. A Linear team maps to a GitHub root
 only.
 
 ## Where it keeps things
