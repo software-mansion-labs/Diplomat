@@ -2866,48 +2866,66 @@ let freshSamples = Telemetry.quotaFreshSamples
 check(freshSamples == tModel?.quotaFreshSamples,
       "the freshness bound must come off the shared model, not nowhere")
 let fresh = Int(freshSamples)
-/// `values` as samples `step` apart, the last taken at `tNow`, nil a probe that could
-/// not answer.
-func freshLedger(_ values: [Double?], every step: Double) -> Telemetry.Ledger {
-    Telemetry.fold(lines: values.enumerated().map {
-        let at = tNow - Double(values.count - 1 - $0.offset) * step
-        let left = $0.element.map { "\($0)" } ?? "null"
-        return #"{"at": \#(at), "ev": "sample", "sessionLeft": \#(left), "weekLeft": \#(left), "repoTokens": 0, "otherTokens": 0}"#
+typealias FreshSample = (age: Double, left: Double?)
+/// Samples taken `age` seconds before `tNow`, nil a probe that could not answer. The
+/// probe reports the week alone, so the 5-hour window is never set.
+func freshLedger(_ samples: [FreshSample]) -> Telemetry.Ledger {
+    Telemetry.fold(lines: samples.map {
+        let left = $0.left.map { "\($0)" } ?? "null"
+        return #"{"at": \#(tNow - $0.age), "ev": "sample", "sessionLeft": null, "weekLeft": \#(left), "repoTokens": 0, "otherTokens": 0}"#
     })
 }
-func headline(missed: Int, every step: Double) -> Double? {
-    Telemetry.summarize(freshLedger([0.8] + Array(repeating: nil, count: missed),
-                                    every: step),
-                        now: tNow, days: 7, steps: 8, binCount: 4, z: 1.96,
-                        bucketHours: 4).weekLeftPct
+/// `values` `step` apart, the last taken at `tNow`.
+func spaced(_ values: [Double?], every step: Double) -> [FreshSample] {
+    values.enumerated().map { (Double(values.count - 1 - $0.offset) * step, $0.element) }
 }
-func runs(_ values: [Double?], every step: Double) -> [Int] {
-    let quota = Telemetry.quotaSeries(freshLedger(values, every: step).samples,
-                                      now: tNow, days: 7)
+func headline(_ samples: [FreshSample]) -> Double? {
+    Telemetry.summarize(freshLedger(samples), now: tNow, days: 7, steps: 8, binCount: 4,
+                        z: 1.96, bucketHours: 4).weekLeftPct
+}
+func runs(_ samples: [FreshSample]) -> [Int] {
+    let quota = Telemetry.quotaSeries(freshLedger(samples).samples, now: tNow, days: 7)
     return Telemetry.quotaRuns(quota, { $0.weekPct }).map(\.count)
 }
+let nulls = { (count: Int) -> [Double?] in Array(repeating: nil, count: count) }
 for step in [905.0, 1052.0, 1200.0] {
     // As many missed samples as the chart draws through: the reading still answers,
     // so blanking it would lose a figure measured perfectly well.
-    check(headline(missed: fresh, every: step) == 80,
+    check(headline(spaced([0.8] + nulls(fresh), every: step)) == 80,
           "a probe that missed a few rounds blanked the figure it did measure")
     // One more, no answer. This is the failure that hid a dead credential for six
     // days: the probe went blind, every later sample carried nulls, and the card went
     // on printing the last live reading as the current one on every lookback offered.
-    check(headline(missed: fresh + 1, every: step) == nil,
+    check(headline(spaced([0.8] + nulls(fresh + 1), every: step)) == nil,
           "a reading the chart will not bridge was still printed as the current one")
-    check(runs([0.8] + Array(repeating: nil, count: fresh) + [0.6], every: step) == [2],
+    check(runs(spaced([0.8] + nulls(fresh) + [0.6], every: step)) == [2],
           "the line broke short of the missed samples quotaFreshSamples names")
-    check(runs([0.8] + Array(repeating: nil, count: fresh + 1) + [0.6], every: step)
-              == [1, 1], "the line was drawn through more missed samples than it names")
+    check(runs(spaced([0.8] + nulls(fresh + 1) + [0.6], every: step)) == [1, 1],
+          "the line was drawn through more missed samples than it names")
 }
-// An applet that was not running wrote nothing: the gap itself says what it missed,
-// to the nearest interval.
+// An applet that was not running wrote nothing: a silence counts a missed sample for
+// each whole interval past the next sample's own, after a reading or after a sample
+// that could not answer, and up to now.
 let interval = tModel?.sampleIntervalSecs ?? 900
-check(runs([0.8, 0.6], every: (Double(fresh) + 1.4) * interval) == [2],
-      "a gap holding as many untaken samples as the bound broke the line")
-check(runs([0.8, 0.6], every: (Double(fresh) + 1.6) * interval) == [1, 1],
-      "a gap holding more untaken samples than the bound was drawn through")
+let bound = Double(fresh)
+check(runs([((bound + 1.9) * interval, 0.8), (0, 0.6)]) == [2]
+      && runs([((bound + 1.9) * interval, 0.8), ((bound + 0.9) * interval, nil), (0, 0.6)])
+      == [2], "a silence holding as many untaken samples as the bound broke the line")
+check(runs([((bound + 2.1) * interval, 0.8), (0, 0.6)]) == [1, 1]
+      && runs([((bound + 2.1) * interval, 0.8), ((bound + 1.1) * interval, nil), (0, 0.6)])
+      == [1, 1], "a silence holding more untaken samples than the bound was drawn through")
+check(headline([((bound + 1.9) * interval, 0.8)]) == 80
+      && headline([((bound + 0.9) * interval, 0.8), (0.05 * interval, nil)]) == 80,
+      "a silence the chart draws through blanked the headline")
+check(headline([((bound + 2.1) * interval, 0.8)]) == nil
+      && headline([((bound + 1.1) * interval, 0.8), (0.05 * interval, nil)]) == nil,
+      "a silence the chart breaks at was still captioned with a figure")
+// Joining across hours nobody measured would draw a slope; after the break the line
+// carries on as one run, and a reading alone between two silences is still drawn.
+check(runs(spaced([0.8, 0.8] + nulls(8) + [0.6, 0.6, 0.6], every: interval)) == [2, 3],
+      "a long silence was drawn through, or the line fell to specks after it")
+check(runs(spaced(nulls(8) + [0.4] + nulls(8), every: interval)) == [1],
+      "a reading alone between two silences was dropped, or a silence drawn as a run")
 print("telemetry assertions passed")
 
 // ---- known-mine single-PR review prompt (auto-fix monitor) ----

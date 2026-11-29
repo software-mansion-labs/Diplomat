@@ -455,11 +455,11 @@ public enum Telemetry {
         (try? CoreAssets.telemetry())?.quotaFreshSamples ?? 4
     }
 
-    /// Samples due between two instants that the ledger never took. A sample lands
-    /// late — once its probe returns, minutes late when a refused one insists — so the
-    /// gap is counted in intervals to the nearest.
+    /// Whole intervals between two instants that passed with no sample taken. The
+    /// first is the next sample's own, which lands late — once its probe returns,
+    /// minutes late when a refused one insists.
     static func untaken(since: Double, until: Double, interval: Double) -> Int {
-        max(0, clampedInt(((until - since) / interval).rounded()) - 1)
+        max(0, clampedInt((until - since) / interval) - 1)
     }
 
     /// `value`'s readings split into runs, cut wherever more than `quotaFreshSamples`

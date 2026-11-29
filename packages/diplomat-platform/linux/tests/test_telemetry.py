@@ -325,6 +325,23 @@ def test_a_reading_older_than_the_chart_bridges_stops_being_the_headline(ledger,
                            now=1_785_000_000.0) is None
 
 
+_FRESH = int(telemetry.model()["quotaFreshSamples"])
+
+
+@pytest.mark.parametrize("age, null_now, left", [
+    (_FRESH + 1.9, False, 80.0), (_FRESH + 2.1, False, None),
+    (_FRESH + 0.9, True, 80.0), (_FRESH + 1.1, True, None)])
+def test_samples_never_taken_count_toward_the_headline(ledger, age, null_now, left):
+    """A silence counts a missed sample for each whole interval past the next
+    sample's own, whether it runs up to now or ends in a sample that could not answer
+    (one more), taken a moment ago. ``age`` is the reading's, in intervals."""
+    step = telemetry.SAMPLE_INTERVAL_SECS
+    readings = [(age * step, 0.42, 0.80)]
+    if null_now:
+        readings.append((0.05 * step, None, None))
+    assert _quota_headline(ledger, readings, now=1_785_000_000.0) == left
+
+
 def test_the_headline_blanks_on_the_lookback_that_still_charts_the_reading(ledger):
     """Every range the screen offers is at least a week, so a stale reading stays
     visible on the chart long after it stops being an answer. The two must disagree

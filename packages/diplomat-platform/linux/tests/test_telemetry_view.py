@@ -696,9 +696,9 @@ def test_a_long_silence_still_breaks_the_line():
 
 @pytest.mark.parametrize("step", [905.0, 1052.0, 1200.0])
 def test_the_line_survives_exactly_the_missed_samples_the_model_names(step):
-    """``quotaFreshSamples`` counts missed samples however late each lands: a few
-    seconds once its probe returns, ~150 s more when a refused probe insists, and a
-    third of an interval on a ledger paced off a 5-minute timer."""
+    """``quotaFreshSamples`` counts missed samples, not seconds: a sample lands a few
+    seconds late once its probe returns, ~150 s more when a refused probe insists, and
+    a third of an interval late on a ledger paced off a 5-minute timer."""
     n = int(telemetry.model()["quotaFreshSamples"])
     runs = [len(r) for r in _quota_runs([80.0] + [None] * n + [60.0], step)]
     assert runs == [2]
@@ -706,13 +706,24 @@ def test_the_line_survives_exactly_the_missed_samples_the_model_names(step):
     assert runs == [1, 1]
 
 
-def test_samples_the_ledger_never_took_count_as_missed():
-    """An applet that was not running wrote nothing, so the gap itself says how many
-    samples it missed, to the nearest interval."""
+@pytest.mark.parametrize("before", [[], [None]])
+def test_samples_the_ledger_never_took_count_as_missed(before):
+    """An applet that was not running wrote nothing, so a silence counts a missed
+    sample for each whole interval past the next sample's own — after a reading or
+    after a sample that could not answer alike."""
     n = int(telemetry.model()["quotaFreshSamples"])
     step = telemetry.SAMPLE_INTERVAL_SECS
-    assert [len(r) for r in _quota_runs([80.0, 60.0], (n + 1.4) * step)] == [2]
-    assert [len(r) for r in _quota_runs([80.0, 60.0], (n + 1.6) * step)] == [1, 1]
+
+    def runs(silence):
+        values = [80.0] + before + [60.0]
+        ats = [i * step for i in range(len(values) - 1)]
+        ats.append(ats[-1] + (silence - len(before)) * step)
+        points = tuple(telemetry.QuotaPoint(at=at, session_pct=None, week_pct=v)
+                       for at, v in zip(ats, values))
+        return [len(r) for r in telemetry.quota_runs(points, lambda p: p.week_pct)]
+
+    assert runs(n + 1.9) == [2]
+    assert runs(n + 2.1) == [1, 1]
 
 
 def test_a_reading_alone_between_two_silences_is_still_a_reading():

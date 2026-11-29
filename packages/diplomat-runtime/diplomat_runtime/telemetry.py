@@ -906,10 +906,10 @@ def quota_series(samples: list[Sample], *, now: float,
 
 
 def _untaken(since: float, until: float) -> int:
-    """Samples due between two instants that the ledger never took. A sample lands
-    late — once its probe returns, minutes late when a refused one insists — so the
-    gap is counted in intervals to the nearest. Twin of ``Telemetry.untaken``."""
-    return max(0, _round_half_away((until - since) / SAMPLE_INTERVAL_SECS) - 1)
+    """Whole intervals between two instants that passed with no sample taken. The
+    first is the next sample's own, which lands late — once its probe returns,
+    minutes late when a refused one insists. Twin of ``Telemetry.untaken``."""
+    return max(0, _clamped_int((until - since) / SAMPLE_INTERVAL_SECS) - 1)
 
 
 def quota_runs(points: list[QuotaPoint],
