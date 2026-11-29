@@ -212,6 +212,11 @@ enum QueueTest {
                                        prNumber: 9, authorLogin: nil, counter: nil))
         store.commitQueue()
         check("work no monitor owns is not queued", store.queuedTasks.isEmpty)
+        //    Nor is a Pipeline ask, which the ask list re-offers every poll.
+        _ = await offer(job(10, action: AgentTaskQueue.reviewAction, label: "Review · #10",
+                            counter: .pipeline))
+        store.commitQueue()
+        check("…nor is a refused Pipeline ask", store.queuedTasks.isEmpty)
 
         // 7. A monitor switched off still queues its work — the panel is where the
         //    operator sees what their PRs owe — but nothing automatic starts it. The
