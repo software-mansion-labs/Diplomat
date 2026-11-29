@@ -669,17 +669,15 @@ def test_the_card_names_the_slice_of_time_a_bar_counts(store):
 
 def _quota_runs(readings: list[float | None],
                 step: float = telemetry.SAMPLE_INTERVAL_SECS):
-    """The runs ``QuotaChart`` would draw the 5-hour series as, over readings taken
+    """The runs ``QuotaChart`` draws the 5-hour series as, over readings taken
     ``step`` apart with ``None`` where the probe could not answer."""
-    from diplomat_app.telemetryview import QuotaChart
-
     now = 1_785_000_000.0
     points = tuple(
         telemetry.QuotaPoint(at=now - (len(readings) - i) * step,
                              session_pct=v, week_pct=v)
         for i, v in enumerate(readings)
     )
-    return QuotaChart._runs(points, lambda p: p.session_pct)
+    return telemetry.quota_runs(points, lambda p: p.session_pct)
 
 
 def test_a_short_silence_is_drawn_through_rather_than_cut():
@@ -696,16 +694,25 @@ def test_a_long_silence_still_breaks_the_line():
     assert [len(r) for r in runs] == [2, 2]
 
 
-@pytest.mark.parametrize("step", [telemetry.SAMPLE_INTERVAL_SECS,
-                                  telemetry.SAMPLE_INTERVAL_SECS + 5])
+@pytest.mark.parametrize("step", [905.0, 1052.0, 1200.0])
 def test_the_line_survives_exactly_the_missed_samples_the_model_names(step):
-    """``quotaFreshSamples`` counts missed samples, at the nominal spacing and at the
-    few seconds later a sample lands once its probe returns."""
+    """``quotaFreshSamples`` counts missed samples however late each lands: a few
+    seconds once its probe returns, ~150 s more when a refused probe insists, and a
+    third of an interval on a ledger paced off a 5-minute timer."""
     n = int(telemetry.model()["quotaFreshSamples"])
     runs = [len(r) for r in _quota_runs([80.0] + [None] * n + [60.0], step)]
     assert runs == [2]
     runs = [len(r) for r in _quota_runs([80.0] + [None] * (n + 1) + [60.0], step)]
     assert runs == [1, 1]
+
+
+def test_samples_the_ledger_never_took_count_as_missed():
+    """An applet that was not running wrote nothing, so the gap itself says how many
+    samples it missed, to the nearest interval."""
+    n = int(telemetry.model()["quotaFreshSamples"])
+    step = telemetry.SAMPLE_INTERVAL_SECS
+    assert [len(r) for r in _quota_runs([80.0, 60.0], (n + 1.4) * step)] == [2]
+    assert [len(r) for r in _quota_runs([80.0, 60.0], (n + 1.6) * step)] == [1, 1]
 
 
 def test_a_reading_alone_between_two_silences_is_still_a_reading():

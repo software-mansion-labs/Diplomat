@@ -289,28 +289,28 @@ def _quota_headline(ledger, readings, *, now):
     return s.week_left_pct
 
 
-def test_a_probe_that_missed_a_few_rounds_keeps_the_figure_it_did_measure(ledger):
-    """A gap shorter than the chart draws through must not blank the headline: the
-    reading is minutes old and still answers what is left."""
-    now = 1_785_000_000.0
-    assert _quota_headline(ledger, [
-        (telemetry.QUOTA_FRESH_SECS - 60, 0.42, 0.80),
-        (0.0, None, None),
-    ], now=now) == 80.0
+def _missed_since_a_reading(missed, step):
+    """A reading, then ``missed`` samples the probe could not answer, ``step`` apart
+    and the last taken now, as ``(age_secs, session, week)`` triples. The steps are a
+    ledger's real ones: a few seconds past the interval, ~150 s more when a refused
+    probe insists, and a third of an interval paced off a 5-minute timer."""
+    return [(missed * step, 0.42, 0.80)] + [
+        ((missed - i) * step, None, None) for i in range(1, missed + 1)]
 
 
-def test_the_headline_survives_the_missed_samples_the_model_names(ledger):
-    """After ``quotaFreshSamples`` missed samples, each landing a few seconds past its
-    interval, the reading still answers until the next sample is due."""
+@pytest.mark.parametrize("step", [905.0, 1052.0, 1200.0])
+def test_a_probe_that_missed_a_few_rounds_keeps_the_figure_it_did_measure(ledger,
+                                                                          step):
+    """As many missed samples as the chart draws through must not blank the headline:
+    the reading still answers what is left."""
     n = int(telemetry.model()["quotaFreshSamples"])
-    step = telemetry.SAMPLE_INTERVAL_SECS + 5
-    age = (n + 1) * step - 1
-    assert _quota_headline(ledger, [(age, 0.42, 0.80)] + [
-        (age - i * step, None, None) for i in range(1, n + 1)
-    ], now=1_785_000_000.0) == 80.0
+    assert _quota_headline(ledger, _missed_since_a_reading(n, step),
+                           now=1_785_000_000.0) == 80.0
 
 
-def test_a_reading_older_than_the_chart_bridges_stops_being_the_headline(ledger):
+@pytest.mark.parametrize("step", [905.0, 1052.0, 1200.0])
+def test_a_reading_older_than_the_chart_bridges_stops_being_the_headline(ledger,
+                                                                         step):
     """The card's percentage says what is left RIGHT NOW and carries no age. Once the
     probe has been silent longer than the chart will draw through, the newest reading
     describes a window that has since moved — possibly one that has reset outright —
@@ -320,11 +320,9 @@ def test_a_reading_older_than_the_chart_bridges_stops_being_the_headline(ledger)
     every sample after it carried nulls, and the card went on printing the last live
     reading as the current one on every lookback the screen offers.
     """
-    now = 1_785_000_000.0
-    assert _quota_headline(ledger, [
-        (telemetry.QUOTA_FRESH_SECS + 60, 0.42, 0.80),
-        (0.0, None, None),
-    ], now=now) is None
+    n = int(telemetry.model()["quotaFreshSamples"])
+    assert _quota_headline(ledger, _missed_since_a_reading(n + 1, step),
+                           now=1_785_000_000.0) is None
 
 
 def test_the_headline_blanks_on_the_lookback_that_still_charts_the_reading(ledger):
