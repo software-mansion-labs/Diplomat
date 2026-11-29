@@ -138,6 +138,21 @@ def test_a_mirror_scope_the_core_has_no_case_for_reads_as_my_prs(stored):
     assert st.pipeline_settings_payload()["mirrorScope"] == "prs"
 
 
+def test_only_mine_is_on_by_default_and_persists_and_is_the_screens_alone(pipe):
+    """It redraws the screen; neither a sync nor a running one is handed it."""
+    assert Store().pipeline_mine_only is True
+    handed = (_control(), pipe.pipeline_settings_payload())
+    drawn = []
+    pipe.pipeline_changed.connect(lambda: drawn.append(1))
+    pipe.pipeline_mine_only = False
+    assert drawn == [1]
+    assert app_settings().value("pipelineMineOnly", True, bool) is False
+    assert Store().pipeline_mine_only is False
+    assert (_control(), pipe.pipeline_settings_payload()) == handed
+    pipe.pipeline_mine_only = True
+    assert (drawn, Store().pipeline_mine_only) == ([1, 1], True)
+
+
 def test_a_sync_is_handed_the_github_roots_the_teams_and_the_switches(pipe, monkeypatch):
     monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
