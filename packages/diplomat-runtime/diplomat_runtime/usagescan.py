@@ -37,10 +37,10 @@ import contextlib
 import json
 import os
 import re
+import selectors
 import shlex
 import shutil
 import subprocess
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -612,22 +612,27 @@ def _shell_probe() -> tuple[str | None, str | None]:
     print above the answer; an alias or a shell function fails the test — ``command
     -v`` describes those rather than locating them — and reads the same as not
     installed. stdin is ``/dev/null``: an interactive shell that inherited a terminal
-    would try to drive it. stdout is a file, read once the shell exits: a job the rc
-    started keeps a pipe open long after the answer.
+    would try to drive it.
     """
     from . import review
 
     shell = review.user_shell()
     inner = f"{shlex.quote(shell)} -i -c {shlex.quote(_SHELL_PROBE)}"
     try:
-        with tempfile.TemporaryFile("w+") as out:
-            subprocess.run(  # noqa: S603 - the user's own shell, quoted argument
-                [shell, "-l", "-c", inner], stdin=subprocess.DEVNULL, stdout=out,
-                stderr=subprocess.DEVNULL, timeout=_RESOLVE_TIMEOUT)
-            out.seek(0)
-            text = out.read()
+        proc = subprocess.Popen(  # noqa: S603 - the user's own shell, quoted argument
+            [shell, "-l", "-c", inner], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None, None
+    try:
+        text = _answer(proc).decode()
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None, None
+    finally:
+        proc.stdout.close()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
     lines = _ESCAPE_SEQUENCE.sub("", text).splitlines()
     marks = [i for i, line in enumerate(lines) if line.startswith(_STATE_MARKER)]
     state_home = lines[marks[-1]][len(_STATE_MARKER):].strip() if marks else None
@@ -636,6 +641,32 @@ def _shell_probe() -> tuple[str | None, str | None]:
         if os.path.isfile(path) and os.access(path, os.X_OK):
             return path, state_home
     return None, state_home
+
+
+def _answer(proc: subprocess.Popen) -> bytearray:
+    """What the probe's shell printed: all of it by EOF, or once the shell has exited,
+    its marker is in and nothing more is waiting. A job the rc started can hold stdout
+    open, and write to it, long after the answer; a filter the rc put on it (``exec >
+    >(tee log)``) can still be passing the answer on after the shell exits.
+    :class:`subprocess.TimeoutExpired` past :data:`_RESOLVE_TIMEOUT`."""
+    deadline = time.monotonic() + _RESOLVE_TIMEOUT
+    marker = _STATE_MARKER.encode()
+    out = bytearray()
+    with selectors.DefaultSelector() as ready:
+        ready.register(proc.stdout, selectors.EVENT_READ)
+        while (left := deadline - time.monotonic()) > 0:
+            # Taken before the pipe is looked at: once the shell is gone, an empty
+            # pipe holds nothing more it wrote.
+            done = proc.poll() is not None and marker in out
+            if not ready.select(0 if done else min(left, 0.05)):
+                if done:
+                    return out
+                continue
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                return out
+            out += chunk
+    raise subprocess.TimeoutExpired(proc.args, _RESOLVE_TIMEOUT)
 
 
 def opencode_task_tokens(session_id: str) -> float | None:
