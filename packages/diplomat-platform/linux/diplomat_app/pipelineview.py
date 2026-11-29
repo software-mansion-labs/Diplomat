@@ -41,7 +41,7 @@ from PySide6.QtWidgets import (
 
 from diplomat_runtime import comms, pipeline, review
 from diplomat_runtime.models import Fmt
-from diplomat_runtime.prref import root_label
+from diplomat_runtime.prref import root_label, root_named
 from . import glyphs
 from .store import Store
 from .widgets import ElidedLabel, GlyphLabel, ToggleChip, _draw_glyph, muted, plain_tooltip, tint_bg
@@ -738,6 +738,7 @@ class EventRow(QWidget):
 
 
 _KIND_WORD = {("github", "issue"): "GitHub issue", ("github", "pr"): "GitHub PR",
+              ("gitlab", "issue"): "GitLab issue", ("gitlab", "pr"): "GitLab MR",
               ("linear", "issue"): "Linear issue"}
 
 _RATED_BY = {"label": "Read off its labels.",
@@ -774,14 +775,9 @@ def taken_over_line(item: dict) -> str:
             + ("diff floor" if item.get("kind") == "pr" else "triage") + " holds it")
 
 
-def empty_text(repo: str, gitlab: bool, unread: bool, reads: bool) -> str:
+def empty_text(repo: str, unread: bool) -> str:
     """The placeholder after a sync that read no item the picked root shows. ``repo``: its
-    label; ``unread``: the sync read it in part; ``reads``: a GitHub root or a Linear team
-    is set. Twin of ``PipelineView.emptyText``."""
-    if not reads:
-        return "GitLab roots are not read, and no GitHub root or Linear team is set."
-    if gitlab:
-        return f"{repo} is a GitLab root, and GitLab roots are not read."
+    label; ``unread``: the sync read it in part. Twin of ``PipelineView.emptyText``."""
     if unread:
         return (f"The last sync did not read all of {repo}, and found no open issue or PR in "
                 "what it did.")
@@ -995,10 +991,9 @@ class PipelineView(QWidget):
         edges = (result.get("graph") or {}).get("edges") or []
         faces = {str(n["id"]): card_face(by_id[str(n["id"])], badges.get(str(n["id"])))
                  for n in nodes}
-        reads = bool(teams) or any(not r.is_gitlab for r in roots)
         unread = picked.key in {str(u).lower() for u in result.get("unread") or []}
         placeholder = ("No sync has run yet." if shown is None
-                       else empty_text(root_label(picked, roots), picked.is_gitlab, unread, reads)
+                       else empty_text(root_label(picked, roots), unread)
                        if not items else "Nothing in this lane.")
         self.canvas.set_graph(nodes, edges, faces, self.selected, placeholder)
         self._rebuild_detail(by_id.get(self.selected or ""), badges.get(self.selected or ""),
@@ -1117,8 +1112,8 @@ class PipelineView(QWidget):
         self.detail_col.addStretch(1)
 
     def _build_actions(self, item: dict, badge: str | None, edges: list[dict]) -> None:
-        """A PR is the operator's by ``gh``'s account (``Store.me``), as a sync judges it,
-        not the Settings override's."""
+        """A PR is the operator's by the account a sync judges it by
+        (``Store.pipeline_me``)."""
         st = self.store
         item_id = str(item.get("id") or "")
         on = st.pipeline_enabled
@@ -1126,7 +1121,8 @@ class PipelineView(QWidget):
         ban_unread = st.pipeline_ban_unread()
         split_asked = item_id in st.pipeline_forced("fracture")
         self.buttons["open"] = _small_button("Open", lambda: open_url(item_id))
-        if can_rate(item, st.me, rooted):
+        me = st.pipeline_me(root_named(str(item.get("repo") or ""), review.repo_roots()))
+        if can_rate(item, me, rooted):
             asked = item_id in st.pipeline_forced("rate")
             refused = ban_unread or item.get("rateRefused")
             btn = _small_button("Rate asked" if asked else "Rate now",
