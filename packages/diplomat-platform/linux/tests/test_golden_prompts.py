@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -135,6 +136,32 @@ def test_prompt_matches_golden(name: str):
     assert golden, f"empty golden {name}.expected.txt"
     prompt = GOLDEN_MODES[name]().build_prompt().encode("utf-8")
     assert prompt == golden, f"prompt {name} drifted from its golden file"
+
+
+@pytest.mark.parametrize(("name", "asset"), [
+    ("review-mine-max", "review.json"),
+    ("review-fast-track", "pipeline.json"),
+    ("review-single-gitlab", "gitlab.json"),
+    ("conflicts-mine", "conflicts.json"),
+    ("conflicts-mine", "config.json"),
+    ("audit-prs", "audit.json"),
+    ("audit-prs", "models.json"),
+    ("issues-swept", "issues.json"),
+    ("issues-pipeline", "pipeline.json"),
+    ("issues-linear", "pipeline.json"),
+    ("investigate", "comms.json"),
+    ("comms-classifier", "comms.json"),
+])
+def test_a_prompt_whose_asset_does_not_decode_is_not_built(name, asset, tmp_path, monkeypatch):
+    cfg = GOLDEN_MODES[name]()
+    payload = dict(cfg) if isinstance(cfg, _CorePayload) else cfg.prompt_payload()
+    shutil.copytree(core.assets_dir(), tmp_path / "assets")
+    broken = tmp_path / "assets" / asset
+    broken.write_text(broken.read_text(encoding="utf-8").replace("{", "{,", 1), encoding="utf-8")
+    monkeypatch.setenv("DIPLOMAT_CORE", str(tmp_path / "assets"))
+    with pytest.raises(RuntimeError, match="^diplomat-core failed: diplomat-core: failed to read "
+                                           + re.escape(f"{broken}: ")):
+        promptcore.build_prompt(payload)
 
 
 # MARK: - The assets README
