@@ -1363,6 +1363,20 @@ def test_an_insisting_probe_reads_the_cache_before_it_spends_an_attempt(refusals
     assert len(log) == 1
 
 
+def test_an_insisting_probe_is_not_answered_from_the_keep_window(refusals, monkeypatch):
+    """The sample stamps its reading with the time it is written, so a reading kept
+    through refusals would be charted, and headlined for another hour, as measured
+    up to half an hour after it was. The dispatch gate still gets the kept one."""
+    clock = [1000.0]
+    monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
+    refusals(0)
+    assert quota.week_left(insist=True) == 0.9
+    monkeypatch.setattr(quota, "_fetch", lambda _token: None)
+    clock[0] += quota._KEEP_SECS - 10
+    assert quota.week_left(insist=True) is None
+    assert quota.week_left() == 0.9
+
+
 # MARK: - Which credential the probe spends
 
 

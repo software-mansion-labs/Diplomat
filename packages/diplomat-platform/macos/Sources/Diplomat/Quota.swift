@@ -41,10 +41,9 @@ enum Quota {
     /// it arrives.
     private static let insistAttempts = 5
     private static let insistWaitSecs: TimeInterval = 30
-    /// How long a last-good reading keeps answering through failures before the probe
-    /// admits it doesn't know. A sample carrying a stale fraction would price the
-    /// window against tokens that were spent after it, so this is deliberately short
-    /// relative to how long a window runs.
+    /// How long a last-good reading keeps answering a caller that does not insist
+    /// through failures before the probe admits it doesn't know. Short, so a stale
+    /// fraction can't wave through work the window can no longer afford.
     private static let keepSecs: TimeInterval = 1800
 
     private struct Cache {
@@ -238,6 +237,9 @@ enum Quota {
     /// gets one turn every 15 minutes and leaves a hole in the ledger if it comes back
     /// empty. A caller gating a dispatch takes the single attempt: a stale reading now
     /// beats a fresh one after the agent should have started.
+    ///
+    /// An insisting caller gets only a reading under `ttlSecs` old: the sample is
+    /// stamped when it is written, and the screen dates its reading by that stamp.
     static func weekLeft(insist: Bool = false) -> Double? {
         guard probeEnabled else { return nil }
         lock.lock()
@@ -262,6 +264,7 @@ enum Quota {
         if cache.week != nil, now - cache.good > keepSecs {
             cache.week = nil   // stale beyond trust
         }
+        if insist, now - cache.good >= ttlSecs { return nil }
         return cache.week
     }
 

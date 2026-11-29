@@ -56,10 +56,9 @@ _cache: dict = {"attempt": 0.0, "good": 0.0, "week": None}
 #: affordable, so a probe that stops answering does not gate less — it stops gating,
 #: and nothing else on the machine looks wrong. Hence the ratio.
 _probes: dict = {"rounds": 0, "readings": 0}
-#: How long a last-good reading keeps answering through failures before the probe
-#: admits it doesn't know. A sample carrying a stale fraction would price the
-#: window against tokens that were spent after it, so this is deliberately short
-#: relative to how long a window runs.
+#: How long a last-good reading keeps answering a caller that does not insist
+#: through failures before the probe admits it doesn't know. Short, so a stale
+#: fraction can't wave through work the window can no longer afford.
 _KEEP_SECS = 1800.0
 
 
@@ -203,6 +202,9 @@ def week_left(*, insist: bool = False) -> float | None:
     which gets one turn every 15 minutes and leaves a hole in the ledger if it comes
     back empty. A caller gating a dispatch takes the single attempt: a stale reading
     now beats a fresh one after the agent should have started.
+
+    An insisting caller gets only a reading under :data:`_TTL_SECS` old: the sample
+    is stamped when it is written, and the screen dates its reading by that stamp.
     """
     if not probe_enabled():
         return None
@@ -218,4 +220,6 @@ def week_left(*, insist: bool = False) -> float | None:
         now = time.monotonic()
     if _cache["week"] is not None and now - _cache["good"] > _KEEP_SECS:
         _cache["week"] = None  # stale beyond trust
+    if insist and now - _cache["good"] >= _TTL_SECS:
+        return None
     return _cache["week"]
