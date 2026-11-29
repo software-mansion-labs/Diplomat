@@ -448,8 +448,8 @@ public enum CoreAssets {
     private static let failureLock = NSLock()
     private static var _firstFailure: String?
 
-    /// The first asset load that failed in this process. Most readers take an asset with
-    /// `try?` and fall back to a default, so this is where that failure still shows.
+    /// The first asset load that failed in this process: most readers take assets with
+    /// `try?`, so this is where that failure still shows.
     public static var firstFailure: String? {
         failureLock.lock(); defer { failureLock.unlock() }
         return _firstFailure

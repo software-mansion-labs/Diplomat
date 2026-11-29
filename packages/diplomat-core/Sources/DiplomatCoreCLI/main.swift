@@ -270,6 +270,5 @@ default:
         + " | comms-classifier)", 1)
 }
 
-// A builder that could not load an asset builds its prompt without it.
 if let failure = CoreAssets.firstFailure { die(failure, 1) }
 emit(Data(prompt.utf8))

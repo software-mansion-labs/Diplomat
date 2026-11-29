@@ -552,7 +552,7 @@ def test_every_wizard_reports_a_dispatch_in_its_status_line(
     pytest.param(_review_wizard, "review.json", id="review"),
     pytest.param(lambda s: ConflictWizardView(s), "conflicts.json", id="conflicts"),
     pytest.param(lambda s: AuditWizardView(s), "audit.json", id="audit"),
-    pytest.param(_issue_wizard, "issues.json", id="issues"),
+    pytest.param(_issue_wizard, "models.json", id="issues"),
 ])
 def test_every_wizard_reports_a_prompt_that_would_not_build(
     store, dispatched, build, asset, tmp_path, monkeypatch
