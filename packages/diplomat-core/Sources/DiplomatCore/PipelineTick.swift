@@ -1418,8 +1418,8 @@ final class PipelineSync {
     /// version left pending, its `first` set whatever the switch, is recorded.
     func trackFirst(_ i: Int, _ rating: PipelineRating) {
         let e = entries[i]
-        guard e.item.kind == .pr, settings.fastTrack, rating.fits(limit(e)), cache[e.id]?.first == true,
-              fixesCandidate(e) else { return }
+        guard e.item.kind == .pr, rating.fits(limit(e)), cache[e.id]?.first == true, fixesCandidate(e),
+              may(.fastTrack) else { return }
         if let why = cache[e.id]?.head == nil ? "its first rating was left pending by an older version"
             : closesHold(e).map({ "at its first rating it " + $0.message }) {
             let hold = "off the fast track until taken over: " + why

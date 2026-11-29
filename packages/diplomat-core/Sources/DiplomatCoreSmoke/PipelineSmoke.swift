@@ -3648,6 +3648,23 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
     check(lv.writes.contains("+risk:low #11") && !lv.writes.contains("+diplomat:fast-track #11")
           && lv.result.notices == ["Fast track is switched off, so this sync took no fast track step past that"],
           "fast track switched off: \(lv.writes) \(lv.result.notices)")
+    // Switched off while a sync applies a PR's first rating, the PR is a person's, with no hold.
+    let lateDir = dir("control-fast-track-late")
+    PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+                        fix: true, fastTrack: true, merge: true, fracture: true).save(in: lateDir)
+    let late = only([4, 11])
+    late.tickets = []
+    late.prs[0].body = "Fixes #4."
+    late.onItem = { n in
+        guard n == 11 else { return }
+        late.onItem = nil
+        PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+                        fix: true, fastTrack: false, merge: true, fracture: true).save(in: lateDir)
+    }
+    let lt = sync(late, PipelineSettings(roots: [root], rate: true, fastTrack: true), lateDir, t0)
+    check(lt.writes == ["+risk:low #11", "+complexity:low #11"] && stageOf(lt.result, prURL(11)) == "human/human"
+          && lt.result.notices == ["Fast track is switched off, so this sync took no fast track step past that"],
+          "fast track switched off mid-sync: \(lt.writes) \(stageOf(lt.result, prURL(11))) \(lt.result.notices)")
 
     // Who may be written to: no one past a read's labels; on Linear, the operator.
     let seen = only([1])
