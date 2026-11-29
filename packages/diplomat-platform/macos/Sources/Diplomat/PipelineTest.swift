@@ -56,6 +56,7 @@ enum PipelineTest {
         store.pipelineFastTrack = true
         store.pipelineMerge = true
         store.pipelineFracture = false
+        store.pipelineLimits = [:]
         store.pipelineLinearTeamsRaw = "ENG=o/r"
         store.pipelineForce = PipelineSettings.Force()
 
@@ -70,6 +71,42 @@ enum PipelineTest {
         check("the Linear teams", settings.linearTeams == [PipelineSettings.LinearTeam(key: "ENG", repo: "o/r")])
         check("no forces while none is asked for", settings.force == nil)
         check("no item while no ask or attempt record is held", settings.queued.isEmpty)
+        let raised = PipelineRating(risk: .medium, complexity: .high)
+        let rootsBefore = store.roots
+        store.pinRoots([PRRef.LocalRepo(owner: "O", repo: "R", path: scratch.path),
+                        PRRef.LocalRepo(owner: "o", repo: "other", path: scratch.path)])
+        store.pipelineLimits = ["o/r": raised]
+        check("each root's limit by its slug lowercased, a root missing from them low/low",
+              store.pipelineSettings.roots.map { "\($0.slug) \($0.limit.risk) \($0.limit.complexity)" }
+                  == ["O/R medium high", "o/other low low"])
+        store.pinRoots(rootsBefore)
+        store.pipelineLimits = [:]
+        let limitsJSON = #"{"o/r":{"complexity":"medium","risk":"low"}}"#
+        check("the limits are stored in the Linux store's shape",
+              Store.pipelineLimitsJSON(["o/r": PipelineRating(risk: .low, complexity: .medium)]) == limitsJSON)
+        check("…and read back from it, an absent or unreadable one as none",
+              Store.pipelineLimits(limitsJSON) == ["o/r": PipelineRating(risk: .low, complexity: .medium)]
+                  && Store.pipelineLimits(#"{"o/r": {"risk": "medium", "complexity": "high"}}"#) == ["o/r": raised]
+                  && Store.pipelineLimits(nil).isEmpty && Store.pipelineLimits("not json").isEmpty
+                  && Store.pipelineLimits("[]").isEmpty)
+        check("…a hand-edited one by its slug lowercased, low where it is no level, risk stopping at medium",
+              Store.pipelineLimits(#"{"O/R": {"risk": "high", "complexity": "high"}}"#) == ["o/r": raised]
+                  && Store.pipelineLimits(#"{"o/r": {"risk": "severe", "complexity": 2}, "a/b": "medium", "c/d": {}}"#)
+                      == ["o/r": .low, "a/b": .low, "c/d": .low]
+                  && Store.pipelineLimits(#"{"o/r": {"complexity": "medium", "extra": "high"}}"#)
+                      == ["o/r": PipelineRating(risk: .low, complexity: .medium)])
+        let epoch = store.pipelineEpoch
+        store.pipelineLimits = ["o/r": raised]
+        check("a limit raised cuts no sync short", store.pipelineEpoch == epoch)
+        store.pipelineLimits = ["o/r": PipelineRating(risk: .medium, complexity: .medium)]
+        check("…one lowered in either dimension does, as a switch turned off does", store.pipelineEpoch == epoch + 1)
+        store.pipelineLimits = ["o/r": PipelineRating(risk: .low, complexity: .high)]
+        check("…one down and one up too", store.pipelineEpoch == epoch + 2)
+        store.pipelineLimits = [:]
+        check("…and one taken out of them, back to low/low", store.pipelineEpoch == epoch + 3)
+        store.pipelineLimits = ["o/x": .low]
+        check("…but not one put in at low/low", store.pipelineEpoch == epoch + 3)
+        store.pipelineLimits = [:]
         // The argument domain outranks every stored one and lives only in this process.
         let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         func launched(_ stored: [String: Any]) -> Store {
@@ -97,8 +134,8 @@ enum PipelineTest {
                       == "ENG → o/r · OPS → o/x")
         check("Fast-track my PRs names only a PR closing only candidate issues, rated while it is on",
               SettingsView.pipelineFastTrackSummary
-                  == "Labels diplomat:fast-track each low/low PR of yours that closes a candidate issue, "
-                  + "or that you take over, and reviews it until clean"
+                  == "Labels diplomat:fast-track each PR of yours within its repo's limit that closes a candidate "
+                  + "issue, or that you take over, and reviews it until clean"
                   && SettingsView.pipelineFastTrackDetail.hasPrefix(
                       "Only your own PRs from the repo itself into its default branch that close only "
                           + "candidate issues: the fixes the pipeline asks for.")
@@ -111,7 +148,8 @@ enum PipelineTest {
         check("Merge cleared PRs points at every hold rather than listing some",
               SettingsView.pipelineMergeDetail.hasPrefix(
                   "A cleared PR is merged only when none of the holds in docs/pipeline.md applies "
-                      + "to it, checked again right before the merge."))
+                      + "to it, checked again right before the merge. With Fast-track my PRs on, one "
+                      + "behind its base has the base merged into it first."))
         let settingsWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: 800),
                                       styleMask: [.titled], backing: .buffered, defer: true)
         settingsWindow.isReleasedWhenClosed = false
@@ -279,12 +317,12 @@ enum PipelineTest {
         print("\npipeline: a run that answered")
         let t1 = t0.addingTimeInterval(2 * 3600)
         let fixRun = AgentState.RunRecord(runID: "r-fix", dispatchedAt: t1.timeIntervalSince1970 + 60,
-                                          prURL: issue, kind: AgentTaskQueue.issuesAction)
+                                          prURL: issue, kind: AgentTaskQueue.issuesAction, pipeline: true)
         let otherRun = AgentState.RunRecord(runID: "r-other", dispatchedAt: t1.timeIntervalSince1970 + 60,
                                             prURL: "https://github.com/o/r/issues/90099",
-                                            kind: AgentTaskQueue.issuesAction)
+                                            kind: AgentTaskQueue.issuesAction, pipeline: true)
         let linearRun = AgentState.RunRecord(runID: "r-linear", dispatchedAt: t1.timeIntervalSince1970 + 60,
-                                             prURL: linear, kind: AgentTaskQueue.issuesAction)
+                                             prURL: linear, kind: AgentTaskQueue.issuesAction, pipeline: true)
         let concluded = Store.pipelineConcluded(store.loadPipelineAttempts(),
                                                 runs: [fixRun, otherRun], at: t1)
         check("a fix run concludes its issue's record, and no other",
@@ -299,15 +337,16 @@ enum PipelineTest {
               Store.pipelineConcluded(records, runs: [renamedRun], at: t1)
                   .filter { $0.value.concludedAt != nil }.keys.sorted() == [fixLinear.key])
         let reviewRun = AgentState.RunRecord(runID: "r-rev", dispatchedAt: t1.timeIntervalSince1970 + 60,
-                                             prNumber: 90011, prURL: pr, kind: AgentTaskQueue.reviewAction)
+                                             prNumber: 90011, prURL: pr, kind: AgentTaskQueue.reviewAction,
+                                             pipeline: true)
         check("a review run concludes its PR's review record, not a fix's",
               Store.pipelineConcluded(records.filter { [review.key, fix.key].contains($0.key) },
                                       runs: [reviewRun], at: t1)
                   .mapValues { $0.concludedAt != nil } == [review.key: true, fix.key: false])
-        var replyRun = reviewRun
-        replyRun.ledgerKey = "review-reply:\(pr)@aaa111"
-        check("…nor does a monitor's run on that PR",
-              Store.pipelineConcluded(records, runs: [replyRun], at: t1) == records)
+        var unasked = reviewRun
+        unasked.pipeline = false
+        check("…nor does a run on that PR the pipeline did not dispatch: a monitor's, another asker's or a wizard's",
+              Store.pipelineConcluded(records, runs: [unasked], at: t1) == records)
         func spawned(_ kind: String, _ url: String) -> Store.AgentJob {
             Store.AgentJob(kind: kind, auditAction: kind, label: "", prompt: "", prURL: url,
                            prNumber: nil, authorLogin: nil, counter: .pipeline)
@@ -650,12 +689,22 @@ enum PipelineTest {
                   && feed("pipeline-recovered").count == recoveries + 1
                   && feed("pipeline-recovered").last == "auto Pipeline syncing again")
         ticks = []
+        var waitDuring: TimeInterval?
+        Store.pipelineTickOverride = { settings in
+            ticks.append(settings)
+            waitDuring = store.pipelineSyncWait
+            return result([])
+        }
         store.startPipelineMonitor()
         store.pipelineTimedSyncEnded = Date().addingTimeInterval(-Store.pipelineSyncInterval)
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
-        for _ in 0..<250 where store.pipelineSyncWait <= 0 { try? await Task.sleep(nanoseconds: 20_000_000) }
+        for _ in 0..<250 where ticks.isEmpty || store.pipelineSyncing {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
         check("a wake an interval after the last timed sync syncs at once, the loop's next an interval on",
               ticks.count == 1 && store.pipelineSyncWait > Store.pipelineSyncInterval - 5)
+        check("…and while it runs the loop waits rather than syncing again",
+              waitDuring.map { $0 > Store.pipelineSyncInterval - 5 } == true)
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
         try? await Task.sleep(nanoseconds: 500_000_000)
         check("…one sooner syncs nothing", ticks.count == 1)
@@ -950,10 +999,15 @@ enum PipelineTest {
         try? FileManager.default.createDirectory(at: PipelineLog.dir, withIntermediateDirectories: true)
         chmod(PipelineLog.dir.path, 0o755)
         store.pipelineMerge = false
-        check("a switch writes every switch as it stands, the mirror scope by name",
+        check("a switch writes every switch as it stands, the mirror scope by name, and the limits, none set",
               switches() == ["enabled": true, "rate": true, "mirrorGitHub": true, "mirrorLinear": false,
                              "mirrorScope": "mine", "fix": true, "fastTrack": true, "merge": false,
-                             "fracture": false] as NSDictionary)
+                             "fracture": false, "limits": NSDictionary()] as NSDictionary)
+        store.pipelineLimits = ["o/r": PipelineRating(risk: .low, complexity: .medium)]
+        check("a limit set writes each by its slug lowercased",
+              switches()?["limits"] as? [String: [String: String]] == ["o/r": ["risk": "low", "complexity": "medium"]]
+                  && switches()?["merge"] as? Bool == false)
+        store.pipelineLimits = [:]
         func mode(_ url: URL) -> Int? {
             (try? FileManager.default.attributesOfItem(atPath: url.path))?[.posixPermissions] as? Int
         }
@@ -1087,6 +1141,118 @@ enum PipelineTest {
         if let task = store.queuedTasks.first { store.beginStarting(task) }
         check("one starting stays the pipeline's", !store.requestOne(community) && store.queuedTasks.isEmpty)
         store.endStarting(fixKey)
+        clearQueue()
+        store.savePipelineAttempts([:])
+        /// `task` dispatched, with its run booked as `dispatchAgent` books it, and its agent's turn
+        /// reported over.
+        func report(_ task: Store.QueuedAgentTask?) {
+            guard let task else { return check("a task to run", false) }
+            store.recordQueuedAttempt(task)
+            store.forgetRequested(task.id)
+            store.dropQueuedTask(task.id)
+            let run = AgentState.RunRecord(runID: "r-\(task.id)", dispatchedAt: now.timeIntervalSince1970,
+                                           prNumber: task.job.prNumber, prURL: task.job.prURL ?? "",
+                                           kind: task.job.kind, pipeline: task.job.counter == .pipeline)
+            store.savePipelineAttempts(Store.pipelineConcluded(store.loadPipelineAttempts(), runs: [run], at: now))
+        }
+        for (effect, other) in [(review, sweptReview), (fix, community)] {
+            await store.applyPipeline(result([effect]), now: now)
+            store.requestOne(other)
+            report(store.queuedTasks.first)
+            let read = Store.pipelineQueued(store.requestedWork, attempts: store.loadPipelineAttempts()) == [effect.url]
+            await store.applyPipeline(result([effect]), now: now)
+            check("the run of an ask that took the pipeline's place answers none of its effects: "
+                  + "it asks for its own, as a first attempt (\(other.key))",
+                  store.queuedTasks.map(\.job.counter) == [.pipeline]
+                      && store.loadPipelineAttempts()[effect.key]?.attempts == 1)
+            check("…its item still the core's to read past its cap meanwhile (\(other.key))", read)
+            clearQueue()
+            store.savePipelineAttempts([:])
+        }
+        await store.applyPipeline(result([review]), now: now)
+        store.requestOne(sweptReview)
+        report(store.queuedTasks.first)
+        await store.applyPipeline(result([pushed]), now: now.addingTimeInterval(60))
+        let waited = store.queuedTasks.isEmpty
+        await store.applyPipeline(result([pushed]), now: now.addingTimeInterval(ReviewReconcile.reRequestCooldown))
+        check("…and a new head's waits the hour from when the pipeline's was queued",
+              waited && store.queuedTasks.map(\.job.counter) == [.pipeline])
+        clearQueue()
+        store.savePipelineAttempts([:])
+        for (effect, other) in [(review, sweptReview), (fix, community)] {
+            await store.applyPipeline(result([effect]), now: now)
+            store.requestOne(other)
+            store.cancelRequestedWork(other.key)
+            let open = store.loadPipelineAttempts()[effect.key].map { $0.concludedAt == nil } == true
+            await store.applyPipeline(result([effect]), now: now)
+            check("cancelling an ask that took the pipeline's place concludes none of its records: "
+                  + "it asks for its own (\(other.key))", open && store.queuedTasks.map(\.job.counter) == [.pipeline])
+            clearQueue()
+            store.savePipelineAttempts([:])
+        }
+        let spread = [review.key: ReviewAttempt(requestedAt: "aaa111", lastDispatchedAt: now, attempts: 2),
+                      "pipeline-review:https://github.com/O/R/pull/90011":
+                          ReviewAttempt(requestedAt: "old", lastDispatchedAt: t0, attempts: 1, concludedAt: t0),
+                      "pipeline-review:https://github.com/o/r/pull/90012":
+                          ReviewAttempt(requestedAt: "x", lastDispatchedAt: now, attempts: 1),
+                      "pipeline-fix:https://github.com/o/r/issues/90011":
+                          ReviewAttempt(requestedAt: "fix", lastDispatchedAt: now, attempts: 1)]
+        var zeroed = spread
+        zeroed[review.key]?.attempts = 0
+        let marked = Store.pipelinePreempted(spread, by: store.pipelineAsk(review).map { [$0] } ?? [])
+        check("a takeover sets only its item's open record to no attempts", marked == zeroed)
+        for (effect, other, off) in [(review, sweptReview, \Store.pipelineFastTrack), (fix, community, \Store.pipelineFix)] {
+            await store.applyPipeline(result([effect]), now: now)
+            if !store.requestedWork.isEmpty { store.requestedWork[0].offered = "task-1" }
+            let taken = store.requestOne(other)
+            store[keyPath: off] = false
+            check("another ask takes the place of one the network carries, as of one whose run started here, "
+                  + "and outlives a withdrawal; the network's run stays the pipeline's (\(other.key))",
+                  taken && store.requestedWork == [other] && store.queuedTasks.map(\.job.counter) == [nil]
+                      && store.loadPipelineAttempts()[effect.key]?.attempts == 1)
+            store[keyPath: off] = true
+            clearQueue()
+            store.savePipelineAttempts([:])
+        }
+        for (effect, other, off) in [(review, sweptReview, \Store.pipelineFastTrack), (fix, community, \Store.pipelineFix)] {
+            for gone in ["died", "switched off", "died, then a wizard's"] {
+                await store.applyPipeline(result([effect]), now: now)
+                if gone == "switched off" {
+                    store[keyPath: off] = false
+                    store[keyPath: off] = true
+                } else if let own = store.queuedTasks.first {
+                    store.recordQueuedAttempt(own)
+                    store.forgetRequested(own.id)
+                    store.dropQueuedTask(own.id)
+                }
+                if gone == "died, then a wizard's" {
+                    let hand = AgentState.RunRecord(runID: "r-hand", dispatchedAt: now.timeIntervalSince1970,
+                                                    prURL: effect.url, kind: other.config.action, source: "panel")
+                    store.savePipelineAttempts(Store.pipelineConcluded(store.loadPipelineAttempts(),
+                                                                       runs: [hand], at: now))
+                } else {
+                    store.requestOne(other)
+                    report(store.queuedTasks.first)
+                }
+                await store.applyPipeline(result([effect]), now: now.addingTimeInterval(ReviewReconcile.retryMaxBackoff))
+                check("with no ask of the pipeline's for it (\(gone), \(other.key)), another's run answers none of "
+                      + "its records: it asks for its own", store.queuedTasks.map(\.job.counter) == [.pipeline])
+                clearQueue()
+                store.savePipelineAttempts([:])
+            }
+        }
+        await store.applyPipeline(result([fix]), now: now)
+        if let own = store.queuedTasks.first {
+            store.recordQueuedAttempt(own)
+            store.forgetRequested(own.id)
+            store.dropQueuedTask(own.id)
+            store.requestOne(community)
+            report(store.queuedTasks.first)
+            report(own)
+        }
+        await store.applyPipeline(result([fix]), now: now.addingTimeInterval(ReviewReconcile.retryMaxBackoff))
+        check("another asker's fix started beside the pipeline's running one takes no ask's place: "
+              + "a run concludes its record, and no third is asked for", store.queuedTasks.isEmpty)
         clearQueue()
         store.savePipelineAttempts([:])
         check("a result dated in the second its sync began is that sync's",
@@ -1225,6 +1391,25 @@ enum PipelineTest {
             await store.runPipelineSyncOnce()
             check("…which the next sync drops", store.loadPipelineAttempts().isEmpty)
         }
+        store.pipelineLimits = ["o/r": PipelineRating(risk: .low, complexity: .medium)]
+        store.savePipelineAttempts([fix.key: lapsed])
+        var limited: [PipelineRating] = []
+        Store.pipelineTickOverride = { settings in
+            limited = settings.roots.map(\.limit)
+            store.pipelineLimits = [:]
+            return result([])
+        }
+        await store.runPipelineSyncOnce()
+        check("a sync is handed each root's limit", limited == [PipelineRating(risk: .low, complexity: .medium)])
+        check("…and one whose repo's limit was lowered during it keeps the records of the asks it left out",
+              store.loadPipelineAttempts() == [fix.key: lapsed])
+        Store.pipelineTickOverride = { _ in
+            store.pipelineLimits = ["o/r": PipelineRating(risk: .low, complexity: .medium)]
+            return result([])
+        }
+        await store.runPipelineSyncOnce()
+        check("…while one raised during it drops them", store.loadPipelineAttempts().isEmpty)
+        store.pipelineLimits = [:]
         Store.pipelineTickOverride = nil
 
         print("\npipeline: a queued Linear fix read otherwise")
@@ -1326,7 +1511,7 @@ enum PipelineTest {
         await store.applyPipeline(result([fix]), now: t0)
         let answered = AgentState.RunRecord(runID: AgentRegistry.newRunID(now: Date().timeIntervalSince1970),
                                             dispatchedAt: Date().timeIntervalSince1970 - 600, prURL: issue,
-                                            kind: AgentTaskQueue.issuesAction, pid: 4242)
+                                            kind: AgentTaskQueue.issuesAction, pid: 4242, pipeline: true)
         AgentRegistry.createRun(answered, prompt: "fix")
         try? "idle \(Date().timeIntervalSince1970)\n"
             .write(to: AgentRegistry.activityPath(answered.runID), atomically: true, encoding: .utf8)
@@ -1338,7 +1523,7 @@ enum PipelineTest {
         await store.applyPipeline(result([fix]), now: t0)
         let exited = AgentState.RunRecord(runID: AgentRegistry.newRunID(now: Date().timeIntervalSince1970),
                                           dispatchedAt: Date().timeIntervalSince1970 - 600, prURL: issue,
-                                          kind: AgentTaskQueue.issuesAction, pid: 4242)
+                                          kind: AgentTaskQueue.issuesAction, pid: 4242, pipeline: true)
         AgentRegistry.createRun(exited, prompt: "fix")
         try? "1\n".write(to: AgentRegistry.donePath(exited.runID), atomically: true, encoding: .utf8)
         _ = await store.settleAgents()
@@ -2666,7 +2851,7 @@ enum PipelineTest {
               + "#20, #21, #22 read \(readCapped), queue \(ids()), notices \(store.pipelineResult?.notices ?? [])")
         check("sync 28, acme/app read past its cap: #20, read and assigned away, is withdrawn; #21, past the cap and not read by id, stays",
               store.pipelineResult?.unread == ["acme/app"] && readCapped == [true, false, false]
-                  && store.pipelineResult?.notices.contains { $0.hasPrefix("\(pastURL), which an ask or attempt record names, could not be read: ") } == true
+                  && store.pipelineResult?.notices.contains { $0.hasPrefix("\(pastURL), which an ask, an attempt record or a merge whose end no read saw names, could not be read: ") } == true
                   && !ids().contains(readKey) && ids().contains(pastKey))
         check("…and #22's lapsed record, its item unread, is kept", store.loadPipelineAttempts()[lapsedKey] != nil)
         store.pipelineRate = true
