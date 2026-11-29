@@ -851,8 +851,8 @@ extension Store {
             ? "@\(who) is on the prompt-injection ban list" : nil
     }
 
-    /// `pipelineResult` as the Pipeline screen shows it, cut to the picked root
-    /// (`PipelineView.inRoot`).
+    /// `pipelineResult` cut to the picked root (`PipelineView.inRoot`), which the Pipeline
+    /// screen shows, but for what Only mine hides.
     var pipelineShown: PipelineTickResult? {
         pipelineResult.map {
             PipelineView.inRoot($0, root: selectedRoot.key, roots: Set(roots.map(\.key)),
