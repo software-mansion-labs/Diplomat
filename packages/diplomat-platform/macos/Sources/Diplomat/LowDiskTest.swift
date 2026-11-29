@@ -357,7 +357,11 @@ enum LowDiskTest {
                     return obj
                 }
         }
-        func clearedKeys() -> [String] { ledgerEvents("cleared").compactMap { $0["key"] as? String } }
+        func keys(_ ev: String) -> [String] { ledgerEvents(ev).compactMap { $0["key"] as? String } }
+        func clearedKeys() -> [String] { keys("cleared") }
+        func pacing() -> String {
+            "\(ledgerEvents("sample").count) samples, queued \(keys("queued")), cleared \(clearedKeys())"
+        }
         func ledgerLines(_ action: String, _ prefix: String) -> Int {
             AuditLog.read().filter { $0.action == action && $0.detail.hasPrefix(prefix) }.count
         }
@@ -390,21 +394,29 @@ enum LowDiskTest {
               clearedKeys() == ["lowdisk-d", "lowdisk-e", "lowdisk-f", "lowdisk-g", "lowdisk-h"],
               "\(clearedKeys())")
         fm.createFile(atPath: ledger.path, contents: nil)
+        let (kept, filed, held) = ("lowdisk:o/r#1@aa", "lowdisk:o/r#2@bb", "lowdisk:o/r#3@cc")
+        TelemetryLog.observeOwed(kind: "lowdisk", duty: "review", owed: [kept: 1, filed: 2])
         check("fill for the ledger's pacing", filledFull())
-        let owed = ["lowdisk:o/r#1@aa": 1]
-        for _ in 0..<3 {
+        // A full volume still takes appends into the free tail of the ledger's last block.
+        let pad = open(ledger.path, O_WRONLY | O_APPEND)
+        while pad >= 0, write(pad, [UInt8(ascii: "\n")], 1) == 1 {}
+        if pad >= 0 { close(pad) }
+        for owed in [[kept: 1, held: 3], [kept: 1, held: 3], [kept: 1]] {
             if TelemetryLog.sampleDue() {
                 TelemetryLog.sample(weekLeft: nil, repoTokens: 0, otherTokens: 0)
             }
             TelemetryLog.observeOwed(kind: "lowdisk", duty: "review", owed: owed)
         }
         check("a sample and owed work the full volume refuses are not on it",
-              ledgerEvents("sample").isEmpty && ledgerEvents("queued").isEmpty)
+              ledgerEvents("sample").isEmpty && keys("queued") == [kept, filed] && clearedKeys().isEmpty,
+              pacing())
         check("drain for the ledger's pacing", volume("drain") == 0)
         TelemetryLog.cleared(key: "lowdisk-i")
-        check("what the full volume held paced the polls after it: one sample, one queued",
-              ledgerEvents("sample").count == 1 && ledgerEvents("queued").count == 1,
-              "\(ledgerEvents("sample").count) samples, \(ledgerEvents("queued").count) queued")
+        check("what the full volume held paced the polls after it: one sample, each key queued "
+              + "once, each key dropped from the owed set cleared once",
+              ledgerEvents("sample").count == 1 && keys("queued") == [kept, filed, held]
+                  && clearedKeys() == [filed, held, "lowdisk-i"],
+              pacing())
 
         // MARK: the operator's quit
 
