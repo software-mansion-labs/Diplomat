@@ -189,6 +189,11 @@ def _attempt(now: float) -> bool:
     return False
 
 
+def _fresh(now: float) -> bool:
+    """Whether the cache holds a reading under :data:`_TTL_SECS` old."""
+    return _cache["week"] is not None and now - _cache["good"] < _TTL_SECS
+
+
 def week_left(*, insist: bool = False) -> float | None:
     """The unspent fraction of the 7-day window, or None when unavailable (probe
     disabled, no credentials, or offline past the keep window). Never raises.
@@ -207,8 +212,7 @@ def week_left(*, insist: bool = False) -> float | None:
         return None
     now = time.monotonic()
     interval = _TTL_SECS if _cache["week"] is not None else _RETRY_SECS
-    fresh = _cache["week"] is not None and now - _cache["good"] < _TTL_SECS
-    if ((insist and not fresh) or _cache["attempt"] == 0.0
+    if ((insist and not _fresh(now)) or _cache["attempt"] == 0.0
             or now - _cache["attempt"] >= interval):
         # No token is the one failure retrying cannot fix.
         if not _attempt(now) and insist and _oauth_tokens():
@@ -216,11 +220,11 @@ def week_left(*, insist: bool = False) -> float | None:
                 time.sleep(_INSIST_WAIT_SECS)
                 t = time.monotonic()
                 # Another caller's probe may have answered meanwhile.
-                if t - _cache["good"] < _TTL_SECS or _attempt(t):
+                if _fresh(t) or _attempt(t):
                     break
         now = time.monotonic()
     if _cache["week"] is not None and now - _cache["good"] > _KEEP_SECS:
         _cache["week"] = None  # stale beyond trust
-    if insist and now - _cache["good"] >= _TTL_SECS:
+    if insist and not _fresh(now):
         return None
     return _cache["week"]

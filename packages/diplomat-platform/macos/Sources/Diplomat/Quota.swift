@@ -226,6 +226,11 @@ enum Quota {
         return false
     }
 
+    /// Whether the cache holds a reading under `ttlSecs` old. Called with `lock` held.
+    private static func fresh(_ now: TimeInterval) -> Bool {
+        cache.week != nil && now - cache.good < ttlSecs
+    }
+
     /// The unspent fraction of the 7-day window, or nil when unavailable (probe
     /// disabled, no credentials, or offline past the keep window). Never throws.
     ///
@@ -244,20 +249,18 @@ enum Quota {
         defer { lock.unlock() }
         var now = Date().timeIntervalSinceReferenceDate
         let interval = cache.week != nil ? ttlSecs : retrySecs
-        let fresh = cache.week != nil && now - cache.good < ttlSecs
-        if (insist && !fresh) || cache.attempt == 0 || now - cache.attempt >= interval {
+        if (insist && !fresh(now)) || cache.attempt == 0 || now - cache.attempt >= interval {
             // No token is the one failure retrying cannot fix.
             if !attempt(now), insist, !oauthTokens().isEmpty {
                 for _ in 0..<insistAttempts {
-                    // The lock is dropped across the wait: `cache.attempt` is already
-                    // stamped, so a dispatch asking meanwhile reads the cache instead
-                    // of queueing behind the retries.
+                    // The lock is dropped across the wait, so a dispatch asking
+                    // meanwhile is not queued behind the retries.
                     lock.unlock()
                     Thread.sleep(forTimeInterval: insistWaitSecs)
                     lock.lock()
                     let t = Date().timeIntervalSinceReferenceDate
                     // Another caller's probe may have answered meanwhile.
-                    if t - cache.good < ttlSecs || attempt(t) { break }
+                    if fresh(t) || attempt(t) { break }
                 }
             }
             now = Date().timeIntervalSinceReferenceDate
@@ -265,7 +268,7 @@ enum Quota {
         if cache.week != nil, now - cache.good > keepSecs {
             cache.week = nil   // stale beyond trust
         }
-        if insist, now - cache.good >= ttlSecs { return nil }
+        if insist, !fresh(now) { return nil }
         return cache.week
     }
 

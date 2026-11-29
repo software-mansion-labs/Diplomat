@@ -1385,18 +1385,21 @@ def test_an_insisting_probe_asks_however_recently_another_caller_was_refused(
     """The gate probes on every poll, from launch on. Its refusal seconds before the
     sample must not cost the sample its own attempts, or the ledger gets a hole where
     the endpoint would have answered."""
-    clock = [20.0]   # monotonic seconds: just after boot
+    clock = [10.0]   # monotonic seconds: just after boot
     monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
     refusals(0)
-    answers = iter([None, {"five_hour": None, "seven_day": {"utilization": 10}},
+    monkeypatch.setattr(quota.time, "sleep", lambda secs: clock.__setitem__(0, clock[0] + secs))
+    answers = iter([None, None, None, {"five_hour": None, "seven_day": {"utilization": 10}},
                     None, {"five_hour": None, "seven_day": {"utilization": 20}}])
     monkeypatch.setattr(quota, "_fetch", lambda _token: next(answers))
     assert quota.week_left() is None
     clock[0] += 5
-    assert quota.week_left(insist=True) == 0.9
+    assert quota.week_left(insist=True) == 0.9   # on its third attempt
     clock[0] += quota._TTL_SECS + 5
     assert quota.week_left() == 0.9
-    clock[0] += 5
+    clock[0] += 2
+    assert quota.week_left() == 0.9   # the gate itself still waits out the TTL
+    clock[0] += 3
     assert quota.week_left(insist=True) == 0.8
 
 
