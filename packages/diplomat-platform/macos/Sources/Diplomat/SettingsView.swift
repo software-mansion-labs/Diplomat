@@ -1065,9 +1065,7 @@ struct SettingsView: View {
             ? StatusPill(text: "on", tint: .green, symbol: "bolt.fill")
             : StatusPill(text: "off", tint: .secondary, symbol: "bolt.slash.fill")
         return SettingsCard(symbol: PipelineView.symbol, title: "PIPELINE", tint: .green, pill: pill) {
-            SettingRow(title: "Run the pipeline",
-                       summary: "Every \(Fmt.duration(Store.pipelineSyncInterval)), the open issues "
-                           + "and PRs of the GitHub repo roots and the Linear teams below",
+            SettingRow(title: "Run the pipeline", summary: SettingsView.pipelineSummary,
                        detail: SettingsView.pipelineDetail) {
                 switchControl("Run the pipeline", $store.pipelineEnabled)
             }
@@ -1091,7 +1089,11 @@ struct SettingsView: View {
                        summary: "Writes each rating as risk: and complexity: labels on the Linear issues picked below") {
                 switchControl("Mirror ratings to Linear", $store.pipelineMirrorLinear)
             }
-            if store.pipelineMirrorGitHub || store.pipelineMirrorLinear {
+            SettingRow(title: "Mirror ratings to GitLab",
+                       summary: "Writes each rating as risk: and complexity: labels on the GitLab items picked below") {
+                switchControl("Mirror ratings to GitLab", $store.pipelineMirrorGitLab)
+            }
+            if store.pipelineMirrorGitHub || store.pipelineMirrorLinear || store.pipelineMirrorGitLab {
                 SettingRow(title: "Mirror onto", summary: "Which rated items get the labels",
                            detail: SettingsView.pipelineMirrorScopeDetail, stacked: true) {
                     Picker("Mirror onto", selection: $store.pipelineMirrorScope) {
@@ -1179,20 +1181,17 @@ struct SettingsView: View {
         }
     }
 
-    /// The GitHub roots `pipelineSettings` hands a sync.
+    /// The roots `pipelineSettings` hands a sync.
     private var pipelineLimitsRow: some View {
-        let roots = store.roots.filter { !$0.isGitLab }
+        let roots = store.roots
         return SettingRow(title: "Fast-track limits",
                           summary: "The highest rating each repo's fast track fixes, reviews and merges",
                           detail: SettingsView.pipelineLimitsDetail,
                           stacked: true) {
             VStack(alignment: .leading, spacing: 8) {
-                if roots.isEmpty {
-                    Text("No GitHub repo root is set").font(.system(size: 10)).foregroundStyle(.secondary)
-                }
                 ForEach(roots, id: \.key) { root in
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(root.slug).font(.system(size: 10, weight: .semibold))
+                        Text(PRRef.rootLabel(root, roots: roots)).font(.system(size: 10, weight: .semibold))
                         pipelineLimitSlider("Complexity", root, \.complexity)
                         pipelineLimitSlider("Risk", root, \.risk)
                     }
@@ -1207,7 +1206,7 @@ struct SettingsView: View {
         let at = levels.lastIndex { $0 <= store.pipelineLimit(root)[keyPath: dimension] } ?? 0
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(name).font(.system(size: 10)).frame(width: 58, alignment: .leading)
-            SliderSetting(label: "\(root.slug) \(name.lowercased()) limit",
+            SliderSetting(label: "\(PRRef.rootLabel(root, roots: store.roots)) \(name.lowercased()) limit",
                           value: Binding(
                               get: { Double(at) },
                               set: {
@@ -1225,14 +1224,15 @@ struct SettingsView: View {
         }
     }
 
-    private static let pipelineLimitsDetail = """
+    static let pipelineLimitsDetail = """
         Low/low unless set. Risk stops at medium: a high-risk item goes down the fast track \
-        only taken over. A Linear team's issues go by the repo it maps to.
+        only taken over. A Linear team's issues go by the repo it maps to. On a GitLab root it \
+        only sorts issues into Fast and Human: nothing there is fixed, fast-tracked or merged.
         """
 
     static func linearTeamsSummary(_ parsed: (teams: [PipelineSettings.LinearTeam], bad: [String])) -> String {
         if !parsed.bad.isEmpty { return "Not KEY=owner/repo, so not tracked: " + parsed.bad.joined(separator: ", ") }
-        if parsed.teams.isEmpty { return "None: GitHub only" }
+        if parsed.teams.isEmpty { return "None: repo roots only" }
         return parsed.teams.map { "\($0.key) → \($0.repo)" }.joined(separator: " · ")
     }
 
@@ -1249,17 +1249,22 @@ struct SettingsView: View {
         return "Signed in as \(login.user) (\(login.organization))"
     }
 
-    private static let pipelineDetail = """
+    static var pipelineSummary: String {
+        "Every \(Fmt.duration(Store.pipelineSyncInterval)), the open issues and PRs of the GitHub and "
+            + "GitLab repo roots and the Linear teams below"
+    }
+
+    static let pipelineDetail = """
         Reads every open issue and PR and draws them on the Pipeline screen by stage; what \
         it may do about them is the switches under this one, and with all of them off it \
         only reads, but for Rate now, Fracture and taking diplomat:fractured off an issue \
         whose split filed nothing. Its ratings are kept on this machine, and the rest of its \
         state is the trackers' diplomat: labels. Diplomat writes labels, opens child issues \
         or merges only on an issue unassigned or assigned to you, or your own PR from the \
-        repo itself into its default branch; everything else is read and shown. GitLab roots \
-        are not read. The agent work it asks for waits in the queue like any other, for the \
-        task cap, the ban list and the spending budget; while this is off it reads nothing \
-        and that work waits.
+        repo itself into its default branch; everything else is read and shown. On a GitLab \
+        root it only rates and labels. The agent work it asks for waits in the queue like \
+        any other, for the task cap, the ban list and the spending budget; while this is off \
+        it reads nothing and that work waits.
         """
 
     static let pipelineRateDetail = """
