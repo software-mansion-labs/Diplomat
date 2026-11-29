@@ -19,6 +19,7 @@ struct PipelineView: View {
     @FocusState private var focused: Bool
 
     static let detailWidth: CGFloat = 320
+    static let detailMinHeight: CGFloat = 120
 
     /// Seeded only by the headless renders.
     init(isPresented: Binding<Bool>, seedSelected: String? = nil, seedLane: PipelineLane? = nil) {
@@ -52,11 +53,23 @@ struct PipelineView: View {
                 HStack(alignment: .top, spacing: 12) {
                     graph(result)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
-                    VStack(spacing: 8) {
-                        actions(result)
-                        ViewThatFits(in: .vertical) {
-                            detail(result)
-                            ScrollView(.vertical) { detail(result) }
+                    // The actions stay put above the detail, unless too short a window leaves
+                    // the detail no room: then the column scrolls whole.
+                    ViewThatFits(in: .vertical) {
+                        VStack(spacing: 8) {
+                            actions(result)
+                            ViewThatFits(in: .vertical) {
+                                detail(result)
+                                ScrollView(.vertical) { detail(result) }
+                            }
+                            .frame(minHeight: PipelineView.detailMinHeight, idealHeight: PipelineView.detailMinHeight,
+                                   maxHeight: .infinity, alignment: .top)
+                        }
+                        ScrollView(.vertical) {
+                            VStack(spacing: 8) {
+                                actions(result)
+                                detail(result)
+                            }
                         }
                     }
                     .frame(width: PipelineView.detailWidth, alignment: .topLeading)
