@@ -88,6 +88,7 @@ _ACTION_GLYPH: dict[str, str] = {
     "review-reply": "↩",
     "conflicts": "⋔",
     "audit": "◉",
+    "investigate": "⌕",
     "nudge": "ϟ",
     "quota-stall": "⧗",
     "merge": "✓",
