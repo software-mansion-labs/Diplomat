@@ -268,9 +268,9 @@ def test_a_future_event_verb_does_not_suppress_the_queue_record(ledger):
 
 
 def test_the_applet_samples_once_per_interval(ledger, monkeypatch):
-    """A day of the applet's sampler turns, each probe taking 2 s, writes one sample
-    per 15 minutes. A sample is stamped once its probe is back, so the turn a whole
-    interval later finds it not yet due and it waits for the next turn."""
+    """A day of the applet's sampler turns writes one sample per 15 minutes. A sample
+    is stamped once its probe is back, so the 2 s probe pushes the next one past a
+    turn that lands exactly an interval later."""
     from diplomat_app.app import telemetry_poll_secs
     from diplomat_app.store import Store
 
@@ -306,14 +306,20 @@ def test_a_turn_while_the_probe_is_out_takes_no_second_sample(ledger, monkeypatc
         back.wait(5)
         return 0.5
 
+    def record(*args):
+        store.run_telemetry_sample_async()  # a turn between the probe and the write
+        written(*args)
+
+    written = telemetry.record_sample
     monkeypatch.setattr(quota, "week_left", probe)
     monkeypatch.setattr(usagescan, "totals", lambda: usagescan.Totals(repo=0.0, other=0.0))
+    monkeypatch.setattr(telemetry, "record_sample", record)
     store = Store()
     for _ in range(3):
         store.run_telemetry_sample_async()
     back.set()
     assert store.wait_for_background() == []
-    assert (len(probes), len(telemetry.load().samples)) == (1, 1)
+    assert (probes, len(telemetry.load().samples)) == ([True], 1)
 
 
 def test_sampling_is_paced_by_the_ledger_not_by_the_caller(ledger):
