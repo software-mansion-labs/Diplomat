@@ -69,6 +69,8 @@ struct PipelineState: Codable, Equatable {
     var takenOver: [String: PipelineKind] = [:]
     /// PRs the fast-track label could not be put on at their first rating.
     var untracked: [String] = []
+    /// PRs kept off the fast track at their first rating, and the hold saying why.
+    var keptOff: [String: String] = [:]
     /// Issues that would not split, or whose split stopped part-way, and why: not tried
     /// again unless forced.
     var unsplit: [String: String] = [:]
@@ -83,6 +85,9 @@ struct PipelineState: Codable, Equatable {
     /// Per PR, each head it moved to whose change is, file for file, the one cleared at another,
     /// and that other head: it carries that clear.
     var synced: [String: [String: String]] = [:]
+    /// Per PR, the merge asked of gh, until a read after it tells how it ended, or for
+    /// `forgetDays`.
+    var merging: [String: PipelineMerge] = [:]
     /// Per item, its failed ratings or splits: not tried again unforced before `after`.
     var retry: [String: PipelineRetry] = [:]
     /// Syncs run, the clock `retry` counts in.
@@ -109,8 +114,9 @@ struct PipelineState: Codable, Equatable {
     init() {}
 
     private enum CodingKeys: String, CodingKey {
+        case merging
         case labelsMade, decided, takenOver, untracked, unsplit, splitting, parts, rerated, cleared, synced, retry, syncs,
-             lineage, seen, holds, clean, asked, rateAsks, rateSeq, declined, notices
+             lineage, seen, holds, clean, asked, rateAsks, rateSeq, declined, notices, keptOff
     }
 
     /// A field missing is empty; one there but not of its type fails the whole file.
@@ -120,12 +126,14 @@ struct PipelineState: Codable, Equatable {
         decided = try c.decodeIfPresent([String].self, forKey: .decided) ?? []
         takenOver = try c.decodeIfPresent([String: PipelineKind].self, forKey: .takenOver) ?? [:]
         untracked = try c.decodeIfPresent([String].self, forKey: .untracked) ?? []
+        keptOff = try c.decodeIfPresent([String: String].self, forKey: .keptOff) ?? [:]
         unsplit = try c.decodeIfPresent([String: String].self, forKey: .unsplit) ?? [:]
         splitting = try c.decodeIfPresent([String: [String]].self, forKey: .splitting) ?? [:]
         parts = try c.decodeIfPresent([String: PipelineParts].self, forKey: .parts) ?? [:]
         rerated = try c.decodeIfPresent([String: [String: PipelineRating]].self, forKey: .rerated) ?? [:]
         cleared = try c.decodeIfPresent([String: String].self, forKey: .cleared) ?? [:]
         synced = try c.decodeIfPresent([String: [String: String]].self, forKey: .synced) ?? [:]
+        merging = try c.decodeIfPresent([String: PipelineMerge].self, forKey: .merging) ?? [:]
         retry = try c.decodeIfPresent([String: PipelineRetry].self, forKey: .retry) ?? [:]
         syncs = try c.decodeIfPresent(Int.self, forKey: .syncs) ?? 0
         lineage = try c.decodeIfPresent([String: String].self, forKey: .lineage) ?? [:]
@@ -166,12 +174,14 @@ struct PipelineState: Codable, Equatable {
         func live(_ id: String) -> Bool { seen[id] != nil }
         decided.removeAll { !live($0) }
         untracked.removeAll { !live($0) }
+        keptOff = keptOff.filter { live($0.key) }
         unsplit = unsplit.filter { live($0.key) }
         splitting = splitting.filter { live($0.key) }
         parts = parts.filter { live($0.key) }
         rerated = rerated.filter { live($0.key) }
         cleared = cleared.filter { live($0.key) }
         synced = synced.filter { live($0.key) }
+        merging = merging.filter { $0.value.at >= cutoff }
         retry = retry.filter { live($0.key) }
         lineage = lineage.filter { live($0.key) }
         rateAsks = rateAsks.filter { live($0.key) }
@@ -208,6 +218,15 @@ struct PipelineRetry: Codable, Equatable {
     var at: Date
 }
 
+/// A merge of a PR at `head` with `flag`, asked of gh at `at`; `merged` whether gh said it
+/// merged, nil until gh answered.
+struct PipelineMerge: Codable, Equatable {
+    var head: String
+    var flag: String
+    var at: Date
+    var merged: Bool?
+}
+
 /// The rating Diplomat made of an item, by its id: the item's rating, which labels can only
 /// raise. Forgotten with the item's `PipelineState.seen`.
 struct PipelineCachedRating: Codable, Equatable {
@@ -216,9 +235,15 @@ struct PipelineCachedRating: Codable, Equatable {
     /// What the rating leads to, its labels where mirrored and the fast-track label, waits for
     /// a sync that reads the item again.
     var pending: Bool?
-    /// A PR's first rating: none was kept for it before, and its timeline, read again before
-    /// what the rating leads to, showed no rating or fast-track label.
+    /// A PR's first rating, made while Fast track was on, with none kept for it before. It stays
+    /// `pending` until a sync that may write to the PR reads it again, as an unread or unwritable
+    /// PR only waits. Pushed to meanwhile, while Fast track is on and it wears no rating or
+    /// fast-track label, the PR is rated again at its new head, never lower, and that rating is its
+    /// first; else it is finished there. Applied, it can fast-track only a PR whose timeline shows
+    /// no rating or fast-track label, while Fast track is on.
     var first: Bool?
+    /// The head a PR was rated at.
+    var head: String?
 
     static func url(in dir: URL) -> URL { dir.appendingPathComponent("ratings.json") }
 
@@ -244,7 +269,8 @@ struct PipelineCachedRating: Codable, Equatable {
 extension PipelineControl {
     static func url(in dir: URL) -> URL { dir.appendingPathComponent("control.json") }
 
-    /// nil when `control.json` is missing or does not hold every switch as a boolean.
+    /// nil when `control.json` is missing, does not hold every switch as a boolean, or holds a
+    /// limit that is no rating.
     public static func read(in dir: URL = PipelineLog.dir) -> PipelineControl? {
         guard let data = try? Data(contentsOf: url(in: dir)) else { return nil }
         return try? JSONDecoder().decode(PipelineControl.self, from: data)
