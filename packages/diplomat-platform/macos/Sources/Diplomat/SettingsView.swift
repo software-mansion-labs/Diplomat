@@ -1183,30 +1183,34 @@ struct SettingsView: View {
 
     /// The roots `pipelineSettings` hands a sync.
     private var pipelineLimitsRow: some View {
-        let roots = store.roots
-        return SettingRow(title: "Fast-track limits",
-                          summary: "The highest rating each repo's fast track fixes, reviews and merges",
-                          detail: SettingsView.pipelineLimitsDetail,
-                          stacked: true) {
+        SettingRow(title: "Fast-track limits",
+                   summary: "The highest rating each repo's fast track fixes, reviews and merges",
+                   detail: SettingsView.pipelineLimitsDetail,
+                   stacked: true) {
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(roots, id: \.key) { root in
+                ForEach(SettingsView.pipelineLimitRows(store.roots), id: \.root.key) { row in
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(PRRef.rootLabel(root, roots: roots)).font(.system(size: 10, weight: .semibold))
-                        pipelineLimitSlider("Complexity", root, \.complexity)
-                        pipelineLimitSlider("Risk", root, \.risk)
+                        Text(row.title).font(.system(size: 10, weight: .semibold))
+                        pipelineLimitSlider("Complexity", row, \.complexity)
+                        pipelineLimitSlider("Risk", row, \.risk)
                     }
                 }
             }
         }
     }
 
-    private func pipelineLimitSlider(_ name: String, _ root: PRRef.LocalRepo,
+    static func pipelineLimitRows(_ roots: [PRRef.LocalRepo]) -> [(root: PRRef.LocalRepo, title: String)] {
+        roots.map { ($0, PRRef.rootLabel($0, roots: roots)) }
+    }
+
+    private func pipelineLimitSlider(_ name: String, _ row: (root: PRRef.LocalRepo, title: String),
                                      _ dimension: WritableKeyPath<PipelineRating, PipelineLevel>) -> some View {
+        let root = row.root
         let levels = PipelineLevel.allCases.filter { $0 <= PipelineRating.maxLimit[keyPath: dimension] }
         let at = levels.lastIndex { $0 <= store.pipelineLimit(root)[keyPath: dimension] } ?? 0
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(name).font(.system(size: 10)).frame(width: 58, alignment: .leading)
-            SliderSetting(label: "\(PRRef.rootLabel(root, roots: store.roots)) \(name.lowercased()) limit",
+            SliderSetting(label: "\(row.title) \(name.lowercased()) limit",
                           value: Binding(
                               get: { Double(at) },
                               set: {
