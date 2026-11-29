@@ -3,8 +3,8 @@
 The prompt text (scope + action blocks) comes from the shared ``assets/audit.json``,
 plus ``gitlab.json`` for a GitLab repo; the *assembly* order/conditions live in Swift
 (DiplomatCore/Audit.swift) and are reached by shelling out to the ``diplomat-core``
-CLI. The terminal spawner is shared with
-:mod:`review` (``review.spawn`` / ``review.resolved``).
+CLI. The terminal spawner is shared with :mod:`review` (``review.spawn`` /
+``review.resolved``).
 
 Unlike the other three wizards there is no scope axis at all: the audit always
 targets the whole repository. Two independent toggles gate the optional scope:

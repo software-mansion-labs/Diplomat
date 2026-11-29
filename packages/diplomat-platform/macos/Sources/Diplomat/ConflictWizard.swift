@@ -3,9 +3,9 @@ import AppKit
 import DiplomatCore
 
 // The ConflictConfig prompt builder lives in DiplomatCore and is shared verbatim
-// with the Linux front-end. This file
-// is the macOS-specific renderer: the SwiftUI wizard view. It reuses the terminal
-// spawner (AgentSpawner) and SPAWN button from ReviewWizard.swift.
+// with the Linux front-end. This file is the macOS-specific renderer: the SwiftUI
+// wizard view. It reuses the terminal spawner (AgentSpawner) and SPAWN button from
+// ReviewWizard.swift.
 
 // MARK: - Resolve-conflicts wizard (shown in the results area)
 

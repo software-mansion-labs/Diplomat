@@ -3,8 +3,9 @@ import AppKit
 import DiplomatCore
 
 // The review-depth model and ReviewConfig prompt builder live in DiplomatCore and
-// are shared verbatim with the Linux front-end. This file keeps only the macOS-specific bits: the terminal
-// chooser, the AppleScript/iTerm spawner, and the SwiftUI wizard view.
+// are shared verbatim with the Linux front-end. This file keeps only the
+// macOS-specific bits: the terminal chooser, the AppleScript/iTerm spawner, and the
+// SwiftUI wizard view.
 
 // MARK: - Terminal choice
 
