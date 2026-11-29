@@ -22,6 +22,7 @@ import time
 import pytest
 
 from diplomat_runtime import core, quota, telemetry, usagescan
+from test_autofix import store  # noqa: F401
 from test_opencode_v2 import quiet_shell
 
 
@@ -275,6 +276,31 @@ def test_sampling_is_paced_by_the_ledger_not_by_the_caller(ledger):
     telemetry._reset_cache()
     assert not telemetry.sample_due()
     assert telemetry.sample_due(time.time() + telemetry.SAMPLE_INTERVAL_SECS + 1)
+
+
+def test_the_applet_samples_once_per_interval(ledger, store, monkeypatch):
+    """A day of the applet's sampler turns, each probe taking two seconds, writes a
+    day's worth of 15-minute samples. A sample stamps itself once its probe is back,
+    so a turn period that divides the interval lands a turn short of it and the
+    sample waits a whole period more."""
+    from diplomat_app.app import telemetry_poll_secs
+
+    clock = [1_785_000_000.0]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+
+    def probe(*, insist=False):
+        clock[0] += 2.0
+        return 0.5
+
+    monkeypatch.setattr(quota, "week_left", probe)
+    monkeypatch.setattr(usagescan, "totals", lambda: usagescan.Totals(repo=0.0, other=0.0))
+    monkeypatch.setattr(telemetry, "SAMPLE_INTERVAL_SECS", 900.0)
+    start, turn = clock[0], telemetry_poll_secs()
+    for k in range(int(86400 // turn)):
+        clock[0] = max(clock[0], start + k * turn)
+        store.run_telemetry_sample_async()
+        assert store.wait_for_background() == []
+    assert len(telemetry.load().samples) == 96
 
 
 def _quota_headline(ledger, readings, *, now):
