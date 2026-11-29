@@ -346,14 +346,14 @@ issues](actions.md#fix-issues)): nothing on GitHub records that a PR or an issue
 swept, so those are remembered instead of re-derived, offered on every poll until
 each is dispatched, wear your own label rather than `Auto · `, and carry a
 **cancel** button beside *execute now* because otherwise only a ban on the author
-would retire one while the PR is open - and nothing at all would retire a fix. Swept
-ones wait in two bands of their own, swept reviews ahead of swept issue fixes - both
-behind everything GitHub is already owed (a review requested of you, a thread
-waiting on your reply), both ahead of the conflict fixes - so sweeping fifty drafts
-does not bury a review request behind them for a day, and sweeping fifty issues does
-not bury a swept review. A swept PR that lands before its turn comes is dropped and
-forgotten, with a line in the feed saying so - a row that vanished silently would
-read exactly like one that ran.
+would retire one while the PR is open - and nothing at all would retire a fix. They
+wait in bands of their own - requested reviews, then ratings, then requested issue
+fixes, then investigations - all behind everything GitHub is already owed (a review
+requested of you, a thread waiting on your reply), all ahead of the conflict fixes -
+so sweeping fifty drafts does not bury a review request behind them for a day, and
+sweeping fifty issues does not bury a swept review. A swept PR that lands before its
+turn comes is dropped and forgotten, with a line in the feed saying so - a row that
+vanished silently would read exactly like one that ran.
 
 *Execute now* keeps the task automatic in every other respect:
 same label, same auto-handled counter - the cap, the free-disk

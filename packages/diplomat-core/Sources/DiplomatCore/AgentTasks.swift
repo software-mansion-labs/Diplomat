@@ -111,7 +111,8 @@ public enum AgentTaskQueue {
     /// #421 and PR #421 are unrelated pieces of work, and only the verb says which
     /// one a key names.
     ///
-    /// `item` is a `PRRef.itemKey`, or an investigation's Slack ts.
+    /// `item` is a `PRRef.itemKey`, a Linear issue's `linear:` item or an
+    /// investigation's Slack ts.
     public static func key(auditAction: String, item: String) -> String {
         "\(auditAction):\(item)"
     }
@@ -142,9 +143,9 @@ public enum AgentTaskQueue {
                                                   [investigateAction], ["conflicts"]]
 
     /// Which band of the queue a task waits in: 0 for the monitors' own finds, 1 for a
-    /// review the operator asked for, 2 for a Pipeline rating, 3 for an issue fix they
-    /// asked for, 4 for a Slack investigation, 5 for a conflict fix. Bands outrank the operator's arrangement;
-    /// within one, the arrangement decides.
+    /// requested review, 2 for a Pipeline rating, 3 for a requested issue fix, 4 for a
+    /// Slack investigation, 5 for a conflict fix. Bands outrank the operator's
+    /// arrangement; within one, the arrangement decides.
     ///
     /// A monitor's find is first because it is answering something GitHub is already
     /// owed — a review requested of me, a thread on my PR waiting on a reply — and

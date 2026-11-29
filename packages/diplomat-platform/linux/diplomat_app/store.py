@@ -1790,7 +1790,7 @@ class Store(QObject):
                 self._poll_review_requests(read, complete)
                 self._poll_community_issues(read, complete)
                 # Last, so the monitors' finds keep the places they were found in:
-                # asked-for work bands behind them anyway, and a fifty-item ask
+                # asked-for work has bands of its own anyway, and a fifty-item ask
                 # offered first would otherwise decide the arrangement of a queue it is
                 # meant to wait in.
                 self._offer_requested_work()
@@ -3157,7 +3157,7 @@ class Store(QObject):
         return task
 
     def _publish_requested(self, entries: list[autofix.QueuedTask]) -> None:
-        """Put freshly asked-for reviews into the queue there and then.
+        """Put freshly asked-for work into the queue there and then.
 
         Without this they would appear on the next poll, up to a poll period after the
         press — and a press that leaves the panel exactly as it was reads as a press
@@ -3286,7 +3286,7 @@ class Store(QObject):
         about, without starting it.
 
         A sweep is the one thing in this list that can be asked for by the fifty, and
-        an ask the one row GitHub does not answer for: a monitor's row leaves when the
+        asks are the rows GitHub does not answer for: a monitor's row leaves when the
         work is no longer owed, while an ask on a PR that is still open stands until it
         runs — and a fix stands whatever happens to its issue, the poll reading PRs
         alone. Without a way back out, a mis-aimed sweep is a day of agents nobody can
@@ -3385,10 +3385,10 @@ class Store(QObject):
         # from spawning. Paused work is swept too — a switched-off monitor's row is
         # still a claim about what the PR owes.
         for entry in list(self.queued_tasks):
-            # A task with no PR to ask about stands: an issue fix, an investigation or a
-            # rating. A fix is numbered in the issue space, and pricing issue #421
-            # against the PRs closed this cycle would retire it for something that
-            # happened to the PR of the same number.
+            # A task with no PR number stands, which is every ask but a review. A fix
+            # is numbered in the issue space, and pricing issue #421 against the PRs
+            # closed this cycle would retire it for something that happened to the PR
+            # of the same number.
             if entry.job.item is None or outside(entry):
                 continue
             if autofix.still_owed(entry.job.audit_action, entry.job.item,
@@ -3471,7 +3471,7 @@ class Store(QObject):
             return not self.pr_autofix_enabled
         if counter == PIPELINE_COUNTER:
             return not self.pipeline_enabled
-        # An ask: no monitor owns it, so neither toggle speaks for it. Switching the
+        # Any other ask: no monitor owns it, so neither toggle speaks for it. Switching the
         # monitors off says what this machine may go looking for, not that it should
         # stop doing what it was told — for an ask, that is what :attr:`queue_auto_run`
         # says.

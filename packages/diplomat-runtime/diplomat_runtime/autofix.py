@@ -735,12 +735,12 @@ def dispatch_label(source: str, core: str, attempt: int = 1,
     """The activity/session label both interfaces produce: same core, the source
     prefix and retry suffix applied identically everywhere.
 
-    ``requested`` drops the prefix for work somebody asked for and the queue merely
-    chose the moment for — a review from a PR sweep. Such a job is dispatched as
-    ``SOURCE_AUTO`` in every other respect (it waits for the cap, it holds a bay while
-    it runs), but "Auto · " answers *who decided there was work
-    here*, and for this one that was whoever asked. Without it a requested review of
-    #12 and the review-reply monitor's own dispatch on #12 read as the same row."""
+    ``requested`` drops the prefix for an ask (:attr:`AgentJob.requested`), which the
+    queue merely chose the moment for — a review from a PR sweep, say. Such a job is
+    dispatched as ``SOURCE_AUTO`` in every other respect (it waits for the cap, it holds
+    a bay while it runs), but "Auto · " answers *who decided there was work here*, and
+    for that one it was the operator. Without it a requested review of #12 and the
+    review-reply monitor's own dispatch on #12 read as the same row."""
     retry = f" · retry {attempt}" if attempt > 1 else ""
     prefix = "Auto · " if source == SOURCE_AUTO and not requested else ""
     return f"{prefix}{core}{retry}"
@@ -776,10 +776,10 @@ def dispatch_bumps_counter(source: str, attempt: int) -> bool:
 
 def queue_key(audit_action: str, item: str) -> str:
     """A queued task's identity, stable across polls and applet restarts: the
-    monitor's verb plus the item key (:func:`prref.item_key`) it is about, or an
-    investigation's Slack ts. Not the ledger key (:func:`ledger_key`) - that one is
-    scoped to a head sha, so a push during the wait would read as a different task and
-    lose the operator's place for it.
+    monitor's verb plus the item it is about: an item key (:func:`prref.item_key`), a
+    Linear issue's (:func:`linear_item`) or an investigation's Slack ts. Not the ledger
+    key (:func:`ledger_key`) - that one is scoped to a head sha, so a push during the
+    wait would read as a different task and lose the operator's place for it.
 
     The verb is part of the key because a PR can owe two different monitors at once
     (a conflict *and* an unaddressed review); they are two tasks, and the one that
@@ -831,8 +831,8 @@ QUEUE_LAST_BANDS = (
 
 def queue_band(key: str) -> int:
     """Which band of the queue a task waits in: 0 for the monitors' own finds, 1 for a
-    review the operator asked for, 2 for a Pipeline rating, 3 for an issue fix they asked
-    for, 4 for an investigation somebody asked for in Slack, 5 for a conflict fix. Bands
+    requested review, 2 for a Pipeline rating, 3 for a requested issue fix, 4 for an
+    investigation somebody asked for in Slack, 5 for a conflict fix. Bands
     outrank the operator's arrangement; within one, the arrangement decides.
 
     A monitor's find is first because it is answering something GitHub is already owed
@@ -995,8 +995,8 @@ class AgentJob:
     # request, one of the STAMP_* constants for the two level-triggered reconcilers.
     # Carried on the job so a dispatch the *queue* runs later starts the same retry
     # backoff the reconciler's own dispatch would have. Read only on that path: a
-    # panel spawn keeps no attempt record, and a job with no monitor behind it (the
-    # sweeps) has no stamp to carry. A rating's is the stamp its job runs at.
+    # panel spawn keeps no attempt record, and a job with no monitor behind it (an
+    # ask) has no stamp to carry. A rating's is the stamp its job runs at.
     attempt_stamp: str = ""
     # The checkout the agent works in: a repo root's, or another one listed in Settings.
     # None is whichever root is primary at spawn time, so a monitor job, which can wait
@@ -1018,11 +1018,11 @@ class AgentJob:
     @property
     def requested(self) -> bool:
         """Whether this exact unit of work is an ask, as opposed to a find the monitors
-        re-derive every poll. Read off the verb, which already distinguishes them: the
-        monitors dispatch under ``review-req``, ``review-reply`` and ``conflicts``,
-        while a plain ``review`` or ``issues``, an ``investigate`` or a ``rate`` is an
-        ask — a wizard click, or one of ``Store.requested_work``. It decides the label
-        (:func:`dispatch_label`) and, in the front-end, which queued rows can be
+        re-derive every poll. Read off the verb, which already distinguishes them:
+        ``review``, ``issues``, ``investigate`` and ``rate`` are asks — a Review or
+        Fix-issues wizard click, or one of ``Store.requested_work`` — while the monitors
+        dispatch under ``review-req``, ``review-reply`` and ``conflicts``. It decides the
+        label (:func:`dispatch_label`) and, in the front-end, which queued rows can be
         cancelled."""
         return self.audit_action in QUEUE_REQUESTED_ACTIONS
 

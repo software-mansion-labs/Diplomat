@@ -2276,8 +2276,9 @@ def test_a_rating_is_asked_for_work_keyed_and_labelled_by_its_item():
 
 
 def test_requested_names_every_verb_it_is_read_off():
-    named = set(re.findall(r"``([a-z-]+)``", autofix.AgentJob.requested.__doc__))
-    assert named == autofix.QUEUE_REQUESTED_ACTIONS | {"review-req", "review-reply", "conflicts"}
+    asks, finds = re.split(r"\swhile\s", autofix.AgentJob.requested.__doc__, maxsplit=1)
+    assert set(re.findall(r"``([a-z-]+)``", asks)) == autofix.QUEUE_REQUESTED_ACTIONS
+    assert set(re.findall(r"``([a-z-]+)``", finds)) == {"review-req", "review-reply", "conflicts"}
 
 
 @pytest.mark.parametrize("doc", ["packages/diplomat-platform/linux/README.md", "docs/panel.md"])

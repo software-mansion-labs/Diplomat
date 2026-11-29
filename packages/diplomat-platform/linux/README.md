@@ -80,8 +80,9 @@ slot**, then the **queue** that has no bay yet.
   it, so nothing else will ever take it off the list.
 - **Ratings** - the [Pipeline's](../../../docs/pipeline.md#ratings), one row per
   item - wait in a band of their own between the requested reviews and the requested
-  issue fixes: a rating takes minutes and decides whether a fix is owed at all.
-  **cancel** keeps the Pipeline from asking again until **Rate now**.
+  issue fixes: a rating takes minutes and decides whether a fix is owed at all. One
+  runs headless, its row reading *running* until it returns. **cancel** keeps the
+  Pipeline from asking again until **Rate now**.
 - **Investigations** - [Comms'](../../../docs/comms.md), one row per Slack message -
   wait in a band of their own after the requested issue fixes and before the conflict
   fixes: a person is waiting on the answer. Each carries **cancel**.
@@ -129,10 +130,9 @@ issue instead of handing them all to a single agent. Nothing on GitHub records t
 (`QSettings`, beside the arrangement) and re-offered every poll until each is
 dispatched, they carry your own label rather than `Auto · `, and each row has a
 **cancel** beside *execute now* — short of a ban on the PR's author, nothing else
-will ever retire one. Swept ones wait in two
-bands between the monitors' finds and the conflict fixes, reviews ahead of issue
-fixes, so a fifty-draft sweep never
-holds up a review GitHub is already owed.
+will ever retire one. They wait in bands between the monitors' finds and the conflict
+fixes - requested reviews, then ratings, then requested issue fixes, then
+investigations - so a fifty-draft sweep never holds up a review GitHub is already owed.
 
 The rules the list obeys — the queue key, the arrangement, one drag, the free-slot
 count — are `AgentTaskQueue` in

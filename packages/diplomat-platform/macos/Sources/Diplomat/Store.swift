@@ -2985,7 +2985,7 @@ final class Store: ObservableObject {
             await pollReviewRequests(read, complete: complete)
             await pollCommunityIssues(read)
             // Last, so the monitors' finds keep the places they were found in:
-            // asked-for work bands behind them anyway, and a fifty-item ask
+            // asked-for work has bands of its own anyway, and a fifty-item ask
             // offered first would otherwise decide the arrangement of a queue it is
             // meant to wait in.
             offerRequestedWork()
@@ -3759,10 +3759,9 @@ final class Store: ObservableObject {
         // from spawning. Paused work is swept too — a switched-off monitor's row is
         // still a claim about what the PR owes.
         //
-        // A task with no PR to ask about stands: an issue fix, an investigation or a
-        // rating. A fix is numbered in the issue space, and pricing issue #421 against
-        // the PRs closed this cycle would retire it for something that happened to the
-        // PR of the same number.
+        // A task with no PR number stands, which is every ask but a review. A fix is
+        // numbered in the issue space, and pricing issue #421 against the PRs closed this
+        // cycle would retire it for something that happened to the PR of the same number.
         let answered = queuedTasks.filter { entry in
             guard let item = entry.job.item, !outside(entry) else { return false }
             return !AgentTaskQueue.stillOwed(auditAction: entry.job.auditAction,
@@ -4290,11 +4289,10 @@ final class Store: ObservableObject {
     /// about, without starting it.
     ///
     /// A sweep is the one thing in this list that can be asked for by the fifty, and
-    /// an ask the one row GitHub does not answer for: a monitor's row leaves when the
+    /// asks are the rows GitHub does not answer for: a monitor's row leaves when the
     /// work is no longer owed, while an ask on a PR that is still open stands until it
     /// runs — and a fix stands whatever happens to its issue, the poll reading PRs
-    /// alone.
-    /// Without a way back out, a mis-aimed sweep is a day of agents nobody can call off.
+    /// alone. Without a way back out, a mis-aimed sweep is a day of agents nobody can call off.
     /// A pipeline ask's attempt record is concluded (`pipelineCancelled`), or its next sync
     /// would queue it again; a rating's job is cancelled instead, which its next sync
     /// reads as the operator's no (`PipelineRateJob.cancel`).
@@ -4324,7 +4322,7 @@ final class Store: ObservableObject {
         case .reviewRequests:        return !reviewRequestsEnabled
         case .myReviews, .conflicts: return !prAutofixEnabled
         case .pipeline:              return !pipelineEnabled
-        // An ask: no monitor owns it, so neither toggle speaks for it. Switching the
+        // Any other ask: no monitor owns it, so neither toggle speaks for it. Switching the
         // monitors off says what this machine may go looking for, not that it should
         // stop doing what it was told — for an ask, that is what `queueAutoRun` says.
         case nil:                    return false
@@ -4583,7 +4581,7 @@ final class Store: ObservableObject {
         /// Carried on the job so a dispatch the *queue* runs later starts the same
         /// retry backoff the reconciler's own dispatch would have. Read only on that
         /// path: a panel spawn keeps no attempt record, and a job with no monitor
-        /// behind it (the sweeps) has no stamp to carry.
+        /// behind it (an ask) has no stamp to carry.
         var attemptStamp: String = ""
         /// The checkout the agent works in: its repo root, or the checkout of a repo
         /// listed under Settings → OTHER REPOS. nil is the primary root.
@@ -4615,9 +4613,9 @@ final class Store: ObservableObject {
 
         /// Whether this exact unit of work is an ask, as opposed to a find the monitors
         /// re-derive every poll. Read off the verb, which already distinguishes them:
-        /// the monitors dispatch under `review-req`, `review-reply` and `conflicts`,
-        /// while a plain `review` or `issues`, an `investigate` or a `rate` is an ask — a
-        /// wizard click, or one of `requestedWork`. It decides the label
+        /// `review`, `issues`, `investigate` and `rate` are asks — a Review or Fix-issues
+        /// wizard click, or one of `requestedWork` — while the monitors dispatch under
+        /// `review-req`, `review-reply` and `conflicts`. It decides the label
         /// (`AgentDispatchGate.label`) and, in the panel, which queued rows can be
         /// cancelled.
         var requested: Bool { AgentTaskQueue.requestedActions.contains(auditAction) }
