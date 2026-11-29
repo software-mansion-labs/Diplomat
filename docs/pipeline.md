@@ -520,9 +520,10 @@ or a compare it stops past its time limit, makes risk high.
 Nothing else happens there: no fix, fast track, review, merge, split or takeover. An issue within its
 root's limit is a `candidate` held `on GitLab, Diplomat only rates and labels`, and a merge request is
 a person's, whatever labels it carries. A merge request is linked to the merge request stacked on it
-only, not to the issues it closes, nor an issue to its parent or children, so an issue being fixed
-is rated as any other. A merge request's card shows no diff floor: it shows in the rating's log
-line. A Linear team maps to a GitHub root only.
+and to the [Linear](#linear) issues it closes, not to the GitLab issues it closes, nor a GitLab issue
+to its parent or children, so a GitLab issue being fixed is rated as any other. A merge request's
+card shows no diff floor: it shows in the rating's log line. A Linear team maps to a GitHub root
+only.
 
 ## Where it keeps things
 

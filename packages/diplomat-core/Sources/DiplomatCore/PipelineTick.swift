@@ -563,11 +563,11 @@ final class PipelineSync {
     }
 
     /// What a GitLab root's items are labelled after: nothing in the first root, else its
-    /// path, with its host when a GitHub root bears that name too (`PRRef.rootLabel`).
+    /// path, with its host when another root bears that path too (`PRRef.rootLabel`).
     func labelPrefix(_ n: Int) -> String {
         guard n > 0 else { return "" }
-        let name = roots[n].name.lowercased()
-        return roots.contains { $0.host == nil && $0.slug.lowercased() == name } ? roots[n].slug : roots[n].name
+        func path(_ r: PipelineSettings.Root) -> String { "\(r.owner)/\(r.repo)".lowercased() }
+        return roots.indices.contains { $0 != n && path(roots[$0]) == path(roots[n]) } ? roots[n].slug : roots[n].name
     }
 
     func readQueued(_ n: Int) {
@@ -1345,7 +1345,7 @@ final class PipelineSync {
         guard stops(entries[i]).isEmpty else { return }
         let rating = atLeastLabels(kept, entries[i].labels)
         if entries[i].item.kind == .pr {
-            guard let head, case .success(let read) = diff(entries[i], at: head) else { return failed(id) }
+            guard let head, !head.isEmpty, case .success(let read) = diff(entries[i], at: head) else { return failed(id) }
             let floor = (entries[i].item.source == .gitlab ? PipelineRating.low
                 : entries[i].item.floor ?? PipelineRating(risk: .high, complexity: .high)).atLeast(read.floor)
             guard rating.atLeast(floor) == rating else {

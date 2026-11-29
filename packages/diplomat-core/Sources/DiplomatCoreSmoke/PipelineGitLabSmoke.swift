@@ -47,6 +47,8 @@ private final class GitLabProject {
     var me = "op"
     /// The project reads as GitLab answers one it does not find.
     var missing = false
+    /// A merge request's read by its iid fails.
+    var mrReadDown = false
     /// Label adds GitLab refuses, by `"<#|!><iid>"`, and those it answers without making.
     var refuse: Set<String> = []
     var ignore: Set<String> = []
@@ -137,6 +139,7 @@ private final class GitLabProject {
             case "Issue"?:
                 project["issue"] = issues.first { String($0.iid) == field("iid") }.map(issueNode) ?? NSNull()
             case "MergeRequest"?:
+                if mrReadDown { return failed("HTTP 502 (Bad Gateway)") }
                 project["mergeRequest"] = mrs.first { String($0.iid) == field("iid") }.map(mrNode) ?? NSNull()
             default:
                 return failed("no operation \(field("operationName") ?? "")")
@@ -424,6 +427,19 @@ func pipelineGitLabSmoke() throws {
     check(kr.notices.contains("#5: could not remove risk:low: GitLab answered it without applying it"),
           "a label removal GitLab drops is a notice: \(kr.notices)")
 
+    // ---- A rating left pending, finished at the next sync ----
+    let pending = project()
+    let pr1 = PipelineTick.run(settings: all, now: t0, dir: dir("pending"), io: pending.io)
+    for case .rate(_, _, let url, let stamp, _, _) in pr1.effects { _ = PipelineRateJob.run(item: url, stamp: stamp, dir: dir("pending"), io: pending.io) }
+    pending.mrReadDown = true
+    let pr2 = PipelineTick.run(settings: all, now: t0.addingTimeInterval(1), dir: dir("pending"), io: pending.io)
+    pending.mrReadDown = false
+    let pr3 = PipelineTick.run(settings: all, now: t0.addingTimeInterval(600), dir: dir("pending"), io: pending.io)
+    check(pr2.notices.contains { $0.hasPrefix("!5 was not written to: it could not be read again") }
+          && Set(pending.mrs[0].labels) == ["risk:low", "complexity:low"] && pr3.items.first { $0.id == mrURL(5) }?.rating == .low
+          && !pr3.notices.contains { $0.contains("below what its diff allows") },
+          "a merge request's rating left pending is finished by its compare's floor: \(pr2.notices) \(pr3.notices) \(pending.mrs[0].labels)")
+
     // ---- A merge request GitLab names no head for ----
     let headless = project()
     headless.mrs[0].head = ""
@@ -449,6 +465,12 @@ func pipelineGitLabSmoke() throws {
     check(tr.items.first { $0.id == issueURL(5) }?.label == "\(slug)#5" && tr.items.first { $0.id == mrURL(5) }?.label == "\(slug)!5",
           "a GitLab project bearing a GitHub root's name is labelled with its host: "
           + "\(String(describing: tr.items.first { $0.id == issueURL(5) }?.label))")
+    var hosts = all
+    hosts.roots = [hub, PipelineSettings.Root(owner: "group/sub", repo: "proj", path: "/tmp/other", me: "op", host: "gl.other.com"), root]
+    let hr2 = PipelineTick.run(settings: hosts, now: t0, dir: dir("hosts"), io: twin.io)
+    check(hr2.items.first { $0.id == issueURL(5) }?.label == "\(slug)#5",
+          "a GitLab project bearing another host's project's path is labelled with its host: "
+          + "\(String(describing: hr2.items.first { $0.id == issueURL(5) }?.label))")
 
     // ---- A project that cannot be read ----
     let gone = project()
