@@ -562,8 +562,8 @@ def clamp_auto_task_limit(value: int) -> int:
 # Hence a one-sided upper PREDICTION bound, at the normal quantile for
 # `autoBudgetConfidence`. Costs are not normal, and that quantile takes a short
 # ledger's spread as exact, so the confidence sets how strict the gate is rather
-# than how many tasks overrun it: on real ledgers of ten tasks or more, more than
-# 1% of tasks overrun the 99% bound, and fewer than 20% overrun the 80% one.
+# than how many tasks overrun it: on real ledgers of twenty tasks or more, more
+# than 1% of tasks overrun the 99% bound, and fewer than 20% overrun the 80% one.
 #
 # Swift twin: AgentDispatchGate in DiplomatCore/Autofix.swift.
 
