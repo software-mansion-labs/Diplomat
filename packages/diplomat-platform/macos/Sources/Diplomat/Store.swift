@@ -1034,6 +1034,10 @@ final class Store: ObservableObject {
     @Published var pipelineLinearTeamsRaw: String {
         didSet { persist(pipelineLinearTeamsRaw, forKey: Keys.pipelineLinearTeams) }
     }
+    /// The Pipeline screen's Only mine (`PipelineView.mineOnly`).
+    @Published var pipelineMineOnly: Bool {
+        didSet { persist(pipelineMineOnly, forKey: Keys.pipelineMineOnly) }
+    }
 
     // MARK: Pipeline state the screen draws
 
@@ -1048,6 +1052,12 @@ final class Store: ObservableObject {
     @Published var linearLogin: LinearLogin.Saved?
     @Published var linearSigningIn = false
     @Published var linearSigningOut = false
+    /// The API key typed into the Linear login row, nil while its field is hidden; showing or
+    /// hiding the field clears the last note.
+    @Published var linearKey: String? {
+        didSet { if (oldValue == nil) != (linearKey == nil) { linearLoginNote = nil } }
+    }
+    @Published var linearSavingKey = false
     /// The running sign-in's consent page, for Copy link, and whether a browser opened it.
     @Published var linearSignInPage: (url: URL, opened: Bool)?
     /// Why the last sign-in or sign-out failed, or why Linear did not revoke the login.
@@ -1226,6 +1236,7 @@ final class Store: ObservableObject {
         static let pipelineFracture = "pipelineFracture"
         static let pipelineLimits = "pipelineLimits"
         static let pipelineLinearTeams = "pipelineLinearTeams"
+        static let pipelineMineOnly = "pipelineMineOnly"
         static let pipelineAttempts = "pipelineAttempts"
         /// The name this list has always been stored under. Kept when it widened
         /// from reviews alone to every sweep, so the asks a Review-PRs sweep left
@@ -1458,6 +1469,7 @@ final class Store: ObservableObject {
         pipelineFracture = defaults.bool(forKey: Keys.pipelineFracture)
         pipelineLimits = Store.pipelineLimits(defaults.string(forKey: Keys.pipelineLimits))
         pipelineLinearTeamsRaw = defaults.string(forKey: Keys.pipelineLinearTeams) ?? ""
+        pipelineMineOnly = defaults.object(forKey: Keys.pipelineMineOnly) as? Bool ?? true
         queuedTaskOrder = (defaults.stringArray(forKey: Keys.queuedTaskOrder) ?? [])
             .map { PRRef.migrateQueueKey($0, primary: primary) }
         let configured = CoreAssets.repoCoordinates()
