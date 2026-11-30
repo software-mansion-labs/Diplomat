@@ -92,13 +92,14 @@ jobs:
           done
       # The Pipeline screen: one sync's result assigned to the Store (every stage, lane
       # and edge kind, a hold, a notice, a queued review and an agent on a Linear fix),
-      # with a held PR selected, filtered to the fast lane with an issue selected, inside
-      # the whole panel (the header button and the screen swap), and switched off before
-      # a first sync.
+      # with a held PR selected, filtered to the fast lane with an issue selected, an
+      # issue whose takeover is asked selected, Only mine off, none of the cards the
+      # operator's, inside the whole panel (the header button and the screen swap), and
+      # switched off before a first sync.
       - name: Headless pipeline render
         working-directory: packages/diplomat-platform/macos
         run: |
-          for mode in pipeline pipeline-issue pipeline-panel pipeline-empty; do
+          for mode in pipeline pipeline-issue pipeline-asked pipeline-everyone pipeline-theirs pipeline-panel pipeline-empty; do
             DIPLOMAT_RENDER=$mode DIPLOMAT_RENDER_OUT="$RUNNER_TEMP/$mode.png" \
               swift run Diplomat
             test -s "$RUNNER_TEMP/$mode.png"

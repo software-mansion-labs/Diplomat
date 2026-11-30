@@ -1040,6 +1040,10 @@ final class Store: ObservableObject {
     @Published var pipelineLinearTeamsRaw: String {
         didSet { persist(pipelineLinearTeamsRaw, forKey: Keys.pipelineLinearTeams) }
     }
+    /// The Pipeline screen's Only mine (`PipelineView.mineOnly`).
+    @Published var pipelineMineOnly: Bool {
+        didSet { persist(pipelineMineOnly, forKey: Keys.pipelineMineOnly) }
+    }
 
     // MARK: Pipeline state the screen draws
 
@@ -1233,6 +1237,7 @@ final class Store: ObservableObject {
         static let pipelineFracture = "pipelineFracture"
         static let pipelineLimits = "pipelineLimits"
         static let pipelineLinearTeams = "pipelineLinearTeams"
+        static let pipelineMineOnly = "pipelineMineOnly"
         static let pipelineAttempts = "pipelineAttempts"
         /// The name this list has always been stored under. Kept when it widened
         /// from reviews alone to every sweep, so the asks a Review-PRs sweep left
@@ -1466,6 +1471,7 @@ final class Store: ObservableObject {
         pipelineFracture = defaults.bool(forKey: Keys.pipelineFracture)
         pipelineLimits = Store.pipelineLimits(defaults.string(forKey: Keys.pipelineLimits))
         pipelineLinearTeamsRaw = defaults.string(forKey: Keys.pipelineLinearTeams) ?? ""
+        pipelineMineOnly = defaults.object(forKey: Keys.pipelineMineOnly) as? Bool ?? true
         queuedTaskOrder = (defaults.stringArray(forKey: Keys.queuedTaskOrder) ?? [])
             .map { PRRef.migrateQueueKey($0, primary: primary) }
         let configured = CoreAssets.repoCoordinates()
@@ -4576,7 +4582,7 @@ final class Store: ObservableObject {
     /// the ban check, in-flight dedup, spawn, tracking, counters - so
     /// a button click and a monitor tick cannot behave differently by accident.
     struct AgentJob: Equatable {
-        var kind: String            // agent-row tint: "review" | "issues" | "conflicts" | "audit"
+        var kind: String            // "review" | "issues" | "conflicts" | "audit" | "investigate" | "rate"
         var auditAction: String     // activity-feed verb
         var label: String           // label core (source prefix / retry suffix added by the gate)
         var prompt: String
