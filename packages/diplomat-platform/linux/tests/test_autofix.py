@@ -1292,7 +1292,7 @@ def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
     for path in claim_sites:
         claims = re.findall(r"on real ledgers of (\w+) tasks or more, more than (\d+)% of "
                             r"tasks overrun the (\d+)% bound they are gated on, and fewer "
-                            r"than (\d+)% overrun the (\d+)% one", joined(path))
+                            r"than (\d+)% overrun the (\d+)% one\.", joined(path), re.I)
         assert claims == [("twenty", "1", "99", "20", "80")], path.name
     # Known phrasings that read the bound as a guarantee.
     others = ("docs/settings.md", "packages/diplomat-platform/linux/README.md",
