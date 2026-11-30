@@ -196,7 +196,7 @@ enum AutoBudget {
             floor: AppConfig.autoBudgetReserveUsd, unit: AgentDispatchGate.unitUsd)
     }
 
-    /// What one more task must fit inside, as a percentage of the 7-day window,
+    /// The prediction bound for one more task, as a percentage of the 7-day window,
     /// from the distribution the Telemetry screen draws, or nil where the ledger
     /// cannot price it.
     static func cost(_ summary: Telemetry.Summary, z: Double, minSample: Int) -> Double? {

@@ -644,7 +644,7 @@ def clamp_budget_reserve_usd(value: float) -> float:
 
 def task_cost_bound(mean: float, sd: float, count: int, *,
                     z: float, min_sample: int) -> float | None:
-    """What one more auto-task must fit inside, in whatever unit ``mean``/``sd``
+    """The prediction bound for one more auto-task, in whatever unit ``mean``/``sd``
     are measured in — the upper end of a one-sided prediction interval,
     ``mean + z·sd·√(1 + 1/n)``.
 

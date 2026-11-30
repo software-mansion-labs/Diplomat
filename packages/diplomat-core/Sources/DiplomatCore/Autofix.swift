@@ -371,7 +371,7 @@ public enum AgentDispatchGate {
         return max(0, min(maxBudgetReserveUsd, value))
     }
 
-    /// What one more auto-task must fit inside, in whatever unit `mean`/`sd` are
+    /// The prediction bound for one more auto-task, in whatever unit `mean`/`sd` are
     /// measured in — the upper end of a one-sided prediction interval,
     /// `mean + z·sd·√(1 + 1/n)`.
     ///

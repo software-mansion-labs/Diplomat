@@ -237,7 +237,7 @@ def _decide_money() -> autofix.Budget:
 
 
 def _cost(summary, *, z: float, min_sample: int) -> float | None:
-    """What one more task must fit inside, as a percentage of the 7-day window,
+    """The prediction bound for one more task, as a percentage of the 7-day window,
     from the distribution the Telemetry screen draws, or None where the ledger
     cannot price it."""
     week = summary.per_task_week
