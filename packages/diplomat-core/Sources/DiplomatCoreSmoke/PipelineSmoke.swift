@@ -6713,7 +6713,7 @@ private func pipelineRules(base: URL, root: PipelineSettings.Root, t0: Date) thr
                         fix: false, fastTrack: false, merge: true, fracture: false).save(in: dir("fast-track-live"))
     }
     let lv = sync(live, both(root), dir("fast-track-live"), t0)
-    check(!merged(lv) && lv.result.notices.contains("Fast track is switched off, so this sync took no fast track step past that"),
+    check(!merged(lv) && lv.result.notices == ["Fast track is switched off, so this sync took no fast track step past that"],
           "Fast track switched off mid-sync: \(lv.writes) \(lv.result.notices)")
     // The issue it closes no longer a candidate, or a label raising its rating past the limit:
     // not cleared.

@@ -1511,9 +1511,9 @@ final class PipelineSync {
     func join(_ i: Int) -> Bool {
         let e = entries[i]
         let ft = model.labels.fastTrack
-        guard eligible(e), cache[e.id]?.pending != true, state.rateAsks[e.id] == nil, let r = e.item.rating, fitsTrack(e),
-              offTrack(e) == nil, !state.optedOut.contains(e.id), !backingOff(e.id, \.trackRetry), may(.fastTrack),
-              recheck(i), entries[i].item.headSha == e.item.headSha, eligible(entries[i]), !has(entries[i], ft),
+        guard eligible(e), cache[e.id]?.pending != true, let r = e.item.rating, fitsTrack(e), offTrack(e) == nil,
+              !state.optedOut.contains(e.id), !backingOff(e.id, \.trackRetry), may(.fastTrack), recheck(i),
+              entries[i].item.headSha == e.item.headSha, eligible(entries[i]), !has(entries[i], ft),
               !has(entries[i], model.labels.cleared) else { return false }
         if !reratedOff(e.id) {
             guard let labeled = entries[i].labeled else { return false }
@@ -1527,7 +1527,6 @@ final class PipelineSync {
             failed(e.id, \.trackRetry)
             return false
         }
-        state.trackRetry[e.id] = nil
         log(e.id, .fastTrack, "+\(ft): rated \(describe(r))")
         return true
     }
