@@ -1517,6 +1517,17 @@ class Store(QObject):
     def pipeline_linear_teams_raw(self, value: str) -> None:
         self._settings.setValue("pipelineLinearTeams", str(value))
 
+    @property
+    def pipeline_mine_only(self) -> bool:
+        """The Pipeline screen shows only the groups with an item of the operator's
+        (``mine``). The screen's alone: no sync reads it."""
+        return self._settings.value("pipelineMineOnly", True, bool)
+
+    @pipeline_mine_only.setter
+    def pipeline_mine_only(self, value: bool) -> None:
+        self._settings.setValue("pipelineMineOnly", bool(value))
+        self.pipeline_changed.emit()
+
     # MARK: derived settings
 
     @property

@@ -107,6 +107,8 @@ def store(app, monkeypatch):
     st = Store()
     st.me = "me"
     st.pipeline_enabled = True
+    # No item of _result() is mine.
+    st.pipeline_mine_only = False
     st.pipeline_result = _result()
     return st
 
@@ -257,6 +259,80 @@ def test_an_empty_lane_says_so(store):
     assert view.canvas.placeholder == "Nothing in this lane."
 
 
+def _mine(result: dict, *ns: int) -> dict:
+    """``result`` with the items numbered ``ns`` the operator's."""
+    ids = {_url(n, kind) for n in ns for kind in ("issue", "pr")}
+    return {**result, "items": [{**i, "mine": True} if i["id"] in ids else i
+                                for i in result["items"]]}
+
+
+NOT_MINE = ("Nothing in {} is yours: no issue or PR you opened or are assigned. Turn Only mine "
+            "off to see everyone's.").format
+
+
+def test_only_mine_keeps_each_group_with_a_card_of_mine_whole():
+    """Someone else's issue my PR fixes stays beside it; an item in no node is a group of
+    its own."""
+    result = _mine(_result(), 2)
+    cut = pipelineview.mine_only(result)
+    assert [i["id"] for i in cut["items"]] == [I1, P2, P3]
+    assert [n["id"] for n in cut["graph"]["nodes"]] == [I1, P2, P3]
+    assert [(e["from"], e["to"]) for e in cut["graph"]["edges"]] == [
+        (I1, P2), (P2, P3), (I1, P3)]
+    assert (cut["events"], cut["notices"]) == (result["events"], result["notices"])
+    loose, other = ({**_item(n, stage="unrated", lane="unrated"), "mine": mine}
+                    for n, mine in ((10, True), (11, False)))
+    cut = pipelineview.mine_only({**result, "items": result["items"] + [loose, other]})
+    assert [i["id"] for i in cut["items"]] == [I1, P2, P3, loose["id"]]
+    assert pipelineview.mine_only(_result())["items"] == []
+
+
+def test_only_mine_shows_the_groups_with_a_card_of_mine_and_its_chip_turns_it_off(store):
+    store.pipeline_result = _mine(_result(), 2, 5)
+    store.pipeline_mine_only = True
+    view = PipelineView(store)
+    view.select(I7)
+    chip = view.mine_chip
+    assert (chip.text(), chip.isChecked(), _tip(chip)) == (
+        "Only mine", True, "Show only the groups with an issue or PR you opened or are assigned")
+    row = _row_of(view.layout(), chip)
+    lanes = [row.itemAt(i).widget() for i in range(row.count())]
+    assert lanes.index(chip) < lanes.index(view.lane_chips["all"])
+    assert view.selected is None
+    assert view.canvas.cards == {I1: _rect(0, 0), P2: _rect(1, 0), P3: _rect(2, 0),
+                                 I4: _rect(0, 1), I5: _rect(1, 1), I6: _rect(1, 2)}
+    assert [view.lane_chips[k].text() for k, _ in pipelineview.LANES] == [
+        "All 6", "Fast 4", "Human 0", "Unrated 1", "Fractured 1", "Done 0"]
+    assert view.status.text().startswith("6 items · 4 fast · ")
+    chip.click()
+    assert (store.pipeline_mine_only, chip.isChecked(), len(view.canvas.cards)) == (
+        False, False, 9)
+    assert view.lane_chips["all"].text() == "All 9"
+    chip.click()
+    assert (store.pipeline_mine_only, chip.isChecked(), len(view.canvas.cards)) == (
+        True, True, 6)
+
+
+def test_with_nothing_of_mine_only_mine_says_so_and_stays_in_reach(store, monkeypatch):
+    monkeypatch.setattr(review, "repo_roots", lambda: [LocalRepo("o", "r", "/src/r")])
+    store.pipeline_mine_only = True
+    view = PipelineView(store)
+    assert view.canvas.cards == {}
+    assert view.canvas.placeholder == NOT_MINE("o/r")
+    assert view.lane_chips["all"].text() == "All 0"
+    assert not view.mine_chip.isHidden() and view.mine_chip.isEnabled()
+    view.mine_chip.click()
+    assert (len(view.canvas.cards), view.canvas.placeholder) == (9, "")
+
+
+def test_nothing_of_mine_is_said_before_what_the_sync_did_not_read():
+    """Only where the root shows something: then Only mine is what hides it."""
+    assert pipelineview.empty_text("o/r", False, True, True, not_mine=True) == NOT_MINE("o/r")
+    assert pipelineview.empty_text("g/r", True, False, False, not_mine=True) == NOT_MINE("g/r")
+    assert pipelineview.empty_text("o/r", False, False, True) == (
+        "The last sync found no open issue or PR in o/r.")
+
+
 WEB = "https://github.com/o/web"
 MINE, CROSS_FIX, WEB_ISSUE, WEB_FIX = (f"{H}/issues/50", f"{WEB}/pull/51", f"{WEB}/issues/52",
                                        f"{WEB}/pull/53")
@@ -323,6 +399,20 @@ def test_a_pick_with_nothing_to_show_says_what_the_sync_did_with_it(two_roots):
                                        "open issue or PR in what it did.")
     store.select_repo(GITLAB.key)
     assert view.canvas.placeholder == "g/third is a GitLab root, and GitLab roots are not read."
+    # Only mine hides nothing of a root that shows nothing.
+    store.pipeline_mine_only = True
+    assert view.canvas.placeholder == "g/third is a GitLab root, and GitLab roots are not read."
+
+
+def test_a_gitlab_pick_with_nothing_of_mine_says_only_mine_hides_it(two_roots):
+    """It shows the groups in no root."""
+    store = two_roots
+    store.pipeline_mine_only = True
+    store.select_repo(GITLAB.key)
+    view = PipelineView(store)
+    assert (view.canvas.cards, view.canvas.placeholder) == ({}, NOT_MINE("g/third"))
+    store.pipeline_mine_only = False
+    assert view.canvas.cards == {OPS: _rect(0, 0)}
 
 
 # MARK: cards
@@ -834,6 +924,32 @@ def test_titles_are_never_markup(store):
 # MARK: actions
 
 
+ORDER = ["open", "rate", "fracture", "fix", "takeover", "revoke"]
+#: Why each action that does not apply to a card is off.
+NOT_FOR = {
+    "rate": "Only for your open PR, or an open issue whose code a sync can read",
+    "fracture": ("Only for an open issue Diplomat may write to, not split or being fixed, "
+                 "whose code a sync can read"),
+    "fix": "Only for a candidate issue Diplomat may write to",
+    "takeover": "Only for an open item Diplomat may write to, unrated or left to a person",
+    "revoke": "Only for an item taken over, or whose takeover is asked",
+}
+
+
+def _offered(view) -> list[str]:
+    """The actions that apply to the selected card. All six are there in their order, and
+    each that does not apply is off, saying why."""
+    assert list(view.buttons) == ORDER
+    offered = []
+    for key, btn in view.buttons.items():
+        assert not btn.isHidden(), key
+        if _tip(btn) in (NOT_FOR.get(key), "It is taken over"):
+            assert not btn.isEnabled(), key
+        else:
+            offered.append(key)
+    return offered
+
+
 def _recorder(store, monkeypatch) -> list:
     calls = []
     monkeypatch.setattr(store, "pipeline_force_now",
@@ -843,6 +959,23 @@ def _recorder(store, monkeypatch) -> list:
     return calls
 
 
+def test_with_no_card_selected_every_action_is_there_and_off(store):
+    view = PipelineView(store)
+    pick = (False, "Select a card to act on it")
+    assert [(k, b.text(), b.isEnabled(), _tip(b)) for k, b in view.buttons.items()] == [
+        (k, text, *pick) for k, text in zip(ORDER, ("Open", "Rate now", "Fracture", "Start fix",
+                                                   "Authorize takeover", "Revoke takeover"))]
+    assert view.acting_label._full == ""
+    assert "Select a card for its rating, who may act on it and its traversal." in _labels(
+        view.detail)
+    view.select(P2)
+    assert (view.acting_label._full, _tip(view.acting_label)) == ("#2", "#2")
+    assert view.buttons["open"].isEnabled()
+    view.select("")
+    assert [(b.isEnabled(), _tip(b)) for b in view.buttons.values()] == [pick] * 6
+    assert view.acting_label._full == ""
+
+
 def test_each_action_asks_the_store_about_the_selected_item(store, monkeypatch):
     calls = _recorder(store, monkeypatch)
     opened = []
@@ -850,8 +983,8 @@ def test_each_action_asks_the_store_about_the_selected_item(store, monkeypatch):
                         lambda url: opened.append(url.toString()))
     view = PipelineView(store)
     view.select(I5)
-    assert list(view.buttons) == ["open", "rate", "fracture", "fix"]
-    assert all(b.isEnabled() for b in view.buttons.values())
+    assert _offered(view) == ["open", "rate", "fracture", "fix"]
+    assert all(view.buttons[k].isEnabled() for k in ("open", "rate", "fracture", "fix"))
     for key in ("rate", "fracture", "fix"):
         view.buttons[key].click()
     view.buttons["open"].click()
@@ -877,7 +1010,7 @@ def test_each_action_asks_the_store_about_the_selected_item(store, monkeypatch):
 def test_actions_are_offered_where_they_can_act(store, item, shown):
     view = PipelineView(store)
     view.select(item)
-    assert list(view.buttons) == shown
+    assert _offered(view) == shown
 
 
 def test_my_pr_is_mine_whatever_the_case_of_my_login():
@@ -899,13 +1032,13 @@ def test_a_linear_issue_is_rated_and_split_only_in_a_team_with_a_root(store, mon
     view = PipelineView(store)
     view.select(linear)
     # A takeover with no root is the sync's to refuse (``takeoverRefused``).
-    assert list(view.buttons) == ["open", "takeover"]
+    assert _offered(view) == ["open", "takeover"]
     store.pipeline_linear_teams_raw = "ENG=o/elsewhere"
     store.pipeline_changed.emit()
-    assert list(view.buttons) == ["open", "takeover"]
+    assert _offered(view) == ["open", "takeover"]
     store.pipeline_linear_teams_raw = "eng=O/R"
     store.pipeline_changed.emit()
-    assert list(view.buttons) == ["open", "rate", "fracture", "takeover"]
+    assert _offered(view) == ["open", "rate", "fracture", "takeover"]
 
 
 def test_an_issue_with_children_is_not_split_again(store):
@@ -914,7 +1047,7 @@ def test_an_issue_with_children_is_not_split_again(store):
     store.pipeline_result = result
     view = PipelineView(store)
     view.select(I4)
-    assert list(view.buttons) == ["open", "rate", "takeover"]
+    assert _offered(view) == ["open", "rate", "takeover"]
 
 
 def test_an_ask_waiting_for_its_sync_shows_asked(store, monkeypatch):
@@ -1104,9 +1237,9 @@ def test_rate_now_is_on_the_prs_of_ghs_account_not_the_settings_username(store):
     store.username_override = "alice"
     view = PipelineView(store)
     view.select(P2)
-    assert "rate" in view.buttons
+    assert "rate" in _offered(view)
     view.select(P3)
-    assert "rate" not in view.buttons
+    assert "rate" not in _offered(view)
 
 
 def test_start_fix_and_fracture_are_off_while_anything_is_on_it(store, monkeypatch):
@@ -1141,7 +1274,7 @@ def test_start_fix_is_for_a_writable_candidate_whose_fix_is_known(store):
     store.pipeline_result = result
     view = PipelineView(store)
     view.select(I5)
-    assert list(view.buttons) == ["open", "rate"]
+    assert _offered(view) == ["open", "rate"]
     view.select(linear)
     fix = view.buttons["fix"]
     assert (fix.isEnabled(), _tip(fix)) == (
@@ -1191,8 +1324,11 @@ def test_off_the_asks_are_disabled_and_open_is_not(store):
     store.pipeline_enabled = False
     view = PipelineView(store)
     view.select(I5)
-    assert {k: b.isEnabled() for k, b in view.buttons.items()} == {
-        "open": True, "rate": False, "fracture": False, "fix": False}
+    off = (False, "The pipeline is off")
+    assert {k: (b.isEnabled(), _tip(b)) for k, b in view.buttons.items()} == {
+        "open": (True, ""), "rate": off, "fracture": off, "fix": off,
+        # One that does not apply says so first.
+        "takeover": (False, NOT_FOR["takeover"]), "revoke": (False, NOT_FOR["revoke"])}
     assert not view.sync_btn.isEnabled()
     assert view.status.text() == "Off - turn the Pipeline on in Settings."
     # The last result is still drawn.
@@ -1237,7 +1373,7 @@ def test_authorize_takeover_says_what_a_sync_does_with_it_and_asks_for_one(store
     view.select(I6)
     assert shown() == ("Authorize takeover", True, "Hand it to Diplomat in a sync started now: "
                        "a fix candidate whatever its rating or triage")
-    assert "revoke" not in view.buttons
+    assert "revoke" not in _offered(view)
     view.buttons["takeover"].click()
     view.select(P2)
     assert shown() == ("Authorize takeover", True, "Hand it to Diplomat in a sync started now: "
@@ -1251,7 +1387,8 @@ def test_revoke_takeover_takes_it_back_and_a_pr_off_the_fast_track(store, monkey
     store.pipeline_result = _taken_over(1, 4)
     view = PipelineView(store)
     view.select(I5)
-    assert [k for k in view.buttons if k in ("takeover", "revoke")] == ["revoke"]
+    assert [k for k in _offered(view) if k in ("takeover", "revoke")] == ["revoke"]
+    assert _tip(view.buttons["takeover"]) == "It is taken over"
     revoke = view.buttons["revoke"]
     assert (revoke.text(), revoke.isEnabled(), _tip(revoke)) == (
         "Revoke takeover", True, "Take it back from Diplomat in a sync started now")
@@ -1281,6 +1418,34 @@ def test_a_takeover_or_revoke_waiting_for_its_sync_shows_asked(store, monkeypatc
         "Revoke asked", False)
 
 
+def test_a_takeover_asked_is_withdrawn_by_revoke(store, monkeypatch):
+    """Before its sync takes the item over, or during it."""
+    monkeypatch.setattr(store, "run_pipeline_sync_async", lambda: None)
+    asked = []
+    force = store.pipeline_force_now
+    monkeypatch.setattr(store, "pipeline_force_now",
+                        lambda kind, item_id: (asked.append((kind, item_id)),
+                                               force(kind, item_id)))
+    view = PipelineView(store)
+    view.select(I6)
+    revoke = view.buttons["revoke"]
+    assert (revoke.isEnabled(), _tip(revoke)) == (False, NOT_FOR["revoke"])
+    view.buttons["takeover"].click()
+    assert (revoke.text(), revoke.isEnabled(), _tip(revoke)) == (
+        "Revoke takeover", True, "Withdraw the takeover asked, before or during its sync")
+    revoke.click()
+    assert asked == [("takeover", I6), ("revoke", I6)]
+    assert (store.pipeline_forced("takeover"), store.pipeline_forced("revoke")) == (
+        frozenset(), {I6})
+    assert (revoke.text(), revoke.isEnabled()) == ("Revoke asked", False)
+    assert (view.buttons["takeover"].text(), view.buttons["takeover"].isEnabled()) == (
+        "Authorize takeover", True)
+    store.pipeline_enabled = False
+    view.buttons["takeover"].click()
+    store.pipeline_changed.emit()
+    assert (revoke.isEnabled(), _tip(revoke)) == (False, "The pipeline is off")
+
+
 def test_authorize_takeover_is_off_where_a_sync_would_refuse_it_and_revoke_is_not(store):
     """A revoke reads nothing: neither the ban list nor a refusal holds it."""
     refused = "it carries the label wip"
@@ -1302,17 +1467,67 @@ def test_authorize_takeover_is_off_where_a_sync_would_refuse_it_and_revoke_is_no
     assert shown(I5, "revoke") == (True, "Take it back from Diplomat in a sync started now")
 
 
-def test_every_action_fits_the_detail(store, app):
-    """The pane does not scroll sideways."""
-    store.pipeline_result = _taken_over(4)
+def test_the_actions_are_two_equal_columns_each_text_whole(store, app, monkeypatch):
+    """Asked too: the side does not scroll sideways."""
+    monkeypatch.setattr(store, "run_pipeline_sync_async", lambda: None)
     view = PipelineView(store)
     view.resize(1100, 700)
     view.show()
-    try:
-        view.select(I5)
+
+    def check() -> None:
         app.processEvents()
-        assert list(view.buttons) == ["open", "rate", "fracture", "fix", "revoke"]
-        assert view.detail.minimumSizeHint().width() <= view.detail_scroll.viewport().width()
+        at = [view.buttons[k].geometry() for k in ORDER]
+        assert len({r.width() for r in at}) == 1
+        assert [r.left() for r in at[1::2]] == [at[1].left()] * 3
+        assert at[0].right() < at[1].left()
+        assert [r.top() for r in at[::2]] == [r.top() for r in at[1::2]]
+        assert at[0].top() < at[2].top() < at[4].top()
+        assert at[1].right() < view.side.width()
+        for key, btn in view.buttons.items():
+            assert (btn.sizeHint().width() <= btn.width(), btn.height() >= 28) == (True, True), (
+                key, btn.text())
+
+    try:
+        assert view.side.width() == pipelineview.DETAIL_W == 320
+        view.select(I6)
+        check()
+        for key in ("rate", "fracture", "takeover", "revoke"):
+            view.buttons[key].click()
+        assert [view.buttons[k].text() for k in ORDER] == [
+            "Open", "Rate asked", "Fracture asked", "Start fix", "Authorize takeover",
+            "Revoke asked"]
+        check()
+        store.pipeline_force_now("takeover", I6)
+        assert view.buttons["takeover"].text() == "Takeover asked"
+        check()
+    finally:
+        view.close()
+
+
+def test_the_actions_stay_above_the_detail_as_it_scrolls(store, app):
+    result = _result()
+    result["events"] += [{"at": "2026-11-20T10:06:00Z", "item": P2, "kind": "held",
+                          "detail": f"step {n}"} for n in range(40)]
+    store.pipeline_result = result
+    view = PipelineView(store)
+    view.resize(1100, 520)
+    view.show()
+    bar = view.detail_scroll.verticalScrollBar()
+
+    def at() -> list[QPoint]:
+        for _ in range(3):
+            app.processEvents()
+        return [b.mapTo(view, QPoint(0, 0)) for b in view.buttons.values()]
+
+    try:
+        view.select(P2)
+        top = at()
+        assert bar.maximum() > 0
+        assert max(p.y() + 28 for p in top) <= view.detail_scroll.mapTo(view, QPoint(0, 0)).y()
+        bar.setValue(bar.maximum())
+        assert at() == top
+        assert all(view.side.isAncestorOf(b) and not view.detail_scroll.isAncestorOf(b)
+                   and b.isVisible() for b in view.buttons.values())
     finally:
         view.close()
 
@@ -1495,6 +1710,10 @@ def test_the_render_fixture_covers_every_stage_lane_edge_and_event_kind():
         pipelineview.EVENT_TINT)
     assert {i["source"] for i in items} == {"github", "linear"}
     assert {i["writable"] for i in items} == {True, False}
+    # Only mine, on by default, hides a group and leaves the rest.
+    mine = pipelineview.mine_only(result)["items"]
+    assert {i.get("mine") for i in items} == {True, None}
+    assert 0 < len(mine) < len(items)
     assert any(i.get("why") and i.get("floor") for i in items)
     assert any(i.get("hold") for i in items) and result["notices"]
     ids = [i["id"] for i in items]
