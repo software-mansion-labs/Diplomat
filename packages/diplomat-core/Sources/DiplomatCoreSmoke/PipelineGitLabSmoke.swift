@@ -358,6 +358,8 @@ func pipelineGitLabSmoke() throws {
                             head: String(repeating: "d", count: 40), files: [], state: "merged"))
     doneMR.mrs.append(.init(iid: 4, title: "Merged unlabelled", head: String(repeating: "e", count: 40), files: [],
                             state: "merged"))
+    doneMR.mrs.append(.init(iid: 2, title: "Bob's, merged", author: "bob", labels: ["risk:low", "complexity:low"],
+                            head: String(repeating: "f", count: 40), files: [], state: "merged"))
     var queuedMR = all
     queuedMR.queued = [mrURL(4)]
     let dr = PipelineTick.run(settings: queuedMR, now: t0, dir: dir("done"), io: doneMR.io)
@@ -365,6 +367,9 @@ func pipelineGitLabSmoke() throws {
           "a merged merge request wearing a rating is shown done: \(String(describing: dr.items.first { $0.id == mrURL(3) }))")
     check(dr.items.first { $0.id == mrURL(4) }?.stage == .merged && dr.notices.isEmpty,
           "a queued merge request the read missed is read as one: \(dr.notices)")
+    let mine = dr.items.filter { $0.mine == true }.map(\.label).sorted()
+    check(mine == ["!3", "!4", "!5", "!8"] && dr.items.first { $0.id == mrURL(2) }?.lane == .done,
+          "mine: the operator's merge requests, open or done: \(mine)")
 
     // ---- A label the project has already ----
     let made = project()

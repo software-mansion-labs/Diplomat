@@ -454,6 +454,7 @@ enum PipelineRead {
                                    writable: false, stage: merged ? .merged : .closed, lane: .done,
                                    updatedAt: date(g["updatedAt"])),
                 labels: labels, body: "", root: root, number: number)
+            e.mine = !root.me.isEmpty && login(g).lowercased() == root.me.lowercased()
             e.headRef = g["headRefName"] as? String ?? ""
             e.baseRef = g["baseRefName"] as? String ?? ""
             e.defaultBranch = read.defaultBranch
