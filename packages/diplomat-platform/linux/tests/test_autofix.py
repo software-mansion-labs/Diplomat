@@ -4,6 +4,7 @@ Store orchestration (poll → diff → dispatch → reconcile, with dedup + back
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import math
 import re
 import time
@@ -2288,6 +2289,17 @@ def test_the_queue_docs_bullet_the_bands_in_band_order(doc):
     heads = [h for h in re.findall(r"^- \*\*([^*]+)\*\*", text, re.M) if h in bullet.values()]
     expected = dict.fromkeys(bullet[v] for b in autofix.QUEUE_LAST_BANDS for v in sorted(b))
     assert heads == list(expected)
+
+
+def test_agent_job_kind_comment_names_every_kind_on_both_platforms():
+    """A queued ask's kind is its action; a conflict fix's and an audit's are their own."""
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "Store.swift").read_text(encoding="utf-8")
+    for source, field in ((inspect.getsource(autofix.AgentJob), "kind: str"),
+                          (swift[swift.index("struct AgentJob"):], "var kind: String")):
+        m = re.search(rf"(?m)^([ \t]*)((?:(?:#|//).*\n\1)*){field}\b(.*)", source)
+        assert set(re.findall(r'"([\w-]+)"', m[2] + m[3])) == (
+            autofix.QUEUE_REQUESTED_ACTIONS | {"conflicts", "audit"}), field
 
 
 def test_queue_reorder_can_reach_every_position():

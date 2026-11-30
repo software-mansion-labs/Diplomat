@@ -29,7 +29,7 @@ struct PipelineEntry {
     var links: [String] = []
     /// A Linear issue's attachments run past the read's page.
     var linksPast = false
-    /// An issue's: the operator opened it or is assigned it (on Linear, the login's user).
+    /// The operator opened it or is assigned it (on Linear, the login's user).
     var mine = false
     /// The operator's issue says it is a part Diplomat split off.
     var isPart = false
@@ -218,6 +218,7 @@ enum PipelineRead {
                                    writable: false, stage: merged ? .merged : .closed, lane: .done,
                                    updatedAt: date(n["updatedAt"])),
                 labels: labels, body: "", root: root, number: number)
+            e.mine = !root.me.isEmpty && login(n).lowercased() == root.me.lowercased()
             e.links = nodes(n, "closingIssuesReferences").compactMap { $0["url"] as? String }
             e.headRef = n["headRefName"] as? String ?? ""
             e.baseRef = n["baseRefName"] as? String ?? ""
@@ -329,6 +330,7 @@ enum PipelineRead {
                                writable: unwritable == nil, stage: .unrated, lane: .unrated,
                                headSha: head, updatedAt: date(n["updatedAt"])),
             labels: labels, body: n["body"] as? String ?? "", root: root, number: number)
+        e.mine = !me.isEmpty && ([author] + assignees).contains { $0.lowercased() == me }
         let closing = nodes(n, "closingIssuesReferences")
         e.links = closing.compactMap { $0["url"] as? String }
         e.closes = closing.compactMap { $0["state"] as? String == "OPEN" ? $0["url"] as? String : nil }
@@ -682,8 +684,9 @@ enum PipelineRead {
     }
 }
 
-/// Linear's GraphQL API under the operator's `LinearLogin`. The transport is
-/// `SlackAPI.curl`'s: the token travels only in an owner-only config on curl's stdin.
+/// Linear's GraphQL API under the operator's `LinearLogin`, or its MCP server's tools
+/// answering the same operations. The transport is `SlackAPI.curl`'s: the token travels
+/// only in an owner-only config on curl's stdin.
 public struct LinearAPI {
     /// A personal API key overriding the login; no child Diplomat starts inherits it.
     public static let envVar = "DIPLOMAT_LINEAR_TOKEN"
@@ -693,6 +696,22 @@ public struct LinearAPI {
     let url: URL
     let timeout: TimeInterval
     let transport: SlackAPI.Transport
+    private var mcp: LinearMCP?
+
+    init(authorization: @escaping () throws -> String, url: URL, timeout: TimeInterval,
+         transport: @escaping SlackAPI.Transport) {
+        self.authorization = authorization
+        self.url = url
+        self.timeout = timeout
+        self.transport = transport
+    }
+
+    /// The MCP server at `url`, keeping issue details in `cache`.
+    init(mcp url: URL, authorization: @escaping () throws -> String, timeout: TimeInterval,
+         transport: @escaping SlackAPI.Transport, cache: URL?) {
+        self.init(authorization: authorization, url: url, timeout: timeout, transport: transport)
+        mcp = LinearMCP(url: url, authorization: authorization, timeout: timeout, transport: transport, cache: cache)
+    }
 
     enum Failure: LocalizedError {
         case transport(String)
@@ -715,6 +734,7 @@ public struct LinearAPI {
     }
 
     func call(_ operation: String, _ variables: [String: Any]) throws -> [String: Any] {
+        if let mcp { return try mcp.call(operation, variables) }
         let query: String
         do { query = try CoreAssets.graphql("linear") } catch { throw Failure.api(error.localizedDescription) }
         let body = try JSONSerialization.data(

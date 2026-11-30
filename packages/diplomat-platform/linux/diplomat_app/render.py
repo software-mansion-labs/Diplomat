@@ -901,7 +901,7 @@ def _pipeline_item(url: str, label: str, title: str, *, kind: str, stage: str, l
                    rating: tuple | None = None, rated_by: str | None = None,
                    why: str | None = None, floor: tuple | None = None, hold: str | None = None,
                    head: str | None = None, clean: str | None = None,
-                   taken_over: bool = False) -> dict:
+                   taken_over: bool = False, mine: bool = False) -> dict:
     """A ``PipelineItem`` as the Swift encoder writes it: an optional that is nil is no
     key. ``rating`` and ``floor`` are ``(risk, complexity)``."""
     from diplomat_runtime import comms
@@ -914,7 +914,7 @@ def _pipeline_item(url: str, label: str, title: str, *, kind: str, stage: str, l
             item[key] = {"risk": value[0], "complexity": value[1]}
     for key, value in (("author", author), ("ratedBy", rated_by), ("why", why),
                        ("hold", hold), ("headSha", head), ("cleanAt", clean),
-                       ("takenOver", taken_over or None)):
+                       ("takenOver", taken_over or None), ("mine", mine or None)):
         if value is not None:
             item[key] = value
     return item
@@ -944,7 +944,7 @@ def pipeline_fixture_result(slug: str, now: datetime) -> dict:
                        updated=ago(50), author="ola", rating=low, rated_by="label", **gh),
         _pipeline_item(pr(1810), "#1810", "Time out the screenshot call after 20s", kind="pr",
                        stage="cleared", lane="fast", writable=True, updated=ago(6),
-                       author="latekvo", rating=low, rated_by="label", floor=low,
+                       author="latekvo", rating=low, rated_by="label", floor=low, mine=True,
                        why="One timeout around one call, with a test that hangs the stub; "
                            "nothing else moves.",
                        hold="CI still running", head=cleared_head,
@@ -952,22 +952,22 @@ def pipeline_fixture_result(slug: str, now: datetime) -> dict:
         _pipeline_item(pr(1811), "#1811", "Retry the screenshot once after a timeout",
                        kind="pr", stage="clean", lane="fast", writable=True, updated=ago(9),
                        author="latekvo", rating=low, rated_by="label", floor=low,
-                       head=clean_head, clean=clean_head, **gh),
+                       head=clean_head, clean=clean_head, mine=True, **gh),
         _pipeline_item(issue(1820), "#1820", "Support the iPhone Duo's folding screen",
                        kind="issue", stage="fractured", lane="fractured", writable=True,
                        updated=ago(170), author="kacper", rating=("medium", "high"),
                        rated_by="label", **gh),
         _pipeline_item(issue(1821), "#1821", "Duo: report the hinge angle in the device info",
                        kind="issue", stage="candidate", lane="fast", writable=True,
-                       updated=ago(160), author="latekvo", rating=low, rated_by="label",
+                       updated=ago(160), author="latekvo", rating=low, rated_by="label", mine=True,
                        why="One new field, read from a call the runner already makes.", **gh),
         _pipeline_item(issue(1822), "#1822", "Duo: cut screenshots at the fold", kind="issue",
                        stage="fixing", lane="fast", writable=True, updated=ago(25),
-                       author="latekvo", rating=low, rated_by="label", **gh),
+                       author="latekvo", rating=low, rated_by="label", mine=True, **gh),
         _pipeline_item(pr(1826), "#1826", "Cut Duo screenshots at the fold", kind="pr",
                        stage="fast-track", lane="fast", writable=True, updated=ago(20),
                        author="latekvo", rating=low, rated_by="label", floor=low,
-                       head=track_head, **gh),
+                       head=track_head, mine=True, **gh),
         _pipeline_item(issue(1829), "#1829",
                        "The device list flickers while a simulator reboots", kind="issue",
                        stage="fixing", lane="human", writable=False, updated=ago(120),
@@ -997,7 +997,7 @@ def pipeline_fixture_result(slug: str, now: datetime) -> dict:
                        rated_by="label", taken_over=True, **gh),
         _pipeline_item(onion, f"{other}#31", "Onion circuits drop after an hour idle",
                        kind="issue", repo=other, stage="unrated", lane="unrated",
-                       writable=True, updated=ago(5), author="latekvo"),
+                       writable=True, updated=ago(5), author="latekvo", mine=True),
         _pipeline_item(issue(1790), "#1790", "Crash on boot when no simulator is installed",
                        kind="issue", stage="closed", lane="done", state="closed",
                        writable=True, updated=ago(1500), author="t0tl", rating=low,
@@ -1005,7 +1005,7 @@ def pipeline_fixture_result(slug: str, now: datetime) -> dict:
         _pipeline_item(pr(1795), "#1795", "Guard the boot path against an empty simulator list",
                        kind="pr", stage="merged", lane="done", state="merged", writable=True,
                        updated=ago(1440), author="latekvo", rating=low, rated_by="label",
-                       floor=low, head="a1b2c3d4e5", clean="a1b2c3d4e5", **gh),
+                       floor=low, head="a1b2c3d4e5", clean="a1b2c3d4e5", mine=True, **gh),
     ]
     at = [(issue(1801), 0, 0), (pr(1810), 1, 0), (pr(1811), 2, 0),
           (issue(1820), 0, 1), (issue(1821), 1, 1), (issue(1822), 1, 2), (pr(1826), 2, 2),

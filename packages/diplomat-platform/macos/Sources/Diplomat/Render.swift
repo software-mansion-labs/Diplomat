@@ -255,15 +255,28 @@ enum Render {
         case let s where s.hasPrefix("pipeline"):
             // "pipeline" selects a cleared PR held for its CI; "-issue" filters the fast
             // lane, which keeps the split issue's whole group, and selects its candidate
-            // child, taken over; "-panel" draws the screen inside the whole panel; "-empty"
-            // the screen before a first sync, switched off.
-            let _ = seedPipeline(store, empty: s.contains("empty"))
+            // child, taken over; "-asked" selects an unrated issue whose takeover is asked;
+            // "-everyone" turns Only mine off and selects a Linear issue Diplomat may not
+            // write to; "-theirs" leaves none of the cards the operator's; "-panel" draws
+            // the screen inside the whole panel; "-empty" the screen before a first sync,
+            // switched off.
+            let _ = seedPipeline(store, empty: s.contains("empty"), mine: !s.contains("theirs"))
             if s.contains("panel") {
                 ContentView(showPipeline: true)
             } else if s.contains("issue") {
                 PipelineView(isPresented: .constant(true),
                              seedSelected: "https://github.com/software-mansion/argent/issues/1801",
                              seedLane: .fast)
+            } else if s.contains("asked") {
+                let _ = store.pipelineForce.takeover = ["https://github.com/software-mansion/argent/issues/1802"]
+                PipelineView(isPresented: .constant(true),
+                             seedSelected: "https://github.com/software-mansion/argent/issues/1802")
+            } else if s.contains("everyone") {
+                let _ = store.pipelineMineOnly = false
+                PipelineView(isPresented: .constant(true),
+                             seedSelected: "https://linear.app/swm/issue/ENG-37/metro-cache-survives-a-branch-switch")
+            } else if s.contains("theirs") {
+                PipelineView(isPresented: .constant(true))
             } else {
                 PipelineView(isPresented: .constant(true),
                              seedSelected: s.contains("empty") ? nil
@@ -550,11 +563,12 @@ enum Render {
     private static var commsUnfolded: Set<String> = []
 
     /// One sync's result over every stage, lane and edge kind, with a hold, a notice, a
-    /// review queued and an agent fixing a Linear issue. Assigned rather than synced:
+    /// review queued and an agent fixing a Linear issue; the operator's cards are `mine`
+    /// unless `mine` is false. Assigned rather than synced:
     /// `PipelineTick` is the core's, and `applyPipeline` would queue its effects.
     @MainActor
     @discardableResult
-    private static func seedPipeline(_ store: Store, empty: Bool) -> Bool {
+    private static func seedPipeline(_ store: Store, empty: Bool, mine: Bool) -> Bool {
         let root = PRRef.LocalRepo(owner: "software-mansion", repo: "argent", path: "/render/argent")
         store.pinRoots([root])
         // Pinned, because a headless Store still reads the real defaults; headless, a
@@ -572,6 +586,7 @@ enum Render {
         store.pipelineFracture = true
         store.pipelineLinearTeamsRaw = "ENG=software-mansion/argent"
         store.pipelineForce = PipelineSettings.Force()
+        store.pipelineMineOnly = true
         guard !empty else {
             store.pipelineResult = nil
             return true
@@ -596,7 +611,8 @@ enum Render {
                          ratedBy: rating == nil ? nil : ratedBy, why: why,
                          floor: floor.map { PipelineRating(risk: $0.0, complexity: $0.1) },
                          stage: stage, lane: lane, hold: hold, headSha: head, cleanAt: clean,
-                         updatedAt: now, takenOver: takenOver)
+                         updatedAt: now, takenOver: takenOver,
+                         mine: mine && author == store.me ? true : nil)
         }
         let i1820 = gh(.issue, 1820), p1831 = gh(.pr, 1831), p1834 = gh(.pr, 1834)
         let i1824 = gh(.issue, 1824), p1825 = gh(.pr, 1825)
