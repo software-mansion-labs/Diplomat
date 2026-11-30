@@ -98,8 +98,8 @@ AGENT='$HOME/Library/LaunchAgents/com.ignacy.diplomat.plist'
 WATCHDOG='$HOME/Library/LaunchAgents/com.ignacy.diplomat.watchdog.plist'
 
 echo "== guest: install the bundle"
-# Diplomat's first AppleEvent to Terminal raises an automation prompt that takes focus:
-# quit the Terminal the image opens at login, and skip the app's first-launch AppleEvent.
+# Diplomat's first AppleEvent to a running Terminal raises an automation prompt that
+# takes focus: quit the Terminal the image opens at login.
 g "pkill -x Diplomat; pkill -x Terminal; launchctl bootout gui/\$(id -u)/com.ignacy.diplomat 2>/dev/null; \
    launchctl bootout gui/\$(id -u)/com.ignacy.diplomat.watchdog 2>/dev/null; \
    rm -rf ~/chk ~/.diplomat/operator-quit $AGENT $WATCHDOG \"$LAUNCHER\" && \
