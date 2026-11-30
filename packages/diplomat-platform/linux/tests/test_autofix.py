@@ -1290,11 +1290,11 @@ def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
 
     claim_sites = (root / "docs" / "automation.md", swift, Path(autofix.__file__))
     for path in claim_sites:
-        claims = re.findall(r"ledgers of (\w+) tasks or more, more than (\d+)% of tasks "
-                            r"overrun the (\d+)% bound they are gated on, and fewer than "
-                            r"(\d+)% overrun the (\d+)% one", joined(path))
+        claims = re.findall(r"on real ledgers of (\w+) tasks or more, more than (\d+)% of "
+                            r"tasks overrun the (\d+)% bound they are gated on, and fewer "
+                            r"than (\d+)% overrun the (\d+)% one", joined(path))
         assert claims == [("twenty", "1", "99", "20", "80")], path.name
-    # None of the base's readings of the bound as a guarantee may come back.
+    # Known phrasings that read the bound as a guarantee.
     others = ("docs/settings.md", "packages/diplomat-platform/linux/README.md",
               "packages/diplomat-runtime/diplomat_runtime/appconfig.py",
               "packages/diplomat-runtime/diplomat_runtime/autobudget.py",
