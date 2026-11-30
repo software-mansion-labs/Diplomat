@@ -121,6 +121,8 @@ public struct PipelineItem: Codable, Equatable, Sendable {
     /// Why a sync would refuse to take it over; nil when it would go ahead, or it is taken
     /// over already.
     public var takeoverRefused: String?
+    /// The operator opened it or is assigned it (on Linear, the signed-in user). Nil when not.
+    public var mine: Bool?
 
     public init(id: String, source: PipelineSource, kind: PipelineKind, label: String,
                 title: String, repo: String, state: String, author: String? = nil,
@@ -129,7 +131,7 @@ public struct PipelineItem: Codable, Equatable, Sendable {
                 stage: PipelineStage, lane: PipelineLane, hold: String? = nil,
                 headSha: String? = nil, cleanAt: String? = nil, updatedAt: Date? = nil,
                 splitFrom: String? = nil, rateRefused: String? = nil, fractureRefused: String? = nil,
-                takenOver: Bool? = nil, takeoverRefused: String? = nil) {
+                takenOver: Bool? = nil, takeoverRefused: String? = nil, mine: Bool? = nil) {
         self.id = id
         self.source = source
         self.kind = kind
@@ -155,6 +157,7 @@ public struct PipelineItem: Codable, Equatable, Sendable {
         self.fractureRefused = fractureRefused
         self.takenOver = takenOver
         self.takeoverRefused = takeoverRefused
+        self.mine = mine
     }
 }
 
