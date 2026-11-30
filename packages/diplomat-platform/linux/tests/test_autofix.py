@@ -1254,21 +1254,22 @@ def test_budget_defaults_and_confidence_table_parity():
 def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
     """The share of tasks over the bound is not 100% minus the confidence: the docs
     and both gate comments say which way it misses once a ledger holds twenty tasks,
-    and that holds on a lognormal shaped like the render fixtures' task costs
-    (σ 0.55), for the next task at twenty and across a long ledger."""
-    sigma = 0.55
-
-    def next_task_overrun_pct(level: int, n: int = 20, trials: int = 10_000) -> float:
-        rng, z, over = random.Random(119), autofix.budget_z(level), 0
+    and that holds for the next task at twenty and across a long ledger, on a
+    lognormal shaped like the render fixtures' task costs (σ 0.55) and on one far
+    less skewed (σ 0.25), which overruns the 80% bound more than 20% of the time at
+    ten tasks."""
+    def next_task_overrun_pct(level: int, sigma: float, n: int = 20) -> float:
+        # The next task's exact chance of landing over each seeded ledger's bound.
+        rng, z, trials, total = random.Random(119), autofix.budget_z(level), 10_000, 0.0
         for _ in range(trials):
             ledger = [rng.lognormvariate(0, sigma) for _ in range(n)]
             mean = sum(ledger) / n
             sd = math.sqrt(sum((c - mean) ** 2 for c in ledger) / (n - 1))
             bound = autofix.task_cost_bound(mean, sd, n, z=z, min_sample=2)
-            over += rng.lognormvariate(0, sigma) > bound
-        return 100 * over / trials
+            total += 1 - statistics.NormalDist().cdf(math.log(bound) / sigma)
+        return 100 * total / trials
 
-    def long_ledger_overrun_pct(level: int, n: int = 1000) -> float:
+    def long_ledger_overrun_pct(level: int, sigma: float, n: int = 1000) -> float:
         costs = [math.exp(sigma * statistics.NormalDist().inv_cdf((i + 0.5) / n))
                  for i in range(n)]
         bound = autofix.task_cost_bound(statistics.mean(costs), statistics.stdev(costs),
@@ -1283,15 +1284,16 @@ def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
     assert {int(k): float(v) for k, v in re.findall(r"(\d+): ([\d.]+)", table)} == (
         autofix.BUDGET_CONFIDENCE_Z)
     for path in (root / "docs" / "automation.md", swift, Path(autofix.__file__)):
-        text = re.sub(r"\s*\n[ \t]*(?://|#)?[ \t]*", " ", path.read_text(encoding="utf-8"))
+        text = re.sub(r"\s*\n[ \t]*(?:///?|#)?[ \t]*", " ", path.read_text(encoding="utf-8"))
         assert not re.search(r"come in under|in twenty|cost at most", text), path.name
         claims = re.findall(r"ledgers of (\w+) tasks or more, more than (\d+)% of tasks "
-                            r"overrun the (\d+)% bound, and fewer than (\d+)% overrun "
-                            r"the (\d+)% one", text)
+                            r"overrun the (\d+)% bound they are gated on, and fewer than "
+                            r"(\d+)% overrun the (\d+)% one", text)
         assert claims == [("twenty", "1", "99", "20", "80")], path.name
-    for overrun in (next_task_overrun_pct, long_ledger_overrun_pct):
-        over_99, over_80 = overrun(99), overrun(80)
-        assert over_99 > 1 and over_80 < 20, (overrun.__name__, over_99, over_80)
+    for sigma in (0.25, 0.55):
+        for overrun in (next_task_overrun_pct, long_ledger_overrun_pct):
+            over_99, over_80 = overrun(99, sigma), overrun(80, sigma)
+            assert over_99 > 1 and over_80 < 20, (overrun.__name__, sigma, over_99, over_80)
 
 
 def test_an_unsupported_confidence_rounds_up_to_the_stricter_neighbour():

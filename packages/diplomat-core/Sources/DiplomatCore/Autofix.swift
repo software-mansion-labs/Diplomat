@@ -293,7 +293,8 @@ public enum AgentDispatchGate {
     // `autoBudgetConfidence`. Costs are not normal, and that quantile takes a short
     // ledger's spread as exact, so the confidence sets how strict the gate is rather
     // than how many tasks overrun it: on real ledgers of twenty tasks or more, more
-    // than 1% of tasks overrun the 99% bound, and fewer than 20% overrun the 80% one.
+    // than 1% of tasks overrun the 99% bound they are gated on, and fewer than 20%
+    // overrun the 80% one.
     //
     // Python twin: the same names in `autofix.py`.
 
