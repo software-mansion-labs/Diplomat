@@ -6552,6 +6552,15 @@ private func pipelineMirror(base: URL, root: PipelineSettings.Root, team: Pipeli
           "mirrored nowhere: \(q1.claude) \(q2.claude) \(q1.writes) \(q2.writes) "
           + "\(rated.map { "\(item(rest.result, $0)?.ratedBy ?? "-") \(stageOf(rest.result, $0))" })")
 
+    // `mine`, which the screen's Only mine filters by: what the operator opened or is assigned,
+    // on either tracker; bob's PR #16 is not.
+    let withBob = mixed()
+    withBob.prs += fixture().prs.filter { $0.number == 16 }
+    let owned = sync(withBob, settings, dir("owned"), t0, mirror: nil).result
+    let flagged = owned.items.filter { $0.mine == true }.map(\.label).sorted()
+    check(flagged == ["#11", "#30", "#31", "#4", "ENG-8", "ENG-9"] && item(owned, prURL(16)) != nil
+          && owned.items.allSatisfy { $0.mine != false }, "mine: \(flagged)")
+
     // Each scope takes in the one before: my PRs, my issues, everything Diplomat may write to.
     var scoped: [[String: [String]]] = []
     for (k, scope) in PipelineMirrorScope.allCases.enumerated() {

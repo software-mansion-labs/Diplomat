@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -85,7 +86,11 @@ MARGIN_X, MARGIN_Y = 28, 12
 #: Kept in view around the card an arrow selects. Twin of ``PipelineView.scrollMargin``.
 SCROLL_MARGIN = 20
 ARROW = 7
-DETAIL_W = 290
+DETAIL_W = 320
+
+#: The actions, two to a row in this order, each by its text while no card is selected.
+ACTIONS = {"open": "Open", "rate": "Rate now", "fracture": "Fracture", "fix": "Start fix",
+           "takeover": "Authorize takeover", "revoke": "Revoke takeover"}
 
 
 def _plain(text: str) -> QLabel:
@@ -142,11 +147,12 @@ def _chip(text: str, tint: str) -> QLabel:
     return chip
 
 
-def _small_button(text: str, on_click) -> QPushButton:
-    btn = QPushButton(text)
+def _action_button() -> QPushButton:
+    btn = QPushButton()
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
-    btn.setStyleSheet("font-size: 9px; padding: 1px 6px;")
-    btn.clicked.connect(lambda _=False: on_click())
+    btn.setMinimumHeight(28)
+    btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    btn.setStyleSheet("font-size: 11px; font-weight: 600;")
     return btn
 
 
@@ -254,6 +260,27 @@ def in_root(result: dict, root: str, roots: set[str], teams: list[dict]) -> dict
 
     def shown(item_id: str) -> bool:
         return group.get(item_id, item_id) in picked or group.get(item_id, item_id) not in rooted
+
+    return {**result,
+            "items": [i for i in result.get("items") or [] if shown(str(i.get("id")))],
+            "graph": {**graph, "nodes": [n for n in nodes if shown(str(n.get("id")))],
+                      "edges": [e for e in edges if all(map(shown, _ends(e)))]}}
+
+
+def mine_only(result: dict) -> dict:
+    """``result`` cut to each group with a card of the operator's (``mine``), whole. Twin of
+    ``PipelineView.mineOnly``."""
+    graph = result.get("graph") or {}
+    nodes, edges = graph.get("nodes") or [], graph.get("edges") or []
+    group = groups(nodes, edges)
+    kept: set[str] = set()
+    for item in result.get("items") or []:
+        item_id = str(item.get("id"))
+        if item.get("mine") is True:
+            kept.add(group.get(item_id, item_id))
+
+    def shown(item_id: str) -> bool:
+        return group.get(item_id, item_id) in kept
 
     return {**result,
             "items": [i for i in result.get("items") or [] if shown(str(i.get("id")))],
@@ -714,6 +741,19 @@ class _Head(ElidedLabel):
         return QSize(0, self.height())
 
 
+class _Acting(ElidedLabel):
+    """The selected card's label over its actions: right-aligned, cut in the middle."""
+
+    elide = Qt.TextElideMode.ElideMiddle
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setPen(self._color)
+        p.drawText(self.rect(), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),
+                   self.elided())
+        p.end()
+
+
 class EventRow(QWidget):
     def __init__(self, event: dict) -> None:
         super().__init__()
@@ -774,10 +814,15 @@ def taken_over_line(item: dict) -> str:
             + ("diff floor" if item.get("kind") == "pr" else "triage") + " holds it")
 
 
-def empty_text(repo: str, gitlab: bool, unread: bool, reads: bool) -> str:
-    """The placeholder after a sync that read no item the picked root shows. ``repo``: its
+def empty_text(repo: str, gitlab: bool, unread: bool, reads: bool, *,
+               not_mine: bool = False) -> str:
+    """The placeholder where the picked root shows no item after a sync. ``repo``: its
     label; ``unread``: the sync read it in part; ``reads``: a GitHub root or a Linear team
-    is set. Twin of ``PipelineView.emptyText``."""
+    is set; ``not_mine``: it would show some, but Only mine hides them all. Twin of
+    ``PipelineView.emptyText``."""
+    if not_mine:
+        return (f"Nothing in {repo} is yours: no issue or PR you opened or are assigned. "
+                "Turn Only mine off to see everyone's.")
     if not reads:
         return "GitLab roots are not read, and no GitHub root or Linear team is set."
     if gitlab:
@@ -808,7 +853,8 @@ class PipelineView(QWidget):
         self.selected: str | None = None
         #: Why each item's last "Start fix" was not queued.
         self._fix_answers: dict[str, str] = {}
-        self.buttons: dict[str, QPushButton] = {}
+        #: The item the action buttons act on.
+        self._acting: dict | None = None
         self.fix_answer: QLabel | None = None
         self.event_rows: list[EventRow] = []
 
@@ -853,9 +899,17 @@ class PipelineView(QWidget):
         self.detail_scroll.setWidgetResizable(True)
         self.detail_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.detail_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.detail_scroll.setFixedWidth(DETAIL_W)
+        # A short window takes its height from here, not the actions or the window's own.
+        self.detail_scroll.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
         self.detail_scroll.setWidget(self.detail)
-        body.addWidget(self.detail_scroll)
+        self.side = QWidget()
+        self.side.setFixedWidth(DETAIL_W)
+        side = QVBoxLayout(self.side)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.setSpacing(8)
+        side.addWidget(self._build_actions())
+        side.addWidget(self.detail_scroll, 1)
+        body.addWidget(self.side)
         col.addLayout(body, 1)
 
         store.pipeline_changed.connect(self.rebuild)
@@ -894,6 +948,17 @@ class PipelineView(QWidget):
     def _build_lanes(self) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setSpacing(4)
+        self.mine_chip = ToggleChip("Only mine", tint=TINT)
+        self.mine_chip.setToolTip(
+            "Show only the groups with an issue or PR you opened or are assigned")
+        self.mine_chip.clicked.connect(self._set_mine_only)
+        row.addWidget(self.mine_chip)
+        row.addSpacing(6)
+        rule = QFrame()
+        rule.setFixedSize(1, 16)
+        rule.setStyleSheet("background-color: rgba(128,128,128,0.35);")
+        row.addWidget(rule)
+        row.addSpacing(6)
         self.lane_group = QButtonGroup(self)
         self.lane_group.setExclusive(True)
         self.lane_chips: dict[str, ToggleChip] = {}
@@ -922,6 +987,9 @@ class PipelineView(QWidget):
     def set_lane(self, lane: str) -> None:
         self.lane = lane
         self.rebuild()
+
+    def _set_mine_only(self, on: bool) -> None:
+        self.store.pipeline_mine_only = on
 
     def select(self, item_id: str) -> None:
         self.selected = item_id or None
@@ -970,8 +1038,10 @@ class PipelineView(QWidget):
         teams, _ = pipeline.parse_linear_teams(st.pipeline_linear_teams_raw)
         roots = review.repo_roots()
         picked = st.selected_repo
-        shown = None if st.pipeline_result is None else in_root(
+        in_picked = None if st.pipeline_result is None else in_root(
             st.pipeline_result, picked.key, {r.key for r in roots}, teams)
+        mine = st.pipeline_mine_only
+        shown = mine_only(in_picked) if in_picked is not None and mine else in_picked
         result = shown or {}
         items = result.get("items") or []
         by_id = {str(i.get("id")): i for i in items}
@@ -983,6 +1053,7 @@ class PipelineView(QWidget):
         notices = result.get("notices") or []
         self.notices_banner.setVisible(bool(notices))
         self.notices_banner.setText("\n".join(f"⚠ {n}" for n in notices))
+        self.mine_chip.setChecked(mine)
         counts = lane_counts(items)
         for lane, word in LANES:
             self.lane_chips[lane].setText(f"{word} {counts[lane]}")
@@ -997,12 +1068,16 @@ class PipelineView(QWidget):
                  for n in nodes}
         reads = bool(teams) or any(not r.is_gitlab for r in roots)
         unread = picked.key in {str(u).lower() for u in result.get("unread") or []}
+        not_mine = mine and bool((in_picked or {}).get("items"))
         placeholder = ("No sync has run yet." if shown is None
-                       else empty_text(root_label(picked, roots), picked.is_gitlab, unread, reads)
+                       else empty_text(root_label(picked, roots), picked.is_gitlab, unread, reads,
+                                       not_mine=not_mine)
                        if not items else "Nothing in this lane.")
         self.canvas.set_graph(nodes, edges, faces, self.selected, placeholder)
-        self._rebuild_detail(by_id.get(self.selected or ""), badges.get(self.selected or ""),
-                             result, edges)
+        item = by_id.get(self.selected or "")
+        badge = badges.get(self.selected or "")
+        self._update_actions(item, badge, edges)
+        self._rebuild_detail(item, badge, result)
 
     def _line(self, text: str, style: str) -> QLabel:
         label = _Wrapped(text)
@@ -1023,11 +1098,8 @@ class PipelineView(QWidget):
         self.detail_col.addSpacing(4)
         self.detail_col.addLayout(row)
 
-    def _rebuild_detail(self, item: dict | None, badge: str | None, result: dict,
-                        edges: list[dict]) -> None:
+    def _rebuild_detail(self, item: dict | None, badge: str | None, result: dict) -> None:
         _clear(self.detail_col)
-        self.buttons = {}
-        self.fix_answer = None
         self.event_rows = []
         if item is None:
             self._line("Select a card for its rating, who may act on it and its traversal.",
@@ -1104,8 +1176,6 @@ class PipelineView(QWidget):
                                                   else f" · clean at {clean[:7]}" if clean
                                                   else ""), muted(9, mono=True))
 
-        self._build_actions(item, badge, edges)
-
         events = [e for e in result.get("events") or [] if e.get("item") == item_id][::-1]
         self._section("TRAVERSAL", len(events))
         if not events:
@@ -1116,76 +1186,130 @@ class PipelineView(QWidget):
             self.detail_col.addWidget(row)
         self.detail_col.addStretch(1)
 
-    def _build_actions(self, item: dict, badge: str | None, edges: list[dict]) -> None:
-        """A PR is the operator's by ``gh``'s account (``Store.me``), as a sync judges it,
-        not the Settings override's."""
+    def _build_actions(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("pipelineActions")
+        card.setStyleSheet("#pipelineActions { background-color: rgba(128,128,128,0.07);"
+                           " border-radius: 8px; }")
+        col = QVBoxLayout(card)
+        col.setContentsMargins(10, 10, 10, 10)
+        col.setSpacing(6)
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        title = QLabel("ACTIONS")
+        title.setStyleSheet(muted(10, bold=True))
+        head.addWidget(title)
+        self.acting_label = _Acting(
+            "", 10, QApplication.palette().color(QPalette.ColorRole.Mid).name())
+        head.addWidget(self.acting_label, 1)
+        col.addLayout(head)
+        grid = QGridLayout()
+        grid.setSpacing(6)
+        for column in (0, 1):
+            grid.setColumnStretch(column, 1)
+        self.buttons: dict[str, QPushButton] = {}
+        for i, key in enumerate(ACTIONS):
+            btn = _action_button()
+            btn.clicked.connect(lambda _=False, key=key: self._act(key))
+            grid.addWidget(btn, i // 2, i % 2)
+            self.buttons[key] = btn
+        col.addLayout(grid)
+        self._fix_answer = _Wrapped("")
+        self._fix_answer.setStyleSheet(f"color: {_RED}; font-size: 10px;")
+        col.addWidget(self._fix_answer)
+        return card
+
+    def _act(self, key: str) -> None:
+        item = self._acting
+        item_id = str(item.get("id") or "")
+        if key == "open":
+            open_url(item_id)
+        elif key == "fix":
+            self._start_fix(item)
+        else:
+            self.store.pipeline_force_now(key, item_id)
+
+    def _update_actions(self, item: dict | None, badge: str | None, edges: list[dict]) -> None:
+        self._acting = item
+        answer = self._fix_answers.get(str((item or {}).get("id") or ""))
+        self._fix_answer.setText(answer or "")
+        self._fix_answer.setVisible(answer is not None)
+        self.fix_answer = self._fix_answer if answer is not None else None
+        label = str((item or {}).get("label") or "")
+        self.acting_label.set_text(label)
+        self.acting_label.setToolTip(plain_tooltip(label) if label else "")
+        if item is None:
+            for key, btn in self.buttons.items():
+                btn.setText(ACTIONS[key])
+                btn.setEnabled(False)
+                btn.setToolTip("Select a card to act on it")
+            return
+        on = self.store.pipeline_enabled
+        for key, (text, missing, enabled, tip) in self._actions(item, badge, edges).items():
+            why = missing or (None if on or key == "open" else "The pipeline is off")
+            btn = self.buttons[key]
+            btn.setText(text)
+            btn.setEnabled(why is None and enabled)
+            btn.setToolTip(plain_tooltip(why or tip) if why or tip else "")
+
+    def _actions(self, item: dict, badge: str | None,
+                 edges: list[dict]) -> dict[str, tuple[str, str | None, bool, str]]:
+        """Each action's text; why it does not apply to ``item``, None where it does; and,
+        the Pipeline on, whether it is enabled and its tooltip. A PR is the operator's by
+        ``gh``'s account (``Store.me``), as a sync judges it, not the Settings override's."""
         st = self.store
         item_id = str(item.get("id") or "")
-        on = st.pipeline_enabled
         rooted = st.pipeline_rooted(item)
         ban_unread = st.pipeline_ban_unread()
-        split_asked = item_id in st.pipeline_forced("fracture")
-        self.buttons["open"] = _small_button("Open", lambda: open_url(item_id))
-        if can_rate(item, st.me, rooted):
-            asked = item_id in st.pipeline_forced("rate")
-            refused = ban_unread or item.get("rateRefused")
-            btn = _small_button("Rate asked" if asked else "Rate now",
-                                lambda: st.pipeline_force_now("rate", item_id))
-            btn.setToolTip(plain_tooltip(
-                refused or "Queue its rating from a sync started now, past the ones a sync asks for itself"))
-            btn.setEnabled(on and not asked and not refused)
-            self.buttons["rate"] = btn
-        if can_fracture(item, edges, rooted):
-            refused = ban_unread or item.get("fractureRefused")
-            btn = _small_button("Fracture asked" if split_asked else "Fracture",
-                                lambda: st.pipeline_force_now("fracture", item_id))
-            btn.setToolTip(plain_tooltip(
-                refused or "Split it into low-complexity child issues in a sync started now"))
-            btn.setEnabled(on and not split_asked and badge is None and not refused)
-            self.buttons["fracture"] = btn
-        if can_start_fix(item):
-            ban = st.pipeline_ban(item)
-            known = st.pipeline_fix_effect(item) is not None
-            btn = _small_button("Start fix", lambda: self._start_fix(item))
-            btn.setToolTip(plain_tooltip(
-                ban or ("Queue its fix now, past its retry backoff" if known
-                        else st.pipeline_fix_unknown(item))))
-            btn.setEnabled(on and known and badge is None and not split_asked
-                           and item_id not in st.pipeline_forced("revoke") and ban is None)
-            self.buttons["fix"] = btn
         pr = item.get("kind") == "pr"
-        if can_take_over(item):
-            asked = item_id in st.pipeline_forced("takeover")
-            refused = ban_unread or item.get("takeoverRefused")
-            btn = _small_button("Takeover asked" if asked else "Authorize takeover",
-                                lambda: st.pipeline_force_now("takeover", item_id))
-            btn.setToolTip(plain_tooltip(refused or (
-                "Hand it to Diplomat in a sync started now: reviewed until clean and merged, "
-                "whatever its rating or diff floor" if pr else
-                "Hand it to Diplomat in a sync started now: a fix candidate whatever its "
-                "rating or triage")))
-            btn.setEnabled(on and not asked and not refused)
-            self.buttons["takeover"] = btn
-        if item.get("takenOver") is True:
-            asked = item_id in st.pipeline_forced("revoke")
-            btn = _small_button("Revoke asked" if asked else "Revoke takeover",
-                                lambda: st.pipeline_force_now("revoke", item_id))
-            btn.setToolTip(plain_tooltip("Take it back from Diplomat in a sync started now"
-                                         + (": off the fast track" if pr else "")))
-            btn.setEnabled(on and not asked)
-            self.buttons["revoke"] = btn
-        self.detail_col.addSpacing(4)
-        # The pane does not scroll sideways, and all five on one line are wider than it.
-        apart = ("takeover", "revoke")
-        for line in ([b for k, b in self.buttons.items() if k not in apart],
-                     [b for k, b in self.buttons.items() if k in apart]):
-            if line:
-                row = QHBoxLayout()
-                row.setSpacing(4)
-                for btn in line:
-                    row.addWidget(btn)
-                row.addStretch(1)
-                self.detail_col.addLayout(row)
-        answer = self._fix_answers.get(item_id)
-        if answer is not None:
-            self.fix_answer = self._line(answer, f"color: {_RED}; font-size: 10px;")
+        taken = item.get("takenOver") is True
+        asked = {kind: item_id in st.pipeline_forced(kind)
+                 for kind in ("rate", "fracture", "takeover", "revoke")}
+        rate_refused = ban_unread or item.get("rateRefused")
+        split_refused = ban_unread or item.get("fractureRefused")
+        takeover_refused = ban_unread or item.get("takeoverRefused")
+        ban = st.pipeline_ban(item)
+        known = st.pipeline_fix_effect(item) is not None
+        return {
+            "open": ("Open", None, True, ""),
+            "rate": (
+                "Rate asked" if asked["rate"] else "Rate now",
+                None if can_rate(item, st.me, rooted)
+                else "Only for your open PR, or an open issue whose code a sync can read",
+                not asked["rate"] and not rate_refused,
+                rate_refused or "Queue its rating from a sync started now, past the ones a sync "
+                                "asks for itself"),
+            "fracture": (
+                "Fracture asked" if asked["fracture"] else "Fracture",
+                None if can_fracture(item, edges, rooted)
+                else "Only for an open issue Diplomat may write to, not split or being fixed, "
+                     "whose code a sync can read",
+                not asked["fracture"] and badge is None and not split_refused,
+                split_refused or "Split it into low-complexity child issues in a sync started now"),
+            "fix": (
+                "Start fix",
+                None if can_start_fix(item) else "Only for a candidate issue Diplomat may write to",
+                known and badge is None and not asked["fracture"] and not asked["revoke"]
+                and ban is None,
+                ban or ("Queue its fix now, past its retry backoff" if known
+                        else st.pipeline_fix_unknown(item))),
+            "takeover": (
+                "Takeover asked" if asked["takeover"] else "Authorize takeover",
+                None if can_take_over(item) else "It is taken over" if taken
+                else "Only for an open item Diplomat may write to, unrated or left to a person",
+                not asked["takeover"] and not takeover_refused,
+                takeover_refused or (
+                    "Hand it to Diplomat in a sync started now: reviewed until clean and merged, "
+                    "whatever its rating or diff floor" if pr else
+                    "Hand it to Diplomat in a sync started now: a fix candidate whatever its "
+                    "rating or triage")),
+            # A revoke reads nothing: neither the ban list nor a refusal holds it.
+            "revoke": (
+                "Revoke asked" if asked["revoke"] else "Revoke takeover",
+                None if taken or asked["takeover"] or asked["revoke"]
+                else "Only for an item taken over, or whose takeover is asked",
+                not asked["revoke"],
+                "Take it back from Diplomat in a sync started now"
+                + (": off the fast track" if pr else "") if taken
+                else "Withdraw the takeover asked, before or during its sync"),
+        }
