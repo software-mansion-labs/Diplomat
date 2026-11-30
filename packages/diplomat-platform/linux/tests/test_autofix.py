@@ -1283,8 +1283,10 @@ def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
                       swift.read_text(encoding="utf-8"))[1]
     assert {int(k): float(v) for k, v in re.findall(r"(\d+): ([\d.]+)", table)} == (
         autofix.BUDGET_CONFIDENCE_Z)
+
     def joined(path: Path) -> str:
-        return re.sub(r"\s*\n[ \t]*(?:///?|#)?[ \t]*", " ", path.read_text(encoding="utf-8"))
+        return re.sub(r"\s*\\?\n[ \t]*(?:///?|#:?)?[ \t]*", " ",
+                      path.read_text(encoding="utf-8"))
 
     claim_sites = (root / "docs" / "automation.md", swift, Path(autofix.__file__))
     for path in claim_sites:
@@ -1292,7 +1294,7 @@ def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
                             r"overrun the (\d+)% bound they are gated on, and fewer than "
                             r"(\d+)% overrun the (\d+)% one", joined(path))
         assert claims == [("twenty", "1", "99", "20", "80")], path.name
-    # Nothing that describes the confidence may read the bound as a guarantee.
+    # None of the base's readings of the bound as a guarantee may come back.
     others = ("docs/settings.md", "packages/diplomat-platform/linux/README.md",
               "packages/diplomat-runtime/diplomat_runtime/appconfig.py",
               "packages/diplomat-runtime/diplomat_runtime/autobudget.py",
@@ -1302,7 +1304,8 @@ def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
               "packages/diplomat-core/Sources/DiplomatCoreSmoke/main.swift")
     for path in (*claim_sites, *(root / p for p in others)):
         assert not re.search(r"come in under|in twenty|cost at most|how sure|reach that a "
-                             r"task fits|upper bound on what|bound the cost of|% sure",
+                             r"task fits|upper bound on what|bound the cost of|% sure|"
+                             r'needs[\s"+f]*up to',
                              joined(path), re.I), path.name
     for sigma in (0.25, 0.55):
         for overrun in (next_task_overrun_pct, long_ledger_overrun_pct):
