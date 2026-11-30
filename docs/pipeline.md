@@ -150,7 +150,7 @@ counts. A takeover is refused for an item Diplomat may not write to, one carryin
 a banned author, one in a root read in part or whose Linear team has no root, while the ban list
 cannot be read, an issue split already, fixed by an open PR, tracked on GitHub or held by a Linear
 issue tracking it, and a PR closing an issue Diplomat may not fix. **Revoke takeover** takes it back,
-a PR off the fast track until taken over again. Pressed while a sync runs, it reaches that sync
+a PR off the fast track until taken over again, or withdraws a takeover still asked. Pressed while a sync runs, it reaches that sync
 too, through `control.json`: no merge or ask after it acts on the takeover. A takeover also ends once a sync that reads every source whole finds its item
 closed, and a PR's when a person takes a fast-track label off it.
 
@@ -390,6 +390,8 @@ team's repo, and each group with no card in any root, whole.
   switches are off), and **Sync now** to run one at once. Under it, why no sync can run, if none
   can (no repo root resolves, the GitHub login is unknown), and the last sync's notices: a source
   that could not be read, a rating that failed, no Linear login.
+- **Only mine** - on unless switched off: only the groups with an issue or PR you opened or are
+  assigned (on Linear, the signed-in user), whole.
 - **Lanes** - **All**, **Fast**, **Human**, **Unrated**, **Fractured** and **Done**, with their
   counts. A lane shows every group with a card in it, whole.
 - **The graph** - each connected group below the one before (on macOS on a band of its own, with a
@@ -408,7 +410,8 @@ team's repo, and each group with no card in any root, whole.
   who it is assigned to, and for a PR its head and whether a clean marker names it; its
   **traversal**, newest first: each step the sync took or saw (`rated`, `labelled`, `fast-track`,
   `clean`, `rerated`, `cleared`, `merged`, `held`, `fractured`, `child`, `asked`, `takeover`); a
-  sync's errors are its notices, under the status line. And its actions:
+  sync's errors are its notices, under the status line. Above it, its actions, every one always
+  there and greyed out, saying why, where it does not apply or something stops it:
   - **Open** - the issue or PR in the browser.
   - **Rate now** (your open PR, or an open issue whose code a sync can read) - its rating asked for
     by a sync started at once, past the four, even with **Rate issues and PRs** off, and applied
@@ -419,7 +422,8 @@ team's repo, and each group with no card in any root, whole.
     for a bay like every ask. A Linear issue's only while **Open fix PRs** is on, since its text
     reaches the fix run through the sync.
   - **Authorize takeover** (an open item Diplomat may write to, unrated or a person's) - a
-    [takeover](#takeover) by a sync started at once; **Revoke takeover** once it is taken over.
+    [takeover](#takeover) by a sync started at once; **Revoke takeover** once it is taken over or
+    asked.
 
 Every action but **Open** is disabled while the pipeline is off, and **Rate now**, **Fracture** and
 **Authorize takeover**, with the reason, where the last sync found it would refuse them.

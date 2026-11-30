@@ -122,6 +122,9 @@ enum PipelineTest {
               !mirroredAll.pipelineMirrorGitHub && mirroredAll.pipelineMirrorLinear && mirroredAll.pipelineMirrorScope == .all
                   && mirroredBad.pipelineMirrorGitHub && !mirroredBad.pipelineMirrorLinear
                   && mirroredBad.pipelineMirrorScope == .prs)
+        check("Only mine: on at a launch with nothing stored, else as stored",
+              (UserDefaults.standard.object(forKey: "pipelineMineOnly") != nil || launched([:]).pipelineMineOnly)
+                  && !launched(["pipelineMineOnly": false]).pipelineMineOnly)
         check("Linear teams: the core's parse, keys in capitals, entries missing a part skipped",
               Store.pipelineTeams("eng=o/r; OPS = o/other\nBAD, =o/x, X=nope, Y=o/, Z=/r, ENG=o/second")
                   == [PipelineSettings.LinearTeam(key: "ENG", repo: "o/r"),
@@ -793,54 +796,53 @@ enum PipelineTest {
               PipelineView.canStartFix(at(.candidate)) && !PipelineView.canStartFix(at(.human))
                   && !PipelineView.canStartFix(at(.candidate, writable: false))
                   && !PipelineView.canStartFix(at(.candidate, .pr)))
-        func detail(_ it: PipelineItem? = nil, badge: Store.PipelineBadge? = nil, enabled: Bool = true,
-                    forcedRate: Bool = false, forcedFracture: Bool = false, forcedTakeover: Bool = false,
-                    forcedRevoke: Bool = false, ban: String? = nil,
-                    banUnread: String? = nil, canStartFix: Bool = true) -> PipelineDetail {
-            PipelineDetail(item: it ?? at(.candidate), events: [], badge: badge, enabled: enabled,
-                           forcedRate: forcedRate, forcedFracture: forcedFracture, forcedTakeover: forcedTakeover,
-                           forcedRevoke: forcedRevoke, ban: ban,
-                           banUnread: banUnread, canRate: true, canFracture: true, canStartFix: canStartFix,
-                           fixUnknown: "its fix is unknown", error: nil,
-                           rate: {}, fracture: {}, startFix: {}, takeover: {}, revoke: {}, close: {})
+        func acts(_ it: PipelineItem? = nil, badge: Store.PipelineBadge? = nil, enabled: Bool = true,
+                  forcedRate: Bool = false, forcedFracture: Bool = false, forcedTakeover: Bool = false,
+                  forcedRevoke: Bool = false, ban: String? = nil, banUnread: String? = nil,
+                  applies: Bool = true, canStartFix: Bool = true) -> PipelineActions {
+            PipelineActions(item: it ?? at(.candidate), badge: badge, enabled: enabled,
+                            forcedRate: forcedRate, forcedFracture: forcedFracture, forcedTakeover: forcedTakeover,
+                            forcedRevoke: forcedRevoke, ban: ban, banUnread: banUnread,
+                            canRate: applies, canFracture: applies, canStartFix: canStartFix,
+                            fixUnknown: "its fix is unknown")
         }
         // A hold's text turns nothing off; the core's refusals do.
         var held = at(.candidate)
         held.hold = "carries the label wip"
         var rateRefused = held
         rateRefused.rateRefused = "it carries the label wip"
-        var splitRefused = at(.human)
+        var splitRefused = at(.candidate)
         splitRefused.hold = "it is tracked on GitHub as o/r#7"
         splitRefused.fractureRefused = "it is tracked on GitHub as o/r#7"
         var bothRefused = rateRefused
         bothRefused.fractureRefused = "it carries the label wip"
         let unreadBans = "The prompt-injection ban list could not be read"
-        let stops: [(String, PipelineDetail, [Bool])] = [
-            ("nothing", detail(), [true, true, true]),
-            ("the pipeline off", detail(enabled: false), [false, false, false]),
-            ("a rate asked", detail(forcedRate: true), [false, true, true]),
-            ("a split asked", detail(forcedFracture: true), [true, false, false]),
-            ("work on it", detail(badge: .queued), [true, false, false]),
-            ("a ban", detail(ban: "@mallory is on the prompt-injection ban list"), [true, true, false]),
-            ("the ban list unread", detail(ban: unreadBans, banUnread: unreadBans), [false, false, false]),
-            ("a hold alone", detail(held), [true, true, true]),
-            ("a rate refused", detail(rateRefused), [false, true, true]),
-            ("a split refused", detail(splitRefused), [true, false, true]),
-            ("its fix unknown", detail(canStartFix: false), [true, true, false]),
-            ("a revoke asked", detail(forcedRevoke: true), [true, true, false]),
+        let stops: [(String, PipelineActions, [Bool])] = [
+            ("nothing", acts(), [true, true, true]),
+            ("the pipeline off", acts(enabled: false), [false, false, false]),
+            ("a rate asked", acts(forcedRate: true), [false, true, true]),
+            ("a split asked", acts(forcedFracture: true), [true, false, false]),
+            ("work on it", acts(badge: .queued), [true, false, false]),
+            ("a ban", acts(ban: "@mallory is on the prompt-injection ban list"), [true, true, false]),
+            ("the ban list unread", acts(ban: unreadBans, banUnread: unreadBans), [false, false, false]),
+            ("a hold alone", acts(held), [true, true, true]),
+            ("a rate refused", acts(rateRefused), [false, true, true]),
+            ("a split refused", acts(splitRefused), [true, false, true]),
+            ("its fix unknown", acts(canStartFix: false), [true, true, false]),
+            ("a revoke asked", acts(forcedRevoke: true), [true, true, false]),
         ]
         let wrong = stops.filter { [$0.1.rateEnabled, $0.1.fractureEnabled, $0.1.fixEnabled] != $0.2 }.map(\.0)
-        check("the detail's Rate now, Fracture and Start fix: each off only for what stops it"
+        check("Rate now, Fracture and Start fix: each off only for what stops it"
                   + (wrong.isEmpty ? "" : " - wrong for \(wrong)"), wrong.isEmpty)
-        let onBan = detail(bothRefused, ban: unreadBans, banUnread: unreadBans, canStartFix: false)
-        let refused = detail(bothRefused, ban: "@mallory is on the prompt-injection ban list", canStartFix: false)
+        let onBan = acts(bothRefused, ban: unreadBans, banUnread: unreadBans, canStartFix: false)
+        let refused = acts(bothRefused, ban: "@mallory is on the prompt-injection ban list", canStartFix: false)
         check("…each tooltip saying why: an unread ban list first, then the core's refusal",
               [onBan.rateTip, onBan.fractureTip, onBan.fixTip] == Array(repeating: unreadBans, count: 3)
                   && [refused.rateTip, refused.fractureTip, refused.fixTip]
                       == ["it carries the label wip", "it carries the label wip",
                           "@mallory is on the prompt-injection ban list"]
-                  && detail(splitRefused).fractureTip == "it is tracked on GitHub as o/r#7"
-                  && [detail().rateTip, detail().fractureTip, detail().fixTip]
+                  && acts(splitRefused).fractureTip == "it is tracked on GitHub as o/r#7"
+                  && [acts().rateTip, acts().fractureTip, acts().fixTip]
                       == ["Queue its rating from a sync started now, past the ones a sync asks for itself",
                           "Split it into low-complexity child issues in a sync started now",
                           "Queue its fix now, past its retry backoff"])
@@ -854,31 +856,60 @@ enum PipelineTest {
                   && !PipelineView.canTakeOver(at(.human, takenOver: true)))
         var takeoverRefused = at(.human)
         takeoverRefused.takeoverRefused = "an open PR fixes it"
-        let human = at(.human)
-        let takeoverStops: [(String, PipelineDetail, [Bool])] = [
-            ("nothing", detail(human), [true, true]),
-            ("the pipeline off", detail(human, enabled: false), [false, false]),
-            ("a takeover asked", detail(human, forcedTakeover: true), [false, true]),
-            ("a revoke asked", detail(human, forcedRevoke: true), [true, false]),
-            ("a ban", detail(human, ban: "@mallory is on the prompt-injection ban list"), [true, true]),
-            ("the ban list unread", detail(human, ban: unreadBans, banUnread: unreadBans), [false, true]),
-            ("a hold alone", detail(held), [true, true]),
-            ("a takeover refused", detail(takeoverRefused), [false, true]),
+        let human = at(.human), taken = at(.candidate, takenOver: true)
+        var heldHuman = human
+        heldHuman.hold = "carries the label wip"
+        let takeoverStops: [(String, PipelineActions, [Bool])] = [
+            ("nothing", acts(human), [true, false]),
+            ("the pipeline off", acts(human, enabled: false), [false, false]),
+            ("a takeover asked", acts(human, forcedTakeover: true), [false, true]),
+            ("a revoke asked", acts(human, forcedRevoke: true), [true, false]),
+            ("a ban", acts(human, ban: "@mallory is on the prompt-injection ban list"), [true, false]),
+            ("the ban list unread", acts(human, ban: unreadBans, banUnread: unreadBans), [false, false]),
+            ("a hold alone", acts(heldHuman), [true, false]),
+            ("a takeover refused", acts(takeoverRefused), [false, false]),
+            ("taken over", acts(taken), [false, true]),
+            ("taken over, the pipeline off", acts(taken, enabled: false), [false, false]),
+            ("taken over, a revoke asked", acts(taken, forcedRevoke: true), [false, false]),
+            ("taken over, the ban list unread", acts(taken, ban: unreadBans, banUnread: unreadBans), [false, true]),
         ]
         let wrongTakeover = takeoverStops.filter { [$0.1.takeoverEnabled, $0.1.revokeEnabled] != $0.2 }.map(\.0)
-        check("the detail's Authorize and Revoke takeover: each off only for what stops it"
+        check("Authorize and Revoke takeover: each on only where it applies and nothing stops it"
                   + (wrongTakeover.isEmpty ? "" : " - wrong for \(wrongTakeover)"), wrongTakeover.isEmpty)
         check("…each tooltip saying why: an unread ban list first, then the core's refusal, else what it does",
-              detail(takeoverRefused, ban: unreadBans, banUnread: unreadBans).takeoverTip == unreadBans
-                  && detail(takeoverRefused).takeoverTip == "an open PR fixes it"
-                  && detail(human).takeoverTip
+              acts(takeoverRefused, ban: unreadBans, banUnread: unreadBans).takeoverTip == unreadBans
+                  && acts(takeoverRefused).takeoverTip == "an open PR fixes it"
+                  && acts(human).takeoverTip
                       == "Hand it to Diplomat in a sync started now: a fix candidate whatever its rating or triage"
-                  && detail(at(.human, .pr)).takeoverTip
+                  && acts(at(.human, .pr)).takeoverTip
                       == "Hand it to Diplomat in a sync started now: reviewed until clean and merged, whatever its rating or diff floor"
-                  && detail(at(.candidate, takenOver: true)).revokeTip
-                      == "Take it back from Diplomat in a sync started now"
-                  && detail(at(.fastTrack, .pr, takenOver: true)).revokeTip
+                  && acts(taken).revokeTip == "Take it back from Diplomat in a sync started now"
+                  && acts(at(.fastTrack, .pr, takenOver: true)).revokeTip
                       == "Take it back from Diplomat in a sync started now: off the fast track")
+        check("Revoke takeover withdraws a takeover asked that no sync has taken over yet",
+              [acts(human, forcedTakeover: true).revokeTip, acts(human, forcedRevoke: true).revokeTip]
+                  == Array(repeating: "Withdraw the takeover asked, before or during its sync", count: 2))
+        let none = PipelineActions(item: nil)
+        check("no card selected: every action off, saying to pick one",
+              ![none.rateEnabled, none.fractureEnabled, none.fixEnabled, none.takeoverEnabled, none.revokeEnabled]
+                  .contains(true)
+                  && Set([none.rateTip, none.fractureTip, none.fixTip, none.takeoverTip, none.revokeTip])
+                      == [PipelineActions.selectFirst])
+        let shut = acts(at(.merged, .pr, writable: false, state: "merged"), applies: false, canStartFix: false)
+        check("an action that does not apply to the card: off, saying what it is for",
+              ![shut.rateEnabled, shut.fractureEnabled, shut.fixEnabled, shut.takeoverEnabled, shut.revokeEnabled]
+                  .contains(true)
+                  && [shut.rateTip, shut.fractureTip, shut.fixTip, shut.takeoverTip, shut.revokeTip]
+                      == ["Only for your open PR, or an open issue whose code a sync can read",
+                          "Only for an open issue Diplomat may write to, not split or being fixed, whose code a sync can read",
+                          "Only for a candidate issue Diplomat may write to",
+                          "Only for an open item Diplomat may write to, unrated or left to a person",
+                          "Only for an item taken over, or whose takeover is asked"]
+                  && acts(taken).takeoverTip == "It is taken over")
+        let off = acts(enabled: false)
+        check("…and one that does, with the pipeline off: off, saying so",
+              [off.rateTip, off.fractureTip, off.fixTip, acts(human, enabled: false).takeoverTip,
+               acts(taken, enabled: false).revokeTip] == Array(repeating: "The pipeline is off", count: 5))
 
         print("\npipeline: connectors")
         func graph(_ cells: [(String, Int, Int)], _ edges: [(String, String, PipelineGraph.EdgeKind)])
@@ -2035,6 +2066,17 @@ enum PipelineTest {
               rows.map(\.item.id) == [newer, older, fixer, child] && rows.map(\.frame) == frames)
         check("a lane keeps each group with any member in it, whole",
               Set(PipelineLayout.make(laneResult, lane: .done).cards.map(\.item.id)) == [issue, pr])
+        var minePR = donePR
+        minePR.mine = true
+        var strayMine = item("https://github.com/o/r/issues/90041", .issue, author: "latekvo")
+        strayMine.mine = true
+        var ofMine = laneResult
+        ofMine.items = [fastIssue, minePR, lone, strayMine]
+        let cut = PipelineView.mineOnly(ofMine)
+        check("Only mine keeps each group with a card of the operator's, whole, and nothing else",
+              cut.items.map(\.id) == [issue, pr, strayMine.id] && cut.graph.nodes.map(\.id) == [issue, pr]
+                  && cut.graph.edges == laneResult.graph.edges
+                  && PipelineView.mineOnly(laneResult).items.isEmpty)
 
         // o/r#90050 is fixed by a PR of o/web; OPS's team names no root.
         let mine = "https://github.com/o/r/issues/90050", crossFix = "https://github.com/o/web/pull/90051"
@@ -2144,6 +2186,11 @@ enum PipelineTest {
                   && PipelineView.emptyText(enabled: true, synced: false, repo: "o/r").hasPrefix("Nothing read yet")
                   && PipelineView.emptyText(enabled: false, synced: true, repo: "o/r").hasPrefix(
                       "The pipeline is off. Switched on in Settings, it rates every open issue and your own PRs,"))
+        check("…and, its cards none of them the operator's, how to see them",
+              PipelineView.emptyText(enabled: false, synced: true, repo: "gitlab.com/o/r", gitLab: true, unread: true,
+                                     reads: false, notMine: true)
+                  == "Nothing in gitlab.com/o/r is yours: no issue or PR you opened or are assigned. "
+                  + "Turn Only mine off to see everyone's.")
         let cal = Calendar.current
         let synced = cal.date(from: DateComponents(year: 2026, month: 11, day: 20, hour: 12, minute: 5))!
         check("the last sync: its time today, its date too on any other day",
@@ -2967,20 +3014,10 @@ enum PipelineTest {
         try? Data(#"{"later": true, "done": ["ENG-2"], "extra": true, "text": {"ENG-3": "\#(edited)"}, "twins": true}"#.utf8)
             .write(to: linearState)
         await sync()
-        /// Rate now and Fracture on `it`'s detail, as the screen builds it.
+        /// Rate now and Fracture on `it`, as the screen gates them.
         func actions(_ it: PipelineItem?) -> [String] {
             guard let it, let result = store.pipelineResult else { return ["(not read)"] }
-            let d = PipelineDetail(item: it, events: [], badge: store.pipelineBadges[Store.pipelineIdentity(it.id)],
-                                   enabled: store.pipelineEnabled, forcedRate: store.pipelineForce.rate.contains(it.id),
-                                   forcedFracture: store.pipelineForce.fracture.contains(it.id),
-                                   forcedTakeover: store.pipelineForce.takeover.contains(it.id),
-                                   forcedRevoke: store.pipelineForce.revoke.contains(it.id), ban: store.pipelineBan(it),
-                                   banUnread: store.pipelineBanUnread, canRate: store.pipelineCanRate(it),
-                                   canFracture: PipelineView.canFracture(it, edges: result.graph.edges,
-                                                                         rooted: store.pipelineRooted(it)),
-                                   canStartFix: store.pipelineFixEffect(for: it) != nil,
-                                   fixUnknown: store.pipelineFixUnknown(it), error: nil,
-                                   rate: {}, fracture: {}, startFix: {}, takeover: {}, revoke: {}, close: {})
+            let d = PipelineActions(it, in: result, store: store)
             return [d.canRate ? "Rate now \(d.rateEnabled ? "on" : "off"): \(d.rateTip)" : "no Rate now",
                     d.canFracture ? "Fracture \(d.fractureEnabled ? "on" : "off"): \(d.fractureTip)" : "no Fracture"]
         }
