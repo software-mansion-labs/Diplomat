@@ -304,6 +304,8 @@ public enum CoreAssets {
             public let color: String
             /// The most kept ratings a sync mirrors as labels, past the ones it rates.
             public let mirrorPerSync: Int
+            /// The most PRs a sync reads again to put the fast-track label on.
+            public let fastTrackPerSync: Int
         }
         /// Each level's definition.
         public struct Levels: Decodable {

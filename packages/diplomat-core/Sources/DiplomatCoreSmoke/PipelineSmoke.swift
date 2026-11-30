@@ -6914,6 +6914,18 @@ private func pipelineRules(base: URL, root: PipelineSettings.Root, t0: Date) thr
           && adds(u2) == ["+diplomat:fast-track #11"] && stageOf(u2.result, prURL(11)) == tracked,
           "closing an unread issue, then not: \(stageOf(u1.result, prURL(11))) \(u2.writes)")
 
+    // Past `labels.fastTrackPerSync` PRs a sync, the rest go on at the next.
+    let many = only([4])
+    many.prs = (0..<11).map { n in
+        Trackers.PR(number: 60 + n, title: "Fix \(n)", body: "Fixes #4.", labels: ["risk:low", "complexity:low"],
+                    updated: at(String(format: "11:%02d", n)), headRef: "fix-\(n)", head: sha(String(60 + n)), closes: [4])
+    }
+    let cap = try CoreAssets.pipeline().labels.fastTrackPerSync
+    let m1 = sync(many, PipelineSettings(roots: [root], fastTrack: true), dir("per-sync"), t0)
+    let m2 = sync(many, PipelineSettings(roots: [root], fastTrack: true), dir("per-sync"), later(5))
+    check(cap == 10 && adds(m1).count == cap && adds(m2).count == 1,
+          "eleven PRs to put on the fast track: \(adds(m1).count) then \(adds(m2))")
+
     // A first rating an older version left pending, with no head, is finished as any.
     let older = pr11("low", "low")
     try fm.createDirectory(at: dir("older"), withIntermediateDirectories: true)

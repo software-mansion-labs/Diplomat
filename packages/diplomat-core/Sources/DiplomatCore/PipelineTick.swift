@@ -169,6 +169,8 @@ final class PipelineSync {
     var clearsLogged: Set<String> = []
     /// Per item, its last `rerated`, `cleared` or `takeover` event in the log.
     var lastStep: [String: PipelineEvent] = [:]
+    /// The PRs `join` read again this sync, up to `labels.fastTrackPerSync`.
+    var joins = 0
     /// The prompt-injection ban list, lowercased, as `may` last read it; nil once a read
     /// failed.
     var banned: Set<String>? = []
@@ -1522,13 +1524,15 @@ final class PipelineSync {
     /// Puts `fastTrack` on my PR the rules as they stand take in (`fitsTrack`, `offTrack`),
     /// unless a person took it off, as its timeline tells: Diplomat writes as the operator, so a
     /// removal not its own is theirs. One the tracker refused is tried again 1, 2, 4 ... syncs
-    /// later. True when it went on.
+    /// later; past `labels.fastTrackPerSync` a sync, the next sync's. True when it went on.
     func join(_ i: Int) -> Bool {
         let e = entries[i]
         let ft = model.labels.fastTrack
         guard eligible(e), cache[e.id]?.pending != true, let r = e.item.rating, fitsTrack(e), offTrack(e) == nil,
-              !state.optedOut.contains(e.id), !backingOff(e.id, \.trackRetry), may(.fastTrack), recheck(i),
-              entries[i].item.headSha == e.item.headSha, eligible(entries[i]), !has(entries[i], ft),
+              !state.optedOut.contains(e.id), !backingOff(e.id, \.trackRetry), joins < model.labels.fastTrackPerSync,
+              may(.fastTrack) else { return false }
+        joins += 1
+        guard recheck(i), entries[i].item.headSha == e.item.headSha, eligible(entries[i]), !has(entries[i], ft),
               !has(entries[i], model.labels.cleared) else { return false }
         if !reratedOff(e.id) {
             guard let labeled = entries[i].labeled else { return false }
