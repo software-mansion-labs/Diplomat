@@ -2187,12 +2187,28 @@ final class PipelineSync {
         return fresh
     }
 
+    /// The holds of the PR a repo's update queue waits on that keep it waiting: steps of its
+    /// merge, and what a read could not tell.
+    static let progress = Set([PipelineGate.Hold.behind, .ciPending, .ciStale, .ciMissing, .mergeabilityUnknown,
+                               .uncompared, .requiredUnread, .baseRulesUnread].map(\.code) + ["moved"])
+
     /// Each cleared PR no hold stops but being a draft or behind its base, read again: merged
     /// at exactly the head the sync read if nothing changed and nothing holds it now; a draft
     /// never ready before is marked ready instead, and merged at a later sync once nothing
-    /// holds it; one behind its base that nothing else would hold has the base merged into
-    /// it, for a later sync to carry its clear to the head that makes (`carrySyncs`).
+    /// holds it. Of those behind their base that nothing else would hold, a repo's update queue
+    /// has its base merged into one at a time (`lineUp`), for a later sync to carry its clear
+    /// to the head that makes (`carrySyncs`).
     func merge() {
+        for e in entries where e.item.kind == .pr && open(e) {
+            if e.item.stage != .cleared {
+                state.queued[e.id] = nil
+            } else if state.queued[e.id] == nil {
+                state.queued[e.id] = now
+            }
+        }
+        // Each cleared PR's hold as this sync last judged it, and those only being behind holds.
+        var codes = holdCodes
+        var behindOnly: [(i: Int, fresh: PipelineEntry)] = []
         for i in entries.indices where entries[i].item.stage == .cleared
             && [nil, PipelineGate.Hold.draft.code, PipelineGate.Hold.behind.code].contains(holdCodes[entries[i].id]) {
             let e = entries[i]
@@ -2208,8 +2224,9 @@ final class PipelineSync {
             let flag = mergeFlag(fresh)
             let noMethod = "the rules on its base branch allow none of the merge methods its repository allows"
             var hold: (code: String, message: String)?
-            // Behind: what would still hold it with its base merged in, "" for nothing.
-            var upToDate: String?
+            // Behind: what would still hold it with its base merged in.
+            var isBehind = false
+            var upToDate: (code: String, message: String)?
             if fresh.item.headSha != head {
                 hold = ("moved", "its head moved to \((fresh.item.headSha ?? "").prefix(7)) since this sync read it")
             } else if let why = offTrack(fresh) {
@@ -2220,9 +2237,10 @@ final class PipelineSync {
                 let closes = freshCloses(fresh, linear: judged)
                 let held = mergeHold(fresh, fixes: closes.fixes, unjudged: closes.unjudged)
                 if held == .behind {
-                    let after = mergeHold(fresh, fixes: closes.fixes, unjudged: closes.unjudged, upToDate: true)
-                    upToDate = after.flatMap { $0 == .draft ? nil : $0.message } ?? fresh.unwritable
-                        ?? (flag == nil ? noMethod : "")
+                    isBehind = true
+                    upToDate = mergeHold(fresh, fixes: closes.fixes, unjudged: closes.unjudged, upToDate: true)
+                        .flatMap { $0 == .draft ? nil : ($0.code, $0.message) }
+                        ?? fresh.unwritable.map { ("unwritable", $0) } ?? (flag == nil ? ("no-method", noMethod) : nil)
                 }
                 let gate = held.map { (code: $0.code, message: $0.message) }
                 hold = gate.flatMap { $0.code == PipelineGate.Hold.draft.code ? nil : $0 }
@@ -2231,29 +2249,22 @@ final class PipelineSync {
                     ?? gate
             }
             if let hold, hold.code != PipelineGate.Hold.draft.code {
-                var message = hold.message
-                if let after = upToDate, !after.isEmpty {
-                    message += "; " + after
-                } else if upToDate != nil, may(.fastTrack), syncBase(fresh) {
-                    message += "; GitHub was asked to merge \(fresh.baseRef) into it"
+                if isBehind && upToDate == nil {
+                    behindOnly.append((i, fresh))
+                    continue
                 }
+                codes[e.id] = upToDate?.code ?? hold.code
+                var message = hold.message
+                if let upToDate { message += "; " + upToDate.message }
                 entries[i].item.hold = message
                 noteHold(i, hold.code, message)
                 continue
             }
             guard let flag else { continue }
             if hold != nil || fresh.isDraft {
-                let ready = io.gh(["pr", "ready", "\(n)", "-R", root.name])
-                guard ready.ok else {
-                    notice("\(e.item.label) was not marked ready: \(ready.why)")
-                    continue
+                if markReady(i, fresh, "marked ready for review; merged at a later sync") {
+                    entries[i].item.hold = "marked ready for review; merged at a later sync"
                 }
-                entries[i].item.state = "open"
-                entries[i].isDraft = false
-                entries[i].item.hold = "marked ready for review; merged at a later sync"
-                log(e.id, .held, "marked ready for review; merged at a later sync")
-                state.holds[e.id] = "\(head) ready"
-                persist()
                 continue
             }
             state.merging[e.id] = PipelineMerge(head: head, flag: flag, at: now)
@@ -2285,6 +2296,7 @@ final class PipelineSync {
             }
             persist()
         }
+        lineUp(behindOnly, codes)
     }
 
     /// `ended` for each merge an earlier sync asked of gh that no read after it saw, as its PR
@@ -2350,6 +2362,85 @@ final class PipelineSync {
             state.asked[key] = head
             persist()
         }
+        return true
+    }
+
+    /// Each repo's update queue: the PR it waits on (`state.updating`) keeps it while open and
+    /// cleared with a hold in `progress`, none this sync could tell (`codes`) or its repo read
+    /// in part, until `updateWaitSecs` pass since its base was merged into it, unless it is
+    /// behind again at a head since; else it is passed over. Then each of `behindOnly`, cleared PRs only behind
+    /// their base, in line, has its base merged into it, a draft marked ready first, while
+    /// the queue waits on no other PR, and waits for that one otherwise.
+    func lineUp(_ behindOnly: [(i: Int, fresh: PipelineEntry)], _ codes: [String: String]) {
+        for (repo, u) in state.updating.sorted(by: { $0.key < $1.key }) {
+            let overdue = now.timeIntervalSince(u.at) >= model.updateWaitSecs
+            let late = "it did not merge within \(Int(model.updateWaitSecs / 60)) minutes of its base being merged into it"
+            guard let i = pos[u.id] else {
+                if overdue { passOver(repo, late) }
+                continue
+            }
+            let e = entries[i]
+            if !open(e) {
+                state.updating[repo] = nil
+                continue
+            }
+            // A repo read in part tells nothing: not even whether a head carries the clear.
+            let code = partial[e.item.repo] != nil ? nil : e.item.stage == .cleared ? codes[e.id] : "not-cleared"
+            if let code, !Self.progress.contains(code) {
+                passOver(repo, e.item.hold ?? "it is no longer cleared at its head")
+            } else if overdue, !behindOnly.contains(where: { $0.i == i && $0.fresh.item.headSha != u.head }) {
+                passOver(repo, late)
+            }
+        }
+        for (i, fresh) in behindOnly.sorted(by: { inLine($0.i, before: $1.i) }) {
+            let e = entries[i]
+            var (code, message) = (PipelineGate.Hold.behind.code, PipelineGate.Hold.behind.message)
+            if let head = fresh.item.headSha, may(.merge), may(.fastTrack) {
+                let u = state.updating[e.item.repo]
+                if let u, u.id != e.id {
+                    code = "waiting"
+                    message += "; waits for \(pos[u.id].map { entries[$0].item.label } ?? u.id) to merge first"
+                } else if !fresh.isDraft || markReady(i, fresh, "marked ready for review, before its base is merged into it"),
+                          syncBase(fresh) {
+                    message += "; GitHub was asked to merge \(fresh.baseRef) into it"
+                    state.updating[e.item.repo] = PipelineUpdate(id: e.id, head: head,
+                                                                 at: u?.head == head ? u?.at ?? now : now)
+                    persist()
+                }
+            }
+            entries[i].item.hold = message
+            noteHold(i, code, message)
+        }
+    }
+
+    /// A repo's update queue's order: by when each PR joined it, then by number.
+    func inLine(_ a: Int, before b: Int) -> Bool {
+        func key(_ e: PipelineEntry) -> (Date, Int, String) { (state.queued[e.id] ?? now, e.number ?? 0, e.id) }
+        return key(entries[a]) < key(entries[b])
+    }
+
+    /// Stops `repo`'s update queue waiting on its PR in flight, which joins the queue again.
+    func passOver(_ repo: String, _ why: String) {
+        guard let u = state.updating.removeValue(forKey: repo) else { return }
+        if state.queued[u.id] != nil { state.queued[u.id] = now }
+        log(u.id, .held, "passed over in the update queue: \(why)")
+        persist()
+    }
+
+    /// Marks the draft `fresh`, `entries[i]` read again, ready for review, logged `detail`;
+    /// false, with a notice, when gh failed.
+    func markReady(_ i: Int, _ fresh: PipelineEntry, _ detail: String) -> Bool {
+        guard let root = fresh.root, let n = fresh.number else { return false }
+        let ready = io.gh(["pr", "ready", "\(n)", "-R", root.name])
+        guard ready.ok else {
+            notice("\(fresh.item.label) was not marked ready: \(ready.why)")
+            return false
+        }
+        entries[i].item.state = "open"
+        entries[i].isDraft = false
+        log(fresh.id, .held, detail)
+        state.holds[fresh.id] = "\(fresh.item.headSha ?? "") ready"
+        persist()
         return true
     }
 

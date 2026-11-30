@@ -117,7 +117,7 @@ a Linear team was not read whole, no issue in the repo it maps to is fixed, spli
    `diplomat:cleared`; anything else, its labels written or not, takes both labels off and leaves it
    to a person until you [take it over](#takeover).
 5. A cleared PR is [merged](#the-merge) (**Merge cleared PRs**) once nothing holds it, its base
-   merged into it first whenever it is behind.
+   merged into it first whenever it is behind, one PR per repo at a time.
 
 A head no clean marker names, as after a push, takes `diplomat:cleared` off, and the PR goes back
 to `fast-track` for a review of that head, unless it carries the cleared change
@@ -319,7 +319,8 @@ those attached to each GitHub issue it would close, then the PR again, last, wit
 and each issue it would close, and merges it only if its head is the one the sync read, it is still
 cleared there, and nothing holds it. A draft never ready for review before is marked ready (`gh pr
 ready`) instead when nothing holds it but missing, skipped or required checks, as CI may skip drafts,
-and merged at a later sync once nothing holds it. The issues it would close are
+and merged at a later sync once nothing holds it; or right before its base is merged into it
+(below). The issues it would close are
 GitHub's closing references, each one a closing word names in its title or a commit message, and
 each Linear issue its title, body or a commit message closes or that links it. The holds (those on
 its commits, its base branch and the checks it requires read only for a PR nothing else holds):
@@ -365,14 +366,31 @@ its commits, its base branch and the checks it requires read only for a PR nothi
 
 With **Fast-track my PRs** on too, a cleared PR whose hold, read again, is being behind its base has
 its base merged into it once nothing else would hold it up to date, being a draft aside (CI still
-running at its head would): `gh api -X PUT repos/<repo>/pulls/<n>/update-branch` at the head read,
-GitHub making the merge commit, logged `asked`. A later sync keeps it cleared at any head it moves to
+running at its head would), and its repo's update queue (below) waits on no other PR: a draft is
+marked ready first, so that the CI the merge starts is not a draft's, then `gh api -X PUT
+repos/<repo>/pulls/<n>/update-branch` at the head read, GitHub making the merge commit, logged
+`asked`. A later sync keeps it cleared at any head it moves to
 that carries the change cleared: its diff against its base (GitHub's compare) changes the same files
 to the same contents as at the head cleared, each in the same mode, and its base changed none of
 those files since; what cannot be read whole, a compare of 300 files (GitHub's most) or a tree GitHub
 cuts short, counts as a change. CI then runs at that head, and the PR merges once nothing holds it,
 its base merged in again whenever it falls behind first. A head carrying any other change takes
 `diplomat:cleared` off, for a review of it.
+
+Each repo's **update queue** has its base merged into one cleared PR at a time, so that each merge
+does not start every other cleared PR's CI over. Its cleared PRs line up by when a sync first found
+each cleared, then by number, and the first behind its base that nothing else would hold goes: the
+PR in flight, kept in `state.json`. The others behind their base wait, held `is behind its base
+branch; waits for #140 to merge first`, while it is open and cleared and what holds it is a step of
+its merge: being behind (its base is merged in again), CI running, not reported yet or read for an
+older commit, mergeability not computed yet, its head moved since the sync read it, or what a read
+could not tell (its compare, its base's rules or required checks, the PR itself, its repo read in
+part). Once it is merged or closed the next goes, in the same sync; anything else (CI failed, a
+conflict, a person's review or comment, a stop label, off the fast track, a head carrying another
+change) passes it over, logged `held`, and the next goes in that sync too. So do 3 hours
+(`pipeline.json` `updateWaitSecs`) since its base was last merged into it, unless it is behind again
+at the head that made. One passed over lines up again as if cleared then. A cleared PR up to date
+with nothing holding it merges whatever the queue: it starts no CI.
 
 A hold shows on the card and is logged each time it changes. A merge `gh` refuses (no admin rights, a
 head that moved) is a notice, and the next sync tries again. The PR is read again after every merge,
@@ -451,7 +469,7 @@ it takes and every `claude` call.
 - **Fast-track limits** - a complexity and a risk slider per GitHub root:
   [the fast-track limit](#the-fast-track-limit). Moving one syncs at once.
 - **Merge cleared PRs** - [the merge](#the-merge), with your admin rights, and, with **Fast-track my
-  PRs** on, its base merged into a cleared PR behind it.
+  PRs** on, its base merged into a cleared PR behind it, one PR per repo at a time.
 - **Split big issues** - [fracturing](#fracturing): one issue and one `claude -p` call a sync.
 - **Linear teams** - `ENG=owner/repo, OPS=owner/other`, commas, semicolons or new lines between
   them: each Linear team key (ASCII letters and digits, read in capitals as Linear spells it) and the
@@ -518,7 +536,8 @@ trackers' labels, this is what a sync needs:
   try again; the issues that would not split and why, and those being split with the parts the
   model answered and those filed so far; and the issues Diplomat filed as parts, with the ban each
   carries; the ratings asked for and not yet applied, and the items whose rating was cancelled in
-  the queue. An item missing from a read keeps these until it is read merged or closed, or goes 90 days unseen. Also each
+  the queue; each repo's [update queue](#the-merge): when each cleared PR lined up, and the PR in
+  flight, with the head its base was merged into it at and when. An item missing from a read keeps these until it is read merged or closed, or goes 90 days unseen. Also each
   merge asked of `gh` whose end no read after it saw, until one does or for 90 days, and what was last
   logged, so the log does not repeat itself. A `state.json` or `ratings.json` that is there but
   cannot be read leaves every sync reading and showing only, with a notice.

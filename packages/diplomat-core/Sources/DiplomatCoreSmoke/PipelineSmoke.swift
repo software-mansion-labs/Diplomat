@@ -202,6 +202,8 @@ private final class Trackers {
     /// trees short.
     var updateLags = false
     var treeCut = false
+    /// A merge moves its base: each other open PR into it falls one more commit behind.
+    var baseMoves = false
     /// A PR's diff at any head it had, by number, where it is not a one-line fix; at one head,
     /// by its sha.
     var diffs: [Int: String] = [:]
@@ -440,6 +442,9 @@ private final class Trackers {
             if mergeIgnored { return ok() }
             prs[i].state = "MERGED"
             prs[i].mergedBy = opLogin
+            for k in prs.indices where baseMoves && k != i && prs[k].state == "OPEN" && prs[k].base == prs[i].base {
+                prs[k].behind = prs[k].behind.map { $0 + 1 }
+            }
             for c in prs[i].closes where !closesLater {
                 guard let k = issues.firstIndex(where: { $0.number == c }) else { continue }
                 others[c] = (issues[k].title, "CLOSED", "acme/app")
@@ -2588,6 +2593,165 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     try pipelineTakeover(base: base, root: root, team: team, t0: t0)
     try pipelineLimits(base: base, root: root, team: team, t0: t0)
     try pipelineBaseSync(base: base, root: root, t0: t0)
+    try pipelineUpdateQueue(base: base, root: root, t0: t0)
+}
+
+/// A repo's update queue: of its cleared PRs behind their base, one at a time has the base
+/// merged into it, the others waiting until it merges or is passed over.
+private func pipelineUpdateQueue(base: URL, root: PipelineSettings.Root, t0: Date) throws {
+    section("pipeline update queue")
+    func dir(_ name: String) -> URL { base.appendingPathComponent("update-queue-" + name) }
+    func later(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60) }
+    func details(_ s: Synced) -> [String] { s.events.map { "\(prURL(13) == $0.item ? "#13" : "#14") \($0.kind.rawValue): \($0.detail)" } }
+    func rerate(_ n: Int, _ head: String) -> PipelineEvent {
+        PipelineEvent(at: later(-60), item: prURL(n), kind: .rerated, detail: "low risk, low complexity", head: head, rating: low)
+    }
+    let both = PipelineSettings(roots: [root], fastTrack: true, merge: true)
+    let (c3, d4) = (sha("c3"), sha("d4"))
+    let asked = "is behind its base branch; GitHub was asked to merge main into it"
+    func waits(_ n: Int) -> String { "cleared/fast (is behind its base branch; waits for #\(n) to merge first)" }
+    /// #13 cleared at c3 and #14 at d4, each 2 behind main, which each merge moves.
+    func two(_ name: String, _ change: (Trackers) -> Void = { _ in }) throws -> Trackers {
+        let t = only([13, 14, 24, 27])
+        t.prs[1].labels.append("diplomat:cleared")
+        t.prs[1].ciState = "SUCCESS"
+        for k in t.prs.indices { t.prs[k].behind = 2 }
+        t.baseMoves = true
+        change(t)
+        try seed(dir(name), rerate(13, c3), rerate(14, d4))
+        return t
+    }
+
+    // One update at a time: #14, a draft, waits, and is not marked ready, while #13's CI runs
+    // where main was merged in, from one sync to the next; then #13 merges, and #14 goes.
+    let one = try two("one") { $0.prs[1].draft = true }
+    let o1 = sync(one, both, dir("one"), t0)
+    check(o1.writes == ["update #13 \(c3)"] && stageOf(o1.result, prURL(13)) == "cleared/fast (\(asked))"
+          && stageOf(o1.result, prURL(14)) == waits(13)
+          && details(o1).contains("#14 held: is behind its base branch; waits for #13 to merge first"),
+          "two behind: \(o1.writes) \(stageOf(o1.result, prURL(13))) \(stageOf(o1.result, prURL(14))) \(details(o1))")
+    let o2 = sync(one, both, dir("one"), later(5))
+    check(o2.writes.isEmpty && stageOf(o2.result, prURL(13)) == "cleared/fast (CI still running)"
+          && stageOf(o2.result, prURL(14)) == waits(13),
+          "#13's CI running: \(o2.writes) \(stageOf(o2.result, prURL(13))) \(stageOf(o2.result, prURL(14)))")
+    one.prs[0].ciState = "SUCCESS"
+    let o3 = sync(one, both, dir("one"), later(10))
+    check(o3.writes == ["merge #13 --squash \(sha("51"))", "ready #14", "update #14 \(d4)"]
+          && stageOf(o3.result, prURL(14)) == "cleared/fast (\(asked))",
+          "#13 merged: \(o3.writes) \(stageOf(o3.result, prURL(14)))")
+
+    // #13 keeps the queue through what GitHub is still computing and what a read could not
+    // tell, and once that clears, CI still running.
+    let kept: [(String, (Trackers) -> Void, (Trackers) -> Void)] = [
+        ("mergeability", { $0.prs[0].mergeable = "UNKNOWN" }, { $0.prs[0].mergeable = "MERGEABLE" }),
+        ("ci-stale", { $0.prs[0].ciOid = c3 }, { $0.prs[0].ciOid = nil }),
+        ("ci-missing", { $0.prs[0].ciState = nil }, { $0.prs[0].ciState = "PENDING" }),
+        ("uncompared", { ($0.prs[0].behind, $0.prs[0].ciState) = (nil, "SUCCESS") },
+         { ($0.prs[0].behind, $0.prs[0].ciState) = (0, "PENDING") }),
+        ("required-unread", { t in (t.requiredByRuleset, t.rulesetUnread, t.prs[0].ciState) = (["build"], true, "SUCCESS") },
+         { t in (t.requiredByRuleset, t.rulesetUnread, t.prs[0].ciState) = ([], false, "PENDING") }),
+        ("rules-unread", { t in (t.rulesPast, t.prs[0].ciState) = (true, "SUCCESS") },
+         { t in (t.rulesPast, t.prs[0].ciState) = (false, "PENDING") }),
+        ("moved", { t in t.prs[0].ciState = "SUCCESS"; t.onReread = { if $0 == 13 { t.prs[0].head = sha("f1") } } },
+         { t in (t.onReread, t.prs[0].head, t.prs[0].ciState) = (nil, sha("51"), "PENDING") }),
+        ("partial", { $0.ghPartial = true }, { $0.ghPartial = false }),
+    ]
+    for (name, change, undo) in kept {
+        let t = try two("kept-" + name)
+        _ = sync(t, both, dir("kept-" + name), t0)
+        change(t)
+        let s2 = sync(t, both, dir("kept-" + name), later(5))
+        undo(t)
+        let s3 = sync(t, both, dir("kept-" + name), later(10))
+        check(s2.writes.isEmpty && s3.writes.isEmpty && stageOf(s3.result, prURL(14)) == waits(13)
+              && !details(s2).contains { $0.contains("passed over") },
+              "kept through \(name): \(s2.writes) \(s3.writes) \(stageOf(s2.result, prURL(13))) \(stageOf(s3.result, prURL(14)))")
+    }
+
+    // A hold that is no step of #13's merge passes it over at once, in the sync that sees it.
+    let passed: [(String, (Trackers) -> Void, [String], String)] = [
+        ("ci-failed", { $0.prs[0].ciState = "FAILURE" }, [], "CI failure"),
+        ("comment", { $0.prs[0].comments = [("alice", false, "Why this way?")] }, [], "@alice has commented or reviewed"),
+        ("stop-label", { $0.prs[0].labels.append("WIP") }, [], "carries the label WIP"),
+        ("pushed", { $0.prs[0].head = sha("e9") }, ["-diplomat:cleared #13"], "it is no longer cleared at its head"),
+        // On a base that reads BEHIND, what holds it besides being behind.
+        ("behind-failed", { t in t.prs[0].ciState = "FAILURE"; (t.prs[0].mergeState, t.prs[0].behind) = ("BEHIND", 1) },
+         [], "is behind its base branch; CI failure"),
+    ]
+    for (name, change, first, why) in passed {
+        let t = try two(name)
+        _ = sync(t, both, dir(name), t0)
+        change(t)
+        let s = sync(t, both, dir(name), later(5))
+        check(s.writes == first + ["update #14 \(d4)"] && stageOf(s.result, prURL(14)) == "cleared/fast (\(asked))"
+              && details(s).contains("#13 held: passed over in the update queue: \(why)"),
+              "\(name): \(s.writes) \(stageOf(s.result, prURL(14))) \(details(s))")
+    }
+
+    // #13's CI hanging: passed over once updateWaitSecs pass since main was merged into it.
+    let hung = try two("hung")
+    _ = sync(hung, both, dir("hung"), t0)
+    let h2 = sync(hung, both, dir("hung"), later(179))
+    let h3 = sync(hung, both, dir("hung"), later(180))
+    check(h2.writes.isEmpty && h3.writes == ["update #14 \(d4)"]
+          && details(h3).contains("#13 held: passed over in the update queue: it did not merge within 180 minutes "
+                                  + "of its base being merged into it"),
+          "CI hanging: \(h2.writes) \(h3.writes) \(details(h3))")
+
+    // Past it, but behind again at the head main was merged in at, its CI passed there: main
+    // merged in again, still in flight.
+    let busy = try two("busy")
+    _ = sync(busy, both, dir("busy"), t0)
+    (busy.prs[0].ciState, busy.prs[0].behind) = ("SUCCESS", 1)
+    let b2 = sync(busy, both, dir("busy"), later(180))
+    check(b2.writes == ["update #13 \(sha("51"))"] && stageOf(b2.result, prURL(14)) == waits(13),
+          "behind again past the wait: \(b2.writes) \(stageOf(b2.result, prURL(14)))")
+
+    // #13 missing from a read: waited on until the wait is over.
+    let unread = try two("unread")
+    _ = sync(unread, both, dir("unread"), t0)
+    unread.prs.removeAll { $0.number == 13 }
+    let u2 = sync(unread, both, dir("unread"), later(5))
+    let u3 = sync(unread, both, dir("unread"), later(180))
+    check(u2.writes.isEmpty && u3.writes == ["update #14 \(d4)"] && stageOf(u2.result, prURL(14))
+          == "cleared/fast (is behind its base branch; waits for \(prURL(13)) to merge first)",
+          "in flight, unread: \(u2.writes) \(stageOf(u2.result, prURL(14))) \(u3.writes)")
+
+    // GitHub taking every update and making none: #13 asked again while it waits, then passed
+    // over, and back in line behind #14.
+    let lags = try two("lags") { $0.updateLags = true }
+    _ = sync(lags, both, dir("lags"), t0)
+    let l2 = sync(lags, both, dir("lags"), later(5))
+    let l3 = sync(lags, both, dir("lags"), later(180))
+    check(l2.writes == ["update #13 \(c3)"] && l3.writes == ["update #14 \(d4)"] && stageOf(l3.result, prURL(13)) == waits(14),
+          "updates never made: \(l2.writes) \(l3.writes) \(stageOf(l3.result, prURL(13)))")
+
+    // Up to date and green, #14 merges while #13 is in flight; #13, behind again once its CI
+    // passed, has main merged in again.
+    let green = try two("green") { ($0.prs[1].behind, $0.prs[1].ciState) = (0, "PENDING") }
+    let g1 = sync(green, both, dir("green"), t0)
+    green.prs[1].ciState = "SUCCESS"
+    let g2 = sync(green, both, dir("green"), later(5))
+    green.prs[0].ciState = "SUCCESS"
+    let g3 = sync(green, both, dir("green"), later(10))
+    check(g1.writes == ["update #13 \(c3)"] && g2.writes == ["merge #14 --squash \(d4)"]
+          && g3.writes == ["update #13 \(sha("51"))"],
+          "green beside one in flight: \(g1.writes) \(g2.writes) \(g3.writes)")
+
+    // In line by when each was cleared, kept from one sync to the next: #14 before #13.
+    let order = try two("order") { t in
+        t.prs[0].labels.removeAll { $0 == "diplomat:cleared" }
+        (t.prs[1].behind, t.prs[1].ciState) = (0, "PENDING")
+    }
+    try seed(dir("order"), rerate(14, d4))
+    let r1 = sync(order, both, dir("order"), t0)
+    let log = dir("order").appendingPathComponent("log.jsonl")
+    try (Data(contentsOf: log) + CommsLog.encoder.encode(rerate(13, c3)) + Data("\n".utf8)).write(to: log)
+    (order.prs[1].behind, order.prs[1].ciState) = (2, "SUCCESS")
+    let r2 = sync(order, both, dir("order"), later(5))
+    check(r1.writes.isEmpty && stageOf(r1.result, prURL(13)) == "clean/fast"
+          && r2.writes == ["+diplomat:cleared #13", "update #14 \(d4)"] && stageOf(r2.result, prURL(13)) == waits(14),
+          "cleared first, merged first: \(r1.writes) \(stageOf(r1.result, prURL(13))) \(r2.writes) \(stageOf(r2.result, prURL(13)))")
 }
 
 /// A cleared PR behind its base has the base merged into it, stays cleared at the head that
@@ -2612,8 +2776,9 @@ private func pipelineBaseSync(base: URL, root: PipelineSettings.Root, t0: Date) 
     let asked = "cleared/fast (is behind its base branch; GitHub was asked to merge main into it)"
 
     let (t, s1) = try behind("draft")
-    check(s1.writes == ["update #13 \(sha("c3"))"] && s1.claude.isEmpty && s1.result.effects.isEmpty
+    check(s1.writes == ["ready #13", "update #13 \(sha("c3"))"] && s1.claude.isEmpty && s1.result.effects.isEmpty
           && stageOf(s1.result, prURL(13)) == asked
+          && details(s1).contains("held: marked ready for review, before its base is merged into it")
           && details(s1).contains("asked: asked GitHub to merge main into it at \(c3)"),
           "behind: \(s1.writes) \(stageOf(s1.result, prURL(13))) \(details(s1))")
     let s2 = sync(t, both, dir("draft"), later(5))
@@ -2624,9 +2789,8 @@ private func pipelineBaseSync(base: URL, root: PipelineSettings.Root, t0: Date) 
           "main merged in: \(s2.writes) \(s2.result.effects) \(stageOf(s2.result, prURL(13))) \(details(s2))")
     t.prs[0].ciState = "SUCCESS"
     let s3 = sync(t, both, dir("draft"), later(10))
-    let s4 = sync(t, both, dir("draft"), later(15))
-    check(s3.writes == ["ready #13"] && s4.writes == ["merge #13 --squash \(sha("51"))"] && s4.claude.isEmpty,
-          "CI passed where main was merged in: \(s3.writes) \(s4.writes)")
+    check(s3.writes == ["merge #13 --squash \(sha("51"))"] && s3.claude.isEmpty,
+          "CI passed where main was merged in, the draft marked ready before: \(s3.writes)")
     let compares = t.ghCalls.filter { $0.count == 2 && $0[1].contains("/compare/") }
     check(compares == [["api", "repos/acme/app/compare/main...\(sha("51"))?per_page=1"],
                        ["api", "repos/acme/app/compare/main...\(sha("c3"))?per_page=1"],
@@ -2654,7 +2818,8 @@ private func pipelineBaseSync(base: URL, root: PipelineSettings.Root, t0: Date) 
     // GitHub taking the update but not making it by the next sync: asked again, logged once.
     let (lagging, g1) = try behind("lagging") { $0.updateLags = true }
     let g2 = sync(lagging, both, dir("lagging"), later(5))
-    check(g1.writes == ["update #13 \(sha("c3"))"] && g2.writes == g1.writes && stageOf(g2.result, prURL(13)) == asked
+    check(g1.writes == ["ready #13", "update #13 \(sha("c3"))"] && g2.writes == ["update #13 \(sha("c3"))"]
+          && stageOf(g2.result, prURL(13)) == asked
           && !details(g2).contains { $0.hasPrefix("asked:") }, "lagging: \(g2.writes) \(details(g2))")
 
     // Nothing merged in while something else would hold it up to date: CI still running at the
@@ -2695,8 +2860,9 @@ private func pipelineBaseSync(base: URL, root: PipelineSettings.Root, t0: Date) 
           "Fast track off, a push compared: \(Array(pushedOff.ghCalls[calls...]))")
     let (_, off) = try behind("merge-off", PipelineSettings(roots: [root], fastTrack: true))
     check(off.writes.isEmpty, "Merge off: \(off.writes)")
+    // The draft is marked ready first, so that the CI its update starts is not a draft's.
     let (refused, r1) = try behind("refused") { $0.updateRefused = "Validation Failed (HTTP 422)" }
-    check(r1.writes.isEmpty && refused.prs[0].head == sha("c3")
+    check(r1.writes == ["ready #13"] && refused.prs[0].head == sha("c3")
           && r1.result.notices.contains("#13 was not brought up to date with main: gh: Validation Failed (HTTP 422)")
           && stageOf(r1.result, prURL(13)) == "cleared/fast (is behind its base branch)",
           "refused: \(r1.writes) \(r1.result.notices) \(stageOf(r1.result, prURL(13)))")
@@ -2719,6 +2885,7 @@ private func pipelineBaseSync(base: URL, root: PipelineSettings.Root, t0: Date) 
     let u2 = sync(unmarked, both, dir("unmarked"), later(5))
     check(u2.writes == ["-diplomat:cleared #13"] && u2.result.effects == [reviewFX(13, sha("51"))]
           && details(u2) == ["labelled: -diplomat:cleared: no clean marker names its head \(m1)",
+                             "held: passed over in the update queue: it is no longer cleared at its head",
                              "asked: asked for a fast-track review at \(m1)"],
           "its marker gone: \(u2.writes) \(details(u2))")
 
