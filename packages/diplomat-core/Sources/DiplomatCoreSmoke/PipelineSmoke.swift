@@ -6357,8 +6357,10 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
           && stageOf(l1.result, linearURL("ENG-1")) == "candidate/fast"
           && l1.result.effects.map(\.key) == ["pipeline-fix:" + linearURL("ENG-1")] && ticket.linearOps.contains("Recheck"),
           "ENG-1: \(stageOf(l0.result, linearURL("ENG-1"))), then \(stageOf(l1.result, linearURL("ENG-1"))) \(l1.result.effects)")
-    // …kept by a sync not handed its team, which drops it once the team is read whole without it.
+    // …kept by a sync not handed its team, or handed it with its root off, which drops it once
+    // the team is read whole without it.
     _ = sync(ticket, PipelineSettings(roots: [root], fix: true), dir("linear"), later(10))
+    _ = sync(ticket, PipelineSettings(roots: [], linearTeams: [team], offRoots: ["acme/app"], fix: true), dir("linear"), later(12))
     let untracked = try kept(dir("linear"))
     _ = sync(only([]), linearFix, dir("linear"), later(15))
     let readWhole = try kept(dir("linear"))
