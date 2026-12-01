@@ -2005,23 +2005,22 @@ check(AgentTaskQueue.reorder(["a", "b"], moving: "z", onto: "a") == ["a", "b"]
 // PARITY: diplomat-platform/linux/tests/test_autofix.py asserts the same arrangements —
 // the band is the one rule that outranks the operator's, so the two front-ends must
 // not disagree about where a conflict fix waits.
-check(AgentTaskQueue.band("conflicts:1") == 5 && AgentTaskQueue.band("investigate:9") == 4
+check(AgentTaskQueue.band("investigate:9") == 5 && AgentTaskQueue.band("issues:3") == 4
+      && AgentTaskQueue.band("conflicts:1") == 3
       && AgentTaskQueue.band("review:2") == 1 && AgentTaskQueue.band("rate:7") == 2
-      && AgentTaskQueue.band("issues:3") == 3
       && AgentTaskQueue.band("review-req:4") == 0 && AgentTaskQueue.band("a") == 0,
-      "a conflict fix bands last, behind an investigation, which waits behind a requested "
-      + "issue fix, which waits behind a rating, which waits behind a requested review, all "
-      + "behind the monitors' own finds; everything else — including a verbless key — first")
-check(AgentTaskQueue.order(offered: ["conflicts:1", "investigate:6", "review:2", "review-req:3",
-                                     "review-reply:4", "issues:5"], saved: [])
-      == ["review-req:3", "review-reply:4", "review:2", "issues:5", "investigate:6", "conflicts:1"],
-      "what GitHub is owed runs before the sweeps the operator asked for, which run "
-      + "before an investigation, which runs before the conflict fix another agent may "
-      + "make unnecessary")
+      "an investigation bands last, behind a requested issue fix, which waits behind a "
+      + "conflict fix, which waits behind a rating, which waits behind a requested review, "
+      + "all behind the monitors' own finds; everything else — including a verbless key — first")
+check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1", "review:2",
+                                     "review-req:3", "review-reply:4"], saved: [])
+      == ["review-req:3", "review-reply:4", "review:2", "conflicts:1", "issues:5", "investigate:6"],
+      "what GitHub is owed runs before the reviews the operator asked for, which run before "
+      + "a conflict fix, which runs before an issue fix and an investigation")
 check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1"],
-                           saved: ["conflicts:1", "investigate:6", "issues:5"])
-      == ["issues:5", "investigate:6", "conflicts:1"],
-      "an investigation's band holds against the operator's arrangement either way")
+                           saved: ["investigate:6", "issues:5", "conflicts:1"])
+      == ["conflicts:1", "issues:5", "investigate:6"],
+      "the bands hold against the operator's arrangement")
 check(AgentTaskQueue.reorder(["issues:5", "investigate:6"], moving: "investigate:6",
                              onto: "issues:5") == ["issues:5", "investigate:6"],
       "an investigation cannot be dragged out of its band")
@@ -2049,7 +2048,7 @@ check(AgentTaskQueue.order(offered: ["conflicts:1", "review-req:2"], saved: [])
 check(AgentTaskQueue.order(offered: ["conflicts:1", "review-req:2"],
                            saved: ["conflicts:1", "review-req:2"])
       == ["review-req:2", "conflicts:1"],
-      "the band outranks the arrangement — 'last' is not a default a drag can undo")
+      "the band outranks the arrangement — 'behind' is not a default a drag can undo")
 check(AgentTaskQueue.order(offered: ["conflicts:1", "conflicts:2", "review-req:3", "review-req:4"],
                            saved: ["review-req:4", "conflicts:2"])
       == ["review-req:4", "review-req:3", "conflicts:2", "conflicts:1"],

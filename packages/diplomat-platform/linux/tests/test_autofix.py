@@ -2176,8 +2176,8 @@ def test_queue_order_keeps_the_arrangement_and_drops_dead_work():
     assert order(["a", "a", "b"], ["b", "b"]) == ["b", "a"]  # one task, however offered
 
 
-def test_a_conflict_fix_sorts_last_whatever_the_arrangement_says():
-    """The band outranks the arrangement — "always last" is not a default the operator
+def test_a_conflict_fix_sorts_behind_a_monitor_find_whatever_the_arrangement_says():
+    """The band outranks the arrangement — "behind" is not a default the operator
     can drag away from, because the next poll would re-band it and take it back."""
     order = autofix.queue_order
     assert order(["conflicts:o/r#1", "review-req:o/r#2"], []) == ["review-req:o/r#2", "conflicts:o/r#1"]
@@ -2193,10 +2193,10 @@ def test_a_conflict_fix_sorts_last_whatever_the_arrangement_says():
     assert autofix.queue_band("a") == 0
 
 
-def test_requested_work_waits_behind_the_monitors_and_ahead_of_a_conflict_fix():
-    """Four bands, in the order the operator would have chosen by hand: what GitHub is
-    already owed, then the review they asked for, then the issue fix they asked for,
-    then the conflict fix another agent's run may make unnecessary. Sweeping fifty
+def test_a_conflict_fix_waits_behind_requested_reviews_and_ahead_of_requested_fixes():
+    """Bands in the order the operator would have chosen by hand: what GitHub is already
+    owed, then the review they asked for, then the conflict fix holding up a PR already
+    written, then the issue fix they asked for, then an investigation. Sweeping fifty
     drafts otherwise buries every review request behind them for a day.
 
     A requested review outranks a requested issue fix: someone else's PR is waiting on
@@ -2206,18 +2206,18 @@ def test_requested_work_waits_behind_the_monitors_and_ahead_of_a_conflict_fix():
     offered = ["conflicts:o/r#1", "investigate:6", "review:o/r#2", "review-req:o/r#3", "review-reply:o/r#4",
                "issues:o/r#5"]
     assert order(offered, []) == ["review-req:o/r#3", "review-reply:o/r#4",
-                                  "review:o/r#2", "issues:o/r#5", "investigate:6", "conflicts:o/r#1"]
-    # The arrangement cannot lift one out of its band: a saved list that drags the issue
-    # fix ahead still drains the review before it, and one that drags the conflict fix
-    # ahead of the investigation still runs it last.
-    assert order(offered, ["issues:o/r#5", "conflicts:o/r#1", "investigate:6", "review-req:o/r#3"]) == [
-        "review-req:o/r#3", "review-reply:o/r#4", "review:o/r#2", "issues:o/r#5", "investigate:6",
-        "conflicts:o/r#1"
+                                  "review:o/r#2", "conflicts:o/r#1", "issues:o/r#5", "investigate:6"]
+    # The arrangement cannot lift one out of its band: a saved list that drags the
+    # investigation and the issue fix ahead still drains the review and the conflict fix
+    # before them.
+    assert order(offered, ["investigate:6", "issues:o/r#5", "conflicts:o/r#1", "review-req:o/r#3"]) == [
+        "review-req:o/r#3", "review-reply:o/r#4", "review:o/r#2", "conflicts:o/r#1", "issues:o/r#5",
+        "investigate:6"
     ]
-    # A rating waits between the requested review and the requested issue fix.
+    # A rating waits between the requested review and the conflict fix.
     assert (autofix.queue_band("review:o/r#2"), autofix.queue_band("rate:o/r#7"),
-            autofix.queue_band("issues:o/r#5"), autofix.queue_band("investigate:6"),
-            autofix.queue_band("conflicts:o/r#1")) == (1, 2, 3, 4, 5)
+            autofix.queue_band("conflicts:o/r#1"), autofix.queue_band("issues:o/r#5"),
+            autofix.queue_band("investigate:6")) == (1, 2, 3, 4, 5)
     # An investigation is its own band, so a drag into the issue band is refused.
     assert (autofix.queue_reorder(["issues:o/r#5", "investigate:6"], "investigate:6", "issues:o/r#5")
             == ["issues:o/r#5", "investigate:6"])
@@ -2382,7 +2382,7 @@ def test_a_conflict_fix_queues_behind_every_review_however_it_was_found(store, m
     """The order the monitors run in is not a priority: the conflict reconciler is
     part of the my-PRs poll, which finishes before the review-request fetch begins, so
     a conflict found this cycle would otherwise sit above every review of it. It is
-    the one task another agent's run routinely makes unnecessary, so it goes last."""
+    the one task another agent's run routinely makes unnecessary, so it goes behind them."""
     _spawn_recorder(monkeypatch, finish=False)
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     fake_probes(monkeypatch, live_prs={90, 91})  # cap full
@@ -2406,11 +2406,11 @@ def test_a_conflict_fix_queues_behind_every_review_however_it_was_found(store, m
 
 
 def test_the_drain_drops_a_conflict_fix_the_work_ahead_of_it_already_did(store, monkeypatch):
-    """The whole reason conflict fixes go last: the agent in front of them is working
-    the same branch, and lands its own merge on the way. A queued task carries the
-    verdict of the poll that staged it, so by the time a bay frees the conflict it
-    names can be gone — and starting it then spends a bay opening a diff that has
-    nothing in it, on a branch a second agent is about to touch."""
+    """The whole reason conflict fixes wait behind the reviews: the agent in front of
+    them is working the same branch, and lands its own merge on the way. A queued task
+    carries the verdict of the poll that staged it, so by the time a bay frees the
+    conflict it names can be gone — and starting it then spends a bay opening a diff
+    that has nothing in it, on a branch a second agent is about to touch."""
     calls = _spawn_recorder(monkeypatch, finish=False)  # #7's agent holds the one bay
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     monkeypatch.setattr(
