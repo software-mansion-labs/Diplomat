@@ -22,8 +22,8 @@ from test_autofix import _spawn_recorder, fake_probes, store  # noqa: F401 — f
 
 from diplomat_app import bans, issues
 from diplomat_app.store import PIPELINE_ATTEMPTS, PIPELINE_COUNTER, Store, app_settings
-from diplomat_runtime import (activity, appconfig, autofix, localrepos, pipeline, promptcore,
-                              review)
+from diplomat_runtime import (activity, appconfig, autofix, diskfloor, localrepos, pipeline,
+                              promptcore, review)
 from diplomat_runtime.prref import LocalRepo, item_key_from_url
 
 pytest.importorskip("PySide6")
@@ -701,6 +701,18 @@ def test_pipeline_asks_wait_while_the_pipeline_is_off(pipe):
     pipe.pipeline_enabled = False
     assert pipe.is_paused("pipeline")
     assert [t.id for t in pipe.drainable_tasks] == ["review:o/r#13"]
+
+
+def test_a_refused_pipeline_ask_is_left_to_the_ask_list(pipe, monkeypatch):
+    """Which re-offers it every poll, so the refusal stages no copy of its own."""
+    _spawn_recorder(monkeypatch, finish=False)
+    _sync(pipe, _result(_review()))
+    _requeue(pipe)
+    (task,) = pipe.queued_tasks
+    monkeypatch.setattr(pipe, "_lowest_disk", lambda: diskfloor.Reading("/x", 1, 2))
+    pipe._staged_queue = []
+    assert pipe._run_queued_task(task, forced=False) == autofix.VERDICT_LOW_DISK
+    assert (task.id, pipe._staged_queue) == ("review:o/r#7", [])
 
 
 def test_switched_back_on_no_ask_starts_until_a_sync_begun_since_is_applied(pipe,
