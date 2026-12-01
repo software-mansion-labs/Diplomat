@@ -77,9 +77,7 @@ struct PipelineView: View {
             } else {
                 Text(PipelineView.emptyText(enabled: store.pipelineEnabled, synced: result != nil,
                                             repo: PRRef.rootLabel(picked, roots: store.roots),
-                                            gitLab: picked.isGitLab,
-                                            unread: result?.unread.contains { $0.lowercased() == picked.key } == true,
-                                            reads: reads))
+                                            unread: result?.unread.contains { $0.lowercased() == picked.key } == true))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .cardChrome(padding: 6)
@@ -114,11 +112,10 @@ struct PipelineView: View {
 
     static let scrollMargin: CGFloat = 20
 
-    /// `repo`: the picked root's label; `unread`: the last sync read it in part; `reads`: a
-    /// GitHub root or a Linear team is set; `notMine`: it has cards, but Only mine hides them
-    /// all. Twin of `pipelineview.empty_text`.
-    static func emptyText(enabled: Bool, synced: Bool, repo: String, gitLab: Bool = false,
-                          unread: Bool = false, reads: Bool = true, notMine: Bool = false) -> String {
+    /// `repo`: the picked root's label; `unread`: the last sync read it in part; `notMine`: it
+    /// has cards, but Only mine hides them all. Twin of `pipelineview.empty_text`.
+    static func emptyText(enabled: Bool, synced: Bool, repo: String, unread: Bool = false,
+                          notMine: Bool = false) -> String {
         if notMine {
             return "Nothing in \(repo) is yours: no issue or PR you opened or are assigned. "
                 + "Turn Only mine off to see everyone's."
@@ -128,11 +125,9 @@ struct PipelineView: View {
                 + "sends the ones within their repo's limit down the fast track and shows them here."
         }
         guard synced else {
-            return "Nothing read yet: the first sync lists every open issue and PR of the GitHub roots "
+            return "Nothing read yet: the first sync lists every open issue and PR of the repo roots "
                 + "and the tracked Linear teams here."
         }
-        if !reads { return "GitLab roots are not read, and no GitHub root or Linear team is set." }
-        if gitLab { return "\(repo) is a GitLab root, and GitLab roots are not read." }
         if unread {
             return "The last sync did not read all of \(repo), and found no open issue or PR in what it did."
         }
@@ -176,10 +171,6 @@ struct PipelineView: View {
         return out
     }
 
-    private var reads: Bool {
-        store.roots.contains { !$0.isGitLab } || !Store.pipelineTeams(store.pipelineLinearTeamsRaw).isEmpty
-    }
-
     // MARK: - Header and status
 
     private func header(_ result: PipelineTickResult?) -> some View {
@@ -210,18 +201,18 @@ struct PipelineView: View {
             : (result?.notices.isEmpty == false ? .orange : .green)
         return HStack(spacing: 6) {
             Circle().fill(tint).frame(width: 7, height: 7)
-            Text(statusText(result)).font(.system(size: 11)).foregroundStyle(.secondary)
+            Text(PipelineView.statusText(result, store: store)).font(.system(size: 11)).foregroundStyle(.secondary)
             if store.pipelineSyncing { ProgressView().controlSize(.mini) }
             Spacer()
         }
     }
 
-    private func statusText(_ result: PipelineTickResult?) -> String {
+    static func statusText(_ result: PipelineTickResult?, store: Store) -> String {
         let last = result.map { "last sync \(PipelineTint.syncTime($0.at))" } ?? "not synced yet"
         guard store.pipelineEnabled else { return "Off: switch the pipeline on in Settings · \(last)" }
-        let roots = store.roots.filter { !$0.isGitLab }.count
+        let roots = store.roots.count
         let teams = Store.pipelineTeams(store.pipelineLinearTeamsRaw).map(\.key)
-        var read = "Open issues and PRs of \(roots) GitHub root\(roots == 1 ? "" : "s")"
+        var read = "Open issues and PRs of \(roots) repo root\(roots == 1 ? "" : "s")"
         if !teams.isEmpty { read += " and Linear \(teams.joined(separator: ", "))" }
         let off = [(store.pipelineRate, "rating"), (store.pipelineFix, "fixes"),
                    (store.pipelineFastTrack, "fast track"), (store.pipelineMerge, "merges"),
@@ -1230,7 +1221,12 @@ enum PipelineTint {
     }
 
     static func hover(_ item: PipelineItem) -> String {
-        let source = item.source == .linear ? "Linear issue" : (item.kind == .pr ? "GitHub PR" : "GitHub issue")
+        let source: String
+        switch item.source {
+        case .linear: source = "Linear issue"
+        case .gitlab: source = item.kind == .pr ? "GitLab MR" : "GitLab issue"
+        case .github: source = item.kind == .pr ? "GitHub PR" : "GitHub issue"
+        }
         return ([item.title, "\(source) · \(item.stage.rawValue) · \(word(item.lane).lowercased()) lane",
                  item.hold.map(held), item.id] as [String?]).compactMap { $0 }.joined(separator: "\n")
     }

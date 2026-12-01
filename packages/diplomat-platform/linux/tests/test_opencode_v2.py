@@ -15,12 +15,15 @@ tmp dir so nothing here can reach the operator's own service.
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import json
 import os
 import shlex
+import signal
 import stat
 import threading
+import time
 import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1111,12 +1114,12 @@ def test_the_shell_is_asked_as_a_login_shell_running_an_interactive_one(monkeypa
     inside it (:func:`review.shell_command`)."""
     seen = {}
 
-    def run(argv, **kw):
+    def popen(argv, **kw):
         seen.update(argv=argv, stdin=kw.get("stdin"))
-        return types.SimpleNamespace(returncode=0, stdout="")
+        raise OSError("not run")
 
     monkeypatch.setenv("DIPLOMAT_SHELL", "/bin/zsh")
-    monkeypatch.setattr(usagescan.subprocess, "run", run)
+    monkeypatch.setattr(usagescan.subprocess, "Popen", popen)
     usagescan.opencode_binary()
     probe = "command -v opencode; printf '\\n@@XDG_STATE_HOME=%s\\n' \"$XDG_STATE_HOME\""
     assert seen == {"argv": ["/bin/zsh", "-l", "-c", "/bin/zsh -i -c " + shlex.quote(probe)],
@@ -1146,6 +1149,92 @@ def test_an_install_only_a_login_profile_names_is_found(tmp_path, monkeypatch,
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     monkeypatch.setenv("DIPLOMAT_SHELL", shell)
     assert usagescan.opencode_binary() == str(exe)
+
+
+SHELL_RCS = [("/bin/zsh", ".zshrc"), ("/bin/bash", ".bashrc")]
+
+
+def rc_only_install(tmp_path: Path, monkeypatch, shell: str, rc: str, rest: str) -> Path:
+    """An ``opencode`` that only ``shell``'s ``rc`` puts on PATH, the rc going on with
+    ``rest``."""
+    if not os.access(shell, os.X_OK):
+        pytest.skip(f"no {shell}")
+    exe = tmp_path / "rc-bin" / "opencode"
+    exe.parent.mkdir()
+    exe.write_text("#!/bin/sh\n" + V2, encoding="utf-8")
+    exe.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / rc).write_text(f"export PATH={shlex.quote(str(exe.parent))}:$PATH\n{rest}\n",
+                           encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("ZDOTDIR", str(home))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("DIPLOMAT_SHELL", shell)
+    return exe
+
+
+@pytest.fixture
+def rc_jobs(tmp_path):
+    """A file an rc appends its background jobs' pids to, killed afterwards."""
+    pids = tmp_path / "job.pids"
+    yield pids
+    for pid in pids.read_text().split() if pids.exists() else []:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(pid), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("shell, rc", SHELL_RCS)
+@pytest.mark.parametrize("job", ["sleep 60", "while sleep 0.01; do echo tick; done"])
+def test_a_job_the_rc_leaves_running_does_not_hide_the_binary(tmp_path, monkeypatch,
+                                                              rc_jobs, shell, rc, job):
+    """The job holds the shell's stdout open, and may go on writing to it, long past
+    the shell's answer and exit."""
+    exe = rc_only_install(tmp_path, monkeypatch, shell, rc,
+                          f"{job} & echo $! >> {shlex.quote(str(rc_jobs))}")
+    started = time.monotonic()
+    assert usagescan.opencode_binary() == str(exe)
+    assert time.monotonic() - started < usagescan._RESOLVE_TIMEOUT / 2
+
+
+@pytest.mark.parametrize("shell, rc", SHELL_RCS)
+@pytest.mark.parametrize("filter_", [
+    "sleep 0.5; exec cat",
+    "perl -e '$| = 1; while (read STDIN, $c, 1) { print $c; select undef, undef, undef, 0.002 }'",
+])
+def test_a_filter_the_rc_puts_on_stdout_does_not_hide_the_answer(tmp_path, monkeypatch,
+                                                                 shell, rc, filter_):
+    """``exec > >(tee log)`` passes the answer on after the shell has exited, and may
+    pass a line on in pieces."""
+    exe = rc_only_install(tmp_path, monkeypatch, shell, rc, f"exec > >({filter_})")
+    assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
+
+
+def test_a_shell_that_never_answers_is_given_up_on_at_the_timeout(tmp_path, monkeypatch,
+                                                                  rc_jobs):
+    """What it printed before it hung is not an answer."""
+    monkeypatch.setattr(usagescan, "_RESOLVE_TIMEOUT", 1.0)
+    monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(
+        tmp_path, f"echo /bin/ls\nsleep 60 & echo $! >> {shlex.quote(str(rc_jobs))}\nwait\n"))
+    started = time.monotonic()
+    assert usagescan._shell_probe() == (None, None)
+    assert time.monotonic() - started < 3
+
+
+def test_a_marker_the_rc_prints_does_not_end_the_answer(tmp_path, monkeypatch):
+    """The answer is in once the shell has exited, not at the first marker line."""
+    exe = fake_opencode(tmp_path, monkeypatch, V2)
+    monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(
+        tmp_path, "echo @@XDG_STATE_HOME=/rc\nsleep 0.2\n"))
+    assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
+
+
+def test_an_rc_that_writes_a_lot_to_stderr_still_answers(tmp_path, monkeypatch):
+    """stderr is not read, so it must not be a pipe the rc can fill."""
+    exe = fake_opencode(tmp_path, monkeypatch, V2)
+    monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(
+        tmp_path, "head -c 200000 /dev/zero | tr '\\0' x >&2\n"))
+    assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
 
 
 def test_the_service_is_found_under_the_state_home_the_shell_gives(tmp_path,

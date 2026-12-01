@@ -422,16 +422,20 @@ enum LowDiskTest {
         store.autoTaskLimit = 2
         store.autoBudgetGate = true
         store.agentModel = "model-a"
-        check("with room a setting lands", AppConfig.autoTaskLimit == 2 && !store.configSaveFailed)
+        store.agentHeadless = true
+        check("with room a setting lands", AppConfig.autoTaskLimit == 2 && AppConfig.agentHeadless
+                && !store.configSaveFailed)
         check("fill for the settings", filledFull())
         store.autoTaskLimit = 3
         store.autoBudgetGate = false
         store.agentModel = "model-b"
+        store.agentHeadless = false
         check("a setting the full volume refuses says so", store.configSaveFailed)
         check("…and reads back what the file holds",
               store.autoTaskLimit == 2 && AppConfig.autoTaskLimit == 2 && store.autoBudgetGate
-                && store.agentModel == "model-a",
-              "\(store.autoTaskLimit) \(store.autoBudgetGate) \(store.agentModel)")
+                && store.agentModel == "model-a" && store.agentHeadless,
+              "\(store.autoTaskLimit) \(store.autoBudgetGate) \(store.agentModel) "
+                + "\(store.agentHeadless)")
         store.terminalChoice = store.terminalChoice == SpawnTerminal.terminal.rawValue
             ? SpawnTerminal.ghostty.rawValue : SpawnTerminal.terminal.rawValue
         let published = { AppConfig.string(AppConfig.spawnTerminalKey) }
