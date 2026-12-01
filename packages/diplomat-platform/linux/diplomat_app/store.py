@@ -2930,8 +2930,8 @@ class Store(QObject):
         # would be the only record of it, and a poll that never happened would lose it.
         # (Every automatic job is both. A review the operator asked for is neither, and
         # is re-offered from the list that remembers the ask instead —
-        # :meth:`_offer_requested_work`. A wizard click is uncapped and never
-        # refused.)
+        # :meth:`_offer_requested_work`. A wizard click owns no monitor; when an
+        # unreadable ban list refuses one, its panel says so.)
         if job.item is None or job.counter is None:
             return
         entry = autofix.QueuedTask(

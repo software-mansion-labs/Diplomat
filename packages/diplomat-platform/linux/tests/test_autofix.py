@@ -1138,6 +1138,30 @@ def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, mon
     assert store.dispatch_agent(_job(number=10, author=""), autofix.SOURCE_AUTO) == "spawned"
 
 
+def test_a_wizard_click_an_unreadable_ban_list_refuses_reaches_the_staging_and_is_dropped(
+        store, monkeypatch):
+    """As ``_stage_queued`` and ``stageQueued`` say: the click owns no monitor."""
+    from diplomat_app import bans
+
+    reached = []
+    stage = store._stage_queued
+    monkeypatch.setattr(store, "_stage_queued",
+                        lambda job, attempt: (reached.append(job), stage(job, attempt)))
+    bans.banned_path().parent.mkdir(parents=True)
+    bans.banned_path().write_text("{")
+    click = _job(author="alice")
+    assert store.dispatch_agent(click, autofix.SOURCE_PANEL) == bans.VERDICT_UNREADABLE
+    assert (reached, store._staged_queue) == ([click], [])
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "Store.swift").read_text(encoding="utf-8")
+    for source, guard in ((inspect.getsource(type(store)._stage_queued), "if job.item"),
+                          (swift[swift.index("func stageQueued("):], "guard let item")):
+        prose = " ".join(re.findall(r"(?m)^\s*(?:#|//) ?(.*)$", source[:source.index(guard)]))
+        assert re.search(r"A wizard click[^.]*\.", prose)[0] == (
+            "A wizard click owns no monitor; when an unreadable ban list refuses one, its "
+            "panel says so."), guard
+
+
 def test_allowlist_holds_a_review_monitor_find_whoever_asks(store, monkeypatch):
     """A review-monitor find whose author left the allowlist is refused on both
     interfaces — the poll drops it before it is queued, so this is the row a queue

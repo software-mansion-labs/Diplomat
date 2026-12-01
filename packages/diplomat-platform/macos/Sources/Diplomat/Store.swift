@@ -3667,7 +3667,8 @@ final class Store: ObservableObject {
         // would be the only record of it, and a poll that never happened would lose it.
         // (Every automatic job is both. Work the operator asked for is neither, and
         // is re-offered from the list that remembers the ask instead —
-        // `offerRequestedWork`. A wizard click is uncapped and never refused.)
+        // `offerRequestedWork`. A wizard click owns no monitor; when an unreadable ban
+        // list refuses one, its panel says so.)
         guard let item = job.item, job.counter != nil else { return }
         let entry = QueuedAgentTask(
             id: AgentTaskQueue.key(auditAction: job.auditAction, item: item),

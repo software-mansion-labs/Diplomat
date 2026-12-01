@@ -112,8 +112,8 @@ same moment. The cap is the *machine's*, not a monitor's: it spans every monitor
 the work a sweep queues and the [Pipeline's ratings](pipeline.md#ratings), each a headless
 `claude -p` job holding a bay until it returns, and it counts
 agents that are really running (`ps`, so it survives an applet restart) rather than
-a tally that can drift. The agent a wizard press opens on the spot is outside it
-and is never refused; what a press leaves in the queue instead - the reviews of a
+a tally that can drift. The agent a wizard press opens on the spot is outside it;
+what a press leaves in the queue instead - the reviews of a
 whose-PRs sweep, the fixes of a Fix-issues one - is on the cap like every other
 queued task.
 
