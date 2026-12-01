@@ -327,9 +327,8 @@ def test_with_nothing_of_mine_only_mine_says_so_and_stays_in_reach(store, monkey
 
 def test_nothing_of_mine_is_said_before_what_the_sync_did_not_read():
     """Only where the root shows something: then Only mine is what hides it."""
-    assert pipelineview.empty_text("o/r", False, True, True, not_mine=True) == NOT_MINE("o/r")
-    assert pipelineview.empty_text("g/r", True, False, False, not_mine=True) == NOT_MINE("g/r")
-    assert pipelineview.empty_text("o/r", False, False, True) == (
+    assert pipelineview.empty_text("o/r", True, not_mine=True) == NOT_MINE("o/r")
+    assert pipelineview.empty_text("o/r", False) == (
         "The last sync found no open issue or PR in o/r.")
 
 
@@ -398,10 +397,14 @@ def test_a_pick_with_nothing_to_show_says_what_the_sync_did_with_it(two_roots):
     assert view.canvas.placeholder == ("The last sync did not read all of o/r, and found no "
                                        "open issue or PR in what it did.")
     store.select_repo(GITLAB.key)
-    assert view.canvas.placeholder == "g/third is a GitLab root, and GitLab roots are not read."
+    assert view.canvas.placeholder == "The last sync found no open issue or PR in g/third."
     # Only mine hides nothing of a root that shows nothing.
     store.pipeline_mine_only = True
-    assert view.canvas.placeholder == "g/third is a GitLab root, and GitLab roots are not read."
+    assert view.canvas.placeholder == "The last sync found no open issue or PR in g/third."
+    store.pipeline_result = {**store.pipeline_result, "unread": ["gitlab.com/g/third"]}
+    store.pipeline_changed.emit()
+    assert view.canvas.placeholder == ("The last sync did not read all of g/third, and found no "
+                                       "open issue or PR in what it did.")
 
 
 def test_a_gitlab_pick_with_nothing_of_mine_says_only_mine_hides_it(two_roots):
@@ -1180,8 +1183,7 @@ def test_a_sync_that_read_no_item_says_what_it_did_not_read(store, monkeypatch):
     monkeypatch.setattr(review, "repo_roots", lambda: [LocalRepo("g", "r", "/src/g",
                                                                  host="gitlab.com")])
     store.pipeline_changed.emit()
-    assert view.canvas.placeholder == ("GitLab roots are not read, and no GitHub root or "
-                                       "Linear team is set.")
+    assert view.canvas.placeholder == "The last sync found no open issue or PR in g/r."
 
 
 def test_the_empty_graphs_text_wraps_inside_the_canvas(store, app, monkeypatch):
@@ -1240,6 +1242,35 @@ def test_rate_now_is_on_the_prs_of_ghs_account_not_the_settings_username(store):
     assert "rate" in _offered(view)
     view.select(P3)
     assert "rate" not in _offered(view)
+
+
+def test_a_gitlab_item_is_named_and_rated_as_glabs_user_sees_it(store, monkeypatch):
+    """Rate now on a merge request of glab's user there, whoever gh acts as."""
+    from diplomat_runtime import localrepos
+
+    lab = LocalRepo("g", "third", "/src/third", host="gitlab.com")
+    monkeypatch.setattr(review, "repo_roots", lambda: [lab])
+    url = "https://gitlab.com/g/third/-/merge_requests/"
+    issue = "https://gitlab.com/g/third/-/work_items/13"
+    result = _result()
+    gl = {"source": "gitlab", "repo": "gitlab.com/g/third"}
+    result["items"] += [{**result["items"][2], **gl, "id": f"{url}11", "label": "!11",
+                         "author": "gl-me"},
+                        {**result["items"][2], **gl, "id": f"{url}12", "label": "!12",
+                         "author": "me"},
+                        {**result["items"][5], **gl, "id": issue, "label": "#13"}]
+    store.pipeline_result = result
+    view = PipelineView(store)
+    view.select(f"{url}11")
+    assert "GitLab MR" in _labels(view.detail)
+    assert "rate" not in _offered(view)
+    store._gitlab_me[lab.host] = ("GL-me", localrepos.glab_host_entry(lab.host))
+    view.select(f"{url}11")
+    assert "rate" in _offered(view)
+    view.select(f"{url}12")
+    assert "rate" not in _offered(view)
+    view.select(issue)
+    assert "GitLab issue" in _labels(view.detail)
 
 
 def test_start_fix_and_fracture_are_off_while_anything_is_on_it(store, monkeypatch):
