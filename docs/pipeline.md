@@ -92,14 +92,14 @@ a Linear team was not read whole, no issue in the repo it maps to is fixed, spli
 
 ### The fast track
 
-1. A `candidate` issue gets a [Fix-issues](actions.md#fix-issues) run (**Open fix PRs**), told it
-   is on the fast track: the smallest fix, a regression test that fails on the base branch, and the
-   closing reference kept so the PR links to the issue. The run first reads the issue again and
-   stops if it is closed, assigned to someone else, or an open PR already fixes it. A Linear
-   issue's run is not given the Linear login, so the sync reads the issue again right before asking, and holds
-   it if it is no longer a candidate or its links changed; the run gets its text as that read found
-   it, checks only for an open PR naming it, works in the root its team names and puts
-   `Fixes ENG-12` in its PR's description.
+1. A `candidate` issue gets a [Fix-issues](actions.md#fix-issues) run (**Open fix PRs**) at its
+   repo's [depth](#settings), told it is on the fast track: the smallest fix, a regression test that
+   fails on the base branch, and the closing reference kept so the PR links to the issue. The run
+   first reads the issue again and stops if it is closed, assigned to someone else, or an open PR
+   already fixes it. A Linear issue's run is not given the Linear login, so the sync reads the issue
+   again right before asking, and holds it if it is no longer a candidate or its links changed; the
+   run gets its text as that read found it, checks only for an open PR naming it, works in the root
+   its team names and puts `Fixes ENG-12` in its PR's description.
 2. The PR is rated on its own (**Rate issues and PRs**), from its text and diff, never below its
    [diff floor](#the-diff-floor). Every open PR of yours is rated, not only the ones Diplomat opened.
 3. Within its limit at its first rating (none was kept for it before, or only one it was pushed
@@ -107,7 +107,7 @@ a Linear team was not read whole, no issue in the repo it maps to is fixed, spli
    (the fast track is for the fixes the pipeline asks for), it is labelled `diplomat:fast-track`
    (**Fast-track my PRs**); a PR rated while that is off, rated past its limit, that the label could
    not be put on, or that would also close an issue no read judged stays a person's, the last two
-   with a hold saying so. A max-depth review run is queued for its head. It reviews the
+   with a hold saying so. A review run at its repo's depth is queued for its head. It reviews the
    PR and fixes what it finds on the branch until a full pass at the head finds nothing, LOW
    findings included, then posts one COMMENT review whose body begins
    `Clean at <head sha>`: the **clean marker**. A marker counts only on your own review, submitted
@@ -453,7 +453,10 @@ it takes and every `claude` call.
   off a PR whose head no marker names and carries no cleared change unchanged. A PR rated while it is
   off stays a person's.
 - **Fast-track limits** - a complexity and a risk slider per GitHub root:
-  [the fast-track limit](#the-fast-track-limit). Moving one syncs at once.
+  [the fast-track limit](#the-fast-track-limit). Moving one syncs at once. Beside them **Depth**, the
+  [Fix-issues](actions.md#fix-issues) and [Review-PRs](actions.md#review-prs) depth (quick,
+  standard, deep or max) of the root's fix and review runs, `deep` unless set; a run already queued
+  keeps the depth it was asked at.
 - **Merge cleared PRs** - [the merge](#the-merge), with your admin rights, and, with **Fast-track my
   PRs** on, its base merged into a cleared PR behind it.
 - **Split big issues** - [fracturing](#fracturing): one issue and one `claude -p` call a sync.
@@ -468,8 +471,8 @@ The whole fast track, issue to merge, takes **Rate issues and PRs**, **Open fix 
 **Fast-track my PRs** and **Merge cleared PRs**. These settings are in UserDefaults (macOS) and
 QSettings (Linux) under the same keys: `pipelineEnabled`, `pipelineRate`, `pipelineMirrorGitHub`,
 `pipelineMirrorLinear`, `pipelineMirrorScope`, `pipelineFix`, `pipelineFastTrack`, `pipelineMerge`,
-`pipelineFracture`, `pipelineLinearTeams` and `pipelineLimits` (JSON, each root's limit by its
-`owner/repo` lowercased).
+`pipelineFracture`, `pipelineLinearTeams`, `pipelineLimits` and `pipelineDepths` (JSON, each root's
+limit or depth by its `owner/repo` lowercased).
 
 ## Linear
 

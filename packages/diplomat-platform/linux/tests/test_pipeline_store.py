@@ -270,6 +270,53 @@ def test_a_limit_lowered_in_either_dimension_cuts_off_the_running_sync(pipe, bef
     assert _keys(pipe) == ["issues:o/r#12"]
 
 
+def test_each_repos_depth_persists_by_its_lowercased_slug():
+    st = Store()
+    assert (st.pipeline_depths, st.pipeline_depth("o/r")) == ({}, "deep")
+    st.set_pipeline_depth("Acme/App", "max")
+    st.set_pipeline_depth("o/r", "standard")
+    assert json.loads(app_settings().value("pipelineDepths", "", str)) == {
+        "acme/app": "max", "o/r": "standard"}
+    again = Store()
+    assert again.pipeline_depths == {"acme/app": "max", "o/r": "standard"}
+    assert [again.pipeline_depth(s) for s in ("ACME/APP", "o/r", "x/y")] == [
+        "max", "standard", "deep"]
+
+
+@pytest.mark.parametrize("raw, depths", [
+    ("not json", {}),
+    ("[]", {}),
+    ('{"O/R": "max"}', {"o/r": "max"}),
+    ('{"o/r": "severe", "a/b": 2, "c/d": {}}', {}),
+])
+def test_a_hand_edited_depth_that_is_no_depth_id_reads_as_the_default(raw, depths):
+    app_settings().setValue("pipelineDepths", raw)
+    assert Store().pipeline_depths == depths
+
+
+def test_one_depth_slider_sets_both_ladders():
+    assert issues.depth_ids() == review.depth_ids() == ["quick", "standard", "deep", "max"]
+
+
+def test_a_depth_change_starts_no_sync_and_leaves_each_queued_ask_at_its_depth(pipe,
+                                                                               monkeypatch):
+    """No sync reads it, so none is cut, started or written to: only an ask made after it
+    is at the new depth."""
+    syncs = []
+    monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: syncs.append(1))
+    effects = (_fix(), _linear(), _review())
+    _sync(pipe, _result(*effects))
+    asked = [(w.key, w.config["depth"]) for w in pipe.requested_work]
+    assert asked == [("issues:o/r#12", "deep"), ("issues:linear:ENG-12", "deep"),
+                     ("review:o/r#7", "deep")]
+    epoch, control = pipe._pipeline_epoch, _control()
+    pipe.set_pipeline_depth("O/R", "quick")
+    assert (pipe._pipeline_epoch, _control(), syncs) == (epoch, control, [])
+    _sync(pipe, _result(*effects))
+    assert [(w.key, w.config["depth"]) for w in pipe.requested_work] == asked
+    assert [pipe.pipeline_work(e).config["depth"] for e in effects] == ["quick"] * 3
+
+
 # MARK: - Effects to asks
 
 
@@ -311,8 +358,17 @@ def test_a_fast_track_effect_is_a_review_of_my_pr(pipe):
     assert {k: work.config[k] for k in ("kind", "target", "specificPR", "specificAuthor",
                                         "fastTrack", "depth")
             } == {"kind": "review", "target": "specific", "specificPR": "7",
-                  "specificAuthor": "mine", "fastTrack": True, "depth": "max"}
+                  "specificAuthor": "mine", "fastTrack": True, "depth": "deep"}
     assert work.pipeline
+
+
+def test_a_fix_a_linear_fix_and_a_review_are_asked_at_their_roots_depth(pipe):
+    """Deep unless set."""
+    effects = (_fix(), _linear(), _review())
+    assert [pipe.pipeline_work(e).config["depth"] for e in effects] == ["deep"] * 3
+    pipe.set_pipeline_depth("O/R", "standard")
+    pipe.set_pipeline_depth("x/y", "max")
+    assert [pipe.pipeline_work(e).config["depth"] for e in effects] == ["standard"] * 3
 
 
 def test_a_linear_fix_is_the_pipelines_work_whatever_its_flags(pipe):

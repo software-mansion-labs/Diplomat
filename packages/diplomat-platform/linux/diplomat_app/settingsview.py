@@ -1429,10 +1429,12 @@ class SettingsView(QWidget):
         self._pipeline_limits_list.setSpacing(8)
         inner.addWidget(self._track(SettingRow(
             "Fast-track limits", self._pipeline_limits, stacked=True,
-            summary="The highest rating each repo's fast track fixes, reviews and merges",
-            detail="Low/low unless set. Risk stops at medium: a high-risk item goes down the "
-                   "fast track only taken over. A Linear team's issues go by the repo it maps "
-                   "to.")))
+            summary="The highest rating each repo's fast track fixes, reviews and merges, and "
+                    "how deep its runs go",
+            detail="Low/low and deep unless set. Risk stops at medium: a high-risk item goes "
+                   "down the fast track only taken over. Depth is the Fix issues and Review PRs "
+                   "depth its fix and review runs are asked at. A Linear team's issues go by "
+                   "the repo it maps to.")))
         self.store.local_repos_changed.connect(self._refresh_pipeline_limits)
         self._refresh_pipeline_limits()
         self._sw_pipeline_merge = self._pipeline_switch(
@@ -1524,12 +1526,13 @@ class SettingsView(QWidget):
         return sw
 
     def _refresh_pipeline_limits(self) -> None:
-        """A Complexity and a Risk slider per root a sync is handed."""
+        """A Complexity, a Risk and a Depth slider per root a sync is handed."""
         while self._pipeline_limits_list.count():
             item = self._pipeline_limits_list.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
         self._pipeline_limit_sliders: dict[str, dict[str, SliderSetting]] = {}
+        self._pipeline_depth_sliders: dict[str, SliderSetting] = {}
         limits = self.store.pipeline_limits
         roots = [r for r in review.repo_roots() if not r.is_gitlab]
         for r in roots:
@@ -1566,6 +1569,17 @@ class SettingsView(QWidget):
             grid.addWidget(slider, row, 1)
             sliders[dim] = slider
         self._pipeline_limit_sliders[slug] = sliders
+        ids = review.depth_ids()
+        depth = SliderSetting(label=f"{slug} depth", minimum=0, maximum=len(ids) - 1,
+                              min_label=ids[0], max_label=ids[-1], tint=_INDIGO)
+        depth.set_badge_text(lambda i: ids[i])
+        depth.set_value(ids.index(self.store.pipeline_depth(slug)))
+        depth.changed.connect(lambda i, slug=slug: self.store.set_pipeline_depth(slug, ids[i]))
+        label = QLabel("Depth")
+        label.setStyleSheet(muted(10))
+        grid.addWidget(label, 3, 0, Qt.AlignmentFlag.AlignTop)
+        grid.addWidget(depth, 3, 1)
+        self._pipeline_depth_sliders[slug] = depth
         return host
 
     def _on_pipeline_limit(self, slug: str) -> None:
