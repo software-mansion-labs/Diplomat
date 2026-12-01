@@ -18,7 +18,7 @@ struct PipelineEntry {
     var item: PipelineItem
     var labels: [String]
     var body: String
-    /// The GitHub root it is in; for a Linear issue, its team's root, if it has one.
+    /// The root it is in; for a Linear issue, its team's root, if it has one.
     var root: PipelineSettings.Root?
     var number: Int?
     /// The id a mutation names it by: a GitHub issue's node id, a Linear issue's id.
@@ -409,7 +409,153 @@ enum PipelineRead {
     }
 
     static func root(of url: String, in roots: [PipelineSettings.Root]) -> PipelineSettings.Root? {
-        roots.first { sameRepo(url, "https://github.com/\($0.name)/issues/0") }
+        roots.first { r in
+            guard let host = r.host else { return sameRepo(url, "https://github.com/\(r.name)/issues/0") }
+            return norm(url).hasPrefix(norm("https://\(host)/\(r.name)/-/") + "/")
+        }
+    }
+
+    // MARK: - GitLab
+
+    /// One page of `pipeline-gitlab.graphql`'s `Repo`, or of `Issues` or `MergeRequests` given
+    /// the `repo` `Repo` read, as `github` reads its twin: each node in GitHub's shape, so the
+    /// same rules judge whether Diplomat may write to it. Items are labelled after `prefix`.
+    static func gitlab(_ response: [String: Any], root: PipelineSettings.Root, prefix: String,
+                       model: CoreAssets.PipelineModel, repo known: PipelineRepo? = nil)
+        -> (repo: PipelineRepo, entries: [PipelineEntry], issuesAfter: String?, prsAfter: String?) {
+        let project = (response["data"] as? [String: Any])?["project"] as? [String: Any]
+        let read = known ?? PipelineRepo(
+            defaultBranch: (project?["repository"] as? [String: Any])?["rootRef"] as? String ?? "", mergeFlags: [])
+        func after(_ key: String) -> String? {
+            let page = (project?[key] as? [String: Any])?["pageInfo"] as? [String: Any]
+            return bool(page?["hasNextPage"], false) ? page?["endCursor"] as? String : nil
+        }
+        var out: [PipelineEntry] = []
+        for n in nodes(project, "issues") {
+            if let e = gitlabIssue(n, root: root, label: gitlabLabel(prefix, .issue)) { out.append(e) }
+        }
+        for n in nodes(project, "mergeRequests") {
+            if let e = gitlabMR(n, root: root, label: gitlabLabel(prefix, .pr), defaultBranch: read.defaultBranch,
+                                model: model) { out.append(e) }
+        }
+        let pipelineLabels = Set(model.all.map { $0.lowercased() })
+        let done = (nodes(project, "merged") + nodes(project, "closed"))
+            .sorted { (date($0["updatedAt"]) ?? .distantPast) > (date($1["updatedAt"]) ?? .distantPast) }
+        for n in done.prefix(20) {
+            let g = githubShape(n)
+            guard let number = g["number"] as? Int, let url = g["url"] as? String else { continue }
+            let labels = nodes(g, "labels").compactMap { $0["name"] as? String }
+            guard labels.contains(where: { pipelineLabels.contains($0.lowercased()) }) else { continue }
+            let merged = g["state"] as? String == "MERGED"
+            var e = PipelineEntry(
+                item: PipelineItem(id: url, source: .gitlab, kind: .pr, label: gitlabLabel(prefix, .pr)(number),
+                                   title: g["title"] as? String ?? "", repo: root.slug,
+                                   state: merged ? "merged" : "closed", author: login(g),
+                                   writable: false, stage: merged ? .merged : .closed, lane: .done,
+                                   updatedAt: date(g["updatedAt"])),
+                labels: labels, body: "", root: root, number: number)
+            e.mine = !root.me.isEmpty && login(g).lowercased() == root.me.lowercased()
+            e.headRef = g["headRefName"] as? String ?? ""
+            e.baseRef = g["baseRefName"] as? String ?? ""
+            e.defaultBranch = read.defaultBranch
+            e.isCrossRepository = bool(g["isCrossRepository"], true)
+            e.unwritable = merged ? "merged" : "closed"
+            out.append(e)
+        }
+        return (read, out, after("issues"), after("mergeRequests"))
+    }
+
+    /// `Issue` or `MergeRequest` of `pipeline-gitlab.graphql`, as `item` reads GitHub's.
+    static func gitlabItem(_ response: [String: Any], root: PipelineSettings.Root, label: String,
+                           model: CoreAssets.PipelineModel) -> PipelineEntry? {
+        let project = (response["data"] as? [String: Any])?["project"] as? [String: Any]
+        if let n = project?["issue"] as? [String: Any] { return gitlabIssue(n, root: root, label: { _ in label }) }
+        guard let n = project?["mergeRequest"] as? [String: Any] else { return nil }
+        let defaultBranch = (project?["repository"] as? [String: Any])?["rootRef"] as? String ?? ""
+        return gitlabMR(n, root: root, label: { _ in label }, defaultBranch: defaultBranch, model: model)
+    }
+
+    static func gitlabIssue(_ n: [String: Any], root: PipelineSettings.Root, label: (Int) -> String) -> PipelineEntry? {
+        guard var e = issue(githubShape(n), root: root, label: label) else { return nil }
+        e.item.source = .gitlab
+        return e
+    }
+
+    static func gitlabMR(_ n: [String: Any], root: PipelineSettings.Root, label: (Int) -> String, defaultBranch: String,
+                         model: CoreAssets.PipelineModel) -> PipelineEntry? {
+        guard var e = pr(githubShape(n), root: root, label: label, defaultBranch: defaultBranch, model: model)
+        else { return nil }
+        e.item.source = .gitlab
+        return e
+    }
+
+    /// `#N` for an issue and `!N` for a merge request, as GitLab references them, after `prefix`.
+    static func gitlabLabel(_ prefix: String, _ kind: PipelineKind) -> (Int) -> String {
+        { prefix + (kind == .pr ? "!" : "#") + String($0) }
+    }
+
+    /// A GitLab issue or merge request node in the shape of its GitHub twin's, as `issue` and
+    /// `pr` read it.
+    static func githubShape(_ n: [String: Any]) -> [String: Any] {
+        func some(_ v: Any?) -> Any { v ?? NSNull() }
+        let iid = (n["iid"] as? String).flatMap { Int($0) } ?? n["iid"] as? Int
+        let state = (n["state"] as? String).map { ["opened": "OPEN", "locked": "OPEN"][$0] ?? $0.uppercased() }
+        let author = ((n["author"] as? [String: Any])?["username"] as? String).map { ["login": $0] }
+        var g: [String: Any] = [
+            "number": some(iid), "id": some(n["id"]), "title": some(n["title"]), "body": some(n["description"]),
+            "url": some(n["webUrl"]), "updatedAt": some(n["updatedAt"]), "state": some(state), "author": some(author),
+            "assignees": ["nodes": nodes(n, "assignees").map { ["login": some($0["username"])] }],
+        ]
+        let labels = n["labels"] as? [String: Any]
+        g["labels"] = ["totalCount": some(labels?["count"]), "pageInfo": some(labels?["pageInfo"]),
+                       "nodes": nodes(n, "labels").map { ["name": some($0["title"])] }] as [String: Any]
+        if n["sourceBranch"] != nil {
+            g["isDraft"] = bool(n["draft"], false)
+            let source = n["sourceProjectId"] as? Int, target = n["targetProjectId"] as? Int
+            g["isCrossRepository"] = source == nil || source != target
+            g["headRefName"] = n["sourceBranch"]
+            g["headRefOid"] = n["diffHeadSha"] as? String ?? ""
+            g["baseRefName"] = some(n["targetBranch"])
+            if let count = (n["diffStatsSummary"] as? [String: Any])?["fileCount"] { g["changedFiles"] = count }
+        }
+        return g
+    }
+
+    /// A GitLab `repository/compare` answer as the patch `git diff` prints, its files as the
+    /// floor reads GitHub's, and why it was not answered whole: GitLab leaves out a file's
+    /// patch past its size limits, and stops comparing past its time limit. Nil when it holds
+    /// no comparison.
+    static func gitlabCompare(_ data: Data) -> (diff: String, files: [PipelineGate.ChangedFile], unread: [String])? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let diffs = obj["diffs"] as? [[String: Any]] else { return nil }
+        var text = ""
+        var files: [PipelineGate.ChangedFile] = []
+        var unread = bool(obj["compare_timeout"], false) ? ["GitLab stopped comparing it past its time limit"] : []
+        for d in diffs {
+            let old = d["old_path"] as? String ?? "", new = d["new_path"] as? String ?? ""
+            let added = bool(d["new_file"], false), deleted = bool(d["deleted_file"], false)
+            let renamed = bool(d["renamed_file"], false)
+            let a = d["a_mode"] as? String ?? "", b = d["b_mode"] as? String ?? ""
+            let patch = d["diff"] as? String ?? ""
+            if bool(d["too_large"], false) || bool(d["collapsed"], false) {
+                unread.append("GitLab left out its diff of \(new), past its size limits")
+            }
+            text += "diff --git a/\(old) b/\(new)\n"
+            if added { text += "new file mode \(b)\n" } else if deleted { text += "deleted file mode \(a)\n" }
+            else if a != b { text += "old mode \(a)\nnew mode \(b)\n" }
+            if renamed { text += "rename from \(old)\nrename to \(new)\n" }
+            if patch.hasPrefix("@@") {
+                text += "--- " + (added ? "/dev/null" : "a/\(old)") + "\n+++ " + (deleted ? "/dev/null" : "b/\(new)") + "\n"
+            }
+            text += patch.isEmpty || patch.hasSuffix("\n") ? patch : patch + "\n"
+            // A hunk holds no file headers: every line opening with `+` or `-` is a change.
+            let lines = patch.split(separator: "\n")
+            files.append(PipelineGate.ChangedFile(
+                path: new, additions: lines.filter { $0.hasPrefix("+") }.count,
+                deletions: lines.filter { $0.hasPrefix("-") }.count,
+                changeType: added ? "ADDED" : deleted ? "DELETED" : renamed ? "RENAMED" : "MODIFIED"))
+        }
+        return (text, files, unread)
     }
 
     /// `me` must be lowercased.
@@ -676,7 +822,7 @@ enum PipelineRead {
                 }
             case (.issue, .linear):
                 for pr in prs where closes(pr, linear: e) { add(e.id, pr.id, .fixes) }
-            case (.issue, .github):
+            case (.issue, .github), (.issue, .gitlab):
                 break
             }
         }

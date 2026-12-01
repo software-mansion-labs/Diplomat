@@ -25,8 +25,8 @@ from urllib.parse import urlsplit
 
 from . import core, promptcore
 from .autofix import (QUEUE_ISSUES_ACTION, QUEUE_RATE_ACTION, QUEUE_REVIEW_ACTION,
-                      RETRY_MAX_BACKOFF, linear_item)
-from .prref import item_key_from_url, split_item_key
+                      RETRY_MAX_BACKOFF, linear_item, merge_request)
+from .prref import item_key_from_url, repo_of_key, split_item_key
 
 #: What :func:`last` raises.
 Failure = (RuntimeError, promptcore.CoreBinaryMissing, ValueError)
@@ -42,8 +42,8 @@ def pipeline_dir() -> Path:
 
 
 #: The switches a running sync re-reads from ``control.json`` before each outward action.
-CONTROL_KEYS = ("enabled", "rate", "mirrorGitHub", "mirrorLinear", "fix", "fastTrack", "merge",
-                "fracture")
+CONTROL_KEYS = ("enabled", "rate", "mirrorGitHub", "mirrorLinear", "mirrorGitLab", "fix",
+                "fastTrack", "merge", "fracture")
 
 #: ``PipelineMirrorScope``'s cases, narrowest first.
 MIRROR_SCOPES = ("prs", "mine", "all")
@@ -66,7 +66,7 @@ def limit(value: object) -> dict:
 
 
 def read_limits(raw: str) -> dict:
-    """The ``pipelineLimits`` setting's JSON, each root's :func:`limit` by its ``owner/repo``
+    """The ``pipelineLimits`` setting's JSON, each root's :func:`limit` by its ``LocalRepo.key``
     lowercased; text that is no JSON object reads as none. Twin of ``Store.pipelineLimits(_:)``."""
     try:
         obj = json.loads(raw)
@@ -168,9 +168,9 @@ _MARGIN_SECS = 30
 
 
 def _read_calls(t: dict) -> int:
-    """The ``gh`` calls of a root's read at ``githubMaxItems`` open issues and as many open
-    PRs, every page ``githubPage.least`` long, as timeouts may halve it to: ``Repo``
-    carries the first page of each, and each halving is a call of its own."""
+    """The ``gh`` (on GitLab ``glab``) calls of a root's read at ``githubMaxItems`` open
+    issues and as many open PRs, every page ``githubPage.least`` long, as timeouts may halve
+    it to: ``Repo`` carries the first page of each, and each halving is a call of its own."""
     page = t.get("githubPage") or {}
     least = max(1, int(page.get("least", 3)))
     halvings = 0
@@ -196,7 +196,8 @@ def tick_timeout(settings: dict) -> float:
                  * _GH_CALL_SECS)
     takeovers = len(force.get("takeover") or []) + len(force.get("revoke") or [])
     mirrors = (int((t.get("labels") or {}).get("mirrorPerSync", 10))
-               if settings.get("mirrorGitHub") or settings.get("mirrorLinear") else 0)
+               if settings.get("mirrorGitHub") or settings.get("mirrorLinear")
+               or settings.get("mirrorGitLab") else 0)
     roots = max(1, len(settings.get("roots") or []))
     return min(MAX_SYNC_SECS, ratings * _GH_CALLS_PER_CLAUDE * _GH_CALL_SECS
                + splits * (per_claude + per_split)
@@ -433,12 +434,13 @@ def event_line(event: dict, result: dict) -> str:
 
 
 def identity(url: str) -> str:
-    """What a pipeline item is known by across the links that name it: a GitHub item
-    key, a Linear issue's :func:`autofix.linear_item` (not its URL's last segment, a title
+    """What a pipeline item is known by across the links that name it: a GitHub or GitLab
+    item key, but a GitLab merge request's ``<root key>!<n>`` (:func:`autofix.merge_request`),
+    a Linear issue's :func:`autofix.linear_item` (not its URL's last segment, a title
     slug), else the link itself. Twin of ``Store.pipelineIdentity``."""
     key = item_key_from_url(url)
     if key is not None:
-        return key
+        return key.replace("#", "!") if merge_request(url) else key
     parts = urlsplit(url)
     host = parts.netloc.rpartition("@")[2].partition(":")[0]
     if parts.scheme and host.endswith("linear.app"):
@@ -448,6 +450,17 @@ def identity(url: str) -> str:
             if i + 1 < len(segments):
                 return linear_item(segments[i + 1])
     return url
+
+
+def run_identity(item: str | None, kind: str) -> str | None:
+    """The :func:`identity` of what a run or queued task of ``kind`` about ``item`` (an
+    item key) is on. A GitLab item key names an issue and a merge request alike; a fix's or
+    a rating's is the issue, any other's the merge request."""
+    split = split_item_key(item or "")
+    if (split is None or kind in (QUEUE_ISSUES_ACTION, QUEUE_RATE_ACTION)
+            or not repo_of_key(split[0]).is_gitlab):
+        return item
+    return f"{split[0]}!{split[1]}"
 
 
 #: An attempt record's key: one of these, then its effect's link.
@@ -491,7 +504,7 @@ def _root_of(url: str, teams: list[dict]) -> str:
     if item.startswith(linear):
         team = item[len(linear):].rpartition("-")[0].upper()
         return next((t["repo"].lower() for t in teams if t["key"] == team), "")
-    split = split_item_key(item)
+    split = split_item_key(item.replace("!", "#"))
     return split[0].lower() if split else ""
 
 
