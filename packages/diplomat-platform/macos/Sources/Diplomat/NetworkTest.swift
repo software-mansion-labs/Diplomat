@@ -1559,6 +1559,7 @@ enum NetworkTest {
         store.savePipelineAttempts([:])
         store.pipelineEnabled = true
         store.pipelineFix = true
+        store.pipelineRoots = nil
         func linearFix(_ text: String) -> PipelineEffect {
             .fixLinear(repo: "o/r", identifier: "ENG-90300",
                        url: "https://linear.app/acme/issue/ENG-90300/a-thing", text: text,
