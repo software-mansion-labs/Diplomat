@@ -1215,7 +1215,7 @@ struct SettingsView: View {
     private var pipelineLimitsRow: some View {
         let roots = store.roots.filter { !$0.isGitLab }
         return SettingRow(title: "Fast-track limits",
-                          summary: "The highest rating each repo's fast track fixes, reviews and merges",
+                          summary: SettingsView.pipelineLimitsSummary,
                           detail: SettingsView.pipelineLimitsDetail,
                           stacked: true) {
             VStack(alignment: .leading, spacing: 8) {
@@ -1227,6 +1227,7 @@ struct SettingsView: View {
                         Text(root.slug).font(.system(size: 10, weight: .semibold))
                         pipelineLimitSlider("Complexity", root, \.complexity)
                         pipelineLimitSlider("Risk", root, \.risk)
+                        pipelineDepthSlider(root)
                     }
                 }
             }
@@ -1257,9 +1258,32 @@ struct SettingsView: View {
         }
     }
 
+    private func pipelineDepthSlider(_ root: PRRef.LocalRepo) -> some View {
+        let ids = ReviewCatalog.depths().map(\.id)
+        let at = ids.firstIndex(of: store.pipelineDepth(root)) ?? 0
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("Depth").font(.system(size: 10)).frame(width: 58, alignment: .leading)
+            SliderSetting(label: "\(root.slug) depth",
+                          value: Binding(
+                              get: { Double(at) },
+                              set: { store.pipelineDepths[root.key] = ids[min(Int($0.rounded()), ids.count - 1)] }
+                          ),
+                          range: 0...Double(ids.count - 1),
+                          step: 1,
+                          badge: ids[at],
+                          minLabel: ids[0],
+                          maxLabel: ids[ids.count - 1],
+                          tint: .green)
+        }
+    }
+
+    private static let pipelineLimitsSummary =
+        "The highest rating each repo's fast track fixes, reviews and merges, and how deep its runs go"
+
     private static let pipelineLimitsDetail = """
-        Low/low unless set. Risk stops at medium: a high-risk item goes down the fast track \
-        only taken over. A Linear team's issues go by the repo it maps to.
+        Low/low and deep unless set. Risk stops at medium: a high-risk item goes down the fast \
+        track only taken over. Depth is the Fix issues and Review PRs depth its fix and review \
+        runs are asked at. A Linear team's issues go by the repo it maps to.
         """
 
     static func linearTeamsSummary(_ parsed: (teams: [PipelineSettings.LinearTeam], bad: [String])) -> String {

@@ -57,6 +57,7 @@ enum PipelineTest {
         store.pipelineMerge = true
         store.pipelineFracture = false
         store.pipelineLimits = [:]
+        store.pipelineDepths = [:]
         store.pipelineLinearTeamsRaw = "ENG=o/r"
         store.pipelineForce = PipelineSettings.Force()
 
@@ -83,7 +84,7 @@ enum PipelineTest {
         store.pipelineLimits = [:]
         let limitsJSON = #"{"o/r":{"complexity":"medium","risk":"low"}}"#
         check("the limits are stored in the Linux store's shape",
-              Store.pipelineLimitsJSON(["o/r": PipelineRating(risk: .low, complexity: .medium)]) == limitsJSON)
+              Store.pipelineByRootJSON(["o/r": PipelineRating(risk: .low, complexity: .medium)]) == limitsJSON)
         check("…and read back from it, an absent or unreadable one as none",
               Store.pipelineLimits(limitsJSON) == ["o/r": PipelineRating(risk: .low, complexity: .medium)]
                   && Store.pipelineLimits(#"{"o/r": {"risk": "medium", "complexity": "high"}}"#) == ["o/r": raised]
@@ -125,6 +126,23 @@ enum PipelineTest {
         check("Only mine: on at a launch with nothing stored, else as stored",
               (UserDefaults.standard.object(forKey: "pipelineMineOnly") != nil || launched([:]).pipelineMineOnly)
                   && !launched(["pipelineMineOnly": false]).pipelineMineOnly)
+        check("the depths are stored in the Linux store's shape, and read back by slug lowercased",
+              Store.pipelineByRootJSON(["o/r": "standard"]) == #"{"o/r":"standard"}"#
+                  && Store.pipelineDepths(#"{"o/r":"standard"}"#) == ["o/r": "standard"]
+                  && Store.pipelineDepths(#"{"O/R": "max"}"#) == ["o/r": "max"])
+        check("…an absent or unreadable one as none, an entry that is no depth dropped",
+              Store.pipelineDepths(nil).isEmpty && Store.pipelineDepths("not json").isEmpty
+                  && Store.pipelineDepths("[]").isEmpty
+                  && Store.pipelineDepths(#"{"o/r": "severe", "a/b": 2, "c/d": {}}"#).isEmpty)
+        check("a launch reads the depths stored",
+              launched(["pipelineDepths": #"{"O/R": "quick"}"#]).pipelineDepths == ["o/r": "quick"])
+        check("one depth sets both runs: the Fix-issues and Review-PRs ladders are the same, the default on both",
+              IssueCatalog.depths().map(\.id) == ReviewCatalog.depths().map(\.id)
+                  && ReviewCatalog.depths().map(\.id).contains(Store.pipelineDefaultDepth))
+        let depthEpoch = store.pipelineEpoch
+        store.pipelineDepths = ["o/r": "quick"]
+        check("a depth moved cuts no sync short", store.pipelineEpoch == depthEpoch)
+        store.pipelineDepths = [:]
         check("Linear teams: the core's parse, keys in capitals, entries missing a part skipped",
               Store.pipelineTeams("eng=o/r; OPS = o/other\nBAD, =o/x, X=nope, Y=o/, Z=/r, ENG=o/second")
                   == [PipelineSettings.LinearTeam(key: "ENG", repo: "o/r"),
@@ -171,6 +189,29 @@ enum PipelineTest {
         print("  Mirror onto shown with neither, GitHub, Linear, both mirrored: \(scopeRows)")
         check("Settings draws Mirror onto, its three scopes, only while a mirror is on",
               scopeRows == [false, true, true, true])
+        // SwiftUI's accessibility label does not reach the NSSlider: the Depth slider is the
+        // one that follows the root's depth. Its NSSlider runs 0...1 whatever the range.
+        func sliderPositions() -> [Double] {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            settingsWindow.contentView?.layoutSubtreeIfNeeded()
+            return sliders(in: settingsWindow.contentView).map(\.doubleValue)
+        }
+        let atDeep = sliderPositions()
+        store.pipelineDepths = ["o/r": "max"]
+        let atMax = sliderPositions()
+        let depthMoved = atDeep.indices.filter { atMax.indices.contains($0) && atDeep[$0] != atMax[$0] }
+        print("  slider positions at deep \(atDeep), at max \(atMax)")
+        check("Settings draws one slider following the root's depth: deep at the third of four stops, max at the last",
+              depthMoved.count == 1 && atDeep.count == atMax.count
+                  && depthMoved.first.map { abs(atDeep[$0] - 2.0 / 3) < 1e-9 && atMax[$0] == 1 } == true)
+        if let at = depthMoved.first {
+            let depthSlider = sliders(in: settingsWindow.contentView)[at]
+            depthSlider.doubleValue = 1.0 / 3
+            depthSlider.sendAction(depthSlider.action, to: depthSlider.target)
+        }
+        check("…moving it writes that root's depth through, its limit untouched",
+              store.pipelineDepths == ["o/r": "standard"] && store.pipelineLimits.isEmpty)
+        store.pipelineDepths = [:]
         settingsWindow.close()
         store.pipelineMirrorGitHub = true
         store.pipelineMirrorLinear = false
@@ -237,14 +278,27 @@ enum PipelineTest {
               job(linearKey).map { $0.label == "Issues · ENG-90010 · deep" && $0.prURL == linear
                   && $0.prNumber == nil && $0.counter == .pipeline } == true)
         if case .review(let cfg)? = ask(reviewKey)?.config {
-            check("a fast-track review: my PR, that PR, the fast-track block, the deepest read",
+            check("a fast-track review: my PR, that PR, the fast-track block",
                   cfg.target == .specific && cfg.specificPR == "90011" && cfg.specificAuthor == .mine
-                      && cfg.fastTrack == true && cfg.depth == "max")
+                      && cfg.fastTrack == true)
         } else {
             check("a fast-track review is a Review ask", false)
         }
         check("…on its PR, held by the pipeline's switch",
               job(reviewKey).map { $0.prNumber == 90011 && $0.prURL == pr && $0.counter == .pipeline } == true)
+        check("each run at deep while its root's depth is unset",
+              [fixKey, linearKey, reviewKey].map { ask($0)?.config.depth } == ["deep", "deep", "deep"])
+        store.pipelineDepths = ["o/r": "standard"]
+        let atDepth = [fix, fixLinear, review].compactMap { store.pipelineAsk($0)?.config }
+        check("…at its root's depth once set, the fix's and the review's prompt at that depth's",
+              atDepth.map(\.depth) == ["standard", "standard", "standard"]
+                  && atDepth[0].buildPrompt().contains(IssueCatalog.depth(id: "standard").fragment)
+                  && !atDepth[0].buildPrompt().contains(IssueCatalog.depth(id: "deep").fragment)
+                  && atDepth[2].buildPrompt().contains(ReviewCatalog.depth(id: "standard").fragment)
+                  && !atDepth[2].buildPrompt().contains(ReviewCatalog.depth(id: "max").fragment))
+        check("…while a run already queued keeps the depth it was asked at",
+              [fixKey, linearKey, reviewKey].map { ask($0)?.config.depth } == ["deep", "deep", "deep"])
+        store.pipelineDepths = [:]
         func line(_ key: String) -> String { ask(key)?.label(roots: store.roots.count) ?? key }
         let fixLine = line(fixKey)
         check("the feed: a pipeline-fix line per fix, a pipeline-review line per review",
@@ -2470,6 +2524,14 @@ enum PipelineTest {
         guard let view else { return [] }
         let own = (view as? NSSegmentedControl).map { c in (0..<c.segmentCount).compactMap(c.label(forSegment:)) }
         return [own].compactMap { $0 } + view.subviews.flatMap(segments)
+    }
+
+    private static func sliders(in view: NSView?) -> [NSSlider] {
+        guard let view else { return [] }
+        var found: [NSSlider] = []
+        if let slider = view as? NSSlider { found.append(slider) }
+        for child in view.subviews { found.append(contentsOf: sliders(in: child)) }
+        return found
     }
 
     /// `DIPLOMAT_PIPELINE_E2E=<dir>`: real syncs (`PipelineTick.run`) of `acme/app`, checked

@@ -18,6 +18,40 @@ permissions:
 # needs. The monorepo's independence claims are load-bearing, so they are enforced
 # by what a job is *not* given rather than asserted in a README.
 jobs:
+  # Which jobs a pull request needs, from the paths it changes and what each job
+  # reads (.github/scripts/ci_changes.py). A push or a manual run needs them all.
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    outputs:
+      swift-macos: ${{ steps.pick.outputs.swift-macos }}
+      swift-core-linux: ${{ steps.pick.outputs.swift-core-linux }}
+      core-bin-linux: ${{ steps.pick.outputs.core-bin-linux }}
+      python-linux: ${{ steps.pick.outputs.python-linux }}
+      szpont: ${{ steps.pick.outputs.szpont }}
+      szpont-npm: ${{ steps.pick.outputs.szpont-npm }}
+      node-device-allocator: ${{ steps.pick.outputs.node-device-allocator }}
+      node-remote-machines: ${{ steps.pick.outputs.node-remote-machines }}
+      node-diplomacy-network: ${{ steps.pick.outputs.node-diplomacy-network }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          # A pull request's checkout is GitHub's merge commit, whose first parent is
+          # the base branch's tip: the diff is what merging would change.
+          if [ "$EVENT" != pull_request ]; then
+            python3 .github/scripts/ci_changes.py --all >> "$GITHUB_OUTPUT"
+          elif git diff -z --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed"; then
+            python3 .github/scripts/ci_changes.py < "$RUNNER_TEMP/changed" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::could not diff the merge against its base; running every job"
+            python3 .github/scripts/ci_changes.py --all >> "$GITHUB_OUTPUT"
+          fi
+
   # The macOS app + the shared core it renders. Two packages, so two builds: the
   # core (library, CLI and smoke binary) and the SwiftUI app that depends on it.
   # The smoke binary then asserts the shared core logic (filters, prompt assembly,
@@ -26,17 +60,50 @@ jobs:
   # that image ships.
   swift-macos:
     name: Swift (macOS) · build + core smoke
+    needs: changes
+    if: needs.changes.outputs.swift-macos == 'true'
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
       - run: sudo xcode-select -s /Applications/Xcode_26.0.app
       - run: swift --version
+      # A pull request starts from main's last build, so only what changed since is
+      # compiled; main builds from scratch and saves its build. An incremental build
+      # that fails is retried from scratch, so a stale cache cannot fail a run.
+      - name: Restore main's last build
+        id: restore
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            packages/diplomat-core/.build
+            packages/diplomat-platform/macos/.build
+          key: swiftpm-macos-xcode26.0-${{ github.sha }}
+          restore-keys: swiftpm-macos-xcode26.0-
+      - name: Stamp sources' mtimes from their content
+        run: python3 .github/scripts/content_mtimes.py packages/diplomat-core packages/diplomat-platform/macos
       - name: Build the shared core
         working-directory: packages/diplomat-core
-        run: swift build
+        env:
+          RESTORED: ${{ steps.restore.outputs.cache-matched-key }}
+        run: |
+          swift build || { test -n "$RESTORED" && echo "::warning::incremental build failed; building from scratch" \
+            && rm -rf .build && swift build; }
       - name: Build the macOS app
         working-directory: packages/diplomat-platform/macos
-        run: swift build
+        env:
+          RESTORED: ${{ steps.restore.outputs.cache-matched-key }}
+        run: |
+          swift build || { test -n "$RESTORED" && echo "::warning::incremental build failed; building from scratch" \
+            && rm -rf .build && swift build; }
+      - name: Save the build for pull requests
+        if: github.event_name == 'push'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            packages/diplomat-core/.build
+            packages/diplomat-platform/macos/.build
+          key: swiftpm-macos-xcode26.0-${{ github.sha }}
       - name: Run shared-core smoke test
         working-directory: packages/diplomat-core
         run: swift run DiplomatCoreSmoke
@@ -284,6 +351,8 @@ jobs:
   # app is a separate, macOS-only package and is intentionally not built here).
   swift-core-linux:
     name: Swift core (Linux) · cross-platform smoke
+    needs: changes
+    if: needs.changes.outputs.swift-core-linux == 'true'
     runs-on: ubuntu-latest
     container: swift:6.0
     defaults:
@@ -296,16 +365,44 @@ jobs:
       - run: apt-get update && apt-get install -y --no-install-recommends curl
       - name: Build + run shared-core smoke test
         run: swift run DiplomatCoreSmoke
-      # Build the static, portable diplomat-core CLI and hand it to the python-linux
-      # job. The Python front-end shells out to this binary for every prompt, so
-      # its pytest suite needs it present; building it here (once, in the Swift
-      # container) keeps the Swift<->Python golden parity provable in CI.
+
+  # Build the static, portable diplomat-core CLI and hand it to the python-linux
+  # job. The Python front-end shells out to this binary for every prompt, so
+  # its pytest suite needs it present; building it here (once, in the Swift
+  # container) keeps the Swift<->Python golden parity provable in CI. A pull
+  # request reuses one built from the same sources by the same toolchain, if any;
+  # main always builds it.
+  core-bin-linux:
+    name: Swift core (Linux) · static diplomat-core for pytest
+    needs: changes
+    if: needs.changes.outputs.core-bin-linux == 'true'
+    runs-on: ubuntu-latest
+    container: swift:6.0
+    defaults:
+      run:
+        working-directory: packages/diplomat-core
+    steps:
+      - uses: actions/checkout@v7
+      - id: toolchain
+        run: echo "id=$(swift --version 2>&1 | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: packages/diplomat-core/artifact
+          key: diplomat-core-linux-${{ steps.toolchain.outputs.id }}-${{ hashFiles('packages/diplomat-core/Package.swift', 'packages/diplomat-core/Sources/**') }}
+          lookup-only: ${{ github.event_name != 'pull_request' }}
       - name: Build diplomat-core CLI (static, portable)
+        if: steps.cache.outputs.cache-hit != 'true' || github.event_name != 'pull_request'
         run: |
           swift build --product diplomat-core --static-swift-stdlib -c release
           bin="$(swift build --product diplomat-core --static-swift-stdlib -c release --show-bin-path)"
           mkdir -p artifact
           cp "$bin/diplomat-core" artifact/diplomat-core
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: packages/diplomat-core/artifact
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Upload diplomat-core binary
         uses: actions/upload-artifact@v4
         with:
@@ -318,8 +415,9 @@ jobs:
     name: Python (Linux) · pytest
     runs-on: ubuntu-latest
     # The prompt tests shell out to diplomat-core; take the static binary the
-    # swift-core-linux job built rather than installing a Swift toolchain here.
-    needs: swift-core-linux
+    # core-bin-linux job built rather than installing a Swift toolchain here.
+    needs: [changes, core-bin-linux]
+    if: needs.changes.outputs.python-linux == 'true'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
@@ -371,6 +469,8 @@ jobs:
   # before they can install anything at all.
   szpont:
     name: szpont · PyPI launcher
+    needs: changes
+    if: needs.changes.outputs.szpont == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -411,6 +511,8 @@ jobs:
   # meaning the same thing.
   szpont-npm:
     name: szpont · npm launcher + twin parity
+    needs: changes
+    if: needs.changes.outputs.szpont-npm == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -434,6 +536,8 @@ jobs:
   # so they need no real simulators/emulators and run on Linux.
   node-device-allocator:
     name: Node (device allocator) · daemon + MCP tests
+    needs: changes
+    if: needs.changes.outputs.node-device-allocator == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -468,6 +572,8 @@ jobs:
   # nothing reaches a real machine; probe.sh itself runs for real on the runner.
   node-remote-machines:
     name: Node (remote machines) · discovery, probe, daemon + MCP tests
+    needs: changes
+    if: needs.changes.outputs.node-remote-machines == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -489,6 +595,8 @@ jobs:
   # the runner; git itself runs for real.
   node-diplomacy-network:
     name: Node (diplomacy network) · protocol, transport, requester, executor, daemon tests
+    needs: changes
+    if: needs.changes.outputs.node-diplomacy-network == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -504,3 +612,36 @@ jobs:
         run: npm ci
       - name: Protocol, transport, requester, executor and daemon tests
         run: npm test
+
+  # The one check that always runs: Diplomat's Pipeline merges no PR whose checks
+  # were all skipped. It passes when every job the change needs passed and every
+  # other job was skipped.
+  ci-ok:
+    name: CI ok
+    needs: [changes, swift-macos, swift-core-linux, core-bin-linux, python-linux, szpont, szpont-npm,
+            node-device-allocator, node-remote-machines, node-diplomacy-network]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job the change needs passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS"])
+          changes = needs.pop("changes")
+          print(f"changes: {changes['result']}")
+          if changes["result"] != "success":
+              sys.exit(1)
+          wanted = changes["outputs"]
+          bad = sorted(set(wanted) ^ set(needs))
+          for job in bad:
+              print(f"::error::{job} is in only one of ci_changes.py and this job's needs")
+          for job, need in needs.items():
+              want = "success" if wanted.get(job) == "true" else "skipped"
+              print(f"{job}: {need['result']}, wanted {want}")
+              if need["result"] != want:
+                  bad.append(job)
+          sys.exit(1 if bad else 0)
+          EOF

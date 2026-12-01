@@ -646,9 +646,11 @@ def test_the_pipeline_rows_read_as_their_macos_twins_do(make_view, monkeypatch):
     limits = _row_of(view._pipeline_limits)
     assert (limits._control.accessibleName(), limits.summary(), limits._detail.text()) == (
         "Fast-track limits",
-        "The highest rating each repo's fast track fixes, reviews and merges",
-        "Low/low unless set. Risk stops at medium: a high-risk item goes down the fast track "
-        "only taken over. A Linear team's issues go by the repo it maps to.")
+        "The highest rating each repo's fast track fixes, reviews and merges, and how deep its "
+        "runs go",
+        "Low/low and deep unless set. Risk stops at medium: a high-risk item goes down the fast "
+        "track only taken over. Depth is the Fix issues and Review PRs depth its fix and review "
+        "runs are asked at. A Linear team's issues go by the repo it maps to.")
     assert rows[0]._detail.text() == (
         "A few unrated items a sync, each rated low, medium or high for risk and complexity "
         "by one claude call with read-only tools in its repo's checkout and the item's text "
@@ -716,6 +718,31 @@ def test_moving_a_limit_slider_writes_it_through_and_syncs(make_view, monkeypatc
     assert complexity.badge() == "low"
 
 
+def test_each_github_root_has_a_depth_slider_over_the_depth_ladder(make_view, monkeypatch):
+    """Deep unless set; a GitLab root has none."""
+    monkeypatch.setattr(review, "repo_roots", lambda: [
+        LocalRepo("o", "r", "/src/r"), LocalRepo("Acme", "App", "/src/app"),
+        LocalRepo("group/sub", "r", "/src/lab", host="gitlab.example.com")])
+    Store().set_pipeline_depth("acme/app", "max")
+    view, _ = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
+    assert {slug: (s.badge(), s.minimum(), s.maximum(), s._slider.accessibleName())
+            for slug, s in view._pipeline_depth_sliders.items()} == {
+        "o/r": ("deep", 0, 3, "o/r depth"), "Acme/App": ("max", 0, 3, "Acme/App depth")}
+
+
+def test_moving_a_depth_slider_writes_it_through_and_starts_no_sync(make_view, monkeypatch):
+    monkeypatch.setattr(review, "repo_roots", lambda: [LocalRepo("O", "R", "/src/r")])
+    Store().set_pipeline_limit("o/r", {"risk": "medium", "complexity": "high"})
+    view, synced = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
+    depth = view._pipeline_depth_sliders["O/R"]
+    depth._slider.setValue(review.depth_ids().index("standard"))
+    assert (Store().pipeline_depths, synced, depth.badge()) == (
+        {"o/r": "standard"}, [], "standard")
+    depth._slider.setValue(0)
+    assert (Store().pipeline_depths, synced, Store().pipeline_limits) == (
+        {"o/r": "quick"}, [], {"o/r": {"risk": "medium", "complexity": "high"}})
+
+
 def test_the_limit_rows_follow_the_roots(make_view, monkeypatch):
     from PySide6.QtWidgets import QLabel
 
@@ -723,12 +750,17 @@ def test_the_limit_rows_follow_the_roots(make_view, monkeypatch):
     monkeypatch.setattr(review, "repo_roots", lambda: roots)
     view, _ = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
     lines = view._pipeline_limits.findChildren(QLabel)
-    assert (view._pipeline_limit_sliders, [w.text() for w in lines]) == (
-        {}, ["No GitHub repo root is set"])
+    assert (view._pipeline_limit_sliders, view._pipeline_depth_sliders,
+            [w.text() for w in lines]) == ({}, {}, ["No GitHub repo root is set"])
     roots.append(LocalRepo("o", "r", "/src/r"))
     view.store.local_repos_changed.emit()
-    assert list(view._pipeline_limit_sliders) == ["o/r"]
+    assert (list(view._pipeline_limit_sliders), list(view._pipeline_depth_sliders)) == (
+        ["o/r"], ["o/r"])
     assert view._pipeline_limits_list.count() == 1
+    roots[1:] = [LocalRepo("a", "b", "/src/b")]
+    view.store.local_repos_changed.emit()
+    assert (list(view._pipeline_limit_sliders), list(view._pipeline_depth_sliders)) == (
+        ["a/b"], ["a/b"])
 
 
 def test_mirror_onto_is_drawn_only_while_a_mirror_is_on(make_view, monkeypatch):
