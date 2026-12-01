@@ -1260,7 +1260,6 @@ struct SettingsView: View {
         queued work there is withdrawn.
         """
 
-    /// Every root, the pipeline on for it or not.
     private var pipelineLimitsRow: some View {
         SettingRow(title: "Fast-track limits",
                    summary: SettingsView.pipelineLimitsSummary,

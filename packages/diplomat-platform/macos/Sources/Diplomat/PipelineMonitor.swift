@@ -34,7 +34,7 @@ extension Store {
     /// `PIPELINE_DEFAULT_DEPTH`.
     static let pipelineDefaultDepth = "deep"
 
-    /// The roots on and `pipelineTeamsHanded`; the forces sorted as the Linux store hands them on.
+    /// The forces sorted as the Linux store hands them on.
     var pipelineSettings: PipelineSettings {
         let force = PipelineSettings.Force(rate: pipelineForce.rate.sorted(),
                                            fracture: pipelineForce.fracture.sorted(),

@@ -570,7 +570,6 @@ public struct PipelineControl: Codable, Equatable, Sendable {
         limits.map { $0[slug.lowercased()] ?? .low }
     }
 
-    /// Whether the pipeline is on for the root `slug`.
     public func on(_ slug: String) -> Bool {
         roots.map { $0.contains(slug.lowercased()) } ?? true
     }
