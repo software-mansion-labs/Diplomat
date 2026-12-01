@@ -419,6 +419,33 @@ def test_issues_label_names_the_issue_and_the_depth(store, dispatched):
     assert issues.depth_by_id("max")["title"] in job.label
 
 
+def test_issues_keeps_the_ladder_it_loaded_when_issues_json_breaks(
+    store, dispatched, tmp_path, monkeypatch
+):
+    """A broken issues.json is the prompt build's to report, not an exception out of
+    a refresh or SPAWN."""
+    import shutil
+
+    from diplomat_app import widgets
+    from diplomat_runtime import core, promptcore
+
+    assets = tmp_path / "assets"
+    shutil.copytree(core.assets_dir(), assets)
+    monkeypatch.setattr(core, "assets_dir", lambda: assets)
+    monkeypatch.setattr(promptcore, "build_prompt", lambda payload: "PROMPT")
+    w = _issue_wizard(store)
+    title = issues.depth_by_id(issues.default_depth_id())["title"]
+    (assets / "issues.json").write_text("{,", encoding="utf-8")
+
+    w.refresh_identity()
+    w._spawn()
+
+    [(job, _)] = dispatched
+    assert job.label == f"Issues · #421 · {title}"
+    assert w.status.text() == widgets.dispatch_status_text(
+        "spawned", review.resolved(store.terminal).title)
+
+
 # ---- a scope queues instead of dispatching (Review + Fix-issues) ----------
 #
 # Both wizards with a scope answer SPAWN the same way, and must: one agent handed a
