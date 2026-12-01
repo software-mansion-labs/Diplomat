@@ -463,7 +463,6 @@ def test_a_comms_asks_cancel_says_what_brings_it_back_naming_no_sweep(comms_stor
     _tick(comms_store, monkeypatch, _ask(1, "review", 12), _ask(2, "fix_issue", 7),
           (_message(3, "the screenshot tool hangs"), _decision("investigate", 0, "hangs")))
     panel = Panel(comms_store)
-    panel._rebuild_agent_tasks()
     tips = [next(b for b in row.findChildren(QPushButton) if b.text() == "cancel").toolTip()
             for row in panel.findChildren(QueuedTaskRow)]
     panel.deleteLater()

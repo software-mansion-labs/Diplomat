@@ -348,8 +348,9 @@ enum CommsTest {
         let panel = MainWindow(store: store).window
         panel.contentView?.layoutSubtreeIfNeeded()
         check("…and every Comms ask's cancel says what brings it back, naming no sweep",
-              WindowTest.toolTips(in: panel.contentView).filter { $0.hasPrefix("Drop this") } == [
-                  "Drop this task from the queue without running it. Nothing queues it again unless it is asked for."])
+              WindowTest.toolTips(in: panel.contentView).filter { $0.hasPrefix("Drop this") } == Array(
+                  repeating: "Drop this task from the queue without running it. Nothing queues it again unless it is asked for.",
+                  count: store.queuedTasks.filter(\.job.requested).count))
         panel.close()
 
         // MARK: refusals
