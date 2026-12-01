@@ -351,7 +351,6 @@ final class PipelineSync {
 
     func control() -> PipelineControl { PipelineControl.read(in: dir) ?? PipelineControl(settings: settings) }
 
-    /// The Linear teams this sync reads: all but those mapped to a root switched off.
     var readTeams: [PipelineSettings.LinearTeam] {
         settings.linearTeams.filter { !settings.offRoots.contains($0.repo.lowercased()) }
     }

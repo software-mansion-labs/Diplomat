@@ -107,7 +107,6 @@ extension Store {
     /// The keys of the current roots the pipeline is switched off for.
     var pipelineRootsOff: Set<String> { Set(roots.filter { !pipelineOn($0) }.map(\.key)) }
 
-    /// Every Linear team a sync reads: all but those mapped to a root switched off.
     var pipelineTeamsRead: [PipelineSettings.LinearTeam] {
         let off = pipelineRootsOff
         return Store.pipelineTeams(pipelineLinearTeamsRaw).filter { !off.contains($0.repo.lowercased()) }
