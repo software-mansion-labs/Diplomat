@@ -4704,11 +4704,12 @@ final class Store: ObservableObject {
     enum AutoCounter { case reviewRequests, myReviews, conflicts, pipeline }
 
     /// What to do about a dispatch the ban gate refused. A monitor's find comes back by
-    /// itself once the ban lifts; an ask is retired by the refusal (`settleRequested`).
+    /// itself once the ban lifts; an ask is retired by the refusal (`settleRequested`), and
+    /// a sweep can ask for it again, but not for an investigation or a Pipeline ask.
     static func banRemedy(_ job: AgentJob) -> String {
         guard job.requested else { return "un-ban to review" }
-        return job.auditAction == AgentTaskQueue.investigateAction ? "the ask is dropped"
-            : "the ask is dropped, sweep again to re-queue it"
+        return job.auditAction == AgentTaskQueue.investigateAction || job.counter == .pipeline
+            ? "the ask is dropped" : "the ask is dropped, sweep again to re-queue it"
     }
 
     /// One unit of automatic work nothing has started yet: the whole job, held by the

@@ -1828,6 +1828,24 @@ enum PipelineTest {
         try? FileManager.default.removeItem(at: banDir.appendingPathComponent("banned.json"))
         clearQueue()
         store.savePipelineAttempts([:])
+        await store.applyPipeline(result([fix, fixLinear, .rate(repo: "o/r", number: 90010, url: issue, stamp: "90",
+                                                                 forced: false, author: "bob")]), now: now)
+        try? Data(#"{"banned":[{"login":"bob"}]}"#.utf8).write(to: banDir.appendingPathComponent("banned.json"))
+        let banSkips = feed("ban-skip").count
+        if let first = ids().first { await store.executeQueuedTask(first) }
+        await store.drainQueuedTasks(snaps: [], closed: [])
+        let banRefusals = feed("ban-skip").dropFirst(banSkips)
+        check("a pipeline ask refused for a ban names no sweep, in the feed or on execute now",
+              banRefusals.map { $0.components(separatedBy: " — ").first ?? "" }
+                  == ["auto Rating · r#90010", "auto Issues · r#90010 · deep", "auto Issues · ENG-90010 · deep"]
+                  && banRefusals.map { $0.components(separatedBy: " is banned ").last ?? "" }
+                      == Array(repeating: "(the ask is dropped)", count: 3)
+                  && store.error?.components(separatedBy: " is banned ").last == "(the ask is dropped)."
+                  && store.requestedWork.isEmpty)
+        try? FileManager.default.removeItem(at: banDir.appendingPathComponent("banned.json"))
+        store.error = nil
+        clearQueue()
+        store.savePipelineAttempts([:])
 
         print("\npipeline: ratings")
         clearQueue()
