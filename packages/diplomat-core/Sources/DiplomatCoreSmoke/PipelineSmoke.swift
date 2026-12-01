@@ -2906,7 +2906,9 @@ private func pipelineUpdateQueue(base: URL, root: PipelineSettings.Root, t0: Dat
     section("pipeline update queue")
     func dir(_ name: String) -> URL { base.appendingPathComponent("update-queue-" + name) }
     func later(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60) }
-    func details(_ s: Synced) -> [String] { s.events.map { "\(prURL(13) == $0.item ? "#13" : "#14") \($0.kind.rawValue): \($0.detail)" } }
+    func details(_ s: Synced) -> [String] {
+        s.events.map { "#\($0.item.split(separator: "/").last ?? "") \($0.kind.rawValue): \($0.detail)" }
+    }
     func rerate(_ n: Int, _ head: String) -> PipelineEvent {
         PipelineEvent(at: later(-60), item: prURL(n), kind: .rerated, detail: "low risk, low complexity", head: head, rating: low)
     }
@@ -2943,6 +2945,17 @@ private func pipelineUpdateQueue(base: URL, root: PipelineSettings.Root, t0: Dat
     check(o3.writes == ["merge #13 --squash \(sha("51"))", "ready #14", "update #14 \(d4)"]
           && stageOf(o3.result, prURL(14)) == "cleared/fast (\(asked))",
           "#13 merged: \(o3.writes) \(stageOf(o3.result, prURL(14)))")
+
+    // On a base that reads BEHIND, each sync's first read finds #14 behind: its wait is logged
+    // once all the same, and #13's holds as they are logged anyway.
+    let strict = try two("strict") { t in for k in t.prs.indices { t.prs[k].mergeState = "BEHIND" } }
+    let st = [sync(strict, both, dir("strict"), t0), sync(strict, both, dir("strict"), later(5)),
+              sync(strict, both, dir("strict"), later(10))]
+    check(st.flatMap(details).filter { $0.hasPrefix("#14 held:") }
+          == ["#14 held: is behind its base branch", "#14 held: is behind its base branch; waits for #13 to merge first"]
+          && st[1].writes.isEmpty && st[2].writes.isEmpty && stageOf(st[2].result, prURL(14)) == waits(13)
+          && st[1...].flatMap(details).filter { $0.hasPrefix("#13 held:") } == ["#13 held: CI still running"],
+          "waiting, logged once: \(st.map(details))")
 
     // #13 keeps the queue through what GitHub is still computing and what a read could not
     // tell, and once that clears, CI still running.
@@ -3021,6 +3034,23 @@ private func pipelineUpdateQueue(base: URL, root: PipelineSettings.Root, t0: Dat
           == "cleared/fast (is behind its base branch; waits for \(prURL(13)) to merge first)",
           "in flight, unread: \(u2.writes) \(stageOf(u2.result, prURL(14))) \(u3.writes)")
 
+    // Three in line: #13 passed over, #14 goes, and #17 waits for #14 now, logged so.
+    let three = try two("three") { t in
+        let f = fixture()
+        var p = f.prs.first { $0.number == 17 }!
+        (p.behind, p.labels) = (2, p.labels + ["diplomat:cleared"])
+        t.prs.append(p)
+        t.issues += f.issues.filter { $0.number == 26 }
+    }
+    let log3 = dir("three").appendingPathComponent("log.jsonl")
+    try (Data(contentsOf: log3) + CommsLog.encoder.encode(rerate(17, sha("a7"))) + Data("\n".utf8)).write(to: log3)
+    let t1 = sync(three, both, dir("three"), t0)
+    three.prs[0].ciState = "FAILURE"
+    let t2 = sync(three, both, dir("three"), later(5))
+    check(t1.writes == ["update #13 \(c3)"] && details(t1).contains("#17 held: is behind its base branch; waits for #13 to merge first")
+          && t2.writes == ["update #14 \(d4)"] && details(t2).contains("#17 held: is behind its base branch; waits for #14 to merge first"),
+          "three in line: \(t1.writes) \(t2.writes) \(details(t2))")
+
     // GitHub taking every update and making none: #13 asked again while it waits, then passed
     // over, and back in line behind #14.
     let lags = try two("lags") { $0.updateLags = true }
@@ -3029,6 +3059,20 @@ private func pipelineUpdateQueue(base: URL, root: PipelineSettings.Root, t0: Dat
     let l3 = sync(lags, both, dir("lags"), later(180))
     check(l2.writes == ["update #13 \(c3)"] && l3.writes == ["update #14 \(d4)"] && stageOf(l3.result, prURL(13)) == waits(14),
           "updates never made: \(l2.writes) \(l3.writes) \(stageOf(l3.result, prURL(13)))")
+    // On a base that reads BEHIND, each sync's first read holds #13 as behind: still in flight.
+    let lagsStrict = try two("lags-strict") { t in
+        t.updateLags = true
+        for k in t.prs.indices { t.prs[k].mergeState = "BEHIND" }
+    }
+    _ = sync(lagsStrict, both, dir("lags-strict"), t0)
+    let ls2 = sync(lagsStrict, both, dir("lags-strict"), later(5))
+    check(ls2.writes == ["update #13 \(c3)"] && stageOf(ls2.result, prURL(14)) == waits(13),
+          "updates never made, base read BEHIND: \(ls2.writes) \(stageOf(ls2.result, prURL(14)))")
+    // #14, passed over in turn, waits for #13 again at the head it waited at before: logged again.
+    let l4 = sync(lags, both, dir("lags"), later(360))
+    check(l4.writes == ["update #13 \(c3)"]
+          && details(l4).contains("#14 held: is behind its base branch; waits for #13 to merge first"),
+          "waiting again after its turn: \(l4.writes) \(details(l4))")
 
     // Up to date and green, #14 merges while #13 is in flight; #13, behind again once its CI
     // passed, has main merged in again.

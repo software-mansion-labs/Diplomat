@@ -2409,22 +2409,29 @@ final class PipelineSync {
         }
         for (i, fresh) in behindOnly.sorted(by: { inLine($0.i, before: $1.i) }) {
             let e = entries[i]
-            var (code, message) = (PipelineGate.Hold.behind.code, PipelineGate.Hold.behind.message)
+            var message = PipelineGate.Hold.behind.message
             if let head = fresh.item.headSha, may(.merge), may(.fastTrack) {
                 let u = state.updating[e.item.repo]
+                let wait = "pipeline-wait:" + e.id
                 if let u, u.id != e.id {
-                    code = "waiting"
                     message += "; waits for \(pos[u.id].map { entries[$0].item.label } ?? u.id) to merge first"
+                    // Held `behind` as `settle` notes it, so the two do not take turns in the log; its
+                    // wait is logged once per head and PR waited on.
+                    if state.asked[wait] != "\(head) \(u.id)" {
+                        state.asked[wait] = "\(head) \(u.id)"
+                        state.holds[e.id] = nil
+                    }
                 } else if !fresh.isDraft || markReady(i, fresh, "marked ready for review, before its base is merged into it"),
                           syncBase(fresh) {
                     message += "; GitHub was asked to merge \(fresh.baseRef) into it"
                     state.updating[e.item.repo] = PipelineUpdate(id: e.id, head: head,
                                                                  at: u?.head == head ? u?.at ?? now : now)
+                    state.asked[wait] = nil
                     persist()
                 }
             }
             entries[i].item.hold = message
-            noteHold(i, code, message)
+            noteHold(i, PipelineGate.Hold.behind.code, message)
         }
     }
 
