@@ -22,9 +22,11 @@ Every test drives the real widget under the offscreen Qt platform; the store's
 
 from __future__ import annotations
 
+import shutil
+
 import pytest
 
-from diplomat_runtime import autofix, review
+from diplomat_runtime import appconfig, autofix, core, review
 from diplomat_app import audit, conflicts, issues
 from diplomat_app.auditwizardview import AuditWizardView
 from diplomat_app.conflictwizardview import ConflictWizardView
@@ -544,6 +546,49 @@ def test_every_wizard_reports_a_dispatch_in_its_status_line(
     w._spawn()
     term = review.resolved(store.terminal)
     assert w.status.text() == widgets.dispatch_status_text("spawned", term.title)
+
+
+@pytest.mark.parametrize("build, asset", [
+    pytest.param(_review_wizard, "review.json", id="review"),
+    pytest.param(lambda s: ConflictWizardView(s), "conflicts.json", id="conflicts"),
+    pytest.param(lambda s: AuditWizardView(s), "audit.json", id="audit"),
+    pytest.param(_issue_wizard, "models.json", id="issues"),
+])
+def test_every_wizard_reports_a_prompt_that_would_not_build(
+    store, dispatched, build, asset, tmp_path, monkeypatch
+):
+    # A known model, so the prompt's tag names it out of models.json.
+    appconfig.set_value(appconfig.AGENT_RUNNER, "opencode")
+    appconfig.set_value(appconfig.AGENT_MODEL, "anthropic/claude-opus-5")
+    shutil.copytree(core.assets_dir(), tmp_path / "assets")
+    broken = tmp_path / "assets" / asset
+    broken.write_text(broken.read_text(encoding="utf-8").replace("{", "{,", 1), encoding="utf-8")
+    monkeypatch.setenv("DIPLOMAT_CORE", str(tmp_path / "assets"))
+    w = build(store)
+    w._spawn()
+    assert dispatched == []
+    assert w.status.text().startswith("Couldn't build the prompt: diplomat-core failed: "
+                                      f"diplomat-core: failed to read {broken}: ")
+
+
+@pytest.mark.parametrize("build", [
+    pytest.param(_review_wizard, id="review"),
+    pytest.param(lambda s: ConflictWizardView(s), id="conflicts"),
+    pytest.param(lambda s: AuditWizardView(s), id="audit"),
+    pytest.param(_issue_wizard, id="issues"),
+])
+@pytest.mark.parametrize("tmux", ["/usr/bin/tmux", None])
+def test_a_headless_dispatch_names_the_window_only_when_one_opened(
+    store, dispatched, build, monkeypatch, tmux
+):
+    real_which = review.shutil.which
+    monkeypatch.setattr(review.shutil, "which",
+                        lambda n: tmux if n == "tmux" else real_which(n))
+    store.agent_headless = True
+    w = build(store)
+    w._spawn()
+    opened = "headless" if tmux else review.resolved(store.terminal).title
+    assert w.status.text() == f"Launched {opened}"
 
 
 @pytest.mark.parametrize("build", [

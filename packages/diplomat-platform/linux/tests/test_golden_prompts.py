@@ -10,8 +10,10 @@ the Python builder is wrong.
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -22,6 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from diplomat_app.audit import AuditConfig  # noqa: E402
 from diplomat_app.conflicts import ConflictConfig  # noqa: E402
 from diplomat_app.issues import IssueConfig  # noqa: E402
+from diplomat_runtime import appconfig  # noqa: E402
 from diplomat_runtime.issuetarget import IssueTarget  # noqa: E402
 from diplomat_runtime.prref import LocalRepo  # noqa: E402
 from diplomat_runtime.prtarget import PRTarget  # noqa: E402
@@ -135,6 +138,76 @@ def test_prompt_matches_golden(name: str):
     assert golden, f"empty golden {name}.expected.txt"
     prompt = GOLDEN_MODES[name]().build_prompt().encode("utf-8")
     assert prompt == golden, f"prompt {name} drifted from its golden file"
+
+
+def _pin_model() -> None:
+    """A known model, so the prompt's tag names it out of models.json."""
+    appconfig.set_value(appconfig.AGENT_RUNNER, "opencode")
+    appconfig.set_value(appconfig.AGENT_MODEL, "anthropic/claude-opus-5")
+
+
+def _invalid(text: str) -> str:
+    return text.replace("{", "{,", 1)
+
+
+def _without_schema(section: str):
+    def spoil(text: str) -> str:
+        doc = json.loads(text)
+        del doc[section]["schema"]
+        return json.dumps(doc)
+    return spoil
+
+
+@pytest.mark.parametrize(("name", "asset", "spoil", "error"), [
+    ("review-mine-max", "review.json", _invalid, "failed to read {path}: "),
+    ("review-fast-track", "pipeline.json", _invalid, "failed to read {path}: "),
+    ("review-fast-track", "pipeline.json", _without_schema("rater"),
+     "pipeline.json has no rater.schema object"),
+    ("review-single-gitlab", "gitlab.json", _invalid, "failed to read {path}: "),
+    ("conflicts-mine", "conflicts.json", _invalid, "failed to read {path}: "),
+    ("conflicts-mine", "config.json", _invalid, "failed to read {path}: "),
+    ("audit-prs", "audit.json", _invalid, "failed to read {path}: "),
+    ("audit-prs", "models.json", _invalid, "failed to read {path}: "),
+    ("issues-swept", "issues.json", _invalid, "failed to read {path}: "),
+    ("issues-pipeline", "pipeline.json", _invalid, "failed to read {path}: "),
+    ("issues-pipeline", "pipeline.json", _without_schema("fracture"),
+     "pipeline.json has no fracture.schema object"),
+    ("issues-linear", "pipeline.json", _invalid, "failed to read {path}: "),
+    ("investigate", "comms.json", _invalid, "failed to read {path}: "),
+    ("investigate", "comms.json", _without_schema("classifier"),
+     "comms.json has no classifier.schema object"),
+    ("comms-classifier", "comms.json", _invalid, "failed to read {path}: "),
+])
+def test_a_prompt_whose_asset_does_not_load_is_not_built(name, asset, spoil, error, tmp_path,
+                                                         monkeypatch):
+    _pin_model()
+    cfg = GOLDEN_MODES[name]()
+    payload = dict(cfg) if isinstance(cfg, _CorePayload) else cfg.prompt_payload()
+    shutil.copytree(core.assets_dir(), tmp_path / "assets")
+    broken = tmp_path / "assets" / asset
+    broken.write_text(spoil(broken.read_text(encoding="utf-8")), encoding="utf-8")
+    monkeypatch.setenv("DIPLOMAT_CORE", str(tmp_path / "assets"))
+    with pytest.raises(RuntimeError, match="^diplomat-core failed: diplomat-core: "
+                                           + re.escape(error.format(path=broken))):
+        promptcore.build_prompt(payload)
+
+
+@pytest.mark.parametrize(("name", "asset"), [
+    ("issues-swept", "pipeline.json"),
+    ("audit-prs", "models.json"),
+    ("investigate", "config.json"),
+    ("comms-classifier", "config.json"),
+    ("comms-classifier-multi", "config.json"),
+])
+def test_a_prompt_builds_past_a_broken_asset_it_has_no_use_for(name, asset, tmp_path, monkeypatch):
+    golden = (GOLDEN_DIR / f"{name}.expected.txt").read_bytes()
+    cfg = GOLDEN_MODES[name]()
+    payload = dict(cfg) if isinstance(cfg, _CorePayload) else cfg.prompt_payload()
+    shutil.copytree(core.assets_dir(), tmp_path / "assets")
+    broken = tmp_path / "assets" / asset
+    broken.write_text(_invalid(broken.read_text(encoding="utf-8")), encoding="utf-8")
+    monkeypatch.setenv("DIPLOMAT_CORE", str(tmp_path / "assets"))
+    assert promptcore.build_prompt(payload).encode("utf-8") == golden
 
 
 def test_build_prompt_names_the_kinds_the_core_expects():

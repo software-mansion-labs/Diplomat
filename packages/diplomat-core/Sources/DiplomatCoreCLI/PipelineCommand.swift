@@ -7,7 +7,7 @@ private var linearLoginTerminated: sig_atomic_t = 0
 /// The Linux front-end's whole reach into the pipeline, so it has one implementation.
 ///
 ///   pipeline-tick  stdin = PipelineSettings JSON. One sync (`PipelineTick.run`) with the
-///                  real gh, claude and Linear; stdout = the PipelineTickResult. Exits 0
+///                  real gh, glab, claude and Linear; stdout = the PipelineTickResult. Exits 0
 ///                  with what failed in `notices` (a failed read is an answer), 1 when
 ///                  stdin is not settings or stdout cannot be written.
 ///   pipeline-last  no stdin. stdout = the last sync's PipelineTickResult, or an empty one
@@ -34,8 +34,8 @@ private var linearLoginTerminated: sig_atomic_t = 0
 ///
 /// Dates are ISO 8601 and keys sorted, as `CommsLog.encoder` writes them. Both read and
 /// write `$DIPLOMAT_PIPELINE_DIR` (default `~/.diplomat/pipeline`); `DIPLOMAT_GH`,
-/// `DIPLOMAT_CLAUDE`, `DIPLOMAT_LINEAR_API` and `DIPLOMAT_LINEAR_TOKEN` override what the
-/// sync reaches.
+/// `DIPLOMAT_GLAB`, `DIPLOMAT_CLAUDE`, `DIPLOMAT_LINEAR_API` and `DIPLOMAT_LINEAR_TOKEN`
+/// override what the sync reaches.
 enum PipelineCommand {
     static func tick(_ input: Data) {
         let settings: PipelineSettings

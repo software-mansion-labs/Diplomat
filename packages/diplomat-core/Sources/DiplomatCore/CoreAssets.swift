@@ -439,12 +439,28 @@ public enum CoreAssets {
     public static func assetsDir() throws -> URL {
         guard let dir = resolvedDir else {
             let tried = candidateDirs().map { $0.path }.joined(separator: ", ")
-            throw CoreError(message: "could not locate the shared assets/ directory (tried: \(tried))")
+            throw failed("could not locate the shared assets/ directory (tried: \(tried))")
         }
         return dir
     }
 
     // MARK: - Loaders (decoded once, cached)
+
+    private static let failureLock = NSLock()
+    private static var _firstFailure: String?
+
+    /// The first asset load that failed in this process: most readers take assets with
+    /// `try?`, so this is where that failure still shows.
+    public static var firstFailure: String? {
+        failureLock.lock(); defer { failureLock.unlock() }
+        return _firstFailure
+    }
+
+    private static func failed(_ message: String) -> CoreError {
+        failureLock.lock(); defer { failureLock.unlock() }
+        if _firstFailure == nil { _firstFailure = message }
+        return CoreError(message: message)
+    }
 
     private static func loadJSON<T: Decodable>(_ name: String, as type: T.Type) throws -> T {
         let url = try assetsDir().appendingPathComponent(name)
@@ -454,7 +470,7 @@ public enum CoreAssets {
         } catch let e as CoreError {
             throw e
         } catch {
-            throw CoreError(message: "failed to read \(url.path): \(error)")
+            throw failed("failed to read \(url.path): \(error)")
         }
     }
 
@@ -478,7 +494,7 @@ public enum CoreAssets {
         func schema(_ section: String) throws -> String {
             guard let schema = (root?[section] as? [String: Any])?["schema"],
                   let data = try? JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys])
-            else { throw CoreError(message: "pipeline.json has no \(section).schema object") }
+            else { throw failed("pipeline.json has no \(section).schema object") }
             return String(decoding: data, as: UTF8.self)
         }
         model.raterSchema = try schema("rater")
@@ -494,7 +510,7 @@ public enum CoreAssets {
               let schema = (root["classifier"] as? [String: Any])?["schema"],
               let data = try? JSONSerialization.data(withJSONObject: schema,
                                                      options: [.sortedKeys])
-        else { throw CoreError(message: "comms.json has no classifier.schema object") }
+        else { throw failed("comms.json has no classifier.schema object") }
         model.schema = String(decoding: data, as: UTF8.self)
         return model
     }
@@ -576,7 +592,7 @@ public enum CoreAssets {
         do {
             return try String(contentsOf: url, encoding: .utf8)
         } catch {
-            throw CoreError(message: "failed to read \(url.path): \(error)")
+            throw failed("failed to read \(url.path): \(error)")
         }
     }
 }
