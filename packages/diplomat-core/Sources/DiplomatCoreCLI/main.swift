@@ -276,4 +276,5 @@ default:
         + " | comms-classifier)", 1)
 }
 
+if let failure = CoreAssets.firstFailure { die(failure, 1) }
 emit(Data(prompt.utf8))

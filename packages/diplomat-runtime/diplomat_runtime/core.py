@@ -89,6 +89,7 @@ def audit() -> dict:
     return _read_json("audit.json")
 
 
+@functools.lru_cache(maxsize=1)
 def issues() -> dict:
     """The Fix-issues prompt model (depth ladder, the one-issue scope sentence and
     action blocks). Mirrors ``CoreAssets.Issues``; see assets/issues.json."""

@@ -79,10 +79,10 @@ enum SpawnTerminal: String, CaseIterable, Identifiable {
 
 // MARK: - Spawning a detached claude session in a terminal
 
-/// Opens a brand-new terminal window running `claude "<prompt>"`, fully detached
-/// from this applet. The prompt is written to a temp file and read back with
-/// `$(cat …)` so we never have to wrestle a multi-line prompt through nested
-/// shell + AppleScript quoting.
+/// Opens a brand-new terminal window running `claude "<prompt>"`, or headless a tmux
+/// session no window shows, fully detached from this applet. The prompt is written to a
+/// temp file and read back with `$(cat …)` so we never have to wrestle a multi-line
+/// prompt through nested shell + AppleScript quoting.
 enum AgentSpawner {
     /// The checkout an agent works in when its job names none: the primary of Settings →
     /// REPO ROOTS (see `RepoPaths.agentRepo` for the full resolution). Read per spawn, so
@@ -114,11 +114,11 @@ enum AgentSpawner {
     /// asked for.
     static let ghosttyRaiseDelay = 1.0
 
-    /// How long a Ghostty spawn waits for its tmux pane to appear before giving up on
-    /// reading the tty off it. Generous against a cold `tmux` server; a spawn that
-    /// overruns it loses only the head start, since the pid file lands a moment later
+    /// How long a tmux spawn (Ghostty or headless) waits for its pane to appear before
+    /// giving up on reading the tty off it. Generous against a cold `tmux` server; a spawn
+    /// that overruns it loses only the head start, since the pid file lands a moment later
     /// and the tty is re-derived from it on the tick after.
-    static let ghosttyPaneTimeout: TimeInterval = 5
+    static let paneTimeout: TimeInterval = 5
 
     /// Resolve the terminal to actually drive: the preferred one if it can be driven,
     /// else the first alternative that can, else Terminal.app (always present).
@@ -129,6 +129,11 @@ enum AgentSpawner {
         if preferred.isUsable { return preferred }
         return SpawnTerminal.allCases.first(where: { $0.isUsable }) ?? .terminal
     }
+
+    /// Whether a spawn asked to run headless (`AppConfig.agentHeadless`) does. Its agent
+    /// lives in a tmux session and is read only through it, so without tmux it opens
+    /// windowed, as Ghostty resolves past itself.
+    static func detaches(_ headless: Bool) -> Bool { headless && TerminalFocus.tmuxAvailable }
 
     /// Proactively provoke the macOS "control <terminal>" automation prompt so the
     /// user grants it up front instead of on first SPAWN. No-op once granted; runs
@@ -142,10 +147,12 @@ enum AgentSpawner {
     enum SpawnError: LocalizedError {
         case write(String)
         case osascript(code: Int32, stderr: String)
-        case neverStarted(terminal: String, waited: TimeInterval, tokenItem: String = "")
+        /// `terminal` is nil for a headless spawn, which opened no window.
+        case neverStarted(terminal: String?, waited: TimeInterval, tokenItem: String = "")
         case noToken(item: String)
         case headless
         case network
+        case detached
 
         var errorDescription: String? {
             switch self {
@@ -162,10 +169,13 @@ enum AgentSpawner {
                 // that showed why is closed with the failed spawn.
                 let token = tokenItem.isEmpty ? ""
                     : ", or no agent token could be read from Keychain item '\(tokenItem)'"
-                return "\(terminal) opened a window but never ran the command "
+                let opened = terminal.map { "\($0) opened a window" } ?? "tmux opened a session"
+                return "\(opened) but never ran the command "
                     + "(no pid file after \(Int(waited))s\(token))"
             case .noToken(let item):
                 return "no agent token in Keychain item '\(item)'"
+            case .detached:
+                return "tmux did not start a session for the agent"
             }
         }
     }
@@ -247,7 +257,8 @@ enum AgentSpawner {
     /// What a spawn produced: the handle the applet keeps so it can raise the window
     /// again, and the tty its agent runs on.
     struct SpawnResult {
-        let terminal: SpawnTerminal
+        /// nil for a headless run, which opened no window.
+        let terminal: SpawnTerminal?
         let window: AgentWindows.Handle
         /// The controlling tty as `ps` spells it, which is how a run's screen is found.
         /// Known here a moment before the pid file is, so a run has a screen from its
@@ -264,29 +275,41 @@ enum AgentSpawner {
     /// app. The auto-fix monitor passes the frontmost app so its background spawns
     /// don't yank the user off whatever they're doing; a user-driven SPAWN passes nil
     /// so the terminal comes forward as before.
+    ///
+    /// `detached` (`detaches`) opens no window at all: see `runDetachedSpawn`.
     @discardableResult
     static func spawn(_ plan: SpawnPlan, terminal preferred: SpawnTerminal,
+                      detached: Bool = false,
                       restoreFocusTo restoreBID: String? = nil) throws -> SpawnResult {
         if !plan.tokenItem.isEmpty, !tokenReadable(keychainItem: plan.tokenItem) {
             throw SpawnError.noToken(item: plan.tokenItem)
         }
-        let term = resolved(preferred)
+        let term = detached ? nil : resolved(preferred)
         // Stamped before the window is asked for, so this deadline and the tick's
         // `spawnGrace` measure the same window from the same instant — neither can
         // retire a run the other is still waiting on.
         let deadline = Date() + AgentState.spawnGrace
-        let (wid, sid, tty) = try runSpawn(command: shellCommand(plan), terminal: term,
-                                           restoreFocusTo: restoreBID)
-        let window = AgentWindows.Handle(terminal: term.rawValue,
-                                         windowID: wid, sessionID: sid)
+        let window: AgentWindows.Handle
+        let tty: String
+        if let term {
+            let (wid, sid, captured) = try runSpawn(command: shellCommand(plan), terminal: term,
+                                                    restoreFocusTo: restoreBID)
+            window = AgentWindows.Handle(terminal: term.rawValue, windowID: wid, sessionID: sid)
+            tty = captured
+        } else {
+            let (session, pane) = try runDetachedSpawn(command: shellCommand(plan))
+            window = AgentWindows.Handle(terminal: AgentWindows.detached, windowID: "",
+                                         sessionID: session)
+            tty = pane
+        }
         guard started(plan.pidPath, by: deadline) else {
-            // The window exists and is empty — a Ghostty surface that failed to
+            // The window or session exists and is empty — a Ghostty surface that failed to
             // initialise still gets one, and it would otherwise sit there for good.
             _ = AgentWindows.close(window)
             // A 2.x turn runs in the shared service, not the window, so one the command
             // started after the deadline would outlive the close.
             if let session = plan.serviceSession { OpenCodeProbe.interrupt(sessionID: session) }
-            throw SpawnError.neverStarted(terminal: term.title,
+            throw SpawnError.neverStarted(terminal: term?.title,
                                           waited: AgentState.spawnGrace,
                                           tokenItem: plan.tokenItem)
         }
@@ -315,9 +338,10 @@ enum AgentSpawner {
     }
 
     /// Open a new terminal window running `command`, returning the captured
-    /// (windowID, sessionID, tty). The execution path shared by the real spawn and
-    /// the tracking self-test (`DIPLOMAT_TRACK_TEST`), so the one place a self-test is
-    /// refused a terminal (`refuseHeadless`). `restoreFocusTo` bounces focus back to
+    /// (windowID, sessionID, tty). The execution path shared by the real windowed spawn
+    /// and the tracking self-test (`DIPLOMAT_TRACK_TEST`), so one of the three places a
+    /// self-test is refused a terminal (`refuseHeadless`), with `runDetachedSpawn` and
+    /// `attach`. `restoreFocusTo` bounces focus back to
     /// that bundle id (background spawns) instead of activating the terminal.
     static func runSpawn(command: String, terminal term: SpawnTerminal,
                          restoreFocusTo restoreBID: String? = nil) throws -> (String, String, String) {
@@ -345,24 +369,53 @@ enum AgentSpawner {
     /// what iTerm reports, since a Ghostty spawn puts nothing between the two.
     private static func runGhosttySpawn(command: String, restoreFocusTo restoreBID: String?)
             throws -> (String, String, String) {
-        let session = ghosttySession()
-        let launcher = try writeLauncher(ghosttyLauncher(command: command, session: session))
+        let session = tmuxSession()
+        let launcher = try writeLauncher(tmuxLauncher(command: command, session: session))
         let captured = try runOsascriptCapturing(
             appleScript(for: .ghostty,
-                        shellCommand: ghosttyCommand(session: session, launcher: launcher.path),
+                        shellCommand: tmuxCommand(session: session, launcher: launcher.path),
                         restoreFocusTo: restoreBID))
-        return (parseCapture(captured).0, session, ghosttyPaneTTY(session: session))
+        return (parseCapture(captured).0, session, paneTTY(session: session))
+    }
+
+    /// The headless spawn: what a Ghostty window runs, in a session no window shows. The
+    /// screen reads, the API-error nudge and the reap all reach a tmux pane whether or not
+    /// a client is attached to it, and a click on the run's row opens a window on it
+    /// (`TerminalFocus.focus`). Returns the session name and the pane's tty.
+    ///
+    /// Started from the login shell a terminal window would have run first, because the
+    /// tmux server keeps the environment it starts with and Homebrew's `PATH` is set in
+    /// `~/.zprofile`. Not interactive, so `.zshrc`, where an rc execs tmux, is not read.
+    /// The `unset` keeps the tokens `shellCommand` keeps from the agent out of that
+    /// environment too, which any pane can read with `tmux show-environment -g`.
+    /// `TMUX_TMPDIR` is this app's, whatever a profile exports: it decides the socket the
+    /// server is found by.
+    static func runDetachedSpawn(command: String) throws -> (String, String) {
+        try refuseHeadless()
+        let session = tmuxSession()
+        let launcher = try writeLauncher(tmuxLauncher(command: command, session: session))
+        let env = ProcessInfo.processInfo.environment
+        let socketDir = env["TMUX_TMPDIR"]
+            .flatMap { $0.isEmpty ? nil : "TMUX_TMPDIR=\(shq($0)) " }
+        let start = "unset TMUX TMUX_PANE TMUX_TMPDIR \(SlackToken.envVar) \(LinearAPI.envVar); "
+            + "\(socketDir ?? "")exec "
+            + tmuxCommand(session: session, launcher: launcher.path, detached: true)
+        let shell = env["SHELL"] ?? "/bin/zsh"
+        guard OpenCodeCLI.run(shell, ["-l", "-c", start], within: LoginShell.timeout) != nil
+        else { throw SpawnError.detached }
+        return (session, paneTTY(session: session))
     }
 
     /// A tmux session name for one run: prefixed so a reap can only ever match a session
     /// this applet opened, and short enough to read in a window title.
-    static func ghosttySession() -> String {
+    static func tmuxSession() -> String {
         TerminalFocus.sessionPrefix + UUID().uuidString.prefix(8).lowercased()
     }
 
-    /// The window command a Ghostty spawn runs. `-s` names the session so the run can be
-    /// found again by name — for its tty on the way in, to end it on the way out, and, by
-    /// way of `ghosttyLauncher`, to raise its window at any point in between.
+    /// The tmux command a Ghostty window runs, or with `detached` a headless spawn.
+    /// `-s` names the session so the run can be found again by name — for its tty on the
+    /// way in, to end it on the way out, and, by way of `tmuxLauncher`, to raise its
+    /// window at any point in between.
     ///
     /// `-L` opens it on a server of its own, labelled with the same name. Inside the pane
     /// `$TMUX` names the server, and a bare `tmux` takes its socket from there before
@@ -373,9 +426,17 @@ enum AgentSpawner {
     /// `shellCommand` built, which invokes `"$SHELL" -i -c` itself. Running it under the
     /// login shell too would put an interactive zsh outside that one — and on a box whose
     /// zshrc execs tmux, an interactive zsh inside tmux nests a second server.
-    static func ghosttyCommand(session: String, launcher: String,
-                               tmux: String = TerminalFocus.binary ?? "tmux") -> String {
-        "\(shq(tmux)) -L \(shq(session)) new-session -s \(shq(session)) /bin/sh \(shq(launcher))"
+    ///
+    /// A detached session would not outlive an operator's `destroy-unattached` or
+    /// `exit-unattached`, which end what no client is on, so both are off on its server,
+    /// which is the run's alone.
+    static func tmuxCommand(session: String, launcher: String, detached: Bool = false,
+                            tmux: String = TerminalFocus.binary ?? "tmux") -> String {
+        let new = "\(shq(tmux)) -L \(shq(session)) new-session \(detached ? "-d " : "")"
+            + "-s \(shq(session)) /bin/sh \(shq(launcher))"
+        guard detached else { return new }
+        return new + " \\; set-option -t \(shq("=\(session):")) destroy-unattached off"
+            + " \\; set-option -s exit-unattached off"
     }
 
     /// What the staged file runs: the agent's command, under the two tmux options that
@@ -393,8 +454,8 @@ enum AgentSpawner {
     /// other session. `set-titles-string` is pinned to the name rather
     /// than left at its default, which interpolates the pane's own title: the agent
     /// rewrites that as it works, and a title that moves is not one to match on.
-    static func ghosttyLauncher(command: String, session: String,
-                                tmux: String = TerminalFocus.binary ?? "tmux") -> String {
+    static func tmuxLauncher(command: String, session: String,
+                             tmux: String = TerminalFocus.binary ?? "tmux") -> String {
         """
         \(shq(tmux)) set-option set-titles on
         \(shq(tmux)) set-option set-titles-string \(shq(session))
@@ -402,7 +463,7 @@ enum AgentSpawner {
         """
     }
 
-    /// Stage the shell command as a file for a Ghostty window to run.
+    /// Stage the shell command as a file for a tmux session to run.
     private static func writeLauncher(_ command: String) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-launch-\(UUID().uuidString).sh")
@@ -411,11 +472,11 @@ enum AgentSpawner {
         return url
     }
 
-    /// The tty of the pane the spawn just opened, polled because tmux takes a moment to
-    /// come up inside the new window. "" when it never appears, which costs the run the
+    /// The tty of the pane the spawn just opened, polled because a window's tmux takes a
+    /// moment to come up. "" when it never appears, which costs the run the
     /// head start and nothing else — the pid file lands next, and the tty comes off that.
-    static func ghosttyPaneTTY(session: String) -> String {
-        let deadline = Date().addingTimeInterval(ghosttyPaneTimeout)
+    static func paneTTY(session: String) -> String {
+        let deadline = Date().addingTimeInterval(paneTimeout)
         repeat {
             let own = TerminalFocus.Session(name: session, server: session)
             if let tty = TerminalFocus.panes().first(where: { $0.value.session == own })?.key {
@@ -433,6 +494,31 @@ enum AgentSpawner {
     /// did or did not appear.
     static func openTerminal(command: String, terminal preferred: SpawnTerminal) {
         _ = try? runSpawn(command: command, terminal: resolved(preferred))
+    }
+
+    /// Open a terminal window attached to `session`, which no window shows: a headless
+    /// run's, when its row is clicked. Returns whether the window was opened.
+    ///
+    /// Not through `runSpawn`, whose Ghostty spawn would put the attach inside a tmux
+    /// session of its own. iTerm and Terminal type it into a login shell, so it is
+    /// `exec`ed there and their window goes with it; `TMUX` is dropped for the rc that
+    /// put that shell inside the operator's own tmux.
+    static func attach(_ session: TerminalFocus.Session, terminal preferred: SpawnTerminal) -> Bool {
+        guard (try? refuseHeadless()) != nil else { return false }
+        let term = resolved(preferred)
+        let command = (term == .ghostty ? "" : "exec ") + attachCommand(session)
+        return (try? runOsascriptCapturing(appleScript(for: term, shellCommand: command))) != nil
+    }
+
+    /// `tmux attach-session` on `session`'s server, by its socket's path rather than its
+    /// label, which the window's shell would resolve against a `TMUX_TMPDIR` of its own;
+    /// and by exact name.
+    static func attachCommand(_ session: TerminalFocus.Session,
+                              socketDirectory: String = TerminalFocus.socketDirectory(),
+                              tmux: String = TerminalFocus.binary ?? "tmux") -> String {
+        let socket = "\(socketDirectory)/\(session.server ?? "default")"
+        return "env -u TMUX \(shq(tmux)) -S \(shq(socket)) "
+            + "attach-session -t \(shq("=" + session.name))"
     }
 
     static func writePrompt(_ prompt: String) throws -> URL {
@@ -596,7 +682,7 @@ enum AgentSpawner {
     /// supplies the other two fields, which are not Ghostty's to give.
     ///
     /// `cmd` is the command the WINDOW runs, which for Ghostty is the tmux line
-    /// `ghosttyCommand` builds rather than the agent's shell command: the quoting the
+    /// `tmuxCommand` builds rather than the agent's shell command: the quoting the
     /// other two survive by being typed does not survive being embedded here.
     ///
     /// When `restoreBID` is nil (a user pressing SPAWN AGENT) the script `activate`s
@@ -772,12 +858,12 @@ enum AgentSpawner {
 // MARK: - Shared SPAWN AGENT button
 
 /// The tinted "SPAWN AGENT" button every wizard ends with: full-width, coloured when
-/// the config is valid and grey when not, with a help string naming the terminal it
-/// will open.
+/// the config is valid and grey when not, with a help string saying what it will open
+/// (`Store.spawnTooltip`).
 struct SpawnAgentButton: View {
     let isValid: Bool
     let tint: Color
-    let terminalTitle: String
+    let tooltip: String
     let action: () -> Void
 
     var body: some View {
@@ -797,7 +883,7 @@ struct SpawnAgentButton: View {
         }
         .buttonStyle(.plain)
         .disabled(!isValid)
-        .tooltip("Open a new \(terminalTitle) window running the agent runner with this prompt.")
+        .tooltip(tooltip)
     }
 }
 
@@ -1082,7 +1168,7 @@ struct ReviewWizardView: View {
 
     private var spawnButton: some View {
         SpawnAgentButton(isValid: config.isValid, tint: tint,
-                         terminalTitle: AgentSpawner.resolved(store.terminal).title,
+                         tooltip: store.spawnTooltip,
                          action: spawn)
     }
 
@@ -1150,7 +1236,7 @@ struct ReviewWizardView: View {
         // The SAME pipeline the auto-monitor rides - dedup, ban, tracking - only the
         // trigger (this click) and its policies (foreground, none of the automatic-work
         // gates) differ. See `AgentDispatchGate`.
-        let term = AgentSpawner.resolved(store.terminal)
+        let title = store.spawnTitle
         let job = Store.AgentJob(kind: "review", auditAction: "review",
                                  label: trackingLabel, prompt: cfg.buildPrompt(),
                                  prURL: trackingPRURL,
@@ -1158,10 +1244,10 @@ struct ReviewWizardView: View {
                                  authorLogin: reviewedAuthorLogin,
                                  counter: nil, directory: cfg.checkout,
                                  allows: .init(review: cfg))
-        status = store.dispatchingText(terminal: term.title)
+        status = store.dispatchingText(terminal: title)
         Task {
             status = statusText(for: await store.dispatchAgent(job, source: .panel),
-                                terminal: term.title)
+                                terminal: title)
         }
     }
 
