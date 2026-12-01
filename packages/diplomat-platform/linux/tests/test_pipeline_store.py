@@ -409,7 +409,7 @@ def test_a_sync_is_handed_only_the_roots_the_pipeline_is_on_for_and_their_teams(
 
 def test_the_roots_the_pipeline_is_on_for_are_written_where_a_running_sync_reads_them(
         pipe, monkeypatch):
-    """None while every root is on, and one whose path stops resolving stays."""
+    """Left out while every root is on; a root whose path stops resolving stays on."""
     monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
     pipe._write_pipeline_control()
     assert "roots" not in _control()
