@@ -4,11 +4,11 @@ Nearly every setting belongs to one front-end and lives in that front-end's own
 store (``QSettings`` here, ``UserDefaults`` on macOS). A few can't: the repo roots
 every spawn ``cd``s into, the cap on how many automatic agents may run here at
 once, the four knobs of the spending budget those agents are started against,
-which agent CLI a spawn runs (with the model it is pinned to), and where that
-agent's GitHub token is read from. They are what the spawner, the budget gate and
-the runner in this package read, and this package imports no Qt, so it has no
-``QSettings`` to ask; the runner and its model are read by the ``diplomat-core``
-binary as well, which is a separate process.
+which agent CLI a spawn runs (with the model it is pinned to, and whether it opens a
+window), and where that agent's GitHub token is read from. They are what the
+spawner, the budget gate and the runner in this package read, and this package
+imports no Qt, so it has no ``QSettings`` to ask; the runner and its model are read
+by the ``diplomat-core`` binary as well, which is a separate process.
 
 One more sits with them without needing to: how long a run may go on before the
 resolver calls it over, which belongs beside the cap it hands bays back to and is
@@ -59,6 +59,9 @@ AGENT_RUNNER = "agentRunner"
 #: The model the selected runner is pinned to; "" lets that runner pick. A model id,
 #: never a credential: those stay in the runner's own provider store.
 AGENT_MODEL = "agentModel"
+#: Whether a spawn runs its agent in a detached tmux session rather than a terminal
+#: window - see :func:`agent_headless`.
+AGENT_HEADLESS = "agentHeadless"
 #: Where a spawned agent's ``GH_TOKEN`` is read from, by name only: the macOS Keychain
 #: service of a generic password, and on Linux a file path. The token itself never
 #: enters this file — see :func:`review.token_export`.
@@ -369,6 +372,12 @@ def run_deadline() -> float | None:
     from . import agentstate
 
     return agentstate.RUN_DEADLINE if get_bool(RUN_DEADLINE, True) else None
+
+
+def agent_headless() -> bool:
+    """Whether spawns are asked to run headless (Settings → AGENT RUNNER);
+    :func:`review.detaches` decides whether one can."""
+    return get_bool(AGENT_HEADLESS, False)
 
 
 def auto_budget_gate() -> bool:

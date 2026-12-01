@@ -15,8 +15,14 @@ under a signal or a full pipe - so the contract is asserted here.
 
 from __future__ import annotations
 
+import json
 import os
+import pty
+import shlex
+import shutil
 import subprocess
+import time
+import uuid
 
 import pytest
 
@@ -273,3 +279,290 @@ def test_the_terminal_is_handed_the_session_argv_and_a_pane_free_env(
     assert tmux[:2] == ["tmux", "-L"] and tmux[3] == "new-session"
     assert "TMUX" not in kwargs["env"]
 
+
+# ---- headless: a detached session, and no window --------------------------
+
+
+def test_the_headless_key_matches_the_macos_twin():
+    from diplomat_runtime import appconfig
+
+    assert appconfig.AGENT_HEADLESS == "agentHeadless"
+
+
+def _hand_edit(value) -> None:
+    from diplomat_runtime import appconfig
+
+    appconfig.path().write_text(json.dumps({appconfig.AGENT_HEADLESS: value}),
+                                encoding="utf-8")
+
+
+@pytest.fixture
+def spawn_paths(monkeypatch, tmp_path):
+    monkeypatch.setattr(review, "repo_path", lambda: str(tmp_path))
+    monkeypatch.setenv("DIPLOMAT_SHELL", "/usr/bin/zsh")
+    return {"prompt_file": "/tmp/p.txt", "done_path": "/tmp/done", "pid_path": "/tmp/pid",
+            "session": "diplomat-17-abc"}
+
+
+def _windowed_command() -> str:
+    return review.shell_command("/tmp/p.txt", "/tmp/done", "/tmp/pid")
+
+
+def test_a_headless_spawn_opens_its_session_detached_with_no_terminal(
+        with_tmux, popen_spy, spawn_paths, monkeypatch):
+    """No emulator, a ``-d`` session on the server named after it, and the windowed
+    command minus the shell that would keep the session up once the agent is gone."""
+    _hand_edit(True)
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1000/default,4321,7")
+
+    _real_spawn("prompt", review.default_terminal(), **spawn_paths)
+
+    (args, kwargs) = popen_spy[0]
+    argv = args[0]
+    assert argv[:7] == ["tmux", "-L", "diplomat-17-abc", "new-session", "-d",
+                        "-s", "diplomat-17-abc"]
+    # On a server that ends nothing for want of a client.
+    assert argv[8:] == [";", "set-option", "-t", "=diplomat-17-abc:", "destroy-unattached",
+                        "off", ";", "set-option", "-s", "exit-unattached", "off"]
+    shell, i, c, command = shlex.split(argv[7])
+    assert (shell, i, c) == ("/usr/bin/zsh", "-i", "-c")
+    assert _windowed_command() == command + 'exec "$SHELL" -i'
+    assert "TMUX" not in kwargs["env"]
+
+
+@pytest.mark.parametrize("stored", ["absent", False, 1, "true"])
+def test_a_spawn_not_asked_for_headless_opens_a_window(
+        with_tmux, popen_spy, spawn_paths, stored):
+    """``1`` and ``"true"`` are not a bool, and read as the default."""
+    if stored != "absent":
+        _hand_edit(stored)
+    term = review.default_terminal()
+
+    _real_spawn("prompt", term, **spawn_paths)
+
+    assert review.detaches() is False
+    assert popen_spy[0][0][0] == [
+        term.exec_name, *term.prefix, "tmux", "-L", "diplomat-17-abc", "new-session",
+        "-s", "diplomat-17-abc", f"/usr/bin/zsh -i -c {shlex.quote(_windowed_command())}"]
+
+
+def test_headless_without_tmux_opens_windowed(popen_spy, spawn_paths, monkeypatch):
+    """The agent of a detached session is reached only through tmux."""
+    real_which = review.shutil.which
+    monkeypatch.setattr(review.shutil, "which",
+                        lambda n: None if n == "tmux" else real_which(n))
+    _hand_edit(True)
+    term = review.default_terminal()
+
+    _real_spawn("prompt", term, **spawn_paths)
+
+    assert review.detaches() is False
+    assert popen_spy[0][0][0] == [
+        term.exec_name, *term.prefix, "/usr/bin/zsh", "-i", "-c", _windowed_command()]
+
+
+def test_the_provider_login_opens_a_window_even_headless(with_tmux, popen_spy, spawn_paths):
+    """A wizard a human has to type into."""
+    _hand_edit(True)
+    term = review.default_terminal()
+
+    review.open_terminal("opencode auth login", term)
+
+    argv = popen_spy[0][0][0]
+    assert argv[:len(term.prefix) + 1] == [term.exec_name, *term.prefix]
+    assert "-d" not in argv
+
+
+def test_a_headless_launch_failure_names_tmux(with_tmux, spawn_paths, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise OSError("no such file")
+
+    monkeypatch.setattr(review, "popen_detached", refuse)
+    _hand_edit(True)
+
+    with pytest.raises(review.SpawnError) as exc:
+        _real_spawn("prompt", review.default_terminal(), **spawn_paths)
+
+    assert str(exc.value) == "failed to launch tmux: no such file"
+
+
+# ---- headless, against the real tmux --------------------------------------
+
+
+needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None,
+                                reason="no tmux on this machine")
+
+
+def _tmux(server: str, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["tmux", "-L", server, *args],
+                          capture_output=True, text=True, check=False)
+
+
+def _until(done, what: str) -> None:
+    for _ in range(200):
+        if done():
+            return
+        time.sleep(0.05)
+    pytest.fail(f"never {what}")
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.fixture
+def headless_spawn(monkeypatch, tmp_path):
+    """Spawn headless for real, the agent being ``agent``. Returns the session name
+    and the run's paths."""
+    from diplomat_runtime import appconfig, runner, tmuxwatch
+
+    monkeypatch.setattr(review, "repo_path", lambda: str(tmp_path))
+    # A shell that sources none of the operator's rc, launched as an autostarted
+    # applet is: with no TERM.
+    monkeypatch.setenv("DIPLOMAT_SHELL", "/bin/sh")
+    monkeypatch.delenv("TERM", raising=False)
+    appconfig.set_bool(appconfig.AGENT_HEADLESS, True)
+
+    def spawn(agent: str):
+        monkeypatch.setattr(runner, "agent_command", lambda *a, **k: agent)
+        name = tmuxwatch.session_name(f"{os.getpid()}-{uuid.uuid4().hex[:8]}")
+        paths = {"prompt_file": tmp_path / "prompt.txt", "pid_path": tmp_path / "pid",
+                 "done_path": tmp_path / "done"}
+        paths["prompt_file"].write_text("prompt")
+        _real_spawn("prompt", review.default_terminal(), session=name,
+                    **{k: str(v) for k, v in paths.items()})
+        return name, paths
+
+    return spawn
+
+
+@needs_tmux
+def test_a_headless_agent_is_read_and_reaped_through_its_own_server(
+        headless_spawn, no_host_window_closed):
+    from diplomat_runtime import tmuxwatch
+
+    kill_session, _ = no_host_window_closed
+    name, paths = headless_spawn("echo stub-agent-ran; sleep 120")
+
+    _until(lambda: paths["pid_path"].exists() and paths["pid_path"].read_text(),
+           "wrote its pid")
+    pid = int(paths["pid_path"].read_text())
+    assert _alive(pid)
+    # Its own server, holding this one session, which no client shows.
+    assert _tmux(name, "list-sessions", "-F",
+                 "#{session_name} #{session_attached}").stdout.split() == [name, "0"]
+    assert _tmux(name, "list-clients").stdout == ""
+    tty = _tmux(name, "list-panes", "-t", f"={name}", "-F", "#{pane_tty}").stdout.strip()
+    agent_tty = subprocess.run(["ps", "-o", "tty=", "-p", str(pid)],
+                               capture_output=True, text=True).stdout.strip()
+    assert tty.removeprefix("/dev/") == agent_tty.removeprefix("/dev/")
+
+    def shown():
+        return [p.tail for p in tmuxwatch.dump_panes() or [] if p.server == name]
+
+    _until(lambda: any("stub-agent-ran" in t for t in shown()), "showed the agent's output")
+    short = tty.removeprefix("/dev/")
+    assert "stub-agent-ran" in (tmuxwatch.pane_tails_for_ttys({short}) or {}).get(short, "")
+
+    assert kill_session(name) is True
+    assert _tmux(name, "has-session", "-t", f"={name}").returncode != 0
+    _until(lambda: not _alive(pid), "ended the agent")
+
+
+@needs_tmux
+def test_a_headless_session_ends_with_its_agent(headless_spawn):
+    """Not on a shell left behind: every finished run would keep a tmux server up."""
+    from diplomat_runtime import tmuxwatch
+
+    name, paths = headless_spawn("echo bye")
+
+    _until(lambda: paths["done_path"].exists(), "wrote its exit code")
+    assert paths["done_path"].read_text() == "0"
+    _until(lambda: _tmux(name, "has-session").returncode != 0, "ended its server")
+    assert name not in tmuxwatch._diplomat_servers()
+
+
+
+@needs_tmux
+def test_a_headless_session_outlives_a_tmux_conf_that_ends_what_no_client_is_on(
+        headless_spawn, monkeypatch, tmp_path, no_host_window_closed):
+    """And ends once its run is over, nothing being attached to it."""
+    from diplomat_runtime import tmuxwatch
+
+    monkeypatch.setattr(tmuxwatch, "kill_session", no_host_window_closed[0])
+
+    (tmp_path / ".tmux.conf").write_text("set -g destroy-unattached on\n"
+                                         "set -s exit-unattached on\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    name, paths = headless_spawn("sleep 120")
+
+    _until(lambda: paths["pid_path"].exists() and paths["pid_path"].read_text(),
+           "wrote its pid")
+    time.sleep(0.3)
+    assert _tmux(name, "has-session", "-t", f"={name}").returncode == 0
+
+    assert tmuxwatch.end_if_unattached(name) is True
+    _until(lambda: _tmux(name, "has-session").returncode != 0, "ended its session")
+
+
+@needs_tmux
+def test_a_run_that_is_over_leaves_a_session_a_window_is_on(
+        headless_spawn, monkeypatch, no_host_window_closed):
+    """To whoever is at that window, after it goes too: they may have given its agent
+    more to do."""
+    from diplomat_runtime import tmuxwatch
+
+    monkeypatch.setattr(tmuxwatch, "kill_session", no_host_window_closed[0])
+
+    name, paths = headless_spawn("sleep 120")
+    _until(lambda: paths["pid_path"].exists() and paths["pid_path"].read_text(),
+           "wrote its pid")
+    # A terminal for the client, as a window would give it.
+    terminal, pane = pty.openpty()
+    client = subprocess.Popen(["tmux", "-L", name, "attach-session", "-t", f"={name}"],
+                              stdin=pane, stdout=pane, stderr=pane, start_new_session=True,
+                              env={**os.environ, "TERM": "xterm-256color"})
+    os.close(pane)
+    try:
+        _until(lambda: _tmux(name, "list-clients").stdout.strip(), "attached a client")
+        assert tmuxwatch.end_if_unattached(name) is False
+        assert _tmux(name, "has-session", "-t", f"={name}").returncode == 0
+    finally:
+        client.terminate()
+        client.wait()
+        os.close(terminal)
+    _until(lambda: not _tmux(name, "list-clients").stdout.strip(), "detached its client")
+    assert _tmux(name, "has-session", "-t", f"={name}").returncode == 0
+
+
+@pytest.mark.parametrize("state, network, untracked, ends", [
+    ("finished", None, False, True),
+    ("failed", None, False, True),
+    ("merged", None, False, False),
+    ("finished", "task-1", False, False),
+    ("finished", None, True, False),
+], ids=["finished", "failed", "merged", "network", "untracked"])
+def test_a_run_that_is_over_ends_its_session_if_nothing_is_attached(
+        monkeypatch, state, network, untracked, ends):
+    """A merged run's agent may still be working; a network run and an untracked agent
+    have no session of this applet's."""
+    import types
+
+    from diplomat_app.store import Store
+    from diplomat_runtime import agentstate, tmuxwatch
+
+    ended: list[str] = []
+    monkeypatch.setattr(tmuxwatch, "end_if_unattached", ended.append)
+    record = agentstate.RunRecord(run_id="r1", dispatched_at=0.0, network=network,
+                                  untracked=untracked)
+    tick = types.SimpleNamespace(
+        reapable=[], close_on_retire=[], retirable=[record], now=0.0,
+        states={"r1": types.SimpleNamespace(state=state, reason="test", spent=False,
+                                            reported=False)})
+    Store._retire_finished(Store(), tick)
+    assert ended == ([tmuxwatch.session_name("r1")] if ends else [])

@@ -227,7 +227,7 @@ struct IssueWizardView: View {
 
     private var spawnButton: some View {
         SpawnAgentButton(isValid: config.isValid, tint: tint,
-                         terminalTitle: AgentSpawner.resolved(store.terminal).title,
+                         tooltip: store.spawnTooltip,
                          action: spawn)
     }
 
@@ -259,17 +259,17 @@ struct IssueWizardView: View {
         // see. See `AgentDispatchGate`. Nor is there an author to ban-check: whoever
         // filed a hand-named issue is not the handle typed into the scope picker, and
         // this wizard never fetches it — a swept issue's ask carries its own author.
-        let term = AgentSpawner.resolved(store.terminal)
+        let title = store.spawnTitle
         let job = Store.AgentJob(kind: "issues", auditAction: "issues",
                                  label: trackingLabel, prompt: cfg.buildPrompt(),
                                  prURL: cfg.singleLink, prNumber: nil,
                                  authorLogin: nil,
                                  counter: nil, directory: cfg.checkout,
                                  allows: .init(issues: cfg))
-        status = store.dispatchingText(terminal: term.title)
+        status = store.dispatchingText(terminal: title)
         Task {
             status = statusText(for: await store.dispatchAgent(job, source: .panel),
-                                terminal: term.title)
+                                terminal: title)
         }
     }
 

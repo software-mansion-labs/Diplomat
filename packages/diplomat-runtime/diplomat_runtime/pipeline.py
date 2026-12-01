@@ -25,8 +25,8 @@ from urllib.parse import urlsplit
 
 from . import core, promptcore
 from .autofix import (QUEUE_ISSUES_ACTION, QUEUE_RATE_ACTION, QUEUE_REVIEW_ACTION,
-                      RETRY_MAX_BACKOFF, linear_item)
-from .prref import item_key_from_url, split_item_key
+                      RETRY_MAX_BACKOFF, linear_item, merge_request)
+from .prref import item_key_from_url, repo_of_key, split_item_key
 
 #: What :func:`last` raises.
 Failure = (RuntimeError, promptcore.CoreBinaryMissing, ValueError)
@@ -42,8 +42,8 @@ def pipeline_dir() -> Path:
 
 
 #: The switches a running sync re-reads from ``control.json`` before each outward action.
-CONTROL_KEYS = ("enabled", "rate", "mirrorGitHub", "mirrorLinear", "fix", "fastTrack", "merge",
-                "fracture")
+CONTROL_KEYS = ("enabled", "rate", "mirrorGitHub", "mirrorLinear", "mirrorGitLab", "fix",
+                "fastTrack", "merge", "fracture")
 
 #: ``PipelineMirrorScope``'s cases, narrowest first.
 MIRROR_SCOPES = ("prs", "mine", "all")
@@ -66,7 +66,7 @@ def limit(value: object) -> dict:
 
 
 def read_limits(raw: str) -> dict:
-    """The ``pipelineLimits`` setting's JSON, each root's :func:`limit` by its ``owner/repo``
+    """The ``pipelineLimits`` setting's JSON, each root's :func:`limit` by its ``LocalRepo.key``
     lowercased; text that is no JSON object reads as none. Twin of ``Store.pipelineLimits(_:)``."""
     try:
         obj = json.loads(raw)
@@ -168,9 +168,9 @@ _MARGIN_SECS = 30
 
 
 def _read_calls(t: dict) -> int:
-    """The ``gh`` calls of a root's read at ``githubMaxItems`` open issues and as many open
-    PRs, every page ``githubPage.least`` long, as timeouts may halve it to: ``Repo``
-    carries the first page of each, and each halving is a call of its own."""
+    """The ``gh`` (on GitLab ``glab``) calls of a root's read at ``githubMaxItems`` open
+    issues and as many open PRs, every page ``githubPage.least`` long, as timeouts may halve
+    it to: ``Repo`` carries the first page of each, and each halving is a call of its own."""
     page = t.get("githubPage") or {}
     least = max(1, int(page.get("least", 3)))
     halvings = 0
@@ -196,7 +196,8 @@ def tick_timeout(settings: dict) -> float:
                  * _GH_CALL_SECS)
     takeovers = len(force.get("takeover") or []) + len(force.get("revoke") or [])
     mirrors = (int((t.get("labels") or {}).get("mirrorPerSync", 10))
-               if settings.get("mirrorGitHub") or settings.get("mirrorLinear") else 0)
+               if settings.get("mirrorGitHub") or settings.get("mirrorLinear")
+               or settings.get("mirrorGitLab") else 0)
     roots = max(1, len(settings.get("roots") or []))
     return min(MAX_SYNC_SECS, ratings * _GH_CALLS_PER_CLAUDE * _GH_CALL_SECS
                + splits * (per_claude + per_split)
@@ -326,10 +327,11 @@ def _linear_call_secs(t: dict) -> float:
 
 
 def _linear_answer(verb: str, timeout: float, started: Callable | None = None,
-                   line: Callable | None = None) -> tuple[dict | None, str]:
+                   line: Callable | None = None,
+                   stdin: object = None) -> tuple[dict | None, str]:
     """The last line of ``diplomat-core <verb>``'s stdout, read as an object."""
     try:
-        out = promptcore.cli([verb], timeout=timeout, started=started, line=line)
+        out = promptcore.cli([verb], stdin=stdin, timeout=timeout, started=started, line=line)
     except (RuntimeError, promptcore.CoreBinaryMissing) as exc:
         return None, str(exc)
     try:
@@ -341,13 +343,23 @@ def _linear_answer(verb: str, timeout: float, started: Callable | None = None,
     return answer, ""
 
 
+def _signed_in(answer: dict | None, error: str) -> tuple[dict | None, str]:
+    if answer is None:
+        return None, error
+    if answer.get("ok") is not True:
+        return None, str(answer.get("error") or "Linear sign-in did not say why it failed")
+    return {"user": str(answer.get("user") or ""),
+            "organization": str(answer.get("organization") or "")}, ""
+
+
 def linear_login(started: Callable | None = None,
                  page: Callable[[str], None] | None = None) -> tuple[dict | None, str]:
-    """``({"user", "organization"}, "")`` once signed in to Linear in the browser, else
-    ``(None, why not)``. ``page`` is handed Linear's consent page to open, ``started``
-    the core's process, whose SIGTERM cancels a sign-in still waiting for the browser.
-    Bounded by ``signInSecs`` and three Linear calls: the code's exchange, who the token
-    is, and a sync's refresh holding the login's lock. Never raises."""
+    """``({"user", "organization"}, "")`` once signed in through Linear's MCP server in
+    the browser, else ``(None, why not)``. ``page`` is handed the consent page to open,
+    ``started`` the core's process, whose SIGTERM cancels a sign-in still waiting for the
+    browser. Bounded by ``signInSecs`` and six Linear calls: the client's registration,
+    the code's exchange, the three that ask the MCP server who the token is, and a sync's
+    refresh holding the login's lock. Never raises."""
     def line(text: str) -> None:
         with contextlib.suppress(ValueError, AttributeError):
             url = json.loads(text).get("url")
@@ -355,15 +367,19 @@ def linear_login(started: Callable | None = None,
                 page(url)
 
     t = tunables()
-    timeout = (float((t.get("linearOAuth") or {}).get("signInSecs", 300))
-               + 3 * _linear_call_secs(t) + _MARGIN_SECS)
-    answer, error = _linear_answer("linear-login", timeout, started, line)
-    if answer is None:
-        return None, error
-    if answer.get("ok") is not True:
-        return None, str(answer.get("error") or "Linear sign-in did not say why it failed")
-    return {"user": str(answer.get("user") or ""),
-            "organization": str(answer.get("organization") or "")}, ""
+    timeout = (float((t.get("linearMCP") or {}).get("signInSecs", 300))
+               + 6 * _linear_call_secs(t) + _MARGIN_SECS)
+    return _signed_in(*_linear_answer("linear-login", timeout, started, line))
+
+
+def linear_login_key(key: str) -> tuple[dict | None, str]:
+    """``({"user", "organization"}, "")`` once Linear has said who ``key``, a personal API
+    key, is and it is saved as the login, else ``(None, why not)``. The key reaches the
+    core on its stdin alone. Bounded by that call and a sync's refresh holding the login's
+    lock. Never raises."""
+    return _signed_in(*_linear_answer("linear-login-key",
+                                      2 * _linear_call_secs(tunables()) + _MARGIN_SECS,
+                                      stdin={"key": key}))
 
 
 def linear_logout() -> tuple[bool, str]:
@@ -379,12 +395,14 @@ def linear_logout() -> tuple[bool, str]:
 
 
 def linear_whoami() -> dict | None:
-    """``{"user", "organization"}`` of the saved login, without a call to Linear; None
-    when there is none, or the core cannot say. Never raises."""
+    """``{"user", "organization", "method"}`` of the saved login, ``method`` ``"key"`` or
+    ``"mcp"``, without a call to Linear; None when there is none, or the core cannot say.
+    Never raises."""
     answer, _ = _linear_answer("linear-whoami", 10)
     if answer is None or "user" not in answer:
         return None
-    return {"user": str(answer["user"]), "organization": str(answer.get("organization") or "")}
+    return {"user": str(answer["user"]), "organization": str(answer.get("organization") or ""),
+            "method": str(answer.get("method") or "")}
 
 
 # MARK: - reading a result
@@ -416,12 +434,13 @@ def event_line(event: dict, result: dict) -> str:
 
 
 def identity(url: str) -> str:
-    """What a pipeline item is known by across the links that name it: a GitHub item
-    key, a Linear issue's :func:`autofix.linear_item` (not its URL's last segment, a title
+    """What a pipeline item is known by across the links that name it: a GitHub or GitLab
+    item key, but a GitLab merge request's ``<root key>!<n>`` (:func:`autofix.merge_request`),
+    a Linear issue's :func:`autofix.linear_item` (not its URL's last segment, a title
     slug), else the link itself. Twin of ``Store.pipelineIdentity``."""
     key = item_key_from_url(url)
     if key is not None:
-        return key
+        return key.replace("#", "!") if merge_request(url) else key
     parts = urlsplit(url)
     host = parts.netloc.rpartition("@")[2].partition(":")[0]
     if parts.scheme and host.endswith("linear.app"):
@@ -431,6 +450,17 @@ def identity(url: str) -> str:
             if i + 1 < len(segments):
                 return linear_item(segments[i + 1])
     return url
+
+
+def run_identity(item: str | None, kind: str) -> str | None:
+    """The :func:`identity` of what a run or queued task of ``kind`` about ``item`` (an
+    item key) is on. A GitLab item key names an issue and a merge request alike; a fix's or
+    a rating's is the issue, any other's the merge request."""
+    split = split_item_key(item or "")
+    if (split is None or kind in (QUEUE_ISSUES_ACTION, QUEUE_RATE_ACTION)
+            or not repo_of_key(split[0]).is_gitlab):
+        return item
+    return f"{split[0]}!{split[1]}"
 
 
 #: An attempt record's key: one of these, then its effect's link.
@@ -474,7 +504,7 @@ def _root_of(url: str, teams: list[dict]) -> str:
     if item.startswith(linear):
         team = item[len(linear):].rpartition("-")[0].upper()
         return next((t["repo"].lower() for t in teams if t["key"] == team), "")
-    split = split_item_key(item)
+    split = split_item_key(item.replace("!", "#"))
     return split[0].lower() if split else ""
 
 

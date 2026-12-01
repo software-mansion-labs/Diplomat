@@ -265,9 +265,7 @@ final class Store: ObservableObject {
     /// `rootGone` for the task queued as `key`: its item's repo, or for an investigation
     /// the repo it was asked in.
     func queuedRootGone(_ key: String) -> Bool {
-        if let root = AgentTaskQueue.item(ofKey: key).flatMap(PRRef.splitItemKey)?.root {
-            return rootGone(root)
-        }
+        if let root = Store.queuedItemRoot(key) { return rootGone(root) }
         return requestedWork.first { $0.key == key }.map(askRootGone) ?? false
     }
 
@@ -379,6 +377,25 @@ final class Store: ObservableObject {
             else { return }
             readBack { agentModel = AppConfig.agentModel }
         }
+    }
+    /// Whether spawns run headless, in a tmux session no window shows (Settings → AGENT
+    /// RUNNER). In `AppConfig` beside the runner, which the Linux front-end shares.
+    @Published var agentHeadless: Bool {
+        didSet {
+            guard writesConfig, !readingConfig,
+                  !configSaved(AppConfig.setBool(AppConfig.agentHeadlessKey, agentHeadless))
+            else { return }
+            readBack { agentHeadless = AppConfig.agentHeadless }
+        }
+    }
+    /// What a wizard says its spawn opens: "headless", or the terminal's name.
+    var spawnTitle: String {
+        AgentSpawner.detaches(agentHeadless) ? "headless" : AgentSpawner.resolved(terminal).title
+    }
+    var spawnTooltip: String {
+        AgentSpawner.detaches(agentHeadless)
+            ? "Start the agent runner on this prompt headless. Click its row to watch it."
+            : "Open a new \(spawnTitle) window running the agent runner with this prompt."
     }
     /// Whether the in-process PR auto-fix monitor is on. Persisted; when turned on we
     /// kick an immediate poll rather than waiting for the next tick.
@@ -956,8 +973,9 @@ final class Store: ObservableObject {
             pipelineSwitched(on: pipelineEnabled && !oldValue)
         }
     }
-    /// `PipelineSettings.rate`, `.mirrorGitHub`, `.mirrorLinear`, `.mirrorScope`, `.fix`,
-    /// `.fastTrack`, `.merge`, `.fracture`; moot while `pipelineEnabled` is off.
+    /// `PipelineSettings.rate`, `.mirrorGitHub`, `.mirrorLinear`, `.mirrorGitLab`,
+    /// `.mirrorScope`, `.fix`, `.fastTrack`, `.merge`, `.fracture`; moot while
+    /// `pipelineEnabled` is off.
     @Published var pipelineRate: Bool {
         didSet {
             persist(pipelineRate, forKey: Keys.pipelineRate)
@@ -978,6 +996,13 @@ final class Store: ObservableObject {
             persist(pipelineMirrorLinear, forKey: Keys.pipelineMirrorLinear)
             writePipelineControl()
             pipelineSwitched(on: pipelineMirrorLinear && !oldValue)
+        }
+    }
+    @Published var pipelineMirrorGitLab: Bool {
+        didSet {
+            persist(pipelineMirrorGitLab, forKey: Keys.pipelineMirrorGitLab)
+            writePipelineControl()
+            pipelineSwitched(on: pipelineMirrorGitLab && !oldValue)
         }
     }
     @Published var pipelineMirrorScope: PipelineMirrorScope {
@@ -1019,20 +1044,32 @@ final class Store: ObservableObject {
             pipelineSwitched(on: pipelineFracture && !oldValue)
         }
     }
-    /// Each GitHub root's fast-track limit by its `LocalRepo.key`; a root missing from it
+    /// Each root's fast-track limit by its `LocalRepo.key`; a root missing from it
     /// is low/low (`PipelineSettings.Root.limit`).
     @Published var pipelineLimits: [String: PipelineRating] {
         didSet {
             guard pipelineLimits != oldValue else { return }
             if Store.pipelineLimitLowered(from: oldValue, to: pipelineLimits) { pipelineCut() }
-            persist(Store.pipelineLimitsJSON(pipelineLimits), forKey: Keys.pipelineLimits)
+            persist(Store.pipelineByRootJSON(pipelineLimits), forKey: Keys.pipelineLimits)
             writePipelineControl()
             pipelineSwitched(on: true)
+        }
+    }
+    /// Each GitHub root's fix and review run depth by its `LocalRepo.key`. Read as each ask
+    /// is made, never by a sync.
+    @Published var pipelineDepths: [String: String] {
+        didSet {
+            guard pipelineDepths != oldValue else { return }
+            persist(Store.pipelineByRootJSON(pipelineDepths), forKey: Keys.pipelineDepths)
         }
     }
     /// As typed: `ENG=owner/repo, OPS=owner/other` (`Store.pipelineTeams`).
     @Published var pipelineLinearTeamsRaw: String {
         didSet { persist(pipelineLinearTeamsRaw, forKey: Keys.pipelineLinearTeams) }
+    }
+    /// The Pipeline screen's Only mine (`PipelineView.mineOnly`).
+    @Published var pipelineMineOnly: Bool {
+        didSet { persist(pipelineMineOnly, forKey: Keys.pipelineMineOnly) }
     }
 
     // MARK: Pipeline state the screen draws
@@ -1048,6 +1085,12 @@ final class Store: ObservableObject {
     @Published var linearLogin: LinearLogin.Saved?
     @Published var linearSigningIn = false
     @Published var linearSigningOut = false
+    /// The API key typed into the Linear login row, nil while its field is hidden; showing or
+    /// hiding the field clears the last note.
+    @Published var linearKey: String? {
+        didSet { if (oldValue == nil) != (linearKey == nil) { linearLoginNote = nil } }
+    }
+    @Published var linearSavingKey = false
     /// The running sign-in's consent page, for Copy link, and whether a browser opened it.
     @Published var linearSignInPage: (url: URL, opened: Bool)?
     /// Why the last sign-in or sign-out failed, or why Linear did not revoke the login.
@@ -1087,7 +1130,7 @@ final class Store: ObservableObject {
     @Published private(set) var agentRows: [AgentRow] = []
 
     /// One row of the Agent-tasks list: the record, what this tick resolved it to, and
-    /// the window handle — nil for a run this applet did not open a window for.
+    /// the handle its spawn kept — nil for a run this applet did not spawn.
     struct AgentRow: Identifiable, Equatable {
         var record: AgentState.RunRecord
         var state: AgentState.RunState
@@ -1219,13 +1262,16 @@ final class Store: ObservableObject {
         static let pipelineRate = "pipelineRate"
         static let pipelineMirrorGitHub = "pipelineMirrorGitHub"
         static let pipelineMirrorLinear = "pipelineMirrorLinear"
+        static let pipelineMirrorGitLab = "pipelineMirrorGitLab"
         static let pipelineMirrorScope = "pipelineMirrorScope"
         static let pipelineFix = "pipelineFix"
         static let pipelineFastTrack = "pipelineFastTrack"
         static let pipelineMerge = "pipelineMerge"
         static let pipelineFracture = "pipelineFracture"
         static let pipelineLimits = "pipelineLimits"
+        static let pipelineDepths = "pipelineDepths"
         static let pipelineLinearTeams = "pipelineLinearTeams"
+        static let pipelineMineOnly = "pipelineMineOnly"
         static let pipelineAttempts = "pipelineAttempts"
         /// The name this list has always been stored under. Kept when it widened
         /// from reviews alone to every sweep, so the asks a Review-PRs sweep left
@@ -1236,7 +1282,7 @@ final class Store: ObservableObject {
 
     /// The persisted terminal choice, readable before a Store exists (the AppDelegate's
     /// first-launch automation prompt) — single-sourced so a key rename can't desync it.
-    static var storedTerminalChoice: String? {
+    nonisolated static var storedTerminalChoice: String? {
         UserDefaults.standard.string(forKey: Keys.terminalChoice)
     }
 
@@ -1390,6 +1436,7 @@ final class Store: ObservableObject {
         localRepoPaths = defaults.stringArray(forKey: Keys.localRepoPaths) ?? []
         agentRunner = AppConfig.agentRunner
         agentModel = AppConfig.agentModel
+        agentHeadless = AppConfig.agentHeadless
         autoTaskLimit = AppConfig.autoTaskLimit
         autoBudgetGate = AppConfig.autoBudgetGate
         let switchLastRead = AppConfig.networkEnabledLastRead
@@ -1450,6 +1497,7 @@ final class Store: ObservableObject {
         pipelineRate = defaults.bool(forKey: Keys.pipelineRate)
         pipelineMirrorGitHub = defaults.bool(forKey: Keys.pipelineMirrorGitHub)
         pipelineMirrorLinear = defaults.bool(forKey: Keys.pipelineMirrorLinear)
+        pipelineMirrorGitLab = defaults.bool(forKey: Keys.pipelineMirrorGitLab)
         pipelineMirrorScope = defaults.string(forKey: Keys.pipelineMirrorScope)
             .flatMap(PipelineMirrorScope.init(rawValue:)) ?? .prs
         pipelineFix = defaults.bool(forKey: Keys.pipelineFix)
@@ -1457,7 +1505,9 @@ final class Store: ObservableObject {
         pipelineMerge = defaults.bool(forKey: Keys.pipelineMerge)
         pipelineFracture = defaults.bool(forKey: Keys.pipelineFracture)
         pipelineLimits = Store.pipelineLimits(defaults.string(forKey: Keys.pipelineLimits))
+        pipelineDepths = Store.pipelineDepths(defaults.string(forKey: Keys.pipelineDepths))
         pipelineLinearTeamsRaw = defaults.string(forKey: Keys.pipelineLinearTeams) ?? ""
+        pipelineMineOnly = defaults.object(forKey: Keys.pipelineMineOnly) as? Bool ?? true
         queuedTaskOrder = (defaults.stringArray(forKey: Keys.queuedTaskOrder) ?? [])
             .map { PRRef.migrateQueueKey($0, primary: primary) }
         let configured = CoreAssets.repoCoordinates()
@@ -1940,7 +1990,8 @@ final class Store: ObservableObject {
     }
     private var processPollTask: Task<Void, Never>?
 
-    /// Register a run, then spawn its agent into it. Returns the terminal that opened.
+    /// Register a run, then spawn its agent into it. Returns the terminal that opened, or
+    /// nil for a headless run.
     ///
     /// The record is written BEFORE the spawn, not after. A terminal takes seconds to
     /// open and the poll that dispatched it can ask about the same PR again inside that
@@ -1969,7 +2020,7 @@ final class Store: ObservableObject {
                       prompt: String, source: String, auditAction: String? = nil,
                       ledgerKey: String = "", pipeline: Bool = false, directory: String? = nil,
                       terminal preferred: SpawnTerminal,
-                      restoreFocusTo restoreBID: String? = nil) async throws -> SpawnTerminal {
+                      restoreFocusTo restoreBID: String? = nil) async throws -> SpawnTerminal? {
         // Backstop for a caller that bypasses `dispatchAgent`'s network offer.
         guard !networkEnabled else { throw AgentSpawner.SpawnError.network }
         let now = Date().timeIntervalSince1970
@@ -2013,11 +2064,13 @@ final class Store: ObservableObject {
             runner: runner, port: port, serviceSession: session,
             settingsPath: AgentRegistry.stageHooks(record.runID),
             tokenItem: AppConfig.agentTokenKeychainItem, directory: directory)
+        let detached = AgentSpawner.detaches(AppConfig.agentHeadless)
         do {
             // Detached: the spawn's `osascript` blocks for `inputSettleDelay` seconds,
             // and this actor draws the panel.
             let result = try await Task.detached(priority: .userInitiated) {
-                try AgentSpawner.spawn(plan, terminal: preferred, restoreFocusTo: restoreBID)
+                try AgentSpawner.spawn(plan, terminal: preferred, detached: detached,
+                                       restoreFocusTo: restoreBID)
             }.value
             AgentWindows.stage(record.runID, result.window)
             // The tty the spawn captured is the window's, which is the agent's: known a
@@ -2298,6 +2351,7 @@ final class Store: ObservableObject {
             .map { (label: $0.label.isEmpty ? $0.runID : $0.label, source: $0.source,
                     url: $0.prURL, since: $0.dispatchedAt) }
         await Store.interrupt(stops)
+        Store.endFinishedSessions(gone, states: t.states)
         // Before anything is said or priced, because a run the book still holds (a full
         // disk) is retired again next tick: nothing below may happen to one that stays,
         // or it is logged and priced twice.
@@ -2525,6 +2579,23 @@ final class Store: ObservableObject {
         await Task.detached(priority: .utility) {
             for session in sessions { OpenCodeProbe.interrupt(sessionID: session) }
         }.value
+    }
+
+    /// A run that is over leaves its agent at its prompt. In a tmux session (headless, or
+    /// Ghostty) with no window on it, nobody is watching it and no row is left to click,
+    /// so that session ends with the run; one a window is on is the operator's, as a
+    /// windowed run's is. Not a merged run's, whose agent may still be working. Before
+    /// `forget` deletes the handle the session is named in. Linux twin:
+    /// `Store._end_finished_sessions`.
+    private static func endFinishedSessions(_ gone: [AgentState.RunRecord],
+                                            states: [String: AgentState.Resolution]) {
+        for r in gone {
+            guard let state = states[r.runID]?.state, state == .finished || state == .failed,
+                  let handle = AgentWindows.handle(r.runID),
+                  [AgentWindows.detached, SpawnTerminal.ghostty.rawValue].contains(handle.terminal)
+            else { continue }
+            TerminalFocus.endIfUnattached(handle.sessionID)
+        }
     }
 
     /// Close each `AgentState.closeOnRetire` run's window, before `forget` deletes its
@@ -3745,8 +3816,9 @@ final class Store: ObservableObject {
                           read: [PRRef.LocalRepo]? = nil) async {
         let polled = Set((read ?? roots).map(\.key))
         func outside(_ entry: QueuedAgentTask) -> Bool {
-            guard let key = AgentTaskQueue.item(ofKey: entry.id).flatMap(PRRef.splitItemKey)?
-                .root.lowercased() else { return queuedRootGone(entry.id) }
+            guard let key = Store.queuedItemRoot(entry.id)?.lowercased() else {
+                return queuedRootGone(entry.id)
+            }
             return !polled.contains(key)
                 || (entry.job.auditAction == "review-req"
                     && rootsUnread.contains("\(Store.reviewRequestsRead):\(key)"))
@@ -3958,8 +4030,10 @@ final class Store: ObservableObject {
             if case .investigate(let cfg) = config { return cfg.label }
             if case .rate = config {
                 let linear = Store.linearItem("")
-                return "\(config.noun) · " + (item.hasPrefix(linear) ? String(item.dropFirst(linear.count))
-                                                : PRRef.itemLabel(item: item, roots: roots))
+                if item.hasPrefix(linear) { return "\(config.noun) · " + item.dropFirst(linear.count) }
+                let (key, mr) = Store.pipelineItemKey(item)
+                let label = PRRef.itemLabel(item: key, roots: roots)
+                return "\(config.noun) · " + (mr ? label.replacingOccurrences(of: "#", with: "!") : label)
             }
             if case .issues(let cfg) = config, let linear = cfg.linear {
                 return "\(config.noun) · \(linear.identifier) · \(config.depth)"
@@ -4565,7 +4639,7 @@ final class Store: ObservableObject {
     /// the ban check, in-flight dedup, spawn, tracking, counters - so
     /// a button click and a monitor tick cannot behave differently by accident.
     struct AgentJob: Equatable {
-        var kind: String            // agent-row tint: "review" | "issues" | "conflicts" | "audit"
+        var kind: String            // "review" | "issues" | "conflicts" | "audit" | "investigate" | "rate"
         var auditAction: String     // activity-feed verb
         var label: String           // label core (source prefix / retry suffix added by the gate)
         var prompt: String
@@ -4868,7 +4942,7 @@ final class Store: ObservableObject {
             bumpAutoCounter(job, source: source, attemptNumber: attemptNumber)
             recordTelemetryStart(job, source: source, attemptNumber: attemptNumber)
             await settleAgents()
-            return .spawned(terminal: opened.rawValue)
+            return .spawned(terminal: opened?.rawValue ?? AgentWindows.detached)
         } catch {
             let msg = (error as? LocalizedError)?.errorDescription ?? "\(error)"
             AuditLog.log(source.rawValue, "spawn-failed",
@@ -5544,6 +5618,9 @@ final class Store: ObservableObject {
         refreshTelemetry()
     }
 
+    /// Rows whose click is still being answered.
+    private var activating: Set<String> = []
+
     /// Click a row: bring its terminal window to the front.
     ///
     /// The handle is exact, and belongs to a run this applet spawned. Failing it — a run
@@ -5551,16 +5628,22 @@ final class Store: ObservableObject {
     /// walked out to whatever window is showing it (`TerminalFocus`), which is the only
     /// route to a live agent this applet did not open.
     ///
+    /// A headless run has no window to raise until it is clicked, which opens one on it.
+    ///
     /// A run with neither dismisses rather than pretending. If both fail the
     /// window is gone, so the tick is re-run to drop the dead row immediately rather than
     /// leaving it to linger. The AppleScript runs off the main thread so the panel
     /// never hitches.
     func activate(_ row: AgentRow) async -> FocusOutcome {
         guard row.isFocusable else { return .dismissed }
-        let (handle, tty, pid) = (row.window, row.record.tty, row.record.pid)
+        // A second click while the first is opening a window would open another: iTerm
+        // and Terminal attach only after their input settle.
+        guard activating.insert(row.id).inserted else { return .focused }
+        defer { activating.remove(row.id) }
+        let (handle, tty, pid, term) = (row.window, row.record.tty, row.record.pid, terminal)
         let focused = await Task.detached(priority: .userInitiated) {
             if let handle, AgentWindows.focus(handle) { return true }
-            return TerminalFocus.focus(tty: tty, pid: pid)
+            return TerminalFocus.focus(tty: tty, pid: pid, attachIn: term)
         }.value
         if focused { return .focused }
         await settleAgents()
