@@ -373,16 +373,18 @@ pytest installed, and
 [`remote-machines`](../packages/remote-machines/README.md) and
 [`diplomacy-network`](../packages/diplomacy-network/README.md) with nothing but Node.
 
-CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) is eight jobs:
+CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) is nine test jobs:
 `swift-macos` (build both Swift packages + the core smoke + headless panel and
 telemetry renders + the helper self-tests), `swift-core-linux` (proves the core builds on
-Linux, and publishes a static `diplomat-core` binary), `python-linux` (pytest
+Linux), `core-bin-linux` (a static `diplomat-core` binary), `python-linux` (pytest
 against that binary, so the golden-prompt parity is proven across languages),
 `szpont` (the launcher, and the built
 wheel installed into a venv that has never seen the checkout), `szpont-npm` (the
 same launcher in JavaScript, held to the Python one's plan machine shape for
 machine shape), `node-device-allocator`, `node-remote-machines`, and
-`node-diplomacy-network`.
+`node-diplomacy-network`. A pull request runs only the jobs whose inputs it changes
+([`ci_changes.py`](../.github/scripts/ci_changes.py) lists them), and `CI ok`, the one
+check every pull request gets, passes once each of those has.
 
 A second workflow,
 [`diplomacy-network-e2e.yml`](../.github/workflows/diplomacy-network-e2e.yml), runs the
@@ -553,8 +555,9 @@ packages/
                                  as fact sets to plan from; parity-with-python.mjs runs every one through
                                  both and demands the same facts and the same plan
 
-.github/workflows/ci.yml       ← swift-macos · swift-core-linux · python-linux · szpont · szpont-npm ·
-                                 node-device-allocator · node-remote-machines · node-diplomacy-network
+.github/workflows/ci.yml       ← swift-macos · swift-core-linux · core-bin-linux · python-linux · szpont ·
+                                 szpont-npm · node-device-allocator · node-remote-machines ·
+                                 node-diplomacy-network, gated by changes and summed up by CI ok
 .github/workflows/diplomacy-network-e2e.yml  ← the Diplomacy Network daemon against real docker, and
                                                real Tor on request
 .github/workflows/release-szpont.yml     ← every push to main → the next minor on PyPI + npm, from one

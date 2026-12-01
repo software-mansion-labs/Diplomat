@@ -1031,9 +1031,17 @@ final class Store: ObservableObject {
         didSet {
             guard pipelineLimits != oldValue else { return }
             if Store.pipelineLimitLowered(from: oldValue, to: pipelineLimits) { pipelineCut() }
-            persist(Store.pipelineLimitsJSON(pipelineLimits), forKey: Keys.pipelineLimits)
+            persist(Store.pipelineByRootJSON(pipelineLimits), forKey: Keys.pipelineLimits)
             writePipelineControl()
             pipelineSwitched(on: true)
+        }
+    }
+    /// Each GitHub root's fix and review run depth by its `LocalRepo.key`. Read as each ask
+    /// is made, never by a sync.
+    @Published var pipelineDepths: [String: String] {
+        didSet {
+            guard pipelineDepths != oldValue else { return }
+            persist(Store.pipelineByRootJSON(pipelineDepths), forKey: Keys.pipelineDepths)
         }
     }
     /// As typed: `ENG=owner/repo, OPS=owner/other` (`Store.pipelineTeams`).
@@ -1058,6 +1066,12 @@ final class Store: ObservableObject {
     @Published var linearLogin: LinearLogin.Saved?
     @Published var linearSigningIn = false
     @Published var linearSigningOut = false
+    /// The API key typed into the Linear login row, nil while its field is hidden; showing or
+    /// hiding the field clears the last note.
+    @Published var linearKey: String? {
+        didSet { if (oldValue == nil) != (linearKey == nil) { linearLoginNote = nil } }
+    }
+    @Published var linearSavingKey = false
     /// The running sign-in's consent page, for Copy link, and whether a browser opened it.
     @Published var linearSignInPage: (url: URL, opened: Bool)?
     /// Why the last sign-in or sign-out failed, or why Linear did not revoke the login.
@@ -1236,6 +1250,7 @@ final class Store: ObservableObject {
         static let pipelineMerge = "pipelineMerge"
         static let pipelineFracture = "pipelineFracture"
         static let pipelineLimits = "pipelineLimits"
+        static let pipelineDepths = "pipelineDepths"
         static let pipelineLinearTeams = "pipelineLinearTeams"
         static let pipelineMineOnly = "pipelineMineOnly"
         static let pipelineAttempts = "pipelineAttempts"
@@ -1470,6 +1485,7 @@ final class Store: ObservableObject {
         pipelineMerge = defaults.bool(forKey: Keys.pipelineMerge)
         pipelineFracture = defaults.bool(forKey: Keys.pipelineFracture)
         pipelineLimits = Store.pipelineLimits(defaults.string(forKey: Keys.pipelineLimits))
+        pipelineDepths = Store.pipelineDepths(defaults.string(forKey: Keys.pipelineDepths))
         pipelineLinearTeamsRaw = defaults.string(forKey: Keys.pipelineLinearTeams) ?? ""
         pipelineMineOnly = defaults.object(forKey: Keys.pipelineMineOnly) as? Bool ?? true
         queuedTaskOrder = (defaults.stringArray(forKey: Keys.queuedTaskOrder) ?? [])

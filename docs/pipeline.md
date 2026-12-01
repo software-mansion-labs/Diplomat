@@ -95,14 +95,14 @@ a Linear team was not read whole, no issue in the repo it maps to is fixed, spli
 
 ### The fast track
 
-1. A `candidate` issue gets a [Fix-issues](actions.md#fix-issues) run (**Open fix PRs**), told it
-   is on the fast track: the smallest fix, a regression test that fails on the base branch, and the
-   closing reference kept so the PR links to the issue. The run first reads the issue again and
-   stops if it is closed, assigned to someone else, or an open PR already fixes it. A Linear
-   issue's run is not given the Linear login, so the sync reads the issue again right before asking, and holds
-   it if it is no longer a candidate or its links changed; the run gets its text as that read found
-   it, checks only for an open PR naming it, works in the root its team names and puts
-   `Fixes ENG-12` in its PR's description.
+1. A `candidate` issue gets a [Fix-issues](actions.md#fix-issues) run (**Open fix PRs**) at its
+   repo's [depth](#settings), told it is on the fast track: the smallest fix, a regression test that
+   fails on the base branch, and the closing reference kept so the PR links to the issue. The run
+   first reads the issue again and stops if it is closed, assigned to someone else, or an open PR
+   already fixes it. A Linear issue's run is not given the Linear login, so the sync reads the issue
+   again right before asking, and holds it if it is no longer a candidate or its links changed; the
+   run gets its text as that read found it, checks only for an open PR naming it, works in the root
+   its team names and puts `Fixes ENG-12` in its PR's description.
 2. The PR is rated on its own (**Rate issues and PRs**), from its text and diff, never below its
    [diff floor](#the-diff-floor). Every open PR of yours is rated, not only the ones Diplomat opened.
 3. Within its limit at its first rating (none was kept for it before, or only one it was pushed
@@ -110,7 +110,7 @@ a Linear team was not read whole, no issue in the repo it maps to is fixed, spli
    (the fast track is for the fixes the pipeline asks for), it is labelled `diplomat:fast-track`
    (**Fast-track my PRs**); a PR rated while that is off, rated past its limit, that the label could
    not be put on, or that would also close an issue no read judged stays a person's, the last two
-   with a hold saying so. A max-depth review run is queued for its head. It reviews the
+   with a hold saying so. A review run at its repo's depth is queued for its head. It reviews the
    PR and fixes what it finds on the branch until a full pass at the head finds nothing, LOW
    findings included, then posts one COMMENT review whose body begins
    `Clean at <head sha>`: the **clean marker**. A marker counts only on your own review, submitted
@@ -460,7 +460,10 @@ it takes and every `claude` call.
   off a PR whose head no marker names and carries no cleared change unchanged. A PR rated while it is
   off stays a person's.
 - **Fast-track limits** - a complexity and a risk slider per GitHub and GitLab root:
-  [the fast-track limit](#the-fast-track-limit). Moving one syncs at once.
+  [the fast-track limit](#the-fast-track-limit). Moving one syncs at once. Beside them, on a GitHub
+  root, **Depth**, the [Fix-issues](actions.md#fix-issues) and [Review-PRs](actions.md#review-prs)
+  depth (quick, standard, deep or max) of the root's fix and review runs, `deep` unless set; a run
+  already queued keeps the depth it was asked at.
 - **Merge cleared PRs** - [the merge](#the-merge), with your admin rights, and, with **Fast-track my
   PRs** on, its base merged into a cleared PR behind it.
 - **Split big issues** - [fracturing](#fracturing): one issue and one `claude -p` call a sync.
@@ -468,42 +471,49 @@ it takes and every `claude` call.
   them: each Linear team key (ASCII letters and digits, read in capitals as Linear spells it) and the
   GitHub repo root its issues are fixed in. An entry that is not `KEY=owner/repo` is listed in red
   and not tracked; a team named twice keeps its first repo. Blank = repo roots only.
-- **Linear login** - who Diplomat is signed in to Linear as, with **Sign in…** and **Sign out**; see
-  [Linear](#linear).
+- **Linear login** - who Diplomat is signed in to Linear as, and how, with **Sign in…**, **Use API
+  key…** and **Sign out**; see [Linear](#linear).
 
 The whole fast track, issue to merge, takes **Rate issues and PRs**, **Open fix PRs**,
 **Fast-track my PRs** and **Merge cleared PRs**. These settings are in UserDefaults (macOS) and
 QSettings (Linux) under the same keys: `pipelineEnabled`, `pipelineRate`, `pipelineMirrorGitHub`,
 `pipelineMirrorLinear`, `pipelineMirrorGitLab`, `pipelineMirrorScope`, `pipelineFix`,
-`pipelineFastTrack`, `pipelineMerge`, `pipelineFracture`, `pipelineLinearTeams` and `pipelineLimits`
-(JSON, each root's limit by its `owner/repo`, on GitLab `host/owner/repo`, lowercased).
+`pipelineFastTrack`, `pipelineMerge`, `pipelineFracture`, `pipelineLinearTeams`, `pipelineLimits`
+and `pipelineDepths` (JSON, each root's limit or depth by its `owner/repo`, on GitLab
+`host/owner/repo`, lowercased).
 
 ## Linear
 
-Linear is read and written as you, through Diplomat's Linear app. **Sign in…** opens Linear's
-consent page in the browser, which hands the login back on `127.0.0.1` (the first free of ports
-29170 to 29172). While it waits, up to 5 minutes, **Copy link** copies the page for any browser and
-**Cancel** gives up. The login is kept in `~/.diplomat/pipeline/linear-login.json` and refreshed by the
+Linear is read and written as you, by either of two logins:
+
+- **Use API key…** takes a personal API key (Linear's Settings → Account → Security & Access) and
+  keeps it once Linear accepts it. It reaches all of Linear's API, but a workspace's admins may keep
+  members from making one.
+- **Sign in…** signs in through Linear's MCP server, which any member may. It opens Linear's consent
+  page in the browser, which hands the login back on `127.0.0.1` (the first free of ports 29170 to
+  29172). While it waits, up to 5 minutes, **Copy link** copies the page for any browser and
+  **Cancel** gives up. The server's tools answer less than the API: a sync reads each issue changed
+  since it last did with two more calls, and since they cannot list every Linear issue linking a PR,
+  no PR is merged while Linear teams are set.
+
+The login is kept in `~/.diplomat/pipeline/linear-login.json`, and a sign-in is refreshed by the
 sync; it reaches only `curl`, in a config on its stdin (staged in an owner-only temp file, removed
 before curl starts), never in an argv. No agent shell, nor `gh` or `claude` a sync starts, has it or
 `DIPLOMAT_LINEAR_TOKEN` in its environment, though the Linux app's own `gh` calls inherit one you
 export. A fix run for a Linear issue gets the issue's text as Diplomat read it, not the login,
-though it runs as you and so could read the login where Diplomat does. **Sign out** forgets it and
-asks Linear to revoke it.
+though it runs as you and so could read the login where Diplomat does. **Sign out** forgets it, and
+asks Linear to revoke a sign-in; a key stays valid until it is revoked in Linear's settings.
 
-1. **Sign in** under **Linear login**, to the workspace of the teams you track. Its user is "you" on
+1. **Sign in**, or **use an API key**, under **Linear login**, for the workspace of the teams you track. Its user is "you" on
    Linear: an issue assigned to them is one Diplomat may write to.
 2. **Map** each team under **Linear teams**: `ENG=owner/repo`, the key as Linear spells it and a
    GitHub repo root. A team whose repo is no root here is read and shown, but its issues are neither
    rated, split nor fixed.
 
-The app is an OAuth application a Linear workspace admin registers once, with the callback URLs
-`http://127.0.0.1:29170/linear/callback`, `…:29171/…` and `…:29172/…`; its client ID is
-`linearOAuth.clientID` in `assets/pipeline.json`, and only its own workspace can sign in to it
-unless it is made public. `DIPLOMAT_LINEAR_TOKEN`, a personal API key, wins over the login. With
-teams set and no login, or one Linear no longer accepts (its refresh unused for 30 days, or
-revoked), Linear is skipped with a notice and the repo roots still sync, but a root a team maps to is only
-read and shown, and no PR is merged.
+`DIPLOMAT_LINEAR_TOKEN`, a personal API key, wins over the login. With teams set and no login, or
+one Linear no longer accepts (revoked, or a sign-in not refreshed for 25 days), Linear is skipped
+with a notice and the repo roots still sync, but a root a team maps to is only read and shown, and
+no PR is merged.
 
 A sync reads the tracked teams' issues in any state but completed or canceled. A PR closes a Linear
 issue when one of the issue's attachments links it, or when its title or body names the issue right
@@ -556,7 +566,9 @@ trackers' labels, this is what a sync needs:
 - `control.json` - the switches, **Mirror onto** and the limits as the app has them, and the revokes
   asked that no sync has answered, rewritten whenever one changes, a takeover or revoke is asked, and
   before each sync.
-- `linear-login.json` - the [Linear login](#linear): its tokens, and who it is.
+- `linear-login.json` - the [Linear login](#linear): its key or tokens, and who it is.
+- `linear-mcp-cache.json` - under a sign-in through Linear's MCP server, the issues it read whole,
+  each by when it last changed, so an unchanged one is not read again; **Sign out** forgets it.
 
 The fix and review asks' attempt records are the app's own (`pipelineAttempts`): a run of the
 pipeline's that reported back (a PR, a clean marker or nothing) concludes its ask, which is not made
@@ -565,8 +577,8 @@ concludes none, so the pipeline still asks for its own. On Linux a sync is
 `diplomat-core pipeline-tick`, the same core, stopped when the app quits.
 
 `DIPLOMAT_PIPELINE_SECS` overrides the five-minute sync (60 seconds to a day),
-`DIPLOMAT_LINEAR_API` Linear's endpoint, and `DIPLOMAT_CLAUDE`, `DIPLOMAT_GH` and `DIPLOMAT_GLAB` the
-binaries.
+`DIPLOMAT_LINEAR_API` Linear's GraphQL endpoint, and `DIPLOMAT_CLAUDE`, `DIPLOMAT_GH` and
+`DIPLOMAT_GLAB` the binaries.
 
 ## Limits
 

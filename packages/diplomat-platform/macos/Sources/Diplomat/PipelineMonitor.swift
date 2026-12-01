@@ -30,8 +30,9 @@ extension Store {
     /// shown each sync's settings first.
     static var pipelineTickLive: (@MainActor (PipelineSettings) -> Void)?
 
-    /// The only review a PR gets before the pipeline may merge it.
-    static let pipelineReviewDepth = "max"
+    /// A root's fix and review run depth until its Depth slider moves. Twin of
+    /// `PIPELINE_DEFAULT_DEPTH`.
+    static let pipelineDefaultDepth = "deep"
 
     /// The forces sorted as the Linux store hands them on.
     var pipelineSettings: PipelineSettings {
@@ -92,13 +93,26 @@ extension Store {
 
     func pipelineLimit(_ root: PRRef.LocalRepo) -> PipelineRating { pipelineLimits[root.key] ?? .low }
 
-    /// `pipelineLimits` as stored, the Linux store's shape:
-    /// `{"owner/repo": {"complexity": "medium", "risk": "low"}}`, a GitLab root's under
-    /// `host/group/project`.
-    nonisolated static func pipelineLimitsJSON(_ limits: [String: PipelineRating]) -> String {
+    /// `pipelineLimits` or `pipelineDepths` as stored, the Linux store's shape:
+    /// `{"owner/repo": {"complexity": "medium", "risk": "low"}}`, `{"owner/repo": "deep"}`, a
+    /// GitLab root's limit under `host/group/project`.
+    nonisolated static func pipelineByRootJSON<Value: Encodable>(_ byRoot: [String: Value]) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return (try? encoder.encode(limits)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        return (try? encoder.encode(byRoot)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+
+    func pipelineDepth(_ root: PRRef.LocalRepo) -> String { pipelineDepths[root.key] ?? Store.pipelineDefaultDepth }
+
+    /// By slug lowercased; text that is no JSON object reads as none, and an entry that is
+    /// no review depth is dropped. Twin of `Store.pipeline_depths`.
+    nonisolated static func pipelineDepths(_ json: String?) -> [String: String] {
+        guard let object = json.flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) })
+                as? [String: Any] else { return [:] }
+        let ids = Set(ReviewCatalog.depths().map(\.id))
+        return Dictionary(object.compactMap { slug, depth in
+            (depth as? String).flatMap { ids.contains($0) ? (slug.lowercased(), $0) : nil }
+        }) { a, _ in a }
     }
 
     /// By `LocalRepo.key`, lowercased; text that is no JSON object reads as none, a dimension
@@ -505,21 +519,22 @@ extension Store {
         // The ban dimension, which the operator's own work has none of.
         let mine = !me.isEmpty && effect.author.lowercased() == me.lowercased()
         let author = mine ? "" : effect.author
+        let depth = pipelineDepth(root)
         switch effect {
         case .fixIssue(_, let number, let url, _):
-            var cfg = IssueConfig(target: .specific, me: me, specificIssue: String(number))
+            var cfg = IssueConfig(depth: depth, target: .specific, me: me, specificIssue: String(number))
             cfg.home = root
             cfg.pipeline = true
             return RequestedWork(number: number, url: url, author: author,
                                  config: .issues(cfg), repo: root.key)
         case .fixLinear(_, let identifier, let url, let text, _):
-            var cfg = IssueConfig(target: .specific, me: me)
+            var cfg = IssueConfig(depth: depth, target: .specific, me: me)
             cfg.home = root
             cfg.linear = LinearIssue(identifier: identifier, url: url, text: text)
             cfg.pipeline = true
             return RequestedWork(number: 0, url: url, author: author, config: .issues(cfg), repo: root.key)
         case .review(_, let number, let url, _, _):
-            var cfg = ReviewConfig(depth: Store.pipelineReviewDepth, target: .specific,
+            var cfg = ReviewConfig(depth: depth, target: .specific,
                                    me: me, specificPR: String(number), specificAuthor: .mine)
             cfg.home = root
             cfg.fastTrack = true
@@ -741,8 +756,8 @@ extension Store {
 
     // MARK: the Linear login
 
-    /// The self-test's stand-ins for the browser, Diplomat's OAuth application and Linear.
-    static var linearLoginOverride: (open: (URL) -> Bool, oauth: CoreAssets.PipelineModel.LinearOAuth,
+    /// The self-test's stand-ins for the browser, Linear's MCP server and Linear.
+    static var linearLoginOverride: (open: (URL) -> Bool, mcp: CoreAssets.PipelineModel.LinearMCP,
                                      transport: SlackAPI.Transport)?
 
     func refreshLinearLogin() {
@@ -758,7 +773,7 @@ extension Store {
         let stub = Store.linearLoginOverride
         let signIn = Task.detached(priority: .userInitiated) { [weak self] in
             Result {
-                try LinearLogin.signIn(oauth: stub?.oauth, open: { url in
+                try LinearLogin.signIn(mcp: stub?.mcp, open: { url in
                     Task { @MainActor in self?.openLinearPage(url) }
                 }, cancelled: { Task.isCancelled }, transport: stub?.transport ?? SlackAPI.curl)
             }
@@ -772,6 +787,25 @@ extension Store {
         switch answer {
         case .success: if pipelineEnabled { Task { await runPipelineSyncOnce() } }
         case .failure where signIn.isCancelled: break
+        case .failure(let error): linearLoginNote = error.localizedDescription
+        }
+    }
+
+    /// Off the main actor: Linear is asked who the key is.
+    func signInToLinearWithKey() async {
+        guard !linearSavingKey, let key = linearKey else { return }
+        linearSavingKey = true
+        linearLoginNote = nil
+        let transport = Store.linearLoginOverride?.transport ?? SlackAPI.curl
+        let answer = await Task.detached(priority: .userInitiated) {
+            Result { try LinearLogin.signIn(key: key, transport: transport) }
+        }.value
+        linearSavingKey = false
+        refreshLinearLogin()
+        switch answer {
+        case .success:
+            linearKey = nil
+            if pipelineEnabled { Task { await runPipelineSyncOnce() } }
         case .failure(let error): linearLoginNote = error.localizedDescription
         }
     }

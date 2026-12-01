@@ -65,6 +65,7 @@ enum PipelineTest {
         store.pipelineMerge = true
         store.pipelineFracture = false
         store.pipelineLimits = [:]
+        store.pipelineDepths = [:]
         store.pipelineLinearTeamsRaw = "ENG=o/r"
         store.pipelineForce = PipelineSettings.Force()
 
@@ -99,7 +100,7 @@ enum PipelineTest {
         store.pipelineLimits = [:]
         let limitsJSON = #"{"o/r":{"complexity":"medium","risk":"low"}}"#
         check("the limits are stored in the Linux store's shape",
-              Store.pipelineLimitsJSON(["o/r": PipelineRating(risk: .low, complexity: .medium)]) == limitsJSON)
+              Store.pipelineByRootJSON(["o/r": PipelineRating(risk: .low, complexity: .medium)]) == limitsJSON)
         check("…and read back from it, an absent or unreadable one as none",
               Store.pipelineLimits(limitsJSON) == ["o/r": PipelineRating(risk: .low, complexity: .medium)]
                   && Store.pipelineLimits(#"{"o/r": {"risk": "medium", "complexity": "high"}}"#) == ["o/r": raised]
@@ -142,6 +143,23 @@ enum PipelineTest {
         check("Only mine: on at a launch with nothing stored, else as stored",
               (UserDefaults.standard.object(forKey: "pipelineMineOnly") != nil || launched([:]).pipelineMineOnly)
                   && !launched(["pipelineMineOnly": false]).pipelineMineOnly)
+        check("the depths are stored in the Linux store's shape, and read back by slug lowercased",
+              Store.pipelineByRootJSON(["o/r": "standard"]) == #"{"o/r":"standard"}"#
+                  && Store.pipelineDepths(#"{"o/r":"standard"}"#) == ["o/r": "standard"]
+                  && Store.pipelineDepths(#"{"O/R": "max"}"#) == ["o/r": "max"])
+        check("…an absent or unreadable one as none, an entry that is no depth dropped",
+              Store.pipelineDepths(nil).isEmpty && Store.pipelineDepths("not json").isEmpty
+                  && Store.pipelineDepths("[]").isEmpty
+                  && Store.pipelineDepths(#"{"o/r": "severe", "a/b": 2, "c/d": {}}"#).isEmpty)
+        check("a launch reads the depths stored",
+              launched(["pipelineDepths": #"{"O/R": "quick"}"#]).pipelineDepths == ["o/r": "quick"])
+        check("one depth sets both runs: the Fix-issues and Review-PRs ladders are the same, the default on both",
+              IssueCatalog.depths().map(\.id) == ReviewCatalog.depths().map(\.id)
+                  && ReviewCatalog.depths().map(\.id).contains(Store.pipelineDefaultDepth))
+        let depthEpoch = store.pipelineEpoch
+        store.pipelineDepths = ["o/r": "quick"]
+        check("a depth moved cuts no sync short", store.pipelineEpoch == depthEpoch)
+        store.pipelineDepths = [:]
         check("Linear teams: the core's parse, keys in capitals, entries missing a part skipped",
               Store.pipelineTeams("eng=o/r; OPS = o/other\nBAD, =o/x, X=nope, Y=o/, Z=/r, ENG=o/second")
                   == [PipelineSettings.LinearTeam(key: "ENG", repo: "o/r"),
@@ -215,7 +233,7 @@ enum PipelineTest {
         let rootsShown = store.roots
         store.pinRoots(rootsShown + [PRRef.LocalRepo(owner: "g", repo: "third", path: scratch.path)])
         settle(settingsWindow)
-        // A Complexity slider has three stops, a Risk one two.
+        // A Complexity slider has three stops, a Risk one two, a Depth one four.
         var written: [String] = []
         for slider in views(in: settingsWindow.contentView) as [NSSlider] where slider.numberOfTickMarks == 3 {
             store.pipelineLimits = [:]
@@ -228,6 +246,17 @@ enum PipelineTest {
         check("Fast-track limits: a Complexity slider per root, in their order, each writing its root's by its key",
               written == ["o/r", "gitlab.com/g/third", "g/third"]
                   && store.pipelineLimits == ["g/third": PipelineRating(risk: .low, complexity: .medium)])
+        var depthsWritten: [String] = []
+        for slider in views(in: settingsWindow.contentView) as [NSSlider] where slider.numberOfTickMarks == 4 {
+            store.pipelineDepths = [:]
+            slider.doubleValue = 1.0 / 3
+            _ = slider.sendAction(slider.action, to: slider.target)
+            settle(settingsWindow)
+            depthsWritten += store.pipelineDepths.keys
+        }
+        print("  a Depth slider moved to standard writes: \(depthsWritten)")
+        check("…and a Depth slider per GitHub root alone", depthsWritten == ["o/r", "g/third"])
+        store.pipelineDepths = [:]
         check("…each titled by its slug, a GitLab one sharing a GitHub one's by its host too",
               SettingsView.pipelineLimitRows([PRRef.LocalRepo(owner: "o", repo: "r", path: ""),
                                               PRRef.LocalRepo(owner: "o", repo: "r", path: "",
@@ -235,6 +264,28 @@ enum PipelineTest {
                   == ["o/r", "gitlab.example.com/o/r"])
         store.pipelineLimits = [:]
         store.pinRoots(rootsShown)
+        // SwiftUI's accessibility label does not reach the NSSlider: the Depth slider is the
+        // one that follows the root's depth. Its NSSlider runs 0...1 whatever the range.
+        func sliderPositions() -> [Double] {
+            settle(settingsWindow)
+            return (views(in: settingsWindow.contentView) as [NSSlider]).map(\.doubleValue)
+        }
+        let atDeep = sliderPositions()
+        store.pipelineDepths = ["o/r": "max"]
+        let atMax = sliderPositions()
+        let depthMoved = atDeep.indices.filter { atMax.indices.contains($0) && atDeep[$0] != atMax[$0] }
+        print("  slider positions at deep \(atDeep), at max \(atMax)")
+        check("Settings draws one slider following the root's depth: deep at the third of four stops, max at the last",
+              depthMoved.count == 1 && atDeep.count == atMax.count
+                  && depthMoved.first.map { abs(atDeep[$0] - 2.0 / 3) < 1e-9 && atMax[$0] == 1 } == true)
+        if let at = depthMoved.first {
+            let depthSlider = (views(in: settingsWindow.contentView) as [NSSlider])[at]
+            depthSlider.doubleValue = 1.0 / 3
+            depthSlider.sendAction(depthSlider.action, to: depthSlider.target)
+        }
+        check("…moving it writes that root's depth through, its limit untouched",
+              store.pipelineDepths == ["o/r": "standard"] && store.pipelineLimits.isEmpty)
+        store.pipelineDepths = [:]
         settingsWindow.close()
         store.pipelineMirrorGitHub = true
         store.pipelineMirrorLinear = false
@@ -301,14 +352,27 @@ enum PipelineTest {
               job(linearKey).map { $0.label == "Issues · ENG-90010 · deep" && $0.prURL == linear
                   && $0.prNumber == nil && $0.counter == .pipeline } == true)
         if case .review(let cfg)? = ask(reviewKey)?.config {
-            check("a fast-track review: my PR, that PR, the fast-track block, the deepest read",
+            check("a fast-track review: my PR, that PR, the fast-track block",
                   cfg.target == .specific && cfg.specificPR == "90011" && cfg.specificAuthor == .mine
-                      && cfg.fastTrack == true && cfg.depth == "max")
+                      && cfg.fastTrack == true)
         } else {
             check("a fast-track review is a Review ask", false)
         }
         check("…on its PR, held by the pipeline's switch",
               job(reviewKey).map { $0.prNumber == 90011 && $0.prURL == pr && $0.counter == .pipeline } == true)
+        check("each run at deep while its root's depth is unset",
+              [fixKey, linearKey, reviewKey].map { ask($0)?.config.depth } == ["deep", "deep", "deep"])
+        store.pipelineDepths = ["o/r": "standard"]
+        let atDepth = [fix, fixLinear, review].compactMap { store.pipelineAsk($0)?.config }
+        check("…at its root's depth once set, the fix's and the review's prompt at that depth's",
+              atDepth.map(\.depth) == ["standard", "standard", "standard"]
+                  && atDepth[0].buildPrompt().contains(IssueCatalog.depth(id: "standard").fragment)
+                  && !atDepth[0].buildPrompt().contains(IssueCatalog.depth(id: "deep").fragment)
+                  && atDepth[2].buildPrompt().contains(ReviewCatalog.depth(id: "standard").fragment)
+                  && !atDepth[2].buildPrompt().contains(ReviewCatalog.depth(id: "max").fragment))
+        check("…while a run already queued keeps the depth it was asked at",
+              [fixKey, linearKey, reviewKey].map { ask($0)?.config.depth } == ["deep", "deep", "deep"])
+        store.pipelineDepths = [:]
         func line(_ key: String) -> String { ask(key)?.label(roots: store.roots.count) ?? key }
         let fixLine = line(fixKey)
         check("the feed: a pipeline-fix line per fix, a pipeline-review line per review",
@@ -2357,7 +2421,7 @@ enum PipelineTest {
 
     /// The Settings row's Linear login through the real `LinearLogin`, into the scratch
     /// `DIPLOMAT_PIPELINE_DIR`, with `Store.linearLoginOverride` standing in for the browser
-    /// (`StubBrowser`), Diplomat's OAuth application and Linear.
+    /// (`StubBrowser`) and Linear.
     @MainActor
     private static func linearLogin(_ store: Store, check: (String, Bool) -> Void) async {
         print("\npipeline: the Linear login")
@@ -2369,23 +2433,54 @@ enum PipelineTest {
         }
         let file = PipelineLog.dir.appendingPathComponent("linear-login.json").path
         func summary() -> String { SettingsView.linearLoginSummary(store) }
-        func oauth(secs: Double) -> CoreAssets.PipelineModel.LinearOAuth {
-            try! JSONDecoder().decode(CoreAssets.PipelineModel.LinearOAuth.self, from: Data("""
-                {"clientID": "diplomat-selftest", "authorize": "https://linear.invalid/oauth/authorize",
-                 "token": "https://linear.invalid/oauth/token", "revoke": "https://linear.invalid/oauth/revoke",
-                 "scope": "read,write", "redirect": "http://127.0.0.1:{port}/linear/callback",
+        func mcp(secs: Double) -> CoreAssets.PipelineModel.LinearMCP {
+            try! JSONDecoder().decode(CoreAssets.PipelineModel.LinearMCP.self, from: Data("""
+                {"url": "https://linear.invalid/mcp", "authorize": "https://linear.invalid/authorize",
+                 "token": "https://linear.invalid/token", "register": "https://linear.invalid/register",
+                 "revoke": "https://linear.invalid/token", "scope": "read write",
+                 "redirect": "http://127.0.0.1:{port}/linear/callback",
                  "ports": [41870, 41871, 41872], "signInSecs": \(secs), "refreshMarginSecs": 600}
                 """.utf8))
         }
         let granted = (200, #"{"access_token": "a1", "expires_in": 86399, "refresh_token": "r1"}"#)
+        var sent: [SlackAPI.Request] = []
+        /// Linear's MCP server, OAuth included, and its GraphQL API, which knows only the key
+        /// `lin_api_selftest`.
         func linear(token: (Int, String), revoke: Int = 200) -> SlackAPI.Transport {
             { request in
+                sent.append(request)
+                func json(_ obj: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: obj) }
                 let url = request.url.absoluteString
-                if url.hasSuffix("/oauth/token") { return (token.0, [:], Data(token.1.utf8)) }
-                if url.hasSuffix("/oauth/revoke") { return (revoke, [:], Data()) }
+                if url.hasSuffix("/register") { return (201, [:], json(["client_id": "diplomat-selftest"])) }
+                // Revocation is at the token endpoint, as Linear's is.
+                if url.hasSuffix("/token") {
+                    if String(decoding: request.body, as: UTF8.self).contains("token_type_hint=") {
+                        return (revoke, [:], Data())
+                    }
+                    return (token.0, [:], Data(token.1.utf8))
+                }
                 let call = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
+                if url.hasSuffix("/mcp") {
+                    let id = call?["id"] ?? NSNull()
+                    switch call?["method"] as? String {
+                    case "initialize":
+                        return (200, ["mcp-session-id": "s1"],
+                                json(["jsonrpc": "2.0", "id": id, "result": ["protocolVersion": "2025-06-18"]]))
+                    case "notifications/initialized":
+                        return (202, [:], Data())
+                    case "tools/call" where (call?["params"] as? [String: Any])?["name"] as? String == "whoami":
+                        let me = #"{"user": {"id": "u1", "name": "Ada Lovelace"}, "workspace": {"name": "Acme"}}"#
+                        return (200, [:], json(["jsonrpc": "2.0", "id": id,
+                                                "result": ["content": [["type": "text", "text": me]]]]))
+                    default:
+                        return (400, [:], Data())
+                    }
+                }
                 guard call?["operationName"] as? String == "Viewer" else { return (400, [:], Data()) }
-                return (200, [:], Data(#"{"data": {"viewer": {"name": "Ada Lovelace"}, "organization": {"name": "Acme"}}}"#.utf8))
+                guard request.headers["Authorization"] == "lin_api_selftest" else {
+                    return (400, [:], json(["errors": [["message": "Authentication required, not authenticated"]]]))
+                }
+                return (200, [:], json(["data": ["viewer": ["name": "Ada Lovelace"], "organization": ["name": "Acme"]]]))
             }
         }
         /// Runs `during` once `action` is under way (`busy`, for up to 5s), then waits for it to end.
@@ -2403,13 +2498,13 @@ enum PipelineTest {
         /// `during` runs once the sign-in starts, or once its page is handed over (`page`).
         func signIn(_ browser: StubBrowser, secs: Double = 10, token: (Int, String) = granted, page: Bool = false,
                     during: () async -> Void = {}) async {
-            Store.linearLoginOverride = (open: browser.open, oauth: oauth(secs: secs), transport: linear(token: token))
+            Store.linearLoginOverride = (open: browser.open, mcp: mcp(secs: secs), transport: linear(token: token))
             await underWay({ await store.signInToLinear() },
                            busy: { page ? store.linearSignInPage != nil : store.linearSigningIn }, during: during)
         }
         /// Whether the row showed it under way.
         func signOut(revoke: Int) async -> Bool {
-            Store.linearLoginOverride = (open: { _ in false }, oauth: oauth(secs: 10),
+            Store.linearLoginOverride = (open: { _ in false }, mcp: mcp(secs: 10),
                                          transport: linear(token: granted, revoke: revoke))
             var busy = false
             await underWay({ await store.signOutOfLinear() }, busy: { store.linearSigningOut }) {
@@ -2465,21 +2560,26 @@ enum PipelineTest {
                   && store.linearLogin == nil && !FileManager.default.fileExists(atPath: file))
 
         var ticks = 0
-        Store.pipelineTickOverride = { _ in
+        /// The login the row showed as the last sync began.
+        var shown: LinearLogin.Method?
+        let counted: @MainActor (PipelineSettings) -> PipelineTickResult = { _ in
             ticks += 1
+            shown = store.linearLogin?.method
             return PipelineTickResult(at: Date())
         }
+        Store.pipelineTickOverride = counted
         defer { Store.pipelineTickOverride = nil }
         let consented = StubBrowser(code: "c")
         await signIn(consented) { waiting = summary() }
         for _ in 0..<200 where ticks == 0 { try? await Task.sleep(nanoseconds: 10_000_000) }
         check("signed in: as whom Linear said, saved in the pipeline's directory",
               waiting == "Waiting for the browser…" && !store.linearSigningIn && store.linearLoginNote == nil
-                  && summary() == "Signed in as Ada Lovelace (Acme)"
+                  && summary() == "Signed in as Ada Lovelace (Acme) through Linear's MCP server"
+                  && store.linearLogin?.method == .mcp && store.linearLogin?.clientID == "diplomat-selftest"
                   && store.linearLogin?.refreshToken == "r1" && store.linearLogin == LinearLogin.saved()
                   && consented.shown().map { $0.contains("Diplomat is signed in to Linear as Ada Lovelace (Acme).") }
                       == [true])
-        check("…and a sync runs", ticks == 1)
+        check("…and then a sync runs", ticks == 1 && shown == .mcp)
         let kept = try? Data(contentsOf: URL(fileURLWithPath: file))
         try? FileManager.default.removeItem(atPath: file)
         store.linearSigningOut = true
@@ -2505,8 +2605,8 @@ enum PipelineTest {
                   && summary() == "Signed out, but Linear answered HTTP 503 to the revocation")
 
         let exchanging = DispatchSemaphore(value: 0)
-        Store.linearLoginOverride = (open: StubBrowser(code: "c").open, oauth: oauth(secs: 10), transport: { request in
-            guard request.url.absoluteString.hasSuffix("/oauth/token") else { return try linear(token: granted)(request) }
+        Store.linearLoginOverride = (open: StubBrowser(code: "c").open, mcp: mcp(secs: 10), transport: { request in
+            guard request.url.absoluteString.hasSuffix("/token") else { return try linear(token: granted)(request) }
             exchanging.signal()
             Thread.sleep(forTimeInterval: 0.5)
             return (400, [:], Data(#"{"error": "invalid_grant"}"#.utf8))
@@ -2530,10 +2630,52 @@ enum PipelineTest {
         }
         check("no browser: still waiting, and Copy link hands over the page",
               unopened == "No browser opened: Copy link and paste it into one"
-                  && copied?.hasPrefix("https://linear.invalid/oauth/authorize?client_id=diplomat-selftest&") == true)
+                  && copied?.hasPrefix("https://linear.invalid/authorize?client_id=diplomat-selftest&") == true)
         check("…whose visit signs in", store.linearLogin?.user == "Ada Lovelace"
               && byHand.shown().map { $0.contains("signed in to Linear") } == [true])
         _ = await signOut(revoke: 200)
+
+        (ticks, shown) = (0, nil)
+        Store.pipelineTickOverride = counted
+        Store.linearLoginOverride = (open: { _ in false }, mcp: mcp(secs: 10), transport: linear(token: granted))
+        sent = []
+        store.linearKey = ""
+        await store.signInToLinearWithKey()
+        check("an API key: a blank one is refused before Linear is asked, the field left open",
+              summary() == "No Linear API key was given" && sent.isEmpty && store.linearKey == ""
+                  && store.linearLogin == nil)
+        store.linearKey = "lin_api_wrong"
+        await store.signInToLinearWithKey()
+        check("…one Linear refuses: said, left in the field, and nothing saved",
+              summary() == "Linear answered HTTP 400: Authentication required, not authenticated"
+                  && store.linearKey == "lin_api_wrong" && store.linearLogin == nil
+                  && !FileManager.default.fileExists(atPath: file))
+        store.linearKey = nil
+        let cancelled = summary()
+        store.linearLoginNote = "Signed out, but Linear answered HTTP 503 to the revocation"
+        store.linearKey = ""
+        check("…Cancel closes the field and its note, and opening it clears an older one",
+              cancelled == "Not signed in" && summary() == "Not signed in")
+        store.linearKey = "  lin_api_selftest\n"
+        sent = []
+        var saving = false
+        await underWay({ await store.signInToLinearWithKey() }, busy: { store.linearSavingKey }) {
+            saving = store.linearSavingKey && store.linearLoginNote == nil && summary() == "Checking the key with Linear…"
+            await store.signInToLinearWithKey()
+        }
+        for _ in 0..<200 where ticks == 0 { try? await Task.sleep(nanoseconds: 10_000_000) }
+        check("…a good one: busy until Linear answers, a second Save meanwhile asking nothing, then saved trimmed",
+              saving && !store.linearSavingKey && sent.count == 1 && store.linearLoginNote == nil
+                  && store.linearLogin?.method == .key && store.linearLogin?.accessToken == "lin_api_selftest"
+                  && store.linearLogin == LinearLogin.saved())
+        check("…the field closed, the row naming the key, and then a sync run",
+              store.linearKey == nil && summary() == "Signed in as Ada Lovelace (Acme) with an API key"
+                  && ticks == 1 && shown == .key)
+        sent = []
+        let forgetting = await signOut(revoke: 503)
+        check("…Sign out forgets the key and asks Linear nothing",
+              forgetting && store.linearLogin == nil && !FileManager.default.fileExists(atPath: file) && sent.isEmpty
+                  && store.linearLoginNote == nil && summary() == "Not signed in")
     }
 
     private static func segments(in view: NSView?) -> [[String]] {
