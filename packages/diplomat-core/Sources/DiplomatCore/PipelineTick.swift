@@ -1472,9 +1472,9 @@ final class PipelineSync {
         return state.decided.contains(e.id) ? "Diplomat took it off the fast track" : nil
     }
 
-    /// Taken off the fast track at a re-rate past its limit by a version that kept it off for
-    /// good: in `decided`, that re-rate, past low/low, its last step, with no clear or takeover
-    /// after it. Diplomat's own removal, which is no person's.
+    /// In `decided` for a re-rate past its limit, as versions that kept such a PR off for good
+    /// recorded it: that re-rate, past low/low, its last logged step. Its labels came off by
+    /// Diplomat, not a person.
     func reratedOff(_ id: String) -> Bool {
         state.decided.contains(id) && lastStep[id].map { $0.kind == .rerated && $0.rating?.fits(.low) == false } == true
     }
