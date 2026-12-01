@@ -48,7 +48,7 @@ import Foundation
 // is what keeps the two from disagreeing about what a task cost.
 //
 // Core assets are resolved via $DIPLOMAT_CORE (or the usual relative fallbacks) — the
-// caller should point it at the repo's core/ directory.
+// caller should point it at packages/diplomat-core/assets.
 
 func die(_ msg: String, _ code: Int32) -> Never {
     try? FileHandle.standardError.write(contentsOf: Data(("diplomat-core: " + msg + "\n").utf8))
