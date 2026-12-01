@@ -1523,12 +1523,16 @@ def test_the_assets_readme_counts_every_metric():
 
 
 def test_the_parity_ledgers_quota_comment_maps_its_samples():
-    def state(left0, left1):
-        return "-" if None in (left0, left1) else "reset" if left1 > left0 else "burn"
+    def state(a, b, session):
+        left0, left1 = (s.session_left if session else s.week_left for s in (a, b))
+        if None in (left0, left1):
+            return "-"
+        if left1 > left0:
+            return "reset"
+        return "burn" if telemetry.calibrate([a, b], session=session) else "unpriced"
 
     samples = telemetry.fold(_ledger_lines()).samples
-    kinds = [(state(a.session_left, b.session_left), state(a.week_left, b.week_left))
-             for a, b in zip(samples, samples[1:])]
+    kinds = [(state(a, b, True), state(a, b, False)) for a, b in zip(samples, samples[1:])]
     assert kinds == [("-", "-"), ("burn", "burn"), ("burn", "burn"), ("reset", "burn"),
                      ("burn", "burn"), ("burn", "burn"), ("-", "burn"), ("-", "-")], (
         "the quota samples moved: update the comment over them, then this map")
