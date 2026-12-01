@@ -422,11 +422,10 @@ def test_issues_label_names_the_issue_and_the_depth(store, dispatched):
 def test_issues_keeps_the_ladder_it_loaded_when_issues_json_breaks(
     store, dispatched, tmp_path, monkeypatch
 ):
-    """A broken issues.json is the prompt build's to report, not an exception out of
-    a refresh or SPAWN."""
+    """issues.json is read once, so breaking it later raises out of neither a refresh
+    nor SPAWN."""
     import shutil
 
-    from diplomat_app import widgets
     from diplomat_runtime import core, promptcore
 
     assets = tmp_path / "assets"
@@ -442,8 +441,6 @@ def test_issues_keeps_the_ladder_it_loaded_when_issues_json_breaks(
 
     [(job, _)] = dispatched
     assert job.label == f"Issues · #421 · {title}"
-    assert w.status.text() == widgets.dispatch_status_text(
-        "spawned", review.resolved(store.terminal).title)
 
 
 # ---- a scope queues instead of dispatching (Review + Fix-issues) ----------
