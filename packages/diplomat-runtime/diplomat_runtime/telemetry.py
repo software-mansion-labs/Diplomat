@@ -83,10 +83,10 @@ RETAIN_DAYS = float(_model_get("retainDays", 60))
 #: Size past which the next append rewrites the file to ``RETAIN_DAYS``.
 MAX_LEDGER_BYTES = int(_model_get("maxLedgerBytes", 4 * 1024 * 1024))
 
-#: How long a quota reading stays an answer to "what is left right now" — the silence
-#: the chart draws through, and the age past which the headline reads "—". One bound
-#: for both, or a line that has broken ends up captioned with a figure.
-QUOTA_FRESH_SECS = float(_model_get("quotaFreshSamples", 4)) * SAMPLE_INTERVAL_SECS
+#: How many missed samples a quota reading survives as an answer to "what is left
+#: right now" — the silence the chart draws through, and past which the headline reads
+#: "—". One bound for both, or a line that has broken ends up captioned with a figure.
+QUOTA_FRESH_SAMPLES = float(_model_get("quotaFreshSamples", 4))
 
 #: Points the fitted normal is sampled at, per histogram bin (twin of
 #: ``Telemetry.curveResolution``).
@@ -905,6 +905,62 @@ def quota_series(samples: list[Sample], *, now: float,
     ]
 
 
+def _untaken(since: float, until: float) -> int:
+    """Whole intervals between two instants that passed with no sample taken. The
+    first is the next sample's own, which lands late — once its probe returns,
+    minutes late when a refused one insists. Twin of ``Telemetry.untaken``."""
+    return max(0, _clamped_int((until - since) / SAMPLE_INTERVAL_SECS) - 1)
+
+
+def quota_runs(points: list[QuotaPoint],
+               value_of) -> list[list[tuple[float, float]]]:
+    """``value_of``'s readings split into runs, cut wherever more than
+    :data:`QUOTA_FRESH_SAMPLES` samples were missed between two of them. Twin of
+    ``Telemetry.quotaRuns``.
+
+    A missing reading is not a zero — it is a probe that could not answer — so the
+    line must never dive to the floor and back, which would read as an exhausted
+    window that recovered. Short silences are drawn through instead: they are normal,
+    cutting at each one turns a fortnight into specks, and joining the readings
+    either side of one missed sample says what happened more nearly than stopping
+    there does.
+    """
+    runs: list[list[tuple[float, float]]] = []
+    current: list[tuple[float, float]] = []
+    missed, last = 0, None
+    for p in points:
+        if last is not None:
+            missed += _untaken(last, p.at)
+        last = p.at
+        value = value_of(p)
+        if value is None:
+            missed += 1
+            continue
+        if current and missed > QUOTA_FRESH_SAMPLES:
+            runs.append(current)
+            current = []
+        current.append((p.at, value))
+        missed = 0
+    if current:
+        runs.append(current)
+    return runs
+
+
+def _fresh_week_pct(quota: list[QuotaPoint], now: float) -> float | None:
+    """The newest reading of the 7-day window, or None once more than
+    :data:`QUOTA_FRESH_SAMPLES` samples have been missed since it. The card prints
+    this as what is left now and never says how old it is, so past that bound no
+    number beats a stale one."""
+    missed, until = 0, now
+    for q in reversed(quota):
+        missed += _untaken(q.at, until)
+        if q.week_pct is not None:
+            return q.week_pct if missed <= QUOTA_FRESH_SAMPLES else None
+        missed += 1
+        until = q.at
+    return None
+
+
 # MARK: - Task lifespans, drawn over the quota chart
 
 
@@ -1145,12 +1201,8 @@ def summarize(ledger: Ledger, *, now: float, days: float, steps: int,
         run_samples=len(runs),
         wait_samples=len(waits),
         quota=tuple(quota),
-        # The last reading that CARRIED a value, not the last sample — but no older
-        # than :data:`QUOTA_FRESH_SECS`. The card prints this as what is left now and
-        # never says how old it is, so past that bound no number beats a stale one.
-        week_left_pct=next((q.week_pct for q in reversed(quota)
-                            if q.week_pct is not None
-                            and now - q.at <= QUOTA_FRESH_SECS), None),
+        # The last reading that CARRIED a value, not the last sample.
+        week_left_pct=_fresh_week_pct(quota, now),
         task_spans=tuple(task_span_series(ledger.tasks, now=now, days=days,
                                           quota=quota)),
         pending=tuple(series),
