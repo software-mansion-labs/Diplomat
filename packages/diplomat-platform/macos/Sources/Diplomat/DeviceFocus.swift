@@ -7,7 +7,8 @@ import AppKit
 // that window forward. Two paths:
 //   1. Precise — the applet itself spawned that agent, so a run with the same tty has
 //      a window handle recorded; raise it (`AgentWindows.focus`).
-//   2. Fallback — any other agent session; walk out to its window (`TerminalFocus`).
+//   2. Fallback — any other agent session; walk out to its window (`TerminalFocus`),
+//      or open one on a headless agent's session.
 // Either can fail (agent not in a terminal, window closed, unsupported terminal);
 // the caller treats a false return as a silent no-op.
 enum DeviceFocus {
@@ -37,6 +38,7 @@ enum DeviceFocus {
         // Precise: an applet-spawned session with this exact tty.
         if let handle = tracked.first(where: { $0.record.tty == t })?.window,
            AgentWindows.focus(handle) { return true }
-        return TerminalFocus.focus(tty: t, pid: pid)
+        return TerminalFocus.focus(tty: t, pid: pid, attachIn: SpawnTerminal(
+            rawValue: Store.storedTerminalChoice ?? "") ?? .ghostty)
     }
 }

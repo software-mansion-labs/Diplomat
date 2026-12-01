@@ -13,7 +13,8 @@ import DiplomatCore
 ///
 ///     DIPLOMAT_SPAWN_SCRIPT_TEST=1 swift run Diplomat
 ///
-/// Opens no window and runs no AppleScript. Exit code is pass/fail, so CI can gate on it.
+/// Opens no window. The tmux sessions it starts are its own, and end with it. Exit code is
+/// pass/fail, so CI can gate on it.
 /// Run it a second time with `DIPLOMAT_TMUX` pointed at nothing to take the other arm of
 /// the terminal ladder — the machine without tmux, where Ghostty must not be chosen.
 enum SpawnScriptTest {
@@ -121,8 +122,8 @@ enum SpawnScriptTest {
         // run, and the launcher file is what the prompt's quoting survives.
         print("\nghostty command: tmux, a named session, a staged file")
         let launcher = "/var/folders/t/diplomat-launch-1.sh"
-        let cmd = AgentSpawner.ghosttyCommand(session: "diplomat-abc", launcher: launcher,
-                                              tmux: "/opt/homebrew/bin/tmux")
+        let cmd = AgentSpawner.tmuxCommand(session: "diplomat-abc", launcher: launcher,
+                                           tmux: "/opt/homebrew/bin/tmux")
         check("it opens a tmux session by name on the staged file",
               cmd.contains("new-session -s 'diplomat-abc'") && cmd.contains("'\(launcher)'"))
         // A bare `tmux` inside the pane reaches whichever server `$TMUX` names, so an
@@ -134,14 +135,14 @@ enum SpawnScriptTest {
         check("…under /bin/sh, not the login shell",
               cmd.contains("/bin/sh") && !cmd.contains("$SHELL"))
         check("the session name is one a reap can recognise as ours",
-              AgentSpawner.ghosttySession().hasPrefix(TerminalFocus.sessionPrefix))
+              AgentSpawner.tmuxSession().hasPrefix(TerminalFocus.sessionPrefix))
 
         // The window's title, which is what ties a Ghostty window to the agent in it once
         // the run's handle is gone: no tty is on offer, and retirement deletes that handle
         // while the agent goes on working.
-        let staged = AgentSpawner.ghosttyLauncher(command: "run-the-agent",
-                                                  session: "diplomat-abc",
-                                                  tmux: "/opt/homebrew/bin/tmux")
+        let staged = AgentSpawner.tmuxLauncher(command: "run-the-agent",
+                                               session: "diplomat-abc",
+                                               tmux: "/opt/homebrew/bin/tmux")
         check("the staged file titles its window after the session",
               staged.contains("set-option set-titles on")
                 && staged.contains("set-option set-titles-string 'diplomat-abc'"))
@@ -163,6 +164,50 @@ enum SpawnScriptTest {
         check("…and a handle-less reap shuts that window by the same title",
               byTitle.contains("close window (first window whose name is \"diplomat-abc\")")
                 && byTitle.contains("try"))
+
+        // A headless spawn runs the Ghostty command with no window to run it in.
+        print("\nwindowless spawn: the same session, detached, and a window only on a click")
+        let detached = AgentSpawner.tmuxCommand(session: "diplomat-abc", launcher: launcher,
+                                                detached: true, tmux: "/opt/homebrew/bin/tmux")
+        check("it is the Ghostty command with the session detached",
+              detached.hasPrefix(cmd.replacingOccurrences(of: "new-session -s",
+                                                           with: "new-session -d -s") + " "),
+              detached)
+        check("…on a server that ends nothing for want of a client",
+              detached.hasSuffix(" \\; set-option -t '=diplomat-abc:' destroy-unattached off"
+                                 + " \\; set-option -s exit-unattached off"), detached)
+        check("…and the Ghostty command opens one attached", !cmd.contains(" -d "))
+        check("headless is asked for and tmux decides",
+              !AgentSpawner.detaches(false)
+                  && AgentSpawner.detaches(true) == TerminalFocus.tmuxAvailable)
+        check("a click attaches to the run's own server by its socket and the session's exact name",
+              AgentSpawner.attachCommand(.init(name: "diplomat-abc", server: "diplomat-abc"),
+                                         socketDirectory: "/private/tmp/tmux-501",
+                                         tmux: "/opt/homebrew/bin/tmux")
+                  == "env -u TMUX '/opt/homebrew/bin/tmux' -S '/private/tmp/tmux-501/diplomat-abc' "
+                  + "attach-session -t '=diplomat-abc'")
+        check("…and to the default server for a session an older build opened there",
+              AgentSpawner.attachCommand(.init(name: "diplomat-abc"),
+                                         socketDirectory: "/private/tmp/tmux-501", tmux: "tmux")
+                  == "env -u TMUX 'tmux' -S '/private/tmp/tmux-501/default' "
+                  + "attach-session -t '=diplomat-abc'")
+        check("a spawn that opened no window says so when it never starts",
+              AgentSpawner.SpawnError.neverStarted(terminal: nil, waited: 20).errorDescription
+                  == "tmux opened a session but never ran the command (no pid file after 20s)")
+        if TerminalFocus.tmuxAvailable {
+            // The reap of a headless run is its handle's close, which has no window id to
+            // go by: a close that stopped at that would leave the agent running.
+            let name = AgentSpawner.tmuxSession()
+            _ = OpenCodeCLI.run(TerminalFocus.binary!, ["-L", name, "new-session", "-d", "-s",
+                                                        name, "sleep 60"], within: 10)
+            let alive = { TerminalFocus.panes().values.contains { $0.session.name == name } }
+            let up = alive()
+            let closed = AgentWindows.close(.init(terminal: AgentWindows.detached, windowID: "",
+                                                  sessionID: name))
+            check("closing a headless run's handle ends its session",
+                  up && closed && !alive(), "up \(up), closed \(closed), alive \(alive())")
+            hostileConfig(check)
+        }
 
         // Which terminal a spawn lands on. Ghostty leads because its window is created
         // WITH its command and so cannot drop one — but only where tmux can read the
@@ -443,14 +488,83 @@ enum SpawnScriptTest {
         var refusal: Error?
         do { _ = try AgentSpawner.runSpawn(command: "true", terminal: .terminal) }
         catch { refusal = error }
-        check("the terminal launch every spawn shares refuses this run, counted",
+        check("the terminal launch every windowed spawn shares refuses this run, counted",
               refusal.map { "\($0)" } == "\(AgentSpawner.SpawnError.headless)"
                   && AgentSpawner.refusedTerminals == refusedBefore + 1,
               "got \(refusal.map { "\($0)" } ?? "no error")")
+        // A spawn with no window starts an agent all the same.
+        var detachedRefusal: Error?
+        do {
+            _ = try AgentSpawner.spawn(AgentSpawner.SpawnPlan(
+                promptFile: URL(fileURLWithPath: "/tmp/p.txt"), donePath: "/tmp/d",
+                pidPath: "/tmp/pid", runner: .claude, port: 0), terminal: .terminal, detached: true)
+        } catch { detachedRefusal = error }
+        check("…and so does a spawn with no window",
+              detachedRefusal.map { "\($0)" } == "\(AgentSpawner.SpawnError.headless)"
+                  && AgentSpawner.refusedTerminals == refusedBefore + 2,
+              "got \(detachedRefusal.map { "\($0)" } ?? "no error")")
 
         print(failures.isEmpty
               ? "\nSPAWN_SCRIPT_TEST OK"
               : "\nSPAWN_SCRIPT_TEST FAILED  [\(failures.joined(separator: ", "))]")
         return failures.isEmpty
+    }
+
+    /// A headless spawn's tmux command, run under an operator's `tmux.conf` that ends what
+    /// no client is on, in a socket directory of its own; then the end a run that is over
+    /// gets, with no client and with one.
+    private static func hostileConfig(_ check: (String, Bool, String) -> Void) {
+        let fm = FileManager.default
+        // Short: a socket's path is capped at 104 bytes.
+        let home = fm.temporaryDirectory.appendingPathComponent("dx-\(UUID().uuidString.prefix(6))")
+        try? fm.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: home) }
+        try? "set -g destroy-unattached on\nset -s exit-unattached on\n"
+            .write(to: home.appendingPathComponent(".tmux.conf"), atomically: true, encoding: .utf8)
+        let launcher = home.appendingPathComponent("l.sh")
+        try? "sleep 60\n".write(to: launcher, atomically: true, encoding: .utf8)
+        let prior = ProcessInfo.processInfo.environment["TMUX_TMPDIR"]
+        setenv("TMUX_TMPDIR", home.path, 1)
+        defer { if let prior { setenv("TMUX_TMPDIR", prior, 1) } else { unsetenv("TMUX_TMPDIR") } }
+        let env = ["HOME": home.path, "TMUX_TMPDIR": home.path, "PATH": "/usr/bin:/bin"]
+        func spawn() -> String {
+            let s = AgentSpawner.tmuxSession()
+            _ = OpenCodeCLI.run("/bin/sh", ["-c", AgentSpawner.tmuxCommand(
+                session: s, launcher: launcher.path, detached: true)], within: 10, environment: env)
+            return s
+        }
+        func alive(_ s: String) -> Bool {
+            usleep(300_000)
+            return TerminalFocus.panes().values.contains { $0.session.name == s }
+        }
+
+        let lone = spawn()
+        check("a headless session outlives a tmux.conf that ends what no client is on",
+              alive(lone), lone)
+        check("…until its run is over, when it ends with no client on it",
+              TerminalFocus.endIfUnattached(lone) && !alive(lone), lone)
+
+        let watched = spawn()
+        let client = Process()
+        client.executableURL = URL(fileURLWithPath: "/usr/bin/script")
+        client.arguments = ["-q", "/dev/null", TerminalFocus.binary!, "-L", watched,
+                            "attach-session", "-t", "=" + watched]
+        client.environment = env.merging(["TERM": "xterm-256color"]) { $1 }
+        client.standardInput = FileHandle.nullDevice
+        client.standardOutput = FileHandle.nullDevice
+        try? client.run()
+        var attached = false
+        for _ in 0..<25 where !attached {
+            usleep(200_000)
+            attached = TerminalFocus.clients()[.init(name: watched, server: watched)] != nil
+        }
+        check("a client attaches to it", attached, watched)
+        check("…and with a window on it, it is left to that window",
+              !TerminalFocus.endIfUnattached(watched) && alive(watched), watched)
+        client.terminate()
+        client.waitUntilExit()
+        // Where the operator may have given its agent more to do.
+        check("…and outlives the window going", alive(watched), watched)
+        _ = TerminalFocus.killSession(named: watched)
     }
 }
