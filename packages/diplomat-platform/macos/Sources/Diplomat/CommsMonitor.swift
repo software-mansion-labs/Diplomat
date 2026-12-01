@@ -415,7 +415,9 @@ extension Store {
             }
             let ref = Store.commsRef(n, in: root)
             let item = PRRef.itemKey(owner: root.owner, repo: root.repo, number: n, host: root.host)
-            let keys = queuedTasks.map(\.id).filter { AgentTaskQueue.item(ofKey: $0) == item }
+            let keys = queuedTasks.map(\.id).filter {
+                Store.pipelineItemKey(String($0.drop { $0 != ":" }.dropFirst())).key == item
+            }
             for key in keys { moveQueuedTaskToFront(key) }
             let outcome = keys.isEmpty ? "nothing queued for \(ref)"
                 : "moved \(keys.joined(separator: ", ")) to the front of its band"
