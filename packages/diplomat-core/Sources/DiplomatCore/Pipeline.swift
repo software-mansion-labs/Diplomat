@@ -461,7 +461,7 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
     public var fix: Bool
     /// Label PRs within their root's limit `fastTrack` and ask for their reviews.
     public var fastTrack: Bool
-    /// Merge cleared PRs past the review requirement.
+    /// Merge cleared PRs past the review requirement, while `fastTrack` is on too.
     public var merge: Bool
     /// Split writable issues more complex than their root's limit into low-complexity children.
     public var fracture: Bool

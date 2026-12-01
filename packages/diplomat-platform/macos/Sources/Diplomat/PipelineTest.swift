@@ -170,14 +170,15 @@ enum PipelineTest {
                   && SettingsView.linearTeamsSummary(PipelineSettings.LinearTeam.parse(" ")) == "None: repo roots only"
                   && SettingsView.linearTeamsSummary(PipelineSettings.LinearTeam.parse("eng=o/r,ops=o/x"))
                       == "ENG → o/r · OPS → o/x")
-        check("Fast-track my PRs names only a PR closing only candidate issues, rated while it is on",
+        check("Fast-track my PRs names only a PR closing only candidate issues, and off advances none",
               SettingsView.pipelineFastTrackSummary
                   == "Labels diplomat:fast-track each PR of yours within its repo's limit that closes a candidate "
                   + "issue, or that you take over, and reviews it until clean"
                   && SettingsView.pipelineFastTrackDetail.hasPrefix(
                       "Only your own PRs from the repo itself into its default branch that close only "
                           + "candidate issues: the fixes the pipeline asks for.")
-                  && SettingsView.pipelineFastTrackDetail.hasSuffix(" A PR rated while this is off stays a person's."))
+                  && SettingsView.pipelineFastTrackDetail.hasSuffix(
+                      " Off, no PR on the fast track is reviewed, cleared or merged."))
         check("Rate issues and PRs says a rating is kept here, and labels can only raise it",
               SettingsView.pipelineRateDetail.hasSuffix(" Each rating is kept on this machine, and goes on the "
                   + "tracker as labels only where Mirror ratings says; someone else's PR is not rated. Labels "
@@ -193,9 +194,9 @@ enum PipelineTest {
                       + "fast-tracked or merged."))
         check("Merge cleared PRs points at every hold rather than listing some",
               SettingsView.pipelineMergeDetail.hasPrefix(
-                  "A cleared PR is merged only when none of the holds in docs/pipeline.md applies "
-                      + "to it, checked again right before the merge. With Fast-track my PRs on, one "
-                      + "behind its base has the base merged into it first."))
+                  "A cleared PR is merged only while Fast-track my PRs is on and none of the holds in "
+                      + "docs/pipeline.md applies to it, checked again right before the merge. One behind "
+                      + "its base has the base merged into it first."))
         let settingsWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: 800),
                                       styleMask: [.titled], backing: .buffered, defer: true)
         settingsWindow.isReleasedWhenClosed = false

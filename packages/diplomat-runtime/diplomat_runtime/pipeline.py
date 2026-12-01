@@ -152,7 +152,8 @@ _GH_CALLS_PER_PART = 5
 #: then for each of its two labels a create, an add and the other levels' removal.
 _GH_CALLS_PER_MIRROR = 9
 #: Per takeover or revoke asked: a re-read, then the fast-track label's create and add, or
-#: the fast-track labels' removal; and a PR's clear in the same sync, as `cleared`'s.
+#: the fast-track labels' removal; and a PR's clear in the same sync, as `cleared`'s. As many
+#: for each PR a sync puts on the fast track (``labels.fastTrackPerSync``).
 _GH_CALLS_PER_TAKEOVER = 6
 #: A root's merges: each PR read twice before ``gh pr merge`` (once without Linear) and
 #: once after, and the three compares and two trees that keep it cleared past its base merged
@@ -195,6 +196,8 @@ def tick_timeout(settings: dict) -> float:
     per_split = (int((t.get("fracture") or {}).get("maxChildren", 6)) * _GH_CALLS_PER_PART
                  * _GH_CALL_SECS)
     takeovers = len(force.get("takeover") or []) + len(force.get("revoke") or [])
+    if settings.get("fastTrack"):
+        takeovers += int((t.get("labels") or {}).get("fastTrackPerSync", 10))
     mirrors = (int((t.get("labels") or {}).get("mirrorPerSync", 10))
                if settings.get("mirrorGitHub") or settings.get("mirrorLinear")
                or settings.get("mirrorGitLab") else 0)
