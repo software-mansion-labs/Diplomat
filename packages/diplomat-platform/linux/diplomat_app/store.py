@@ -2975,11 +2975,11 @@ class Store(QObject):
         # nothing can name is one the next poll cannot recognise as the same one, and a
         # task no monitor owns is one nothing would re-offer from here — so the refusal
         # would be the only record of it, and a poll that never happened would lose it.
-        # (Every automatic job is both. A review the operator asked for is neither, and
-        # is re-offered from the list that remembers the ask instead —
+        # (Every PR monitor's find is both. A review the operator or the Pipeline
+        # asked for is re-offered from the list that remembers the ask instead —
         # :meth:`_offer_requested_work`. A wizard click is uncapped and never
         # refused.)
-        if job.item is None or job.counter is None:
+        if job.item is None or job.counter in (None, PIPELINE_COUNTER):
             return
         entry = autofix.QueuedTask(
             id=autofix.queue_key(job.audit_action, job.item),
