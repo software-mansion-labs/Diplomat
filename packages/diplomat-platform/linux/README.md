@@ -56,10 +56,9 @@ slot**, then the **queue** that has no bay yet.
   them, so *execute now* never reads as the click deleting the task. It holds a bay
   from the moment it starts, and the running row it becomes takes its place.
 - **Free slots** are the rest of the cap. Each running automatic agent takes one -
-  including a task from a sweep, which the queue merely picked the moment for, and a
-  Pipeline rating while it runs; an
-  agent a wizard press opened on the spot takes none. Queued work starts here on the
-  next poll.
+  including a task from a sweep, which the queue merely picked the moment for - and so
+  does a Pipeline rating while it runs; an agent a wizard press opened on the spot takes
+  none. Queued work starts here on the next poll.
 - **Auto-execute queue** is the switch at the top of the queue (default **on**): off,
   nothing starts by itself and every row waits for *execute now*. The monitors keep
   finding work and queueing it either way. It stays on screen while it is off even

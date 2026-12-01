@@ -87,7 +87,7 @@ def _swift_literal(name: str) -> str:
     """SettingsView.swift's multi-line string ``name``, as Swift reads it."""
     src = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
            / "SettingsView.swift").read_text(encoding="utf-8")
-    body = src.split(f'let {name} = """\n', 1)[1].split('\n        """', 1)[0]
+    body = src.split(f'let {name} = """\n', 1)[1].split('\n        """\n', 1)[0]
     lines = [line.removeprefix(" " * 8) for line in body.split("\n")]
     return "".join(line[:-1] if line.endswith("\\") else line + "\n" for line in lines)[:-1]
 

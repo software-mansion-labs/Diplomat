@@ -742,9 +742,9 @@ struct SettingsView: View {
         }
     }
 
-    /// The device-wide ceiling on concurrent automatic agents. It governs every
-    /// monitor — a poll of any can find any number of pending units at once, and this
-    /// is what keeps them from all opening at the same moment.
+    /// The device-wide ceiling on concurrent automatic agents. It governs all automatic
+    /// work — a poll of any monitor can find any number of pending units at once, and
+    /// this is what keeps them from all opening at the same moment.
     private var autoTaskLimitRow: some View {
         let n = store.autoTaskLimit
         let lo = AgentDispatchGate.minAutoTaskLimit, hi = AgentDispatchGate.maxAutoTaskLimit
