@@ -168,7 +168,8 @@ struct PipelineState: Codable, Equatable {
         PrivateFiles.writeWhole(data, to: Self.url(in: dir))
     }
 
-    mutating func prune(read: Set<String>, done: Set<String>, readAll: Bool, now: Date) {
+    /// An item of no source the sync read (`sourced`) keeps what a whole read would drop.
+    mutating func prune(read: Set<String>, done: Set<String>, readAll: Bool, sourced: (String) -> Bool, now: Date) {
         for id in read { seen[id] = now }
         let cutoff = now.addingTimeInterval(-Self.forgetDays * 86_400)
         seen = seen.filter { !done.contains($0.key) && $0.value >= cutoff }
@@ -187,7 +188,7 @@ struct PipelineState: Codable, Equatable {
         lineage = lineage.filter { live($0.key) }
         rateAsks = rateAsks.filter { live($0.key) }
         declined.removeAll { !live($0) }
-        func keep(_ id: String) -> Bool { live(id) && (!readAll || read.contains(id)) }
+        func keep(_ id: String) -> Bool { live(id) && (!readAll || read.contains(id) || !sourced(id)) }
         takenOver = takenOver.filter { keep($0.key) }
         holds = holds.filter { keep($0.key) }
         clean = clean.filter { keep($0.key) }

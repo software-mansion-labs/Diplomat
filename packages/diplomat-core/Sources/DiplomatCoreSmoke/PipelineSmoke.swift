@@ -6256,6 +6256,13 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     let i2 = sync(storage, fixOnly, dir("issue"), later(10))
     check(stageOf(i2.result, issueURL(3)) == "candidate/fast" && i2.result.effects == [fixFX(3)] && said(i2).isEmpty,
           "#3 at the next sync: \(stageOf(i2.result, issueURL(3))) \(i2.result.effects)")
+    // A sync not handed its root, which reads every root it has whole, keeps the takeover.
+    _ = sync(storage, with(fixOnly, takeover: [issueURL(3)]), dir("issue-unrooted"), t0)
+    _ = sync(storage, PipelineSettings(roots: [], fix: true), dir("issue-unrooted"), later(5))
+    let unrootedKept = try kept(dir("issue-unrooted"))
+    let rerooted = sync(storage, fixOnly, dir("issue-unrooted"), later(10))
+    check(unrootedKept == [issueURL(3): "issue"] && stageOf(rerooted.result, issueURL(3)) == "candidate/fast",
+          "#3 past a sync without its root: \(unrootedKept) \(stageOf(rerooted.result, issueURL(3)))")
     let i3 = sync(storage, with(fixOnly, revoke: [issueURL(3)]), dir("issue"), later(15))
     let i3Kept = try kept(dir("issue"))
     check(stageOf(i3.result, issueURL(3)) == "human/human" && i3.result.effects.isEmpty && said(i3) == [revoked]
@@ -6330,6 +6337,12 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
           && stageOf(l1.result, linearURL("ENG-1")) == "candidate/fast"
           && l1.result.effects.map(\.key) == ["pipeline-fix:" + linearURL("ENG-1")] && ticket.linearOps.contains("Recheck"),
           "ENG-1: \(stageOf(l0.result, linearURL("ENG-1"))), then \(stageOf(l1.result, linearURL("ENG-1"))) \(l1.result.effects)")
+    // …kept by a sync not handed its team, which drops it once the team is read whole without it.
+    _ = sync(ticket, PipelineSettings(roots: [root], fix: true), dir("linear"), later(10))
+    let untracked = try kept(dir("linear"))
+    _ = sync(only([]), linearFix, dir("linear"), later(15))
+    check(untracked == [linearURL("ENG-1"): "issue"] && (try kept(dir("linear"))).isEmpty,
+          "ENG-1 past a sync without its team, then read whole without it: \(untracked) \(try kept(dir("linear")))")
 
     // ---- What refuses a takeover ----
     let refusing = only([2, 15, 16, 18, 19, 24, 25])

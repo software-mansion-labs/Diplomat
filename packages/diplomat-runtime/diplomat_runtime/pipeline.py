@@ -95,7 +95,7 @@ def read_roots(raw: str) -> set[str] | None:
 
 def write_control(switches: dict) -> None:
     """The switches, the mirror scope (``prs`` unless one of :data:`MIRROR_SCOPES`), the limits,
-    the roots the pipeline is on for (unless every root), and the ``revoke`` asks (when any),
+    the roots the pipeline is on for (when set), and the ``revoke`` asks (when any),
     which a running sync applies right before each merge and its asks. Never raises: a sync that
     cannot read ``control.json``, or finds a key missing, goes by the settings it was started
     with. Twin of ``Store.writePipelineControl``."""

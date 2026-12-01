@@ -456,8 +456,9 @@ it takes and every `claude` call.
   label when the split filed nothing. Off, it reads nothing,
   and the work it queued waits.
 - **Repos** - a switch per repo root: the roots the pipeline reads and acts on. Every root is on
-  until one is switched off; a root added after that starts off. One switched off is not read, nor
-  are the Linear teams mapped to it, and the pipeline's queued work there is withdrawn.
+  until one is switched off; a root added after that, or not resolving then, starts off. One
+  switched off is not read, nor are the Linear teams mapped to it, and the pipeline's queued work
+  there is withdrawn; its takeovers stand.
 - **Rate issues and PRs** - the ratings, kept on this machine. **Each rating is one `claude -p` call**,
   allowed five minutes, run from the queue like the fix and review runs, at most four waiting past
   the ones you force. Off, a sync drops the ones waiting that you did not force.

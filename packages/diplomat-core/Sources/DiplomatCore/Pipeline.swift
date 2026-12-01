@@ -517,8 +517,8 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
 /// call, and skips a step whose switch, or `enabled`, is off; a forced step needs only
 /// `enabled` and `roots`, and taking back the sync's own split claim needs neither. It can
 /// only stop what the settings allow: any root's limit below the sync's stops every fix,
-/// fast-track and merge step, and any root left out of `roots` every other step. A missing,
-/// incomplete or unreadable file leaves the settings as they were.
+/// fast-track and merge step, and any root left out of `roots` every step but that undo. A
+/// missing, incomplete or unreadable file leaves the settings as they were.
 public struct PipelineControl: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var rate: Bool

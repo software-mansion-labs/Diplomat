@@ -1305,7 +1305,7 @@ enum PipelineTest {
               switches()?["roots"] as? [String] == ["o/r", "x/gone"]
                   && PipelineControl.read().map { $0.on("O/R") && !$0.on("gitlab.com/g/third") } == true)
         store.pipelineRoots = nil
-        check("…and none once every root is on again", switches().map { $0["roots"] == nil } == true)
+        check("…and none while pipelineRoots is unset", switches().map { $0["roots"] == nil } == true)
         store.pipelineMirrorGitLab = true
         store.pipelineLimits = ["o/r": PipelineRating(risk: .low, complexity: .medium),
                                 "gitlab.com/g/third": PipelineRating(risk: .medium, complexity: .low)]
