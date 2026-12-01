@@ -194,8 +194,8 @@ def test_the_cli_header_names_the_directory_diplomat_core_reads(tmp_path, monkey
     copy = tmp_path / "copy"
     shutil.copytree(root / named, copy)
     review = json.loads((copy / "review.json").read_text(encoding="utf-8"))
-    for depth in review["depths"]:
-        depth["fragment"] = "read from the copy"
+    next(d for d in review["depths"] if d["id"] == "quick")["fragment"] = "read from the copy"
     (copy / "review.json").write_text(json.dumps(review), encoding="utf-8")
     monkeypatch.setenv("DIPLOMAT_CORE", str(copy))
-    assert promptcore.build_prompt({"kind": "review"}).count("read from the copy") == 1
+    prompt = promptcore.build_prompt({"kind": "review", "depth": "quick"})
+    assert prompt.count("read from the copy") == 1
