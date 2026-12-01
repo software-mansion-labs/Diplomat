@@ -4722,7 +4722,7 @@ final class Store: ObservableObject {
     ///
     /// `bypassCapacity` is for the two callers that have already answered the
     /// capacity question themselves: the queue drain (which counted the free slot it
-    /// is filling, and skips paused work by construction) and "execute now" (where
+    /// is filling, and skips held work by construction) and "execute now" (where
     /// the operator is overriding both holds deliberately). It skips the measurement —
     /// not just its verdict — so neither pays for a second `ps` scan, and so a forced
     /// run cannot re-queue itself for want of a slot.

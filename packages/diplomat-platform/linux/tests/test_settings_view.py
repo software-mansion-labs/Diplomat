@@ -14,6 +14,8 @@ was last read would otherwise open in the wrong state with nothing to show for i
 from __future__ import annotations
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 
@@ -225,8 +227,13 @@ def test_the_depth_rows_stay_editable_while_the_monitor_is_off(make_view):
 
 def test_the_review_requests_detail_names_the_ping_that_starts_its_held_work(view):
     """A Comms ping that asks for a review the switched-off monitor holds starts it
-    (test_comms_store.py), so "execute now" is not the only way."""
-    assert _row_of(view._sw_review_req)._detail.text() == (
+    (test_comms_store.py), so "execute now" is not the only way. Word for word as
+    SettingsView.swift's."""
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "SettingsView.swift").read_text(encoding="utf-8")
+    twin = swift.split('reviewRequestsDetail = """', 1)[1].split('"""', 1)[0]
+    detail = _row_of(view._sw_review_req)._detail.text()
+    assert detail == re.sub(r"\\\n *", "", twin).strip() == (
         "Inline comments — read-only, never their branch. Re-reviews check new commits and "
         "open findings. A review that never lands (agent died, window closed) is retried. "
         "Off, the requests still list under Agent tasks, queued for “execute now” or a "
