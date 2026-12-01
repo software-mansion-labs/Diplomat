@@ -1253,7 +1253,7 @@ def test_budget_defaults_and_confidence_table_parity():
 
 def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
     """The share of tasks over the bound is not 100% minus the confidence: the docs
-    and both gate comments say which way it misses once a ledger holds twenty tasks,
+    and both gate comments say which way it misses once twenty tasks price the bound,
     and that holds for the next task at twenty and across a long ledger, on a
     lognormal shaped like the render fixtures' task costs (σ 0.55) and on one far
     less skewed (σ 0.25), which overruns the 80% bound more than 20% of the time at
@@ -1290,9 +1290,10 @@ def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
 
     claim_sites = (root / "docs" / "automation.md", swift, Path(autofix.__file__))
     for path in claim_sites:
-        claims = re.findall(r"on real ledgers of (\w+) tasks or more, more than (\d+)% of "
-                            r"tasks overrun the (\d+)% bound they are gated on, and fewer "
-                            r"than (\d+)% overrun the (\d+)% one\.", joined(path), re.I)
+        claims = re.findall(r"on real ledgers, when the bound is priced from (\w+) tasks or "
+                            r"more, more than (\d+)% of tasks overrun the (\d+)% bound they "
+                            r"are gated on, and fewer than (\d+)% overrun the (\d+)% one\.",
+                            joined(path), re.I)
         assert claims == [("twenty", "1", "99", "20", "80")], path.name
     # Known phrasings that read the bound as a guarantee.
     others = ("docs/settings.md", "packages/diplomat-platform/linux/README.md",
