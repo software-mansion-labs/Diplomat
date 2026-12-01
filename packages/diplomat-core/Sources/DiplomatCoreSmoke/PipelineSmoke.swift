@@ -3960,7 +3960,8 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
     for pipeline in [false, true] {
         for body in ["Fixes #4.", "Fixes #4. Also fixes ENG-3."] {
             let lateDir = dir("control-late-\(pipeline)-\(body.count)")
-            PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+            PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true,
+                            mirrorGitLab: false, mirrorScope: .all,
                             fix: true, fastTrack: true, merge: true, fracture: true).save(in: lateDir)
             let late = only([4, 11])
             late.prs[0].body = body
@@ -3968,7 +3969,8 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
                 guard n == 11 else { return }
                 late.onItem = nil
                 PipelineControl(enabled: !pipeline, rate: true, mirrorGitHub: true, mirrorLinear: true,
-                                mirrorScope: .all, fix: true, fastTrack: pipeline, merge: true, fracture: true)
+                                mirrorGitLab: false, mirrorScope: .all, fix: true, fastTrack: pipeline,
+                                merge: true, fracture: true)
                     .save(in: lateDir)
             }
             let lt = sync(late, PipelineSettings(roots: [root], rate: true, fastTrack: true), lateDir, t0)
