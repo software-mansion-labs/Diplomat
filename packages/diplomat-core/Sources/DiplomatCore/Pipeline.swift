@@ -2,8 +2,9 @@ import Foundation
 
 // MARK: - Pipeline: the model
 //
-// Every open issue of every source (the GitHub roots, Linear teams), and the operator's
-// open PRs, is rated for risk and complexity, and a low/low one goes down the fast track:
+// Every open issue of every source (the GitHub and GitLab roots, Linear teams), and the
+// operator's open PRs, is rated for risk and complexity, and one within its root's limit
+// outside GitLab goes down the fast track:
 // issue -> fix PR -> the PR rated on its own -> reviewed until clean -> rated again at that
 // head -> merged with no human review. Anything else is left to a human. The state is
 // `PipelineLog.dir`, the ratings included, the trackers' `diplomat:` labels, and Diplomat's
@@ -27,14 +28,18 @@ public struct PipelineRating: Codable, Equatable, Sendable {
         self.complexity = complexity
     }
 
-    public var isFastTrack: Bool { risk == .low && complexity == .low }
+    public static let low = PipelineRating(risk: .low, complexity: .low)
+    /// The highest limit a root may set: a high-risk item takes a takeover.
+    public static let maxLimit = PipelineRating(risk: .medium, complexity: .high)
+
+    public func fits(_ limit: PipelineRating) -> Bool { risk <= limit.risk && complexity <= limit.complexity }
 
     public func atLeast(_ floor: PipelineRating) -> PipelineRating {
         PipelineRating(risk: max(risk, floor.risk), complexity: max(complexity, floor.complexity))
     }
 }
 
-public enum PipelineSource: String, Codable, Sendable { case github, linear }
+public enum PipelineSource: String, Codable, Sendable { case github, linear, gitlab }
 
 /// Which items a mirrored tracker gets rating labels on, each taking in the one before: the
 /// operator's PRs, also their issues (opened by or assigned to them), every item Diplomat may
@@ -49,10 +54,10 @@ public enum PipelineMirrorScope: String, Codable, CaseIterable, Comparable, Send
 
 public enum PipelineKind: String, Codable, Sendable { case issue, pr }
 
-/// Where an item stands. An issue: `unrated`, then `human` or `candidate` (low/low, or taken
-/// over), or `fractured` into children; `fixing` once an open PR fixes it; `closed`. A PR:
+/// Where an item stands. An issue: `unrated`, then `human` or `candidate` (within its limit, or
+/// taken over), or `fractured` into children; `fixing` once an open PR fixes it; `closed`. A PR:
 /// `unrated`, then `human` or `fast-track`; `clean` once a Diplomat clean marker names its
-/// head; `cleared` once this Diplomat rated it low/low again at that head, or put `cleared`
+/// head; `cleared` once this Diplomat rated it within its limit again at that head, or put `cleared`
 /// on it there for a takeover (its log or state says so:
 /// the `cleared` label alone, which anyone with triage rights can add, does not), and at a
 /// later head carrying that head's change unchanged; `merged` or `closed`.
@@ -69,15 +74,16 @@ public enum PipelineLane: String, Codable, CaseIterable, Sendable {
 }
 
 public struct PipelineItem: Codable, Equatable, Sendable {
-    /// Its URL: GitHub's issue or PR page; for Linear, its issue page without the title's
-    /// slug, `https://linear.app/<workspace>/issue/<IDENTIFIER>`, so a retitle keeps it.
+    /// Its URL: GitHub's or GitLab's issue or PR page; for Linear, its issue page without the
+    /// title's slug, `https://linear.app/<workspace>/issue/<IDENTIFIER>`, so a retitle keeps it.
     public var id: String
     public var source: PipelineSource
     public var kind: PipelineKind
-    /// `#12` in the first root, `o/r#12` in another, `ENG-12` on Linear.
+    /// `#12` in the first root, `o/r#12` in another, `ENG-12` on Linear; a GitLab merge
+    /// request's `!12`, and `host/o/r#12` on GitLab when another root has its `o/r`.
     public var label: String
     public var title: String
-    /// GitHub `owner/repo`; a Linear team key.
+    /// Its root's `slug`; a Linear team key.
     public var repo: String
     /// `open`, `draft`, `merged` or `closed`.
     public var state: String
@@ -117,6 +123,8 @@ public struct PipelineItem: Codable, Equatable, Sendable {
     /// Why a sync would refuse to take it over; nil when it would go ahead, or it is taken
     /// over already.
     public var takeoverRefused: String?
+    /// The operator opened it or is assigned it (on Linear, the signed-in user). Nil when not.
+    public var mine: Bool?
 
     public init(id: String, source: PipelineSource, kind: PipelineKind, label: String,
                 title: String, repo: String, state: String, author: String? = nil,
@@ -125,7 +133,7 @@ public struct PipelineItem: Codable, Equatable, Sendable {
                 stage: PipelineStage, lane: PipelineLane, hold: String? = nil,
                 headSha: String? = nil, cleanAt: String? = nil, updatedAt: Date? = nil,
                 splitFrom: String? = nil, rateRefused: String? = nil, fractureRefused: String? = nil,
-                takenOver: Bool? = nil, takeoverRefused: String? = nil) {
+                takenOver: Bool? = nil, takeoverRefused: String? = nil, mine: Bool? = nil) {
         self.id = id
         self.source = source
         self.kind = kind
@@ -151,6 +159,7 @@ public struct PipelineItem: Codable, Equatable, Sendable {
         self.fractureRefused = fractureRefused
         self.takenOver = takenOver
         self.takeoverRefused = takeoverRefused
+        self.mine = mine
     }
 }
 
@@ -343,30 +352,59 @@ public enum PipelineEffect: Codable, Equatable, Sendable {
 }
 
 public struct PipelineSettings: Codable, Equatable, Sendable {
-    /// A GitHub root: its checkout, and `me`, which a sync takes from the account `gh` acts
-    /// as.
+    /// A GitHub or GitLab root: its checkout, and `me`, which a sync takes from the account
+    /// `gh` (on GitLab, `glab`) acts as.
     public struct Root: Codable, Equatable, Sendable {
+        /// On GitLab, the project's namespace, `/` and all.
         public var owner: String
         public var repo: String
         public var path: String
         public var me: String
-        /// GitHub's `owner/repo` for it as a sync read it, which a rename or transfer makes
-        /// differ from `slug`; never encoded.
+        /// The highest rating its fast track takes, at most `PipelineRating.maxLimit`.
+        public let limit: PipelineRating
+        /// A GitLab root's host; nil on GitHub.
+        public var host: String?
+        /// Its `owner/repo` as the forge spells it to a sync, which on GitHub a rename or
+        /// transfer makes differ from the configured one; never encoded.
         var nameWithOwner: String?
 
-        public init(owner: String, repo: String, path: String, me: String) {
+        public init(owner: String, repo: String, path: String, me: String, limit: PipelineRating = .low,
+                    host: String? = nil) {
             self.owner = owner
             self.repo = repo
             self.path = path
             self.me = me
+            self.limit = PipelineRating(risk: min(limit.risk, PipelineRating.maxLimit.risk),
+                                        complexity: min(limit.complexity, PipelineRating.maxLimit.complexity))
+            self.host = host
         }
 
-        private enum CodingKeys: String, CodingKey { case owner, repo, path, me }
+        private enum CodingKeys: String, CodingKey { case owner, repo, path, me, limit, host }
 
-        /// The root as configured, which the settings, `unread` and effects name it by.
-        public var slug: String { "\(owner)/\(repo)" }
+        /// A missing `limit` reads as low/low, a missing `host` as GitHub.
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(owner: try c.decode(String.self, forKey: .owner), repo: try c.decode(String.self, forKey: .repo),
+                      path: try c.decode(String.self, forKey: .path), me: try c.decode(String.self, forKey: .me),
+                      limit: try c.decodeIfPresent(PipelineRating.self, forKey: .limit) ?? .low,
+                      host: try c.decodeIfPresent(String.self, forKey: .host))
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(owner, forKey: .owner)
+            try c.encode(repo, forKey: .repo)
+            try c.encode(path, forKey: .path)
+            try c.encode(me, forKey: .me)
+            try c.encode(limit, forKey: .limit)
+            try c.encodeIfPresent(host, forKey: .host)
+        }
+
+        /// The root as configured, which the settings, `unread` and effects name it by:
+        /// `owner/repo`, on GitLab `host/owner/repo`.
+        public var slug: String { host.map { "\($0)/\(owner)/\(repo)" } ?? "\(owner)/\(repo)" }
         /// The name its links carry and its calls use.
-        var name: String { nameWithOwner ?? slug }
+        var name: String { nameWithOwner ?? "\(owner)/\(repo)" }
     }
 
     /// A Linear team tracked, and the root (`owner/repo`) its issues are fixed in.
@@ -413,17 +451,19 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
     /// Rate items unasked, and finish the ratings a sync could not. It stops nothing else: a
     /// forced rating, and each other switch's steps, go on with it off.
     public var rate: Bool
-    /// Write each rating as labels on GitHub, on Linear, onto the items `mirrorScope` takes in.
+    /// Write each rating as labels on GitHub, on Linear, on GitLab, onto the items
+    /// `mirrorScope` takes in.
     public var mirrorGitHub: Bool
     public var mirrorLinear: Bool
+    public var mirrorGitLab: Bool
     public var mirrorScope: PipelineMirrorScope
     /// Ask for a fix PR for each candidate issue.
     public var fix: Bool
-    /// Label low/low PRs `fastTrack` and ask for their reviews.
+    /// Label PRs within their root's limit `fastTrack` and ask for their reviews.
     public var fastTrack: Bool
-    /// Merge cleared PRs past the review requirement.
+    /// Merge cleared PRs past the review requirement, while `fastTrack` is on too.
     public var merge: Bool
-    /// Split writable medium/high-complexity issues into low-complexity children.
+    /// Split writable issues more complex than their root's limit into low-complexity children.
     public var fracture: Bool
     public var force: Force?
     /// The ids of the items the front-end holds a pipeline ask or attempt record for, which a
@@ -431,7 +471,8 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
     public var queued: [String]
 
     public init(roots: [Root], linearTeams: [LinearTeam] = [], rate: Bool = false,
-                mirrorGitHub: Bool = false, mirrorLinear: Bool = false, mirrorScope: PipelineMirrorScope = .prs,
+                mirrorGitHub: Bool = false, mirrorLinear: Bool = false, mirrorGitLab: Bool = false,
+                mirrorScope: PipelineMirrorScope = .prs,
                 fix: Bool = false, fastTrack: Bool = false, merge: Bool = false, fracture: Bool = false,
                 force: Force? = nil, queued: [String] = []) {
         self.roots = roots
@@ -439,6 +480,7 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
         self.rate = rate
         self.mirrorGitHub = mirrorGitHub
         self.mirrorLinear = mirrorLinear
+        self.mirrorGitLab = mirrorGitLab
         self.mirrorScope = mirrorScope
         self.fix = fix
         self.fastTrack = fastTrack
@@ -449,7 +491,7 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case roots, linearTeams, rate, mirrorGitHub, mirrorLinear, mirrorScope, fix, fastTrack,
+        case roots, linearTeams, rate, mirrorGitHub, mirrorLinear, mirrorGitLab, mirrorScope, fix, fastTrack,
              merge, fracture, force, queued
     }
 
@@ -460,6 +502,7 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
         self.init(roots: try c.decodeIfPresent([Root].self, forKey: .roots) ?? [],
                   linearTeams: try c.decodeIfPresent([LinearTeam].self, forKey: .linearTeams) ?? [],
                   rate: try on(.rate), mirrorGitHub: try on(.mirrorGitHub), mirrorLinear: try on(.mirrorLinear),
+                  mirrorGitLab: try on(.mirrorGitLab),
                   mirrorScope: try c.decodeIfPresent(PipelineMirrorScope.self, forKey: .mirrorScope) ?? .prs,
                   fix: try on(.fix), fastTrack: try on(.fastTrack),
                   merge: try on(.merge), fracture: try on(.fracture),
@@ -473,12 +516,14 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
 /// asked, and before each sync. A sync reads it right before every outward step and rating
 /// call, and skips a step whose switch, or `enabled`, is off; a forced step needs `enabled`
 /// alone, and taking back the sync's own split claim needs neither. It can only stop what
-/// the settings allow. A missing or incomplete file leaves the settings as they were.
+/// the settings allow: any root's limit below the sync's stops every fix, fast-track and
+/// merge step. A missing, incomplete or unreadable file leaves the settings as they were.
 public struct PipelineControl: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var rate: Bool
     public var mirrorGitHub: Bool
     public var mirrorLinear: Bool
+    public var mirrorGitLab: Bool
     public var mirrorScope: PipelineMirrorScope
     public var fix: Bool
     public var fastTrack: Bool
@@ -487,25 +532,37 @@ public struct PipelineControl: Codable, Equatable, Sendable {
     /// The items whose takeover the operator revoked and no sync has answered yet: a sync
     /// running applies them right before each merge and its asks.
     public var revoke: [String]?
+    /// Each root's limit by its `slug`, lowercased, a root missing from it at low/low; nil
+    /// stops nothing.
+    public var limits: [String: PipelineRating]?
 
-    public init(enabled: Bool, rate: Bool, mirrorGitHub: Bool, mirrorLinear: Bool, mirrorScope: PipelineMirrorScope,
-                fix: Bool, fastTrack: Bool, merge: Bool, fracture: Bool, revoke: [String]? = nil) {
+    public init(enabled: Bool, rate: Bool, mirrorGitHub: Bool, mirrorLinear: Bool, mirrorGitLab: Bool,
+                mirrorScope: PipelineMirrorScope, fix: Bool, fastTrack: Bool, merge: Bool, fracture: Bool,
+                revoke: [String]? = nil, limits: [String: PipelineRating]? = nil) {
         self.enabled = enabled
         self.rate = rate
         self.mirrorGitHub = mirrorGitHub
         self.mirrorLinear = mirrorLinear
+        self.mirrorGitLab = mirrorGitLab
         self.mirrorScope = mirrorScope
         self.fix = fix
         self.fastTrack = fastTrack
         self.merge = merge
         self.fracture = fracture
         self.revoke = revoke
+        self.limits = limits
     }
 
     public init(settings: PipelineSettings) {
         self.init(enabled: true, rate: settings.rate, mirrorGitHub: settings.mirrorGitHub,
-                  mirrorLinear: settings.mirrorLinear, mirrorScope: settings.mirrorScope, fix: settings.fix,
-                  fastTrack: settings.fastTrack, merge: settings.merge, fracture: settings.fracture)
+                  mirrorLinear: settings.mirrorLinear, mirrorGitLab: settings.mirrorGitLab,
+                  mirrorScope: settings.mirrorScope, fix: settings.fix,
+                  fastTrack: settings.fastTrack, merge: settings.merge, fracture: settings.fracture,
+                  limits: Dictionary(settings.roots.map { ($0.slug.lowercased(), $0.limit) }) { a, _ in a })
+    }
+
+    public func limit(_ slug: String) -> PipelineRating? {
+        limits.map { $0[slug.lowercased()] ?? .low }
     }
 }
 
@@ -518,7 +575,7 @@ public struct PipelineTickResult: Codable, Equatable, Sendable {
     public var events: [PipelineEvent]
     /// What failed this sync, one line per source or action.
     public var notices: [String]
-    /// The roots (`owner/repo`) this sync could not judge in full, whose effects it may
+    /// The roots (each `Root.slug`) this sync could not judge in full, whose effects it may
     /// have left out: a front-end withdraws a queued ask on them only for an item in `read`.
     public var unread: [String]
     /// The ids of every issue this sync read that a fix may act on, the ones `items` leaves
