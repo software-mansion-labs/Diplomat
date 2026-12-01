@@ -153,8 +153,9 @@ def test_a_comment_counting_the_cards_counts_the_ones_both_views_build(store):
     assert swift.count(".cardChrome(") == cards
     prose = (swift + Path(telemetryview.__file__).read_text(encoding="utf-8")
              + Path(__file__).read_text(encoding="utf-8"))
-    stated = re.findall(rf"\b({'|'.join(_NUMBERS)})[\s/]+cards\b", prose, re.I)
-    assert [_NUMBERS.index(w.lower()) + 1 for w in stated] == [cards] * len(stated)
+    stated = re.findall(rf"\b({'|'.join(_NUMBERS)}|\d+)[\s/#]+cards\b", prose, re.I)
+    assert ([int(w) if w.isdigit() else _NUMBERS.index(w.lower()) + 1 for w in stated]
+            == [cards] * len(stated))
 
 
 def test_the_share_of_the_limit_is_shown_once_the_window_has_a_price(store):
