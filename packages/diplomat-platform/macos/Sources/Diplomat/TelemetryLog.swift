@@ -196,8 +196,8 @@ enum TelemetryLog {
     /// megabyte — while any append changes both parts of the key, so a stale fold
     /// is impossible.
     private static var foldCache: (key: String, ledger: Telemetry.Ledger)?
-    /// `withUnwritten`'s last fold, keyed as `foldCache` is plus `appends`, so a poll
-    /// on a full disk re-parses nothing an append did not change.
+    /// `withUnwritten`'s last fold, keyed as `foldCache` is plus `appends`, or every
+    /// process poll on a full disk would re-fold the whole ledger.
     private static var heldFoldCache: (key: String, ledger: Telemetry.Ledger)?
 
     private static var fileKey: String {
@@ -230,7 +230,10 @@ enum TelemetryLog {
         appendLock.lock()
         let (held, key) = (unwritten, "\(fileKey)/\(appends)")
         appendLock.unlock()
-        if held.isEmpty { return load() }
+        guard !held.isEmpty else {
+            heldFoldCache = nil
+            return load()
+        }
         if let cached = heldFoldCache, cached.key == key { return cached.ledger }
         let ledger = Telemetry.fold(lines: readLines() + held.map { String(decoding: $0, as: UTF8.self) })
         heldFoldCache = (key, ledger)
