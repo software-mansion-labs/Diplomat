@@ -555,12 +555,15 @@ def test_start_fix_is_banned_by_who_wrote_the_parts_text_not_who_filed_it(pipe):
 
 def test_a_pipeline_ask_refused_for_a_ban_names_no_sweep(pipe, rater, monkeypatch):
     """No sweep queues a Pipeline ask, so its refusal names none, in the feed or on
-    "execute now"."""
+    "execute now"; a sweep's own fix of that issue still does."""
     _spawn_recorder(monkeypatch)
     _sync(pipe, _result(_fix(), _rate(), {**_linear(), "author": "Carol"}))
     monkeypatch.setattr("diplomat_app.bans.read",
                         lambda: [bans.BannedAuthor("carol", "prompt injection")])
     first, *rest = pipe.queued_tasks
+    swept = dataclasses.replace(rest[0].job, counter=None)
+    assert Store.ban_refusal(swept).partition(" is banned ")[2] == (
+        "(the ask is dropped, sweep again to re-queue it)")
     pipe._execute_queued_task(first)
     assert [pipe._run_queued_task(t, forced=False) for t in rest] == [autofix.VERDICT_BANNED] * 2
     assert pipe.error.partition(":")[0] == "Rating · #7"

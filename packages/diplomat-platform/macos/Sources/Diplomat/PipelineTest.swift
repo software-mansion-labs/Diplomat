@@ -1832,12 +1832,16 @@ enum PipelineTest {
                                                                  forced: false, author: "bob")]), now: now)
         try? Data(#"{"banned":[{"login":"bob"}]}"#.utf8).write(to: banDir.appendingPathComponent("banned.json"))
         let banSkips = feed("ban-skip").count
+        var sweptFix = job(fixKey)
+        sweptFix?.counter = nil
         if let first = ids().first { await store.executeQueuedTask(first) }
         await store.drainQueuedTasks(snaps: [], closed: [])
         let banRefusals = feed("ban-skip").dropFirst(banSkips)
-        check("a pipeline ask refused for a ban names no sweep, in the feed or on execute now",
-              banRefusals.map { $0.components(separatedBy: " — ").first ?? "" }
-                  == ["auto Rating · r#90010", "auto Issues · r#90010 · deep", "auto Issues · ENG-90010 · deep"]
+        check("a pipeline ask refused for a ban names no sweep, in the feed or on execute now, "
+                  + "while a sweep's fix of its issue does",
+              sweptFix.map(Store.banRemedy) == "the ask is dropped, sweep again to re-queue it"
+                  && banRefusals.map { $0.components(separatedBy: " — ").first ?? "" }
+                      == ["auto Rating · r#90010", "auto Issues · r#90010 · deep", "auto Issues · ENG-90010 · deep"]
                   && banRefusals.map { $0.components(separatedBy: " is banned ").last ?? "" }
                       == Array(repeating: "(the ask is dropped)", count: 3)
                   && store.error?.components(separatedBy: " is banned ").last == "(the ask is dropped)."

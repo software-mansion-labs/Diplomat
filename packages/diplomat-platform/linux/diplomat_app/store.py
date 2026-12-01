@@ -2191,8 +2191,9 @@ class Store(QObject):
     def ban_refusal(job: autofix.AgentJob) -> str:
         """Who a dispatch refused for a ban is about, and what follows (macOS
         ``refusedWho`` and ``banRemedy``). A monitor's find comes back on its own once the
-        ban lifts; an ask is retired (:meth:`_settle_requested`), and a sweep can ask for it
-        again, but not for a Comms investigation or a Pipeline ask."""
+        ban lifts; an ask is retired (:meth:`_settle_requested`), and sweeping again re-queues
+        it, but not a Comms investigation, which no sweep makes, nor a Pipeline ask, which the
+        Pipeline makes."""
         if (job.author_login or "").startswith(bans.SLACK_PREFIX):
             return "the sender is banned (the ask is dropped)"
         remedy = ("un-ban to review" if not job.requested

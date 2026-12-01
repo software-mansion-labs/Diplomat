@@ -4705,7 +4705,8 @@ final class Store: ObservableObject {
 
     /// What to do about a dispatch the ban gate refused. A monitor's find comes back by
     /// itself once the ban lifts; an ask is retired by the refusal (`settleRequested`), and
-    /// a sweep can ask for it again, but not for an investigation or a Pipeline ask.
+    /// sweeping again re-queues it, but not an investigation, which no sweep makes, nor a
+    /// Pipeline ask, which the Pipeline makes.
     static func banRemedy(_ job: AgentJob) -> String {
         guard job.requested else { return "un-ban to review" }
         return job.auditAction == AgentTaskQueue.investigateAction || job.counter == .pipeline
