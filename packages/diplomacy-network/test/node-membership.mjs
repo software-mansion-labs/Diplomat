@@ -1108,6 +1108,30 @@ await check('a machine back after a month that leaves a pool, or whose repositor
   }
 });
 
+await check('a machine that leaves a pool, or whose repository is removed, or removed and added again, while the voucher it asked for is on its way is let in by it nowhere', async () => {
+  for (const act of ['leave', 'remove', 'again']) {
+    const w = createWorld({ seed: 7 });
+    const [r, a] = ['r', 'a'].map((name) => w.add(name));
+    for (const h of [r, a]) await w.start(h);
+    const { invite } = r.node.invite({ pool: POOL });
+    Object.assign(w.net.faults, { minMs: 15000, maxMs: 15000 });
+    let given = false;
+    w.net.tap(({ from, kind }) => (from === 'a' && kind === 'hello' ? (out) => { given ||= JSON.parse(out).ok; } : undefined));
+    await a.node.join({ invite });
+    await w.net.until(() => given, { stepMs: 1, what: `${act}: the voucher on its way` });
+    if (act === 'leave') a.node.leave({ pool: POOL });
+    else a.node.setPools([]);
+    if (act === 'again') a.node.setPools(a.pools);
+    await w.run(120);
+    Object.assign(w.net.faults, { minMs: 5, maxMs: 40 });
+    assert.equal(JSON.parse(a.disk.read(poolFile(POOL))).linked, act === 'again', act);
+    a.node.setPools(a.pools);
+    await w.restart(a);
+    await w.run(600);
+    assert.deepEqual([w.view(a).left ?? false, w.members(a), w.members(r)], [act === 'leave', act === 'leave' ? [] : [a.pk], [r.pk]], act);
+  }
+});
+
 await check('a machine that leaves a pool, or whose repository is removed and added again, 2 s after it starts or wakes stays out of the pool it was in', async () => {
   for (const way of ['start', 'wake']) {
     for (const act of ['leave', 'remove']) {
