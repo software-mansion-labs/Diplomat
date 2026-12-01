@@ -219,12 +219,13 @@ struct PipelineRetry: Codable, Equatable {
 }
 
 /// A merge of a PR at `head` with `flag`, asked of gh at `at`; `merged` whether gh said it
-/// merged, nil until gh answered.
+/// merged, nil until gh answered; `comment` what to post on the PR once it is this merge's.
 struct PipelineMerge: Codable, Equatable {
     var head: String
     var flag: String
     var at: Date
     var merged: Bool?
+    var comment: String?
 }
 
 /// The rating Diplomat made of an item, by its id: the item's rating, which labels can only

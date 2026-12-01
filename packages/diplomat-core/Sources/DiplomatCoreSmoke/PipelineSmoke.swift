@@ -30,6 +30,19 @@ private func rating(_ risk: PipelineLevel, _ complexity: PipelineLevel) -> Pipel
     PipelineRating(risk: risk, complexity: complexity)
 }
 
+/// The comment on a PR Diplomat merged at `head`: rated `r` within `limit`, or taken over.
+private func mergeComment(_ head: String, rated r: PipelineRating, within limit: PipelineRating) -> String {
+    #"\[[Diplomat](https://github.com/latekvo/Diplomat)\]: "#
+        + "This PR was merged automatically at \(head). It was rated **\(r.risk)** risk, **\(r.complexity)** complexity.\n\n"
+        + "Under this repository's standing order, PRs rated at most **\(limit.risk)** risk and **\(limit.complexity)** "
+        + "complexity are merged without further approval once reviewed clean."
+}
+private func takenOverComment(_ head: String) -> String {
+    #"\[[Diplomat](https://github.com/latekvo/Diplomat)\]: "# + "This PR was merged automatically at \(head).\n\n"
+        + "Its author handed it to Diplomat, which merges such a PR without further approval once reviewed clean, "
+        + "whatever its rating."
+}
+
 /// GitHub's `acme/app` and Linear's team ENG as one stub: what `gh`, `claude` and the
 /// Linear transport answer, and every write they were asked for, in order.
 private final class Trackers {
@@ -194,6 +207,8 @@ private final class Trackers {
     var mergedAt: String?
     /// `gh pr merge` exits 0 having merged nothing.
     var mergeIgnored = false
+    /// Why `gh pr comment` fails.
+    var commentRefused: String?
     /// Why GitHub refuses to merge a PR's base into it; and the compares of its files fail,
     /// or list as many as GitHub's most.
     var updateRefused: String?
@@ -454,6 +469,13 @@ private final class Trackers {
             }
             writes.append("merge #\(n) \(mergeFlag) \(prs[i].head)")
             return mergeUnconfirmed ? failed("Post https://api.github.com/graphql: net/http: timeout") : ok()
+        }
+        if args.starts(with: ["pr", "comment"]), args.count == 7, args[3...5] == ["-R", "acme/app", "--body"],
+           let n = number(args[2]), let i = prs.firstIndex(where: { $0.number == n }) {
+            if let why = commentRefused { return failed(why) }
+            prs[i].comments.append((opLogin, false, args[6]))
+            writes.append("comment #\(n)")
+            return ok()
         }
         if args.count == 2, args[0] == "api", args[1].hasPrefix("repos/acme/app/compare/"), args[1].hasSuffix("?per_page=1") {
             if compareFails { return failed("Server Error (HTTP 500)") }
@@ -1520,7 +1542,7 @@ func pipelineSmoke() throws {
         "label diplomat:fractured exists", "+diplomat:fractured #3",
         "issue #101 Extract the storage protocol", "sub #3 #101",
         "issue #102 Move SQLite behind it", "sub #3 #102",
-        "merge #13 --squash \(sha("c3"))",
+        "merge #13 --squash \(sha("c3"))", "comment #13",
         "+risk:medium #17", "-risk:low #17",
         // Its first rating puts it on the fast track.
         "+risk:low #11", "+complexity:low #11", "+diplomat:fast-track #11",
@@ -1645,7 +1667,7 @@ func pipelineSmoke() throws {
     if let i = t.prs.firstIndex(where: { $0.number == 11 }) { t.prs[i].comments.append(("dependabot", true, "Bumped.")) }
     let s4 = sync(t, every, dir, t0.addingTimeInterval(900))
     check(s4.claude == ["opus Guard nil avatar"], "sync 4 claude calls: \(s4.claude)")
-    check(s4.writes == ["+diplomat:cleared #15", "merge #15 --squash \(sha("e5"))"], "sync 4 writes: \(s4.writes)")
+    check(s4.writes == ["+diplomat:cleared #15", "merge #15 --squash \(sha("e5"))", "comment #15"], "sync 4 writes: \(s4.writes)")
     check(trail(s4.events, s4.result) == ["#14 held", "#15 clean", "#15 asked", "#15 rerated", "#15 cleared", "#15 merged"],
           "sync 4 events: \(trail(s4.events, s4.result))")
     check(stage(s4.result, prURL(14)) == "cleared/fast (@bob has commented or reviewed)")
@@ -1739,7 +1761,7 @@ func pipelineSmoke() throws {
     let rated = hl.sequence.firstIndex(of: "claude"), merged = hl.sequence.firstIndex(of: "pr merge")
     check(lowAgain.claude == ["opus Clear the cache on logout"] && rated != nil && merged != nil && rated! < merged!,
           "rated again before the merge: \(hl.sequence)")
-    check(lowAgain.writes == ["merge #13 --squash \(sha("c3"))"], "hand-cleared, low: \(lowAgain.writes)")
+    check(lowAgain.writes == ["merge #13 --squash \(sha("c3"))", "comment #13"], "hand-cleared, low: \(lowAgain.writes)")
     check(trail(lowAgain.events, lowAgain.result) == ["#13 clean", "#13 asked", "#13 rerated", "#13 cleared", "#13 merged"],
           "hand-cleared, low: \(trail(lowAgain.events, lowAgain.result))")
     check(lowAgain.events.first { $0.kind == .rerated }.map { "\($0.head ?? "") \($0.rating == low)" }
@@ -1902,7 +1924,8 @@ private func pipelineMCP(base: URL, root: PipelineSettings.Root, team: PipelineS
         let at = t0.addingTimeInterval(Double(n) * 600)
         let sessions = mcp.mcpSessions
         let k = sync(key, every, keyDir, at), m = sync(mcp, every, mcpDir, at)
-        check(m.writes == k.writes.filter { !$0.hasPrefix("merge ") } && m.result.notices == k.result.notices
+        check(m.writes == k.writes.filter { !$0.hasPrefix("merge ") && !$0.hasPrefix("comment ") }
+              && m.result.notices == k.result.notices
               && m.result.effects == k.result.effects && m.result.unread == k.result.unread,
               "sync \(n) over MCP: \(m.writes) \(m.result.notices) \(m.result.effects)")
         let differ = k.result.items.filter { item(m.result, $0.id) != $0 }.map(\.id).sorted()
@@ -1960,7 +1983,8 @@ private func pipelineMCP(base: URL, root: PipelineSettings.Root, team: PipelineS
     downKey.linearDown = true
     downMCP.linearDown = true
     let dk = sync(downKey, every, downKeyDir, t0), dm = sync(downMCP, every, downMCPDir, t0)
-    check(dm.result.notices == dk.result.notices && dm.writes == dk.writes.filter { !$0.hasPrefix("merge ") },
+    check(dm.result.notices == dk.result.notices
+          && dm.writes == dk.writes.filter { !$0.hasPrefix("merge ") && !$0.hasPrefix("comment ") },
           "Linear down over MCP: \(dm.result.notices) / \(dk.result.notices)")
     // Signed in the other way mid-sync: no token goes to the API it is not for.
     let swapped = fixture()
@@ -2062,6 +2086,12 @@ private func pipelineMergeSync(base: URL, root: PipelineSettings.Root, team: Pip
           && ut.prs.map(\.state) == ["MERGED", "OPEN"]
           && unread.result.notices == ["#13 may have been merged: it could not be read again: Timeout on reviews"],
           "#13 merged, its read after failing: \(unread.writes) \(stageOf(unread.result, prURL(31))) \(unread.result.notices)")
+    // The next sync that reads it merged posts its comment.
+    (ut.onReread, ut.ghPartial) = (nil, false)
+    let confirmed = sync(ut, PipelineSettings(roots: [root]), dir("unread"), t0.addingTimeInterval(300))
+    check(confirmed.writes == ["comment #13"] && confirmed.result.notices.isEmpty
+          && ut.prs[0].comments.map(\.body) == [mergeComment(sha("c3"), rated: low, within: low)],
+          "#13's merge told by a later sync: \(confirmed.writes) \(confirmed.result.notices) \(ut.prs[0].comments)")
     let (rt, refused) = try pair("refused") { t in
         t.onReread = { n in if n == 13 { t.onGH = { t.prs[0].head = sha("c4") } } }
     }
@@ -2103,8 +2133,17 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
 
     // Read once more right before the merge, and after it.
     let (pt, plain) = try cleared("plain")
-    check(plain.writes == ["merge #13 --squash \(sha("c3"))"], "a cleared PR merges: \(plain.writes)")
-    check(calls(pt) == ["Repo", "PullRequest", "pr merge", "PullRequest"], "read again around its merge: \(calls(pt))")
+    check(plain.writes == ["merge #13 --squash \(sha("c3"))", "comment #13"], "a cleared PR merges: \(plain.writes)")
+    check(calls(pt) == ["Repo", "PullRequest", "pr merge", "PullRequest", "pr comment"], "read again around its merge: \(calls(pt))")
+    // A comment gh refuses is told, and never tried again.
+    let (ct, uncommented) = try cleared("comment-refused") { $0.commentRefused = "Bad Gateway (HTTP 502)" }
+    ct.commentRefused = nil
+    let commentedLater = sync(ct, mergeOnly, dir("comment-refused"), later(5))
+    check(uncommented.writes == ["merge #13 --squash \(sha("c3"))"]
+          && uncommented.events.contains { $0.kind == .merged }
+          && uncommented.result.notices == ["#13 was merged, but its merge comment was not posted: gh: Bad Gateway (HTTP 502)"]
+          && commentedLater.writes.isEmpty && commentedLater.result.notices.isEmpty,
+          "a merge comment refused: \(uncommented.result.notices) then \(commentedLater.writes)")
 
     // A hold on the first read, or on that last one.
     typealias Change = (inout Trackers.PR) -> Void
@@ -2244,7 +2283,7 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
           && stageOf(d1.result, prURL(13)) == "cleared/fast (marked ready for review; merged at a later sync)",
           "a draft: \(d1.writes) \(trail(d1.events, d1.result)) \(stageOf(d1.result, prURL(13)))")
     let d2 = sync(draft, mergeOnly, draftDir, later(5))
-    check(d2.writes == ["merge #13 --squash \(sha("c3"))"], "ready, its CI run as a draft: \(d2.writes)")
+    check(d2.writes == ["merge #13 --squash \(sha("c3"))", "comment #13"], "ready, its CI run as a draft: \(d2.writes)")
     // With merging off, nothing is marked ready, and the hold says so.
     let unmerged = only([13, 27])
     unmerged.prs[0].draft = true
@@ -2930,7 +2969,7 @@ private func pipelineBaseSync(base: URL, root: PipelineSettings.Root, t0: Date) 
     t.prs[0].ciState = "SUCCESS"
     let s3 = sync(t, both, dir("draft"), later(10))
     let s4 = sync(t, both, dir("draft"), later(15))
-    check(s3.writes == ["ready #13"] && s4.writes == ["merge #13 --squash \(sha("51"))"] && s4.claude.isEmpty,
+    check(s3.writes == ["ready #13"] && s4.writes == ["merge #13 --squash \(sha("51"))", "comment #13"] && s4.claude.isEmpty,
           "CI passed where main was merged in: \(s3.writes) \(s4.writes)")
     let compares = t.ghCalls.filter { $0.count == 2 && $0[1].contains("/compare/") }
     check(compares == [["api", "repos/acme/app/compare/main...\(sha("51"))?per_page=1"],
@@ -2953,7 +2992,7 @@ private func pipelineBaseSync(base: URL, root: PipelineSettings.Root, t0: Date) 
     let a5 = sync(again, both, dir("again"), later(20))
     check(a3.writes == ["update #13 \(sha("51"))"]
           && details(a4).contains("cleared: cleared at \(m2): its change against main is the one cleared at \(c3)")
-          && a5.writes == ["merge #13 --squash \(sha("52"))"],
+          && a5.writes == ["merge #13 --squash \(sha("52"))", "comment #13"],
           "behind again: \(a3.writes) \(details(a4)) \(a5.writes)")
 
     // GitHub taking the update but not making it by the next sync: asked again, logged once.
@@ -2986,7 +3025,9 @@ private func pipelineBaseSync(base: URL, root: PipelineSettings.Root, t0: Date) 
     taken.prs[0].ciState = "SUCCESS"
     let k4 = sync(taken, both, dir("taken"), later(15))
     check(k3.writes.isEmpty && stageOf(k3.result, prURL(13)) == "cleared/fast (CI still running)"
-          && k4.writes == ["merge #13 --squash \(sha("51"))"], "taken over: \(k3.writes) \(details(k3)) \(k4.writes)")
+          && k4.writes == ["merge #13 --squash \(sha("51"))", "comment #13"]
+          && taken.prs[0].comments.map(\.body) == [takenOverComment(sha("51"))],
+          "taken over: \(k3.writes) \(details(k3)) \(k4.writes) \(taken.prs[0].comments)")
 
     // Fast track off, Merge off, or GitHub refusing: nothing is merged into it.
     let (_, ft) = try behind("merge-only", PipelineSettings(roots: [root], merge: true))
@@ -3481,6 +3522,7 @@ private func pipelineClearsAndMerges(base: URL, root: PipelineSettings.Root, t0:
             PipelineTick.run(settings: settings, now: now, dir: d, io: io)
         }
         _ = run(PipelineSettings(roots: [root], merge: true), died, t0)
+        let w = t.writes.count
         rereadFails = true
         let d1 = run(PipelineSettings(roots: [root]), disk, later(5))
         (rereadFails, t.ghFails) = (false, true)
@@ -3491,9 +3533,26 @@ private func pipelineClearsAndMerges(base: URL, root: PipelineSettings.Root, t0:
         let logged = d2.events.filter { $0.at == later(10) && $0.kind == .merged }.map(\.detail)
         check(d1.notices == first && d2.notices == told && d3.notices.isEmpty
               && logged == (name == "answered" ? ["merged c3c3c3c with --admin --squash"] : [])
+              && t.writes[w...].filter { $0.hasPrefix("comment") } == (name == "answered" ? ["comment #13"] : [])
               && !d3.events.contains { $0.at == later(15) },
-              "a merge whose sync died, \(name): \(d1.notices) then \(logged) \(d2.notices) then \(d3.notices)")
+              "a merge whose sync died, \(name): \(d1.notices) then \(logged) \(d2.notices) then \(d3.notices) "
+              + "\(t.writes[w...])")
     }
+    // One that died once it asked gh for the comment never asks again.
+    let commenting = only([13, 27])
+    let diedCommenting = dir("died-commenting"), diskCommenting = dir("disk-commenting")
+    try seedRerate(diedCommenting, 13, sha("c3"), at: later(-60))
+    var cio = commenting.io()
+    cio.gh = { args in
+        if args.starts(with: ["pr", "comment"]) { try? fm.copyItem(at: diedCommenting, to: diskCommenting) }
+        return commenting.gh(args)
+    }
+    _ = PipelineTick.run(settings: PipelineSettings(roots: [root], merge: true), now: t0, dir: diedCommenting, io: cio)
+    let afterCommenting = PipelineTick.run(settings: PipelineSettings(roots: [root]), now: later(5), dir: diskCommenting,
+                                           io: cio)
+    check(commenting.writes.filter { $0.hasPrefix("comment") } == ["comment #13"]
+          && afterCommenting.notices.isEmpty && !afterCommenting.events.contains { $0.kind == .merged && $0.at == later(5) },
+          "a sync that died posting the merge comment: \(commenting.writes) \(afterCommenting.notices)")
     // One gh failed on and the read after too, merged by hand before the next sync: told once
     // there, not here, and not as this Diplomat's.
     let byHand = only([13, 27])
@@ -3537,7 +3596,7 @@ private func pipelineClearsAndMerges(base: URL, root: PipelineSettings.Root, t0:
     try seedRerate(dir("again"), 13, sha("c3"), at: later(-60))
     try asked(dir("again"), at: "2026-11-20T11:00:00Z")
     let ag = sync(again, PipelineSettings(roots: [root], merge: true), dir("again"), t0)
-    check(ag.writes == ["merge #13 --squash \(sha("c3"))"] && ag.result.notices.isEmpty
+    check(ag.writes == ["merge #13 --squash \(sha("c3"))", "comment #13"] && ag.result.notices.isEmpty
           && ag.events.filter { $0.kind == .merged }.count == 1,
           "a merge asked again: \(ag.writes) \(ag.result.notices) \(trail(ag.events, ag.result))")
     // One no read told of is forgotten 90 days after it was asked.
@@ -3846,7 +3905,7 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
     try seed(dir("pair"), PipelineEvent(at: later(-60), item: prURL(13), kind: .rerated, detail: "", head: sha("c3"), rating: low),
              PipelineEvent(at: later(-60), item: prURL(14), kind: .rerated, detail: "", head: sha("d4"), rating: low))
     let both = sync(pair, PipelineSettings(roots: [root], merge: true), dir("pair"), t0)
-    check(both.writes == ["merge #13 --squash \(sha("c3"))"]
+    check(both.writes == ["merge #13 --squash \(sha("c3"))", "comment #13"]
           && stageOf(both.result, prURL(14)) == "cleared/fast (\(notAFix))", "two fixes: \(both.writes)")
 
     // A root read with errors is read and shown only: a field it lost reads as a person's
@@ -4492,7 +4551,7 @@ private func pipelinePinned(base: URL, root: PipelineSettings.Root, team: Pipeli
     let methods = try [(false, true, false), (false, false, true)].enumerated().map { k, allowed in
         try cleared("method-\(k)") { t in (t.squashAllowed, t.mergeCommitAllowed, t.rebaseAllowed) = allowed }.writes
     }
-    check(methods == [["merge #13 --merge \(sha("c3"))"], ["merge #13 --rebase \(sha("c3"))"]],
+    check(methods == [["merge #13 --merge \(sha("c3"))", "comment #13"], ["merge #13 --rebase \(sha("c3"))", "comment #13"]],
           "merged by the method the repository allows: \(methods)")
 
     // A root under an old name: GitHub answers it as acme/app, which its links and every
@@ -6381,7 +6440,7 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     marker(pr, 11)
     let p2 = sync(pr, track, dir("pr"), later(10))
     let p2Kept = try kept(dir("pr"))
-    check(p2.claude.isEmpty && p2.writes == ["label \(cl) exists", "+\(cl) #11", "merge #11 --squash \(sha("a1"))"]
+    check(p2.claude.isEmpty && p2.writes == ["label \(cl) exists", "+\(cl) #11", "merge #11 --squash \(sha("a1"))", "comment #11"]
           && p2Kept.isEmpty && item(p2.result, prURL(11))?.takenOver == nil,
           "#11 clean: \(p2.claude) \(p2.writes) \(p2Kept)")
 
@@ -6773,11 +6832,16 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
           && past.events.contains { $0.kind == .labelled && $0.detail.contains("re-rated medium risk, low complexity at this head") }
           && stageOf(past.result, prURL(13)) == "human/human",
           "re-rated past its limit: \(past.writes) \(stageOf(past.result, prURL(13)))")
-    check(within.writes == ["merge #13 --squash \(sha("c3"))"], "re-rated within it: \(within.writes)")
+    check(within.writes == ["merge #13 --squash \(sha("c3"))", "comment #13"], "re-rated within it: \(within.writes)")
     // At the widest limit, a file the read did not list still holds the merge.
     let widest = limited(PipelineRating.maxLimit)
-    let listed = try cleared(widest, "listed"), unlisted = try cleared(widest, "unlisted") { $0.prs[0].moreFiles = 1 }
+    var listedPR: Trackers!
+    let listed = try cleared(widest, "listed") { listedPR = $0 }
+    let unlisted = try cleared(widest, "unlisted") { $0.prs[0].moreFiles = 1 }
     check(merged(listed) && !merged(unlisted), "a file unlisted: \(listed.writes) \(unlisted.writes)")
+    // Its comment names its rating and its root's limit, each in its place.
+    check(listedPR.prs[0].comments.map(\.body) == [mergeComment(sha("c3"), rated: mediumRisk, within: PipelineRating.maxLimit)],
+          "the merge comment: \(listedPR.prs[0].comments)")
     // A fast-track PR within it is rated again at its clean head, then merges.
     func atClean(_ diff: String? = nil) -> Trackers {
         let t = only([13, 27])
@@ -6798,7 +6862,7 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
           && binaryAgain.writes.contains("+risk:high #13"),
           "rated again past it by its diff: \(binaryAgain.claude) \(binaryAgain.writes)")
     let clears = try cleared(riskier, "clears") { $0.prs[0].labels.removeAll { $0 == "diplomat:cleared" } }
-    check(clears.writes == ["label diplomat:cleared exists", "+diplomat:cleared #13", "merge #13 --squash \(sha("c3"))"],
+    check(clears.writes == ["label diplomat:cleared exists", "+diplomat:cleared #13", "merge #13 --squash \(sha("c3"))", "comment #13"],
           "cleared at a re-rate within it: \(clears.writes)")
     func controlled(_ name: String, _ limit: PipelineRating) -> (Trackers) -> Void {
         { t in

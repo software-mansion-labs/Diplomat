@@ -373,8 +373,13 @@ public enum CoreAssets {
         public let floor: Floor
         public let rater: Rater
         public let fracture: Fracture
+        public struct MergeComment: Decodable {
+            public let rated: String
+            public let takenOver: String
+        }
         public let blocks: [String: String]
         public let cleanMarker: String
+        public let mergeComment: MergeComment
         /// The `--json-schema` arguments, filled by `loadPipeline`: free-form JSON, not decoded.
         public internal(set) var raterSchema: String = ""
         public internal(set) var fractureSchema: String = ""
@@ -382,7 +387,7 @@ public enum CoreAssets {
         private enum CodingKeys: String, CodingKey {
             case syncSecs, minSyncSecs, maxItems, maxEvents, maxLogBytes, httpTimeoutSecs,
                  linearAPI, linearMCP, linearMaxIssues, githubMaxItems, githubPage, labels, triageLabels, stopLabels, levels, floor,
-                 rater, fracture, blocks, cleanMarker
+                 rater, fracture, blocks, cleanMarker, mergeComment
         }
 
         /// The labels that put a merged or closed item on the graph.

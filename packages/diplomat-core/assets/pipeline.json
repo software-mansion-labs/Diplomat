@@ -153,5 +153,10 @@
     "pipelineRecheckLinear": "DIPLOMAT QUEUED THIS ISSUE AT A PIPELINE SYNC, and your turn may have come long after. Before you touch anything, look for an open PR that already fixes it: `gh pr list --repo {owner}/{repo} --state open --search {issue}`. If one names {issue}, stop there: change nothing, post nothing, and report it as skipped.",
     "pipelineFix": "THIS ISSUE IS ON DIPLOMAT'S FAST TRACK: its risk and complexity ratings fit its repo's fast-track limit, or the operator handed it to Diplomat whatever its rating, and the PR you open for it is rated on its own, then reviewed and merged with no human reading it if its rating fits that limit, at first and again once clean. Keep the fix the smallest change that resolves the issue, with a regression test that fails on the base branch. Keep the closing reference to the issue in the PR's description, which is how Diplomat links the two. If the fix turns out bigger, open the PR all the same: Diplomat rates it, and one past that limit goes to a human."
   },
-  "cleanMarker": "Clean at"
+  "cleanMarker": "Clean at",
+  "_mergeCommentComment": "Posted on a PR once Diplomat's merge of it is confirmed: takenOver for a PR taken over, else rated. {head} is the merged head's full sha, which GitHub links; {risk} and {complexity} its rating, {maxRisk} and {maxComplexity} its repo's limit.",
+  "mergeComment": {
+    "rated": "\\[[Diplomat](https://github.com/latekvo/Diplomat)\\]: This PR was merged automatically at {head}. It was rated **{risk}** risk, **{complexity}** complexity.\n\nUnder this repository's standing order, PRs rated at most **{maxRisk}** risk and **{maxComplexity}** complexity are merged without further approval once reviewed clean.",
+    "takenOver": "\\[[Diplomat](https://github.com/latekvo/Diplomat)\\]: This PR was merged automatically at {head}.\n\nIts author handed it to Diplomat, which merges such a PR without further approval once reviewed clean, whatever its rating."
+  }
 }
