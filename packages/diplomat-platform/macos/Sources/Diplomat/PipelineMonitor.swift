@@ -41,12 +41,13 @@ extension Store {
                                            takeover: pipelineForce.takeover.sorted(),
                                            revoke: pipelineForce.revoke.sorted())
         return PipelineSettings(
-            roots: roots.filter { !$0.isGitLab }.map {
+            roots: roots.map {
                 PipelineSettings.Root(owner: $0.owner, repo: $0.repo, path: $0.path, me: knownMe(for: $0),
-                                      limit: pipelineLimit($0))
+                                      limit: pipelineLimit($0), host: $0.isGitLab ? $0.host : nil)
             },
             linearTeams: Store.pipelineTeams(pipelineLinearTeamsRaw),
             rate: pipelineRate, mirrorGitHub: pipelineMirrorGitHub, mirrorLinear: pipelineMirrorLinear,
+            mirrorGitLab: pipelineMirrorGitLab,
             mirrorScope: pipelineMirrorScope, fix: pipelineFix, fastTrack: pipelineFastTrack,
             merge: pipelineMerge, fracture: pipelineFracture,
             force: force.isEmpty ? nil : force,
@@ -70,7 +71,8 @@ extension Store {
         guard !Headless.active || !env.isEmpty else { return }
         let revoke = pipelineForce.revoke.sorted()
         PipelineControl(enabled: pipelineEnabled, rate: pipelineRate, mirrorGitHub: pipelineMirrorGitHub,
-                        mirrorLinear: pipelineMirrorLinear, mirrorScope: pipelineMirrorScope, fix: pipelineFix,
+                        mirrorLinear: pipelineMirrorLinear, mirrorGitLab: pipelineMirrorGitLab,
+                        mirrorScope: pipelineMirrorScope, fix: pipelineFix,
                         fastTrack: pipelineFastTrack, merge: pipelineMerge, fracture: pipelineFracture,
                         revoke: revoke.isEmpty ? nil : revoke, limits: pipelineLimits).save()
     }
@@ -92,7 +94,8 @@ extension Store {
     func pipelineLimit(_ root: PRRef.LocalRepo) -> PipelineRating { pipelineLimits[root.key] ?? .low }
 
     /// `pipelineLimits` or `pipelineDepths` as stored, the Linux store's shape:
-    /// `{"owner/repo": {"complexity": "medium", "risk": "low"}}`, `{"owner/repo": "deep"}`.
+    /// `{"owner/repo": {"complexity": "medium", "risk": "low"}}`, `{"owner/repo": "deep"}`, a
+    /// GitLab root's limit under `host/group/project`.
     nonisolated static func pipelineByRootJSON<Value: Encodable>(_ byRoot: [String: Value]) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -112,8 +115,8 @@ extension Store {
         }) { a, _ in a }
     }
 
-    /// By slug lowercased; text that is no JSON object reads as none, a dimension missing or
-    /// not a level as low, and each is held to `PipelineRating.maxLimit`. Twin of
+    /// By `LocalRepo.key`, lowercased; text that is no JSON object reads as none, a dimension
+    /// missing or not a level as low, and each is held to `PipelineRating.maxLimit`. Twin of
     /// `pipeline.read_limits`.
     nonisolated static func pipelineLimits(_ json: String?) -> [String: PipelineRating] {
         guard let object = json.flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) })
@@ -192,8 +195,9 @@ extension Store {
 
     /// Any asks made while one runs are answered by one more sync after it. Held, as
     /// `pipelineError`, while no root resolves (a guessed root may check out another repo)
-    /// or the `gh` login is unknown, by which the screen and the asks tell the operator's
-    /// own as the sync does.
+    /// or, with a GitHub root, the `gh` login is unknown, by which the screen and the asks
+    /// tell the operator's own as the sync does. An unknown `glab` login holds nothing: the
+    /// sync reads it itself.
     func runPipelineSyncOnce() async {
         guard pipelineEnabled,
               !Headless.active || Store.pipelineTickOverride != nil || Store.pipelineTickLive != nil else { return }
@@ -212,13 +216,14 @@ extension Store {
                 hold = "no repo root in Settings resolves to a GitHub or GitLab checkout"
             } else {
                 await fetchMe()
+                for root in roots where root.isGitLab { _ = try? await me(for: root) }
                 if roots.contains(where: { !$0.isGitLab }) && me.isEmpty { hold = Store.githubLoginUnknown }
             }
             notePipelineHealth(hold)
             if hold != nil { return }
             let epoch = pipelineEpoch
             let settings = pipelineSettings
-            let handed = rootsResolved ? nil : Set(settings.roots.map { "\($0.owner)/\($0.repo)".lowercased() })
+            let handed = rootsResolved ? nil : Set(settings.roots.map { $0.slug.lowercased() })
             writePipelineControl()
             let started = Date()
             let result: PipelineTickResult
@@ -507,14 +512,10 @@ extension Store {
         return "\(label): \(event.detail)"
     }
 
-    /// nil once the effect's repo is no GitHub root here.
+    /// nil once the effect's repo is no root here.
     func pipelineAsk(_ effect: PipelineEffect) -> RequestedWork? {
-        func root(_ slug: String) -> PRRef.LocalRepo? {
-            PRRef.root(named: slug, in: roots).flatMap { $0.isGitLab ? nil : $0 }
-        }
-        guard let root = root(Store.pipelineRepo(effect)) else { return nil }
-        // The sync judges by gh's account, not the Settings override.
-        let me = self.me
+        guard let root = PRRef.root(named: Store.pipelineRepo(effect), in: roots) else { return nil }
+        let me = pipelineMe(root)
         // The ban dimension, which the operator's own work has none of.
         let mine = !me.isEmpty && effect.author.lowercased() == me.lowercased()
         let author = mine ? "" : effect.author
@@ -589,7 +590,7 @@ extension Store {
             let team = identifier.lastIndex(of: "-").map { identifier[..<$0].uppercased() } ?? ""
             return teams.first { $0.key == team }?.repo.lowercased() ?? ""
         }
-        return PRRef.splitItemKey(item)?.root.lowercased() ?? ""
+        return PRRef.splitItemKey(pipelineItemKey(item).key)?.root.lowercased() ?? ""
     }
 
     /// The records a sync keeps: each it may have left out (in a root it did not judge in
@@ -620,10 +621,17 @@ extension Store {
     /// Prefixed so a Linear fix's queue key (`issues:linear:ENG-12`) is no GitHub item's.
     nonisolated static func linearItem(_ identifier: String) -> String { "linear:" + identifier }
 
-    /// What an item is known by across the links that name it: a GitHub item key, a Linear
-    /// issue's `linearItem` (its URL ends in a title slug), else the link itself.
+    /// What an item is known by across the links that name it: its item key, but a GitLab
+    /// merge request's `<root key>!n` (GitLab numbers issues and merge requests apart), a
+    /// Linear issue's `linearItem` (its URL ends in a title slug), else the link itself.
     nonisolated static func pipelineIdentity(_ url: String) -> String {
-        if let key = PRRef.itemKey(url: url) { return key }
+        if let key = PRRef.itemKey(url: url) {
+            let mr = url.trimmingCharacters(in: .whitespacesAndNewlines).range(
+                of: #"^(?:https?://)?[A-Za-z0-9.-]+(?::[0-9]+)?/(?:[\w.-]+/)+[\w.-]+/-/merge_requests/[0-9]+(?:[/?#]|$)"#,
+                options: [.regularExpression, .caseInsensitive]) != nil
+            guard mr, let (root, n) = PRRef.splitItemKey(key) else { return key }
+            return "\(root)!\(n)"
+        }
         if let u = URL(string: url), u.host?.hasSuffix("linear.app") == true {
             let parts = u.pathComponents
             if let i = parts.firstIndex(of: "issue"), i + 1 < parts.count {
@@ -631,6 +639,19 @@ extension Store {
             }
         }
         return url
+    }
+
+    /// A `pipelineIdentity` as the item key it names, and whether it is a GitLab merge
+    /// request's, which shares that key with the issue of its number.
+    nonisolated static func pipelineItemKey(_ item: String) -> (key: String, mr: Bool) {
+        guard !item.contains("#"), let bang = item.lastIndex(of: "!") else { return (item, false) }
+        return (item.replacingCharacters(in: bang...bang, with: "#"), true)
+    }
+
+    /// The root key of the item the task queued as `key` is about, a GitLab merge request's
+    /// rating's too; nil for an investigation's or a Linear issue's.
+    nonisolated static func queuedItemRoot(_ key: String) -> String? {
+        PRRef.splitItemKey(pipelineItemKey(String(key.drop { $0 != ":" }.dropFirst())).key)?.root
     }
 
     // MARK: runs that answered
@@ -904,10 +925,15 @@ extension Store {
         }
     }
 
-    /// `PipelineView.canRate` by the `gh` account a sync judges PRs by, not the Settings
-    /// override.
+    /// The account a sync judges `root`'s items by: `gh`'s, not the Settings override; on
+    /// GitLab, `glab`'s.
+    func pipelineMe(_ root: PRRef.LocalRepo?) -> String {
+        root?.isGitLab == true ? knownMe(for: root) : me
+    }
+
     func pipelineCanRate(_ item: PipelineItem) -> Bool {
-        PipelineView.canRate(item, me: me, rooted: pipelineRooted(item))
+        PipelineView.canRate(item, me: pipelineMe(PRRef.root(named: item.repo, in: roots)),
+                             rooted: pipelineRooted(item))
     }
 
     /// Start fix: queues the issue's fix as the last sync left it, past its attempt record

@@ -29,13 +29,11 @@ _USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 _BETA = "oauth-2025-04-20"
 _TIMEOUT_SECS = 4.0
 
-#: How old a reading may be before a caller probes again rather than taking it. The
-#: sample cadence is already 15 minutes, so this only guards a panel that opens
-#: repeatedly. An insisting caller's retries are inside the probe this gates, and
-#: pace themselves.
+#: How old a reading may be before a caller probes again rather than taking it. An
+#: insisting caller's retries are inside the probe this gates, and pace themselves.
 _TTL_SECS = 55.0
 #: Faster retry while there is no good reading yet, so a transient failure at
-#: startup doesn't leave the screen blank for a full TTL.
+#: startup doesn't leave the gate blind for a full TTL.
 _RETRY_SECS = 10.0
 #: The extra attempts an *insisting* caller makes once the first is refused, and the
 #: wait between them: six attempts over two and a half minutes.
@@ -56,10 +54,8 @@ _cache: dict = {"attempt": 0.0, "good": 0.0, "week": None}
 #: affordable, so a probe that stops answering does not gate less — it stops gating,
 #: and nothing else on the machine looks wrong. Hence the ratio.
 _probes: dict = {"rounds": 0, "readings": 0}
-#: How long a last-good reading keeps answering through failures before the probe
-#: admits it doesn't know. A sample carrying a stale fraction would price the
-#: window against tokens that were spent after it, so this is deliberately short
-#: relative to how long a window runs.
+#: How long a last-good reading keeps answering through failures, for a caller that
+#: does not insist, before the probe admits it doesn't know.
 _KEEP_SECS = 1800.0
 
 
@@ -193,9 +189,14 @@ def _attempt(now: float) -> bool:
     return False
 
 
+def _fresh(now: float) -> bool:
+    return _cache["week"] is not None and now - _cache["good"] < _TTL_SECS
+
+
 def week_left(*, insist: bool = False) -> float | None:
     """The unspent fraction of the 7-day window, or None when unavailable (probe
-    disabled, no credentials, or offline past the keep window). Never raises.
+    disabled, no credentials, or offline past the keep window, or past the TTL for a
+    caller that insists). Never raises.
 
     ``insist`` keeps trying (:data:`_INSIST_ATTEMPTS`) rather than settling for one
     refused attempt, so the call blocks for up to two and a half minutes. It is for a
@@ -203,19 +204,27 @@ def week_left(*, insist: bool = False) -> float | None:
     which gets one turn every 15 minutes and leaves a hole in the ledger if it comes
     back empty. A caller gating a dispatch takes the single attempt: a stale reading
     now beats a fresh one after the agent should have started.
+
+    An insisting caller gets only a reading under :data:`_TTL_SECS` old: the sample
+    is stamped when it is written, and the screen dates its reading by that stamp.
     """
     if not probe_enabled():
         return None
     now = time.monotonic()
     interval = _TTL_SECS if _cache["week"] is not None else _RETRY_SECS
-    if _cache["attempt"] == 0.0 or now - _cache["attempt"] >= interval:
+    if ((insist and not _fresh(now)) or _cache["attempt"] == 0.0
+            or now - _cache["attempt"] >= interval):
         # No token is the one failure retrying cannot fix.
         if not _attempt(now) and insist and _oauth_tokens():
             for _ in range(_INSIST_ATTEMPTS):
                 time.sleep(_INSIST_WAIT_SECS)
-                if _attempt(time.monotonic()):
+                t = time.monotonic()
+                # Another caller's probe may have answered meanwhile.
+                if _fresh(t) or _attempt(t):
                     break
         now = time.monotonic()
     if _cache["week"] is not None and now - _cache["good"] > _KEEP_SECS:
         _cache["week"] = None  # stale beyond trust
+    if insist and not _fresh(now):
+        return None
     return _cache["week"]

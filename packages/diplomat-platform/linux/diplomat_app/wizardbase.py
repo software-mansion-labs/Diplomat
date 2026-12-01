@@ -147,11 +147,16 @@ class SpawnWizard(QWidget):
         # registration - only the trigger (this click) and its policies differ
         # (see autofix.dispatch_decide).
         payload = cfg.prompt_payload()
+        try:
+            prompt = promptcore.build_prompt(payload)
+        except RuntimeError as exc:
+            self.status.setText(f"Couldn't build the prompt: {exc}")
+            return
         job = autofix.AgentJob(
             kind=self._kind,
             audit_action=self._kind,
             label=label,
-            prompt=promptcore.build_prompt(payload),
+            prompt=prompt,
             pr_url=cfg.single_link,
             pr_number=self._pr_number(cfg),
             author_login=self._author_login(),
@@ -168,9 +173,9 @@ class SpawnWizard(QWidget):
                 lambda: offered.emit(store.dispatch_agent(job, autofix.SOURCE_PANEL)),
                 name="network-offer")
             return
-        term = review.resolved(self.store.terminal)
+        title = self.store.spawn_title
         verdict = self.store.dispatch_agent(job, autofix.SOURCE_PANEL)
-        self.status.setText(widgets.dispatch_status_text(verdict, term.title))
+        self.status.setText(widgets.dispatch_status_text(verdict, title))
 
     def _offer_answered(self, verdict: object) -> None:
         self._dispatch_inflight = False

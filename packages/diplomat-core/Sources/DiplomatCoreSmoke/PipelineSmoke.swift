@@ -292,7 +292,8 @@ private final class Trackers {
     var mcp = false
 
     func io(key: String? = smokeKey) -> PipelineIO {
-        PipelineIO(gh: { self.gh($0) }, claude: { self.claude($0, $1, $2, $3) },
+        PipelineIO(gh: { self.gh($0) }, glab: { .init(status: 1, stderr: "glab: unexpected call \($0)\n") },
+                   claude: { self.claude($0, $1, $2, $3) },
                    linear: { try self.mcp ? self.mcpServer($0) : self.linear($0) },
                    linearAuth: { key.map { self.mcp ? .init(.mcp, "Bearer " + $0) : .init(.key, $0) } })
     }
@@ -1454,19 +1455,19 @@ func pipelineSmoke() throws {
     check((try? CommsLog.decoder.decode(PipelineEffect.self, from: Data(
         #"{"kind":"fixIssue","repo":"acme/app","number":1,"url":"\#(issueURL(1))"}"#.utf8))) == nil,
           "an effect without its author does not decode")
-    let control = PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: false, mirrorScope: .mine,
+    let control = PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: false, mirrorGitLab: false, mirrorScope: .mine,
                                   fix: false, fastTrack: true, merge: false, fracture: true)
     let controlDir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-control-\(getpid())")
     defer { try? FileManager.default.removeItem(at: controlDir) }
     check(control.save(in: controlDir) && PipelineControl.read(in: controlDir) == control, "control.json round-trips")
     check((try? String(contentsOf: controlDir.appendingPathComponent("control.json"), encoding: .utf8))
           == #"{"enabled":true,"fastTrack":true,"fix":false,"fracture":true,"merge":false,"mirrorGitHub":true,"#
-          + #""mirrorLinear":false,"mirrorScope":"mine","rate":true}"#,
+          + #""mirrorGitLab":false,"mirrorLinear":false,"mirrorScope":"mine","rate":true}"#,
           "control.json's shape")
     try Data(#"{"enabled":true,"rate":true}"#.utf8).write(to: controlDir.appendingPathComponent("control.json"))
     check(PipelineControl.read(in: controlDir) == nil, "a control.json without every switch is no control")
     try Data((#"{"enabled":true,"fastTrack":true,"fix":false,"fracture":true,"merge":false,"mirrorGitHub":true,"#
-              + #""mirrorLinear":false,"mirrorScope":"some","rate":true}"#).utf8)
+              + #""mirrorGitLab":false,"mirrorLinear":false,"mirrorScope":"some","rate":true}"#).utf8)
         .write(to: controlDir.appendingPathComponent("control.json"))
     check(PipelineControl.read(in: controlDir) == nil, "a control.json with an unknown mirror scope is no control")
     let proof = PipelineEvent(at: CommsLog.parseISO("2026-11-20T11:00:00Z")!, item: prURL(13), kind: .rerated,
@@ -2021,11 +2022,11 @@ private func pipelineMergeSync(base: URL, root: PipelineSettings.Root, team: Pip
     let asked = try asks("fix") { _ in }
     let badState = try asks("fix-bad-state") { try Data(#"{"decided": 7}"#.utf8).write(to: $0.appendingPathComponent("state.json")) }
     let allOff = try asks("fix-all-off") {
-        PipelineControl(enabled: false, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+        PipelineControl(enabled: false, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                         fix: true, fastTrack: true, merge: true, fracture: true).save(in: $0)
     }
     let fixOff = try asks("fix-off") {
-        PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+        PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                         fix: false, fastTrack: true, merge: true, fracture: true).save(in: $0)
     }
     check(asked == [fixFX(24)] && badState.isEmpty && allOff.isEmpty && fixOff.isEmpty,
@@ -2208,7 +2209,7 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     // The switches as they are at each step, not as the sync started with them.
     let (_, switched) = try cleared("control-midway") { t in
         t.onReread = { _ in
-            PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+            PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                         fix: true, fastTrack: true, merge: false, fracture: true)
                 .save(in: dir("control-midway"))
         }
@@ -2216,7 +2217,7 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     check(!merged(switched) && switched.result.notices == ["Merge is switched off, so this sync took no merge step past that"],
           "merge switched off mid-sync: \(switched.writes) \(switched.result.notices)")
     let offDir = dir("control-off")
-    PipelineControl(enabled: false, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+    PipelineControl(enabled: false, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                         fix: true, fastTrack: true, merge: true, fracture: true).save(in: offDir)
     let off = sync(fixture(), everything, offDir, t0)
     check(off.writes.isEmpty && off.claude.isEmpty && off.result.effects.isEmpty
@@ -2224,7 +2225,7 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
           "switched off: \(off.writes) \(off.claude) \(off.result.notices)")
     let noRateDir = dir("control-no-rate")
     try seedRerate(noRateDir, 13, sha("c3"), at: later(-60))
-    PipelineControl(enabled: true, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+    PipelineControl(enabled: true, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                         fix: true, fastTrack: true, merge: true, fracture: true).save(in: noRateDir)
     let noRate = sync(fixture(), everything, noRateDir, t0)
     check(noRate.claude == ["sonnet fracture Split the storage layer"]
@@ -3943,7 +3944,7 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
 
     // The Fast track switch, read live, stops its step mid-sync.
     let liveDir = dir("control-fast-track")
-    PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+    PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                         fix: true, fastTrack: false, merge: true, fracture: true).save(in: liveDir)
     let live = only([4, 11])
     live.tickets = []
@@ -4206,7 +4207,7 @@ private func pipelineFreshReads(base: URL, root: PipelineSettings.Root, team: Pi
     let readyOff = try cleared("ready-switched-off") { t in
         t.prs[0].draft = true
         t.onReread = { _ in
-            PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+            PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                         fix: true, fastTrack: true, merge: false, fracture: true)
                 .save(in: dir("ready-switched-off"))
         }
@@ -4219,12 +4220,12 @@ private func pipelineFreshReads(base: URL, root: PipelineSettings.Root, team: Pi
     let offDir = dir("split-switched-off")
     let off = only([3])
     off.onClaude = { _ in
-        PipelineControl(enabled: false, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+        PipelineControl(enabled: false, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                         fix: true, fastTrack: true, merge: true, fracture: true).save(in: offDir)
     }
     let so1 = sync(off, split, offDir, t0)
     off.onClaude = nil
-    PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+    PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                         fix: true, fastTrack: true, merge: true, fracture: true).save(in: offDir)
     let so2 = sync(off, split, offDir, later(5))
     check(so1.writes == ["label diplomat:fractured exists", "+diplomat:fractured #3", "-diplomat:fractured #3"]
@@ -5999,9 +6000,9 @@ private func pipelineRateJobs(base: URL, root: PipelineSettings.Root, t0: Date) 
     let ld0 = dir("answer-switched-off")
     _ = sync(live, rateFix, ld0, t0, drain: false)
     _ = PipelineRateJob.run(item: issueURL(1), stamp: "1", dir: ld0, io: live.io())
-    PipelineControl(enabled: true, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all, fix: true, fastTrack: true, merge: true, fracture: true).save(in: ld0)
+    PipelineControl(enabled: true, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all, fix: true, fastTrack: true, merge: true, fracture: true).save(in: ld0)
     let lv2 = sync(live, rateFix, ld0, later(5), drain: false)
-    PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all, fix: true, fastTrack: true, merge: true, fracture: true).save(in: ld0)
+    PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all, fix: true, fastTrack: true, merge: true, fracture: true).save(in: ld0)
     let lv3 = sync(live, rateFix, ld0, later(10), drain: false)
     check(lv2.writes.isEmpty && lv3.writes == lowOn1 && live.claudeCalls.count == 1,
           "an answer the live Rate switch holds waits: \(lv2.writes) \(lv3.writes) \(live.claudeCalls)")
@@ -6040,9 +6041,9 @@ private func pipelineRateJobs(base: URL, root: PipelineSettings.Root, t0: Date) 
     let hd = dir("forced-switched-off")
     _ = sync(paused, rateNowPR, hd, t0, drain: false)
     paused.prs[0].head = sha("a2")
-    PipelineControl(enabled: false, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all, fix: true, fastTrack: true, merge: true, fracture: true).save(in: hd)
+    PipelineControl(enabled: false, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all, fix: true, fastTrack: true, merge: true, fracture: true).save(in: hd)
     _ = sync(paused, PipelineSettings(roots: [root]), hd, later(5), drain: false)
-    PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all, fix: true, fastTrack: true, merge: true, fracture: true).save(in: hd)
+    PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all, fix: true, fastTrack: true, merge: true, fracture: true).save(in: hd)
     let hd3 = sync(paused, PipelineSettings(roots: [root]), hd, later(10), drain: false)
     check(asks(hd3) == [rateFX(prURL(11), 11, "2", forced: true, author: "op")],
           "Rate now kept through a switched-off sync: \(hd3.result.effects)")
@@ -6339,7 +6340,7 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
           && cr.result.notices.contains("#3 was not written to, as it changed since this sync read it: assigned to @alice"),
           "#3 assigned to someone else right before its takeover: \(crKept) \(cr.result.notices)")
     try fm.createDirectory(at: dir("switched-off"), withIntermediateDirectories: true)
-    PipelineControl(enabled: false, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+    PipelineControl(enabled: false, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                         fix: true, fastTrack: false, merge: false, fracture: false)
         .save(in: dir("switched-off"))
     _ = sync(only([3]), with(fixOnly, takeover: [issueURL(3)]), dir("switched-off"), t0)
@@ -6388,7 +6389,7 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     let late = risky()
     _ = sync(late, with(track, takeover: [prURL(11)]), dir("revoked-late"), t0)
     marker(late, 11)
-    PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+    PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                         fix: false, fastTrack: true, merge: true, fracture: false,
                     revoke: [prURL(11)]).save(in: dir("revoked-late"))
     let lr = sync(late, track, dir("revoked-late"), later(10))
@@ -6411,7 +6412,7 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
         for case .rate(_, _, let url, let stamp, _, _) in asked.result.effects {
             _ = PipelineRateJob.run(item: url, stamp: stamp, dir: dir(name), io: t.io())
         }
-        PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+        PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                         fix: false, fastTrack: true, merge: true, fracture: false,
                         revoke: revoked ? [issueURL(3)] : nil).save(in: dir(name))
         return sync(t, track, dir(name), later(30), drain: false)
@@ -6422,7 +6423,7 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
           && stageOf(late3.result, prURL(11)) == "cleared/fast (\(PipelineGate.Hold.notAFix.message))",
           "#11 fixing #3, whose takeover is revoked mid-sync: \(kept3.writes) \(late3.writes) \(stageOf(late3.result, prURL(11)))")
     _ = sync(only([3]), with(fixOnly, takeover: [issueURL(3)]), dir("issue-ask"), t0)
-    PipelineControl(enabled: true, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+    PipelineControl(enabled: true, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                         fix: true, fastTrack: false, merge: false, fracture: false,
                     revoke: [issueURL(3)]).save(in: dir("issue-ask"))
     let ask = sync(only([3]), fixOnly, dir("issue-ask"), later(5))
@@ -6432,7 +6433,7 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     // As the apps send it, forced and in control.json at once: applied once, at the start.
     func revokedBoth(_ name: String, _ prepare: (URL) throws -> Void = { _ in }) throws -> Synced {
         _ = sync(only([3]), with(fixOnly, takeover: [issueURL(3)]), dir(name), t0)
-        PipelineControl(enabled: true, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+        PipelineControl(enabled: true, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                         fix: true, fastTrack: false, merge: false, fracture: false, revoke: [issueURL(3)]).save(in: dir(name))
         try prepare(dir(name))
         return sync(only([3]), with(fixOnly, revoke: [issueURL(3)]), dir(name), later(5))
@@ -6448,7 +6449,7 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
           && unsavedKept == [issueURL(3): "issue"],
           "#3 revoked while ratings.json cannot be read: \(said(unsaved)) \(stageOf(unsaved.result, issueURL(3))) \(unsavedKept)")
     let revokeJSON = String(decoding: try JSONEncoder().encode(
-        PipelineControl(enabled: true, rate: false, mirrorGitHub: false, mirrorLinear: false, mirrorScope: .prs,
+        PipelineControl(enabled: true, rate: false, mirrorGitHub: false, mirrorLinear: false, mirrorGitLab: false, mirrorScope: .prs,
                         fix: false, fastTrack: false, merge: false, fracture: false, revoke: ["a"])), as: UTF8.self)
     check(revokeJSON.contains(#""revoke":["a"]"#), "control.json's revokes: \(revokeJSON)")
 
@@ -6680,17 +6681,17 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
           "a root's limit round-trips")
 
     let controlDir = dir("control")
-    let control = PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+    let control = PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                                   fix: true, fastTrack: true, merge: true, fracture: true, limits: ["acme/app": mediumRisk])
     check(control.save(in: controlDir) && PipelineControl.read(in: controlDir) == control, "control.json's limits round-trip")
     let controlFile = controlDir.appendingPathComponent("control.json")
-    let switches = #""enabled":true,"rate":true,"mirrorGitHub":true,"mirrorLinear":true,"mirrorScope":"all","fix":true,"#
+    let switches = #""enabled":true,"rate":true,"mirrorGitHub":true,"mirrorLinear":true,"mirrorGitLab":true,"mirrorScope":"all","fix":true,"#
         + #""fastTrack":true,"merge":true,"fracture":true"#
     try Data(#"{\#(switches),"limits":{"acme/app":{"risk":"medium","complexity":"low"}}}"#.utf8).write(to: controlFile)
     let read = PipelineControl.read(in: controlDir)
     check(read?.limit("Acme/App") == mediumRisk && read?.limit("acme/lib") == low,
           "a root's limit by its slug in any case, low/low when missing: \(String(describing: read))")
-    check(PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+    check(PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                           fix: true, fastTrack: true, merge: true, fracture: true).limit("acme/app") == nil, "a control.json without limits stops nothing")
     try Data(#"{\#(switches),"limits":{"acme/app":{"risk":"extreme","complexity":"low"}}}"#.utf8).write(to: controlFile)
     check(PipelineControl.read(in: controlDir) == nil, "a control.json with an unreadable limit is no control")
@@ -6802,7 +6803,7 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
     func controlled(_ name: String, _ limit: PipelineRating) -> (Trackers) -> Void {
         { t in
             t.onReread = { _ in
-                PipelineControl(enabled: true, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+                PipelineControl(enabled: true, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                                 fix: false, fastTrack: true, merge: true, fracture: false,
                                 limits: ["acme/app": limit]).save(in: dir(name))
             }
@@ -6904,7 +6905,7 @@ private func pipelineMirror(base: URL, root: PipelineSettings.Root, team: Pipeli
         _ = sync(t, settings, dir(name), t0, mirror: nil)
         _ = sync(t, settings, dir(name), later(5), mirror: nil)
         func control(_ scope: PipelineMirrorScope) {
-            PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: false, mirrorScope: scope,
+            PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: false, mirrorGitLab: false, mirrorScope: scope,
                             fix: false, fastTrack: true, merge: false, fracture: false).save(in: dir(name))
         }
         control(scope)
@@ -7021,13 +7022,13 @@ private func pipelineMirror(base: URL, root: PipelineSettings.Root, team: Pipeli
     let oneOff = mixed()
     _ = sync(oneOff, settings, dir("live-tracker"), t0, mirror: nil)
     _ = sync(oneOff, settings, dir("live-tracker"), later(5), mirror: nil)
-    PipelineControl(enabled: true, rate: true, mirrorGitHub: false, mirrorLinear: true, mirrorScope: .all,
+    PipelineControl(enabled: true, rate: true, mirrorGitHub: false, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
                     fix: false, fastTrack: true, merge: false, fracture: false).save(in: dir("live-tracker"))
     var bothOn = settings
     (bothOn.mirrorGitHub, bothOn.mirrorLinear, bothOn.mirrorScope) = (true, true, .all)
     let lt = sync(oneOff, bothOn, dir("live-tracker"), later(10), mirror: nil)
     check(Set(labelled(lt).keys) == ["ENG-1", "ENG-8", "ENG-9"], "GitHub's mirror switched off live: \(labelled(lt))")
-    PipelineControl(enabled: true, rate: true, mirrorGitHub: false, mirrorLinear: false, mirrorScope: .all,
+    PipelineControl(enabled: true, rate: true, mirrorGitHub: false, mirrorLinear: false, mirrorGitLab: false, mirrorScope: .all,
                     fix: false, fastTrack: true, merge: false, fracture: false).save(in: dir("live-tracker"))
     let bothOff = sync(oneOff, bothOn, dir("live-tracker"), later(15), mirror: nil)
     check(labelled(bothOff).isEmpty

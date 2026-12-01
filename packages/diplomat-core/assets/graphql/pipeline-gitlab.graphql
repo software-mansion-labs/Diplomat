@@ -1,0 +1,77 @@
+# GitLab twin of pipeline-repo.graphql: every read a pipeline sync makes of one project
+# (`$path`, its full path), each picked by `glab api --hostname <host> graphql -f
+# operationName=<name>`. A number is an iid, and an issue and a merge request may share
+# one. Only what rating and labelling read: a GitLab root is never fast-tracked, merged
+# or split. A `count` past what a connection lists reads as a label nobody saw.
+
+fragment Issue on Issue {
+  iid id title description webUrl updatedAt state
+  author { username }
+  assignees(first: 10) { nodes { username } }
+  labels(first: 100) { count pageInfo { hasNextPage } nodes { title } }
+}
+
+fragment MR on MergeRequest {
+  iid title description webUrl updatedAt state draft sourceProjectId targetProjectId
+  sourceBranch targetBranch diffHeadSha
+  author { username }
+  assignees(first: 10) { nodes { username } }
+  labels(first: 100) { count pageInfo { hasNextPage } nodes { title } }
+  diffStatsSummary { fileCount }
+}
+
+fragment Done on MergeRequest {
+  iid title webUrl updatedAt state sourceProjectId targetProjectId sourceBranch targetBranch
+  author { username }
+  labels(first: 100) { nodes { title } }
+}
+
+query Repo($path: ID!, $issues: Int!, $prs: Int!) {
+  currentUser { username }
+  project(fullPath: $path) {
+    fullPath
+    repository { rootRef }
+    issues(state: opened, first: $issues, sort: CREATED_DESC) {
+      pageInfo { hasNextPage endCursor }
+      nodes { ...Issue }
+    }
+    mergeRequests(state: opened, first: $prs, sort: CREATED_DESC) {
+      pageInfo { hasNextPage endCursor }
+      nodes { ...MR }
+    }
+    merged: mergeRequests(state: merged, first: 20, sort: UPDATED_DESC) { nodes { ...Done } }
+    closed: mergeRequests(state: closed, first: 20, sort: UPDATED_DESC) { nodes { ...Done } }
+  }
+}
+
+query Issues($path: ID!, $after: String!, $issues: Int!) {
+  project(fullPath: $path) {
+    issues(state: opened, first: $issues, after: $after, sort: CREATED_DESC) {
+      pageInfo { hasNextPage endCursor }
+      nodes { ...Issue }
+    }
+  }
+}
+
+query MergeRequests($path: ID!, $after: String!, $prs: Int!) {
+  project(fullPath: $path) {
+    mergeRequests(state: opened, first: $prs, after: $after, sort: CREATED_DESC) {
+      pageInfo { hasNextPage endCursor }
+      nodes { ...MR }
+    }
+  }
+}
+
+query Issue($path: ID!, $iid: String!) {
+  project(fullPath: $path) {
+    repository { rootRef }
+    issue(iid: $iid) { ...Issue }
+  }
+}
+
+query MergeRequest($path: ID!, $iid: String!) {
+  project(fullPath: $path) {
+    repository { rootRef }
+    mergeRequest(iid: $iid) { ...MR }
+  }
+}

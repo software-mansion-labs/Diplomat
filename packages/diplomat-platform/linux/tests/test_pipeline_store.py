@@ -22,7 +22,8 @@ from test_autofix import _spawn_recorder, fake_probes, store  # noqa: F401 — f
 
 from diplomat_app import bans, issues
 from diplomat_app.store import PIPELINE_ATTEMPTS, PIPELINE_COUNTER, Store, app_settings
-from diplomat_runtime import activity, appconfig, autofix, pipeline, promptcore, review
+from diplomat_runtime import (activity, appconfig, autofix, diskfloor, localrepos, pipeline,
+                              promptcore, review)
 from diplomat_runtime.prref import LocalRepo, item_key_from_url
 
 pytest.importorskip("PySide6")
@@ -30,14 +31,17 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 ROOT =LocalRepo("o", "r", "/src/r")
 LAB = LocalRepo("group/sub", "r", "/src/lab", host="gitlab.example.com")
+LAB_ISSUE = "https://gitlab.example.com/group/sub/r/-/work_items/5"
+LAB_MR = "https://gitlab.example.com/group/sub/r/-/merge_requests/5"
 ISSUE = "https://github.com/o/r/issues/12"
 PR = "https://github.com/o/r/pull/7"
 LINEAR = "https://linear.app/acme/issue/ENG-12/a-thing"
 SWITCHES = ("pipeline_enabled", "pipeline_rate", "pipeline_mirror_github",
-            "pipeline_mirror_linear", "pipeline_fix", "pipeline_fast_track", "pipeline_merge",
-            "pipeline_fracture")
+            "pipeline_mirror_linear", "pipeline_mirror_gitlab", "pipeline_fix",
+            "pipeline_fast_track", "pipeline_merge", "pipeline_fracture")
 KEYS = ("pipelineEnabled", "pipelineRate", "pipelineMirrorGitHub", "pipelineMirrorLinear",
-        "pipelineFix", "pipelineFastTrack", "pipelineMerge", "pipelineFracture")
+        "pipelineMirrorGitLab", "pipelineFix", "pipelineFastTrack", "pipelineMerge",
+        "pipelineFracture")
 
 
 def _item(url: str = ISSUE, **fields) -> dict:
@@ -153,11 +157,13 @@ def test_only_mine_is_on_by_default_and_persists_and_is_the_screens_alone(pipe):
     assert (drawn, Store().pipeline_mine_only) == ([1, 1], True)
 
 
-def test_a_sync_is_handed_the_github_roots_the_teams_and_the_switches(pipe, monkeypatch):
+def test_a_sync_is_handed_every_root_the_teams_and_the_switches(pipe, monkeypatch):
+    """A GitLab root with its host and glab's login there, "" until it is read."""
     monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
     pipe.pipeline_linear_teams_raw = "eng = o/r; OPS=o/other, nonsense"
     pipe.pipeline_mirror_linear = True
+    pipe.pipeline_mirror_gitlab = True
     pipe.pipeline_mirror_scope = "all"
     pipe.pipeline_force_now("rate", ISSUE)
     pipe.pipeline_force_now("rate", PR)
@@ -165,15 +171,19 @@ def test_a_sync_is_handed_the_github_roots_the_teams_and_the_switches(pipe, monk
     pipe.pipeline_force_now("takeover", PR)
     pipe.pipeline_force_now("takeover", ISSUE)
     pipe.pipeline_force_now("revoke", LINEAR)
+    lab = {"owner": "group/sub", "repo": "r", "path": "/src/lab", "me": "",
+           "limit": {"risk": "low", "complexity": "low"}, "host": "gitlab.example.com"}
     assert pipe.pipeline_settings_payload() == {
         "roots": [{"owner": "o", "repo": "r", "path": "/src/r", "me": "alice",
-                   "limit": {"risk": "low", "complexity": "low"}}],
+                   "limit": {"risk": "low", "complexity": "low"}}, lab],
         "linearTeams": [{"key": "ENG", "repo": "o/r"}, {"key": "OPS", "repo": "o/other"}],
-        "rate": False, "mirrorGitHub": False, "mirrorLinear": True, "mirrorScope": "all",
-        "fix": True, "fastTrack": True, "merge": False, "fracture": False,
+        "rate": False, "mirrorGitHub": False, "mirrorLinear": True, "mirrorGitLab": True,
+        "mirrorScope": "all", "fix": True, "fastTrack": True, "merge": False, "fracture": False,
         "force": {"rate": [ISSUE, PR], "fracture": [ISSUE], "takeover": [ISSUE, PR],
                   "revoke": [LINEAR]}, "queued": [],
     }
+    pipe._gitlab_me[LAB.host] = ("carol", localrepos.glab_host_entry(LAB.host))
+    assert pipe.pipeline_settings_payload()["roots"][1] == {**lab, "me": "carol"}
 
 
 def test_a_takeover_and_a_revoke_of_one_item_drop_each_others_ask(pipe, monkeypatch):
@@ -211,16 +221,17 @@ def test_a_revoke_no_sync_answered_before_a_quit_is_asked_again_at_launch(pipe):
 LOW = {"risk": "low", "complexity": "low"}
 
 
-def test_each_repos_fast_track_limit_persists_by_its_lowercased_slug():
+def test_each_repos_fast_track_limit_persists_by_its_lowercased_key():
     st = Store()
     assert st.pipeline_limits == {}
     st.set_pipeline_limit("Acme/App", {"risk": "medium", "complexity": "high"})
     st.set_pipeline_limit("o/r", {"risk": "low", "complexity": "medium"})
-    assert json.loads(app_settings().value("pipelineLimits", "", str)) == {
-        "acme/app": {"risk": "medium", "complexity": "high"},
-        "o/r": {"risk": "low", "complexity": "medium"}}
-    assert Store().pipeline_limits == {"acme/app": {"risk": "medium", "complexity": "high"},
-                                       "o/r": {"risk": "low", "complexity": "medium"}}
+    st.set_pipeline_limit("gitlab.example.com/Group/Sub/R", LOW)
+    stored = {"acme/app": {"risk": "medium", "complexity": "high"},
+              "o/r": {"risk": "low", "complexity": "medium"},
+              "gitlab.example.com/group/sub/r": LOW}
+    assert json.loads(app_settings().value("pipelineLimits", "", str)) == stored
+    assert Store().pipeline_limits == stored
 
 
 @pytest.mark.parametrize("raw, limits", [
@@ -239,15 +250,20 @@ def test_a_hand_edited_limit_reads_low_where_it_is_no_level_and_risk_stops_at_me
     assert Store().pipeline_limits == limits
 
 
-def test_a_sync_is_handed_each_github_roots_limit(pipe, monkeypatch):
-    """By its slug lowercased; a root never set is low/low."""
-    monkeypatch.setattr(review, "repo_roots",
-                        lambda: [ROOT, LocalRepo("Acme", "App", "/src/app"), LAB])
+def test_a_sync_is_handed_each_roots_limit_by_its_key(pipe, monkeypatch):
+    """A GitLab root's by its host and slug, never a GitHub root's of its slug; a root
+    never set is low/low."""
+    monkeypatch.setattr(review, "repo_roots", lambda: [
+        ROOT, LocalRepo("Acme", "App", "/src/app"), LAB,
+        LocalRepo("o", "r", "/src/olab", host="gitlab.example.com")])
     app_settings().setValue("pipelineLimits", json.dumps({
         "acme/app": {"risk": "medium", "complexity": "high"},
-        "group/sub/r": {"risk": "medium", "complexity": "medium"}}))
+        "o/r": {"risk": "medium", "complexity": "low"},
+        "group/sub/r": {"risk": "low", "complexity": "high"},
+        "gitlab.example.com/group/sub/r": {"risk": "medium", "complexity": "medium"}}))
     assert [r["limit"] for r in pipe.pipeline_settings_payload()["roots"]] == [
-        LOW, {"risk": "medium", "complexity": "high"}]
+        {"risk": "medium", "complexity": "low"}, {"risk": "medium", "complexity": "high"},
+        {"risk": "medium", "complexity": "medium"}, LOW]
 
 
 @pytest.mark.parametrize("before, after, cut", [
@@ -387,10 +403,21 @@ def test_a_linear_fixs_queued_task_carries_the_issues_link(pipe):
         "issues:linear:ENG-12", LINEAR, None, "pipeline")
 
 
-@pytest.mark.parametrize("repo", ["x/y", "group/sub/r"])
-def test_an_effect_in_no_github_root_is_no_ask(pipe, monkeypatch, repo):
+def test_an_effect_in_no_root_is_no_ask(pipe, monkeypatch):
     monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
-    assert pipe.pipeline_work({**_fix(), "repo": repo}) is None
+    assert pipe.pipeline_work({**_fix(), "repo": "x/y"}) is None
+
+
+def test_a_rating_on_a_gitlab_root_is_asked_in_it_by_glabs_login(pipe, monkeypatch):
+    """The effect names the root by its slug, host first; the operator's own item there is
+    glab's user's, whoever gh acts as."""
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
+    pipe._gitlab_me[LAB.host] = ("Carol", localrepos.glab_host_entry(LAB.host))
+    lab = "gitlab.example.com/group/sub/r"
+    work = pipe.pipeline_work(_rate(LAB_MR, 5, repo=lab))
+    assert (work.key, work.repo, work.author, work.url, work.number) == (
+        f"rate:{lab}!5", lab, "", LAB_MR, 5)
+    assert pipe.pipeline_work(_rate(LAB_ISSUE, 5, repo=lab, author="alice")).author == "alice"
 
 
 def test_a_linear_fix_and_the_github_issue_of_its_number_are_two_asks(pipe):
@@ -676,6 +703,18 @@ def test_pipeline_asks_wait_while_the_pipeline_is_off(pipe):
     assert [t.id for t in pipe.drainable_tasks] == ["review:o/r#13"]
 
 
+def test_a_refused_pipeline_ask_is_left_to_the_ask_list(pipe, monkeypatch):
+    """Which re-offers it every poll, so the refusal stages no copy of its own."""
+    _spawn_recorder(monkeypatch, finish=False)
+    _sync(pipe, _result(_review()))
+    _requeue(pipe)
+    (task,) = pipe.queued_tasks
+    monkeypatch.setattr(pipe, "_lowest_disk", lambda: diskfloor.Reading("/x", 1, 2))
+    pipe._staged_queue = []
+    assert pipe._run_queued_task(task, forced=False) == autofix.VERDICT_LOW_DISK
+    assert (task.id, pipe._staged_queue) == ("review:o/r#7", [])
+
+
 def test_switched_back_on_no_ask_starts_until_a_sync_begun_since_is_applied(pipe,
                                                                            monkeypatch):
     """The asks queued before may be stale; that sync withdraws the ones it no longer
@@ -807,6 +846,49 @@ def test_a_sync_is_held_while_the_github_login_is_unknown(pipe, monkeypatch):
     pipe.username_override = "alice"
     assert pipe._pipeline_sync_once() == held
     assert calls == []
+
+
+def test_only_a_github_root_holds_a_sync_on_an_unknown_login(pipe, monkeypatch):
+    """glab's login is asked for first, and unknown holds nothing: the core reads who glab
+    acts as itself."""
+    calls, asked, logins = [], [], [RuntimeError("glab is not signed in"), "carol"]
+    monkeypatch.setattr(pipeline, "tick",
+                        lambda settings, started=None: calls.append(settings) or _result())
+    monkeypatch.setattr(Store, "fetch_me", lambda self: None)
+
+    def login(host=None):
+        asked.append(host)
+        answer = logins.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr("diplomat_app.store.API.fetch_viewer_login", login)
+    monkeypatch.setattr(review, "repo_roots", lambda: [LAB])
+    pipe.me = ""
+    assert "result" in pipe._pipeline_sync_once()
+    assert "result" in pipe._pipeline_sync_once()
+    assert [[r["me"] for r in s["roots"]] for s in calls] == [[""], ["carol"]]
+    assert asked == [LAB.host, LAB.host]
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
+    assert pipe._pipeline_sync_once() == {
+        "error": "GitHub login unknown — is `gh` installed and authenticated?", "forced": {}}
+    assert len(calls) == 2
+
+
+def test_a_sync_on_roots_not_all_resolved_is_handed_them_by_key(pipe, rater, monkeypatch):
+    """A GitLab root's key is its host and slug: read whole, a rating there it owes no more
+    is withdrawn."""
+    lab = "gitlab.example.com/group/sub/r"
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
+    monkeypatch.setattr(review, "roots_complete", lambda: False)
+    _sync(pipe, _result(_rate(LAB_ISSUE, 5, repo=lab)))
+    assert _keys(pipe) == [f"rate:{lab}#5"]
+    monkeypatch.setattr(pipeline, "tick", lambda settings, started=None: _result())
+    plan = pipe._pipeline_sync_once()
+    assert plan["handed"] == ["o/r", lab]
+    pipe._apply_pipeline_sync(plan)
+    assert _keys(pipe) == []
 
 
 def test_a_failed_sync_keeps_the_last_result_and_the_forced_items(pipe, monkeypatch):
@@ -988,6 +1070,37 @@ def test_badges_name_the_items_something_is_on(pipe, monkeypatch):
     monkeypatch.setattr(Store, "running_tasks", property(lambda self: rows))
     assert pipe.pipeline_badges() == {ISSUE: "queued", LINEAR: "queued",
                                       running["id"]: "agent", PR: "agent"}
+
+
+def _lab_card(url: str, kind: str, label: str) -> dict:
+    return _item(url, source="gitlab", kind=kind, label=label,
+                 repo="gitlab.example.com/group/sub/r")
+
+
+@pytest.mark.parametrize("kind, url, badged", [
+    ("issues", LAB_ISSUE, LAB_ISSUE), ("review", LAB_MR, LAB_MR),
+    ("conflicts", LAB_MR, LAB_MR), ("rate", LAB_ISSUE, LAB_ISSUE)])
+def test_a_gitlab_issue_and_merge_request_of_one_number_are_badged_apart(pipe, monkeypatch,
+                                                                         kind, url, badged):
+    """An agent's or a queued task's item key names both: a fix, or a rating keyed by it, is
+    the issue's, anything else the merge request's."""
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
+    pipe.pipeline_result = _result(items=(_lab_card(LAB_ISSUE, "issue", "r#5"),
+                                          _lab_card(LAB_MR, "pr", "r!5")))
+    item = "gitlab.example.com/group/sub/r#5"
+    task = autofix.QueuedTask(id=autofix.queue_key(kind, item), attempt=1, job=autofix.AgentJob(
+        kind=kind, audit_action=kind, label="x", prompt="", pr_url=url))
+    pipe.queued_tasks = [task]
+    assert pipe.pipeline_badges() == {badged: "queued"}
+    pipe.queued_tasks = [dataclasses.replace(task, job=dataclasses.replace(task.job,
+                                                                           pr_url=None))]
+    assert pipe.pipeline_badges() == {badged: "queued"}
+    if kind == "rate":
+        return
+    pipe.queued_tasks = []
+    row = autofix.RunningAgent(pr_number=5, label="x", kind=kind, tracked=True, item=item)
+    monkeypatch.setattr(Store, "running_tasks", property(lambda self: [row]))
+    assert pipe.pipeline_badges() == {badged: "agent"}
 
 
 def test_a_released_agent_is_on_no_item(pipe, monkeypatch):
@@ -1185,12 +1298,30 @@ def test_a_run_that_did_not_report_leaves_its_record_open(pipe, monkeypatch):
 
 
 def test_a_pipeline_identity_names_an_item_across_its_links():
+    """A GitLab merge request by ``!``: GitLab numbers them apart from issues."""
     assert [pipeline.identity(u) for u in (
         ISSUE, "https://github.com/O/R/issues/12#issuecomment-1", LINEAR,
         "https://linear.app/acme/issue/ENG-12", "https://linear.app/acme/project/x",
-        "not a link")] == [
+        "not a link", LAB_ISSUE, LAB_MR,
+        "https://GitLab.example.com/Group/Sub/R/-/merge_requests/5/diffs",
+        "https://gitlab.example.com/group/sub/r/-/issues/5",
+        "https://gitlab.example.com/group/sub/r/-/issues/5?from=/-/merge_requests/9",
+        "https://gitlab.com/g/p/-/issues/3?next=gitlab.com/g/p/-/merge_requests/3")] == [
         "o/r#12", "o/r#12", "linear:ENG-12", "linear:ENG-12",
-        "https://linear.app/acme/project/x", "not a link"]
+        "https://linear.app/acme/project/x", "not a link", "gitlab.example.com/group/sub/r#5",
+        "gitlab.example.com/group/sub/r!5", "gitlab.example.com/group/sub/r!5",
+        "gitlab.example.com/group/sub/r#5", "gitlab.example.com/group/sub/r#5",
+        "gitlab.com/g/p#3"]
+
+
+def test_a_record_of_a_merge_request_in_a_root_read_in_part_is_kept():
+    """Its root is read off its ``!`` identity, as an issue's is off its ``#``."""
+    lapsed = autofix.ReviewAttempt("abc", 0.0, 1)
+    attempts = {f"pipeline-review:{LAB_MR}": lapsed, f"pipeline-fix:{LAB_ISSUE}": lapsed,
+                f"pipeline-review:{PR}": lapsed}
+    kept = pipeline.retained(attempts, _result(unread=("gitlab.example.com/group/sub/r",)),
+                             time.time(), [])
+    assert sorted(kept) == [f"pipeline-fix:{LAB_ISSUE}", f"pipeline-review:{LAB_MR}"]
 
 
 # MARK: - The core's answer
@@ -1245,10 +1376,13 @@ def test_a_syncs_deadline_holds_the_labels_a_mirror_writes():
     """``labels.mirrorPerSync`` kept ratings past those answered, each a re-read and, for
     each of its two labels, a create, an add and two removals."""
     assert pipeline.tunables()["labels"]["mirrorPerSync"] == 10
-    for mirror in ("mirrorGitHub", "mirrorLinear"):
+    for mirror in ("mirrorGitHub", "mirrorLinear", "mirrorGitLab"):
         assert pipeline.tick_timeout({mirror: True}) == pipeline.tick_timeout({}) + 10 * 9 * 65
-    assert pipeline.tick_timeout({"mirrorGitHub": False, "mirrorLinear": False}) == (
-        pipeline.tick_timeout({}))
+    assert pipeline.tick_timeout({"mirrorGitHub": True, "mirrorLinear": True,
+                                  "mirrorGitLab": True}) == (
+        pipeline.tick_timeout({}) + 10 * 9 * 65)
+    assert pipeline.tick_timeout({"mirrorGitHub": False, "mirrorLinear": False,
+                                  "mirrorGitLab": False}) == pipeline.tick_timeout({})
 
 
 def test_a_syncs_deadline_fits_a_capped_roots_whole_read():
@@ -1489,11 +1623,13 @@ def test_each_switch_is_written_where_a_running_sync_reads_it(pipe):
     """``control.json``: the core reads it before each write, so a switch turned off
     stops the sync already running."""
     assert _control() == {"enabled": True, "rate": False, "mirrorGitHub": False,
-                          "mirrorLinear": False, "mirrorScope": "prs", "fix": True,
-                          "fastTrack": True, "merge": False, "fracture": False, "limits": {}}
+                          "mirrorLinear": False, "mirrorGitLab": False, "mirrorScope": "prs",
+                          "fix": True, "fastTrack": True, "merge": False, "fracture": False,
+                          "limits": {}}
     for name, key in [("pipeline_merge", "merge"), ("pipeline_fracture", "fracture"),
                       ("pipeline_rate", "rate"), ("pipeline_mirror_github", "mirrorGitHub"),
-                      ("pipeline_mirror_linear", "mirrorLinear")]:
+                      ("pipeline_mirror_linear", "mirrorLinear"),
+                      ("pipeline_mirror_gitlab", "mirrorGitLab")]:
         setattr(pipe, name, True)
         assert _control()[key] is True
     pipe.pipeline_mirror_scope = "mine"
@@ -1564,8 +1700,8 @@ def test_a_sync_writes_the_switches_before_it_starts(pipe, monkeypatch):
     (pipeline.pipeline_dir() / "control.json").unlink()
     pipe._pipeline_sync_once()
     assert seen == [{"enabled": True, "rate": False, "mirrorGitHub": False, "mirrorLinear": False,
-                     "mirrorScope": "prs", "fix": True, "fastTrack": True, "merge": False,
-                     "fracture": False, "limits": {}}]
+                     "mirrorGitLab": False, "mirrorScope": "prs", "fix": True, "fastTrack": True,
+                     "merge": False, "fracture": False, "limits": {}}]
 
 
 def test_a_headless_store_writes_the_switches_only_into_a_named_dir(pipe, tmp_path,
@@ -1601,30 +1737,53 @@ def test_the_mirror_scope_is_written_as_a_case_the_core_decodes(switches, scope)
     ``PipelineMirrorScope`` has a case for, or none of it."""
     pipeline.write_control({**switches, "limits": {}})
     assert _control() == {"enabled": False, "rate": False, "mirrorGitHub": False,
-                          "mirrorLinear": False, "mirrorScope": scope, "fix": False,
-                          "fastTrack": False, "merge": False, "fracture": False, "limits": {}}
+                          "mirrorLinear": False, "mirrorGitLab": False, "mirrorScope": scope,
+                          "fix": False, "fastTrack": False, "merge": False, "fracture": False,
+                          "limits": {}}
+
+
+def _unread_lab(tmp_path, monkeypatch):
+    """:data:`LAB` the only root, read through a ``glab`` that answers nothing; the file it
+    logs each call's first three arguments to."""
+    log = tmp_path / "glab.log"
+    (tmp_path / "bin").mkdir()
+    glab = tmp_path / "bin" / "glab"
+    glab.write_text(f"#!/bin/sh\necho \"$1 $2 $3\" >> '{log}'\nexit 1\n")
+    glab.chmod(0o755)
+    monkeypatch.setenv("DIPLOMAT_GLAB", str(glab))
+    monkeypatch.setattr(review, "repo_roots", lambda: [LAB])
+    return log
+
+
+LAB_UNREAD = "gitlab.example.com/group/sub/r could not be read: exited 1"
+#: Its first read and the one retry of it.
+LAB_ASKED = ["api --hostname gitlab.example.com"] * 2
 
 
 @pytest.mark.skipif(not os.environ.get("DIPLOMAT_CORE_BIN"), reason="DIPLOMAT_CORE_BIN not set")
-def test_the_real_core_takes_the_switches_written_as_its_control(pipe, monkeypatch):
+@pytest.mark.parametrize("mirror", ["pipeline_mirror_github", "pipeline_mirror_linear",
+                                    "pipeline_mirror_gitlab"])
+def test_the_real_core_takes_the_switches_written_as_its_control(pipe, tmp_path, monkeypatch,
+                                                                 mirror):
     """A mirror switched off while a sync runs stops that sync's mirroring: the core reads
     the ``control.json`` the store wrote, where one missing a key would leave it the
     settings it started with."""
-    monkeypatch.setattr(review, "repo_roots", lambda: [LAB])
+    log = _unread_lab(tmp_path, monkeypatch)
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
     real = pipeline.tick
 
     def switched_off(settings, started=None):
-        pipe.pipeline_mirror_github = False
+        setattr(pipe, mirror, False)
         return real(settings, started=started)
 
     monkeypatch.setattr(pipeline, "tick", switched_off)
-    pipe.pipeline_mirror_github = True
+    setattr(pipe, mirror, True)
     pipe.pipeline_mirror_scope = "mine"
     pipe._apply_pipeline_sync(pipe._pipeline_sync_once())
     assert pipe.pipeline_error is None
     assert pipe.pipeline_result["notices"] == [
-        "Mirror is switched off, so this sync took no mirror step past that"]
+        LAB_UNREAD, "Mirror is switched off, so this sync took no mirror step past that"]
+    assert log.read_text().splitlines() == LAB_ASKED
 
 
 def _core_that_waits(tmp_path, monkeypatch):
@@ -1907,16 +2066,18 @@ def test_a_takeover_and_a_revoke_are_retired_only_by_a_sync_that_ran(pipe, monke
 
 
 @pytest.mark.skipif(not os.environ.get("DIPLOMAT_CORE_BIN"), reason="DIPLOMAT_CORE_BIN not set")
-def test_the_real_core_is_handed_the_takeover_and_the_revoke_asked(pipe, monkeypatch):
-    """``diplomat-core pipeline-tick`` with no root to read: it says why it took nothing
+def test_the_real_core_is_handed_the_takeover_and_the_revoke_asked(pipe, tmp_path,
+                                                                    monkeypatch):
+    """``diplomat-core pipeline-tick`` with no root it can read: it says why it took nothing
     over, and the sync, which ran, retires both asks."""
-    monkeypatch.setattr(review, "repo_roots", lambda: [LAB])
+    _unread_lab(tmp_path, monkeypatch)
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
     pipe.pipeline_force_now("takeover", ISSUE)
     pipe.pipeline_force_now("revoke", PR)
     pipe._apply_pipeline_sync(pipe._pipeline_sync_once())
     assert pipe.pipeline_error is None
-    assert pipe.pipeline_result["notices"] == [f"{ISSUE} was not read, so it was not taken over"]
+    assert pipe.pipeline_result["notices"] == [
+        LAB_UNREAD, f"{ISSUE} was not read, so it was not taken over"]
     assert (pipe.pipeline_forced("takeover"), pipe.pipeline_forced("revoke")) == (
         frozenset(), frozenset())
 
@@ -2549,8 +2710,8 @@ def test_a_fix_running_for_another_linear_issue_is_not_this_ones(pipe, monkeypat
 
 
 def _rate(url: str = PR, number: int = 7, stamp: str = "s1", forced: bool = False,
-          author: str = "carol") -> dict:
-    return {"kind": "rate", "repo": "o/r", "number": number, "url": url, "stamp": stamp,
+          author: str = "carol", repo: str = "o/r") -> dict:
+    return {"kind": "rate", "repo": repo, "number": number, "url": url, "stamp": stamp,
             "forced": forced, "author": author, "key": f"pipeline-rate:{url}"}
 
 
@@ -2604,6 +2765,63 @@ def test_a_rate_effect_queues_one_rating_at_its_stamp_between_review_and_fix(pip
     # It keeps no attempt record: the core retries it.
     assert all(not k.startswith("pipeline-rate:") for k in pipe._load_attempts(PIPELINE_ATTEMPTS))
     assert _feed("pipeline-rate") == ["Rating · #7 queued", "Rating · ENG-12 queued"]
+
+
+def test_a_gitlab_issue_and_merge_request_of_one_number_are_two_ratings(pipe, rater,
+                                                                       monkeypatch):
+    """Neither replaces the other, each keeps its own stamp, and one no longer owed goes
+    alone."""
+    lab = "gitlab.example.com/group/sub/r"
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
+    issue, mr = _rate(LAB_ISSUE, 5, repo=lab), _rate(LAB_MR, 5, repo=lab)
+    cards = (_lab_card(LAB_ISSUE, "issue", "r#5"), _lab_card(LAB_MR, "pr", "r!5"))
+    _sync(pipe, _result(issue, mr, items=cards))
+    _sync(pipe, _result(issue, mr, items=cards))
+    assert _keys(pipe) == [f"rate:{lab}#5", f"rate:{lab}!5"]
+    assert [(t.id, t.job.pr_url) for t in pipe.queued_tasks] == [
+        (f"rate:{lab}#5", LAB_ISSUE), (f"rate:{lab}!5", LAB_MR)]
+    assert _feed("pipeline-rate") == ["Rating · r#5 queued", "Rating · r!5 queued"]
+    assert pipe.pipeline_badges() == {LAB_ISSUE: "queued", LAB_MR: "queued"}
+    _sync(pipe, _result(issue, {**mr, "stamp": "s2"}))
+    assert [(w.key, w.config["stamp"]) for w in pipe.requested_work] == [
+        (f"rate:{lab}#5", "s1"), (f"rate:{lab}!5", "s2")]
+    _sync(pipe, _result({**issue, "stamp": "s2"}))
+    assert [(w.key, w.config["stamp"]) for w in pipe.requested_work] == [(f"rate:{lab}#5", "s2")]
+
+
+@pytest.mark.parametrize("kind, key", [
+    ("review", "review:gitlab.example.com/group/sub/r#5"),
+    ("issues", "issues:gitlab.example.com/group/sub/r#5"),
+    ("rate", "rate:gitlab.example.com/group/sub/r!5")])
+def test_only_a_rating_keys_a_gitlab_merge_request_by_its_bang(kind, key):
+    """Any other ask on one keeps the ``#`` key the monitors and Comms match it by."""
+    work = autofix.RequestedWork(number=5, url=LAB_MR, author="", config={"kind": kind},
+                                 repo="gitlab.example.com/group/sub/r")
+    assert work.key == key
+    if kind == "review":
+        assert Store._comms_twin_keys(work.key) == [
+            "review-req:gitlab.example.com/group/sub/r#5"]
+
+
+def test_a_cycle_that_did_not_read_a_gitlab_root_starts_neither_rating_there(pipe, rater,
+                                                                            monkeypatch):
+    """A merge request's is read off its ``!`` as the issue's is off its ``#``."""
+    _spawn_recorder(monkeypatch)
+    lab = "gitlab.example.com/group/sub/r"
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
+    pipe.auto_task_limit = 2
+    _sync(pipe, _result(_rate(LAB_ISSUE, 5, repo=lab), _rate(LAB_MR, 5, repo=lab)))
+    pipe._drain_queued_tasks([], closed=set(), read=[ROOT])
+    assert (pipe.running_ratings, [t.id for t in pipe.queued_tasks]) == (
+        [], [f"rate:{lab}#5", f"rate:{lab}!5"])
+    pipe._drain_queued_tasks([], closed=set())
+    assert sorted(r.url for r in pipe.running_ratings) == sorted([LAB_ISSUE, LAB_MR])
+
+
+def test_a_merge_requests_rating_queued_in_a_root_taken_out_is_the_gone_roots(pipe):
+    """With no ask behind it, as with an issue's."""
+    assert [pipe._queued_root_gone(f"rate:gl.example.com/gone/x{mark}3") for mark in "#!"] == [
+        True, True]
 
 
 def test_no_rating_is_queued_while_rate_is_off_unless_rate_now_forced_it(pipe):
