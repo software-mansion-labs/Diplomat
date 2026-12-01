@@ -95,10 +95,10 @@ def read_roots(raw: str) -> set[str] | None:
 
 def write_control(switches: dict) -> None:
     """The switches, the mirror scope (``prs`` unless one of :data:`MIRROR_SCOPES`), the limits,
-    the roots the pipeline is on for, and the ``revoke`` asks (when any), which a running sync
-    applies right before each merge and its asks. Never raises: a sync that cannot read
-    ``control.json``, or finds a key missing, goes by the settings it was started with. Twin
-    of ``Store.writePipelineControl``."""
+    the roots the pipeline is on for (unless every root), and the ``revoke`` asks (when any),
+    which a running sync applies right before each merge and its asks. Never raises: a sync that
+    cannot read ``control.json``, or finds a key missing, goes by the settings it was started
+    with. Twin of ``Store.writePipelineControl``."""
     folder = pipeline_dir()
     tmp = folder / f"control.json.tmp-{os.getpid()}-{uuid.uuid4().hex}"
     try:
@@ -109,7 +109,8 @@ def write_control(switches: dict) -> None:
             scope = switches.get("mirrorScope")
             control["mirrorScope"] = scope if scope in MIRROR_SCOPES else "prs"
             control["limits"] = switches["limits"]
-            control["roots"] = sorted(switches["roots"])
+            if switches.get("roots") is not None:
+                control["roots"] = sorted(switches["roots"])
             if switches.get("revoke"):
                 control["revoke"] = sorted(switches["revoke"])
             json.dump(control, fh, sort_keys=True)
@@ -528,7 +529,7 @@ def _root_of(url: str, teams: list[dict]) -> str:
 
 def _short(result: dict, handed: list[str] | None) -> Callable[[str], bool]:
     """Whether a root (lowercased) was judged on less than all it holds: in ``unread``,
-    or not ``handed`` to the sync (None when it was handed every root)."""
+    or not ``handed`` to the sync (None when every root path resolved)."""
     unread = {r.lower() for r in result.get("unread") or []}
     given = None if handed is None else {r.lower() for r in handed}
     return lambda root: root in unread or (given is not None and root not in given)

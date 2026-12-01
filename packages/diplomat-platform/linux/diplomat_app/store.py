@@ -1573,7 +1573,7 @@ class Store(QObject):
                 "fix": self.pipeline_fix, "fastTrack": self.pipeline_fast_track,
                 "merge": self.pipeline_merge, "fracture": self.pipeline_fracture,
                 "limits": self.pipeline_limits,
-                "roots": sorted(r.key for r in review.repo_roots() if self.pipeline_on(r.key)),
+                "roots": None if (roots := self.pipeline_roots) is None else sorted(roots),
                 "revoke": sorted(self.pipeline_forced("revoke"))}
 
     def _write_pipeline_control(self) -> None:
@@ -5597,10 +5597,9 @@ class Store(QObject):
                 except Exception:  # noqa: BLE001 — an unknown login holds nothing
                     pass
         settings = self.pipeline_settings_payload()
-        keys = [LocalRepo(r["owner"], r["repo"], r["path"], r.get("host", GITHUB)).key
-                for r in settings["roots"]]
-        handed = (None if review.roots_complete() and len(keys) == len(review.repo_roots())
-                  else keys)
+        handed = (None if review.roots_complete()
+                  else [LocalRepo(r["owner"], r["repo"], r["path"], r.get("host", GITHUB)).key
+                        for r in settings["roots"]])
         if any("host" not in r for r in settings["roots"]) and not self.me:
             return {"error": GITHUB_LOGIN_UNKNOWN, "forced": {}}
         # What this launch's first sync is told apart from (:meth:`_apply_pipeline_sync`),

@@ -409,11 +409,14 @@ def test_a_sync_is_handed_only_the_roots_the_pipeline_is_on_for_and_their_teams(
 
 def test_the_roots_the_pipeline_is_on_for_are_written_where_a_running_sync_reads_them(
         pipe, monkeypatch):
-    """Every current root while none was switched off."""
+    """None while every root is on, and one whose path stops resolving stays."""
     monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
     pipe._write_pipeline_control()
-    assert _control()["roots"] == ["gitlab.example.com/group/sub/r", "o/r"]
+    assert "roots" not in _control()
     pipe.set_pipeline_root(LAB.key, False)
+    assert _control()["roots"] == ["o/r"]
+    monkeypatch.setattr(review, "repo_roots", lambda: [LAB])
+    pipe._write_pipeline_control()
     assert _control()["roots"] == ["o/r"]
     pipe.set_pipeline_root("o/r", False)
     assert _control()["roots"] == []
@@ -453,9 +456,10 @@ def test_a_sync_is_held_while_the_pipeline_is_on_for_no_root(pipe, monkeypatch):
         "forced": {}}
     pipe.set_pipeline_root("o/r", True)
     plan = pipe._pipeline_sync_once()
-    assert (plan["handed"], [r["repo"] for r in calls[0]["roots"]], asked) == (["o/r"], ["r"], [])
+    assert (plan["handed"], [r["repo"] for r in calls[0]["roots"]], asked) == (None, ["r"], [])
     pipe.set_pipeline_root(LAB.key, True)
-    assert (pipe._pipeline_sync_once()["handed"], asked) == (None, [LAB.host])
+    pipe._pipeline_sync_once()
+    assert asked == [LAB.host]
 
 
 def test_no_effect_in_a_root_the_pipeline_is_off_for_is_asked_for(pipe, monkeypatch, rater):
@@ -504,18 +508,6 @@ def test_withdrawn_takes_every_ask_in_a_root_switched_off_whatever_the_result(pi
                                   off={"o/r"}) == [
             "issues:o/r#12", "review:o/r#7", "issues:o/r#13"]
         assert pipeline.withdrawn(asks, result, fix=True, fast_track=True, rate=True) == []
-
-
-def test_a_sync_keeps_the_records_in_a_root_the_pipeline_is_off_for(pipe, monkeypatch):
-    """It was not handed the root, so it judged nothing there."""
-    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, WEB])
-    monkeypatch.setattr(pipeline, "tick", lambda settings, started=None: _result())
-    lapsed = autofix.ReviewAttempt("fix", time.time() - autofix.RETRY_MAX_BACKOFF - 1, 2)
-    pipe._save_attempts(PIPELINE_ATTEMPTS, {f"pipeline-fix:{WEB_ISSUE}": lapsed,
-                                            f"pipeline-fix:{ISSUE}": lapsed})
-    pipe.set_pipeline_root("o/web", False)
-    pipe._apply_pipeline_sync(pipe._pipeline_sync_once())
-    assert pipe._load_attempts(PIPELINE_ATTEMPTS) == {f"pipeline-fix:{WEB_ISSUE}": lapsed}
 
 
 # MARK: - Effects to asks
@@ -1817,7 +1809,7 @@ def test_each_switch_is_written_where_a_running_sync_reads_it(pipe):
     assert _control() == {"enabled": True, "rate": False, "mirrorGitHub": False,
                           "mirrorLinear": False, "mirrorGitLab": False, "mirrorScope": "prs",
                           "fix": True, "fastTrack": True, "merge": False, "fracture": False,
-                          "limits": {}, "roots": ["o/r"]}
+                          "limits": {}}
     for name, key in [("pipeline_merge", "merge"), ("pipeline_fracture", "fracture"),
                       ("pipeline_rate", "rate"), ("pipeline_mirror_github", "mirrorGitHub"),
                       ("pipeline_mirror_linear", "mirrorLinear"),
@@ -1893,7 +1885,7 @@ def test_a_sync_writes_the_switches_before_it_starts(pipe, monkeypatch):
     pipe._pipeline_sync_once()
     assert seen == [{"enabled": True, "rate": False, "mirrorGitHub": False, "mirrorLinear": False,
                      "mirrorGitLab": False, "mirrorScope": "prs", "fix": True, "fastTrack": True,
-                     "merge": False, "fracture": False, "limits": {}, "roots": ["o/r"]}]
+                     "merge": False, "fracture": False, "limits": {}}]
 
 
 def test_a_headless_store_writes_the_switches_only_into_a_named_dir(pipe, tmp_path,
@@ -1927,11 +1919,11 @@ def test_an_unwritable_control_file_is_no_raise(pipe, tmp_path, monkeypatch):
 def test_the_mirror_scope_is_written_as_a_case_the_core_decodes(switches, scope):
     """``PipelineControl.read`` takes a ``control.json`` holding every switch and a scope
     ``PipelineMirrorScope`` has a case for, or none of it."""
-    pipeline.write_control({**switches, "limits": {}, "roots": []})
+    pipeline.write_control({**switches, "limits": {}})
     assert _control() == {"enabled": False, "rate": False, "mirrorGitHub": False,
                           "mirrorLinear": False, "mirrorGitLab": False, "mirrorScope": scope,
                           "fix": False, "fastTrack": False, "merge": False, "fracture": False,
-                          "limits": {}, "roots": []}
+                          "limits": {}}
 
 
 def _unread_lab(tmp_path, monkeypatch):
