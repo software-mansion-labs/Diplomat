@@ -1234,6 +1234,16 @@ def test_a_review_the_switched_off_monitor_holds_is_taken_and_drains(comms_store
     assert [t.id for t in comms_store.drainable_tasks] == [qkey("review-req", 12)]
 
 
+def test_the_readme_names_the_ping_that_starts_a_switched_off_monitors_work():
+    """The drain starts a find a ping took though its monitor is off (above), so the
+    README's hold paragraph names that ping beside "execute now"."""
+    readme = " ".join((Path(__file__).resolve().parents[1] / "README.md")
+                      .read_text(encoding="utf-8").split())
+    held = readme.split("(reading *queued · monitor off*), but ", 1)[1].split(" So", 1)[0]
+    assert held == ("nothing starts by itself — only *execute now* does, or a "
+                    "[Comms](../../../docs/comms.md) ping that asked for that work.")
+
+
 @needs_core
 def test_a_find_a_ping_took_stays_queued_until_it_runs(comms_store, monkeypatch):
     """A commit whose monitor no longer offers the find (the request was withdrawn, or

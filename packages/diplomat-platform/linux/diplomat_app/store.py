@@ -2916,7 +2916,8 @@ class Store(QObject):
     # Two holds put work here. The device's cap holds work it has no slot for, and the
     # drain releases it as slots free. A switched-off monitor holds its own work
     # indefinitely: it is queued so the panel can show what the PRs owe, and only a
-    # click ("execute now") or the toggle coming back on starts it.
+    # click ("execute now"), a Comms ping that asks for it, or the toggle coming back
+    # on starts it.
 
     def _stage_queued(self, job: autofix.AgentJob, attempt: int) -> None:
         """Remember one at-capacity refusal as a queued task. Called from the single
@@ -3473,9 +3474,10 @@ class Store(QObject):
 
         A switched-off monitor still finds its work and still queues it — what your
         PRs owe is worth seeing whether or not this machine is set to act on it — but
-        nothing automatic starts it. It waits for "execute now", or for the toggle to
-        come back on. That is the whole difference the two toggles make: they decide
-        who starts the work, not whether it is known."""
+        nothing automatic starts it. It waits for "execute now", a Comms ping that asks
+        for it (:meth:`is_held`), or for the toggle to come back on. That is the whole
+        difference the two toggles make: they decide who starts the work, not whether
+        it is known."""
         if counter == "review_requests":
             return not self.review_requests_enabled
         if counter in ("my_reviews", "conflicts"):
