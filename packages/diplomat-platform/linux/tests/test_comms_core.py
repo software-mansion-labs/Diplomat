@@ -631,13 +631,17 @@ def test_without_a_login_the_tick_says_how_to_sign_in(slack):
     assert _Slack.seen == []
 
 
-@pytest.mark.parametrize("schema", [None, "x", 3, []])
-def test_a_classifier_schema_that_is_no_object_fails_the_tick_on_its_file(tmp_path, schema):
+@pytest.mark.parametrize("schema", [
+    "null", '"x"', "3", "[]",
+    # Foundation on macOS reads it as -infinity, which JSON cannot write.
+    '{"minimum": -1e400}',
+])
+def test_a_classifier_schema_that_is_no_json_object_fails_the_tick_on_its_file(tmp_path, schema):
     assets = tmp_path / "assets"
     shutil.copytree(core.assets_dir(), assets)
     model = json.loads((assets / "comms.json").read_text())
-    model["classifier"]["schema"] = schema
-    (assets / "comms.json").write_text(json.dumps(model))
+    model["classifier"]["schema"] = "SCHEMA"
+    (assets / "comms.json").write_text(json.dumps(model).replace('"SCHEMA"', schema))
     out = _core("comms-tick", stdin={}, env={"DIPLOMAT_CORE": str(assets)})
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == {"me": None, "pings": [], "items": [], "notices": [],

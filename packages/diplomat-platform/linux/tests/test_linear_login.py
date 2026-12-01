@@ -285,15 +285,17 @@ def test_a_key_linear_does_not_answer_for_is_not_saved(linear, key, error, asked
 
 
 @pytest.mark.parametrize("section, schema", [
-    ("rater", None), ("fracture", "x"), ("rater", 3), ("fracture", []),
+    ("rater", "null"), ("fracture", '"x"'), ("rater", "3"), ("fracture", "[]"),
+    # Foundation on macOS reads it as -infinity, which JSON cannot write.
+    ("rater", '{"minimum": -1e400}'),
 ])
-def test_a_schema_that_is_no_object_is_named_before_linear_is_asked(linear, section, schema):
+def test_a_schema_that_is_no_json_object_is_named_before_linear_is_asked(linear, section, schema):
     path = os.path.join(os.environ["DIPLOMAT_CORE"], "pipeline.json")
     with open(path) as f:
         model = json.load(f)
-    model[section]["schema"] = schema
+    model[section]["schema"] = "SCHEMA"
     with open(path, "w") as f:
-        json.dump(model, f)
+        f.write(json.dumps(model).replace('"SCHEMA"', schema))
     assert pipeline.linear_login_key(KEY) == (None, f"pipeline.json has no {section}.schema object")
     assert _Linear.seen == []
 

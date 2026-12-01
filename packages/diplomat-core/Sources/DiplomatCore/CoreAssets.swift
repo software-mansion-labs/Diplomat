@@ -477,6 +477,7 @@ public enum CoreAssets {
         let root = (try? JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? [String: Any]
         func schema(_ section: String) throws -> String {
             guard let schema = (root?[section] as? [String: Any])?["schema"] as? [String: Any],
+                  JSONSerialization.isValidJSONObject(schema),
                   let data = try? JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys])
             else { throw CoreError(message: "pipeline.json has no \(section).schema object") }
             return String(decoding: data, as: UTF8.self)
@@ -492,6 +493,7 @@ public enum CoreAssets {
         guard let root = (try? JSONSerialization.jsonObject(with: Data(contentsOf: url)))
                   as? [String: Any],
               let schema = (root["classifier"] as? [String: Any])?["schema"] as? [String: Any],
+              JSONSerialization.isValidJSONObject(schema),
               let data = try? JSONSerialization.data(withJSONObject: schema,
                                                      options: [.sortedKeys])
         else { throw CoreError(message: "comms.json has no classifier.schema object") }
