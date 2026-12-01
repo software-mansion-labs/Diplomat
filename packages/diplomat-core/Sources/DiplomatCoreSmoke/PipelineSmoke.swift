@@ -30,7 +30,7 @@ private func rating(_ risk: PipelineLevel, _ complexity: PipelineLevel) -> Pipel
     PipelineRating(risk: risk, complexity: complexity)
 }
 
-/// The comment on a PR Diplomat merged at `head`: rated `r` within `limit`, or taken over.
+/// The comment on a PR Diplomat merged at `head`, rated `r` within `limit`.
 private func mergeComment(_ head: String, rated r: PipelineRating, within limit: PipelineRating) -> String {
     #"\[[Diplomat](https://github.com/latekvo/Diplomat)\]: "#
         + "This PR was merged automatically at \(head). It was rated **\(r.risk)** risk, **\(r.complexity)** complexity.\n\n"
