@@ -174,6 +174,10 @@ final class PipelineSync {
     var rerates: [String: [String: PipelineRating]] = [:]
     /// `"<item> <head>"` of each head the log says this Diplomat put `cleared` on at.
     var clearsLogged: Set<String> = []
+    /// Per item, its last `rerated`, `cleared` or `takeover` event in the log.
+    var lastStep: [String: PipelineEvent] = [:]
+    /// The PRs `join` read again this sync, up to `labels.fastTrackPerSync`.
+    var joins = 0
     /// The prompt-injection ban list, lowercased, as `may` last read it; nil once a read
     /// failed.
     var banned: Set<String>? = []
@@ -317,7 +321,9 @@ final class PipelineSync {
                                           c.mirrorGitHub || c.mirrorLinear || c.mirrorGitLab, "Mirror")
         case .fix: (set, now, name) = (settings.fix, c.fix, "Fix")
         case .fastTrack: (set, now, name) = (settings.fastTrack, c.fastTrack, "Fast track")
-        case .merge: (set, now, name) = (settings.merge, c.merge, "Merge")
+        // A merge is the fast track's last step.
+        case .merge: (set, now, name) = (settings.merge && settings.fastTrack, c.merge && c.fastTrack,
+                                         c.merge && !c.fastTrack ? "Fast track" : "Merge")
         case .fracture: (set, now, name) = (settings.fracture, c.fracture, "Fracture")
         case .forced, .undo: (set, now, name) = (true, true, "")
         }
@@ -1204,9 +1210,8 @@ final class PipelineSync {
     func awaitingRerate(_ e: PipelineEntry) -> Bool {
         guard !takenOver(e), own(e), open(e), e.item.writable, has(e, model.labels.fastTrack),
               let head = reviewed(e), e.item.cleanAt == head, rerates[e.id]?[head] == nil,
-              let r = e.item.rating, r.atLeast(e.item.floor ?? r).fits(limit(e)),
               offTrack(e) == nil else { return false }
-        return closesHold(e) == nil
+        return fitsTrack(e)
     }
 
     /// `cleared`, with a clean marker at its `reviewed` head, at which this Diplomat rated it
@@ -1373,7 +1378,6 @@ final class PipelineSync {
                 return persist()
             }
         }
-        if !unworn(entries[i].labeled) { cache[id]?.first = nil }
         cache[id]?.rating = rating
         state.retry[id] = nil
         entries[i].item.rating = rating
@@ -1381,13 +1385,11 @@ final class PipelineSync {
         apply(i, rating)
     }
 
-    /// What a finished rating leads to: its labels where mirrored, then the fast-track label
-    /// at a PR's first rating.
+    /// What a finished rating leads to: its labels where mirrored.
     func apply(_ i: Int, _ rating: PipelineRating) {
         cache[entries[i].id]?.pending = nil
         persist()
         if mirrors(entries[i], control()), !writeRating(i, rating, .mirror) { failed(entries[i].id) }
-        trackFirst(i, rating)
     }
 
     /// Writes the kept ratings as labels where they are mirrored and the labels do not say so
@@ -1540,7 +1542,6 @@ final class PipelineSync {
             record(i, rating, why, describe(rating) + ", as labelled meanwhile", head: head, again: again, pending: true,
                    first: first)
         }
-        if !unworn(entries[i].labeled) { cache[e.id]?.first = nil }
         apply(i, rating)
     }
 
@@ -1560,69 +1561,69 @@ final class PipelineSync {
         persist()
     }
 
-    /// Whether `labeled`, a PR's timeline, shows no rating or fast-track label ever on it.
-    func unworn(_ labeled: Set<String>?) -> Bool {
+    /// Whether `labels`, lowercased, hold no rating or fast-track label.
+    func unworn(_ labels: Set<String>) -> Bool {
         let history = PipelineLevel.allCases.flatMap { [model.labels.risk[$0], model.labels.complexity[$0]] }
             + [model.labels.fastTrack]
-        return labeled?.isDisjoint(with: history.map { $0.lowercased() }) == true
-    }
-
-    /// Puts `fastTrack` on a PR rated within its limit that closes only candidates, at its first
-    /// rating only: one rated before, or that wore a rating or fast-track label, is a person's.
-    /// One it could not be put on, that would also close what no read judged, or that an older
-    /// version left pending, its `first` set whatever the switch, is recorded.
-    func trackFirst(_ i: Int, _ rating: PipelineRating) {
-        let e = entries[i]
-        // Fast track's switch, not `may`: a hold is due with the pipeline switched off too.
-        guard e.item.kind == .pr, settings.fastTrack, control().fastTrack, rating.fits(limit(e)),
-              cache[e.id]?.first == true, fixesCandidate(e) else { return }
-        if let why = cache[e.id]?.head == nil ? "its first rating was left pending by an older version"
-            : closesHold(e).map({ "at its first rating it " + $0.message }) {
-            let hold = "off the fast track until taken over: " + why
-            log(e.id, .held, hold)
-            state.keptOff[e.id] = hold
-            persist()
-        } else if let added = putOn(i, model.labels.fastTrack, .fastTrack) {
-            if added {
-                log(e.id, .fastTrack, "+\(model.labels.fastTrack): rated \(describe(rating))")
-            } else if !state.untracked.contains(e.id) {
-                state.untracked.append(e.id)
-                persist()
-            }
-        }
+        return labels.isDisjoint(with: history.map { $0.lowercased() })
     }
 
     func describe(_ r: PipelineRating) -> String {
         "\(r.risk.rawValue) risk, \(r.complexity.rawValue) complexity"
     }
 
-    func backingOff(_ id: String) -> Bool {
-        guard let r = state.retry[id] else { return false }
+    func backingOff(_ id: String, _ retries: KeyPath<PipelineState, [String: PipelineRetry]> = \.retry) -> Bool {
+        guard let r = state[keyPath: retries][id] else { return false }
         return state.syncs < r.after && now.timeIntervalSince(r.at) < 86_400
     }
 
-    func failed(_ id: String) {
-        let failures = (state.retry[id]?.failures ?? 0) + 1
-        state.retry[id] = PipelineRetry(failures: failures, after: state.syncs + (1 << min(failures - 1, 20)), at: now)
+    func failed(_ id: String, _ retries: WritableKeyPath<PipelineState, [String: PipelineRetry]> = \.retry) {
+        let failures = (state[keyPath: retries][id]?.failures ?? 0) + 1
+        state[keyPath: retries][id] = PipelineRetry(failures: failures, after: state.syncs + (1 << min(failures - 1, 20)),
+                                                    at: now)
         persist()
     }
 
     // MARK: - Fast track
 
-    /// Why my fast-track PR is off the fast track until taken over. A takeover stands whatever
-    /// it is rated, and forgot what came off it before.
+    /// Why my fast-track PR advances no further, neither reviewed, rated again, cleared nor
+    /// merged: `untilTakenOver`, else the rules as they stand, until they take it in again.
     func offTrack(_ e: PipelineEntry) -> String? {
+        untilTakenOver(e) ?? (settings.fastTrack ? pastLimit(e) : "Fast-track my PRs is off")
+    }
+
+    /// A re-rate of my PR past its limit; none counts for a PR taken over, whatever it is rated.
+    func pastLimit(_ e: PipelineEntry) -> String? {
+        guard !takenOver(e) else { return nil }
         let head = reviewed(e) ?? ""
-        let taken = takenOver(e)
-        let above = taken ? [:] : (rerates[e.id] ?? [:]).filter { !$0.value.fits(limit(e)) }
-        if let h = above[head] != nil ? head : above.keys.sorted().first, let r = above[h] {
-            return "re-rated \(describe(r)) at " + (h == head ? "this head" : String(h.prefix(7)))
-        }
+        let above = (rerates[e.id] ?? [:]).filter { !$0.value.fits(limit(e)) }
+        guard let h = above[head] != nil ? head : above.keys.sorted().first, let r = above[h] else { return nil }
+        return "re-rated \(describe(r)) at " + (h == head ? "this head" : String(h.prefix(7)))
+    }
+
+    /// Why my PR is off the fast track until taken over, which forgot what came off it before.
+    func untilTakenOver(_ e: PipelineEntry) -> String? {
+        guard !reratedOff(e.id) else { return nil }
+        let head = reviewed(e) ?? ""
         if !has(e, model.labels.cleared),
-           let h = state.cleared[e.id] ?? (!taken && clearsLogged.contains("\(e.id) \(head)") ? head : nil) {
+           let h = state.cleared[e.id] ?? (!takenOver(e) && clearsLogged.contains("\(e.id) \(head)") ? head : nil) {
             return "\(model.labels.cleared) came off it at \(h.prefix(7))"
         }
         return state.decided.contains(e.id) ? "Diplomat took it off the fast track" : nil
+    }
+
+    /// In `decided` for a re-rate past its limit, as versions that kept such a PR off for good
+    /// recorded it: that re-rate, past low/low, its last logged step. Its labels came off by
+    /// Diplomat, not a person.
+    func reratedOff(_ id: String) -> Bool {
+        state.decided.contains(id) && lastStep[id].map { $0.kind == .rerated && $0.rating?.fits(.low) == false } == true
+    }
+
+    /// My PR's rating and diff floor fit its limit, and it closes only candidates: what the rules
+    /// ask of a PR on the fast track not taken over.
+    func fitsTrack(_ e: PipelineEntry) -> Bool {
+        guard let r = e.item.rating else { return false }
+        return r.atLeast(e.item.floor ?? r).fits(limit(e)) && closesHold(e) == nil
     }
 
     func track(_ i: Int) {
@@ -1635,24 +1636,59 @@ final class PipelineSync {
             log(e.id, .takeover, "takeover ended: \(ft) came off it")
             return persist()
         }
-        guard has(e, ft) || has(e, cl) else { return }
-        if let why = offTrack(e) {
+        guard has(e, ft) || has(e, cl) else {
+            if join(i) { track(i) }
+            return
+        }
+        if let why = untilTakenOver(e) {
             let off = recheck(i) ? [ft, cl].filter { has(entries[i], $0) && remove(i, $0, .fastTrack) } : []
             if !off.isEmpty { log(e.id, .labelled, off.map { "-" + $0 }.joined(separator: " ") + ": \(why), for a human") }
             if !state.decided.contains(e.id) { state.decided.append(e.id) }
             if state.takenOver.removeValue(forKey: e.id) != nil { log(e.id, .takeover, "takeover ended: \(why)") }
             return persist()
         }
-        guard has(e, ft), let head = reviewed(e), e.item.cleanAt == head,
+        // Wearing it again: a person taking it off from here on counts.
+        if reratedOff(e.id) { state.decided.removeAll { $0 == e.id } }
+        guard pastLimit(e) == nil, has(e, ft), let head = reviewed(e), e.item.cleanAt == head,
               takenOver(e) ? closesHold(e) == nil : rerates[e.id]?[head]?.fits(limit(e)) == true,
               !has(e, cl) || state.cleared[e.id] != head else { return }
         if !has(e, cl) {
-            guard recheck(i), entries[i].item.headSha == e.item.headSha, has(entries[i], ft), add(i, cl, .fastTrack)
-            else { return }
+            guard takenOver(e) || fitsTrack(e), recheck(i), entries[i].item.headSha == e.item.headSha,
+                  has(entries[i], ft), add(i, cl, .fastTrack) else { return }
         }
         state.cleared[e.id] = head
         log(e.id, .cleared, "cleared at \(head.prefix(7))", head: head)
         persist()
+    }
+
+    /// Puts `fastTrack` on my PR the rules as they stand take in (`fitsTrack`, `offTrack`),
+    /// unless a person took it off, as its timeline tells: Diplomat writes as the operator, so a
+    /// removal not its own is theirs. One the tracker refused is tried again 1, 2, 4 ... syncs
+    /// later; past `labels.fastTrackPerSync` a sync, the next sync's. True when it went on.
+    func join(_ i: Int) -> Bool {
+        let e = entries[i]
+        let ft = model.labels.fastTrack
+        guard eligible(e), cache[e.id]?.pending != true, let r = e.item.rating, fitsTrack(e), offTrack(e) == nil,
+              !state.optedOut.contains(e.id), !backingOff(e.id, \.trackRetry), joins < model.labels.fastTrackPerSync,
+              may(.fastTrack) else { return false }
+        joins += 1
+        guard recheck(i), entries[i].item.headSha == e.item.headSha, eligible(entries[i]), !has(entries[i], ft),
+              !has(entries[i], model.labels.cleared) else { return false }
+        if !reratedOff(e.id) {
+            guard let labeled = entries[i].labeled else { return false }
+            if labeled.contains(ft.lowercased()) {
+                state.optedOut.append(e.id)
+                persist()
+                return false
+            }
+        }
+        guard let added = putOn(i, ft, .fastTrack) else { return false }
+        guard added else {
+            failed(e.id, \.trackRetry)
+            return false
+        }
+        log(e.id, .fastTrack, "+\(ft): rated \(describe(r))")
+        return true
     }
 
     /// Takes `cleared` off my fast-track PR whose head no clean marker names, nor carries a
@@ -1831,8 +1867,6 @@ final class PipelineSync {
                     continue
                 }
                 state.decided.removeAll { $0 == id }
-                state.untracked.removeAll { $0 == id }
-                state.keptOff[id] = nil
                 state.cleared[id] = nil
             }
             state.takenOver[id] = e.item.kind
@@ -2158,8 +2192,8 @@ final class PipelineSync {
                         ?? (rateAgain(e) && state.declined.contains(e.id)
                             ? "off the fast track until Rate now: the rating asked at its new head was cancelled"
                             : cache[e.id]?.pending == true ? "off the fast track until a sync reads it again"
-                            : !state.untracked.contains(e.id) ? state.keptOff[e.id]
-                            : "off the fast track: \(model.labels.fastTrack) could not be put on at its first rating")
+                            : backingOff(e.id, \.trackRetry) ? "off the fast track until \(model.labels.fastTrack) can be put on"
+                            : closesHold(e).flatMap { $0 == .notAFix ? nil : "off the fast track: it " + $0.message })
                 }
             } else if let why = partial[e.item.repo] {
                 // Missing labels, reviews or comments would read as a person's step, or no one's.
@@ -2168,7 +2202,7 @@ final class PipelineSync {
                 if stage == .cleared { noteHold(i, "partial", why) }
             } else if let why = offTrack(e) {
                 stage = .human
-                hold = "off the fast track until taken over: \(why)"
+                hold = "off the fast track" + (untilTakenOver(e) == nil ? "" : " until taken over") + ": \(why)"
             } else if !takenOver(e), e.item.rating == nil {
                 stage = .unrated
             } else if !takenOver(e), let r = e.item.rating, !r.fits(limit(e)) {
@@ -2640,9 +2674,10 @@ final class PipelineSync {
         unsaved.append(event)
     }
 
-    /// The re-rates and clears a logged event records: they outlive a lost `state.json`. Of two
-    /// re-rates of a head, the higher counts.
+    /// The re-rates and clears a logged event records, and each item's last of those or of its
+    /// takeovers: they outlive a lost `state.json`. Of two re-rates of a head, the higher counts.
     func noteRecord(_ e: PipelineEvent) {
+        if [.rerated, .cleared, .takeover].contains(e.kind) { lastStep[e.item] = e }
         guard let head = e.head, !head.isEmpty else { return }
         if e.kind == .rerated, let r = e.rating {
             rerates[e.item, default: [:]][head] = rerates[e.item]?[head]?.atLeast(r) ?? r

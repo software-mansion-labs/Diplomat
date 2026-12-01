@@ -1374,14 +1374,14 @@ struct SettingsView: View {
         Only your own PRs from the repo itself into its default branch that close only \
         candidate issues: the fixes the pipeline asks for. Reviews of it are queued until one \
         finds nothing at its head; at that clean head it is rated again: still within its \
-        repo's limit, it is labelled diplomat:cleared, else it leaves the fast track; one you \
-        took over is labelled so with no second rating. A PR rated while this is off stays a \
-        person's.
+        repo's limit, it is labelled diplomat:cleared, else it holds there until the limit \
+        takes it in; one you took over is labelled so with no second rating. Off, no PR on the \
+        fast track is reviewed, cleared or merged.
         """
 
     static let pipelineMergeDetail = """
-        A cleared PR is merged only when none of the holds in docs/pipeline.md applies to \
-        it, checked again right before the merge. With Fast-track my PRs on, one behind its \
+        A cleared PR is merged only while Fast-track my PRs is on and none of the holds in \
+        docs/pipeline.md applies to it, checked again right before the merge. One behind its \
         base has the base merged into it first. Admin rights skip branch protection's approval \
         requirement, so leave this off where a second pair of eyes is required.
         """

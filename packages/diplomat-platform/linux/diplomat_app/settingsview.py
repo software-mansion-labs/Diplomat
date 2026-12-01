@@ -1457,9 +1457,9 @@ class SettingsView(QWidget):
             "Only your own PRs from the repo itself into its default branch that close only "
             "candidate issues: the fixes the pipeline asks for. Reviews of it are queued "
             "until one finds nothing at its head; at that clean head it is rated again: "
-            "still within its repo's limit, it is labelled diplomat:cleared, else it leaves "
-            "the fast track; one you took over is labelled so with no second rating. A PR "
-            "rated while this is off stays a person's.")
+            "still within its repo's limit, it is labelled diplomat:cleared, else it holds "
+            "there until the limit takes it in; one you took over is labelled so with no "
+            "second rating. Off, no PR on the fast track is reviewed, cleared or merged.")
         self._pipeline_limits = QWidget()
         self._pipeline_limits_list = QVBoxLayout(self._pipeline_limits)
         self._pipeline_limits_list.setContentsMargins(0, 0, 0, 0)
@@ -1479,9 +1479,9 @@ class SettingsView(QWidget):
             inner, "Merge cleared PRs", st.pipeline_merge, "pipeline_merge",
             "Merges past the review requirement with admin rights (gh pr merge --admin): "
             "no person approves the PR first",
-            "A cleared PR is merged only when none of the holds in docs/pipeline.md "
-            "applies to it, checked again right before the merge. With Fast-track my PRs on, "
-            "one behind its base has the base merged into it first. Admin rights skip branch "
+            "A cleared PR is merged only while Fast-track my PRs is on and none of the holds "
+            "in docs/pipeline.md applies to it, checked again right before the merge. One "
+            "behind its base has the base merged into it first. Admin rights skip branch "
             "protection's approval requirement, so leave this off where a second pair of eyes "
             "is required.")
         self._sw_pipeline_fracture = self._pipeline_switch(
