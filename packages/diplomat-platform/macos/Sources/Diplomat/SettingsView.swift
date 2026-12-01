@@ -769,9 +769,9 @@ struct SettingsView: View {
     /// `Text(...)` in a builder is what tips this file over the type-checker's time
     /// limit on a CI runner, while still compiling here.
     private static let autoTaskLimitDetail = """
-        Across every monitor and a PR sweep's reviews. \
-        The agent a wizard press opens on the spot is outside the cap; a review it \
-        queues instead is inside. Work over the cap waits in Agent tasks, in the \
+        Across every monitor and what the Pipeline or Comms queues. \
+        The agent a wizard press opens on the spot is outside the cap; a review or fix \
+        it queues instead is inside. Work over the cap waits in Agent tasks, in the \
         order you put it, and starts when a bay frees — unless you switch off \
         Auto-execute queue there.
         """
