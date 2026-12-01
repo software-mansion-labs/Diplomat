@@ -6734,6 +6734,13 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
                           fix: true, fastTrack: true, merge: true, fracture: true).limit("acme/app") == nil, "a control.json without limits stops nothing")
     try Data(#"{\#(switches),"limits":{"acme/app":{"risk":"extreme","complexity":"low"}}}"#.utf8).write(to: controlFile)
     check(PipelineControl.read(in: controlDir) == nil, "a control.json with an unreadable limit is no control")
+    try Data(#"{\#(switches),"roots":["acme/app"]}"#.utf8).write(to: controlFile)
+    let rooted = PipelineControl.read(in: controlDir)
+    check(rooted?.on("Acme/App") == true && rooted?.on("acme/lib") == false && read?.on("acme/lib") == true,
+          "a root is on by its slug in any case, every root without roots: \(String(describing: rooted))")
+    var onlyApp = control
+    onlyApp.roots = ["acme/app"]
+    check(onlyApp.save(in: controlDir) && PipelineControl.read(in: controlDir) == onlyApp, "control.json's roots round-trip")
 
     var gate = PipelineGate.Candidate(
         state: "open", author: "op", isCrossRepository: false, baseRef: "main", defaultBranch: "main",
@@ -6853,6 +6860,21 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
           "lowered mid-sync: \(lowered.writes) \(lowered.result.notices)")
     let kept = try cleared(riskier, "kept", controlled("kept", mediumRisk))
     check(merged(kept) && kept.result.notices.isEmpty, "kept mid-sync: \(kept.writes) \(kept.result.notices)")
+    // Its root switched off mid-sync stops it too.
+    func switched(_ name: String, _ roots: [String]) -> (Trackers) -> Void {
+        { t in
+            t.onReread = { _ in
+                PipelineControl(enabled: true, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
+                                fix: false, fastTrack: true, merge: true, fracture: false,
+                                limits: ["acme/app": mediumRisk], roots: roots).save(in: dir(name))
+            }
+        }
+    }
+    let off = try cleared(riskier, "root-off", switched("root-off", ["acme/lib"]))
+    check(!merged(off) && off.result.notices == ["the pipeline was switched off for acme/app, so this sync took no step past that"],
+          "its root switched off mid-sync: \(off.writes) \(off.result.notices)")
+    let on = try cleared(riskier, "root-on", switched("root-on", ["acme/app", "acme/lib"]))
+    check(merged(on) && on.result.notices.isEmpty, "its root still on mid-sync: \(on.writes) \(on.result.notices)")
 }
 
 /// The fast track judged by the switches and limits as they stand at each sync, and by what is
