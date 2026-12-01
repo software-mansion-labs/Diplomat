@@ -735,15 +735,11 @@ def test_a_reading_alone_between_two_silences_is_still_a_reading():
 
 
 def test_the_telemetry_doc_gives_the_silence_the_line_is_drawn_through():
-    from diplomat_app.telemetryview import QuotaChart
-
     doc = Path(__file__).resolve().parents[4] / "docs" / "telemetry.md"
     prose = " ".join(doc.read_text(encoding="utf-8").split())
-    assert re.findall(r"drawn through a silence of up to an? (\w+)", prose) == ["hour"]
-    hour = 60 * 60
-    points = tuple(telemetry.QuotaPoint(at=at, session_pct=50.0, week_pct=50.0)
-                   for at in (0.0, hour, 2 * hour + 1))
-    assert [len(r) for r in QuotaChart._runs(points, lambda p: p.week_pct)] == [2, 1]
+    n = int(telemetry.model()["quotaFreshSamples"])
+    assert re.findall(r"drawn through a silence of up to (\S+) missed samples",
+                      prose) == [str(n)]
 
 
 def _quota_chart(readings: list[float | None]):
