@@ -34,7 +34,7 @@ struct PipelineView: View {
         let rooted = store.pipelineShown
         let result = store.pipelineMineOnly ? rooted.map(PipelineView.mineOnly) : rooted
         return ScrollViewReader { proxy in VStack(alignment: .leading, spacing: 8) {
-            header(result)
+            header(off ? nil : result)
             statusLine(result)
             if store.pipelineEnabled, let error = store.pipelineError {
                 banner(error, tint: .red)
