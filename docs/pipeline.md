@@ -382,9 +382,9 @@ A hold shows on the card and is logged each time it changes. A merge `gh` refuse
 head that moved) is a notice, and the next sync tries again. The PR is read again after every merge,
 by a later sync if that read fails or the sync ends first, as `gh` exits 0 on one merged already:
 it counts as Diplomat's merge only if GitHub then shows it merged at that head by you and, read
-only by a later sync, `gh` had said it merged; any other merge is a notice. Diplomat's merge is then
-commented on the PR, with why it merged: its rating within its repo's limit, or your takeover
-(`pipeline.json` `mergeComment`). A comment `gh` refuses is a notice, and is not posted again.
+only by a later sync, `gh` had said it merged; any other merge is a notice. On its own merge,
+Diplomat then comments on the PR why it merged: its rating within its repo's limit, or your takeover
+(`pipeline.json` `mergeComment`). A comment `gh` fails to post is a notice, and is not tried again.
 
 ## The Pipeline screen
 

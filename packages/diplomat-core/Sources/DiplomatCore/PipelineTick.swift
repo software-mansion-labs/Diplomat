@@ -2500,7 +2500,7 @@ final class PipelineSync {
                 persist()
                 if let body = asked.comment, let root = e.root, let n = e.number {
                     let out = io.gh(["pr", "comment", "\(n)", "-R", root.name, "--body", body])
-                    if !out.ok { notice("\(e.item.label) was merged, but its merge comment was not posted: \(out.why)") }
+                    if !out.ok { notice("\(e.item.label) was merged, but gh failed to post its merge comment: \(out.why)") }
                 }
             } else {
                 notice("\(e.item.label) was merged at \(head.prefix(7)), "

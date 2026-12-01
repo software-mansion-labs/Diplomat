@@ -2141,7 +2141,7 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     let commentedLater = sync(ct, mergeOnly, dir("comment-refused"), later(5))
     check(uncommented.writes == ["merge #13 --squash \(sha("c3"))"]
           && uncommented.events.contains { $0.kind == .merged }
-          && uncommented.result.notices == ["#13 was merged, but its merge comment was not posted: gh: Bad Gateway (HTTP 502)"]
+          && uncommented.result.notices == ["#13 was merged, but gh failed to post its merge comment: gh: Bad Gateway (HTTP 502)"]
           && commentedLater.writes.isEmpty && commentedLater.result.notices.isEmpty,
           "a merge comment refused: \(uncommented.result.notices) then \(commentedLater.writes)")
 
