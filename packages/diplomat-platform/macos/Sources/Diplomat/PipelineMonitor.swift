@@ -61,11 +61,11 @@ extension Store {
             + attempts.keys.map { String($0.drop { $0 != ":" }.dropFirst()) }).sorted()
     }
 
-    /// The switches, limits and roots on as they stand, which a running sync re-reads before
-    /// each of its writes, merges and ratings (one that cannot read them keeps those it started
-    /// with), and the revokes asked, which it applies right before each merge and its asks.
-    /// Headless only into a `DIPLOMAT_PIPELINE_DIR`, so a render or self-test never steers the
-    /// live app's sync. Twin of `pipeline.write_control`.
+    /// The switches, limits and `pipelineRoots` as they stand, which a running sync re-reads
+    /// before each of its writes, merges and ratings (one that cannot read them keeps those it
+    /// started with), and the revokes asked, which it applies right before each merge and its
+    /// asks. Headless only into a `DIPLOMAT_PIPELINE_DIR`, so a render or self-test never
+    /// steers the live app's sync. Twin of `pipeline.write_control`.
     func writePipelineControl() {
         let env = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_DIR"] ?? ""
         guard !Headless.active || !env.isEmpty else { return }
@@ -75,7 +75,7 @@ extension Store {
                         mirrorScope: pipelineMirrorScope, fix: pipelineFix,
                         fastTrack: pipelineFastTrack, merge: pipelineMerge, fracture: pipelineFracture,
                         revoke: revoke.isEmpty ? nil : revoke, limits: pipelineLimits,
-                        roots: roots.filter(pipelineOn).map(\.key).sorted()).save()
+                        roots: pipelineRoots.map { $0.sorted() }).save()
     }
 
     /// The revokes `control.json` holds that no sync answered before the app quit, asked

@@ -1293,19 +1293,19 @@ enum PipelineTest {
         try? FileManager.default.createDirectory(at: PipelineLog.dir, withIntermediateDirectories: true)
         chmod(PipelineLog.dir.path, 0o755)
         store.pipelineMerge = false
-        check("a switch writes every switch as it stands, the mirror scope by name, the limits, none set, "
-                  + "and every root on, sorted",
+        check("a switch writes every switch as it stands, the mirror scope by name, and the limits, none set; "
+                  + "no roots while every root is on",
               switches() == ["enabled": true, "rate": true, "mirrorGitHub": true, "mirrorLinear": false,
                              "mirrorGitLab": true, "mirrorScope": "mine", "fix": true, "fastTrack": true,
-                             "merge": false, "fracture": false, "limits": NSDictionary(),
-                             "roots": ["gitlab.com/g/third", "o/r"]] as NSDictionary)
+                             "merge": false, "fracture": false, "limits": NSDictionary()] as NSDictionary)
         store.pipelineMirrorGitLab = false
         check("…Mirror ratings to GitLab among them", switches()?["mirrorGitLab"] as? Bool == false)
-        store.pipelineRoots = ["o/r", "x/gone"]
-        check("a root switched off leaves the roots on, no key of a root that is not here",
-              switches()?["roots"] as? [String] == ["o/r"]
+        store.pipelineRoots = ["x/gone", "o/r"]
+        check("a root switched off writes the roots stored, sorted, which leave it out",
+              switches()?["roots"] as? [String] == ["o/r", "x/gone"]
                   && PipelineControl.read().map { $0.on("O/R") && !$0.on("gitlab.com/g/third") } == true)
         store.pipelineRoots = nil
+        check("…and none once every root is on again", switches().map { $0["roots"] == nil } == true)
         store.pipelineMirrorGitLab = true
         store.pipelineLimits = ["o/r": PipelineRating(risk: .low, complexity: .medium),
                                 "gitlab.com/g/third": PipelineRating(risk: .medium, complexity: .low)]
