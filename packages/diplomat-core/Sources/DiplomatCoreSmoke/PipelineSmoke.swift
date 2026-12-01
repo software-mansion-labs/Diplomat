@@ -6341,8 +6341,9 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     _ = sync(ticket, PipelineSettings(roots: [root], fix: true), dir("linear"), later(10))
     let untracked = try kept(dir("linear"))
     _ = sync(only([]), linearFix, dir("linear"), later(15))
-    check(untracked == [linearURL("ENG-1"): "issue"] && (try kept(dir("linear"))).isEmpty,
-          "ENG-1 past a sync without its team, then read whole without it: \(untracked) \(try kept(dir("linear")))")
+    let readWhole = try kept(dir("linear"))
+    check(untracked == [linearURL("ENG-1"): "issue"] && readWhole.isEmpty,
+          "ENG-1 past a sync without its team, then read whole without it: \(untracked) \(readWhole)")
 
     // ---- What refuses a takeover ----
     let refusing = only([2, 15, 16, 18, 19, 24, 25])
