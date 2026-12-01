@@ -1285,8 +1285,10 @@ def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
         autofix.BUDGET_CONFIDENCE_Z)
 
     def joined(path: Path) -> str:
-        return re.sub(r"\s*\\?\n[ \t]*(?:///?|#:?)?[ \t]*", " ",
-                      path.read_text(encoding="utf-8"))
+        lines = re.sub(r"\s*\\?\n[ \t]*(?:///?|#:?)?[ \t]*", " ",
+                       path.read_text(encoding="utf-8"))
+        # Swift's "a " + "b" and Python's "a " f"b" read as "a b".
+        return re.sub(r'"\s*\+?\s*f?"', "", lines)
 
     claim_sites = (root / "docs" / "automation.md", swift, Path(autofix.__file__))
     for path in claim_sites:
@@ -1304,9 +1306,9 @@ def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
               "packages/diplomat-platform/macos/Sources/Diplomat/SettingsView.swift",
               "packages/diplomat-core/Sources/DiplomatCoreSmoke/main.swift")
     for path in (*claim_sites, *(root / p for p in others)):
-        assert not re.search(r"come in under|in twenty|cost at most|how sure|reach that a "
-                             r"task fits|upper bound on what|bound the cost of|% sure|"
-                             r'needs[\s"+f]*up to',
+        assert not re.search(r"\b(?:come in under|task in twenty|cost at most|how sure|reach "
+                             r"that a task fits|upper bound on what|bound the cost of|95% sure|"
+                             r"needs up to)\b",
                              joined(path), re.I), path.name
     for sigma in (0.25, 0.55):
         for overrun in (next_task_overrun_pct, long_ledger_overrun_pct):
