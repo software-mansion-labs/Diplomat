@@ -3953,6 +3953,34 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
     check(lv.writes.contains("+risk:low #11") && !lv.writes.contains("+diplomat:fast-track #11")
           && lv.result.notices == ["Fast track is switched off, so this sync took no fast track step past that"],
           "fast track switched off: \(lv.writes) \(lv.result.notices)")
+    // Switched off while a sync applies a PR's first rating: Fast track leaves the PR a person's
+    // with no hold, the pipeline with the hold it is due.
+    let unread = "off the fast track until taken over: at its first rating it would close ENG-3, "
+        + "which Diplomat did not read or may not write to"
+    for pipeline in [false, true] {
+        for body in ["Fixes #4.", "Fixes #4. Also fixes ENG-3."] {
+            let lateDir = dir("control-late-\(pipeline)-\(body.count)")
+            PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorScope: .all,
+                            fix: true, fastTrack: true, merge: true, fracture: true).save(in: lateDir)
+            let late = only([4, 11])
+            late.prs[0].body = body
+            late.onItem = { n in
+                guard n == 11 else { return }
+                late.onItem = nil
+                PipelineControl(enabled: !pipeline, rate: true, mirrorGitHub: true, mirrorLinear: true,
+                                mirrorScope: .all, fix: true, fastTrack: pipeline, merge: true, fracture: true)
+                    .save(in: lateDir)
+            }
+            let lt = sync(late, PipelineSettings(roots: [root], rate: true, fastTrack: true), lateDir, t0)
+            let stage = pipeline && body.contains("ENG-3") ? "human/human (\(unread))" : "human/human"
+            let off = pipeline ? "the pipeline is switched off, so this sync took no step past that"
+                : "Fast track is switched off, so this sync took no fast track step past that"
+            check(lt.writes == (pipeline ? [] : ["+risk:low #11", "+complexity:low #11"])
+                  && stageOf(lt.result, prURL(11)) == stage && lt.result.notices == [off],
+                  "switched off mid-sync (the pipeline: \(pipeline), \(body)): \(lt.writes) "
+                    + "\(stageOf(lt.result, prURL(11))) \(lt.result.notices)")
+        }
+    }
 
     // Who may be written to: no one past a read's labels; on Linear, the operator.
     let seen = only([1])
