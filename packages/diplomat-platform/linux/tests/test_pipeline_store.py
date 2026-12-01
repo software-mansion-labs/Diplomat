@@ -138,6 +138,21 @@ def test_a_mirror_scope_the_core_has_no_case_for_reads_as_my_prs(stored):
     assert st.pipeline_settings_payload()["mirrorScope"] == "prs"
 
 
+def test_only_mine_is_on_by_default_and_persists_and_is_the_screens_alone(pipe):
+    """It redraws the screen; neither a sync nor a running one is handed it."""
+    assert Store().pipeline_mine_only is True
+    handed = (_control(), pipe.pipeline_settings_payload())
+    drawn = []
+    pipe.pipeline_changed.connect(lambda: drawn.append(1))
+    pipe.pipeline_mine_only = False
+    assert drawn == [1]
+    assert app_settings().value("pipelineMineOnly", True, bool) is False
+    assert Store().pipeline_mine_only is False
+    assert (_control(), pipe.pipeline_settings_payload()) == handed
+    pipe.pipeline_mine_only = True
+    assert (drawn, Store().pipeline_mine_only) == ([1, 1], True)
+
+
 def test_a_sync_is_handed_the_github_roots_the_teams_and_the_switches(pipe, monkeypatch):
     monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
@@ -255,6 +270,53 @@ def test_a_limit_lowered_in_either_dimension_cuts_off_the_running_sync(pipe, bef
     assert _keys(pipe) == ["issues:o/r#12"]
 
 
+def test_each_repos_depth_persists_by_its_lowercased_slug():
+    st = Store()
+    assert (st.pipeline_depths, st.pipeline_depth("o/r")) == ({}, "deep")
+    st.set_pipeline_depth("Acme/App", "max")
+    st.set_pipeline_depth("o/r", "standard")
+    assert json.loads(app_settings().value("pipelineDepths", "", str)) == {
+        "acme/app": "max", "o/r": "standard"}
+    again = Store()
+    assert again.pipeline_depths == {"acme/app": "max", "o/r": "standard"}
+    assert [again.pipeline_depth(s) for s in ("ACME/APP", "o/r", "x/y")] == [
+        "max", "standard", "deep"]
+
+
+@pytest.mark.parametrize("raw, depths", [
+    ("not json", {}),
+    ("[]", {}),
+    ('{"O/R": "max"}', {"o/r": "max"}),
+    ('{"o/r": "severe", "a/b": 2, "c/d": {}}', {}),
+])
+def test_a_hand_edited_depth_that_is_no_depth_id_reads_as_the_default(raw, depths):
+    app_settings().setValue("pipelineDepths", raw)
+    assert Store().pipeline_depths == depths
+
+
+def test_one_depth_slider_sets_both_ladders():
+    assert issues.depth_ids() == review.depth_ids() == ["quick", "standard", "deep", "max"]
+
+
+def test_a_depth_change_starts_no_sync_and_leaves_each_queued_ask_at_its_depth(pipe,
+                                                                               monkeypatch):
+    """No sync reads it, so none is cut, started or written to: only an ask made after it
+    is at the new depth."""
+    syncs = []
+    monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: syncs.append(1))
+    effects = (_fix(), _linear(), _review())
+    _sync(pipe, _result(*effects))
+    asked = [(w.key, w.config["depth"]) for w in pipe.requested_work]
+    assert asked == [("issues:o/r#12", "deep"), ("issues:linear:ENG-12", "deep"),
+                     ("review:o/r#7", "deep")]
+    epoch, control = pipe._pipeline_epoch, _control()
+    pipe.set_pipeline_depth("O/R", "quick")
+    assert (pipe._pipeline_epoch, _control(), syncs) == (epoch, control, [])
+    _sync(pipe, _result(*effects))
+    assert [(w.key, w.config["depth"]) for w in pipe.requested_work] == asked
+    assert [pipe.pipeline_work(e).config["depth"] for e in effects] == ["quick"] * 3
+
+
 # MARK: - Effects to asks
 
 
@@ -296,8 +358,17 @@ def test_a_fast_track_effect_is_a_review_of_my_pr(pipe):
     assert {k: work.config[k] for k in ("kind", "target", "specificPR", "specificAuthor",
                                         "fastTrack", "depth")
             } == {"kind": "review", "target": "specific", "specificPR": "7",
-                  "specificAuthor": "mine", "fastTrack": True, "depth": "max"}
+                  "specificAuthor": "mine", "fastTrack": True, "depth": "deep"}
     assert work.pipeline
+
+
+def test_a_fix_a_linear_fix_and_a_review_are_asked_at_their_roots_depth(pipe):
+    """Deep unless set."""
+    effects = (_fix(), _linear(), _review())
+    assert [pipe.pipeline_work(e).config["depth"] for e in effects] == ["deep"] * 3
+    pipe.set_pipeline_depth("O/R", "standard")
+    pipe.set_pipeline_depth("x/y", "max")
+    assert [pipe.pipeline_work(e).config["depth"] for e in effects] == ["standard"] * 3
 
 
 def test_a_linear_fix_is_the_pipelines_work_whatever_its_flags(pipe):
@@ -1318,9 +1389,10 @@ def test_a_core_past_its_deadline_is_killed_while_its_lines_are_read(tmp_path, m
     ("linear_logout", "not json", 0,
      (False, "diplomat-core linear-logout answered something that is not an answer")),
     ("linear_logout", "{}", 1, (False, "diplomat-core linear-logout failed: it failed")),
-    ("linear_whoami", {"user": "Ada", "organization": "Ours"}, 0,
-     {"user": "Ada", "organization": "Ours"}),
-    ("linear_whoami", {"user": "", "organization": ""}, 0, {"user": "", "organization": ""}),
+    ("linear_whoami", {"user": "Ada", "organization": "Ours", "method": "key"}, 0,
+     {"user": "Ada", "organization": "Ours", "method": "key"}),
+    ("linear_whoami", {"user": "", "organization": ""}, 0,
+     {"user": "", "organization": "", "method": ""}),
     ("linear_whoami", {}, 0, None),
     ("linear_whoami", '{"user": "Ada"}', 1, None),
 ])
@@ -1332,11 +1404,31 @@ def test_the_linear_login_calls_answer_what_the_core_said(tmp_path, monkeypatch,
     assert (tmp_path / "argv").read_text() == call.replace("_", "-")
 
 
+@pytest.mark.parametrize("answer, status, expected", [
+    ({"ok": True, "user": "Ada", "organization": "Ours"}, 0,
+     ({"user": "Ada", "organization": "Ours"}, "")),
+    ({"ok": False, "error": "No Linear API key was given"}, 0,
+     (None, "No Linear API key was given")),
+    ("{}", 1, (None, "diplomat-core linear-login-key failed: it failed")),
+])
+def test_a_key_reaches_the_core_on_its_stdin_alone(tmp_path, monkeypatch, answer, status,
+                                                   expected):
+    _fake_core(tmp_path, monkeypatch,
+               answer if isinstance(answer, str) else json.dumps(answer), status)
+    assert pipeline.linear_login_key("lin_api_x") == expected
+    assert (tmp_path / "argv").read_text() == "linear-login-key"
+    assert json.loads((tmp_path / "stdin").read_text()) == {"key": "lin_api_x"}
+
+
 def test_each_linear_login_call_outlasts_the_bounds_the_core_holds_it_to(monkeypatch):
     """A sign-in killed after the browser came back loses it: ``signInSecs``, then the
-    code's exchange, who the token is, and a sync's refresh holding the login's lock. A
-    sign-out waits on that refresh and the revocation."""
-    t = pipeline.tunables()
+    client's registration, the code's exchange, the three MCP calls that ask who the token
+    is, and a sync's refresh holding the login's lock. A key's sign-in waits on Linear's
+    answer and that refresh, a sign-out on that refresh and the revocation."""
+    real = pipeline.tunables()
+    # Not the default it falls back to.
+    t = {**real, "linearMCP": {**real["linearMCP"], "signInSecs": 77}}
+    monkeypatch.setattr(pipeline, "tunables", lambda: t)
     call = t["httpTimeoutSecs"] + 5
     seen = []
 
@@ -1354,10 +1446,12 @@ def test_each_linear_login_call_outlasts_the_bounds_the_core_holds_it_to(monkeyp
     monkeypatch.setattr("diplomat_runtime.promptcore.core_bin", lambda: "/bin/core")
     monkeypatch.setattr("subprocess.Popen", Proc)
     pipeline.linear_login()
+    pipeline.linear_login_key("lin_api_x")
     pipeline.linear_logout()
     pipeline.linear_whoami()
-    assert seen == [("linear-login", t["linearOAuth"]["signInSecs"] + 3 * call + 30),
-                    ("linear-logout", 2 * call + 30), ("linear-whoami", 10)]
+    assert seen == [("linear-login", t["linearMCP"]["signInSecs"] + 6 * call + 30),
+                    ("linear-login-key", 2 * call + 30), ("linear-logout", 2 * call + 30),
+                    ("linear-whoami", 10)]
 
 
 def test_only_a_core_handed_started_leaves_the_apps_process_group(tmp_path, monkeypatch):

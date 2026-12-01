@@ -138,6 +138,15 @@ def test_prompt_matches_golden(name: str):
     assert prompt == golden, f"prompt {name} drifted from its golden file"
 
 
+def test_build_prompt_names_the_kinds_the_core_expects():
+    with pytest.raises(RuntimeError, match="unknown kind") as err:
+        promptcore.build_prompt({"kind": "no-such-kind"})
+    expected = re.search(r"\(expected (.*)\)", str(err.value)).group(1).split(" | ")
+    doc = promptcore.build_prompt.__doc__
+    listed = re.search(r"``kind``\s+is\s+(.*?)\.", doc, re.S).group(1).split("|")
+    assert [k.strip(" `\n") for k in listed] == expected
+
+
 # MARK: - The assets README
 
 
@@ -204,3 +213,28 @@ def test_a_builders_docs_name_every_asset_its_prompts_take_text_from(kind: str):
                        (swift, swift_doc.replace("///", ""))):
         claim = re.search(r"prompt text [^;]*;", " ".join(doc.split())).group(0)
         assert set(re.findall(r"[\w-]+\.json\b", claim)) == used, where
+
+
+# MARK: - audit.json's _comment
+
+
+def test_the_audit_comment_names_every_block_a_toggle_gates():
+    audit = core.audit()
+
+    def carried(**toggles):
+        prompt = AuditConfig(**toggles).build_prompt()
+        # Placeholders are filled in the prompt, so match each block's longest literal run.
+        return {k for k, v in audit["blocks"].items()
+                if max(re.split(r"\{\w+\}", v), key=len) in prompt}
+
+    base = carried()
+
+    def delta(**toggles):
+        on = carried(**toggles)
+        return on - base, base - on
+
+    claim = re.search(r"fixIssues -> (.+?), openPRs -> (.+?) \(else (.+?)\)", audit["_comment"])
+    issues, prs, read_only = (set(re.findall(r"'(\w+)'", g)) for g in claim.groups())
+    assert delta(fix_issues=True) == (issues, set())
+    assert delta(open_prs=True) == (prs, read_only)
+    assert delta(fix_issues=True, open_prs=True) == (issues | prs, read_only)
