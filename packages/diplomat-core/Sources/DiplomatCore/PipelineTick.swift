@@ -117,7 +117,8 @@ public enum PipelineTick {
 
 final class PipelineSync {
     /// What a switch allows: `forced` is the operator's own request, which needs only
-    /// the pipeline enabled; `undo` takes back Diplomat's own claim, which no switch stops.
+    /// the pipeline enabled for its roots; `undo` takes back Diplomat's own claim, which no
+    /// switch stops.
     enum Step { case rate, mirror, fix, fastTrack, merge, fracture, forced, undo }
 
     let settings: PipelineSettings
@@ -330,6 +331,10 @@ final class PipelineSync {
         guard set else { return false }
         if !c.enabled {
             notice("the pipeline is switched off, so this sync took no step past that")
+            return false
+        }
+        if let root = settings.roots.first(where: { !c.on($0.slug) }) {
+            notice("the pipeline was switched off for \(root.slug), so this sync took no step past that")
             return false
         }
         if !now {

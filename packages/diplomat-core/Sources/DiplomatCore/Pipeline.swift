@@ -514,10 +514,11 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
 /// The pipeline's switches as the front-end has them now: `control.json` in
 /// `PipelineLog.dir`, which it rewrites whole whenever one changes, a takeover or revoke is
 /// asked, and before each sync. A sync reads it right before every outward step and rating
-/// call, and skips a step whose switch, or `enabled`, is off; a forced step needs `enabled`
-/// alone, and taking back the sync's own split claim needs neither. It can only stop what
-/// the settings allow: any root's limit below the sync's stops every fix, fast-track and
-/// merge step. A missing, incomplete or unreadable file leaves the settings as they were.
+/// call, and skips a step whose switch, or `enabled`, is off; a forced step needs only
+/// `enabled` and `roots`, and taking back the sync's own split claim needs neither. It can
+/// only stop what the settings allow: any root's limit below the sync's stops every fix,
+/// fast-track and merge step, and any root left out of `roots` every other step. A missing,
+/// incomplete or unreadable file leaves the settings as they were.
 public struct PipelineControl: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var rate: Bool
@@ -535,10 +536,12 @@ public struct PipelineControl: Codable, Equatable, Sendable {
     /// Each root's limit by its `slug`, lowercased, a root missing from it at low/low; nil
     /// stops nothing.
     public var limits: [String: PipelineRating]?
+    /// The `slug`s, lowercased, of the roots the pipeline is on for; nil stops nothing.
+    public var roots: [String]?
 
     public init(enabled: Bool, rate: Bool, mirrorGitHub: Bool, mirrorLinear: Bool, mirrorGitLab: Bool,
                 mirrorScope: PipelineMirrorScope, fix: Bool, fastTrack: Bool, merge: Bool, fracture: Bool,
-                revoke: [String]? = nil, limits: [String: PipelineRating]? = nil) {
+                revoke: [String]? = nil, limits: [String: PipelineRating]? = nil, roots: [String]? = nil) {
         self.enabled = enabled
         self.rate = rate
         self.mirrorGitHub = mirrorGitHub
@@ -551,6 +554,7 @@ public struct PipelineControl: Codable, Equatable, Sendable {
         self.fracture = fracture
         self.revoke = revoke
         self.limits = limits
+        self.roots = roots
     }
 
     public init(settings: PipelineSettings) {
@@ -558,11 +562,17 @@ public struct PipelineControl: Codable, Equatable, Sendable {
                   mirrorLinear: settings.mirrorLinear, mirrorGitLab: settings.mirrorGitLab,
                   mirrorScope: settings.mirrorScope, fix: settings.fix,
                   fastTrack: settings.fastTrack, merge: settings.merge, fracture: settings.fracture,
-                  limits: Dictionary(settings.roots.map { ($0.slug.lowercased(), $0.limit) }) { a, _ in a })
+                  limits: Dictionary(settings.roots.map { ($0.slug.lowercased(), $0.limit) }) { a, _ in a },
+                  roots: settings.roots.map { $0.slug.lowercased() })
     }
 
     public func limit(_ slug: String) -> PipelineRating? {
         limits.map { $0[slug.lowercased()] ?? .low }
+    }
+
+    /// Whether the pipeline is on for the root `slug`.
+    public func on(_ slug: String) -> Bool {
+        roots.map { $0.contains(slug.lowercased()) } ?? true
     }
 }
 
