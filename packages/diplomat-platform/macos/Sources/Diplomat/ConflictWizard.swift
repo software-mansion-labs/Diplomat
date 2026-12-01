@@ -104,7 +104,7 @@ struct ConflictWizardView: View {
 
     private var spawnButton: some View {
         SpawnAgentButton(isValid: config.isValid, tint: tint,
-                         terminalTitle: AgentSpawner.resolved(store.terminal).title,
+                         tooltip: store.spawnTooltip,
                          action: spawn)
     }
 
@@ -151,16 +151,16 @@ struct ConflictWizardView: View {
         // The SAME pipeline the auto-monitor rides - dedup, ban, tracking - only the
         // trigger (this click) and its policies (foreground, none of the automatic-work
         // gates) differ. See `AgentDispatchGate`.
-        let term = AgentSpawner.resolved(store.terminal)
+        let title = store.spawnTitle
         let job = Store.AgentJob(kind: "conflicts", auditAction: "conflicts",
                                  label: trackingLabel, prompt: cfg.buildPrompt(),
                                  prURL: trackingPRURL, prNumber: specificNumber,
                                  authorLogin: nil,
                                  counter: nil, directory: cfg.checkout)
-        status = store.dispatchingText(terminal: term.title)
+        status = store.dispatchingText(terminal: title)
         Task {
             status = statusText(for: await store.dispatchAgent(job, source: .panel),
-                                terminal: term.title)
+                                terminal: title)
         }
     }
 }

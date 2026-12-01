@@ -571,7 +571,6 @@ public struct CommsSettings: Codable, Equatable, Sendable {
                 flushAfterSecs: Int? = nil, owner: String? = nil, repo: String? = nil,
                 repos: [String] = [], login: String = "", gitlabHosts: [String: String] = [:]) {
         let assets = try? CoreAssets.comms()
-        let coordinates = CoreAssets.repoCoordinates()
         self.keywords = keywords
         self.senderAllowlist = senderAllowlist
         self.bannedSenders = bannedSenders
@@ -589,7 +588,8 @@ public struct CommsSettings: Codable, Equatable, Sendable {
             }
         }
         self.repos = keys.isEmpty
-            ? ["\(owner ?? coordinates.owner)/\(repo ?? coordinates.repo)".lowercased()] : keys
+            ? ["\(owner ?? CoreAssets.repoCoordinates().owner)/\(repo ?? CoreAssets.repoCoordinates().repo)"
+                .lowercased()] : keys
         self.login = login
         var hosts: [String: String] = [:]
         for (key, host) in gitlabHosts {
@@ -949,15 +949,14 @@ public struct InvestigateConfig: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let coordinates = CoreAssets.repoCoordinates()
         func s(_ k: CodingKeys) throws -> String { try c.decodeIfPresent(String.self, forKey: k) ?? "" }
         self.init(number: try c.decode(Int.self, forKey: .number),
                   messageID: try s(.messageID), sender: try s(.sender),
                   senderID: try s(.senderID), channel: try s(.channel),
                   permalink: try s(.permalink), text: try s(.text), summary: try s(.summary),
                   reportPath: try s(.reportPath),
-                  owner: try c.decodeIfPresent(String.self, forKey: .owner) ?? coordinates.owner,
-                  repo: try c.decodeIfPresent(String.self, forKey: .repo) ?? coordinates.repo,
+                  owner: try c.decodeIfPresent(String.self, forKey: .owner) ?? CoreAssets.repoCoordinates().owner,
+                  repo: try c.decodeIfPresent(String.self, forKey: .repo) ?? CoreAssets.repoCoordinates().repo,
                   checkout: try c.decodeIfPresent(String.self, forKey: .checkout))
     }
 

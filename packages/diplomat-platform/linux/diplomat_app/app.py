@@ -60,16 +60,16 @@ def autofix_poll_secs() -> float:
 
 
 def telemetry_poll_secs() -> float:
-    """Cadence at which the telemetry sampler is *offered* a turn. The ledger's own
-    interval (assets/telemetry.json) decides whether a sample is actually written,
-    so this only has to be finer than that; overridable with
-    DIPLOMAT_TELEMETRY_SECS, floored at 30s."""
+    """Cadence at which the telemetry sampler is *offered* a turn (matches the macOS
+    8s process poll). Each sample lands up to a turn plus its probe past the ledger's
+    own interval (assets/telemetry.json). Overridable with DIPLOMAT_TELEMETRY_SECS;
+    floored at 2s."""
     raw = os.environ.get("DIPLOMAT_TELEMETRY_SECS")
     try:
-        secs = float(raw) if raw else 5 * 60
+        secs = float(raw) if raw else 8.0
     except ValueError:
-        secs = 5 * 60
-    return max(30.0, secs)
+        secs = 8.0
+    return max(2.0, secs)
 
 
 def apiwatch_poll_secs() -> float:
@@ -137,9 +137,6 @@ class DiplomatApp:
         self.telemetry_timer.setInterval(int(telemetry_poll_secs() * 1000))
         self.telemetry_timer.timeout.connect(self.store.run_telemetry_sample_async)
         self.telemetry_timer.start()
-        # One early sample so a fresh install starts its series at launch rather
-        # than five minutes in.
-        QTimer.singleShot(8000, self.store.run_telemetry_sample_async)
 
         # Claude-API-error watcher: scan tmux panes on a fast cadence (matches the
         # macOS 20s watcher). The scan no-ops when the toggle is off or tmux is absent.

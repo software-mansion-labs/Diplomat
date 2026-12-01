@@ -453,6 +453,18 @@ def test_a_comms_bump_moves_the_named_roots_item(quiet):
     assert [t.id for t in quiet.queued_tasks][0] == "review:o/r#5"
 
 
+def test_a_comms_bump_moves_a_gitlab_merge_requests_rating(quiet, monkeypatch):
+    """Keyed by its ``!``, GitLab's reference for a merge request."""
+    lab = LocalRepo("group/sub", "r", "/src/lab", host="gitlab.example.com")
+    monkeypatch.setattr(review, "repo_roots", lambda: [PRIMARY, lab])
+    quiet.queued_tasks = [autofix.QueuedTask(id=key, attempt=1, job=autofix.AgentJob(
+        kind="rate", audit_action="rate", label=key, prompt="")) for key in (
+        "rate:o/r#9", f"rate:{lab.key}!5")]
+    assert quiet._comms_bump(5, lab.key) == (
+        f"moved rate:{lab.key}!5 to the front of its band")
+    assert [t.id for t in quiet.queued_tasks] == [f"rate:{lab.key}!5", "rate:o/r#9"]
+
+
 def test_a_prompt_names_an_item_whatever_the_slugs_case():
     text = "Review PR #5 in O/Other. Use the `gh` CLI"
     assert list(autofix.prompt_items(text, {"O/Other"})) == ["o/other#5"]
