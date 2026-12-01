@@ -1385,6 +1385,13 @@ def test_a_syncs_deadline_holds_the_labels_a_mirror_writes():
                                   "mirrorGitLab": False}) == pipeline.tick_timeout({})
 
 
+def test_a_syncs_deadline_holds_the_prs_it_puts_on_the_fast_track():
+    """``labels.fastTrackPerSync`` PRs, each read again and labelled as a takeover is."""
+    assert pipeline.tunables()["labels"]["fastTrackPerSync"] == 10
+    assert pipeline.tick_timeout({"fastTrack": True}) == pipeline.tick_timeout({}) + 10 * 6 * 65
+    assert pipeline.tick_timeout({"fastTrack": False}) == pipeline.tick_timeout({})
+
+
 def test_a_syncs_deadline_fits_a_capped_roots_whole_read():
     """A root read whole at ``githubMaxItems`` open issues and as many open PRs, every page
     cut to ``githubPage.least`` by timeouts: 300 / 3 pages of each, the first two in one

@@ -726,10 +726,10 @@ def test_the_pipeline_rows_read_as_their_macos_twins_do(make_view, monkeypatch):
     assert rows[2]._detail.text().startswith(
         "Only your own PRs from the repo itself into its default branch that close only "
         "candidate issues: the fixes the pipeline asks for.")
-    assert rows[2]._detail.text().endswith(" A PR rated while this is off stays a person's.")
+    assert rows[2]._detail.text().endswith(" Off, no PR on the fast track is reviewed, cleared or merged.")
     assert rows[3]._detail.text().startswith(
-        "A cleared PR is merged only when none of the holds in docs/pipeline.md applies "
-        "to it, checked again right before the merge. With Fast-track my PRs on, one behind "
+        "A cleared PR is merged only while Fast-track my PRs is on and none of the holds in "
+        "docs/pipeline.md applies to it, checked again right before the merge. One behind "
         "its base has the base merged into it first.")
     assert view._pipeline_row.summary() == (
         "Every 5m, the open issues and PRs of the GitHub and GitLab repo roots and the Linear "
