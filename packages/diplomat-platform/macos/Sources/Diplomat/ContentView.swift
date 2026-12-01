@@ -1090,8 +1090,7 @@ private struct QueueAutoRunRow: View {
 
 /// Work nothing has started yet. It carries the things a session row has no use for:
 /// a handle to start it now regardless of what is holding it, a drag grip that sets
-/// the order the queue drains in, and — on a review the operator asked for — a way to
-/// call it off again.
+/// the order the queue drains in, and — on an ask — a way to call it off again.
 private struct QueuedTaskRow: View {
     let task: Store.QueuedAgentTask
     let tint: Color
@@ -1128,8 +1127,8 @@ private struct QueuedTaskRow: View {
         even from here, until it does.
         """
     private static let cancelHelp = """
-        Drop this task from the queue without running it. You asked for it by \
-        sweeping, so nothing else will bring it back.
+        Drop this task from the queue without running it. Nothing queues it again \
+        unless it is asked for.
         """
     private var runHelp: String {
         banHeld ? QueuedTaskRow.banHeldHelp
