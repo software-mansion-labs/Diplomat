@@ -15,13 +15,15 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import shlex
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from diplomat_runtime import quota, telemetry, usagescan
+from diplomat_runtime import core, quota, telemetry, usagescan
 from test_opencode_v2 import quiet_shell
 
 
@@ -266,6 +268,61 @@ def test_a_future_event_verb_does_not_suppress_the_queue_record(ledger):
     assert len(tasks) == 1 and tasks[0].queued_at is not None
 
 
+def test_the_applet_samples_once_per_interval(ledger, monkeypatch):
+    """A day of the applet's sampler turns writes one sample per 15 minutes. A sample
+    is stamped once its probe is back, so the 2 s probe pushes the next one past a
+    turn that lands exactly an interval later."""
+    from diplomat_app.app import telemetry_poll_secs
+    from diplomat_app.store import Store
+
+    clock = [1_785_000_000.0]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+
+    def probe(*, insist=False):
+        clock[0] += 2.0
+        return 0.5
+
+    monkeypatch.setattr(quota, "week_left", probe)
+    monkeypatch.setattr(usagescan, "totals", lambda: usagescan.Totals(repo=0.0, other=0.0))
+    monkeypatch.setattr(telemetry, "SAMPLE_INTERVAL_SECS", 900.0)
+    monkeypatch.delenv("DIPLOMAT_TELEMETRY_SECS", raising=False)
+    store = Store()
+    start, turn = clock[0], telemetry_poll_secs()
+    for k in range(int(86400 // turn)):
+        clock[0] = max(clock[0], start + k * turn)
+        store.run_telemetry_sample_async()
+        assert store.wait_for_background() == []
+    assert len(telemetry.load().samples) == 96
+
+
+def test_a_turn_while_the_probe_is_out_takes_no_second_sample(ledger, monkeypatch):
+    """An insisting probe outlives many turns, and until it writes, a sample is due."""
+    from diplomat_app.store import Store
+
+    back = threading.Event()
+    probes = []
+
+    def probe(*, insist=False):
+        probes.append(insist)
+        back.wait(5)
+        return 0.5
+
+    def record(*args):
+        store.run_telemetry_sample_async()  # a turn between the probe and the write
+        written(*args)
+
+    written = telemetry.record_sample
+    monkeypatch.setattr(quota, "week_left", probe)
+    monkeypatch.setattr(usagescan, "totals", lambda: usagescan.Totals(repo=0.0, other=0.0))
+    monkeypatch.setattr(telemetry, "record_sample", record)
+    store = Store()
+    for _ in range(3):
+        store.run_telemetry_sample_async()
+    back.set()
+    assert store.wait_for_background() == []
+    assert (probes, len(telemetry.load().samples)) == ([True], 1)
+
+
 def test_sampling_is_paced_by_the_ledger_not_by_the_caller(ledger):
     """An applet that restarts every few minutes must not sample every launch — the
     pacing is the last sample's own timestamp."""
@@ -289,17 +346,28 @@ def _quota_headline(ledger, readings, *, now):
     return s.week_left_pct
 
 
-def test_a_probe_that_missed_a_few_rounds_keeps_the_figure_it_did_measure(ledger):
-    """A gap shorter than the chart draws through must not blank the headline: the
-    reading is minutes old and still answers what is left."""
-    now = 1_785_000_000.0
-    assert _quota_headline(ledger, [
-        (telemetry.QUOTA_FRESH_SECS - 60, 0.42, 0.80),
-        (0.0, None, None),
-    ], now=now) == 80.0
+def _missed_since_a_reading(missed, step):
+    """A reading, then ``missed`` samples the probe could not answer, ``step`` apart
+    and the last taken now, as ``(age_secs, session, week)`` triples. The steps are a
+    ledger's real ones: a few seconds past the interval, ~150 s more when a refused
+    probe insists, and a third of an interval paced off a 5-minute timer."""
+    return [(missed * step, 0.42, 0.80)] + [
+        ((missed - i) * step, None, None) for i in range(1, missed + 1)]
 
 
-def test_a_reading_older_than_the_chart_bridges_stops_being_the_headline(ledger):
+@pytest.mark.parametrize("step", [905.0, 1052.0, 1200.0])
+def test_a_probe_that_missed_a_few_rounds_keeps_the_figure_it_did_measure(ledger,
+                                                                          step):
+    """As many missed samples as the chart draws through must not blank the headline:
+    the reading still answers what is left."""
+    n = int(telemetry.model()["quotaFreshSamples"])
+    assert _quota_headline(ledger, _missed_since_a_reading(n, step),
+                           now=1_785_000_000.0) == 80.0
+
+
+@pytest.mark.parametrize("step", [905.0, 1052.0, 1200.0])
+def test_a_reading_older_than_the_chart_bridges_stops_being_the_headline(ledger,
+                                                                         step):
     """The card's percentage says what is left RIGHT NOW and carries no age. Once the
     probe has been silent longer than the chart will draw through, the newest reading
     describes a window that has since moved — possibly one that has reset outright —
@@ -309,11 +377,26 @@ def test_a_reading_older_than_the_chart_bridges_stops_being_the_headline(ledger)
     every sample after it carried nulls, and the card went on printing the last live
     reading as the current one on every lookback the screen offers.
     """
-    now = 1_785_000_000.0
-    assert _quota_headline(ledger, [
-        (telemetry.QUOTA_FRESH_SECS + 60, 0.42, 0.80),
-        (0.0, None, None),
-    ], now=now) is None
+    n = int(telemetry.model()["quotaFreshSamples"])
+    assert _quota_headline(ledger, _missed_since_a_reading(n + 1, step),
+                           now=1_785_000_000.0) is None
+
+
+_FRESH = int(telemetry.model()["quotaFreshSamples"])
+
+
+@pytest.mark.parametrize("age, null_now, left", [
+    (_FRESH + 1.9, False, 80.0), (_FRESH + 2.1, False, None),
+    (_FRESH + 0.9, True, 80.0), (_FRESH + 1.1, True, None)])
+def test_samples_never_taken_count_toward_the_headline(ledger, age, null_now, left):
+    """A silence counts a missed sample for each whole interval past the next
+    sample's own, whether it runs up to now or ends in a sample that could not answer
+    (one more), taken a moment ago. ``age`` is the reading's, in intervals."""
+    step = telemetry.SAMPLE_INTERVAL_SECS
+    readings = [(age * step, 0.42, 0.80)]
+    if null_now:
+        readings.append((0.05 * step, None, None))
+    assert _quota_headline(ledger, readings, now=1_785_000_000.0) == left
 
 
 def test_the_headline_blanks_on_the_lookback_that_still_charts_the_reading(ledger):
@@ -1369,12 +1452,80 @@ def test_a_logged_out_machine_is_not_worth_insisting_to(refusals, monkeypatch):
 
 
 def test_an_insisting_probe_reads_the_cache_before_it_spends_an_attempt(refusals):
-    """The TTL still rules: a reading seconds old is answered from the cache, so an
-    open panel cannot turn into a burst of requests against the shared bucket."""
+    """The TTL still rules: a reading seconds old is answered from the cache, so
+    repeated calls cannot turn into a burst of requests against the shared bucket."""
     log = refusals(0)
     assert quota.week_left(insist=True) == 0.9
     assert quota.week_left(insist=True) == 0.9
     assert len(log) == 1
+
+
+def test_an_insisting_probe_is_not_answered_from_the_keep_window(refusals, monkeypatch):
+    """The sample stamps its reading with the time it is written, so a reading kept
+    through refusals would be charted, and headlined for another hour, as measured
+    up to half an hour after it was. Nor may holding one cut the sample's retries
+    short. The dispatch gate still gets the kept one."""
+    clock = [1000.0]
+    monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
+    refusals(0)
+    assert quota.week_left(insist=True) == 0.9
+    refused: list[str] = []
+    monkeypatch.setattr(quota, "_fetch", lambda token: refused.append(token))
+    clock[0] += quota._TTL_SECS
+    assert quota.week_left(insist=True) is None
+    assert len(refused) == quota._INSIST_ATTEMPTS + 1
+    assert quota.week_left() == 0.9
+
+
+def test_an_insisting_probe_asks_however_recently_another_caller_was_refused(
+        refusals, monkeypatch):
+    """The gate probes on every poll, from launch on. Its refusal seconds before the
+    sample must not cost the sample its own attempts, or the ledger gets a hole where
+    the endpoint would have answered."""
+    clock = [10.0]   # monotonic seconds: just after boot
+    monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
+    refusals(0)
+    monkeypatch.setattr(quota.time, "sleep", lambda secs: clock.__setitem__(0, clock[0] + secs))
+    answers = iter([None, None, None, {"five_hour": None, "seven_day": {"utilization": 10}},
+                    None, {"five_hour": None, "seven_day": {"utilization": 20}}])
+    monkeypatch.setattr(quota, "_fetch", lambda _token: next(answers))
+    assert quota.week_left() is None
+    clock[0] += 5
+    assert quota.week_left(insist=True) == 0.9   # on its third attempt
+    clock[0] += quota._TTL_SECS + 5
+    assert quota.week_left() == 0.9
+    clock[0] += 2
+    assert quota.week_left() == 0.9   # the gate itself still waits out the TTL
+    clock[0] += 3
+    assert quota.week_left(insist=True) == 0.8
+
+
+def test_an_insisting_probe_takes_a_reading_another_caller_got_while_it_waited(
+        refusals, monkeypatch):
+    """Even one whose request was already in flight when the sample began. Retrying
+    past it would spend the shared bucket, and once those attempts were refused,
+    leave a hole where a reading seconds old was to hand."""
+    clock = [1000.0]
+    monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
+    refusals(0)
+    asked: list[bool] = []
+    gate = [False]
+
+    def fetch(_token):
+        asked.append(gate[0])
+        return {"five_hour": None, "seven_day": {"utilization": 20}} if gate[0] else None
+
+    def sleep(secs):
+        clock[0] += secs
+        if len(asked) == 1:
+            gate[0] = True
+            assert quota._attempt(999.0)   # the gate's, begun a second before the sample
+            gate[0] = False
+
+    monkeypatch.setattr(quota, "_fetch", fetch)
+    monkeypatch.setattr(quota.time, "sleep", sleep)
+    assert quota.week_left(insist=True) == 0.8
+    assert asked == [False, True]
 
 
 # MARK: - Which credential the probe spends
@@ -1520,3 +1671,12 @@ def test_a_logged_out_machine_never_rounds(credentials):
     credentials(file_token=None, keychain_token=None, live=set())
     assert quota.week_left() is None
     assert quota.probe_stats() == (0, 0)
+
+
+# MARK: - The assets README
+
+
+def test_the_assets_readme_counts_every_metric():
+    readme = (core.assets_dir() / "README.md").read_text(encoding="utf-8")
+    row = next(r for r in readme.splitlines() if r.startswith("| `telemetry.json` |"))
+    assert re.findall(r"the (\w+) metrics", row) == [str(len(core.telemetry()["metrics"]))]

@@ -41,8 +41,9 @@ slot**, then the **queue** that has no bay yet.
 
 - **Running** is an automatic agent up on this machine, drawn in the bay it took,
   with the label its dispatch logged and how long it has been going. A spawn here is
-  a detached `Popen` in a terminal the applet does not own, so the row is a status
-  and nothing more — there is no window to click. The status itself is the one macOS
+  a detached `Popen` in a terminal the applet does not own, or in none when agents
+  run headless, so the row is a status and nothing more — there is no window to
+  click. The status itself is the one macOS
   draws, *awaiting input* included, read off the agent's own tmux pane.
 
   An agent found only by the `ps` scan — no in-flight record behind it, which is
@@ -66,7 +67,8 @@ slot**, then the **queue** that has no bay yet.
 - **Queued** rows are auto-fixes, auto-reviews and the reviews and issue fixes you
   asked for that nothing
   has started yet. Each
-  carries **execute now** — start it immediately, past whatever is holding it — and a
+  carries **execute now** — start it immediately, past whatever is holding it but an
+  unreadable ban list, on a row naming an author — and a
   drag grip: drop a row on another to set the order the queue runs in. That order is
   honoured at the top of the next poll, *before* the monitors go looking for more
   work, so a slot that just freed goes to whatever you put first rather than to
@@ -84,7 +86,7 @@ slot**, then the **queue** that has no bay yet.
   unnecessary by the work ahead of it — and the poll re-offers it for as long as
   GitHub still calls the PR conflicting, so waiting costs it nothing.
 
-Six things hold work. The cap holds what there is no slot for, and releases it as
+Seven things hold work. The cap holds what there is no slot for, and releases it as
 slots free. The [free-disk floor](../../../docs/automation.md#the-free-disk-floor)
 holds everything while the disk agents write to is nearly full. The [spending budget](../../../docs/automation.md#the-spending-budget) holds
 everything priced in an account too low to afford another agent, and releases it when a
@@ -94,9 +96,11 @@ keeps polling and keeps listing what it finds (reading *queued · monitor off*),
 nothing starts by itself — only *execute now* does. So the toggles decide who starts
 the work, not whether you get to see it, and turning both off does not stop the
 3-minute GitHub poll. **Auto-execute queue** holds every kind at once, the reviews you
-asked for included — which is the one thing no monitor toggle speaks for. The
+asked for included — which is the one thing no monitor toggle speaks for. While the
+**ban list** cannot be read, every task naming an author is held, whoever asked for it
+(reading *queued · ban list unreadable*). The
 **author allowlist** holds every review request from outside it, whoever asks and
-whatever else is free; it is the only one of the six that drops the work rather than
+whatever else is free; it is the only one of the seven that drops the work rather than
 listing it, because nothing about it changes on the next poll.
 
 The queue is a view of what the monitors would re-offer, not a second copy of their
@@ -210,9 +214,9 @@ relaunch. Manage it with `./install/install-watchdog.sh` /
 ## Settings
 
 A two-pane screen matching macOS. Most persist via `QSettings`
-(`~/.config/diplomat/…`); the exceptions are the repo roots, the agent runner and
-model, the automatic-task cap, the spending budget's four knobs and the run deadline
-beside the cap, which live in the shared `~/.diplomat/config.json` ([`appconfig.py`](../../diplomat-runtime/diplomat_runtime/appconfig.py)):
+(`~/.config/diplomat/…`); the exceptions are the repo roots, the agent runner, its
+model and whether it runs headless, the automatic-task cap, the spending budget's
+four knobs and the run deadline beside the cap, which live in the shared `~/.diplomat/config.json` ([`appconfig.py`](../../diplomat-runtime/diplomat_runtime/appconfig.py)):
 
 - **GitHub username** — overrides the `gh`-authenticated login for the "My …" tools
   (on a GitLab root "me" is `glab`'s user on that host, which the override does not change).
@@ -258,15 +262,19 @@ beside the cap, which live in the shared `~/.diplomat/config.json` ([`appconfig.
   shows, against the 7-day rate-limit window or both of the OpenRouter ceilings. Held work waits under [Agent tasks](#agent-tasks) and
   starts when a window refills or the balance is topped up; *execute now* overrides
   it, a wizard spawn that
-  opens a terminal on the spot is never gated, and nothing is held at all while the
+  starts on the spot is never gated, and nothing is held at all while the
   usage probe cannot read a window. In `~/.diplomat/config.json`, like the cap above.
 - **Pipeline** - the [Pipeline](../../../docs/pipeline.md) (default **off**): the master
-  switch, one per thing it may do, the Linear teams, and the Linear login, signed in through the
-  browser (`$DIPLOMAT_LINEAR_TOKEN` wins over it).
+  switch, one per thing it may do, each repo root's fast-track limits, the Linear teams,
+  and the Linear login, an API key or a sign-in through the browser
+  (`$DIPLOMAT_LINEAR_TOKEN` wins over it).
 - **Claude API errors** — the tmux watcher toggle, plus a count of nudges sent.
 - **Tools — colour & visibility** — retint or hide any tool card. (SKILL.md PRs
   and Installer/CLI PRs ship hidden.)
-- **Spawn terminal** — which terminal SPAWN AGENT opens.
+- **Spawn terminal** — which terminal SPAWN AGENT opens. Headless (AGENT RUNNER)
+  opens none: the agent runs in a detached tmux session (`tmux -L <it> attach`, its
+  server being a `diplomat-*` socket in tmux's socket directory), which ends with its
+  run if nothing is attached to it then; without tmux it opens windowed.
 - **Device allocator (MCP)** - install/uninstall the bundled allocator daemon +
   MCP server (drives the Node installer in `../../device-allocator/`), with status.
 - **Update** — bring this checkout up to the latest GitHub commit (merging when
@@ -402,7 +410,7 @@ diplomat_app/
                   daemon verbs, the switch as last read, the retired mesh node
   networkview.py  the Network screen: the daemon's status, the hours, one card per pool
   telemetryview.py  the Telemetry screen: the bell curves, the rate-limit windows, the backlog and finished-work series, the token split
-  pipelineview.py the Pipeline screen: the picked repo's open issues and PRs as a graph, lane filter, an item's detail and asks
+  pipelineview.py the Pipeline screen: the picked repo's open issues and PRs as a graph, Only mine and lane filters, an item's actions and detail
   widgets.py      cards, chips, rows
   panel.py        the main window (header, search, grid, results, agent tasks, devices)
   settingsview.py two-pane settings screen

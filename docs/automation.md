@@ -6,7 +6,8 @@ The monitors that dispatch agents without being asked, the task cap, how a run i
 
 The applets don't just render lists - they act on them. Four background
 monitors ship **ON by default** (opt out in Settings). Know what that means
-before running it: they **spawn real terminal windows** running agents,
+before running it: they **spawn real terminal windows** running agents (tmux
+sessions nothing shows, [headless](settings.md#headless)),
 and the auto-fix agents **push to your PR branches**. Those background windows
 open **without stealing focus** - a monitor spawn opens the terminal behind
 whatever you're working in and bounces focus straight back; only a spawn *you*
@@ -16,6 +17,10 @@ nudge opens no window at all - it types into a session that already exists.)
 Each monitor below covers every [repo root](settings.md#settings): one poll asks each
 root's repo in turn and acts on what they found together, and each agent starts in the
 root its PR or issue belongs to.
+
+A prompt-injection ban list (`~/.diplomat/pr-monitor/banned.json`) that cannot be read
+could be banning anyone: until it reads, no community issue is taken, work naming an
+author waits in the queue, and a ban or un-ban fails rather than write over it.
 
 - **PR auto-fix** - polls my open PRs every 3 minutes, plus immediately on
   toggle-enable and, on macOS, on wake from sleep. A PR that turns CONFLICTING
@@ -140,7 +145,9 @@ the terminal's own clock, which is not the agent moving - is over whatever its s
 bar still claims, and its window is closed. That ends a session wedged mid-turn.
 A run its CLI reported over retires on the spot, and an automatic one has its window
 closed with it - what it produced is on GitHub or in its report, not on the screen -
-while one you started from the panel keeps its session. An agent a finished run
+while one you started from the panel keeps its session, unless that is a tmux session
+no window is attached to (a [headless](settings.md#headless) run's), which ends with
+it. An agent a finished run
 leaves at its prompt (a panel run's, a merged PR's, or one whose window would not
 close) becomes a *released* record - holding no bay and no PR, left off the
 [Agent tasks](panel.md#agent-tasks) list unless it starts working again - until twenty
@@ -310,7 +317,7 @@ Two failure directions, both deliberate:
   next poll offers it again; it sits in the Agent-tasks list and starts when the
   window refills. *Execute now* overrides the budget exactly as it overrides the
   cap - you are looking at the row and know something the ledger does not. A wizard
-  SPAWN that opens a terminal on the spot is never gated at all: spending your own
+  SPAWN that starts on the spot is never gated at all: spending your own
   last slice of the limit is your call. A review that same wizard queues instead is
   priced like the rest of the queue, because what starting it costs is the same
   whoever wanted it.

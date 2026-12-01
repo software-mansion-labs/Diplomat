@@ -23,14 +23,14 @@ enum PipelineRater {
 
     static func place(_ e: PipelineEntry) -> String {
         switch e.item.source {
-        case .github: return e.item.repo
+        case .github, .gitlab: return e.item.repo
         case .linear: return "Linear team \(e.item.repo), whose code is \(e.root?.slug ?? "not checked out")"
         }
     }
 
     static func ratePrompt(_ e: PipelineEntry, _ model: CoreAssets.PipelineModel) -> String {
         var v = values(model)
-        v["kind"] = e.item.kind == .pr ? "pull request" : "issue"
+        v["kind"] = e.item.kind == .issue ? "issue" : e.item.source == .gitlab ? "merge request" : "pull request"
         v["where"] = place(e)
         v["it"] = e.item.kind == .pr ? "this pull request makes" : "this issue needs"
         return model.rater.instructions.map { CommsText.fill($0, v) }.joined(separator: "\n\n")

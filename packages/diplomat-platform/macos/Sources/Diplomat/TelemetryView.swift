@@ -688,36 +688,6 @@ private struct QuotaChart: View {
     /// Task lifespans that began in the range, overlaid as start/finish markers.
     let spans: [Telemetry.TaskSpan]
 
-    /// How long a silence the chart draws through rather than breaks at. Isolated
-    /// missing readings are normal, and cutting at each one turns a fortnight into
-    /// specks. The same bound the headline percentage trusts a reading for, so a line
-    /// that has broken is never captioned with a figure.
-    private var bridgeSecs: Double { Telemetry.quotaFreshSecs }
-
-    /// The readings split into runs, cut wherever the probe stayed silent for longer
-    /// than `bridgeSecs`.
-    ///
-    /// A missing reading is not a zero — it is a probe that could not answer — so the
-    /// line must never dive to the floor and back, which would read as an exhausted
-    /// window that recovered. Short silences are drawn through instead: the remaining
-    /// share is a continuous quantity, and joining the readings either side of one
-    /// missed sample says what happened more nearly than stopping there does.
-    private func runs(_ value: (Telemetry.QuotaPoint) -> Double?) -> [[(Double, Double)]] {
-        let bridge = bridgeSecs
-        var out: [[(Double, Double)]] = []
-        var current: [(Double, Double)] = []
-        for p in points {
-            guard let v = value(p) else { continue }
-            if let last = current.last, p.at - last.0 > bridge {
-                out.append(current)
-                current = []
-            }
-            current.append((p.at, v))
-        }
-        if !current.isEmpty { out.append(current) }
-        return out
-    }
-
     var body: some View {
         Canvas { ctx, size in
             let span = days * 86_400
@@ -744,7 +714,7 @@ private struct QuotaChart: View {
             half.addLine(to: CGPoint(x: padL + w, y: yOf(50)))
             ctx.stroke(half, with: .color(.white.opacity(0.07)), lineWidth: 1)
 
-            for run in runs({ $0.sessionPct }) {
+            for run in Telemetry.quotaRuns(points, { $0.sessionPct }) {
                 var fill = Path()
                 fill.move(to: CGPoint(x: xOf(run[0].0), y: padT + h))
                 for (at, pct) in run { fill.addLine(to: CGPoint(x: xOf(at), y: yOf(pct))) }
@@ -754,7 +724,7 @@ private struct QuotaChart: View {
                 ctx.fill(fill, with: .color(sessionTint.opacity(0.30)))
             }
 
-            for run in runs({ $0.weekPct }) {
+            for run in Telemetry.quotaRuns(points, { $0.weekPct }) {
                 var line = Path()
                 for (i, point) in run.enumerated() {
                     let p = CGPoint(x: xOf(point.0), y: yOf(point.1))
