@@ -503,7 +503,7 @@ def test_a_healthy_screen_draws_no_line_under_any_row(make_view, monkeypatch, tm
     # But the PIPELINE card's, whose one-liners read as its macOS twin's do.
     pipeline_rows = {view._pipeline_row, view._pipeline_teams_row, view._pipeline_login_row,
                      view._pipeline_scope_row,
-                     *(_row_of(w) for w in (view._sw_pipeline_rate,
+                     *(_row_of(w) for w in (view._pipeline_roots, view._sw_pipeline_rate,
                                             view._sw_pipeline_mirror_github,
                                             view._sw_pipeline_mirror_linear,
                                             view._sw_pipeline_mirror_gitlab,
@@ -625,7 +625,7 @@ def _pipeline_view(make_view, monkeypatch, **settings):
 
 def test_the_pipeline_options_are_drawn_only_while_it_runs(make_view, monkeypatch):
     view, synced = _pipeline_view(make_view, monkeypatch)
-    nested = [view._sw_pipeline_rate, view._sw_pipeline_mirror_github,
+    nested = [view._pipeline_roots, view._sw_pipeline_rate, view._sw_pipeline_mirror_github,
               view._sw_pipeline_mirror_linear, view._sw_pipeline_mirror_gitlab,
               view._sw_pipeline_fix, view._sw_pipeline_fast,
               view._pipeline_limits, view._sw_pipeline_merge, view._sw_pipeline_fracture,
@@ -737,6 +737,34 @@ def test_the_pipeline_rows_read_as_their_macos_twins_do(make_view, monkeypatch):
     assert [view._pipeline_teams_row._control.accessibleName(),
             view._pipeline_login_row._control.accessibleName()] == ["Linear teams",
                                                                     "Linear login"]
+
+
+def test_the_first_row_under_the_pipeline_switches_it_per_root(make_view, monkeypatch):
+    """Each root named as its limit row is; switched back on, it syncs at once."""
+    roots = [LocalRepo("o", "r", "/src/r"),
+             LocalRepo("o", "r", "/src/olab", host="gitlab.example.com")]
+    monkeypatch.setattr(review, "repo_roots", lambda: roots)
+    view, synced = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
+    row = _row_of(view._pipeline_roots)
+    inner = row.parentWidget().layout().itemAt(1).layout()
+    assert (inner.itemAt(0).widget(), inner.itemAt(1).widget()) == (
+        row, _row_of(view._sw_pipeline_rate))
+    assert (row._control.accessibleName(), row.summary(), row._detail.text()) == (
+        "Repos", "The repo roots it reads and acts on",
+        "Every root is on until one is switched off; a root added after that starts off. One "
+        "switched off is not read, nor are the Linear teams mapped to it, and the pipeline's "
+        "queued work there is withdrawn.")
+    switches = view._pipeline_root_switches
+    assert [(k, sw.accessibleName(), sw.isChecked()) for k, sw in switches.items()] == [
+        ("o/r", "o/r", True), ("gitlab.example.com/o/r", "gitlab.example.com/o/r", True)]
+    switches["gitlab.example.com/o/r"].setChecked(False)
+    assert (Store().pipeline_roots, synced) == ({"o/r"}, [])
+    switches["gitlab.example.com/o/r"].setChecked(True)
+    assert (Store().pipeline_roots, synced) == ({"o/r", "gitlab.example.com/o/r"}, [True])
+    roots.append(LocalRepo("a", "b", "/src/b"))
+    view.store.local_repos_changed.emit()
+    assert [(k, sw.isChecked()) for k, sw in view._pipeline_root_switches.items()] == [
+        ("o/r", True), ("gitlab.example.com/o/r", True), ("a/b", False)]
 
 
 def _limit_sliders(view) -> dict:
