@@ -112,6 +112,7 @@ jobs:
   pypi:
     name: Publish to PyPI
     needs: [version, verify]
+    if: false # off until PyPI has a trusted publisher for this workflow
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -158,6 +159,7 @@ jobs:
   npm:
     name: Publish to npm
     needs: [version, verify]
+    if: false # off until npm has a trusted publisher or NPM_TOKEN is set
     runs-on: ubuntu-latest
     environment: npm
     permissions:

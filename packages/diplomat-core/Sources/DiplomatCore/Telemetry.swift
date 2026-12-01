@@ -447,13 +447,74 @@ public enum Telemetry {
 
     // MARK: - Rate-limit windows over time
 
-    /// How long a quota reading stays an answer to "what is left right now" — the
-    /// silence the chart draws through, and the age past which the headline reads
-    /// "—". One bound for both, or a line that has broken ends up captioned with a
-    /// figure.
-    public static var quotaFreshSecs: Double {
-        let model = try? CoreAssets.telemetry()
-        return (model?.quotaFreshSamples ?? 4) * (model?.sampleIntervalSecs ?? 900)
+    /// How many missed samples a quota reading survives as an answer to "what is left
+    /// right now" — the silence the chart draws through, and past which the headline
+    /// reads "—". One bound for both, or a line that has broken ends up captioned with
+    /// a figure.
+    public static var quotaFreshSamples: Double {
+        (try? CoreAssets.telemetry())?.quotaFreshSamples ?? 4
+    }
+
+    /// Whole intervals between two instants that passed with no sample taken. The
+    /// first is the next sample's own, which lands late — once its probe returns,
+    /// minutes late when a refused one insists.
+    static func untaken(since: Double, until: Double, interval: Double) -> Int {
+        max(0, clampedInt((until - since) / interval) - 1)
+    }
+
+    /// `value`'s readings split into runs, cut wherever more than `quotaFreshSamples`
+    /// samples were missed between two of them.
+    ///
+    /// A missing reading is not a zero — it is a probe that could not answer — so the
+    /// line must never dive to the floor and back, which would read as an exhausted
+    /// window that recovered. Short silences are drawn through instead: they are
+    /// normal, cutting at each one turns a fortnight into specks, and joining the
+    /// readings either side of one missed sample says what happened more nearly than
+    /// stopping there does.
+    public static func quotaRuns(_ points: [QuotaPoint],
+                                 _ value: (QuotaPoint) -> Double?) -> [[(Double, Double)]] {
+        let bound = quotaFreshSamples, interval = sampleIntervalSecs
+        var out: [[(Double, Double)]] = []
+        var current: [(Double, Double)] = []
+        var missed = 0
+        var last: Double?
+        for p in points {
+            if let prev = last { missed += untaken(since: prev, until: p.at, interval: interval) }
+            last = p.at
+            guard let v = value(p) else {
+                missed += 1
+                continue
+            }
+            if !current.isEmpty, Double(missed) > bound {
+                out.append(current)
+                current = []
+            }
+            current.append((p.at, v))
+            missed = 0
+        }
+        if !current.isEmpty { out.append(current) }
+        return out
+    }
+
+    /// The newest reading of the 7-day window, or nil once more than
+    /// `quotaFreshSamples` samples have been missed since it. The card prints this as
+    /// what is left now and never says how old it is, so past that bound no number
+    /// beats a stale one.
+    static func freshWeekPct(_ quota: [QuotaPoint], now: Double) -> Double? {
+        let bound = quotaFreshSamples, interval = sampleIntervalSecs
+        var missed = 0
+        var until = now
+        for q in quota.reversed() {
+            missed += untaken(since: q.at, until: until, interval: interval)
+            if let pct = q.weekPct { return Double(missed) <= bound ? pct : nil }
+            missed += 1
+            until = q.at
+        }
+        return nil
+    }
+
+    private static var sampleIntervalSecs: Double {
+        (try? CoreAssets.telemetry())?.sampleIntervalSecs ?? 900
     }
 
     /// One quota reading: what fraction of each rate-limit window was still unspent.
@@ -711,7 +772,6 @@ public enum Telemetry {
         let finished = finishedSeries(ledger.tasks, now: now, days: days,
                                       bucketHours: bucketHours)
         let quota = quotaSeries(ledger.samples, now: now, days: days)
-        let fresh = quotaFreshSecs
         let (repo, other) = tokenSplit(samples)
         let total = repo + other
 
@@ -729,12 +789,8 @@ public enum Telemetry {
             runSamples: runs.count,
             waitSamples: waits.count,
             quota: quota,
-            // The last reading that CARRIED a value, not the last sample — but no
-            // older than `quotaFreshSecs`. The card prints this as what is left now
-            // and never says how old it is, so past that bound no number beats a
-            // stale one.
-            weekLeftPct: quota.last(where: {
-                $0.weekPct != nil && now - $0.at <= fresh })?.weekPct,
+            // The last reading that CARRIED a value, not the last sample.
+            weekLeftPct: freshWeekPct(quota, now: now),
             taskSpans: taskSpanSeries(ledger.tasks, now: now, days: days, quota: quota),
             pending: series,
             pendingReviewsNow: series.last?.reviews ?? 0,
