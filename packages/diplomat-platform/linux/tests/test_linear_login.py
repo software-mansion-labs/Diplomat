@@ -354,7 +354,7 @@ def test_a_login_the_sync_forgets_is_signed_out_on_the_row(linear, make_view, mo
     """Linear refusing its refresh for good."""
     _Linear.expires_in = 60
     assert pipeline.linear_login(page=visit) == (ME, "")
-    # A GitLab root, which the sync skips: Linear alone is read.
+    # A GitLab root, which the fenced glab cannot read: only Linear answers.
     monkeypatch.setattr(review, "repo_roots",
                         lambda: [LocalRepo("g", "r", "/src/r", host="gitlab.example.com")])
     monkeypatch.setattr(review, "roots_guessed", lambda: False)

@@ -579,6 +579,7 @@ enum Render {
         store.pipelineRate = true
         store.pipelineMirrorGitHub = true
         store.pipelineMirrorLinear = false
+        store.pipelineMirrorGitLab = false
         store.pipelineMirrorScope = .prs
         store.pipelineFix = true
         store.pipelineFastTrack = true
@@ -1074,9 +1075,10 @@ enum Render {
         store.pipelineEnabled = true   // the pipeline's switches and Linear rows, merge's warning
         store.pipelineMirrorGitHub = true   // and Mirror onto
         store.pipelineMirrorLinear = false
+        store.pipelineMirrorGitLab = false
         store.pipelineMirrorScope = .mine
         store.pipelineLinearTeamsRaw = "ENG=software-mansion/argent"
-        store.pipelineLimits = store.roots.first { !$0.isGitLab }
+        store.pipelineLimits = store.roots.first
             .map { [$0.key: PipelineRating(risk: .medium, complexity: .medium)] } ?? [:]
         store.settingsExplain = explain
     }

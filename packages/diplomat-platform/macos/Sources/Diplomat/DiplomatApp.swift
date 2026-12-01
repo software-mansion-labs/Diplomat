@@ -140,7 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in if Render.run(what, store: Store()) { exit(0) } }
         }
         // End-to-end self-test of the agent-session tracking path (capture, status,
-        // liveness, focus, completion). Drives a real throwaway terminal window.
+        // liveness, focus, completion). Drives a real throwaway terminal window, and a
+        // headless session a click opens one on.
         // Exit code reflects the outcome so scripts/hooks can gate on it.
         if env["DIPLOMAT_TRACK_TEST"] == "1" {
             Task { let ok = await TrackTest.run(); exit(ok ? 0 : 1) }
@@ -554,7 +555,8 @@ enum Dump {
     /// Modes prefixed "conflict…" route to the Resolve-conflicts prompt instead.
     /// The shared tail of the three prompt dumps: the assembled prompt, the shell
     /// command that would run it, and the AppleScript that would open a terminal on
-    /// it. The prompt file is a throwaway — it exists only so `shellCommand` and
+    /// it, or the tmux command a headless spawn starts instead. The prompt file is a
+    /// throwaway — it exists only so `shellCommand` and
     /// `appleScript` see the real thing, and is removed before returning.
     ///
     /// `withBackgroundScript` is the Review dump's extra: it is the one action the
@@ -583,6 +585,12 @@ enum Dump {
                                    tokenItem: AppConfig.agentTokenKeychainItem))
         print("\n----- SHELL COMMAND -----")
         print(cmd)
+        if AgentSpawner.detaches(AppConfig.agentHeadless) {
+            print("\n----- TMUX (headless; its launcher file holds the shell command) -----")
+            print(AgentSpawner.tmuxCommand(session: AgentSpawner.tmuxSession(),
+                                           launcher: "<launcher>", detached: true))
+            return
+        }
         let term = AgentSpawner.resolved(.ghostty)
         guard withBackgroundScript else {
             print("\n----- APPLESCRIPT (\(term.title)) -----")

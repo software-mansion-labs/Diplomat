@@ -6,7 +6,8 @@ import DiplomatCore
 /// Almost every setting belongs in this app's UserDefaults, and stays there. A few
 /// can't: the repo root every spawn `cd`s into, the cap on how many automatic agents
 /// may run here at once, the three knobs of the rate-limit budget those agents are
-/// started against, which agent CLI a spawn runs (with the model it is pinned to), and
+/// started against, which agent CLI a spawn runs (with the model it is pinned to, and
+/// whether it opens a window), and
 /// where that agent's GitHub token is read from. The Linux front-end keeps each under
 /// the same key, and the runner and its model are
 /// read by the shared core as well (`AgentModel`), which that front-end reaches only as
@@ -52,6 +53,9 @@ enum AppConfig {
     /// never a credential: those stay in the runner's own provider store.
     /// Same key on the Linux side.
     static let agentModelKey = "agentModel"
+    /// Whether a spawn runs its agent in a detached tmux session rather than a terminal
+    /// window. Same key on the Linux side.
+    static let agentHeadlessKey = "agentHeadless"
     /// The login-Keychain item a spawned agent's `GH_TOKEN` is read from, by service
     /// name — never the token. See `AgentSpawner.tokenExport`. Same key in
     /// `appconfig.py`.
@@ -79,6 +83,10 @@ enum AppConfig {
 
     /// The model the selected runner is pinned to, or "" for that runner's own choice.
     static var agentModel: String { string(agentModelKey) }
+
+    /// Whether spawns are asked to run headless; `AgentSpawner.detaches` decides whether
+    /// one can.
+    static var agentHeadless: Bool { bool(agentHeadlessKey, fallback: false) }
 
     /// The Keychain item agents take their GitHub token from, or "" to leave them on
     /// whatever `gh auth login` stored.

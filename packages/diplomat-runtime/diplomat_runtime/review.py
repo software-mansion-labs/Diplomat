@@ -8,8 +8,9 @@ the Swift struct's inputs and derived toggles, including the specific-PR author
 disposition (mine / theirs / unknown), which the wizard resolves via ``gh``.
 
 The terminal spawner is the Linux analogue of the macOS AppleScript/iTerm path:
-it opens a new terminal-emulator window running the configured agent CLI on the
-staged prompt (:mod:`runner`), detached from the applet.
+it opens a new terminal-emulator window, or headless a detached tmux session,
+running the configured agent CLI on the staged prompt (:mod:`runner`), detached
+from the applet.
 """
 
 from __future__ import annotations
@@ -537,8 +538,8 @@ def shell_command(prompt_file: str, done_path: str | None = None,
                   pid_path: str | None = None, port: int | None = None,
                   settings_file: str | None = None,
                   opencode_session: str | None = None,
-                  checkout: str | None = None) -> str:
-    """``cd '<repo>' 2>/dev/null; unset DIPLOMAT_SLACK_TOKEN DIPLOMAT_LINEAR_TOKEN; <agent>; [{ printf %s $? > done; } 2>/dev/null || :;] exec "$SHELL" -i``
+                  checkout: str | None = None, detached: bool = False) -> str:
+    """``cd '<repo>' 2>/dev/null; unset DIPLOMAT_SLACK_TOKEN DIPLOMAT_LINEAR_TOKEN; <agent>; [{ printf %s $? > done; } 2>/dev/null || :;] [exec "$SHELL" -i]``
 
     ``<agent>`` is :func:`runner.agent_command` — ``claude "$(cat '<file>')"``, another
     runner's spelling of the same thing, or OpenCode 2.x's ``opencode api`` chain
@@ -549,7 +550,8 @@ def shell_command(prompt_file: str, done_path: str | None = None,
     Run (via :func:`user_shell`, interactively) so the user's rc is sourced: that is
     what resolves a `claude` alias, and equally what puts a per-user install of either
     CLI on ``PATH``. The trailing ``exec`` keeps the window open in the user's shell
-    after the session ends.
+    after the session ends. A ``detached`` one drops it: there is no window, and the
+    shell would keep the run's tmux server up after the agent.
 
     When ``done_path`` is given, the agent's exit code is written there the moment the
     agent returns — an existence-based completion sentinel. It only ever fires on
@@ -648,8 +650,8 @@ def shell_command(prompt_file: str, done_path: str | None = None,
     token = token_export()
     if token:
         body = f"{token} && {{ {body}}}; "
-    return (f"cd {repo} 2>/dev/null; unset {' '.join(SECRET_ENVS)}; "
-            f'{body}exec "$SHELL" -i')
+    shell = "" if detached else 'exec "$SHELL" -i'
+    return f"cd {repo} 2>/dev/null; unset {' '.join(SECRET_ENVS)}; {body}{shell}"
 
 
 #: Appended to the audit line of a run spawned behind :func:`token_export`. Same text
@@ -754,10 +756,11 @@ def agent_argv(prompt_file: str, done_path: str | None = None,
                settings_file: str | None = None,
                session: str | None = None,
                opencode_session: str | None = None,
-               checkout: str | None = None) -> list[str]:
+               checkout: str | None = None, detached: bool = False) -> list[str]:
     """What the terminal is asked to run: the agent under the user's INTERACTIVE
     shell (``-i``, so their rc is sourced and a `claude` alias resolves — a plain
     `bash -c` gets neither), inside a tmux session of its own wherever tmux exists.
+    With ``detached`` there is no terminal, and this is run as it stands.
 
     The interactive shell is also what lets an rc take the process over before it
     reaches the ``-c`` command. The widespread "start every terminal inside tmux"
@@ -774,11 +777,12 @@ def agent_argv(prompt_file: str, done_path: str | None = None,
     """
     return terminal_argv(
         shell_command(prompt_file, done_path, pid_path, port, settings_file,
-                      opencode_session, checkout),
-        session=session)
+                      opencode_session, checkout, detached),
+        session=session, detached=detached)
 
 
-def terminal_argv(command: str, session: str | None = None) -> list[str]:
+def terminal_argv(command: str, session: str | None = None,
+                  detached: bool = False) -> list[str]:
     """One shell command, wrapped the way everything Diplomat opens a window on is
     wrapped: the user's interactive shell, inside a tmux session wherever tmux exists.
 
@@ -798,6 +802,11 @@ def terminal_argv(command: str, session: str | None = None) -> list[str]:
     ``tmux`` in its panes reaches the server ``$TMUX`` names, whatever ``TMUX_TMPDIR``
     says, so an agent's ``tmux kill-server`` ends its own session and not the
     operator's tmux. :mod:`tmuxwatch` reads these servers beside the default one.
+
+    ``detached`` opens the session with no client attached, for a spawn with no
+    window (:func:`detaches`); its panes are read, nudged and killed all the same. It
+    would not outlive an operator's ``destroy-unattached`` or ``exit-unattached``, which
+    end what no client is on, so both are off on its server, which is the run's alone.
     """
     shell = user_shell()
     if shutil.which("tmux") is None:
@@ -805,8 +814,12 @@ def terminal_argv(command: str, session: str | None = None) -> list[str]:
     name = session or tmuxwatch.SESSION_PREFIX + uuid.uuid4().hex[:8]
     # One string, because that is the single shell-command argument `new-session`
     # takes; tmux hands it to `sh -c`, which splits it back into the argv above.
-    return ["tmux", "-L", name, "new-session", "-s", name,
+    argv = ["tmux", "-L", name, "new-session", *(["-d"] if detached else []), "-s", name,
             f"{shlex.quote(shell)} -i -c {shlex.quote(command)}"]
+    if detached:
+        argv += [";", "set-option", "-t", f"={name}:", "destroy-unattached", "off",
+                 ";", "set-option", "-s", "exit-unattached", "off"]
+    return argv
 
 
 def open_terminal(command: str, preferred: SpawnTerminal | None) -> None:
@@ -845,13 +858,20 @@ def spawn_env() -> dict:
             if k not in ("TMUX", "TMUX_PANE", *SECRET_ENVS)}
 
 
+def detaches() -> bool:
+    """Whether a spawn asked to run headless (:func:`appconfig.agent_headless`) does:
+    its agent in a detached tmux session, with no terminal window. That agent is read
+    only through tmux, so without tmux it opens windowed."""
+    return appconfig.agent_headless() and shutil.which("tmux") is not None
+
+
 def spawn(prompt: str, preferred: SpawnTerminal | None, done_path: str | None = None,
           pid_path: str | None = None, prompt_file: str | None = None,
           port: int | None = None, settings_file: str | None = None,
           session: str | None = None, opencode_session: str | None = None,
           checkout: str | None = None) -> str:
-    """Stage the prompt, open a new terminal window, run the agent. Returns the
-    prompt file path. Fully detached from the applet.
+    """Stage the prompt, open a new terminal window (none where :func:`detaches`),
+    run the agent. Returns the prompt file path. Fully detached from the applet.
 
     ``done_path`` receives the agent's exit code on completion, ``pid_path`` receives
     its own pid the moment it starts, ``port`` is where an OpenCode 1.x run's server
@@ -864,15 +884,18 @@ def spawn(prompt: str, preferred: SpawnTerminal | None, done_path: str | None = 
     backstop can close its window without a tty — see :func:`terminal_argv`.
     ``checkout`` is where the agent works when that is not :func:`repo_path`."""
     check_token()
-    term = resolved(preferred)
+    detached = detaches()
+    term = None if detached else resolved(preferred)
     file = prompt_file or write_prompt(prompt)
-    argv = [term.exec_name, *term.prefix,
-            *agent_argv(file, done_path, pid_path, port, settings_file, session,
-                        opencode_session, checkout)]
+    argv = agent_argv(file, done_path, pid_path, port, settings_file, session,
+                      opencode_session, checkout, detached)
+    if term is not None:
+        argv = [term.exec_name, *term.prefix, *argv]
     try:
         popen_detached(argv, env=spawn_env())
     except OSError as exc:
         if prompt_file is None:
             discard_prompt(file)
-        raise SpawnError(f"failed to launch {term.title}: {exc}") from exc
+        launcher = term.title if term else "tmux"
+        raise SpawnError(f"failed to launch {launcher}: {exc}") from exc
     return file

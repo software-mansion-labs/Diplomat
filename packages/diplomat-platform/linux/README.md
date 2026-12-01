@@ -41,8 +41,9 @@ slot**, then the **queue** that has no bay yet.
 
 - **Running** is an automatic agent up on this machine, drawn in the bay it took,
   with the label its dispatch logged and how long it has been going. A spawn here is
-  a detached `Popen` in a terminal the applet does not own, so the row is a status
-  and nothing more — there is no window to click. The status itself is the one macOS
+  a detached `Popen` in a terminal the applet does not own, or in none when agents
+  run headless, so the row is a status and nothing more — there is no window to
+  click. The status itself is the one macOS
   draws, *awaiting input* included, read off the agent's own tmux pane.
 
   An agent found only by the `ps` scan — no in-flight record behind it, which is
@@ -214,9 +215,9 @@ relaunch. Manage it with `./install/install-watchdog.sh` /
 ## Settings
 
 A two-pane screen matching macOS. Most persist via `QSettings`
-(`~/.config/diplomat/…`); the exceptions are the repo roots, the agent runner and
-model, the automatic-task cap, the spending budget's four knobs and the run deadline
-beside the cap, which live in the shared `~/.diplomat/config.json` ([`appconfig.py`](../../diplomat-runtime/diplomat_runtime/appconfig.py)):
+(`~/.config/diplomat/…`); the exceptions are the repo roots, the agent runner, its
+model and whether it runs headless, the automatic-task cap, the spending budget's
+four knobs and the run deadline beside the cap, which live in the shared `~/.diplomat/config.json` ([`appconfig.py`](../../diplomat-runtime/diplomat_runtime/appconfig.py)):
 
 - **GitHub username** — overrides the `gh`-authenticated login for the "My …" tools
   (on a GitLab root "me" is `glab`'s user on that host, which the override does not change).
@@ -262,16 +263,19 @@ beside the cap, which live in the shared `~/.diplomat/config.json` ([`appconfig.
   shows, against the 7-day rate-limit window or both of the OpenRouter ceilings. Held work waits under [Agent tasks](#agent-tasks) and
   starts when a window refills or the balance is topped up; *execute now* overrides
   it, a wizard spawn that
-  opens a terminal on the spot is never gated, and nothing is held at all while the
+  starts on the spot is never gated, and nothing is held at all while the
   usage probe cannot read a window. In `~/.diplomat/config.json`, like the cap above.
 - **Pipeline** - the [Pipeline](../../../docs/pipeline.md) (default **off**): the master
-  switch, one per thing it may do, each GitHub root's fast-track limits, the Linear teams,
+  switch, one per thing it may do, each repo root's fast-track limits, the Linear teams,
   and the Linear login, an API key or a sign-in through the browser
   (`$DIPLOMAT_LINEAR_TOKEN` wins over it).
 - **Claude API errors** — the tmux watcher toggle, plus a count of nudges sent.
 - **Tools — colour & visibility** — retint or hide any tool card. (SKILL.md PRs
   and Installer/CLI PRs ship hidden.)
-- **Spawn terminal** — which terminal SPAWN AGENT opens.
+- **Spawn terminal** — which terminal SPAWN AGENT opens. Headless (AGENT RUNNER)
+  opens none: the agent runs in a detached tmux session (`tmux -L <it> attach`, its
+  server being a `diplomat-*` socket in tmux's socket directory), which ends with its
+  run if nothing is attached to it then; without tmux it opens windowed.
 - **Device allocator (MCP)** - install/uninstall the bundled allocator daemon +
   MCP server (drives the Node installer in `../../device-allocator/`), with status.
 - **Update** — bring this checkout up to the latest GitHub commit (merging when
