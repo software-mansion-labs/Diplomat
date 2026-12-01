@@ -71,9 +71,9 @@ REVIEW_REQ_ACTION = "review-req"
 PIPELINE_COUNTER = "pipeline"
 #: The Pipeline's attempt records, by ``PipelineEffect.key``.
 PIPELINE_ATTEMPTS = "pipelineAttempts"
-#: The only review a PR gets before the pipeline may merge it. Twin of
-#: ``Store.pipelineReviewDepth``.
-PIPELINE_REVIEW_DEPTH = "max"
+#: The depth of a root's fix and review runs until its Depth slider moves. Twin of
+#: ``Store.pipelineDefaultDepth``.
+PIPELINE_DEFAULT_DEPTH = "deep"
 GITHUB_LOGIN_UNKNOWN = "GitHub login unknown — is `gh` installed and authenticated?"
 
 
@@ -1480,6 +1480,27 @@ class Store(QObject):
             self._pipeline_cut()
         self._settings.setValue("pipelineLimits", json.dumps({**old, key: new}, sort_keys=True))
         self._write_pipeline_control()
+
+    @property
+    def pipeline_depths(self) -> dict[str, str]:
+        """Each GitHub root's fix and review run depth by its ``owner/repo`` lowercased; text
+        that is no JSON object reads as none, an entry that is no depth id as missing. Twin
+        of ``Store.pipelineDepths(_:)``."""
+        try:
+            obj = json.loads(str(self._settings.value("pipelineDepths", "", str) or ""))
+        except ValueError:
+            return {}
+        ids = review.depth_ids()
+        return ({slug.lower(): d for slug, d in obj.items() if d in ids}
+                if isinstance(obj, dict) else {})
+
+    def pipeline_depth(self, slug: str) -> str:
+        return self.pipeline_depths.get(slug.lower(), PIPELINE_DEFAULT_DEPTH)
+
+    def set_pipeline_depth(self, slug: str, depth: str) -> None:
+        """No sync reads it: only the asks made after it do."""
+        self._settings.setValue("pipelineDepths", json.dumps(
+            {**self.pipeline_depths, slug.lower(): depth}, sort_keys=True))
 
     def _pipeline_cut(self, *, master: bool = False) -> None:
         with self._pipeline_lock:
@@ -5768,22 +5789,23 @@ class Store(QObject):
         me = self.me
         url = str(effect.get("url") or "")
         kind = effect.get("kind")
+        depth = self.pipeline_depth(root.key)
         if kind == "review":
             number = int(effect["number"])
             config = review.ReviewConfig(
-                depth=PIPELINE_REVIEW_DEPTH, target=PRTarget.SPECIFIC, specific_pr=str(number),
+                depth=depth, target=PRTarget.SPECIFIC, specific_pr=str(number),
                 me=me, specific_author=review.SpecificAuthor.MINE, home=root,
                 fast_track=True).prompt_payload()
         elif kind == "fixIssue":
             number = int(effect["number"])
-            config = issues.IssueConfig(target=issues.Target.SPECIFIC,
+            config = issues.IssueConfig(depth=depth, target=issues.Target.SPECIFIC,
                                         specific_issue=str(number), me=me, home=root,
                                         pipeline=True).prompt_payload()
         elif kind == "fixLinear":
             identifier = str(effect["identifier"])
             number = 0
-            config = issues.IssueConfig(target=issues.Target.SPECIFIC, me=me, home=root,
-                                        pipeline=True,
+            config = issues.IssueConfig(depth=depth, target=issues.Target.SPECIFIC, me=me,
+                                        home=root, pipeline=True,
                                         linear={"identifier": identifier, "url": url,
                                                 "text": str(effect.get("text") or "")}
                                         ).prompt_payload()

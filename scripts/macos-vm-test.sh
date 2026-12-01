@@ -98,7 +98,9 @@ AGENT='$HOME/Library/LaunchAgents/com.ignacy.diplomat.plist'
 WATCHDOG='$HOME/Library/LaunchAgents/com.ignacy.diplomat.watchdog.plist'
 
 echo "== guest: install the bundle"
-g "pkill -x Diplomat; launchctl bootout gui/\$(id -u)/com.ignacy.diplomat 2>/dev/null; \
+# Diplomat's first AppleEvent to a running Terminal raises an automation prompt that
+# takes focus: quit the Terminal the image opens at login.
+g "pkill -x Diplomat; pkill -x Terminal; launchctl bootout gui/\$(id -u)/com.ignacy.diplomat 2>/dev/null; \
    launchctl bootout gui/\$(id -u)/com.ignacy.diplomat.watchdog 2>/dev/null; \
    rm -rf ~/chk ~/.diplomat/operator-quit $AGENT $WATCHDOG \"$LAUNCHER\" && \
    mkdir -p ~/chk/packages/diplomat-platform/macos && touch ~/chk/.git && \
@@ -115,6 +117,9 @@ no_window() { [ -z "$(windows)" ]; }
 front_is() { [ "$(front)" = "$1" ]; }
 finder_front() { g "open -a Finder" && within 5 front_is Finder; }
 settings_shown() { shot "$1" && "$CACHE/ocr" "$OUT/$1.png" "AGENT RUNNER" >/dev/null; }
+# No automation prompt ("… wants access to control …") on screenshot $1: ocr read it
+# and found none, rather than failing to read it.
+no_prompt() { local rc=0; "$CACHE/ocr" "$OUT/$1.png" "wants access" >/dev/null || rc=$?; [ "$rc" = 1 ]; }
 running() { [ -n "$(pid)" ]; }
 gone() { [ -z "$(pid)" ]; }
 same_pid() { [ "$(pid)" = "$1" ]; }
@@ -141,6 +146,7 @@ check "the launch marks that older login agent unattended" \
 check "Diplomat is frontmost" within 5 front_is Diplomat
 check "it is a regular app, with a Dock icon" [ "$(app_type)" = "Foreground" ]
 shot 1-attended
+check "no automation prompt is on screen" no_prompt 1-attended
 check "the main panel shows, not Settings" "$CACHE/ocr" "$OUT/1-attended.png" "AGENT TASKS"
 FIRST="$(pid)"
 check "the launch makes the launcher, a link to /usr/bin/env" \

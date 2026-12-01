@@ -1025,9 +1025,17 @@ final class Store: ObservableObject {
         didSet {
             guard pipelineLimits != oldValue else { return }
             if Store.pipelineLimitLowered(from: oldValue, to: pipelineLimits) { pipelineCut() }
-            persist(Store.pipelineLimitsJSON(pipelineLimits), forKey: Keys.pipelineLimits)
+            persist(Store.pipelineByRootJSON(pipelineLimits), forKey: Keys.pipelineLimits)
             writePipelineControl()
             pipelineSwitched(on: true)
+        }
+    }
+    /// Each GitHub root's fix and review run depth by its `LocalRepo.key`. Read as each ask
+    /// is made, never by a sync.
+    @Published var pipelineDepths: [String: String] {
+        didSet {
+            guard pipelineDepths != oldValue else { return }
+            persist(Store.pipelineByRootJSON(pipelineDepths), forKey: Keys.pipelineDepths)
         }
     }
     /// As typed: `ENG=owner/repo, OPS=owner/other` (`Store.pipelineTeams`).
@@ -1235,6 +1243,7 @@ final class Store: ObservableObject {
         static let pipelineMerge = "pipelineMerge"
         static let pipelineFracture = "pipelineFracture"
         static let pipelineLimits = "pipelineLimits"
+        static let pipelineDepths = "pipelineDepths"
         static let pipelineLinearTeams = "pipelineLinearTeams"
         static let pipelineMineOnly = "pipelineMineOnly"
         static let pipelineAttempts = "pipelineAttempts"
@@ -1468,6 +1477,7 @@ final class Store: ObservableObject {
         pipelineMerge = defaults.bool(forKey: Keys.pipelineMerge)
         pipelineFracture = defaults.bool(forKey: Keys.pipelineFracture)
         pipelineLimits = Store.pipelineLimits(defaults.string(forKey: Keys.pipelineLimits))
+        pipelineDepths = Store.pipelineDepths(defaults.string(forKey: Keys.pipelineDepths))
         pipelineLinearTeamsRaw = defaults.string(forKey: Keys.pipelineLinearTeams) ?? ""
         pipelineMineOnly = defaults.object(forKey: Keys.pipelineMineOnly) as? Bool ?? true
         queuedTaskOrder = (defaults.stringArray(forKey: Keys.queuedTaskOrder) ?? [])
