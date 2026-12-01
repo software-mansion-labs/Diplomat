@@ -770,11 +770,15 @@ final class PipelineSync {
 
     /// False, with a notice when the tracker refused, when `name` was not added.
     @discardableResult
-    func add(_ i: Int, _ name: String, _ step: Step) -> Bool {
+    func add(_ i: Int, _ name: String, _ step: Step) -> Bool { putOn(i, name, step) == true }
+
+    /// `add`, nil when `may` kept it from being asked.
+    func putOn(_ i: Int, _ name: String, _ step: Step) -> Bool? {
         let e = entries[i]
         guard e.item.writable else { return false }
         if has(e, name) { return true }
-        guard may(step), banHold(e) == nil else { return false }
+        guard may(step) else { return nil }
+        guard banHold(e) == nil else { return false }
         switch e.item.source {
         case .github:
             guard let root = e.root, let n = e.number, ensureLabel(root, name) else { return false }
@@ -1569,19 +1573,22 @@ final class PipelineSync {
     /// version left pending, its `first` set whatever the switch, is recorded.
     func trackFirst(_ i: Int, _ rating: PipelineRating) {
         let e = entries[i]
-        guard e.item.kind == .pr, settings.fastTrack, rating.fits(limit(e)), cache[e.id]?.first == true,
-              fixesCandidate(e) else { return }
+        // Fast track's switch, not `may`: a hold is due with the pipeline switched off too.
+        guard e.item.kind == .pr, settings.fastTrack, control().fastTrack, rating.fits(limit(e)),
+              cache[e.id]?.first == true, fixesCandidate(e) else { return }
         if let why = cache[e.id]?.head == nil ? "its first rating was left pending by an older version"
             : closesHold(e).map({ "at its first rating it " + $0.message }) {
             let hold = "off the fast track until taken over: " + why
             log(e.id, .held, hold)
             state.keptOff[e.id] = hold
             persist()
-        } else if add(i, model.labels.fastTrack, .fastTrack) {
-            log(e.id, .fastTrack, "+\(model.labels.fastTrack): rated \(describe(rating))")
-        } else if !state.untracked.contains(e.id) {
-            state.untracked.append(e.id)
-            persist()
+        } else if let added = putOn(i, model.labels.fastTrack, .fastTrack) {
+            if added {
+                log(e.id, .fastTrack, "+\(model.labels.fastTrack): rated \(describe(rating))")
+            } else if !state.untracked.contains(e.id) {
+                state.untracked.append(e.id)
+                persist()
+            }
         }
     }
 
