@@ -37,6 +37,9 @@ enum TelemetryLog {
     /// a disk that never recovers must not take the applet's memory with it.
     private static var unwritten: [Data] = []
     static var maxUnwritten = 10_000
+    /// Calls to `append`, the only writer of `unwritten`. Its count would not do as a
+    /// cache key: at the cap it holds still while the events change.
+    private static var appends = 0
     /// Whether the last write stopped mid-line, which the next one must close before it
     /// starts its own, or both lines are lost to the reader.
     private static var torn = false
@@ -53,6 +56,7 @@ enum TelemetryLog {
                                                      options: [.sortedKeys]) else { return }
         appendLock.lock()
         defer { appendLock.unlock() }
+        appends += 1
         unwritten.append(data + Data("\n".utf8))
         unwritten.removeFirst(max(0, unwritten.count - maxUnwritten))
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -192,12 +196,19 @@ enum TelemetryLog {
     /// megabyte — while any append changes both parts of the key, so a stale fold
     /// is impossible.
     private static var foldCache: (key: String, ledger: Telemetry.Ledger)?
+    /// `withUnwritten`'s last fold, keyed as `foldCache` is plus `appends`, so a poll
+    /// on a full disk re-parses nothing an append did not change.
+    private static var heldFoldCache: (key: String, ledger: Telemetry.Ledger)?
 
-    static func load() -> Telemetry.Ledger {
+    private static var fileKey: String {
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         let size = (attrs?[.size] as? Int) ?? 0
-        let key = "\(mtime)/\(size)"
+        return "\(mtime)/\(size)"
+    }
+
+    static func load() -> Telemetry.Ledger {
+        let key = fileKey
         if let cached = foldCache, cached.key == key { return cached.ledger }
         let ledger = Telemetry.fold(lines: readLines())
         foldCache = (key, ledger)
@@ -217,9 +228,13 @@ enum TelemetryLog {
     /// poll on a full disk would queue the same event once more.
     private static func withUnwritten() -> Telemetry.Ledger {
         appendLock.lock()
-        let held = unwritten.map { String(decoding: $0, as: UTF8.self) }
+        let (held, key) = (unwritten, "\(fileKey)/\(appends)")
         appendLock.unlock()
-        return held.isEmpty ? load() : Telemetry.fold(lines: readLines() + held)
+        if held.isEmpty { return load() }
+        if let cached = heldFoldCache, cached.key == key { return cached.ledger }
+        let ledger = Telemetry.fold(lines: readLines() + held.map { String(decoding: $0, as: UTF8.self) })
+        heldFoldCache = (key, ledger)
+        return ledger
     }
 
     /// Reconcile one poll's owed set against the ledger: record work newly seen as
