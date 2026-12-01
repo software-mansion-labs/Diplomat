@@ -204,8 +204,7 @@ enum QueueTest {
         // 6. Only work a monitor will offer again may be queued. The queue is a view
         //    of what the monitors owe, never a record of its own: a job no monitor
         //    owns would sit there unpauseable, unrecorded, and never re-offered — so
-        //    it is refused at the door. Nothing builds one today; this is what keeps
-        //    that true when something does.
+        //    it is refused at the door.
         _ = await offer(Store.AgentJob(kind: "review", auditAction: "sweep",
                                        label: "Sweep · #9", prompt: "",
                                        prURL: "https://github.com/software-mansion/argent/pull/9",

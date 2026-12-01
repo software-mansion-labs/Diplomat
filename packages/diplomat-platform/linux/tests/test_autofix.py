@@ -1115,9 +1115,8 @@ def test_banned_author_blocks_both_interfaces(store, monkeypatch):
 
 
 def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, monkeypatch):
-    """It could be banning anyone, so an author's job waits as a deferral does, a find
-    queued again, and no one is said to be banned. A job with no author is nobody's
-    text, and runs."""
+    """It could be banning anyone, so an author's job is refused, a find queued again,
+    and no one is said to be banned. A job with no author is nobody's text, and runs."""
     from diplomat_app import bans, widgets
     from diplomat_runtime import activity
 
@@ -1141,17 +1140,29 @@ def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, mon
 def test_a_wizard_click_an_unreadable_ban_list_refuses_reaches_the_staging_and_is_dropped(
         store, monkeypatch):
     """As ``_stage_queued`` and ``stageQueued`` say: the click owns no monitor."""
-    from diplomat_app import bans
+    from PySide6.QtWidgets import QApplication
 
+    from diplomat_app import bans
+    from diplomat_app.wizardview import WizardView
+    from diplomat_runtime.prtarget import PRTarget
+    from diplomat_runtime.review import SpecificAuthor
+
+    QApplication.instance() or QApplication([])
     reached = []
     stage = store._stage_queued
     monkeypatch.setattr(store, "_stage_queued",
                         lambda job, attempt: (reached.append(job), stage(job, attempt)))
     bans.banned_path().parent.mkdir(parents=True)
     bans.banned_path().write_text("{")
-    click = _job(author="alice")
-    assert store.dispatch_agent(click, autofix.SOURCE_PANEL) == bans.VERDICT_UNREADABLE
-    assert (reached, store._staged_queue) == ([click], [])
+    w = WizardView(store)
+    w.target.setCurrentIndex(w.target.findData(PRTarget.SPECIFIC))
+    w.specific_pr.setText("455")
+    w._specific_author, w._specific_author_login = SpecificAuthor.THEIRS, "octocat"
+    w._spawn()
+    assert w.status.text() == "The prompt-injection ban list could not be read."
+    assert [(j.item, j.author_login, j.counter) for j in reached] == [
+        (item(455), "octocat", None)]
+    assert store._staged_queue == []
     swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
              / "Store.swift").read_text(encoding="utf-8")
     for source, guard in ((inspect.getsource(type(store)._stage_queued), "if job.item"),

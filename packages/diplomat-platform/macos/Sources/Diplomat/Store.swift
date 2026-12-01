@@ -4669,8 +4669,8 @@ final class Store: ObservableObject {
         case spawned(terminal: String)
         case inFlight
         case banned
-        /// The ban list could not be read, so the job waits as a deferral does: a find is
-        /// queued again and an ask stays.
+        /// The ban list could not be read: a find is queued again and an ask kept, as
+        /// deferrals are; a wizard click is neither.
         case banListUnreadable
         case notAllowed
         case atCapacity
