@@ -5377,7 +5377,7 @@ class Store(QObject):
 
     def pipeline_settings_payload(self) -> dict:
         """The ``PipelineSettings`` JSON a sync is handed: the roots the pipeline is on for,
-        and the Linear teams but those mapped to a root it is off for."""
+        and, as ``offRoots``, those it is off for."""
         teams, _ = pipeline.parse_linear_teams(self.pipeline_linear_teams_raw)
         with self._pipeline_lock:
             force = {kind: sorted(ids) for kind, ids in self._pipeline_force.items()}
@@ -5390,7 +5390,8 @@ class Store(QObject):
                        "limit": pipeline.limit(limits.get(r.key)),
                        **({"host": r.host} if r.is_gitlab else {})}
                       for r in roots if r.key not in off],
-            "linearTeams": [t for t in teams if t["repo"].lower() not in off],
+            "linearTeams": teams,
+            "offRoots": sorted(off),
             "rate": self.pipeline_rate,
             "mirrorGitHub": self.pipeline_mirror_github,
             "mirrorLinear": self.pipeline_mirror_linear,

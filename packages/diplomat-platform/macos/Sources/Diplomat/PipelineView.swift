@@ -217,7 +217,7 @@ struct PipelineView: View {
         let last = result.map { "last sync \(PipelineTint.syncTime($0.at))" } ?? "not synced yet"
         guard store.pipelineEnabled else { return "Off: switch the pipeline on in Settings · \(last)" }
         let roots = store.roots.filter(store.pipelineOn).count
-        let teams = store.pipelineTeamsHanded.map(\.key)
+        let teams = store.pipelineTeamsRead.map(\.key)
         var read = "Open issues and PRs of \(roots) repo root\(roots == 1 ? "" : "s")"
         if !teams.isEmpty { read += " and Linear \(teams.joined(separator: ", "))" }
         let off = [(store.pipelineRate, "rating"), (store.pipelineFix, "fixes"),

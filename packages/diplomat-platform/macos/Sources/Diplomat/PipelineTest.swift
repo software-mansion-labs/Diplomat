@@ -193,9 +193,9 @@ enum PipelineTest {
         store.pipelineRoots = ["o/r", "gitlab.com/g/third"]
         store.pipelineLinearTeamsRaw = "ENG=o/r, OPS=O/Web, LAB=x/none"
         let handedRoots = store.pipelineSettings
-        check("a sync is handed the roots on alone, and every Linear team but one mapped to a root off",
+        check("a sync is handed the roots on alone, every Linear team, and the roots off",
               handedRoots.roots.map(\.slug) == ["o/r", "gitlab.com/g/third"]
-                  && handedRoots.linearTeams.map(\.key) == ["ENG", "LAB"])
+                  && handedRoots.linearTeams.map(\.key) == ["ENG", "OPS", "LAB"] && handedRoots.offRoots == ["o/web"])
         check("…which the status line counts and lists",
               PipelineView.statusText(nil, store: store).hasPrefix("Open issues and PRs of 2 repo roots and Linear ENG, LAB · "))
         store.pinRoots(rootsKept)

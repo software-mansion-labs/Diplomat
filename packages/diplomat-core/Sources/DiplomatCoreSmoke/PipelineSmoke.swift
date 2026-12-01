@@ -2866,6 +2866,11 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
         return "\(identifier) \(repo)"
     }
     check(Set(fixedIn) == ["ENG-1 acme/app", "OPS-1 acme/lib"], "fixed in: \(fixedIn)")
+    var libOff = teamSettings
+    (libOff.roots, libOff.offRoots) = ([root], ["acme/lib"])
+    let mOff = sync(teams, libOff, dir("teams-lib-off"), t0)
+    check(mOff.result.items.compactMap { $0.source == .linear ? $0.label : nil }.sorted() == ["ENG-1"]
+          && mOff.result.notices == m1.result.notices, "acme/lib off: \(mOff.result.items.map(\.label)) \(mOff.result.notices)")
     teams.tickets[0].title = "Wrong colour in the header"
     let m2 = sync(teams, teamSettings, dir("teams"), later(5))
     check(item(m2.result, linearURL("ENG-1"))?.title == "Wrong colour in the header" && m2.events.isEmpty,
@@ -3766,6 +3771,21 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
     check(!merged(nk) && stageOf(nk.result, prURL(13))
           == "cleared/fast (would close the Linear issues linking it, the Linear issues linking #27, which Diplomat did not read or may not write to)",
           "Linear not read: \(stageOf(nk.result, prURL(13)))")
+    // A team mapped to a root switched off is not read, yet still holds a merge so.
+    let offLib = PipelineSettings(roots: [root], linearTeams: [.init(key: "ENG", repo: "acme/lib")], offRoots: ["acme/lib"],
+                                  fastTrack: true, merge: true)
+    try seedRerate(dir("linear-no-login-off"), 13, sha("c3"), at: later(-60))
+    let nkOff = sync(only([13, 27]), offLib, dir("linear-no-login-off"), t0, key: nil)
+    check(!merged(nkOff) && stageOf(nkOff.result, prURL(13)) == stageOf(nk.result, prURL(13)),
+          "Linear not read, its team's root off: \(stageOf(nkOff.result, prURL(13)))")
+    let (offTrackers, offLinked) = try cleared("linear-linked-off", settings: offLib) { t in
+        t.tickets = [ticket("ENG-2")]
+        t.tickets[0].moreAttachments = [prURL(13)]
+    }
+    check(!merged(offLinked) && stageOf(offLinked.result, prURL(13)) == "cleared/fast (\(notAFix))"
+          && offLinked.result.notices.isEmpty && !offTrackers.linearOps.contains("Issues"),
+          "linked to an issue of a team whose root is off: \(stageOf(offLinked.result, prURL(13))) "
+          + "\(offLinked.result.notices) \(offTrackers.linearOps)")
     let (_, unwritable) = try cleared("linear-unwritable", settings: withLinear) { t in
         t.prs[0].body = "Fixes #27. Fixes ENG-2."
         t.tickets = [ticket("ENG-2", assignee: ("U_ALICE", "Alice"))]

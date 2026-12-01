@@ -177,7 +177,7 @@ def test_a_sync_is_handed_every_root_the_teams_and_the_switches(pipe, monkeypatc
         "roots": [{"owner": "o", "repo": "r", "path": "/src/r", "me": "alice",
                    "limit": {"risk": "low", "complexity": "low"}}, lab],
         "linearTeams": [{"key": "ENG", "repo": "o/r"}, {"key": "OPS", "repo": "o/other"}],
-        "rate": False, "mirrorGitHub": False, "mirrorLinear": True, "mirrorGitLab": True,
+        "offRoots": [], "rate": False, "mirrorGitHub": False, "mirrorLinear": True, "mirrorGitLab": True,
         "mirrorScope": "all", "fix": True, "fastTrack": True, "merge": False, "fracture": False,
         "force": {"rate": [ISSUE, PR], "fracture": [ISSUE], "takeover": [ISSUE, PR],
                   "revoke": [LINEAR]}, "queued": [],
@@ -393,17 +393,17 @@ def test_only_a_current_root_switched_off_cuts_off_the_running_sync(pipe, monkey
     assert (pipe.pipeline_roots, pipe._pipeline_epoch) == ({"o/r", LAB.key}, epoch + 1)
 
 
-def test_a_sync_is_handed_only_the_roots_the_pipeline_is_on_for_and_their_teams(pipe,
-                                                                               monkeypatch):
-    """A team mapped to no root stays."""
+def test_a_sync_is_handed_only_the_roots_the_pipeline_is_on_for(pipe, monkeypatch):
+    """Every Linear team too, and the roots it is off for."""
     monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, WEB, LAB])
     pipe.pipeline_linear_teams_raw = "ENG=O/R, WEB=o/web, OPS=o/other"
     pipe.set_pipeline_root("o/r", False)
     settings = pipe.pipeline_settings_payload()
     assert [(r["owner"], r["repo"], r.get("host")) for r in settings["roots"]] == [
         ("o", "web", None), ("group/sub", "r", LAB.host)]
-    assert settings["linearTeams"] == [{"key": "WEB", "repo": "o/web"},
-                                       {"key": "OPS", "repo": "o/other"}]
+    assert (settings["linearTeams"], settings["offRoots"]) == (
+        [{"key": "ENG", "repo": "O/R"}, {"key": "WEB", "repo": "o/web"},
+         {"key": "OPS", "repo": "o/other"}], ["o/r"])
     assert _control()["roots"] == ["gitlab.example.com/group/sub/r", "o/web"]
 
 

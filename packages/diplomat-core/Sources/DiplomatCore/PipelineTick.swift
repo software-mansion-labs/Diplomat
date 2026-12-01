@@ -351,12 +351,17 @@ final class PipelineSync {
 
     func control() -> PipelineControl { PipelineControl.read(in: dir) ?? PipelineControl(settings: settings) }
 
+    /// The Linear teams this sync reads: all but those mapped to a root switched off.
+    var readTeams: [PipelineSettings.LinearTeam] {
+        settings.linearTeams.filter { !settings.offRoots.contains($0.repo.lowercased()) }
+    }
+
     /// Whether `id` is an item of a root or Linear team this sync reads.
     func sourced(_ id: String) -> Bool {
         if PipelineRead.root(of: id, in: roots) != nil { return true }
         guard let at = id.range(of: "/issue/") else { return false }
         let key = id[at.upperBound...].prefix { $0 != "-" }.uppercased()
-        return settings.linearTeams.contains { $0.key.uppercased() == key }
+        return readTeams.contains { $0.key.uppercased() == key }
     }
 
     /// Whether `e`'s rating goes on it as labels: Diplomat may write to it, and its tracker's
@@ -630,7 +635,7 @@ final class PipelineSync {
     func readLinear() {
         let teams = settings.linearTeams
         guard !teams.isEmpty else { return }
-        for team in teams where !settings.roots.contains(where: { $0.slug.lowercased() == team.repo.lowercased() }) {
+        for team in readTeams where !settings.roots.contains(where: { $0.slug.lowercased() == team.repo.lowercased() }) {
             notice("Linear team \(team.key) maps to \(team.repo), which is not a GitHub root, "
                    + "so its issues are neither rated nor fixed")
         }
@@ -677,11 +682,12 @@ final class PipelineSync {
                             cache: LinearLogin.cache(in: dir))
         }
         linear = api
+        guard !readTeams.isEmpty else { return }
         var after: String?
         var read = 0
         do {
             repeat {
-                let data = try api.call("Issues", ["teams": teams.map(\.key), "after": after ?? NSNull()])
+                let data = try api.call("Issues", ["teams": readTeams.map(\.key), "after": after ?? NSNull()])
                 linearViewer = (data["viewer"] as? [String: Any])?["id"] as? String ?? ""
                 let page = PipelineRead.linear(data, viewer: linearViewer, teams: teams, roots: roots)
                 entries += page.entries
@@ -700,7 +706,7 @@ final class PipelineSync {
     }
 
     func readQueued(_ api: LinearAPI) {
-        let tracked = Set(settings.linearTeams.map { $0.key.uppercased() })
+        let tracked = Set(readTeams.map { $0.key.uppercased() })
         let wanted = unlisted().compactMap { id -> (key: String, number: Int)? in
             guard let at = id.range(of: "/issue/") else { return nil }
             let parts = id[at.upperBound...].split(separator: "-")

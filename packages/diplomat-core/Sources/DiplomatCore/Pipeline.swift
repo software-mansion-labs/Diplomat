@@ -448,6 +448,9 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
 
     public var roots: [Root]
     public var linearTeams: [LinearTeam]
+    /// The `slug`s, lowercased, of the roots switched off: a Linear team mapped to one is not
+    /// read, yet a merge still checks its issues.
+    public var offRoots: [String]
     /// Rate items unasked, and finish the ratings a sync could not. It stops nothing else: a
     /// forced rating, and each other switch's steps, go on with it off.
     public var rate: Bool
@@ -470,13 +473,14 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
     /// sync reads even past a cap or once closed, so `read` can take each back.
     public var queued: [String]
 
-    public init(roots: [Root], linearTeams: [LinearTeam] = [], rate: Bool = false,
+    public init(roots: [Root], linearTeams: [LinearTeam] = [], offRoots: [String] = [], rate: Bool = false,
                 mirrorGitHub: Bool = false, mirrorLinear: Bool = false, mirrorGitLab: Bool = false,
                 mirrorScope: PipelineMirrorScope = .prs,
                 fix: Bool = false, fastTrack: Bool = false, merge: Bool = false, fracture: Bool = false,
                 force: Force? = nil, queued: [String] = []) {
         self.roots = roots
         self.linearTeams = linearTeams
+        self.offRoots = offRoots
         self.rate = rate
         self.mirrorGitHub = mirrorGitHub
         self.mirrorLinear = mirrorLinear
@@ -491,8 +495,8 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case roots, linearTeams, rate, mirrorGitHub, mirrorLinear, mirrorGitLab, mirrorScope, fix, fastTrack,
-             merge, fracture, force, queued
+        case roots, linearTeams, offRoots, rate, mirrorGitHub, mirrorLinear, mirrorGitLab, mirrorScope, fix,
+             fastTrack, merge, fracture, force, queued
     }
 
     /// A missing field reads as empty, a missing switch as off, and a missing scope as `prs`.
@@ -501,6 +505,7 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
         func on(_ key: CodingKeys) throws -> Bool { try c.decodeIfPresent(Bool.self, forKey: key) ?? false }
         self.init(roots: try c.decodeIfPresent([Root].self, forKey: .roots) ?? [],
                   linearTeams: try c.decodeIfPresent([LinearTeam].self, forKey: .linearTeams) ?? [],
+                  offRoots: try c.decodeIfPresent([String].self, forKey: .offRoots) ?? [],
                   rate: try on(.rate), mirrorGitHub: try on(.mirrorGitHub), mirrorLinear: try on(.mirrorLinear),
                   mirrorGitLab: try on(.mirrorGitLab),
                   mirrorScope: try c.decodeIfPresent(PipelineMirrorScope.self, forKey: .mirrorScope) ?? .prs,

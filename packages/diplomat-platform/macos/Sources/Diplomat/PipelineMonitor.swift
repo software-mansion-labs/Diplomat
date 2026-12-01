@@ -45,7 +45,7 @@ extension Store {
                 PipelineSettings.Root(owner: $0.owner, repo: $0.repo, path: $0.path, me: knownMe(for: $0),
                                       limit: pipelineLimit($0), host: $0.isGitLab ? $0.host : nil)
             },
-            linearTeams: pipelineTeamsHanded,
+            linearTeams: Store.pipelineTeams(pipelineLinearTeamsRaw), offRoots: pipelineRootsOff.sorted(),
             rate: pipelineRate, mirrorGitHub: pipelineMirrorGitHub, mirrorLinear: pipelineMirrorLinear,
             mirrorGitLab: pipelineMirrorGitLab,
             mirrorScope: pipelineMirrorScope, fix: pipelineFix, fastTrack: pipelineFastTrack,
@@ -107,8 +107,8 @@ extension Store {
     /// The keys of the current roots the pipeline is switched off for.
     var pipelineRootsOff: Set<String> { Set(roots.filter { !pipelineOn($0) }.map(\.key)) }
 
-    /// Every Linear team but those mapped to a root switched off: one mapped to no root stays.
-    var pipelineTeamsHanded: [PipelineSettings.LinearTeam] {
+    /// Every Linear team a sync reads: all but those mapped to a root switched off.
+    var pipelineTeamsRead: [PipelineSettings.LinearTeam] {
         let off = pipelineRootsOff
         return Store.pipelineTeams(pipelineLinearTeamsRaw).filter { !off.contains($0.repo.lowercased()) }
     }
