@@ -78,7 +78,8 @@ export function launcherScript(command, launcher) {
     '#!/bin/sh',
     `export PATH="\${PATH:+$PATH:}"${shq(process.env.PATH || '')}`,
     // Only the environment's $SHELL: a bash /bin/sh fills an unset one in from passwd.
-    // Inside tmux it is $1, as tmux sets its panes' $SHELL to its default-shell.
+    // In the session opened below it is $1, as tmux sets its panes' $SHELL to its
+    // default-shell.
     'SHELL=${1:-$(printenv SHELL)}; export SHELL="${SHELL:-/bin/bash}"',
     ...(tmux ? [`[ -z "$TMUX" ] && exec ${shq(tmux)} -L ${shq(session)} new-session -s ${shq(session)} /bin/sh ${shq(launcher)} "$SHELL" \\; set-option destroy-unattached on`] : []),
     `"$SHELL" -i -c ${shq(command)}`,

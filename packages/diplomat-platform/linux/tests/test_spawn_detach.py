@@ -206,7 +206,7 @@ def test_a_named_session_is_the_runs_handle_on_its_own_window(
     argv = review.agent_argv("/tmp/p.txt", "/tmp/done", session="diplomat-17-abc")
 
     assert argv[:6] == ["tmux", "-L", "diplomat-17-abc", "new-session", "-s", "diplomat-17-abc"]
-    # The command is still ONE argument after the name, or `sh -c` gets a fragment.
+    # The command is still ONE argument after the name, for the default-shell's `-c`.
     assert len(argv) == 7
     assert shlex.split(argv[6]) == [
         "/usr/bin/zsh", "-i", "-c", review.shell_command("/tmp/p.txt", "/tmp/done")

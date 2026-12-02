@@ -186,9 +186,9 @@ const order = spawnSync('/bin/sh', [staged(`${DAEMON_BIN}:/usr/bin:/bin`)],
   { input: '\n', encoding: 'utf8', env: { HOME: BASE, PATH: `${RC_BIN}:/usr/bin:/bin` } });
 assert.match(order.stdout, /claude-ran x/, 'the daemon\'s PATH shadowed the window\'s');
 const TMUX_SHELL = path.join(BASE, 'tmux-shell');
-script(path.join(BASE, 'env-tmux'), `printf '%s\\n' "$8" > '${TMUX_SHELL}'`);
+script(path.join(BASE, 'env-tmux'), `printf '%s\\n' "$(printenv SHELL)" "$8" > '${TMUX_SHELL}'`);
 spawnSync('/bin/sh', [staged('/usr/bin:/bin', path.join(BASE, 'env-tmux'))], { env: { HOME: BASE, PATH: '/usr/bin:/bin' } });
-assert.equal(fs.readFileSync(TMUX_SHELL, 'utf8'), '/bin/bash\n', 'the run inside tmux was not handed the fallback $SHELL');
+assert.equal(fs.readFileSync(TMUX_SHELL, 'utf8'), '/bin/bash\n/bin/bash\n', 'the fallback $SHELL was not exported and handed to the run inside tmux');
 console.log('ok   no $SHELL: bash, window PATH, then the daemon\'s');
 
 // tmux: Linux takes it from PATH, as review.terminal_argv does; macOS keeps
