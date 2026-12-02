@@ -867,7 +867,8 @@ enum Dump {
                 print("  #\(s.number)  \(s.mergeable)  "
                     + "decision=\(s.reviewDecision.isEmpty ? "-" : s.reviewDecision)  "
                     + "unresolved=\(s.threadsUnresolved) iOwe=\(s.threadsIOwe)  \(s.isDraft ? "draft" : "ready")  "
-                    + "ci=\(s.ciState.isEmpty ? "-" : s.ciState) regressions=\(s.ciRegressions)")
+                    + "ci=\(s.ciState.isEmpty ? "-" : s.ciState) base=\(s.baseRef.isEmpty ? "-" : s.baseRef) "
+                    + "failing=\(s.ciFailing) regressions=\(s.ciRegressions)")
             }
             let closed = try await AutofixMonitor.fetchClosedPRs(root: root)
             print("\nrecently closed/merged PRs: \(closed.count)")
@@ -916,7 +917,13 @@ enum Dump {
             let failing = snaps.filter { !$0.ciRegressions.isEmpty }
             print("\nmy PRs failing checks their base passes (reconcile → dispatch): \(failing.count)")
             for s in failing {
-                print("  #\(s.number)  ci=\(s.ciState)  head=\(s.headSha.prefix(10))  → \(s.ciRegressions)")
+                print("  #\(s.number)  ci=\(s.ciState)  head=\(s.headSha.prefix(10))  base=\(s.baseRef)  "
+                    + "→ \(s.ciRegressions)")
+            }
+            let shared = snaps.filter { !$0.ciFailing.isEmpty && $0.ciRegressions.isEmpty }
+            print("my PRs failing only checks their base fails too (no dispatch): \(shared.count)")
+            for s in shared {
+                print("  #\(s.number)  ci=\(s.ciState)  base=\(s.baseRef)  → \(s.ciFailing)")
             }
             if let s = failing.first {
                 print("\n----- FIX CI prompt it would spawn (#\(s.number)) -----")

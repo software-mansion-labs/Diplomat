@@ -2944,10 +2944,10 @@ final class Store: ObservableObject {
     /// run, which polls nothing; the queue self-test turns it on over a stand-in `gh`.
     var pollsEarly = !Headless.active
 
-    /// The least time from one poll's start to a poll brought forward. A poll is 20
-    /// GraphQL points per root (monitor-prs 15, issues 3, closed-prs 1, review-requests
-    /// 1), so one a minute with one root is ~1200 of the 5000 an hour, beside the slow
-    /// refresh's ~700.
+    /// The least time from one poll's start to a poll brought forward. A poll is 18
+    /// GraphQL points per root (monitor-prs 13, issues 3, closed-prs 1, review-requests
+    /// 1), plus base-checks' 1 per base branch a PR failing a check targets, so one a
+    /// minute with one root is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
     var earlyPollFloor: TimeInterval = 60
 
     /// The poll brought forward and not yet started.
@@ -3308,6 +3308,9 @@ final class Store: ObservableObject {
         persistJSON(map, forKey: Keys.myConflictAttempts)
     }
 
+    /// Where a headless self-test lands a retirement among `reconcileMyCIFailures`' awaits.
+    static var ciReconcileGate: (@MainActor () async -> Void)?
+
     /// Level-triggered reconcile for MY PRs whose head fails checks its base branch does
     /// not (`PRSnapshot.ciRegressions`): each with no agent on it gets a Fix-CI agent.
     /// Attempts are stamped with the head sha, so a run that died is retried on the
@@ -3332,6 +3335,7 @@ final class Store: ObservableObject {
                                                 attempts: attemptNumber)
             }
         }
+        if Headless.active, let gate = Store.ciReconcileGate { await gate() }
         // Onto the records as they stand now: the awaits above let a retirement conclude one.
         let notPassing = Set(snaps.filter { $0.ciState != "SUCCESS" }
             .map { item(url: $0.url, number: $0.number) })

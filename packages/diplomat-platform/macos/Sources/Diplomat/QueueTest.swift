@@ -1574,7 +1574,15 @@ enum QueueTest {
               esac
               echo '\(noIssues)'; exit 0 ;;
             esac
-            for slug in o1/alpha o2/beta O2/Beta; do
+            case "$*" in *"ref=refs/heads/"*)
+              name=$(echo "$*" | grep -o ' name=[A-Za-z]*' | sed 's/^ name=//')
+              echo "base-$name $(echo "$*" | grep -o 'owner=[^ ]*') $(echo "$*" | grep -o 'ref=refs/heads/[^ ]*')" >> '\(heldLog.path)'
+              if [ -f '\(heldDir.path)'/fail-base-$name ]; then echo 'HTTP 502: Bad Gateway' >&2; exit 1; fi
+              if [ -f '\(heldDir.path)'/base-$name.json ]; then cat '\(heldDir.path)'/base-$name.json
+              else echo '{"data":{"repository":{"ref":null}}}'; fi
+              exit 0 ;;
+            esac
+            for slug in o1/alpha o2/beta O2/Beta software-mansion/argent; do
               for what in author review-requested; do
                 case "$*" in *"q=repo:$slug $what:"*)
                   name=${slug#*/}
@@ -2034,22 +2042,62 @@ enum QueueTest {
         func checkRun(_ name: String, _ conclusion: String) -> String {
             #"{"name":"\#(name)","status":"COMPLETED","conclusion":"\#(conclusion)","startedAt":"2026-12-01T00:00:00Z","checkSuite":{"workflowRun":{"workflow":{"name":"CI"}}}}"#
         }
-        func ciPR(_ slug: String, _ n: Int, _ sha: String, head: [String], base: [String]) -> String {
-            #"{"number":\#(n),"title":"t","url":"https://github.com/\#(slug)/pull/\#(n)","isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"","headRefOid":"\#(sha)","reviewThreads":{"nodes":[]},"tip":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[\#(head.joined(separator: ","))]}}}}]},"baseRef":{"target":{"history":{"nodes":[{"statusCheckRollup":{"contexts":{"nodes":[\#(base.joined(separator: ","))]}}}]}}}}"#
+        /// A PR of mine into `base` as monitor-prs answers it, its head's checks `head`.
+        func ciPR(_ slug: String, _ n: Int, _ sha: String, base: String = "main", head: [String]) -> String {
+            let state = head.contains { $0.contains("FAILURE") } ? "FAILURE" : "SUCCESS"
+            return #"{"number":\#(n),"title":"t","url":"https://github.com/\#(slug)/pull/\#(n)","isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"","headRefOid":"\#(sha)","baseRefName":"\#(base)","reviewThreads":{"nodes":[]},"tip":{"nodes":[{"commit":{"statusCheckRollup":{"state":"\#(state)","contexts":{"nodes":[\#(head.joined(separator: ","))]}}}}]}}"#
         }
         func search(_ nodes: [String]) -> String {
             #"{"data":{"search":{"nodes":["# + nodes.joined(separator: ",") + "]}}}"
         }
-        let ciSnaps = (try? AutofixMonitor.parse(Data(search([
-            ciPR("software-mansion/argent", 95001, "c1", head: [checkRun("build", "FAILURE"), checkRun("lint", "FAILURE")],
-                 base: [checkRun("build", "SUCCESS"), checkRun("lint", "FAILURE")]),
-            ciPR("software-mansion/argent", 95002, "d1", head: [checkRun("lint", "FAILURE")],
-                 base: [checkRun("lint", "FAILURE")]),
-        ]).utf8), me: "alice")) ?? []
-        check("monitor-prs' CI read: a check failing at the head that its base passes is owed, one "
-              + "its base fails too is not: \(ciSnaps.map { "#\($0.number) \($0.ciState) \($0.ciRegressions)" })",
-              ciSnaps.map(\.ciState) == ["FAILURE", "FAILURE"]
-                  && ciSnaps.map(\.ciRegressions) == [["CI / build"], []])
+        /// base-checks' answer: a newest commit with no checks yet, then one with `checks`.
+        func baseAnswer(_ checks: [String]) -> String {
+            #"{"data":{"repository":{"ref":{"target":{"history":{"nodes":[{"statusCheckRollup":null},{"statusCheckRollup":{"contexts":{"nodes":["# + checks.joined(separator: ",") + "]}}}]}}}}}}"
+        }
+        func baseCalls() -> [String] {
+            ((try? String(contentsOf: heldLog, encoding: .utf8)) ?? "").split(separator: "\n")
+                .map(String.init).filter { $0.hasPrefix("base-") }
+        }
+        setenv("DIPLOMAT_GH", heldStub.path, 1)
+        try? FileManager.default.removeItem(at: heldLog)
+        let passingIntoDev = ciPR("software-mansion/argent", 95004, "g1", base: "dev", head: [checkRun("build", "SUCCESS")])
+        heldAnswer("author", "argent", search([
+            ciPR("software-mansion/argent", 95001, "c1", head: [checkRun("build", "FAILURE"), checkRun("lint", "FAILURE")]),
+            ciPR("software-mansion/argent", 95002, "d1", head: [checkRun("lint", "FAILURE")]),
+            passingIntoDev,
+        ]))
+        heldAnswer("base", "argent", baseAnswer([checkRun("build", "SUCCESS"), checkRun("lint", "FAILURE")]))
+        let ciSnaps = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) ?? []
+        let ciBaseCalls = baseCalls()
+        check("a read of my PRs judges each failing check against its base branch: one the base passes "
+              + "is owed, one it fails too is not: "
+              + "\(ciSnaps.map { "#\($0.number) \($0.baseRef) \($0.ciState) \($0.ciFailing) \($0.ciRegressions)" })",
+              ciSnaps.map(\.baseRef) == ["main", "main", "dev"]
+                  && ciSnaps.map(\.ciState) == ["FAILURE", "FAILURE", "SUCCESS"]
+                  && ciSnaps.map(\.ciFailing) == [["CI / build", "CI / lint"], ["CI / lint"], []]
+                  && ciSnaps.map(\.ciRegressions) == [["CI / build"], [], []])
+        check("…reading that branch once for its two failing PRs, and the passing PR's not at all: \(ciBaseCalls)",
+              ciBaseCalls == ["base-argent owner=software-mansion ref=refs/heads/main"])
+        try? FileManager.default.removeItem(at: heldLog)
+        heldAnswer("author", "argent", search([passingIntoDev]))
+        let passingRead = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) ?? []
+        check("…and no base branch with no PR failing a check: \(baseCalls())",
+              passingRead.count == 1 && baseCalls().isEmpty)
+        heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95005, "h1", base: "",
+                                                    head: [checkRun("build", "FAILURE")])]))
+        let noBase = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice"))?.first
+        check("…nor for a failing PR naming none, which stays unjudged: "
+              + "\(noBase.map { "\($0.ciFailing) \($0.ciRegressions)" } ?? "none") \(baseCalls())",
+              noBase?.ciFailing == ["CI / build"] && noBase?.ciRegressions == [] && baseCalls().isEmpty)
+        heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95001, "c1",
+                                                    head: [checkRun("build", "FAILURE")])]))
+        heldFail("base", "argent", true)
+        let baseReadFailed = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) == nil
+        check("…while a base read that fails fails the read of the root's PRs", baseReadFailed)
+        heldFail("base", "argent", false)
+        heldAnswer("author", "argent", nil)
+        heldAnswer("base", "argent", nil)
+        if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
 
         let ciRow = key("ci", 95001)
         await store.reconcileMyCIFailures(snaps: ciSnaps, now: Date())
@@ -2129,10 +2177,14 @@ enum QueueTest {
         AgentRegistry.createRun(ciRun, prompt: "fix ci")
         try? "idle \(Date().timeIntervalSince1970)\n"
             .write(to: AgentRegistry.activityPath(ciRun.runID), atomically: true, encoding: .utf8)
-        _ = await store.settleAgents()
+        // Retired among a reconcile's awaits, whose save must not undo the conclusion.
+        Store.ciReconcileGate = { _ = await store.settleAgents() }
+        await store.reconcileMyCIFailures(snaps: ciSnaps, now: Date().addingTimeInterval(60))
+        Store.ciReconcileGate = nil
         unsetenv("DIPLOMAT_CLAUDE_DIR")
         let ciRetired = !AgentRegistry.load().contains { $0.runID == ciRun.runID }
-        check("a CI fix that reported its turn over concludes its head's record as it retires",
+        check("a CI fix that reported its turn over concludes its head's record as it retires, a "
+              + "reconcile under way meanwhile included",
               ciRetired && ciRecords()[ciItem]?.concludedAt != nil)
         let afterConclusion = await ciOffered(ciSnaps, at: Date().addingTimeInterval(ReviewReconcile.retryMaxBackoff + 60))
         check("…so that head is not retried, however long it fails", afterConclusion == nil)
@@ -2150,24 +2202,38 @@ enum QueueTest {
         store.queuedTasks = []
         store.autofixPollError = nil
         setenv("DIPLOMAT_GH", heldStub.path, 1)
-        heldAnswer("author", "alpha", search([ciPR("o1/alpha", 95011, "e1", head: [checkRun("build", "FAILURE")],
-                                                    base: [checkRun("build", "SUCCESS")])]))
+        heldAnswer("author", "alpha", search([ciPR("o1/alpha", 95011, "e1", head: [checkRun("build", "FAILURE")])]))
+        heldAnswer("base", "alpha", baseAnswer([checkRun("build", "SUCCESS")]))
         heldFail("author", "beta", true)
         let ciHeld = ReviewAttempt(requestedAt: "f1", lastDispatchedAt: Date(), attempts: 1)
         store.headlessJSON?["myCIAttempts"] = try? JSONEncoder().encode(["o2/beta#95012": ciHeld,
                                                                          "o1/alpha#95013": ciHeld])
         await store.runAutofixPollOnce()
         heldFail("author", "beta", false)
-        heldAnswer("author", "alpha", nil)
         let ciLedger = AutofixWork.ledgerKey(kind: AutofixWork.kindCI,
                                              prURL: "https://github.com/o1/alpha/pull/95011", headSha: "e1")
+        let alphaCIRow = AgentTaskQueue.key(auditAction: "ci", item: "o1/alpha#95011")
         check("a poll queues a CI fix for a PR its fetch reads failing, owed in the ledger by its head: "
               + "\(store.queuedTasks.map(\.id))",
-              store.autofixPollError == nil
-                  && store.queuedTasks.map(\.id).contains(AgentTaskQueue.key(auditAction: "ci", item: "o1/alpha#95011"))
+              store.autofixPollError == nil && store.queuedTasks.map(\.id).contains(alphaCIRow)
                   && TelemetryLog.load().tasks.contains { $0.key == ciLedger && $0.queuedAt != nil })
         check("…keeps the CI record of a root it could not read, and drops one of a PR no longer open",
               ciRecords()["o2/beta#95012"] == ciHeld && ciRecords()["o1/alpha#95013"] == nil)
+        // The next poll reads alpha's PRs but not its base branch.
+        heldFail("base", "alpha", true)
+        store.headlessJSON?["myCIAttempts"] = try? JSONEncoder().encode(["o1/alpha#95013": ciHeld])
+        let unreadBeforeBase = unreadLines().count
+        await store.runAutofixPollOnce()
+        let baseUnread = unreadLines().dropFirst(unreadBeforeBase).filter { $0.action == "root-read-failed" }
+        check("a root whose base read fails is held as one whose PRs cannot be read: its row and records "
+              + "stand, said once: \(baseUnread.map(\.detail))",
+              store.autofixPollError == nil && store.queuedTasks.map(\.id).contains(alphaCIRow)
+                  && ciRecords()["o1/alpha#95013"] == ciHeld
+                  && baseUnread.map(\.detail).count == 1
+                  && baseUnread.first?.detail.hasPrefix("PRs of o1/alpha unreadable, its work waits: ") == true)
+        heldFail("base", "alpha", false)
+        heldAnswer("author", "alpha", nil)
+        heldAnswer("base", "alpha", nil)
         store.prAutofixEnabled = heldAsk.prAutofix
         store.queueAutoRun = autoRun
         store.headlessJSON = nil
