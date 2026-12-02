@@ -132,3 +132,36 @@ def test_review_request_fetch_types_the_with_files_flag(
     args = calls[0]
     assert args[args.index(f"withFiles={expected}") - 1] == "-F"
     assert "q=repo:software-mansion/argent review-requested:latekvo is:pr is:open" in args
+
+
+# MARK: - What a snapshot reads of CI
+
+
+def _check(name, conclusion, workflow="CI"):
+    return {"name": name, "status": "COMPLETED", "conclusion": conclusion,
+            "startedAt": "2026-01-01T00:00:00Z",
+            "checkSuite": {"workflowRun": {"workflow": {"name": workflow}}}}
+
+
+def test_a_snapshot_carries_its_heads_ci_state_and_the_checks_its_base_passes(monkeypatch):
+    """Asked for in the same search (``tip`` and ``baseRef``), and read by the CI twin:
+    a check the base branch fails too is not this PR's."""
+    node = json.loads(SNAPSHOTS)["data"]["search"]["nodes"][0] | {
+        "tip": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {
+            "nodes": [_check("build", "FAILURE"), _check("lint", "FAILURE"),
+                      _check("test", "SUCCESS")]}}}}]},
+        "baseRef": {"target": {"history": {"nodes": [
+            {"statusCheckRollup": {"contexts": {"nodes": [
+                _check("build", "SUCCESS"), _check("lint", "FAILURE")]}}}]}}},
+    }
+    passing = dict(node, number=8, url="https://github.com/o/r/pull/8", tip={"nodes": [
+        {"commit": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}}]})
+    calls = _flaky(monkeypatch, json.dumps(
+        {"data": {"search": {"nodes": [node, passing]}}}).encode(), failures=0)
+
+    snaps = autofixmonitor.fetch_snapshots(ROOT, "alice")
+
+    assert [(s.number, s.ci_state, s.ci_regressions) for s in snaps] == [
+        (7, "FAILURE", ("CI / build",)), (8, "SUCCESS", ())]
+    query = next(a for a in calls[0] if a.startswith("query="))
+    assert "tip: commits(last: 1)" in query and "baseRef" in query

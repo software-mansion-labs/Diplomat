@@ -20,7 +20,7 @@ import json
 import urllib.parse
 
 from diplomat_runtime import core, gh, gitlab, glab
-from diplomat_runtime.autofix import PRSnapshot, ReviewRequest
+from diplomat_runtime.autofix import PRSnapshot, ReviewRequest, ci_read
 from diplomat_runtime.models import API, OpenIssue, is_unanswered_run_finding, thread_owed
 from diplomat_runtime.prref import LocalRepo, item_key
 
@@ -46,6 +46,8 @@ def _parse_snapshots(env: dict, me: str) -> list[PRSnapshot]:
         threads = (n.get("reviewThreads") or {}).get("nodes") or []
         unresolved = sum(1 for t in threads if t and not t.get("isResolved"))
         i_owe = sum(1 for t in threads if t and _owed_thread(t, me))
+        # GitLab's adapter carries no checks, so its merge requests owe no CI fix.
+        ci_state, ci_regressions = ci_read(n)
         out.append(
             PRSnapshot(
                 number=number,
@@ -57,6 +59,8 @@ def _parse_snapshots(env: dict, me: str) -> list[PRSnapshot]:
                 threads_unresolved=unresolved,
                 threads_i_owe=i_owe,
                 head_sha=n.get("headRefOid") or "",
+                ci_state=ci_state,
+                ci_regressions=ci_regressions,
             )
         )
     return out
