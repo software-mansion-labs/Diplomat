@@ -3916,8 +3916,8 @@ final class Store: ObservableObject {
     // fifty jobs in one session: one context, one terminal, one machine, and no way to
     // see where it has got to or to stop it halfway. Split, each item is a row of the
     // Agent-tasks list, gets a bay of the task cap to itself, and runs when the cap
-    // has room — behind the monitors' finds, ahead of the conflict fixes
-    // (`AgentTaskQueue.band`).
+    // has room — behind the monitors' finds, a review ahead of the conflict fixes and an
+    // issue fix behind them (`AgentTaskQueue.band`).
 
     /// The config behind one ask: a review, an issue fix, a Comms investigation, or a
     /// Pipeline rating.
