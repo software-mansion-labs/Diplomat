@@ -1804,7 +1804,7 @@ section("the device's spending budget")
 check(AgentDispatchGate.defaultBudgetConfidence == 95
       && AgentDispatchGate.defaultBudgetFloorPct == 20
       && AgentDispatchGate.defaultBudgetReserveUsd == 1.0,
-      "95% sure, and 20% of a window — or a dollar of an account — kept in hand "
+      "95% confidence, and 20% of a window — or a dollar of an account — kept in hand "
       + "until the ledger can price a task")
 check(AgentDispatchGate.budgetZ(95) == 1.6449,
       "95% one-sided — NOT the screen's two-sided 1.96 on the mean")
@@ -2005,23 +2005,22 @@ check(AgentTaskQueue.reorder(["a", "b"], moving: "z", onto: "a") == ["a", "b"]
 // PARITY: diplomat-platform/linux/tests/test_autofix.py asserts the same arrangements —
 // the band is the one rule that outranks the operator's, so the two front-ends must
 // not disagree about where a conflict fix waits.
-check(AgentTaskQueue.band("conflicts:1") == 5 && AgentTaskQueue.band("investigate:9") == 4
+check(AgentTaskQueue.band("investigate:9") == 5 && AgentTaskQueue.band("issues:3") == 4
+      && AgentTaskQueue.band("conflicts:1") == 3
       && AgentTaskQueue.band("review:2") == 1 && AgentTaskQueue.band("rate:7") == 2
-      && AgentTaskQueue.band("issues:3") == 3
       && AgentTaskQueue.band("review-req:4") == 0 && AgentTaskQueue.band("a") == 0,
-      "a conflict fix bands last, behind an investigation, which waits behind a requested "
-      + "issue fix, which waits behind a rating, which waits behind a requested review, all "
-      + "behind the monitors' own finds; everything else — including a verbless key — first")
-check(AgentTaskQueue.order(offered: ["conflicts:1", "investigate:6", "review:2", "review-req:3",
-                                     "review-reply:4", "issues:5"], saved: [])
-      == ["review-req:3", "review-reply:4", "review:2", "issues:5", "investigate:6", "conflicts:1"],
-      "what GitHub is owed runs before the sweeps the operator asked for, which run "
-      + "before an investigation, which runs before the conflict fix another agent may "
-      + "make unnecessary")
+      "an investigation bands last, behind a requested issue fix, which waits behind a "
+      + "conflict fix, which waits behind a rating, which waits behind a requested review, "
+      + "all behind the monitors' own finds; everything else — including a verbless key — first")
+check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1", "review:2",
+                                     "review-req:3", "review-reply:4"], saved: [])
+      == ["review-req:3", "review-reply:4", "review:2", "conflicts:1", "issues:5", "investigate:6"],
+      "what GitHub is owed runs before the reviews the operator asked for, which run before "
+      + "a conflict fix, which runs before an issue fix and an investigation")
 check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1"],
-                           saved: ["conflicts:1", "investigate:6", "issues:5"])
-      == ["issues:5", "investigate:6", "conflicts:1"],
-      "an investigation's band holds against the operator's arrangement either way")
+                           saved: ["investigate:6", "issues:5", "conflicts:1"])
+      == ["conflicts:1", "issues:5", "investigate:6"],
+      "the bands hold against the operator's arrangement")
 check(AgentTaskQueue.reorder(["issues:5", "investigate:6"], moving: "investigate:6",
                              onto: "issues:5") == ["issues:5", "investigate:6"],
       "an investigation cannot be dragged out of its band")
@@ -2049,7 +2048,7 @@ check(AgentTaskQueue.order(offered: ["conflicts:1", "review-req:2"], saved: [])
 check(AgentTaskQueue.order(offered: ["conflicts:1", "review-req:2"],
                            saved: ["conflicts:1", "review-req:2"])
       == ["review-req:2", "conflicts:1"],
-      "the band outranks the arrangement — 'last' is not a default a drag can undo")
+      "the band outranks the arrangement — 'behind' is not a default a drag can undo")
 check(AgentTaskQueue.order(offered: ["conflicts:1", "conflicts:2", "review-req:3", "review-req:4"],
                            saved: ["review-req:4", "conflicts:2"])
       == ["review-req:4", "review-req:3", "conflicts:2", "conflicts:1"],
@@ -2856,29 +2855,76 @@ check(afterSummary.perTask.count == 2 && afterSummary.perTask.mean == 4,
       + "one started at it")
 check(afterSummary.perTaskWeek.count == 3, "the week dropped a task it still measures")
 
-// How long a reading stays an answer to "what is left right now". Either side of
-// the bound, on a ledger whose newest sample is a probe that could not answer —
-// the shape every failure here takes, since the probe keeps sampling once blind.
-let fresh = Telemetry.quotaFreshSecs
-check(fresh > 0, "the freshness bound must come off the shared model, not nowhere")
-func headline(lastGoodAgo: Double) -> Double? {
-    let led = Telemetry.fold(lines: [
-        #"{"at": \#(tNow - lastGoodAgo), "ev": "sample", "sessionLeft": 0.42, "weekLeft": 0.8, "repoTokens": 0, "otherTokens": 0}"#,
-        #"{"at": \#(tNow), "ev": "sample", "sessionLeft": null, "weekLeft": null, "repoTokens": 0, "otherTokens": 0}"#,
-    ])
-    let sum = Telemetry.summarize(led, now: tNow, days: 7, steps: 8, binCount: 4,
-                                  z: 1.96, bucketHours: 4)
-    return sum.weekLeftPct
+// How many missed samples a reading stays an answer to "what is left right now".
+// Either side of the bound, on a ledger whose newest sample is a probe that could not
+// answer — the shape every failure here takes, since the probe keeps sampling once
+// blind. The steps are a ledger's real ones: a few seconds past the interval, ~150 s
+// more when a refused probe insists, and a third of an interval paced off a 5-minute
+// timer.
+let freshSamples = Telemetry.quotaFreshSamples
+check(freshSamples == tModel?.quotaFreshSamples,
+      "the freshness bound must come off the shared model, not nowhere")
+let fresh = Int(freshSamples)
+typealias FreshSample = (age: Double, left: Double?)
+/// Samples taken `age` seconds before `tNow`, nil a probe that could not answer. The
+/// probe reports the week alone, so the 5-hour window is never set.
+func freshLedger(_ samples: [FreshSample]) -> Telemetry.Ledger {
+    Telemetry.fold(lines: samples.map {
+        let left = $0.left.map { "\($0)" } ?? "null"
+        return #"{"at": \#(tNow - $0.age), "ev": "sample", "sessionLeft": null, "weekLeft": \#(left), "repoTokens": 0, "otherTokens": 0}"#
+    })
 }
-// A gap shorter than the chart draws through: the reading is minutes old and still
-// answers, so blanking it would lose a figure measured perfectly well.
-check(headline(lastGoodAgo: fresh - 60) == 80,
-      "a probe that missed a few rounds blanked the figure it did measure")
-// Past it, no answer. This is the failure that hid a dead credential for six days:
-// the probe went blind, every later sample carried nulls, and the card went on
-// printing the last live reading as the current one on every lookback offered.
-check(headline(lastGoodAgo: fresh + 60) == nil,
-      "a reading the chart will not bridge was still printed as the current one")
+/// `values` `step` apart, the last taken at `tNow`.
+func spaced(_ values: [Double?], every step: Double) -> [FreshSample] {
+    values.enumerated().map { (Double(values.count - 1 - $0.offset) * step, $0.element) }
+}
+func headline(_ samples: [FreshSample]) -> Double? {
+    Telemetry.summarize(freshLedger(samples), now: tNow, days: 7, steps: 8, binCount: 4,
+                        z: 1.96, bucketHours: 4).weekLeftPct
+}
+func runs(_ samples: [FreshSample]) -> [Int] {
+    let quota = Telemetry.quotaSeries(freshLedger(samples).samples, now: tNow, days: 7)
+    return Telemetry.quotaRuns(quota, { $0.weekPct }).map(\.count)
+}
+let nulls = { (count: Int) -> [Double?] in Array(repeating: nil, count: count) }
+for step in [905.0, 1052.0, 1200.0] {
+    // As many missed samples as the chart draws through: the reading still answers,
+    // so blanking it would lose a figure measured perfectly well.
+    check(headline(spaced([0.8] + nulls(fresh), every: step)) == 80,
+          "a probe that missed a few rounds blanked the figure it did measure")
+    // One more, no answer. This is the failure that hid a dead credential for six
+    // days: the probe went blind, every later sample carried nulls, and the card went
+    // on printing the last live reading as the current one on every lookback offered.
+    check(headline(spaced([0.8] + nulls(fresh + 1), every: step)) == nil,
+          "a reading the chart will not bridge was still printed as the current one")
+    check(runs(spaced([0.8] + nulls(fresh) + [0.6], every: step)) == [2],
+          "the line broke short of the missed samples quotaFreshSamples names")
+    check(runs(spaced([0.8] + nulls(fresh + 1) + [0.6], every: step)) == [1, 1],
+          "the line was drawn through more missed samples than it names")
+}
+// An applet that was not running wrote nothing: a silence counts a missed sample for
+// each whole interval past the next sample's own, after a reading or after a sample
+// that could not answer, and up to now.
+let interval = tModel?.sampleIntervalSecs ?? 900
+let bound = Double(fresh)
+check(runs([((bound + 1.9) * interval, 0.8), (0, 0.6)]) == [2]
+      && runs([((bound + 1.9) * interval, 0.8), ((bound + 0.9) * interval, nil), (0, 0.6)])
+      == [2], "a silence holding as many untaken samples as the bound broke the line")
+check(runs([((bound + 2.1) * interval, 0.8), (0, 0.6)]) == [1, 1]
+      && runs([((bound + 2.1) * interval, 0.8), ((bound + 1.1) * interval, nil), (0, 0.6)])
+      == [1, 1], "a silence holding more untaken samples than the bound was drawn through")
+check(headline([((bound + 1.9) * interval, 0.8)]) == 80
+      && headline([((bound + 0.9) * interval, 0.8), (0.05 * interval, nil)]) == 80,
+      "a silence the chart draws through blanked the headline")
+check(headline([((bound + 2.1) * interval, 0.8)]) == nil
+      && headline([((bound + 1.1) * interval, 0.8), (0.05 * interval, nil)]) == nil,
+      "a silence the chart breaks at was still captioned with a figure")
+// Joining across hours nobody measured would draw a slope; after the break the line
+// carries on as one run, and a reading alone between two silences is still drawn.
+check(runs(spaced([0.8, 0.8] + nulls(8) + [0.6, 0.6, 0.6], every: interval)) == [2, 3],
+      "a long silence was drawn through, or the line fell to specks after it")
+check(runs(spaced(nulls(8) + [0.4] + nulls(8), every: interval)) == [1],
+      "a reading alone between two silences was dropped, or a silence drawn as a run")
 print("telemetry assertions passed")
 
 // ---- known-mine single-PR review prompt (auto-fix monitor) ----
@@ -3714,6 +3760,7 @@ try commsSmoke()
 print("comms assertions passed")
 
 try pipelineSmoke()
+try pipelineGitLabSmoke()
 print("pipeline assertions passed")
 
 try linearLoginSmoke()
