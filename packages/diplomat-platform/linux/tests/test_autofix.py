@@ -2316,7 +2316,7 @@ def test_still_owed_retires_only_what_this_poll_can_answer():
 # PARITY: the smoke's "CI regressions: what a failing check owes" section asserts the
 # same verdicts of the Swift twin (CIRead in CIFix.swift).
 
-P, F, U = autofix.CI_PASSED, autofix.CI_FAILED, autofix.CI_UNDECIDED
+P, F, C, U = autofix.CI_PASSED, autofix.CI_FAILED, autofix.CI_CANCELLED, autofix.CI_UNDECIDED
 
 
 def _run(name, conclusion, status="COMPLETED", workflow="CI", at="2026-01-01T00:00:00Z"):
@@ -2327,8 +2327,8 @@ def test_a_check_run_is_keyed_by_its_workflow_and_judged_by_its_conclusion():
     assert [_run("build", "FAILURE", workflow=w).key for w in ("CI", None, "")] == [
         "CI / build", "build", "build"]
     assert [_run("x", c).outcome for c in (
-        "FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "SUCCESS", "NEUTRAL",
-        "SKIPPED", "CANCELLED", "STALE", "ACTION_REQUIRED", None)] == [F] * 3 + [P] * 2 + [U] * 5
+        "FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "SUCCESS", "NEUTRAL", "CANCELLED",
+        "SKIPPED", "STALE", "ACTION_REQUIRED", None)] == [F] * 3 + [P] * 2 + [C] + [U] * 4
     assert _run("x", "FAILURE", status="IN_PROGRESS").outcome == U, (
         "a run still going has no verdict, whatever its conclusion field holds")
 
@@ -2346,6 +2346,12 @@ def test_a_reruns_result_replaces_the_run_before_it_in_either_order():
         == {"CI / t": P}
     # On a tie the later-listed one stands, as Swift's `>=` has it.
     assert autofix.ci_latest([_run("t", "SUCCESS"), _run("t", "FAILURE")]) == {"CI / t": F}
+
+
+def test_a_run_queued_again_replaces_the_failure_before_it_in_either_order():
+    queued = _run("t", None, status="QUEUED", at="")
+    assert autofix.ci_latest([_run("t", "FAILURE"), queued]) == {"CI / t": U}
+    assert autofix.ci_latest([queued, _run("t", "FAILURE")]) == {"CI / t": U}
 
 
 def test_a_failing_check_owes_a_fix_unless_its_base_fails_it_at_its_newest_verdict():
@@ -2372,6 +2378,15 @@ def test_a_failing_check_owes_a_fix_unless_its_base_fails_it_at_its_newest_verdi
         == []
 
 
+def test_a_cancel_at_the_head_is_failing_and_at_the_base_says_nothing():
+    assert autofix.ci_failing([_run("macos", "CANCELLED"), _run("lint", "SUCCESS")]) == [
+        "CI / macos"]
+    assert autofix.ci_regressions(
+        ["CI / macos", "CI / lint"],
+        [[_run("macos", "CANCELLED"), _run("lint", "CANCELLED")],
+         [_run("macos", "SUCCESS"), _run("lint", "FAILURE")]]) == ["CI / macos"]
+
+
 TIP_CHECKS = [
     {"name": "build", "status": "COMPLETED", "conclusion": "FAILURE",
      "startedAt": "2026-01-01T00:00:00Z",
@@ -2382,14 +2397,22 @@ TIP_CHECKS = [
     None, {}]
 
 
-def test_a_monitor_prs_node_reads_its_last_commits_failing_checks():
+def test_a_monitor_prs_node_reads_its_head_commits_failing_checks_and_no_others():
     rollup = {"state": "FAILURE", "contexts": {"nodes": TIP_CHECKS}}
-    node = {"tip": {"nodes": [
-        {"commit": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}},
-        {"commit": {"statusCheckRollup": rollup}}]}}
+    tip = {"nodes": [
+        {"commit": {"oid": "a1",
+                    "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}},
+        {"commit": {"oid": "b2", "statusCheckRollup": rollup}}]}
     assert [c.key for c in autofix.ci_checks(rollup)] == ["CI / build", "lint", "ci/ext"]
-    assert autofix.ci_read(node) == ("FAILURE", ("CI / build", "ci/ext", "lint"))
-    assert autofix.ci_read({"tip": {"nodes": []}}) == ("", ())
+    assert autofix.ci_read({"headRefOid": "b2", "tip": tip}) == (
+        "FAILURE", ("CI / build", "ci/ext", "lint"))
+    # A lagging index can serve the last push's checks: any commit but the head's
+    # reads as nothing.
+    for head in ("c3", "a1", "", None):
+        assert autofix.ci_read({"headRefOid": head, "tip": tip}) == ("", ()), head
+    unnamed = {"nodes": [{"commit": {"oid": "", "statusCheckRollup": rollup}}]}
+    assert autofix.ci_read({"headRefOid": "", "tip": unnamed}) == ("", ())
+    assert autofix.ci_read({"headRefOid": "b2", "tip": {"nodes": []}}) == ("", ())
 
 
 def test_a_base_branchs_answer_reads_newest_first_and_a_gone_branch_has_none():
@@ -2421,10 +2444,45 @@ def test_a_snapshot_owes_a_fix_only_once_judged_against_its_base():
         "main", "release"]
 
 
-def _failing(number=1, checks=("CI / build",), head="h1", state="FAILURE"):
-    """One PR of mine whose head fails ``checks`` where its base passes them."""
+# MARK: - CIReconcile.decide: when the CI reconciler asks again
+
+
+def _ci_rec(head, attempts, concluded=False):
+    return ReviewAttempt(head, 0.0, attempts, concluded_at=0.0 if concluded else None)
+
+
+def test_ci_decide_asks_a_first_failure_at_once_and_nothing_while_an_agent_is_on_it():
+    assert autofix.ci_decide(None, "a", False, 0.0) == ("dispatch", 1)
+    assert autofix.ci_decide(None, "a", True, 0.0)[0] == "in_flight"
+    assert autofix.ci_decide(_ci_rec("a", 1), "b", True, 600 * 60.0)[0] == "in_flight"
+
+
+def test_ci_decide_retries_a_head_on_the_ladder_until_a_run_concludes_it():
+    assert autofix.ci_decide(_ci_rec("a", 1), "a", False, 4 * 60.0) == ("cooling", 60.0)
+    assert autofix.ci_decide(_ci_rec("a", 1), "a", False, 5 * 60.0) == ("dispatch", 2)
+    assert autofix.ci_decide(_ci_rec("a", 1, concluded=True), "a", False, 600 * 60.0)[0] \
+        == "concluded"
+
+
+def test_ci_decide_holds_a_new_failing_head_an_hour_and_counts_on():
+    assert autofix.ci_decide(_ci_rec("a", 1, concluded=True), "b", False, 59 * 60.0) == (
+        "cooling", 60.0)
+    assert autofix.ci_decide(_ci_rec("a", 1, concluded=True), "b", False, 60 * 60.0) == (
+        "dispatch", 2)
+
+
+def test_ci_decide_pushes_a_head_after_repeated_fixes_out_to_the_ladder_up_to_its_ceiling():
+    assert autofix.ci_decide(_ci_rec("e", 6), "f", False, 159 * 60.0) == ("cooling", 60.0)
+    assert autofix.ci_decide(_ci_rec("e", 6), "f", False, 160 * 60.0) == ("dispatch", 7)
+    assert autofix.ci_decide(_ci_rec("g", 9), "h", False, 179 * 60.0) == ("cooling", 60.0)
+
+
+def _failing(number=1, checks=("CI / build",), head="h1", state="FAILURE", shared=()):
+    """One PR of mine whose head fails ``checks`` where its base passes them, and
+    ``shared`` where its base fails them too."""
     return dataclasses.replace(_snap(number), head_sha=head, base_ref="main", ci_state=state,
-                               ci_failing=tuple(checks), ci_regressions=tuple(checks))
+                               ci_failing=tuple(sorted(checks + shared)),
+                               ci_regressions=tuple(checks))
 
 
 def test_only_a_pr_whose_head_regressed_owes_a_ci_fix_and_it_waits_with_the_conflict_fixes():
@@ -4095,6 +4153,40 @@ def test_a_pr_whose_checks_regressed_gets_one_ci_fix(store, monkeypatch):
     assert len(calls) == 1 and store.autofix_ci_handled == 1
 
 
+# #3 fails build where its base passes it and lint where its base fails it too; #4 fails
+# only what its base fails.
+OWED = _failing(3, checks=("CI / build",), shared=("CI / lint",), head="h3")
+SHARED = _failing(4, checks=(), shared=("CI / lint",), head="h4")
+
+
+def test_a_pr_is_owed_a_ci_fix_only_for_the_checks_its_base_passes(store, monkeypatch):
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    configs = []
+    monkeypatch.setattr("diplomat_runtime.promptcore.build_prompt",
+                        lambda cfg: configs.append(cfg) or f"PROMPT:{cfg['kind']}:{cfg['specificPR']}")
+    assert (OWED.ci_failing, SHARED.ci_failing) == (("CI / build", "CI / lint"), ("CI / lint",))
+
+    store._poll_my_prs([OWED, SHARED])
+
+    assert [c["prompt"] for c in calls] == ["PROMPT:ci:3"]
+    assert [cfg["checks"] for cfg in configs] == [["CI / build"]]
+    assert [t.key for t in telemetry.load().tasks] == ["ci:github.com/o/r#3@h3"]
+    assert autofix.failing_ci([OWED, SHARED]) == {item(3)}
+
+
+def test_a_pr_failing_only_what_its_base_fails_is_not_queued(store, monkeypatch):
+    _spawn_recorder(monkeypatch, finish=False)
+    fake_probes(monkeypatch, live_prs={90, 91})  # cap full
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots",
+                        lambda *a, **k: [OWED, SHARED])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
+                        lambda *a, **k: [])
+
+    store._autofix_poll_once()
+
+    assert [t.id for t in store.queued_tasks] == ["ci:o/r#3"]
+
+
 def _age_ci_record(store, number, seconds):
     book = _ci_attempts(store)
     book[item(number)] = dataclasses.replace(
@@ -4134,9 +4226,11 @@ def test_a_ci_run_that_ended_on_its_own_word_concludes_its_head(
         assert store.autofix_ci_handled == 1, "a retry is not new work handled"
 
 
-def test_a_new_failing_head_waits_out_the_cooldown_after_the_last_ci_fix(store, monkeypatch):
-    """A fix that pushed and failed again does not loop: the next head is a new request,
-    held for the hour after the dispatch before it, concluded or not."""
+def test_a_new_failing_head_waits_out_the_cooldown_and_counts_on(store, monkeypatch):
+    """A fix that pushed and failed again does not loop: the next head waits the hour
+    after the dispatch before it, then is that PR's next attempt, not a first one."""
+    from diplomat_runtime import activity
+
     calls = _spawn_recorder(monkeypatch, finish=True)
     store._poll_my_prs([_failing(7, head="h1")])
     _age_ci_record(store, 7, 30 * 60)  # past the 5-minute rung, inside the hour
@@ -4148,7 +4242,9 @@ def test_a_new_failing_head_waits_out_the_cooldown_after_the_last_ci_fix(store, 
     store._poll_my_prs([_failing(7, head="h2")])
     assert [c["prompt"] for c in calls] == ["PROMPT:ci:7"] * 2
     record = _ci_attempts(store)[item(7)]
-    assert (record.requested_at, record.attempts) == ("h2", 1)
+    assert (record.requested_at, record.attempts) == ("h2", 2)
+    assert [e.detail for e in reversed(activity.read()) if e.action == "ci"] == [
+        "Auto · Fix CI · #7", "Auto · Fix CI · #7 · retry 2"]
 
 
 def test_a_ci_record_stands_until_its_checks_pass(store, monkeypatch):

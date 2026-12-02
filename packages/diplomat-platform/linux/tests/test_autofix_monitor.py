@@ -143,11 +143,13 @@ def _check(name, conclusion, workflow="CI"):
             "checkSuite": {"workflowRun": {"workflow": {"name": workflow}}}}
 
 
-def _pr(number, base, state, *checks):
+def _pr(number, base, state, *checks, tip=None):
+    """A PR whose head is ``h<number>``, its checks read for ``tip`` (the head's own by
+    default)."""
     return {"number": number, "title": f"PR {number}", "url": f"https://github.com/o/r/pull/{number}",
             "isDraft": False, "mergeable": "MERGEABLE", "reviewDecision": "",
             "reviewThreads": {"nodes": []}, "headRefOid": f"h{number}", "baseRefName": base,
-            "tip": {"nodes": [{"commit": {"statusCheckRollup": {
+            "tip": {"nodes": [{"commit": {"oid": tip or f"h{number}", "statusCheckRollup": {
                 "state": state, "contexts": {"nodes": list(checks)}}}}]}}
 
 
@@ -204,16 +206,20 @@ def test_a_base_branch_is_read_once_for_the_failing_prs_that_target_it(monkeypat
 
 
 def test_with_no_pr_failing_a_check_no_base_is_read(monkeypatch):
+    """#11's failure was read for the push before its head, which says nothing of it."""
     calls = _gh_by_query(monkeypatch, {
         "monitor-prs": _answer(_pr(8, "dev", "SUCCESS", _check("build", "SUCCESS")),
-                               _pr(10, "main", "PENDING")),
+                               _pr(10, "main", "PENDING"),
+                               _pr(11, "main", "FAILURE", _check("build", "FAILURE"),
+                                   tip="older")),
         "base-checks": MAIN,
     })
 
     snaps = autofixmonitor.fetch_snapshots(ROOT, "alice")
 
     assert [n for n, _ in calls] == ["monitor-prs"]
-    assert [s.ci_regressions for s in snaps] == [(), ()]
+    assert [(s.ci_state, s.ci_failing, s.ci_regressions) for s in snaps] == [
+        ("SUCCESS", (), ()), ("PENDING", (), ()), ("", (), ())]
 
 
 def test_a_base_read_that_fails_fails_the_roots_read(monkeypatch):

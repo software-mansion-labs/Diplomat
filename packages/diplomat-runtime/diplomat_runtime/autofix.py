@@ -107,8 +107,12 @@ def compute_diff(
 
 CI_PASSED = "passed"
 CI_FAILED = "failed"
-# Still running, or ended without a verdict on the code: skipped, cancelled, stale, or
-# waiting on a person.
+# Stopped before it finished (a runner never picked it up, a timeout, a manual cancel):
+# a head's still shows red, but a base's says nothing of its code, as a newer push
+# cancels the run before it.
+CI_CANCELLED = "cancelled"
+# Still running, or ended without a verdict on the code: skipped, stale, or waiting on
+# a person.
 CI_UNDECIDED = "undecided"
 
 
@@ -118,9 +122,9 @@ class CICheck:
     Twin of ``CICheck``."""
 
     key: str
-    outcome: str  # CI_PASSED / CI_FAILED / CI_UNDECIDED
+    outcome: str  # CI_PASSED / CI_FAILED / CI_CANCELLED / CI_UNDECIDED
     # When it started (a check run) or was posted (a status), ISO8601: what tells a
-    # re-run from the run before it.
+    # re-run from the run before it. "" for a run still queued.
     at: str
 
 
@@ -135,6 +139,8 @@ def ci_check_run(name: str, workflow: str | None, status: str | None,
         outcome = CI_PASSED
     elif conclusion in ("FAILURE", "TIMED_OUT", "STARTUP_FAILURE"):
         outcome = CI_FAILED
+    elif conclusion == "CANCELLED":
+        outcome = CI_CANCELLED
     else:
         outcome = CI_UNDECIDED
     return CICheck(f"{wf} / {name}" if wf else name, outcome, started_at or "")
@@ -165,19 +171,21 @@ def ci_checks(rollup: dict | None) -> list[CICheck]:
 
 
 def ci_latest(checks: list[CICheck]) -> dict[str, str]:
-    """Each key's newest outcome among ``checks``: a re-run's, not the run it replaced;
-    on a tie, the later-listed. Twin of ``CIRead.latest``."""
+    """Each key's newest outcome among ``checks``: a re-run's, not the run it replaced,
+    and a queued one's over any that started; on a tie, the later-listed. Twin of
+    ``CIRead.latest``."""
     newest: dict[str, CICheck] = {}
     for c in checks:
-        if c.key not in newest or c.at >= newest[c.key].at:
+        prior = newest.get(c.key)
+        if prior is None or c.at == "" or (prior.at != "" and c.at >= prior.at):
             newest[c.key] = c
     return {k: c.outcome for k, c in newest.items()}
 
 
 def ci_failing(checks: list[CICheck]) -> list[str]:
-    """The checks whose newest result among ``checks`` failed, sorted. Twin of
-    ``CIRead.failing``."""
-    return sorted(k for k, o in ci_latest(checks).items() if o == CI_FAILED)
+    """The checks whose newest result among ``checks`` failed or was cancelled, sorted.
+    Twin of ``CIRead.failing``."""
+    return sorted(k for k, o in ci_latest(checks).items() if o in (CI_FAILED, CI_CANCELLED))
 
 
 def ci_regressions(failing: list[str] | tuple[str, ...],
@@ -189,18 +197,20 @@ def ci_regressions(failing: list[str] | tuple[str, ...],
     judged = [ci_latest(c) for c in base]
 
     def base_verdict(key: str) -> str | None:
-        return next((o for b in judged if (o := b.get(key)) is not None
-                     and o != CI_UNDECIDED), None)
+        return next((o for b in judged if (o := b.get(key)) in (CI_PASSED, CI_FAILED)), None)
 
     return [k for k in failing if base_verdict(k) != CI_FAILED]
 
 
 def ci_read(node: dict) -> tuple[str, tuple[str, ...]]:
     """One ``monitor-prs`` PR node's head (``tip``) ``statusCheckRollup.state`` ("" with
-    none) and :func:`ci_failing` checks. Twin of ``CIRead.Tip.rollup``'s state and
-    checks."""
+    none) and :func:`ci_failing` checks; neither when the commit read is not the head
+    (``headRefOid``), as a lagging index can leave it behind a push. Twin of
+    ``CIRead.Tip.rollup(at:)``'s state and checks."""
     tip = (node.get("tip") or {}).get("nodes") or []
-    rollup = ((tip[-1] or {}).get("commit") or {}).get("statusCheckRollup") if tip else None
+    commit = ((tip[-1] or {}).get("commit") or {}) if tip else {}
+    head = node.get("headRefOid") or ""
+    rollup = commit.get("statusCheckRollup") if head and commit.get("oid") == head else None
     return (rollup or {}).get("state") or "", tuple(ci_failing(ci_checks(rollup)))
 
 
@@ -302,6 +312,21 @@ def decide(
     if elapsed < RE_REQUEST_COOLDOWN:
         return ("cooling", RE_REQUEST_COOLDOWN - elapsed)
     return ("dispatch", 1)
+
+
+def ci_decide(prior: ReviewAttempt | None, head: str, in_flight: bool,
+              now_ts: float) -> tuple[str, float]:
+    """:func:`decide` for the CI reconciler, its stamp being the PR's head. A new failing
+    head waits out :data:`RE_REQUEST_COOLDOWN` after the last dispatch, or the ladder's
+    delay for the attempts so far if longer, and counts on from them: fixes that each
+    fail again slow to the ladder's ceiling. Twin of ``CIReconcile.decide``."""
+    if prior is None or prior.requested_at == head or in_flight:
+        return decide(prior, head, in_flight, False, now_ts)
+    delay = max(RE_REQUEST_COOLDOWN, retry_delay(prior.attempts))
+    elapsed = now_ts - prior.last_dispatched_at
+    if elapsed < delay:
+        return ("cooling", delay - elapsed)
+    return ("dispatch", prior.attempts + 1)
 
 
 def concluded(retired, verdicts: dict, kind: str | None = None) -> set[str]:

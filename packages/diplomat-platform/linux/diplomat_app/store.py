@@ -523,9 +523,9 @@ class Store(QObject):
         # (:meth:`_bring_poll_forward`). Off unless the app's poll timer is running.
         self.polls_early = False
         # The least time from one poll's start to a poll brought forward. A poll is 18
-        # GraphQL points (monitor-prs 13, base-checks 1 when a PR fails a check, issues 3,
-        # closed-prs 1, review-requests 1), so one a minute is ~1080 of the 5000 an hour,
-        # beside the slow refresh's ~700.
+        # GraphQL points per root (monitor-prs 13, issues 3, closed-prs 1, review-requests
+        # 1), plus base-checks' 1 per base branch a failing PR targets, so one a minute
+        # with one root is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
         self.early_poll_floor = 60.0
         # The poll brought forward and not yet started, and its guard.
         self._early_poll: threading.Timer | None = None
@@ -2074,16 +2074,17 @@ class Store(QObject):
         """Level-triggered: any PR of mine whose head fails checks its base branch does
         not, with no agent on it, gets a (re)dispatch, filed under its head sha: a run
         that died is retried on the backoff ladder, one that ended on its own word
-        concludes that head, and a new failing head waits out the re-request cooldown.
-        Records are kept until the PR's checks pass."""
+        concludes that head, and a new failing head waits out the re-request cooldown, or
+        the ladder's delay if longer, counting on from the attempts before it
+        (:func:`autofix.ci_decide`). Records are kept until the PR's checks pass."""
         key = "myCIAttempts"
         attempts = self._load_attempts(key)
         dispatched: dict[str, autofix.ReviewAttempt] = {}
         for s in snaps:
             if not s.ci_regressions:
                 continue
-            action, val = autofix.decide(
-                attempts.get(s.item), s.head_sha, self._in_flight(s.url), False, now)
+            action, val = autofix.ci_decide(
+                attempts.get(s.item), s.head_sha, self._in_flight(s.url), now)
             if action == "dispatch" and self._dispatch_ci_fix(s, int(val)):
                 dispatched[s.item] = autofix.ReviewAttempt(s.head_sha, now, int(val))
         # Onto the records as they stand now: a retirement can conclude one meanwhile.

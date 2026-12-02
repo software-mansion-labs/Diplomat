@@ -9,10 +9,11 @@ root asks their ``gitlab-*`` twins through ``glab``, which :mod:`gitlab` adapts 
 GitHub shape. Beside them, :func:`fetch_snapshots` reads the checks of a base branch a
 failing PR targets (``base-checks``) in the owner/name form.
 
-They are the heaviest requests the applet makes and the only two on the poll's hot
-path, where either one failing costs the cycle: the queue drain stands down and
-nothing is committed until a cycle succeeds. So they go through
-:func:`gh.graphql` for its retry rather than issuing the request raw.
+monitor-prs and review-requests are the heaviest requests the applet makes. They and
+base-checks are on the poll's hot path: one failing fails its root's read, and with
+every root's failed the queue drain stands down and nothing is committed until a cycle
+succeeds. So they go through :func:`gh.graphql` for its retry rather than issuing the
+request raw.
 """
 
 from __future__ import annotations
@@ -86,7 +87,8 @@ def fetch_snapshots(root: LocalRepo, me: str) -> list[PRSnapshot]:
     """One GraphQL search over my open, authored PRs (``assets/graphql/monitor-prs``);
     on GitHub, one read of each base branch a PR failing a check targets
     (``base-checks``) to judge those checks by; on GitLab, a recheck of each merge
-    request whose merge status is undecided. Any read failing fails the root's."""
+    request whose merge status is undecided. monitor-prs or base-checks failing fails
+    the root's read; a recheck that fails leaves its merge status undecided."""
     if root.is_gitlab:
         env = gitlab.monitor_prs(glab.project("gitlab-monitor-prs", root, {"author": me}))
         for node in env["data"]["search"]["nodes"]:
