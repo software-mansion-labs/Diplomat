@@ -318,7 +318,7 @@ def test_the_shortfall_line_says_which_window_and_against_what():
                               left=3.5, needed=12.0, measured=True)
     line = autobudget.shortfall(measured)
     assert "7-day" in line and "3.5%" in line and "12.0%" in line
-    assert "a task needs" in line
+    assert "under the 12.0% a task must fit inside" in line
 
     floored = autofix.Budget(affordable=False, window=autofix.WINDOW_WEEK,
                              left=8.0, needed=20.0, measured=False)

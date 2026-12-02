@@ -117,7 +117,8 @@ public enum PipelineTick {
 
 final class PipelineSync {
     /// What a switch allows: `forced` is the operator's own request, which needs only
-    /// the pipeline enabled; `undo` takes back Diplomat's own claim, which no switch stops.
+    /// the pipeline enabled, and on for every root of the sync; `undo` takes back Diplomat's
+    /// own claim, which no switch stops.
     enum Step { case rate, mirror, fix, fastTrack, merge, fracture, forced, undo }
 
     let settings: PipelineSettings
@@ -268,7 +269,7 @@ final class PipelineSync {
         state.notices = notices
         if blocked == nil {
             state.prune(read: Set(entries.map(\.id)), done: Set(entries.filter { !open($0) }.map(\.id)),
-                        readAll: readAll, now: now)
+                        readAll: readAll, sourced: sourced, now: now)
             cache = cache.filter { state.seen[$0.key] != nil }
             PipelineRateJob.sweep(keeping: state.rateAsks.mapValues(\.stamp), in: dir)
         }
@@ -332,6 +333,10 @@ final class PipelineSync {
             notice("the pipeline is switched off, so this sync took no step past that")
             return false
         }
+        if let root = settings.roots.first(where: { !c.on($0.slug) }) {
+            notice("the pipeline was switched off for \(root.slug), so this sync took no step past that")
+            return false
+        }
         if !now {
             notice("\(name) is switched off, so this sync took no \(name.lowercased()) step past that")
             return false
@@ -345,6 +350,18 @@ final class PipelineSync {
     }
 
     func control() -> PipelineControl { PipelineControl.read(in: dir) ?? PipelineControl(settings: settings) }
+
+    var readTeams: [PipelineSettings.LinearTeam] {
+        settings.linearTeams.filter { !settings.offRoots.contains($0.repo.lowercased()) }
+    }
+
+    /// Whether `id` is an item of a root or Linear team this sync reads.
+    func sourced(_ id: String) -> Bool {
+        if PipelineRead.root(of: id, in: roots) != nil { return true }
+        guard let at = id.range(of: "/issue/") else { return false }
+        let key = id[at.upperBound...].prefix { $0 != "-" }.uppercased()
+        return readTeams.contains { $0.key.uppercased() == key }
+    }
 
     /// Whether `e`'s rating goes on it as labels: Diplomat may write to it, and its tracker's
     /// mirror is on and the scope takes it in, in the settings and in `c`.
@@ -617,7 +634,7 @@ final class PipelineSync {
     func readLinear() {
         let teams = settings.linearTeams
         guard !teams.isEmpty else { return }
-        for team in teams where !settings.roots.contains(where: { $0.slug.lowercased() == team.repo.lowercased() }) {
+        for team in readTeams where !settings.roots.contains(where: { $0.slug.lowercased() == team.repo.lowercased() }) {
             notice("Linear team \(team.key) maps to \(team.repo), which is not a GitHub root, "
                    + "so its issues are neither rated nor fixed")
         }
@@ -664,11 +681,12 @@ final class PipelineSync {
                             cache: LinearLogin.cache(in: dir))
         }
         linear = api
+        guard !readTeams.isEmpty else { return }
         var after: String?
         var read = 0
         do {
             repeat {
-                let data = try api.call("Issues", ["teams": teams.map(\.key), "after": after ?? NSNull()])
+                let data = try api.call("Issues", ["teams": readTeams.map(\.key), "after": after ?? NSNull()])
                 linearViewer = (data["viewer"] as? [String: Any])?["id"] as? String ?? ""
                 let page = PipelineRead.linear(data, viewer: linearViewer, teams: teams, roots: roots)
                 entries += page.entries
@@ -687,7 +705,7 @@ final class PipelineSync {
     }
 
     func readQueued(_ api: LinearAPI) {
-        let tracked = Set(settings.linearTeams.map { $0.key.uppercased() })
+        let tracked = Set(readTeams.map { $0.key.uppercased() })
         let wanted = unlisted().compactMap { id -> (key: String, number: Int)? in
             guard let at = id.range(of: "/issue/") else { return nil }
             let parts = id[at.upperBound...].split(separator: "-")
@@ -748,12 +766,23 @@ final class PipelineSync {
         cache[e.id].map { atLeastLabels($0.rating, e.labels) } ?? labelRating(e.labels)
     }
 
-    /// `e`'s first rating is to be rated again at its head instead of finished
-    /// (`PipelineCachedRating.first`).
-    func rateAgain(_ e: PipelineEntry) -> Bool {
+    /// `e`'s first rating was pushed or retargeted past, so a rating of it now is its first.
+    func pushedPast(_ e: PipelineEntry) -> Bool {
         guard settings.fastTrack, let c = cache[e.id], c.pending == true, c.first == true, let h = c.head
         else { return false }
-        return h != head(e) && unworn(Set(e.labels.map { $0.lowercased() }))
+        return (h != head(e) || (c.base ?? e.baseRef) != e.baseRef) && unworn(Set(e.labels.map { $0.lowercased() }))
+    }
+
+    /// `e`'s first rating is to be rated again instead of finished (`PipelineCachedRating.first`).
+    func rateAgain(_ e: PipelineEntry) -> Bool {
+        guard pushedPast(e), let c = cache[e.id] else { return false }
+        return c.rating.atLeast(e.item.floor ?? c.rating).fits(limit(e)) && closesHold(e) == nil
+    }
+
+    /// `e`'s first rating waits to be rated again: Rate is on, as the sync started or since, or a
+    /// Rate now asked for it stands.
+    func rerating(_ e: PipelineEntry) -> Bool {
+        rateAgain(e) && (settings.rate || control().rate || state.rateAsks[e.id]?.forced == true)
     }
 
     /// Each dimension wears `r`'s label and no other.
@@ -1257,7 +1286,7 @@ final class PipelineSync {
         }
         answers()
         // A Rate now ask refused now, or of an item gone from a whole read, is dropped; one
-        // whose PR was pushed to, or whose job is gone, is asked again.
+        // whose PR was pushed to or retargeted, or whose job is gone, is asked again.
         for (id, a) in state.rateAsks.sorted(by: { $0.key < $1.key }) where a.forced {
             guard let i = pos[id], !waits(entries[i]) else {
                 if pos[id] == nil && readAll { state.rateAsks[id] = nil }
@@ -1267,14 +1296,17 @@ final class PipelineSync {
             if let why = rateRefusal(entries[i]) {
                 notice("\(entries[i].item.label) was not rated: \(why)")
                 state.rateAsks[id] = nil
-            } else if a.head != head(entries[i]) || !queued(id, a) {
+            } else if !reads(a, entries[i]) || !queued(id, a) {
                 state.rateAsks[id] = nil
                 if !forced.contains(i) { forced.append(i) }
             }
         }
-        let idx = settings.rate ? entries.indices.filter { eligible(entries[$0]) && !backingOff(entries[$0].id) } : []
-        let pending = idx.filter {
-            cache[entries[$0].id]?.pending == true && entries[$0].item.writable && open(entries[$0])
+        let ready = entries.indices.filter { eligible(entries[$0]) && !backingOff(entries[$0].id) }
+        let idx = settings.rate ? ready : []
+        let pending = ready.filter {
+            let c = cache[entries[$0].id]
+            return c?.pending == true && (settings.rate || c?.first == true) && entries[$0].item.writable
+                && open(entries[$0])
         }
         let bands = [0, 1, 2, 3].map { band in
             idx.filter { self.band(entries[$0]) == band && !state.declined.contains(entries[$0].id) }.sorted(by: newer)
@@ -1289,7 +1321,7 @@ final class PipelineSync {
                 if pos[id] == nil && readAll { state.rateAsks[id] = nil } else { waiting += 1 }
                 continue
             }
-            if wanted.contains(i) && a.head == head(entries[i]) && a.again == awaitingRerate(entries[i]) && queued(id, a) {
+            if wanted.contains(i) && reads(a, entries[i]) && a.again == awaitingRerate(entries[i]) && queued(id, a) {
                 waiting += 1
             } else {
                 state.rateAsks[id] = nil
@@ -1298,7 +1330,8 @@ final class PipelineSync {
         guard settings.rate else { return persist() }
         // A first rating pushed past is rated again only once its answer could be applied.
         for i in bands.joined() where waiting < model.rater.asks && !forced.contains(i)
-            && state.rateAsks[entries[i].id] == nil && (entries[i].item.writable || !rateAgain(entries[i])) {
+            && state.rateAsks[entries[i].id] == nil
+            && (!rateAgain(entries[i]) || entries[i].item.writable && may(.fastTrack)) {
             if ask(i, forced: false) { waiting += 1 }
         }
         persist()
@@ -1334,10 +1367,15 @@ final class PipelineSync {
     /// The head a rating of `e` reads the diff at; nil for an issue.
     func head(_ e: PipelineEntry) -> String? { e.item.kind == .pr ? e.item.headSha : nil }
 
+    /// Whether ask `a` rates the diff a rating of `e` would read now.
+    func reads(_ a: PipelineRateAsk, _ e: PipelineEntry) -> Bool {
+        a.head == head(e) && (a.base ?? e.baseRef) == e.baseRef
+    }
+
     /// Applies each answer a rating job left for a current ask, in the order they were
     /// asked for, and drops each ask an answer shows is no longer worth applying. An answer
     /// for an item this sync did not read in full, or that a switch keeps from applying
-    /// now, waits; one at a head the item has left is `rate`'s to drop.
+    /// now, waits; one at a head or base the item has left is `rate`'s to drop.
     func answers() {
         let current = PipelineRateJob.answers(in: dir).filter { state.rateAsks[$0.item]?.stamp == $0.stamp }
         for answer in current.sorted(by: { asked(state.rateAsks[$0.item]!, before: state.rateAsks[$1.item]!) }) {
@@ -1349,7 +1387,7 @@ final class PipelineSync {
                 persist()
                 continue
             }
-            guard a.head == head(entries[i]), may(a.forced ? .forced : .rate) else { continue }
+            guard reads(a, entries[i]), may(a.forced ? .forced : .rate) else { continue }
             state.rateAsks[id] = nil
             persist()
             let current = a.forced ? rateRefusal(entries[i]) == nil
@@ -1359,11 +1397,13 @@ final class PipelineSync {
     }
 
     /// Finishes the rating kept pending for `entries[i]`, never lower than the labels on it
-    /// now, with no new rating asked for. A PR's is dropped once its diff at the head this sync
-    /// read allows less.
+    /// now, with no new rating asked for: with Rate off, only a first rating, and one to be rated
+    /// again once nothing will rate it (`rerating`). A PR's is dropped once its diff at the head
+    /// this sync read allows less.
     func finish(_ i: Int) {
         let id = entries[i].id
-        guard let kept = cache[id]?.rating, !rateAgain(entries[i]), may(.rate) else { return }
+        guard let kept = cache[id]?.rating, !rerating(entries[i]),
+              may(.rate) || cache[id]?.first == true && may(.forced) else { return }
         let head = entries[i].item.headSha
         guard recheck(i), entries[i].item.headSha == head else { return failed(id) }
         guard stops(entries[i]).isEmpty else { return }
@@ -1453,8 +1493,8 @@ final class PipelineSync {
     }
 
     /// Asks a queued job to rate `entries[i]`: its call saved in `rate/` and the ask in the
-    /// state, for `owed` to hand the front-end. An ask at its current head stands, Rate now
-    /// marking it forced. False when it was not asked.
+    /// state, for `owed` to hand the front-end. An ask at its current head and base stands,
+    /// Rate now marking it forced. False when it was not asked.
     @discardableResult
     func ask(_ i: Int, forced: Bool) -> Bool {
         let e = entries[i]
@@ -1464,7 +1504,7 @@ final class PipelineSync {
             return false
         }
         if forced { state.declined.removeAll { $0 == e.id } }
-        if let a = state.rateAsks[e.id], a.head == head(e) {
+        if let a = state.rateAsks[e.id], reads(a, e) {
             if forced { state.rateAsks[e.id]?.forced = true }
             return true
         }
@@ -1491,7 +1531,8 @@ final class PipelineSync {
             notice("\(e.item.label) was not rated: its rating could not be saved for the queue")
             return false
         }
-        state.rateAsks[e.id] = PipelineRateAsk(stamp: job.stamp, head: head(e), again: awaitingRerate(e),
+        state.rateAsks[e.id] = PipelineRateAsk(stamp: job.stamp, head: head(e),
+                                               base: e.item.kind == .pr ? e.baseRef : nil, again: awaitingRerate(e),
                                                forced: forced, floor: floor?.rating, reasons: floor?.reasons ?? [])
         persist()
         return true
@@ -1512,7 +1553,7 @@ final class PipelineSync {
             (said, why) = answer
         }
         state.retry[e.id] = nil
-        let fresh = cache[e.id] == nil || rateAgain(e)
+        let fresh = cache[e.id] == nil || pushedPast(e)
         // Never below its labels, nor the rating kept for it before.
         var rating = atLeastLabels(said.atLeast(cache[e.id]?.rating ?? said), e.labels)
         var detail = describe(rating) + (why.isEmpty ? "" : ": " + why)
@@ -1531,22 +1572,29 @@ final class PipelineSync {
         let allowed = counts && e.item.writable
         let first = counts && fresh && e.item.kind == .pr && e.item.source == .github && may(.fastTrack)
         // Saved before what it leads to: a sync stopped there does not ask again.
-        record(i, rating, why, detail, head: head, again: again, pending: allowed || first, first: first)
+        record(i, rating, why, detail, head: head, base: a.base, again: again, pending: allowed || first, first: first)
         guard allowed else { return }
-        guard recheck(i), entries[i].item.headSha == e.item.headSha else { return failed(e.id) }
+        guard recheck(i), entries[i].item.headSha == e.item.headSha else {
+            // Unwritable at the head rated, only a first rating waits.
+            guard entries[i].item.writable || first || entries[i].item.headSha != e.item.headSha else {
+                cache[e.id]?.pending = nil
+                return persist()
+            }
+            return failed(e.id)
+        }
         // Left pending, for `finish` once the stop label is off.
         guard stops(entries[i]).isEmpty else { return }
         // A label put on meanwhile.
         if atLeastLabels(rating, entries[i].labels) != rating {
             rating = atLeastLabels(rating, entries[i].labels)
-            record(i, rating, why, describe(rating) + ", as labelled meanwhile", head: head, again: again, pending: true,
-                   first: first)
+            record(i, rating, why, describe(rating) + ", as labelled meanwhile", head: head, base: a.base, again: again,
+                   pending: true, first: first)
         }
         apply(i, rating)
     }
 
-    func record(_ i: Int, _ rating: PipelineRating, _ why: String, _ detail: String, head: String?, again: Bool,
-                pending: Bool, first: Bool) {
+    func record(_ i: Int, _ rating: PipelineRating, _ why: String, _ detail: String, head: String?, base: String?,
+                again: Bool, pending: Bool, first: Bool) {
         let e = entries[i]
         if again, let head {
             state.rerated[e.id, default: [:]][head] = rating
@@ -1554,7 +1602,7 @@ final class PipelineSync {
         }
         log(e.id, again ? .rerated : .rated, detail, head: head, rating: rating)
         cache[e.id] = PipelineCachedRating(rating: rating, why: why, pending: pending ? true : nil,
-                                           first: first ? true : nil, head: head)
+                                           first: first ? true : nil, head: head, base: base)
         entries[i].item.why = why
         entries[i].item.rating = rating
         entries[i].item.ratedBy = "local"
@@ -2189,8 +2237,9 @@ final class PipelineSync {
                 stage = e.item.rating == nil ? .unrated : .human
                 if own(e), let r = e.item.rating, r.atLeast(floor).fits(limit(e)) {
                     hold = e.unwritable.map { "off the fast track: \($0)" }
-                        ?? (rateAgain(e) && state.declined.contains(e.id)
-                            ? "off the fast track until Rate now: the rating asked at its new head was cancelled"
+                        ?? (rerating(e) ? (state.declined.contains(e.id)
+                                ? "off the fast track until Rate now: a rating asked for it was cancelled"
+                                : "off the fast track until it is rated again")
                             : cache[e.id]?.pending == true ? "off the fast track until a sync reads it again"
                             : backingOff(e.id, \.trackRetry) ? "off the fast track until \(model.labels.fastTrack) can be put on"
                             : closesHold(e).flatMap { $0 == .notAFix ? nil : "off the fast track: it " + $0.message })
@@ -2387,12 +2436,28 @@ final class PipelineSync {
         return fresh
     }
 
+    /// The holds of the PR a repo's update queue waits on that keep it waiting: steps of its
+    /// merge, and what a read could not tell.
+    static let progress = Set([PipelineGate.Hold.behind, .ciPending, .ciStale, .ciMissing, .mergeabilityUnknown,
+                               .uncompared, .requiredUnread, .baseRulesUnread].map(\.code) + ["moved"])
+
     /// Each cleared PR no hold stops but being a draft or behind its base, read again: merged
     /// at exactly the head the sync read if nothing changed and nothing holds it now; a draft
     /// never ready before is marked ready instead, and merged at a later sync once nothing
-    /// holds it; one behind its base that nothing else would hold has the base merged into
-    /// it, for a later sync to carry its clear to the head that makes (`carrySyncs`).
+    /// holds it. Of those behind their base that nothing else would hold, a repo's update queue
+    /// has its base merged into one at a time (`lineUp`), for a later sync to carry its clear
+    /// to the head that makes (`carrySyncs`).
     func merge() {
+        for e in entries where e.item.kind == .pr && open(e) {
+            if e.item.stage != .cleared {
+                state.queued[e.id] = nil
+            } else if state.queued[e.id] == nil {
+                state.queued[e.id] = now
+            }
+        }
+        // Each cleared PR's hold as this sync last judged it, and those only being behind holds.
+        var codes = holdCodes
+        var behindOnly: [(i: Int, fresh: PipelineEntry)] = []
         for i in entries.indices where entries[i].item.stage == .cleared
             && [nil, PipelineGate.Hold.draft.code, PipelineGate.Hold.behind.code].contains(holdCodes[entries[i].id]) {
             let e = entries[i]
@@ -2408,8 +2473,9 @@ final class PipelineSync {
             let flag = mergeFlag(fresh)
             let noMethod = "the rules on its base branch allow none of the merge methods its repository allows"
             var hold: (code: String, message: String)?
-            // Behind: what would still hold it with its base merged in, "" for nothing.
-            var upToDate: String?
+            // Behind: what would still hold it with its base merged in.
+            var isBehind = false
+            var upToDate: (code: String, message: String)?
             if fresh.item.headSha != head {
                 hold = ("moved", "its head moved to \((fresh.item.headSha ?? "").prefix(7)) since this sync read it")
             } else if let why = offTrack(fresh) {
@@ -2420,9 +2486,10 @@ final class PipelineSync {
                 let closes = freshCloses(fresh, linear: judged)
                 let held = mergeHold(fresh, fixes: closes.fixes, unjudged: closes.unjudged)
                 if held == .behind {
-                    let after = mergeHold(fresh, fixes: closes.fixes, unjudged: closes.unjudged, upToDate: true)
-                    upToDate = after.flatMap { $0 == .draft ? nil : $0.message } ?? fresh.unwritable
-                        ?? (flag == nil ? noMethod : "")
+                    isBehind = true
+                    upToDate = mergeHold(fresh, fixes: closes.fixes, unjudged: closes.unjudged, upToDate: true)
+                        .flatMap { $0 == .draft ? nil : ($0.code, $0.message) }
+                        ?? fresh.unwritable.map { ("unwritable", $0) } ?? (flag == nil ? ("no-method", noMethod) : nil)
                 }
                 let gate = held.map { (code: $0.code, message: $0.message) }
                 hold = gate.flatMap { $0.code == PipelineGate.Hold.draft.code ? nil : $0 }
@@ -2431,29 +2498,22 @@ final class PipelineSync {
                     ?? gate
             }
             if let hold, hold.code != PipelineGate.Hold.draft.code {
-                var message = hold.message
-                if let after = upToDate, !after.isEmpty {
-                    message += "; " + after
-                } else if upToDate != nil, may(.fastTrack), syncBase(fresh) {
-                    message += "; GitHub was asked to merge \(fresh.baseRef) into it"
+                if isBehind && upToDate == nil {
+                    behindOnly.append((i, fresh))
+                    continue
                 }
+                codes[e.id] = upToDate?.code ?? hold.code
+                var message = hold.message
+                if let upToDate { message += "; " + upToDate.message }
                 entries[i].item.hold = message
                 noteHold(i, hold.code, message)
                 continue
             }
             guard let flag else { continue }
             if hold != nil || fresh.isDraft {
-                let ready = io.gh(["pr", "ready", "\(n)", "-R", root.name])
-                guard ready.ok else {
-                    notice("\(e.item.label) was not marked ready: \(ready.why)")
-                    continue
+                if markReady(i, fresh, "marked ready for review; merged at a later sync") {
+                    entries[i].item.hold = "marked ready for review; merged at a later sync"
                 }
-                entries[i].item.state = "open"
-                entries[i].isDraft = false
-                entries[i].item.hold = "marked ready for review; merged at a later sync"
-                log(e.id, .held, "marked ready for review; merged at a later sync")
-                state.holds[e.id] = "\(head) ready"
-                persist()
                 continue
             }
             state.merging[e.id] = PipelineMerge(head: head, flag: flag, at: now)
@@ -2485,6 +2545,7 @@ final class PipelineSync {
             }
             persist()
         }
+        lineUp(behindOnly, codes)
     }
 
     /// `ended` for each merge an earlier sync asked of gh that no read after it saw, as its PR
@@ -2550,6 +2611,92 @@ final class PipelineSync {
             state.asked[key] = head
             persist()
         }
+        return true
+    }
+
+    /// Each repo's update queue: the PR it waits on (`state.updating`) keeps it while open and
+    /// cleared with a hold in `progress`, none this sync could tell (`codes`) or its repo read
+    /// in part, until `updateWaitSecs` pass since its base was merged into it, unless it is
+    /// behind again at a head since; else it is passed over. Then each of `behindOnly`, cleared PRs only behind
+    /// their base, in line, has its base merged into it, a draft marked ready first, while
+    /// the queue waits on no other PR, and waits for that one otherwise.
+    func lineUp(_ behindOnly: [(i: Int, fresh: PipelineEntry)], _ codes: [String: String]) {
+        for (repo, u) in state.updating.sorted(by: { $0.key < $1.key }) {
+            let overdue = now.timeIntervalSince(u.at) >= model.updateWaitSecs
+            let late = "it did not merge within \(Int(model.updateWaitSecs / 60)) minutes of its base being merged into it"
+            guard let i = pos[u.id] else {
+                if overdue { passOver(repo, late) }
+                continue
+            }
+            let e = entries[i]
+            if !open(e) {
+                state.updating[repo] = nil
+                continue
+            }
+            // A repo read in part tells nothing: not even whether a head carries the clear.
+            let code = partial[e.item.repo] != nil ? nil : e.item.stage == .cleared ? codes[e.id] : "not-cleared"
+            if let code, !Self.progress.contains(code) {
+                passOver(repo, e.item.hold ?? "it is no longer cleared at its head")
+            } else if overdue, !behindOnly.contains(where: { $0.i == i && $0.fresh.item.headSha != u.head }) {
+                passOver(repo, late)
+            }
+        }
+        for (i, fresh) in behindOnly.sorted(by: { inLine($0.i, before: $1.i) }) {
+            let e = entries[i]
+            var message = PipelineGate.Hold.behind.message
+            if let head = fresh.item.headSha, may(.merge), may(.fastTrack) {
+                let u = state.updating[e.item.repo]
+                let wait = "pipeline-wait:" + e.id
+                if let u, u.id != e.id {
+                    message += "; waits for \(pos[u.id].map { entries[$0].item.label } ?? u.id) to merge first"
+                    // Held `behind` as `settle` notes it, so the two do not take turns in the log; its
+                    // wait is logged once per head and PR waited on.
+                    if state.asked[wait] != "\(head) \(u.id)" {
+                        state.asked[wait] = "\(head) \(u.id)"
+                        state.holds[e.id] = nil
+                    }
+                } else if !fresh.isDraft || markReady(i, fresh, "marked ready for review, before its base is merged into it"),
+                          syncBase(fresh) {
+                    message += "; GitHub was asked to merge \(fresh.baseRef) into it"
+                    state.updating[e.item.repo] = PipelineUpdate(id: e.id, head: head,
+                                                                 at: u?.head == head ? u?.at ?? now : now)
+                    state.asked[wait] = nil
+                    persist()
+                }
+            }
+            entries[i].item.hold = message
+            noteHold(i, PipelineGate.Hold.behind.code, message)
+        }
+    }
+
+    /// A repo's update queue's order: by when each PR joined it, then by number.
+    func inLine(_ a: Int, before b: Int) -> Bool {
+        func key(_ e: PipelineEntry) -> (Date, Int, String) { (state.queued[e.id] ?? now, e.number ?? 0, e.id) }
+        return key(entries[a]) < key(entries[b])
+    }
+
+    /// Stops `repo`'s update queue waiting on its PR in flight, which joins the queue again.
+    func passOver(_ repo: String, _ why: String) {
+        guard let u = state.updating.removeValue(forKey: repo) else { return }
+        if state.queued[u.id] != nil { state.queued[u.id] = now }
+        log(u.id, .held, "passed over in the update queue: \(why)")
+        persist()
+    }
+
+    /// Marks the draft `fresh`, `entries[i]` read again, ready for review, logged `detail`;
+    /// false, with a notice, when gh failed.
+    func markReady(_ i: Int, _ fresh: PipelineEntry, _ detail: String) -> Bool {
+        guard let root = fresh.root, let n = fresh.number else { return false }
+        let ready = io.gh(["pr", "ready", "\(n)", "-R", root.name])
+        guard ready.ok else {
+            notice("\(fresh.item.label) was not marked ready: \(ready.why)")
+            return false
+        }
+        entries[i].item.state = "open"
+        entries[i].isDraft = false
+        log(fresh.id, .held, detail)
+        state.holds[fresh.id] = "\(fresh.item.headSha ?? "") ready"
+        persist()
         return true
     }
 
