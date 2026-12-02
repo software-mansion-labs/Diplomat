@@ -2685,37 +2685,62 @@ do {
          run("docs", "SUCCESS")],
         [run("e2e", "FAILURE"), run("docs", "FAILURE"), CICheck(context: "ci/ext", state: "FAILURE", createdAt: nil)],
     ]
-    check(CIRead.regressions(head: head, base: base) == ["CI / build", "CI / docs", "CI / pr-only"],
+    check(CIRead.failing(head) == ["CI / build", "CI / docs", "CI / e2e", "CI / lint", "CI / pr-only", "ci/ext"],
+          "the head's failing checks, sorted, got \(CIRead.failing(head))")
+    check(CIRead.regressions(failing: CIRead.failing(head), base: base)
+            == ["CI / build", "CI / docs", "CI / pr-only"],
           "a check the base passed, passed most recently, or never decided owes a fix; one it fails "
-          + "at its newest verdict does not, got \(CIRead.regressions(head: head, base: base))")
-    check(CIRead.regressions(head: [run("build", "FAILURE", workflow: "Release")],
+          + "at its newest verdict does not, got \(CIRead.regressions(failing: CIRead.failing(head), base: base))")
+    check(CIRead.regressions(failing: CIRead.failing([run("build", "FAILURE", workflow: "Release")]),
                              base: [[run("build", "FAILURE", workflow: "CI")]]) == ["Release / build"],
           "the base failing another workflow's job of that name is not this one failing")
-    check(CIRead.regressions(head: [run("build", "SUCCESS")], base: []).isEmpty
-            && CIRead.regressions(head: [run("build", nil, status: "QUEUED")], base: []).isEmpty,
+    check(CIRead.failing([run("build", "SUCCESS"), run("lint", nil, status: "QUEUED")]).isEmpty,
           "a head with nothing failed owes nothing")
 
-    let json = #"""
-    {"tip": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
+    let tipJSON = #"""
+    {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}},
+               {"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
         {"name": "build", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-01-01T00:00:00Z",
          "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}},
         {"name": "lint", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-01-01T00:00:00Z",
          "checkSuite": null},
         {"context": "ci/ext", "state": "FAILURE", "createdAt": "2026-01-01T00:00:00Z"},
-        null, {}]}}}}]},
-     "baseRef": {"target": {"history": {"nodes": [
-        {"statusCheckRollup": null},
-        {"statusCheckRollup": {"contexts": {"nodes": [{"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}
+        null, {}]}}}}]}
     """#
-    struct Node: Decodable { let tip: CIRead.Tip?; let baseRef: CIRead.Base? }
-    let node = try JSONDecoder().decode(Node.self, from: Data(json.utf8))
-    check(node.tip?.rollup?.state == "FAILURE"
-            && CIRead.regressions(tip: node.tip, base: node.baseRef) == ["CI / build", "lint"],
-          "monitor-prs' answer decodes to the same verdict, nulls and empty nodes skipped, got "
-          + "\(CIRead.regressions(tip: node.tip, base: node.baseRef))")
-    let bare = try JSONDecoder().decode(Node.self, from: Data(#"{"tip": {"nodes": []}, "baseRef": null}"#.utf8))
-    check(bare.tip?.rollup == nil && CIRead.regressions(tip: bare.tip, base: bare.baseRef).isEmpty,
-          "a PR with no commit read and no base owes nothing")
+    let tip = try JSONDecoder().decode(CIRead.Tip.self, from: Data(tipJSON.utf8))
+    check(tip.rollup?.state == "FAILURE" && tip.rollup?.checks.map(\.key) == ["CI / build", "lint", "ci/ext"],
+          "monitor-prs' tip reads its last commit's checks, nulls and empty nodes skipped, got "
+          + "\(String(describing: tip.rollup?.checks))")
+    let baseJSON = #"""
+    {"data": {"repository": {"ref": {"target": {"history": {"nodes": [
+        {"statusCheckRollup": null},
+        {"statusCheckRollup": {"contexts": {"nodes": [{"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}}}
+    """#
+    let baseCommits = try CIRead.baseCommits(Data(baseJSON.utf8))
+    check(baseCommits.count == 2 && baseCommits[0].isEmpty
+            && CIRead.regressions(failing: CIRead.failing(tip.rollup?.checks ?? []), base: baseCommits)
+            == ["CI / build", "lint"],
+          "base-checks' answer decodes newest first, a commit with no checks empty, got \(baseCommits)")
+    check(try CIRead.baseCommits(Data(#"{"data": {"repository": {"ref": null}}}"#.utf8)).isEmpty,
+          "a base branch that is gone has no results to judge by")
+    check(CIRead.baseRef("release/1.0") == "refs/heads/release/1.0", "a base is read as a branch, never a tag")
+
+    let unjudged = PRSnapshot(number: 4, title: "t", url: "https://github.com/o/r/pull/4", isDraft: false,
+                              mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                              headSha: "h", baseRef: "main", ciState: "FAILURE",
+                              ciFailing: ["CI / build", "ci/ext"])
+    let judged = unjudged.judgingCI(base: baseCommits)
+    check(unjudged.ciRegressions.isEmpty && judged.ciRegressions == ["CI / build"]
+            && judged.ciFailing == unjudged.ciFailing && judged.headSha == "h" && judged.baseRef == "main",
+          "a snapshot is owed a fix only once judged against its base, the rest of it kept")
+    let passing = PRSnapshot(number: 5, title: "t", url: "https://github.com/o/r/pull/5", isDraft: false,
+                             mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                             baseRef: "dev", ciState: "SUCCESS")
+    let other = PRSnapshot(number: 6, title: "t", url: "https://github.com/o/r/pull/6", isDraft: false,
+                           mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                           baseRef: "release", ciFailing: ["x"])
+    check(CIRead.basesNeeded([unjudged, passing, other, unjudged]) == ["main", "release"],
+          "only a base some failing PR targets is read, once")
 
     let snap = { (n: Int, failing: [String]) in
         PRSnapshot(number: n, title: "t", url: "https://github.com/o/r/pull/\(n)", isDraft: false,
