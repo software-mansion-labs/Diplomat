@@ -41,11 +41,11 @@ extension Store {
                                            takeover: pipelineForce.takeover.sorted(),
                                            revoke: pipelineForce.revoke.sorted())
         return PipelineSettings(
-            roots: roots.map {
+            roots: roots.filter(pipelineOn).map {
                 PipelineSettings.Root(owner: $0.owner, repo: $0.repo, path: $0.path, me: knownMe(for: $0),
                                       limit: pipelineLimit($0), host: $0.isGitLab ? $0.host : nil)
             },
-            linearTeams: Store.pipelineTeams(pipelineLinearTeamsRaw),
+            linearTeams: Store.pipelineTeams(pipelineLinearTeamsRaw), offRoots: pipelineRootsOff.sorted(),
             rate: pipelineRate, mirrorGitHub: pipelineMirrorGitHub, mirrorLinear: pipelineMirrorLinear,
             mirrorGitLab: pipelineMirrorGitLab,
             mirrorScope: pipelineMirrorScope, fix: pipelineFix, fastTrack: pipelineFastTrack,
@@ -61,11 +61,11 @@ extension Store {
             + attempts.keys.map { String($0.drop { $0 != ":" }.dropFirst()) }).sorted()
     }
 
-    /// The switches and limits as they stand, which a running sync re-reads before each of
-    /// its writes, merges and ratings (one that cannot read them keeps those it started with),
-    /// and the revokes asked, which it applies right before each merge and its asks. Headless
-    /// only into a `DIPLOMAT_PIPELINE_DIR`, so a render or self-test never steers the live
-    /// app's sync. Twin of `pipeline.write_control`.
+    /// The switches, limits and `pipelineRoots` as they stand, which a running sync re-reads
+    /// before each of its writes, merges and ratings (one that cannot read them keeps those it
+    /// started with), and the revokes asked, which it applies right before each merge and its
+    /// asks. Headless only into a `DIPLOMAT_PIPELINE_DIR`, so a render or self-test never
+    /// steers the live app's sync. Twin of `pipeline.write_control`.
     func writePipelineControl() {
         let env = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_DIR"] ?? ""
         guard !Headless.active || !env.isEmpty else { return }
@@ -74,7 +74,8 @@ extension Store {
                         mirrorLinear: pipelineMirrorLinear, mirrorGitLab: pipelineMirrorGitLab,
                         mirrorScope: pipelineMirrorScope, fix: pipelineFix,
                         fastTrack: pipelineFastTrack, merge: pipelineMerge, fracture: pipelineFracture,
-                        revoke: revoke.isEmpty ? nil : revoke, limits: pipelineLimits).save()
+                        revoke: revoke.isEmpty ? nil : revoke, limits: pipelineLimits,
+                        roots: pipelineRoots.map { $0.sorted() }).save()
     }
 
     /// The revokes `control.json` holds that no sync answered before the app quit, asked
@@ -93,10 +94,37 @@ extension Store {
 
     func pipelineLimit(_ root: PRRef.LocalRepo) -> PipelineRating { pipelineLimits[root.key] ?? .low }
 
-    /// `pipelineLimits` or `pipelineDepths` as stored, the Linux store's shape:
-    /// `{"owner/repo": {"complexity": "medium", "risk": "low"}}`, `{"owner/repo": "deep"}`, a
-    /// GitLab root's limit under `host/group/project`.
-    nonisolated static func pipelineByRootJSON<Value: Encodable>(_ byRoot: [String: Value]) -> String {
+    func pipelineOn(_ root: PRRef.LocalRepo) -> Bool { pipelineRoots?.contains(root.key) ?? true }
+
+    /// Starts from every current root on while `pipelineRoots` is nil, so a root added after
+    /// the first switch turned off is off until switched on.
+    func setPipelineRoot(_ root: PRRef.LocalRepo, on: Bool) {
+        var keys = pipelineRoots ?? Set(roots.map(\.key))
+        if on { keys.insert(root.key) } else { keys.remove(root.key) }
+        pipelineRoots = keys
+    }
+
+    /// The keys of the current roots the pipeline is switched off for.
+    var pipelineRootsOff: Set<String> { Set(roots.filter { !pipelineOn($0) }.map(\.key)) }
+
+    var pipelineTeamsRead: [PipelineSettings.LinearTeam] {
+        let off = pipelineRootsOff
+        return Store.pipelineTeams(pipelineLinearTeamsRaw).filter { !off.contains($0.repo.lowercased()) }
+    }
+
+    /// Missing or empty, nil: every root on. Otherwise a JSON array of `LocalRepo.key`s,
+    /// lowercased, its non-strings dropped; text that is no JSON array reads as no root on.
+    /// Twin of `pipeline.read_roots`.
+    nonisolated static func pipelineRoots(_ json: String?) -> Set<String>? {
+        guard let json, !json.isEmpty else { return nil }
+        let keys = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [Any] ?? []
+        return Set(keys.compactMap { ($0 as? String)?.lowercased() })
+    }
+
+    /// `pipelineLimits`, `pipelineDepths` or `pipelineRoots` as stored, the Linux store's shape:
+    /// `{"owner/repo": {"complexity": "medium", "risk": "low"}}`, `{"owner/repo": "deep"}`,
+    /// `["owner/repo"]`, a GitLab root under `host/group/project`.
+    nonisolated static func pipelineByRootJSON<Value: Encodable>(_ byRoot: Value) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(byRoot)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
@@ -194,10 +222,10 @@ extension Store {
     }
 
     /// Any asks made while one runs are answered by one more sync after it. Held, as
-    /// `pipelineError`, while no root resolves (a guessed root may check out another repo)
-    /// or, with a GitHub root, the `gh` login is unknown, by which the screen and the asks
-    /// tell the operator's own as the sync does. An unknown `glab` login holds nothing: the
-    /// sync reads it itself.
+    /// `pipelineError`, while no root resolves (a guessed root may check out another repo),
+    /// none is on, or, with a GitHub root on, the `gh` login is unknown, by which the screen
+    /// and the asks tell the operator's own as the sync does. An unknown `glab` login holds
+    /// nothing: the sync reads it itself.
     func runPipelineSyncOnce() async {
         guard pipelineEnabled,
               !Headless.active || Store.pipelineTickOverride != nil || Store.pipelineTickLive != nil else { return }
@@ -211,13 +239,16 @@ extension Store {
         repeat {
             pipelineSyncAgain = false
             await refreshRoots()
+            let on = roots.filter(pipelineOn)
             var hold: String?
             if rootsGuessed {
                 hold = "no repo root in Settings resolves to a GitHub or GitLab checkout"
+            } else if on.isEmpty {
+                hold = "no repo root has the pipeline switched on (Settings → Pipeline → Repos)"
             } else {
                 await fetchMe()
-                for root in roots where root.isGitLab { _ = try? await me(for: root) }
-                if roots.contains(where: { !$0.isGitLab }) && me.isEmpty { hold = Store.githubLoginUnknown }
+                for root in on where root.isGitLab { _ = try? await me(for: root) }
+                if on.contains(where: { !$0.isGitLab }) && me.isEmpty { hold = Store.githubLoginUnknown }
             }
             notePipelineHealth(hold)
             if hold != nil { return }
@@ -282,10 +313,10 @@ extension Store {
 
     // MARK: acting on a sync
 
-    /// Queues each owed effect whose switch is still on (the sync may have been handed it
-    /// before the switch went off) and that is not queued, running, cooling down after an
-    /// attempt or concluded by one or a Cancel (`ReviewReconcile.decide`); a rating by its
-    /// stamp alone (`queuePipelineRate`). A queued Linear fix whose repo or text changed is
+    /// Queues each owed effect whose switch, and its root's, is still on (the sync may have
+    /// been handed it before the switch went off) and that is not queued, running, cooling
+    /// down after an attempt or concluded by one or a Cancel (`ReviewReconcile.decide`); a
+    /// rating by its stamp alone (`queuePipelineRate`). A queued Linear fix whose repo or text changed is
     /// queued again as the same attempt: its agent cannot read Linear. Not one that is
     /// starting or that the network carries: a second ask would be a second fix run. Not
     /// private: the self-test hands it composed results.
@@ -376,6 +407,7 @@ extension Store {
     }
 
     private func pipelineAsking(_ effect: PipelineEffect) -> Bool {
+        if let root = PRRef.root(named: Store.pipelineRepo(effect), in: roots), !pipelineOn(root) { return false }
         switch effect {
         case .review: return pipelineFastTrack
         case .rate(_, _, _, _, let forced, _): return pipelineRate || forced
@@ -415,7 +447,8 @@ extension Store {
 
     func withdrawPipelineAsks(_ result: PipelineTickResult?, handed: Set<String>? = nil) {
         let gone = Set(Store.pipelineWithdrawn(requestedWork, by: result, handed: handed, fix: pipelineFix,
-                                               fastTrack: pipelineFastTrack, rate: pipelineRate))
+                                               fastTrack: pipelineFastTrack, rate: pipelineRate,
+                                               off: pipelineRootsOff))
             .subtracting(startingTasks.map(\.id))
         var carried = Set<String>()
         for entry in requestedWork where gone.contains(entry.key) {
@@ -432,14 +465,15 @@ extension Store {
         if !carried.isEmpty { Task { await withdrawUnowed(carried) } }
     }
 
-    /// The keys of the pipeline's `asks` no longer owed: one a sync queued while its kind's
-    /// switch is off; one `result` (a sync's own; nil judges by the switches alone) judged
-    /// and emitted no effect for (a rating's at its stamp); a Start fix (`byHand`) in a root
-    /// judged in full whose issue is not `fixable`. A Rate now's rating (`byHand`) only by
-    /// `result`. Twin of `pipeline.withdrawn`.
+    /// The keys of the pipeline's `asks` no longer owed: any, `byHand` too, in a root (its
+    /// key) of `off`; one a sync queued while its kind's switch is off; one `result` (a sync's
+    /// own; nil judges by the switches alone) judged and emitted no effect for (a rating's at
+    /// its stamp); a Start fix (`byHand`) in a root judged in full whose issue is not
+    /// `fixable`. A Rate now's rating (`byHand`) otherwise only by `result`. Twin of
+    /// `pipeline.withdrawn`.
     nonisolated static func pipelineWithdrawn(_ asks: [RequestedWork], by result: PipelineTickResult?,
                                               handed: Set<String>? = nil, fix: Bool,
-                                              fastTrack: Bool, rate: Bool) -> [String] {
+                                              fastTrack: Bool, rate: Bool, off: Set<String> = []) -> [String] {
         let owed = Set((result?.effects ?? []).map { effect -> String in
             switch effect {
             case .review: return "review " + pipelineIdentity(effect.url)
@@ -452,6 +486,7 @@ extension Store {
         let short = pipelineShort(result?.unread ?? [], handed: handed)
         return asks.filter { ask in
             guard ask.config.isPipeline else { return false }
+            if off.contains(ask.repo.lowercased()) { return true }
             let id = pipelineIdentity(ask.url)
             if let stamp = pipelineRateStamp(ask) {
                 if !ask.byHand && !rate { return true }

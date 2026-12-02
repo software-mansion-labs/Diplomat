@@ -87,6 +87,11 @@ struct PipelineState: Codable, Equatable {
     /// Per PR, the merge asked of gh, until a read after it tells how it ended, or for
     /// `forgetDays`.
     var merging: [String: PipelineMerge] = [:]
+    /// Per cleared PR, when it joined its repo's update queue, or was passed over in it.
+    var queued: [String: Date] = [:]
+    /// Per `owner/repo`, the cleared PR its update queue last had its base merged into, which
+    /// the others behind their base wait on.
+    var updating: [String: PipelineUpdate] = [:]
     /// Per item, its failed ratings or splits: not tried again unforced before `after`.
     var retry: [String: PipelineRetry] = [:]
     /// Per PR, the fast-track labels the tracker refused: not tried again before `after`.
@@ -115,7 +120,7 @@ struct PipelineState: Codable, Equatable {
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case merging
+        case merging, queued, updating
         case labelsMade, decided, optedOut, takenOver, unsplit, splitting, parts, rerated, cleared, synced, retry,
              trackRetry, syncs, lineage, seen, holds, clean, asked, rateAsks, rateSeq, declined, notices
     }
@@ -134,6 +139,8 @@ struct PipelineState: Codable, Equatable {
         cleared = try c.decodeIfPresent([String: String].self, forKey: .cleared) ?? [:]
         synced = try c.decodeIfPresent([String: [String: String]].self, forKey: .synced) ?? [:]
         merging = try c.decodeIfPresent([String: PipelineMerge].self, forKey: .merging) ?? [:]
+        queued = try c.decodeIfPresent([String: Date].self, forKey: .queued) ?? [:]
+        updating = try c.decodeIfPresent([String: PipelineUpdate].self, forKey: .updating) ?? [:]
         retry = try c.decodeIfPresent([String: PipelineRetry].self, forKey: .retry) ?? [:]
         trackRetry = try c.decodeIfPresent([String: PipelineRetry].self, forKey: .trackRetry) ?? [:]
         syncs = try c.decodeIfPresent(Int.self, forKey: .syncs) ?? 0
@@ -168,7 +175,8 @@ struct PipelineState: Codable, Equatable {
         PrivateFiles.writeWhole(data, to: Self.url(in: dir))
     }
 
-    mutating func prune(read: Set<String>, done: Set<String>, readAll: Bool, now: Date) {
+    /// An item of no source the sync read (`sourced`) keeps what a whole read would drop.
+    mutating func prune(read: Set<String>, done: Set<String>, readAll: Bool, sourced: (String) -> Bool, now: Date) {
         for id in read { seen[id] = now }
         let cutoff = now.addingTimeInterval(-Self.forgetDays * 86_400)
         seen = seen.filter { !done.contains($0.key) && $0.value >= cutoff }
@@ -182,12 +190,14 @@ struct PipelineState: Codable, Equatable {
         cleared = cleared.filter { live($0.key) }
         synced = synced.filter { live($0.key) }
         merging = merging.filter { $0.value.at >= cutoff }
+        queued = queued.filter { live($0.key) }
+        updating = updating.filter { live($0.value.id) }
         retry = retry.filter { live($0.key) }
         trackRetry = trackRetry.filter { live($0.key) }
         lineage = lineage.filter { live($0.key) }
         rateAsks = rateAsks.filter { live($0.key) }
         declined.removeAll { !live($0) }
-        func keep(_ id: String) -> Bool { live(id) && (!readAll || read.contains(id)) }
+        func keep(_ id: String) -> Bool { live(id) && (!readAll || read.contains(id) || !sourced(id)) }
         takenOver = takenOver.filter { keep($0.key) }
         holds = holds.filter { keep($0.key) }
         clean = clean.filter { keep($0.key) }
@@ -228,6 +238,13 @@ struct PipelineMerge: Codable, Equatable {
     var merged: Bool?
 }
 
+/// The PR `id`, its base merged into it at `head`, asked of GitHub at `at`.
+struct PipelineUpdate: Codable, Equatable {
+    var id: String
+    var head: String
+    var at: Date
+}
+
 /// The rating Diplomat made of an item, by its id: the item's rating, which labels can only
 /// raise. Forgotten with the item's `PipelineState.seen`.
 struct PipelineCachedRating: Codable, Equatable {
@@ -238,12 +255,14 @@ struct PipelineCachedRating: Codable, Equatable {
     var pending: Bool?
     /// A PR's first rating, made while Fast track was on, with none kept for it before. It stays
     /// `pending` until a sync that may write to the PR reads it again, as an unread or unwritable
-    /// PR only waits. Pushed to meanwhile, while Fast track is on and it wears no rating or
-    /// fast-track label, the PR is rated again at its new head, never lower, and that rating is its
+    /// PR only waits. Pushed to or retargeted meanwhile, while Fast track is on, the rating and the
+    /// floor of the PR's files are within its limit, and the PR wears no rating or fast-track label
+    /// and would close only candidates, the PR is rated again, never lower, and that rating is its
     /// first; else it is finished there.
     var first: Bool?
-    /// The head a PR was rated at.
+    /// The head a PR was rated at, and the branch its diff was against.
     var head: String?
+    var base: String?
 
     static func url(in dir: URL) -> URL { dir.appendingPathComponent("ratings.json") }
 

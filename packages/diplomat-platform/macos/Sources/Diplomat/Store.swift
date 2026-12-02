@@ -1063,6 +1063,19 @@ final class Store: ObservableObject {
             persist(Store.pipelineByRootJSON(pipelineDepths), forKey: Keys.pipelineDepths)
         }
     }
+    /// The `LocalRepo.key`s of the roots the pipeline is on for; nil, every root
+    /// (`pipelineOn`).
+    @Published var pipelineRoots: Set<String>? {
+        didSet {
+            guard pipelineRoots != oldValue else { return }
+            func on(_ keys: Set<String>?, _ root: PRRef.LocalRepo) -> Bool { keys?.contains(root.key) ?? true }
+            if roots.contains(where: { on(oldValue, $0) && !on(pipelineRoots, $0) }) { pipelineCut() }
+            persist(pipelineRoots.map { Store.pipelineByRootJSON($0.sorted()) }, forKey: Keys.pipelineRoots)
+            writePipelineControl()
+            withdrawPipelineAsks(nil)
+            if roots.contains(where: { !on(oldValue, $0) && on(pipelineRoots, $0) }) { pipelineSwitched(on: true) }
+        }
+    }
     /// As typed: `ENG=owner/repo, OPS=owner/other` (`Store.pipelineTeams`).
     @Published var pipelineLinearTeamsRaw: String {
         didSet { persist(pipelineLinearTeamsRaw, forKey: Keys.pipelineLinearTeams) }
@@ -1270,6 +1283,7 @@ final class Store: ObservableObject {
         static let pipelineFracture = "pipelineFracture"
         static let pipelineLimits = "pipelineLimits"
         static let pipelineDepths = "pipelineDepths"
+        static let pipelineRoots = "pipelineRoots"
         static let pipelineLinearTeams = "pipelineLinearTeams"
         static let pipelineMineOnly = "pipelineMineOnly"
         static let pipelineAttempts = "pipelineAttempts"
@@ -1506,6 +1520,7 @@ final class Store: ObservableObject {
         pipelineFracture = defaults.bool(forKey: Keys.pipelineFracture)
         pipelineLimits = Store.pipelineLimits(defaults.string(forKey: Keys.pipelineLimits))
         pipelineDepths = Store.pipelineDepths(defaults.string(forKey: Keys.pipelineDepths))
+        pipelineRoots = Store.pipelineRoots(defaults.string(forKey: Keys.pipelineRoots))
         pipelineLinearTeamsRaw = defaults.string(forKey: Keys.pipelineLinearTeams) ?? ""
         pipelineMineOnly = defaults.object(forKey: Keys.pipelineMineOnly) as? Bool ?? true
         queuedTaskOrder = (defaults.stringArray(forKey: Keys.queuedTaskOrder) ?? [])
@@ -3901,8 +3916,8 @@ final class Store: ObservableObject {
     // fifty jobs in one session: one context, one terminal, one machine, and no way to
     // see where it has got to or to stop it halfway. Split, each item is a row of the
     // Agent-tasks list, gets a bay of the task cap to itself, and runs when the cap
-    // has room — behind the monitors' finds, ahead of the conflict fixes
-    // (`AgentTaskQueue.band`).
+    // has room — behind the monitors' finds, a review ahead of the conflict fixes and an
+    // issue fix behind them (`AgentTaskQueue.band`).
 
     /// The config behind one ask: a review, an issue fix, a Comms investigation, or a
     /// Pipeline rating.
