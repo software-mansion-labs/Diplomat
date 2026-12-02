@@ -267,7 +267,7 @@ swaps the panel to a settings screen:
   notifications, the triage model, where the token
   is read from, and **Test**. Every one is described in
   [Comms → Settings](comms.md#settings).
-- **Pipeline** - the [Pipeline](pipeline.md) (**default off**): the switch, one switch per thing it
+- **Pipeline** - the [Pipeline](pipeline.md) (**default off**): the switch, one per repo root, one per thing it
   may do (rate, mirror the ratings to GitHub, to Linear and to GitLab as labels, open fix PRs,
   fast-track your PRs, merge cleared PRs with your admin rights, split big issues), which items the
   mirrors label, each repo root's fast-track limits, the Linear teams and the Linear login, an API

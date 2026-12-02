@@ -117,7 +117,8 @@ public enum PipelineTick {
 
 final class PipelineSync {
     /// What a switch allows: `forced` is the operator's own request, which needs only
-    /// the pipeline enabled; `undo` takes back Diplomat's own claim, which no switch stops.
+    /// the pipeline enabled, and on for every root of the sync; `undo` takes back Diplomat's
+    /// own claim, which no switch stops.
     enum Step { case rate, mirror, fix, fastTrack, merge, fracture, forced, undo }
 
     let settings: PipelineSettings
@@ -268,7 +269,7 @@ final class PipelineSync {
         state.notices = notices
         if blocked == nil {
             state.prune(read: Set(entries.map(\.id)), done: Set(entries.filter { !open($0) }.map(\.id)),
-                        readAll: readAll, now: now)
+                        readAll: readAll, sourced: sourced, now: now)
             cache = cache.filter { state.seen[$0.key] != nil }
             PipelineRateJob.sweep(keeping: state.rateAsks.mapValues(\.stamp), in: dir)
         }
@@ -332,6 +333,10 @@ final class PipelineSync {
             notice("the pipeline is switched off, so this sync took no step past that")
             return false
         }
+        if let root = settings.roots.first(where: { !c.on($0.slug) }) {
+            notice("the pipeline was switched off for \(root.slug), so this sync took no step past that")
+            return false
+        }
         if !now {
             notice("\(name) is switched off, so this sync took no \(name.lowercased()) step past that")
             return false
@@ -345,6 +350,18 @@ final class PipelineSync {
     }
 
     func control() -> PipelineControl { PipelineControl.read(in: dir) ?? PipelineControl(settings: settings) }
+
+    var readTeams: [PipelineSettings.LinearTeam] {
+        settings.linearTeams.filter { !settings.offRoots.contains($0.repo.lowercased()) }
+    }
+
+    /// Whether `id` is an item of a root or Linear team this sync reads.
+    func sourced(_ id: String) -> Bool {
+        if PipelineRead.root(of: id, in: roots) != nil { return true }
+        guard let at = id.range(of: "/issue/") else { return false }
+        let key = id[at.upperBound...].prefix { $0 != "-" }.uppercased()
+        return readTeams.contains { $0.key.uppercased() == key }
+    }
 
     /// Whether `e`'s rating goes on it as labels: Diplomat may write to it, and its tracker's
     /// mirror is on and the scope takes it in, in the settings and in `c`.
@@ -617,7 +634,7 @@ final class PipelineSync {
     func readLinear() {
         let teams = settings.linearTeams
         guard !teams.isEmpty else { return }
-        for team in teams where !settings.roots.contains(where: { $0.slug.lowercased() == team.repo.lowercased() }) {
+        for team in readTeams where !settings.roots.contains(where: { $0.slug.lowercased() == team.repo.lowercased() }) {
             notice("Linear team \(team.key) maps to \(team.repo), which is not a GitHub root, "
                    + "so its issues are neither rated nor fixed")
         }
@@ -664,11 +681,12 @@ final class PipelineSync {
                             cache: LinearLogin.cache(in: dir))
         }
         linear = api
+        guard !readTeams.isEmpty else { return }
         var after: String?
         var read = 0
         do {
             repeat {
-                let data = try api.call("Issues", ["teams": teams.map(\.key), "after": after ?? NSNull()])
+                let data = try api.call("Issues", ["teams": readTeams.map(\.key), "after": after ?? NSNull()])
                 linearViewer = (data["viewer"] as? [String: Any])?["id"] as? String ?? ""
                 let page = PipelineRead.linear(data, viewer: linearViewer, teams: teams, roots: roots)
                 entries += page.entries
@@ -687,7 +705,7 @@ final class PipelineSync {
     }
 
     func readQueued(_ api: LinearAPI) {
-        let tracked = Set(settings.linearTeams.map { $0.key.uppercased() })
+        let tracked = Set(readTeams.map { $0.key.uppercased() })
         let wanted = unlisted().compactMap { id -> (key: String, number: Int)? in
             guard let at = id.range(of: "/issue/") else { return nil }
             let parts = id[at.upperBound...].split(separator: "-")

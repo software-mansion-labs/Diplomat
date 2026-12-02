@@ -2866,6 +2866,11 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
         return "\(identifier) \(repo)"
     }
     check(Set(fixedIn) == ["ENG-1 acme/app", "OPS-1 acme/lib"], "fixed in: \(fixedIn)")
+    var libOff = teamSettings
+    (libOff.roots, libOff.offRoots) = ([root], ["acme/lib"])
+    let mOff = sync(teams, libOff, dir("teams-lib-off"), t0)
+    check(mOff.result.items.compactMap { $0.source == .linear ? $0.label : nil }.sorted() == ["ENG-1"]
+          && mOff.result.notices == m1.result.notices, "acme/lib off: \(mOff.result.items.map(\.label)) \(mOff.result.notices)")
     teams.tickets[0].title = "Wrong colour in the header"
     let m2 = sync(teams, teamSettings, dir("teams"), later(5))
     check(item(m2.result, linearURL("ENG-1"))?.title == "Wrong colour in the header" && m2.events.isEmpty,
@@ -3766,6 +3771,21 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
     check(!merged(nk) && stageOf(nk.result, prURL(13))
           == "cleared/fast (would close the Linear issues linking it, the Linear issues linking #27, which Diplomat did not read or may not write to)",
           "Linear not read: \(stageOf(nk.result, prURL(13)))")
+    // A team mapped to a root switched off is not read, yet still holds a merge so.
+    let offLib = PipelineSettings(roots: [root], linearTeams: [.init(key: "ENG", repo: "acme/lib")], offRoots: ["acme/lib"],
+                                  fastTrack: true, merge: true)
+    try seedRerate(dir("linear-no-login-off"), 13, sha("c3"), at: later(-60))
+    let nkOff = sync(only([13, 27]), offLib, dir("linear-no-login-off"), t0, key: nil)
+    check(!merged(nkOff) && stageOf(nkOff.result, prURL(13)) == stageOf(nk.result, prURL(13)),
+          "Linear not read, its team's root off: \(stageOf(nkOff.result, prURL(13)))")
+    let (offTrackers, offLinked) = try cleared("linear-linked-off", settings: offLib) { t in
+        t.tickets = [ticket("ENG-2")]
+        t.tickets[0].moreAttachments = [prURL(13)]
+    }
+    check(!merged(offLinked) && stageOf(offLinked.result, prURL(13)) == "cleared/fast (\(notAFix))"
+          && offLinked.result.notices.isEmpty && !offTrackers.linearOps.contains("Issues"),
+          "linked to an issue of a team whose root is off: \(stageOf(offLinked.result, prURL(13))) "
+          + "\(offLinked.result.notices) \(offTrackers.linearOps)")
     let (_, unwritable) = try cleared("linear-unwritable", settings: withLinear) { t in
         t.prs[0].body = "Fixes #27. Fixes ENG-2."
         t.tickets = [ticket("ENG-2", assignee: ("U_ALICE", "Alice"))]
@@ -6256,6 +6276,13 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     let i2 = sync(storage, fixOnly, dir("issue"), later(10))
     check(stageOf(i2.result, issueURL(3)) == "candidate/fast" && i2.result.effects == [fixFX(3)] && said(i2).isEmpty,
           "#3 at the next sync: \(stageOf(i2.result, issueURL(3))) \(i2.result.effects)")
+    // A sync not handed its root, which reads every root it has whole, keeps the takeover.
+    _ = sync(storage, with(fixOnly, takeover: [issueURL(3)]), dir("issue-unrooted"), t0)
+    _ = sync(storage, PipelineSettings(roots: [], fix: true), dir("issue-unrooted"), later(5))
+    let unrootedKept = try kept(dir("issue-unrooted"))
+    let rerooted = sync(storage, fixOnly, dir("issue-unrooted"), later(10))
+    check(unrootedKept == [issueURL(3): "issue"] && stageOf(rerooted.result, issueURL(3)) == "candidate/fast",
+          "#3 past a sync without its root: \(unrootedKept) \(stageOf(rerooted.result, issueURL(3)))")
     let i3 = sync(storage, with(fixOnly, revoke: [issueURL(3)]), dir("issue"), later(15))
     let i3Kept = try kept(dir("issue"))
     check(stageOf(i3.result, issueURL(3)) == "human/human" && i3.result.effects.isEmpty && said(i3) == [revoked]
@@ -6330,6 +6357,15 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
           && stageOf(l1.result, linearURL("ENG-1")) == "candidate/fast"
           && l1.result.effects.map(\.key) == ["pipeline-fix:" + linearURL("ENG-1")] && ticket.linearOps.contains("Recheck"),
           "ENG-1: \(stageOf(l0.result, linearURL("ENG-1"))), then \(stageOf(l1.result, linearURL("ENG-1"))) \(l1.result.effects)")
+    // …kept by a sync not handed its team, or handed it with its root off, which drops it once
+    // the team is read whole without it.
+    _ = sync(ticket, PipelineSettings(roots: [root], fix: true), dir("linear"), later(10))
+    _ = sync(ticket, PipelineSettings(roots: [], linearTeams: [team], offRoots: ["acme/app"], fix: true), dir("linear"), later(12))
+    let untracked = try kept(dir("linear"))
+    _ = sync(only([]), linearFix, dir("linear"), later(15))
+    let readWhole = try kept(dir("linear"))
+    check(untracked == [linearURL("ENG-1"): "issue"] && readWhole.isEmpty,
+          "ENG-1 past a sync without its team, then read whole without it: \(untracked) \(readWhole)")
 
     // ---- What refuses a takeover ----
     let refusing = only([2, 15, 16, 18, 19, 24, 25])
@@ -6734,6 +6770,13 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
                           fix: true, fastTrack: true, merge: true, fracture: true).limit("acme/app") == nil, "a control.json without limits stops nothing")
     try Data(#"{\#(switches),"limits":{"acme/app":{"risk":"extreme","complexity":"low"}}}"#.utf8).write(to: controlFile)
     check(PipelineControl.read(in: controlDir) == nil, "a control.json with an unreadable limit is no control")
+    try Data(#"{\#(switches),"roots":["acme/app"]}"#.utf8).write(to: controlFile)
+    let rooted = PipelineControl.read(in: controlDir)
+    check(rooted?.on("Acme/App") == true && rooted?.on("acme/lib") == false && read?.on("acme/lib") == true,
+          "a root is on by its slug in any case, every root without roots: \(String(describing: rooted))")
+    var onlyApp = control
+    onlyApp.roots = ["acme/app"]
+    check(onlyApp.save(in: controlDir) && PipelineControl.read(in: controlDir) == onlyApp, "control.json's roots round-trip")
 
     var gate = PipelineGate.Candidate(
         state: "open", author: "op", isCrossRepository: false, baseRef: "main", defaultBranch: "main",
@@ -6853,6 +6896,21 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
           "lowered mid-sync: \(lowered.writes) \(lowered.result.notices)")
     let kept = try cleared(riskier, "kept", controlled("kept", mediumRisk))
     check(merged(kept) && kept.result.notices.isEmpty, "kept mid-sync: \(kept.writes) \(kept.result.notices)")
+    // Its root switched off mid-sync stops it too.
+    func switched(_ name: String, _ roots: [String]) -> (Trackers) -> Void {
+        { t in
+            t.onReread = { _ in
+                PipelineControl(enabled: true, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
+                                fix: false, fastTrack: true, merge: true, fracture: false,
+                                limits: ["acme/app": mediumRisk], roots: roots).save(in: dir(name))
+            }
+        }
+    }
+    let off = try cleared(riskier, "root-off", switched("root-off", ["acme/lib"]))
+    check(!merged(off) && off.result.notices == ["the pipeline was switched off for acme/app, so this sync took no step past that"],
+          "its root switched off mid-sync: \(off.writes) \(off.result.notices)")
+    let on = try cleared(riskier, "root-on", switched("root-on", ["acme/app", "acme/lib"]))
+    check(merged(on) && on.result.notices.isEmpty, "its root still on mid-sync: \(on.writes) \(on.result.notices)")
 }
 
 /// The fast track judged by the switches and limits as they stand at each sync, and by what is

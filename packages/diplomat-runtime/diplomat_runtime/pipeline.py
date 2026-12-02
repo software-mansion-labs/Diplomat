@@ -17,7 +17,7 @@ import math
 import os
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Set
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -80,11 +80,25 @@ def lowered(old: dict, new: dict) -> bool:
     return any(LEVELS.index(new[dim]) < LEVELS.index(old[dim]) for dim in MAX_LIMIT)
 
 
+def read_roots(raw: str) -> set[str] | None:
+    """The ``pipelineRoots`` setting's JSON, the ``LocalRepo.key``s, lowercased, of the roots
+    the pipeline is on for; unset, None: every root. Text that is no JSON array reads as
+    none. Twin of ``Store.pipelineRoots(_:)``."""
+    if not raw:
+        return None
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        return set()
+    return {k.lower() for k in obj if isinstance(k, str)} if isinstance(obj, list) else set()
+
+
 def write_control(switches: dict) -> None:
     """The switches, the mirror scope (``prs`` unless one of :data:`MIRROR_SCOPES`), the limits,
-    and the ``revoke`` asks (when any), which a running sync applies right before each merge
-    and its asks. Never raises: a sync that cannot read ``control.json``, or finds a key missing,
-    goes by the settings it was started with. Twin of ``Store.writePipelineControl``."""
+    the roots the pipeline is on for (when set), and the ``revoke`` asks (when any),
+    which a running sync applies right before each merge and its asks. Never raises: a sync that
+    cannot read ``control.json``, or finds a key missing, goes by the settings it was started
+    with. Twin of ``Store.writePipelineControl``."""
     folder = pipeline_dir()
     tmp = folder / f"control.json.tmp-{os.getpid()}-{uuid.uuid4().hex}"
     try:
@@ -95,6 +109,8 @@ def write_control(switches: dict) -> None:
             scope = switches.get("mirrorScope")
             control["mirrorScope"] = scope if scope in MIRROR_SCOPES else "prs"
             control["limits"] = switches["limits"]
+            if switches.get("roots") is not None:
+                control["roots"] = sorted(switches["roots"])
             if switches.get("revoke"):
                 control["revoke"] = sorted(switches["revoke"])
             json.dump(control, fh, sort_keys=True)
@@ -546,12 +562,13 @@ _ACTIONS = {"fixIssue": QUEUE_ISSUES_ACTION, "fixLinear": QUEUE_ISSUES_ACTION,
 
 
 def withdrawn(asks: list, result: dict | None, *, fix: bool, fast_track: bool, rate: bool,
-              handed: list[str] | None = None) -> list[str]:
-    """The keys of the pipeline's ``asks`` (``RequestedWork``) no longer owed: one a sync
-    queued while its kind's switch is off; one ``result`` (a sync's own; None judges by
-    the switches alone) judged and emitted no effect for, for a rating none at its stamp;
-    and a Start fix in a root judged in full whose issue is not ``fixable``. A rating Rate
-    now forced goes by its stamp alone. Twin of ``Store.pipelineWithdrawn``."""
+              handed: list[str] | None = None, off: Set[str] = frozenset()) -> list[str]:
+    """The keys of the pipeline's ``asks`` (``RequestedWork``) no longer owed: each in a root
+    of ``off`` (keys of the roots switched off), by hand too; one a sync queued while its
+    kind's switch is off; one ``result`` (a sync's own; None judges by the switches alone)
+    judged and emitted no effect for, for a rating none at its stamp; and a Start fix in a
+    root judged in full whose issue is not ``fixable``. A rating Rate now forced goes by its
+    stamp alone. Twin of ``Store.pipelineWithdrawn``."""
     def owing(action: str | None, url: str, stamp: object) -> tuple:
         return action, identity(url), str(stamp or "") if action == QUEUE_RATE_ACTION else ""
 
@@ -566,7 +583,7 @@ def withdrawn(asks: list, result: dict | None, *, fix: bool, fast_track: bool, r
             continue
         rating = ask.action == QUEUE_RATE_ACTION
         on = {QUEUE_REVIEW_ACTION: fast_track, QUEUE_RATE_ACTION: rate}.get(ask.action, fix)
-        if not ask.by_hand and not on:
+        if ask.repo.lower() in off or (not ask.by_hand and not on):
             out.append(ask.key)
         elif result is None:
             continue

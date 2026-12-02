@@ -1527,6 +1527,34 @@ class Store(QObject):
         self._settings.setValue("pipelineDepths", json.dumps(
             {**self.pipeline_depths, slug.lower(): depth}, sort_keys=True))
 
+    @property
+    def pipeline_roots(self) -> set[str] | None:
+        """The ``LocalRepo.key``s of the roots the pipeline is on for; None for every root
+        (:func:`pipeline.read_roots`)."""
+        return pipeline.read_roots(str(self._settings.value("pipelineRoots", "", str) or ""))
+
+    def pipeline_on(self, key: str) -> bool:
+        roots = self.pipeline_roots
+        return roots is None or key.lower() in roots
+
+    def _pipeline_off(self) -> set[str]:
+        """The keys of the current roots the pipeline is switched off for."""
+        return {r.key for r in review.repo_roots() if not self.pipeline_on(r.key)}
+
+    def set_pipeline_root(self, key: str, on: bool) -> None:
+        """The first root switched off leaves every other current root on by name, so a root
+        added after it starts off. Twin of ``Store.setPipelineRoot`` and the
+        ``pipelineRoots`` didSet."""
+        current = [r.key for r in review.repo_roots()]
+        old = self.pipeline_roots
+        was = set(current) if old is None else old
+        new = was | {key.lower()} if on else was - {key.lower()}
+        if any(k in was and k not in new for k in current):
+            self._pipeline_cut()
+        self._settings.setValue("pipelineRoots", json.dumps(sorted(new)))
+        self._write_pipeline_control()
+        self._withdraw_pipeline_asks(None)
+
     def _pipeline_cut(self, *, master: bool = False) -> None:
         with self._pipeline_lock:
             self._pipeline_epoch += 1
@@ -1535,7 +1563,7 @@ class Store(QObject):
                 self._pipeline_stale = {w.key for w in self.requested_work if w.pipeline}
 
     def pipeline_control(self) -> dict:
-        """``control.json``'s switches, limits and revokes as they stand
+        """``control.json``'s switches, limits, roots and revokes as they stand
         (:func:`pipeline.write_control`)."""
         return {"enabled": self.pipeline_enabled, "rate": self.pipeline_rate,
                 "mirrorGitHub": self.pipeline_mirror_github,
@@ -1544,7 +1572,9 @@ class Store(QObject):
                 "mirrorScope": self.pipeline_mirror_scope,
                 "fix": self.pipeline_fix, "fastTrack": self.pipeline_fast_track,
                 "merge": self.pipeline_merge, "fracture": self.pipeline_fracture,
-                "limits": self.pipeline_limits, "revoke": sorted(self.pipeline_forced("revoke"))}
+                "limits": self.pipeline_limits,
+                "roots": None if (roots := self.pipeline_roots) is None else sorted(roots),
+                "revoke": sorted(self.pipeline_forced("revoke"))}
 
     def _write_pipeline_control(self) -> None:
         """Headless only into a ``DIPLOMAT_PIPELINE_DIR``, so a render never steers the
@@ -5346,18 +5376,22 @@ class Store(QObject):
     # apply: a fix or review asked for once per attempt, a rating once per stamp.
 
     def pipeline_settings_payload(self) -> dict:
-        """The ``PipelineSettings`` JSON a sync is handed."""
+        """The ``PipelineSettings`` JSON a sync is handed: the roots the pipeline is on for,
+        and, as ``offRoots``, those it is off for."""
         teams, _ = pipeline.parse_linear_teams(self.pipeline_linear_teams_raw)
         with self._pipeline_lock:
             force = {kind: sorted(ids) for kind, ids in self._pipeline_force.items()}
         limits = self.pipeline_limits
+        roots = review.repo_roots()
+        off = {r.key for r in roots if not self.pipeline_on(r.key)}
         return {
             "roots": [{"owner": r.owner, "repo": r.repo, "path": r.path,
                        "me": self.known_me(r),
                        "limit": pipeline.limit(limits.get(r.key)),
                        **({"host": r.host} if r.is_gitlab else {})}
-                      for r in review.repo_roots()],
+                      for r in roots if r.key not in off],
             "linearTeams": teams,
+            "offRoots": sorted(off),
             "rate": self.pipeline_rate,
             "mirrorGitHub": self.pipeline_mirror_github,
             "mirrorLinear": self.pipeline_mirror_linear,
@@ -5542,17 +5576,22 @@ class Store(QObject):
 
     def _pipeline_sync_once(self) -> dict:
         """The slow half of a sync, off the Qt thread: ``{"result"}`` or ``{"error"}``,
-        with the force sets it was handed. Held while no root resolves, and while a GitHub
-        root is set and the ``gh`` login is unknown, by which the screen and the asks tell
-        the operator's own as the sync does. A GitLab root's ``glab`` login is asked for
-        when unknown, and the sync runs without it: the core reads it itself."""
+        with the force sets it was handed. Held while no root resolves, while the pipeline
+        is on for none, and while a GitHub root is handed and the ``gh`` login is unknown,
+        by which the screen and the asks tell the operator's own as the sync does. A GitLab
+        root's ``glab`` login is asked for when unknown, and the sync runs without it: the
+        core reads it itself."""
         with self._pipeline_lock:
             epoch = self._pipeline_epoch
         if review.roots_guessed():
             return {"error": "no repo root in Settings resolves to a GitHub or GitLab "
                              "checkout", "forced": {}}
+        on = [r for r in review.repo_roots() if self.pipeline_on(r.key)]
+        if not on:
+            return {"error": "no repo root has the pipeline switched on "
+                             "(Settings → Pipeline → Repos)", "forced": {}}
         self.fetch_me()
-        for r in review.repo_roots():
+        for r in on:
             if r.is_gitlab:
                 try:
                     self.me_for(r)
@@ -5591,7 +5630,10 @@ class Store(QObject):
         banned, unreadable = bans.read(), bans.unreadable()
         attempts = self._load_attempts(PIPELINE_ATTEMPTS)
         now = time.time()
+        off = self._pipeline_off()
         for effect in result.get("effects") or []:
+            if str(effect.get("repo") or "").lower() in off:
+                continue
             try:
                 work = self.pipeline_work(effect) if owed.get(effect.get("kind")) else None
                 if work is not None and autofix.decide(
@@ -5672,7 +5714,8 @@ class Store(QObject):
                                 handed: list[str] | None = None) -> None:
         gone = set(pipeline.withdrawn(self.requested_work, result, fix=self.pipeline_fix,
                                       fast_track=self.pipeline_fast_track,
-                                      rate=self.pipeline_rate, handed=handed))
+                                      rate=self.pipeline_rate, handed=handed,
+                                      off=self._pipeline_off()))
         gone -= {e.id for e in self.starting_tasks}
         roots = len(review.repo_roots())
         carried = set()
@@ -5721,10 +5764,11 @@ class Store(QObject):
         emits it for as long as it is owed, and :func:`autofix.decide` over
         ``pipelineAttempts``, by the effect's ``key`` and ``stamp``, says whether this
         sync's is a new attempt. A fix only while the fix switch is on, a review only
-        while the fast-track one is: the sync may have been handed them before it went
-        off. A queued Linear fix whose effect now names another repo or text is queued
-        again with them, as the same attempt: its agent cannot read Linear. Not one that is
-        starting or that the network carries: a second ask would be a second fix run.
+        while the fast-track one is, and none in a root the pipeline is off for: the sync
+        may have been handed them before it went off. A queued Linear fix whose effect now
+        names another repo or text is queued again with them, as the same attempt: its
+        agent cannot read Linear. Not one that is starting or that the network carries: a
+        second ask would be a second fix run.
 
         The records kept are :func:`pipeline.retained`'s after a ``judged`` sync, every
         one after any other. An ask that could not be queued is an attempt too, retried
@@ -5733,7 +5777,10 @@ class Store(QObject):
         unreadable = bans.unreadable()
         roots = len(review.repo_roots())
         starting = {e.id for e in self.starting_tasks}
+        off = self._pipeline_off()
         for effect in result.get("effects") or []:
+            if str(effect.get("repo") or "").lower() in off:
+                continue
             kind = effect.get("kind")
             if kind == "rate":
                 self._queue_rating(effect, banned, unreadable, roots, starting)

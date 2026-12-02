@@ -119,6 +119,8 @@ enum WindowTest {
         }
         wide.pipelineResult = PipelineTickResult(at: Date(), items: items,
                                                  graph: PipelineGraph(nodes: nodes, edges: edges))
+        // The operator's defaults may switch the picked root off, which hides the graph.
+        wide.pipelineRoots = nil
         let pipeline = MainWindow(store: wide, screen: .pipeline).window
         pipeline.setContentSize(NSSize(width: MainRoot.width - 300, height: 500))
         pipeline.contentView?.layoutSubtreeIfNeeded()

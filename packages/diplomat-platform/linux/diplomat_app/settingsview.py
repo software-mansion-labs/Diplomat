@@ -1403,6 +1403,18 @@ class SettingsView(QWidget):
         body.addWidget(self._pipeline_options)
 
         nest, inner = nested_settings(_INDIGO)
+        self._pipeline_roots = QWidget()
+        self._pipeline_roots_list = QVBoxLayout(self._pipeline_roots)
+        self._pipeline_roots_list.setContentsMargins(0, 0, 0, 0)
+        self._pipeline_roots_list.setSpacing(6)
+        inner.addWidget(self._track(SettingRow(
+            "Repos", self._pipeline_roots, stacked=True,
+            summary="The repo roots it reads and acts on",
+            detail="Every root is on until one is switched off; a root added after that starts "
+                   "off. One switched off is not read, nor are the Linear teams mapped to it, "
+                   "and the pipeline's queued work there is withdrawn.")))
+        self.store.local_repos_changed.connect(self._refresh_pipeline_roots)
+        self._refresh_pipeline_roots()
         self._sw_pipeline_rate = self._pipeline_switch(
             inner, "Rate issues and PRs", st.pipeline_rate, "pipeline_rate",
             "Risk and complexity, by claude, kept on this machine",
@@ -1563,9 +1575,39 @@ class SettingsView(QWidget):
         layout.addWidget(self._track(SettingRow(title, sw, summary=summary, detail=detail)))
         return sw
 
+    def _refresh_pipeline_roots(self) -> None:
+        """A switch per root, named as its limit row is."""
+        while self._pipeline_roots_list.count():
+            item = self._pipeline_roots_list.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self._pipeline_root_switches: dict[str, SwitchToggle] = {}
+        roots = review.repo_roots()
+        for r in roots:
+            named = root_label(r, roots)
+            host = QWidget()
+            row = QHBoxLayout(host)
+            row.setContentsMargins(0, 0, 0, 0)
+            name = QLabel(named)
+            name.setTextFormat(Qt.TextFormat.PlainText)
+            name.setStyleSheet(muted(10, mono=True, bold=True))
+            row.addWidget(name, 1)
+            sw = SwitchToggle(_INDIGO)
+            sw.setAccessibleName(named)
+            sw.setChecked(self.store.pipeline_on(r.key))
+            sw.toggled.connect(lambda on, key=r.key: self._on_pipeline_root(key, on))
+            row.addWidget(sw)
+            self._pipeline_roots_list.addWidget(host)
+            self._pipeline_root_switches[r.key] = sw
+
+    def _on_pipeline_root(self, key: str, on: bool) -> None:
+        """A root switched on syncs at once, as a switch turned on does."""
+        self.store.set_pipeline_root(key, on)
+        if on:
+            self.store.run_pipeline_sync_async()
+
     def _refresh_pipeline_limits(self) -> None:
-        """A Complexity and a Risk slider per root a sync is handed, and a Depth one per
-        GitHub root."""
+        """A Complexity and a Risk slider per root, and a Depth one per GitHub root."""
         while self._pipeline_limits_list.count():
             item = self._pipeline_limits_list.takeAt(0)
             if item.widget():

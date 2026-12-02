@@ -448,6 +448,9 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
 
     public var roots: [Root]
     public var linearTeams: [LinearTeam]
+    /// The `slug`s, lowercased, of the roots switched off: a Linear team mapped to one is not
+    /// read, yet a merge still checks its issues.
+    public var offRoots: [String]
     /// Rate items unasked, and finish the ratings a sync could not. It stops nothing else: a
     /// forced rating, and each other switch's steps, go on with it off.
     public var rate: Bool
@@ -470,13 +473,14 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
     /// sync reads even past a cap or once closed, so `read` can take each back.
     public var queued: [String]
 
-    public init(roots: [Root], linearTeams: [LinearTeam] = [], rate: Bool = false,
+    public init(roots: [Root], linearTeams: [LinearTeam] = [], offRoots: [String] = [], rate: Bool = false,
                 mirrorGitHub: Bool = false, mirrorLinear: Bool = false, mirrorGitLab: Bool = false,
                 mirrorScope: PipelineMirrorScope = .prs,
                 fix: Bool = false, fastTrack: Bool = false, merge: Bool = false, fracture: Bool = false,
                 force: Force? = nil, queued: [String] = []) {
         self.roots = roots
         self.linearTeams = linearTeams
+        self.offRoots = offRoots
         self.rate = rate
         self.mirrorGitHub = mirrorGitHub
         self.mirrorLinear = mirrorLinear
@@ -491,8 +495,8 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case roots, linearTeams, rate, mirrorGitHub, mirrorLinear, mirrorGitLab, mirrorScope, fix, fastTrack,
-             merge, fracture, force, queued
+        case roots, linearTeams, offRoots, rate, mirrorGitHub, mirrorLinear, mirrorGitLab, mirrorScope, fix,
+             fastTrack, merge, fracture, force, queued
     }
 
     /// A missing field reads as empty, a missing switch as off, and a missing scope as `prs`.
@@ -501,6 +505,7 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
         func on(_ key: CodingKeys) throws -> Bool { try c.decodeIfPresent(Bool.self, forKey: key) ?? false }
         self.init(roots: try c.decodeIfPresent([Root].self, forKey: .roots) ?? [],
                   linearTeams: try c.decodeIfPresent([LinearTeam].self, forKey: .linearTeams) ?? [],
+                  offRoots: try c.decodeIfPresent([String].self, forKey: .offRoots) ?? [],
                   rate: try on(.rate), mirrorGitHub: try on(.mirrorGitHub), mirrorLinear: try on(.mirrorLinear),
                   mirrorGitLab: try on(.mirrorGitLab),
                   mirrorScope: try c.decodeIfPresent(PipelineMirrorScope.self, forKey: .mirrorScope) ?? .prs,
@@ -514,10 +519,11 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
 /// The pipeline's switches as the front-end has them now: `control.json` in
 /// `PipelineLog.dir`, which it rewrites whole whenever one changes, a takeover or revoke is
 /// asked, and before each sync. A sync reads it right before every outward step and rating
-/// call, and skips a step whose switch, or `enabled`, is off; a forced step needs `enabled`
-/// alone, and taking back the sync's own split claim needs neither. It can only stop what
-/// the settings allow: any root's limit below the sync's stops every fix, fast-track and
-/// merge step. A missing, incomplete or unreadable file leaves the settings as they were.
+/// call, and skips a step whose switch, or `enabled`, is off; a forced step needs only
+/// `enabled` and `roots`, and taking back the sync's own split claim needs neither. It can
+/// only stop what the settings allow: any root's limit below the sync's stops every fix,
+/// fast-track and merge step, and any root left out of `roots` every step but that undo. A
+/// missing, incomplete or unreadable file leaves the settings as they were.
 public struct PipelineControl: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var rate: Bool
@@ -535,10 +541,12 @@ public struct PipelineControl: Codable, Equatable, Sendable {
     /// Each root's limit by its `slug`, lowercased, a root missing from it at low/low; nil
     /// stops nothing.
     public var limits: [String: PipelineRating]?
+    /// The `slug`s, lowercased, of the roots the pipeline is on for; nil stops nothing.
+    public var roots: [String]?
 
     public init(enabled: Bool, rate: Bool, mirrorGitHub: Bool, mirrorLinear: Bool, mirrorGitLab: Bool,
                 mirrorScope: PipelineMirrorScope, fix: Bool, fastTrack: Bool, merge: Bool, fracture: Bool,
-                revoke: [String]? = nil, limits: [String: PipelineRating]? = nil) {
+                revoke: [String]? = nil, limits: [String: PipelineRating]? = nil, roots: [String]? = nil) {
         self.enabled = enabled
         self.rate = rate
         self.mirrorGitHub = mirrorGitHub
@@ -551,6 +559,7 @@ public struct PipelineControl: Codable, Equatable, Sendable {
         self.fracture = fracture
         self.revoke = revoke
         self.limits = limits
+        self.roots = roots
     }
 
     public init(settings: PipelineSettings) {
@@ -558,11 +567,16 @@ public struct PipelineControl: Codable, Equatable, Sendable {
                   mirrorLinear: settings.mirrorLinear, mirrorGitLab: settings.mirrorGitLab,
                   mirrorScope: settings.mirrorScope, fix: settings.fix,
                   fastTrack: settings.fastTrack, merge: settings.merge, fracture: settings.fracture,
-                  limits: Dictionary(settings.roots.map { ($0.slug.lowercased(), $0.limit) }) { a, _ in a })
+                  limits: Dictionary(settings.roots.map { ($0.slug.lowercased(), $0.limit) }) { a, _ in a },
+                  roots: settings.roots.map { $0.slug.lowercased() })
     }
 
     public func limit(_ slug: String) -> PipelineRating? {
         limits.map { $0[slug.lowercased()] ?? .low }
+    }
+
+    public func on(_ slug: String) -> Bool {
+        roots.map { $0.contains(slug.lowercased()) } ?? true
     }
 }
 
