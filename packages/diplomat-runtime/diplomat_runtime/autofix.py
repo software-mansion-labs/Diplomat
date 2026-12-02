@@ -836,23 +836,23 @@ QUEUE_REQUESTED_ACTIONS = frozenset(
     {QUEUE_REVIEW_ACTION, QUEUE_ISSUES_ACTION, QUEUE_INVESTIGATE_ACTION, QUEUE_RATE_ACTION})
 
 # The bands whose work waits behind the rest, nearest-first — a requested review, then
-# a rating, then a requested issue fix, then an investigation, then a conflict fix, which
+# a rating, then a conflict fix, then a requested issue fix, then an investigation, which
 # waits behind everything. Matched off the queue key rather than the job, because the
 # operator's saved arrangement is a list of keys and has to be banded the same way after
 # a restart, with no job to consult (`queue_order`).
 QUEUE_LAST_BANDS = (
     frozenset({QUEUE_REVIEW_ACTION}),
     frozenset({QUEUE_RATE_ACTION}),
+    frozenset({"conflicts"}),
     frozenset({QUEUE_ISSUES_ACTION}),
     frozenset({QUEUE_INVESTIGATE_ACTION}),
-    frozenset({"conflicts"}),
 )
 
 
 def queue_band(key: str) -> int:
     """Which band of the queue a task waits in: 0 for the monitors' own finds, 1 for a
-    review the operator asked for, 2 for a Pipeline rating, 3 for an issue fix they asked
-    for, 4 for an investigation somebody asked for in Slack, 5 for a conflict fix. Bands
+    review the operator asked for, 2 for a Pipeline rating, 3 for a conflict fix, 4 for an
+    issue fix they asked for, 5 for an investigation somebody asked for in Slack. Bands
     outrank the operator's arrangement; within one, the arrangement decides.
 
     A monitor's find is first because it is answering something GitHub is already owed
@@ -866,17 +866,16 @@ def queue_band(key: str) -> int:
     backlog too, but runs in minutes and decides whether a fix is owed at all, so it goes
     ahead of the fixes.
 
-    An investigation comes after both, being a triage's reading of a Slack message, but
-    ahead of a conflict fix: a person is waiting on its answer.
+    A conflict fix comes after the finds, reviews and ratings, as the work most often
+    made unnecessary by the work ahead of it: a review-reply agent works the same branch
+    and lands its own merge on the way, and a review of someone else's PR can leave this
+    one behind a rebase. Run first, it spends a bay of the cap on the branch as it was
+    BEFORE that work landed, often on a conflict gone by the time it opens the diff. It
+    goes ahead of an issue fix and an investigation: it holds up a PR already written,
+    where they start new work.
 
-    Resolving a conflict stays last: it is the one unit of work that another agent's
-    run routinely makes unnecessary — a review-reply agent works the same branch and
-    lands its own merge on the way, and a review of someone else's PR can leave this
-    one behind a rebase. Run first, a conflict fix spends a bay of the cap on the state
-    of the branch as it was BEFORE the work in front of it landed — and often on a
-    conflict that no longer exists by the time it opens the diff. It is also the
-    cheapest to re-derive: the reconciler re-offers it every poll for as long as
-    GitHub still calls the PR conflicting, so a fix deferred is never a fix lost."""
+    An investigation comes last, being a triage's reading of a Slack message, not the
+    operator's ask of a known PR or issue."""
     verb, _, _ = key.partition(":")
     return next((i + 1 for i, band in enumerate(QUEUE_LAST_BANDS) if verb in band), 0)
 
@@ -941,8 +940,8 @@ def queue_order(offered: list[str], saved: list[str]) -> list[str]:
     resolved, or its author banned — because a queue that outlived its evidence
     would hand "execute now" a task GitHub no longer owes.
 
-    Requested reviews, then requested issue fixes, then investigations, then conflict
-    fixes fall to the back whatever order they were found in (:func:`queue_band`). The
+    Asked-for work and conflict fixes fall to the back in band order whatever order
+    they were found in (:func:`queue_band`). The
     monitors find their work mid-cycle — the conflict reconciler runs before the
     review-request fetch even begins — so without the bands a poll's own sequence would
     decide, and a sweep of fifty drafts offered first would hold up every review GitHub

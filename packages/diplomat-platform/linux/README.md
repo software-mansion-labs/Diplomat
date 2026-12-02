@@ -74,17 +74,17 @@ slot**, then the **queue** that has no bay yet.
   work, so a slot that just freed goes to whatever you put first rather than to
   whichever PR GitHub happened to list first.
 - **Requested work** - one row per PR of a Review-PRs sweep, one per issue of a
-  Fix-issues sweep - runs after every auto-fix and auto-review and before the
-  conflict fixes, swept reviews ahead of swept issue fixes, because what the monitors
+  Fix-issues sweep - runs after every auto-fix and auto-review, swept reviews ahead
+  of the conflict fixes and swept issue fixes after them, because what the monitors
   find is a debt other people can see and a sweep is work you started when you had
   the time for it. Each also carries **cancel**: you asked for it, so nothing else
   will ever take it off the list.
-- **Resolve-conflicts** rows run last of all, whatever order
-  the monitors found them in, and no drag lifts one out of its band (that drag is
-  refused rather than sprung back on the next poll). An agent working the same branch
-  lands its own merge on the way, so a conflict fix is the work most often made
-  unnecessary by the work ahead of it — and the poll re-offers it for as long as
-  GitHub still calls the PR conflicting, so waiting costs it nothing.
+- **Resolve-conflicts** rows run after the swept reviews and ahead of the swept issue
+  fixes, whatever order the monitors found them in, and no drag lifts one out of its
+  band (that drag is refused rather than sprung back on the next poll). An agent working
+  the same branch lands its own merge on the way, so a conflict fix waits for the work
+  most likely to make it unnecessary; it goes ahead of the issue fixes because it holds
+  up a PR already written.
 
 Seven things hold work. The cap holds what there is no slot for, and releases it as
 slots free. The [free-disk floor](../../../docs/automation.md#the-free-disk-floor)
@@ -123,8 +123,8 @@ issue instead of handing them all to a single agent. Nothing on GitHub records t
 dispatched, they carry your own label rather than `Auto · `, and each row has a
 **cancel** beside *execute now* — short of a ban on the PR's author, nothing else
 will ever retire one. They wait in two
-bands between the monitors' finds and the conflict fixes, reviews ahead of issue
-fixes, so a fifty-draft sweep never
+bands behind the monitors' finds, reviews ahead of the conflict fixes and issue
+fixes after them, so a fifty-draft sweep never
 holds up a review GitHub is already owed.
 
 The rules the list obeys — the queue key, the arrangement, one drag, the free-slot

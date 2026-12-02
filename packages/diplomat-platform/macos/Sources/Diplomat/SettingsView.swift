@@ -1101,6 +1101,7 @@ struct SettingsView: View {
 
     private var pipelineOptions: some View {
         NestedSettings(tint: .green) {
+            pipelineReposRow
             SettingRow(title: "Rate issues and PRs",
                        summary: "Risk and complexity, by claude, kept on this machine",
                        detail: SettingsView.pipelineRateDetail) {
@@ -1236,7 +1237,29 @@ struct SettingsView: View {
         }
     }
 
-    /// The roots `pipelineSettings` hands a sync.
+    private var pipelineReposRow: some View {
+        SettingRow(title: "Repos", summary: "The repo roots it reads and acts on",
+                   detail: SettingsView.pipelineReposDetail, stacked: true) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(store.roots, id: \.key) { root in
+                    let label = PRRef.rootLabel(root, roots: store.roots)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(label).font(.system(size: 10))
+                        Spacer(minLength: 8)
+                        switchControl(label, Binding(get: { store.pipelineOn(root) },
+                                                     set: { store.setPipelineRoot(root, on: $0) }))
+                    }
+                }
+            }
+        }
+    }
+
+    static let pipelineReposDetail = """
+        Every root is on until one is switched off; a root added after that starts off. One \
+        switched off is not read, nor are the Linear teams mapped to it, and the pipeline's \
+        queued work there is withdrawn.
+        """
+
     private var pipelineLimitsRow: some View {
         SettingRow(title: "Fast-track limits",
                    summary: SettingsView.pipelineLimitsSummary,
@@ -1374,14 +1397,14 @@ struct SettingsView: View {
         Only your own PRs from the repo itself into its default branch that close only \
         candidate issues: the fixes the pipeline asks for. Reviews of it are queued until one \
         finds nothing at its head; at that clean head it is rated again: still within its \
-        repo's limit, it is labelled diplomat:cleared, else it leaves the fast track; one you \
-        took over is labelled so with no second rating. A PR rated while this is off stays a \
-        person's.
+        repo's limit, it is labelled diplomat:cleared, else it holds there until the limit \
+        takes it in; one you took over is labelled so with no second rating. Off, no PR on the \
+        fast track is reviewed, cleared or merged.
         """
 
     static let pipelineMergeDetail = """
-        A cleared PR is merged only when none of the holds in docs/pipeline.md applies to \
-        it, checked again right before the merge. With Fast-track my PRs on, one behind its \
+        A cleared PR is merged only while Fast-track my PRs is on and none of the holds in \
+        docs/pipeline.md applies to it, checked again right before the merge. One behind its \
         base has the base merged into it first. Admin rights skip branch protection's approval \
         requirement, so leave this off where a second pair of eyes is required.
         """

@@ -816,13 +816,16 @@ def taken_over_line(item: dict) -> str:
             + ("diff floor" if item.get("kind") == "pr" else "triage") + " holds it")
 
 
-def empty_text(repo: str, unread: bool, *, not_mine: bool = False) -> str:
-    """The placeholder where the picked root shows no item after a sync. ``repo``: its
-    label; ``unread``: the sync read it in part; ``not_mine``: it would show some, but Only
-    mine hides them all. Twin of ``PipelineView.emptyText``."""
+def empty_text(repo: str, unread: bool, *, not_mine: bool = False, off: bool = False) -> str:
+    """The placeholder where the picked root shows no item. ``repo``: its label;
+    ``unread``: the sync read it in part; ``not_mine``: it would show some, but Only mine
+    hides them all; ``off``: the pipeline is off for it. Twin of
+    ``PipelineView.emptyText``."""
     if not_mine:
         return (f"Nothing in {repo} is yours: no issue or PR you opened or are assigned. "
                 "Turn Only mine off to see everyone's.")
+    if off:
+        return f"The pipeline is off for {repo}. Switch it on in Settings → Pipeline → Repos."
     if unread:
         return (f"The last sync did not read all of {repo}, and found no open issue or PR in "
                 "what it did.")
@@ -1034,8 +1037,11 @@ class PipelineView(QWidget):
         teams, _ = pipeline.parse_linear_teams(st.pipeline_linear_teams_raw)
         roots = review.repo_roots()
         picked = st.selected_repo
+        off = st.pipeline_enabled and not st.pipeline_on(picked.key)
         in_picked = None if st.pipeline_result is None else in_root(
             st.pipeline_result, picked.key, {r.key for r in roots}, teams)
+        if off and in_picked is not None:
+            in_picked = {**in_picked, "items": [], "graph": {}}
         mine = st.pipeline_mine_only
         shown = mine_only(in_picked) if in_picked is not None and mine else in_picked
         result = shown or {}
@@ -1064,8 +1070,9 @@ class PipelineView(QWidget):
                  for n in nodes}
         unread = picked.key in {str(u).lower() for u in result.get("unread") or []}
         not_mine = mine and bool((in_picked or {}).get("items"))
-        placeholder = ("No sync has run yet." if shown is None
-                       else empty_text(root_label(picked, roots), unread, not_mine=not_mine)
+        placeholder = ("No sync has run yet." if shown is None and not off
+                       else empty_text(root_label(picked, roots), unread, not_mine=not_mine,
+                                       off=off)
                        if not items else "Nothing in this lane.")
         self.canvas.set_graph(nodes, edges, faces, self.selected, placeholder)
         item = by_id.get(self.selected or "")

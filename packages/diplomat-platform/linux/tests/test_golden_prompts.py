@@ -252,3 +252,21 @@ def test_the_audit_comment_names_every_block_a_toggle_gates():
     assert delta(fix_issues=True) == (issues, set())
     assert delta(open_prs=True) == (prs, read_only)
     assert delta(fix_issues=True, open_prs=True) == (issues | prs, read_only)
+
+
+# MARK: - The CLI header
+
+
+def test_the_cli_header_names_the_directory_diplomat_core_reads(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[4]
+    header = (root / "packages/diplomat-core/Sources/DiplomatCoreCLI/main.swift").read_text(
+        encoding="utf-8")
+    named = re.search(r"point it at (.+?)\.$", header, re.M).group(1)
+    copy = tmp_path / "copy"
+    shutil.copytree(root / named, copy)
+    review = json.loads((copy / "review.json").read_text(encoding="utf-8"))
+    next(d for d in review["depths"] if d["id"] == "quick")["fragment"] = "read from the copy"
+    (copy / "review.json").write_text(json.dumps(review), encoding="utf-8")
+    monkeypatch.setenv("DIPLOMAT_CORE", str(copy))
+    prompt = promptcore.build_prompt({"kind": "review", "depth": "quick"})
+    assert prompt.count("read from the copy") == 1
