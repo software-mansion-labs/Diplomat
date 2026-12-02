@@ -1,7 +1,8 @@
 import Foundation
 import DiplomatCore
 
-/// Where a run's terminal window is, so the panel can raise it again.
+/// Where a run's terminal window is, or its headless tmux session, so the panel can
+/// raise it again.
 ///
 /// The run book is a cross-language contract and carries only what both front-ends mean
 /// by a run; a window id is neither — a Linux spawn is a detached process with no window
@@ -20,15 +21,19 @@ import DiplomatCore
 enum AgentWindows {
     /// The three ids `focus` addresses a session by.
     struct Handle: Equatable, Codable {
-        /// Which terminal app opened it ("ghostty" / "iterm" / "terminal").
+        /// Which terminal app opened it ("ghostty" / "iterm" / "terminal"), or `detached`
+        /// for a headless run, which opened none.
         var terminal: String
-        /// Terminal window id (string form) — the focus target.
+        /// Terminal window id (string form) — the focus target. Empty for a headless run.
         var windowID: String
         /// What the window's own id does not identify: iTerm's session GUID, or a
-        /// Ghostty run's tmux session name, which is what reaps it. Empty for
+        /// Ghostty or headless run's tmux session name, which is what reaps it. Empty for
         /// Terminal.app, which has neither.
         var sessionID: String
     }
+
+    /// `Handle.terminal` of a headless run.
+    static let detached = "detached"
 
     private static func path(_ runID: String) -> URL {
         AgentRegistry.runDir(runID).appendingPathComponent("window")
@@ -59,7 +64,8 @@ enum AgentWindows {
         return OSAScript.runSilently(script)
     }
 
-    /// Close a session's terminal window. Returns whether AppleScript accepted it.
+    /// Close a session's terminal window, or end a headless run's session. Returns whether
+    /// that landed.
     ///
     /// The mirror of `focus`, used for a run a BACKSTOP ended (`AgentState.reapable`)
     /// and for an automatic run its own runner reported done
@@ -72,6 +78,7 @@ enum AgentWindows {
     /// its window: that is their session.
     @discardableResult
     static func close(_ handle: Handle) -> Bool {
+        if handle.terminal == detached { return TerminalFocus.endSession(handle.sessionID) }
         guard !handle.windowID.isEmpty else { return false }
         let term = SpawnTerminal(rawValue: handle.terminal) ?? .iterm
         // Closing a Ghostty window does not end what is running in it (measured on
@@ -82,7 +89,12 @@ enum AgentWindows {
         // Ending a session rather than detaching from it is the thing `TerminalFocus.close`
         // is written not to do, and this is the case it carves out: the session is one
         // this spawn made up a name for and put one agent in, so it is nobody's to share.
-        if term == .ghostty { _ = TerminalFocus.killSession(named: handle.sessionID) }
+        if term == .ghostty {
+            let killed = TerminalFocus.killSession(named: handle.sessionID)
+            // A Ghostty that has quit has no window left to close, and would be launched
+            // by being asked to.
+            guard TerminalFocus.isRunning(term.bundleID) else { return killed }
+        }
         return OSAScript.runSilently(closeScript(term: term, windowID: handle.windowID))
     }
 

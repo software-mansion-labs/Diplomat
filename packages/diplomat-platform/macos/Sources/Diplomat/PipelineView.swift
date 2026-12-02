@@ -3,7 +3,8 @@ import AppKit
 import DiplomatCore
 
 /// The Pipeline screen: the last sync's open issues and PRs of the root the header picked
-/// as cards on `PipelineGraph`'s grid, a lane filter, and the selected card's detail.
+/// as cards on `PipelineGraph`'s grid, Only mine and a lane filter, and the selected card's
+/// actions and detail.
 ///
 /// Draws `store.pipelineShown`, as the Linux twin does. The switches are in Settings; the
 /// agent work the pipeline asks for is managed from the Agent-tasks list like any other ask.
@@ -17,7 +18,8 @@ struct PipelineView: View {
     @State private var actionError: String?
     @FocusState private var focused: Bool
 
-    static let detailWidth: CGFloat = 290
+    static let detailWidth: CGFloat = 320
+    static let detailMinHeight: CGFloat = 120
 
     /// Seeded only by the headless renders.
     init(isPresented: Binding<Bool>, seedSelected: String? = nil, seedLane: PipelineLane? = nil) {
@@ -28,9 +30,11 @@ struct PipelineView: View {
 
     var body: some View {
         let picked = store.selectedRoot
-        let result = store.pipelineShown
+        let off = store.pipelineEnabled && !store.pipelineOn(picked)
+        let rooted = store.pipelineShown
+        let result = store.pipelineMineOnly ? rooted.map(PipelineView.mineOnly) : rooted
         return ScrollViewReader { proxy in VStack(alignment: .leading, spacing: 8) {
-            header(result)
+            header(off ? nil : result)
             statusLine(result)
             if store.pipelineEnabled, let error = store.pipelineError {
                 banner(error, tint: .red)
@@ -38,8 +42,11 @@ struct PipelineView: View {
             ForEach(result?.notices ?? [], id: \.self) { notice in
                 banner(notice, tint: .orange)
             }
-            if let result, !result.items.isEmpty {
+            // On `rooted`: with none of the cards the operator's, Only mine stays to switch off.
+            if !off, let rooted, let result, !rooted.items.isEmpty {
                 HStack(spacing: 5) {
+                    mineChip
+                    Divider().frame(height: 14).padding(.horizontal, 2)
                     laneChips(result.items)
                     Spacer(minLength: 8)
                     legend
@@ -47,18 +54,32 @@ struct PipelineView: View {
                 HStack(alignment: .top, spacing: 12) {
                     graph(result)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
+                    // The actions stay put above the detail, unless too short a window leaves
+                    // the detail no room: then the column scrolls whole.
                     ViewThatFits(in: .vertical) {
-                        detail(result)
-                        ScrollView(.vertical) { detail(result) }
+                        VStack(spacing: 8) {
+                            actions(result)
+                            ViewThatFits(in: .vertical) {
+                                detail(result)
+                                ScrollView(.vertical) { detail(result) }
+                            }
+                            .frame(minHeight: PipelineView.detailMinHeight, idealHeight: PipelineView.detailMinHeight,
+                                   maxHeight: .infinity, alignment: .top)
+                        }
+                        ScrollView(.vertical) {
+                            VStack(spacing: 8) {
+                                actions(result)
+                                detail(result)
+                            }
+                        }
                     }
                     .frame(width: PipelineView.detailWidth, alignment: .topLeading)
                 }
             } else {
                 Text(PipelineView.emptyText(enabled: store.pipelineEnabled, synced: result != nil,
                                             repo: PRRef.rootLabel(picked, roots: store.roots),
-                                            gitLab: picked.isGitLab,
                                             unread: result?.unread.contains { $0.lowercased() == picked.key } == true,
-                                            reads: reads))
+                                            off: off))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .cardChrome(padding: 6)
@@ -93,20 +114,26 @@ struct PipelineView: View {
 
     static let scrollMargin: CGFloat = 20
 
-    /// `repo`: the picked root's label; `unread`: the last sync read it in part; `reads`: a
-    /// GitHub root or a Linear team is set. Twin of `pipelineview.empty_text`.
-    static func emptyText(enabled: Bool, synced: Bool, repo: String, gitLab: Bool = false,
-                          unread: Bool = false, reads: Bool = true) -> String {
+    /// `repo`: the picked root's label; `unread`: the last sync read it in part; `notMine`: it
+    /// has cards, but Only mine hides them all; `off`: the pipeline is switched off for it.
+    /// Twin of `pipelineview.empty_text`.
+    static func emptyText(enabled: Bool, synced: Bool, repo: String, unread: Bool = false,
+                          notMine: Bool = false, off: Bool = false) -> String {
+        if notMine {
+            return "Nothing in \(repo) is yours: no issue or PR you opened or are assigned. "
+                + "Turn Only mine off to see everyone's."
+        }
         if !enabled {
             return "The pipeline is off. Switched on in Settings, it rates every open issue and your own PRs, "
-                + "sends the low-risk, low-complexity ones down the fast track and shows them here."
+                + "sends the ones within their repo's limit down the fast track and shows them here."
+        }
+        if off {
+            return "The pipeline is off for \(repo). Switch it on in Settings → Pipeline → Repos."
         }
         guard synced else {
-            return "Nothing read yet: the first sync lists every open issue and PR of the GitHub roots "
+            return "Nothing read yet: the first sync lists every open issue and PR of the repo roots "
                 + "and the tracked Linear teams here."
         }
-        if !reads { return "GitLab roots are not read, and no GitHub root or Linear team is set." }
-        if gitLab { return "\(repo) is a GitLab root, and GitLab roots are not read." }
         if unread {
             return "The last sync did not read all of \(repo), and found no open issue or PR in what it did."
         }
@@ -137,8 +164,17 @@ struct PipelineView: View {
         return out
     }
 
-    private var reads: Bool {
-        store.roots.contains { !$0.isGitLab } || !Store.pipelineTeams(store.pipelineLinearTeamsRaw).isEmpty
+    /// `result` cut to each group with a card of the operator's (`mine`), whole. Twin of
+    /// `pipelineview.mine_only`.
+    static func mineOnly(_ result: PipelineTickResult) -> PipelineTickResult {
+        let group = PipelineLayout.groups(result.graph.nodes, result.graph.edges)
+        let kept = Set(result.items.filter { $0.mine == true }.map { group[$0.id] ?? $0.id })
+        func shown(_ id: String) -> Bool { kept.contains(group[id] ?? id) }
+        var out = result
+        out.items = result.items.filter { shown($0.id) }
+        out.graph.nodes = result.graph.nodes.filter { shown($0.id) }
+        out.graph.edges = result.graph.edges.filter { shown($0.from) && shown($0.to) }
+        return out
     }
 
     // MARK: - Header and status
@@ -171,18 +207,18 @@ struct PipelineView: View {
             : (result?.notices.isEmpty == false ? .orange : .green)
         return HStack(spacing: 6) {
             Circle().fill(tint).frame(width: 7, height: 7)
-            Text(statusText(result)).font(.system(size: 11)).foregroundStyle(.secondary)
+            Text(PipelineView.statusText(result, store: store)).font(.system(size: 11)).foregroundStyle(.secondary)
             if store.pipelineSyncing { ProgressView().controlSize(.mini) }
             Spacer()
         }
     }
 
-    private func statusText(_ result: PipelineTickResult?) -> String {
+    static func statusText(_ result: PipelineTickResult?, store: Store) -> String {
         let last = result.map { "last sync \(PipelineTint.syncTime($0.at))" } ?? "not synced yet"
         guard store.pipelineEnabled else { return "Off: switch the pipeline on in Settings · \(last)" }
-        let roots = store.roots.filter { !$0.isGitLab }.count
-        let teams = Store.pipelineTeams(store.pipelineLinearTeamsRaw).map(\.key)
-        var read = "Open issues and PRs of \(roots) GitHub root\(roots == 1 ? "" : "s")"
+        let roots = store.roots.filter(store.pipelineOn).count
+        let teams = store.pipelineTeamsRead.map(\.key)
+        var read = "Open issues and PRs of \(roots) repo root\(roots == 1 ? "" : "s")"
         if !teams.isEmpty { read += " and Linear \(teams.joined(separator: ", "))" }
         let off = [(store.pipelineRate, "rating"), (store.pipelineFix, "fixes"),
                    (store.pipelineFastTrack, "fast track"), (store.pipelineMerge, "merges"),
@@ -221,6 +257,15 @@ struct PipelineView: View {
     }
 
     static let lanes: [PipelineLane] = [.fast, .human, .unrated, .fractured, .done]
+
+    private var mineChip: some View {
+        PipelineLaneChip(symbol: "person.fill", text: "Only mine", tint: .accentColor, on: store.pipelineMineOnly) {
+            store.pipelineMineOnly.toggle()
+        }
+        .tooltip(PipelineView.mineTip)
+    }
+
+    static let mineTip = "Show only the groups with an issue or PR you opened or are assigned"
 
     /// A writable open issue not split yet, with no PR fixing it, whose code a sync can read
     /// (`Store.pipelineRooted`). Twin of `pipelineview.can_fracture`.
@@ -276,8 +321,12 @@ struct PipelineView: View {
             selected = selected == id ? nil : id
         }
         if layout.cards.isEmpty {
-            Text("No group has a card in this lane.")
+            Text(result.items.isEmpty
+                 ? PipelineView.emptyText(enabled: store.pipelineEnabled, synced: true,
+                                          repo: PRRef.rootLabel(store.selectedRoot, roots: store.roots), notMine: true)
+                 : "No group has a card in this lane.")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .cardChrome(padding: 6)
         } else if isImageRendering {
@@ -297,31 +346,29 @@ struct PipelineView: View {
 
     // MARK: - The selected card
 
+    private func selectedItem(_ result: PipelineTickResult) -> PipelineItem? {
+        selected.flatMap { id in result.items.first { $0.id == id } }
+    }
+
+    private func actions(_ result: PipelineTickResult) -> PipelineActions {
+        guard let item = selectedItem(result) else { return PipelineActions(item: nil) }
+        let id = item.id
+        var actions = PipelineActions(item, in: result, store: store)
+        actions.error = actionError
+        actions.rate = { store.forcePipeline(rate: id) }
+        actions.fracture = { store.forcePipeline(fracture: id) }
+        actions.startFix = { actionError = store.startPipelineFix(item) }
+        actions.takeover = { store.forcePipeline(takeover: id) }
+        actions.revoke = { store.forcePipeline(revoke: id) }
+        return actions
+    }
+
     @ViewBuilder
     private func detail(_ result: PipelineTickResult) -> some View {
-        if let id = selected, let item = result.items.first(where: { $0.id == id }) {
-            let rooted = store.pipelineRooted(item)
+        if let item = selectedItem(result) {
             PipelineDetail(item: item,
-                           events: result.events.filter { $0.item == id }.reversed(),
+                           events: result.events.filter { $0.item == item.id }.reversed(),
                            badge: store.pipelineBadges[Store.pipelineIdentity(item.id)],
-                           enabled: store.pipelineEnabled,
-                           forcedRate: store.pipelineForce.rate.contains(id),
-                           forcedFracture: store.pipelineForce.fracture.contains(id),
-                           forcedTakeover: store.pipelineForce.takeover.contains(id),
-                           forcedRevoke: store.pipelineForce.revoke.contains(id),
-                           ban: store.pipelineBan(item),
-                           banUnread: store.pipelineBanUnread,
-                           canRate: store.pipelineCanRate(item),
-                           canFracture: PipelineView.canFracture(item, edges: result.graph.edges,
-                                                                 rooted: rooted),
-                           canStartFix: store.pipelineFixEffect(for: item) != nil,
-                           fixUnknown: store.pipelineFixUnknown(item),
-                           error: actionError,
-                           rate: { store.forcePipeline(rate: id) },
-                           fracture: { store.forcePipeline(fracture: id) },
-                           startFix: { actionError = store.startPipelineFix(item) },
-                           takeover: { store.forcePipeline(takeover: id) },
-                           revoke: { store.forcePipeline(revoke: id) },
                            close: { selected = nil })
         } else {
             VStack(alignment: .leading, spacing: 6) {
@@ -332,7 +379,7 @@ struct PipelineView: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .cardChrome(padding: 8)
         }
     }
@@ -627,25 +674,6 @@ struct PipelineDetail: View {
     /// Newest first.
     let events: [PipelineEvent]
     let badge: Store.PipelineBadge?
-    /// The master switch: off, a force would wait for a sync that never comes.
-    let enabled: Bool
-    let forcedRate: Bool
-    let forcedFracture: Bool
-    let forcedTakeover: Bool
-    let forcedRevoke: Bool
-    let ban: String?
-    let banUnread: String?
-    let canRate: Bool
-    let canFracture: Bool
-    /// The fix effect is known: a Linear issue's text comes only with a sync's.
-    let canStartFix: Bool
-    let fixUnknown: String
-    let error: String?
-    let rate: () -> Void
-    let fracture: () -> Void
-    let startFix: () -> Void
-    let takeover: () -> Void
-    let revoke: () -> Void
     let close: () -> Void
 
     var body: some View {
@@ -672,7 +700,7 @@ struct PipelineDetail: View {
                 .textSelection(.enabled)
             Text(item.id).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(Color.accentColor)
                 .lineLimit(1).truncationMode(.middle)
-                .onTapGesture(perform: open)
+                .onTapGesture { PipelineDetail.open(item) }
                 .tooltip(item.id)
             section("RATING") { rating }
             if let hold = item.hold {
@@ -705,10 +733,9 @@ struct PipelineDetail: View {
                     }
                 }
             }
-            section("ACTIONS") { actions }
             section("TRAVERSAL") { traversal }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardChrome(padding: 8)
     }
 
@@ -739,7 +766,7 @@ struct PipelineDetail: View {
         }
     }
 
-    private func open() {
+    static func open(_ item: PipelineItem) {
         if let url = URL(string: item.id) { NSWorkspace.shared.open(url) }
     }
 
@@ -750,71 +777,9 @@ struct PipelineDetail: View {
             : "head \(short) · clean at \(clean.prefix(7)), an older head"
     }
 
-    var rateEnabled: Bool { enabled && !forcedRate && banUnread == nil && item.rateRefused == nil }
-    var rateTip: String { banUnread ?? item.rateRefused ?? "Queue its rating from a sync started now, past the ones a sync asks for itself" }
-    var fractureEnabled: Bool {
-        enabled && !forcedFracture && badge == nil && banUnread == nil && item.fractureRefused == nil
-    }
-    var fractureTip: String {
-        banUnread ?? item.fractureRefused ?? "Split it into low-complexity child issues in a sync started now"
-    }
-    var fixEnabled: Bool { enabled && canStartFix && badge == nil && !forcedFracture && !forcedRevoke && ban == nil }
-    var fixTip: String { ban ?? (canStartFix ? "Queue its fix now, past its retry backoff" : fixUnknown) }
-    var takeoverEnabled: Bool { enabled && !forcedTakeover && banUnread == nil && item.takeoverRefused == nil }
-    var takeoverTip: String {
-        banUnread ?? item.takeoverRefused ?? (item.kind == .pr
-            ? "Hand it to Diplomat in a sync started now: reviewed until clean and merged, whatever its rating or diff floor"
-            : "Hand it to Diplomat in a sync started now: a fix candidate whatever its rating or triage")
-    }
-    var revokeEnabled: Bool { enabled && !forcedRevoke }
-
     /// Twin of `pipelineview.taken_over_line`.
     static func takenOverLine(_ item: PipelineItem) -> String {
         "Taken over: neither its rating nor its " + (item.kind == .pr ? "diff floor" : "triage") + " holds it"
-    }
-    var revokeTip: String {
-        "Take it back from Diplomat in a sync started now" + (item.kind == .pr ? ": off the fast track" : "")
-    }
-
-    private var actions: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            FlowLayout(spacing: 4) {
-                PipelineActionChip(symbol: "arrow.up.right.square", text: "Open", tint: .accentColor,
-                                   action: open)
-                if canRate {
-                    PipelineActionChip(symbol: "gauge.with.needle",
-                                       text: forcedRate ? "Rate asked" : "Rate now",
-                                       tint: .accentColor, enabled: rateEnabled, action: rate)
-                        .tooltip(rateTip)
-                }
-                if canFracture {
-                    PipelineActionChip(symbol: "square.split.2x2",
-                                       text: forcedFracture ? "Fracture asked" : "Fracture",
-                                       tint: .purple, enabled: fractureEnabled, action: fracture)
-                        .tooltip(fractureTip)
-                }
-                if PipelineView.canStartFix(item) {
-                    PipelineActionChip(symbol: "wrench.and.screwdriver", text: "Start fix",
-                                       tint: .green, enabled: fixEnabled, action: startFix)
-                        .tooltip(fixTip)
-                }
-                if PipelineView.canTakeOver(item) {
-                    PipelineActionChip(symbol: "checkmark.shield",
-                                       text: forcedTakeover ? "Takeover asked" : "Authorize takeover",
-                                       tint: .pink, enabled: takeoverEnabled, action: takeover)
-                        .tooltip(takeoverTip)
-                } else if item.takenOver == true {
-                    PipelineActionChip(symbol: "xmark.shield",
-                                       text: forcedRevoke ? "Revoke asked" : "Revoke takeover",
-                                       tint: .pink, enabled: revokeEnabled, action: revoke)
-                        .tooltip(revokeTip)
-                }
-            }
-            if let error {
-                Text(error).font(.system(size: 10)).foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
     }
 
     @ViewBuilder
@@ -846,6 +811,178 @@ struct PipelineDetail: View {
     }
 
     private static let eventsShown = 14
+}
+
+// MARK: - The actions card
+
+/// The selected card's actions, each always in its place: one that does not apply to it,
+/// or that something stops, greyed out with why.
+struct PipelineActions: View {
+    let item: PipelineItem?
+    var badge: Store.PipelineBadge?
+    /// The master switch: off, a force would wait for a sync that never comes.
+    var enabled = false
+    var forcedRate = false
+    var forcedFracture = false
+    var forcedTakeover = false
+    var forcedRevoke = false
+    var ban: String?
+    var banUnread: String?
+    var canRate = false
+    var canFracture = false
+    /// The fix effect is known: a Linear issue's text comes only with a sync's.
+    var canStartFix = false
+    var fixUnknown = ""
+    var error: String?
+    var rate: () -> Void = {}
+    var fracture: () -> Void = {}
+    var startFix: () -> Void = {}
+    var takeover: () -> Void = {}
+    var revoke: () -> Void = {}
+
+    static let selectFirst = "Select a card to act on it"
+
+    /// Why an action is off before anything about the item: no card, an action that does
+    /// not apply to it (`otherwise`), the pipeline off.
+    private func gate(_ applies: Bool, _ otherwise: String) -> String? {
+        item == nil ? PipelineActions.selectFirst : !applies ? otherwise : !enabled ? "The pipeline is off" : nil
+    }
+
+    var rateEnabled: Bool { canRate && enabled && !forcedRate && banUnread == nil && item?.rateRefused == nil }
+    var rateTip: String {
+        gate(canRate, "Only for your open PR, or an open issue whose code a sync can read")
+            ?? banUnread ?? item?.rateRefused
+            ?? "Queue its rating from a sync started now, past the ones a sync asks for itself"
+    }
+    var fractureEnabled: Bool {
+        canFracture && enabled && !forcedFracture && badge == nil && banUnread == nil && item?.fractureRefused == nil
+    }
+    var fractureTip: String {
+        gate(canFracture, "Only for an open issue Diplomat may write to, not split or being fixed, whose code a sync can read")
+            ?? banUnread ?? item?.fractureRefused ?? "Split it into low-complexity child issues in a sync started now"
+    }
+    var fixApplies: Bool { item.map(PipelineView.canStartFix) ?? false }
+    var fixEnabled: Bool {
+        fixApplies && enabled && canStartFix && badge == nil && !forcedFracture && !forcedRevoke && ban == nil
+    }
+    var fixTip: String {
+        gate(fixApplies, "Only for a candidate issue Diplomat may write to")
+            ?? ban ?? (canStartFix ? "Queue its fix now, past its retry backoff" : fixUnknown)
+    }
+    var takeoverApplies: Bool { item.map(PipelineView.canTakeOver) ?? false }
+    var takeoverEnabled: Bool {
+        takeoverApplies && enabled && !forcedTakeover && banUnread == nil && item?.takeoverRefused == nil
+    }
+    var takeoverTip: String {
+        gate(takeoverApplies, item?.takenOver == true ? "It is taken over"
+                : "Only for an open item Diplomat may write to, unrated or left to a person")
+            ?? banUnread ?? item?.takeoverRefused ?? (item?.kind == .pr
+                ? "Hand it to Diplomat in a sync started now: reviewed until clean and merged, whatever its rating or diff floor"
+                : "Hand it to Diplomat in a sync started now: a fix candidate whatever its rating or triage")
+    }
+    /// Taken over, or a takeover asked, which a revoke withdraws.
+    var revokeApplies: Bool { item?.takenOver == true || forcedTakeover || forcedRevoke }
+    var revokeEnabled: Bool { revokeApplies && enabled && !forcedRevoke }
+    var revokeTip: String {
+        gate(revokeApplies, "Only for an item taken over, or whose takeover is asked")
+            ?? (item?.takenOver == true
+                ? "Take it back from Diplomat in a sync started now" + (item?.kind == .pr ? ": off the fast track" : "")
+                : "Withdraw the takeover asked, before or during its sync")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Text("ACTIONS").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary).kerning(0.5)
+                Spacer(minLength: 4)
+                if let item {
+                    Text(item.label).font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+            HStack(spacing: 6) {
+                PipelineActionButton(symbol: "arrow.up.right.square", text: "Open", tint: .accentColor,
+                                     enabled: item != nil, tip: item == nil ? PipelineActions.selectFirst : "") {
+                    if let item { PipelineDetail.open(item) }
+                }
+                PipelineActionButton(symbol: "gauge.with.needle", text: forcedRate ? "Rate asked" : "Rate now",
+                                     tint: .accentColor, enabled: rateEnabled, tip: rateTip, action: rate)
+            }
+            HStack(spacing: 6) {
+                PipelineActionButton(symbol: "square.split.2x2", text: forcedFracture ? "Fracture asked" : "Fracture",
+                                     tint: .purple, enabled: fractureEnabled, tip: fractureTip, action: fracture)
+                PipelineActionButton(symbol: "wrench.and.screwdriver", text: "Start fix", tint: .green,
+                                     enabled: fixEnabled, tip: fixTip, action: startFix)
+            }
+            HStack(spacing: 6) {
+                PipelineActionButton(symbol: "checkmark.shield",
+                                     text: forcedTakeover ? "Takeover asked" : "Authorize takeover",
+                                     tint: .pink, enabled: takeoverEnabled, tip: takeoverTip, action: takeover)
+                PipelineActionButton(symbol: "xmark.shield", text: forcedRevoke ? "Revoke asked" : "Revoke takeover",
+                                     tint: .pink, enabled: revokeEnabled, tip: revokeTip, action: revoke)
+            }
+            if let error {
+                Text(error).font(.system(size: 10)).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardChrome(padding: 8)
+    }
+}
+
+extension PipelineActions {
+    /// `item`'s, as the screen gates them; what each does is the screen's to set.
+    @MainActor
+    init(_ item: PipelineItem, in result: PipelineTickResult, store: Store) {
+        let id = item.id
+        self.init(item: item,
+                  badge: store.pipelineBadges[Store.pipelineIdentity(id)],
+                  enabled: store.pipelineEnabled,
+                  forcedRate: store.pipelineForce.rate.contains(id),
+                  forcedFracture: store.pipelineForce.fracture.contains(id),
+                  forcedTakeover: store.pipelineForce.takeover.contains(id),
+                  forcedRevoke: store.pipelineForce.revoke.contains(id),
+                  ban: store.pipelineBan(item),
+                  banUnread: store.pipelineBanUnread,
+                  canRate: store.pipelineCanRate(item),
+                  canFracture: PipelineView.canFracture(item, edges: result.graph.edges,
+                                                        rooted: store.pipelineRooted(item)),
+                  canStartFix: store.pipelineFixEffect(for: item) != nil,
+                  fixUnknown: store.pipelineFixUnknown(item))
+    }
+}
+
+/// Half the actions card's width; grey while off. Drawn by SwiftUI alone, so a headless
+/// `ImageRenderer` snapshot shows it.
+private struct PipelineActionButton: View {
+    let symbol: String
+    let text: String
+    let tint: Color
+    let enabled: Bool
+    let tip: String
+    let action: () -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6)
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold))
+                Text(text).font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(enabled ? tint : Color.secondary.opacity(0.7))
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 28)
+            .background(shape.fill(enabled ? tint.opacity(0.14) : Color.gray.opacity(0.08)))
+            .overlay(shape.strokeBorder(enabled ? tint.opacity(0.35) : Color.gray.opacity(0.18), lineWidth: 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .tooltip(tip)
+    }
 }
 
 // MARK: - Small pieces
@@ -898,8 +1035,9 @@ private struct PipelineQueueBadge: View {
 }
 
 private struct PipelineLaneChip: View {
+    var symbol: String?
     let text: String
-    let count: Int
+    var count: Int?
     let tint: Color
     let on: Bool
     let action: () -> Void
@@ -907,10 +1045,13 @@ private struct PipelineLaneChip: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
+                if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .semibold)) }
                 Text(text).font(.system(size: 10, weight: .semibold))
-                Text("\(count)").font(.system(size: 9).monospacedDigit())
-                    .padding(.horizontal, 4).padding(.vertical, 0.5)
-                    .background(Capsule().fill(tint.opacity(on ? 0.25 : 0.12)))
+                if let count {
+                    Text("\(count)").font(.system(size: 9).monospacedDigit())
+                        .padding(.horizontal, 4).padding(.vertical, 0.5)
+                        .background(Capsule().fill(tint.opacity(on ? 0.25 : 0.12)))
+                }
             }
             .foregroundStyle(on ? tint : Color.secondary)
             .padding(.horizontal, 7).padding(.vertical, 3)
@@ -1063,7 +1204,7 @@ enum PipelineTint {
     static func ratedBy(_ item: PipelineItem) -> String {
         switch item.ratedBy {
         case "label": return "from its labels"
-        case "local": return "rated here, not labelled"
+        case "local": return "rated here"
         case nil: return "unrated"
         case let other?: return other
         }
@@ -1086,7 +1227,12 @@ enum PipelineTint {
     }
 
     static func hover(_ item: PipelineItem) -> String {
-        let source = item.source == .linear ? "Linear issue" : (item.kind == .pr ? "GitHub PR" : "GitHub issue")
+        let source: String
+        switch item.source {
+        case .linear: source = "Linear issue"
+        case .gitlab: source = item.kind == .pr ? "GitLab MR" : "GitLab issue"
+        case .github: source = item.kind == .pr ? "GitHub PR" : "GitHub issue"
+        }
         return ([item.title, "\(source) · \(item.stage.rawValue) · \(word(item.lane).lowercased()) lane",
                  item.hold.map(held), item.id] as [String?]).compactMap { $0 }.joined(separator: "\n")
     }
