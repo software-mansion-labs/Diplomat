@@ -252,15 +252,14 @@ limit gone the next time you sit down to work.
 What a task costs is measured, not guessed. The Telemetry ledger already prices
 every finished agent as a share of the 7-day window (*Limit per task*),
 so the question has a statistical answer - and the one worth asking is about the
-**next** task, not the average one. Half of all tasks cost more than the mean, and
-the distribution is right-skewed (most small, a few enormous), so a gate set at the
-mean would wave the expensive tail through every time. Diplomat therefore computes a
-one-sided upper **prediction bound**, `mean + z·sd·√(1 + 1/n)`, with `z` the normal
-quantile for the confidence you pick. Costs are not normal, and `z` takes a short
-ledger's spread as exact, so the confidence sets how strict the gate is rather than
-how many tasks overrun it: on real ledgers, when the bound is priced from twenty
-tasks or more, more than 1% of tasks overrun the 99% bound they are gated on, and
-fewer than 20% overrun the 80% one.
+**next** task, not the average one. The distribution is right-skewed (most small, a
+few enormous), so a gate set at the mean would wave the expensive tail through every
+time. Diplomat therefore computes a one-sided upper **prediction bound**,
+`mean + z·sd·√(1 + 1/n)`, with `z` the normal quantile for the confidence you pick.
+Costs are not normal, and `z` takes a short ledger's spread as exact, so the
+confidence sets how strict the gate is rather than how many tasks overrun it: on real
+ledgers, when the bound is priced from twenty tasks or more, more than 1% of tasks
+overrun the 99% bound they are gated on, and fewer than 20% overrun the 80% one.
 
 **Two currencies, because there are two ways an agent is paid for.** Which one
 applies follows from the [runner](settings.md#agent-runner) a spawn uses (a
