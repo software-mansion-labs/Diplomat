@@ -107,7 +107,7 @@ const r = repair('ios:FIRST');
 assert.ok(await waitFor(RECORD), `${OPENER} was never invoked`);
 delete process.env.TMUX;
 delete process.env.TMUX_PANE;
-// A Linux window runs the launcher directly: an inherited $TMUX would skip its own server.
+// Linux only: a macOS window takes its env from the terminal app, not osascript.
 if (!MAC) assert.equal(fs.readFileSync(OPENER_TMUX, 'utf8'), 'unset\nunset\n', 'the window inherited the daemon\'s $TMUX');
 const argv = fs.readFileSync(RECORD, 'utf8');
 let launcher;
