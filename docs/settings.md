@@ -201,7 +201,7 @@ swaps the panel to a settings screen:
   lives in the shared `~/.diplomat/config.json` rather than UserDefaults.
 - **Hold work when the limit runs low** - the
   [spending budget](automation.md#the-spending-budget) (**default on**), with the confidence
-  it must reach that a task fits (**default 95%**, one-sided) and what to keep in
+  level of the bound a task must fit under (**default 95%**, one-sided) and what to keep in
   hand while the ledger cannot price a task yet - a share of a window (**default
   20%**) under Claude Code, or dollars on the account (**default $1.00**) under a
   runner billed in money, once that runner has been charged here in the last 14 days. Priced from the same per-task figure the
@@ -267,7 +267,7 @@ swaps the panel to a settings screen:
   notifications, the triage model, where the token
   is read from, and **Test**. Every one is described in
   [Comms → Settings](comms.md#settings).
-- **Pipeline** - the [Pipeline](pipeline.md) (**default off**): the switch, one switch per thing it
+- **Pipeline** - the [Pipeline](pipeline.md) (**default off**): the switch, one per repo root, one per thing it
   may do (rate, mirror the ratings to GitHub, to Linear and to GitLab as labels, open fix PRs,
   fast-track your PRs, merge cleared PRs with your admin rights, split big issues), which items the
   mirrors label, each repo root's fast-track limits, the Linear teams and the Linear login, an API

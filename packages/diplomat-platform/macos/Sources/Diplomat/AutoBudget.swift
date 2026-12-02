@@ -157,7 +157,7 @@ enum AutoBudget {
     /// The verdict for a machine whose agents are billed in money.
     ///
     /// The same statistic in the other currency: the ledger's finished tasks, each at
-    /// what the provider charged for it, bound the cost of one more, and what is left
+    /// what the provider charged for it, set the bound for one more, and what is left
     /// is what the account has on each of its two ceilings (`Spend`). Both are dollars
     /// already, so unlike the window above neither needs converting into the other's
     /// terms — and the same task cost gates both, since a dollar spent is a dollar off
@@ -196,9 +196,9 @@ enum AutoBudget {
             floor: AppConfig.autoBudgetReserveUsd, unit: AgentDispatchGate.unitUsd)
     }
 
-    /// The upper bound on what one more task costs as a percentage of the 7-day
-    /// window, from the distribution the Telemetry screen draws, or nil where the
-    /// ledger cannot price it.
+    /// The prediction bound for one more task, as a percentage of the 7-day window,
+    /// from the distribution the Telemetry screen draws, or nil where the ledger
+    /// cannot price it.
     static func cost(_ summary: Telemetry.Summary, z: Double, minSample: Int) -> Double? {
         let w = summary.perTaskWeek
         return AgentDispatchGate.taskCostBound(mean: w.mean, sd: w.sd, count: w.count,
@@ -226,8 +226,8 @@ enum AutoBudget {
         let left = fmt(budget.left)
         let needed = fmt(budget.needed)
         if budget.measured {
-            return "\(left) of the \(ceiling) left, and a task needs "
-                + "up to \(needed) of it"
+            return "\(left) of the \(ceiling) left, under the \(needed) a task "
+                + "must fit inside"
         }
         return "\(left) of the \(ceiling) left, under the \(needed) kept "
             + "in hand until the ledger can price a task"
