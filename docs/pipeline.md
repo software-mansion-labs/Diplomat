@@ -366,7 +366,9 @@ its commits, its base branch and the checks it requires read only for a PR nothi
 - it conflicts with its base, is behind it or could not be compared with it, or GitHub has not computed
   whether it can merge;
 - CI was read for an older commit, is still running, or failed; it has no checks (so a repo without
-  CI never merges), or every check was skipped;
+  CI never merges), or every check was skipped. A check failing where its base branch passes gets
+  the [PR auto-fix](automation.md#autonomous-monitors) monitor's Fix-CI agent, and a head it
+  pushes is judged as any other;
 - a status check its base branch requires (branch protection or a ruleset) has not succeeded on its
   head, a skipped or never reported one included, or those checks could not be read;
 - its base branch is locked, restricts pushes or requires deployments; requires linear history and the

@@ -419,12 +419,13 @@ packages/
                                  tool catalog, filter constants, prompt fragments
     Sources/
       DiplomatCore/            ← Foundation-only Swift; loads assets/. Builds on macOS AND Linux.
-        CoreAssets.swift           resolves + decodes assets/ (config, catalog, filters, review, conflicts, audit, comms, graphql)
+        CoreAssets.swift           resolves + decodes assets/ (config, catalog, filters, review, conflicts, ci, audit, comms, graphql)
         GH.swift                   gh CLI shell-out (GraphQL via assets/graphql)
         Models.swift               domain models, Filters, Fmt, API
         ToolKind.swift             tool catalog enum + DisplayItem/LookupResult + pure ToolData engine
         Review.swift               ReviewDepth + ReviewConfig prompt builder + VerdictPolicy (assets/review.json)
         Conflict.swift / Audit.swift  ConflictConfig + AuditConfig prompt builders (assets/conflicts.json, assets/audit.json)
+        CIFix.swift                which failing checks a PR owes a fix (CIRead) + the CIFixConfig prompt builder (assets/ci.json)
         PRRef.swift / PRTarget.swift  single-PR reference parsing + the whose-PRs axis shared by the wizards
         Autofix.swift              PRSnapshot + the monitor's edge-trigger diff, AgentDispatchGate
                                    (the task cap and the rate-limit budget), AutofixWork
