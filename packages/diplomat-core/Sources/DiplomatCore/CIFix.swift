@@ -136,7 +136,8 @@ public enum CIRead {
 // MARK: - The Fix-CI prompt
 
 /// The PR auto-fix monitor's job for one of my PRs whose CI fails checks its base branch
-/// does not. Pure value type - the prompt text comes from `assets/ci.json`.
+/// does not. Pure value type - the prompt text comes from `assets/ci.json`; the Linux
+/// front-end reaches it through the `diplomat-core` CLI.
 public struct CIFixConfig {
     public var specificPR: String
     /// The failing checks' keys (`CICheck.key`) the monitor read.
