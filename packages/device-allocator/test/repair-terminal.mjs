@@ -95,11 +95,20 @@ console.log('ok   resolution + Linux argv');
 // macOS drives Ghostty through osascript; Linux runs the terminal's own argv.
 const MAC = process.platform === 'darwin';
 const OPENER = MAC ? 'osascript' : 'konsole';
+const OPENER_TMUX = path.join(BASE, 'opener-tmux');
 // Renamed into place, as the record is read the moment it exists.
-fake(OPENER, `printf '%s\\n' "$@" > '${RECORD}.tmp' && mv '${RECORD}.tmp' '${RECORD}'`);
+fake(OPENER, `printf '%s\\n' "\${TMUX-unset}" "\${TMUX_PANE-unset}" > '${OPENER_TMUX}'
+printf '%s\\n' "$@" > '${RECORD}.tmp' && mv '${RECORD}.tmp' '${RECORD}'`);
 setTerminal(MAC ? 'ghostty' : 'konsole');
+// A daemon started from the operator's tmux pane.
+process.env.TMUX = '/tmp/tmux-1000/default,4321,7';
+process.env.TMUX_PANE = '%7';
 const r = repair('ios:FIRST');
 assert.ok(await waitFor(RECORD), `${OPENER} was never invoked`);
+delete process.env.TMUX;
+delete process.env.TMUX_PANE;
+// A Linux window runs the launcher directly: an inherited $TMUX would skip its own server.
+if (!MAC) assert.equal(fs.readFileSync(OPENER_TMUX, 'utf8'), 'unset\nunset\n', 'the window inherited the daemon\'s $TMUX');
 const argv = fs.readFileSync(RECORD, 'utf8');
 let launcher;
 if (MAC) {
