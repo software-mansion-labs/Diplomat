@@ -2,9 +2,9 @@ import Foundation
 
 /// Which agent CLI a spawn actually runs — the Swift twin of `diplomat_runtime/runner.py`.
 ///
-/// Diplomat opens a terminal window and runs an agent in it. *Which* agent is one
-/// setting, because the applet's job — dispatch, track, price, reap — is the same
-/// either way:
+/// Diplomat opens a terminal window, or a tmux session, and runs an agent in it.
+/// *Which* agent is one setting, because the applet's job — dispatch, track, price,
+/// reap — is the same either way:
 ///
 /// * `claude` — Claude Code, the default and what every existing run used;
 /// * `opencode` — OpenCode, whose model comes from whichever provider the user
