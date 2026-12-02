@@ -3619,6 +3619,12 @@ do {
     check(stamped["o/r#11"]?.concludedAt == t0 && stamped["o/r#13"]?.concludedAt == nil
             && stamped["o/r#15"] == nil && stamped["o/other#11"]?.concludedAt == nil,
           "a conclusion stamps the record it answers, in its own repo only, and invents none")
+    let ciRuns = [run("idle", kind: AutofixWork.kindCI, pr: 21),
+                  run("ended", kind: AutofixWork.kindCI, pr: 22)]
+    check(ReviewReconcile.concluded(ciRuns, verdicts: verdicts, kind: AutofixWork.kindCI) == ["o/r#21"]
+            && ReviewReconcile.concluded(ciRuns, verdicts: verdicts).isEmpty
+            && ReviewReconcile.concluded(runs, verdicts: verdicts, kind: AutofixWork.kindCI).isEmpty,
+          "a CI-fix run its runner reported over concludes its own kind's record, and no review request's")
     let otherRepo = [run("idle", kind: AutofixWork.kindReviewReq, pr: 11, repo: "other")]
     check(ReviewReconcile.concluded(otherRepo, verdicts: verdicts) == ["o/other#11"],
           "a run concludes the request of its own repo's #11")
