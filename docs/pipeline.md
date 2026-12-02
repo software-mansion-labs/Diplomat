@@ -1,11 +1,11 @@
 # Pipeline
 
-Every open issue of the GitHub and GitLab repo roots and the tracked Linear teams, and every open PR
-of yours, rated for risk and complexity and routed: an issue within its repo's
+Every open issue of the GitHub and GitLab repo roots it is [on for](#settings) and the tracked Linear
+teams, and every open PR of yours, rated for risk and complexity and routed: an issue within its repo's
 [limit](#the-fast-track-limit), low/low by default, goes down the **fast track**, from issue to fix PR
 to merge with no person reading the change; everything else is left to a person, unless you
 [hand it to Diplomat](#takeover). A [GitLab root](#gitlab)'s items are only rated and labelled.
-It ships **off**, every switch of it too, and its state is the ratings it keeps on this machine and
+It ships **off**, every step's switch too, and its state is the ratings it keeps on this machine and
 the trackers' own labels.
 
 ## What it does
@@ -400,7 +400,7 @@ team's repo, and each group with no card in any root, whole.
 
 - **Status line** - when the last sync ran (on macOS also what it reads, how often, and which
   switches are off), and **Sync now** to run one at once. Under it, why no sync can run, if none
-  can (no repo root resolves, or with a GitHub root the GitHub login is unknown), and the last
+  can (no repo root resolves or is switched on, or with a GitHub root the GitHub login is unknown), and the last
   sync's notices: a source
   that could not be read, a rating that failed, no Linear login.
 - **Only mine** - on unless switched off: only the groups with an issue or PR you opened or are
@@ -440,20 +440,25 @@ team's repo, and each group with no card in any root, whole.
     [takeover](#takeover) by a sync started at once; **Revoke takeover** once it is taken over or
     asked.
 
-Every action but **Open** is disabled while the pipeline is off, and **Rate now**, **Fracture** and
+A repo the pipeline is off for shows no cards, only that it is off. Every action but **Open** is
+disabled while the pipeline is off, and **Rate now**, **Fracture** and
 **Authorize takeover**, with the reason, where the last sync found it would refuse them.
 
 ## Settings
 
-All of them are on the **Pipeline** card, every switch **default off**; the rows under the master switch show
-only while it is on. A switch turned on syncs at once. One turned off, or **Mirror onto** narrowed,
-also stops a sync already running, which reads the switches again (`control.json`) before every step
+All of them are on the **Pipeline** card, every switch but a repo's **default off**; the rows under the master switch show
+only while it is on. A switch turned on syncs at once. One turned off (a repo's too), or **Mirror onto**
+narrowed, also stops a sync already running, which reads the switches again (`control.json`) before every step
 it takes and every `claude` call.
 
 - **Run the pipeline** - the sync itself, every five minutes. With every switch below off it only
   reads: no label, no `claude` call, but for **Rate now**, **Fracture** and taking back a split's
   label when the split filed nothing. Off, it reads nothing,
   and the work it queued waits.
+- **Repos** - a switch per repo root: the roots the pipeline reads and acts on. Every root is on
+  until one is switched off; a root added after that, or not resolving then, starts off. One
+  switched off is not read, nor are the Linear teams mapped to it, and the pipeline's queued work
+  there is withdrawn; its takeovers stand.
 - **Rate issues and PRs** - the ratings, kept on this machine. **Each rating is one `claude -p` call**,
   allowed five minutes, run from the queue like the fix and review runs, at most four waiting past
   the ones you force. Off, a sync drops the ones waiting that you did not force.
@@ -484,7 +489,8 @@ it takes and every `claude` call.
 
 The whole fast track, issue to merge, takes **Rate issues and PRs**, **Open fix PRs**,
 **Fast-track my PRs** and **Merge cleared PRs**. These settings are in UserDefaults (macOS) and
-QSettings (Linux) under the same keys: `pipelineEnabled`, `pipelineRate`, `pipelineMirrorGitHub`,
+QSettings (Linux) under the same keys: `pipelineEnabled`, `pipelineRoots` (a JSON list of the roots
+switched on, missing until one is switched off), `pipelineRate`, `pipelineMirrorGitHub`,
 `pipelineMirrorLinear`, `pipelineMirrorGitLab`, `pipelineMirrorScope`, `pipelineFix`,
 `pipelineFastTrack`, `pipelineMerge`, `pipelineFracture`, `pipelineLinearTeams`, `pipelineLimits`
 and `pipelineDepths` (JSON, each root's limit or depth by its `owner/repo`, on GitLab
@@ -571,7 +577,7 @@ trackers' labels, this is what a sync needs:
   cannot be read leaves every sync reading and showing only, with a notice.
 - `rate/` - each rating asked for: the call its job makes, and the answer it leaves for the next
   sync, until the sync no longer asks for it.
-- `control.json` - the switches, **Mirror onto** and the limits as the app has them, and the revokes
+- `control.json` - the switches, the roots switched on, **Mirror onto** and the limits as the app has them, and the revokes
   asked that no sync has answered, rewritten whenever one changes, a takeover or revoke is asked, and
   before each sync.
 - `linear-login.json` - the [Linear login](#linear): its key or tokens, and who it is.
