@@ -342,7 +342,7 @@ def _sign_in(url: str, token: str = TOKEN) -> Path:
 @pytest.fixture
 def slack(monkeypatch):
     """The fake Slack on loopback as ``DIPLOMAT_SLACK_API``, Claude Code signed in to it.
-    curl reaches it directly whatever proxy the environment names."""
+    curl reaches loopback directly whatever proxy the environment names."""
     _Slack.messages, _Slack.calls, _Slack.seen, _Slack.sessions = [], [], [], set()
     _Slack.token, _Slack.refuse = TOKEN, None
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Slack)
