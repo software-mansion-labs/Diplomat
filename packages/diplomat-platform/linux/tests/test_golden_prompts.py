@@ -229,6 +229,64 @@ def test_the_assets_readme_describes_the_issues_scope_issues_json_has():
     assert "enumeration" not in row
 
 
+# MARK: - The assets each builder's docs name
+
+
+SWIFT_CORE = GOLDEN_DIR.parents[2] / "Sources" / "DiplomatCore"
+
+# Golden-name prefix -> the builder and its Swift file.
+BUILDERS = {
+    "issues": (IssueConfig, "Issues.swift"),
+    "review": (ReviewConfig, "Review.swift"),
+    "conflicts": (ConflictConfig, "Conflict.swift"),
+    "audit": (AuditConfig, "Audit.swift"),
+}
+
+# The GitLab roots no golden covers.
+GITLAB_EXTRAS = {
+    "conflicts": ConflictConfig(target=PRTarget.SPECIFIC, me=ME, specific_pr="337",
+                                home=GITLAB_HOME),
+    "audit": AuditConfig(home=GITLAB_HOME),
+}
+
+
+def _leaves(v):
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, (dict, list)):
+        for x in v.values() if isinstance(v, dict) else v:
+            yield from _leaves(x)
+
+
+def _asset_marks() -> dict[str, set[str]]:
+    """Each asset's 40+-character runs between ``{placeholders}`` that no other asset
+    holds: finding one in a prompt proves that asset supplied text to it."""
+    texts = {p.name: list(_leaves(json.loads(p.read_text(encoding="utf-8"))))
+             for p in sorted(core.assets_dir().glob("*.json"))}
+    joined = {name: "\0".join(t) for name, t in texts.items()}
+    return {
+        name: {r for s in t for r in re.split(r"\{[^}]*\}", s)
+               if len(r) >= 40 and not any(r in joined[o] for o in joined if o != name)}
+        for name, t in texts.items()
+    }
+
+
+@pytest.mark.parametrize("kind", sorted(BUILDERS))
+def test_a_builders_docs_name_every_asset_its_prompts_take_text_from(kind: str):
+    config, swift = BUILDERS[kind]
+    prompts = [m().build_prompt() for n, m in GOLDEN_MODES.items() if n.split("-")[0] == kind]
+    if kind in GITLAB_EXTRAS:
+        prompts.append(GITLAB_EXTRAS[kind].build_prompt())
+    used = {name for name, marks in _asset_marks().items()
+            if any(m in p for m in marks for p in prompts)}
+    swift_doc = re.search(rf"((?:^///.*\n)+)public struct {config.__name__}\b",
+                          (SWIFT_CORE / swift).read_text(encoding="utf-8"), re.M).group(1)
+    for where, doc in ((config.__module__, sys.modules[config.__module__].__doc__),
+                       (swift, swift_doc.replace("///", ""))):
+        claim = re.search(r"prompt text [^;]*;", " ".join(doc.split())).group(0)
+        assert set(re.findall(r"[\w-]+\.json\b", claim)) == used, where
+
+
 # MARK: - audit.json's _comment
 
 
@@ -252,3 +310,21 @@ def test_the_audit_comment_names_every_block_a_toggle_gates():
     assert delta(fix_issues=True) == (issues, set())
     assert delta(open_prs=True) == (prs, read_only)
     assert delta(fix_issues=True, open_prs=True) == (issues | prs, read_only)
+
+
+# MARK: - The CLI header
+
+
+def test_the_cli_header_names_the_directory_diplomat_core_reads(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[4]
+    header = (root / "packages/diplomat-core/Sources/DiplomatCoreCLI/main.swift").read_text(
+        encoding="utf-8")
+    named = re.search(r"point it at (.+?)\.$", header, re.M).group(1)
+    copy = tmp_path / "copy"
+    shutil.copytree(root / named, copy)
+    review = json.loads((copy / "review.json").read_text(encoding="utf-8"))
+    next(d for d in review["depths"] if d["id"] == "quick")["fragment"] = "read from the copy"
+    (copy / "review.json").write_text(json.dumps(review), encoding="utf-8")
+    monkeypatch.setenv("DIPLOMAT_CORE", str(copy))
+    prompt = promptcore.build_prompt({"kind": "review", "depth": "quick"})
+    assert prompt.count("read from the copy") == 1

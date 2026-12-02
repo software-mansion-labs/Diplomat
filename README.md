@@ -42,7 +42,7 @@ within its repo's limit (low/low by default) gets a fix PR; that PR, within it t
 that head, and merged with your admin rights. Anything else is left to you, unless you hand it to
 Diplomat whatever its rating. Issues, sub-issues, the PRs fixing them and the PRs stacked on those
 are drawn as one graph.
-Off by default, every step its own switch. [More](docs/pipeline.md)
+Off by default, every repo and every step its own switch. [More](docs/pipeline.md)
 
 <img alt="The Pipeline screen" src="docs/img/pipeline.png" />
 
