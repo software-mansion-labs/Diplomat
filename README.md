@@ -36,13 +36,13 @@ flowchart TB
 
 ### Pipeline - every issue and your PRs, rated and routed
 
-Every open issue of your GitHub repos and Linear teams, and every open PR of yours, is rated for risk
-and complexity, kept on this machine and labelled where you choose. An issue within its repo's limit
-(low/low by default) gets a fix PR; that PR, within it too, is reviewed until clean, rated again at
+Every open issue of your GitHub and GitLab repos and Linear teams, and every open PR of yours, is rated
+for risk and complexity, kept on this machine and labelled where you choose. Outside GitLab, an issue
+within its repo's limit (low/low by default) gets a fix PR; that PR, within it too, is reviewed until clean, rated again at
 that head, and merged with your admin rights. Anything else is left to you, unless you hand it to
 Diplomat whatever its rating. Issues, sub-issues, the PRs fixing them and the PRs stacked on those
 are drawn as one graph.
-Off by default, every step its own switch. [More](docs/pipeline.md)
+Off by default, every repo and every step its own switch. [More](docs/pipeline.md)
 
 <img alt="The Pipeline screen" src="docs/img/pipeline.png" />
 
@@ -128,6 +128,7 @@ Everything here can be changed in Settings (⚙︎).
 | Give up on an automatic run after 4 h | **on** |
 | Offer every job to the Diplomacy Network | **off** |
 | Agent runner | **Claude Code** (or OpenCode, Hermes) |
+| Where agents run | **a terminal window each** (or headless, in tmux) |
 | Comms (Slack watcher) | **off** |
 | Pipeline: rating, fix PRs, fast track, merges with admin rights | **off**, each switch |
 

@@ -556,10 +556,10 @@ def _queue_fixture(store: Store) -> None:
         # One PR of a sweep the operator asked for: no "Auto · " on its label, and the
         # one kind of row that can be cancelled.
         task(503, "review", autofix.QUEUE_REVIEW_ACTION, "Review · #503 · deep", None),
-        # …and one issue of a Fix-issues sweep, which shares that band and is
-        # cancellable for the same reason.
-        task(421, "issues", autofix.QUEUE_ISSUES_ACTION, "Issues · #421 · deep", None),
         task(508, "conflicts", "conflicts", "Resolve · #508", "conflicts", attempt=2),
+        # One issue of a Fix-issues sweep, behind the conflict fix and cancellable for
+        # the same reason.
+        task(421, "issues", autofix.QUEUE_ISSUES_ACTION, "Issues · #421 · deep", None),
         starting,
     ]
     # Through the real transition rather than assigned: what the render is for is the

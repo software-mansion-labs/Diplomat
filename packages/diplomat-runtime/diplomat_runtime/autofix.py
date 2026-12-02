@@ -427,7 +427,7 @@ def ledger_key(kind: str, pr_url: str, head_sha: str) -> str:
 #
 # The intended trigger asymmetries, in full (anything else is a bug):
 # - focus: a panel spawn brings the terminal forward, an auto spawn must not
-#   steal focus (moot on Linux - review.spawn is always a new window);
+#   steal focus (moot on Linux - review.spawn opens a new window or none);
 # - capacity: only auto work is held to the device's automatic-task cap - a
 #   human's click is one deliberate agent, not a monitor emptying its queue
 #   (dispatch_decide);
@@ -777,7 +777,8 @@ def dispatch_bumps_counter(source: str, attempt: int) -> bool:
 
 def queue_key(audit_action: str, item: str) -> str:
     """A queued task's identity, stable across polls and applet restarts: the
-    monitor's verb plus the item key (:func:`prref.item_key`) it is about. Not the
+    monitor's verb plus the item key (:func:`prref.item_key`) it is about, a GitLab merge
+    request's rating its ``<root key>!<n>`` (:func:`merge_request`). Not the
     ledger key (:func:`ledger_key`) - that one is scoped to a head sha, so a push during
     the wait would read as a different task and lose the operator's place for it.
 
@@ -795,12 +796,31 @@ def linear_item(identifier: str) -> str:
     return "linear:" + identifier
 
 
+_MERGE_REQUEST = re.compile(r"(?:https?://)?[A-Za-z0-9.-]+(?::[0-9]+)?/(?:[\w.-]+/)+[\w.-]+"
+                            r"/-/merge_requests/[0-9]+(?:[/?#]|$)", re.IGNORECASE)
+
+
+def merge_request(url: str) -> bool:
+    """Whether ``url`` links a GitLab merge request. GitLab numbers those apart from its
+    issues, so the Pipeline knows one by ``<root key>!<n>``, GitLab's own reference, not by
+    the :func:`prref.item_key` its issue of that number has too."""
+    return _MERGE_REQUEST.match(url.strip()) is not None
+
+
 def item_of_key(key: str) -> str | None:
     """The item key a queue key (:func:`queue_key`) is about, or ``None`` for one about
     no item: an investigation's, numbered by a Slack ts, or a Linear issue's fix or
-    rating."""
+    rating; and for a GitLab merge request's rating (:func:`queued_root`)."""
     _, _, rest = key.partition(":")
     return rest if split_item_key(rest) is not None else None
+
+
+def queued_root(key: str) -> str | None:
+    """The root key of the item the task queued as ``key`` is about, a GitLab merge
+    request's rating's too; ``None`` for an investigation's or a Linear issue's. Twin of
+    ``Store.queuedItemRoot``."""
+    split = split_item_key(key.partition(":")[2].replace("!", "#"))
+    return split[0] if split else None
 
 
 # The verbs asked-for work is queued under. The first two are a sweep's — the same
@@ -816,23 +836,23 @@ QUEUE_REQUESTED_ACTIONS = frozenset(
     {QUEUE_REVIEW_ACTION, QUEUE_ISSUES_ACTION, QUEUE_INVESTIGATE_ACTION, QUEUE_RATE_ACTION})
 
 # The bands whose work waits behind the rest, nearest-first — a requested review, then
-# a rating, then a requested issue fix, then an investigation, then a conflict fix, which
+# a rating, then a conflict fix, then a requested issue fix, then an investigation, which
 # waits behind everything. Matched off the queue key rather than the job, because the
 # operator's saved arrangement is a list of keys and has to be banded the same way after
 # a restart, with no job to consult (`queue_order`).
 QUEUE_LAST_BANDS = (
     frozenset({QUEUE_REVIEW_ACTION}),
     frozenset({QUEUE_RATE_ACTION}),
+    frozenset({"conflicts"}),
     frozenset({QUEUE_ISSUES_ACTION}),
     frozenset({QUEUE_INVESTIGATE_ACTION}),
-    frozenset({"conflicts"}),
 )
 
 
 def queue_band(key: str) -> int:
     """Which band of the queue a task waits in: 0 for the monitors' own finds, 1 for a
-    review the operator asked for, 2 for a Pipeline rating, 3 for an issue fix they asked
-    for, 4 for an investigation somebody asked for in Slack, 5 for a conflict fix. Bands
+    review the operator asked for, 2 for a Pipeline rating, 3 for a conflict fix, 4 for an
+    issue fix they asked for, 5 for an investigation somebody asked for in Slack. Bands
     outrank the operator's arrangement; within one, the arrangement decides.
 
     A monitor's find is first because it is answering something GitHub is already owed
@@ -846,17 +866,16 @@ def queue_band(key: str) -> int:
     backlog too, but runs in minutes and decides whether a fix is owed at all, so it goes
     ahead of the fixes.
 
-    An investigation comes after both, being a triage's reading of a Slack message, but
-    ahead of a conflict fix: a person is waiting on its answer.
+    A conflict fix comes after the finds, reviews and ratings, as the work most often
+    made unnecessary by the work ahead of it: a review-reply agent works the same branch
+    and lands its own merge on the way, and a review of someone else's PR can leave this
+    one behind a rebase. Run first, it spends a bay of the cap on the branch as it was
+    BEFORE that work landed, often on a conflict gone by the time it opens the diff. It
+    goes ahead of an issue fix and an investigation: it holds up a PR already written,
+    where they start new work.
 
-    Resolving a conflict stays last: it is the one unit of work that another agent's
-    run routinely makes unnecessary — a review-reply agent works the same branch and
-    lands its own merge on the way, and a review of someone else's PR can leave this
-    one behind a rebase. Run first, a conflict fix spends a bay of the cap on the state
-    of the branch as it was BEFORE the work in front of it landed — and often on a
-    conflict that no longer exists by the time it opens the diff. It is also the
-    cheapest to re-derive: the reconciler re-offers it every poll for as long as
-    GitHub still calls the PR conflicting, so a fix deferred is never a fix lost."""
+    An investigation comes last, being a triage's reading of a Slack message, not the
+    operator's ask of a known PR or issue."""
     verb, _, _ = key.partition(":")
     return next((i + 1 for i, band in enumerate(QUEUE_LAST_BANDS) if verb in band), 0)
 
@@ -921,8 +940,8 @@ def queue_order(offered: list[str], saved: list[str]) -> list[str]:
     resolved, or its author banned — because a queue that outlived its evidence
     would hand "execute now" a task GitHub no longer owes.
 
-    Requested reviews, then requested issue fixes, then investigations, then conflict
-    fixes fall to the back whatever order they were found in (:func:`queue_band`). The
+    Asked-for work and conflict fixes fall to the back in band order whatever order
+    they were found in (:func:`queue_band`). The
     monitors find their work mid-cycle — the conflict reconciler runs before the
     review-request fetch even begins — so without the bands a poll's own sequence would
     decide, and a sweep of fifty drafts offered first would hold up every review GitHub
@@ -1081,12 +1100,14 @@ class RequestedWork:
 
     @property
     def item(self) -> str | None:
-        """The item key of the PR or issue asked about, or ``None`` for a row that names
-        no GitHub or GitLab item: an investigation, a Linear issue's fix, or a legacy row
-        not yet given a repo."""
+        """The item key of the PR or issue asked about, a GitLab merge request's rating its
+        ``<root key>!<n>`` (:func:`merge_request`), or ``None`` for a row that names no
+        GitHub or GitLab item: an investigation, a Linear issue's fix, or a legacy row not
+        yet given a repo."""
         if self.action == QUEUE_INVESTIGATE_ACTION or not self.repo or self.linear:
             return None
-        return f"{self.repo.lower()}#{self.number}"
+        mark = "!" if self.action == QUEUE_RATE_ACTION and merge_request(self.url) else "#"
+        return f"{self.repo.lower()}{mark}{self.number}"
 
     @property
     def action(self) -> str:
@@ -1120,7 +1141,9 @@ class RequestedWork:
         its number is a Slack ts, which reads as nothing on a row."""
         if self.action == QUEUE_INVESTIGATE_ACTION:
             return str(self.config.get("label", ""))
-        named = (item_label(self.item, roots) if self.item
+        root, mark, n = (self.item or "").rpartition("!")
+        named = (item_label(f"{root}#{n}", roots).replace("#", "!") if mark
+                 else item_label(self.item, roots) if self.item
                  else self.linear or f"#{self.number}")
         if self.action == QUEUE_RATE_ACTION:
             return f"Rating · {named}"

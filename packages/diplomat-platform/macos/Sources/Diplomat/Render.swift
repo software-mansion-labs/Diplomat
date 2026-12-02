@@ -579,11 +579,13 @@ enum Render {
         store.pipelineRate = true
         store.pipelineMirrorGitHub = true
         store.pipelineMirrorLinear = false
+        store.pipelineMirrorGitLab = false
         store.pipelineMirrorScope = .prs
         store.pipelineFix = true
         store.pipelineFastTrack = true
         store.pipelineMerge = false
         store.pipelineFracture = true
+        store.pipelineRoots = nil
         store.pipelineLinearTeamsRaw = "ENG=software-mansion/argent"
         store.pipelineForce = PipelineSettings.Force()
         store.pipelineMineOnly = true
@@ -987,13 +989,13 @@ enum Render {
             queuedFixture(number: 503, kind: "review",
                           auditAction: AgentTaskQueue.reviewAction,
                           label: "Review · #503 · deep", counter: nil),
-            // …and one issue of a Fix-issues sweep, which shares that band and is
-            // cancellable for the same reason.
+            queuedFixture(number: 508, kind: "conflicts", auditAction: "conflicts",
+                          label: "Resolve · #508", counter: .conflicts, attemptNumber: 2),
+            // One issue of a Fix-issues sweep, behind the conflict fix and cancellable
+            // for the same reason.
             queuedFixture(number: 421, kind: "issues",
                           auditAction: AgentTaskQueue.issuesAction,
                           label: "Issues · #421 · deep", counter: nil),
-            queuedFixture(number: 508, kind: "conflicts", auditAction: "conflicts",
-                          label: "Resolve · #508", counter: .conflicts, attemptNumber: 2),
             starting,
         ]
         // Through the real transition rather than assigned: what the snapshot is for
@@ -1074,10 +1076,12 @@ enum Render {
         store.pipelineEnabled = true   // the pipeline's switches and Linear rows, merge's warning
         store.pipelineMirrorGitHub = true   // and Mirror onto
         store.pipelineMirrorLinear = false
+        store.pipelineMirrorGitLab = false
         store.pipelineMirrorScope = .mine
         store.pipelineLinearTeamsRaw = "ENG=software-mansion/argent"
-        store.pipelineLimits = store.roots.first { !$0.isGitLab }
+        store.pipelineLimits = store.roots.first
             .map { [$0.key: PipelineRating(risk: .medium, complexity: .medium)] } ?? [:]
+        store.pipelineRoots = nil
         store.settingsExplain = explain
     }
 
