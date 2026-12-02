@@ -752,7 +752,8 @@ private struct QuotaChart: View {
             // sits at its instant's weekly-quota level (startedPct/donePct), so it
             // rides the line; a nil pct — no week reading to place it against — drops
             // to a lane near the floor. A nil `done` (still running) is a
-            // lone start dot.
+            // lone start dot. The finish dot goes on top: a run shorter than a point
+            // would otherwise read as still running.
             let laneY = padT + h - 3
             let dotR: CGFloat = 1.6
             func clampX(_ x: CGFloat) -> CGFloat { Swift.min(padL + w, Swift.max(padL, x)) }
@@ -763,22 +764,20 @@ private struct QuotaChart: View {
             for life in spans {
                 let sx = clampX(xOf(life.started))
                 let sy = life.startedPct.map(yOf) ?? laneY
-                if let done = life.done {
-                    let dx = clampX(xOf(done))
-                    let dy = life.donePct.map(yOf) ?? laneY
-                    if dx - sx > 1 {
-                        var link = Path()
-                        link.move(to: CGPoint(x: sx, y: sy))
-                        link.addLine(to: CGPoint(x: dx, y: dy))
-                        ctx.stroke(link, with: .linearGradient(
-                            Gradient(colors: [taskStarted, taskFinished]),
-                            startPoint: CGPoint(x: sx, y: sy),
-                            endPoint: CGPoint(x: dx, y: dy)),
-                                   style: StrokeStyle(lineWidth: 0.6, dash: [2, 2]))
-                    }
-                    ctx.fill(dot(dx, dy), with: .color(taskFinished))
+                let finish = life.done.map {
+                    CGPoint(x: clampX(xOf($0)), y: life.donePct.map(yOf) ?? laneY)
+                }
+                if let finish, finish.x - sx > 1 {
+                    var link = Path()
+                    link.move(to: CGPoint(x: sx, y: sy))
+                    link.addLine(to: finish)
+                    ctx.stroke(link, with: .linearGradient(
+                        Gradient(colors: [taskStarted, taskFinished]),
+                        startPoint: CGPoint(x: sx, y: sy), endPoint: finish),
+                               style: StrokeStyle(lineWidth: 0.6, dash: [2, 2]))
                 }
                 ctx.fill(dot(sx, sy), with: .color(taskStarted))
+                if let finish { ctx.fill(dot(finish.x, finish.y), with: .color(taskFinished)) }
             }
 
             ctx.draw(axisText("100%"), at: CGPoint(x: padL, y: padT + 4), anchor: .leading)

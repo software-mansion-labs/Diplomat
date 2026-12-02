@@ -544,7 +544,8 @@ class QuotaChart(QWidget):
         # where it finished, joined by a thin dashed green→red tie. Each dot sits at
         # its instant's weekly-quota level (started_pct/done_pct), so it rides the
         # line; a None pct — no week reading to place it against — drops to a lane near
-        # the floor. A None `done` (still running) is a lone start dot.
+        # the floor. A None `done` (still running) is a lone start dot. The finish dot
+        # goes on top: a run shorter than a pixel would otherwise read as still running.
         started_color = QColor(_TASK_STARTED)
         finished_color = QColor(_TASK_FINISHED)
         lane_y = pad_t + h - 3.0
@@ -574,8 +575,9 @@ class QuotaChart(QWidget):
                     painter.setBrush(Qt.BrushStyle.NoBrush)
                     painter.setPen(pen)
                     painter.drawLine(QPointF(sx, sy), QPointF(dx, dy))
-                draw_dot(dx, dy, finished_color)
             draw_dot(sx, sy, started_color)
+            if life.done is not None:
+                draw_dot(dx, dy, finished_color)
 
         painter.setPen(QColor(glyphs.MUTED))
         f = painter.font()
@@ -881,7 +883,7 @@ class TelemetryView(QWidget):
             return
 
         # Two readings are the fewest that make a line; one is drawn as the
-        # headline alone rather than as a 120px empty box, keyed by its window alone.
+        # headline alone rather than as a 120px empty box, keyed by the week alone.
         key = [(_tint("quotaWeek"), f"{_title('quotaWeek')} {week_text}")]
         if len(s.quota) > 1:
             chart = QuotaChart()
