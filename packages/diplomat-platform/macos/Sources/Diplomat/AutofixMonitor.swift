@@ -2,10 +2,11 @@ import Foundation
 import DiplomatCore
 
 // macOS side of the PR auto-fix monitor: fetch a snapshot of my open PRs (one GraphQL
-// call via `gh`, or `glab` on a GitLab root) so the shared AutofixDiff can decide what
-// changed. The diffing lives in DiplomatCore; the spawn/track happens in Store. The
-// queries live in `assets/graphql/`, shared with the Linux monitor. A GitLab answer is
-// put in its GitHub twin's shape (`GitLab`), so one parser reads both.
+// call via `gh`, plus one per base branch a PR failing a check targets; one via `glab` on
+// a GitLab root) so the shared AutofixDiff can decide what changed. The diffing lives in
+// DiplomatCore; the spawn/track happens in Store. The queries live in `assets/graphql/`,
+// shared with the Linux monitor. A GitLab answer is put in its GitHub twin's shape
+// (`GitLab`), so one parser reads both.
 enum AutofixMonitor {
     /// One GraphQL search over my open, authored PRs in `root`, with each PR's
     /// mergeability, review verdict, review-thread resolution and, on GitHub only, checks
@@ -220,6 +221,9 @@ enum AutofixMonitor {
                                       commentCount: t.comments?.totalCount,
                                       lastCommentBody: t.comments?.nodes.last?.body))
             }.count
+            let head = n.headRefOid ?? ""
+            // Nil when read for a commit behind the head: its CI is unread.
+            let rollup = n.tip?.rollup(at: head)
             return PRSnapshot(
                 number: number,
                 title: n.title ?? "",
@@ -229,10 +233,10 @@ enum AutofixMonitor {
                 reviewDecision: n.reviewDecision ?? "",
                 threadsUnresolved: unresolved,
                 threadsIOwe: iOwe,
-                headSha: n.headRefOid ?? "",
+                headSha: head,
                 baseRef: n.baseRefName ?? "",
-                ciState: n.tip?.rollup?.state ?? "",
-                ciFailing: CIRead.failing(n.tip?.rollup?.checks ?? []))
+                ciState: rollup?.state ?? "",
+                ciFailing: CIRead.failing(rollup?.checks ?? []))
         }
     }
 }

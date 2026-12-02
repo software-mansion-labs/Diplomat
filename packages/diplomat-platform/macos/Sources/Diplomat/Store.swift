@@ -3314,11 +3314,12 @@ final class Store: ObservableObject {
     /// Level-triggered reconcile for MY PRs whose head fails checks its base branch does
     /// not (`PRSnapshot.ciRegressions`): each with no agent on it gets a Fix-CI agent.
     /// Attempts are stamped with the head sha, so a run that died is retried on the
-    /// `ReviewReconcile` ladder for the same head, one that ended on its own word
-    /// concludes that head (`retireFinished`), and a new failing head waits out
-    /// `ReviewReconcile.reRequestCooldown` after the last dispatch: a fix that pushes and
-    /// fails again does not loop. A record is dropped once its PR's head passes or the PR
-    /// is no longer open.
+    /// `ReviewReconcile` ladder for the same head, and one that ended on its own word
+    /// concludes that head (`retireFinished`). A new failing head waits an hour after the
+    /// last dispatch, or the ladder's delay for the attempts so far if longer, and counts
+    /// on from them (`CIReconcile`): fixes that keep failing slow to the 3h ceiling, but
+    /// never stop while the PR stays red. A record is dropped once its PR's head passes or
+    /// the PR is no longer open.
     ///
     /// Not private: the queue self-test drives it.
     func reconcileMyCIFailures(snaps: [PRSnapshot], now: Date) async {
@@ -3327,8 +3328,8 @@ final class Store: ObservableObject {
         for s in snaps where !s.ciRegressions.isEmpty {
             let key = item(url: s.url, number: s.number)
             let stamp = AttemptStamp.failingCI(s)
-            let decision = ReviewReconcile.decide(prior: prior[key], stamp: stamp,
-                                                  inFlight: await inFlight(key), banned: false, now: now)
+            let decision = CIReconcile.decide(prior: prior[key], head: stamp,
+                                              inFlight: await inFlight(key), now: now)
             if case .dispatch(let attemptNumber) = decision,
                await dispatchCIFix(s, attemptNumber: attemptNumber).didSpawn {
                 dispatched[key] = ReviewAttempt(requestedAt: stamp, lastDispatchedAt: now,

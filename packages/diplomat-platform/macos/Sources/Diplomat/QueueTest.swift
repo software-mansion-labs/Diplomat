@@ -2042,10 +2042,12 @@ enum QueueTest {
         func checkRun(_ name: String, _ conclusion: String) -> String {
             #"{"name":"\#(name)","status":"COMPLETED","conclusion":"\#(conclusion)","startedAt":"2026-12-01T00:00:00Z","checkSuite":{"workflowRun":{"workflow":{"name":"CI"}}}}"#
         }
-        /// A PR of mine into `base` as monitor-prs answers it, its head's checks `head`.
-        func ciPR(_ slug: String, _ n: Int, _ sha: String, base: String = "main", head: [String]) -> String {
-            let state = head.contains { $0.contains("FAILURE") } ? "FAILURE" : "SUCCESS"
-            return #"{"number":\#(n),"title":"t","url":"https://github.com/\#(slug)/pull/\#(n)","isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"","headRefOid":"\#(sha)","baseRefName":"\#(base)","reviewThreads":{"nodes":[]},"tip":{"nodes":[{"commit":{"statusCheckRollup":{"state":"\#(state)","contexts":{"nodes":[\#(head.joined(separator: ","))]}}}}]}}"#
+        /// A PR of mine into `base` as monitor-prs answers it, its head's checks `head`, read
+        /// for commit `tip` (the head unless given).
+        func ciPR(_ slug: String, _ n: Int, _ sha: String, base: String = "main", tip: String? = nil,
+                  head: [String]) -> String {
+            let state = head.contains { $0.contains("FAILURE") || $0.contains("CANCELLED") } ? "FAILURE" : "SUCCESS"
+            return #"{"number":\#(n),"title":"t","url":"https://github.com/\#(slug)/pull/\#(n)","isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"","headRefOid":"\#(sha)","baseRefName":"\#(base)","reviewThreads":{"nodes":[]},"tip":{"nodes":[{"commit":{"oid":"\#(tip ?? sha)","statusCheckRollup":{"state":"\#(state)","contexts":{"nodes":[\#(head.joined(separator: ","))]}}}}]}}"#
         }
         func search(_ nodes: [String]) -> String {
             #"{"data":{"search":{"nodes":["# + nodes.joined(separator: ",") + "]}}}"
@@ -2095,6 +2097,31 @@ enum QueueTest {
         let baseReadFailed = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) == nil
         check("…while a base read that fails fails the read of the root's PRs", baseReadFailed)
         heldFail("base", "argent", false)
+        /// The CI rows one cycle queues for this fetch of my PRs.
+        func ciRowsOf(_ snaps: [PRSnapshot]) async -> [String] {
+            store.queuedTasks = []
+            await store.reconcileMyCIFailures(snaps: snaps, now: Date())
+            store.commitQueue()
+            return store.queuedTasks.map(\.id).filter { $0.hasPrefix("ci:") }
+        }
+        try? FileManager.default.removeItem(at: heldLog)
+        heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95006, "k2", tip: "k1",
+                                                    head: [checkRun("build", "FAILURE")])]))
+        let lagging = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) ?? []
+        let laggingRows = await ciRowsOf(lagging)
+        check("checks read for a commit behind the head are not the head's: none fail, nothing is owed, "
+              + "no base is read: \(lagging.map { "'\($0.ciState)' \($0.ciFailing)" }) \(laggingRows) \(baseCalls())",
+              lagging.map(\.ciState) == [""] && lagging.map(\.ciFailing) == [[]]
+                  && laggingRows.isEmpty && baseCalls().isEmpty)
+        heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95007, "m1",
+                                                    head: [checkRun("build", "CANCELLED"), checkRun("lint", "SUCCESS")])]))
+        heldAnswer("base", "argent", baseAnswer([checkRun("build", "SUCCESS"), checkRun("lint", "SUCCESS")]))
+        let cancelled = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) ?? []
+        let cancelledRows = await ciRowsOf(cancelled)
+        check("a check cancelled at the head that its base passes is owed a CI fix: "
+              + "\(cancelled.map { "\($0.ciFailing) \($0.ciRegressions)" }) \(cancelledRows)",
+              cancelled.map(\.ciRegressions) == [["CI / build"]] && cancelledRows == [key("ci", 95007)])
+        store.queuedTasks = []
         heldAnswer("author", "argent", nil)
         heldAnswer("base", "argent", nil)
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
@@ -2164,8 +2191,19 @@ enum QueueTest {
         let pushedSoon = await ciOffered([ciSnap("c2", state: "FAILURE")], at: Date().addingTimeInterval(30 * 60))
         let pushedLater = await ciOffered([ciSnap("c2", state: "FAILURE")],
                                           at: Date().addingTimeInterval(ReviewReconcile.reRequestCooldown + 60))
-        check("a new failing head waits out the hour after the last dispatch, then is a first attempt at it",
-              pushedSoon == nil && pushedLater?.attemptNumber == 1 && pushedLater?.job.attemptStamp == "c2")
+        check("a new failing head waits out the hour after the last dispatch, then counts on from the "
+              + "attempts before it: \(pushedLater.map { "\($0.attemptNumber)" } ?? "none")",
+              pushedSoon == nil && pushedLater?.attemptNumber == 2 && pushedLater?.job.attemptStamp == "c2")
+        let ladderRecords = store.headlessJSON?["myCIAttempts"]
+        let sixth = Date()
+        store.headlessJSON?["myCIAttempts"] = try? JSONEncoder().encode(
+            [ciItem: ReviewAttempt(requestedAt: "c1", lastDispatchedAt: sixth, attempts: 6)])
+        let sixthSoon = await ciOffered([ciSnap("c2", state: "FAILURE")], at: sixth.addingTimeInterval(159 * 60))
+        let sixthLater = await ciOffered([ciSnap("c2", state: "FAILURE")], at: sixth.addingTimeInterval(161 * 60))
+        check("…so after six fixes a new failing head waits the ladder's 160 minutes, not the hour, as the "
+              + "seventh: \(sixthLater.map { "\($0.attemptNumber)" } ?? "none")",
+              sixthSoon == nil && sixthLater?.attemptNumber == 7)
+        store.headlessJSON?["myCIAttempts"] = ladderRecords
 
         setenv("DIPLOMAT_CLAUDE_DIR", claude.path, 1)
         let ciRun = AgentState.RunRecord(
