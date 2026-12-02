@@ -22,6 +22,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from diplomat_app.audit import AuditConfig  # noqa: E402
+from diplomat_app.cifix import CIFixConfig  # noqa: E402
 from diplomat_app.conflicts import ConflictConfig  # noqa: E402
 from diplomat_app.issues import IssueConfig  # noqa: E402
 from diplomat_runtime import appconfig  # noqa: E402
@@ -67,6 +68,7 @@ GOLDEN_MODES: dict[str, object] = {
     "conflicts-single": lambda: ConflictConfig(
         target=PRTarget.SPECIFIC, me=ME, specific_pr="337"
     ),
+    "ci-single": lambda: CIFixConfig(specific_pr="337", checks=("CI / build", "ci/jenkins")),
     "audit": lambda: AuditConfig(),
     "audit-issues": lambda: AuditConfig(fix_issues=True),
     "audit-prs": lambda: AuditConfig(open_prs=True),
@@ -166,6 +168,8 @@ def _without_schema(section: str):
     ("review-single-gitlab", "gitlab.json", _invalid, "failed to read {path}: "),
     ("conflicts-mine", "conflicts.json", _invalid, "failed to read {path}: "),
     ("conflicts-mine", "config.json", _invalid, "failed to read {path}: "),
+    ("ci-single", "ci.json", _invalid, "failed to read {path}: "),
+    ("ci-single", "config.json", _invalid, "failed to read {path}: "),
     ("audit-prs", "audit.json", _invalid, "failed to read {path}: "),
     ("audit-prs", "models.json", _invalid, "failed to read {path}: "),
     ("issues-swept", "issues.json", _invalid, "failed to read {path}: "),
@@ -239,6 +243,7 @@ BUILDERS = {
     "issues": (IssueConfig, "Issues.swift"),
     "review": (ReviewConfig, "Review.swift"),
     "conflicts": (ConflictConfig, "Conflict.swift"),
+    "ci": (CIFixConfig, "CIFix.swift"),
     "audit": (AuditConfig, "Audit.swift"),
 }
 

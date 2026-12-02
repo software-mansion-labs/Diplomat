@@ -212,9 +212,11 @@ def offer_for(verb: str, own_pr: bool, number: int | None, repo_key: str, label:
 def kind_for(verb: str, own_pr: bool) -> str | None:
     if verb in ("review-req", "review", "comms-review"):
         return KIND_REVIEW_OWN if own_pr else KIND_REVIEW
+    # A CI fix needs what a conflict fix does: its PR read, CI runs of its head read,
+    # and fast-forward pushes to its head branch.
     return {"review-reply": KIND_REVIEW_OWN, "conflicts": KIND_CONFLICTS,
-            "issues": KIND_ISSUES, "comms-fix": KIND_ISSUES, "audit": KIND_AUDIT,
-            "investigate": KIND_INVESTIGATE,
+            "ci": KIND_CONFLICTS, "issues": KIND_ISSUES, "comms-fix": KIND_ISSUES,
+            "audit": KIND_AUDIT, "investigate": KIND_INVESTIGATE,
             "comms-investigate": KIND_INVESTIGATE}.get(verb)
 
 
