@@ -34,7 +34,7 @@ from diplomat_runtime import (
     agentregistry, appconfig, opencodeapi, review, runner, usagescan,
 )
 from diplomat_runtime.agentstate import RunRecord, SessionState
-from diplomat_app import probes
+from diplomat_app import probes, procscan
 
 T0 = 1_000_000.0
 PROMPT = "Review PR #7 in o/r\nwith a second line and a 'quote'"
@@ -1219,6 +1219,27 @@ def test_a_shell_that_never_answers_is_given_up_on_at_the_timeout(tmp_path, monk
     started = time.monotonic()
     assert usagescan._shell_probe() == (None, None)
     assert time.monotonic() - started < 3
+
+
+@pytest.mark.parametrize("shell, rc", SHELL_RCS)
+@pytest.mark.parametrize("profile", ["", "trap ':' EXIT"])
+def test_a_shell_given_up_on_takes_what_its_rc_started_with_it(tmp_path, monkeypatch,
+                                                              rc_jobs, shell, rc, profile):
+    """A miss is not remembered, so what a hung rc left running would be left again by
+    every resolve after it. An EXIT trap in the login profile keeps the login shell
+    from exec'ing the interactive one, which then outlives it too."""
+    rc_only_install(tmp_path, monkeypatch, shell, rc,
+                    f"sleep 60 & echo $$ $! >> {shlex.quote(str(rc_jobs))}; wait")
+    login = ".zprofile" if rc == ".zshrc" else ".bash_profile"
+    (tmp_path / "home" / login).write_text(profile + "\n", encoding="utf-8")
+    monkeypatch.setattr(usagescan, "_RESOLVE_TIMEOUT", 1.0)
+    assert usagescan._shell_probe() == (None, None)
+    pids = [int(pid) for pid in rc_jobs.read_text().split()]
+    assert len(pids) == 2
+    deadline = time.monotonic() + 5
+    while any(map(procscan.alive, pids)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [pid for pid in pids if procscan.alive(pid)] == []
 
 
 def test_a_marker_the_rc_prints_does_not_end_the_answer(tmp_path, monkeypatch):

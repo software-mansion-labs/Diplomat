@@ -41,6 +41,7 @@ import re
 import selectors
 import shlex
 import shutil
+import signal
 import subprocess
 import time
 from dataclasses import dataclass
@@ -612,8 +613,8 @@ def _shell_probe() -> tuple[str | None, str | None]:
     The path is the last executable one before the marker, because an rc is free to
     print above the answer; an alias or a shell function fails the test — ``command
     -v`` describes those rather than locating them — and reads the same as not
-    installed. stdin is ``/dev/null``: an interactive shell that inherited a terminal
-    would try to drive it.
+    installed. stdin is ``/dev/null`` and the session a new one, with no terminal: an
+    interactive shell that inherited one would try to drive it.
     """
     from . import review
 
@@ -622,12 +623,17 @@ def _shell_probe() -> tuple[str | None, str | None]:
     try:
         proc = subprocess.Popen(  # noqa: S603 - the user's own shell, quoted argument
             [shell, "-l", "-c", inner], stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         return None, None
     try:
         text = _answer(proc).decode(locale.getpreferredencoding(False))
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+    except subprocess.TimeoutExpired:
+        # The whole group: what a hung rc started outlives its shell.
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        return None, None
+    except (OSError, UnicodeDecodeError):
         return None, None
     finally:
         proc.stdout.close()
