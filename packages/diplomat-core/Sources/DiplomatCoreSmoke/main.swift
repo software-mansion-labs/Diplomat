@@ -33,6 +33,8 @@ setenv("DIPLOMAT_CLAUDE_DIR", fence.appendingPathComponent("claude").path, 1)
 setenv("DIPLOMAT_HERMES_CONFIG", fence.appendingPathComponent("hermes.yaml").path, 1)
 setenv("DIPLOMAT_OPENCODE_CONFIG_DIR", fence.appendingPathComponent("opencode-config").path, 1)
 setenv("DIPLOMAT_OPENCODE_STATE_DIR", fence.appendingPathComponent("opencode-state").path, 1)
+// The stubs listen on 127.0.0.1, which curl would otherwise reach through the environment's proxy.
+setenv("no_proxy", "127.0.0.1", 1)
 
 section("core assets")
 let cfg = try CoreAssets.config()

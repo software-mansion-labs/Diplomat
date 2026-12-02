@@ -271,6 +271,13 @@ def test_a_key_linear_answers_for_is_saved_and_a_sign_out_forgets_it_unrevoked(
     assert not saved.exists()
 
 
+def test_a_proxy_in_the_environment_does_not_come_between_the_core_and_the_stub(
+        linear, monkeypatch):
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    assert pipeline.linear_login_key(KEY) == (ME, "")
+    assert _Linear.seen == [("graphql", {"operationName": "Viewer", "Authorization": KEY})]
+
+
 @pytest.mark.parametrize("key, error, asked", [
     ("lin_api_bad", "Linear answered HTTP 401: Authentication required, not authenticated",
      [("graphql", {"operationName": "Viewer", "Authorization": "lin_api_bad"})]),

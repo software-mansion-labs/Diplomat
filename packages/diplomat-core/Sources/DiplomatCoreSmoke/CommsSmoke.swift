@@ -1973,6 +1973,12 @@ private func curlSmoke() throws {
     check(running.contains { $0.contains("curl") && $0.contains("-K") }
           && !running.contains { $0.contains(secret) || $0.contains("Zoë") },
           "…while no command line on the machine shows it or the body")
+    let proxied = withEnv(["http_proxy": "http://127.0.0.1:9"]) {
+        Result { try api.search(CoreAssets.CommsModel.Query(keywords: [keyword], filters: "in:#dev"),
+                                after: 1_793_064_600) }
+    }
+    check((try? proxied.get()) == slack.messages.map(\.match),
+          "a proxy in the environment does not come between curl and the stub: \(proxied)")
 
     guard let stalled = Loopback({ _, _ in
         Thread.sleep(forTimeInterval: 4)
