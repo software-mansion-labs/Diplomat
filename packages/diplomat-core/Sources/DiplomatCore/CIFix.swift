@@ -54,8 +54,9 @@ public struct CICheck: Equatable {
     }
 }
 
-/// `monitor-prs`' CI reads of one PR: its head's `statusCheckRollup` (`tip`) and its base
-/// branch's newest commits' (`baseRef`). Python twin: `autofix.ci_*`.
+/// The CI reads behind a Fix-CI job: a PR's head's `statusCheckRollup` (`monitor-prs`'
+/// `tip`) and its base branch's newest commits' (`base-checks`). Python twin:
+/// `autofix.ci_*`.
 public enum CIRead {
     public struct Rollup: Decodable {
         public let state: String?
@@ -98,17 +99,26 @@ public enum CIRead {
         public var rollup: Rollup? { nodes.last??.commit?.statusCheckRollup }
     }
 
-    /// `baseRef { target { history } }`, newest commit first.
-    public struct Base: Decodable {
-        let target: Target?
-        struct Target: Decodable { let history: History? }
-        struct History: Decodable { let nodes: [Commit?] }
-        struct Commit: Decodable { let statusCheckRollup: Rollup? }
-
-        public var commits: [[CICheck]] {
-            (target?.history?.nodes ?? []).map { $0?.statusCheckRollup?.checks ?? [] }
+    /// `base-checks`' answer: each of the branch's newest commits' checks, newest first;
+    /// none for a branch that is gone.
+    public static func baseCommits(_ data: Data) throws -> [[CICheck]] {
+        struct Resp: Decodable {
+            let data: D
+            struct D: Decodable { let repository: Repo? }
+            struct Repo: Decodable { let ref: Ref? }
+            struct Ref: Decodable { let target: Target? }
+            struct Target: Decodable { let history: History? }
+            struct History: Decodable { let nodes: [Commit?] }
+            struct Commit: Decodable { let statusCheckRollup: Rollup? }
+        }
+        let r = try JSONDecoder().decode(Resp.self, from: data)
+        return (r.data.repository?.ref?.target?.history?.nodes ?? []).map {
+            $0?.statusCheckRollup?.checks ?? []
         }
     }
+
+    /// `base-checks`' `$ref` for a base branch.
+    public static func baseRef(_ branch: String) -> String { "refs/heads/\(branch)" }
 
     /// Each key's newest result among `checks`: a re-run's, not the run it replaced.
     public static func latest(_ checks: [CICheck]) -> [String: CICheck.Outcome] {
@@ -117,26 +127,34 @@ public enum CIRead {
         return newest.mapValues(\.outcome)
     }
 
-    /// The checks failing at a PR's head that do not fail on its base branch, sorted. Each
-    /// is judged by the newest of the base's `commits` (newest first) that passed or failed
-    /// it, as the newest often has no result yet. One no base commit decided counts: a
-    /// check that runs only on PRs has no result there.
-    public static func regressions(head: [CICheck], base commits: [[CICheck]]) -> [String] {
-        let base = commits.map(latest)
-        return latest(head).filter { $0.value == .failed }.keys.filter { key in
-            base.lazy.compactMap { $0[key] }.first { $0 != .undecided } != .failed
-        }.sorted()
+    /// The checks whose newest result among `checks` failed, sorted.
+    public static func failing(_ checks: [CICheck]) -> [String] {
+        latest(checks).filter { $0.value == .failed }.keys.sorted()
     }
 
-    public static func regressions(tip: Tip?, base: Base?) -> [String] {
-        regressions(head: tip?.rollup?.checks ?? [], base: base?.commits ?? [])
+    /// Of `failing`, the checks a base branch does not fail too. Each is judged by the
+    /// newest of the base's `commits` (newest first) that passed or failed it, as the newest
+    /// often has no result yet. One no base commit decided counts: a check that runs only
+    /// on PRs has no result there.
+    public static func regressions(failing: [String], base commits: [[CICheck]]) -> [String] {
+        let base = commits.map(latest)
+        return failing.filter { key in
+            base.lazy.compactMap { $0[key] }.first { $0 != .undecided } != .failed
+        }
+    }
+
+    /// The base branches whose checks `snaps` need judging against: those of PRs failing
+    /// a check, sorted.
+    public static func basesNeeded(_ snaps: [PRSnapshot]) -> [String] {
+        Set(snaps.filter { !$0.ciFailing.isEmpty && !$0.baseRef.isEmpty }.map(\.baseRef)).sorted()
     }
 }
 
 // MARK: - The Fix-CI prompt
 
 /// The PR auto-fix monitor's job for one of my PRs whose CI fails checks its base branch
-/// does not. Pure value type - the prompt text comes from `assets/ci.json`.
+/// does not. Pure value type - the prompt text comes from `assets/ci.json`; the Linux
+/// front-end reaches it through the `diplomat-core` CLI.
 public struct CIFixConfig {
     public var specificPR: String
     /// The failing checks' keys (`CICheck.key`) the monitor read.

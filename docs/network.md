@@ -236,7 +236,7 @@ Network screen names it.
 |---|---|
 | Review of someone else's PR | a review with line comments and thread replies on that PR; approve or request changes only where the review policy lets it |
 | Answering reviews on your PR | thread replies, resolving threads, fast-forward pushes to that PR's branch when the branch is in the repository itself or in your own fork of it; marking it ready only where the setting allows |
-| Conflicts | fast-forward pushes to that PR's branch when the branch is in the repository itself or in your own fork of it |
+| Conflicts, and a fix of failing CI | fast-forward pushes to that PR's branch when the branch is in the repository itself or in your own fork of it |
 | Issue | add or remove itself as an assignee, comment on that issue, push one new branch - in the repository itself or in your own fork of it - and fast-forward it, open one draft PR from it |
 | Audit | push up to 24 new branches, in the repository itself or in your own fork of it, and fast-forward them, open one draft PR from each; nothing when read-only |
 | Investigate | nothing |
