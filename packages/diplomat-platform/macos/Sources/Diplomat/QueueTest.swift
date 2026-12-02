@@ -66,6 +66,12 @@ enum QueueTest {
             .appendingPathComponent("diplomat-queuetest-agents-\(UUID().uuidString)")
         setenv("DIPLOMAT_AGENTS_DIR", agents.path, 1)
         defer { try? FileManager.default.removeItem(at: agents) }
+        // And the ban list, which every gate reads.
+        let bans = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diplomat-queuetest-bans-\(UUID().uuidString)")
+        setenv("DA_BAN_DIR", bans.path, 1)
+        try? FileManager.default.createDirectory(at: bans, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: bans) }
         // And the machine the book is resolved against. `emptyBook()` below controls the
         // records; it cannot control `ps`, and the cap load is not a fold over records
         // alone — `AgentState.synthesizeUntracked` makes every live agent with no record
@@ -206,6 +212,11 @@ enum QueueTest {
                                        prNumber: 9, authorLogin: nil, counter: nil))
         store.commitQueue()
         check("work no monitor owns is not queued", store.queuedTasks.isEmpty)
+        let pipelineAsk = await offer(job(10, action: AgentTaskQueue.reviewAction,
+                                          label: "Review · #10", counter: .pipeline))
+        store.commitQueue()
+        check("a refused Pipeline ask is left to the ask list, which re-offers it every poll",
+              pipelineAsk == .atCapacity && store.queuedTasks.isEmpty)
 
         // 7. A monitor switched off still queues its work — the panel is where the
         //    operator sees what their PRs owe — but nothing automatic starts it. The
@@ -623,6 +634,31 @@ enum QueueTest {
               store.requestedWork.map(\.key) == [key("issues", 73)])
         store.requestedWork = []
         store.queuedTasks = []
+        let listedBan = Data(#"{"banned":[{"login":"mallory"}]}"#.utf8)
+        let laterIssues = [filed(74, minutes: 4, author: "mallory"), filed(75, minutes: 5)]
+        try? Data("{".utf8).write(to: BanList.fileURL)
+        store.queueCommunityIssues(laterIssues, root: argent, me: store.effectiveMe)
+        check("an unreadable ban list queues no issue", store.requestedWork.isEmpty)
+        try? listedBan.write(to: BanList.fileURL)
+        store.queueCommunityIssues(laterIssues, root: argent, me: store.effectiveMe)
+        let banSkip = AuditLog.read().first { $0.action == "ban-skip" }?.detail ?? "<none>"
+        check("…and keeps the mark, so each is judged once it reads: \(banSkip)",
+              store.requestedWork.map(\.key) == [key("issues", 75)]
+                  && banSkip == "Issue #74 by @mallory — author is banned, not queued")
+        try? Data("{".utf8).write(to: BanList.fileURL)
+        store.requestedWork = []
+        store.queuedTasks = []
+        store.communityIssuesEnabled = false
+        store.communityIssuesEnabled = true
+        store.queueCommunityIssues([filed(76, minutes: 6)], root: argent, me: store.effectiveMe)
+        let spell = [filed(76, minutes: 6), filed(77, minutes: 7)]
+        store.queueCommunityIssues(spell, root: argent, me: store.effectiveMe)
+        try? FileManager.default.removeItem(at: BanList.fileURL)
+        store.queueCommunityIssues(spell, root: argent, me: store.effectiveMe)
+        check("…as is each filed after a root with no mark is first read in it",
+              store.requestedWork.map(\.key) == [key("issues", 77)])
+        store.requestedWork = []
+        store.queuedTasks = []
 
         // 16. Settles do not overlap: the tick is a suspension point, and a settle
         //     arriving across it would retire the same finished run again. The display
@@ -789,10 +825,12 @@ enum QueueTest {
         //     at the top of one. Never sooner than the floor after the last poll started,
         //     and one poll for every bay that frees while it waits. `gh` is a stand-in
         //     that logs each call and names no login, so a poll stops at its viewer
-        //     read and every line it logs is one poll.
+        //     read and every line it logs is one poll. The last poll, the fourth, it
+        //     answers half a second late, as a loaded runner's `gh` does, so that poll
+        //     outlives the check that saw it start.
         let ghLog = feed.appendingPathComponent("gh.log")
         let ghStub = feed.appendingPathComponent("gh")
-        try? "#!/bin/sh\necho call >> '\(ghLog.path)'\necho '{\"data\":{\"viewer\":{\"login\":\"\"}}}'\n"
+        try? "#!/bin/sh\necho call >> '\(ghLog.path)'\n[ $(wc -l < '\(ghLog.path)') -lt 4 ] || sleep 0.5\necho '{\"data\":{\"viewer\":{\"login\":\"\"}}}'\n"
             .write(to: ghStub, atomically: true, encoding: .utf8)
         chmod(ghStub.path, 0o755)
         let realGH = ProcessInfo.processInfo.environment["DIPLOMAT_GH"]
@@ -879,6 +917,8 @@ enum QueueTest {
               forLimit.map { $0.timeIntervalSince(raised) < floor + 2 } == true)
 
         store.pollsEarly = false
+        // Its last poll would otherwise run on into the next section's roots and `gh`.
+        while store.secondsUntilPoll(gap: 0) > 0 { try? await Task.sleep(nanoseconds: 50_000_000) }
         emptyBook()
         store.requestedWork = []
         store.queuedTasks = []
@@ -924,19 +964,14 @@ enum QueueTest {
         store.autoTaskLimit = 1
         bookAgent(90, ahead: 86_400)
         _ = await store.settleAgents()
-        // A poll the early-poll section above brought forward may still be finishing;
-        // this one only counts once the stand-in has been asked.
-        for _ in 0..<50 {
-            await store.runAutofixPollOnce()
-            if FileManager.default.fileExists(atPath: multiLog.path) { break }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
+        await store.runAutofixPollOnce()
         let multiAsked = ((try? String(contentsOf: multiLog, encoding: .utf8)) ?? "")
         check("one poll asks every root for my PRs, closed PRs and review requests",
-              ["o1/alpha author:alice", "o2/beta author:alice",
-               "o1/alpha is:pr", "o2/beta is:pr",
-               "o1/alpha review-requested:alice", "o2/beta review-requested:alice"]
-                  .allSatisfy { multiAsked.contains("q=repo:" + $0) })
+              multiAsked.split(separator: "\n").map(String.init).sorted()
+                  == ["o1/alpha author:alice", "o2/beta author:alice",
+                      "o1/alpha is:pr", "o2/beta is:pr",
+                      "o1/alpha review-requested:alice", "o2/beta review-requested:alice"]
+                      .map { "q=repo:" + $0 }.sorted())
         let rows = Dictionary(store.queuedTasks.map { ($0.id, $0.job) },
                               uniquingKeysWith: { a, _ in a })
         let conflictA = AgentTaskQueue.key(auditAction: "conflicts", item: "o1/alpha#90007")
@@ -1013,6 +1048,18 @@ enum QueueTest {
                                    root: rootB, me: store.effectiveMe)
         check("a root whose path failed to resolve for a poll keeps its mark: what it filed meanwhile is queued",
               store.requestedWork.map(\.key) == [AgentTaskQueue.key(auditAction: "issues", item: "o2/beta#86")])
+        store.requestedWork = []
+        store.queuedTasks = []
+        try? Data("{".utf8).write(to: BanList.fileURL)
+        store.pinRoots([rootA])
+        store.queueCommunityIssues([filedIn(rootA, 81, minutes: 12)], root: rootA, me: store.effectiveMe)
+        store.pinRoots([rootA, rootB])
+        let spellIssues = [filedIn(rootB, 87, minutes: 18), filedIn(rootB, 88, minutes: 19)]
+        store.queueCommunityIssues(spellIssues, root: rootB, me: store.effectiveMe)
+        try? FileManager.default.removeItem(at: BanList.fileURL)
+        store.queueCommunityIssues(spellIssues, root: rootB, me: store.effectiveMe)
+        check("…and one removed and added back while the ban list cannot be read queues none of it",
+              store.requestedWork.isEmpty)
         store.communityIssuesEnabled = false
         store.requestedWork = []
         store.queuedTasks = []
@@ -1429,11 +1476,7 @@ enum QueueTest {
         let configuredRoot = PRRef.LocalRepo(owner: cfgOwner.uppercased(), repo: cfgRepo,
                                              path: feed.appendingPathComponent("configured").path)
         store.pinRoots([configuredRoot], complete: false, primary: false, guessed: true)
-        for _ in 0..<50 {
-            await store.runAutofixPollOnce()
-            if store.autofixPollError == guessedMessage { break }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
+        await store.runAutofixPollOnce()
         let guessedAsked = (try? String(contentsOf: rootsLog, encoding: .utf8)) ?? ""
         check("no root path resolving stands the monitor poll down, fetching nothing",
               store.autofixPollError == guessedMessage && !guessedAsked.contains("q=repo:")
@@ -1635,8 +1678,38 @@ enum QueueTest {
 
         // The review-request twin, its reads failing while the PRs read.
         heldAnswer("review-requested", "beta", requestedPR("o2/beta", 90010))
-        await store.runAutofixPollOnce()
         let heldReq = AgentTaskQueue.key(auditAction: "review-req", item: "o2/beta#90010")
+        let heldReqLedger = AutofixWork.ledgerKey(kind: AutofixWork.kindReviewReq,
+                                                  prURL: "https://github.com/o2/beta/pull/90010",
+                                                  headSha: "r90010")
+        try? Data(#"{"banned":[{"login":"qt-outsider"}]}"#.utf8).write(to: BanList.fileURL)
+        store.refreshBanList()
+        await store.runAutofixPollOnce()
+        let owedBanned = store.unaddressedReviews
+        try? Data("{".utf8).write(to: BanList.fileURL)
+        await store.runAutofixPollOnce()
+        check("an unreadable ban list holds a review request in the queue, recording no attempt",
+              store.queuedTasks.map(\.id).contains(heldReq)
+                  && heldRecords("reviewReqAttempts", as: ReviewAttempt.self)["o2/beta#90010"] == nil)
+        check("…and the ledger and owed count stand as a ban on its author left them",
+              !TelemetryLog.load().tasks.contains { $0.key == heldReqLedger }
+                  && store.unaddressedReviews == owedBanned)
+        heldAnswer("review-requested", "beta", requestedPR("o2/beta", 90010)
+            .replacingOccurrences(of: "]}}}", with: #",{"number":90011,"title":"t","url":"https://github.com/o2/beta/pull/90011","author":{"login":"qt-newcomer"},"authorAssociation":"NONE","headRefOid":"r90011"}]}}}"#))
+        await store.runAutofixPollOnce()
+        let newcomerLedger = AutofixWork.ledgerKey(kind: AutofixWork.kindReviewReq,
+                                                   prURL: "https://github.com/o2/beta/pull/90011",
+                                                   headSha: "r90011")
+        check("…while one first owed meanwhile, by an author the last list read leaves in, is queued in the ledger",
+              TelemetryLog.load().tasks.contains { $0.key == newcomerLedger && $0.queuedAt != nil })
+        heldAnswer("review-requested", "beta", requestedPR("o2/beta", 90010))
+        try? Data(#"{"banned":[{"login":"qt-outsider"}]}"#.utf8).write(to: BanList.fileURL)
+        chmod(BanList.dir.path, 0o600)
+        let unsearchable = BanList.readFile().isUnreadable
+        chmod(BanList.dir.path, 0o700)
+        check("a ban list in a directory that cannot be searched cannot be read, not empty", unsearchable)
+        try? FileManager.default.removeItem(at: BanList.fileURL)
+        await store.runAutofixPollOnce()
         check("a root's review request queues while it reads",
               store.queuedTasks.map(\.id).contains(heldReq))
         store.headlessJSON?["reviewReqAttempts"] = try? JSONEncoder().encode(["o2/beta#90006": concludedLongAgo])
