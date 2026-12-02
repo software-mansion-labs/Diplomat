@@ -300,18 +300,18 @@ enum ApiWatchTest {
             // Ghostty window opens them: the spawn's own command, run outside tmux in a
             // host pane that stands in for the window and its tty.
             tmux(["new-session", "-d", "-s", "mine", "sleep 60"])
-            let reaped = AgentSpawner.ghosttySession(), killer = AgentSpawner.ghosttySession()
+            let reaped = AgentSpawner.tmuxSession(), killer = AgentSpawner.tmuxSession()
             for (session, command) in [(reaped, "sleep 60"),
                                        (killer, "printf %s \"$TMUX\" > '\(sockets)/env'; sleep 60")] {
                 let launcher = "\(sockets)/\(session).sh"
-                try? AgentSpawner.ghosttyLauncher(command: command, session: session, tmux: real)
+                try? AgentSpawner.tmuxLauncher(command: command, session: session, tmux: real)
                     .write(toFile: launcher, atomically: true, encoding: .utf8)
                 tmux(["new-session", "-d", "-s", "host-\(session)", "unset TMUX TMUX_PANE; exec "
-                      + AgentSpawner.ghosttyCommand(session: session, launcher: launcher,
-                                                    tmux: real)])
+                      + AgentSpawner.tmuxCommand(session: session, launcher: launcher,
+                                                 tmux: real)])
             }
-            let killerTTY = AgentSpawner.ghosttyPaneTTY(session: killer)
-            let reapedTTY = AgentSpawner.ghosttyPaneTTY(session: reaped)
+            let killerTTY = AgentSpawner.paneTTY(session: killer)
+            let reapedTTY = AgentSpawner.paneTTY(session: reaped)
             let panes = TerminalFocus.panes()
             let mine = panes.first { $0.value.session == .init(name: "mine") }
             check("a real tmux read under launchd's locale still lists its panes",
@@ -380,7 +380,7 @@ enum ApiWatchTest {
                   !leftovers.contains(where: fm.fileExists(atPath:))
                     && fm.fileExists(atPath: "\(dir)/\(killer)"))
 
-            let older = AgentSpawner.ghosttySession()
+            let older = AgentSpawner.tmuxSession()
             tmux(["new-session", "-d", "-s", older, "sleep 60"])
             check("a reap ends the run's session on its own server, one an older build opened "
                   + "on the default server there, and nothing else",

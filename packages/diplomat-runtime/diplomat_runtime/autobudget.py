@@ -187,7 +187,7 @@ def _decide_money() -> autofix.Budget:
     """The verdict for a machine whose agents are billed in money.
 
     The same statistic in the other currency: the ledger's finished tasks, each at
-    what the provider charged for it, bound the cost of one more, and what is left is
+    what the provider charged for it, set the bound for one more, and what is left is
     what the account has on each of its two ceilings (:mod:`spend`). Both are dollars
     already, so unlike the window above neither needs converting into the other's
     terms — and the same task cost gates both, since a dollar spent is a dollar off
@@ -237,9 +237,9 @@ def _decide_money() -> autofix.Budget:
 
 
 def _cost(summary, *, z: float, min_sample: int) -> float | None:
-    """The upper bound on what one more task costs as a percentage of the 7-day
-    window, from the distribution the Telemetry screen draws, or None where the
-    ledger cannot price it."""
+    """The prediction bound for one more task, as a percentage of the 7-day window,
+    from the distribution the Telemetry screen draws, or None where the ledger
+    cannot price it."""
     week = summary.per_task_week
     return autofix.task_cost_bound(week.mean, week.sd, week.count, z=z,
                                    min_sample=min_sample)
@@ -265,7 +265,7 @@ def shortfall(budget: autofix.Budget) -> str:
     fmt = telemetry.money if budget.unit == autofix.UNIT_USD else telemetry.percent
     left, needed = fmt(budget.left), fmt(budget.needed)
     if budget.measured:
-        return (f"{left} of the {ceiling} left, and a task needs "
-                f"up to {needed} of it")
+        return (f"{left} of the {ceiling} left, under the {needed} a task "
+                f"must fit inside")
     return (f"{left} of the {ceiling} left, under the {needed} kept "
             f"in hand until the ledger can price a task")
