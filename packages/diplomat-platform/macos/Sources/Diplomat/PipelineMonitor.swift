@@ -30,8 +30,9 @@ extension Store {
     /// shown each sync's settings first.
     static var pipelineTickLive: (@MainActor (PipelineSettings) -> Void)?
 
-    /// The only review a PR gets before the pipeline may merge it.
-    static let pipelineReviewDepth = "max"
+    /// A root's fix and review run depth until its Depth slider moves. Twin of
+    /// `PIPELINE_DEFAULT_DEPTH`.
+    static let pipelineDefaultDepth = "deep"
 
     /// The forces sorted as the Linux store hands them on.
     var pipelineSettings: PipelineSettings {
@@ -40,12 +41,13 @@ extension Store {
                                            takeover: pipelineForce.takeover.sorted(),
                                            revoke: pipelineForce.revoke.sorted())
         return PipelineSettings(
-            roots: roots.filter { !$0.isGitLab }.map {
+            roots: roots.filter(pipelineOn).map {
                 PipelineSettings.Root(owner: $0.owner, repo: $0.repo, path: $0.path, me: knownMe(for: $0),
-                                      limit: pipelineLimit($0))
+                                      limit: pipelineLimit($0), host: $0.isGitLab ? $0.host : nil)
             },
-            linearTeams: Store.pipelineTeams(pipelineLinearTeamsRaw),
+            linearTeams: Store.pipelineTeams(pipelineLinearTeamsRaw), offRoots: pipelineRootsOff.sorted(),
             rate: pipelineRate, mirrorGitHub: pipelineMirrorGitHub, mirrorLinear: pipelineMirrorLinear,
+            mirrorGitLab: pipelineMirrorGitLab,
             mirrorScope: pipelineMirrorScope, fix: pipelineFix, fastTrack: pipelineFastTrack,
             merge: pipelineMerge, fracture: pipelineFracture,
             force: force.isEmpty ? nil : force,
@@ -59,19 +61,21 @@ extension Store {
             + attempts.keys.map { String($0.drop { $0 != ":" }.dropFirst()) }).sorted()
     }
 
-    /// The switches and limits as they stand, which a running sync re-reads before each of
-    /// its writes, merges and ratings (one that cannot read them keeps those it started with),
-    /// and the revokes asked, which it applies right before each merge and its asks. Headless
-    /// only into a `DIPLOMAT_PIPELINE_DIR`, so a render or self-test never steers the live
-    /// app's sync. Twin of `pipeline.write_control`.
+    /// The switches, limits and `pipelineRoots` as they stand, which a running sync re-reads
+    /// before each of its writes, merges and ratings (one that cannot read them keeps those it
+    /// started with), and the revokes asked, which it applies right before each merge and its
+    /// asks. Headless only into a `DIPLOMAT_PIPELINE_DIR`, so a render or self-test never
+    /// steers the live app's sync. Twin of `pipeline.write_control`.
     func writePipelineControl() {
         let env = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_DIR"] ?? ""
         guard !Headless.active || !env.isEmpty else { return }
         let revoke = pipelineForce.revoke.sorted()
         PipelineControl(enabled: pipelineEnabled, rate: pipelineRate, mirrorGitHub: pipelineMirrorGitHub,
-                        mirrorLinear: pipelineMirrorLinear, mirrorScope: pipelineMirrorScope, fix: pipelineFix,
+                        mirrorLinear: pipelineMirrorLinear, mirrorGitLab: pipelineMirrorGitLab,
+                        mirrorScope: pipelineMirrorScope, fix: pipelineFix,
                         fastTrack: pipelineFastTrack, merge: pipelineMerge, fracture: pipelineFracture,
-                        revoke: revoke.isEmpty ? nil : revoke, limits: pipelineLimits).save()
+                        revoke: revoke.isEmpty ? nil : revoke, limits: pipelineLimits,
+                        roots: pipelineRoots.map { $0.sorted() }).save()
     }
 
     /// The revokes `control.json` holds that no sync answered before the app quit, asked
@@ -90,16 +94,57 @@ extension Store {
 
     func pipelineLimit(_ root: PRRef.LocalRepo) -> PipelineRating { pipelineLimits[root.key] ?? .low }
 
-    /// `pipelineLimits` as stored, the Linux store's shape:
-    /// `{"owner/repo": {"complexity": "medium", "risk": "low"}}`.
-    nonisolated static func pipelineLimitsJSON(_ limits: [String: PipelineRating]) -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return (try? encoder.encode(limits)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    func pipelineOn(_ root: PRRef.LocalRepo) -> Bool { pipelineRoots?.contains(root.key) ?? true }
+
+    /// Starts from every current root on while `pipelineRoots` is nil, so a root added after
+    /// the first switch turned off is off until switched on.
+    func setPipelineRoot(_ root: PRRef.LocalRepo, on: Bool) {
+        var keys = pipelineRoots ?? Set(roots.map(\.key))
+        if on { keys.insert(root.key) } else { keys.remove(root.key) }
+        pipelineRoots = keys
     }
 
-    /// By slug lowercased; text that is no JSON object reads as none, a dimension missing or
-    /// not a level as low, and each is held to `PipelineRating.maxLimit`. Twin of
+    /// The keys of the current roots the pipeline is switched off for.
+    var pipelineRootsOff: Set<String> { Set(roots.filter { !pipelineOn($0) }.map(\.key)) }
+
+    var pipelineTeamsRead: [PipelineSettings.LinearTeam] {
+        let off = pipelineRootsOff
+        return Store.pipelineTeams(pipelineLinearTeamsRaw).filter { !off.contains($0.repo.lowercased()) }
+    }
+
+    /// Missing or empty, nil: every root on. Otherwise a JSON array of `LocalRepo.key`s,
+    /// lowercased, its non-strings dropped; text that is no JSON array reads as no root on.
+    /// Twin of `pipeline.read_roots`.
+    nonisolated static func pipelineRoots(_ json: String?) -> Set<String>? {
+        guard let json, !json.isEmpty else { return nil }
+        let keys = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [Any] ?? []
+        return Set(keys.compactMap { ($0 as? String)?.lowercased() })
+    }
+
+    /// `pipelineLimits`, `pipelineDepths` or `pipelineRoots` as stored, the Linux store's shape:
+    /// `{"owner/repo": {"complexity": "medium", "risk": "low"}}`, `{"owner/repo": "deep"}`,
+    /// `["owner/repo"]`, a GitLab root under `host/group/project`.
+    nonisolated static func pipelineByRootJSON<Value: Encodable>(_ byRoot: Value) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(byRoot)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+
+    func pipelineDepth(_ root: PRRef.LocalRepo) -> String { pipelineDepths[root.key] ?? Store.pipelineDefaultDepth }
+
+    /// By slug lowercased; text that is no JSON object reads as none, and an entry that is
+    /// no review depth is dropped. Twin of `Store.pipeline_depths`.
+    nonisolated static func pipelineDepths(_ json: String?) -> [String: String] {
+        guard let object = json.flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) })
+                as? [String: Any] else { return [:] }
+        let ids = Set(ReviewCatalog.depths().map(\.id))
+        return Dictionary(object.compactMap { slug, depth in
+            (depth as? String).flatMap { ids.contains($0) ? (slug.lowercased(), $0) : nil }
+        }) { a, _ in a }
+    }
+
+    /// By `LocalRepo.key`, lowercased; text that is no JSON object reads as none, a dimension
+    /// missing or not a level as low, and each is held to `PipelineRating.maxLimit`. Twin of
     /// `pipeline.read_limits`.
     nonisolated static func pipelineLimits(_ json: String?) -> [String: PipelineRating] {
         guard let object = json.flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) })
@@ -177,9 +222,10 @@ extension Store {
     }
 
     /// Any asks made while one runs are answered by one more sync after it. Held, as
-    /// `pipelineError`, while no root resolves (a guessed root may check out another repo)
-    /// or the `gh` login is unknown, by which the screen and the asks tell the operator's
-    /// own as the sync does.
+    /// `pipelineError`, while no root resolves (a guessed root may check out another repo),
+    /// none is on, or, with a GitHub root on, the `gh` login is unknown, by which the screen
+    /// and the asks tell the operator's own as the sync does. An unknown `glab` login holds
+    /// nothing: the sync reads it itself.
     func runPipelineSyncOnce() async {
         guard pipelineEnabled,
               !Headless.active || Store.pipelineTickOverride != nil || Store.pipelineTickLive != nil else { return }
@@ -193,18 +239,22 @@ extension Store {
         repeat {
             pipelineSyncAgain = false
             await refreshRoots()
+            let on = roots.filter(pipelineOn)
             var hold: String?
             if rootsGuessed {
                 hold = "no repo root in Settings resolves to a GitHub or GitLab checkout"
+            } else if on.isEmpty {
+                hold = "no repo root has the pipeline switched on (Settings → Pipeline → Repos)"
             } else {
                 await fetchMe()
-                if roots.contains(where: { !$0.isGitLab }) && me.isEmpty { hold = Store.githubLoginUnknown }
+                for root in on where root.isGitLab { _ = try? await me(for: root) }
+                if on.contains(where: { !$0.isGitLab }) && me.isEmpty { hold = Store.githubLoginUnknown }
             }
             notePipelineHealth(hold)
             if hold != nil { return }
             let epoch = pipelineEpoch
             let settings = pipelineSettings
-            let handed = rootsResolved ? nil : Set(settings.roots.map { "\($0.owner)/\($0.repo)".lowercased() })
+            let handed = rootsResolved ? nil : Set(settings.roots.map { $0.slug.lowercased() })
             writePipelineControl()
             let started = Date()
             let result: PipelineTickResult
@@ -263,10 +313,10 @@ extension Store {
 
     // MARK: acting on a sync
 
-    /// Queues each owed effect whose switch is still on (the sync may have been handed it
-    /// before the switch went off) and that is not queued, running, cooling down after an
-    /// attempt or concluded by one or a Cancel (`ReviewReconcile.decide`); a rating by its
-    /// stamp alone (`queuePipelineRate`). A queued Linear fix whose repo or text changed is
+    /// Queues each owed effect whose switch, and its root's, is still on (the sync may have
+    /// been handed it before the switch went off) and that is not queued, running, cooling
+    /// down after an attempt or concluded by one or a Cancel (`ReviewReconcile.decide`); a
+    /// rating by its stamp alone (`queuePipelineRate`). A queued Linear fix whose repo or text changed is
     /// queued again as the same attempt: its agent cannot read Linear. Not one that is
     /// starting or that the network carries: a second ask would be a second fix run. Not
     /// private: the self-test hands it composed results.
@@ -357,6 +407,7 @@ extension Store {
     }
 
     private func pipelineAsking(_ effect: PipelineEffect) -> Bool {
+        if let root = PRRef.root(named: Store.pipelineRepo(effect), in: roots), !pipelineOn(root) { return false }
         switch effect {
         case .review: return pipelineFastTrack
         case .rate(_, _, _, _, let forced, _): return pipelineRate || forced
@@ -396,7 +447,8 @@ extension Store {
 
     func withdrawPipelineAsks(_ result: PipelineTickResult?, handed: Set<String>? = nil) {
         let gone = Set(Store.pipelineWithdrawn(requestedWork, by: result, handed: handed, fix: pipelineFix,
-                                               fastTrack: pipelineFastTrack, rate: pipelineRate))
+                                               fastTrack: pipelineFastTrack, rate: pipelineRate,
+                                               off: pipelineRootsOff))
             .subtracting(startingTasks.map(\.id))
         var carried = Set<String>()
         for entry in requestedWork where gone.contains(entry.key) {
@@ -413,14 +465,15 @@ extension Store {
         if !carried.isEmpty { Task { await withdrawUnowed(carried) } }
     }
 
-    /// The keys of the pipeline's `asks` no longer owed: one a sync queued while its kind's
-    /// switch is off; one `result` (a sync's own; nil judges by the switches alone) judged
-    /// and emitted no effect for (a rating's at its stamp); a Start fix (`byHand`) in a root
-    /// judged in full whose issue is not `fixable`. A Rate now's rating (`byHand`) only by
-    /// `result`. Twin of `pipeline.withdrawn`.
+    /// The keys of the pipeline's `asks` no longer owed: any, `byHand` too, in a root (its
+    /// key) of `off`; one a sync queued while its kind's switch is off; one `result` (a sync's
+    /// own; nil judges by the switches alone) judged and emitted no effect for (a rating's at
+    /// its stamp); a Start fix (`byHand`) in a root judged in full whose issue is not
+    /// `fixable`. A Rate now's rating (`byHand`) otherwise only by `result`. Twin of
+    /// `pipeline.withdrawn`.
     nonisolated static func pipelineWithdrawn(_ asks: [RequestedWork], by result: PipelineTickResult?,
                                               handed: Set<String>? = nil, fix: Bool,
-                                              fastTrack: Bool, rate: Bool) -> [String] {
+                                              fastTrack: Bool, rate: Bool, off: Set<String> = []) -> [String] {
         let owed = Set((result?.effects ?? []).map { effect -> String in
             switch effect {
             case .review: return "review " + pipelineIdentity(effect.url)
@@ -433,6 +486,7 @@ extension Store {
         let short = pipelineShort(result?.unread ?? [], handed: handed)
         return asks.filter { ask in
             guard ask.config.isPipeline else { return false }
+            if off.contains(ask.repo.lowercased()) { return true }
             let id = pipelineIdentity(ask.url)
             if let stamp = pipelineRateStamp(ask) {
                 if !ask.byHand && !rate { return true }
@@ -493,32 +547,29 @@ extension Store {
         return "\(label): \(event.detail)"
     }
 
-    /// nil once the effect's repo is no GitHub root here.
+    /// nil once the effect's repo is no root here.
     func pipelineAsk(_ effect: PipelineEffect) -> RequestedWork? {
-        func root(_ slug: String) -> PRRef.LocalRepo? {
-            PRRef.root(named: slug, in: roots).flatMap { $0.isGitLab ? nil : $0 }
-        }
-        guard let root = root(Store.pipelineRepo(effect)) else { return nil }
-        // The sync judges by gh's account, not the Settings override.
-        let me = self.me
+        guard let root = PRRef.root(named: Store.pipelineRepo(effect), in: roots) else { return nil }
+        let me = pipelineMe(root)
         // The ban dimension, which the operator's own work has none of.
         let mine = !me.isEmpty && effect.author.lowercased() == me.lowercased()
         let author = mine ? "" : effect.author
+        let depth = pipelineDepth(root)
         switch effect {
         case .fixIssue(_, let number, let url, _):
-            var cfg = IssueConfig(target: .specific, me: me, specificIssue: String(number))
+            var cfg = IssueConfig(depth: depth, target: .specific, me: me, specificIssue: String(number))
             cfg.home = root
             cfg.pipeline = true
             return RequestedWork(number: number, url: url, author: author,
                                  config: .issues(cfg), repo: root.key)
         case .fixLinear(_, let identifier, let url, let text, _):
-            var cfg = IssueConfig(target: .specific, me: me)
+            var cfg = IssueConfig(depth: depth, target: .specific, me: me)
             cfg.home = root
             cfg.linear = LinearIssue(identifier: identifier, url: url, text: text)
             cfg.pipeline = true
             return RequestedWork(number: 0, url: url, author: author, config: .issues(cfg), repo: root.key)
         case .review(_, let number, let url, _, _):
-            var cfg = ReviewConfig(depth: Store.pipelineReviewDepth, target: .specific,
+            var cfg = ReviewConfig(depth: depth, target: .specific,
                                    me: me, specificPR: String(number), specificAuthor: .mine)
             cfg.home = root
             cfg.fastTrack = true
@@ -574,7 +625,7 @@ extension Store {
             let team = identifier.lastIndex(of: "-").map { identifier[..<$0].uppercased() } ?? ""
             return teams.first { $0.key == team }?.repo.lowercased() ?? ""
         }
-        return PRRef.splitItemKey(item)?.root.lowercased() ?? ""
+        return PRRef.splitItemKey(pipelineItemKey(item).key)?.root.lowercased() ?? ""
     }
 
     /// The records a sync keeps: each it may have left out (in a root it did not judge in
@@ -605,10 +656,17 @@ extension Store {
     /// Prefixed so a Linear fix's queue key (`issues:linear:ENG-12`) is no GitHub item's.
     nonisolated static func linearItem(_ identifier: String) -> String { "linear:" + identifier }
 
-    /// What an item is known by across the links that name it: a GitHub item key, a Linear
-    /// issue's `linearItem` (its URL ends in a title slug), else the link itself.
+    /// What an item is known by across the links that name it: its item key, but a GitLab
+    /// merge request's `<root key>!n` (GitLab numbers issues and merge requests apart), a
+    /// Linear issue's `linearItem` (its URL ends in a title slug), else the link itself.
     nonisolated static func pipelineIdentity(_ url: String) -> String {
-        if let key = PRRef.itemKey(url: url) { return key }
+        if let key = PRRef.itemKey(url: url) {
+            let mr = url.trimmingCharacters(in: .whitespacesAndNewlines).range(
+                of: #"^(?:https?://)?[A-Za-z0-9.-]+(?::[0-9]+)?/(?:[\w.-]+/)+[\w.-]+/-/merge_requests/[0-9]+(?:[/?#]|$)"#,
+                options: [.regularExpression, .caseInsensitive]) != nil
+            guard mr, let (root, n) = PRRef.splitItemKey(key) else { return key }
+            return "\(root)!\(n)"
+        }
         if let u = URL(string: url), u.host?.hasSuffix("linear.app") == true {
             let parts = u.pathComponents
             if let i = parts.firstIndex(of: "issue"), i + 1 < parts.count {
@@ -616,6 +674,19 @@ extension Store {
             }
         }
         return url
+    }
+
+    /// A `pipelineIdentity` as the item key it names, and whether it is a GitLab merge
+    /// request's, which shares that key with the issue of its number.
+    nonisolated static func pipelineItemKey(_ item: String) -> (key: String, mr: Bool) {
+        guard !item.contains("#"), let bang = item.lastIndex(of: "!") else { return (item, false) }
+        return (item.replacingCharacters(in: bang...bang, with: "#"), true)
+    }
+
+    /// The root key of the item the task queued as `key` is about, a GitLab merge request's
+    /// rating's too; nil for an investigation's or a Linear issue's.
+    nonisolated static func queuedItemRoot(_ key: String) -> String? {
+        PRRef.splitItemKey(pipelineItemKey(String(key.drop { $0 != ":" }.dropFirst())).key)?.root
     }
 
     // MARK: runs that answered
@@ -720,8 +791,8 @@ extension Store {
 
     // MARK: the Linear login
 
-    /// The self-test's stand-ins for the browser, Diplomat's OAuth application and Linear.
-    static var linearLoginOverride: (open: (URL) -> Bool, oauth: CoreAssets.PipelineModel.LinearOAuth,
+    /// The self-test's stand-ins for the browser, Linear's MCP server and Linear.
+    static var linearLoginOverride: (open: (URL) -> Bool, mcp: CoreAssets.PipelineModel.LinearMCP,
                                      transport: SlackAPI.Transport)?
 
     func refreshLinearLogin() {
@@ -737,7 +808,7 @@ extension Store {
         let stub = Store.linearLoginOverride
         let signIn = Task.detached(priority: .userInitiated) { [weak self] in
             Result {
-                try LinearLogin.signIn(oauth: stub?.oauth, open: { url in
+                try LinearLogin.signIn(mcp: stub?.mcp, open: { url in
                     Task { @MainActor in self?.openLinearPage(url) }
                 }, cancelled: { Task.isCancelled }, transport: stub?.transport ?? SlackAPI.curl)
             }
@@ -751,6 +822,25 @@ extension Store {
         switch answer {
         case .success: if pipelineEnabled { Task { await runPipelineSyncOnce() } }
         case .failure where signIn.isCancelled: break
+        case .failure(let error): linearLoginNote = error.localizedDescription
+        }
+    }
+
+    /// Off the main actor: Linear is asked who the key is.
+    func signInToLinearWithKey() async {
+        guard !linearSavingKey, let key = linearKey else { return }
+        linearSavingKey = true
+        linearLoginNote = nil
+        let transport = Store.linearLoginOverride?.transport ?? SlackAPI.curl
+        let answer = await Task.detached(priority: .userInitiated) {
+            Result { try LinearLogin.signIn(key: key, transport: transport) }
+        }.value
+        linearSavingKey = false
+        refreshLinearLogin()
+        switch answer {
+        case .success:
+            linearKey = nil
+            if pipelineEnabled { Task { await runPipelineSyncOnce() } }
         case .failure(let error): linearLoginNote = error.localizedDescription
         }
     }
@@ -851,8 +941,8 @@ extension Store {
             ? "@\(who) is on the prompt-injection ban list" : nil
     }
 
-    /// `pipelineResult` as the Pipeline screen shows it, cut to the picked root
-    /// (`PipelineView.inRoot`).
+    /// `pipelineResult` cut to the picked root (`PipelineView.inRoot`), which the Pipeline
+    /// screen shows, but for what Only mine hides.
     var pipelineShown: PipelineTickResult? {
         pipelineResult.map {
             PipelineView.inRoot($0, root: selectedRoot.key, roots: Set(roots.map(\.key)),
@@ -870,10 +960,15 @@ extension Store {
         }
     }
 
-    /// `PipelineView.canRate` by the `gh` account a sync judges PRs by, not the Settings
-    /// override.
+    /// The account a sync judges `root`'s items by: `gh`'s, not the Settings override; on
+    /// GitLab, `glab`'s.
+    func pipelineMe(_ root: PRRef.LocalRepo?) -> String {
+        root?.isGitLab == true ? knownMe(for: root) : me
+    }
+
     func pipelineCanRate(_ item: PipelineItem) -> Bool {
-        PipelineView.canRate(item, me: me, rooted: pipelineRooted(item))
+        PipelineView.canRate(item, me: pipelineMe(PRRef.root(named: item.repo, in: roots)),
+                             rooted: pipelineRooted(item))
     }
 
     /// Start fix: queues the issue's fix as the last sync left it, past its attempt record

@@ -6,7 +6,8 @@ The monitors that dispatch agents without being asked, the task cap, how a run i
 
 The applets don't just render lists - they act on them. Four background
 monitors ship **ON by default** (opt out in Settings). Know what that means
-before running it: they **spawn real terminal windows** running agents,
+before running it: they **spawn real terminal windows** running agents (tmux
+sessions nothing shows, [headless](settings.md#headless)),
 and the auto-fix agents **push to your PR branches**. Those background windows
 open **without stealing focus** - a monitor spawn opens the terminal behind
 whatever you're working in and bounces focus straight back; only a spawn *you*
@@ -144,7 +145,9 @@ the terminal's own clock, which is not the agent moving - is over whatever its s
 bar still claims, and its window is closed. That ends a session wedged mid-turn.
 A run its CLI reported over retires on the spot, and an automatic one has its window
 closed with it - what it produced is on GitHub or in its report, not on the screen -
-while one you started from the panel keeps its session. An agent a finished run
+while one you started from the panel keeps its session, unless that is a tmux session
+no window is attached to (a [headless](settings.md#headless) run's), which ends with
+it. An agent a finished run
 leaves at its prompt (a panel run's, a merged PR's, or one whose window would not
 close) becomes a *released* record - holding no bay and no PR, left off the
 [Agent tasks](panel.md#agent-tasks) list unless it starts working again - until twenty
@@ -314,7 +317,7 @@ Two failure directions, both deliberate:
   next poll offers it again; it sits in the Agent-tasks list and starts when the
   window refills. *Execute now* overrides the budget exactly as it overrides the
   cap - you are looking at the row and know something the ledger does not. A wizard
-  SPAWN that opens a terminal on the spot is never gated at all: spending your own
+  SPAWN that starts on the spot is never gated at all: spending your own
   last slice of the limit is your call. A review that same wizard queues instead is
   priced like the rest of the queue, because what starting it costs is the same
   whoever wanted it.
@@ -346,9 +349,9 @@ swept, so those are remembered instead of re-derived, offered on every poll unti
 each is dispatched, wear your own label rather than `Auto · `, and carry a
 **cancel** button beside *execute now* because otherwise only a ban on the author
 would retire one while the PR is open - and nothing at all would retire a fix. They
-wait in two bands of their own, swept reviews ahead of swept issue fixes - both
-behind everything GitHub is already owed (a review requested of you, a thread
-waiting on your reply), both ahead of the conflict fixes - so sweeping fifty drafts
+wait in two bands of their own, both behind everything GitHub is already owed (a
+review requested of you, a thread waiting on your reply), swept reviews ahead of the
+conflict fixes and swept issue fixes after them - so sweeping fifty drafts
 does not bury a review request behind them for a day, and sweeping fifty issues does
 not bury a swept review. A swept PR that lands before its turn comes is dropped and
 forgotten, with a line in the feed saying so - a row that vanished silently would
