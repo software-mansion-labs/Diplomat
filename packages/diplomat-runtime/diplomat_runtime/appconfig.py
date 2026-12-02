@@ -389,8 +389,8 @@ def auto_budget_gate() -> bool:
 
 
 def auto_budget_confidence() -> int:
-    """How sure the gate must be that a task fits before it starts one, as a
-    percentage, snapped to a level with a quantile behind it."""
+    """The confidence level of the bound a task must fit under before the gate starts
+    one, as a percentage, snapped to a level with a quantile behind it."""
     return autofix.clamp_budget_confidence(
         get_int(AUTO_BUDGET_CONFIDENCE, autofix.DEFAULT_BUDGET_CONFIDENCE)
     )
