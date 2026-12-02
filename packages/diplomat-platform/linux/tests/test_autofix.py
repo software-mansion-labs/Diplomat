@@ -2348,7 +2348,7 @@ def test_a_reruns_result_replaces_the_run_before_it_in_either_order():
     assert autofix.ci_latest([_run("t", "SUCCESS"), _run("t", "FAILURE")]) == {"CI / t": F}
 
 
-def test_a_run_queued_again_replaces_the_failure_before_it_in_either_order():
+def test_a_run_with_no_start_time_replaces_the_failure_before_it_in_either_order():
     queued = _run("t", None, status="QUEUED", at="")
     assert autofix.ci_latest([_run("t", "FAILURE"), queued]) == {"CI / t": U}
     assert autofix.ci_latest([queued, _run("t", "FAILURE")]) == {"CI / t": U}

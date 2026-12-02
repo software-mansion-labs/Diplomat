@@ -124,7 +124,7 @@ class CICheck:
     key: str
     outcome: str  # CI_PASSED / CI_FAILED / CI_CANCELLED / CI_UNDECIDED
     # When it started (a check run) or was posted (a status), ISO8601: what tells a
-    # re-run from the run before it. "" for a run still queued.
+    # re-run from the run before it. "" for a check run with no start time.
     at: str
 
 
@@ -172,8 +172,8 @@ def ci_checks(rollup: dict | None) -> list[CICheck]:
 
 def ci_latest(checks: list[CICheck]) -> dict[str, str]:
     """Each key's newest outcome among ``checks``: a re-run's, not the run it replaced,
-    and a queued one's over any that started; on a tie, the later-listed. Twin of
-    ``CIRead.latest``."""
+    and one with no start time's over any that has one; on a tie, the later-listed. Twin
+    of ``CIRead.latest``."""
     newest: dict[str, CICheck] = {}
     for c in checks:
         prior = newest.get(c.key)
@@ -271,7 +271,7 @@ def retry_delay(attempts: int) -> float:
 class ReviewAttempt:
     """A record of the last dispatch for one PR (keyed by its item key)."""
 
-    requested_at: str  # ISO8601 stamp, or the sentinel "unresolved"/"conflicting"
+    requested_at: str  # ISO8601 stamp, the sentinel "unresolved"/"conflicting", or a head sha (CI)
     last_dispatched_at: float  # epoch seconds
     attempts: int
     #: When a run for this request ended on its agent's own word that the turn was over

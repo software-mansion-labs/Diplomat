@@ -343,8 +343,8 @@ job's log and re-runs a flaky one, which takes `actions`. To give agents just th
 1. **Mint** a fine-grained personal access token at
    <https://github.com/settings/personal-access-tokens/new>: *Only select
    repositories* (the ones Diplomat works on), **Contents: Read and write**,
-   **Pull requests: Read and write**, and for CI fixes **Actions: Read and write**,
-   nothing else. An organization may have to
+   **Pull requests: Read and write**, and for CI fixes **Actions: Read and write**
+   and **Commit statuses: Read**, nothing else. An organization may have to
    approve it before it works on the org's repositories.
 2. **Store** it where only you can read it. On macOS, in the login Keychain
    (`-w` last makes `security` prompt for it, so it stays out of your shell history):

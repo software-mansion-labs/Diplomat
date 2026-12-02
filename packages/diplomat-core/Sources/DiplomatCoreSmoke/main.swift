@@ -2681,7 +2681,7 @@ do {
             == ["CI / t": .undecided]
             && CIRead.latest([run("t", nil, status: "QUEUED", at: ""), run("t", "FAILURE", at: "2026-01-01T00:00:00Z")])
             == ["CI / t": .undecided],
-          "a run queued again, with no start time yet, replaces the failure before it")
+          "a run with no start time replaces the failure before it")
 
     let head = [run("build", "FAILURE"), run("lint", "FAILURE"), run("test", "SUCCESS"),
                 run("e2e", "FAILURE"), run("docs", "FAILURE"), run("pr-only", "FAILURE"),

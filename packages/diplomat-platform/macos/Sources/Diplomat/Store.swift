@@ -3317,9 +3317,8 @@ final class Store: ObservableObject {
     /// `ReviewReconcile` ladder for the same head, and one that ended on its own word
     /// concludes that head (`retireFinished`). A new failing head waits an hour after the
     /// last dispatch, or the ladder's delay for the attempts so far if longer, and counts
-    /// on from them (`CIReconcile`): fixes that keep failing slow to the 3h ceiling, but
-    /// never stop while the PR stays red. A record is dropped once its PR's head passes or
-    /// the PR is no longer open.
+    /// on from them (`CIReconcile`): fixes that keep failing slow to the 3h ceiling. A
+    /// record is dropped once its PR's head passes or the PR is no longer open.
     ///
     /// Not private: the queue self-test drives it.
     func reconcileMyCIFailures(snaps: [PRSnapshot], now: Date) async {

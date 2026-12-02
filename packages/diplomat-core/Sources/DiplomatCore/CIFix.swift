@@ -20,7 +20,7 @@ public struct CICheck: Equatable {
     public let key: String
     public let outcome: Outcome
     /// When it started (a check run) or was posted (a status), ISO8601: what tells a
-    /// re-run from the run before it. "" for a run still queued.
+    /// re-run from the run before it. "" for a check run with no start time.
     public let at: String
 
     public init(key: String, outcome: Outcome, at: String) {
@@ -130,8 +130,8 @@ public enum CIRead {
     /// `base-checks`' `$ref` for a base branch.
     public static func baseRef(_ branch: String) -> String { "refs/heads/\(branch)" }
 
-    /// Each key's newest result among `checks`: a re-run's, not the run it replaced, and a
-    /// queued one's over any that started.
+    /// Each key's newest result among `checks`: a re-run's, not the run it replaced, and one
+    /// with no start time's over any that has one.
     public static func latest(_ checks: [CICheck]) -> [String: CICheck.Outcome] {
         var newest: [String: CICheck] = [:]
         for c in checks where newest[c.key].map({ c.at.isEmpty || (!$0.at.isEmpty && c.at >= $0.at) }) ?? true {

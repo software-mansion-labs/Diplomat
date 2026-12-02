@@ -4,8 +4,9 @@ import Foundation
 /// Persisted by the front-end; the *decision* logic lives in `ReviewReconcile` (pure, so
 /// it's unit-tested and shared verbatim).
 public struct ReviewAttempt: Codable, Equatable {
-    /// The "review requested from me" timestamp (ISO8601) this attempt series is for. A
-    /// newer request supersedes it and restarts the series from attempt 1.
+    /// The "review requested from me" timestamp (ISO8601) this attempt series is for, or
+    /// a reconciler's own stamp. A newer request supersedes it and restarts the series
+    /// from attempt 1; a new head of failing CI counts on (`CIReconcile`).
     public var requestedAt: String
     /// When we most recently dispatched an agent for this request. Drives the retry
     /// cooldown — we don't re-dispatch until enough time has passed to see if it landed.
