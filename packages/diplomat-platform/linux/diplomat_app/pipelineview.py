@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
 
 from diplomat_runtime import comms, pipeline, review
 from diplomat_runtime.models import Fmt
-from diplomat_runtime.prref import root_label
+from diplomat_runtime.prref import root_label, root_named
 from . import glyphs
 from .store import Store
 from .widgets import ElidedLabel, GlyphLabel, ToggleChip, _draw_glyph, muted, plain_tooltip, tint_bg
@@ -94,7 +94,8 @@ ACTIONS = {"open": "Open", "rate": "Rate now", "fracture": "Fracture", "fix": "S
 
 
 def _plain(text: str) -> QLabel:
-    """Never markup: titles, names and holds come from GitHub, Linear and the rater."""
+    """Never markup: titles, names and holds come from GitHub, GitLab, Linear and the
+    rater."""
     label = QLabel(text)
     label.setTextFormat(Qt.TextFormat.PlainText)
     return label
@@ -778,6 +779,7 @@ class EventRow(QWidget):
 
 
 _KIND_WORD = {("github", "issue"): "GitHub issue", ("github", "pr"): "GitHub PR",
+              ("gitlab", "issue"): "GitLab issue", ("gitlab", "pr"): "GitLab MR",
               ("linear", "issue"): "Linear issue"}
 
 _RATED_BY = {"label": "Read off its labels.",
@@ -814,19 +816,16 @@ def taken_over_line(item: dict) -> str:
             + ("diff floor" if item.get("kind") == "pr" else "triage") + " holds it")
 
 
-def empty_text(repo: str, gitlab: bool, unread: bool, reads: bool, *,
-               not_mine: bool = False) -> str:
-    """The placeholder where the picked root shows no item after a sync. ``repo``: its
-    label; ``unread``: the sync read it in part; ``reads``: a GitHub root or a Linear team
-    is set; ``not_mine``: it would show some, but Only mine hides them all. Twin of
+def empty_text(repo: str, unread: bool, *, not_mine: bool = False, off: bool = False) -> str:
+    """The placeholder where the picked root shows no item. ``repo``: its label;
+    ``unread``: the sync read it in part; ``not_mine``: it would show some, but Only mine
+    hides them all; ``off``: the pipeline is off for it. Twin of
     ``PipelineView.emptyText``."""
     if not_mine:
         return (f"Nothing in {repo} is yours: no issue or PR you opened or are assigned. "
                 "Turn Only mine off to see everyone's.")
-    if not reads:
-        return "GitLab roots are not read, and no GitHub root or Linear team is set."
-    if gitlab:
-        return f"{repo} is a GitLab root, and GitLab roots are not read."
+    if off:
+        return f"The pipeline is off for {repo}. Switch it on in Settings → Pipeline → Repos."
     if unread:
         return (f"The last sync did not read all of {repo}, and found no open issue or PR in "
                 "what it did.")
@@ -1038,8 +1037,11 @@ class PipelineView(QWidget):
         teams, _ = pipeline.parse_linear_teams(st.pipeline_linear_teams_raw)
         roots = review.repo_roots()
         picked = st.selected_repo
+        off = st.pipeline_enabled and not st.pipeline_on(picked.key)
         in_picked = None if st.pipeline_result is None else in_root(
             st.pipeline_result, picked.key, {r.key for r in roots}, teams)
+        if off and in_picked is not None:
+            in_picked = {**in_picked, "items": [], "graph": {}}
         mine = st.pipeline_mine_only
         shown = mine_only(in_picked) if in_picked is not None and mine else in_picked
         result = shown or {}
@@ -1066,12 +1068,11 @@ class PipelineView(QWidget):
         edges = (result.get("graph") or {}).get("edges") or []
         faces = {str(n["id"]): card_face(by_id[str(n["id"])], badges.get(str(n["id"])))
                  for n in nodes}
-        reads = bool(teams) or any(not r.is_gitlab for r in roots)
         unread = picked.key in {str(u).lower() for u in result.get("unread") or []}
         not_mine = mine and bool((in_picked or {}).get("items"))
-        placeholder = ("No sync has run yet." if shown is None
-                       else empty_text(root_label(picked, roots), picked.is_gitlab, unread, reads,
-                                       not_mine=not_mine)
+        placeholder = ("No sync has run yet." if shown is None and not off
+                       else empty_text(root_label(picked, roots), unread, not_mine=not_mine,
+                                       off=off)
                        if not items else "Nothing in this lane.")
         self.canvas.set_graph(nodes, edges, faces, self.selected, placeholder)
         item = by_id.get(self.selected or "")
@@ -1255,12 +1256,13 @@ class PipelineView(QWidget):
     def _actions(self, item: dict, badge: str | None,
                  edges: list[dict]) -> dict[str, tuple[str, str | None, bool, str]]:
         """Each action's text; why it does not apply to ``item``, None where it does; and,
-        the Pipeline on, whether it is enabled and its tooltip. A PR is the operator's by
-        ``gh``'s account (``Store.me``), as a sync judges it, not the Settings override's."""
+        the Pipeline on, whether it is enabled and its tooltip. A PR is the operator's by the
+        account a sync judges it by (``Store.pipeline_me``)."""
         st = self.store
         item_id = str(item.get("id") or "")
         rooted = st.pipeline_rooted(item)
         ban_unread = st.pipeline_ban_unread()
+        me = st.pipeline_me(root_named(str(item.get("repo") or ""), review.repo_roots()))
         pr = item.get("kind") == "pr"
         taken = item.get("takenOver") is True
         asked = {kind: item_id in st.pipeline_forced(kind)
@@ -1274,7 +1276,7 @@ class PipelineView(QWidget):
             "open": ("Open", None, True, ""),
             "rate": (
                 "Rate asked" if asked["rate"] else "Rate now",
-                None if can_rate(item, st.me, rooted)
+                None if can_rate(item, me, rooted)
                 else "Only for your open PR, or an open issue whose code a sync can read",
                 not asked["rate"] and not rate_refused,
                 rate_refused or "Queue its rating from a sync started now, past the ones a sync "

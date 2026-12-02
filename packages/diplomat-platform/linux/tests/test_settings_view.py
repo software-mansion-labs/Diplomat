@@ -320,6 +320,53 @@ def test_a_missing_opencode_is_not_promised_to_an_rc(make_view, monkeypatch):
         "check it if spawned runs finish instantly without doing anything.")
 
 
+def test_the_headless_row_opens_on_the_stored_choice_and_writes_a_json_bool(make_view):
+    """A bool, and under this key: macOS reads the same file and reads nothing else."""
+    from diplomat_runtime import appconfig
+
+    view = make_view()
+    picker = view._headless_picker
+    assert view._headless_row in view._rows
+    assert picker.accessibleName() == "How a spawn runs"
+    assert picker.value() == "windowed"
+
+    picker._group.button(1).click()
+    assert json.loads(appconfig.path().read_text())["agentHeadless"] is True
+    assert make_view()._headless_picker.value() == "headless"
+    picker._group.button(0).click()
+    assert json.loads(appconfig.path().read_text())["agentHeadless"] is False
+
+    view._explain.setChecked(True)
+    assert view._headless_row._detail.isVisibleTo(view)
+    assert "`diplomat-*` socket" in view._headless_row._detail.text()
+
+
+_NO_TMUX = "Headless needs tmux. Until then agents open windowed."
+
+
+@pytest.mark.parametrize("headless,tmux,line", [
+    (False, None, ""),
+    (True, "/usr/bin/tmux", ""),
+    (True, None, _NO_TMUX),
+])
+def test_the_headless_row_warns_only_of_a_headless_choice_with_no_tmux(
+        make_view, monkeypatch, headless, tmux, line):
+    from diplomat_app import settingsview
+
+    real_which = settingsview.shutil.which
+    monkeypatch.setattr(settingsview.shutil, "which",
+                        lambda n: tmux if n == "tmux" else real_which(n))
+    view = make_view(agent_headless=headless)
+    assert view._headless_row.summary() == line
+    assert view._headless_picker._group.button(1).text() == (
+        "Headless" if tmux else "Headless (needs tmux)")
+
+    view._headless_picker._group.button(0).click()
+    assert view._headless_row.summary() == ""
+    view._headless_picker._group.button(1).click()
+    assert view._headless_row.summary() == ("" if tmux else _NO_TMUX)
+
+
 def test_the_allocator_card_leaves_the_idle_limits_to_the_devices_screen(view):
     from diplomat_app.widgets import SliderSetting
 
@@ -456,16 +503,17 @@ def test_a_healthy_screen_draws_no_line_under_any_row(make_view, monkeypatch, tm
     # But the PIPELINE card's, whose one-liners read as its macOS twin's do.
     pipeline_rows = {view._pipeline_row, view._pipeline_teams_row, view._pipeline_login_row,
                      view._pipeline_scope_row,
-                     *(_row_of(w) for w in (view._sw_pipeline_rate,
+                     *(_row_of(w) for w in (view._pipeline_roots, view._sw_pipeline_rate,
                                             view._sw_pipeline_mirror_github,
                                             view._sw_pipeline_mirror_linear,
+                                            view._sw_pipeline_mirror_gitlab,
                                             view._sw_pipeline_fix, view._sw_pipeline_fast,
                                             view._pipeline_limits, view._sw_pipeline_merge,
                                             view._sw_pipeline_fracture))}
     assert [(r._control.accessibleName(), r.summary()) for r in view._rows
             if r.summary() and r not in pipeline_rows] == []
     assert [view._pipeline_teams_row.summary(), view._pipeline_login_row.summary()] == [
-        "None: GitHub only", "Not signed in"]
+        "None: repo roots only", "Not signed in"]
     assert "palette(mid)" in view._pipeline_login_row._summary.styleSheet()
     assert str(tmp_path) in view._repo_row._detail.text()
     assert "Devices screen" in view._alloc_row._detail.text()
@@ -577,8 +625,9 @@ def _pipeline_view(make_view, monkeypatch, **settings):
 
 def test_the_pipeline_options_are_drawn_only_while_it_runs(make_view, monkeypatch):
     view, synced = _pipeline_view(make_view, monkeypatch)
-    nested = [view._sw_pipeline_rate, view._sw_pipeline_mirror_github,
-              view._sw_pipeline_mirror_linear, view._sw_pipeline_fix, view._sw_pipeline_fast,
+    nested = [view._pipeline_roots, view._sw_pipeline_rate, view._sw_pipeline_mirror_github,
+              view._sw_pipeline_mirror_linear, view._sw_pipeline_mirror_gitlab,
+              view._sw_pipeline_fix, view._sw_pipeline_fast,
               view._pipeline_limits, view._sw_pipeline_merge, view._sw_pipeline_fracture,
               view._pipeline_teams, view._pipeline_login_row]
     assert view._pipeline_row.isVisibleTo(view)
@@ -599,6 +648,7 @@ def test_the_pipeline_options_are_drawn_only_while_it_runs(make_view, monkeypatc
     ("_sw_pipeline_rate", "pipeline_rate"),
     ("_sw_pipeline_mirror_github", "pipeline_mirror_github"),
     ("_sw_pipeline_mirror_linear", "pipeline_mirror_linear"),
+    ("_sw_pipeline_mirror_gitlab", "pipeline_mirror_gitlab"),
     ("_sw_pipeline_fix", "pipeline_fix"),
     ("_sw_pipeline_fast", "pipeline_fast_track"),
     ("_sw_pipeline_merge", "pipeline_merge"),
@@ -622,7 +672,8 @@ def test_the_pipeline_rows_read_as_their_macos_twins_do(make_view, monkeypatch):
     rows = [_row_of(w) for w in (view._sw_pipeline_rate, view._sw_pipeline_fix,
                                  view._sw_pipeline_fast, view._sw_pipeline_merge,
                                  view._sw_pipeline_fracture, view._sw_pipeline_mirror_github,
-                                 view._sw_pipeline_mirror_linear)] + [view._pipeline_scope_row]
+                                 view._sw_pipeline_mirror_linear,
+                                 view._sw_pipeline_mirror_gitlab)] + [view._pipeline_scope_row]
     assert [(r._control.accessibleName(), r.summary()) for r in rows] == [
         ("Rate issues and PRs", "Risk and complexity, by claude, kept on this machine"),
         ("Open fix PRs",
@@ -641,14 +692,19 @@ def test_the_pipeline_rows_read_as_their_macos_twins_do(make_view, monkeypatch):
          "Writes each rating as risk: and complexity: labels on the GitHub items picked below"),
         ("Mirror ratings to Linear",
          "Writes each rating as risk: and complexity: labels on the Linear issues picked below"),
+        ("Mirror ratings to GitLab",
+         "Writes each rating as risk: and complexity: labels on the GitLab items picked below"),
         ("Mirror onto", "Which rated items get the labels"),
     ]
     limits = _row_of(view._pipeline_limits)
     assert (limits._control.accessibleName(), limits.summary(), limits._detail.text()) == (
         "Fast-track limits",
-        "The highest rating each repo's fast track fixes, reviews and merges",
-        "Low/low unless set. Risk stops at medium: a high-risk item goes down the fast track "
-        "only taken over. A Linear team's issues go by the repo it maps to.")
+        "The highest rating each repo's fast track fixes, reviews and merges, and how deep its "
+        "runs go",
+        "Low/low and deep unless set. Risk stops at medium: a high-risk item goes down the fast "
+        "track only taken over. Depth is the Fix issues and Review PRs depth its fix and review "
+        "runs are asked at. A Linear team's issues go by the repo it maps to. On a GitLab root it "
+        "only sorts issues into Fast and Human: nothing there is fixed, fast-tracked or merged.")
     assert rows[0]._detail.text() == (
         "A few unrated items a sync, each rated low, medium or high for risk and complexity "
         "by one claude call with read-only tools in its repo's checkout and the item's text "
@@ -665,39 +721,91 @@ def test_the_pipeline_rows_read_as_their_macos_twins_do(make_view, monkeypatch):
         "My PRs", "My PRs and issues", "All rated items"]
     assert (" Its ratings are kept on this machine, and the rest of its state is the trackers' "
             "diplomat: labels. ") in view._pipeline_row._detail.text()
+    assert (" everything else is read and shown. On a GitLab root it only rates and labels. "
+            "The agent work it asks for waits ") in view._pipeline_row._detail.text()
     assert rows[2]._detail.text().startswith(
         "Only your own PRs from the repo itself into its default branch that close only "
         "candidate issues: the fixes the pipeline asks for.")
-    assert rows[2]._detail.text().endswith(" A PR rated while this is off stays a person's.")
+    assert rows[2]._detail.text().endswith(" Off, no PR on the fast track is reviewed, cleared or merged.")
     assert rows[3]._detail.text().startswith(
-        "A cleared PR is merged only when none of the holds in docs/pipeline.md applies "
-        "to it, checked again right before the merge. With Fast-track my PRs on, one behind "
+        "A cleared PR is merged only while Fast-track my PRs is on and none of the holds in "
+        "docs/pipeline.md applies to it, checked again right before the merge. One behind "
         "its base has the base merged into it first.")
     assert view._pipeline_row.summary() == (
-        "Every 5m, the open issues and PRs of the GitHub repo roots and the Linear teams "
-        "below")
+        "Every 5m, the open issues and PRs of the GitHub and GitLab repo roots and the Linear "
+        "teams below")
     assert [view._pipeline_teams_row._control.accessibleName(),
             view._pipeline_login_row._control.accessibleName()] == ["Linear teams",
                                                                     "Linear login"]
 
 
+def test_the_first_row_under_the_pipeline_switches_it_per_root(make_view, monkeypatch):
+    """Each root named as its limit row is; switched back on, it syncs at once."""
+    roots = [LocalRepo("o", "r", "/src/r"),
+             LocalRepo("o", "r", "/src/olab", host="gitlab.example.com")]
+    monkeypatch.setattr(review, "repo_roots", lambda: roots)
+    view, synced = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
+    row = _row_of(view._pipeline_roots)
+    inner = row.parentWidget().layout().itemAt(1).layout()
+    assert (inner.itemAt(0).widget(), inner.itemAt(1).widget()) == (
+        row, _row_of(view._sw_pipeline_rate))
+    assert (row._control.accessibleName(), row.summary(), row._detail.text()) == (
+        "Repos", "The repo roots it reads and acts on",
+        "Every root is on until one is switched off; a root added after that starts off. One "
+        "switched off is not read, nor are the Linear teams mapped to it, and the pipeline's "
+        "queued work there is withdrawn.")
+    switches = view._pipeline_root_switches
+    assert [(k, sw.accessibleName(), sw.isChecked()) for k, sw in switches.items()] == [
+        ("o/r", "o/r", True), ("gitlab.example.com/o/r", "gitlab.example.com/o/r", True)]
+    switches["gitlab.example.com/o/r"].setChecked(False)
+    assert (Store().pipeline_roots, synced) == ({"o/r"}, [])
+    switches["gitlab.example.com/o/r"].setChecked(True)
+    assert (Store().pipeline_roots, synced) == ({"o/r", "gitlab.example.com/o/r"}, [True])
+    roots.append(LocalRepo("a", "b", "/src/b"))
+    view.store.local_repos_changed.emit()
+    assert [(k, sw.isChecked()) for k, sw in view._pipeline_root_switches.items()] == [
+        ("o/r", True), ("gitlab.example.com/o/r", True), ("a/b", False)]
+
+
 def _limit_sliders(view) -> dict:
     """Each root's ``(complexity, risk)``: their badges and their slider ranges."""
-    return {slug: tuple((s.badge(), s.minimum(), s.maximum()) for s in pair.values())
-            for slug, pair in view._pipeline_limit_sliders.items()}
+    return {key: tuple((s.badge(), s.minimum(), s.maximum()) for s in pair.values())
+            for key, pair in view._pipeline_limit_sliders.items()}
 
 
-def test_each_github_root_has_a_complexity_and_a_risk_slider_on_its_limit(make_view,
-                                                                          monkeypatch):
-    """Risk stops at medium; a GitLab root, which the Pipeline does not read, has none."""
+def test_each_root_has_a_complexity_and_a_risk_slider_on_its_limit(make_view, monkeypatch):
+    """Risk stops at medium. Each is keyed by its root's key, and named by its label: a
+    GitLab root by its host where a root of its slug is on GitHub too."""
     monkeypatch.setattr(review, "repo_roots", lambda: [
         LocalRepo("o", "r", "/src/r"), LocalRepo("Acme", "App", "/src/app"),
-        LocalRepo("group/sub", "r", "/src/lab", host="gitlab.example.com")])
+        LocalRepo("group/sub", "r", "/src/lab", host="gitlab.example.com"),
+        LocalRepo("o", "r", "/src/olab", host="gitlab.example.com")])
     Store().set_pipeline_limit("acme/app", {"risk": "medium", "complexity": "high"})
+    Store().set_pipeline_limit("gitlab.example.com/group/sub/r",
+                               {"risk": "low", "complexity": "medium"})
     view, _ = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
     assert _limit_sliders(view) == {"o/r": (("low", 0, 2), ("low", 0, 1)),
-                                    "Acme/App": (("high", 0, 2), ("medium", 0, 1))}
-    assert view._pipeline_limits_list.count() == 2
+                                    "acme/app": (("high", 0, 2), ("medium", 0, 1)),
+                                    "gitlab.example.com/group/sub/r": (("medium", 0, 2),
+                                                                       ("low", 0, 1)),
+                                    "gitlab.example.com/o/r": (("low", 0, 2), ("low", 0, 1))}
+    rows = [view._pipeline_limits_list.itemAt(i).widget()
+            for i in range(view._pipeline_limits_list.count())]
+    assert [r.layout().itemAtPosition(0, 0).widget().text() for r in rows] == [
+        "o/r", "Acme/App", "group/sub/r", "gitlab.example.com/o/r"]
+
+
+def test_a_gitlab_roots_limit_slider_writes_its_key(make_view, monkeypatch):
+    """Not its slug, which a GitHub root of that name is limited by."""
+    lab = LocalRepo("o", "r", "/src/olab", host="gitlab.example.com")
+    monkeypatch.setattr(review, "repo_roots", lambda: [LocalRepo("o", "r", "/src/r"), lab])
+    view, synced = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
+    complexity, _risk = view._pipeline_limit_sliders[lab.key].values()
+    complexity._slider.setValue(2)
+    assert (Store().pipeline_limits, synced) == (
+        {"gitlab.example.com/o/r": {"risk": "low", "complexity": "high"}}, [True])
+    assert json.loads((pipeline.pipeline_dir() / "control.json").read_text())["limits"] == {
+        "gitlab.example.com/o/r": {"risk": "low", "complexity": "high"}}
 
 
 def test_moving_a_limit_slider_writes_it_through_and_syncs(make_view, monkeypatch):
@@ -716,19 +824,46 @@ def test_moving_a_limit_slider_writes_it_through_and_syncs(make_view, monkeypatc
     assert complexity.badge() == "low"
 
 
-def test_the_limit_rows_follow_the_roots(make_view, monkeypatch):
-    from PySide6.QtWidgets import QLabel
+def test_each_github_root_has_a_depth_slider_over_the_depth_ladder(make_view, monkeypatch):
+    """Deep unless set; a GitLab root has none."""
+    monkeypatch.setattr(review, "repo_roots", lambda: [
+        LocalRepo("o", "r", "/src/r"), LocalRepo("Acme", "App", "/src/app"),
+        LocalRepo("group/sub", "r", "/src/lab", host="gitlab.example.com")])
+    Store().set_pipeline_depth("acme/app", "max")
+    view, _ = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
+    assert {key: (s.badge(), s.minimum(), s.maximum(), s._slider.accessibleName())
+            for key, s in view._pipeline_depth_sliders.items()} == {
+        "o/r": ("deep", 0, 3, "o/r depth"), "acme/app": ("max", 0, 3, "Acme/App depth")}
 
+
+def test_moving_a_depth_slider_writes_it_through_and_starts_no_sync(make_view, monkeypatch):
+    monkeypatch.setattr(review, "repo_roots", lambda: [LocalRepo("O", "R", "/src/r")])
+    Store().set_pipeline_limit("o/r", {"risk": "medium", "complexity": "high"})
+    view, synced = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
+    depth = view._pipeline_depth_sliders["o/r"]
+    depth._slider.setValue(review.depth_ids().index("standard"))
+    assert (Store().pipeline_depths, synced, depth.badge()) == (
+        {"o/r": "standard"}, [], "standard")
+    depth._slider.setValue(0)
+    assert (Store().pipeline_depths, synced, Store().pipeline_limits) == (
+        {"o/r": "quick"}, [], {"o/r": {"risk": "medium", "complexity": "high"}})
+
+
+def test_the_limit_rows_follow_the_roots(make_view, monkeypatch):
     roots = [LocalRepo("group/sub", "r", "/src/lab", host="gitlab.example.com")]
     monkeypatch.setattr(review, "repo_roots", lambda: roots)
     view, _ = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
-    lines = view._pipeline_limits.findChildren(QLabel)
-    assert (view._pipeline_limit_sliders, [w.text() for w in lines]) == (
-        {}, ["No GitHub repo root is set"])
+    assert (list(view._pipeline_limit_sliders), list(view._pipeline_depth_sliders)) == (
+        ["gitlab.example.com/group/sub/r"], [])
     roots.append(LocalRepo("o", "r", "/src/r"))
     view.store.local_repos_changed.emit()
-    assert list(view._pipeline_limit_sliders) == ["o/r"]
-    assert view._pipeline_limits_list.count() == 1
+    assert (list(view._pipeline_limit_sliders), list(view._pipeline_depth_sliders)) == (
+        ["gitlab.example.com/group/sub/r", "o/r"], ["o/r"])
+    assert view._pipeline_limits_list.count() == 2
+    roots[1:] = [LocalRepo("a", "b", "/src/b")]
+    view.store.local_repos_changed.emit()
+    assert (list(view._pipeline_limit_sliders), list(view._pipeline_depth_sliders)) == (
+        ["gitlab.example.com/group/sub/r", "a/b"], ["a/b"])
 
 
 def test_mirror_onto_is_drawn_only_while_a_mirror_is_on(make_view, monkeypatch):
@@ -742,8 +877,13 @@ def test_mirror_onto_is_drawn_only_while_a_mirror_is_on(make_view, monkeypatch):
     assert row.isVisibleTo(view)
     view._sw_pipeline_mirror_github.setChecked(False)
     assert not row.isVisibleTo(view)
-    again = make_view(pipeline_enabled=True, pipeline_mirror_github=True)
-    assert again._pipeline_scope_row.isVisibleTo(again)
+    view._sw_pipeline_mirror_gitlab.setChecked(True)
+    assert row.isVisibleTo(view)
+    view._sw_pipeline_mirror_gitlab.setChecked(False)
+    assert not row.isVisibleTo(view)
+    for mirror in ("pipeline_mirror_github", "pipeline_mirror_gitlab"):
+        again = make_view(pipeline_enabled=True, **{mirror: True})
+        assert again._pipeline_scope_row.isVisibleTo(again)
 
 
 def test_mirror_onto_opens_on_the_stored_scope_and_writes_through(make_view, monkeypatch):
@@ -769,7 +909,7 @@ def test_the_linear_teams_line_reports_what_it_cannot_read(make_view, monkeypatc
     view._pipeline_teams.setText("eng=o/r\nOPS=o/other")
     assert row.summary() == "ENG → o/r · OPS → o/other"
     view._pipeline_teams.setText("")
-    assert row.summary() == "None: GitHub only"
+    assert row.summary() == "None: repo roots only"
 
 
 def _whoami(monkeypatch, saved: list) -> list:

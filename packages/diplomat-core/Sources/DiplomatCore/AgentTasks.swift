@@ -111,13 +111,14 @@ public enum AgentTaskQueue {
     /// #421 and PR #421 are unrelated pieces of work, and only the verb says which
     /// one a key names.
     ///
-    /// `item` is a `PRRef.itemKey`, a Linear issue's `linear:` item or an
-    /// investigation's Slack ts.
+    /// `item` is a `PRRef.itemKey`, a GitLab merge request's rating's `<root key>!<n>`, a
+    /// Linear issue's `linear:` item or an investigation's Slack ts.
     public static func key(auditAction: String, item: String) -> String {
         "\(auditAction):\(item)"
     }
 
-    /// The item a queue key is about; nil for an investigation's or a Linear issue's.
+    /// The item a queue key is about; nil for an investigation's, a Linear issue's or a
+    /// GitLab merge request's rating's.
     public static func item(ofKey key: String) -> String? {
         guard let colon = key.firstIndex(of: ":") else { return nil }
         let item = String(key[key.index(after: colon)...])

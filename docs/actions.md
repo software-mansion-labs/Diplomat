@@ -18,7 +18,8 @@ a file and the window runs
 `<agent>` is the [agent runner](settings.md#agent-runner) you picked, `<hooks>` is how a Claude
 Code run reports its own turn boundaries, and the trailing sentinel
 (`~/.diplomat/agents/<run-id>/done`) is how the Agent-tasks list knows a run that
-*exited* is over.
+*exited* is over. [Headless](settings.md#headless), the same command runs in a tmux
+session no window shows.
 
 A **whose-PRs sweep** is not one agent for all of them. It queues one review per PR
 it covers, so the task cap starts them a few at a time and each is a row you can

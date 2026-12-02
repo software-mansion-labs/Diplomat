@@ -72,14 +72,16 @@ in status order: *awaiting input*, *running*, *starting*, *unknown*, *free slot*
 started yet is at the bottom. A run that is over is not on the list at all - the
 pass that resolves one retires it, so its row would be up for a single redraw;
 what it leaves behind is its activity line and its ledger entry. An automatic run
-its runner reported done has its window closed as it retires. An agent a run leaves
+its runner reported done has its window closed as it retires, and one in a tmux session
+nothing is attached to ends with its run. An agent a run leaves
 at its prompt is drawn again only if it starts working, and is otherwise closed by
 the [stillness backstop](automation.md#autonomous-monitors). The list is
 always there: an idle machine with a cap of two reads `0 · 2 free` over two empty
 bays.
 
 - **Sessions** are every spawned agent, wizard- or monitor-launched. Click a row
-  to focus its terminal window, ✕ to stop tracking it.
+  to focus its terminal window, or open one on a [headless](settings.md#headless) run,
+  ✕ to stop tracking it.
 
   (macOS only - a Linux spawn is a detached `Popen` with no window handle to track
   a session by. Linux draws an agent as a row all the same, from the in-flight book

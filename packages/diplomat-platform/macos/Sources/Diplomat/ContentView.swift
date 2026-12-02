@@ -891,6 +891,7 @@ private struct AgentRunRow: View {
     // Resolved out of the ViewBuilder, where a ternary over concatenations is what
     // tips this file past the type-checker's time limit on a CI runner.
     private static let localHelp = "Bring this session's window to the front."
+    private static let headlessHelp = "Open a window on this headless session, or raise it."
     /// A local agent the applet can see no terminal for: it has neither a handle of its
     /// own nor a tty to walk out from, which is what a run reads as in the seconds
     /// before its shell has started.
@@ -912,7 +913,8 @@ private struct AgentRunRow: View {
             } else {
                 Button(action: onTap) { content.contentShape(Rectangle()) }
                     .buttonStyle(.plain)
-                    .tooltip(AgentRunRow.localHelp)
+                    .tooltip(row.window?.terminal == AgentWindows.detached
+                             ? AgentRunRow.headlessHelp : AgentRunRow.localHelp)
             }
 
             // Only a run this applet booked can be forgotten. One nobody dispatched is
