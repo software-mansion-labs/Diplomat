@@ -16,7 +16,7 @@ threshold in one file and both platforms pick it up; the golden-prompt tests
 | `graphql/viewer.graphql` | `{ viewer { login } }` |
 | `graphql/prs.graphql` | open-PR query, 25 a page (uses `$owner`/`$name` variables, `$after` the previous page's cursor); the callers read four pages |
 | `graphql/issues.graphql` | open-issue query (uses `$owner`/`$name` variables) |
-| `graphql/monitor-prs.graphql` | the PR auto-fix monitor's snapshot of my open PRs (search query in `$q`): mergeability, review verdict, per-thread resolution |
+| `graphql/monitor-prs.graphql` | the PR auto-fix monitor's snapshot of my open PRs (search query in `$q`): mergeability, review verdict, per-thread resolution, and the checks of each head and of its base branch's 5 newest commits |
 | `graphql/review-requests.graphql` | PRs requesting my review (`$q`), with the request/last-review timestamps; `$withFiles` optionally pulls changed paths for the verdict gate |
 | `graphql/my-reviews.graphql` | my reviews on one PR (`$owner`/`$name`/`$number`/`$me`), PENDING ones included: what the check a retiring review run gets reads |
 | `graphql/closed-prs.graphql` | the PRs that have recently merged or closed (`$q`) — numbers only, which is all the Agent-tasks queue needs to drop a row whose PR has landed. The cheapest query here (1 point) and the only one whose cap makes it "closed lately" rather than "closed ever" |
@@ -25,6 +25,7 @@ threshold in one file and both platforms pick it up; the golden-prompt tests
 | `filters.json` | filter constants: skill-file suffix, installer path prefixes, team/org/trusted associations, stale-ready day threshold, the `APPROVED` sentinel |
 | `review.json` | the Review-PRs prompt model: depth levels + scope/action text blocks the wizard assembles |
 | `conflicts.json` | the Resolve-conflicts prompt model: scope templates + the merge/resolve action blocks the wizard assembles |
+| `ci.json` | the Fix-CI prompt model: the one-PR scope sentence and the action blocks the PR auto-fix monitor's CI job assembles (`../Sources/DiplomatCore/CIFix.swift`), its `{checks}` the checks it read failing |
 | `issues.json` | the Fix-issues prompt model: the depth ladder, the one-issue scope sentence (`scope.single`), and the filter + action blocks the wizard assembles |
 | `audit.json` | the Full-E2E-test prompt model: scope + action blocks (find-only / fix open bug issues / open a PR per finding), plus the always-on HIGH/MEDIUM/LOW severity classification |
 | `models.json` | the exception lists behind `../Sources/DiplomatCore/AgentModel.swift`, which names the model a spawn will run on in the attribution tag every posted comment opens with (`[Diplomat, Opus 5]: …`): ids stated outright because the name is not in the id, ids that name no single model, leading id segments that name a vendor rather than a model, and the whole segments that are initialisms. The general shape of an id is handled by rules in that file, so only what no rule can derive lives here |
