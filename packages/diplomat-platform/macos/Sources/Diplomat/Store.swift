@@ -1214,6 +1214,10 @@ final class Store: ObservableObject {
     /// poll either way.
     @Published private(set) var startingTasks: [QueuedAgentTask] = []
 
+    /// Starting keys the last commit no longer offered: the gate deferring one does not
+    /// put it back (`requeue`).
+    private var unofferedStarting: Set<String> = []
+
     /// This poll's deferrals, published as `queuedTasks` only once the whole cycle
     /// has succeeded: a failed fetch means "we no longer know what is owed", which
     /// is not the same as "nothing is owed", and must not empty the list.
@@ -3779,6 +3783,7 @@ final class Store: ObservableObject {
         // keeps its place in the saved ARRANGEMENT, because a start that fails is
         // re-offered, and dropping the key here would send it to the back.
         let starting = Set(startingTasks.map(\.id))
+        unofferedStarting = starting.subtracting(ordered)
         queuedTasks = ordered.compactMap { id in
             starting.contains(id) ? nil : staged.first { $0.id == id }
         }
@@ -4512,6 +4517,7 @@ final class Store: ObservableObject {
     func beginStarting(_ entry: QueuedAgentTask) {
         queuedTasks.removeAll { $0.id == entry.id }
         guard !startingTasks.contains(where: { $0.id == entry.id }) else { return }
+        unofferedStarting.remove(entry.id)
         startingTasks.append(entry)
     }
 
@@ -4530,9 +4536,11 @@ final class Store: ObservableObject {
         queuedTasks.removeAll { $0.id == id }
     }
 
-    /// Put a task back where the operator's arrangement places it. The arrangement is
-    /// only read: rewriting it here would prune the keys of rows starting or just dropped.
+    /// Put a task back where the operator's arrangement places it, unless a poll that
+    /// no longer offered it committed while it was starting. The arrangement is only
+    /// read: rewriting it here would prune the keys of rows starting or just dropped.
     private func requeue(_ entry: QueuedAgentTask) {
+        guard !unofferedStarting.contains(entry.id) else { return }
         let tasks = [entry] + queuedTasks
         queuedTasks = AgentTaskQueue.order(offered: tasks.map(\.id), saved: queuedTaskOrder)
             .compactMap { id in tasks.last { $0.id == id } }
@@ -4582,7 +4590,7 @@ final class Store: ObservableObject {
     /// in both.
     func executeQueuedTask(_ id: String) async {
         guard let entry = queuedTasks.first(where: { $0.id == id }) else { return }
-        // Refused before it leaves the queue, where it would be missing until the next poll.
+        // Refused in place, rather than sent through the starting band to be refused there.
         refreshBanList()
         if heldByBanList(entry) {
             error = "\(entry.job.label): \(BanList.unreadReason)."

@@ -1388,6 +1388,7 @@ def test_a_job_refused_for_its_own_reason_does_not_stop_the_queue(
     assert [b["item"] for b in d.sent("offer")] == ["pr-6", "pr-7"], "the next is asked about"
     assert [r.network for r in agentregistry.load()] == ["t-pr-7"]
     assert [e.id for e in store._staged_queue] == ["review-req:o/r#6"], "and it waits"
+    assert [e.id for e in store.queued_tasks] == ["review-req:o/r#6"], "in its place"
     assert store.network_job_refusals == {"Review · #6": NO_RULES}
     store.commit_queue()
     assert [e.id for e in store.queued_tasks] == ["review-req:o/r#6"]
@@ -1628,6 +1629,48 @@ def test_execute_now_with_the_daemon_down_shows_the_sentence(store, on, monkeypa
         "Review · #5 was not offered: the Diplomacy Network daemon is not answering.")
     assert calls == [] and lines("queue-run") == []
     assert store.queued_tasks == [entry], "it waits in its place"
+
+
+def test_execute_now_refused_under_a_poll_that_stopped_offering_it_is_not_put_back(
+        store, on, monkeypatch):
+    from diplomat_app.store import Store
+    from test_autofix import _req
+
+    calls = _spawn_recorder(monkeypatch)
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots", lambda *a, **k: [])
+    reqs = [_req(number=5, requested_at="2026-01-02")]
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
+                        lambda *a, **k: list(reqs))
+    store.queue_auto_run = False
+    store._autofix_poll_once()
+    (entry,) = store.queued_tasks
+    real = Store._offer_tracked
+
+    def offer(self, *a, **k):
+        if reqs:
+            reqs.clear()  # withdrawn, read by a poll committing while the offer waits
+            self._autofix_poll_once()
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Store, "_offer_tracked", offer)
+    store._begin_starting(entry)
+    store._execute_queued_task(entry)
+    assert store.error.endswith("not offered: the Diplomacy Network daemon is not answering.")
+    assert store.queued_tasks == [] and calls == []
+    store.queued_tasks = [entry]  # asked again, and refused with no poll between
+    store._execute_queued_task(entry)
+    assert store.queued_tasks == [entry]
+
+
+def test_a_row_put_back_leaves_the_place_of_one_still_starting(store, on, monkeypatch):
+    calls = _spawn_recorder(monkeypatch)
+    entries = [autofix.QueuedTask(f"review-req:o/r#{n}", job(n), 1) for n in (1, 2, 3, 4)]
+    store.queued_tasks = list(entries)
+    store.queued_task_order = [e.id for e in entries]
+    store._begin_starting(entries[2])  # pressed, its offer still waiting
+    store._run_queued_task(entries[0], forced=False)
+    store._execute_queued_task(entries[2])
+    assert store.queued_tasks == entries and calls == []
 
 
 def test_execute_now_offers_the_job_for_this_machine_to_run(store, on, daemon, monkeypatch):

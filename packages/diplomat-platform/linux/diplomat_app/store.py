@@ -491,6 +491,9 @@ class Store(QObject):
         # queue it comes from. Replaced, never mutated: the worker thread writes it
         # while the GUI thread draws from it.
         self.starting_tasks: list[autofix.QueuedTask] = []
+        # Starting keys the last commit no longer offered: the gate deferring one does
+        # not put it back (:meth:`_requeue`).
+        self._unoffered_starting: set[str] = set()
         # This poll's deferrals, published as `queued_tasks` only once the whole cycle
         # has succeeded: a failed fetch means "we no longer know what is owed", which
         # is not the same as "nothing is owed", and must not empty the list.
@@ -3043,6 +3046,7 @@ class Store(QObject):
         ordered = autofix.queue_order([e.id for e in staged], self.queued_task_order)
         self.queued_task_order = ordered
         starting = {e.id for e in self.starting_tasks}
+        self._unoffered_starting = starting - set(ordered)
         before = self.queued_tasks
         self.queued_tasks = [by_id[k] for k in ordered if k not in starting]
         waiting = {e.job.label for e in staged}
@@ -3545,9 +3549,12 @@ class Store(QObject):
             self.tasks_changed.emit()
 
     def _requeue(self, entry: autofix.QueuedTask) -> None:
-        """Put a task back where the operator's arrangement places it. The arrangement is
+        """Put a task back where the operator's arrangement places it, unless a poll
+        that no longer offered it committed while it was starting. The arrangement is
         only read: rewriting it here would prune the keys of rows starting or just
         dropped."""
+        if entry.id in self._unoffered_starting:
+            return
         tasks = [entry] + self.queued_tasks
         by_id = {e.id: e for e in tasks}
         self.queued_tasks = [by_id[k] for k in autofix.queue_order(
@@ -3612,13 +3619,14 @@ class Store(QObject):
         starts goes through here again."""
         if any(e.id == entry.id for e in self.starting_tasks):
             return
+        self._unoffered_starting.discard(entry.id)
         self.queued_tasks = [e for e in self.queued_tasks if e.id != entry.id]
         self.starting_tasks = self.starting_tasks + [entry]
         self.tasks_changed.emit()
 
     def _end_starting(self, task_id: str) -> None:
-        """The spawn answered: the task is a running agent, or it is nothing. Either
-        way the panel has its own row for what happened next."""
+        """The spawn answered: the task is a running agent, back in the queue, or
+        nothing. Whichever, the panel has its own row for what happened next."""
         remaining = [e for e in self.starting_tasks if e.id != task_id]
         if len(remaining) != len(self.starting_tasks):
             self.starting_tasks = remaining
@@ -3719,7 +3727,7 @@ class Store(QObject):
         entry = next((e for e in self.queued_tasks if e.id == task_id), None)
         if entry is None:
             return
-        # Refused before it leaves the queue, where it would be missing until the next poll.
+        # Refused in place, rather than sent through the starting band to be refused there.
         self.refresh_activity()
         if self.held_by_ban_list(entry):
             self.error = f"{entry.job.label}: {bans.UNREADABLE}."
