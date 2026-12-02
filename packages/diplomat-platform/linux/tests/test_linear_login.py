@@ -284,6 +284,22 @@ def test_a_key_linear_does_not_answer_for_is_not_saved(linear, key, error, asked
     assert not (pipeline.pipeline_dir() / "linear-login.json").exists()
 
 
+@pytest.mark.parametrize("section, schema", [
+    ("rater", "null"), ("fracture", '"x"'), ("rater", "3"), ("fracture", "[]"),
+    # Foundation on macOS reads it as -infinity, which JSON cannot write.
+    ("rater", '{"minimum": -1e400}'),
+])
+def test_a_schema_that_is_no_json_object_is_named_before_linear_is_asked(linear, section, schema):
+    path = os.path.join(os.environ["DIPLOMAT_CORE"], "pipeline.json")
+    with open(path) as f:
+        model = json.load(f)
+    model[section]["schema"] = "SCHEMA"
+    with open(path, "w") as f:
+        f.write(json.dumps(model).replace('"SCHEMA"', schema))
+    assert pipeline.linear_login_key(KEY) == (None, f"pipeline.json has no {section}.schema object")
+    assert _Linear.seen == []
+
+
 def test_the_settings_row_signs_in_and_out_through_the_core(linear, make_view, monkeypatch,
                                                             visit):
     asked = _browser(monkeypatch, then=visit)
