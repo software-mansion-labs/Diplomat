@@ -418,6 +418,43 @@ def test_a_gitlab_pick_with_nothing_of_mine_says_only_mine_hides_it(two_roots):
     assert view.canvas.cards == {OPS: _rect(0, 0)}
 
 
+OFF = "The pipeline is off for {}. Switch it on in Settings → Pipeline → Repos.".format
+
+
+def test_a_root_switched_off_is_said_after_only_mine_and_before_what_the_sync_did_not_read():
+    """In ``PipelineView.emptyText``'s order."""
+    assert pipelineview.empty_text("o/r", True, off=True) == OFF("o/r")
+    assert pipelineview.empty_text("o/r", True, not_mine=True, off=True) == NOT_MINE("o/r")
+
+
+def test_a_root_the_pipeline_is_off_for_shows_no_card_and_says_where_to_switch_it_on(two_roots):
+    """Before any sync too, and with Only mine on; with the pipeline itself off, the last
+    result as it is."""
+    store = two_roots
+    store.select_repo("o/r")
+    store.set_pipeline_root("o/r", False)
+    view = PipelineView(store)
+    assert (view.canvas.cards, view.canvas.placeholder, view.lane_chips["all"].text()) == (
+        {}, OFF("o/r"), "All 0")
+    assert view.status.text().startswith("0 items · 0 fast · last sync ")
+    store.pipeline_mine_only = True
+    assert view.canvas.placeholder == OFF("o/r")
+    store.pipeline_result = None
+    store.pipeline_changed.emit()
+    assert view.canvas.placeholder == OFF("o/r")
+    store.select_repo("o/web")
+    assert view.canvas.placeholder == "No sync has run yet."
+    store.pipeline_result = _roots_result()
+    store.pipeline_mine_only = False
+    assert len(view.canvas.cards) == 6
+    store.select_repo(GITLAB.key)
+    assert view.canvas.cards == {OPS: _rect(0, 0)}
+    store.select_repo("o/r")
+    store.pipeline_enabled = False
+    store.pipeline_changed.emit()
+    assert set(view.canvas.cards) == {MINE, CROSS_FIX, OPS}
+
+
 # MARK: cards
 
 
