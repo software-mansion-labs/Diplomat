@@ -251,7 +251,9 @@ public enum NetworkOffer {
         switch verb {
         case "review-req", "review", "comms-review": return ownPR ? kindReviewOwn : kindReview
         case "review-reply": return kindReviewOwn
-        case "conflicts": return kindConflicts
+        // A CI fix needs what a conflict fix does: its PR read, CI runs of its head
+        // read, and fast-forward pushes to its head branch.
+        case "conflicts", "ci": return kindConflicts
         case "issues", "comms-fix": return kindIssues
         case "audit": return kindAudit
         case "investigate", "comms-investigate": return kindInvestigate

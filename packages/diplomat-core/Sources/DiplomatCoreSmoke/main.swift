@@ -2066,37 +2066,37 @@ check(AgentTaskQueue.reorder(["conflicts:1", "conflicts:2"],
       "within the conflict band a drag works like any other")
 
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/r#8",
-                               conflicting: ["o/r#7"], owingReply: ["o/r#8"], closed: []) == false,
+                               conflicting: ["o/r#7"], failingCI: [], owingReply: ["o/r#8"], closed: []) == false,
       "a conflict fix on a PR this fetch no longer calls conflicting is work already done")
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/r#7",
-                               conflicting: ["o/r#7"], owingReply: [], closed: []),
+                               conflicting: ["o/r#7"], failingCI: [], owingReply: [], closed: []),
       "…and one the fetch still calls conflicting is dispatched")
 check(AgentTaskQueue.stillOwed(auditAction: "review-reply", item: "o/r#8",
-                               conflicting: ["o/r#8"], owingReply: [], closed: []) == false,
+                               conflicting: ["o/r#8"], failingCI: [], owingReply: [], closed: []) == false,
       "a reply on a PR whose threads are answered is work already done")
 check(AgentTaskQueue.stillOwed(auditAction: "review-req", item: "o/r#3",
-                               conflicting: [], owingReply: [], closed: []),
+                               conflicting: [], failingCI: [], owingReply: [], closed: []),
       "a review requested of me is not in this fetch to check — unanswerable is not stale")
 // A closed PR is the one answer that reaches every verb, including the two the fetches
 // above cannot speak for: a review of a merged diff is nobody's work.
 check(AgentTaskQueue.stillOwed(auditAction: "review-req", item: "o/r#3",
-                               conflicting: [], owingReply: [], closed: ["o/r#3"]) == false,
+                               conflicting: [], failingCI: [], owingReply: [], closed: ["o/r#3"]) == false,
       "…until its PR closes, which no agent of mine can put back")
 check(AgentTaskQueue.stillOwed(auditAction: "review", item: "o/r#31",
-                               conflicting: [], owingReply: [], closed: ["o/r#31"]) == false,
+                               conflicting: [], failingCI: [], owingReply: [], closed: ["o/r#31"]) == false,
       "a review the operator asked for goes the same way — merged is merged")
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/r#7",
-                               conflicting: ["o/r#7"], owingReply: [], closed: ["o/r#7"]) == false,
+                               conflicting: ["o/r#7"], failingCI: [], owingReply: [], closed: ["o/r#7"]) == false,
       "closed outranks a fetch that still calls the PR conflicting")
 check(AgentTaskQueue.stillOwed(auditAction: "investigate", item: "1508284197000015",
-                               conflicting: [], owingReply: [], closed: ["1508284197000015"]),
+                               conflicting: [], failingCI: [], owingReply: [], closed: ["1508284197000015"]),
       "an investigation is about no PR, so no PR closing retires it, even one of its number")
 
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/a#7",
-                               conflicting: ["o/a#7"], owingReply: [], closed: ["o/b#7"]),
+                               conflicting: ["o/a#7"], failingCI: [], owingReply: [], closed: ["o/b#7"]),
       "#7 closing in another repo retires nothing here")
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/a#7",
-                               conflicting: ["o/b#7"], owingReply: [], closed: []) == false,
+                               conflicting: ["o/b#7"], failingCI: [], owingReply: [], closed: []) == false,
       "…and #7 conflicting in another repo owes nothing here")
 
 section("agent state: what every dispatched run resolves to")
@@ -2626,6 +2626,9 @@ check(AutofixWork.ledgerKey(kind: "review-reply", prURL: "https://github.com/a/b
 check(AutofixWork.ledgerKey(kind: "conflicts", prURL: "https://github.com/a/b/pull/9",
                             headSha: "F00")
       == "conflicts:github.com/a/b#9@F00")
+check(AutofixWork.ledgerKey(kind: AutofixWork.kindCI, prURL: "https://github.com/a/b/pull/9",
+                            headSha: "F00")
+      == "ci:github.com/a/b#9@F00")
 check(AutofixWork.ledgerKey(kind: "review", prURL: "https://GitHub.com/Acme/App/pull/5",
                             headSha: "AbC")
       == "review:github.com/Acme/App#5@AbC",
@@ -2643,6 +2646,125 @@ check(AutofixWork.ledgerKey(kind: "review", prURL: "not a url", headSha: "x") ==
 check(AutofixWork.ledgerKey(kind: "review", prURL: "", headSha: "x") == "")
 
 print("autofix work identity assertions passed")
+
+section("CI regressions: what a failing check owes")
+// PARITY: diplomat-platform/linux/tests/test_autofix.py asserts the same verdicts of the
+// Python twin (`autofix.ci_*`).
+do {
+    func run(_ name: String, _ conclusion: String?, status: String = "COMPLETED",
+             workflow: String? = "CI", at: String = "2026-01-01T00:00:00Z") -> CICheck {
+        CICheck(name: name, workflow: workflow, status: status, conclusion: conclusion, startedAt: at)
+    }
+    check(run("build", "FAILURE").key == "CI / build" && run("build", "FAILURE", workflow: nil).key == "build"
+            && run("build", "FAILURE", workflow: "").key == "build",
+          "an Actions job is keyed by its workflow too; another app's check by its name")
+    check(["FAILURE", "TIMED_OUT", "STARTUP_FAILURE"].allSatisfy { run("x", $0).outcome == .failed }
+            && ["SUCCESS", "NEUTRAL"].allSatisfy { run("x", $0).outcome == .passed }
+            && ["SKIPPED", "CANCELLED", "STALE", "ACTION_REQUIRED", nil].allSatisfy { run("x", $0).outcome == .undecided },
+          "a check run fails on a failure or timeout, passes on success or neutral, and says nothing otherwise")
+    check(run("x", "FAILURE", status: "IN_PROGRESS").outcome == .undecided,
+          "a run still going has no verdict, whatever its conclusion field holds")
+    check(CICheck(context: "ci/jenkins", state: "ERROR", createdAt: nil).outcome == .failed
+            && CICheck(context: "ci/jenkins", state: "FAILURE", createdAt: nil).outcome == .failed
+            && CICheck(context: "ci/jenkins", state: "SUCCESS", createdAt: nil).outcome == .passed
+            && CICheck(context: "ci/jenkins", state: "PENDING", createdAt: nil).outcome == .undecided
+            && CICheck(context: "ci/jenkins", state: "EXPECTED", createdAt: nil).outcome == .undecided,
+          "a commit status fails on failure or error")
+    check(CIRead.latest([run("t", "FAILURE", at: "2026-01-01T00:00:00Z"),
+                         run("t", "SUCCESS", at: "2026-01-01T01:00:00Z")]) == ["CI / t": .passed]
+            && CIRead.latest([run("t", "SUCCESS", at: "2026-01-01T01:00:00Z"),
+                              run("t", "FAILURE", at: "2026-01-01T00:00:00Z")]) == ["CI / t": .passed],
+          "a re-run's result replaces the run before it, in whichever order they are listed")
+
+    let head = [run("build", "FAILURE"), run("lint", "FAILURE"), run("test", "SUCCESS"),
+                run("e2e", "FAILURE"), run("docs", "FAILURE"), run("pr-only", "FAILURE"),
+                CICheck(context: "ci/ext", state: "ERROR", createdAt: nil)]
+    let base: [[CICheck]] = [
+        [],                                                         // newest: no CI yet
+        [run("build", "SUCCESS"), run("lint", "FAILURE"), run("e2e", nil, status: "IN_PROGRESS"),
+         run("docs", "SUCCESS")],
+        [run("e2e", "FAILURE"), run("docs", "FAILURE"), CICheck(context: "ci/ext", state: "FAILURE", createdAt: nil)],
+    ]
+    check(CIRead.regressions(head: head, base: base) == ["CI / build", "CI / docs", "CI / pr-only"],
+          "a check the base passed, passed most recently, or never decided owes a fix; one it fails "
+          + "at its newest verdict does not, got \(CIRead.regressions(head: head, base: base))")
+    check(CIRead.regressions(head: [run("build", "FAILURE", workflow: "Release")],
+                             base: [[run("build", "FAILURE", workflow: "CI")]]) == ["Release / build"],
+          "the base failing another workflow's job of that name is not this one failing")
+    check(CIRead.regressions(head: [run("build", "SUCCESS")], base: []).isEmpty
+            && CIRead.regressions(head: [run("build", nil, status: "QUEUED")], base: []).isEmpty,
+          "a head with nothing failed owes nothing")
+
+    let json = #"""
+    {"tip": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
+        {"name": "build", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-01-01T00:00:00Z",
+         "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}},
+        {"name": "lint", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-01-01T00:00:00Z",
+         "checkSuite": null},
+        {"context": "ci/ext", "state": "FAILURE", "createdAt": "2026-01-01T00:00:00Z"},
+        null, {}]}}}}]},
+     "baseRef": {"target": {"history": {"nodes": [
+        {"statusCheckRollup": null},
+        {"statusCheckRollup": {"contexts": {"nodes": [{"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}
+    """#
+    struct Node: Decodable { let tip: CIRead.Tip?; let baseRef: CIRead.Base? }
+    let node = try JSONDecoder().decode(Node.self, from: Data(json.utf8))
+    check(node.tip?.rollup?.state == "FAILURE"
+            && CIRead.regressions(tip: node.tip, base: node.baseRef) == ["CI / build", "lint"],
+          "monitor-prs' answer decodes to the same verdict, nulls and empty nodes skipped, got "
+          + "\(CIRead.regressions(tip: node.tip, base: node.baseRef))")
+    let bare = try JSONDecoder().decode(Node.self, from: Data(#"{"tip": {"nodes": []}, "baseRef": null}"#.utf8))
+    check(bare.tip?.rollup == nil && CIRead.regressions(tip: bare.tip, base: bare.baseRef).isEmpty,
+          "a PR with no commit read and no base owes nothing")
+
+    let snap = { (n: Int, failing: [String]) in
+        PRSnapshot(number: n, title: "t", url: "https://github.com/o/r/pull/\(n)", isDraft: false,
+                   mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                   ciState: failing.isEmpty ? "SUCCESS" : "FAILURE", ciRegressions: failing)
+    }
+    check(AgentTaskQueue.failingCI([snap(1, ["CI / build"]), snap(2, [])]) == ["o/r#1"],
+          "only a PR whose head fails a check its base does not owes a CI fix")
+    check(AgentTaskQueue.stillOwed(auditAction: "ci", item: "o/r#1", conflicting: ["o/r#1"],
+                                   failingCI: [], owingReply: ["o/r#1"], closed: []) == false
+            && AgentTaskQueue.stillOwed(auditAction: "ci", item: "o/r#1", conflicting: [],
+                                        failingCI: ["o/r#1"], owingReply: [], closed: [])
+            && AgentTaskQueue.stillOwed(auditAction: "ci", item: "o/r#1", conflicting: [],
+                                        failingCI: ["o/r#1"], owingReply: [], closed: ["o/r#1"]) == false,
+          "a queued CI fix stands while its head still fails, and goes once it does not or the PR closes")
+    check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/r#1", conflicting: [],
+                                   failingCI: ["o/r#1"], owingReply: [], closed: []) == false,
+          "…and failing CI owes no conflict fix")
+    check(AgentTaskQueue.band("ci:1") == AgentTaskQueue.band("conflicts:2")
+            && AgentTaskQueue.order(offered: ["issues:5", "ci:1", "review-req:3", "conflicts:2"], saved: [])
+            == ["review-req:3", "ci:1", "conflicts:2", "issues:5"]
+            && AgentTaskQueue.reorder(["ci:1", "conflicts:2"], moving: "ci:1", onto: "conflicts:2")
+            == ["conflicts:2", "ci:1"],
+          "a CI fix waits in the conflict fixes' band, arranged among them as found or dragged")
+
+    let prompt = CIFixConfig(specificPR: "12", checks: ["CI / build", "ci/ext"],
+                             home: PRRef.LocalRepo(owner: "acme", repo: "app", path: "/w/app")).buildPrompt()
+    check(prompt.hasPrefix("Take PR #12 in acme/app. ")
+            && prompt.contains("do not fail on its base branch: `CI / build`, `ci/ext`. "),
+          "the prompt names its PR as every single-PR prompt does, and the checks it was read failing")
+    check(CIFixConfig(specificPR: "1", checks: ["a`b\nc", String(repeating: "x", count: 200)]).checkList
+            == "`abc`, `\(String(repeating: "x", count: 120))`",
+          "a check's name cannot close its backticks, break a line or run on")
+    check(CIFixConfig(specificPR: "1", checks: (1...12).map { "c\($0)" }).checkList
+            .hasSuffix("`c10` and 2 more"),
+          "the prompt names ten checks and counts the rest")
+    check(!prompt.contains("CLAUDE.md"), "the CI prompt leaves the agent's own instructions to it")
+
+    check(AuditCategory.of(action: "ci") == .ci, "a CI fix's activity line is its own type")
+    check(NetworkOffer.kind(verb: "ci", ownPR: true) == NetworkOffer.kindConflicts
+            && NetworkOffer.item(kind: NetworkOffer.kindConflicts, number: 9, prompt: "") == "pr-9",
+          "a CI fix is offered to the network with a conflict fix's rules: its PR, pushed to")
+
+    let owed = Telemetry.fold(lines: [#"{"at": 0, "ev": "queued", "key": "ci:github.com/o/r#1@a", "duty": "ci", "pr": 1}"#])
+    let point = Telemetry.pendingSeries(owed.tasks, now: 100, days: 1, steps: 2).last
+    check(point?.conflicts == 1 && point?.reviews == 0,
+          "an owed CI fix is charted with the conflict fixes, not the reviews")
+}
+print("CI regression assertions passed")
 
 // ---- telemetry ----
 section("telemetry")
@@ -3810,6 +3932,7 @@ let goldenModes: [(String, String)] = [
                                       me: goldenMe).buildPrompt()),
     ("conflicts-single", ConflictConfig(target: .specific, me: goldenMe,
                                         specificPR: "337").buildPrompt()),
+    ("ci-single", CIFixConfig(specificPR: "337", checks: ["CI / build", "ci/jenkins"]).buildPrompt()),
     ("audit", AuditConfig().buildPrompt()),
     ("audit-issues", AuditConfig(fixIssues: true).buildPrompt()),
     ("audit-prs", AuditConfig(openPRs: true).buildPrompt()),

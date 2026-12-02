@@ -28,10 +28,17 @@ public struct PRSnapshot: Equatable {
     /// Head commit sha (`headRefOid`) - the "which push" part of the ledger key
     /// (`AutofixWork.ledgerKey`).
     public let headSha: String
+    /// The head's `statusCheckRollup.state` ("SUCCESS", "FAILURE", "PENDING", ...), "" with
+    /// no checks or unread (GitLab).
+    public let ciState: String
+    /// The checks failing at the head that do not fail on the base branch
+    /// (`CIRead.regressions`): what the CI-fix reconciler owes a fix.
+    public let ciRegressions: [String]
 
     public init(number: Int, title: String, url: String, isDraft: Bool,
                 mergeable: String, reviewDecision: String,
-                threadsUnresolved: Int, threadsIOwe: Int = 0, headSha: String = "") {
+                threadsUnresolved: Int, threadsIOwe: Int = 0, headSha: String = "",
+                ciState: String = "", ciRegressions: [String] = []) {
         self.number = number
         self.title = title
         self.url = url
@@ -41,6 +48,8 @@ public struct PRSnapshot: Equatable {
         self.threadsUnresolved = threadsUnresolved
         self.threadsIOwe = threadsIOwe
         self.headSha = headSha
+        self.ciState = ciState
+        self.ciRegressions = ciRegressions
     }
 
     public var item: String? { PRRef.itemKey(url: url) }
@@ -499,6 +508,7 @@ public enum AutofixWork {
     public static let kindReviewReq = "review"         // reviews requested of me
     public static let kindReviewReply = "review-reply" // replies to reviews on MY PRs
     public static let kindConflicts = "conflicts"      // conflict fixes on MY PRs
+    public static let kindCI = "ci"                    // CI fixes on MY PRs
 
     /// `<host>/<owner>/<repo>#<n>` for a PR or GitLab merge request URL, or nil when it
     /// isn't one.
