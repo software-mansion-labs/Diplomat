@@ -41,7 +41,6 @@ import re
 import selectors
 import shlex
 import shutil
-import signal
 import subprocess
 import time
 from dataclasses import dataclass
@@ -616,7 +615,7 @@ def _shell_probe() -> tuple[str | None, str | None]:
     installed. stdin is ``/dev/null`` and the session a new one, with no terminal: an
     interactive shell that inherited one would try to drive it.
     """
-    from . import review
+    from . import promptcore, review
 
     shell = review.user_shell()
     inner = f"{shlex.quote(shell)} -i -c {shlex.quote(_SHELL_PROBE)}"
@@ -626,19 +625,17 @@ def _shell_probe() -> tuple[str | None, str | None]:
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         return None, None
+    text = None
     try:
         text = _answer(proc).decode(locale.getpreferredencoding(False))
-    except subprocess.TimeoutExpired:
-        # The whole group: what a hung rc started outlives its shell.
-        with contextlib.suppress(OSError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        return None, None
-    except (OSError, UnicodeDecodeError):
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None, None
     finally:
         proc.stdout.close()
-        if proc.poll() is None:
-            proc.kill()
+        if text is None or proc.poll() is None:
+            # Unanswered or still running, it goes with its whole session: what an rc
+            # started outlives its shell.
+            promptcore.stop(proc)
         proc.wait()
     lines = _ESCAPE_SEQUENCE.sub("", text).splitlines()
     marks = [i for i, line in enumerate(lines) if line.startswith(_STATE_MARKER)]

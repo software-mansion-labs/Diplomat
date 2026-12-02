@@ -3901,8 +3901,9 @@ if ProcessInfo.processInfo.environment["DIPLOMAT_GOLDEN_WRITE"] == "1" {
 // it.
 do {
     let stub = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-gh-\(getpid()).sh")
-    // exec, so the process the deadline signals is the one that sleeps.
-    try "#!/bin/sh\nexec sleep 30\n".write(to: stub, atomically: true, encoding: .utf8)
+    // exec, so the process the deadline signals is the one that sleeps; it ignores the
+    // terminate, so only the kill armed five seconds behind it ends the wait.
+    try "#!/bin/sh\ntrap '' TERM\nexec sleep 30\n".write(to: stub, atomically: true, encoding: .utf8)
     chmod(stub.path, 0o755)
     defer { try? FileManager.default.removeItem(at: stub) }
     setenv("DIPLOMAT_GH", stub.path, 1)

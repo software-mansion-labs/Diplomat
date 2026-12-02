@@ -1222,18 +1222,32 @@ def test_a_shell_that_never_answers_is_given_up_on_at_the_timeout(tmp_path, monk
 
 
 @pytest.mark.parametrize("shell, rc", SHELL_RCS)
-@pytest.mark.parametrize("profile", ["", "trap ':' EXIT"])
+@pytest.mark.parametrize("profile, hang", [
+    ("", "sleep 60 & echo $$ $! >> JOBS; wait"),
+    # The login shell runs the interactive one as a child rather than exec'ing it.
+    ("trap ':' EXIT", "sleep 60 & echo $$ $! >> JOBS; wait"),
+    # Given up on at the end of stdout, not at the timeout.
+    ("", "sleep 60 >/dev/null & echo $$ $! >> JOBS; exec >/dev/null; wait"),
+    # Gone before the probe, leaving a job that holds stdout to the timeout.
+    ("", "sleep 60 & echo $$ $! >> JOBS; exit"),
+    # The job leads a process group of its own.
+    pytest.param("", "set -m; sleep 60 & echo $$ $! >> JOBS; wait",
+                 marks=pytest.mark.skipif(not os.path.isdir("/proc"),
+                                          reason="a session is walked through /proc")),
+], ids=["exec", "exit-trap", "stdout-gone", "exits-unanswered", "job-control"])
 def test_a_shell_given_up_on_takes_what_its_rc_started_with_it(tmp_path, monkeypatch,
-                                                              rc_jobs, shell, rc, profile):
+                                                              rc_jobs, shell, rc,
+                                                              profile, hang):
     """A miss is not remembered, so what a hung rc left running would be left again by
-    every resolve after it. An EXIT trap in the login profile keeps the login shell
-    from exec'ing the interactive one, which then outlives it too."""
+    every resolve after it. The rc ignores SIGTERM, so only a kill ends it."""
     rc_only_install(tmp_path, monkeypatch, shell, rc,
-                    f"sleep 60 & echo $$ $! >> {shlex.quote(str(rc_jobs))}; wait")
+                    "trap '' TERM; " + hang.replace("JOBS", shlex.quote(str(rc_jobs))))
     login = ".zprofile" if rc == ".zshrc" else ".bash_profile"
     (tmp_path / "home" / login).write_text(profile + "\n", encoding="utf-8")
     monkeypatch.setattr(usagescan, "_RESOLVE_TIMEOUT", 1.0)
+    started = time.monotonic()
     assert usagescan._shell_probe() == (None, None)
+    assert time.monotonic() - started < 10
     pids = [int(pid) for pid in rc_jobs.read_text().split()]
     assert len(pids) == 2
     deadline = time.monotonic() + 5
