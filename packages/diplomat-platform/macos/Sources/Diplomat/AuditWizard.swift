@@ -2,10 +2,10 @@ import SwiftUI
 import AppKit
 import DiplomatCore
 
-// The AuditConfig prompt builder lives in DiplomatCore (driven by assets/audit.json)
-// and is shared verbatim with the Linux front-end. This file is the macOS-specific
-// renderer: the SwiftUI wizard view. It reuses the terminal spawner (AgentSpawner)
-// and the SPAWN button from ReviewWizard.swift.
+// The AuditConfig prompt builder lives in DiplomatCore and is shared verbatim with
+// the Linux front-end. This file is the macOS-specific renderer: the SwiftUI wizard
+// view. It reuses the terminal spawner (AgentSpawner) and the SPAWN button from
+// ReviewWizard.swift.
 
 // MARK: - Full E2E test wizard (shown in the results area)
 

@@ -730,7 +730,7 @@ def test_the_pipeline_rows_read_as_their_macos_twins_do(make_view, monkeypatch):
     assert rows[3]._detail.text().startswith(
         "A cleared PR is merged only while Fast-track my PRs is on and none of the holds in "
         "docs/pipeline.md applies to it, checked again right before the merge. One behind "
-        "its base has the base merged into it first.")
+        "its base has the base merged into it first, one PR per repo at a time.")
     assert view._pipeline_row.summary() == (
         "Every 5m, the open issues and PRs of the GitHub and GitLab repo roots and the Linear "
         "teams below")

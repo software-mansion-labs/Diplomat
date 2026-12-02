@@ -349,13 +349,18 @@ enum LowDiskTest {
         fm.createFile(atPath: ledger.path, contents: nil)
         try? fm.removeItem(at: TelemetryLog.url)
         try? fm.createSymbolicLink(at: TelemetryLog.url, withDestinationURL: ledger)
-        func clearedKeys() -> [String] {
+        func ledgerEvents(_ ev: String) -> [[String: Any]] {
             ((try? String(contentsOf: ledger, encoding: .utf8)) ?? "")
                 .split(separator: "\n").compactMap { line in
                     guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8)))
-                            as? [String: Any], obj["ev"] as? String == "cleared" else { return nil }
-                    return obj["key"] as? String
+                            as? [String: Any], obj["ev"] as? String == ev else { return nil }
+                    return obj
                 }
+        }
+        func keys(_ ev: String) -> [String] { ledgerEvents(ev).compactMap { $0["key"] as? String } }
+        func clearedKeys() -> [String] { keys("cleared") }
+        func pacing() -> String {
+            "\(ledgerEvents("sample").count) samples, queued \(keys("queued")), cleared \(clearedKeys())"
         }
         func ledgerLines(_ action: String, _ prefix: String) -> Int {
             AuditLog.read().filter { $0.action == action && $0.detail.hasPrefix(prefix) }.count
@@ -388,6 +393,30 @@ enum LowDiskTest {
         check("a line cut short is closed before the next",
               clearedKeys() == ["lowdisk-d", "lowdisk-e", "lowdisk-f", "lowdisk-g", "lowdisk-h"],
               "\(clearedKeys())")
+        fm.createFile(atPath: ledger.path, contents: nil)
+        let (kept, filed, held) = ("lowdisk:o/r#1@aa", "lowdisk:o/r#2@bb", "lowdisk:o/r#3@cc")
+        TelemetryLog.observeOwed(kind: "lowdisk", duty: "review", owed: [kept: 1, filed: 2])
+        check("fill for the ledger's pacing", filledFull())
+        // A full volume still takes appends into the free tail of the ledger's last block.
+        let pad = open(ledger.path, O_WRONLY | O_APPEND)
+        while pad >= 0, write(pad, [UInt8(ascii: "\n")], 1) == 1 {}
+        if pad >= 0 { close(pad) }
+        for owed in [[kept: 1, held: 3], [kept: 1, held: 3], [kept: 1]] {
+            if TelemetryLog.sampleDue() {
+                TelemetryLog.sample(weekLeft: nil, repoTokens: 0, otherTokens: 0)
+            }
+            TelemetryLog.observeOwed(kind: "lowdisk", duty: "review", owed: owed)
+        }
+        check("a sample and owed work the full volume refuses are not on it",
+              ledgerEvents("sample").isEmpty && keys("queued") == [kept, filed] && clearedKeys().isEmpty,
+              pacing())
+        check("drain for the ledger's pacing", volume("drain") == 0)
+        TelemetryLog.cleared(key: "lowdisk-i")
+        check("what the full volume held paced the polls after it: one sample, each key queued "
+              + "once, each key dropped from the owed set cleared once",
+              ledgerEvents("sample").count == 1 && keys("queued") == [kept, filed, held]
+                  && clearedKeys() == [filed, held, "lowdisk-i"],
+              pacing())
 
         // MARK: the operator's quit
 

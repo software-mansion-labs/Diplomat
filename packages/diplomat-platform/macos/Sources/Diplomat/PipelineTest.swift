@@ -237,7 +237,7 @@ enum PipelineTest {
               SettingsView.pipelineMergeDetail.hasPrefix(
                   "A cleared PR is merged only while Fast-track my PRs is on and none of the holds in "
                       + "docs/pipeline.md applies to it, checked again right before the merge. One behind "
-                      + "its base has the base merged into it first."))
+                      + "its base has the base merged into it first, one PR per repo at a time."))
         let settingsWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: 800),
                                       styleMask: [.titled], backing: .buffered, defer: true)
         settingsWindow.isReleasedWhenClosed = false
