@@ -491,8 +491,7 @@ class Store(QObject):
         # queue it comes from. Replaced, never mutated: the worker thread writes it
         # while the GUI thread draws from it.
         self.starting_tasks: list[autofix.QueuedTask] = []
-        # Starting keys the last commit no longer offered: the gate deferring one does
-        # not put it back (:meth:`_requeue`).
+        # Starting keys the last commit no longer offered (:meth:`_requeue`).
         self._unoffered_starting: set[str] = set()
         # This poll's deferrals, published as `queued_tasks` only once the whole cycle
         # has succeeded: a failed fetch means "we no longer know what is owed", which
@@ -2262,8 +2261,8 @@ class Store(QObject):
         free-space floor (:mod:`diskfloor`), and held again when what is left of the
         limits it spends against will not cover it (:mod:`autobudget`); a panel click
         is subject to none of them. Every one of those refusals
-        queues the job (:meth:`_stage_queued`), which is what the panel's
-        Agent-tasks list shows as *queued*.
+        queues the job (:meth:`_stage_queued`, or :meth:`_requeue` for one the queue
+        dispatched), which is what the panel's Agent-tasks list shows as *queued*.
 
         ``bypass_capacity`` is for the two callers that have already answered the
         capacity question themselves: the queue drain (which counted the free slot
@@ -3040,7 +3039,7 @@ class Store(QObject):
         staged = self._staged_queue + self._comms_kept_adopted(self._staged_queue)
         # A root whose read failed offered nothing this cycle; its rows stand.
         offered = {e.id for e in staged}
-        staged += [e for e in self.queued_tasks if e.id not in offered
+        staged += [e for e in self.queued_tasks + self.starting_tasks if e.id not in offered
                    and e.job.item is not None and self._held(e.job.item)]
         by_id = {e.id: e for e in staged}
         ordered = autofix.queue_order([e.id for e in staged], self.queued_task_order)
@@ -3657,7 +3656,7 @@ class Store(QObject):
         This is also the one place a task crosses from the queue into the starting
         band, whether the drain reached it or the operator clicked: it is a row on the
         panel the whole way across, never drawn twice and never missing. One the gate
-        defers crosses back, to its place in the queue."""
+        defers crosses back (:meth:`_requeue`)."""
         self._begin_starting(entry)
         try:
             verdict = self.dispatch_agent(

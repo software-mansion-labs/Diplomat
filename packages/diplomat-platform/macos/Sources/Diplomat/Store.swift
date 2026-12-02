@@ -1214,8 +1214,7 @@ final class Store: ObservableObject {
     /// poll either way.
     @Published private(set) var startingTasks: [QueuedAgentTask] = []
 
-    /// Starting keys the last commit no longer offered: the gate deferring one does not
-    /// put it back (`requeue`).
+    /// Starting keys the last commit no longer offered (`requeue`).
     private var unofferedStarting: Set<String> = []
 
     /// This poll's deferrals, published as `queuedTasks` only once the whole cycle
@@ -3771,7 +3770,7 @@ final class Store: ObservableObject {
         var staged = stagedQueue + commsKeptAdopted(offered: stagedQueue)
         // A root whose read failed offered nothing this cycle; its rows stand.
         let offered = Set(staged.map(\.id))
-        staged += queuedTasks.filter { entry in
+        staged += (queuedTasks + startingTasks).filter { entry in
             !offered.contains(entry.id) && entry.job.item.map(inUnreadRoot) == true
         }
         stagedQueue = []
@@ -4484,8 +4483,7 @@ final class Store: ObservableObject {
     /// (`dispatchAgent` books the run - `spawnTracked` - and awaits
     /// `settleAgents` before it returns, and `endStarting` resumes on that continuation
     /// without suspending again). Between them the task is a row the whole way: never
-    /// drawn twice, and never missing. One the gate defers crosses back, to its place
-    /// in the queue.
+    /// drawn twice, and never missing. One the gate defers crosses back (`requeue`).
     @discardableResult
     private func runQueuedTask(_ entry: QueuedAgentTask,
                                forced: Bool) async -> DispatchOutcome {
@@ -4815,8 +4813,8 @@ final class Store: ObservableObject {
     /// (`AutoBudget`), and held while the disk agents write to is below its floor
     /// (`DiskFloor`);
     /// a panel click is subject to none of them. Every one of those refusals queues
-    /// the job (`stageQueued`), which is what the panel's Agent-tasks list shows as
-    /// *queued*.
+    /// the job (`stageQueued`, or `requeue` for one the queue dispatched), which is
+    /// what the panel's Agent-tasks list shows as *queued*.
     ///
     /// `bypassCapacity` is for the two callers that have already answered the
     /// capacity question themselves: the queue drain (which counted the free slot it

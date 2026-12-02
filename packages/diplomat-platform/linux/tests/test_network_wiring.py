@@ -1633,33 +1633,28 @@ def test_execute_now_with_the_daemon_down_shows_the_sentence(store, on, monkeypa
 
 def test_execute_now_refused_under_a_poll_that_stopped_offering_it_is_not_put_back(
         store, on, monkeypatch):
-    from diplomat_app.store import Store
     from test_autofix import _req
 
     calls = _spawn_recorder(monkeypatch)
     monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots", lambda *a, **k: [])
-    reqs = [_req(number=5, requested_at="2026-01-02")]
+    reqs = [_req(number=n, requested_at="2026-01-02") for n in (5, 6, 7)]
     monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
                         lambda *a, **k: list(reqs))
     store.queue_auto_run = False
     store._autofix_poll_once()
-    (entry,) = store.queued_tasks
-    real = Store._offer_tracked
-
-    def offer(self, *a, **k):
-        if reqs:
-            reqs.clear()  # withdrawn, read by a poll committing while the offer waits
-            self._autofix_poll_once()
-        return real(self, *a, **k)
-
-    monkeypatch.setattr(Store, "_offer_tracked", offer)
-    store._begin_starting(entry)
-    store._execute_queued_task(entry)
+    five, six, seven = store.queued_tasks
+    store._begin_starting(five)  # pressed, their workers not yet running
+    store._begin_starting(six)
+    del reqs[0]  # #5 withdrawn, read by a poll committing meanwhile
+    store._autofix_poll_once()
+    store._begin_starting(seven)
+    for entry in (five, six, seven):
+        store._execute_queued_task(entry)  # the daemon does not answer
     assert store.error.endswith("not offered: the Diplomacy Network daemon is not answering.")
-    assert store.queued_tasks == [] and calls == []
-    store.queued_tasks = [entry]  # asked again, and refused with no poll between
-    store._execute_queued_task(entry)
-    assert store.queued_tasks == [entry]
+    assert store.queued_tasks == [six, seven] and calls == []
+    store.queued_tasks = [five]  # asked again, and refused with no poll between
+    store._execute_queued_task(five)
+    assert store.queued_tasks == [five]
 
 
 def test_a_row_put_back_leaves_the_place_of_one_still_starting(store, on, monkeypatch):
