@@ -2,10 +2,9 @@
 
 The Linux analogue of AuditWizardView.swift. No target picker — it always tests the
 entire repository. Two toggles escalate the scope: open a PR for every confirmed
-finding, and also reproduce + fix the open BUG issues. Builds the prompt from the
-shared assets/audit.json; dispatching it is
-:class:`~diplomat_app.wizardbase.SpawnWizard`'s job. Persistent widget (state
-survives data refreshes).
+finding, and also reproduce + fix the open BUG issues. Builds the prompt;
+dispatching it is :class:`~diplomat_app.wizardbase.SpawnWizard`'s job. Persistent
+widget (state survives data refreshes).
 """
 
 from __future__ import annotations
