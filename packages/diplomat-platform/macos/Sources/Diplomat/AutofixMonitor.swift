@@ -8,14 +8,24 @@ import DiplomatCore
 // put in its GitHub twin's shape (`GitLab`), so one parser reads both.
 enum AutofixMonitor {
     /// One GraphQL search over my open, authored PRs in `root`, with each PR's
-    /// mergeability, review verdict and review-thread resolution (`assets/graphql/monitor-prs`,
-    /// `gitlab-monitor-prs` on GitLab). GraphQL never makes GitLab check mergeability, so an
-    /// unchecked merge request is re-read through `API.recheckedMergeable`, staying
-    /// `UNKNOWN` if that has no definite answer.
+    /// mergeability, review verdict, review-thread resolution and, on GitHub only, checks
+    /// (`assets/graphql/monitor-prs`, `gitlab-monitor-prs` on GitLab). A PR failing a check
+    /// is judged against its base branch's, read once per branch (`base-checks`), and left
+    /// unjudged with no base branch read; that read failing fails the root's. GraphQL never
+    /// makes GitLab check mergeability, so an unchecked merge request is re-read through
+    /// `API.recheckedMergeable`, staying `UNKNOWN` if that has no definite answer.
     static func fetchSnapshots(root: PRRef.LocalRepo, me: String) async throws -> [PRSnapshot] {
         guard root.isGitLab else {
             let q = "repo:\(root.owner)/\(root.repo) author:\(me) is:pr is:open"
-            return try parse(try await GH.graphql("monitor-prs", repo: nil, variables: [("q", q)]), me: me)
+            let snaps = try parse(try await GH.graphql("monitor-prs", repo: nil, variables: [("q", q)]), me: me)
+            var bases: [String: [[CICheck]]] = [:]
+            for base in CIRead.basesNeeded(snaps) {
+                bases[base] = try CIRead.baseCommits(try await GH.graphql(
+                    "base-checks", repo: (root.owner, root.repo), variables: [("ref", CIRead.baseRef(base))]))
+            }
+            return snaps.map { s in
+                s.ciFailing.isEmpty ? s : bases[s.baseRef].map { s.judgingCI(base: $0) } ?? s
+            }
         }
         var snaps: [PRSnapshot] = []
         for s in try parse(try GitLab.monitorPRs(try await GLab.graphql(
@@ -29,7 +39,9 @@ enum AutofixMonitor {
             snaps.append(PRSnapshot(number: s.number, title: s.title, url: s.url, isDraft: s.isDraft,
                                     mergeable: m, reviewDecision: s.reviewDecision,
                                     threadsUnresolved: s.threadsUnresolved,
-                                    threadsIOwe: s.threadsIOwe, headSha: s.headSha))
+                                    threadsIOwe: s.threadsIOwe, headSha: s.headSha,
+                                    baseRef: s.baseRef, ciState: s.ciState,
+                                    ciFailing: s.ciFailing, ciRegressions: s.ciRegressions))
         }
         return snaps
     }
@@ -168,7 +180,7 @@ enum AutofixMonitor {
     /// Decode the GraphQL search response into snapshots. Non-PR search nodes (no
     /// `number`) are skipped. `me` distinguishes threads I still owe a reply on from ones
     /// waiting on the reviewer — via the shared `ThreadTriage.owed` rule (same one the
-    /// Tool 6 list uses).
+    /// Tool 6 list uses). Failing checks are judged against the base by `fetchSnapshots`.
     static func parse(_ data: Data, me: String = "") throws -> [PRSnapshot] {
         struct Resp: Decodable {
             let data: DataField
@@ -182,7 +194,9 @@ enum AutofixMonitor {
                 let mergeable: String?
                 let reviewDecision: String?
                 let headRefOid: String?
+                let baseRefName: String?
                 let reviewThreads: Threads?
+                let tip: CIRead.Tip?
             }
             struct Author: Decodable { let login: String? }
             struct Threads: Decodable { let nodes: [Thread] }
@@ -215,7 +229,10 @@ enum AutofixMonitor {
                 reviewDecision: n.reviewDecision ?? "",
                 threadsUnresolved: unresolved,
                 threadsIOwe: iOwe,
-                headSha: n.headRefOid ?? "")
+                headSha: n.headRefOid ?? "",
+                baseRef: n.baseRefName ?? "",
+                ciState: n.tip?.rollup?.state ?? "",
+                ciFailing: CIRead.failing(n.tip?.rollup?.checks ?? []))
         }
     }
 }
