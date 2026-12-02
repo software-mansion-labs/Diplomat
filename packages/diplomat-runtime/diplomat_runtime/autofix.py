@@ -427,7 +427,7 @@ def ledger_key(kind: str, pr_url: str, head_sha: str) -> str:
 #
 # The intended trigger asymmetries, in full (anything else is a bug):
 # - focus: a panel spawn brings the terminal forward, an auto spawn must not
-#   steal focus (moot on Linux - review.spawn is always a new window);
+#   steal focus (moot on Linux - review.spawn opens a new window or none);
 # - capacity: only auto work is held to the device's automatic-task cap - a
 #   human's click is one deliberate agent, not a monitor emptying its queue
 #   (dispatch_decide);
@@ -777,7 +777,8 @@ def dispatch_bumps_counter(source: str, attempt: int) -> bool:
 
 def queue_key(audit_action: str, item: str) -> str:
     """A queued task's identity, stable across polls and applet restarts: the
-    monitor's verb plus the item key (:func:`prref.item_key`) it is about. Not the
+    monitor's verb plus the item key (:func:`prref.item_key`) it is about, a GitLab merge
+    request's rating its ``<root key>!<n>`` (:func:`merge_request`). Not the
     ledger key (:func:`ledger_key`) - that one is scoped to a head sha, so a push during
     the wait would read as a different task and lose the operator's place for it.
 
@@ -795,12 +796,31 @@ def linear_item(identifier: str) -> str:
     return "linear:" + identifier
 
 
+_MERGE_REQUEST = re.compile(r"(?:https?://)?[A-Za-z0-9.-]+(?::[0-9]+)?/(?:[\w.-]+/)+[\w.-]+"
+                            r"/-/merge_requests/[0-9]+(?:[/?#]|$)", re.IGNORECASE)
+
+
+def merge_request(url: str) -> bool:
+    """Whether ``url`` links a GitLab merge request. GitLab numbers those apart from its
+    issues, so the Pipeline knows one by ``<root key>!<n>``, GitLab's own reference, not by
+    the :func:`prref.item_key` its issue of that number has too."""
+    return _MERGE_REQUEST.match(url.strip()) is not None
+
+
 def item_of_key(key: str) -> str | None:
     """The item key a queue key (:func:`queue_key`) is about, or ``None`` for one about
     no item: an investigation's, numbered by a Slack ts, or a Linear issue's fix or
-    rating."""
+    rating; and for a GitLab merge request's rating (:func:`queued_root`)."""
     _, _, rest = key.partition(":")
     return rest if split_item_key(rest) is not None else None
+
+
+def queued_root(key: str) -> str | None:
+    """The root key of the item the task queued as ``key`` is about, a GitLab merge
+    request's rating's too; ``None`` for an investigation's or a Linear issue's. Twin of
+    ``Store.queuedItemRoot``."""
+    split = split_item_key(key.partition(":")[2].replace("!", "#"))
+    return split[0] if split else None
 
 
 # The verbs asked-for work is queued under. The first two are a sweep's — the same
@@ -976,7 +996,7 @@ class AgentJob:
     everything that HAPPENS - ban check, in-flight dedup, spawn, registration,
     counters. Twin of Store.AgentJob on macOS."""
 
-    kind: str  # activity tint: "review" | "issues" | "conflicts" | "audit"
+    kind: str  # "review" | "issues" | "conflicts" | "audit" | "investigate" | "rate"
     audit_action: str  # activity-feed verb
     label: str  # label core (source prefix / retry suffix added by dispatch_label)
     prompt: str
@@ -1081,12 +1101,14 @@ class RequestedWork:
 
     @property
     def item(self) -> str | None:
-        """The item key of the PR or issue asked about, or ``None`` for a row that names
-        no GitHub or GitLab item: an investigation, a Linear issue's fix, or a legacy row
-        not yet given a repo."""
+        """The item key of the PR or issue asked about, a GitLab merge request's rating its
+        ``<root key>!<n>`` (:func:`merge_request`), or ``None`` for a row that names no
+        GitHub or GitLab item: an investigation, a Linear issue's fix, or a legacy row not
+        yet given a repo."""
         if self.action == QUEUE_INVESTIGATE_ACTION or not self.repo or self.linear:
             return None
-        return f"{self.repo.lower()}#{self.number}"
+        mark = "!" if self.action == QUEUE_RATE_ACTION and merge_request(self.url) else "#"
+        return f"{self.repo.lower()}{mark}{self.number}"
 
     @property
     def action(self) -> str:
@@ -1120,7 +1142,9 @@ class RequestedWork:
         its number is a Slack ts, which reads as nothing on a row."""
         if self.action == QUEUE_INVESTIGATE_ACTION:
             return str(self.config.get("label", ""))
-        named = (item_label(self.item, roots) if self.item
+        root, mark, n = (self.item or "").rpartition("!")
+        named = (item_label(f"{root}#{n}", roots).replace("#", "!") if mark
+                 else item_label(self.item, roots) if self.item
                  else self.linear or f"#{self.number}")
         if self.action == QUEUE_RATE_ACTION:
             return f"Rating · {named}"
