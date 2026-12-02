@@ -23,12 +23,11 @@ enum Quota {
     private static let timeoutSecs: TimeInterval = 4
 
     /// How old a reading may be before a caller probes again rather than taking it.
-    /// The sample cadence is already 15 minutes, so this only guards a panel that
-    /// opens repeatedly. An insisting caller's retries are inside the probe this
-    /// gates, and pace themselves.
+    /// An insisting caller's retries are inside the probe this gates, and pace
+    /// themselves.
     private static let ttlSecs: TimeInterval = 55
     /// Faster retry while there is no good reading yet, so a transient failure at
-    /// startup doesn't leave the screen blank for a full TTL.
+    /// startup doesn't leave the gate blind for a full TTL.
     private static let retrySecs: TimeInterval = 10
     /// The extra attempts an *insisting* caller makes once the first is refused, and
     /// the wait between them: six attempts over two and a half minutes.
@@ -41,10 +40,8 @@ enum Quota {
     /// it arrives.
     private static let insistAttempts = 5
     private static let insistWaitSecs: TimeInterval = 30
-    /// How long a last-good reading keeps answering through failures before the probe
-    /// admits it doesn't know. A sample carrying a stale fraction would price the
-    /// window against tokens that were spent after it, so this is deliberately short
-    /// relative to how long a window runs.
+    /// How long a last-good reading keeps answering through failures, for a caller
+    /// that does not insist, before the probe admits it doesn't know.
     private static let keepSecs: TimeInterval = 1800
 
     private struct Cache {
@@ -229,8 +226,14 @@ enum Quota {
         return false
     }
 
+    /// Called with `lock` held.
+    private static func fresh(_ now: TimeInterval) -> Bool {
+        cache.week != nil && now - cache.good < ttlSecs
+    }
+
     /// The unspent fraction of the 7-day window, or nil when unavailable (probe
-    /// disabled, no credentials, or offline past the keep window). Never throws.
+    /// disabled, no credentials, or offline past the keep window, or past the TTL for a
+    /// caller that insists). Never throws.
     ///
     /// `insist` keeps trying (`insistAttempts`) rather than settling for one refused
     /// attempt, so the call blocks for up to two and a half minutes. It is for a caller
@@ -238,23 +241,27 @@ enum Quota {
     /// gets one turn every 15 minutes and leaves a hole in the ledger if it comes back
     /// empty. A caller gating a dispatch takes the single attempt: a stale reading now
     /// beats a fresh one after the agent should have started.
+    ///
+    /// An insisting caller gets only a reading under `ttlSecs` old: the sample is
+    /// stamped when it is written, and the screen dates its reading by that stamp.
     static func weekLeft(insist: Bool = false) -> Double? {
         guard probeEnabled else { return nil }
         lock.lock()
         defer { lock.unlock() }
         var now = Date().timeIntervalSinceReferenceDate
         let interval = cache.week != nil ? ttlSecs : retrySecs
-        if cache.attempt == 0 || now - cache.attempt >= interval {
+        if (insist && !fresh(now)) || cache.attempt == 0 || now - cache.attempt >= interval {
             // No token is the one failure retrying cannot fix.
             if !attempt(now), insist, !oauthTokens().isEmpty {
                 for _ in 0..<insistAttempts {
-                    // The lock is dropped across the wait: `cache.attempt` is already
-                    // stamped, so a dispatch asking meanwhile reads the cache instead
-                    // of queueing behind the retries.
+                    // The lock is dropped across the wait, so a dispatch asking
+                    // meanwhile is not queued behind the retries.
                     lock.unlock()
                     Thread.sleep(forTimeInterval: insistWaitSecs)
                     lock.lock()
-                    if attempt(Date().timeIntervalSinceReferenceDate) { break }
+                    let t = Date().timeIntervalSinceReferenceDate
+                    // Another caller's probe may have answered meanwhile.
+                    if fresh(t) || attempt(t) { break }
                 }
             }
             now = Date().timeIntervalSinceReferenceDate
@@ -262,6 +269,7 @@ enum Quota {
         if cache.week != nil, now - cache.good > keepSecs {
             cache.week = nil   // stale beyond trust
         }
+        if insist, !fresh(now) { return nil }
         return cache.week
     }
 

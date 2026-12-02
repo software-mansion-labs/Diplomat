@@ -440,13 +440,6 @@ class FinishedChart(QWidget):
         painter.end()
 
 
-#: How long a silence the quota chart draws through rather than breaks at. Isolated
-#: missing readings are normal, and cutting at each one turns a fortnight into specks.
-#: The same bound the headline percentage trusts a reading for, so a line that has
-#: broken is never captioned with a figure.
-_BRIDGE_SECS = telemetry.QUOTA_FRESH_SECS
-
-
 class QuotaChart(QWidget):
     """The rate-limit windows over the lookback, on a fixed 0-100% axis.
 
@@ -484,31 +477,6 @@ class QuotaChart(QWidget):
         self._now = now
         self.update()
 
-    @staticmethod
-    def _runs(points, value_of) -> list[list[tuple[float, float]]]:
-        """Split the readings into runs, cutting wherever the probe stayed silent for
-        longer than :data:`_BRIDGE_SECS`.
-
-        A missing reading is not a zero — it is a probe that could not answer — so the
-        line must never dive to the floor and back, which would read as an exhausted
-        window that recovered. Short silences are drawn through instead: the remaining
-        share is a continuous quantity, and joining the readings either side of one
-        missed sample says what happened more nearly than stopping there does.
-        """
-        runs: list[list[tuple[float, float]]] = []
-        current: list[tuple[float, float]] = []
-        for p in points:
-            value = value_of(p)
-            if value is None:
-                continue
-            if current and p.at - current[-1][0] > _BRIDGE_SECS:
-                runs.append(current)
-                current = []
-            current.append((p.at, value))
-        if current:
-            runs.append(current)
-        return runs
-
     def paintEvent(self, event) -> None:  # noqa: N802
         pts = self._points
         span = self._days * 86400
@@ -541,7 +509,7 @@ class QuotaChart(QWidget):
         painter.setPen(pen)
         painter.drawLine(int(pad_l), int(y_of(50)), int(pad_l + w), int(y_of(50)))
 
-        for run in self._runs(pts, lambda p: p.session_pct):
+        for run in telemetry.quota_runs(pts, lambda p: p.session_pct):
             fill = QPainterPath()
             fill.moveTo(x_of(run[0][0]), pad_t + h)
             for at, pct in run:
@@ -553,7 +521,7 @@ class QuotaChart(QWidget):
             painter.setBrush(qcolor(_tint("quotaLeft"), 0.30))
             painter.drawPath(fill)
 
-        for run in self._runs(pts, lambda p: p.week_pct):
+        for run in telemetry.quota_runs(pts, lambda p: p.week_pct):
             line = QPainterPath()
             for i, (at, pct) in enumerate(run):
                 px, py = x_of(at), y_of(pct)

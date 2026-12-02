@@ -115,7 +115,6 @@ public enum AgentModel {
     /// than a model (`default`, `opusplan`), or a sentinel like Claude Code's
     /// `<synthetic>`, caught by shape so its successors are caught too.
     public static func displayName(_ raw: String) -> String {
-        let naming = try? CoreAssets.models()
         var s = raw.trimmingCharacters(in: .whitespaces)
         // `openrouter/moonshotai/kimi-k3` — the provider path is routing, not a name.
         if let slash = s.lastIndex(of: "/") { s = String(s[s.index(after: slash)...]) }
@@ -127,6 +126,7 @@ public enum AgentModel {
         if let bracket = s.firstIndex(of: "["), s.hasSuffix("]") { s = String(s[s.startIndex..<bracket]) }
         s = s.trimmingCharacters(in: .whitespaces)
         guard !s.isEmpty else { return "" }
+        let naming = try? CoreAssets.models()
         // First, so a stated name beats every rule below, `ignore` included.
         if let named = naming?.displayNames?
             .first(where: { $0.key.caseInsensitiveCompare(s) == .orderedSame }) {
