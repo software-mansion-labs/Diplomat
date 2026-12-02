@@ -243,6 +243,7 @@ BUILDERS = {
     "issues": (IssueConfig, "Issues.swift"),
     "review": (ReviewConfig, "Review.swift"),
     "conflicts": (ConflictConfig, "Conflict.swift"),
+    "ci": (CIFixConfig, "CIFix.swift"),
     "audit": (AuditConfig, "Audit.swift"),
 }
 

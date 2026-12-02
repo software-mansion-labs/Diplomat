@@ -143,25 +143,87 @@ def _check(name, conclusion, workflow="CI"):
             "checkSuite": {"workflowRun": {"workflow": {"name": workflow}}}}
 
 
-def test_a_snapshot_carries_its_heads_ci_state_and_the_checks_its_base_passes(monkeypatch):
-    """Asked for in the same search (``tip`` and ``baseRef``), and read by the CI twin:
-    a check the base branch fails too is not this PR's."""
-    node = json.loads(SNAPSHOTS)["data"]["search"]["nodes"][0] | {
-        "tip": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {
-            "nodes": [_check("build", "FAILURE"), _check("lint", "FAILURE"),
-                      _check("test", "SUCCESS")]}}}}]},
-        "baseRef": {"target": {"history": {"nodes": [
-            {"statusCheckRollup": {"contexts": {"nodes": [
-                _check("build", "SUCCESS"), _check("lint", "FAILURE")]}}}]}}},
-    }
-    passing = dict(node, number=8, url="https://github.com/o/r/pull/8", tip={"nodes": [
-        {"commit": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}}]})
-    calls = _flaky(monkeypatch, json.dumps(
-        {"data": {"search": {"nodes": [node, passing]}}}).encode(), failures=0)
+def _pr(number, base, state, *checks):
+    return {"number": number, "title": f"PR {number}", "url": f"https://github.com/o/r/pull/{number}",
+            "isDraft": False, "mergeable": "MERGEABLE", "reviewDecision": "",
+            "reviewThreads": {"nodes": []}, "headRefOid": f"h{number}", "baseRefName": base,
+            "tip": {"nodes": [{"commit": {"statusCheckRollup": {
+                "state": state, "contexts": {"nodes": list(checks)}}}}]}}
+
+
+def _answer(*prs) -> bytes:
+    return json.dumps({"data": {"search": {"nodes": list(prs)}}}).encode()
+
+
+MAIN = json.dumps({"data": {"repository": {"ref": {"target": {"history": {"nodes": [
+    {"statusCheckRollup": {"contexts": {"nodes": [
+        _check("build", "SUCCESS"), _check("lint", "FAILURE")]}}}]}}}}}}).encode()
+
+
+def _gh_by_query(monkeypatch, answers: dict):
+    """Stub gh with an answer per shared query (bytes, or an exception to raise), and
+    record each call as ``(query name, its other -f fields)``."""
+    from diplomat_runtime import core
+
+    names = {core.read_graphql(n): n for n in answers}
+    calls = []
+
+    def fake_run(args, timeout=60.0):
+        fields = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "-f")
+        name = names[fields.pop("query")]
+        calls.append((name, fields))
+        if isinstance(answers[name], Exception):
+            raise answers[name]
+        return answers[name]
+
+    monkeypatch.setattr(gh, "run", fake_run)
+    return calls
+
+
+def test_a_base_branch_is_read_once_for_the_failing_prs_that_target_it(monkeypatch):
+    """Two PRs failing into main read main's checks once; a passing PR's base is not
+    read. Each failing check is judged by it: lint fails on main too, build does not."""
+    calls = _gh_by_query(monkeypatch, {
+        "monitor-prs": _answer(
+            _pr(7, "main", "FAILURE", _check("build", "FAILURE"), _check("lint", "FAILURE")),
+            _pr(8, "dev", "SUCCESS", _check("build", "SUCCESS")),
+            _pr(9, "main", "FAILURE", _check("lint", "FAILURE"))),
+        "base-checks": MAIN,
+    })
 
     snaps = autofixmonitor.fetch_snapshots(ROOT, "alice")
 
-    assert [(s.number, s.ci_state, s.ci_regressions) for s in snaps] == [
-        (7, "FAILURE", ("CI / build",)), (8, "SUCCESS", ())]
-    query = next(a for a in calls[0] if a.startswith("query="))
-    assert "tip: commits(last: 1)" in query and "baseRef" in query
+    assert calls[1:] == [
+        ("base-checks", {"owner": "o", "name": "r", "ref": "refs/heads/main"})]
+    assert [n for n, _ in calls] == ["monitor-prs", "base-checks"]
+    assert [(s.number, s.base_ref, s.ci_state, s.ci_failing, s.ci_regressions)
+            for s in snaps] == [
+        (7, "main", "FAILURE", ("CI / build", "CI / lint"), ("CI / build",)),
+        (8, "dev", "SUCCESS", (), ()),
+        (9, "main", "FAILURE", ("CI / lint",), ())]
+
+
+def test_with_no_pr_failing_a_check_no_base_is_read(monkeypatch):
+    calls = _gh_by_query(monkeypatch, {
+        "monitor-prs": _answer(_pr(8, "dev", "SUCCESS", _check("build", "SUCCESS")),
+                               _pr(10, "main", "PENDING")),
+        "base-checks": MAIN,
+    })
+
+    snaps = autofixmonitor.fetch_snapshots(ROOT, "alice")
+
+    assert [n for n, _ in calls] == ["monitor-prs"]
+    assert [s.ci_regressions for s in snaps] == [(), ()]
+
+
+def test_a_base_read_that_fails_fails_the_roots_read(monkeypatch):
+    """Not read as a base with no results, which would owe a fix for every failing
+    check: the root's read fails, as monitor-prs failing does, after gh.graphql's retry."""
+    calls = _gh_by_query(monkeypatch, {
+        "monitor-prs": _answer(_pr(7, "main", "FAILURE", _check("build", "FAILURE"))),
+        "base-checks": gh.GHError("GraphQL: Something went wrong"),
+    })
+
+    with pytest.raises(gh.GHError, match="Something went wrong"):
+        autofixmonitor.fetch_snapshots(ROOT, "alice")
+    assert [n for n, _ in calls] == ["monitor-prs", "base-checks", "base-checks"]

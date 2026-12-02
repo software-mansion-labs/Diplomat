@@ -522,9 +522,10 @@ class Store(QObject):
         # Whether a freed bay or a fresh ask brings the next poll forward
         # (:meth:`_bring_poll_forward`). Off unless the app's poll timer is running.
         self.polls_early = False
-        # The least time from one poll's start to a poll brought forward. A poll is 20
-        # GraphQL points (monitor-prs 15, issues 3, closed-prs 1, review-requests 1),
-        # so one a minute is ~1200 of the 5000 an hour, beside the slow refresh's ~700.
+        # The least time from one poll's start to a poll brought forward. A poll is 18
+        # GraphQL points (monitor-prs 13, base-checks 1 when a PR fails a check, issues 3,
+        # closed-prs 1, review-requests 1), so one a minute is ~1080 of the 5000 an hour,
+        # beside the slow refresh's ~700.
         self.early_poll_floor = 60.0
         # The poll brought forward and not yet started, and its guard.
         self._early_poll: threading.Timer | None = None

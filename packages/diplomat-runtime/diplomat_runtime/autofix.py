@@ -34,16 +34,25 @@ class PRSnapshot:
     threads_i_owe: int
     # Head commit sha (headRefOid) - the "which push" part of :func:`ledger_key`.
     head_sha: str = ""
+    # The branch it merges into (baseRefName), "" unread (GitLab).
+    base_ref: str = ""
     # The head's statusCheckRollup.state ("SUCCESS", "FAILURE", "PENDING", ...), "" with
     # no checks or unread (GitLab).
     ci_state: str = ""
-    # The checks failing at the head that do not fail on the base branch
-    # (:func:`ci_regressions`): what the CI-fix reconciler owes a fix.
+    # The checks failing at the head (:func:`ci_failing`).
+    ci_failing: tuple[str, ...] = ()
+    # Of ``ci_failing``, the checks the base branch does not fail too
+    # (:meth:`judging_ci`): what the CI-fix reconciler owes a fix.
     ci_regressions: tuple[str, ...] = ()
 
     @property
     def item(self) -> str | None:
         return item_key_from_url(self.url)
+
+    def judging_ci(self, base: list[list[CICheck]]) -> PRSnapshot:
+        """This snapshot with its failing checks judged against its base branch's newest
+        commits (:func:`ci_regressions`). Twin of ``PRSnapshot.judgingCI``."""
+        return replace(self, ci_regressions=tuple(ci_regressions(self.ci_failing, base)))
 
 
 @dataclass(frozen=True)
@@ -105,8 +114,8 @@ CI_UNDECIDED = "undecided"
 
 @dataclass(frozen=True)
 class CICheck:
-    """One check's result on one commit, as ``monitor-prs`` reads it. Twin of
-    ``CICheck``."""
+    """One check's result on one commit, as ``monitor-prs`` or ``base-checks`` reads it.
+    Twin of ``CICheck``."""
 
     key: str
     outcome: str  # CI_PASSED / CI_FAILED / CI_UNDECIDED
@@ -165,33 +174,57 @@ def ci_latest(checks: list[CICheck]) -> dict[str, str]:
     return {k: c.outcome for k, c in newest.items()}
 
 
-def ci_regressions(head: list[CICheck], base: list[list[CICheck]]) -> list[str]:
-    """The checks failing at a PR's head that do not fail on its base branch, sorted.
-    Each is judged by the newest of the base's commits (newest first) that passed or
-    failed it, as the newest often has no result yet. One no base commit decided
-    counts: a check that runs only on PRs has no result there. Twin of
-    ``CIRead.regressions``."""
+def ci_failing(checks: list[CICheck]) -> list[str]:
+    """The checks whose newest result among ``checks`` failed, sorted. Twin of
+    ``CIRead.failing``."""
+    return sorted(k for k, o in ci_latest(checks).items() if o == CI_FAILED)
+
+
+def ci_regressions(failing: list[str] | tuple[str, ...],
+                   base: list[list[CICheck]]) -> list[str]:
+    """Of ``failing``, in its order, the checks a base branch does not fail too. Each is
+    judged by the newest of the base's commits (newest first) that passed or failed it,
+    as the newest often has no result yet. One no base commit decided counts: a check
+    that runs only on PRs has no result there. Twin of ``CIRead.regressions``."""
     judged = [ci_latest(c) for c in base]
 
     def base_verdict(key: str) -> str | None:
         return next((o for b in judged if (o := b.get(key)) is not None
                      and o != CI_UNDECIDED), None)
 
-    return sorted(k for k, o in ci_latest(head).items()
-                  if o == CI_FAILED and base_verdict(k) != CI_FAILED)
+    return [k for k in failing if base_verdict(k) != CI_FAILED]
 
 
 def ci_read(node: dict) -> tuple[str, tuple[str, ...]]:
-    """One ``monitor-prs`` PR node's head ``statusCheckRollup.state`` ("" with none) and
-    :func:`ci_regressions` of its head (``tip``) against its base branch's newest
-    commits (``baseRef``). Twin of ``CIRead.Tip.rollup``'s state and
-    ``CIRead.regressions(tip:base:)``."""
+    """One ``monitor-prs`` PR node's head (``tip``) ``statusCheckRollup.state`` ("" with
+    none) and :func:`ci_failing` checks. Twin of ``CIRead.Tip.rollup``'s state and
+    checks."""
     tip = (node.get("tip") or {}).get("nodes") or []
     rollup = ((tip[-1] or {}).get("commit") or {}).get("statusCheckRollup") if tip else None
-    history = (((node.get("baseRef") or {}).get("target") or {}).get("history") or {}
-               ).get("nodes") or []
-    base = [ci_checks((c or {}).get("statusCheckRollup")) for c in history]
-    return (rollup or {}).get("state") or "", tuple(ci_regressions(ci_checks(rollup), base))
+    return (rollup or {}).get("state") or "", tuple(ci_failing(ci_checks(rollup)))
+
+
+def ci_base_commits(env: dict) -> list[list[CICheck]]:
+    """``base-checks``' answer: each of the branch's newest commits' checks, newest
+    first; none for a branch that is gone. An answer with no ``data`` is a failed read,
+    not a base with no results. Twin of ``CIRead.baseCommits``."""
+    data = env.get("data")
+    if not isinstance(data, dict):
+        raise ValueError("base-checks answered no data")
+    ref = (data.get("repository") or {}).get("ref") or {}
+    history = ((ref.get("target") or {}).get("history") or {}).get("nodes") or []
+    return [ci_checks((c or {}).get("statusCheckRollup")) for c in history]
+
+
+def ci_base_ref(branch: str) -> str:
+    """``base-checks``' ``$ref`` for a base branch. Twin of ``CIRead.baseRef``."""
+    return f"refs/heads/{branch}"
+
+
+def bases_needed(snaps: list[PRSnapshot]) -> list[str]:
+    """The base branches whose checks ``snaps`` need judging against: those of PRs
+    failing a check, sorted. Twin of ``CIRead.basesNeeded``."""
+    return sorted({s.base_ref for s in snaps if s.ci_failing and s.base_ref})
 
 
 # MARK: - Retry reconciler (mirrors ReviewReconcile.swift)

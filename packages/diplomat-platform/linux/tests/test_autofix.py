@@ -2359,41 +2359,72 @@ def test_a_failing_check_owes_a_fix_unless_its_base_fails_it_at_its_newest_verdi
         [_run("e2e", "FAILURE"), _run("docs", "FAILURE"),
          autofix.ci_status("ci/ext", "FAILURE", None)],
     ]
-    assert autofix.ci_regressions(head, base) == ["CI / build", "CI / docs", "CI / pr-only"]
-    assert autofix.ci_regressions([_run("build", "FAILURE", workflow="Release")],
-                                  [[_run("build", "FAILURE", workflow="CI")]]) == [
+    failing = autofix.ci_failing(head)
+    assert failing == ["CI / build", "CI / docs", "CI / e2e", "CI / lint", "CI / pr-only",
+                       "ci/ext"]
+    assert autofix.ci_regressions(failing, base) == ["CI / build", "CI / docs", "CI / pr-only"]
+    assert autofix.ci_regressions(["z", "a"], []) == ["z", "a"], "kept in the order given"
+    assert autofix.ci_regressions(
+        autofix.ci_failing([_run("build", "FAILURE", workflow="Release")]),
+        [[_run("build", "FAILURE", workflow="CI")]]) == [
         "Release / build"], "the base failing another workflow's job of that name"
-    assert autofix.ci_regressions([_run("build", "SUCCESS")], []) == []
-    assert autofix.ci_regressions([_run("build", None, status="QUEUED")], []) == []
+    assert autofix.ci_failing([_run("build", "SUCCESS"), _run("lint", None, status="QUEUED")]) \
+        == []
 
 
-def test_a_monitor_prs_node_reads_to_the_same_verdict():
-    node = {
-        "tip": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {
-            "nodes": [
-                {"name": "build", "status": "COMPLETED", "conclusion": "FAILURE",
-                 "startedAt": "2026-01-01T00:00:00Z",
-                 "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}},
-                {"name": "lint", "status": "COMPLETED", "conclusion": "FAILURE",
-                 "startedAt": "2026-01-01T00:00:00Z", "checkSuite": None},
-                {"context": "ci/ext", "state": "FAILURE", "createdAt": "2026-01-01T00:00:00Z"},
-                None, {}]}}}}]},
-        "baseRef": {"target": {"history": {"nodes": [
-            {"statusCheckRollup": None},
-            {"statusCheckRollup": {"contexts": {"nodes": [
-                {"context": "ci/ext", "state": "FAILURE"}]}}}]}}},
-    }
-    assert autofix.ci_read(node) == ("FAILURE", ("CI / build", "lint"))
-    assert autofix.ci_read({"tip": {"nodes": []}, "baseRef": None}) == ("", ())
-    two = {"tip": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}},
-                             node["tip"]["nodes"][0]]}}
-    assert autofix.ci_read(two)[0] == "FAILURE", "the head is the last commit"
+TIP_CHECKS = [
+    {"name": "build", "status": "COMPLETED", "conclusion": "FAILURE",
+     "startedAt": "2026-01-01T00:00:00Z",
+     "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}},
+    {"name": "lint", "status": "COMPLETED", "conclusion": "FAILURE",
+     "startedAt": "2026-01-01T00:00:00Z", "checkSuite": None},
+    {"context": "ci/ext", "state": "FAILURE", "createdAt": "2026-01-01T00:00:00Z"},
+    None, {}]
+
+
+def test_a_monitor_prs_node_reads_its_last_commits_failing_checks():
+    rollup = {"state": "FAILURE", "contexts": {"nodes": TIP_CHECKS}}
+    node = {"tip": {"nodes": [
+        {"commit": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}},
+        {"commit": {"statusCheckRollup": rollup}}]}}
+    assert [c.key for c in autofix.ci_checks(rollup)] == ["CI / build", "lint", "ci/ext"]
+    assert autofix.ci_read(node) == ("FAILURE", ("CI / build", "ci/ext", "lint"))
+    assert autofix.ci_read({"tip": {"nodes": []}}) == ("", ())
+
+
+def test_a_base_branchs_answer_reads_newest_first_and_a_gone_branch_has_none():
+    env = {"data": {"repository": {"ref": {"target": {"history": {"nodes": [
+        {"statusCheckRollup": None},
+        {"statusCheckRollup": {"contexts": {"nodes": [
+            {"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}}}
+    base = autofix.ci_base_commits(env)
+    assert [[(c.key, c.outcome) for c in commit] for commit in base] == [[], [("ci/ext", F)]]
+    failing = autofix.ci_failing(autofix.ci_checks({"contexts": {"nodes": TIP_CHECKS}}))
+    assert autofix.ci_regressions(failing, base) == ["CI / build", "lint"]
+    assert autofix.ci_base_commits({"data": {"repository": {"ref": None}}}) == []
+    with pytest.raises(ValueError):
+        autofix.ci_base_commits({"data": None})
+    assert autofix.ci_base_ref("release/1.0") == "refs/heads/release/1.0"
+
+
+def test_a_snapshot_owes_a_fix_only_once_judged_against_its_base():
+    unjudged = dataclasses.replace(_snap(4), head_sha="h", base_ref="main", ci_state="FAILURE",
+                                   ci_failing=("CI / build", "ci/ext"))
+    base = [[_run("build", "SUCCESS"), autofix.ci_status("ci/ext", "FAILURE", None)]]
+    assert unjudged.ci_regressions == ()
+    assert unjudged.judging_ci(base) == dataclasses.replace(unjudged,
+                                                           ci_regressions=("CI / build",))
+    passing = dataclasses.replace(_snap(5), base_ref="dev", ci_state="SUCCESS")
+    no_base = dataclasses.replace(_snap(6), ci_failing=("x",))
+    other = dataclasses.replace(_snap(7), base_ref="release", ci_failing=("x",))
+    assert autofix.bases_needed([unjudged, passing, no_base, other, unjudged]) == [
+        "main", "release"]
 
 
 def _failing(number=1, checks=("CI / build",), head="h1", state="FAILURE"):
     """One PR of mine whose head fails ``checks`` where its base passes them."""
-    return dataclasses.replace(_snap(number), head_sha=head, ci_state=state,
-                               ci_regressions=tuple(checks))
+    return dataclasses.replace(_snap(number), head_sha=head, base_ref="main", ci_state=state,
+                               ci_failing=tuple(checks), ci_regressions=tuple(checks))
 
 
 def test_only_a_pr_whose_head_regressed_owes_a_ci_fix_and_it_waits_with_the_conflict_fixes():
