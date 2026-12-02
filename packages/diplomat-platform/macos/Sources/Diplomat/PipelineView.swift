@@ -30,10 +30,11 @@ struct PipelineView: View {
 
     var body: some View {
         let picked = store.selectedRoot
+        let off = store.pipelineEnabled && !store.pipelineOn(picked)
         let rooted = store.pipelineShown
         let result = store.pipelineMineOnly ? rooted.map(PipelineView.mineOnly) : rooted
         return ScrollViewReader { proxy in VStack(alignment: .leading, spacing: 8) {
-            header(result)
+            header(off ? nil : result)
             statusLine(result)
             if store.pipelineEnabled, let error = store.pipelineError {
                 banner(error, tint: .red)
@@ -42,7 +43,7 @@ struct PipelineView: View {
                 banner(notice, tint: .orange)
             }
             // On `rooted`: with none of the cards the operator's, Only mine stays to switch off.
-            if let rooted, let result, !rooted.items.isEmpty {
+            if !off, let rooted, let result, !rooted.items.isEmpty {
                 HStack(spacing: 5) {
                     mineChip
                     Divider().frame(height: 14).padding(.horizontal, 2)
@@ -77,7 +78,8 @@ struct PipelineView: View {
             } else {
                 Text(PipelineView.emptyText(enabled: store.pipelineEnabled, synced: result != nil,
                                             repo: PRRef.rootLabel(picked, roots: store.roots),
-                                            unread: result?.unread.contains { $0.lowercased() == picked.key } == true))
+                                            unread: result?.unread.contains { $0.lowercased() == picked.key } == true,
+                                            off: off))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .cardChrome(padding: 6)
@@ -113,9 +115,10 @@ struct PipelineView: View {
     static let scrollMargin: CGFloat = 20
 
     /// `repo`: the picked root's label; `unread`: the last sync read it in part; `notMine`: it
-    /// has cards, but Only mine hides them all. Twin of `pipelineview.empty_text`.
+    /// has cards, but Only mine hides them all; `off`: the pipeline is switched off for it.
+    /// Twin of `pipelineview.empty_text`.
     static func emptyText(enabled: Bool, synced: Bool, repo: String, unread: Bool = false,
-                          notMine: Bool = false) -> String {
+                          notMine: Bool = false, off: Bool = false) -> String {
         if notMine {
             return "Nothing in \(repo) is yours: no issue or PR you opened or are assigned. "
                 + "Turn Only mine off to see everyone's."
@@ -123,6 +126,9 @@ struct PipelineView: View {
         if !enabled {
             return "The pipeline is off. Switched on in Settings, it rates every open issue and your own PRs, "
                 + "sends the ones within their repo's limit down the fast track and shows them here."
+        }
+        if off {
+            return "The pipeline is off for \(repo). Switch it on in Settings → Pipeline → Repos."
         }
         guard synced else {
             return "Nothing read yet: the first sync lists every open issue and PR of the repo roots "
@@ -210,8 +216,8 @@ struct PipelineView: View {
     static func statusText(_ result: PipelineTickResult?, store: Store) -> String {
         let last = result.map { "last sync \(PipelineTint.syncTime($0.at))" } ?? "not synced yet"
         guard store.pipelineEnabled else { return "Off: switch the pipeline on in Settings · \(last)" }
-        let roots = store.roots.count
-        let teams = Store.pipelineTeams(store.pipelineLinearTeamsRaw).map(\.key)
+        let roots = store.roots.filter(store.pipelineOn).count
+        let teams = store.pipelineTeamsRead.map(\.key)
         var read = "Open issues and PRs of \(roots) repo root\(roots == 1 ? "" : "s")"
         if !teams.isEmpty { read += " and Linear \(teams.joined(separator: ", "))" }
         let off = [(store.pipelineRate, "rating"), (store.pipelineFix, "fixes"),

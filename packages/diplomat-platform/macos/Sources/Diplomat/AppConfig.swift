@@ -38,7 +38,7 @@ enum AppConfig {
     /// Whether automatic work is held back when there is too little left to afford it.
     /// Same four keys on the Linux side.
     static let autoBudgetGateKey = "autoBudgetGate"
-    /// How sure the gate must be that a task fits, as a percentage.
+    /// The confidence level of the bound a task must fit under, as a percentage.
     static let autoBudgetConfidenceKey = "autoBudgetConfidence"
     /// Share of the 7-day window to keep in hand while the ledger cannot price a task.
     static let autoBudgetFloorPctKey = "autoBudgetFloorPct"
@@ -408,8 +408,8 @@ enum AppConfig {
     /// Whether a job here may reach its adb server; the daemon reads this key per job.
     static var networkDevices: Bool { bool(NetworkSettings.devicesKey, fallback: false) }
 
-    /// How sure the gate must be that a task fits before it starts one, as a
-    /// percentage, snapped to a level with a quantile behind it.
+    /// The confidence level of the bound a task must fit under before the gate starts
+    /// one, as a percentage, snapped to a level with a quantile behind it.
     static var autoBudgetConfidence: Int {
         AgentDispatchGate.clampBudgetConfidence(
             int(autoBudgetConfidenceKey,

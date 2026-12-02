@@ -304,6 +304,8 @@ public enum CoreAssets {
             public let color: String
             /// The most kept ratings a sync mirrors as labels, past the ones it rates.
             public let mirrorPerSync: Int
+            /// The most PRs a sync reads again to put the fast-track label on.
+            public let fastTrackPerSync: Int
         }
         /// Each level's definition.
         public struct Levels: Decodable {
@@ -375,6 +377,8 @@ public enum CoreAssets {
         public let fracture: Fracture
         public let blocks: [String: String]
         public let cleanMarker: String
+        /// How long a repo's update queue waits on the PR it last merged the base into.
+        public let updateWaitSecs: Double
         /// The `--json-schema` arguments, filled by `loadPipeline`: free-form JSON, not decoded.
         public internal(set) var raterSchema: String = ""
         public internal(set) var fractureSchema: String = ""
@@ -382,7 +386,7 @@ public enum CoreAssets {
         private enum CodingKeys: String, CodingKey {
             case syncSecs, minSyncSecs, maxItems, maxEvents, maxLogBytes, httpTimeoutSecs,
                  linearAPI, linearMCP, linearMaxIssues, githubMaxItems, githubPage, labels, triageLabels, stopLabels, levels, floor,
-                 rater, fracture, blocks, cleanMarker
+                 rater, fracture, blocks, cleanMarker, updateWaitSecs
         }
 
         /// The labels that put a merged or closed item on the graph.
@@ -492,7 +496,8 @@ public enum CoreAssets {
         let url = try assetsDir().appendingPathComponent("pipeline.json")
         let root = (try? JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? [String: Any]
         func schema(_ section: String) throws -> String {
-            guard let schema = (root?[section] as? [String: Any])?["schema"],
+            guard let schema = (root?[section] as? [String: Any])?["schema"] as? [String: Any],
+                  JSONSerialization.isValidJSONObject(schema),
                   let data = try? JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys])
             else { throw failed("pipeline.json has no \(section).schema object") }
             return String(decoding: data, as: UTF8.self)
@@ -507,7 +512,8 @@ public enum CoreAssets {
         let url = try assetsDir().appendingPathComponent("comms.json")
         guard let root = (try? JSONSerialization.jsonObject(with: Data(contentsOf: url)))
                   as? [String: Any],
-              let schema = (root["classifier"] as? [String: Any])?["schema"],
+              let schema = (root["classifier"] as? [String: Any])?["schema"] as? [String: Any],
+              JSONSerialization.isValidJSONObject(schema),
               let data = try? JSONSerialization.data(withJSONObject: schema,
                                                      options: [.sortedKeys])
         else { throw failed("comms.json has no classifier.schema object") }
