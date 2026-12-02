@@ -288,9 +288,7 @@ def test_a_range_without_5_hour_readings_keys_only_the_week(store):
         telemetry.append({"at": now - ago, "ev": "sample", "weekLeft": week,
                           "repoTokens": 1000.0, "otherTokens": 1000.0})
     telemetry._reset_cache()
-    labels = _labels(_view(store))
-    assert "◼ 7-day 91.0%" in labels
-    assert not any(t.startswith("◼ 5-hour") for t in labels), labels
+    assert _quota_key(_view(store)) == [("◼ 7-day 91.0%", _TINT["quotaWeek"])]
 
 
 def _quota_key(view) -> list[tuple[str, str]]:
@@ -327,6 +325,7 @@ def test_the_rate_limit_key_names_the_task_markers_in_their_colours(store):
                       "weekLeft": 0.99, "repoTokens": 1000.0, "otherTokens": 1000.0})
     telemetry.append({"at": now - 300, "ev": "sample", "weekLeft": 0.91,
                       "repoTokens": 2000.0, "otherTokens": 2000.0})
+    _task("review:h/o/r#2@b2", now - 2 * day, None)
     _task("review:h/o/r#1@a1", now - 8 * day, now - 5 * day)
     telemetry._reset_cache()
     view = _view(store)
