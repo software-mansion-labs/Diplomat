@@ -1493,9 +1493,9 @@ class SettingsView(QWidget):
             "no person approves the PR first",
             "A cleared PR is merged only while Fast-track my PRs is on and none of the holds "
             "in docs/pipeline.md applies to it, checked again right before the merge. One "
-            "behind its base has the base merged into it first. Admin rights skip branch "
-            "protection's approval requirement, so leave this off where a second pair of eyes "
-            "is required.")
+            "behind its base has the base merged into it first, one PR per repo at a time. "
+            "Admin rights skip branch protection's approval requirement, so leave this off "
+            "where a second pair of eyes is required.")
         self._sw_pipeline_fracture = self._pipeline_switch(
             inner, "Split big issues", st.pipeline_fracture, "pipeline_fracture",
             "Each sync splits one issue more complex than its repo's limit into "
