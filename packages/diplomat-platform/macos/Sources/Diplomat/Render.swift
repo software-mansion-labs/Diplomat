@@ -585,6 +585,7 @@ enum Render {
         store.pipelineFastTrack = true
         store.pipelineMerge = false
         store.pipelineFracture = true
+        store.pipelineRoots = nil
         store.pipelineLinearTeamsRaw = "ENG=software-mansion/argent"
         store.pipelineForce = PipelineSettings.Force()
         store.pipelineMineOnly = true
@@ -1080,6 +1081,7 @@ enum Render {
         store.pipelineLinearTeamsRaw = "ENG=software-mansion/argent"
         store.pipelineLimits = store.roots.first
             .map { [$0.key: PipelineRating(risk: .medium, complexity: .medium)] } ?? [:]
+        store.pipelineRoots = nil
         store.settingsExplain = explain
     }
 
