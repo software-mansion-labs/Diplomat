@@ -633,8 +633,7 @@ def _shell_probe() -> tuple[str | None, str | None]:
     finally:
         proc.stdout.close()
         if text is None or proc.poll() is None:
-            # Unanswered or still running, it goes with its whole session: what an rc
-            # started outlives its shell.
+            # The whole session: what an rc started outlives its shell.
             promptcore.stop(proc)
         proc.wait()
     lines = _ESCAPE_SEQUENCE.sub("", text).splitlines()
