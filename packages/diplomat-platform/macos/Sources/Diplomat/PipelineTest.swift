@@ -2151,14 +2151,19 @@ enum PipelineTest {
         store.commitQueue()
         await store.drainQueuedTasks(snaps: [], closed: [])
         check("…one line for the episode, whatever the money budget says", feed("no-budget").count == budgetLines + 1)
-        // A task leaves the queue when the drain tries it.
+        // What the drain tries crosses the starting band.
+        var tried: [String] = []
+        let watch = store.$startingTasks.sink { tried += $0.map(\.id) }
         store.offerRequestedWork()
         store.commitQueue()
-        store.queuedTasks.insert(queuedReview(90023, by: "alice"), at: 0)
+        let money = queuedReview(90023, by: "alice")
+        store.queuedTasks.insert(money, at: 0)
         AutoBudget.pinForSelfTest(spent, claude: false)
         await store.drainQueuedTasks(snaps: [], closed: [])
+        store.queuedTasks.removeAll { $0.id == money.id }
         check("…and a spent balance one of its own, holding no rating dragged behind its work",
-              feed("no-budget").count == budgetLines + 2 && !ids().contains(rateKey))
+              feed("no-budget").count == budgetLines + 2 && tried.contains(rateKey))
+        tried = []
         _ = AppConfig.set(AppConfig.agentRunnerKey, AgentRunner.claude.rawValue)
         store.offerRequestedWork()
         store.commitQueue()
@@ -2167,12 +2172,14 @@ enum PipelineTest {
         store.networkEnabled = true
         store.networkAnswered = false
         await store.drainQueuedTasks(snaps: [], closed: [])
+        watch.cancel()
+        store.queuedTasks.removeAll { $0.id == offered.id }
         store.networkEnabled = false
         store.networkAnswered = answerWas
         AutoBudget.resetCache()
         _ = AppConfig.set(AppConfig.agentRunnerKey, runner)
         check("…nor, Claude Code selected and the network on, an offer behind a rating",
-              !ids().contains(rateKey) && !ids().contains(offered.id))
+              tried.contains(rateKey) && tried.contains(offered.id))
         store.offerRequestedWork()
         store.commitQueue()
         check("…each leaving it queued", ids() == [rateKey])

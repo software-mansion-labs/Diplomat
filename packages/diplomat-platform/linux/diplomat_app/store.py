@@ -1862,20 +1862,15 @@ class Store(QObject):
                 # answered by hand hours ago. A fetch that failed just now is the
                 # same blindness one cycle earlier, so it holds the drain too —
                 # either of them, since a missing answer is not a pass.
-                deferred: list[autofix.QueuedTask] = []
                 if (self.autofix_poll_error is None and snaps is not None
                         and closed is not None):
-                    deferred = self._drain_queued_tasks(snaps, closed, read)
+                    self._drain_queued_tasks(snaps, closed, read)
                 # Start this cycle's staging empty — the one place it is reset, so a
                 # cycle that failed part-way and never committed does not carry its
                 # offers into this one. They are re-offered by the cycle that
                 # succeeds, since the refusal that staged them wrote no attempt
                 # record.
                 self._staged_queue = []
-                # That discards the drain's refusals too, so they go back on the list as
-                # untried rows: the commit keeps one only as it would any other, and a
-                # cycle that fails before it leaves them standing.
-                self._requeue(deferred)
                 # Both PR monitors run whatever their toggles say; a switched-off one
                 # queues what it finds instead of dispatching it (see is_paused).
                 if snaps is not None:
@@ -3424,8 +3419,7 @@ class Store(QObject):
                 "for it again; Start fix on the Pipeline screen does.")
 
     def _drain_queued_tasks(self, snaps: list, closed: set[int],
-                            read: list[LocalRepo] | None = None
-                            ) -> list[autofix.QueuedTask]:
+                            read: list[LocalRepo] | None = None) -> None:
         """Run the queue down into whatever room this device has, in the operator's
         order. This is what makes the drag order mean anything: it runs at the TOP of
         a poll, before the monitors offer their own finds, so a slot that freed since
@@ -3456,9 +3450,7 @@ class Store(QObject):
         root) is neither priced nor started: nothing this cycle speaks for it, and a root
         just taken out of Settings is no longer the operator's to work. Nor is a review
         request in a root whose last read of review requests failed. This cycle's commit
-        keeps or drops its row (:meth:`commit_queue`).
-
-        Returns the tasks it tried that the gate deferred, each off the list."""
+        keeps or drops its row (:meth:`commit_queue`)."""
         roots = review.repo_roots() if read is None else read
         polled = {r.key for r in roots}
         lab = {r.key for r in roots if r.is_gitlab}
@@ -3505,7 +3497,6 @@ class Store(QObject):
         # (:func:`autobudget.in_claude`) a task run here was refused as unaffordable.
         stopped: set[bool] = set()
         broke: set[bool] = set()
-        deferred: list[autofix.QueuedTask] = []
         for entry in self.drainable_tasks:
             # A rating is never offered.
             here = (not diplomacynetwork.enabled()
@@ -3530,22 +3521,17 @@ class Store(QObject):
             self._capacity_logged = False
             verdict = self._run_queued_task(entry, forced=False)
             if verdict == "failed":
-                return deferred
-            if verdict in (autofix.VERDICT_UNAFFORDABLE, autofix.VERDICT_LOW_DISK,
-                           bans.VERDICT_UNREADABLE, diplomacynetwork.VERDICT_REFUSED):
-                deferred.append(entry)
+                return
             # Every remaining entry run in the same place would be priced against the
             # same windows (one in the same currency), or the same disk, or offered to
-            # the same silent or stopping daemon, and get the same answer, and this one
-            # goes back on the list for the commit at the end of the cycle. Draining on
-            # would cost a round of refusals to no end. A refusal for the job's own
-            # reason moves on to the next.
+            # the same silent or stopping daemon, and get the same answer, and this one is
+            # back in its place on the list. Draining on would cost a round of refusals to
+            # no end. A refusal for the job's own reason moves on to the next.
             if verdict == autofix.VERDICT_UNAFFORDABLE:
                 broke.add(claude)
             elif verdict == autofix.VERDICT_LOW_DISK or (
                     verdict == diplomacynetwork.VERDICT_REFUSED and not verdict.own):
                 stopped.add(here)
-        return deferred
 
     def _drop_queued_task(self, task_id: str) -> None:
         """Take one task off the queue without starting it — the work it stands for
@@ -3558,13 +3544,11 @@ class Store(QObject):
             self.queued_tasks = remaining
             self.tasks_changed.emit()
 
-    def _requeue(self, entries: list[autofix.QueuedTask]) -> None:
-        """Put tasks back where the operator's arrangement places them, or with none,
-        ahead of the rows they were tried before. The arrangement is only read:
-        rewriting it here would prune the keys of rows starting or just dropped."""
-        if not entries:
-            return
-        tasks = entries + self.queued_tasks
+    def _requeue(self, entry: autofix.QueuedTask) -> None:
+        """Put a task back where the operator's arrangement places it. The arrangement is
+        only read: rewriting it here would prune the keys of rows starting or just
+        dropped."""
+        tasks = [entry] + self.queued_tasks
         by_id = {e.id: e for e in tasks}
         self.queued_tasks = [by_id[k] for k in autofix.queue_order(
             [e.id for e in tasks], self.queued_task_order)]
@@ -3664,7 +3648,8 @@ class Store(QObject):
 
         This is also the one place a task crosses from the queue into the starting
         band, whether the drain reached it or the operator clicked: it is a row on the
-        panel the whole way across, never drawn twice and never missing."""
+        panel the whole way across, never drawn twice and never missing. One the gate
+        defers crosses back, to its place in the queue."""
         self._begin_starting(entry)
         try:
             verdict = self.dispatch_agent(
@@ -3683,6 +3668,9 @@ class Store(QObject):
             self._note_comms_started(entry)
         elif verdict == autofix.VERDICT_BANNED:
             self._note_comms_banned(entry)
+        elif verdict in (autofix.VERDICT_LOW_DISK, autofix.VERDICT_UNAFFORDABLE,
+                         bans.VERDICT_UNREADABLE, diplomacynetwork.VERDICT_REFUSED):
+            self._requeue(entry)
         self._settle_requested(entry, verdict)
         return verdict
 
@@ -3759,8 +3747,8 @@ class Store(QObject):
                          and entry.job.kind != autofix.QUEUE_RATE_ACTION
                          else f"{label} — started ahead of the task cap")
         # The rest are all logged by the step that decided them, but a feed line is
-        # not an answer to a click: the row vanished and nothing opened, so say why in
-        # the panel, as the wizards do for their own refusals.
+        # not an answer to a click: nothing opened, so say why in the panel, as the
+        # wizards do for their own refusals.
         elif verdict == diplomacynetwork.VERDICT_REFUSED:
             self.error = f"{label} was not offered: {verdict.sentence}."
         elif verdict == "failed":

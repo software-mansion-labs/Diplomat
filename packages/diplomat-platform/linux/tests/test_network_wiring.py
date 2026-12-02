@@ -1272,7 +1272,8 @@ def test_the_queue_retries_next_cycle_and_stops_at_a_daemon_that_is_down(
                           autofix.QueuedTask("review-req:o/r#7", job(7), 1)]
     store._drain_queued_tasks([], closed=set())
     assert [e.id for e in store._staged_queue] == ["review-req:o/r#6"], "the one it tried"
-    assert [e.id for e in store.queued_tasks] == ["review-req:o/r#7"], "the rest were not asked"
+    assert [e.id for e in store.queued_tasks] == ["review-req:o/r#6", "review-req:o/r#7"], \
+        "it waits in its place, and the rest were not asked"
 
     # A task offered holds no bay of this machine's, so a full cap keeps none queued.
     d = daemon(takes_offers())
@@ -1626,6 +1627,7 @@ def test_execute_now_with_the_daemon_down_shows_the_sentence(store, on, monkeypa
     assert store.error == (
         "Review · #5 was not offered: the Diplomacy Network daemon is not answering.")
     assert calls == [] and lines("queue-run") == []
+    assert store.queued_tasks == [entry], "it waits in its place"
 
 
 def test_execute_now_offers_the_job_for_this_machine_to_run(store, on, daemon, monkeypatch):

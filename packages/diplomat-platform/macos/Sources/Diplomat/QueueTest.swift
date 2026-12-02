@@ -1904,17 +1904,13 @@ enum QueueTest {
         let invKey = AgentTaskQueue.key(auditAction: InvestigateConfig.kind, item: String(invNumber))
         let invQueued = store.queuedTasks.map(\.id) == [invKey]
         store.queueAutoRun = true
-        setenv(DiskFloor.envOverride, "99999999999999999999", 1)
-        if Store.agentDisk()?.low == true {
-            store.autoTaskLimit = 2
-            await store.drainQueuedTasks(snaps: [], closed: [], read: [rootA, mixed])
-            store.autoTaskLimit = 1
-            check("the drain tries an investigation whatever roots it read",
-                  invQueued && store.queuedTasks.isEmpty)
-        } else {
-            check("the disk floor holds every dispatch for the investigation check", false)
-        }
-        setenv(DiskFloor.envOverride, "0", 1)
+        // Tried past a free bay, it fails at the terminal no self-test may open
+        // (`AgentSpawner.refuseHeadless`), which takes it off the list.
+        store.autoTaskLimit = 2
+        await store.drainQueuedTasks(snaps: [], closed: [], read: [rootA, mixed])
+        store.autoTaskLimit = 1
+        check("the drain tries an investigation whatever roots it read",
+              invQueued && store.queuedTasks.isEmpty)
 
         // 33. An investigation, or an ask stored without its home, would still run in the
         //     primary root: one whose repo left the roots is neither started nor kept, and
@@ -1931,17 +1927,11 @@ enum QueueTest {
                                              config: .investigate(goneInvestigation), repo: "o2/beta"))
         let goneInvKey = AgentTaskQueue.key(auditAction: InvestigateConfig.kind, item: String(goneNumber))
         store.pinRoots([rootA])
-        setenv(DiskFloor.envOverride, "99999999999999999999", 1)
-        if Store.agentDisk()?.low == true {
-            store.autoTaskLimit = 2
-            await store.drainQueuedTasks(snaps: [], closed: [], read: [rootA])
-            store.autoTaskLimit = 1
-            check("the drain starts no investigation asked in a root just taken out",
-                  store.queuedTasks.map(\.id) == [goneInvKey])
-        } else {
-            check("the disk floor holds every dispatch for the gone-investigation check", false)
-        }
-        setenv(DiskFloor.envOverride, "0", 1)
+        store.autoTaskLimit = 2
+        await store.drainQueuedTasks(snaps: [], closed: [], read: [rootA])
+        store.autoTaskLimit = 1
+        check("the drain starts no investigation asked in a root just taken out",
+              store.queuedTasks.map(\.id) == [goneInvKey])
         let homeless = ReviewConfig(depth: "deep", target: .mine, me: "alice",
                                     includeDrafts: true, includeReady: false)
         store.requestedWork.append(Store.RequestedWork(
