@@ -1240,6 +1240,8 @@ def test_a_shell_given_up_on_takes_what_its_rc_started_with_it(tmp_path, monkeyp
                                                               profile, hang):
     """A miss is not remembered, so what a hung rc left running would be left again by
     every resolve after it. The rc ignores SIGTERM, so only a kill ends it."""
+    if hang.startswith("set -m") and rc == ".zshrc":
+        pytest.skip("zsh refuses job control without a terminal")
     rc_only_install(tmp_path, monkeypatch, shell, rc,
                     "trap '' TERM; " + hang.replace("JOBS", shlex.quote(str(rc_jobs))))
     login = ".zprofile" if rc == ".zshrc" else ".bash_profile"
