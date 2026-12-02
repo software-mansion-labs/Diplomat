@@ -66,6 +66,7 @@ enum PipelineTest {
         store.pipelineFracture = false
         store.pipelineLimits = [:]
         store.pipelineDepths = [:]
+        store.pipelineRoots = nil
         store.pipelineLinearTeamsRaw = "ENG=o/r"
         store.pipelineForce = PipelineSettings.Force()
 
@@ -160,6 +161,46 @@ enum PipelineTest {
         store.pipelineDepths = ["o/r": "quick"]
         check("a depth moved cuts no sync short", store.pipelineEpoch == depthEpoch)
         store.pipelineDepths = [:]
+        check("Repos: missing or empty, every root on; else a JSON array of keys lowercased, non-strings dropped",
+              Store.pipelineRoots(nil) == nil && Store.pipelineRoots("") == nil && Store.pipelineRoots("[]") == []
+                  && Store.pipelineRoots(#"["O/R", "GitLab.com/G/Third", 3, null, {}]"#) == ["o/r", "gitlab.com/g/third"])
+        check("…text that is no JSON array, no root on",
+              Store.pipelineRoots("not json") == [] && Store.pipelineRoots(#"{"o/r": true}"#) == []
+                  && Store.pipelineRoots(#""o/r""#) == [] && Store.pipelineRoots(" ") == [])
+        check("…in the Linux store's shape, which a launch reads",
+              Store.pipelineByRootJSON(["gitlab.com/g/third", "o/r"]) == #"["gitlab.com/g/third","o/r"]"#
+                  && launched(["pipelineRoots": #"["O/R"]"#]).pipelineRoots == ["o/r"]
+                  && launched(["pipelineRoots": ""]).pipelineRoots == nil)
+        let rootsKept = store.roots
+        let (lab, web) = (rootsKept[1], PRRef.LocalRepo(owner: "o", repo: "web", path: scratch.path))
+        let rootsEpoch = store.pipelineEpoch
+        store.setPipelineRoot(lab, on: false)
+        check("the first root switched off leaves every other current root on by its key",
+              store.pipelineRoots == ["o/r"] && store.pipelineOn(rootsKept[0]) && !store.pipelineOn(lab))
+        check("…and cuts a running sync short", store.pipelineEpoch == rootsEpoch + 1)
+        store.pinRoots(rootsKept + [web])
+        check("…so a root added after that is off until switched on", !store.pipelineOn(web))
+        store.setPipelineRoot(web, on: true)
+        check("…a root switched on cuts nothing short",
+              store.pipelineRoots == ["o/r", "o/web"] && store.pipelineEpoch == rootsEpoch + 1)
+        store.pipelineRoots = ["o/r", "o/web", "gitlab.com/g/third", "x/gone"]
+        store.pipelineRoots = ["o/r", "o/web", "gitlab.com/g/third"]
+        store.pipelineRoots = nil
+        check("…nor a key of no current root put in or taken out, nor every root left on by default",
+              store.pipelineEpoch == rootsEpoch + 1)
+        store.pipelineRoots = ["o/r"]
+        check("…but two switched off at once do, once", store.pipelineEpoch == rootsEpoch + 2)
+        store.pipelineRoots = ["o/r", "gitlab.com/g/third"]
+        store.pipelineLinearTeamsRaw = "ENG=o/r, OPS=O/Web, LAB=x/none"
+        let handedRoots = store.pipelineSettings
+        check("a sync is handed the roots on alone, every Linear team, and the roots off",
+              handedRoots.roots.map(\.slug) == ["o/r", "gitlab.com/g/third"]
+                  && handedRoots.linearTeams.map(\.key) == ["ENG", "OPS", "LAB"] && handedRoots.offRoots == ["o/web"])
+        check("…which the status line counts and lists",
+              PipelineView.statusText(nil, store: store).hasPrefix("Open issues and PRs of 2 repo roots and Linear ENG, LAB · "))
+        store.pinRoots(rootsKept)
+        store.pipelineLinearTeamsRaw = "ENG=o/r"
+        store.pipelineRoots = nil
         check("Linear teams: the core's parse, keys in capitals, entries missing a part skipped",
               Store.pipelineTeams("eng=o/r; OPS = o/other\nBAD, =o/x, X=nope, Y=o/, Z=/r, ENG=o/second")
                   == [PipelineSettings.LinearTeam(key: "ENG", repo: "o/r"),
@@ -230,10 +271,24 @@ enum PipelineTest {
         settle(settingsWindow)
         check("…and draws Mirror ratings to GitLab, the one switch Mirror ratings to GitLab turns, which turns it back",
               flipped.count == 1 && !store.pipelineMirrorGitLab)
+        let everyRootOn = switches().map(\.state)
+        store.pipelineRoots = ["o/r"]
+        settle(settingsWindow)
+        let rootOff = zip(everyRootOn, switches()).filter { $0.0 != $0.1.state }.map(\.1)
+        check("Repos: the switch of the root switched off, drawn off and alone",
+              rootOff.count == 1 && rootOff.first?.state == .off)
+        rootOff.first?.state = .on
+        rootOff.first.map { _ = $0.sendAction($0.action, to: $0.target) }
+        settle(settingsWindow)
+        check("…switched on, writes that root on", store.pipelineRoots == ["o/r", "gitlab.com/g/third"])
+        store.pipelineRoots = nil
+        settle(settingsWindow)
+        let switchesShown = switches().count
         // A GitHub repo of the GitLab root's slug beside it: each is a row of its own.
         let rootsShown = store.roots
         store.pinRoots(rootsShown + [PRRef.LocalRepo(owner: "g", repo: "third", path: scratch.path)])
         settle(settingsWindow)
+        check("…one switch a root", switches().count == switchesShown + 1)
         // A Complexity slider has three stops, a Risk one two, a Depth one four.
         var written: [String] = []
         for slider in views(in: settingsWindow.contentView) as [NSSlider] where slider.numberOfTickMarks == 3 {
@@ -445,6 +500,29 @@ enum PipelineTest {
                       == "alice"
                   && reviewMe == "latekvo")
         store.usernameOverride = "latekvo"
+
+        print("\npipeline: a root switched off")
+        clearQueue()
+        store.savePipelineAttempts([:])
+        let labIssue7 = "https://gitlab.com/g/third/-/issues/7"
+        let rateLab = PipelineEffect.rate(repo: "gitlab.com/g/third", number: 7, url: labIssue7, stamp: "s7",
+                                          forced: false, author: "bob")
+        let rateLabKey = "rate:gitlab.com/g/third#7"
+        await store.applyPipeline(result([fix, fixLinear, review, rateLab]), now: t0)
+        if let at = store.requestedWork.firstIndex(where: { $0.key == fixKey }) { store.requestedWork[at].byHand = true }
+        let switchedOff = store.pipelineEpoch
+        store.pipelineRoots = ["gitlab.com/g/third"]
+        check("switched off, a root's queued asks are withdrawn at once, a Start fix too; another root's stay",
+              ids() == [rateLabKey] && store.requestedWork.map(\.key) == [rateLabKey]
+                  && store.pipelineEpoch == switchedOff + 1)
+        clearQueue()
+        store.savePipelineAttempts([:])
+        await store.applyPipeline(result([fix, fixLinear, review, rateLab]), now: t0)
+        check("…and a sync's effects there are neither queued nor recorded",
+              ids() == [rateLabKey] && store.loadPipelineAttempts().isEmpty)
+        store.pipelineRoots = nil
+        clearQueue()
+        store.savePipelineAttempts(saved)
 
         print("\npipeline: a run that answered")
         let t1 = t0.addingTimeInterval(2 * 3600)
@@ -868,6 +946,15 @@ enum PipelineTest {
                   && feed("pipeline-recovered").count == recoveries + 1
                   && feed("pipeline-recovered").last == "auto Pipeline syncing again")
         ticks = []
+        store.pipelineRoots = []
+        await store.runPipelineSyncOnce()
+        check("no root on: no sync runs, held with where to switch one on",
+              ticks.isEmpty && store.pipelineError
+                  == "no repo root has the pipeline switched on (Settings → Pipeline → Repos)")
+        store.pipelineRoots = nil
+        await store.runPipelineSyncOnce()
+        check("…one switched on: it syncs", ticks.count == 1 && store.pipelineError == nil)
+        ticks = []
         var waitDuring: TimeInterval?
         Store.pipelineTickOverride = { settings in
             ticks.append(settings)
@@ -1206,12 +1293,19 @@ enum PipelineTest {
         try? FileManager.default.createDirectory(at: PipelineLog.dir, withIntermediateDirectories: true)
         chmod(PipelineLog.dir.path, 0o755)
         store.pipelineMerge = false
-        check("a switch writes every switch as it stands, the mirror scope by name, and the limits, none set",
+        check("a switch writes every switch as it stands, the mirror scope by name, and the limits, none set; "
+                  + "no roots while every root is on",
               switches() == ["enabled": true, "rate": true, "mirrorGitHub": true, "mirrorLinear": false,
                              "mirrorGitLab": true, "mirrorScope": "mine", "fix": true, "fastTrack": true,
                              "merge": false, "fracture": false, "limits": NSDictionary()] as NSDictionary)
         store.pipelineMirrorGitLab = false
         check("…Mirror ratings to GitLab among them", switches()?["mirrorGitLab"] as? Bool == false)
+        store.pipelineRoots = ["x/gone", "o/r"]
+        check("a root switched off writes the roots stored, sorted, which leave it out",
+              switches()?["roots"] as? [String] == ["o/r", "x/gone"]
+                  && PipelineControl.read().map { $0.on("O/R") && !$0.on("gitlab.com/g/third") } == true)
+        store.pipelineRoots = nil
+        check("…and none while pipelineRoots is unset", switches().map { $0["roots"] == nil } == true)
         store.pipelineMirrorGitLab = true
         store.pipelineLimits = ["o/r": PipelineRating(risk: .low, complexity: .medium),
                                 "gitlab.com/g/third": PipelineRating(risk: .medium, complexity: .low)]
@@ -1714,6 +1808,16 @@ enum PipelineTest {
                                              fix: true, fastTrack: false, rate: true) == [reviewKey]
                   && Store.pipelineWithdrawn(fromScreen, by: nil, fix: false, fastTrack: false, rate: true) == [reviewKey]
                   && Store.pipelineWithdrawn(asks, by: nil, fix: true, fastTrack: true, rate: true).isEmpty)
+        let ofBoth = fromScreen + [store.pipelineAsk(rateLab)].compactMap { $0 }
+        check("…and every one in a root switched off, a Start fix too, whatever the result; no other root's",
+              ofBoth.count == 5
+                  && Store.pipelineWithdrawn(ofBoth, by: nil, fix: true, fastTrack: true, rate: true, off: ["o/r"])
+                      .sorted() == [fixKey, linearKey, reviewKey].sorted()
+                  && Store.pipelineWithdrawn(ofBoth, by: result([fix, fixLinear, review, rateLab]), fix: true,
+                                             fastTrack: true, rate: true, off: ["o/r"]).sorted()
+                      == [fixKey, linearKey, reviewKey].sorted()
+                  && Store.pipelineWithdrawn(ofBoth, by: nil, fix: true, fastTrack: true, rate: true,
+                                             off: ["gitlab.com/g/third"]) == [rateLabKey])
         clearQueue()
         store.savePipelineAttempts([:])
         await store.applyPipeline(result([fix]))
@@ -2233,6 +2337,12 @@ enum PipelineTest {
         await store.runPipelineSyncOnce()
         check("…nor with only the Settings username known", ticks.isEmpty
               && store.pipelineError == Store.githubLoginUnknown)
+        store.pipelineRoots = ["gitlab.com/g/third"]
+        await store.runPipelineSyncOnce()
+        check("…but with every GitHub root switched off, it syncs the rest",
+              ticks.map { $0.roots.map(\.slug) } == [["gitlab.com/g/third"]] && store.pipelineError == nil)
+        store.pipelineRoots = nil
+        ticks = []
         let ghRoots = store.roots
         store.pinRoots([PRRef.LocalRepo(owner: "lab/team", repo: "solo", path: scratch.path, host: "gl.example.com")])
         try? FileManager.default.removeItem(at: glabLog)
@@ -2248,6 +2358,16 @@ enum PipelineTest {
         store.me = "latekvo"
         await store.runPipelineSyncOnce()
         check("…and syncs once it is", ticks.count == 1 && store.pipelineError == nil)
+        ticks = []
+        store.pinRoots(ghRoots + [PRRef.LocalRepo(owner: "lab/team", repo: "solo", path: scratch.path,
+                                                  host: "gl.example.com")])
+        store.pipelineRoots = ["o/r", "gitlab.com/g/third"]
+        try? FileManager.default.removeItem(at: glabLog)
+        await store.runPipelineSyncOnce()
+        check("glab is not asked who it acts as on a root switched off",
+              ticks.count == 1 && (try? String(contentsOf: glabLog, encoding: .utf8))?.contains("gl.example.com") != true)
+        store.pipelineRoots = nil
+        store.pinRoots(ghRoots)
         Store.pipelineTickOverride = nil
 
         print("\npipeline: what the screen shows")
@@ -2398,6 +2518,11 @@ enum PipelineTest {
                   + "and the tracked Linear teams here."
                   && PipelineView.emptyText(enabled: false, synced: true, repo: "o/r").hasPrefix(
                       "The pipeline is off. Switched on in Settings, it rates every open issue and your own PRs,"))
+        check("…and, the pipeline switched off for it, where to switch it on, under the master switch",
+              PipelineView.emptyText(enabled: true, synced: true, repo: "o/r", unread: true, off: true)
+                  == "The pipeline is off for o/r. Switch it on in Settings → Pipeline → Repos."
+                  && PipelineView.emptyText(enabled: false, synced: true, repo: "o/r", off: true).hasPrefix(
+                      "The pipeline is off. Switched on in Settings,"))
         check("…and, its cards none of them the operator's, how to see them",
               PipelineView.emptyText(enabled: false, synced: true, repo: "gitlab.com/o/r", unread: true, notMine: true)
                   == "Nothing in gitlab.com/o/r is yours: no issue or PR you opened or are assigned. "
