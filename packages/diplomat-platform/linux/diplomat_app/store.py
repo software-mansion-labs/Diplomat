@@ -3058,8 +3058,8 @@ class Store(QObject):
     # fifty jobs in one session: one context, one terminal, one machine, and no way to
     # see where it has got to or to stop it halfway. Split, each item is a row of the
     # Agent-tasks list, gets a bay of the task cap to itself, and runs when the cap has
-    # room — behind the monitors' finds, ahead of the conflict fixes
-    # (:func:`autofix.queue_band`).
+    # room — behind the monitors' finds, a review ahead of the conflict fixes and an
+    # issue fix behind them (:func:`autofix.queue_band`).
 
     def request_review_sweep(self, cfg: review.ReviewConfig) -> tuple[int, int]:
         """Queue one review per PR ``cfg`` sweeps. Returns ``(queued, already)``.

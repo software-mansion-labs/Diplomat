@@ -75,24 +75,26 @@ slot**, then the **queue** that has no bay yet.
   whichever PR GitHub happened to list first.
 - **Requested work** - the reviews and issue fixes asked for, such as one row per PR
   of a Review-PRs sweep or per issue of a Fix-issues sweep - runs after every auto-fix
-  and auto-review and before the conflict fixes, reviews ahead of issue fixes, because
-  what the monitors find is a debt other people can see and a sweep is work you
-  started when you had the time for it. Each also carries **cancel**: nothing GitHub
-  does takes one off the list while its PR is open, and nothing does at all for a fix.
+  and auto-review, reviews ahead of the conflict fixes and issue fixes after them,
+  because what the monitors find is a debt other people can see and a sweep is work
+  you started when you had the time for it. Each also carries **cancel**: nothing
+  GitHub does takes one off the list while its PR is open, and nothing does at all for
+  a fix.
 - **Ratings** - the [Pipeline's](../../../docs/pipeline.md#ratings), one row per
-  item - wait in a band of their own between the requested reviews and the requested
-  issue fixes: a rating takes minutes and decides whether a fix is owed at all. One
-  runs headless, its row reading *running* until it returns. **cancel** keeps the
-  Pipeline from asking again until **Rate now**.
+  item - wait in a band of their own between the requested reviews and the conflict
+  fixes: a rating takes minutes and decides whether a fix is owed at all. One runs
+  headless, its row reading *running* until it returns. **cancel** keeps the Pipeline
+  from asking again until **Rate now**.
+- **Resolve-conflicts** rows run after the ratings and ahead of the requested issue
+  fixes, whatever order the monitors found them in, and no drag lifts one out of its
+  band (that drag is refused rather than sprung back on the next poll). An agent working
+  the same branch lands its own merge on the way, so a conflict fix waits for the work
+  most likely to make it unnecessary; it goes ahead of the issue fixes because it holds
+  up a PR already written.
 - **Investigations** - [Comms'](../../../docs/comms.md), one row per Slack message -
-  wait in a band of their own after the requested issue fixes and before the conflict
-  fixes: a person is waiting on the answer. Each carries **cancel**.
-- **Resolve-conflicts** rows run last of all, whatever order
-  the monitors found them in, and no drag lifts one out of its band (that drag is
-  refused rather than sprung back on the next poll). An agent working the same branch
-  lands its own merge on the way, so a conflict fix is the work most often made
-  unnecessary by the work ahead of it — and the poll re-offers it for as long as
-  GitHub still calls the PR conflicting, so waiting costs it nothing.
+  wait in a band of their own after the requested issue fixes, last of all: each is a
+  triage's reading of a Slack message, not an ask of a known PR or issue. Each carries
+  **cancel**.
 
 Seven things hold work. The cap holds what there is no slot for, and releases it as
 slots free. The [free-disk floor](../../../docs/automation.md#the-free-disk-floor)
@@ -131,9 +133,10 @@ issue instead of handing them all to a single agent. Nothing on GitHub records t
 (`QSettings`, beside the arrangement) and re-offered every poll until each is
 dispatched, they carry your own label rather than `Auto · `, and each row has a
 **cancel** beside *execute now* — short of a ban on the PR's author, nothing else
-will ever retire one. They wait in bands between the monitors' finds and the conflict
-fixes - requested reviews, then ratings, then requested issue fixes, then
-investigations - so a fifty-draft sweep never holds up a review GitHub is already owed.
+will ever retire one. They wait in bands behind the monitors' finds - requested
+reviews and ratings ahead of the conflict fixes, requested issue fixes and
+investigations after them - so a fifty-draft sweep never holds up a review GitHub is
+already owed.
 
 The rules the list obeys — the queue key, the arrangement, one drag, the free-slot
 count — are `AgentTaskQueue` in
@@ -263,7 +266,7 @@ four knobs and the run deadline beside the cap, which live in the shared `~/.dip
   slots. In `~/.diplomat/config.json`, like the repo roots.
 - **Hold work when the limit runs low** - the
   [spending budget](../../../docs/automation.md#the-spending-budget) (default **on**),
-  with the confidence it must reach that a task fits (default **95%**) and what to
+  with the confidence level of the bound a task must fit under (default **95%**) and what to
   keep in hand while the ledger cannot price one yet - a share of a window (default
   **20%**) under Claude Code, or dollars on the account (default **$1.00**) under a
   runner billed in money, once a task has been charged here in the last 14 days. Priced from the same per-task figure the Telemetry screen

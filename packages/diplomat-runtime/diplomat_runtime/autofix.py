@@ -559,10 +559,12 @@ def clamp_auto_task_limit(value: int) -> int:
 # is right-skewed (most small, a few enormous), so a gate set at the mean would wave
 # through the expensive tail every time.
 #
-# Hence a one-sided upper PREDICTION bound: the cost that one more task will come
-# in under, with the configured confidence. That is what `autoBudgetConfidence`
-# buys — at 95%, roughly one auto-task in twenty may still overrun what it was
-# gated on.
+# Hence a one-sided upper PREDICTION bound, at the normal quantile for
+# `autoBudgetConfidence`. Costs are not normal, and that quantile takes a short
+# ledger's spread as exact, so the confidence sets how strict the gate is rather
+# than how many tasks overrun it: on real ledgers, when the bound is priced from
+# twenty tasks or more, more than 1% of tasks overrun the 99% bound they are
+# gated on, and fewer than 20% overrun the 80% one.
 #
 # Swift twin: AgentDispatchGate in DiplomatCore/Autofix.swift.
 
@@ -642,7 +644,7 @@ def clamp_budget_reserve_usd(value: float) -> float:
 
 def task_cost_bound(mean: float, sd: float, count: int, *,
                     z: float, min_sample: int) -> float | None:
-    """What one more auto-task will cost at most, in whatever unit ``mean``/``sd``
+    """The prediction bound for one more auto-task, in whatever unit ``mean``/``sd``
     are measured in — the upper end of a one-sided prediction interval,
     ``mean + z·sd·√(1 + 1/n)``.
 
@@ -836,23 +838,23 @@ QUEUE_REQUESTED_ACTIONS = frozenset(
     {QUEUE_REVIEW_ACTION, QUEUE_ISSUES_ACTION, QUEUE_INVESTIGATE_ACTION, QUEUE_RATE_ACTION})
 
 # The bands whose work waits behind the rest, nearest-first — a requested review, then
-# a rating, then a requested issue fix, then an investigation, then a conflict fix, which
+# a rating, then a conflict fix, then a requested issue fix, then an investigation, which
 # waits behind everything. Matched off the queue key rather than the job, because the
 # operator's saved arrangement is a list of keys and has to be banded the same way after
 # a restart, with no job to consult (`queue_order`).
 QUEUE_LAST_BANDS = (
     frozenset({QUEUE_REVIEW_ACTION}),
     frozenset({QUEUE_RATE_ACTION}),
+    frozenset({"conflicts"}),
     frozenset({QUEUE_ISSUES_ACTION}),
     frozenset({QUEUE_INVESTIGATE_ACTION}),
-    frozenset({"conflicts"}),
 )
 
 
 def queue_band(key: str) -> int:
     """Which band of the queue a task waits in: 0 for the monitors' own finds, 1 for a
-    requested review, 2 for a Pipeline rating, 3 for a requested issue fix, 4 for an
-    investigation somebody asked for in Slack, 5 for a conflict fix. Bands
+    requested review, 2 for a Pipeline rating, 3 for a conflict fix, 4 for a requested
+    issue fix, 5 for an investigation somebody asked for in Slack. Bands
     outrank the operator's arrangement; within one, the arrangement decides.
 
     A monitor's find is first because it is answering something GitHub is already owed
@@ -866,17 +868,16 @@ def queue_band(key: str) -> int:
     backlog too, but runs in minutes and decides whether a fix is owed at all, so it goes
     ahead of the fixes.
 
-    An investigation comes after both, being a triage's reading of a Slack message, but
-    ahead of a conflict fix: a person is waiting on its answer.
+    A conflict fix comes after the finds, reviews and ratings, as the work most often
+    made unnecessary by the work ahead of it: a review-reply agent works the same branch
+    and lands its own merge on the way, and a review of someone else's PR can leave this
+    one behind a rebase. Run first, it spends a bay of the cap on the branch as it was
+    BEFORE that work landed, often on a conflict gone by the time it opens the diff. It
+    goes ahead of an issue fix and an investigation: it holds up a PR already written,
+    where they start new work.
 
-    Resolving a conflict stays last: it is the one unit of work that another agent's
-    run routinely makes unnecessary — a review-reply agent works the same branch and
-    lands its own merge on the way, and a review of someone else's PR can leave this
-    one behind a rebase. Run first, a conflict fix spends a bay of the cap on the state
-    of the branch as it was BEFORE the work in front of it landed — and often on a
-    conflict that no longer exists by the time it opens the diff. It is also the
-    cheapest to re-derive: the reconciler re-offers it every poll for as long as
-    GitHub still calls the PR conflicting, so a fix deferred is never a fix lost."""
+    An investigation comes last, being a triage's reading of a Slack message, not an ask
+    of a known PR or issue."""
     verb, _, _ = key.partition(":")
     return next((i + 1 for i, band in enumerate(QUEUE_LAST_BANDS) if verb in band), 0)
 
@@ -941,12 +942,12 @@ def queue_order(offered: list[str], saved: list[str]) -> list[str]:
     resolved, or its author banned — because a queue that outlived its evidence
     would hand "execute now" a task GitHub no longer owes.
 
-    Requested reviews, then ratings, then requested issue fixes, then investigations,
-    then conflict fixes fall to the back whatever order they were found in
-    (:func:`queue_band`). The monitors find their work mid-cycle — the conflict
-    reconciler runs before the review-request fetch even begins — so without the bands
-    a poll's own sequence would decide, and a sweep of fifty drafts offered first would
-    hold up every review GitHub is waiting on."""
+    Asked-for work and conflict fixes fall to the back in band order whatever order
+    they were found in (:func:`queue_band`). The
+    monitors find their work mid-cycle — the conflict reconciler runs before the
+    review-request fetch even begins — so without the bands a poll's own sequence would
+    decide, and a sweep of fifty drafts offered first would hold up every review GitHub
+    is waiting on."""
     live = set(offered)
     out: list[str] = []
     seen: set[str] = set()
