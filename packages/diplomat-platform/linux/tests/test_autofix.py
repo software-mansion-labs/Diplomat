@@ -2544,6 +2544,54 @@ def test_a_review_request_on_a_landed_pr_is_dropped_before_the_drain_can_spawn_i
     assert store.queued_tasks == []
 
 
+@pytest.mark.parametrize("refusal", ["disk", "budget", "bans", "network"])
+def test_a_row_the_drain_is_refused_is_kept_as_one_never_tried(store, monkeypatch, refusal):
+    """Back on the list in its place, it outlives a cycle that fails before its commit,
+    and leaves once nothing offers it."""
+    from diplomat_app import diplomacynetwork
+    from diplomat_app.store import Store
+    from diplomat_runtime import diskfloor
+
+    def down(*a, **k):
+        raise RuntimeError("gh down")
+
+    calls = _spawn_recorder(monkeypatch, finish=False)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots", lambda *a, **k: [])
+    reqs = [_req(number=n, requested_at="2026-01-02") for n in (3, 4, 5)]
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
+                        lambda *a, **k: reqs)
+    store.auto_task_limit = 1
+    store._autofix_poll_once()
+    with open(calls[0]["done"], "w") as fh:
+        fh.write("0")  # a bay for #4
+    if refusal == "disk":
+        monkeypatch.setattr(store, "_lowest_disk", lambda: diskfloor.Reading("/x", 1, 2))
+    elif refusal == "budget":
+        monkeypatch.setattr("diplomat_app.store.autobudget.enabled", lambda: True)
+        monkeypatch.setattr("diplomat_app.store.autobudget.decide", lambda claude=None: (
+            autofix.Budget(affordable=False, window="week", left=0.5, needed=5.0)))
+    elif refusal == "bans":
+        # Broken after the cycle's own read of it, which holds every row naming an author.
+        monkeypatch.setattr("diplomat_app.bans.unreadable", lambda: bool(store.starting_tasks))
+    else:
+        monkeypatch.setattr(diplomacynetwork, "enabled", lambda: True)
+        monkeypatch.setattr(Store, "_offer_tracked", lambda *a: (
+            diplomacynetwork.Refused(diplomacynetwork.NOT_ANSWERING)))
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests", down)
+
+    store._autofix_poll_once()
+    assert (store.autofix_poll_error, [t.id for t in store.queued_tasks]) == (
+        "gh down", ["review-req:o/r#4", "review-req:o/r#5"])
+
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
+                        lambda *a, **k: reqs)
+    store._autofix_poll_once()  # the drain held by that failure
+    reqs[:] = [_req(number=4, requested_at="2026-01-02", my_last_review_at="2026-01-03")]
+    store._autofix_poll_once()
+    assert (store.autofix_poll_error, store.queued_tasks) == (None, [])
+
+
 def test_a_failed_closed_pr_read_holds_the_drain(store, monkeypatch):
     """A read that failed is not an empty answer. Treated as one, every PR in the queue
     reads as open and the drain spends its bays on the strength of the poll that staged

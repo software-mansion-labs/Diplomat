@@ -3060,13 +3060,18 @@ final class Store: ObservableObject {
             // fetch that failed just now is the same blindness one cycle earlier, so it
             // holds the drain too — either of them, since a missing answer is not a
             // pass.
+            var deferred: [QueuedAgentTask] = []
             if autofixPollError == nil, let snaps, let closed {
-                await drainQueuedTasks(snaps: snaps, closed: closed, read: read)
+                deferred = await drainQueuedTasks(snaps: snaps, closed: closed, read: read)
             }
             // Start this cycle's staging empty. A commit clears it too, so this is
             // what discards the offers of a cycle that failed part-way and never
             // committed — they are re-offered by the cycle that succeeds.
             stagedQueue = []
+            // That discards the drain's refusals too, so they go back on the list as
+            // untried rows: the commit keeps one only as it would any other, and a cycle
+            // that fails before it leaves them standing.
+            requeue(deferred)
             if let snaps { await pollMyPRs(snaps: snaps) }
             await pollReviewRequests(read, complete: complete)
             await pollCommunityIssues(read)
@@ -3825,11 +3830,14 @@ final class Store: ObservableObject {
     /// request in a root whose last read of review requests failed. This cycle's commit
     /// keeps or drops its row (`commitQueue`).
     ///
+    /// Returns the tasks it tried that the gate deferred, each off the list.
+    ///
     /// Not private: the refresh pass is what `QueueTest` drives. It runs before the
     /// capacity guard and starts nothing by itself, so a self-test at capacity — the
     /// state that whole test sets up — exercises it without a spawn.
+    @discardableResult
     func drainQueuedTasks(snaps: [PRSnapshot], closed: Set<String>,
-                          read: [PRRef.LocalRepo]? = nil) async {
+                          read: [PRRef.LocalRepo]? = nil) async -> [QueuedAgentTask] {
         let polled = Set((read ?? roots).map(\.key))
         func outside(_ entry: QueuedAgentTask) -> Bool {
             guard let key = Store.queuedItemRoot(entry.id)?.lowercased() else {
@@ -3875,6 +3883,7 @@ final class Store: ObservableObject {
         // refusal every later one of them would meet too, and in which currencies
         // (`AutoBudget.inClaude`) a task run here was refused as unaffordable.
         var stopped = Set<Bool>(), broke = Set<Bool>()
+        var deferred: [QueuedAgentTask] = []
         for entry in drainableTasks {
             let here = !offersToNetwork(entry.job), claude = AutoBudget.inClaude(entry.job)
             // The list moves under this loop: it awaits a spawn per task, and an
@@ -3894,18 +3903,24 @@ final class Store: ObservableObject {
             // saturate-and-drain episodes instead of one apiece.
             capacityLogged = false
             switch await runQueuedTask(entry, forced: false) {
-            case .failed: return
+            case .failed: return deferred
             // Every remaining entry run in the same place would be priced against the
             // same windows (one in the same currency), or the same disk, or offered to
-            // the same silent daemon, and get the same answer, and the dispatch has
-            // already re-staged this one for the commit at the end of the cycle. Draining
-            // on would cost a round of refusals to no end. A refusal for the job's own
-            // reason moves on to the next.
-            case .unaffordable: broke.insert(claude)
-            case .lowDisk, .networkDown: stopped.insert(here)
+            // the same silent daemon, and get the same answer, and this one goes back on
+            // the list for the commit at the end of the cycle. Draining on would cost a
+            // round of refusals to no end. A refusal for the job's own reason moves on to
+            // the next.
+            case .unaffordable:
+                broke.insert(claude)
+                deferred.append(entry)
+            case .lowDisk, .networkDown:
+                stopped.insert(here)
+                deferred.append(entry)
+            case .banListUnreadable, .networkRefused: deferred.append(entry)
             default: break
             }
         }
+        return deferred
     }
 
     // MARK: - the work the operator asks for
@@ -4523,6 +4538,16 @@ final class Store: ObservableObject {
     /// end.
     func dropQueuedTask(_ id: String) {
         queuedTasks.removeAll { $0.id == id }
+    }
+
+    /// Put tasks back where the operator's arrangement places them, or with none, ahead
+    /// of the rows they were tried before. The arrangement is only read: rewriting it
+    /// here would prune the keys of rows starting or just dropped.
+    private func requeue(_ entries: [QueuedAgentTask]) {
+        guard !entries.isEmpty else { return }
+        let tasks = entries + queuedTasks
+        queuedTasks = AgentTaskQueue.order(offered: tasks.map(\.id), saved: queuedTaskOrder)
+            .compactMap { id in tasks.last { $0.id == id } }
     }
 
     /// Write the retry-backoff record for a task the queue dispatched, into the same
