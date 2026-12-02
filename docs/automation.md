@@ -32,15 +32,18 @@ author waits in the queue, and a ban or un-ban fails rather than write over it.
   gets an agent - deduped by in-flight sessions plus an exponential retry backoff
   (5m → 10m → … → 3h) that survives applet restarts. Conflicts and CI are *only*
   level-triggered (the conflict edge event is a deliberate no-op).
-  - **Failing CI** - a check failing at the PR's head counts only where its base
-    branch does not fail it too, judged by the newest result the check has across
-    the base's five newest commits (the newest often has none yet): a check the base
-    fails as well is the repo's own, and one that runs only on PRs counts. The agent
-    reads the failed job's log, then fixes the change, merges the base in where the
-    base has fixed it since, or re-runs a flaky job. It is asked once per head: a run
-    its CLI reported over is not retried at that head, and a new failing head waits an
-    hour after the last dispatch. GitHub only - a GitLab merge request's pipeline is
-    not read.
+  - **Failing CI** - a check failed or cancelled at the PR's head counts only where
+    its base branch does not fail it too, judged by the newest pass or failure the
+    check has across the base's five newest commits (the newest often has none yet):
+    a check the base fails as well is the repo's own, and one that runs only on PRs
+    counts. The agent reads the failed job's log, then fixes the change, merges the
+    base in where the base has fixed it since, or re-runs a flaky or cancelled job
+    (which an agent token needs Actions access for - see [the narrow
+    token](settings.md#a-narrow-github-token-for-agents)). It is asked once per head:
+    a run its CLI reported over is not retried at that head, and a new failing head
+    waits an hour after the last dispatch, longer once several heads in a row failed
+    (the backoff above, carried across them). GitHub only - a GitLab merge request's
+    pipeline is not read.
 - **Review requests** - polls PRs requesting *my* review and dispatches a review at
   the Settings **Review depth** (**default standard**, one focused review of the change
   and affected callers) - or the depth a *Per-author depth* row gives the PR's author,

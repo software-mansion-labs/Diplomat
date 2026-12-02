@@ -6,8 +6,12 @@ import Foundation
 public struct CICheck: Equatable {
     public enum Outcome: Equatable {
         case passed, failed
-        /// Still running, or ended without a verdict on the code: skipped, cancelled,
-        /// stale, or waiting on a person.
+        /// Stopped before it finished (a runner never picked it up, a timeout, a manual
+        /// cancel): a head's still shows red, but a base's says nothing of its code, as a
+        /// newer push cancels the run before it.
+        case cancelled
+        /// Still running, or ended without a verdict on the code: skipped, stale, or
+        /// waiting on a person.
         case undecided
     }
 
@@ -16,7 +20,7 @@ public struct CICheck: Equatable {
     public let key: String
     public let outcome: Outcome
     /// When it started (a check run) or was posted (a status), ISO8601: what tells a
-    /// re-run from the run before it.
+    /// re-run from the run before it. "" for a run still queued.
     public let at: String
 
     public init(key: String, outcome: Outcome, at: String) {
@@ -36,6 +40,7 @@ public struct CICheck: Equatable {
             switch conclusion {
             case "SUCCESS", "NEUTRAL": outcome = .passed
             case "FAILURE", "TIMED_OUT", "STARTUP_FAILURE": outcome = .failed
+            case "CANCELLED": outcome = .cancelled
             default: outcome = .undecided
             }
         }
@@ -94,9 +99,14 @@ public enum CIRead {
     public struct Tip: Decodable {
         let nodes: [Node?]
         struct Node: Decodable { let commit: Commit? }
-        struct Commit: Decodable { let statusCheckRollup: Rollup? }
+        struct Commit: Decodable { let oid: String?; let statusCheckRollup: Rollup? }
 
-        public var rollup: Rollup? { nodes.last??.commit?.statusCheckRollup }
+        /// The checks of `head`, nil when the commit read is another: a lagging index can
+        /// leave it behind a push.
+        public func rollup(at head: String) -> Rollup? {
+            guard let commit = nodes.last??.commit, !head.isEmpty, commit.oid == head else { return nil }
+            return commit.statusCheckRollup
+        }
     }
 
     /// `base-checks`' answer: each of the branch's newest commits' checks, newest first;
@@ -120,16 +130,19 @@ public enum CIRead {
     /// `base-checks`' `$ref` for a base branch.
     public static func baseRef(_ branch: String) -> String { "refs/heads/\(branch)" }
 
-    /// Each key's newest result among `checks`: a re-run's, not the run it replaced.
+    /// Each key's newest result among `checks`: a re-run's, not the run it replaced, and a
+    /// queued one's over any that started.
     public static func latest(_ checks: [CICheck]) -> [String: CICheck.Outcome] {
         var newest: [String: CICheck] = [:]
-        for c in checks where newest[c.key].map({ c.at >= $0.at }) ?? true { newest[c.key] = c }
+        for c in checks where newest[c.key].map({ c.at.isEmpty || (!$0.at.isEmpty && c.at >= $0.at) }) ?? true {
+            newest[c.key] = c
+        }
         return newest.mapValues(\.outcome)
     }
 
-    /// The checks whose newest result among `checks` failed, sorted.
+    /// The checks whose newest result among `checks` failed or was cancelled, sorted.
     public static func failing(_ checks: [CICheck]) -> [String] {
-        latest(checks).filter { $0.value == .failed }.keys.sorted()
+        latest(checks).filter { $0.value == .failed || $0.value == .cancelled }.keys.sorted()
     }
 
     /// Of `failing`, the checks a base branch does not fail too. Each is judged by the
@@ -139,7 +152,7 @@ public enum CIRead {
     public static func regressions(failing: [String], base commits: [[CICheck]]) -> [String] {
         let base = commits.map(latest)
         return failing.filter { key in
-            base.lazy.compactMap { $0[key] }.first { $0 != .undecided } != .failed
+            base.lazy.compactMap { $0[key] }.first { $0 == .passed || $0 == .failed } != .failed
         }
     }
 
@@ -147,6 +160,25 @@ public enum CIRead {
     /// a check, sorted.
     public static func basesNeeded(_ snaps: [PRSnapshot]) -> [String] {
         Set(snaps.filter { !$0.ciFailing.isEmpty && !$0.baseRef.isEmpty }.map(\.baseRef)).sorted()
+    }
+}
+
+/// When the CI reconciler asks again, its stamp being the PR's head
+/// (`ReviewReconcile.decide`'s rules, but for a new head). A new failing head waits out
+/// `ReviewReconcile.reRequestCooldown` after the last dispatch, or the ladder's delay
+/// for the attempts so far if longer, and counts on from them: fixes that each fail again
+/// slow to the ladder's ceiling. Python twin: `autofix.ci_decide`.
+public enum CIReconcile {
+    public static func decide(prior: ReviewAttempt?, head: String, inFlight: Bool,
+                              now: Date) -> ReviewReconcile.Decision {
+        guard let rec = prior, rec.requestedAt != head, !inFlight else {
+            return ReviewReconcile.decide(prior: prior, stamp: head, inFlight: inFlight,
+                                          banned: false, now: now)
+        }
+        let delay = max(ReviewReconcile.reRequestCooldown,
+                        ReviewReconcile.retryDelay(afterAttempts: rec.attempts))
+        let elapsed = now.timeIntervalSince(rec.lastDispatchedAt)
+        return elapsed < delay ? .skipCoolingDown(delay - elapsed) : .dispatch(attemptNumber: rec.attempts + 1)
     }
 }
 

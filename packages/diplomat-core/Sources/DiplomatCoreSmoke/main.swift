@@ -2660,8 +2660,10 @@ do {
           "an Actions job is keyed by its workflow too; another app's check by its name")
     check(["FAILURE", "TIMED_OUT", "STARTUP_FAILURE"].allSatisfy { run("x", $0).outcome == .failed }
             && ["SUCCESS", "NEUTRAL"].allSatisfy { run("x", $0).outcome == .passed }
-            && ["SKIPPED", "CANCELLED", "STALE", "ACTION_REQUIRED", nil].allSatisfy { run("x", $0).outcome == .undecided },
-          "a check run fails on a failure or timeout, passes on success or neutral, and says nothing otherwise")
+            && run("x", "CANCELLED").outcome == .cancelled
+            && ["SKIPPED", "STALE", "ACTION_REQUIRED", nil].allSatisfy { run("x", $0).outcome == .undecided },
+          "a check run fails on a failure or timeout, passes on success or neutral, is cancelled, "
+          + "and says nothing otherwise")
     check(run("x", "FAILURE", status: "IN_PROGRESS").outcome == .undecided,
           "a run still going has no verdict, whatever its conclusion field holds")
     check(CICheck(context: "ci/jenkins", state: "ERROR", createdAt: nil).outcome == .failed
@@ -2675,6 +2677,11 @@ do {
             && CIRead.latest([run("t", "SUCCESS", at: "2026-01-01T01:00:00Z"),
                               run("t", "FAILURE", at: "2026-01-01T00:00:00Z")]) == ["CI / t": .passed],
           "a re-run's result replaces the run before it, in whichever order they are listed")
+    check(CIRead.latest([run("t", "FAILURE", at: "2026-01-01T00:00:00Z"), run("t", nil, status: "QUEUED", at: "")])
+            == ["CI / t": .undecided]
+            && CIRead.latest([run("t", nil, status: "QUEUED", at: ""), run("t", "FAILURE", at: "2026-01-01T00:00:00Z")])
+            == ["CI / t": .undecided],
+          "a run queued again, with no start time yet, replaces the failure before it")
 
     let head = [run("build", "FAILURE"), run("lint", "FAILURE"), run("test", "SUCCESS"),
                 run("e2e", "FAILURE"), run("docs", "FAILURE"), run("pr-only", "FAILURE"),
@@ -2696,10 +2703,16 @@ do {
           "the base failing another workflow's job of that name is not this one failing")
     check(CIRead.failing([run("build", "SUCCESS"), run("lint", nil, status: "QUEUED")]).isEmpty,
           "a head with nothing failed owes nothing")
+    check(CIRead.failing([run("macos", "CANCELLED"), run("lint", "SUCCESS")]) == ["CI / macos"],
+          "a job cancelled at the head leaves the PR red, so it is failing there")
+    check(CIRead.regressions(failing: ["CI / macos", "CI / lint"],
+                             base: [[run("macos", "CANCELLED"), run("lint", "CANCELLED")],
+                                    [run("macos", "SUCCESS"), run("lint", "FAILURE")]]) == ["CI / macos"],
+          "a run the base cancelled says nothing of it: the newest it passed or failed decides")
 
     let tipJSON = #"""
-    {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}},
-               {"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
+    {"nodes": [{"commit": {"oid": "a1", "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}},
+               {"commit": {"oid": "b2", "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
         {"name": "build", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-01-01T00:00:00Z",
          "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}},
         {"name": "lint", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-01-01T00:00:00Z",
@@ -2708,9 +2721,12 @@ do {
         null, {}]}}}}]}
     """#
     let tip = try JSONDecoder().decode(CIRead.Tip.self, from: Data(tipJSON.utf8))
-    check(tip.rollup?.state == "FAILURE" && tip.rollup?.checks.map(\.key) == ["CI / build", "lint", "ci/ext"],
+    check(tip.rollup(at: "b2")?.state == "FAILURE"
+            && tip.rollup(at: "b2")?.checks.map(\.key) == ["CI / build", "lint", "ci/ext"],
           "monitor-prs' tip reads its last commit's checks, nulls and empty nodes skipped, got "
-          + "\(String(describing: tip.rollup?.checks))")
+          + "\(String(describing: tip.rollup(at: "b2")?.checks))")
+    check(tip.rollup(at: "c3") == nil && tip.rollup(at: "a1") == nil && tip.rollup(at: "") == nil,
+          "checks read for any commit but the head are none of the head's: a lagging index can serve the last push's")
     let baseJSON = #"""
     {"data": {"repository": {"ref": {"target": {"history": {"nodes": [
         {"statusCheckRollup": null},
@@ -2718,7 +2734,7 @@ do {
     """#
     let baseCommits = try CIRead.baseCommits(Data(baseJSON.utf8))
     check(baseCommits.count == 2 && baseCommits[0].isEmpty
-            && CIRead.regressions(failing: CIRead.failing(tip.rollup?.checks ?? []), base: baseCommits)
+            && CIRead.regressions(failing: CIRead.failing(tip.rollup(at: "b2")?.checks ?? []), base: baseCommits)
             == ["CI / build", "lint"],
           "base-checks' answer decodes newest first, a commit with no checks empty, got \(baseCommits)")
     check(try CIRead.baseCommits(Data(#"{"data": {"repository": {"ref": null}}}"#.utf8)).isEmpty,
@@ -2769,7 +2785,7 @@ do {
     let prompt = CIFixConfig(specificPR: "12", checks: ["CI / build", "ci/ext"],
                              home: PRRef.LocalRepo(owner: "acme", repo: "app", path: "/w/app")).buildPrompt()
     check(prompt.hasPrefix("Take PR #12 in acme/app. ")
-            && prompt.contains("do not fail on its base branch: `CI / build`, `ci/ext`. "),
+            && prompt.contains("its base branch does not fail them: `CI / build`, `ci/ext`. "),
           "the prompt names its PR as every single-PR prompt does, and the checks it was read failing")
     check(CIFixConfig(specificPR: "1", checks: ["a`b\nc", String(repeating: "x", count: 200)]).checkList
             == "`abc`, `\(String(repeating: "x", count: 120))`",
@@ -2788,6 +2804,35 @@ do {
     let point = Telemetry.pendingSeries(owed.tasks, now: 100, days: 1, steps: 2).last
     check(point?.conflicts == 1 && point?.reviews == 0,
           "an owed CI fix is charted with the conflict fixes, not the reviews")
+}
+do {
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    let at = { (mins: Double) in t0.addingTimeInterval(mins * 60) }
+    func rec(_ head: String, attempts: Int, concluded: Bool = false) -> ReviewAttempt {
+        ReviewAttempt(requestedAt: head, lastDispatchedAt: t0, attempts: attempts, concludedAt: concluded ? t0 : nil)
+    }
+    check(CIReconcile.decide(prior: nil, head: "a", inFlight: false, now: t0) == .dispatch(attemptNumber: 1)
+            && CIReconcile.decide(prior: nil, head: "a", inFlight: true, now: t0) == .skipInFlight
+            && CIReconcile.decide(prior: rec("a", attempts: 1), head: "b", inFlight: true, now: at(600)) == .skipInFlight,
+          "a first failure is asked at once, and nothing is asked while an agent is on the PR")
+    check(CIReconcile.decide(prior: rec("a", attempts: 1), head: "a", inFlight: false, now: at(4))
+            == .skipCoolingDown(60) && CIReconcile.decide(prior: rec("a", attempts: 1), head: "a",
+                                                            inFlight: false, now: at(5)) == .dispatch(attemptNumber: 2)
+            && CIReconcile.decide(prior: rec("a", attempts: 1, concluded: true), head: "a", inFlight: false,
+                                  now: at(600)) == .skipConcluded,
+          "a run that died is retried at its head on the ladder; one that reported over concludes the head")
+    check(CIReconcile.decide(prior: rec("a", attempts: 1, concluded: true), head: "b", inFlight: false, now: at(59))
+            == .skipCoolingDown(60)
+            && CIReconcile.decide(prior: rec("a", attempts: 1, concluded: true), head: "b", inFlight: false,
+                                  now: at(60)) == .dispatch(attemptNumber: 2),
+          "a new failing head waits an hour after the last dispatch, and counts on from it")
+    check(CIReconcile.decide(prior: rec("e", attempts: 6), head: "f", inFlight: false, now: at(159))
+            == .skipCoolingDown(60)
+            && CIReconcile.decide(prior: rec("e", attempts: 6), head: "f", inFlight: false, now: at(160))
+            == .dispatch(attemptNumber: 7)
+            && CIReconcile.decide(prior: rec("g", attempts: 9), head: "h", inFlight: false, now: at(179))
+            == .skipCoolingDown(60),
+          "fixes that keep failing push the next head out to the ladder's delay, up to its 3h ceiling")
 }
 print("CI regression assertions passed")
 

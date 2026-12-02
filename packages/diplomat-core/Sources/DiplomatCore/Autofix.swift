@@ -190,8 +190,8 @@ public enum AgentDispatchGate {
     /// a standing statement about a person, true before this poll and after it — while
     /// everything below them is about this machine at this moment. `outsideAllowlist`
     /// is the caller's business to compute: it is a statement about the review
-    /// monitor's work alone, so a sweep, a wizard press and the two reconcilers over
-    /// my own PRs all pass `false`.
+    /// monitor's work alone, so a sweep, a wizard press and the reconcilers over my
+    /// own PRs all pass `false`.
     ///
     /// A saturated device leaves the work for a later poll, which is safe: the
     /// reconciler retries it here on the next tick (the refusal writes no attempt
