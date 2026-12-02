@@ -12,7 +12,8 @@ import DiplomatCore
 ///   confidence interval on its mean — beside the same for the 5-hour window, for
 ///   tasks the ledger's 5-hour readings covered;
 /// * what the probe measured to be left of the 7-day window over the lookback, over
-///   whatever 5-hour readings the range holds;
+///   whatever 5-hour readings the range holds, with each task's start and finish
+///   marked on it;
 /// * how many auto-reviews were owed but unstarted, over the lookback;
 /// * the same for auto-fixes;
 /// * how many tasks finished in each equal bucket of the lookback;
@@ -247,10 +248,7 @@ struct TelemetryView: View {
     private func quotaCard(_ s: Telemetry.Summary, now: Double) -> some View {
         let weekText = s.weekLeftPct.map { Telemetry.percent($0) } ?? "—"
         let gaps = s.quota.filter { $0.weekPct == nil }.count
-        let weekKey: (Color, String) = (tint("quotaWeek"), "\(title("quotaWeek")) \(weekText)")
-        let hasSession: Bool = s.quota.contains { $0.sessionPct != nil }
-        let key: [(Color, String)] = hasSession
-            ? [weekKey, (tint("quotaLeft"), "5-hour")] : [weekKey]
+        let key = quotaKey(s, weekText: weekText)
         VStack(alignment: .leading, spacing: 6) {
             cardHead("quotaLeft", weekText, valueTint: tint("quotaWeek"))
             note(blurb("quotaLeft"))
@@ -356,6 +354,21 @@ struct TelemetryView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .cardChrome()
+    }
+
+    /// The rate-limit card's key: the week, then whatever else its chart draws. One
+    /// reading draws no chart, so it keys the week alone.
+    private func quotaKey(_ s: Telemetry.Summary, weekText: String) -> [(Color, String)] {
+        var key: [(Color, String)] = [(tint("quotaWeek"), "\(title("quotaWeek")) \(weekText)")]
+        guard s.quota.count > 1 else { return key }
+        if s.quota.contains(where: { $0.sessionPct != nil }) {
+            key.append((tint("quotaLeft"), "5-hour"))
+        }
+        if !s.taskSpans.isEmpty { key.append((taskStarted, "task started")) }
+        if s.taskSpans.contains(where: { $0.done != nil }) {
+            key.append((taskFinished, "task finished"))
+        }
+        return key
     }
 
     /// A chart key: one swatch-coloured label per series. One label carrying several
@@ -739,10 +752,7 @@ private struct QuotaChart: View {
             // sits at its instant's weekly-quota level (startedPct/donePct), so it
             // rides the line; a nil pct — no week reading to place it against — drops
             // to a lane near the floor. A nil `done` (still running) is a
-            // lone start dot. Hard-coded green/red, like the half-way rule above: a
-            // marker's colour is its meaning, not a metric's tint.
-            let started = Color(red: 0.20, green: 0.78, blue: 0.35)
-            let finished = Color(red: 1.0, green: 0.27, blue: 0.23)
+            // lone start dot.
             let laneY = padT + h - 3
             let dotR: CGFloat = 1.6
             func clampX(_ x: CGFloat) -> CGFloat { Swift.min(padL + w, Swift.max(padL, x)) }
@@ -761,14 +771,14 @@ private struct QuotaChart: View {
                         link.move(to: CGPoint(x: sx, y: sy))
                         link.addLine(to: CGPoint(x: dx, y: dy))
                         ctx.stroke(link, with: .linearGradient(
-                            Gradient(colors: [started, finished]),
+                            Gradient(colors: [taskStarted, taskFinished]),
                             startPoint: CGPoint(x: sx, y: sy),
                             endPoint: CGPoint(x: dx, y: dy)),
                                    style: StrokeStyle(lineWidth: 0.6, dash: [2, 2]))
                     }
-                    ctx.fill(dot(dx, dy), with: .color(finished))
+                    ctx.fill(dot(dx, dy), with: .color(taskFinished))
                 }
-                ctx.fill(dot(sx, sy), with: .color(started))
+                ctx.fill(dot(sx, sy), with: .color(taskStarted))
             }
 
             ctx.draw(axisText("100%"), at: CGPoint(x: padL, y: padT + 4), anchor: .leading)
@@ -779,6 +789,11 @@ private struct QuotaChart: View {
         }
     }
 }
+
+/// The task markers on the rate-limit chart, shared with its key. Hard-coded, like the
+/// half-way rule: a marker's colour is its meaning, not a metric's tint.
+private let taskStarted = Color(red: 0.20, green: 0.78, blue: 0.35)
+private let taskFinished = Color(red: 1.0, green: 0.27, blue: 0.23)
 
 /// Month names, spelled out rather than left to a `DateFormatter` — that follows the
 /// process locale, so on a machine set to anything but English the chart axis would

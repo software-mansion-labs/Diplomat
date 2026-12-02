@@ -293,6 +293,76 @@ def test_a_range_without_5_hour_readings_keys_only_the_week(store):
     assert not any(t.startswith("◼ 5-hour") for t in labels), labels
 
 
+def _quota_key(view) -> list[tuple[str, str]]:
+    """The rate-limit card's key, in order, as ``(text, colour)``."""
+    from PySide6.QtWidgets import QLabel
+
+    col = view.quota_col
+    rows = [col.itemAt(i).layout() for i in range(col.count())]
+    keys = [[row.itemAt(i).widget() for i in range(row.count())]
+            for row in rows if row is not None]
+    (labels,) = [[w for w in ws if isinstance(w, QLabel)] for ws in keys
+                 if any(isinstance(w, QLabel) and w.text().startswith("◼ ") for w in ws)]
+    return [(w.text(), w.styleSheet().split("color: ")[1].split(";")[0].lower())
+            for w in labels]
+
+
+def _task(key: str, started: float, done: float | None) -> None:
+    telemetry.append({"at": started - 60, "ev": "queued", "key": key,
+                      "duty": "review", "pr": 1})
+    telemetry.append({"at": started, "ev": "started", "key": key, "attempt": 1})
+    if done is not None:
+        telemetry.append({"at": done, "ev": "done", "key": key, "tokens": 40_000.0})
+
+
+def test_the_rate_limit_key_names_the_task_markers_in_their_colours(store):
+    """The chart marks each task with a green start dot and a red finish dot, so the
+    key names both in the exact colours the chart paints them; a finish entry needs
+    a finished task."""
+    from diplomat_app.telemetryview import QuotaChart
+
+    now = time.time()
+    day = 86_400.0
+    for ago, week in ((9 * day, 0.99), (300, 0.91)):
+        telemetry.append({"at": now - ago, "ev": "sample", "weekLeft": week,
+                          "repoTokens": 1000.0, "otherTokens": 1000.0})
+    _task("review:h/o/r#2@b2", now - 2 * day, None)
+    telemetry._reset_cache()
+    week = ("◼ 7-day 91.0%", _TINT["quotaWeek"])
+    assert _quota_key(_view(store)) == [week, ("◼ task started", "#33c759")]
+
+    _task("review:h/o/r#1@a1", now - 8 * day, now - 5 * day)
+    telemetry._reset_cache()
+    view = _view(store)
+    key = _quota_key(view)
+    assert key == [week, ("◼ task started", "#33c759"), ("◼ task finished", "#ff453b")]
+
+    chart = view.findChild(QuotaChart)
+    chart.resize(400, 120)
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QImage, QRegion
+    from PySide6.QtWidgets import QWidget
+
+    image = QImage(chart.size(), QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    chart.render(image, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+    painted = {image.pixelColor(x, y).name() for x in range(image.width())
+               for y in range(image.height()) if image.pixelColor(x, y).alpha() == 255}
+    for text, colour in key[1:]:
+        assert colour in painted, f"{text!r} is keyed {colour}, a colour the chart never paints"
+
+
+def test_a_lone_reading_keys_its_window_alone(store):
+    """One reading draws no chart, so no fill and no task marker, and the key names
+    none of them."""
+    now = time.time()
+    telemetry.append({"at": now - 300, "ev": "sample", "sessionLeft": 0.60,
+                      "weekLeft": 0.91, "repoTokens": 1000.0, "otherTokens": 1000.0})
+    _task("review:h/o/r#1@a1", now - 3600, now - 600)
+    telemetry._reset_cache()
+    assert _quota_key(_view(store)) == [("◼ 7-day 91.0%", _TINT["quotaWeek"])]
+
+
 def test_the_render_fixture_shows_5_hour_history_and_a_weekly_only_present(store):
     """The ``telemetry`` render is how the screen is eyeballed, so its ledger has to
     hold both eras: 5-hour readings that stop partway, and work after them that only
