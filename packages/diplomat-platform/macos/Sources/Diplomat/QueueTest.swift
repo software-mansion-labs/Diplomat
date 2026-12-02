@@ -2019,6 +2019,164 @@ enum QueueTest {
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
         store.pinRoots([argent])
 
+        // 35. Failing CI on my PRs: a head failing a check its base branch passes is owed a
+        //     Fix-CI agent, through the conflict fixes' band, switch and drain re-check, with
+        //     its attempts stamped by head. At capacity, so finds queue.
+        emptyBook()
+        store.requestedWork = []
+        store.queuedTasks = []
+        store.headlessJSON = [:]
+        store.prAutofixEnabled = true
+        store.queueAutoRun = true
+        store.autoTaskLimit = 1
+        bookAgent(1, ahead: 86_400)
+        func argentPR(_ n: Int) -> String { "https://github.com/software-mansion/argent/pull/\(n)" }
+        func checkRun(_ name: String, _ conclusion: String) -> String {
+            #"{"name":"\#(name)","status":"COMPLETED","conclusion":"\#(conclusion)","startedAt":"2026-12-01T00:00:00Z","checkSuite":{"workflowRun":{"workflow":{"name":"CI"}}}}"#
+        }
+        func ciPR(_ slug: String, _ n: Int, _ sha: String, head: [String], base: [String]) -> String {
+            #"{"number":\#(n),"title":"t","url":"https://github.com/\#(slug)/pull/\#(n)","isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"","headRefOid":"\#(sha)","reviewThreads":{"nodes":[]},"tip":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE","contexts":{"nodes":[\#(head.joined(separator: ","))]}}}}]},"baseRef":{"target":{"history":{"nodes":[{"statusCheckRollup":{"contexts":{"nodes":[\#(base.joined(separator: ","))]}}}]}}}}"#
+        }
+        func search(_ nodes: [String]) -> String {
+            #"{"data":{"search":{"nodes":["# + nodes.joined(separator: ",") + "]}}}"
+        }
+        let ciSnaps = (try? AutofixMonitor.parse(Data(search([
+            ciPR("software-mansion/argent", 95001, "c1", head: [checkRun("build", "FAILURE"), checkRun("lint", "FAILURE")],
+                 base: [checkRun("build", "SUCCESS"), checkRun("lint", "FAILURE")]),
+            ciPR("software-mansion/argent", 95002, "d1", head: [checkRun("lint", "FAILURE")],
+                 base: [checkRun("lint", "FAILURE")]),
+        ]).utf8), me: "alice")) ?? []
+        check("monitor-prs' CI read: a check failing at the head that its base passes is owed, one "
+              + "its base fails too is not: \(ciSnaps.map { "#\($0.number) \($0.ciState) \($0.ciRegressions)" })",
+              ciSnaps.map(\.ciState) == ["FAILURE", "FAILURE"]
+                  && ciSnaps.map(\.ciRegressions) == [["CI / build"], []])
+
+        let ciRow = key("ci", 95001)
+        await store.reconcileMyCIFailures(snaps: ciSnaps, now: Date())
+        _ = await offer(job(95003))
+        store.commitQueue()
+        let ciTask = store.queuedTasks.first { $0.id == ciRow }
+        check("it queues a CI fix, and none for the PR its base fails too, behind a monitor's find in the "
+              + "conflict fixes' band: \(store.queuedTasks.map(\.id))",
+              store.queuedTasks.map(\.id) == [key("review-req", 95003), ciRow]
+                  && AgentTaskQueue.band(ciRow) == AgentTaskQueue.band(key("conflicts", 95001)))
+        check("…as the CI monitor's, stamped and booked by its head, its prompt naming the PR and only "
+              + "the check its base passes: \(ciTask.map { "\($0.job.label) \($0.job.ledgerKey)" } ?? "none")",
+              ciTask?.job.label == "Fix CI · #95001" && ciTask?.job.kind == "ci"
+                  && ciTask?.job.counter == .ci && ciTask?.job.attemptStamp == "c1"
+                  && ciTask?.job.ledgerKey == AutofixWork.ledgerKey(kind: AutofixWork.kindCI,
+                                                                   prURL: argentPR(95001), headSha: "c1")
+                  && ciTask?.job.directory == argent.path
+                  && ciTask?.job.prompt.hasPrefix("Take PR #95001 in software-mansion/argent.") == true
+                  && ciTask?.job.prompt.contains("`CI / build`") == true
+                  && ciTask?.job.prompt.contains("CI / lint") == false)
+        store.prAutofixEnabled = false
+        let pausedHeld = store.isPaused(.ci) && store.queuedTasks.contains { $0.id == ciRow }
+            && !store.drainableTasks.contains { $0.id == ciRow }
+        store.autoTaskLimit = 3
+        let terminalsBefore = AgentSpawner.refusedTerminals
+        await store.reconcileMyCIFailures(snaps: ciSnaps, now: Date())
+        store.commitQueue()
+        store.autoTaskLimit = 1
+        store.prAutofixEnabled = true
+        check("…held for \"execute now\" while PR auto-fix is off, as a conflict fix is, a bay free or not",
+              pausedHeld && store.queuedTasks.map(\.id) == [ciRow]
+                  && AgentSpawner.refusedTerminals == terminalsBefore
+                  && store.drainableTasks.contains { $0.id == ciRow })
+
+        await store.drainQueuedTasks(snaps: ciSnaps, closed: [])
+        let keptFailing = store.queuedTasks.contains { $0.id == ciRow }
+        func ciSnap(_ sha: String, state: String, failing: [String] = ["CI / build"]) -> PRSnapshot {
+            PRSnapshot(number: 95001, title: "t", url: argentPR(95001), isDraft: false,
+                       mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                       headSha: sha, ciState: state, ciRegressions: failing)
+        }
+        await store.drainQueuedTasks(snaps: [ciSnap("c2", state: "PENDING", failing: [])], closed: [])
+        check("the drain keeps a queued CI fix while its head fails, and drops it once the fetch says "
+              + "it does not", keptFailing && !store.queuedTasks.contains { $0.id == ciRow })
+
+        func ciRecords() -> [String: ReviewAttempt] { heldRecords("myCIAttempts", as: ReviewAttempt.self) }
+        let ciItem = "software-mansion/argent#95001"
+        if let ciTask { store.recordQueuedAttempt(ciTask) }
+        let ciStarted = ciRecords()[ciItem]
+        check("a queued CI fix that starts records its head on the CI monitor's ladder: "
+              + "\(ciStarted.map { "\($0.requestedAt) \($0.attempts)" } ?? "none")",
+              ciStarted?.requestedAt == "c1" && ciStarted?.attempts == 1 && ciStarted?.concludedAt == nil)
+        /// The CI fix one cycle at `now` offers for `snaps`.
+        func ciOffered(_ snaps: [PRSnapshot], at now: Date) async -> Store.QueuedAgentTask? {
+            store.queuedTasks = []
+            await store.reconcileMyCIFailures(snaps: snaps, now: now)
+            store.commitQueue()
+            return store.queuedTasks.first { $0.id == ciRow }
+        }
+        let retrySoon = await ciOffered(ciSnaps, at: Date().addingTimeInterval(60))
+        let retryLater = await ciOffered(ciSnaps, at: Date().addingTimeInterval(ReviewReconcile.retryBase + 60))
+        check("the same failing head is not offered again inside the backoff, and is retried past it",
+              retrySoon == nil && retryLater?.attemptNumber == 2 && retryLater?.job.attemptStamp == "c1")
+        let pushedSoon = await ciOffered([ciSnap("c2", state: "FAILURE")], at: Date().addingTimeInterval(30 * 60))
+        let pushedLater = await ciOffered([ciSnap("c2", state: "FAILURE")],
+                                          at: Date().addingTimeInterval(ReviewReconcile.reRequestCooldown + 60))
+        check("a new failing head waits out the hour after the last dispatch, then is a first attempt at it",
+              pushedSoon == nil && pushedLater?.attemptNumber == 1 && pushedLater?.job.attemptStamp == "c2")
+
+        setenv("DIPLOMAT_CLAUDE_DIR", claude.path, 1)
+        let ciRun = AgentState.RunRecord(
+            runID: AgentRegistry.newRunID(now: Date().timeIntervalSince1970),
+            dispatchedAt: Date().timeIntervalSince1970 - 600, prNumber: 95001, prURL: argentPR(95001),
+            kind: "ci", label: "Auto · Fix CI · #95001",
+            ledgerKey: AutofixWork.ledgerKey(kind: AutofixWork.kindCI, prURL: argentPR(95001), headSha: "c1"),
+            pid: 4242)
+        AgentRegistry.createRun(ciRun, prompt: "fix ci")
+        try? "idle \(Date().timeIntervalSince1970)\n"
+            .write(to: AgentRegistry.activityPath(ciRun.runID), atomically: true, encoding: .utf8)
+        _ = await store.settleAgents()
+        unsetenv("DIPLOMAT_CLAUDE_DIR")
+        let ciRetired = !AgentRegistry.load().contains { $0.runID == ciRun.runID }
+        check("a CI fix that reported its turn over concludes its head's record as it retires",
+              ciRetired && ciRecords()[ciItem]?.concludedAt != nil)
+        let afterConclusion = await ciOffered(ciSnaps, at: Date().addingTimeInterval(ReviewReconcile.retryMaxBackoff + 60))
+        check("…so that head is not retried, however long it fails", afterConclusion == nil)
+
+        await store.reconcileMyCIFailures(snaps: [ciSnap("c3", state: "PENDING", failing: [])], now: Date())
+        let keptPending = ciRecords()[ciItem] != nil
+        await store.reconcileMyCIFailures(snaps: [ciSnap("c3", state: "FAILURE", failing: [])], now: Date())
+        let keptFailure = ciRecords()[ciItem] != nil
+        await store.reconcileMyCIFailures(snaps: [ciSnap("c3", state: "SUCCESS", failing: [])], now: Date())
+        check("a CI record is kept while its PR's head is pending or failing, and dropped once it passes",
+              keptPending && keptFailure && ciRecords()[ciItem] == nil)
+
+        // A whole poll, over two roots one of which cannot be read.
+        store.pinRoots([rootA, rootB])
+        store.queuedTasks = []
+        store.autofixPollError = nil
+        setenv("DIPLOMAT_GH", heldStub.path, 1)
+        heldAnswer("author", "alpha", search([ciPR("o1/alpha", 95011, "e1", head: [checkRun("build", "FAILURE")],
+                                                    base: [checkRun("build", "SUCCESS")])]))
+        heldFail("author", "beta", true)
+        let ciHeld = ReviewAttempt(requestedAt: "f1", lastDispatchedAt: Date(), attempts: 1)
+        store.headlessJSON?["myCIAttempts"] = try? JSONEncoder().encode(["o2/beta#95012": ciHeld,
+                                                                         "o1/alpha#95013": ciHeld])
+        await store.runAutofixPollOnce()
+        heldFail("author", "beta", false)
+        heldAnswer("author", "alpha", nil)
+        let ciLedger = AutofixWork.ledgerKey(kind: AutofixWork.kindCI,
+                                             prURL: "https://github.com/o1/alpha/pull/95011", headSha: "e1")
+        check("a poll queues a CI fix for a PR its fetch reads failing, owed in the ledger by its head: "
+              + "\(store.queuedTasks.map(\.id))",
+              store.autofixPollError == nil
+                  && store.queuedTasks.map(\.id).contains(AgentTaskQueue.key(auditAction: "ci", item: "o1/alpha#95011"))
+                  && TelemetryLog.load().tasks.contains { $0.key == ciLedger && $0.queuedAt != nil })
+        check("…keeps the CI record of a root it could not read, and drops one of a PR no longer open",
+              ciRecords()["o2/beta#95012"] == ciHeld && ciRecords()["o1/alpha#95013"] == nil)
+        store.prAutofixEnabled = heldAsk.prAutofix
+        store.queueAutoRun = autoRun
+        store.headlessJSON = nil
+        store.autofixPollError = nil
+        store.queuedTasks = []
+        emptyBook()
+        if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
+        store.pinRoots([argent])
+
         // 13. The redirect above is the only thing between a run of this test and the
         //    operator's real activity log, so prove it caught the writes.
         check("the at-capacity lines it provoked went to the scratch feed",

@@ -856,8 +856,8 @@ enum Dump {
 
     /// Auto-fix monitor self-test: fetch my open PRs in the target repo (real gh),
     /// print the snapshot table, confirm a first-run diff seeds without dispatching,
-    /// prove a synthetic transition would fire, and print the exact conflict + review
-    /// prompts the monitor would spawn. Opens no terminal.
+    /// prove a synthetic transition would fire, and print the exact conflict, review and
+    /// Fix-CI prompts the monitor would spawn. Opens no terminal.
     static func autofixPoll() async {
         do {
             let (root, me) = try await Dump.primary()
@@ -866,7 +866,8 @@ enum Dump {
             for s in snaps.sorted(by: { $0.number > $1.number }) {
                 print("  #\(s.number)  \(s.mergeable)  "
                     + "decision=\(s.reviewDecision.isEmpty ? "-" : s.reviewDecision)  "
-                    + "unresolved=\(s.threadsUnresolved) iOwe=\(s.threadsIOwe)  \(s.isDraft ? "draft" : "ready")")
+                    + "unresolved=\(s.threadsUnresolved) iOwe=\(s.threadsIOwe)  \(s.isDraft ? "draft" : "ready")  "
+                    + "ci=\(s.ciState.isEmpty ? "-" : s.ciState) regressions=\(s.ciRegressions)")
             }
             let closed = try await AutofixMonitor.fetchClosedPRs(root: root)
             print("\nrecently closed/merged PRs: \(closed.count)")
@@ -909,6 +910,18 @@ enum Dump {
                                           specificPR: String(s.number), specificAuthor: .mine)
                 review.home = root
                 print(review.buildPrompt())
+            }
+
+            // Failing CI: a PR whose head fails checks its base branch does not.
+            let failing = snaps.filter { !$0.ciRegressions.isEmpty }
+            print("\nmy PRs failing checks their base passes (reconcile → dispatch): \(failing.count)")
+            for s in failing {
+                print("  #\(s.number)  ci=\(s.ciState)  head=\(s.headSha.prefix(10))  → \(s.ciRegressions)")
+            }
+            if let s = failing.first {
+                print("\n----- FIX CI prompt it would spawn (#\(s.number)) -----")
+                print(CIFixConfig(specificPR: String(s.number), checks: s.ciRegressions, home: root)
+                    .buildPrompt())
             }
 
             // Review-request feed: PRs where someone asked for MY review, with the

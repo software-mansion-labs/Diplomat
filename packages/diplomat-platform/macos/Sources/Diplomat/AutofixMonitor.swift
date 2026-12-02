@@ -8,10 +8,10 @@ import DiplomatCore
 // put in its GitHub twin's shape (`GitLab`), so one parser reads both.
 enum AutofixMonitor {
     /// One GraphQL search over my open, authored PRs in `root`, with each PR's
-    /// mergeability, review verdict and review-thread resolution (`assets/graphql/monitor-prs`,
-    /// `gitlab-monitor-prs` on GitLab). GraphQL never makes GitLab check mergeability, so an
-    /// unchecked merge request is re-read through `API.recheckedMergeable`, staying
-    /// `UNKNOWN` if that has no definite answer.
+    /// mergeability, review verdict, review-thread resolution and, on GitHub only, checks
+    /// (`assets/graphql/monitor-prs`, `gitlab-monitor-prs` on GitLab). GraphQL never makes
+    /// GitLab check mergeability, so an unchecked merge request is re-read through
+    /// `API.recheckedMergeable`, staying `UNKNOWN` if that has no definite answer.
     static func fetchSnapshots(root: PRRef.LocalRepo, me: String) async throws -> [PRSnapshot] {
         guard root.isGitLab else {
             let q = "repo:\(root.owner)/\(root.repo) author:\(me) is:pr is:open"
@@ -29,7 +29,8 @@ enum AutofixMonitor {
             snaps.append(PRSnapshot(number: s.number, title: s.title, url: s.url, isDraft: s.isDraft,
                                     mergeable: m, reviewDecision: s.reviewDecision,
                                     threadsUnresolved: s.threadsUnresolved,
-                                    threadsIOwe: s.threadsIOwe, headSha: s.headSha))
+                                    threadsIOwe: s.threadsIOwe, headSha: s.headSha,
+                                    ciState: s.ciState, ciRegressions: s.ciRegressions))
         }
         return snaps
     }
@@ -183,6 +184,8 @@ enum AutofixMonitor {
                 let reviewDecision: String?
                 let headRefOid: String?
                 let reviewThreads: Threads?
+                let tip: CIRead.Tip?
+                let baseRef: CIRead.Base?
             }
             struct Author: Decodable { let login: String? }
             struct Threads: Decodable { let nodes: [Thread] }
@@ -215,7 +218,9 @@ enum AutofixMonitor {
                 reviewDecision: n.reviewDecision ?? "",
                 threadsUnresolved: unresolved,
                 threadsIOwe: iOwe,
-                headSha: n.headRefOid ?? "")
+                headSha: n.headRefOid ?? "",
+                ciState: n.tip?.rollup?.state ?? "",
+                ciRegressions: CIRead.regressions(tip: n.tip, base: n.baseRef))
         }
     }
 }
