@@ -1121,7 +1121,7 @@ def test_the_shell_is_asked_as_a_login_shell_running_an_interactive_one(monkeypa
     monkeypatch.setenv("DIPLOMAT_SHELL", "/bin/zsh")
     monkeypatch.setattr(usagescan.subprocess, "Popen", popen)
     usagescan.opencode_binary()
-    probe = "command -v opencode; printf '\\n@@XDG_STATE_HOME=%s\\n' \"$XDG_STATE_HOME\""
+    probe = "command -v opencode; printf '\\n@@XDG_STATE_HOME=%s\\n' \"${XDG_STATE_HOME-}\""
     assert seen == {"argv": ["/bin/zsh", "-l", "-c", "/bin/zsh -i -c " + shlex.quote(probe)],
                     "stdin": usagescan.subprocess.DEVNULL}
 
@@ -1235,6 +1235,21 @@ def test_an_rc_that_writes_a_lot_to_stderr_still_answers(tmp_path, monkeypatch):
     monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(
         tmp_path, "head -c 200000 /dev/zero | tr '\\0' x >&2\n"))
     assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
+
+
+@pytest.mark.parametrize("shell, rc, nounset", [
+    ("/bin/zsh", ".zshrc", "setopt nounset"),
+    ("/bin/bash", ".bashrc", "set -u"),
+])
+def test_an_rc_that_sets_nounset_still_gives_the_state_home(tmp_path, monkeypatch,
+                                                           shell, rc, nounset):
+    """The shell's unset ``$XDG_STATE_HOME`` is the default root under an rc's
+    ``nounset`` too, not this process's."""
+    exe = rc_only_install(tmp_path, monkeypatch, shell, rc,
+                          f"{nounset}\nunset XDG_STATE_HOME")
+    assert usagescan.opencode_binary() == str(exe)
+    assert opencodeapi.service_file() == str(
+        tmp_path / "home" / ".local" / "state" / "opencode" / "service.json")
 
 
 def test_the_service_is_found_under_the_state_home_the_shell_gives(tmp_path,

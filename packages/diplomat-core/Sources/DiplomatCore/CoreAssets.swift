@@ -496,7 +496,8 @@ public enum CoreAssets {
         let url = try assetsDir().appendingPathComponent("pipeline.json")
         let root = (try? JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? [String: Any]
         func schema(_ section: String) throws -> String {
-            guard let schema = (root?[section] as? [String: Any])?["schema"],
+            guard let schema = (root?[section] as? [String: Any])?["schema"] as? [String: Any],
+                  JSONSerialization.isValidJSONObject(schema),
                   let data = try? JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys])
             else { throw failed("pipeline.json has no \(section).schema object") }
             return String(decoding: data, as: UTF8.self)
@@ -511,7 +512,8 @@ public enum CoreAssets {
         let url = try assetsDir().appendingPathComponent("comms.json")
         guard let root = (try? JSONSerialization.jsonObject(with: Data(contentsOf: url)))
                   as? [String: Any],
-              let schema = (root["classifier"] as? [String: Any])?["schema"],
+              let schema = (root["classifier"] as? [String: Any])?["schema"] as? [String: Any],
+              JSONSerialization.isValidJSONObject(schema),
               let data = try? JSONSerialization.data(withJSONObject: schema,
                                                      options: [.sortedKeys])
         else { throw failed("comms.json has no classifier.schema object") }
