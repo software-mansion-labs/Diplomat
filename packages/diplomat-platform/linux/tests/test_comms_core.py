@@ -341,7 +341,8 @@ def _sign_in(url: str, token: str = TOKEN) -> Path:
 
 @pytest.fixture
 def slack(monkeypatch):
-    """The fake Slack on loopback as ``DIPLOMAT_SLACK_API``, Claude Code signed in to it."""
+    """The fake Slack on loopback as ``DIPLOMAT_SLACK_API``, Claude Code signed in to it.
+    curl reaches it directly whatever proxy the environment names."""
     _Slack.messages, _Slack.calls, _Slack.seen, _Slack.sessions = [], [], [], set()
     _Slack.token, _Slack.refuse = TOKEN, None
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Slack)
@@ -350,6 +351,7 @@ def slack(monkeypatch):
     thread.start()
     url = f"http://127.0.0.1:{server.server_address[1]}/mcp"
     monkeypatch.setenv("DIPLOMAT_SLACK_API", url)
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
     _sign_in(url)
     yield url
     server.shutdown()
@@ -613,6 +615,14 @@ def test_the_login_is_read_from_claude_codes_credentials_on_each_use(slack, monk
     path.unlink()
     monkeypatch.setenv(comms.TOKEN_ENV, "a-later-login")
     assert comms.auth() == (me, "")
+
+
+def test_a_proxy_in_the_environment_does_not_come_between_the_core_and_the_stub(slack,
+                                                                              monkeypatch):
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    assert comms.auth() == ({"userID": "UME", "teamID": "Ours", "handle": "operator",
+                             "team": "Ours"}, "")
+    assert {a for _, a, _ in _Slack.seen} == {f"Bearer {TOKEN}"}
 
 
 def test_without_a_login_the_tick_says_how_to_sign_in(slack):

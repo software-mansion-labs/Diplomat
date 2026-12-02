@@ -377,14 +377,6 @@ def isolated_app_config(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def loopback_past_proxy(monkeypatch):
-    """The stubs listen on 127.0.0.1, which curl and ``urllib`` would otherwise reach
-    through the environment's proxy."""
-    monkeypatch.setenv("no_proxy", "127.0.0.1")
-    yield
-
-
-@pytest.fixture(autouse=True)
 def isolated_comms_dir(tmp_path, monkeypatch):
     """Redirect ``~/.diplomat/comms`` to a per-test temp dir: the real one holds the
     watermark, which a test would move past messages nobody triaged. The variable reaches

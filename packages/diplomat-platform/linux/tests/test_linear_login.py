@@ -133,7 +133,7 @@ def _listening(port: int) -> bool:
 @pytest.fixture
 def linear(tmp_path, monkeypatch):
     """The fake Linear and the core's assets naming it. Yields the ``linearMCP`` the
-    core reads."""
+    core reads. curl reaches it directly whatever proxy the environment names."""
     _Linear.seen, _Linear.expires_in, _Linear.revoke_status = [], 86400, 200
     _Linear.exchange_secs, _Linear.exchanging = 0.0, threading.Event()
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Linear)
@@ -149,6 +149,7 @@ def linear(tmp_path, monkeypatch):
     (assets / "pipeline.json").write_text(json.dumps(model))
     monkeypatch.setenv("DIPLOMAT_CORE", str(assets))
     monkeypatch.setenv("DIPLOMAT_LINEAR_API", f"{base}/graphql")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
     yield model["linearMCP"]
     server.shutdown()
     server.server_close()
