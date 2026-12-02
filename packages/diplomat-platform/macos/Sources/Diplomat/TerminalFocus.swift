@@ -58,8 +58,12 @@ enum TerminalFocus {
     ///
     /// False means no terminal admitted to showing any tty on the way out: the window
     /// is closed, the agent is not in a terminal at all, or automation is not granted.
+    ///
+    /// `attachIn` opens a window in that terminal on a session this applet named that no
+    /// client shows (`AgentSpawner.attach`): a headless run's, or one whose last client
+    /// has gone.
     @discardableResult
-    static func focus(tty: String, pid: Int? = nil) -> Bool {
+    static func focus(tty: String, pid: Int? = nil, attachIn terminal: SpawnTerminal? = nil) -> Bool {
         let panes = panes(), clients = clients()
         let walk = walk(tty: AgentProbes.shortTTY(tty), pid: pid, processes: processes(),
                         panes: panes, clients: clients)
@@ -73,7 +77,11 @@ enum TerminalFocus {
            OSAScript.runSilently(itermScript(paths)) { return true }
         if isRunning("com.apple.Terminal"),
            OSAScript.runSilently(terminalScript(paths)) { return true }
-        return raiseGhostty(walk, panes: panes, clients: clients)
+        if raiseGhostty(walk, panes: panes, clients: clients) { return true }
+        guard let terminal, let unshown = walk.panes.map(\.session).first(where: {
+            $0.name.hasPrefix(sessionPrefix) && clients[$0] == nil
+        }) else { return false }
+        return AgentSpawner.attach(unshown, terminal: terminal)
     }
 
     /// The last route out, for a tty neither scriptable terminal admitted to showing.
@@ -81,7 +89,7 @@ enum TerminalFocus {
     /// Ghostty answers no question about which window is on which tty, so there is
     /// nothing here to match the way `itermScript` matches on one. The window's TITLE
     /// stands in: a spawn tells tmux to write the session's name there
-    /// (`AgentSpawner.ghosttyLauncher`), and that name is on the pane this walk has just
+    /// (`AgentSpawner.tmuxLauncher`), and that name is on the pane this walk has just
     /// come through. So a run this applet opened is raised exactly whether or not it
     /// still has the handle its run directory held — which retirement deletes out from
     /// under an agent that is still working, and which is the whole reason this path is
@@ -159,7 +167,7 @@ enum TerminalFocus {
            OSAScript.runSilently(itermCloseScript(paths)) { return true }
         if isRunning("com.apple.Terminal"),
            OSAScript.runSilently(terminalCloseScript(paths)) { return true }
-        return ownSession(on: walk.ttys, panes).map(endGhostty(session:)) ?? false
+        return ownSession(on: walk.ttys, panes).map(endSession) ?? false
     }
 
     /// Hang up the job `pid` runs in, as Terminate in a closing window's sheet would, and
@@ -178,24 +186,28 @@ enum TerminalFocus {
         for _ in 0..<20 where killpg(group, 0) == 0 { usleep(50_000) }
     }
 
-    /// End a Ghostty run this applet named: the session, which takes the agent with it,
-    /// and then the window, which ending the session does not. Closing a Ghostty window
-    /// leaves what runs in it running, and the reverse holds too — kill the session and
+    /// End a Ghostty or headless run this applet named: the session, which takes the agent
+    /// with it, and then the Ghostty window on it, if any, which ending the session does
+    /// not. A headless run has one once a click attached it in Ghostty. Closing a Ghostty
+    /// window leaves what runs in it running, and the reverse holds too — kill the session and
     /// the window stays, showing a dead shell for as long as the operator leaves it there.
     /// Both halves are the reap; only together are they the act a hand on that window
     /// would perform.
     ///
     /// The window is addressable at all because the spawn titled it
-    /// (`AgentSpawner.ghosttyLauncher`), which is what a run with no handle has instead of
+    /// (`AgentSpawner.tmuxLauncher`), which is what a run with no handle has instead of
     /// a window id. One opened before titles loses its session and keeps its window, which
     /// is what every run through here used to get.
     ///
     /// Answers on the kill. The window is what the operator sees, but the agent is what
     /// the backstop was ending, and a run whose agent is gone must be priced rather than
     /// held back over a window that would not close.
-    private static func endGhostty(session: String) -> Bool {
+    static func endSession(_ session: String) -> Bool {
         let killed = killSession(named: session)
-        OSAScript.runSilently(ghosttyCloseScript(session: session))
+        // Not asked of a Ghostty that is not running, which it would launch.
+        if isRunning("com.mitchellh.ghostty") {
+            OSAScript.runSilently(ghosttyCloseScript(session: session))
+        }
         return killed
     }
 
@@ -347,7 +359,7 @@ enum TerminalFocus {
     }
 
     /// Where tmux keeps its sockets, resolved as tmux resolves it.
-    private static func socketDirectory() -> String {
+    static func socketDirectory() -> String {
         func resolved(_ path: String) -> String? {
             guard let p = realpath(path, nil) else { return nil }
             defer { free(p) }
@@ -493,11 +505,12 @@ enum TerminalFocus {
 
     /// End the tmux session by name, taking the agent running in it with it.
     ///
-    /// The Ghostty half of a reap, and the reason one is needed: closing a Ghostty window
-    /// does not end what is running in it. Measured on Ghostty 1.3.1 — the window goes,
-    /// the session stays, and the agent keeps running headless on a pane whose client is
-    /// no longer on screen, holding a bay that nothing left can retire. iTerm and Terminal
-    /// take a session's processes down with its window, so only this path needs it.
+    /// The half of a Ghostty or headless run's reap that ends the agent. A Ghostty run
+    /// needs it because closing a Ghostty window does not end what is running in it.
+    /// Measured on Ghostty 1.3.1 — the window goes, the session stays, and the agent keeps
+    /// running on a pane whose client is no longer on screen, holding a bay that nothing
+    /// left can retire. iTerm and Terminal take a session's processes down with its
+    /// window, so neither needs it.
     ///
     /// `=` is tmux's exact-match target prefix. Without it a name is matched as a prefix
     /// and then as a pattern, so reaping `diplomat-a1b2` could take the operator's own
@@ -509,6 +522,26 @@ enum TerminalFocus {
         guard !session.isEmpty else { return false }
         let kill = ["kill-session", "-t", "=" + session]
         return tmux(on: session, kill) != nil || tmux(on: nil, kill) != nil
+    }
+
+    /// End a session this applet named if no client is attached to it. One a window is on
+    /// is left to whoever is at that window. False when it was not ended.
+    @discardableResult
+    static func endIfUnattached(_ session: String) -> Bool {
+        attached(session) == false && killSession(named: session)
+    }
+
+    /// Whether a client is attached to `session`, on its own server or else the default
+    /// one; nil when neither holds it. A server without it answers with nothing.
+    private static func attached(_ session: String) -> Bool? {
+        guard !session.isEmpty else { return nil }
+        let ask = ["display-message", "-p", "-t", "=\(session):", "#{session_attached}"]
+        for server in [session, nil] {
+            guard let n = tmux(on: server, ask)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !n.isEmpty else { continue }
+            return n != "0"
+        }
+        return nil
     }
 
     /// Whether a tmux server is up. Separates "no panes because nothing is running" from
@@ -552,7 +585,7 @@ enum TerminalFocus {
 
     /// Only queries an app that is ALREADY running — a bare `tell application` would
     /// LAUNCH iTerm/Terminal just to be told the tty isn't there.
-    private static func isRunning(_ bundleID: String) -> Bool {
+    static func isRunning(_ bundleID: String) -> Bool {
         !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
     }
 

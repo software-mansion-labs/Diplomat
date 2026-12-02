@@ -30,6 +30,13 @@ enum PipelineTest {
         setenv("DA_BASE_DIR", scratch.appendingPathComponent("allocator").path, 1)
         setenv("DIPLOMAT_QUOTA_PROBE", "0", 1)
         setenv(DiskFloor.envOverride, "0", 1)
+        // A sync looks up each GitLab root's login: never with the real glab.
+        let glab = scratch.appendingPathComponent("glab")
+        let glabLog = scratch.appendingPathComponent("glab.log")
+        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        try? "#!/bin/sh\necho \"$*\" >> '\(glabLog.path)'\nexit 1\n".write(to: glab, atomically: true, encoding: .utf8)
+        chmod(glab.path, 0o755)
+        setenv("DIPLOMAT_GLAB", glab.path, 1)
         AgentProbes.pinDump(.present(""))
         defer { AgentProbes.pinDump(nil) }
 
@@ -51,25 +58,73 @@ enum PipelineTest {
         store.pipelineRate = true
         store.pipelineMirrorGitHub = true
         store.pipelineMirrorLinear = false
+        store.pipelineMirrorGitLab = true
         store.pipelineMirrorScope = .mine
         store.pipelineFix = true
         store.pipelineFastTrack = true
         store.pipelineMerge = true
         store.pipelineFracture = false
+        store.pipelineLimits = [:]
+        store.pipelineDepths = [:]
+        store.pipelineRoots = nil
         store.pipelineLinearTeamsRaw = "ENG=o/r"
         store.pipelineForce = PipelineSettings.Force()
 
         print("pipeline: the settings a sync is run with")
         let settings = store.pipelineSettings
-        check("GitHub roots only, with the operator's login",
-              settings.roots == [PipelineSettings.Root(owner: "o", repo: "r", path: scratch.path, me: "latekvo")])
+        check("every root, a GitLab one with its host, the operator's login on GitHub, none known yet on GitLab",
+              settings.roots == [PipelineSettings.Root(owner: "o", repo: "r", path: scratch.path, me: "latekvo"),
+                                 PipelineSettings.Root(owner: "g", repo: "third", path: scratch.path, me: "",
+                                                       host: "gitlab.com")])
+        store.pinGitLabMe("gl-me", host: "gitlab.com")
+        check("…glab's login on its host once known, not the Settings username",
+              store.pipelineSettings.roots.map(\.me) == ["latekvo", "gl-me"])
         check("each switch as it stands",
               settings.rate && settings.fix && settings.fastTrack && settings.merge && !settings.fracture)
         check("…the mirrors and their scope too",
-              settings.mirrorGitHub && !settings.mirrorLinear && settings.mirrorScope == .mine)
+              settings.mirrorGitHub && !settings.mirrorLinear && settings.mirrorGitLab && settings.mirrorScope == .mine)
         check("the Linear teams", settings.linearTeams == [PipelineSettings.LinearTeam(key: "ENG", repo: "o/r")])
         check("no forces while none is asked for", settings.force == nil)
         check("no item while no ask or attempt record is held", settings.queued.isEmpty)
+        let raised = PipelineRating(risk: .medium, complexity: .high)
+        let rootsBefore = store.roots
+        store.pinRoots([PRRef.LocalRepo(owner: "O", repo: "R", path: scratch.path),
+                        PRRef.LocalRepo(owner: "o", repo: "other", path: scratch.path),
+                        PRRef.LocalRepo(owner: "o", repo: "r", path: scratch.path, host: "gitlab.com"),
+                        PRRef.LocalRepo(owner: "Grp/Sub", repo: "Proj", path: scratch.path, host: "GL.example.com")])
+        store.pipelineLimits = ["o/r": raised, "gl.example.com/grp/sub/proj": PipelineRating(risk: .low, complexity: .medium)]
+        check("each root's limit by its key, a GitLab one's apart from a GitHub one's of its slug, one missing low/low",
+              store.pipelineSettings.roots.map { "\($0.slug) \($0.limit.risk) \($0.limit.complexity)" }
+                  == ["O/R medium high", "o/other low low", "gitlab.com/o/r low low",
+                      "gl.example.com/Grp/Sub/Proj low medium"])
+        store.pinRoots(rootsBefore)
+        store.pipelineLimits = [:]
+        let limitsJSON = #"{"o/r":{"complexity":"medium","risk":"low"}}"#
+        check("the limits are stored in the Linux store's shape",
+              Store.pipelineByRootJSON(["o/r": PipelineRating(risk: .low, complexity: .medium)]) == limitsJSON)
+        check("…and read back from it, an absent or unreadable one as none",
+              Store.pipelineLimits(limitsJSON) == ["o/r": PipelineRating(risk: .low, complexity: .medium)]
+                  && Store.pipelineLimits(#"{"o/r": {"risk": "medium", "complexity": "high"}}"#) == ["o/r": raised]
+                  && Store.pipelineLimits(nil).isEmpty && Store.pipelineLimits("not json").isEmpty
+                  && Store.pipelineLimits("[]").isEmpty)
+        check("…a hand-edited one by its slug lowercased, low where it is no level, risk stopping at medium",
+              Store.pipelineLimits(#"{"O/R": {"risk": "high", "complexity": "high"}}"#) == ["o/r": raised]
+                  && Store.pipelineLimits(#"{"o/r": {"risk": "severe", "complexity": 2}, "a/b": "medium", "c/d": {}}"#)
+                      == ["o/r": .low, "a/b": .low, "c/d": .low]
+                  && Store.pipelineLimits(#"{"o/r": {"complexity": "medium", "extra": "high"}}"#)
+                      == ["o/r": PipelineRating(risk: .low, complexity: .medium)])
+        let epoch = store.pipelineEpoch
+        store.pipelineLimits = ["o/r": raised]
+        check("a limit raised cuts no sync short", store.pipelineEpoch == epoch)
+        store.pipelineLimits = ["o/r": PipelineRating(risk: .medium, complexity: .medium)]
+        check("…one lowered in either dimension does, as a switch turned off does", store.pipelineEpoch == epoch + 1)
+        store.pipelineLimits = ["o/r": PipelineRating(risk: .low, complexity: .high)]
+        check("…one down and one up too", store.pipelineEpoch == epoch + 2)
+        store.pipelineLimits = [:]
+        check("…and one taken out of them, back to low/low", store.pipelineEpoch == epoch + 3)
+        store.pipelineLimits = ["o/x": .low]
+        check("…but not one put in at low/low", store.pipelineEpoch == epoch + 3)
+        store.pipelineLimits = [:]
         // The argument domain outranks every stored one and lives only in this process.
         let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         func launched(_ stored: [String: Any]) -> Store {
@@ -78,13 +133,74 @@ enum PipelineTest {
             return Store()
         }
         let mirroredAll = launched(["pipelineMirrorGitHub": false, "pipelineMirrorLinear": true,
-                                    "pipelineMirrorScope": "all"])
+                                    "pipelineMirrorGitLab": true, "pipelineMirrorScope": "all"])
         let mirroredBad = launched(["pipelineMirrorGitHub": true, "pipelineMirrorLinear": false,
-                                    "pipelineMirrorScope": "everything"])
+                                    "pipelineMirrorGitLab": false, "pipelineMirrorScope": "everything"])
         check("a launch reads the mirrors and their scope stored, an unknown scope as prs",
-              !mirroredAll.pipelineMirrorGitHub && mirroredAll.pipelineMirrorLinear && mirroredAll.pipelineMirrorScope == .all
+              !mirroredAll.pipelineMirrorGitHub && mirroredAll.pipelineMirrorLinear && mirroredAll.pipelineMirrorGitLab
+                  && mirroredAll.pipelineMirrorScope == .all
                   && mirroredBad.pipelineMirrorGitHub && !mirroredBad.pipelineMirrorLinear
-                  && mirroredBad.pipelineMirrorScope == .prs)
+                  && !mirroredBad.pipelineMirrorGitLab && mirroredBad.pipelineMirrorScope == .prs)
+        check("Only mine: on at a launch with nothing stored, else as stored",
+              (UserDefaults.standard.object(forKey: "pipelineMineOnly") != nil || launched([:]).pipelineMineOnly)
+                  && !launched(["pipelineMineOnly": false]).pipelineMineOnly)
+        check("the depths are stored in the Linux store's shape, and read back by slug lowercased",
+              Store.pipelineByRootJSON(["o/r": "standard"]) == #"{"o/r":"standard"}"#
+                  && Store.pipelineDepths(#"{"o/r":"standard"}"#) == ["o/r": "standard"]
+                  && Store.pipelineDepths(#"{"O/R": "max"}"#) == ["o/r": "max"])
+        check("…an absent or unreadable one as none, an entry that is no depth dropped",
+              Store.pipelineDepths(nil).isEmpty && Store.pipelineDepths("not json").isEmpty
+                  && Store.pipelineDepths("[]").isEmpty
+                  && Store.pipelineDepths(#"{"o/r": "severe", "a/b": 2, "c/d": {}}"#).isEmpty)
+        check("a launch reads the depths stored",
+              launched(["pipelineDepths": #"{"O/R": "quick"}"#]).pipelineDepths == ["o/r": "quick"])
+        check("one depth sets both runs: the Fix-issues and Review-PRs ladders are the same, the default on both",
+              IssueCatalog.depths().map(\.id) == ReviewCatalog.depths().map(\.id)
+                  && ReviewCatalog.depths().map(\.id).contains(Store.pipelineDefaultDepth))
+        let depthEpoch = store.pipelineEpoch
+        store.pipelineDepths = ["o/r": "quick"]
+        check("a depth moved cuts no sync short", store.pipelineEpoch == depthEpoch)
+        store.pipelineDepths = [:]
+        check("Repos: missing or empty, every root on; else a JSON array of keys lowercased, non-strings dropped",
+              Store.pipelineRoots(nil) == nil && Store.pipelineRoots("") == nil && Store.pipelineRoots("[]") == []
+                  && Store.pipelineRoots(#"["O/R", "GitLab.com/G/Third", 3, null, {}]"#) == ["o/r", "gitlab.com/g/third"])
+        check("…text that is no JSON array, no root on",
+              Store.pipelineRoots("not json") == [] && Store.pipelineRoots(#"{"o/r": true}"#) == []
+                  && Store.pipelineRoots(#""o/r""#) == [] && Store.pipelineRoots(" ") == [])
+        check("…in the Linux store's shape, which a launch reads",
+              Store.pipelineByRootJSON(["gitlab.com/g/third", "o/r"]) == #"["gitlab.com/g/third","o/r"]"#
+                  && launched(["pipelineRoots": #"["O/R"]"#]).pipelineRoots == ["o/r"]
+                  && launched(["pipelineRoots": ""]).pipelineRoots == nil)
+        let rootsKept = store.roots
+        let (lab, web) = (rootsKept[1], PRRef.LocalRepo(owner: "o", repo: "web", path: scratch.path))
+        let rootsEpoch = store.pipelineEpoch
+        store.setPipelineRoot(lab, on: false)
+        check("the first root switched off leaves every other current root on by its key",
+              store.pipelineRoots == ["o/r"] && store.pipelineOn(rootsKept[0]) && !store.pipelineOn(lab))
+        check("…and cuts a running sync short", store.pipelineEpoch == rootsEpoch + 1)
+        store.pinRoots(rootsKept + [web])
+        check("…so a root added after that is off until switched on", !store.pipelineOn(web))
+        store.setPipelineRoot(web, on: true)
+        check("…a root switched on cuts nothing short",
+              store.pipelineRoots == ["o/r", "o/web"] && store.pipelineEpoch == rootsEpoch + 1)
+        store.pipelineRoots = ["o/r", "o/web", "gitlab.com/g/third", "x/gone"]
+        store.pipelineRoots = ["o/r", "o/web", "gitlab.com/g/third"]
+        store.pipelineRoots = nil
+        check("…nor a key of no current root put in or taken out, nor every root left on by default",
+              store.pipelineEpoch == rootsEpoch + 1)
+        store.pipelineRoots = ["o/r"]
+        check("…but two switched off at once do, once", store.pipelineEpoch == rootsEpoch + 2)
+        store.pipelineRoots = ["o/r", "gitlab.com/g/third"]
+        store.pipelineLinearTeamsRaw = "ENG=o/r, OPS=O/Web, LAB=x/none"
+        let handedRoots = store.pipelineSettings
+        check("a sync is handed the roots on alone, every Linear team, and the roots off",
+              handedRoots.roots.map(\.slug) == ["o/r", "gitlab.com/g/third"]
+                  && handedRoots.linearTeams.map(\.key) == ["ENG", "OPS", "LAB"] && handedRoots.offRoots == ["o/web"])
+        check("…which the status line counts and lists",
+              PipelineView.statusText(nil, store: store).hasPrefix("Open issues and PRs of 2 repo roots and Linear ENG, LAB · "))
+        store.pinRoots(rootsKept)
+        store.pipelineLinearTeamsRaw = "ENG=o/r"
+        store.pipelineRoots = nil
         check("Linear teams: the core's parse, keys in capitals, entries missing a part skipped",
               Store.pipelineTeams("eng=o/r; OPS = o/other\nBAD, =o/x, X=nope, Y=o/, Z=/r, ENG=o/second")
                   == [PipelineSettings.LinearTeam(key: "ENG", repo: "o/r"),
@@ -92,48 +208,144 @@ enum PipelineTest {
         check("…and the Settings line names the entries it skipped",
               SettingsView.linearTeamsSummary(PipelineSettings.LinearTeam.parse("ENG=o/r, BAD"))
                   == "Not KEY=owner/repo, so not tracked: BAD"
-                  && SettingsView.linearTeamsSummary(PipelineSettings.LinearTeam.parse(" ")) == "None: GitHub only"
+                  && SettingsView.linearTeamsSummary(PipelineSettings.LinearTeam.parse(" ")) == "None: repo roots only"
                   && SettingsView.linearTeamsSummary(PipelineSettings.LinearTeam.parse("eng=o/r,ops=o/x"))
                       == "ENG → o/r · OPS → o/x")
-        check("Fast-track my PRs names only a PR closing only candidate issues, rated while it is on",
+        check("Fast-track my PRs names only a PR closing only candidate issues, and off advances none",
               SettingsView.pipelineFastTrackSummary
-                  == "Labels diplomat:fast-track each low/low PR of yours that closes a candidate issue, "
-                  + "or that you take over, and reviews it until clean"
+                  == "Labels diplomat:fast-track each PR of yours within its repo's limit that closes a candidate "
+                  + "issue, or that you take over, and reviews it until clean"
                   && SettingsView.pipelineFastTrackDetail.hasPrefix(
                       "Only your own PRs from the repo itself into its default branch that close only "
                           + "candidate issues: the fixes the pipeline asks for.")
-                  && SettingsView.pipelineFastTrackDetail.hasSuffix(" A PR rated while this is off stays a person's."))
+                  && SettingsView.pipelineFastTrackDetail.hasSuffix(
+                      " Off, no PR on the fast track is reviewed, cleared or merged."))
         check("Rate issues and PRs says a rating is kept here, and labels can only raise it",
               SettingsView.pipelineRateDetail.hasSuffix(" Each rating is kept on this machine, and goes on the "
                   + "tracker as labels only where Mirror ratings says; someone else's PR is not rated. Labels "
                   + "already on an item rate it, or raise the rating kept for it, never lower it; a PR's diff "
                   + "can only raise one."))
+        check("Run the pipeline and Fast-track limits say what it does on a GitLab root",
+              SettingsView.pipelineSummary.hasSuffix(", the open issues and PRs of the GitHub and GitLab repo roots "
+                  + "and the Linear teams below")
+                  && SettingsView.pipelineDetail.contains(" everything else is read and shown. On a GitLab root it only "
+                  + "rates and labels. The agent work it asks for")
+                  && SettingsView.pipelineLimitsDetail.hasSuffix(" A Linear team's issues go by the repo it maps to. "
+                      + "On a GitLab root it only sorts issues into Fast and Human: nothing there is fixed, "
+                      + "fast-tracked or merged."))
         check("Merge cleared PRs points at every hold rather than listing some",
               SettingsView.pipelineMergeDetail.hasPrefix(
-                  "A cleared PR is merged only when none of the holds in docs/pipeline.md applies "
-                      + "to it, checked again right before the merge. With Fast-track my PRs on, one "
-                      + "behind its base has the base merged into it first."))
+                  "A cleared PR is merged only while Fast-track my PRs is on and none of the holds in "
+                      + "docs/pipeline.md applies to it, checked again right before the merge. One behind "
+                      + "its base has the base merged into it first, one PR per repo at a time."))
         let settingsWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: 800),
                                       styleMask: [.titled], backing: .buffered, defer: true)
         settingsWindow.isReleasedWhenClosed = false
         settingsWindow.contentView = NSHostingView(rootView: SettingsView(isPresented: .constant(true))
             .environmentObject(store))
-        func scopeShown(github: Bool, linear: Bool) -> Bool {
+        func settle(_ window: NSWindow) {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        func scopeShown(github: Bool, linear: Bool, gitLab: Bool) -> Bool {
             store.pipelineMirrorGitHub = github
             store.pipelineMirrorLinear = linear
-            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-            settingsWindow.contentView?.layoutSubtreeIfNeeded()
+            store.pipelineMirrorGitLab = gitLab
+            settle(settingsWindow)
             return segments(in: settingsWindow.contentView).contains(["My PRs", "My PRs and issues", "All rated items"])
         }
-        let scopeRows = [(false, false), (true, false), (false, true), (true, true)].map {
-            scopeShown(github: $0.0, linear: $0.1)
-        }
-        print("  Mirror onto shown with neither, GitHub, Linear, both mirrored: \(scopeRows)")
+        let scopeRows = [(false, false, false), (true, false, false), (false, true, false), (false, false, true),
+                         (true, true, true)].map { scopeShown(github: $0.0, linear: $0.1, gitLab: $0.2) }
+        print("  Mirror onto shown with none, GitHub, Linear, GitLab, all mirrored: \(scopeRows)")
         check("Settings draws Mirror onto, its three scopes, only while a mirror is on",
-              scopeRows == [false, true, true, true])
+              scopeRows == [false, true, true, true, true])
+        func switches() -> [NSSwitch] { views(in: settingsWindow.contentView) }
+        store.pipelineMirrorGitLab = false
+        settle(settingsWindow)
+        let shownStates = switches().map(\.state)
+        store.pipelineMirrorGitLab = true
+        settle(settingsWindow)
+        let flipped = zip(shownStates, switches()).filter { $0.0 != $0.1.state }.map(\.1)
+        flipped.first?.state = .off
+        flipped.first.map { _ = $0.sendAction($0.action, to: $0.target) }
+        settle(settingsWindow)
+        check("…and draws Mirror ratings to GitLab, the one switch Mirror ratings to GitLab turns, which turns it back",
+              flipped.count == 1 && !store.pipelineMirrorGitLab)
+        let everyRootOn = switches().map(\.state)
+        store.pipelineRoots = ["o/r"]
+        settle(settingsWindow)
+        let rootOff = zip(everyRootOn, switches()).filter { $0.0 != $0.1.state }.map(\.1)
+        check("Repos: the switch of the root switched off, drawn off and alone",
+              rootOff.count == 1 && rootOff.first?.state == .off)
+        rootOff.first?.state = .on
+        rootOff.first.map { _ = $0.sendAction($0.action, to: $0.target) }
+        settle(settingsWindow)
+        check("…switched on, writes that root on", store.pipelineRoots == ["o/r", "gitlab.com/g/third"])
+        store.pipelineRoots = nil
+        settle(settingsWindow)
+        let switchesShown = switches().count
+        // A GitHub repo of the GitLab root's slug beside it: each is a row of its own.
+        let rootsShown = store.roots
+        store.pinRoots(rootsShown + [PRRef.LocalRepo(owner: "g", repo: "third", path: scratch.path)])
+        settle(settingsWindow)
+        check("…one switch a root", switches().count == switchesShown + 1)
+        // A Complexity slider has three stops, a Risk one two, a Depth one four.
+        var written: [String] = []
+        for slider in views(in: settingsWindow.contentView) as [NSSlider] where slider.numberOfTickMarks == 3 {
+            store.pipelineLimits = [:]
+            slider.doubleValue = 0.5
+            _ = slider.sendAction(slider.action, to: slider.target)
+            settle(settingsWindow)
+            written += store.pipelineLimits.keys
+        }
+        print("  a Complexity slider moved to medium writes: \(written)")
+        check("Fast-track limits: a Complexity slider per root, in their order, each writing its root's by its key",
+              written == ["o/r", "gitlab.com/g/third", "g/third"]
+                  && store.pipelineLimits == ["g/third": PipelineRating(risk: .low, complexity: .medium)])
+        var depthsWritten: [String] = []
+        for slider in views(in: settingsWindow.contentView) as [NSSlider] where slider.numberOfTickMarks == 4 {
+            store.pipelineDepths = [:]
+            slider.doubleValue = 1.0 / 3
+            _ = slider.sendAction(slider.action, to: slider.target)
+            settle(settingsWindow)
+            depthsWritten += store.pipelineDepths.keys
+        }
+        print("  a Depth slider moved to standard writes: \(depthsWritten)")
+        check("…and a Depth slider per GitHub root alone", depthsWritten == ["o/r", "g/third"])
+        store.pipelineDepths = [:]
+        check("…each titled by its slug, a GitLab one sharing a GitHub one's by its host too",
+              SettingsView.pipelineLimitRows([PRRef.LocalRepo(owner: "o", repo: "r", path: ""),
+                                              PRRef.LocalRepo(owner: "o", repo: "r", path: "",
+                                                              host: "gitlab.example.com")]).map(\.title)
+                  == ["o/r", "gitlab.example.com/o/r"])
+        store.pipelineLimits = [:]
+        store.pinRoots(rootsShown)
+        // SwiftUI's accessibility label does not reach the NSSlider: the Depth slider is the
+        // one that follows the root's depth. Its NSSlider runs 0...1 whatever the range.
+        func sliderPositions() -> [Double] {
+            settle(settingsWindow)
+            return (views(in: settingsWindow.contentView) as [NSSlider]).map(\.doubleValue)
+        }
+        let atDeep = sliderPositions()
+        store.pipelineDepths = ["o/r": "max"]
+        let atMax = sliderPositions()
+        let depthMoved = atDeep.indices.filter { atMax.indices.contains($0) && atDeep[$0] != atMax[$0] }
+        print("  slider positions at deep \(atDeep), at max \(atMax)")
+        check("Settings draws one slider following the root's depth: deep at the third of four stops, max at the last",
+              depthMoved.count == 1 && atDeep.count == atMax.count
+                  && depthMoved.first.map { abs(atDeep[$0] - 2.0 / 3) < 1e-9 && atMax[$0] == 1 } == true)
+        if let at = depthMoved.first {
+            let depthSlider = (views(in: settingsWindow.contentView) as [NSSlider])[at]
+            depthSlider.doubleValue = 1.0 / 3
+            depthSlider.sendAction(depthSlider.action, to: depthSlider.target)
+        }
+        check("…moving it writes that root's depth through, its limit untouched",
+              store.pipelineDepths == ["o/r": "standard"] && store.pipelineLimits.isEmpty)
+        store.pipelineDepths = [:]
         settingsWindow.close()
         store.pipelineMirrorGitHub = true
         store.pipelineMirrorLinear = false
+        store.pipelineMirrorGitLab = true
         func feed(_ action: String) -> [String] {
             AuditLog.read().filter { $0.action == action }.map { "\($0.source) \($0.detail)" }.reversed()
         }
@@ -157,9 +369,8 @@ enum PipelineTest {
             PipelineTickResult(at: Date(), items: items, effects: effects, notices: notices)
         }
         let all = result([fix, fixLinear, review,
-                          // A root that is not loaded here, and a GitLab one: nowhere to run.
-                          .fixIssue(repo: "x/gone", number: 90012, url: "https://github.com/x/gone/issues/90012", author: ""),
-                          .fixIssue(repo: "g/third", number: 90013, url: "https://gitlab.com/g/third/-/issues/90013", author: "")])
+                          // A root that is not loaded here: nowhere to run.
+                          .fixIssue(repo: "x/gone", number: 90012, url: "https://github.com/x/gone/issues/90012", author: "")])
         func ids() -> [String] { store.queuedTasks.map(\.id) }
         func ask(_ key: String) -> Store.RequestedWork? { store.requestedWork.first { $0.key == key } }
         func job(_ key: String) -> Store.AgentJob? { store.queuedTasks.first { $0.id == key }?.job }
@@ -197,14 +408,27 @@ enum PipelineTest {
               job(linearKey).map { $0.label == "Issues · ENG-90010 · deep" && $0.prURL == linear
                   && $0.prNumber == nil && $0.counter == .pipeline } == true)
         if case .review(let cfg)? = ask(reviewKey)?.config {
-            check("a fast-track review: my PR, that PR, the fast-track block, the deepest read",
+            check("a fast-track review: my PR, that PR, the fast-track block",
                   cfg.target == .specific && cfg.specificPR == "90011" && cfg.specificAuthor == .mine
-                      && cfg.fastTrack == true && cfg.depth == "max")
+                      && cfg.fastTrack == true)
         } else {
             check("a fast-track review is a Review ask", false)
         }
         check("…on its PR, held by the pipeline's switch",
               job(reviewKey).map { $0.prNumber == 90011 && $0.prURL == pr && $0.counter == .pipeline } == true)
+        check("each run at deep while its root's depth is unset",
+              [fixKey, linearKey, reviewKey].map { ask($0)?.config.depth } == ["deep", "deep", "deep"])
+        store.pipelineDepths = ["o/r": "standard"]
+        let atDepth = [fix, fixLinear, review].compactMap { store.pipelineAsk($0)?.config }
+        check("…at its root's depth once set, the fix's and the review's prompt at that depth's",
+              atDepth.map(\.depth) == ["standard", "standard", "standard"]
+                  && atDepth[0].buildPrompt().contains(IssueCatalog.depth(id: "standard").fragment)
+                  && !atDepth[0].buildPrompt().contains(IssueCatalog.depth(id: "deep").fragment)
+                  && atDepth[2].buildPrompt().contains(ReviewCatalog.depth(id: "standard").fragment)
+                  && !atDepth[2].buildPrompt().contains(ReviewCatalog.depth(id: "max").fragment))
+        check("…while a run already queued keeps the depth it was asked at",
+              [fixKey, linearKey, reviewKey].map { ask($0)?.config.depth } == ["deep", "deep", "deep"])
+        store.pipelineDepths = [:]
         func line(_ key: String) -> String { ask(key)?.label(roots: store.roots.count) ?? key }
         let fixLine = line(fixKey)
         check("the feed: a pipeline-fix line per fix, a pipeline-review line per review",
@@ -277,15 +501,38 @@ enum PipelineTest {
                   && reviewMe == "latekvo")
         store.usernameOverride = "latekvo"
 
+        print("\npipeline: a root switched off")
+        clearQueue()
+        store.savePipelineAttempts([:])
+        let labIssue7 = "https://gitlab.com/g/third/-/issues/7"
+        let rateLab = PipelineEffect.rate(repo: "gitlab.com/g/third", number: 7, url: labIssue7, stamp: "s7",
+                                          forced: false, author: "bob")
+        let rateLabKey = "rate:gitlab.com/g/third#7"
+        await store.applyPipeline(result([fix, fixLinear, review, rateLab]), now: t0)
+        if let at = store.requestedWork.firstIndex(where: { $0.key == fixKey }) { store.requestedWork[at].byHand = true }
+        let switchedOff = store.pipelineEpoch
+        store.pipelineRoots = ["gitlab.com/g/third"]
+        check("switched off, a root's queued asks are withdrawn at once, a Start fix too; another root's stay",
+              ids() == [rateLabKey] && store.requestedWork.map(\.key) == [rateLabKey]
+                  && store.pipelineEpoch == switchedOff + 1)
+        clearQueue()
+        store.savePipelineAttempts([:])
+        await store.applyPipeline(result([fix, fixLinear, review, rateLab]), now: t0)
+        check("…and a sync's effects there are neither queued nor recorded",
+              ids() == [rateLabKey] && store.loadPipelineAttempts().isEmpty)
+        store.pipelineRoots = nil
+        clearQueue()
+        store.savePipelineAttempts(saved)
+
         print("\npipeline: a run that answered")
         let t1 = t0.addingTimeInterval(2 * 3600)
         let fixRun = AgentState.RunRecord(runID: "r-fix", dispatchedAt: t1.timeIntervalSince1970 + 60,
-                                          prURL: issue, kind: AgentTaskQueue.issuesAction)
+                                          prURL: issue, kind: AgentTaskQueue.issuesAction, pipeline: true)
         let otherRun = AgentState.RunRecord(runID: "r-other", dispatchedAt: t1.timeIntervalSince1970 + 60,
                                             prURL: "https://github.com/o/r/issues/90099",
-                                            kind: AgentTaskQueue.issuesAction)
+                                            kind: AgentTaskQueue.issuesAction, pipeline: true)
         let linearRun = AgentState.RunRecord(runID: "r-linear", dispatchedAt: t1.timeIntervalSince1970 + 60,
-                                             prURL: linear, kind: AgentTaskQueue.issuesAction)
+                                             prURL: linear, kind: AgentTaskQueue.issuesAction, pipeline: true)
         let concluded = Store.pipelineConcluded(store.loadPipelineAttempts(),
                                                 runs: [fixRun, otherRun], at: t1)
         check("a fix run concludes its issue's record, and no other",
@@ -300,15 +547,16 @@ enum PipelineTest {
               Store.pipelineConcluded(records, runs: [renamedRun], at: t1)
                   .filter { $0.value.concludedAt != nil }.keys.sorted() == [fixLinear.key])
         let reviewRun = AgentState.RunRecord(runID: "r-rev", dispatchedAt: t1.timeIntervalSince1970 + 60,
-                                             prNumber: 90011, prURL: pr, kind: AgentTaskQueue.reviewAction)
+                                             prNumber: 90011, prURL: pr, kind: AgentTaskQueue.reviewAction,
+                                             pipeline: true)
         check("a review run concludes its PR's review record, not a fix's",
               Store.pipelineConcluded(records.filter { [review.key, fix.key].contains($0.key) },
                                       runs: [reviewRun], at: t1)
                   .mapValues { $0.concludedAt != nil } == [review.key: true, fix.key: false])
-        var replyRun = reviewRun
-        replyRun.ledgerKey = "review-reply:\(pr)@aaa111"
-        check("…nor does a monitor's run on that PR",
-              Store.pipelineConcluded(records, runs: [replyRun], at: t1) == records)
+        var unasked = reviewRun
+        unasked.pipeline = false
+        check("…nor does a run on that PR the pipeline did not dispatch: a monitor's, another asker's or a wizard's",
+              Store.pipelineConcluded(records, runs: [unasked], at: t1) == records)
         func spawned(_ kind: String, _ url: String) -> Store.AgentJob {
             Store.AgentJob(kind: kind, auditAction: kind, label: "", prompt: "", prURL: url,
                            prNumber: nil, authorLogin: nil, counter: .pipeline)
@@ -529,6 +777,53 @@ enum PipelineTest {
         check("an agent on the PR holds its fast-track review", ids().isEmpty && store.loadPipelineAttempts().isEmpty)
         _ = AgentRegistry.save([])
 
+        print("\npipeline: a GitLab root's ratings")
+        store.savePipelineAttempts([:])
+        let glIssue = "https://gitlab.com/g/third/-/issues/5", glMR = "https://gitlab.com/g/third/-/merge_requests/5"
+        check("a GitLab issue by its item key, the merge request of its number by GitLab's own !n",
+              Store.pipelineIdentity(glIssue) == "gitlab.com/g/third#5"
+                  && Store.pipelineIdentity(glMR) == "gitlab.com/g/third!5"
+                  && Store.pipelineIdentity("https://gitlab.com/g/third/-/work_items/5") == "gitlab.com/g/third#5"
+                  && Store.pipelineIdentity(glIssue + "?from=/-/merge_requests/9") == "gitlab.com/g/third#5"
+                  && Store.pipelineIdentity("https://gitlab.com/g/p/-/issues/3?next=gitlab.com/g/p/-/merge_requests/3")
+                      == "gitlab.com/g/p#3")
+        let rateIssue = PipelineEffect.rate(repo: "gitlab.com/g/third", number: 5, url: glIssue, stamp: "s1",
+                                            forced: false, author: "bob")
+        let rateMR = PipelineEffect.rate(repo: "gitlab.com/g/third", number: 5, url: glMR, stamp: "s1",
+                                         forced: false, author: "gl-me")
+        await store.applyPipeline(result([rateIssue, rateMR]), now: now)
+        let glIssueKey = "rate:gitlab.com/g/third#5", glMRKey = "rate:gitlab.com/g/third!5"
+        check("issue #5 and merge request !5 rated in one sync: both queued, neither in the other's place, in their root",
+              ids().sorted() == [glIssueKey, glMRKey].sorted()
+                  && store.requestedWork.map(\.repo) == ["gitlab.com/g/third", "gitlab.com/g/third"])
+        check("…the merge request mine by glab's login there, the issue its author's",
+              ask(glMRKey)?.author == "" && ask(glIssueKey)?.author == "bob")
+        check("…each labelled as GitLab names it",
+              job(glIssueKey)?.label == "Rating · third#5" && job(glMRKey)?.label == "Rating · third!5")
+        check("…and each badges its own card",
+              store.pipelineBadges == ["gitlab.com/g/third#5": .queued, "gitlab.com/g/third!5": .queued])
+        check("…a sync that owes the merge request's alone withdraws the issue's",
+              Store.pipelineWithdrawn(store.requestedWork, by: result([rateMR]), fix: true, fastTrack: true, rate: true)
+                  == [glIssueKey])
+        check("an agent on merge request !5, as a review or conflict run records it, badges it, not issue #5; a fix, the issue",
+              Store.pipelineBadges(rows: [agent(glMR)], waiting: [], asks: []) == ["gitlab.com/g/third!5": .agent]
+                  && Store.pipelineBadges(rows: [agent(glIssue)], waiting: [], asks: []) == ["gitlab.com/g/third#5": .agent])
+        check("the root of a merge request's identity and of its rating's queue key, one gone among them",
+              Store.pipelineRoot(glMR, teams: []) == "gitlab.com/g/third"
+                  && !store.queuedRootGone(glMRKey) && store.queuedRootGone("rate:gl.example.com/gone/x!3"))
+        var glMine = item(glMR, .pr, source: .gitlab, author: "gl-me")
+        glMine.repo = "gitlab.com/g/third"
+        var glTheirs = glMine
+        glTheirs.author = "latekvo"
+        var glIssueItem = item(glIssue, .issue, source: .gitlab, author: "bob")
+        glIssueItem.repo = "gitlab.com/g/third"
+        check("Rate now on a GitLab merge request: mine by glab's login on its host, not gh's",
+              store.pipelineCanRate(glMine) && !store.pipelineCanRate(glTheirs))
+        check("…its card a GitLab MR, the issue's a GitLab issue",
+              PipelineTint.hover(glMine).components(separatedBy: "\n")[1].hasPrefix("GitLab MR · ")
+                  && PipelineTint.hover(glIssueItem).components(separatedBy: "\n")[1].hasPrefix("GitLab issue · "))
+        clearQueue()
+
         print("\npipeline: the items a sync is told asks and attempt records are held for")
         store.savePipelineAttempts([:])
         let sweptAsk = Store.RequestedWork(number: 90021, url: "https://github.com/o/r/pull/90021", author: "",
@@ -625,7 +920,7 @@ enum PipelineTest {
         check("the sync is run with them", ticks.map(\.force) == [forced])
         check("…which it takes, leaving what was forced during it",
               store.pipelineForce == PipelineSettings.Force(rate: [linear], revoke: [issue]))
-        check("…and the master switch's settings", ticks.first.map { $0.rate && $0.fix && $0.roots.count == 1 } == true)
+        check("…and the master switch's settings", ticks.first.map { $0.rate && $0.fix && $0.roots.count == 2 } == true)
 
         print("\npipeline: syncs held")
         ticks = []
@@ -650,6 +945,15 @@ enum PipelineTest {
               ticks.count == 1 && store.pipelineError == nil
                   && feed("pipeline-recovered").count == recoveries + 1
                   && feed("pipeline-recovered").last == "auto Pipeline syncing again")
+        ticks = []
+        store.pipelineRoots = []
+        await store.runPipelineSyncOnce()
+        check("no root on: no sync runs, held with where to switch one on",
+              ticks.isEmpty && store.pipelineError
+                  == "no repo root has the pipeline switched on (Settings → Pipeline → Repos)")
+        store.pipelineRoots = nil
+        await store.runPipelineSyncOnce()
+        check("…one switched on: it syncs", ticks.count == 1 && store.pipelineError == nil)
         ticks = []
         var waitDuring: TimeInterval?
         Store.pipelineTickOverride = { settings in
@@ -755,54 +1059,53 @@ enum PipelineTest {
               PipelineView.canStartFix(at(.candidate)) && !PipelineView.canStartFix(at(.human))
                   && !PipelineView.canStartFix(at(.candidate, writable: false))
                   && !PipelineView.canStartFix(at(.candidate, .pr)))
-        func detail(_ it: PipelineItem? = nil, badge: Store.PipelineBadge? = nil, enabled: Bool = true,
-                    forcedRate: Bool = false, forcedFracture: Bool = false, forcedTakeover: Bool = false,
-                    forcedRevoke: Bool = false, ban: String? = nil,
-                    banUnread: String? = nil, canStartFix: Bool = true) -> PipelineDetail {
-            PipelineDetail(item: it ?? at(.candidate), events: [], badge: badge, enabled: enabled,
-                           forcedRate: forcedRate, forcedFracture: forcedFracture, forcedTakeover: forcedTakeover,
-                           forcedRevoke: forcedRevoke, ban: ban,
-                           banUnread: banUnread, canRate: true, canFracture: true, canStartFix: canStartFix,
-                           fixUnknown: "its fix is unknown", error: nil,
-                           rate: {}, fracture: {}, startFix: {}, takeover: {}, revoke: {}, close: {})
+        func acts(_ it: PipelineItem? = nil, badge: Store.PipelineBadge? = nil, enabled: Bool = true,
+                  forcedRate: Bool = false, forcedFracture: Bool = false, forcedTakeover: Bool = false,
+                  forcedRevoke: Bool = false, ban: String? = nil, banUnread: String? = nil,
+                  applies: Bool = true, canStartFix: Bool = true) -> PipelineActions {
+            PipelineActions(item: it ?? at(.candidate), badge: badge, enabled: enabled,
+                            forcedRate: forcedRate, forcedFracture: forcedFracture, forcedTakeover: forcedTakeover,
+                            forcedRevoke: forcedRevoke, ban: ban, banUnread: banUnread,
+                            canRate: applies, canFracture: applies, canStartFix: canStartFix,
+                            fixUnknown: "its fix is unknown")
         }
         // A hold's text turns nothing off; the core's refusals do.
         var held = at(.candidate)
         held.hold = "carries the label wip"
         var rateRefused = held
         rateRefused.rateRefused = "it carries the label wip"
-        var splitRefused = at(.human)
+        var splitRefused = at(.candidate)
         splitRefused.hold = "it is tracked on GitHub as o/r#7"
         splitRefused.fractureRefused = "it is tracked on GitHub as o/r#7"
         var bothRefused = rateRefused
         bothRefused.fractureRefused = "it carries the label wip"
         let unreadBans = "The prompt-injection ban list could not be read"
-        let stops: [(String, PipelineDetail, [Bool])] = [
-            ("nothing", detail(), [true, true, true]),
-            ("the pipeline off", detail(enabled: false), [false, false, false]),
-            ("a rate asked", detail(forcedRate: true), [false, true, true]),
-            ("a split asked", detail(forcedFracture: true), [true, false, false]),
-            ("work on it", detail(badge: .queued), [true, false, false]),
-            ("a ban", detail(ban: "@mallory is on the prompt-injection ban list"), [true, true, false]),
-            ("the ban list unread", detail(ban: unreadBans, banUnread: unreadBans), [false, false, false]),
-            ("a hold alone", detail(held), [true, true, true]),
-            ("a rate refused", detail(rateRefused), [false, true, true]),
-            ("a split refused", detail(splitRefused), [true, false, true]),
-            ("its fix unknown", detail(canStartFix: false), [true, true, false]),
-            ("a revoke asked", detail(forcedRevoke: true), [true, true, false]),
+        let stops: [(String, PipelineActions, [Bool])] = [
+            ("nothing", acts(), [true, true, true]),
+            ("the pipeline off", acts(enabled: false), [false, false, false]),
+            ("a rate asked", acts(forcedRate: true), [false, true, true]),
+            ("a split asked", acts(forcedFracture: true), [true, false, false]),
+            ("work on it", acts(badge: .queued), [true, false, false]),
+            ("a ban", acts(ban: "@mallory is on the prompt-injection ban list"), [true, true, false]),
+            ("the ban list unread", acts(ban: unreadBans, banUnread: unreadBans), [false, false, false]),
+            ("a hold alone", acts(held), [true, true, true]),
+            ("a rate refused", acts(rateRefused), [false, true, true]),
+            ("a split refused", acts(splitRefused), [true, false, true]),
+            ("its fix unknown", acts(canStartFix: false), [true, true, false]),
+            ("a revoke asked", acts(forcedRevoke: true), [true, true, false]),
         ]
         let wrong = stops.filter { [$0.1.rateEnabled, $0.1.fractureEnabled, $0.1.fixEnabled] != $0.2 }.map(\.0)
-        check("the detail's Rate now, Fracture and Start fix: each off only for what stops it"
+        check("Rate now, Fracture and Start fix: each off only for what stops it"
                   + (wrong.isEmpty ? "" : " - wrong for \(wrong)"), wrong.isEmpty)
-        let onBan = detail(bothRefused, ban: unreadBans, banUnread: unreadBans, canStartFix: false)
-        let refused = detail(bothRefused, ban: "@mallory is on the prompt-injection ban list", canStartFix: false)
+        let onBan = acts(bothRefused, ban: unreadBans, banUnread: unreadBans, canStartFix: false)
+        let refused = acts(bothRefused, ban: "@mallory is on the prompt-injection ban list", canStartFix: false)
         check("…each tooltip saying why: an unread ban list first, then the core's refusal",
               [onBan.rateTip, onBan.fractureTip, onBan.fixTip] == Array(repeating: unreadBans, count: 3)
                   && [refused.rateTip, refused.fractureTip, refused.fixTip]
                       == ["it carries the label wip", "it carries the label wip",
                           "@mallory is on the prompt-injection ban list"]
-                  && detail(splitRefused).fractureTip == "it is tracked on GitHub as o/r#7"
-                  && [detail().rateTip, detail().fractureTip, detail().fixTip]
+                  && acts(splitRefused).fractureTip == "it is tracked on GitHub as o/r#7"
+                  && [acts().rateTip, acts().fractureTip, acts().fixTip]
                       == ["Queue its rating from a sync started now, past the ones a sync asks for itself",
                           "Split it into low-complexity child issues in a sync started now",
                           "Queue its fix now, past its retry backoff"])
@@ -816,31 +1119,60 @@ enum PipelineTest {
                   && !PipelineView.canTakeOver(at(.human, takenOver: true)))
         var takeoverRefused = at(.human)
         takeoverRefused.takeoverRefused = "an open PR fixes it"
-        let human = at(.human)
-        let takeoverStops: [(String, PipelineDetail, [Bool])] = [
-            ("nothing", detail(human), [true, true]),
-            ("the pipeline off", detail(human, enabled: false), [false, false]),
-            ("a takeover asked", detail(human, forcedTakeover: true), [false, true]),
-            ("a revoke asked", detail(human, forcedRevoke: true), [true, false]),
-            ("a ban", detail(human, ban: "@mallory is on the prompt-injection ban list"), [true, true]),
-            ("the ban list unread", detail(human, ban: unreadBans, banUnread: unreadBans), [false, true]),
-            ("a hold alone", detail(held), [true, true]),
-            ("a takeover refused", detail(takeoverRefused), [false, true]),
+        let human = at(.human), taken = at(.candidate, takenOver: true)
+        var heldHuman = human
+        heldHuman.hold = "carries the label wip"
+        let takeoverStops: [(String, PipelineActions, [Bool])] = [
+            ("nothing", acts(human), [true, false]),
+            ("the pipeline off", acts(human, enabled: false), [false, false]),
+            ("a takeover asked", acts(human, forcedTakeover: true), [false, true]),
+            ("a revoke asked", acts(human, forcedRevoke: true), [true, false]),
+            ("a ban", acts(human, ban: "@mallory is on the prompt-injection ban list"), [true, false]),
+            ("the ban list unread", acts(human, ban: unreadBans, banUnread: unreadBans), [false, false]),
+            ("a hold alone", acts(heldHuman), [true, false]),
+            ("a takeover refused", acts(takeoverRefused), [false, false]),
+            ("taken over", acts(taken), [false, true]),
+            ("taken over, the pipeline off", acts(taken, enabled: false), [false, false]),
+            ("taken over, a revoke asked", acts(taken, forcedRevoke: true), [false, false]),
+            ("taken over, the ban list unread", acts(taken, ban: unreadBans, banUnread: unreadBans), [false, true]),
         ]
         let wrongTakeover = takeoverStops.filter { [$0.1.takeoverEnabled, $0.1.revokeEnabled] != $0.2 }.map(\.0)
-        check("the detail's Authorize and Revoke takeover: each off only for what stops it"
+        check("Authorize and Revoke takeover: each on only where it applies and nothing stops it"
                   + (wrongTakeover.isEmpty ? "" : " - wrong for \(wrongTakeover)"), wrongTakeover.isEmpty)
         check("…each tooltip saying why: an unread ban list first, then the core's refusal, else what it does",
-              detail(takeoverRefused, ban: unreadBans, banUnread: unreadBans).takeoverTip == unreadBans
-                  && detail(takeoverRefused).takeoverTip == "an open PR fixes it"
-                  && detail(human).takeoverTip
+              acts(takeoverRefused, ban: unreadBans, banUnread: unreadBans).takeoverTip == unreadBans
+                  && acts(takeoverRefused).takeoverTip == "an open PR fixes it"
+                  && acts(human).takeoverTip
                       == "Hand it to Diplomat in a sync started now: a fix candidate whatever its rating or triage"
-                  && detail(at(.human, .pr)).takeoverTip
+                  && acts(at(.human, .pr)).takeoverTip
                       == "Hand it to Diplomat in a sync started now: reviewed until clean and merged, whatever its rating or diff floor"
-                  && detail(at(.candidate, takenOver: true)).revokeTip
-                      == "Take it back from Diplomat in a sync started now"
-                  && detail(at(.fastTrack, .pr, takenOver: true)).revokeTip
+                  && acts(taken).revokeTip == "Take it back from Diplomat in a sync started now"
+                  && acts(at(.fastTrack, .pr, takenOver: true)).revokeTip
                       == "Take it back from Diplomat in a sync started now: off the fast track")
+        check("Revoke takeover withdraws a takeover asked that no sync has taken over yet",
+              [acts(human, forcedTakeover: true).revokeTip, acts(human, forcedRevoke: true).revokeTip]
+                  == Array(repeating: "Withdraw the takeover asked, before or during its sync", count: 2))
+        let none = PipelineActions(item: nil)
+        check("no card selected: every action off, saying to pick one",
+              ![none.rateEnabled, none.fractureEnabled, none.fixEnabled, none.takeoverEnabled, none.revokeEnabled]
+                  .contains(true)
+                  && Set([none.rateTip, none.fractureTip, none.fixTip, none.takeoverTip, none.revokeTip])
+                      == [PipelineActions.selectFirst])
+        let shut = acts(at(.merged, .pr, writable: false, state: "merged"), applies: false, canStartFix: false)
+        check("an action that does not apply to the card: off, saying what it is for",
+              ![shut.rateEnabled, shut.fractureEnabled, shut.fixEnabled, shut.takeoverEnabled, shut.revokeEnabled]
+                  .contains(true)
+                  && [shut.rateTip, shut.fractureTip, shut.fixTip, shut.takeoverTip, shut.revokeTip]
+                      == ["Only for your open PR, or an open issue whose code a sync can read",
+                          "Only for an open issue Diplomat may write to, not split or being fixed, whose code a sync can read",
+                          "Only for a candidate issue Diplomat may write to",
+                          "Only for an open item Diplomat may write to, unrated or left to a person",
+                          "Only for an item taken over, or whose takeover is asked"]
+                  && acts(taken).takeoverTip == "It is taken over")
+        let off = acts(enabled: false)
+        check("…and one that does, with the pipeline off: off, saying so",
+              [off.rateTip, off.fractureTip, off.fixTip, acts(human, enabled: false).takeoverTip,
+               acts(taken, enabled: false).revokeTip] == Array(repeating: "The pipeline is off", count: 5))
 
         print("\npipeline: connectors")
         func graph(_ cells: [(String, Int, Int)], _ edges: [(String, String, PipelineGraph.EdgeKind)])
@@ -961,10 +1293,27 @@ enum PipelineTest {
         try? FileManager.default.createDirectory(at: PipelineLog.dir, withIntermediateDirectories: true)
         chmod(PipelineLog.dir.path, 0o755)
         store.pipelineMerge = false
-        check("a switch writes every switch as it stands, the mirror scope by name",
+        check("a switch writes every switch as it stands, the mirror scope by name, and the limits, none set; "
+                  + "no roots while every root is on",
               switches() == ["enabled": true, "rate": true, "mirrorGitHub": true, "mirrorLinear": false,
-                             "mirrorScope": "mine", "fix": true, "fastTrack": true, "merge": false,
-                             "fracture": false] as NSDictionary)
+                             "mirrorGitLab": true, "mirrorScope": "mine", "fix": true, "fastTrack": true,
+                             "merge": false, "fracture": false, "limits": NSDictionary()] as NSDictionary)
+        store.pipelineMirrorGitLab = false
+        check("…Mirror ratings to GitLab among them", switches()?["mirrorGitLab"] as? Bool == false)
+        store.pipelineRoots = ["x/gone", "o/r"]
+        check("a root switched off writes the roots stored, sorted, which leave it out",
+              switches()?["roots"] as? [String] == ["o/r", "x/gone"]
+                  && PipelineControl.read().map { $0.on("O/R") && !$0.on("gitlab.com/g/third") } == true)
+        store.pipelineRoots = nil
+        check("…and none while pipelineRoots is unset", switches().map { $0["roots"] == nil } == true)
+        store.pipelineMirrorGitLab = true
+        store.pipelineLimits = ["o/r": PipelineRating(risk: .low, complexity: .medium),
+                                "gitlab.com/g/third": PipelineRating(risk: .medium, complexity: .low)]
+        check("a limit set writes each by its root's key",
+              switches()?["limits"] as? [String: [String: String]] == ["o/r": ["risk": "low", "complexity": "medium"],
+                                                                      "gitlab.com/g/third": ["risk": "medium", "complexity": "low"]]
+                  && switches()?["merge"] as? Bool == false)
+        store.pipelineLimits = [:]
         func mode(_ url: URL) -> Int? {
             (try? FileManager.default.attributesOfItem(atPath: url.path))?[.posixPermissions] as? Int
         }
@@ -1021,8 +1370,13 @@ enum PipelineTest {
         let resolved = store.roots
         let unhanded = PipelineEffect.fixIssue(repo: "o/else", number: 90021,
                                                 url: "https://github.com/o/else/issues/90021", author: "bob")
+        let glRated = PipelineEffect.rate(repo: "gitlab.com/g/third", number: 7,
+                                          url: "https://gitlab.com/g/third/-/merge_requests/7", stamp: "s1",
+                                          forced: false, author: "bob")
+        let glRatedKey = "rate:gitlab.com/g/third!7"
         store.pinRoots(resolved + [PRRef.LocalRepo(owner: "o", repo: "else", path: scratch.path)])
-        await store.applyPipeline(result([unhanded, review]))
+        await store.applyPipeline(result([unhanded, review, glRated]))
+        let glRatedQueued = ids().contains(glRatedKey)
         store.pinRoots(resolved, complete: false)
         Store.pipelineTickOverride = { _ in result([]) }
         var aged = store.loadPipelineAttempts()
@@ -1030,6 +1384,8 @@ enum PipelineTest {
         store.savePipelineAttempts(aged)
         await store.runPipelineSyncOnce()
         check("a root whose path did not resolve keeps its asks, unread", ids() == ["issues:o/else#90021"])
+        check("…a GitLab root's, handed by its key, judged in full: its rating no longer owed is withdrawn",
+              glRatedQueued && !ids().contains(glRatedKey))
         check("…and its records past their backoff", store.loadPipelineAttempts()[unhanded.key] != nil)
         store.pinRoots(resolved)
         await store.runPipelineSyncOnce()
@@ -1098,6 +1454,118 @@ enum PipelineTest {
         if let task = store.queuedTasks.first { store.beginStarting(task) }
         check("one starting stays the pipeline's", !store.requestOne(community) && store.queuedTasks.isEmpty)
         store.endStarting(fixKey)
+        clearQueue()
+        store.savePipelineAttempts([:])
+        /// `task` dispatched, with its run booked as `dispatchAgent` books it, and its agent's turn
+        /// reported over.
+        func report(_ task: Store.QueuedAgentTask?) {
+            guard let task else { return check("a task to run", false) }
+            store.recordQueuedAttempt(task)
+            store.forgetRequested(task.id)
+            store.dropQueuedTask(task.id)
+            let run = AgentState.RunRecord(runID: "r-\(task.id)", dispatchedAt: now.timeIntervalSince1970,
+                                           prNumber: task.job.prNumber, prURL: task.job.prURL ?? "",
+                                           kind: task.job.kind, pipeline: task.job.counter == .pipeline)
+            store.savePipelineAttempts(Store.pipelineConcluded(store.loadPipelineAttempts(), runs: [run], at: now))
+        }
+        for (effect, other) in [(review, sweptReview), (fix, community)] {
+            await store.applyPipeline(result([effect]), now: now)
+            store.requestOne(other)
+            report(store.queuedTasks.first)
+            let read = Store.pipelineQueued(store.requestedWork, attempts: store.loadPipelineAttempts()) == [effect.url]
+            await store.applyPipeline(result([effect]), now: now)
+            check("the run of an ask that took the pipeline's place answers none of its effects: "
+                  + "it asks for its own, as a first attempt (\(other.key))",
+                  store.queuedTasks.map(\.job.counter) == [.pipeline]
+                      && store.loadPipelineAttempts()[effect.key]?.attempts == 1)
+            check("…its item still the core's to read past its cap meanwhile (\(other.key))", read)
+            clearQueue()
+            store.savePipelineAttempts([:])
+        }
+        await store.applyPipeline(result([review]), now: now)
+        store.requestOne(sweptReview)
+        report(store.queuedTasks.first)
+        await store.applyPipeline(result([pushed]), now: now.addingTimeInterval(60))
+        let waited = store.queuedTasks.isEmpty
+        await store.applyPipeline(result([pushed]), now: now.addingTimeInterval(ReviewReconcile.reRequestCooldown))
+        check("…and a new head's waits the hour from when the pipeline's was queued",
+              waited && store.queuedTasks.map(\.job.counter) == [.pipeline])
+        clearQueue()
+        store.savePipelineAttempts([:])
+        for (effect, other) in [(review, sweptReview), (fix, community)] {
+            await store.applyPipeline(result([effect]), now: now)
+            store.requestOne(other)
+            store.cancelRequestedWork(other.key)
+            let open = store.loadPipelineAttempts()[effect.key].map { $0.concludedAt == nil } == true
+            await store.applyPipeline(result([effect]), now: now)
+            check("cancelling an ask that took the pipeline's place concludes none of its records: "
+                  + "it asks for its own (\(other.key))", open && store.queuedTasks.map(\.job.counter) == [.pipeline])
+            clearQueue()
+            store.savePipelineAttempts([:])
+        }
+        let spread = [review.key: ReviewAttempt(requestedAt: "aaa111", lastDispatchedAt: now, attempts: 2),
+                      "pipeline-review:https://github.com/O/R/pull/90011":
+                          ReviewAttempt(requestedAt: "old", lastDispatchedAt: t0, attempts: 1, concludedAt: t0),
+                      "pipeline-review:https://github.com/o/r/pull/90012":
+                          ReviewAttempt(requestedAt: "x", lastDispatchedAt: now, attempts: 1),
+                      "pipeline-fix:https://github.com/o/r/issues/90011":
+                          ReviewAttempt(requestedAt: "fix", lastDispatchedAt: now, attempts: 1)]
+        var zeroed = spread
+        zeroed[review.key]?.attempts = 0
+        let marked = Store.pipelinePreempted(spread, by: store.pipelineAsk(review).map { [$0] } ?? [])
+        check("a takeover sets only its item's open record to no attempts", marked == zeroed)
+        for (effect, other, off) in [(review, sweptReview, \Store.pipelineFastTrack), (fix, community, \Store.pipelineFix)] {
+            await store.applyPipeline(result([effect]), now: now)
+            if !store.requestedWork.isEmpty { store.requestedWork[0].offered = "task-1" }
+            let taken = store.requestOne(other)
+            store[keyPath: off] = false
+            check("another ask takes the place of one the network carries, as of one whose run started here, "
+                  + "and outlives a withdrawal; the network's run stays the pipeline's (\(other.key))",
+                  taken && store.requestedWork == [other] && store.queuedTasks.map(\.job.counter) == [nil]
+                      && store.loadPipelineAttempts()[effect.key]?.attempts == 1)
+            store[keyPath: off] = true
+            clearQueue()
+            store.savePipelineAttempts([:])
+        }
+        for (effect, other, off) in [(review, sweptReview, \Store.pipelineFastTrack), (fix, community, \Store.pipelineFix)] {
+            for gone in ["died", "switched off", "died, then a wizard's"] {
+                await store.applyPipeline(result([effect]), now: now)
+                if gone == "switched off" {
+                    store[keyPath: off] = false
+                    store[keyPath: off] = true
+                } else if let own = store.queuedTasks.first {
+                    store.recordQueuedAttempt(own)
+                    store.forgetRequested(own.id)
+                    store.dropQueuedTask(own.id)
+                }
+                if gone == "died, then a wizard's" {
+                    let hand = AgentState.RunRecord(runID: "r-hand", dispatchedAt: now.timeIntervalSince1970,
+                                                    prURL: effect.url, kind: other.config.action, source: "panel")
+                    store.savePipelineAttempts(Store.pipelineConcluded(store.loadPipelineAttempts(),
+                                                                       runs: [hand], at: now))
+                } else {
+                    store.requestOne(other)
+                    report(store.queuedTasks.first)
+                }
+                await store.applyPipeline(result([effect]), now: now.addingTimeInterval(ReviewReconcile.retryMaxBackoff))
+                check("with no ask of the pipeline's for it (\(gone), \(other.key)), another's run answers none of "
+                      + "its records: it asks for its own", store.queuedTasks.map(\.job.counter) == [.pipeline])
+                clearQueue()
+                store.savePipelineAttempts([:])
+            }
+        }
+        await store.applyPipeline(result([fix]), now: now)
+        if let own = store.queuedTasks.first {
+            store.recordQueuedAttempt(own)
+            store.forgetRequested(own.id)
+            store.dropQueuedTask(own.id)
+            store.requestOne(community)
+            report(store.queuedTasks.first)
+            report(own)
+        }
+        await store.applyPipeline(result([fix]), now: now.addingTimeInterval(ReviewReconcile.retryMaxBackoff))
+        check("another asker's fix started beside the pipeline's running one takes no ask's place: "
+              + "a run concludes its record, and no third is asked for", store.queuedTasks.isEmpty)
         clearQueue()
         store.savePipelineAttempts([:])
         check("a result dated in the second its sync began is that sync's",
@@ -1236,6 +1704,25 @@ enum PipelineTest {
             await store.runPipelineSyncOnce()
             check("…which the next sync drops", store.loadPipelineAttempts().isEmpty)
         }
+        store.pipelineLimits = ["o/r": PipelineRating(risk: .low, complexity: .medium)]
+        store.savePipelineAttempts([fix.key: lapsed])
+        var limited: [PipelineRating] = []
+        Store.pipelineTickOverride = { settings in
+            limited = settings.roots.map(\.limit)
+            store.pipelineLimits = [:]
+            return result([])
+        }
+        await store.runPipelineSyncOnce()
+        check("a sync is handed each root's limit", limited == [PipelineRating(risk: .low, complexity: .medium), .low])
+        check("…and one whose repo's limit was lowered during it keeps the records of the asks it left out",
+              store.loadPipelineAttempts() == [fix.key: lapsed])
+        Store.pipelineTickOverride = { _ in
+            store.pipelineLimits = ["o/r": PipelineRating(risk: .low, complexity: .medium)]
+            return result([])
+        }
+        await store.runPipelineSyncOnce()
+        check("…while one raised during it drops them", store.loadPipelineAttempts().isEmpty)
+        store.pipelineLimits = [:]
         Store.pipelineTickOverride = nil
 
         print("\npipeline: a queued Linear fix read otherwise")
@@ -1321,6 +1808,16 @@ enum PipelineTest {
                                              fix: true, fastTrack: false, rate: true) == [reviewKey]
                   && Store.pipelineWithdrawn(fromScreen, by: nil, fix: false, fastTrack: false, rate: true) == [reviewKey]
                   && Store.pipelineWithdrawn(asks, by: nil, fix: true, fastTrack: true, rate: true).isEmpty)
+        let ofBoth = fromScreen + [store.pipelineAsk(rateLab)].compactMap { $0 }
+        check("…and every one in a root switched off, a Start fix too, whatever the result; no other root's",
+              ofBoth.count == 5
+                  && Store.pipelineWithdrawn(ofBoth, by: nil, fix: true, fastTrack: true, rate: true, off: ["o/r"])
+                      .sorted() == [fixKey, linearKey, reviewKey].sorted()
+                  && Store.pipelineWithdrawn(ofBoth, by: result([fix, fixLinear, review, rateLab]), fix: true,
+                                             fastTrack: true, rate: true, off: ["o/r"]).sorted()
+                      == [fixKey, linearKey, reviewKey].sorted()
+                  && Store.pipelineWithdrawn(ofBoth, by: nil, fix: true, fastTrack: true, rate: true,
+                                             off: ["gitlab.com/g/third"]) == [rateLabKey])
         clearQueue()
         store.savePipelineAttempts([:])
         await store.applyPipeline(result([fix]))
@@ -1337,7 +1834,7 @@ enum PipelineTest {
         await store.applyPipeline(result([fix]), now: t0)
         let answered = AgentState.RunRecord(runID: AgentRegistry.newRunID(now: Date().timeIntervalSince1970),
                                             dispatchedAt: Date().timeIntervalSince1970 - 600, prURL: issue,
-                                            kind: AgentTaskQueue.issuesAction, pid: 4242)
+                                            kind: AgentTaskQueue.issuesAction, pid: 4242, pipeline: true)
         AgentRegistry.createRun(answered, prompt: "fix")
         try? "idle \(Date().timeIntervalSince1970)\n"
             .write(to: AgentRegistry.activityPath(answered.runID), atomically: true, encoding: .utf8)
@@ -1349,7 +1846,7 @@ enum PipelineTest {
         await store.applyPipeline(result([fix]), now: t0)
         let exited = AgentState.RunRecord(runID: AgentRegistry.newRunID(now: Date().timeIntervalSince1970),
                                           dispatchedAt: Date().timeIntervalSince1970 - 600, prURL: issue,
-                                          kind: AgentTaskQueue.issuesAction, pid: 4242)
+                                          kind: AgentTaskQueue.issuesAction, pid: 4242, pipeline: true)
         AgentRegistry.createRun(exited, prompt: "fix")
         try? "1\n".write(to: AgentRegistry.donePath(exited.runID), atomically: true, encoding: .utf8)
         _ = await store.settleAgents()
@@ -1743,6 +2240,18 @@ enum PipelineTest {
                   && rateAnswer(issue, "500").map { $0["status"] as? Int == 0 } == true)
         check("…a sync's starting no sync", ticks.isEmpty)
         clearQueue()
+        // No job written: a rating started answers superseded, running no claude.
+        let labMR = "https://gitlab.com/g/third/-/merge_requests/5", labRateKey = "rate:gitlab.com/g/third!5"
+        store.requestOne(Store.RequestedWork(number: 5, url: labMR, author: "",
+                                             config: .rate(Store.RateConfig(url: labMR, stamp: "s1", forced: false)),
+                                             repo: "gitlab.com/g/third"))
+        await store.drainQueuedTasks(snaps: [], closed: [], read: store.roots.filter { !$0.isGitLab })
+        let unreadLab = ids() == [labRateKey] && store.pipelineRateRuns.isEmpty
+        await store.drainQueuedTasks(snaps: [], closed: [], read: store.roots)
+        check("a merge request's rating waits out a drain that did not read its GitLab root, and one that did starts it",
+              unreadLab && ids().isEmpty && store.requestedWork.isEmpty)
+        await untilRated()
+        clearQueue()
         writeRateJob(issue, "600")
         await store.applyPipeline(result([rate(stamp: "600", forced: true)]), now: now)
         await store.drainQueuedTasks(snaps: [], closed: [])
@@ -1828,10 +2337,37 @@ enum PipelineTest {
         await store.runPipelineSyncOnce()
         check("…nor with only the Settings username known", ticks.isEmpty
               && store.pipelineError == Store.githubLoginUnknown)
+        store.pipelineRoots = ["gitlab.com/g/third"]
+        await store.runPipelineSyncOnce()
+        check("…but with every GitHub root switched off, it syncs the rest",
+              ticks.map { $0.roots.map(\.slug) } == [["gitlab.com/g/third"]] && store.pipelineError == nil)
+        store.pipelineRoots = nil
+        ticks = []
+        let ghRoots = store.roots
+        store.pinRoots([PRRef.LocalRepo(owner: "lab/team", repo: "solo", path: scratch.path, host: "gl.example.com")])
+        try? FileManager.default.removeItem(at: glabLog)
+        await store.runPipelineSyncOnce()
+        check("with GitLab roots alone, no gh login and no glab one known, it syncs, handed no login to read its own",
+              ticks.map { $0.roots.map(\.slug) } == [["gl.example.com/lab/team/solo"]]
+                  && ticks.first?.roots.map(\.me) == [""] && store.pipelineError == nil)
+        check("…once glab was asked who it acts as there",
+              (try? String(contentsOf: glabLog, encoding: .utf8))?.contains("gl.example.com") == true)
+        store.pinRoots(ghRoots)
+        ticks = []
         if let ghEnv { setenv("DIPLOMAT_GH", ghEnv, 1) } else { unsetenv("DIPLOMAT_GH") }
         store.me = "latekvo"
         await store.runPipelineSyncOnce()
         check("…and syncs once it is", ticks.count == 1 && store.pipelineError == nil)
+        ticks = []
+        store.pinRoots(ghRoots + [PRRef.LocalRepo(owner: "lab/team", repo: "solo", path: scratch.path,
+                                                  host: "gl.example.com")])
+        store.pipelineRoots = ["o/r", "gitlab.com/g/third"]
+        try? FileManager.default.removeItem(at: glabLog)
+        await store.runPipelineSyncOnce()
+        check("glab is not asked who it acts as on a root switched off",
+              ticks.count == 1 && (try? String(contentsOf: glabLog, encoding: .utf8))?.contains("gl.example.com") != true)
+        store.pipelineRoots = nil
+        store.pinRoots(ghRoots)
         Store.pipelineTickOverride = nil
 
         print("\npipeline: what the screen shows")
@@ -1861,11 +2397,23 @@ enum PipelineTest {
               rows.map(\.item.id) == [newer, older, fixer, child] && rows.map(\.frame) == frames)
         check("a lane keeps each group with any member in it, whole",
               Set(PipelineLayout.make(laneResult, lane: .done).cards.map(\.item.id)) == [issue, pr])
+        var minePR = donePR
+        minePR.mine = true
+        var strayMine = item("https://github.com/o/r/issues/90041", .issue, author: "latekvo")
+        strayMine.mine = true
+        var ofMine = laneResult
+        ofMine.items = [fastIssue, minePR, lone, strayMine]
+        let cut = PipelineView.mineOnly(ofMine)
+        check("Only mine keeps each group with a card of the operator's, whole, and nothing else",
+              cut.items.map(\.id) == [issue, pr, strayMine.id] && cut.graph.nodes.map(\.id) == [issue, pr]
+                  && cut.graph.edges == laneResult.graph.edges
+                  && PipelineView.mineOnly(laneResult).items.isEmpty)
 
         // o/r#90050 is fixed by a PR of o/web; OPS's team names no root.
         let mine = "https://github.com/o/r/issues/90050", crossFix = "https://github.com/o/web/pull/90051"
         let webIssue = "https://github.com/o/web/issues/90052", webFix = "https://github.com/o/web/pull/90053"
         let engIssue = "https://linear.app/acme/issue/ENG-90054", opsIssue = "https://linear.app/acme/issue/OPS-90055"
+        let labIssue = "https://gitlab.com/g/third/-/issues/90056"
         func inRepo(_ id: String, _ repo: String, _ source: PipelineSource = .github) -> PipelineItem {
             var it = item(id, id.contains("/pull/") ? .pr : .issue, source: source, author: "bob")
             it.repo = repo
@@ -1877,10 +2425,12 @@ enum PipelineTest {
         store.pipelineResult = PipelineTickResult(
             at: Date(),
             items: [inRepo(mine, "o/r"), inRepo(crossFix, "o/web"), inRepo(webIssue, "o/web"),
-                    inRepo(webFix, "o/web"), inRepo(engIssue, "ENG", .linear), inRepo(opsIssue, "OPS", .linear)],
+                    inRepo(webFix, "o/web"), inRepo(engIssue, "ENG", .linear), inRepo(opsIssue, "OPS", .linear),
+                    inRepo(labIssue, "gitlab.com/g/third", .gitlab)],
             graph: PipelineGraph(nodes: [.init(id: mine, column: 0, row: 0), .init(id: crossFix, column: 1, row: 0),
                                          .init(id: webIssue, column: 0, row: 1), .init(id: webFix, column: 1, row: 1),
-                                         .init(id: engIssue, column: 0, row: 2), .init(id: opsIssue, column: 0, row: 3)],
+                                         .init(id: engIssue, column: 0, row: 2), .init(id: opsIssue, column: 0, row: 3),
+                                         .init(id: labIssue, column: 0, row: 4)],
                                  edges: [.init(from: mine, to: crossFix, kind: .fixes),
                                          .init(from: webIssue, to: webFix, kind: .fixes)]),
             notices: ["o/web: a page timed out"])
@@ -1895,9 +2445,9 @@ enum PipelineTest {
         check("…a Linear issue in the root its team names",
               shown() == [mine, crossFix, webIssue, webFix, engIssue, opsIssue])
         store.selectedRepo = "gitlab.com/g/third"
-        check("…and on a GitLab root, which no sync reads, only those in no root",
-              shown() == [opsIssue]
-                  && PipelineLayout.make(store.pipelineShown!, lane: nil).cards.map(\.item.id) == [opsIssue])
+        check("…and on a GitLab root, its own and those in no root",
+              shown() == [opsIssue, labIssue]
+                  && PipelineLayout.make(store.pipelineShown!, lane: nil).cards.map(\.item.id) == [opsIssue, labIssue])
         store.selectedRepo = ""
         store.pinRoots(keptRoots)
         store.pipelineLinearTeamsRaw = keptTeams
@@ -1959,17 +2509,26 @@ enum PipelineTest {
         store.pipelineResult = nil
         check("a sync that read nothing of the picked root says what it did not read",
               PipelineView.emptyText(enabled: true, synced: true, repo: "o/r", unread: true)
-                  == "The last sync did not read all of o/r, and found no open issue or PR in what it did."
-                  && PipelineView.emptyText(enabled: true, synced: true, repo: "g/r", gitLab: true, reads: false)
-                  == "GitLab roots are not read, and no GitHub root or Linear team is set."
-                  && PipelineView.emptyText(enabled: true, synced: true, repo: "gitlab.com/o/r", gitLab: true)
-                  == "gitlab.com/o/r is a GitLab root, and GitLab roots are not read.")
+                  == "The last sync did not read all of o/r, and found no open issue or PR in what it did.")
         check("…and that it found nothing there",
               PipelineView.emptyText(enabled: true, synced: true, repo: "o/r")
                   == "The last sync found no open issue or PR in o/r."
-                  && PipelineView.emptyText(enabled: true, synced: false, repo: "o/r").hasPrefix("Nothing read yet")
+                  && PipelineView.emptyText(enabled: true, synced: false, repo: "o/r")
+                  == "Nothing read yet: the first sync lists every open issue and PR of the repo roots "
+                  + "and the tracked Linear teams here."
                   && PipelineView.emptyText(enabled: false, synced: true, repo: "o/r").hasPrefix(
                       "The pipeline is off. Switched on in Settings, it rates every open issue and your own PRs,"))
+        check("…and, the pipeline switched off for it, where to switch it on, under the master switch",
+              PipelineView.emptyText(enabled: true, synced: true, repo: "o/r", unread: true, off: true)
+                  == "The pipeline is off for o/r. Switch it on in Settings → Pipeline → Repos."
+                  && PipelineView.emptyText(enabled: false, synced: true, repo: "o/r", off: true).hasPrefix(
+                      "The pipeline is off. Switched on in Settings,"))
+        check("…and, its cards none of them the operator's, how to see them",
+              PipelineView.emptyText(enabled: false, synced: true, repo: "gitlab.com/o/r", unread: true, notMine: true)
+                  == "Nothing in gitlab.com/o/r is yours: no issue or PR you opened or are assigned. "
+                  + "Turn Only mine off to see everyone's.")
+        check("the status line counts every root a sync reads",
+              PipelineView.statusText(nil, store: store).hasPrefix("Open issues and PRs of 2 repo roots and Linear ENG · "))
         let cal = Calendar.current
         let synced = cal.date(from: DateComponents(year: 2026, month: 11, day: 20, hour: 12, minute: 5))!
         check("the last sync: its time today, its date too on any other day",
@@ -1988,7 +2547,7 @@ enum PipelineTest {
 
     /// The Settings row's Linear login through the real `LinearLogin`, into the scratch
     /// `DIPLOMAT_PIPELINE_DIR`, with `Store.linearLoginOverride` standing in for the browser
-    /// (`StubBrowser`), Diplomat's OAuth application and Linear.
+    /// (`StubBrowser`) and Linear.
     @MainActor
     private static func linearLogin(_ store: Store, check: (String, Bool) -> Void) async {
         print("\npipeline: the Linear login")
@@ -2000,23 +2559,54 @@ enum PipelineTest {
         }
         let file = PipelineLog.dir.appendingPathComponent("linear-login.json").path
         func summary() -> String { SettingsView.linearLoginSummary(store) }
-        func oauth(secs: Double) -> CoreAssets.PipelineModel.LinearOAuth {
-            try! JSONDecoder().decode(CoreAssets.PipelineModel.LinearOAuth.self, from: Data("""
-                {"clientID": "diplomat-selftest", "authorize": "https://linear.invalid/oauth/authorize",
-                 "token": "https://linear.invalid/oauth/token", "revoke": "https://linear.invalid/oauth/revoke",
-                 "scope": "read,write", "redirect": "http://127.0.0.1:{port}/linear/callback",
+        func mcp(secs: Double) -> CoreAssets.PipelineModel.LinearMCP {
+            try! JSONDecoder().decode(CoreAssets.PipelineModel.LinearMCP.self, from: Data("""
+                {"url": "https://linear.invalid/mcp", "authorize": "https://linear.invalid/authorize",
+                 "token": "https://linear.invalid/token", "register": "https://linear.invalid/register",
+                 "revoke": "https://linear.invalid/token", "scope": "read write",
+                 "redirect": "http://127.0.0.1:{port}/linear/callback",
                  "ports": [41870, 41871, 41872], "signInSecs": \(secs), "refreshMarginSecs": 600}
                 """.utf8))
         }
         let granted = (200, #"{"access_token": "a1", "expires_in": 86399, "refresh_token": "r1"}"#)
+        var sent: [SlackAPI.Request] = []
+        /// Linear's MCP server, OAuth included, and its GraphQL API, which knows only the key
+        /// `lin_api_selftest`.
         func linear(token: (Int, String), revoke: Int = 200) -> SlackAPI.Transport {
             { request in
+                sent.append(request)
+                func json(_ obj: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: obj) }
                 let url = request.url.absoluteString
-                if url.hasSuffix("/oauth/token") { return (token.0, [:], Data(token.1.utf8)) }
-                if url.hasSuffix("/oauth/revoke") { return (revoke, [:], Data()) }
+                if url.hasSuffix("/register") { return (201, [:], json(["client_id": "diplomat-selftest"])) }
+                // Revocation is at the token endpoint, as Linear's is.
+                if url.hasSuffix("/token") {
+                    if String(decoding: request.body, as: UTF8.self).contains("token_type_hint=") {
+                        return (revoke, [:], Data())
+                    }
+                    return (token.0, [:], Data(token.1.utf8))
+                }
                 let call = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
+                if url.hasSuffix("/mcp") {
+                    let id = call?["id"] ?? NSNull()
+                    switch call?["method"] as? String {
+                    case "initialize":
+                        return (200, ["mcp-session-id": "s1"],
+                                json(["jsonrpc": "2.0", "id": id, "result": ["protocolVersion": "2025-06-18"]]))
+                    case "notifications/initialized":
+                        return (202, [:], Data())
+                    case "tools/call" where (call?["params"] as? [String: Any])?["name"] as? String == "whoami":
+                        let me = #"{"user": {"id": "u1", "name": "Ada Lovelace"}, "workspace": {"name": "Acme"}}"#
+                        return (200, [:], json(["jsonrpc": "2.0", "id": id,
+                                                "result": ["content": [["type": "text", "text": me]]]]))
+                    default:
+                        return (400, [:], Data())
+                    }
+                }
                 guard call?["operationName"] as? String == "Viewer" else { return (400, [:], Data()) }
-                return (200, [:], Data(#"{"data": {"viewer": {"name": "Ada Lovelace"}, "organization": {"name": "Acme"}}}"#.utf8))
+                guard request.headers["Authorization"] == "lin_api_selftest" else {
+                    return (400, [:], json(["errors": [["message": "Authentication required, not authenticated"]]]))
+                }
+                return (200, [:], json(["data": ["viewer": ["name": "Ada Lovelace"], "organization": ["name": "Acme"]]]))
             }
         }
         /// Runs `during` once `action` is under way (`busy`, for up to 5s), then waits for it to end.
@@ -2034,13 +2624,13 @@ enum PipelineTest {
         /// `during` runs once the sign-in starts, or once its page is handed over (`page`).
         func signIn(_ browser: StubBrowser, secs: Double = 10, token: (Int, String) = granted, page: Bool = false,
                     during: () async -> Void = {}) async {
-            Store.linearLoginOverride = (open: browser.open, oauth: oauth(secs: secs), transport: linear(token: token))
+            Store.linearLoginOverride = (open: browser.open, mcp: mcp(secs: secs), transport: linear(token: token))
             await underWay({ await store.signInToLinear() },
                            busy: { page ? store.linearSignInPage != nil : store.linearSigningIn }, during: during)
         }
         /// Whether the row showed it under way.
         func signOut(revoke: Int) async -> Bool {
-            Store.linearLoginOverride = (open: { _ in false }, oauth: oauth(secs: 10),
+            Store.linearLoginOverride = (open: { _ in false }, mcp: mcp(secs: 10),
                                          transport: linear(token: granted, revoke: revoke))
             var busy = false
             await underWay({ await store.signOutOfLinear() }, busy: { store.linearSigningOut }) {
@@ -2096,21 +2686,26 @@ enum PipelineTest {
                   && store.linearLogin == nil && !FileManager.default.fileExists(atPath: file))
 
         var ticks = 0
-        Store.pipelineTickOverride = { _ in
+        /// The login the row showed as the last sync began.
+        var shown: LinearLogin.Method?
+        let counted: @MainActor (PipelineSettings) -> PipelineTickResult = { _ in
             ticks += 1
+            shown = store.linearLogin?.method
             return PipelineTickResult(at: Date())
         }
+        Store.pipelineTickOverride = counted
         defer { Store.pipelineTickOverride = nil }
         let consented = StubBrowser(code: "c")
         await signIn(consented) { waiting = summary() }
         for _ in 0..<200 where ticks == 0 { try? await Task.sleep(nanoseconds: 10_000_000) }
         check("signed in: as whom Linear said, saved in the pipeline's directory",
               waiting == "Waiting for the browser…" && !store.linearSigningIn && store.linearLoginNote == nil
-                  && summary() == "Signed in as Ada Lovelace (Acme)"
+                  && summary() == "Signed in as Ada Lovelace (Acme) through Linear's MCP server"
+                  && store.linearLogin?.method == .mcp && store.linearLogin?.clientID == "diplomat-selftest"
                   && store.linearLogin?.refreshToken == "r1" && store.linearLogin == LinearLogin.saved()
                   && consented.shown().map { $0.contains("Diplomat is signed in to Linear as Ada Lovelace (Acme).") }
                       == [true])
-        check("…and a sync runs", ticks == 1)
+        check("…and then a sync runs", ticks == 1 && shown == .mcp)
         let kept = try? Data(contentsOf: URL(fileURLWithPath: file))
         try? FileManager.default.removeItem(atPath: file)
         store.linearSigningOut = true
@@ -2136,8 +2731,8 @@ enum PipelineTest {
                   && summary() == "Signed out, but Linear answered HTTP 503 to the revocation")
 
         let exchanging = DispatchSemaphore(value: 0)
-        Store.linearLoginOverride = (open: StubBrowser(code: "c").open, oauth: oauth(secs: 10), transport: { request in
-            guard request.url.absoluteString.hasSuffix("/oauth/token") else { return try linear(token: granted)(request) }
+        Store.linearLoginOverride = (open: StubBrowser(code: "c").open, mcp: mcp(secs: 10), transport: { request in
+            guard request.url.absoluteString.hasSuffix("/token") else { return try linear(token: granted)(request) }
             exchanging.signal()
             Thread.sleep(forTimeInterval: 0.5)
             return (400, [:], Data(#"{"error": "invalid_grant"}"#.utf8))
@@ -2161,16 +2756,64 @@ enum PipelineTest {
         }
         check("no browser: still waiting, and Copy link hands over the page",
               unopened == "No browser opened: Copy link and paste it into one"
-                  && copied?.hasPrefix("https://linear.invalid/oauth/authorize?client_id=diplomat-selftest&") == true)
+                  && copied?.hasPrefix("https://linear.invalid/authorize?client_id=diplomat-selftest&") == true)
         check("…whose visit signs in", store.linearLogin?.user == "Ada Lovelace"
               && byHand.shown().map { $0.contains("signed in to Linear") } == [true])
         _ = await signOut(revoke: 200)
+
+        (ticks, shown) = (0, nil)
+        Store.pipelineTickOverride = counted
+        Store.linearLoginOverride = (open: { _ in false }, mcp: mcp(secs: 10), transport: linear(token: granted))
+        sent = []
+        store.linearKey = ""
+        await store.signInToLinearWithKey()
+        check("an API key: a blank one is refused before Linear is asked, the field left open",
+              summary() == "No Linear API key was given" && sent.isEmpty && store.linearKey == ""
+                  && store.linearLogin == nil)
+        store.linearKey = "lin_api_wrong"
+        await store.signInToLinearWithKey()
+        check("…one Linear refuses: said, left in the field, and nothing saved",
+              summary() == "Linear answered HTTP 400: Authentication required, not authenticated"
+                  && store.linearKey == "lin_api_wrong" && store.linearLogin == nil
+                  && !FileManager.default.fileExists(atPath: file))
+        store.linearKey = nil
+        let cancelled = summary()
+        store.linearLoginNote = "Signed out, but Linear answered HTTP 503 to the revocation"
+        store.linearKey = ""
+        check("…Cancel closes the field and its note, and opening it clears an older one",
+              cancelled == "Not signed in" && summary() == "Not signed in")
+        store.linearKey = "  lin_api_selftest\n"
+        sent = []
+        var saving = false
+        await underWay({ await store.signInToLinearWithKey() }, busy: { store.linearSavingKey }) {
+            saving = store.linearSavingKey && store.linearLoginNote == nil && summary() == "Checking the key with Linear…"
+            await store.signInToLinearWithKey()
+        }
+        for _ in 0..<200 where ticks == 0 { try? await Task.sleep(nanoseconds: 10_000_000) }
+        check("…a good one: busy until Linear answers, a second Save meanwhile asking nothing, then saved trimmed",
+              saving && !store.linearSavingKey && sent.count == 1 && store.linearLoginNote == nil
+                  && store.linearLogin?.method == .key && store.linearLogin?.accessToken == "lin_api_selftest"
+                  && store.linearLogin == LinearLogin.saved())
+        check("…the field closed, the row naming the key, and then a sync run",
+              store.linearKey == nil && summary() == "Signed in as Ada Lovelace (Acme) with an API key"
+                  && ticks == 1 && shown == .key)
+        sent = []
+        let forgetting = await signOut(revoke: 503)
+        check("…Sign out forgets the key and asks Linear nothing",
+              forgetting && store.linearLogin == nil && !FileManager.default.fileExists(atPath: file) && sent.isEmpty
+                  && store.linearLoginNote == nil && summary() == "Not signed in")
     }
 
     private static func segments(in view: NSView?) -> [[String]] {
         guard let view else { return [] }
         let own = (view as? NSSegmentedControl).map { c in (0..<c.segmentCount).compactMap(c.label(forSegment:)) }
         return [own].compactMap { $0 } + view.subviews.flatMap(segments)
+    }
+
+    /// Every `T` in `view`'s hierarchy, in drawing order.
+    private static func views<T: NSView>(in view: NSView?) -> [T] {
+        guard let view else { return [] }
+        return [view as? T].compactMap { $0 } + view.subviews.flatMap { views(in: $0) as [T] }
     }
 
     /// `DIPLOMAT_PIPELINE_E2E=<dir>`: real syncs (`PipelineTick.run`) of `acme/app`, checked
@@ -2270,6 +2913,7 @@ enum PipelineTest {
         store.pipelineRate = true
         store.pipelineMirrorGitHub = true
         store.pipelineMirrorLinear = true
+        store.pipelineMirrorGitLab = false
         store.pipelineMirrorScope = .all
         store.pipelineFix = true
         store.pipelineFastTrack = true
@@ -2677,7 +3321,7 @@ enum PipelineTest {
               + "#20, #21, #22 read \(readCapped), queue \(ids()), notices \(store.pipelineResult?.notices ?? [])")
         check("sync 28, acme/app read past its cap: #20, read and assigned away, is withdrawn; #21, past the cap and not read by id, stays",
               store.pipelineResult?.unread == ["acme/app"] && readCapped == [true, false, false]
-                  && store.pipelineResult?.notices.contains { $0.hasPrefix("\(pastURL), which an ask or attempt record names, could not be read: ") } == true
+                  && store.pipelineResult?.notices.contains { $0.hasPrefix("\(pastURL), which an ask, an attempt record or a merge whose end no read saw names, could not be read: ") } == true
                   && !ids().contains(readKey) && ids().contains(pastKey))
         check("…and #22's lapsed record, its item unread, is kept", store.loadPipelineAttempts()[lapsedKey] != nil)
         store.pipelineRate = true
@@ -2709,6 +3353,7 @@ enum PipelineTest {
         reborn.pipelineRate = true
         reborn.pipelineMirrorGitHub = store.pipelineMirrorGitHub
         reborn.pipelineMirrorLinear = store.pipelineMirrorLinear
+        reborn.pipelineMirrorGitLab = store.pipelineMirrorGitLab
         reborn.pipelineMirrorScope = store.pipelineMirrorScope
         reborn.pipelineFix = true
         reborn.pipelineFastTrack = true
@@ -2793,20 +3438,10 @@ enum PipelineTest {
         try? Data(#"{"later": true, "done": ["ENG-2"], "extra": true, "text": {"ENG-3": "\#(edited)"}, "twins": true}"#.utf8)
             .write(to: linearState)
         await sync()
-        /// Rate now and Fracture on `it`'s detail, as the screen builds it.
+        /// Rate now and Fracture on `it`, as the screen gates them.
         func actions(_ it: PipelineItem?) -> [String] {
             guard let it, let result = store.pipelineResult else { return ["(not read)"] }
-            let d = PipelineDetail(item: it, events: [], badge: store.pipelineBadges[Store.pipelineIdentity(it.id)],
-                                   enabled: store.pipelineEnabled, forcedRate: store.pipelineForce.rate.contains(it.id),
-                                   forcedFracture: store.pipelineForce.fracture.contains(it.id),
-                                   forcedTakeover: store.pipelineForce.takeover.contains(it.id),
-                                   forcedRevoke: store.pipelineForce.revoke.contains(it.id), ban: store.pipelineBan(it),
-                                   banUnread: store.pipelineBanUnread, canRate: store.pipelineCanRate(it),
-                                   canFracture: PipelineView.canFracture(it, edges: result.graph.edges,
-                                                                         rooted: store.pipelineRooted(it)),
-                                   canStartFix: store.pipelineFixEffect(for: it) != nil,
-                                   fixUnknown: store.pipelineFixUnknown(it), error: nil,
-                                   rate: {}, fracture: {}, startFix: {}, takeover: {}, revoke: {}, close: {})
+            let d = PipelineActions(it, in: result, store: store)
             return [d.canRate ? "Rate now \(d.rateEnabled ? "on" : "off"): \(d.rateTip)" : "no Rate now",
                     d.canFracture ? "Fracture \(d.fractureEnabled ? "on" : "off"): \(d.fractureTip)" : "no Fracture"]
         }
