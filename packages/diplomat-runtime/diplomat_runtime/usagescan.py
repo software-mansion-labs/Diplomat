@@ -35,8 +35,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+import locale
 import os
 import re
+import selectors
 import shlex
 import shutil
 import subprocess
@@ -618,12 +620,21 @@ def _shell_probe() -> tuple[str | None, str | None]:
     shell = review.user_shell()
     inner = f"{shlex.quote(shell)} -i -c {shlex.quote(_SHELL_PROBE)}"
     try:
-        out = subprocess.run(  # noqa: S603 - the user's own shell, quoted argument
+        proc = subprocess.Popen(  # noqa: S603 - the user's own shell, quoted argument
             [shell, "-l", "-c", inner], stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=_RESOLVE_TIMEOUT)
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None, None
+    try:
+        text = _answer(proc).decode(locale.getpreferredencoding(False))
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None, None
-    lines = _ESCAPE_SEQUENCE.sub("", out.stdout).splitlines()
+    finally:
+        proc.stdout.close()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+    lines = _ESCAPE_SEQUENCE.sub("", text).splitlines()
     marks = [i for i, line in enumerate(lines) if line.startswith(_STATE_MARKER)]
     state_home = lines[marks[-1]][len(_STATE_MARKER):].strip() if marks else None
     for line in reversed(lines[:marks[-1]] if marks else lines):
@@ -631,6 +642,34 @@ def _shell_probe() -> tuple[str | None, str | None]:
         if os.path.isfile(path) and os.access(path, os.X_OK):
             return path, state_home
     return None, state_home
+
+
+def _answer(proc: subprocess.Popen) -> bytearray:
+    """What the probe's shell printed: all of it by EOF, or once the shell has exited,
+    its marker line is in and nothing more is waiting. A job the rc started can hold
+    stdout open, and write to it, long after the answer; a filter the rc put on it
+    (``exec > >(tee log)``) can still be passing the answer on after the shell exits.
+    :class:`subprocess.TimeoutExpired` past :data:`_RESOLVE_TIMEOUT`."""
+    deadline = time.monotonic() + _RESOLVE_TIMEOUT
+    marker = _STATE_MARKER.encode()
+    out = bytearray()
+    with selectors.DefaultSelector() as ready:
+        ready.register(proc.stdout, selectors.EVENT_READ)
+        while (left := deadline - time.monotonic()) > 0:
+            # Sampled before the pipe is: all the shell wrote itself is in it once it
+            # has exited.
+            exited = proc.poll() is not None
+            mark = out.rfind(marker)
+            done = exited and mark >= 0 and b"\n" in out[mark:]
+            if not ready.select(0 if done else min(left, 0.05)):
+                if done:
+                    return out
+                continue
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                return out
+            out += chunk
+    raise subprocess.TimeoutExpired(proc.args, _RESOLVE_TIMEOUT)
 
 
 def opencode_task_tokens(session_id: str) -> float | None:

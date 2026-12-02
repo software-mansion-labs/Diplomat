@@ -6,7 +6,8 @@ import DiplomatCore
 /// Almost every setting belongs in this app's UserDefaults, and stays there. A few
 /// can't: the repo root every spawn `cd`s into, the cap on how many automatic agents
 /// may run here at once, the three knobs of the rate-limit budget those agents are
-/// started against, which agent CLI a spawn runs (with the model it is pinned to), and
+/// started against, which agent CLI a spawn runs (with the model it is pinned to, and
+/// whether it opens a window), and
 /// where that agent's GitHub token is read from. The Linux front-end keeps each under
 /// the same key, and the runner and its model are
 /// read by the shared core as well (`AgentModel`), which that front-end reaches only as
@@ -37,7 +38,7 @@ enum AppConfig {
     /// Whether automatic work is held back when there is too little left to afford it.
     /// Same four keys on the Linux side.
     static let autoBudgetGateKey = "autoBudgetGate"
-    /// How sure the gate must be that a task fits, as a percentage.
+    /// The confidence level of the bound a task must fit under, as a percentage.
     static let autoBudgetConfidenceKey = "autoBudgetConfidence"
     /// Share of the 7-day window to keep in hand while the ledger cannot price a task.
     static let autoBudgetFloorPctKey = "autoBudgetFloorPct"
@@ -52,6 +53,9 @@ enum AppConfig {
     /// never a credential: those stay in the runner's own provider store.
     /// Same key on the Linux side.
     static let agentModelKey = "agentModel"
+    /// Whether a spawn runs its agent in a detached tmux session rather than a terminal
+    /// window. Same key on the Linux side.
+    static let agentHeadlessKey = "agentHeadless"
     /// The login-Keychain item a spawned agent's `GH_TOKEN` is read from, by service
     /// name — never the token. See `AgentSpawner.tokenExport`. Same key in
     /// `appconfig.py`.
@@ -79,6 +83,10 @@ enum AppConfig {
 
     /// The model the selected runner is pinned to, or "" for that runner's own choice.
     static var agentModel: String { string(agentModelKey) }
+
+    /// Whether spawns are asked to run headless; `AgentSpawner.detaches` decides whether
+    /// one can.
+    static var agentHeadless: Bool { bool(agentHeadlessKey, fallback: false) }
 
     /// The Keychain item agents take their GitHub token from, or "" to leave them on
     /// whatever `gh auth login` stored.
@@ -400,8 +408,8 @@ enum AppConfig {
     /// Whether a job here may reach its adb server; the daemon reads this key per job.
     static var networkDevices: Bool { bool(NetworkSettings.devicesKey, fallback: false) }
 
-    /// How sure the gate must be that a task fits before it starts one, as a
-    /// percentage, snapped to a level with a quantile behind it.
+    /// The confidence level of the bound a task must fit under before the gate starts
+    /// one, as a percentage, snapped to a level with a quantile behind it.
     static var autoBudgetConfidence: Int {
         AgentDispatchGate.clampBudgetConfidence(
             int(autoBudgetConfidenceKey,
