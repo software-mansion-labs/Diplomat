@@ -559,10 +559,12 @@ def clamp_auto_task_limit(value: int) -> int:
 # is right-skewed (most small, a few enormous), so a gate set at the mean would wave
 # through the expensive tail every time.
 #
-# Hence a one-sided upper PREDICTION bound: the cost that one more task will come
-# in under, with the configured confidence. That is what `autoBudgetConfidence`
-# buys — at 95%, roughly one auto-task in twenty may still overrun what it was
-# gated on.
+# Hence a one-sided upper PREDICTION bound, at the normal quantile for
+# `autoBudgetConfidence`. Costs are not normal, and that quantile takes a short
+# ledger's spread as exact, so the confidence sets how strict the gate is rather
+# than how many tasks overrun it: on real ledgers, when the bound is priced from
+# twenty tasks or more, more than 1% of tasks overrun the 99% bound they are
+# gated on, and fewer than 20% overrun the 80% one.
 #
 # Swift twin: AgentDispatchGate in DiplomatCore/Autofix.swift.
 
@@ -642,7 +644,7 @@ def clamp_budget_reserve_usd(value: float) -> float:
 
 def task_cost_bound(mean: float, sd: float, count: int, *,
                     z: float, min_sample: int) -> float | None:
-    """What one more auto-task will cost at most, in whatever unit ``mean``/``sd``
+    """The prediction bound for one more auto-task, in whatever unit ``mean``/``sd``
     are measured in — the upper end of a one-sided prediction interval,
     ``mean + z·sd·√(1 + 1/n)``.
 

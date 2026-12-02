@@ -201,7 +201,7 @@ swaps the panel to a settings screen:
   lives in the shared `~/.diplomat/config.json` rather than UserDefaults.
 - **Hold work when the limit runs low** - the
   [spending budget](automation.md#the-spending-budget) (**default on**), with the confidence
-  it must reach that a task fits (**default 95%**, one-sided) and what to keep in
+  level of the bound a task must fit under (**default 95%**, one-sided) and what to keep in
   hand while the ledger cannot price a task yet - a share of a window (**default
   20%**) under Claude Code, or dollars on the account (**default $1.00**) under a
   runner billed in money, once that runner has been charged here in the last 14 days. Priced from the same per-task figure the

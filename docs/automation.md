@@ -255,9 +255,12 @@ so the question has a statistical answer - and the one worth asking is about the
 **next** task, not the average one. Half of all tasks cost more than the mean, and
 the distribution is right-skewed (most small, a few enormous), so a gate set at the
 mean would wave the expensive tail through every time. Diplomat therefore computes a
-one-sided upper **prediction bound**, `mean + z·sd·√(1 + 1/n)`: the cost one more
-task will come in under, at the confidence you pick. At the default 95%, roughly one
-auto-task in twenty may still overrun what it was gated on.
+one-sided upper **prediction bound**, `mean + z·sd·√(1 + 1/n)`, with `z` the normal
+quantile for the confidence you pick. Costs are not normal, and `z` takes a short
+ledger's spread as exact, so the confidence sets how strict the gate is rather than
+how many tasks overrun it: on real ledgers, when the bound is priced from twenty
+tasks or more, more than 1% of tasks overrun the 99% bound they are gated on, and
+fewer than 20% overrun the 80% one.
 
 **Two currencies, because there are two ways an agent is paid for.** Which one
 applies follows from the [runner](settings.md#agent-runner) a spawn uses (a

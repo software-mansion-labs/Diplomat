@@ -6,7 +6,9 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import math
+import random
 import re
+import statistics
 import time
 from pathlib import Path
 
@@ -1247,6 +1249,71 @@ def test_budget_defaults_and_confidence_table_parity():
     # One-sided, NOT the Telemetry screen's two-sided 1.96 on the mean.
     assert autofix.budget_z(95) == 1.6449
     assert autofix.budget_z(95) != 1.96
+
+
+def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
+    """The share of tasks over the bound is not 100% minus the confidence: the docs
+    and both gate comments say which way it misses once twenty tasks price the bound,
+    and that holds for the next task at twenty and across a long ledger, on a
+    lognormal shaped like the render fixtures' task costs (σ 0.55) and on one far
+    less skewed (σ 0.25), which overruns the 80% bound more than 20% of the time at
+    ten tasks."""
+    def next_task_overrun_pct(level: int, sigma: float, n: int = 20) -> float:
+        # The next task's exact chance of landing over each seeded ledger's bound.
+        rng, z, trials, total = random.Random(119), autofix.budget_z(level), 10_000, 0.0
+        for _ in range(trials):
+            ledger = [rng.lognormvariate(0, sigma) for _ in range(n)]
+            mean = sum(ledger) / n
+            sd = math.sqrt(sum((c - mean) ** 2 for c in ledger) / (n - 1))
+            bound = autofix.task_cost_bound(mean, sd, n, z=z, min_sample=2)
+            total += 1 - statistics.NormalDist().cdf(math.log(bound) / sigma)
+        return 100 * total / trials
+
+    def long_ledger_overrun_pct(level: int, sigma: float, n: int = 1000) -> float:
+        costs = [math.exp(sigma * statistics.NormalDist().inv_cdf((i + 0.5) / n))
+                 for i in range(n)]
+        bound = autofix.task_cost_bound(statistics.mean(costs), statistics.stdev(costs),
+                                        n, z=autofix.budget_z(level), min_sample=2)
+        return 100 * sum(c > bound for c in costs) / n
+
+    root = Path(__file__).resolve().parents[4]
+    swift = root / "packages" / "diplomat-core" / "Sources" / "DiplomatCore" / "Autofix.swift"
+    # The Swift comment's claim holds only if its gate uses the same quantiles.
+    table = re.search(r"budgetConfidenceZ: \[Int: Double\] = \[([^\]]*)\]",
+                      swift.read_text(encoding="utf-8"))[1]
+    assert {int(k): float(v) for k, v in re.findall(r"(\d+): ([\d.]+)", table)} == (
+        autofix.BUDGET_CONFIDENCE_Z)
+
+    def joined(path: Path) -> str:
+        lines = re.sub(r"\s*\\?\n[ \t]*(?:///?|#:?)?[ \t]*", " ",
+                       path.read_text(encoding="utf-8"))
+        # Swift's "a " + "b" and Python's "a " f"b" read as "a b".
+        return re.sub(r'"\s*\+?\s*f?"', "", lines)
+
+    claim_sites = (root / "docs" / "automation.md", swift, Path(autofix.__file__))
+    for path in claim_sites:
+        claims = re.findall(r"on real ledgers, when the bound is priced from (\w+) tasks or "
+                            r"more, more than (\d+)% of tasks overrun the (\d+)% bound they "
+                            r"are gated on, and fewer than (\d+)% overrun the (\d+)% one\.",
+                            joined(path), re.I)
+        assert claims == [("twenty", "1", "99", "20", "80")], path.name
+    # Known phrasings that read the bound as a guarantee.
+    others = ("docs/settings.md", "packages/diplomat-platform/linux/README.md",
+              "packages/diplomat-runtime/diplomat_runtime/appconfig.py",
+              "packages/diplomat-runtime/diplomat_runtime/autobudget.py",
+              "packages/diplomat-platform/macos/Sources/Diplomat/AppConfig.swift",
+              "packages/diplomat-platform/macos/Sources/Diplomat/AutoBudget.swift",
+              "packages/diplomat-platform/macos/Sources/Diplomat/SettingsView.swift",
+              "packages/diplomat-core/Sources/DiplomatCoreSmoke/main.swift")
+    for path in (*claim_sites, *(root / p for p in others)):
+        assert not re.search(r"\b(?:come in under|task in twenty|cost at most|how sure|reach "
+                             r"that a task fits|upper bound on what|bound the cost of|95% sure|"
+                             r"needs up to)\b",
+                             joined(path), re.I), path.name
+    for sigma in (0.25, 0.55):
+        for overrun in (next_task_overrun_pct, long_ledger_overrun_pct):
+            over_99, over_80 = overrun(99, sigma), overrun(80, sigma)
+            assert over_99 > 1 and over_80 < 20, (overrun.__name__, sigma, over_99, over_80)
 
 
 def test_an_unsupported_confidence_rounds_up_to_the_stricter_neighbour():

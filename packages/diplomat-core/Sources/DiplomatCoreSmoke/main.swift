@@ -1804,7 +1804,7 @@ section("the device's spending budget")
 check(AgentDispatchGate.defaultBudgetConfidence == 95
       && AgentDispatchGate.defaultBudgetFloorPct == 20
       && AgentDispatchGate.defaultBudgetReserveUsd == 1.0,
-      "95% sure, and 20% of a window — or a dollar of an account — kept in hand "
+      "95% confidence, and 20% of a window — or a dollar of an account — kept in hand "
       + "until the ledger can price a task")
 check(AgentDispatchGate.budgetZ(95) == 1.6449,
       "95% one-sided — NOT the screen's two-sided 1.96 on the mean")

@@ -255,7 +255,7 @@ four knobs and the run deadline beside the cap, which live in the shared `~/.dip
   slots. In `~/.diplomat/config.json`, like the repo roots.
 - **Hold work when the limit runs low** - the
   [spending budget](../../../docs/automation.md#the-spending-budget) (default **on**),
-  with the confidence it must reach that a task fits (default **95%**) and what to
+  with the confidence level of the bound a task must fit under (default **95%**) and what to
   keep in hand while the ledger cannot price one yet - a share of a window (default
   **20%**) under Claude Code, or dollars on the account (default **$1.00**) under a
   runner billed in money, once a task has been charged here in the last 14 days. Priced from the same per-task figure the Telemetry screen

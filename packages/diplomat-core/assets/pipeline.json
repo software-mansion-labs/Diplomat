@@ -40,6 +40,8 @@
     "feature request", "improvement", "discussion", "proposal", "rfc"
   ],
   "stopLabels": ["do not merge", "do-not-merge", "don't merge", "blocked", "on hold", "wip", "work in progress"],
+  "_updateWaitComment": "Per repo, one cleared PR behind its base at a time has the base merged into it; the others wait until it merges, a hold that is no step of its merge stops it, or updateWaitSecs pass since its base was last merged in: 3 hours, about twice Diplomat's own slowest CI run.",
+  "updateWaitSecs": 10800,
   "levels": {
     "complexity": {
       "low": "a fix restoring clearly intended behaviour; at most {maxSourceFiles} source files and {maxSourceLines} source lines; no new abstraction; no interface change",

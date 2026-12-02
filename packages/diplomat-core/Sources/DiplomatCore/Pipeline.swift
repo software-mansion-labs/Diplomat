@@ -452,7 +452,8 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
     /// read, yet a merge still checks its issues.
     public var offRoots: [String]
     /// Rate items unasked, and finish the ratings a sync could not. It stops nothing else: a
-    /// forced rating, and each other switch's steps, go on with it off.
+    /// forced rating, a PR's first rating left pending, and each other switch's steps, go on with
+    /// it off.
     public var rate: Bool
     /// Write each rating as labels on GitHub, on Linear, on GitLab, onto the items
     /// `mirrorScope` takes in.
