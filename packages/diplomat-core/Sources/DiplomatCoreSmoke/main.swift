@@ -1326,6 +1326,9 @@ do {
     executable("failing/opencode", "#!/bin/sh\necho 'opencode v2.0.18'\nexit 1\n")
     check(!OpenCodeCLI.isService(binary: fx.appendingPathComponent("failing/opencode").path),
           "a version query that exits non-zero reads as 1.x, whatever it printed")
+    executable("latin1/opencode", "#!/bin/sh\nprintf 'opencode v2.0.18 \\351\\n'\n")
+    check(OpenCodeCLI.isService(binary: fx.appendingPathComponent("latin1/opencode").path),
+          "a version line with a non-UTF-8 byte is still read")
 }
 print("opencode 2.x service assertions passed")
 
