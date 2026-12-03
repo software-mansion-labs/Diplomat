@@ -4009,8 +4009,9 @@ print("corelibs: a job the login shell backgrounds holds its exit socket, so the
 
 // ---- GH: a path the profile prints, where `command -v gh` finds nothing, is not gh ----
 do {
-    let stub = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-noghshell-\(getpid()).sh")
-    try "#!/bin/sh\necho /bin/ls\nexit 1\n".write(to: stub, atomically: true, encoding: .utf8)
+    // Prints its own path: an executable named my-gh.
+    let stub = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-noghshell-\(getpid())-my-gh")
+    try "#!/bin/sh\necho \"$0\"\nexit 1\n".write(to: stub, atomically: true, encoding: .utf8)
     chmod(stub.path, 0o755)
     defer { try? FileManager.default.removeItem(at: stub) }
     let shell = ProcessInfo.processInfo.environment["SHELL"]
