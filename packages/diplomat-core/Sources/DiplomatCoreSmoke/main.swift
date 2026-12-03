@@ -1262,6 +1262,14 @@ do {
                                                        "PATH": "/usr/bin:/bin"])
         check(strict.fields == ["\(fx.path)/nvm/opencode", ""],
               "\(shell) resolves under an rc's \(nounset), with an unset state root: \(strict)")
+        executable("trap/\(rc)", "export PATH=\(fx.path)/nvm:$PATH\n"
+                                 + "printf 'Bienvenue \\351t\\351\\n'\ntrap 'exit 3' EXIT\n")
+        let trapped = OpenCodeCLI.resolve(shell: shell,
+                                          environment: ["HOME": "\(fx.path)/trap",
+                                                        "ZDOTDIR": "\(fx.path)/trap",
+                                                        "PATH": "/usr/bin:/bin"])
+        check(trapped.fields == ["\(fx.path)/nvm/opencode", ""],
+              "\(shell) resolves past an rc's Latin-1 banner and its EXIT trap's exit 3: \(trapped)")
     }
     // Homebrew's shape on Apple silicon: `~/.zprofile` alone, which only a login zsh reads.
     if FileManager.default.isExecutableFile(atPath: "/bin/zsh") {

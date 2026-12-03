@@ -84,7 +84,7 @@ public enum OpenCodeCLI {
     public static func resolve(shell: String,
                                environment: [String: String]? = nil) -> Resolution {
         guard let out = run(shell, resolverArguments(shell: shell), within: resolveTimeout,
-                            environment: environment) else {
+                            environment: environment, anyStatus: true) else {
             return Resolution(path: nil, stateHome: nil)
         }
         return parseResolution(String(decoding: out, as: UTF8.self)) {
@@ -219,13 +219,15 @@ public enum OpenCodeCLI {
     }
 
     /// Run a command and return its stdout — nil if it could not be started, overran
-    /// `timeout`, or exited non-zero.
+    /// `timeout`, or exited non-zero without `anyStatus`. A login shell's answer takes any
+    /// status: an rc's EXIT trap sets it after the probe has printed.
     ///
     /// stdout goes to a temp file, as in `GH.run`: a full 64K pipe blocks the child, and
     /// draining it is an unbounded read the deadline could not interrupt.
     public static func run(_ executable: String, _ arguments: [String],
                            within timeout: TimeInterval,
-                           environment: [String: String]? = nil) -> Data? {
+                           environment: [String: String]? = nil,
+                           anyStatus: Bool = false) -> Data? {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-capture-\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: url.path, contents: nil),
@@ -249,6 +251,6 @@ public enum OpenCodeCLI {
             proc.terminate()
             return nil
         }
-        return proc.terminationStatus == 0 ? try? Data(contentsOf: url) : nil
+        return anyStatus || proc.terminationStatus == 0 ? try? Data(contentsOf: url) : nil
     }
 }
