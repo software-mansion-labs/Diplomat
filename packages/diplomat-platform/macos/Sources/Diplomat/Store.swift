@@ -4794,8 +4794,9 @@ final class Store: ObservableObject {
     /// (`AutoBudget`), and held while the disk agents write to is below its floor
     /// (`DiskFloor`);
     /// a panel click is subject to none of them. Every one of those refusals queues
-    /// the job (`stageQueued`), which is what the panel's Agent-tasks list shows as
-    /// *queued*.
+    /// the job, which is what the panel's Agent-tasks list shows as *queued*: a
+    /// monitor's find by `stageQueued`, an ask by staying on the ask list, which
+    /// `offerRequestedWork` re-offers every poll.
     ///
     /// `bypassCapacity` is for the two callers that have already answered the
     /// capacity question themselves: the queue drain (which counted the free slot it

@@ -2258,9 +2258,10 @@ class Store(QObject):
         (:attr:`queue_auto_run`), held when the disk agents write to is below its
         free-space floor (:mod:`diskfloor`), and held again when what is left of the
         limits it spends against will not cover it (:mod:`autobudget`); a panel click
-        is subject to none of them. Every one of those refusals
-        queues the job (:meth:`_stage_queued`), which is what the panel's
-        Agent-tasks list shows as *queued*.
+        is subject to none of them. Every one of those refusals queues the job, which
+        is what the panel's Agent-tasks list shows as *queued*: a monitor's find by
+        :meth:`_stage_queued`, an ask by staying on the ask list, which
+        :meth:`_offer_requested_work` re-offers every poll.
 
         ``bypass_capacity`` is for the two callers that have already answered the
         capacity question themselves: the queue drain (which counted the free slot
