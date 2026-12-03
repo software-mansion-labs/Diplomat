@@ -611,8 +611,9 @@ def _shell_probe() -> tuple[str | None, str | None]:
     """``(where opencode is, the shell's $XDG_STATE_HOME)`` as the user's shell
     answers :data:`_SHELL_PROBE` — each ``None`` when it did not say.
 
-    The path is the last executable one before the marker, because an rc is free to
-    print above the answer; an alias or a shell function fails the test — ``command
+    The path is the last one before the marker naming an executable ``opencode``,
+    because an rc is free to print above the answer, another executable's path
+    included (``which ls``); an alias or a shell function fails the test — ``command
     -v`` describes those rather than locating them — and reads the same as not
     installed. stdin is ``/dev/null``: an interactive shell that inherited a terminal
     would try to drive it.
@@ -641,7 +642,8 @@ def _shell_probe() -> tuple[str | None, str | None]:
     state_home = lines[marks[-1]][len(_STATE_MARKER):].strip() if marks else None
     for line in reversed(lines[:marks[-1]] if marks else lines):
         path = line.strip()
-        if os.path.isfile(path) and os.access(path, os.X_OK):
+        if (path.endswith("/opencode") and os.path.isfile(path)
+                and os.access(path, os.X_OK)):
             return path, state_home
     return None, state_home
 

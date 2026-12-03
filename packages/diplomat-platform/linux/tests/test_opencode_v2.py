@@ -1300,6 +1300,15 @@ def test_an_rc_that_prints_paths_does_not_name_the_binary(tmp_path, monkeypatch)
     assert usagescan.opencode_binary() == str(exe)
 
 
+def test_an_rc_that_prints_a_path_names_no_binary_when_none_is_installed(tmp_path,
+                                                                        monkeypatch):
+    """``command -v opencode`` prints nothing then, which leaves the rc's lines."""
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(tmp_path, "echo /bin/ls\n"))
+    assert usagescan._shell_probe() == (None, os.environ["XDG_STATE_HOME"])
+    assert usagescan.opencode_binary() is None
+
+
 def test_a_shell_integrations_escapes_do_not_hide_the_binary(tmp_path, monkeypatch):
     """iTerm2's integration, sourced from the rc of a shell with no ``TERM``, prints
     escape sequences with no newline after them, so they share the path's line."""

@@ -1206,31 +1206,38 @@ check(OpenCodeCLI.resolverArguments(shell: "/bin/zsh")
       "the resolver's shape: \(OpenCodeCLI.resolverArguments(shell: "/bin/zsh"))")
 let executables: Set<String> = ["/opt/a/opencode", "/opt/b/opencode"]
 let found = OpenCodeCLI.parseResolution(
-    "welcome back!\n/opt/a/opencode\n\n@@XDG_STATE_HOME=/x/state\n/opt/b/opencode\n") {
+    "welcome back!\n/opt/a/opencode\n\n@@XDG_STATE_HOME=/x/state\n/opt/b/opencode\n",
+    name: "opencode") {
     executables.contains($0)
 }
 check(found.fields == ["/opt/a/opencode", "/x/state"],
       "the path is the last executable line above the marker, whatever an rc prints: \(found)")
-check(OpenCodeCLI.parseResolution("/opt/b/opencode\n/opt/a/opencode  \n@@XDG_STATE_HOME=\n") {
+check(OpenCodeCLI.parseResolution("/opt/b/opencode\n/opt/a/opencode  \n@@XDG_STATE_HOME=\n",
+                                  name: "opencode") {
         executables.contains($0)
       }.fields == ["/opt/a/opencode", ""],
       "an unset XDG_STATE_HOME is \"\", which is the default root")
-check(OpenCodeCLI.parseResolution("opencode: aliased to oc\n@@XDG_STATE_HOME=/s\n") {
+check(OpenCodeCLI.parseResolution("opencode: aliased to oc\n@@XDG_STATE_HOME=/s\n", name: "opencode") {
         executables.contains($0)
       }.fields == [nil, "/s"],
       "an alias names no executable")
-check(OpenCodeCLI.parseResolution("/opt/a/opencode\n") { executables.contains($0) }.fields
+check(OpenCodeCLI.parseResolution("/opt/a/opencode\n", name: "opencode") { executables.contains($0) }.fields
         == ["/opt/a/opencode", nil],
       "a shell that never printed the marker said nothing about its state root")
-check(OpenCodeCLI.parseResolution("@@XDG_STATE_HOME=/rc\n/opt/a/opencode\n@@XDG_STATE_HOME=/s\n") {
+check(OpenCodeCLI.parseResolution("@@XDG_STATE_HOME=/rc\n/opt/a/opencode\n@@XDG_STATE_HOME=/s\n",
+                                  name: "opencode") {
         executables.contains($0)
       }.fields == ["/opt/a/opencode", "/s"],
       "the probe's own marker is the last one")
 check(OpenCodeCLI.parseResolution("\u{1B}]1337;RemoteHost=u@h\u{07}\u{1B}]1337;CurrentDir=/tmp\u{1B}\\"
-        + "\u{1B}[?2004h/opt/a/opencode\n\u{1B}]133;D\u{07}@@XDG_STATE_HOME=/s\n") {
+        + "\u{1B}[?2004h/opt/a/opencode\n\u{1B}]133;D\u{07}@@XDG_STATE_HOME=/s\n",
+        name: "opencode") {
         executables.contains($0)
       }.fields == ["/opt/a/opencode", "/s"],
       "a shell integration's escapes, on the path's own line, are not part of the path")
+check(OpenCodeCLI.parseResolution("/bin/ls\n@@XDG_STATE_HOME=/s\n", name: "opencode") { _ in true }
+        .fields == [nil, "/s"],
+      "another executable's path, which an rc printed, is not opencode")
 
 // …against real shells, over a throwaway HOME.
 do {
@@ -1262,6 +1269,16 @@ do {
                                                        "PATH": "/usr/bin:/bin"])
         check(strict.fields == ["\(fx.path)/nvm/opencode", ""],
               "\(shell) resolves under an rc's \(nounset), with an unset state root: \(strict)")
+    }
+    for (shell, rc) in [("/bin/bash", ".bashrc"), ("/bin/zsh", ".zshrc")]
+        where FileManager.default.isExecutableFile(atPath: shell) {
+        executable("printing/\(rc)", "export PATH=\(fx.path)/none\necho /bin/ls\n")
+        let none = OpenCodeCLI.resolve(shell: shell,
+                                       environment: ["HOME": "\(fx.path)/printing",
+                                                     "ZDOTDIR": "\(fx.path)/printing",
+                                                     "PATH": "/usr/bin:/bin"])
+        check(none.fields == [nil, ""],
+              "\(shell) with no opencode names none, whatever path its rc prints: \(none)")
     }
     // Homebrew's shape on Apple silicon: `~/.zprofile` alone, which only a login zsh reads.
     if FileManager.default.isExecutableFile(atPath: "/bin/zsh") {
@@ -3988,6 +4005,20 @@ do {
 #else
 print("corelibs: a job the login shell backgrounds holds its exit socket, so the read's shape is not observable here")
 #endif
+
+// ---- GH: a path the profile prints, where `command -v gh` finds nothing, is not gh ----
+do {
+    let stub = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-noghshell-\(getpid()).sh")
+    try "#!/bin/sh\necho /bin/ls\nexit 1\n".write(to: stub, atomically: true, encoding: .utf8)
+    chmod(stub.path, 0o755)
+    defer { try? FileManager.default.removeItem(at: stub) }
+    let shell = ProcessInfo.processInfo.environment["SHELL"]
+    setenv("SHELL", stub.path, 1)
+    defer { if let shell { setenv("SHELL", shell, 1) } else { unsetenv("SHELL") } }
+    var found = "nil"
+    do { found = try GH.loginShellWhichGH() ?? "nil" } catch { found = "\(error)" }
+    check(found == "nil", "another executable's path, which a profile printed, is not gh, got: \(found)")
+}
 
 // ---- GH: a login shell that never answers is given up on, then killed ----
 // SHELL names a stub that ignores the terminate and sleeps on under its own pid, so

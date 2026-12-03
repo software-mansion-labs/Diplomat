@@ -87,7 +87,7 @@ public enum OpenCodeCLI {
                             environment: environment) else {
             return Resolution(path: nil, stateHome: nil)
         }
-        return parseResolution(String(decoding: out, as: UTF8.self)) {
+        return parseResolution(String(decoding: out, as: UTF8.self), name: "opencode") {
             FileManager.default.isExecutableFile(atPath: $0)
         }
     }
@@ -105,13 +105,14 @@ public enum OpenCodeCLI {
         pattern: "\u{1B}(?:[\\]P_^X][^\u{07}\u{1B}]*(?:\u{07}|\u{1B}\\\\)|\\[[0-?]*[ -/]*[@-~])")
 
     /// The resolver's answer out of what the shell printed. The path is the last line
-    /// before the marker that names an executable file — an rc is free to print above it,
-    /// and an alias or a shell function fails the test, since `command -v` describes those
-    /// rather than locating them — and the state root is the marker line's value.
+    /// before the marker that names an executable file called `name` — an rc is free to
+    /// print above it, another executable's path included (`which ls`), and an alias or a
+    /// shell function fails the test, since `command -v` describes those rather than
+    /// locating them — and the state root is the marker line's value.
     /// Terminal escape sequences are dropped first: a shell integration sourced by the rc
     /// (iTerm2's, with no `TERM` set) prints them unterminated by a newline, on the path's
     /// own line.
-    public static func parseResolution(_ text: String,
+    public static func parseResolution(_ text: String, name: String,
                                        isExecutable: (String) -> Bool) -> Resolution {
         let plain = escapeSequence.stringByReplacingMatches(
             in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
@@ -120,7 +121,7 @@ public enum OpenCodeCLI {
         let above = marker.map { Array(lines[..<$0]) } ?? lines
         let path = above.reversed()
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first(where: isExecutable)
+            .first { $0.hasSuffix("/\(name)") && isExecutable($0) }
         return Resolution(path: path,
                           stateHome: marker.map { String(lines[$0].dropFirst(stateMarker.count)) })
     }
