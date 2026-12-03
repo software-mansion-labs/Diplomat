@@ -111,7 +111,7 @@ function startDaemon(base) {
   const child = spawn(process.execPath, [DAEMON], {
     stdio: ['ignore', 'ignore', 'pipe'],
     env: { ...process.env, DA_BASE_DIR: base, DA_BAN_DIR: path.join(VOL, 'ban'), DA_FAKE_DEVICES: FAKE,
-      PATH: BIN, DIPLOMAT_CONFIG: CONFIG, DIPLOMAT_TMUX: path.join(ROOT, 'no-tmux'),
+      PATH: `${BIN}:/usr/bin:/bin`, DIPLOMAT_CONFIG: CONFIG, DIPLOMAT_TMUX: path.join(ROOT, 'no-tmux'),
       // Fast ticks: a full volume sees dozens of pool refreshes and reaps.
       DA_ALLOC_GRACE_MS: '100', DA_REAP_INTERVAL_MS: '50', DA_POOL_INTERVAL_MS: '50',
       DA_IDLE_INTERVAL_MS: '100', DA_IDLE_LIMIT_MS: '999999' },
