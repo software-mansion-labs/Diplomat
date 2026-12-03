@@ -202,13 +202,14 @@ enum QueueTest {
               store.queuedTasks.map(\.id) == [key("review-req", 4)])
 
         // 6. A refusal queues only a PR monitor's find. Every review ask is PR-scoped
-        //    work no monitor owns (`requestedTask`: the operator's has no counter, the
-        //    Pipeline's `.pipeline`), and the ask list re-offers it every poll
+        //    work no monitor owns (`requestedTask`: the Pipeline's carries `.pipeline`,
+        //    any other no counter), and the ask list re-offers it every poll
         //    (`offerRequestedWork`), so its refusal stages nothing.
-        _ = await offer(job(9, action: AgentTaskQueue.reviewAction, label: "Review · #9",
-                            counter: nil))
+        let reviewAsk = await offer(job(9, action: AgentTaskQueue.reviewAction,
+                                        label: "Review · #9", counter: nil))
         store.commitQueue()
-        check("work no monitor owns is not queued", store.queuedTasks.isEmpty)
+        check("work no monitor owns is not queued",
+              reviewAsk == .atCapacity && store.queuedTasks.isEmpty)
         let pipelineAsk = await offer(job(10, action: AgentTaskQueue.reviewAction,
                                           label: "Review · #10", counter: .pipeline))
         store.commitQueue()
@@ -751,7 +752,7 @@ enum QueueTest {
               await offer(job(55, action: "conflicts", label: "Resolve · #55",
                               author: "bob", counter: .conflicts)) == .atCapacity)
         check("…nor is work no monitor owns",
-              await offer(job(56, action: "sweep", label: "Review · #56",
+              await offer(job(56, action: AgentTaskQueue.reviewAction, label: "Review · #56",
                               author: "bob", counter: nil)) == .atCapacity)
         // A held find is dropped, not queued: nothing re-offers it while the list
         // stands, so a row would promise an "execute now" the gate refuses again.

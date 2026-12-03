@@ -3190,9 +3190,10 @@ def test_a_panel_spawn_is_never_queued(store, monkeypatch):
 
 
 def test_work_no_monitor_owns_is_not_queued(store, monkeypatch):
-    """A refusal queues only a PR monitor's find. A review ask is PR-scoped work no
-    monitor owns, and the ask list re-offers it every poll
-    (:meth:`Store._offer_requested_work`), so its refusal stages nothing."""
+    """A refusal queues only a PR monitor's find. A review ask
+    (:meth:`Store._requested_task`) is PR-scoped work no monitor owns, and the ask list
+    re-offers it every poll (:meth:`Store._offer_requested_work`), so its refusal stages
+    nothing."""
     _spawn_recorder(monkeypatch, finish=False)
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     fake_probes(monkeypatch, live_prs={77, 78})
@@ -3206,20 +3207,21 @@ def test_work_no_monitor_owns_is_not_queued(store, monkeypatch):
 
 
 def test_the_no_monitor_checks_name_what_builds_and_re_offers_an_ask():
-    """QueueTest's section 6 and the test above name the functions that build a review
-    ask's job and re-offer it after a refusal."""
+    """Both platforms' "work no monitor owns" checks name the functions that build a
+    review ask's job and re-offer it after a refusal."""
     from diplomat_app.store import Store
 
     swift = Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
-    section = re.search(r"// 6\..*?\n(?![ \t]*//)",
-                        (swift / "QueueTest.swift").read_text(encoding="utf-8"), re.S)
-    named = re.findall(r"`(\w+)`", section.group(0))
+    queue_test = (swift / "QueueTest.swift").read_text(encoding="utf-8")
+    above = queue_test[:queue_test.index('"work no monitor owns is not queued"')]
+    named = re.findall(r"`(\w+)`", re.findall(r"(?:[ \t]*//.*\n)+", above)[-1])
     assert named == ["requestedTask", "offerRequestedWork"]
     store_swift = (swift / "Store.swift").read_text(encoding="utf-8")
     assert [n for n in named if f"func {n}(" in store_swift] == named
     named = re.findall(r"`Store\.(\w+)`",
                        inspect.getdoc(test_work_no_monitor_owns_is_not_queued))
-    assert named == ["_offer_requested_work"] and hasattr(Store, named[0])
+    assert named == ["_requested_task", "_offer_requested_work"]
+    assert [n for n in named if hasattr(Store, n)] == named
 
 
 # MARK: - reading what the agents are doing must not change it
