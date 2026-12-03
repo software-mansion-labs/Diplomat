@@ -1357,8 +1357,8 @@ class Store(QObject):
 
     @property
     def comms_model(self) -> str:
-        """The model the triage call runs on."""
-        return str(self._settings.value("commsModel", "haiku", str) or "")
+        """The model the triage call runs on; "" for comms.json's ``model``."""
+        return str(self._settings.value("commsModel", "", str) or "")
 
     @comms_model.setter
     def comms_model(self, value: str) -> None:

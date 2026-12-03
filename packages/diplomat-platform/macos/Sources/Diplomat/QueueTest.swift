@@ -201,17 +201,15 @@ enum QueueTest {
         check("a unit no longer offered leaves the queue",
               store.queuedTasks.map(\.id) == [key("review-req", 4)])
 
-        // 6. Only work a monitor will offer again may be queued. The queue is a view
-        //    of what the monitors owe, never a record of its own: a job no monitor
-        //    owns would sit there unpauseable, unrecorded, and never re-offered — so
-        //    it is refused at the door. Nothing builds one today; this is what keeps
-        //    that true when something does.
-        _ = await offer(Store.AgentJob(kind: "review", auditAction: "sweep",
-                                       label: "Sweep · #9", prompt: "",
-                                       prURL: "https://github.com/software-mansion/argent/pull/9",
-                                       prNumber: 9, authorLogin: nil, counter: nil))
+        // 6. A refusal queues only a PR monitor's find. Every review ask is PR-scoped
+        //    work no monitor owns (`requestedTask`: the Pipeline's carries `.pipeline`,
+        //    any other no counter), and the ask list re-offers it every poll
+        //    (`offerRequestedWork`), so its refusal stages nothing.
+        let reviewAsk = await offer(job(9, action: AgentTaskQueue.reviewAction,
+                                        label: "Review · #9", counter: nil))
         store.commitQueue()
-        check("work no monitor owns is not queued", store.queuedTasks.isEmpty)
+        check("work no monitor owns is not queued",
+              reviewAsk == .atCapacity && store.queuedTasks.isEmpty)
         let pipelineAsk = await offer(job(10, action: AgentTaskQueue.reviewAction,
                                           label: "Review · #10", counter: .pipeline))
         store.commitQueue()
@@ -754,7 +752,7 @@ enum QueueTest {
               await offer(job(55, action: "conflicts", label: "Resolve · #55",
                               author: "bob", counter: .conflicts)) == .atCapacity)
         check("…nor is work no monitor owns",
-              await offer(job(56, action: "sweep", label: "Review · #56",
+              await offer(job(56, action: AgentTaskQueue.reviewAction, label: "Review · #56",
                               author: "bob", counter: nil)) == .atCapacity)
         // A held find is dropped, not queued: nothing re-offers it while the list
         // stands, so a row would promise an "execute now" the gate refuses again.
