@@ -201,15 +201,12 @@ enum QueueTest {
         check("a unit no longer offered leaves the queue",
               store.queuedTasks.map(\.id) == [key("review-req", 4)])
 
-        // 6. Only work a monitor will offer again may be queued. The queue is a view
-        //    of what the monitors owe, never a record of its own: a job no monitor
-        //    owns would sit there unpauseable, unrecorded, and never re-offered — so
-        //    it is refused at the door. Nothing builds one today; this is what keeps
-        //    that true when something does.
-        _ = await offer(Store.AgentJob(kind: "review", auditAction: "sweep",
-                                       label: "Sweep · #9", prompt: "",
-                                       prURL: "https://github.com/software-mansion/argent/pull/9",
-                                       prNumber: 9, authorLogin: nil, counter: nil))
+        // 6. A refusal queues only a PR monitor's find. Every review ask is PR-scoped
+        //    work no monitor owns (`requestedTask`: the operator's has no counter, the
+        //    Pipeline's `.pipeline`), and the ask list re-offers it every poll
+        //    (`offerRequestedWork`), so its refusal stages nothing.
+        _ = await offer(job(9, action: AgentTaskQueue.reviewAction, label: "Review · #9",
+                            counter: nil))
         store.commitQueue()
         check("work no monitor owns is not queued", store.queuedTasks.isEmpty)
         let pipelineAsk = await offer(job(10, action: AgentTaskQueue.reviewAction,

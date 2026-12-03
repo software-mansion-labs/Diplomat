@@ -3190,9 +3190,9 @@ def test_a_panel_spawn_is_never_queued(store, monkeypatch):
 
 
 def test_work_no_monitor_owns_is_not_queued(store, monkeypatch):
-    """The queue's contents are what the next poll would re-offer. A job with no
-    monitor behind it is re-offered by nothing, so queueing it would make the list the
-    only record of it — which is exactly what this list is not."""
+    """A refusal queues only a PR monitor's find. A review ask is PR-scoped work no
+    monitor owns, and the ask list re-offers it every poll
+    (:meth:`Store._offer_requested_work`), so its refusal stages nothing."""
     _spawn_recorder(monkeypatch, finish=False)
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     fake_probes(monkeypatch, live_prs={77, 78})
@@ -3203,6 +3203,23 @@ def test_work_no_monitor_owns_is_not_queued(store, monkeypatch):
     )
     store.commit_queue()
     assert store.queued_tasks == []
+
+
+def test_the_no_monitor_checks_name_what_builds_and_re_offers_an_ask():
+    """QueueTest's section 6 and the test above name the functions that build a review
+    ask's job and re-offer it after a refusal."""
+    from diplomat_app.store import Store
+
+    swift = Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+    section = re.search(r"// 6\..*?\n(?![ \t]*//)",
+                        (swift / "QueueTest.swift").read_text(encoding="utf-8"), re.S)
+    named = re.findall(r"`(\w+)`", section.group(0))
+    assert named == ["requestedTask", "offerRequestedWork"]
+    store_swift = (swift / "Store.swift").read_text(encoding="utf-8")
+    assert [n for n in named if f"func {n}(" in store_swift] == named
+    named = re.findall(r"`Store\.(\w+)`",
+                       inspect.getdoc(test_work_no_monitor_owns_is_not_queued))
+    assert named == ["_offer_requested_work"] and hasattr(Store, named[0])
 
 
 # MARK: - reading what the agents are doing must not change it
