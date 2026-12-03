@@ -83,6 +83,7 @@ public enum OpenCodeCLI {
     /// agent's own shell would answer. `environment` is the smoke test's; nil inherits.
     public static func resolve(shell: String,
                                environment: [String: String]? = nil) -> Resolution {
+        // The probe ends with a printf, so a non-zero status is the rc's (an EXIT trap).
         guard let out = run(shell, resolverArguments(shell: shell), within: resolveTimeout,
                             environment: environment, anyStatus: true) else {
             return Resolution(path: nil, stateHome: nil)
@@ -219,8 +220,7 @@ public enum OpenCodeCLI {
     }
 
     /// Run a command and return its stdout — nil if it could not be started, overran
-    /// `timeout`, or exited non-zero without `anyStatus`. A login shell's answer takes any
-    /// status: an rc's EXIT trap sets it after the probe has printed.
+    /// `timeout`, or exited non-zero without `anyStatus`.
     ///
     /// stdout goes to a temp file, as in `GH.run`: a full 64K pipe blocks the child, and
     /// draining it is an unbounded read the deadline could not interrupt.

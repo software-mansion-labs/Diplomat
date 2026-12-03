@@ -1323,6 +1323,9 @@ do {
     versioned("1.4.3")
     check(!OpenCodeCLI.isService(binary: versionedPath) && asked() == 2,
           "a binary rewritten in place is asked again")
+    executable("failing/opencode", "#!/bin/sh\necho 'opencode v2.0.18'\nexit 1\n")
+    check(!OpenCodeCLI.isService(binary: fx.appendingPathComponent("failing/opencode").path),
+          "a version query that exits non-zero reads as 1.x, whatever it printed")
 }
 print("opencode 2.x service assertions passed")
 

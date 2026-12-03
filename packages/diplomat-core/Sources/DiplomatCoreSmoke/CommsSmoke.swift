@@ -2221,15 +2221,6 @@ private func classifierSmoke() throws {
               "\(shell) whose rc prints a shell integration's escapes still names the file: "
               + String(describing: found))
     }
-    let trap = "export PATH=\(bin.path):$PATH\ntrap 'exit 3' EXIT\n"
-    try trap.write(to: dir.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
-    try trap.write(to: dir.appendingPathComponent(".bashrc"), atomically: true, encoding: .utf8)
-    for shell in ["/bin/zsh", "/bin/bash"] where FileManager.default.isExecutableFile(atPath: shell) {
-        let found = LoginShell.locate("claude", shell: shell, environment: env)
-        check(found == bin.appendingPathComponent("claude").path,
-              "\(shell) whose rc's EXIT trap exits 3 still names the file: "
-              + String(describing: found))
-    }
 }
 
 private func promptSmoke() throws {

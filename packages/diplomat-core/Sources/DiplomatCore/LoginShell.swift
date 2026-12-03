@@ -29,8 +29,7 @@ public enum LoginShell {
     public static func locate(_ name: String, shell: String,
                               environment: [String: String]? = nil) -> String? {
         guard let out = OpenCodeCLI.run(shell, arguments(shell: shell, probe: locateProbe(name)),
-                                        within: timeout, environment: environment,
-                                        anyStatus: true) else {
+                                        within: timeout, environment: environment) else {
             return nil
         }
         return OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self)) {

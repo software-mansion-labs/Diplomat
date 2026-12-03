@@ -1240,7 +1240,6 @@ def test_a_filter_the_rc_puts_on_stdout_does_not_hide_the_answer(tmp_path, monke
 @pytest.mark.parametrize("rest", [r"printf 'Bienvenue \351t\351\n'", "trap 'exit 3' EXIT"])
 def test_an_undecodable_banner_or_a_failing_exit_does_not_hide_the_answer(
         tmp_path, monkeypatch, shell, rc, rest):
-    """Read as ``OpenCodeCLI`` reads it on macOS."""
     exe = rc_only_install(tmp_path, monkeypatch, shell, rc, rest)
     assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
 
