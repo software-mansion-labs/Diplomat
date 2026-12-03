@@ -1172,6 +1172,21 @@ def test_allowlist_speaks_only_for_the_review_monitors_finds(store, monkeypatch)
     assert len(calls) == 3
 
 
+def test_agent_job_counter_comment_names_the_pipeline_on_both_platforms():
+    """The Pipeline's counter is no monitor's and feeds no tally."""
+    from diplomat_app import store as linux_store
+
+    setters = set(re.findall(r'\bcounter="(\w+)"', inspect.getsource(linux_store)))
+    above, line = re.search(r"(.*)\n(\s*counter: str\b.*)",
+                            inspect.getsource(autofix.AgentJob)).groups()
+    assert set(re.findall(r'"(\w+)"', above + line)) == (
+        setters | {linux_store.PIPELINE_COUNTER})
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "Store.swift").read_text(encoding="utf-8")
+    comment = re.search(r"var counter: AutoCounter\?[ \t]*//(.*)", swift).group(1)
+    assert "Pipeline" in comment and "tally" not in comment
+
+
 def test_a_ban_outranks_the_allowlist(store, monkeypatch):
     """Both are standing statements about a person and the ban is the stronger one, so
     an author who is BOTH banned and unlisted reads as banned. The remedy the activity
