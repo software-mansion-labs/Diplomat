@@ -813,8 +813,8 @@ def terminal_argv(command: str, session: str | None = None,
     if shutil.which("tmux") is None:
         return [shell, "-i", "-c", command]
     name = session or tmuxwatch.SESSION_PREFIX + uuid.uuid4().hex[:8]
-    # One string, because that is the single shell-command argument `new-session`
-    # takes; tmux hands it to `sh -c`, which splits it back into the argv above.
+    # One string, which tmux hands to its default-shell's `-c`; that shell splits it
+    # back into the argv above.
     argv = ["tmux", "-L", name, "new-session", *(["-d"] if detached else []), "-s", name,
             f"{shlex.quote(shell)} -i -c {shlex.quote(command)}"]
     if detached:

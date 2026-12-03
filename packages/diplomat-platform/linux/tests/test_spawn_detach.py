@@ -182,8 +182,8 @@ def test_the_agent_runs_under_an_interactive_shell_inside_its_own_tmux_session(
 
     assert argv[:2] == ["tmux", "-L"]
     assert argv[3:6] == ["new-session", "-s", argv[2]]
-    # `new-session` takes ONE shell-command argument and hands it to `sh -c`; the
-    # split is what that `sh` will do, so the whole command has to survive it intact.
+    # `new-session` hands ONE command argument to its default-shell's `-c`; the
+    # split is what that shell will do, so the whole command has to survive it intact.
     assert len(argv) == 7
     assert shlex.split(argv[6]) == [
         "/usr/bin/zsh", "-i", "-c", review.shell_command("/tmp/p.txt", "/tmp/done")
@@ -206,7 +206,7 @@ def test_a_named_session_is_the_runs_handle_on_its_own_window(
     argv = review.agent_argv("/tmp/p.txt", "/tmp/done", session="diplomat-17-abc")
 
     assert argv[:6] == ["tmux", "-L", "diplomat-17-abc", "new-session", "-s", "diplomat-17-abc"]
-    # The command is still ONE argument after the name, or `sh -c` gets a fragment.
+    # The command is still ONE argument after the name, for the default-shell's `-c`.
     assert len(argv) == 7
     assert shlex.split(argv[6]) == [
         "/usr/bin/zsh", "-i", "-c", review.shell_command("/tmp/p.txt", "/tmp/done")
