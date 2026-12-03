@@ -1602,9 +1602,12 @@ def test_a_dry_run_into_a_named_dir_ticks_that_dir(monkeypatch):
     assert ticked == [Path(os.environ["DIPLOMAT_COMMS_DIR"])]
 
 
-def test_a_dry_run_names_the_model_a_never_picked_one_triages_on(monkeypatch, capsys):
+@pytest.mark.parametrize("picked", ["", "  "])
+def test_a_dry_run_names_the_model_a_blank_one_triages_on(monkeypatch, capsys, picked):
     from diplomat_app import selftest
 
+    if picked:
+        Store().comms_model = picked
     monkeypatch.setattr(Store, "fetch_me", lambda self: None)
     monkeypatch.setattr(comms, "tunables", lambda: {**core.comms(), "model": "sonnet"})
     monkeypatch.setattr(comms, "tick", lambda s: {"me": None, "items": [], "error": None})
