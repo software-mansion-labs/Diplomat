@@ -17,8 +17,10 @@ from __future__ import annotations
 import base64
 import contextlib
 import dataclasses
+import inspect
 import json
 import os
+import re
 import shlex
 import signal
 import stat
@@ -650,6 +652,25 @@ def test_a_2x_run_is_priced_from_session_export(tmp_path, monkeypatch):
 def test_a_1x_run_is_priced_from_export(tmp_path, monkeypatch):
     fake_opencode(tmp_path, monkeypatch, _exporter(V1, "export"))
     assert usagescan.opencode_task_tokens(SID) == 12510 + 2 + 7
+
+
+def test_the_budgets_the_resolve_timeouts_comment_names_bound_the_pricing_path(
+        tmp_path, monkeypatch, rc_jobs):
+    """A wedged shell, version check and export each wait out their own timeout."""
+    comment = re.search(r"((?:#:.*\n)+)_RESOLVE_TIMEOUT = ",
+                        inspect.getsource(usagescan)).group(1)
+    named = ["_RESOLVE_TIMEOUT", *re.findall(r":data:`(_\w+_TIMEOUT)`", comment)]
+    budget = 1.0
+    for name in ("_RESOLVE_TIMEOUT", "_VERSION_TIMEOUT", "_EXPORT_TIMEOUT"):
+        monkeypatch.setattr(usagescan, name, budget)
+    fake_opencode(tmp_path, monkeypatch, "exec sleep 30\n")
+    monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(
+        tmp_path, f"sleep 60 & echo $! >> {shlex.quote(str(rc_jobs))}\nwait\n"))
+    started = time.monotonic()
+    assert usagescan.opencode_task_tokens(SID) is None
+    elapsed = time.monotonic() - started
+    bound = sum(getattr(usagescan, name) for name in named)
+    assert bound <= elapsed < bound + budget
 
 
 # MARK: - Stopping
