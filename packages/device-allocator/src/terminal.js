@@ -135,7 +135,10 @@ export function openRepairWindow(key, command, launcher) {
       else log('repair: agent dispatched', key, terminal, launcher);
     });
   } else {
-    const child = spawn(file, args, { detached: true, stdio: 'ignore' });
+    // A $TMUX from the pane this daemon was started in would keep the launcher off
+    // its own server and run the agent on that pane's.
+    const { TMUX, TMUX_PANE, ...env } = process.env;
+    const child = spawn(file, args, { detached: true, stdio: 'ignore', env });
     child.on('error', (e) => log('repair: terminal failed', key, terminal, String(e)));
     child.on('spawn', () => log('repair: agent dispatched', key, terminal, launcher));
     child.unref();
