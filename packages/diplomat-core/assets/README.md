@@ -70,5 +70,5 @@ threshold in one file and both platforms pick it up; the golden-prompt tests
 - **The known-author single-PR tier** in `review.json`
   (`specific.mineOnly` / `specific.reviewerFindingsFirst`
   and `blocks.noVerdict`) exists because the monitors always know the PR's author,
-  so they skip the author-poll CASE A/B prompt the wizards use. It has no golden
-  files of its own.
+  so they skip the author-poll CASE A/B prompt the wizards use. Its one golden,
+  `review-fast-track`, holds all of it but `blocks.noVerdict`.
