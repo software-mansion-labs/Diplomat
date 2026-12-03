@@ -444,9 +444,9 @@ enum WindowTest {
         return view.subviews.lazy.compactMap { scrollDepth(of: tip, in: $0, depth: here) }.first
     }
 
-    private static func toolTips(in view: NSView?) -> Set<String> {
+    static func toolTips(in view: NSView?) -> [String] {
         guard let view else { return [] }
-        return view.subviews.reduce(Set(view.toolTip.map { [$0] } ?? [])) { $0.union(toolTips(in: $1)) }
+        return (view.toolTip.map { [$0] } ?? []) + view.subviews.flatMap { toolTips(in: $0) }
     }
 }
 

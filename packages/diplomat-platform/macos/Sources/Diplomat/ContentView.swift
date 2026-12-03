@@ -1128,8 +1128,8 @@ private struct QueuedTaskRow: View {
         even from here, until it does.
         """
     private static let cancelHelp = """
-        Drop this task from the queue without running it. You asked for it by \
-        sweeping, so nothing else will bring it back.
+        Drop this task from the queue without running it. Nothing queues it again \
+        unless it is asked for.
         """
     private var runHelp: String {
         banHeld ? QueuedTaskRow.banHeldHelp
