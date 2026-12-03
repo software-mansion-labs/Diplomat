@@ -1211,7 +1211,7 @@ let found = OpenCodeCLI.parseResolution(
     executables.contains($0)
 }
 check(found.fields == ["/opt/a/opencode", "/x/state"],
-      "the path is the last executable line above the marker, whatever an rc prints: \(found)")
+      "the path is the last executable opencode line above the marker, whatever an rc prints: \(found)")
 check(OpenCodeCLI.parseResolution("/opt/b/opencode\n/opt/a/opencode  \n@@XDG_STATE_HOME=\n",
                                   name: "opencode") {
         executables.contains($0)
@@ -1235,7 +1235,8 @@ check(OpenCodeCLI.parseResolution("\u{1B}]1337;RemoteHost=u@h\u{07}\u{1B}]1337;C
         executables.contains($0)
       }.fields == ["/opt/a/opencode", "/s"],
       "a shell integration's escapes, on the path's own line, are not part of the path")
-check(OpenCodeCLI.parseResolution("/bin/ls\n@@XDG_STATE_HOME=/s\n", name: "opencode") { _ in true }
+check(OpenCodeCLI.parseResolution("/opt/a/my-opencode\n/bin/ls\n@@XDG_STATE_HOME=/s\n",
+                                  name: "opencode") { _ in true }
         .fields == [nil, "/s"],
       "another executable's path, which an rc printed, is not opencode")
 
@@ -4091,9 +4092,11 @@ if !ghAtCandidatePath {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-ghcache-\(getpid())")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
-    let first = dir.appendingPathComponent("first"), second = dir.appendingPathComponent("second")
+    let first = dir.appendingPathComponent("first/gh"), second = dir.appendingPathComponent("second/gh")
     func install(_ url: URL) throws {
-        try "#!/bin/sh\necho \(url.lastPathComponent)\n".write(to: url, atomically: true, encoding: .utf8)
+        let parent = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        try "#!/bin/sh\necho \(parent.lastPathComponent)\n".write(to: url, atomically: true, encoding: .utf8)
         chmod(url.path, 0o755)
     }
     let stub = dir.appendingPathComponent("shell.sh")
