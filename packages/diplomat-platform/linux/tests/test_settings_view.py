@@ -17,7 +17,7 @@ import json
 
 import pytest
 
-from diplomat_runtime import autofix, pipeline, review
+from diplomat_runtime import autofix, comms, core, pipeline, review
 from diplomat_runtime.prref import LocalRepo
 from diplomat_app.settingsview import SettingsView
 from diplomat_app.store import Store
@@ -481,6 +481,13 @@ def test_the_keywords_hint_names_the_wildcard(view):
 
 def test_the_keywords_field_shows_the_format_while_empty(view):
     assert view._comms_keywords.placeholderText() == "deploy, release train, argent*"
+
+
+def test_a_triage_model_never_picked_shows_comms_jsons_as_its_placeholder(
+        make_view, monkeypatch):
+    monkeypatch.setattr(comms, "tunables", lambda: {**core.comms(), "model": "sonnet"})
+    field = make_view()._comms_model
+    assert (field.text(), field.placeholderText()) == ("", "sonnet")
 
 
 def test_a_healthy_screen_draws_no_line_under_any_row(make_view, monkeypatch, tmp_path):

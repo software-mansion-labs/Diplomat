@@ -1273,7 +1273,7 @@ class SettingsView(QWidget):
         options.addWidget(nest)
 
         self._comms_model = text_row(
-            "Triage model", st.comms_model, "haiku",
+            "Triage model", st.comms_model, comms.default_model(),
             lambda t: setattr(self.store, "comms_model", t),
             "The model each ping is triaged with. Cheap is right: the answer is one "
             "word and a number.")
