@@ -18,7 +18,7 @@
 //   down             the engine does not answer
 //   fail-<command>   that subcommand fails once per line in the file, printing the line
 //   hold-<command>   that subcommand does not go on while this file exists
-//   slow             every call waits the milliseconds this file holds before it goes on
+//   slow             a call started while this file exists first waits the milliseconds it holds
 //   fail-<command>-<argument>, hold-<command>-<argument>
 //                    the same, of the calls with that argument among theirs
 //   old-engine       a network gets a gateway address whatever it was asked for

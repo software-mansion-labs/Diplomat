@@ -277,7 +277,7 @@ try {
     assert.deepEqual(world(m), [2, 1, 1]);
 
     // The engine answers again, too slowly to have it all removed within 3 s.
-    fs.writeFileSync(path.join(m.dockerDir, 'slow'), '500');
+    fs.writeFileSync(path.join(m.dockerDir, 'slow'), '600');
     for (const hold of holds) fs.rmSync(hold);
     m.env.DN_INSTALLER_ANSWER_MS = '120000';
     const removing = Date.now();
