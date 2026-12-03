@@ -1172,6 +1172,21 @@ def test_allowlist_speaks_only_for_the_review_monitors_finds(store, monkeypatch)
     assert len(calls) == 3
 
 
+def test_agent_job_counter_comment_names_the_pipeline_on_both_platforms():
+    """The Pipeline's counter is no monitor's and feeds no tally."""
+    from diplomat_app import store as linux_store
+
+    setters = set(re.findall(r'\bcounter="(\w+)"', inspect.getsource(linux_store)))
+    above, line = re.search(r"(.*)\n(\s*counter: str\b.*)",
+                            inspect.getsource(autofix.AgentJob)).groups()
+    assert set(re.findall(r'"(\w+)"', above + line)) == (
+        setters | {linux_store.PIPELINE_COUNTER})
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "Store.swift").read_text(encoding="utf-8")
+    comment = re.search(r"var counter: AutoCounter\?[ \t]*//(.*)", swift).group(1)
+    assert "Pipeline" in comment and "tally" not in comment
+
+
 def test_a_ban_outranks_the_allowlist(store, monkeypatch):
     """Both are standing statements about a person and the ban is the stronger one, so
     an author who is BOTH banned and unlisted reads as banned. The remedy the activity
@@ -1354,6 +1369,28 @@ def test_task_cost_bound_is_a_prediction_interval_not_one_on_the_mean():
     assert bound > 2.0 + z
     assert autofix.task_cost_bound(2.0, 1.0, 10_000, z=z, min_sample=2) > 2.0 + z
     assert autofix.task_cost_bound(2.0, float("nan"), 9, z=z, min_sample=2) is None
+
+
+def test_the_case_for_the_bound_never_puts_half_the_tasks_above_the_mean():
+    """A right-skewed cost's mean sits above its median, so fewer than half the tasks
+    cost more than it."""
+    root = Path(__file__).resolve().parents[4]
+    homes = ["docs/automation.md",
+             "packages/diplomat-core/Sources/DiplomatCore/Autofix.swift",
+             "packages/diplomat-runtime/diplomat_runtime/autofix.py",
+             "packages/diplomat-platform/linux/tests/test_autobudget.py"]
+
+    def prose(text: str) -> str:
+        lines = text.splitlines()
+        return " ".join(re.sub(r"^\s*(/{2,}|#:?)?\s*", "", ln) for ln in lines).lower()
+
+    claim = re.compile(
+        r"(?<!fewer than )(?<!less than )\bhalf\b[^.]*\bcost more than(?! the median)")
+    assert claim.search(prose("/// Half of all tasks cost more\n/// than the mean.")), \
+        "the pattern no longer sees the claim it guards against"
+    found = {rel: m.group(0) for rel in homes
+             if (m := claim.search(prose((root / rel).read_text(encoding="utf-8"))))}
+    assert found == {}
 
 
 _FIRST = "first"

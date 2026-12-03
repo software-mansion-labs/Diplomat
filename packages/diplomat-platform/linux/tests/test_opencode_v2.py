@@ -17,8 +17,10 @@ from __future__ import annotations
 import base64
 import contextlib
 import dataclasses
+import inspect
 import json
 import os
+import re
 import shlex
 import signal
 import stat
@@ -652,6 +654,25 @@ def test_a_1x_run_is_priced_from_export(tmp_path, monkeypatch):
     assert usagescan.opencode_task_tokens(SID) == 12510 + 2 + 7
 
 
+def test_the_budgets_the_resolve_timeouts_comment_names_bound_the_pricing_path(
+        tmp_path, monkeypatch, rc_jobs):
+    """A wedged shell, version check and export each wait out their own timeout."""
+    comment = re.search(r"((?:#:.*\n)+)_RESOLVE_TIMEOUT = ",
+                        inspect.getsource(usagescan)).group(1)
+    named = ["_RESOLVE_TIMEOUT", *re.findall(r":data:`(_\w+_TIMEOUT)`", comment)]
+    budget = 1.0
+    for name in ("_RESOLVE_TIMEOUT", "_VERSION_TIMEOUT", "_EXPORT_TIMEOUT"):
+        monkeypatch.setattr(usagescan, name, budget)
+    fake_opencode(tmp_path, monkeypatch, "exec sleep 30\n")
+    monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(
+        tmp_path, f"sleep 60 & echo $! >> {shlex.quote(str(rc_jobs))}\nwait\n"))
+    started = time.monotonic()
+    assert usagescan.opencode_task_tokens(SID) is None
+    elapsed = time.monotonic() - started
+    bound = sum(getattr(usagescan, name) for name in named)
+    assert bound <= elapsed < bound + budget
+
+
 # MARK: - Stopping
 
 
@@ -1121,7 +1142,7 @@ def test_the_shell_is_asked_as_a_login_shell_running_an_interactive_one(monkeypa
     monkeypatch.setenv("DIPLOMAT_SHELL", "/bin/zsh")
     monkeypatch.setattr(usagescan.subprocess, "Popen", popen)
     usagescan.opencode_binary()
-    probe = "command -v opencode; printf '\\n@@XDG_STATE_HOME=%s\\n' \"$XDG_STATE_HOME\""
+    probe = "command -v opencode; printf '\\n@@XDG_STATE_HOME=%s\\n' \"${XDG_STATE_HOME-}\""
     assert seen == {"argv": ["/bin/zsh", "-l", "-c", "/bin/zsh -i -c " + shlex.quote(probe)],
                     "stdin": usagescan.subprocess.DEVNULL}
 
@@ -1235,6 +1256,21 @@ def test_an_rc_that_writes_a_lot_to_stderr_still_answers(tmp_path, monkeypatch):
     monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(
         tmp_path, "head -c 200000 /dev/zero | tr '\\0' x >&2\n"))
     assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
+
+
+@pytest.mark.parametrize("shell, rc, nounset", [
+    ("/bin/zsh", ".zshrc", "setopt nounset"),
+    ("/bin/bash", ".bashrc", "set -u"),
+])
+def test_an_rc_that_sets_nounset_still_gives_the_state_home(tmp_path, monkeypatch,
+                                                           shell, rc, nounset):
+    """The shell's unset ``$XDG_STATE_HOME`` is the default root under an rc's
+    ``nounset`` too, not this process's."""
+    exe = rc_only_install(tmp_path, monkeypatch, shell, rc,
+                          f"{nounset}\nunset XDG_STATE_HOME")
+    assert usagescan.opencode_binary() == str(exe)
+    assert opencodeapi.service_file() == str(
+        tmp_path / "home" / ".local" / "state" / "opencode" / "service.json")
 
 
 def test_the_service_is_found_under_the_state_home_the_shell_gives(tmp_path,

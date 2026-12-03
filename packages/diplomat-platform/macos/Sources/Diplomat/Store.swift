@@ -4403,7 +4403,7 @@ final class Store: ObservableObject {
         refreshAudit()
     }
 
-    /// Whether the monitor that owns this work is switched off.
+    /// Whether the monitor, or the Pipeline, that owns this work is switched off.
     ///
     /// A switched-off monitor still finds its work and still queues it — what your
     /// PRs owe is worth seeing whether or not this machine is set to act on it — but
@@ -4685,7 +4685,7 @@ final class Store: ObservableObject {
         var authorLogin: String?    // whose PR we'd be reviewing — the ban dimension (nil = none)
         /// Telemetry ledger identity ("" = not tracked).
         var ledgerKey: String = ""
-        var counter: AutoCounter?   // which auto-handled tally a monitor dispatch feeds
+        var counter: AutoCounter?   // which monitor, or the Pipeline, owns this job
         /// The stamp the monitor that owns this job records against the PR when an
         /// agent launches (`ReviewAttempt.requestedAt`) — the request timestamp for a
         /// review request, a constant for the two level-triggered reconcilers.
@@ -4813,8 +4813,10 @@ final class Store: ObservableObject {
     /// (`AutoBudget`), and held while the disk agents write to is below its floor
     /// (`DiskFloor`);
     /// a panel click is subject to none of them. Every one of those refusals queues
-    /// the job (`stageQueued`, or `requeue` for one the queue dispatched), which is
-    /// what the panel's Agent-tasks list shows as *queued*.
+    /// the job, which is what the panel's Agent-tasks list shows as *queued*: a
+    /// monitor's find by `stageQueued`, an ask by staying on the ask list, which
+    /// `offerRequestedWork` re-offers every poll, and one the queue dispatched also
+    /// by `requeue`.
     ///
     /// `bypassCapacity` is for the two callers that have already answered the
     /// capacity question themselves: the queue drain (which counted the free slot it
