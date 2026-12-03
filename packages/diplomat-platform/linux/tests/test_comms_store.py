@@ -451,6 +451,27 @@ def test_an_investigation_is_band_5_and_outlives_a_restart(comms_store, monkeypa
 
 
 @needs_core
+def test_a_comms_asks_cancel_says_what_brings_it_back_naming_no_sweep(comms_store, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QPushButton
+
+    from diplomat_app.panel import Panel
+    from diplomat_app.widgets import QueuedTaskRow
+
+    _app = QApplication.instance() or QApplication([])  # noqa: F841
+    monkeypatch.setattr(Store, "refresh_allocator_install_async", lambda self: None)
+    monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
+    _tick(comms_store, monkeypatch, _ask(1, "review", 12), _ask(2, "fix_issue", 7),
+          (_message(3, "the screenshot tool hangs"), _decision("investigate", 0, "hangs")))
+    panel = Panel(comms_store)
+    tips = [next(b for b in row.findChildren(QPushButton) if b.text() == "cancel").toolTip()
+            for row in panel.findChildren(QueuedTaskRow)]
+    panel.deleteLater()
+
+    assert tips == ["Drop this task from the queue without running it. Nothing queues it "
+                    "again unless it is asked for."] * 3
+
+
+@needs_core
 @pytest.mark.parametrize("toggle, action, number", [
     ("comms_act_requests", "review", 12),
     ("comms_act_requests", "fix_issue", 7),
