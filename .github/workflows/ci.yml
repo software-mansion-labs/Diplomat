@@ -562,9 +562,9 @@ jobs:
         env:
           DIPLOMAT_FULL_VOLUME_REQUIRED: '1'
         run: npm test
-      # NixOS has only /usr/bin/env and /bin/sh; /bin links to /usr/bin here, so one stub
-      # holds both. The real /usr/bin stays under /usr, where its ../lib symlinks resolve.
-      # As root: sudo's secure_path would look for full-volume.sh's mount in the stub.
+      # NixOS has only /usr/bin/env and /bin/sh (one stub here: /bin links to /usr/bin).
+      # The real /usr/bin stays under /usr so its ../lib symlinks resolve. As root: sudo's
+      # secure_path would search the stub for full-volume.sh's commands.
       - name: The same tests on a NixOS-shaped host
         run: |
           stub=$(mktemp -d)
