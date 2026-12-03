@@ -455,7 +455,8 @@ _VERSION = re.compile(r"(\d+)\.\d+\.\d+")
 
 #: How long the user's shell may take to say where the CLI is. It sources their profile
 #: and rc, which can be slow — a version manager, a prompt framework — so it gets its own
-#: budget rather than the export's, and the two together bound the pricing path.
+#: budget rather than the export's, and together with :data:`_VERSION_TIMEOUT` and
+#: :data:`_EXPORT_TIMEOUT` bounds the pricing path.
 _RESOLVE_TIMEOUT = 10.0
 
 #: How long a resolved install is trusted before the shell is asked again. The usual
