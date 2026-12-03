@@ -229,6 +229,25 @@ def test_the_assets_readme_describes_the_issues_scope_issues_json_has():
     assert "enumeration" not in row
 
 
+def test_the_assets_readme_names_the_goldens_the_known_author_tier_reaches():
+    readme = (core.assets_dir() / "README.md").read_text(encoding="utf-8")
+    bullet = re.search(r"^- \*\*The known-author single-PR tier\*\*.*(?:\n  .*)*", readme, re.M)
+    keys, prose = re.search(r"\((.+?)\)(.+)", " ".join(bullet.group(0).split())).groups()
+    keys = re.findall(r"`([\w.]+)`", keys)
+    review = core.review()
+
+    def holders(key: str) -> set[str]:
+        section, name = key.split(".")
+        run = max(re.split(r"\{\w+\}", review[section][name]), key=len)
+        return {n for n in GOLDEN_MODES
+                if run in (GOLDEN_DIR / f"{n}.expected.txt").read_text(encoding="utf-8")}
+
+    # The prose names the goldens; a key it names again is in none of them.
+    named = set(re.findall(r"`([\w.-]+)`", prose))
+    assert {k: holders(k) for k in keys} == {
+        k: set() if k in named else named & set(GOLDEN_MODES) for k in keys}
+
+
 # MARK: - The assets each builder's docs name
 
 
@@ -310,29 +329,6 @@ def test_the_audit_comment_names_every_block_a_toggle_gates():
     assert delta(fix_issues=True) == (issues, set())
     assert delta(open_prs=True) == (prs, read_only)
     assert delta(fix_issues=True, open_prs=True) == (issues | prs, read_only)
-
-
-# MARK: - The assets README
-
-
-def test_the_readme_names_the_goldens_the_known_author_tier_reaches():
-    readme = " ".join((GOLDEN_DIR.parents[2] / "assets" / "README.md").read_text(
-        encoding="utf-8").split())
-    keys, prose = re.search(r"\*\*The known-author single-PR tier\*\* in `review\.json` "
-                            r"\((.+?)\)(.+?)(?: - \*\*|$)", readme).groups()
-    keys = re.findall(r"`([\w.]+)`", keys)
-    review = core.review()
-
-    def holders(key: str) -> set[str]:
-        section, name = key.split(".")
-        run = max(re.split(r"\{\w+\}", review[section][name]), key=len)
-        return {n for n in GOLDEN_MODES
-                if run in (GOLDEN_DIR / f"{n}.expected.txt").read_text(encoding="utf-8")}
-
-    # The prose names the goldens, and again each key none of them holds.
-    named = set(re.findall(r"`([\w.-]+)`", prose))
-    assert {k: holders(k) for k in keys} == {
-        k: set() if k in named else named & set(GOLDEN_MODES) for k in keys}
 
 
 # MARK: - The CLI header
