@@ -10,9 +10,12 @@ import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { sandbox } from './lib/sandbox.mjs';
 
-const names = ['box', ...Array.from({ length: 16 }, (_, i) => `m${i}`)];
+const names = ['box', ...Array.from({ length: 16 }, (_, i) => `m${i}`)]; // box among a scan's first sixteen probes
+const host = (n) => ({ hostname: `${n}.local`, overrides: { machine_id: `M-${n}` } });
 const hosts = () => ({
-  ...Object.fromEntries(names.map((n) => [n, { hostname: `${n}.local`, overrides: { machine_id: `M-${n}` } }])),
+  // Under its known_hosts name too, which a machine is listed under when its alias did not
+  // resolve in time.
+  ...Object.fromEntries(names.flatMap((n) => [[n, host(n)], [`${n}.local`, host(n)]])),
   // An exclusion entry that takes this long to resolve, and so to apply.
   lag: { resolveDelayMs: 1500 },
 });
@@ -22,7 +25,6 @@ Object.assign(process.env, sb.env, {
 });
 const { callDaemon, spawnDaemon } = await import('../src/ipc.js');
 const settings = (obj) => fs.writeFileSync(sb.env.DIPLOMAT_CONFIG, JSON.stringify(obj));
-// A machine is listed under its known_hosts name when its alias did not resolve in time.
 const named = (n) => (t) => t === n || t === `${n}.local`;
 const probesOf = (n) => sb.probed().filter(named(n)).length;
 async function until(ok, what) {
