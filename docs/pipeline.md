@@ -381,8 +381,9 @@ its commits, its base branch and the checks it requires read only for a PR nothi
   none of those it allows.
 
 With **Fast-track my PRs** on too, a cleared PR whose hold, read again, is being behind its base has
-its base merged into it once nothing else would hold it up to date, being a draft aside (CI still
-running at its head would), and its repo's update queue (below) waits on no other PR: a draft is
+its base merged into it once nothing else would hold it up to date, being a draft or having no checks
+aside (CI still running at its head would, as would no checks at the PR the queue waits on), and its
+repo's update queue (below) waits on no other PR: a draft is
 marked ready first, so that the CI the merge starts is not a draft's, then `gh api -X PUT
 repos/<repo>/pulls/<n>/update-branch` at the head read, GitHub making the merge commit, logged
 `asked`. A later sync keeps it cleared at any head it moves to
