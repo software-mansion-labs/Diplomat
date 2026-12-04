@@ -4216,7 +4216,8 @@ do {
 
 // ---- ReviewThreadPages: a read with no PR past its first page is handed back untouched ----
 do {
-    let search = #"{"data":{"search":{"nodes":[{},{"number":3,"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":"x"},"nodes":[]}}]}}}"#
+    // Spaced as no re-encoding would be.
+    let search = #"{ "data": { "search": { "nodes": [ {}, { "number": 3, "reviewThreads": { "pageInfo": { "hasNextPage": false, "endCursor": "x" }, "nodes": [] } } ] } } }"#
     let data = Data(search.utf8)
     var asked = 0
     let same = try await ReviewThreadPages.complete(data, path: ["data", "search", "nodes"],
