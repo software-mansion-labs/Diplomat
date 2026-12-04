@@ -2,10 +2,10 @@ import SwiftUI
 import AppKit
 import DiplomatCore
 
-// The AuditConfig prompt builder lives in DiplomatCore (driven by assets/audit.json)
-// and is shared verbatim with the Linux front-end. This file is the macOS-specific
-// renderer: the SwiftUI wizard view. It reuses the terminal spawner (AgentSpawner)
-// and the SPAWN button from ReviewWizard.swift.
+// The AuditConfig prompt builder lives in DiplomatCore and is shared verbatim with
+// the Linux front-end. This file is the macOS-specific renderer: the SwiftUI wizard
+// view. It reuses the terminal spawner (AgentSpawner) and the SPAWN button from
+// ReviewWizard.swift.
 
 // MARK: - Full E2E test wizard (shown in the results area)
 
@@ -97,7 +97,7 @@ struct AuditWizardView: View {
 
     private var spawnButton: some View {
         SpawnAgentButton(isValid: config.isValid, tint: tint,
-                         terminalTitle: AgentSpawner.resolved(store.terminal).title,
+                         tooltip: store.spawnTooltip,
                          action: spawn)
     }
 
@@ -114,17 +114,17 @@ struct AuditWizardView: View {
         // The SAME pipeline the auto-monitor rides - only the trigger (this click) and
         // its policies (foreground, none of the automatic-work gates) differ. Audits
         // aren't PR-scoped, so there is no dedup key. See `AgentDispatchGate`.
-        let term = AgentSpawner.resolved(store.terminal)
+        let title = store.spawnTitle
         let job = Store.AgentJob(kind: "audit", auditAction: "audit",
                                  label: trackingLabel, prompt: cfg.buildPrompt(),
                                  prURL: nil, prNumber: nil,
                                  authorLogin: nil,
                                  counter: nil, directory: cfg.checkout,
                                  allows: .init(audit: cfg))
-        status = store.dispatchingText(terminal: term.title)
+        status = store.dispatchingText(terminal: title)
         Task {
             status = statusText(for: await store.dispatchAgent(job, source: .panel),
-                                terminal: term.title)
+                                terminal: title)
         }
     }
 }

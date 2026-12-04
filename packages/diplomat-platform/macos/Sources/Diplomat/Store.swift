@@ -265,9 +265,7 @@ final class Store: ObservableObject {
     /// `rootGone` for the task queued as `key`: its item's repo, or for an investigation
     /// the repo it was asked in.
     func queuedRootGone(_ key: String) -> Bool {
-        if let root = AgentTaskQueue.item(ofKey: key).flatMap(PRRef.splitItemKey)?.root {
-            return rootGone(root)
-        }
+        if let root = Store.queuedItemRoot(key) { return rootGone(root) }
         return requestedWork.first { $0.key == key }.map(askRootGone) ?? false
     }
 
@@ -379,6 +377,25 @@ final class Store: ObservableObject {
             else { return }
             readBack { agentModel = AppConfig.agentModel }
         }
+    }
+    /// Whether spawns run headless, in a tmux session no window shows (Settings → AGENT
+    /// RUNNER). In `AppConfig` beside the runner, which the Linux front-end shares.
+    @Published var agentHeadless: Bool {
+        didSet {
+            guard writesConfig, !readingConfig,
+                  !configSaved(AppConfig.setBool(AppConfig.agentHeadlessKey, agentHeadless))
+            else { return }
+            readBack { agentHeadless = AppConfig.agentHeadless }
+        }
+    }
+    /// What a wizard says its spawn opens: "headless", or the terminal's name.
+    var spawnTitle: String {
+        AgentSpawner.detaches(agentHeadless) ? "headless" : AgentSpawner.resolved(terminal).title
+    }
+    var spawnTooltip: String {
+        AgentSpawner.detaches(agentHeadless)
+            ? "Start the agent runner on this prompt headless. Click its row to watch it."
+            : "Open a new \(spawnTitle) window running the agent runner with this prompt."
     }
     /// Whether the in-process PR auto-fix monitor is on. Persisted; when turned on we
     /// kick an immediate poll rather than waiting for the next tick.
@@ -956,8 +973,9 @@ final class Store: ObservableObject {
             pipelineSwitched(on: pipelineEnabled && !oldValue)
         }
     }
-    /// `PipelineSettings.rate`, `.mirrorGitHub`, `.mirrorLinear`, `.mirrorScope`, `.fix`,
-    /// `.fastTrack`, `.merge`, `.fracture`; moot while `pipelineEnabled` is off.
+    /// `PipelineSettings.rate`, `.mirrorGitHub`, `.mirrorLinear`, `.mirrorGitLab`,
+    /// `.mirrorScope`, `.fix`, `.fastTrack`, `.merge`, `.fracture`; moot while
+    /// `pipelineEnabled` is off.
     @Published var pipelineRate: Bool {
         didSet {
             persist(pipelineRate, forKey: Keys.pipelineRate)
@@ -978,6 +996,13 @@ final class Store: ObservableObject {
             persist(pipelineMirrorLinear, forKey: Keys.pipelineMirrorLinear)
             writePipelineControl()
             pipelineSwitched(on: pipelineMirrorLinear && !oldValue)
+        }
+    }
+    @Published var pipelineMirrorGitLab: Bool {
+        didSet {
+            persist(pipelineMirrorGitLab, forKey: Keys.pipelineMirrorGitLab)
+            writePipelineControl()
+            pipelineSwitched(on: pipelineMirrorGitLab && !oldValue)
         }
     }
     @Published var pipelineMirrorScope: PipelineMirrorScope {
@@ -1019,20 +1044,45 @@ final class Store: ObservableObject {
             pipelineSwitched(on: pipelineFracture && !oldValue)
         }
     }
-    /// Each GitHub root's fast-track limit by its `LocalRepo.key`; a root missing from it
+    /// Each root's fast-track limit by its `LocalRepo.key`; a root missing from it
     /// is low/low (`PipelineSettings.Root.limit`).
     @Published var pipelineLimits: [String: PipelineRating] {
         didSet {
             guard pipelineLimits != oldValue else { return }
             if Store.pipelineLimitLowered(from: oldValue, to: pipelineLimits) { pipelineCut() }
-            persist(Store.pipelineLimitsJSON(pipelineLimits), forKey: Keys.pipelineLimits)
+            persist(Store.pipelineByRootJSON(pipelineLimits), forKey: Keys.pipelineLimits)
             writePipelineControl()
             pipelineSwitched(on: true)
+        }
+    }
+    /// Each GitHub root's fix and review run depth by its `LocalRepo.key`. Read as each ask
+    /// is made, never by a sync.
+    @Published var pipelineDepths: [String: String] {
+        didSet {
+            guard pipelineDepths != oldValue else { return }
+            persist(Store.pipelineByRootJSON(pipelineDepths), forKey: Keys.pipelineDepths)
+        }
+    }
+    /// The `LocalRepo.key`s of the roots the pipeline is on for; nil, every root
+    /// (`pipelineOn`).
+    @Published var pipelineRoots: Set<String>? {
+        didSet {
+            guard pipelineRoots != oldValue else { return }
+            func on(_ keys: Set<String>?, _ root: PRRef.LocalRepo) -> Bool { keys?.contains(root.key) ?? true }
+            if roots.contains(where: { on(oldValue, $0) && !on(pipelineRoots, $0) }) { pipelineCut() }
+            persist(pipelineRoots.map { Store.pipelineByRootJSON($0.sorted()) }, forKey: Keys.pipelineRoots)
+            writePipelineControl()
+            withdrawPipelineAsks(nil)
+            if roots.contains(where: { !on(oldValue, $0) && on(pipelineRoots, $0) }) { pipelineSwitched(on: true) }
         }
     }
     /// As typed: `ENG=owner/repo, OPS=owner/other` (`Store.pipelineTeams`).
     @Published var pipelineLinearTeamsRaw: String {
         didSet { persist(pipelineLinearTeamsRaw, forKey: Keys.pipelineLinearTeams) }
+    }
+    /// The Pipeline screen's Only mine (`PipelineView.mineOnly`).
+    @Published var pipelineMineOnly: Bool {
+        didSet { persist(pipelineMineOnly, forKey: Keys.pipelineMineOnly) }
     }
 
     // MARK: Pipeline state the screen draws
@@ -1048,6 +1098,12 @@ final class Store: ObservableObject {
     @Published var linearLogin: LinearLogin.Saved?
     @Published var linearSigningIn = false
     @Published var linearSigningOut = false
+    /// The API key typed into the Linear login row, nil while its field is hidden; showing or
+    /// hiding the field clears the last note.
+    @Published var linearKey: String? {
+        didSet { if (oldValue == nil) != (linearKey == nil) { linearLoginNote = nil } }
+    }
+    @Published var linearSavingKey = false
     /// The running sign-in's consent page, for Copy link, and whether a browser opened it.
     @Published var linearSignInPage: (url: URL, opened: Bool)?
     /// Why the last sign-in or sign-out failed, or why Linear did not revoke the login.
@@ -1087,7 +1143,7 @@ final class Store: ObservableObject {
     @Published private(set) var agentRows: [AgentRow] = []
 
     /// One row of the Agent-tasks list: the record, what this tick resolved it to, and
-    /// the window handle — nil for a run this applet did not open a window for.
+    /// the handle its spawn kept — nil for a run this applet did not spawn.
     struct AgentRow: Identifiable, Equatable {
         var record: AgentState.RunRecord
         var state: AgentState.RunState
@@ -1181,6 +1237,7 @@ final class Store: ObservableObject {
         static let prAutofixEnabled = "prAutofixEnabled"
         static let autofixFingerprints = "autofixFingerprints"
         static let autofixConflicts = "autofixConflictsHandled"
+        static let autofixCI = "autofixCIHandled"
         static let autofixReviews = "autofixReviewsHandled"
         static let reviewRequestsEnabled = "reviewRequestsEnabled"
         static let reviewAllowlistRaw = "reviewAllowlistRaw"
@@ -1199,6 +1256,7 @@ final class Store: ObservableObject {
         static let apiWatchEnabled = "apiWatchEnabled"
         static let apiWatchContinues = "apiWatchContinues"
         static let myConflictAttempts = "myConflictAttempts"
+        static let myCIAttempts = "myCIAttempts"
         static let settingsExplain = "settingsExplain"
         static let allocatorSetupDone = "allocatorSetupDone"
         static let queuedTaskOrder = "queuedTaskOrder"
@@ -1219,13 +1277,17 @@ final class Store: ObservableObject {
         static let pipelineRate = "pipelineRate"
         static let pipelineMirrorGitHub = "pipelineMirrorGitHub"
         static let pipelineMirrorLinear = "pipelineMirrorLinear"
+        static let pipelineMirrorGitLab = "pipelineMirrorGitLab"
         static let pipelineMirrorScope = "pipelineMirrorScope"
         static let pipelineFix = "pipelineFix"
         static let pipelineFastTrack = "pipelineFastTrack"
         static let pipelineMerge = "pipelineMerge"
         static let pipelineFracture = "pipelineFracture"
         static let pipelineLimits = "pipelineLimits"
+        static let pipelineDepths = "pipelineDepths"
+        static let pipelineRoots = "pipelineRoots"
         static let pipelineLinearTeams = "pipelineLinearTeams"
+        static let pipelineMineOnly = "pipelineMineOnly"
         static let pipelineAttempts = "pipelineAttempts"
         /// The name this list has always been stored under. Kept when it widened
         /// from reviews alone to every sweep, so the asks a Review-PRs sweep left
@@ -1236,7 +1298,7 @@ final class Store: ObservableObject {
 
     /// The persisted terminal choice, readable before a Store exists (the AppDelegate's
     /// first-launch automation prompt) — single-sourced so a key rename can't desync it.
-    static var storedTerminalChoice: String? {
+    nonisolated static var storedTerminalChoice: String? {
         UserDefaults.standard.string(forKey: Keys.terminalChoice)
     }
 
@@ -1390,6 +1452,7 @@ final class Store: ObservableObject {
         localRepoPaths = defaults.stringArray(forKey: Keys.localRepoPaths) ?? []
         agentRunner = AppConfig.agentRunner
         agentModel = AppConfig.agentModel
+        agentHeadless = AppConfig.agentHeadless
         autoTaskLimit = AppConfig.autoTaskLimit
         autoBudgetGate = AppConfig.autoBudgetGate
         let switchLastRead = AppConfig.networkEnabledLastRead
@@ -1450,6 +1513,7 @@ final class Store: ObservableObject {
         pipelineRate = defaults.bool(forKey: Keys.pipelineRate)
         pipelineMirrorGitHub = defaults.bool(forKey: Keys.pipelineMirrorGitHub)
         pipelineMirrorLinear = defaults.bool(forKey: Keys.pipelineMirrorLinear)
+        pipelineMirrorGitLab = defaults.bool(forKey: Keys.pipelineMirrorGitLab)
         pipelineMirrorScope = defaults.string(forKey: Keys.pipelineMirrorScope)
             .flatMap(PipelineMirrorScope.init(rawValue:)) ?? .prs
         pipelineFix = defaults.bool(forKey: Keys.pipelineFix)
@@ -1457,7 +1521,10 @@ final class Store: ObservableObject {
         pipelineMerge = defaults.bool(forKey: Keys.pipelineMerge)
         pipelineFracture = defaults.bool(forKey: Keys.pipelineFracture)
         pipelineLimits = Store.pipelineLimits(defaults.string(forKey: Keys.pipelineLimits))
+        pipelineDepths = Store.pipelineDepths(defaults.string(forKey: Keys.pipelineDepths))
+        pipelineRoots = Store.pipelineRoots(defaults.string(forKey: Keys.pipelineRoots))
         pipelineLinearTeamsRaw = defaults.string(forKey: Keys.pipelineLinearTeams) ?? ""
+        pipelineMineOnly = defaults.object(forKey: Keys.pipelineMineOnly) as? Bool ?? true
         queuedTaskOrder = (defaults.stringArray(forKey: Keys.queuedTaskOrder) ?? [])
             .map { PRRef.migrateQueueKey($0, primary: primary) }
         let configured = CoreAssets.repoCoordinates()
@@ -1940,7 +2007,8 @@ final class Store: ObservableObject {
     }
     private var processPollTask: Task<Void, Never>?
 
-    /// Register a run, then spawn its agent into it. Returns the terminal that opened.
+    /// Register a run, then spawn its agent into it. Returns the terminal that opened, or
+    /// nil for a headless run.
     ///
     /// The record is written BEFORE the spawn, not after. A terminal takes seconds to
     /// open and the poll that dispatched it can ask about the same PR again inside that
@@ -1969,7 +2037,7 @@ final class Store: ObservableObject {
                       prompt: String, source: String, auditAction: String? = nil,
                       ledgerKey: String = "", pipeline: Bool = false, directory: String? = nil,
                       terminal preferred: SpawnTerminal,
-                      restoreFocusTo restoreBID: String? = nil) async throws -> SpawnTerminal {
+                      restoreFocusTo restoreBID: String? = nil) async throws -> SpawnTerminal? {
         // Backstop for a caller that bypasses `dispatchAgent`'s network offer.
         guard !networkEnabled else { throw AgentSpawner.SpawnError.network }
         let now = Date().timeIntervalSince1970
@@ -2013,11 +2081,13 @@ final class Store: ObservableObject {
             runner: runner, port: port, serviceSession: session,
             settingsPath: AgentRegistry.stageHooks(record.runID),
             tokenItem: AppConfig.agentTokenKeychainItem, directory: directory)
+        let detached = AgentSpawner.detaches(AppConfig.agentHeadless)
         do {
             // Detached: the spawn's `osascript` blocks for `inputSettleDelay` seconds,
             // and this actor draws the panel.
             let result = try await Task.detached(priority: .userInitiated) {
-                try AgentSpawner.spawn(plan, terminal: preferred, restoreFocusTo: restoreBID)
+                try AgentSpawner.spawn(plan, terminal: preferred, detached: detached,
+                                       restoreFocusTo: restoreBID)
             }.value
             AgentWindows.stage(record.runID, result.window)
             // The tty the spawn captured is the window's, which is the agent's: known a
@@ -2298,6 +2368,7 @@ final class Store: ObservableObject {
             .map { (label: $0.label.isEmpty ? $0.runID : $0.label, source: $0.source,
                     url: $0.prURL, since: $0.dispatchedAt) }
         await Store.interrupt(stops)
+        Store.endFinishedSessions(gone, states: t.states)
         // Before anything is said or priced, because a run the book still holds (a full
         // disk) is retired again next tick: nothing below may happen to one that stays,
         // or it is logged and priced twice.
@@ -2310,6 +2381,10 @@ final class Store: ObservableObject {
         if !concluded.isEmpty {
             saveReviewReqAttempts(ReviewReconcile.conclude(loadReviewReqAttempts(),
                                                            prs: concluded, at: Date()))
+        }
+        let ciConcluded = ReviewReconcile.concluded(gone, verdicts: t.states, kind: AutofixWork.kindCI)
+        if !ciConcluded.isEmpty {
+            saveMyCIAttempts(ReviewReconcile.conclude(loadMyCIAttempts(), prs: ciConcluded, at: Date()))
         }
         concludePipelineRuns(gone, verdicts: t.states)
         // Forgetting deletes every trace a run leaves — record, directory, prompt,
@@ -2525,6 +2600,23 @@ final class Store: ObservableObject {
         await Task.detached(priority: .utility) {
             for session in sessions { OpenCodeProbe.interrupt(sessionID: session) }
         }.value
+    }
+
+    /// A run that is over leaves its agent at its prompt. In a tmux session (headless, or
+    /// Ghostty) with no window on it, nobody is watching it and no row is left to click,
+    /// so that session ends with the run; one a window is on is the operator's, as a
+    /// windowed run's is. Not a merged run's, whose agent may still be working. Before
+    /// `forget` deletes the handle the session is named in. Linux twin:
+    /// `Store._end_finished_sessions`.
+    private static func endFinishedSessions(_ gone: [AgentState.RunRecord],
+                                            states: [String: AgentState.Resolution]) {
+        for r in gone {
+            guard let state = states[r.runID]?.state, state == .finished || state == .failed,
+                  let handle = AgentWindows.handle(r.runID),
+                  [AgentWindows.detached, SpawnTerminal.ghostty.rawValue].contains(handle.terminal)
+            else { continue }
+            TerminalFocus.endIfUnattached(handle.sessionID)
+        }
     }
 
     /// Close each `AgentState.closeOnRetire` run's window, before `forget` deletes its
@@ -2852,10 +2944,10 @@ final class Store: ObservableObject {
     /// run, which polls nothing; the queue self-test turns it on over a stand-in `gh`.
     var pollsEarly = !Headless.active
 
-    /// The least time from one poll's start to a poll brought forward. A poll is 17
-    /// GraphQL points per root (monitor-prs 12, issues 3, closed-prs 1, review-requests
-    /// 1), so one a minute with one root is ~1000 of the 5000 an hour, beside the slow
-    /// refresh's ~700.
+    /// The least time from one poll's start to a poll brought forward. A poll is 18
+    /// GraphQL points per root (monitor-prs 13, issues 3, closed-prs 1, review-requests
+    /// 1), plus base-checks' 1 per base branch a PR failing a check targets, so one a
+    /// minute with one root is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
     var earlyPollFloor: TimeInterval = 60
 
     /// The poll brought forward and not yet started.
@@ -2912,8 +3004,8 @@ final class Store: ObservableObject {
     }
 
     /// One poll: fetch my open PRs, diff against saved fingerprints, and dispatch an
-    /// agent for each PR that just gained a conflict or new review work. No-op until
-    /// our login is known.
+    /// agent for each PR that just gained a conflict, failing CI or new review work.
+    /// No-op until our login is known.
     ///
     /// Both PR monitors poll on every cycle, switched on or off. A switched-off one
     /// still finds what it would have done and queues it (`isPaused`) — the panel is
@@ -3081,10 +3173,11 @@ final class Store: ObservableObject {
     /// The `what` the review-request pass's reads are logged and marked under.
     private static let reviewRequestsRead = "Review requests"
 
-    /// My own PRs: dispatch on new conflicts / new review work. Edge-triggered for the
-    /// real-time case (a transition observed live), plus a level-triggered reconcile pass
-    /// so a review that landed while we were offline — and so was already present the first
-    /// time we saw the PR (which the edge-trigger silently baselines) — still gets an agent.
+    /// My own PRs: dispatch on new conflicts / failing CI / new review work. Edge-triggered
+    /// for the real-time case (a transition observed live), plus a level-triggered reconcile
+    /// pass so a review that landed while we were offline — and so was already present the
+    /// first time we saw the PR (which the edge-trigger silently baselines) — still gets an
+    /// agent.
     private func pollMyPRs(snaps: [PRSnapshot]) async {
         let prior = loadAutofixFingerprints()
         let (events, fingerprints) = AutofixDiff.compute(prior: prior, now: snaps)
@@ -3098,9 +3191,11 @@ final class Store: ObservableObject {
         observeOwed(mine: snaps)
         await reconcileMyReviews(snaps: snaps, now: Date())
         await reconcileMyConflicts(snaps: snaps, now: Date())
+        await reconcileMyCIFailures(snaps: snaps, now: Date())
         autofixStatus = AutofixStatus(
             updatedAt: Date(), watching: snaps.count,
-            conflictsHandled: autofixConflictsHandled, reviewsHandled: autofixReviewsHandled)
+            conflictsHandled: autofixConflictsHandled, ciHandled: autofixCIHandled,
+            reviewsHandled: autofixReviewsHandled)
     }
 
     /// Tell the ledger what my PRs owe, every root's in one observation per kind: an
@@ -3118,6 +3213,12 @@ final class Store: ObservableObject {
             kind: AutofixWork.kindConflicts, duty: "conflicts",
             owed: Dictionary(snaps.filter { $0.mergeable == "CONFLICTING" }.map {
                 (AutofixWork.ledgerKey(kind: AutofixWork.kindConflicts,
+                                       prURL: $0.url, headSha: $0.headSha), $0.number)
+            }, uniquingKeysWith: { first, _ in first }))
+        TelemetryLog.observeOwed(
+            kind: AutofixWork.kindCI, duty: "ci",
+            owed: Dictionary(snaps.filter { !$0.ciRegressions.isEmpty }.map {
+                (AutofixWork.ledgerKey(kind: AutofixWork.kindCI,
                                        prURL: $0.url, headSha: $0.headSha), $0.number)
             }, uniquingKeysWith: { first, _ in first }))
     }
@@ -3205,6 +3306,51 @@ final class Store: ObservableObject {
     }
     private func saveMyConflictAttempts(_ map: [String: ReviewAttempt]) {
         persistJSON(map, forKey: Keys.myConflictAttempts)
+    }
+
+    /// Where a headless self-test lands a retirement among `reconcileMyCIFailures`' awaits.
+    static var ciReconcileGate: (@MainActor () async -> Void)?
+
+    /// Level-triggered reconcile for MY PRs whose head fails checks its base branch does
+    /// not (`PRSnapshot.ciRegressions`): each with no agent on it gets a Fix-CI agent.
+    /// Attempts are stamped with the head sha, so a run that died is retried on the
+    /// `ReviewReconcile` ladder for the same head, and one that ended on its own word
+    /// concludes that head (`retireFinished`). A new failing head waits an hour after the
+    /// last dispatch, or the ladder's delay for the attempts so far if longer, and counts
+    /// on from them (`CIReconcile`): fixes that keep failing slow to the 3h ceiling. A
+    /// record is dropped once its PR's head passes or the PR is no longer open.
+    ///
+    /// Not private: the queue self-test drives it.
+    func reconcileMyCIFailures(snaps: [PRSnapshot], now: Date) async {
+        let prior = loadMyCIAttempts()
+        var dispatched: [String: ReviewAttempt] = [:]
+        for s in snaps where !s.ciRegressions.isEmpty {
+            let key = item(url: s.url, number: s.number)
+            let stamp = AttemptStamp.failingCI(s)
+            let decision = CIReconcile.decide(prior: prior[key], head: stamp,
+                                              inFlight: await inFlight(key), now: now)
+            if case .dispatch(let attemptNumber) = decision,
+               await dispatchCIFix(s, attemptNumber: attemptNumber).didSpawn {
+                dispatched[key] = ReviewAttempt(requestedAt: stamp, lastDispatchedAt: now,
+                                                attempts: attemptNumber)
+            }
+        }
+        if Headless.active, let gate = Store.ciReconcileGate { await gate() }
+        // Onto the records as they stand now: the awaits above let a retirement conclude one.
+        let notPassing = Set(snaps.filter { $0.ciState != "SUCCESS" }
+            .map { item(url: $0.url, number: $0.number) })
+        saveMyCIAttempts(loadMyCIAttempts().merging(dispatched) { _, new in new }
+            .filter { notPassing.contains($0.key) || inUnreadRoot($0.key) })
+    }
+
+    private func loadMyCIAttempts() -> [String: ReviewAttempt] {
+        guard let data = storedJSON(forKey: Keys.myCIAttempts),
+              let decoded = try? JSONDecoder().decode([String: ReviewAttempt].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+    private func saveMyCIAttempts(_ map: [String: ReviewAttempt]) {
+        persistJSON(map, forKey: Keys.myCIAttempts)
     }
 
     /// Each root on its own mark, so one root's failed fetch holds back that root alone.
@@ -3608,8 +3754,8 @@ final class Store: ObservableObject {
     }
 
     /// The `ReviewAttempt.requestedAt` stamp each monitor files its dispatches
-    /// under. The two level-triggered reconcilers have no GitHub timestamp to use —
-    /// the PR simply is or isn't in the state they watch — so a constant stands in.
+    /// under. The review-thread and conflict reconcilers have no GitHub timestamp to
+    /// use — the PR simply is or isn't in the state they watch — so a constant stands in.
     ///
     /// Single-sourced because two places write the same stamp: the reconciler when it
     /// dispatches, and the queue when it runs a dispatch the cap deferred
@@ -3625,6 +3771,8 @@ final class Store: ObservableObject {
         static func reviewRequest(_ r: AutofixMonitor.ReviewRequest) -> String {
             r.requestedAt ?? "-"
         }
+        /// Failing CI is owed per head: a push is a new request.
+        static func failingCI(_ s: PRSnapshot) -> String { s.headSha }
     }
 
     // MARK: - The queue behind the cap
@@ -3642,7 +3790,7 @@ final class Store: ObservableObject {
 
     /// Remember one at-capacity refusal as a queued task. Called from the single
     /// dispatch gate, so every deferral is queued exactly once however it was
-    /// triggered — the two reconcilers, the review-request monitor, or the review
+    /// triggered — the my-PR reconcilers, the review-request monitor, or the review
     /// edge-trigger.
     ///
     /// A second offer of the same key within one poll replaces the first: the
@@ -3653,10 +3801,11 @@ final class Store: ObservableObject {
         // nothing can name is one the next poll cannot recognise as the same one, and a
         // task no monitor owns is one nothing would re-offer from here — so the refusal
         // would be the only record of it, and a poll that never happened would lose it.
-        // (Every automatic job is both. Work the operator asked for is neither, and
-        // is re-offered from the list that remembers the ask instead —
+        // (Every PR monitor's find is both. Work the operator or the Pipeline asked
+        // for is re-offered from the list that remembers the ask instead —
         // `offerRequestedWork`. A wizard click is uncapped and never refused.)
-        guard let item = job.item, job.counter != nil else { return }
+        guard let item = job.item, let counter = job.counter, counter != .pipeline
+        else { return }
         let entry = QueuedAgentTask(
             id: AgentTaskQueue.key(auditAction: job.auditAction, item: item),
             job: job, attemptNumber: attemptNumber)
@@ -3745,13 +3894,15 @@ final class Store: ObservableObject {
                           read: [PRRef.LocalRepo]? = nil) async {
         let polled = Set((read ?? roots).map(\.key))
         func outside(_ entry: QueuedAgentTask) -> Bool {
-            guard let key = AgentTaskQueue.item(ofKey: entry.id).flatMap(PRRef.splitItemKey)?
-                .root.lowercased() else { return queuedRootGone(entry.id) }
+            guard let key = Store.queuedItemRoot(entry.id)?.lowercased() else {
+                return queuedRootGone(entry.id)
+            }
             return !polled.contains(key)
                 || (entry.job.auditAction == "review-req"
                     && rootsUnread.contains("\(Store.reviewRequestsRead):\(key)"))
         }
         let conflicting = AgentTaskQueue.conflicting(snaps, roots: roots)
+        let failingCI = AgentTaskQueue.failingCI(snaps)
         let owingReply = Set(snaps.filter { $0.threadsIOwe > 0 }.compactMap(\.item))
         // Dropped here rather than left for this cycle's commit to omit: the commit is
         // the far side of two monitor runs, and a row already known to be answered
@@ -3767,6 +3918,7 @@ final class Store: ObservableObject {
             return !AgentTaskQueue.stillOwed(auditAction: entry.job.auditAction,
                                              item: item,
                                              conflicting: conflicting,
+                                             failingCI: failingCI,
                                              owingReply: owingReply,
                                              closed: closed)
         }
@@ -3828,8 +3980,8 @@ final class Store: ObservableObject {
     // fifty jobs in one session: one context, one terminal, one machine, and no way to
     // see where it has got to or to stop it halfway. Split, each item is a row of the
     // Agent-tasks list, gets a bay of the task cap to itself, and runs when the cap
-    // has room — behind the monitors' finds, ahead of the conflict fixes
-    // (`AgentTaskQueue.band`).
+    // has room — behind the monitors' finds, a review ahead of the conflict fixes and an
+    // issue fix behind them (`AgentTaskQueue.band`).
 
     /// The config behind one ask: a review, an issue fix, a Comms investigation, or a
     /// Pipeline rating.
@@ -3958,8 +4110,10 @@ final class Store: ObservableObject {
             if case .investigate(let cfg) = config { return cfg.label }
             if case .rate = config {
                 let linear = Store.linearItem("")
-                return "\(config.noun) · " + (item.hasPrefix(linear) ? String(item.dropFirst(linear.count))
-                                                : PRRef.itemLabel(item: item, roots: roots))
+                if item.hasPrefix(linear) { return "\(config.noun) · " + item.dropFirst(linear.count) }
+                let (key, mr) = Store.pipelineItemKey(item)
+                let label = PRRef.itemLabel(item: key, roots: roots)
+                return "\(config.noun) · " + (mr ? label.replacingOccurrences(of: "#", with: "!") : label)
             }
             if case .issues(let cfg) = config, let linear = cfg.linear {
                 return "\(config.noun) · \(linear.identifier) · \(config.depth)"
@@ -4310,7 +4464,7 @@ final class Store: ObservableObject {
         refreshAudit()
     }
 
-    /// Whether the monitor that owns this work is switched off.
+    /// Whether the monitor, or the Pipeline, that owns this work is switched off.
     ///
     /// A switched-off monitor still finds its work and still queues it — what your
     /// PRs owe is worth seeing whether or not this machine is set to act on it — but
@@ -4319,14 +4473,14 @@ final class Store: ObservableObject {
     /// who starts the work, not whether it is known.
     func isPaused(_ counter: AutoCounter?) -> Bool {
         switch counter {
-        case .reviewRequests:        return !reviewRequestsEnabled
-        case .myReviews, .conflicts: return !prAutofixEnabled
-        case .pipeline:              return !pipelineEnabled
+        case .reviewRequests:             return !reviewRequestsEnabled
+        case .myReviews, .conflicts, .ci: return !prAutofixEnabled
+        case .pipeline:                   return !pipelineEnabled
         // A review the operator asked for: no monitor owns it, so neither toggle
         // speaks for it. Switching the monitors off says what this machine may go
         // looking for, not that it should stop doing what it was told — for an ask,
         // that is what `queueAutoRun` says.
-        case nil:                    return false
+        case nil:                         return false
         }
     }
 
@@ -4451,6 +4605,7 @@ final class Store: ObservableObject {
         case .reviewRequests: put(loadReviewReqAttempts, saveReviewReqAttempts)
         case .myReviews: put(loadMyReviewAttempts, saveMyReviewAttempts)
         case .conflicts: put(loadMyConflictAttempts, saveMyConflictAttempts)
+        case .ci: put(loadMyCIAttempts, saveMyCIAttempts)
         // Keyed by effect, which a fix (no `item`) has too; queueing it wrote the record.
         case .pipeline:
             savePipelineAttempts(Store.pipelineSpawned(loadPipelineAttempts(), job: entry.job,
@@ -4554,6 +4709,7 @@ final class Store: ObservableObject {
         case .reviewRequests: reviewRequestsHandled += 1
         case .myReviews: autofixReviewsHandled += 1
         case .conflicts: autofixConflictsHandled += 1
+        case .ci: autofixCIHandled += 1
         case .pipeline, nil: break
         }
     }
@@ -4565,7 +4721,7 @@ final class Store: ObservableObject {
     /// the ban check, in-flight dedup, spawn, tracking, counters - so
     /// a button click and a monitor tick cannot behave differently by accident.
     struct AgentJob: Equatable {
-        var kind: String            // "review" | "issues" | "conflicts" | "audit" | "investigate" | "rate"
+        var kind: String            // "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate"
         var auditAction: String     // activity-feed verb
         var label: String           // label core (source prefix / retry suffix added by the gate)
         var prompt: String
@@ -4576,10 +4732,11 @@ final class Store: ObservableObject {
         var authorLogin: String?    // whose PR we'd be reviewing — the ban dimension (nil = none)
         /// Telemetry ledger identity ("" = not tracked).
         var ledgerKey: String = ""
-        var counter: AutoCounter?   // which auto-handled tally a monitor dispatch feeds
+        var counter: AutoCounter?   // which monitor, or the Pipeline, owns this job
         /// The stamp the monitor that owns this job records against the PR when an
         /// agent launches (`ReviewAttempt.requestedAt`) — the request timestamp for a
-        /// review request, a constant for the two level-triggered reconcilers.
+        /// review request, the head sha for failing CI, a constant for the other
+        /// level-triggered reconcilers.
         /// Carried on the job so a dispatch the *queue* runs later starts the same
         /// retry backoff the reconciler's own dispatch would have. Read only on that
         /// path: a panel spawn keeps no attempt record, and a job with no monitor
@@ -4626,7 +4783,7 @@ final class Store: ObservableObject {
     }
 
     /// `pipeline`: owned by its master switch rather than by a monitor, and tallied nowhere.
-    enum AutoCounter { case reviewRequests, myReviews, conflicts, pipeline }
+    enum AutoCounter { case reviewRequests, myReviews, conflicts, ci, pipeline }
 
     /// What to do about a dispatch the ban gate refused. A monitor's find comes back by
     /// itself once the ban lifts; an ask is retired by the refusal (`settleRequested`).
@@ -4704,8 +4861,9 @@ final class Store: ObservableObject {
     /// (`AutoBudget`), and held while the disk agents write to is below its floor
     /// (`DiskFloor`);
     /// a panel click is subject to none of them. Every one of those refusals queues
-    /// the job (`stageQueued`), which is what the panel's Agent-tasks list shows as
-    /// *queued*.
+    /// the job, which is what the panel's Agent-tasks list shows as *queued*: a
+    /// monitor's find by `stageQueued`, an ask by staying on the ask list, which
+    /// `offerRequestedWork` re-offers every poll.
     ///
     /// `bypassCapacity` is for the two callers that have already answered the
     /// capacity question themselves: the queue drain (which counted the free slot it
@@ -4740,7 +4898,7 @@ final class Store: ObservableObject {
         } ?? false
         // The allowlist speaks for the review monitor's work and nothing else, so the
         // counter — which is what makes a job that monitor's — is the whole test. A
-        // sweep, a wizard press and both reconcilers over my own PRs carry no counter or
+        // sweep, a wizard press and the reconcilers over my own PRs carry no counter or
         // another one, and are never held here. Reached when a find the queue was
         // holding drains, or is run by hand, after the list stopped covering its author.
         let outsideAllowlist = job.counter == .reviewRequests
@@ -4868,7 +5026,7 @@ final class Store: ObservableObject {
             bumpAutoCounter(job, source: source, attemptNumber: attemptNumber)
             recordTelemetryStart(job, source: source, attemptNumber: attemptNumber)
             await settleAgents()
-            return .spawned(terminal: opened.rawValue)
+            return .spawned(terminal: opened?.rawValue ?? AgentWindows.detached)
         } catch {
             let msg = (error as? LocalizedError)?.errorDescription ?? "\(error)"
             AuditLog.log(source.rawValue, "spawn-failed",
@@ -5182,6 +5340,24 @@ final class Store: ObservableObject {
         return await dispatchAgent(job, source: source, attemptNumber: attemptNumber)
     }
 
+    /// Fix the checks one of MY PRs fails where its base passes - the CI reconciler's job
+    /// builder.
+    @discardableResult
+    private func dispatchCIFix(_ s: PRSnapshot, attemptNumber: Int) async -> DispatchOutcome {
+        let key = item(url: s.url, number: s.number)
+        guard let root = root(ofItem: key) else { return .failed("\(key) is in no repo root") }
+        let cfg = CIFixConfig(specificPR: String(s.number), checks: s.ciRegressions, home: root)
+        let job = AgentJob(kind: "ci", auditAction: "ci",
+                           label: "Fix CI · \(itemLabel(key))",
+                           prompt: cfg.buildPrompt(), prURL: s.url, prNumber: s.number,
+                           authorLogin: nil,
+                           ledgerKey: AutofixWork.ledgerKey(kind: AutofixWork.kindCI,
+                                                            prURL: s.url, headSha: s.headSha),
+                           counter: .ci, attemptStamp: AttemptStamp.failingCI(s),
+                           directory: root.path)
+        return await dispatchAgent(job, source: .auto, attemptNumber: attemptNumber)
+    }
+
     /// Reply-to-reviews on one of MY PRs (Deep, fix-on-branch, "Fixed in <hash>",
     /// no formal review) — the my-reviews monitor's job builder. Returns whether an
     /// agent launched, so the reconciler only starts its backoff on a real spawn.
@@ -5314,6 +5490,10 @@ final class Store: ObservableObject {
     private var autofixConflictsHandled: Int {
         get { UserDefaults.standard.integer(forKey: Keys.autofixConflicts) }
         set { persist(newValue, forKey: Keys.autofixConflicts) }
+    }
+    private var autofixCIHandled: Int {
+        get { UserDefaults.standard.integer(forKey: Keys.autofixCI) }
+        set { persist(newValue, forKey: Keys.autofixCI) }
     }
     private var autofixReviewsHandled: Int {
         get { UserDefaults.standard.integer(forKey: Keys.autofixReviews) }
@@ -5544,6 +5724,9 @@ final class Store: ObservableObject {
         refreshTelemetry()
     }
 
+    /// Rows whose click is still being answered.
+    private var activating: Set<String> = []
+
     /// Click a row: bring its terminal window to the front.
     ///
     /// The handle is exact, and belongs to a run this applet spawned. Failing it — a run
@@ -5551,16 +5734,22 @@ final class Store: ObservableObject {
     /// walked out to whatever window is showing it (`TerminalFocus`), which is the only
     /// route to a live agent this applet did not open.
     ///
+    /// A headless run has no window to raise until it is clicked, which opens one on it.
+    ///
     /// A run with neither dismisses rather than pretending. If both fail the
     /// window is gone, so the tick is re-run to drop the dead row immediately rather than
     /// leaving it to linger. The AppleScript runs off the main thread so the panel
     /// never hitches.
     func activate(_ row: AgentRow) async -> FocusOutcome {
         guard row.isFocusable else { return .dismissed }
-        let (handle, tty, pid) = (row.window, row.record.tty, row.record.pid)
+        // A second click while the first is opening a window would open another: iTerm
+        // and Terminal attach only after their input settle.
+        guard activating.insert(row.id).inserted else { return .focused }
+        defer { activating.remove(row.id) }
+        let (handle, tty, pid, term) = (row.window, row.record.tty, row.record.pid, terminal)
         let focused = await Task.detached(priority: .userInitiated) {
             if let handle, AgentWindows.focus(handle) { return true }
-            return TerminalFocus.focus(tty: tty, pid: pid)
+            return TerminalFocus.focus(tty: tty, pid: pid, attachIn: term)
         }.value
         if focused { return .focused }
         await settleAgents()

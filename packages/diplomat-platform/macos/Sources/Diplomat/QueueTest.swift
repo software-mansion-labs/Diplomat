@@ -201,17 +201,20 @@ enum QueueTest {
         check("a unit no longer offered leaves the queue",
               store.queuedTasks.map(\.id) == [key("review-req", 4)])
 
-        // 6. Only work a monitor will offer again may be queued. The queue is a view
-        //    of what the monitors owe, never a record of its own: a job no monitor
-        //    owns would sit there unpauseable, unrecorded, and never re-offered — so
-        //    it is refused at the door. Nothing builds one today; this is what keeps
-        //    that true when something does.
-        _ = await offer(Store.AgentJob(kind: "review", auditAction: "sweep",
-                                       label: "Sweep · #9", prompt: "",
-                                       prURL: "https://github.com/software-mansion/argent/pull/9",
-                                       prNumber: 9, authorLogin: nil, counter: nil))
+        // 6. A refusal queues only a PR monitor's find. Every review ask is PR-scoped
+        //    work no monitor owns (`requestedTask`: the Pipeline's carries `.pipeline`,
+        //    any other no counter), and the ask list re-offers it every poll
+        //    (`offerRequestedWork`), so its refusal stages nothing.
+        let reviewAsk = await offer(job(9, action: AgentTaskQueue.reviewAction,
+                                        label: "Review · #9", counter: nil))
         store.commitQueue()
-        check("work no monitor owns is not queued", store.queuedTasks.isEmpty)
+        check("work no monitor owns is not queued",
+              reviewAsk == .atCapacity && store.queuedTasks.isEmpty)
+        let pipelineAsk = await offer(job(10, action: AgentTaskQueue.reviewAction,
+                                          label: "Review · #10", counter: .pipeline))
+        store.commitQueue()
+        check("a refused Pipeline ask is left to the ask list, which re-offers it every poll",
+              pipelineAsk == .atCapacity && store.queuedTasks.isEmpty)
 
         // 7. A monitor switched off still queues its work — the panel is where the
         //    operator sees what their PRs owe — but nothing automatic starts it. The
@@ -749,7 +752,7 @@ enum QueueTest {
               await offer(job(55, action: "conflicts", label: "Resolve · #55",
                               author: "bob", counter: .conflicts)) == .atCapacity)
         check("…nor is work no monitor owns",
-              await offer(job(56, action: "sweep", label: "Review · #56",
+              await offer(job(56, action: AgentTaskQueue.reviewAction, label: "Review · #56",
                               author: "bob", counter: nil)) == .atCapacity)
         // A held find is dropped, not queued: nothing re-offers it while the list
         // stands, so a row would promise an "execute now" the gate refuses again.
@@ -820,10 +823,13 @@ enum QueueTest {
         //     at the top of one. Never sooner than the floor after the last poll started,
         //     and one poll for every bay that frees while it waits. `gh` is a stand-in
         //     that logs each call and names no login, so a poll stops at its viewer
-        //     read and every line it logs is one poll.
+        //     read and every line it logs is one poll. The last poll, the sixth, it
+        //     answers half a second late, as a loaded runner's `gh` does, so that poll
+        //     outlives the check that saw it start.
         let ghLog = feed.appendingPathComponent("gh.log")
         let ghStub = feed.appendingPathComponent("gh")
-        try? "#!/bin/sh\necho call >> '\(ghLog.path)'\necho '{\"data\":{\"viewer\":{\"login\":\"\"}}}'\n"
+        let ghHold = feed.appendingPathComponent("gh.hold")
+        try? "#!/bin/sh\necho call >> '\(ghLog.path)'\nwhile [ -e '\(ghHold.path)' ]; do sleep 0.05; done\n[ $(wc -l < '\(ghLog.path)') -lt 6 ] || sleep 0.5\necho '{\"data\":{\"viewer\":{\"login\":\"\"}}}'\n"
             .write(to: ghStub, atomically: true, encoding: .utf8)
         chmod(ghStub.path, 0o755)
         let realGH = ProcessInfo.processInfo.environment["DIPLOMAT_GH"]
@@ -860,41 +866,65 @@ enum QueueTest {
         check("an ask with no bay free brings no poll forward",
               await pollNumber(1, within: 1) == nil)
 
-        let started = Date()
-        await store.runAutofixPollOnce()
-        // Each agent ends the way a real one does - its process gone, past the spawn
-        // grace - and is retired by the settle that sees it.
-        for _ in 61...63 {
-            guard let run = AgentRegistry.load().first(where: { $0.pid == nil }) else { break }
-            AgentRegistry.update {
-                $0.map { r in
-                    guard r.runID == run.runID else { return r }
-                    var gone = r
-                    gone.pid = 4242
-                    gone.dispatchedAt -= 600
-                    return gone
+        /// Frees the three bays, one settle each, while poll `n` is held at its viewer read,
+        /// so all three free while the poll they bring forward waits, however long the
+        /// settles take. Returns when the held poll has ended.
+        func freeBays(holdingPoll n: Int) async -> Date {
+            FileManager.default.createFile(atPath: ghHold.path, contents: nil)
+            let held = Task { await store.runAutofixPollOnce() }
+            _ = await pollNumber(n, within: floor)
+            // Each agent ends the way a real one does - its process gone, past the spawn
+            // grace - and is retired by the settle that sees it.
+            for _ in 61...63 {
+                guard let run = AgentRegistry.load().first(where: { $0.pid == nil }) else { break }
+                AgentRegistry.update {
+                    $0.map { r in
+                        guard r.runID == run.runID else { return r }
+                        var gone = r
+                        gone.pid = 4242
+                        gone.dispatchedAt -= 600
+                        return gone
+                    }
                 }
+                _ = await store.settleAgents()
             }
-            _ = await store.settleAgents()
+            try? FileManager.default.removeItem(at: ghHold)
+            await held.value
+            return Date()
         }
+        let started = Date()
+        let heldEnded = await freeBays(holdingPoll: 1)
         check("three bays freed and their runs retired",
               AgentRegistry.load().isEmpty && store.autoTasksMeasured == 0)
         let early = await pollNumber(2, within: floor + 3)
         check("a freed bay brings the next poll forward to the floor",
               early.map { $0.timeIntervalSince(started) >= floor } == true)
+        // Or to the held poll's end, where the settles outlast the floor.
+        let due = max(started.addingTimeInterval(floor), heldEnded)
         check("…not to the loop's interval",
-              early.map { $0.timeIntervalSince(started) < floor + 3 } == true)
+              early.map { $0.timeIntervalSince(due) < 3 } == true)
         check("three bays freed while it waited are one poll, not three",
               await pollNumber(3, within: 2 * floor + 1) == nil)
         let tick = Date().addingTimeInterval(store.secondsUntilPoll(gap: Store.autofixPollInterval))
         check("the loop's next tick is an interval after that poll, not after the one before",
               early.map { abs(tick.timeIntervalSince($0) - Store.autofixPollInterval) < 1 } == true)
 
+        // A loaded machine's settles outlast the floor.
+        for n in 61...63 { bookAgent(n) }
+        _ = await store.settleAgents()
+        Store.settleGate = { try? await Task.sleep(nanoseconds: UInt64(floor / 2 * 1_000_000_000)) }
+        _ = await freeBays(holdingPoll: 3)
+        Store.settleGate = nil
+        let slowEarly = await pollNumber(4, within: floor + 3)
+        let slowSecond = await pollNumber(5, within: floor + 1)
+        check("three bays freed while it waited are one poll even when their settles outlast the floor",
+              AgentRegistry.load().isEmpty && slowEarly != nil && slowSecond == nil)
+
         // The ask arriving with room is the other trigger. The last poll started over a
         // floor ago, so nothing holds it.
         let asked = Date()
         ask(65)
-        let forAsk = await pollNumber(3, within: 2)
+        let forAsk = await pollNumber(5, within: 2)
         check("an ask with a bay free brings the next poll forward",
               forAsk.map { $0.timeIntervalSince(asked) < 2 } == true)
 
@@ -905,11 +935,13 @@ enum QueueTest {
         ask(67)
         let raised = Date()
         store.autoTaskLimit = 2
-        let forLimit = await pollNumber(4, within: floor + 2)
+        let forLimit = await pollNumber(6, within: floor + 2)
         check("a raised cap brings the next poll forward",
               forLimit.map { $0.timeIntervalSince(raised) < floor + 2 } == true)
 
         store.pollsEarly = false
+        // Its last poll would otherwise run on into the next section's roots and `gh`.
+        while store.secondsUntilPoll(gap: 0) > 0 { try? await Task.sleep(nanoseconds: 50_000_000) }
         emptyBook()
         store.requestedWork = []
         store.queuedTasks = []
@@ -955,19 +987,14 @@ enum QueueTest {
         store.autoTaskLimit = 1
         bookAgent(90, ahead: 86_400)
         _ = await store.settleAgents()
-        // A poll the early-poll section above brought forward may still be finishing;
-        // this one only counts once the stand-in has been asked.
-        for _ in 0..<50 {
-            await store.runAutofixPollOnce()
-            if FileManager.default.fileExists(atPath: multiLog.path) { break }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
+        await store.runAutofixPollOnce()
         let multiAsked = ((try? String(contentsOf: multiLog, encoding: .utf8)) ?? "")
         check("one poll asks every root for my PRs, closed PRs and review requests",
-              ["o1/alpha author:alice", "o2/beta author:alice",
-               "o1/alpha is:pr", "o2/beta is:pr",
-               "o1/alpha review-requested:alice", "o2/beta review-requested:alice"]
-                  .allSatisfy { multiAsked.contains("q=repo:" + $0) })
+              multiAsked.split(separator: "\n").map(String.init).sorted()
+                  == ["o1/alpha author:alice", "o2/beta author:alice",
+                      "o1/alpha is:pr", "o2/beta is:pr",
+                      "o1/alpha review-requested:alice", "o2/beta review-requested:alice"]
+                      .map { "q=repo:" + $0 }.sorted())
         let rows = Dictionary(store.queuedTasks.map { ($0.id, $0.job) },
                               uniquingKeysWith: { a, _ in a })
         let conflictA = AgentTaskQueue.key(auditAction: "conflicts", item: "o1/alpha#90007")
@@ -1472,11 +1499,7 @@ enum QueueTest {
         let configuredRoot = PRRef.LocalRepo(owner: cfgOwner.uppercased(), repo: cfgRepo,
                                              path: feed.appendingPathComponent("configured").path)
         store.pinRoots([configuredRoot], complete: false, primary: false, guessed: true)
-        for _ in 0..<50 {
-            await store.runAutofixPollOnce()
-            if store.autofixPollError == guessedMessage { break }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
+        await store.runAutofixPollOnce()
         let guessedAsked = (try? String(contentsOf: rootsLog, encoding: .utf8)) ?? ""
         check("no root path resolving stands the monitor poll down, fetching nothing",
               store.autofixPollError == guessedMessage && !guessedAsked.contains("q=repo:")
@@ -1549,7 +1572,15 @@ enum QueueTest {
               esac
               echo '\(noIssues)'; exit 0 ;;
             esac
-            for slug in o1/alpha o2/beta O2/Beta; do
+            case "$*" in *"ref=refs/heads/"*)
+              name=$(echo "$*" | grep -o ' name=[A-Za-z]*' | sed 's/^ name=//')
+              echo "base-$name $(echo "$*" | grep -o 'owner=[^ ]*') $(echo "$*" | grep -o 'ref=refs/heads/[^ ]*')" >> '\(heldLog.path)'
+              if [ -f '\(heldDir.path)'/fail-base-$name ]; then echo 'HTTP 502: Bad Gateway' >&2; exit 1; fi
+              if [ -f '\(heldDir.path)'/base-$name.json ]; then cat '\(heldDir.path)'/base-$name.json
+              else echo '{"data":{"repository":{"ref":null}}}'; fi
+              exit 0 ;;
+            esac
+            for slug in o1/alpha o2/beta O2/Beta software-mansion/argent; do
               for what in author review-requested; do
                 case "$*" in *"q=repo:$slug $what:"*)
                   name=${slug#*/}
@@ -1989,6 +2020,260 @@ enum QueueTest {
         store.headlessJSON = nil
         store.autofixPollError = nil
         store.requestedWork = []
+        store.queuedTasks = []
+        emptyBook()
+        if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
+        store.pinRoots([argent])
+
+        // 35. Failing CI on my PRs: a head failing a check its base branch passes is owed a
+        //     Fix-CI agent, through the conflict fixes' band, switch and drain re-check, with
+        //     its attempts stamped by head. At capacity, so finds queue.
+        emptyBook()
+        store.requestedWork = []
+        store.queuedTasks = []
+        store.headlessJSON = [:]
+        store.prAutofixEnabled = true
+        store.queueAutoRun = true
+        store.autoTaskLimit = 1
+        bookAgent(1, ahead: 86_400)
+        func argentPR(_ n: Int) -> String { "https://github.com/software-mansion/argent/pull/\(n)" }
+        func checkRun(_ name: String, _ conclusion: String) -> String {
+            #"{"name":"\#(name)","status":"COMPLETED","conclusion":"\#(conclusion)","startedAt":"2026-12-01T00:00:00Z","checkSuite":{"workflowRun":{"workflow":{"name":"CI"}}}}"#
+        }
+        /// A PR of mine into `base` as monitor-prs answers it, its head's checks `head`, read
+        /// for commit `tip` (the head unless given).
+        func ciPR(_ slug: String, _ n: Int, _ sha: String, base: String = "main", tip: String? = nil,
+                  head: [String]) -> String {
+            let state = head.contains { $0.contains("FAILURE") || $0.contains("CANCELLED") } ? "FAILURE" : "SUCCESS"
+            return #"{"number":\#(n),"title":"t","url":"https://github.com/\#(slug)/pull/\#(n)","isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"","headRefOid":"\#(sha)","baseRefName":"\#(base)","reviewThreads":{"nodes":[]},"tip":{"nodes":[{"commit":{"oid":"\#(tip ?? sha)","statusCheckRollup":{"state":"\#(state)","contexts":{"nodes":[\#(head.joined(separator: ","))]}}}}]}}"#
+        }
+        func search(_ nodes: [String]) -> String {
+            #"{"data":{"search":{"nodes":["# + nodes.joined(separator: ",") + "]}}}"
+        }
+        /// base-checks' answer: a newest commit with no checks yet, then one with `checks`.
+        func baseAnswer(_ checks: [String]) -> String {
+            #"{"data":{"repository":{"ref":{"target":{"history":{"nodes":[{"statusCheckRollup":null},{"statusCheckRollup":{"contexts":{"nodes":["# + checks.joined(separator: ",") + "]}}}]}}}}}}"
+        }
+        func baseCalls() -> [String] {
+            ((try? String(contentsOf: heldLog, encoding: .utf8)) ?? "").split(separator: "\n")
+                .map(String.init).filter { $0.hasPrefix("base-") }
+        }
+        setenv("DIPLOMAT_GH", heldStub.path, 1)
+        try? FileManager.default.removeItem(at: heldLog)
+        let passingIntoDev = ciPR("software-mansion/argent", 95004, "g1", base: "dev", head: [checkRun("build", "SUCCESS")])
+        heldAnswer("author", "argent", search([
+            ciPR("software-mansion/argent", 95001, "c1", head: [checkRun("build", "FAILURE"), checkRun("lint", "FAILURE")]),
+            ciPR("software-mansion/argent", 95002, "d1", head: [checkRun("lint", "FAILURE")]),
+            passingIntoDev,
+        ]))
+        heldAnswer("base", "argent", baseAnswer([checkRun("build", "SUCCESS"), checkRun("lint", "FAILURE")]))
+        let ciSnaps = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) ?? []
+        let ciBaseCalls = baseCalls()
+        check("a read of my PRs judges each failing check against its base branch: one the base passes "
+              + "is owed, one it fails too is not: "
+              + "\(ciSnaps.map { "#\($0.number) \($0.baseRef) \($0.ciState) \($0.ciFailing) \($0.ciRegressions)" })",
+              ciSnaps.map(\.baseRef) == ["main", "main", "dev"]
+                  && ciSnaps.map(\.ciState) == ["FAILURE", "FAILURE", "SUCCESS"]
+                  && ciSnaps.map(\.ciFailing) == [["CI / build", "CI / lint"], ["CI / lint"], []]
+                  && ciSnaps.map(\.ciRegressions) == [["CI / build"], [], []])
+        check("…reading that branch once for its two failing PRs, and the passing PR's not at all: \(ciBaseCalls)",
+              ciBaseCalls == ["base-argent owner=software-mansion ref=refs/heads/main"])
+        try? FileManager.default.removeItem(at: heldLog)
+        heldAnswer("author", "argent", search([passingIntoDev]))
+        let passingRead = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) ?? []
+        check("…and no base branch with no PR failing a check: \(baseCalls())",
+              passingRead.count == 1 && baseCalls().isEmpty)
+        heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95005, "h1", base: "",
+                                                    head: [checkRun("build", "FAILURE")])]))
+        let noBase = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice"))?.first
+        check("…nor for a failing PR naming none, which stays unjudged: "
+              + "\(noBase.map { "\($0.ciFailing) \($0.ciRegressions)" } ?? "none") \(baseCalls())",
+              noBase?.ciFailing == ["CI / build"] && noBase?.ciRegressions == [] && baseCalls().isEmpty)
+        heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95001, "c1",
+                                                    head: [checkRun("build", "FAILURE")])]))
+        heldFail("base", "argent", true)
+        let baseReadFailed = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) == nil
+        check("…while a base read that fails fails the read of the root's PRs", baseReadFailed)
+        heldFail("base", "argent", false)
+        /// The CI rows one cycle queues for this fetch of my PRs.
+        func ciRowsOf(_ snaps: [PRSnapshot]) async -> [String] {
+            store.queuedTasks = []
+            await store.reconcileMyCIFailures(snaps: snaps, now: Date())
+            store.commitQueue()
+            return store.queuedTasks.map(\.id).filter { $0.hasPrefix("ci:") }
+        }
+        try? FileManager.default.removeItem(at: heldLog)
+        heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95006, "k2", tip: "k1",
+                                                    head: [checkRun("build", "FAILURE")])]))
+        let lagging = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) ?? []
+        let laggingRows = await ciRowsOf(lagging)
+        check("checks read for a commit behind the head are not the head's: none fail, nothing is owed, "
+              + "no base is read: \(lagging.map { "'\($0.ciState)' \($0.ciFailing)" }) \(laggingRows) \(baseCalls())",
+              lagging.map(\.ciState) == [""] && lagging.map(\.ciFailing) == [[]]
+                  && laggingRows.isEmpty && baseCalls().isEmpty)
+        heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95007, "m1",
+                                                    head: [checkRun("build", "CANCELLED"), checkRun("lint", "SUCCESS")])]))
+        heldAnswer("base", "argent", baseAnswer([checkRun("build", "SUCCESS"), checkRun("lint", "SUCCESS")]))
+        let cancelled = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) ?? []
+        let cancelledRows = await ciRowsOf(cancelled)
+        check("a check cancelled at the head that its base passes is owed a CI fix: "
+              + "\(cancelled.map { "\($0.ciFailing) \($0.ciRegressions)" }) \(cancelledRows)",
+              cancelled.map(\.ciRegressions) == [["CI / build"]] && cancelledRows == [key("ci", 95007)])
+        store.queuedTasks = []
+        heldAnswer("author", "argent", nil)
+        heldAnswer("base", "argent", nil)
+        if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
+
+        let ciRow = key("ci", 95001)
+        await store.reconcileMyCIFailures(snaps: ciSnaps, now: Date())
+        _ = await offer(job(95003))
+        store.commitQueue()
+        let ciTask = store.queuedTasks.first { $0.id == ciRow }
+        check("it queues a CI fix, and none for the PR its base fails too, behind a monitor's find in the "
+              + "conflict fixes' band: \(store.queuedTasks.map(\.id))",
+              store.queuedTasks.map(\.id) == [key("review-req", 95003), ciRow]
+                  && AgentTaskQueue.band(ciRow) == AgentTaskQueue.band(key("conflicts", 95001)))
+        check("…as the CI monitor's, stamped and booked by its head, its prompt naming the PR and only "
+              + "the check its base passes: \(ciTask.map { "\($0.job.label) \($0.job.ledgerKey)" } ?? "none")",
+              ciTask?.job.label == "Fix CI · #95001" && ciTask?.job.kind == "ci"
+                  && ciTask?.job.counter == .ci && ciTask?.job.attemptStamp == "c1"
+                  && ciTask?.job.ledgerKey == AutofixWork.ledgerKey(kind: AutofixWork.kindCI,
+                                                                   prURL: argentPR(95001), headSha: "c1")
+                  && ciTask?.job.directory == argent.path
+                  && ciTask?.job.prompt.hasPrefix("Take PR #95001 in software-mansion/argent.") == true
+                  && ciTask?.job.prompt.contains("`CI / build`") == true
+                  && ciTask?.job.prompt.contains("CI / lint") == false)
+        store.prAutofixEnabled = false
+        let pausedHeld = store.isPaused(.ci) && store.queuedTasks.contains { $0.id == ciRow }
+            && !store.drainableTasks.contains { $0.id == ciRow }
+        store.autoTaskLimit = 3
+        let terminalsBefore = AgentSpawner.refusedTerminals
+        await store.reconcileMyCIFailures(snaps: ciSnaps, now: Date())
+        store.commitQueue()
+        store.autoTaskLimit = 1
+        store.prAutofixEnabled = true
+        check("…held for \"execute now\" while PR auto-fix is off, as a conflict fix is, a bay free or not",
+              pausedHeld && store.queuedTasks.map(\.id) == [ciRow]
+                  && AgentSpawner.refusedTerminals == terminalsBefore
+                  && store.drainableTasks.contains { $0.id == ciRow })
+
+        await store.drainQueuedTasks(snaps: ciSnaps, closed: [])
+        let keptFailing = store.queuedTasks.contains { $0.id == ciRow }
+        func ciSnap(_ sha: String, state: String, failing: [String] = ["CI / build"]) -> PRSnapshot {
+            PRSnapshot(number: 95001, title: "t", url: argentPR(95001), isDraft: false,
+                       mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                       headSha: sha, ciState: state, ciRegressions: failing)
+        }
+        await store.drainQueuedTasks(snaps: [ciSnap("c2", state: "PENDING", failing: [])], closed: [])
+        check("the drain keeps a queued CI fix while its head fails, and drops it once the fetch says "
+              + "it does not", keptFailing && !store.queuedTasks.contains { $0.id == ciRow })
+
+        func ciRecords() -> [String: ReviewAttempt] { heldRecords("myCIAttempts", as: ReviewAttempt.self) }
+        let ciItem = "software-mansion/argent#95001"
+        if let ciTask { store.recordQueuedAttempt(ciTask) }
+        let ciStarted = ciRecords()[ciItem]
+        check("a queued CI fix that starts records its head on the CI monitor's ladder: "
+              + "\(ciStarted.map { "\($0.requestedAt) \($0.attempts)" } ?? "none")",
+              ciStarted?.requestedAt == "c1" && ciStarted?.attempts == 1 && ciStarted?.concludedAt == nil)
+        /// The CI fix one cycle at `now` offers for `snaps`.
+        func ciOffered(_ snaps: [PRSnapshot], at now: Date) async -> Store.QueuedAgentTask? {
+            store.queuedTasks = []
+            await store.reconcileMyCIFailures(snaps: snaps, now: now)
+            store.commitQueue()
+            return store.queuedTasks.first { $0.id == ciRow }
+        }
+        let retrySoon = await ciOffered(ciSnaps, at: Date().addingTimeInterval(60))
+        let retryLater = await ciOffered(ciSnaps, at: Date().addingTimeInterval(ReviewReconcile.retryBase + 60))
+        check("the same failing head is not offered again inside the backoff, and is retried past it",
+              retrySoon == nil && retryLater?.attemptNumber == 2 && retryLater?.job.attemptStamp == "c1")
+        let pushedSoon = await ciOffered([ciSnap("c2", state: "FAILURE")], at: Date().addingTimeInterval(30 * 60))
+        let pushedLater = await ciOffered([ciSnap("c2", state: "FAILURE")],
+                                          at: Date().addingTimeInterval(ReviewReconcile.reRequestCooldown + 60))
+        check("a new failing head waits out the hour after the last dispatch, then counts on from the "
+              + "attempts before it: \(pushedLater.map { "\($0.attemptNumber)" } ?? "none")",
+              pushedSoon == nil && pushedLater?.attemptNumber == 2 && pushedLater?.job.attemptStamp == "c2")
+        let ladderRecords = store.headlessJSON?["myCIAttempts"]
+        let sixth = Date()
+        store.headlessJSON?["myCIAttempts"] = try? JSONEncoder().encode(
+            [ciItem: ReviewAttempt(requestedAt: "c1", lastDispatchedAt: sixth, attempts: 6)])
+        let sixthSoon = await ciOffered([ciSnap("c2", state: "FAILURE")], at: sixth.addingTimeInterval(159 * 60))
+        let sixthLater = await ciOffered([ciSnap("c2", state: "FAILURE")], at: sixth.addingTimeInterval(161 * 60))
+        check("…so after six fixes a new failing head waits the ladder's 160 minutes, not the hour, as the "
+              + "seventh: \(sixthLater.map { "\($0.attemptNumber)" } ?? "none")",
+              sixthSoon == nil && sixthLater?.attemptNumber == 7)
+        store.headlessJSON?["myCIAttempts"] = ladderRecords
+
+        setenv("DIPLOMAT_CLAUDE_DIR", claude.path, 1)
+        let ciRun = AgentState.RunRecord(
+            runID: AgentRegistry.newRunID(now: Date().timeIntervalSince1970),
+            dispatchedAt: Date().timeIntervalSince1970 - 600, prNumber: 95001, prURL: argentPR(95001),
+            kind: "ci", label: "Auto · Fix CI · #95001",
+            ledgerKey: AutofixWork.ledgerKey(kind: AutofixWork.kindCI, prURL: argentPR(95001), headSha: "c1"),
+            pid: 4242)
+        AgentRegistry.createRun(ciRun, prompt: "fix ci")
+        try? "idle \(Date().timeIntervalSince1970)\n"
+            .write(to: AgentRegistry.activityPath(ciRun.runID), atomically: true, encoding: .utf8)
+        // Retired among a reconcile's awaits, whose save must not undo the conclusion.
+        Store.ciReconcileGate = { _ = await store.settleAgents() }
+        await store.reconcileMyCIFailures(snaps: ciSnaps, now: Date().addingTimeInterval(60))
+        Store.ciReconcileGate = nil
+        unsetenv("DIPLOMAT_CLAUDE_DIR")
+        let ciRetired = !AgentRegistry.load().contains { $0.runID == ciRun.runID }
+        check("a CI fix that reported its turn over concludes its head's record as it retires, a "
+              + "reconcile under way meanwhile included",
+              ciRetired && ciRecords()[ciItem]?.concludedAt != nil)
+        let afterConclusion = await ciOffered(ciSnaps, at: Date().addingTimeInterval(ReviewReconcile.retryMaxBackoff + 60))
+        check("…so that head is not retried, however long it fails", afterConclusion == nil)
+
+        await store.reconcileMyCIFailures(snaps: [ciSnap("c3", state: "PENDING", failing: [])], now: Date())
+        let keptPending = ciRecords()[ciItem] != nil
+        await store.reconcileMyCIFailures(snaps: [ciSnap("c3", state: "FAILURE", failing: [])], now: Date())
+        let keptFailure = ciRecords()[ciItem] != nil
+        await store.reconcileMyCIFailures(snaps: [ciSnap("c3", state: "SUCCESS", failing: [])], now: Date())
+        check("a CI record is kept while its PR's head is pending or failing, and dropped once it passes",
+              keptPending && keptFailure && ciRecords()[ciItem] == nil)
+
+        // A whole poll, over two roots one of which cannot be read.
+        store.pinRoots([rootA, rootB])
+        store.queuedTasks = []
+        store.autofixPollError = nil
+        setenv("DIPLOMAT_GH", heldStub.path, 1)
+        heldAnswer("author", "alpha", search([ciPR("o1/alpha", 95011, "e1", head: [checkRun("build", "FAILURE")])]))
+        heldAnswer("base", "alpha", baseAnswer([checkRun("build", "SUCCESS")]))
+        heldFail("author", "beta", true)
+        let ciHeld = ReviewAttempt(requestedAt: "f1", lastDispatchedAt: Date(), attempts: 1)
+        store.headlessJSON?["myCIAttempts"] = try? JSONEncoder().encode(["o2/beta#95012": ciHeld,
+                                                                         "o1/alpha#95013": ciHeld])
+        await store.runAutofixPollOnce()
+        heldFail("author", "beta", false)
+        let ciLedger = AutofixWork.ledgerKey(kind: AutofixWork.kindCI,
+                                             prURL: "https://github.com/o1/alpha/pull/95011", headSha: "e1")
+        let alphaCIRow = AgentTaskQueue.key(auditAction: "ci", item: "o1/alpha#95011")
+        check("a poll queues a CI fix for a PR its fetch reads failing, owed in the ledger by its head: "
+              + "\(store.queuedTasks.map(\.id))",
+              store.autofixPollError == nil && store.queuedTasks.map(\.id).contains(alphaCIRow)
+                  && TelemetryLog.load().tasks.contains { $0.key == ciLedger && $0.queuedAt != nil })
+        check("…keeps the CI record of a root it could not read, and drops one of a PR no longer open",
+              ciRecords()["o2/beta#95012"] == ciHeld && ciRecords()["o1/alpha#95013"] == nil)
+        // The next poll reads alpha's PRs but not its base branch.
+        heldFail("base", "alpha", true)
+        store.headlessJSON?["myCIAttempts"] = try? JSONEncoder().encode(["o1/alpha#95013": ciHeld])
+        let unreadBeforeBase = unreadLines().count
+        await store.runAutofixPollOnce()
+        let baseUnread = unreadLines().dropFirst(unreadBeforeBase).filter { $0.action == "root-read-failed" }
+        check("a root whose base read fails is held as one whose PRs cannot be read: its row and records "
+              + "stand, said once: \(baseUnread.map(\.detail))",
+              store.autofixPollError == nil && store.queuedTasks.map(\.id).contains(alphaCIRow)
+                  && ciRecords()["o1/alpha#95013"] == ciHeld
+                  && baseUnread.map(\.detail).count == 1
+                  && baseUnread.first?.detail.hasPrefix("PRs of o1/alpha unreadable, its work waits: ") == true)
+        heldFail("base", "alpha", false)
+        heldAnswer("author", "alpha", nil)
+        heldAnswer("base", "alpha", nil)
+        store.prAutofixEnabled = heldAsk.prAutofix
+        store.queueAutoRun = autoRun
+        store.headlessJSON = nil
+        store.autofixPollError = nil
         store.queuedTasks = []
         emptyBook()
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }

@@ -21,17 +21,18 @@ import Foundation
 //   diplomat-core pipeline-last                      # the last pipeline sync's result
 //   diplomat-core pipeline-rate     < {"item","stamp"} # run (or cancel) one queued rating
 //   diplomat-core pipeline-teams    < {"raw": line}  # the Linear teams setting parsed
-//   diplomat-core linear-login                       # sign in to Linear in the browser
-//   diplomat-core linear-logout                      # forget and revoke that login
+//   diplomat-core linear-login                       # sign in to Linear's MCP server in the browser
+//   diplomat-core linear-login-key  < {"key": key}   # sign in to Linear with a personal API key
+//   diplomat-core linear-logout                      # forget the login, revoking a sign-in
 //   diplomat-core linear-whoami                      # who the saved Linear login is
 //   diplomat-core opencode-session-model             # what an unpinned 2.x spawn names
 //
-// build-prompt: the JSON config's "kind" field ("review" | "conflicts" | "audit" |
+// build-prompt: the JSON config's "kind" field ("review" | "conflicts" | "ci" | "audit" |
 // "issues" | "investigate") selects the builder; remaining fields mirror the Swift
 // *Config structs (defaults applied when a field is absent), "investigate" as
 // `comms-effect` writes it; "issues" takes `linear` ({"identifier", "url", "text"}) and
-// `pipeline`, "review" `fastTrack`. "comms-classifier" (CommsSettings fields) prints the
-// Comms triage instructions.
+// `pipeline`, "review" `fastTrack`, "ci" `checks`. "comms-classifier" (CommsSettings
+// fields) prints the Comms triage instructions.
 //
 // tool-data: runs `ToolData.items` over a fixture of PRs/issues and prints one row
 // list per tool. The Linux front-end does NOT use this at runtime — it has its own
@@ -47,7 +48,7 @@ import Foundation
 // is what keeps the two from disagreeing about what a task cost.
 //
 // Core assets are resolved via $DIPLOMAT_CORE (or the usual relative fallbacks) — the
-// caller should point it at the repo's core/ directory.
+// caller should point it at packages/diplomat-core/assets.
 
 func die(_ msg: String, _ code: Int32) -> Never {
     try? FileHandle.standardError.write(contentsOf: Data(("diplomat-core: " + msg + "\n").utf8))
@@ -87,11 +88,11 @@ let args = CommandLine.arguments
 guard args.count >= 2,
       ["build-prompt", "tool-data", "telemetry", "agent-state", "agent-registry", "network",
        "comms-tick", "comms-auth", "comms-feed", "comms-effect", "pipeline-tick", "pipeline-last",
-       "pipeline-rate", "pipeline-teams", "linear-login", "linear-logout", "linear-whoami",
-       "opencode-session-model"].contains(args[1]) else {
+       "pipeline-rate", "pipeline-teams", "linear-login", "linear-login-key", "linear-logout",
+       "linear-whoami", "opencode-session-model"].contains(args[1]) else {
     die("usage: diplomat-core (build-prompt | tool-data | telemetry | agent-state"
         + " | agent-registry | network | comms-tick | comms-effect | pipeline-tick | pipeline-rate"
-        + " | pipeline-teams)"
+        + " | pipeline-teams | linear-login-key)"
         + "  (JSON on stdin)"
         + "\n       diplomat-core comms-feed [--limit N]"
         + "\n       diplomat-core comms-auth"
@@ -157,6 +158,11 @@ if args[1] == "pipeline-rate" {
 
 if args[1] == "pipeline-teams" {
     PipelineCommand.teams(obj)
+    exit(0)
+}
+
+if args[1] == "linear-login-key" {
+    PipelineCommand.loginKey(obj)
     exit(0)
 }
 
@@ -235,6 +241,10 @@ case "conflicts":
     cfg.localRepos = localRepos
     cfg.home = homeRepo
     prompt = cfg.buildPrompt()
+case "ci":
+    prompt = CIFixConfig(specificPR: str("specificPR"),
+                         checks: (obj["checks"] as? [Any] ?? []).compactMap { $0 as? String },
+                         home: homeRepo).buildPrompt()
 case "audit":
     var cfg = AuditConfig(fixIssues: flag("fixIssues", false), openPRs: flag("openPRs", false))
     cfg.home = homeRepo
@@ -266,8 +276,9 @@ case InvestigateConfig.kind:
 case "comms-classifier":
     prompt = CommsCommand.classifierPrompt(input)
 default:
-    die("unknown kind \"\(kind)\" (expected review | conflicts | audit | issues | investigate"
+    die("unknown kind \"\(kind)\" (expected review | conflicts | ci | audit | issues | investigate"
         + " | comms-classifier)", 1)
 }
 
+if let failure = CoreAssets.firstFailure { die(failure, 1) }
 emit(Data(prompt.utf8))

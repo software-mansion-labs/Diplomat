@@ -10,7 +10,7 @@ issues, and act on what people ask you on Slack. You decide; they do the legwork
 
 | | |
 |---|---|
-| **Time** | A review is written before you open the PR. Conflicts and review threads on your own PRs are fixed and pushed. A new issue from outside the team is reproduced and, if it is real, comes back as a draft PR. A Slack "can you look at #412?" is queued before you have read it. |
+| **Time** | A review is written before you open the PR. Conflicts, failing CI and review threads on your own PRs are fixed and pushed. A new issue from outside the team is reproduced and, if it is real, comes back as a draft PR. A Slack "can you look at #412?" is queued before you have read it. |
 | **Money** | Every task is priced from your real usage, and automatic work holds before your rate limit or credit runs dry. Telemetry shows what each task costs. Work spreads over the machines and devices you already have. |
 | **Power** | One maintainer, a swarm: agents in parallel, each with its own simulator; full-repo audits ranked by severity; every open issue and your own PRs rated, and the ones within each repo's limit (low/low by default) fixed, reviewed and merged with nobody in the loop, if you let it. |
 
@@ -36,13 +36,13 @@ flowchart TB
 
 ### Pipeline - every issue and your PRs, rated and routed
 
-Every open issue of your GitHub repos and Linear teams, and every open PR of yours, is rated for risk
-and complexity, kept on this machine and labelled where you choose. An issue within its repo's limit
-(low/low by default) gets a fix PR; that PR, within it too, is reviewed until clean, rated again at
+Every open issue of your GitHub and GitLab repos and Linear teams, and every open PR of yours, is rated
+for risk and complexity, kept on this machine and labelled where you choose. Outside GitLab, an issue
+within its repo's limit (low/low by default) gets a fix PR; that PR, within it too, is reviewed until clean, rated again at
 that head, and merged with your admin rights. Anything else is left to you, unless you hand it to
 Diplomat whatever its rating. Issues, sub-issues, the PRs fixing them and the PRs stacked on those
 are drawn as one graph.
-Off by default, every step its own switch. [More](docs/pipeline.md)
+Off by default, every repo and every step its own switch. [More](docs/pipeline.md)
 
 <img alt="The Pipeline screen" src="docs/img/pipeline.png" />
 
@@ -116,7 +116,7 @@ Everything here can be changed in Settings (⚙︎).
 
 | Behaviour | Default |
 |---|---|
-| Fix my PRs: conflicts and review threads | **on** |
+| Fix my PRs: conflicts, failing CI and review threads | **on** |
 | Review PRs that request me | **on**, from any author (an allowlist narrows it) |
 | Depth of those reviews | **standard**; my own PRs **max** (a per-author table sets others) |
 | Submit approve / request-changes verdicts | **off**, a neutral `COMMENT` review |
@@ -128,6 +128,7 @@ Everything here can be changed in Settings (⚙︎).
 | Give up on an automatic run after 4 h | **on** |
 | Offer every job to the Diplomacy Network | **off** |
 | Agent runner | **Claude Code** (or OpenCode, Hermes) |
+| Where agents run | **a terminal window each** (or headless, in tmux) |
 | Comms (Slack watcher) | **off** |
 | Pipeline: rating, fix PRs, fast track, merges with admin rights | **off**, each switch |
 

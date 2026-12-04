@@ -1202,7 +1202,7 @@ extension OpenCodeCLI.Resolution { var fields: [String?] { [path, stateHome] } }
 // The resolver: one login shell, an interactive one inside it, and a probe that prints
 // the path and then the shell's state root on a marked line.
 check(OpenCodeCLI.resolverArguments(shell: "/bin/zsh")
-        == ["-l", "-c", "'/bin/zsh' -i -c 'command -v opencode; printf '\\''\\n@@XDG_STATE_HOME=%s\\n'\\'' \"$XDG_STATE_HOME\"'"],
+        == ["-l", "-c", "'/bin/zsh' -i -c 'command -v opencode; printf '\\''\\n@@XDG_STATE_HOME=%s\\n'\\'' \"${XDG_STATE_HOME-}\"'"],
       "the resolver's shape: \(OpenCodeCLI.resolverArguments(shell: "/bin/zsh"))")
 let executables: Set<String> = ["/opt/a/opencode", "/opt/b/opencode"]
 let found = OpenCodeCLI.parseResolution(
@@ -1253,6 +1253,33 @@ do {
                                    environment: ["HOME": fx.path, "PATH": "/usr/bin:/bin"])
     check(bash.fields == ["\(fx.path)/nvm/opencode", "\(fx.path)/state"],
           "an install only ~/.bashrc puts on PATH resolves, with that rc's state root: \(bash)")
+    for (shell, rc, nounset) in [("/bin/bash", ".bashrc", "set -u"), ("/bin/zsh", ".zshrc", "setopt nounset")]
+        where FileManager.default.isExecutableFile(atPath: shell) {
+        executable("strict/\(rc)", "\(nounset)\nexport PATH=\(fx.path)/nvm:$PATH\n")
+        let strict = OpenCodeCLI.resolve(shell: shell,
+                                         environment: ["HOME": "\(fx.path)/strict",
+                                                       "ZDOTDIR": "\(fx.path)/strict",
+                                                       "PATH": "/usr/bin:/bin"])
+        check(strict.fields == ["\(fx.path)/nvm/opencode", ""],
+              "\(shell) resolves under an rc's \(nounset), with an unset state root: \(strict)")
+        executable("trap/\(rc)", "export PATH=\(fx.path)/nvm:$PATH\n"
+                                 + "printf 'Bienvenue \\351t\\351\\n'\ntrap 'exit 3' EXIT\n")
+        let trapped = OpenCodeCLI.resolve(shell: shell,
+                                          environment: ["HOME": "\(fx.path)/trap",
+                                                        "ZDOTDIR": "\(fx.path)/trap",
+                                                        "PATH": "/usr/bin:/bin"])
+        check(trapped.fields == ["\(fx.path)/nvm/opencode", ""],
+              "\(shell) resolves past an rc's Latin-1 banner and its EXIT trap's exit 3: \(trapped)")
+        for status in [0, 3] {
+            executable("dies/\(rc)", "export PATH=\(fx.path)/nvm:$PATH\ncommand -v ls\nexit \(status)\n")
+            let dead = OpenCodeCLI.resolve(shell: shell,
+                                           environment: ["HOME": "\(fx.path)/dies",
+                                                         "ZDOTDIR": "\(fx.path)/dies",
+                                                         "PATH": "/usr/bin:/bin"])
+            check(dead.fields == [nil, nil],
+                  "\(shell) takes no path an rc printed before its exit \(status): \(dead)")
+        }
+    }
     // Homebrew's shape on Apple silicon: `~/.zprofile` alone, which only a login zsh reads.
     if FileManager.default.isExecutableFile(atPath: "/bin/zsh") {
         executable("brew/opencode", stub)
@@ -1305,6 +1332,12 @@ do {
     versioned("1.4.3")
     check(!OpenCodeCLI.isService(binary: versionedPath) && asked() == 2,
           "a binary rewritten in place is asked again")
+    executable("failing/opencode", "#!/bin/sh\necho 'opencode v2.0.18'\nexit 1\n")
+    check(!OpenCodeCLI.isService(binary: fx.appendingPathComponent("failing/opencode").path),
+          "a version query that exits non-zero reads as 1.x, whatever it printed")
+    executable("latin1/opencode", "#!/bin/sh\nprintf 'opencode v2.0.18 \\351\\n'\n")
+    check(OpenCodeCLI.isService(binary: fx.appendingPathComponent("latin1/opencode").path),
+          "a version line with a non-UTF-8 byte is still read")
 }
 print("opencode 2.x service assertions passed")
 
@@ -1804,7 +1837,7 @@ section("the device's spending budget")
 check(AgentDispatchGate.defaultBudgetConfidence == 95
       && AgentDispatchGate.defaultBudgetFloorPct == 20
       && AgentDispatchGate.defaultBudgetReserveUsd == 1.0,
-      "95% sure, and 20% of a window — or a dollar of an account — kept in hand "
+      "95% confidence, and 20% of a window — or a dollar of an account — kept in hand "
       + "until the ledger can price a task")
 check(AgentDispatchGate.budgetZ(95) == 1.6449,
       "95% one-sided — NOT the screen's two-sided 1.96 on the mean")
@@ -2005,23 +2038,22 @@ check(AgentTaskQueue.reorder(["a", "b"], moving: "z", onto: "a") == ["a", "b"]
 // PARITY: diplomat-platform/linux/tests/test_autofix.py asserts the same arrangements —
 // the band is the one rule that outranks the operator's, so the two front-ends must
 // not disagree about where a conflict fix waits.
-check(AgentTaskQueue.band("conflicts:1") == 5 && AgentTaskQueue.band("investigate:9") == 4
+check(AgentTaskQueue.band("investigate:9") == 5 && AgentTaskQueue.band("issues:3") == 4
+      && AgentTaskQueue.band("conflicts:1") == 3
       && AgentTaskQueue.band("review:2") == 1 && AgentTaskQueue.band("rate:7") == 2
-      && AgentTaskQueue.band("issues:3") == 3
       && AgentTaskQueue.band("review-req:4") == 0 && AgentTaskQueue.band("a") == 0,
-      "a conflict fix bands last, behind an investigation, which waits behind a requested "
-      + "issue fix, which waits behind a rating, which waits behind a requested review, all "
-      + "behind the monitors' own finds; everything else — including a verbless key — first")
-check(AgentTaskQueue.order(offered: ["conflicts:1", "investigate:6", "review:2", "review-req:3",
-                                     "review-reply:4", "issues:5"], saved: [])
-      == ["review-req:3", "review-reply:4", "review:2", "issues:5", "investigate:6", "conflicts:1"],
-      "what GitHub is owed runs before the sweeps the operator asked for, which run "
-      + "before an investigation, which runs before the conflict fix another agent may "
-      + "make unnecessary")
+      "an investigation bands last, behind a requested issue fix, which waits behind a "
+      + "conflict fix, which waits behind a rating, which waits behind a requested review, "
+      + "all behind the monitors' own finds; everything else — including a verbless key — first")
+check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1", "review:2",
+                                     "review-req:3", "review-reply:4"], saved: [])
+      == ["review-req:3", "review-reply:4", "review:2", "conflicts:1", "issues:5", "investigate:6"],
+      "what GitHub is owed runs before the reviews the operator asked for, which run before "
+      + "a conflict fix, which runs before an issue fix and an investigation")
 check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1"],
-                           saved: ["conflicts:1", "investigate:6", "issues:5"])
-      == ["issues:5", "investigate:6", "conflicts:1"],
-      "an investigation's band holds against the operator's arrangement either way")
+                           saved: ["investigate:6", "issues:5", "conflicts:1"])
+      == ["conflicts:1", "issues:5", "investigate:6"],
+      "the bands hold against the operator's arrangement")
 check(AgentTaskQueue.reorder(["issues:5", "investigate:6"], moving: "investigate:6",
                              onto: "issues:5") == ["issues:5", "investigate:6"],
       "an investigation cannot be dragged out of its band")
@@ -2049,7 +2081,7 @@ check(AgentTaskQueue.order(offered: ["conflicts:1", "review-req:2"], saved: [])
 check(AgentTaskQueue.order(offered: ["conflicts:1", "review-req:2"],
                            saved: ["conflicts:1", "review-req:2"])
       == ["review-req:2", "conflicts:1"],
-      "the band outranks the arrangement — 'last' is not a default a drag can undo")
+      "the band outranks the arrangement — 'behind' is not a default a drag can undo")
 check(AgentTaskQueue.order(offered: ["conflicts:1", "conflicts:2", "review-req:3", "review-req:4"],
                            saved: ["review-req:4", "conflicts:2"])
       == ["review-req:4", "review-req:3", "conflicts:2", "conflicts:1"],
@@ -2067,37 +2099,37 @@ check(AgentTaskQueue.reorder(["conflicts:1", "conflicts:2"],
       "within the conflict band a drag works like any other")
 
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/r#8",
-                               conflicting: ["o/r#7"], owingReply: ["o/r#8"], closed: []) == false,
+                               conflicting: ["o/r#7"], failingCI: [], owingReply: ["o/r#8"], closed: []) == false,
       "a conflict fix on a PR this fetch no longer calls conflicting is work already done")
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/r#7",
-                               conflicting: ["o/r#7"], owingReply: [], closed: []),
+                               conflicting: ["o/r#7"], failingCI: [], owingReply: [], closed: []),
       "…and one the fetch still calls conflicting is dispatched")
 check(AgentTaskQueue.stillOwed(auditAction: "review-reply", item: "o/r#8",
-                               conflicting: ["o/r#8"], owingReply: [], closed: []) == false,
+                               conflicting: ["o/r#8"], failingCI: [], owingReply: [], closed: []) == false,
       "a reply on a PR whose threads are answered is work already done")
 check(AgentTaskQueue.stillOwed(auditAction: "review-req", item: "o/r#3",
-                               conflicting: [], owingReply: [], closed: []),
+                               conflicting: [], failingCI: [], owingReply: [], closed: []),
       "a review requested of me is not in this fetch to check — unanswerable is not stale")
 // A closed PR is the one answer that reaches every verb, including the two the fetches
 // above cannot speak for: a review of a merged diff is nobody's work.
 check(AgentTaskQueue.stillOwed(auditAction: "review-req", item: "o/r#3",
-                               conflicting: [], owingReply: [], closed: ["o/r#3"]) == false,
+                               conflicting: [], failingCI: [], owingReply: [], closed: ["o/r#3"]) == false,
       "…until its PR closes, which no agent of mine can put back")
 check(AgentTaskQueue.stillOwed(auditAction: "review", item: "o/r#31",
-                               conflicting: [], owingReply: [], closed: ["o/r#31"]) == false,
+                               conflicting: [], failingCI: [], owingReply: [], closed: ["o/r#31"]) == false,
       "a review the operator asked for goes the same way — merged is merged")
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/r#7",
-                               conflicting: ["o/r#7"], owingReply: [], closed: ["o/r#7"]) == false,
+                               conflicting: ["o/r#7"], failingCI: [], owingReply: [], closed: ["o/r#7"]) == false,
       "closed outranks a fetch that still calls the PR conflicting")
 check(AgentTaskQueue.stillOwed(auditAction: "investigate", item: "1508284197000015",
-                               conflicting: [], owingReply: [], closed: ["1508284197000015"]),
+                               conflicting: [], failingCI: [], owingReply: [], closed: ["1508284197000015"]),
       "an investigation is about no PR, so no PR closing retires it, even one of its number")
 
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/a#7",
-                               conflicting: ["o/a#7"], owingReply: [], closed: ["o/b#7"]),
+                               conflicting: ["o/a#7"], failingCI: [], owingReply: [], closed: ["o/b#7"]),
       "#7 closing in another repo retires nothing here")
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/a#7",
-                               conflicting: ["o/b#7"], owingReply: [], closed: []) == false,
+                               conflicting: ["o/b#7"], failingCI: [], owingReply: [], closed: []) == false,
       "…and #7 conflicting in another repo owes nothing here")
 
 section("agent state: what every dispatched run resolves to")
@@ -2627,6 +2659,9 @@ check(AutofixWork.ledgerKey(kind: "review-reply", prURL: "https://github.com/a/b
 check(AutofixWork.ledgerKey(kind: "conflicts", prURL: "https://github.com/a/b/pull/9",
                             headSha: "F00")
       == "conflicts:github.com/a/b#9@F00")
+check(AutofixWork.ledgerKey(kind: AutofixWork.kindCI, prURL: "https://github.com/a/b/pull/9",
+                            headSha: "F00")
+      == "ci:github.com/a/b#9@F00")
 check(AutofixWork.ledgerKey(kind: "review", prURL: "https://GitHub.com/Acme/App/pull/5",
                             headSha: "AbC")
       == "review:github.com/Acme/App#5@AbC",
@@ -2644,6 +2679,195 @@ check(AutofixWork.ledgerKey(kind: "review", prURL: "not a url", headSha: "x") ==
 check(AutofixWork.ledgerKey(kind: "review", prURL: "", headSha: "x") == "")
 
 print("autofix work identity assertions passed")
+
+section("CI regressions: what a failing check owes")
+// PARITY: diplomat-platform/linux/tests/test_autofix.py asserts the same verdicts of the
+// Python twin (`autofix.ci_*`).
+do {
+    func run(_ name: String, _ conclusion: String?, status: String = "COMPLETED",
+             workflow: String? = "CI", at: String = "2026-01-01T00:00:00Z") -> CICheck {
+        CICheck(name: name, workflow: workflow, status: status, conclusion: conclusion, startedAt: at)
+    }
+    check(run("build", "FAILURE").key == "CI / build" && run("build", "FAILURE", workflow: nil).key == "build"
+            && run("build", "FAILURE", workflow: "").key == "build",
+          "an Actions job is keyed by its workflow too; another app's check by its name")
+    check(["FAILURE", "TIMED_OUT", "STARTUP_FAILURE"].allSatisfy { run("x", $0).outcome == .failed }
+            && ["SUCCESS", "NEUTRAL"].allSatisfy { run("x", $0).outcome == .passed }
+            && run("x", "CANCELLED").outcome == .cancelled
+            && ["SKIPPED", "STALE", "ACTION_REQUIRED", nil].allSatisfy { run("x", $0).outcome == .undecided },
+          "a check run fails on a failure or timeout, passes on success or neutral, is cancelled, "
+          + "and says nothing otherwise")
+    check(run("x", "FAILURE", status: "IN_PROGRESS").outcome == .undecided,
+          "a run still going has no verdict, whatever its conclusion field holds")
+    check(CICheck(context: "ci/jenkins", state: "ERROR", createdAt: nil).outcome == .failed
+            && CICheck(context: "ci/jenkins", state: "FAILURE", createdAt: nil).outcome == .failed
+            && CICheck(context: "ci/jenkins", state: "SUCCESS", createdAt: nil).outcome == .passed
+            && CICheck(context: "ci/jenkins", state: "PENDING", createdAt: nil).outcome == .undecided
+            && CICheck(context: "ci/jenkins", state: "EXPECTED", createdAt: nil).outcome == .undecided,
+          "a commit status fails on failure or error")
+    check(CIRead.latest([run("t", "FAILURE", at: "2026-01-01T00:00:00Z"),
+                         run("t", "SUCCESS", at: "2026-01-01T01:00:00Z")]) == ["CI / t": .passed]
+            && CIRead.latest([run("t", "SUCCESS", at: "2026-01-01T01:00:00Z"),
+                              run("t", "FAILURE", at: "2026-01-01T00:00:00Z")]) == ["CI / t": .passed],
+          "a re-run's result replaces the run before it, in whichever order they are listed")
+    check(CIRead.latest([run("t", "FAILURE", at: "2026-01-01T00:00:00Z"), run("t", nil, status: "QUEUED", at: "")])
+            == ["CI / t": .undecided]
+            && CIRead.latest([run("t", nil, status: "QUEUED", at: ""), run("t", "FAILURE", at: "2026-01-01T00:00:00Z")])
+            == ["CI / t": .undecided],
+          "a run with no start time replaces the failure before it")
+
+    let head = [run("build", "FAILURE"), run("lint", "FAILURE"), run("test", "SUCCESS"),
+                run("e2e", "FAILURE"), run("docs", "FAILURE"), run("pr-only", "FAILURE"),
+                CICheck(context: "ci/ext", state: "ERROR", createdAt: nil)]
+    let base: [[CICheck]] = [
+        [],                                                         // newest: no CI yet
+        [run("build", "SUCCESS"), run("lint", "FAILURE"), run("e2e", nil, status: "IN_PROGRESS"),
+         run("docs", "SUCCESS")],
+        [run("e2e", "FAILURE"), run("docs", "FAILURE"), CICheck(context: "ci/ext", state: "FAILURE", createdAt: nil)],
+    ]
+    check(CIRead.failing(head) == ["CI / build", "CI / docs", "CI / e2e", "CI / lint", "CI / pr-only", "ci/ext"],
+          "the head's failing checks, sorted, got \(CIRead.failing(head))")
+    check(CIRead.regressions(failing: CIRead.failing(head), base: base)
+            == ["CI / build", "CI / docs", "CI / pr-only"],
+          "a check the base passed, passed most recently, or never decided owes a fix; one it fails "
+          + "at its newest verdict does not, got \(CIRead.regressions(failing: CIRead.failing(head), base: base))")
+    check(CIRead.regressions(failing: CIRead.failing([run("build", "FAILURE", workflow: "Release")]),
+                             base: [[run("build", "FAILURE", workflow: "CI")]]) == ["Release / build"],
+          "the base failing another workflow's job of that name is not this one failing")
+    check(CIRead.failing([run("build", "SUCCESS"), run("lint", nil, status: "QUEUED")]).isEmpty,
+          "a head with nothing failed owes nothing")
+    check(CIRead.failing([run("macos", "CANCELLED"), run("lint", "SUCCESS")]) == ["CI / macos"],
+          "a job cancelled at the head leaves the PR red, so it is failing there")
+    check(CIRead.regressions(failing: ["CI / macos", "CI / lint"],
+                             base: [[run("macos", "CANCELLED"), run("lint", "CANCELLED")],
+                                    [run("macos", "SUCCESS"), run("lint", "FAILURE")]]) == ["CI / macos"],
+          "a run the base cancelled says nothing of it: the newest it passed or failed decides")
+
+    let tipJSON = #"""
+    {"nodes": [{"commit": {"oid": "a1", "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}},
+               {"commit": {"oid": "b2", "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
+        {"name": "build", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-01-01T00:00:00Z",
+         "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}},
+        {"name": "lint", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-01-01T00:00:00Z",
+         "checkSuite": null},
+        {"context": "ci/ext", "state": "FAILURE", "createdAt": "2026-01-01T00:00:00Z"},
+        null, {}]}}}}]}
+    """#
+    let tip = try JSONDecoder().decode(CIRead.Tip.self, from: Data(tipJSON.utf8))
+    check(tip.rollup(at: "b2")?.state == "FAILURE"
+            && tip.rollup(at: "b2")?.checks.map(\.key) == ["CI / build", "lint", "ci/ext"],
+          "monitor-prs' tip reads its last commit's checks, nulls and empty nodes skipped, got "
+          + "\(String(describing: tip.rollup(at: "b2")?.checks))")
+    check(tip.rollup(at: "c3") == nil && tip.rollup(at: "a1") == nil && tip.rollup(at: "") == nil,
+          "checks read for any commit but the head are none of the head's: a lagging index can serve the last push's")
+    let baseJSON = #"""
+    {"data": {"repository": {"ref": {"target": {"history": {"nodes": [
+        {"statusCheckRollup": null},
+        {"statusCheckRollup": {"contexts": {"nodes": [{"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}}}
+    """#
+    let baseCommits = try CIRead.baseCommits(Data(baseJSON.utf8))
+    check(baseCommits.count == 2 && baseCommits[0].isEmpty
+            && CIRead.regressions(failing: CIRead.failing(tip.rollup(at: "b2")?.checks ?? []), base: baseCommits)
+            == ["CI / build", "lint"],
+          "base-checks' answer decodes newest first, a commit with no checks empty, got \(baseCommits)")
+    check(try CIRead.baseCommits(Data(#"{"data": {"repository": {"ref": null}}}"#.utf8)).isEmpty,
+          "a base branch that is gone has no results to judge by")
+    check(CIRead.baseRef("release/1.0") == "refs/heads/release/1.0", "a base is read as a branch, never a tag")
+
+    let unjudged = PRSnapshot(number: 4, title: "t", url: "https://github.com/o/r/pull/4", isDraft: false,
+                              mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                              headSha: "h", baseRef: "main", ciState: "FAILURE",
+                              ciFailing: ["CI / build", "ci/ext"])
+    let judged = unjudged.judgingCI(base: baseCommits)
+    check(unjudged.ciRegressions.isEmpty && judged.ciRegressions == ["CI / build"]
+            && judged.ciFailing == unjudged.ciFailing && judged.headSha == "h" && judged.baseRef == "main",
+          "a snapshot is owed a fix only once judged against its base, the rest of it kept")
+    let passing = PRSnapshot(number: 5, title: "t", url: "https://github.com/o/r/pull/5", isDraft: false,
+                             mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                             baseRef: "dev", ciState: "SUCCESS")
+    let other = PRSnapshot(number: 6, title: "t", url: "https://github.com/o/r/pull/6", isDraft: false,
+                           mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                           baseRef: "release", ciFailing: ["x"])
+    check(CIRead.basesNeeded([unjudged, passing, other, unjudged]) == ["main", "release"],
+          "only a base some failing PR targets is read, once")
+
+    let snap = { (n: Int, failing: [String]) in
+        PRSnapshot(number: n, title: "t", url: "https://github.com/o/r/pull/\(n)", isDraft: false,
+                   mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                   ciState: failing.isEmpty ? "SUCCESS" : "FAILURE", ciRegressions: failing)
+    }
+    check(AgentTaskQueue.failingCI([snap(1, ["CI / build"]), snap(2, [])]) == ["o/r#1"],
+          "only a PR whose head fails a check its base does not owes a CI fix")
+    check(AgentTaskQueue.stillOwed(auditAction: "ci", item: "o/r#1", conflicting: ["o/r#1"],
+                                   failingCI: [], owingReply: ["o/r#1"], closed: []) == false
+            && AgentTaskQueue.stillOwed(auditAction: "ci", item: "o/r#1", conflicting: [],
+                                        failingCI: ["o/r#1"], owingReply: [], closed: [])
+            && AgentTaskQueue.stillOwed(auditAction: "ci", item: "o/r#1", conflicting: [],
+                                        failingCI: ["o/r#1"], owingReply: [], closed: ["o/r#1"]) == false,
+          "a queued CI fix stands while its head still fails, and goes once it does not or the PR closes")
+    check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/r#1", conflicting: [],
+                                   failingCI: ["o/r#1"], owingReply: [], closed: []) == false,
+          "…and failing CI owes no conflict fix")
+    check(AgentTaskQueue.band("ci:1") == AgentTaskQueue.band("conflicts:2")
+            && AgentTaskQueue.order(offered: ["issues:5", "ci:1", "review-req:3", "conflicts:2"], saved: [])
+            == ["review-req:3", "ci:1", "conflicts:2", "issues:5"]
+            && AgentTaskQueue.reorder(["ci:1", "conflicts:2"], moving: "ci:1", onto: "conflicts:2")
+            == ["conflicts:2", "ci:1"],
+          "a CI fix waits in the conflict fixes' band, arranged among them as found or dragged")
+
+    let prompt = CIFixConfig(specificPR: "12", checks: ["CI / build", "ci/ext"],
+                             home: PRRef.LocalRepo(owner: "acme", repo: "app", path: "/w/app")).buildPrompt()
+    check(prompt.hasPrefix("Take PR #12 in acme/app. ")
+            && prompt.contains("its base branch does not fail them: `CI / build`, `ci/ext`. "),
+          "the prompt names its PR as every single-PR prompt does, and the checks it was read failing")
+    check(CIFixConfig(specificPR: "1", checks: ["a`b\nc", String(repeating: "x", count: 200)]).checkList
+            == "`abc`, `\(String(repeating: "x", count: 120))`",
+          "a check's name cannot close its backticks, break a line or run on")
+    check(CIFixConfig(specificPR: "1", checks: (1...12).map { "c\($0)" }).checkList
+            .hasSuffix("`c10` and 2 more"),
+          "the prompt names ten checks and counts the rest")
+    check(!prompt.contains("CLAUDE.md"), "the CI prompt leaves the agent's own instructions to it")
+
+    check(AuditCategory.of(action: "ci") == .ci, "a CI fix's activity line is its own type")
+    check(NetworkOffer.kind(verb: "ci", ownPR: true) == NetworkOffer.kindConflicts
+            && NetworkOffer.item(kind: NetworkOffer.kindConflicts, number: 9, prompt: "") == "pr-9",
+          "a CI fix is offered to the network with a conflict fix's rules: its PR, pushed to")
+
+    let owed = Telemetry.fold(lines: [#"{"at": 0, "ev": "queued", "key": "ci:github.com/o/r#1@a", "duty": "ci", "pr": 1}"#])
+    let point = Telemetry.pendingSeries(owed.tasks, now: 100, days: 1, steps: 2).last
+    check(point?.conflicts == 1 && point?.reviews == 0,
+          "an owed CI fix is charted with the conflict fixes, not the reviews")
+}
+do {
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    let at = { (mins: Double) in t0.addingTimeInterval(mins * 60) }
+    func rec(_ head: String, attempts: Int, concluded: Bool = false) -> ReviewAttempt {
+        ReviewAttempt(requestedAt: head, lastDispatchedAt: t0, attempts: attempts, concludedAt: concluded ? t0 : nil)
+    }
+    check(CIReconcile.decide(prior: nil, head: "a", inFlight: false, now: t0) == .dispatch(attemptNumber: 1)
+            && CIReconcile.decide(prior: nil, head: "a", inFlight: true, now: t0) == .skipInFlight
+            && CIReconcile.decide(prior: rec("a", attempts: 1), head: "b", inFlight: true, now: at(600)) == .skipInFlight,
+          "a first failure is asked at once, and nothing is asked while an agent is on the PR")
+    check(CIReconcile.decide(prior: rec("a", attempts: 1), head: "a", inFlight: false, now: at(4))
+            == .skipCoolingDown(60) && CIReconcile.decide(prior: rec("a", attempts: 1), head: "a",
+                                                            inFlight: false, now: at(5)) == .dispatch(attemptNumber: 2)
+            && CIReconcile.decide(prior: rec("a", attempts: 1, concluded: true), head: "a", inFlight: false,
+                                  now: at(600)) == .skipConcluded,
+          "a run that died is retried at its head on the ladder; one that reported over concludes the head")
+    check(CIReconcile.decide(prior: rec("a", attempts: 1, concluded: true), head: "b", inFlight: false, now: at(59))
+            == .skipCoolingDown(60)
+            && CIReconcile.decide(prior: rec("a", attempts: 1, concluded: true), head: "b", inFlight: false,
+                                  now: at(60)) == .dispatch(attemptNumber: 2),
+          "a new failing head waits an hour after the last dispatch, and counts on from it")
+    check(CIReconcile.decide(prior: rec("e", attempts: 6), head: "f", inFlight: false, now: at(159))
+            == .skipCoolingDown(60)
+            && CIReconcile.decide(prior: rec("e", attempts: 6), head: "f", inFlight: false, now: at(160))
+            == .dispatch(attemptNumber: 7)
+            && CIReconcile.decide(prior: rec("g", attempts: 9), head: "h", inFlight: false, now: at(179))
+            == .skipCoolingDown(60),
+          "fixes that keep failing push the next head out to the ladder's delay, up to its 3h ceiling")
+}
+print("CI regression assertions passed")
 
 // ---- telemetry ----
 section("telemetry")
@@ -2856,29 +3080,76 @@ check(afterSummary.perTask.count == 2 && afterSummary.perTask.mean == 4,
       + "one started at it")
 check(afterSummary.perTaskWeek.count == 3, "the week dropped a task it still measures")
 
-// How long a reading stays an answer to "what is left right now". Either side of
-// the bound, on a ledger whose newest sample is a probe that could not answer —
-// the shape every failure here takes, since the probe keeps sampling once blind.
-let fresh = Telemetry.quotaFreshSecs
-check(fresh > 0, "the freshness bound must come off the shared model, not nowhere")
-func headline(lastGoodAgo: Double) -> Double? {
-    let led = Telemetry.fold(lines: [
-        #"{"at": \#(tNow - lastGoodAgo), "ev": "sample", "sessionLeft": 0.42, "weekLeft": 0.8, "repoTokens": 0, "otherTokens": 0}"#,
-        #"{"at": \#(tNow), "ev": "sample", "sessionLeft": null, "weekLeft": null, "repoTokens": 0, "otherTokens": 0}"#,
-    ])
-    let sum = Telemetry.summarize(led, now: tNow, days: 7, steps: 8, binCount: 4,
-                                  z: 1.96, bucketHours: 4)
-    return sum.weekLeftPct
+// How many missed samples a reading stays an answer to "what is left right now".
+// Either side of the bound, on a ledger whose newest sample is a probe that could not
+// answer — the shape every failure here takes, since the probe keeps sampling once
+// blind. The steps are a ledger's real ones: a few seconds past the interval, ~150 s
+// more when a refused probe insists, and a third of an interval paced off a 5-minute
+// timer.
+let freshSamples = Telemetry.quotaFreshSamples
+check(freshSamples == tModel?.quotaFreshSamples,
+      "the freshness bound must come off the shared model, not nowhere")
+let fresh = Int(freshSamples)
+typealias FreshSample = (age: Double, left: Double?)
+/// Samples taken `age` seconds before `tNow`, nil a probe that could not answer. The
+/// probe reports the week alone, so the 5-hour window is never set.
+func freshLedger(_ samples: [FreshSample]) -> Telemetry.Ledger {
+    Telemetry.fold(lines: samples.map {
+        let left = $0.left.map { "\($0)" } ?? "null"
+        return #"{"at": \#(tNow - $0.age), "ev": "sample", "sessionLeft": null, "weekLeft": \#(left), "repoTokens": 0, "otherTokens": 0}"#
+    })
 }
-// A gap shorter than the chart draws through: the reading is minutes old and still
-// answers, so blanking it would lose a figure measured perfectly well.
-check(headline(lastGoodAgo: fresh - 60) == 80,
-      "a probe that missed a few rounds blanked the figure it did measure")
-// Past it, no answer. This is the failure that hid a dead credential for six days:
-// the probe went blind, every later sample carried nulls, and the card went on
-// printing the last live reading as the current one on every lookback offered.
-check(headline(lastGoodAgo: fresh + 60) == nil,
-      "a reading the chart will not bridge was still printed as the current one")
+/// `values` `step` apart, the last taken at `tNow`.
+func spaced(_ values: [Double?], every step: Double) -> [FreshSample] {
+    values.enumerated().map { (Double(values.count - 1 - $0.offset) * step, $0.element) }
+}
+func headline(_ samples: [FreshSample]) -> Double? {
+    Telemetry.summarize(freshLedger(samples), now: tNow, days: 7, steps: 8, binCount: 4,
+                        z: 1.96, bucketHours: 4).weekLeftPct
+}
+func runs(_ samples: [FreshSample]) -> [Int] {
+    let quota = Telemetry.quotaSeries(freshLedger(samples).samples, now: tNow, days: 7)
+    return Telemetry.quotaRuns(quota, { $0.weekPct }).map(\.count)
+}
+let nulls = { (count: Int) -> [Double?] in Array(repeating: nil, count: count) }
+for step in [905.0, 1052.0, 1200.0] {
+    // As many missed samples as the chart draws through: the reading still answers,
+    // so blanking it would lose a figure measured perfectly well.
+    check(headline(spaced([0.8] + nulls(fresh), every: step)) == 80,
+          "a probe that missed a few rounds blanked the figure it did measure")
+    // One more, no answer. This is the failure that hid a dead credential for six
+    // days: the probe went blind, every later sample carried nulls, and the card went
+    // on printing the last live reading as the current one on every lookback offered.
+    check(headline(spaced([0.8] + nulls(fresh + 1), every: step)) == nil,
+          "a reading the chart will not bridge was still printed as the current one")
+    check(runs(spaced([0.8] + nulls(fresh) + [0.6], every: step)) == [2],
+          "the line broke short of the missed samples quotaFreshSamples names")
+    check(runs(spaced([0.8] + nulls(fresh + 1) + [0.6], every: step)) == [1, 1],
+          "the line was drawn through more missed samples than it names")
+}
+// An applet that was not running wrote nothing: a silence counts a missed sample for
+// each whole interval past the next sample's own, after a reading or after a sample
+// that could not answer, and up to now.
+let interval = tModel?.sampleIntervalSecs ?? 900
+let bound = Double(fresh)
+check(runs([((bound + 1.9) * interval, 0.8), (0, 0.6)]) == [2]
+      && runs([((bound + 1.9) * interval, 0.8), ((bound + 0.9) * interval, nil), (0, 0.6)])
+      == [2], "a silence holding as many untaken samples as the bound broke the line")
+check(runs([((bound + 2.1) * interval, 0.8), (0, 0.6)]) == [1, 1]
+      && runs([((bound + 2.1) * interval, 0.8), ((bound + 1.1) * interval, nil), (0, 0.6)])
+      == [1, 1], "a silence holding more untaken samples than the bound was drawn through")
+check(headline([((bound + 1.9) * interval, 0.8)]) == 80
+      && headline([((bound + 0.9) * interval, 0.8), (0.05 * interval, nil)]) == 80,
+      "a silence the chart draws through blanked the headline")
+check(headline([((bound + 2.1) * interval, 0.8)]) == nil
+      && headline([((bound + 1.1) * interval, 0.8), (0.05 * interval, nil)]) == nil,
+      "a silence the chart breaks at was still captioned with a figure")
+// Joining across hours nobody measured would draw a slope; after the break the line
+// carries on as one run, and a reading alone between two silences is still drawn.
+check(runs(spaced([0.8, 0.8] + nulls(8) + [0.6, 0.6, 0.6], every: interval)) == [2, 3],
+      "a long silence was drawn through, or the line fell to specks after it")
+check(runs(spaced(nulls(8) + [0.4] + nulls(8), every: interval)) == [1],
+      "a reading alone between two silences was dropped, or a silence drawn as a run")
 print("telemetry assertions passed")
 
 // ---- known-mine single-PR review prompt (auto-fix monitor) ----
@@ -3451,6 +3722,12 @@ do {
     check(stamped["o/r#11"]?.concludedAt == t0 && stamped["o/r#13"]?.concludedAt == nil
             && stamped["o/r#15"] == nil && stamped["o/other#11"]?.concludedAt == nil,
           "a conclusion stamps the record it answers, in its own repo only, and invents none")
+    let ciRuns = [run("idle", kind: AutofixWork.kindCI, pr: 21),
+                  run("ended", kind: AutofixWork.kindCI, pr: 22)]
+    check(ReviewReconcile.concluded(ciRuns, verdicts: verdicts, kind: AutofixWork.kindCI) == ["o/r#21"]
+            && ReviewReconcile.concluded(ciRuns, verdicts: verdicts).isEmpty
+            && ReviewReconcile.concluded(runs, verdicts: verdicts, kind: AutofixWork.kindCI).isEmpty,
+          "a CI-fix run its runner reported over concludes its own kind's record, and no review request's")
     let otherRepo = [run("idle", kind: AutofixWork.kindReviewReq, pr: 11, repo: "other")]
     check(ReviewReconcile.concluded(otherRepo, verdicts: verdicts) == ["o/other#11"],
           "a run concludes the request of its own repo's #11")
@@ -3714,6 +3991,7 @@ try commsSmoke()
 print("comms assertions passed")
 
 try pipelineSmoke()
+try pipelineGitLabSmoke()
 print("pipeline assertions passed")
 
 try linearLoginSmoke()
@@ -3763,6 +4041,7 @@ let goldenModes: [(String, String)] = [
                                       me: goldenMe).buildPrompt()),
     ("conflicts-single", ConflictConfig(target: .specific, me: goldenMe,
                                         specificPR: "337").buildPrompt()),
+    ("ci-single", CIFixConfig(specificPR: "337", checks: ["CI / build", "ci/jenkins"]).buildPrompt()),
     ("audit", AuditConfig().buildPrompt()),
     ("audit-issues", AuditConfig(fixIssues: true).buildPrompt()),
     ("audit-prs", AuditConfig(openPRs: true).buildPrompt()),

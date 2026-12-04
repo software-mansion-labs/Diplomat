@@ -109,7 +109,7 @@ enum WindowTest {
         let ids = (0..<45).map { "https://github.com/o/r/issues/\($0)" }
         let items: [PipelineItem] = ids.map { id in
             PipelineItem(id: id, source: .github, kind: .issue, label: "#1", title: "Issue", repo: "o/r",
-                         state: "open", writable: true, stage: .unrated, lane: .unrated)
+                         state: "open", writable: true, stage: .unrated, lane: .unrated, mine: true)
         }
         let nodes: [PipelineGraph.Node] = ids.indices.map { i in
             PipelineGraph.Node(id: ids[i], column: i < 5 ? i : 0, row: i < 5 ? 0 : i - 4)
@@ -119,6 +119,8 @@ enum WindowTest {
         }
         wide.pipelineResult = PipelineTickResult(at: Date(), items: items,
                                                  graph: PipelineGraph(nodes: nodes, edges: edges))
+        // The operator's defaults may switch the picked root off, which hides the graph.
+        wide.pipelineRoots = nil
         let pipeline = MainWindow(store: wide, screen: .pipeline).window
         pipeline.setContentSize(NSSize(width: MainRoot.width - 300, height: 500))
         pipeline.contentView?.layoutSubtreeIfNeeded()
@@ -155,18 +157,30 @@ enum WindowTest {
         check("…and Settings stays up as the window narrows past the panel",
               toolTips(in: filled.contentView).contains(settingsTip))
         filled.close()
-        let short = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: 200),
+        func selected(height: CGFloat) -> NSWindow {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: height),
                              styleMask: [.titled], backing: .buffered, defer: true)
-        short.isReleasedWhenClosed = false
-        short.contentView = NSHostingView(rootView: PipelineView(isPresented: .constant(true), seedSelected: ids[0])
-            .environmentObject(wide).frame(width: MainRoot.width, height: 200))
-        settle(short)
+            w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: PipelineView(isPresented: .constant(true), seedSelected: ids[0])
+                .environmentObject(wide).frame(width: MainRoot.width, height: height))
+            settle(w)
+            return w
+        }
+        let short = selected(height: 200)
         let beside = scrollViews(in: short.contentView)
         check("a selected card's detail taller than the screen scrolls beside the graph",
               beside.count == 2 && beside.allSatisfy {
                   short.contentView?.bounds.contains($0.convert($0.bounds, to: nil)) == true
               },
               "\(beside.map { $0.convert($0.bounds, to: nil) })")
+        // The detail's id line, and Start fix's tooltip, which on an unrated issue holds whatever the switches.
+        let fixTip = "Only for a candidate issue Diplomat may write to"
+        let depths = { (w: NSWindow) in [scrollDepth(of: ids[0], in: w.contentView), scrollDepth(of: fixTip, in: w.contentView)] }
+        check("…its actions with it, too short a window leaving the detail no room under them",
+              depths(short) == [1, 1], "\(depths(short))")
+        let roomy = selected(height: 400)
+        check("…and in a taller one, the detail alone, under actions that stay put",
+              depths(roomy) == [1, 0], "\(depths(roomy))")
 
         print("Pipeline: arrow keys step the selection across the graph, kept in view")
         let keyed = MainWindow(store: wide, screen: .pipeline).window
@@ -422,9 +436,17 @@ enum WindowTest {
         w.contentView?.layoutSubtreeIfNeeded()
     }
 
-    private static func toolTips(in view: NSView?) -> Set<String> {
+    /// How many scroll views hold the view whose tooltip is `tip`; nil when none has it.
+    private static func scrollDepth(of tip: String, in view: NSView?, depth: Int = 0) -> Int? {
+        guard let view else { return nil }
+        let here = depth + (view is NSScrollView ? 1 : 0)
+        if view.toolTip == tip { return here }
+        return view.subviews.lazy.compactMap { scrollDepth(of: tip, in: $0, depth: here) }.first
+    }
+
+    static func toolTips(in view: NSView?) -> [String] {
         guard let view else { return [] }
-        return view.subviews.reduce(Set(view.toolTip.map { [$0] } ?? [])) { $0.union(toolTips(in: $1)) }
+        return (view.toolTip.map { [$0] } ?? []) + view.subviews.flatMap { toolTips(in: $0) }
     }
 }
 

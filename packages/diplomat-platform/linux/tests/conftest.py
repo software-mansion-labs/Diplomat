@@ -53,8 +53,8 @@ def isolated_qsettings(tmp_path):
 def no_host_agent_spawn(monkeypatch):
     """Fail loudly instead of launching a real agent on the machine running the tests.
 
-    ``review.spawn`` is the path that detaches a terminal window running ``claude``
-    in :func:`review.repo_path` - the operator's own checkout, with their
+    ``review.spawn`` is the path that detaches a terminal window or tmux session
+    running ``claude`` in :func:`review.repo_path` - the operator's own checkout, with their
     credentials. A test that reaches a dispatch path without stubbing it therefore
     turns a *stub* prompt into a live agent in a real repo, and the suite still
     passes green because the spawn is fire-and-forget. Tests that exercise dispatch
@@ -392,10 +392,11 @@ def isolated_comms_dir(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def isolated_pipeline_dir(tmp_path, monkeypatch):
-    """Keeps the operator's last sync, which ``pipeline-last`` would hand a test, and their
-    Linear out of every test."""
+    """Keeps the operator's last sync, which ``pipeline-last`` would hand a test, their
+    Linear and their ``glab`` out of every test: ``DIPLOMAT_GLAB`` names no file."""
     monkeypatch.setenv("DIPLOMAT_PIPELINE_DIR", str(tmp_path / "pipeline"))
     monkeypatch.delenv("DIPLOMAT_LINEAR_TOKEN", raising=False)
+    monkeypatch.setenv("DIPLOMAT_GLAB", str(tmp_path / "no-glab"))
     yield
 
 

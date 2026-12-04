@@ -318,7 +318,7 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .tooltip(live
-                     ? "A monitor is watching your open PRs and auto-fixing conflicts & new reviews. Click to manage in Settings."
+                     ? "A monitor is watching your open PRs and auto-fixing conflicts, failing CI & new reviews. Click to manage in Settings."
                      : "Auto-fix is enabled but no monitor is currently running. Click to manage in Settings.")
         }
     }
@@ -443,6 +443,7 @@ struct ContentView: View {
         case .review:     return .pink
         case .reply:      return .purple
         case .conflicts:  return .cyan
+        case .ci:         return .brown
         case .audit:      return .indigo
         case .issues:     return .mint
         case .apiRestart: return .orange
@@ -862,6 +863,7 @@ enum DiplomatUI {
     static func agentTaskIcon(_ kind: String) -> String {
         switch kind {
         case "conflicts": return "arrow.triangle.merge"
+        case "ci":        return "hammer.fill"
         case "audit":     return "ladybug.fill"
         case "issues":    return "wrench.and.screwdriver.fill"
         default:          return "checklist"
@@ -871,6 +873,7 @@ enum DiplomatUI {
     static func agentTaskTint(_ kind: String) -> Color {
         switch kind {
         case "conflicts": return .cyan
+        case "ci":        return .brown
         case "audit":     return .indigo
         case "issues":    return .mint
         default:          return .pink
@@ -891,6 +894,7 @@ private struct AgentRunRow: View {
     // Resolved out of the ViewBuilder, where a ternary over concatenations is what
     // tips this file past the type-checker's time limit on a CI runner.
     private static let localHelp = "Bring this session's window to the front."
+    private static let headlessHelp = "Open a window on this headless session, or raise it."
     /// A local agent the applet can see no terminal for: it has neither a handle of its
     /// own nor a tty to walk out from, which is what a run reads as in the seconds
     /// before its shell has started.
@@ -912,7 +916,8 @@ private struct AgentRunRow: View {
             } else {
                 Button(action: onTap) { content.contentShape(Rectangle()) }
                     .buttonStyle(.plain)
-                    .tooltip(AgentRunRow.localHelp)
+                    .tooltip(row.window?.terminal == AgentWindows.detached
+                             ? AgentRunRow.headlessHelp : AgentRunRow.localHelp)
             }
 
             // Only a run this applet booked can be forgotten. One nobody dispatched is
@@ -1126,8 +1131,8 @@ private struct QueuedTaskRow: View {
         even from here, until it does.
         """
     private static let cancelHelp = """
-        Drop this task from the queue without running it. You asked for it by \
-        sweeping, so nothing else will bring it back.
+        Drop this task from the queue without running it. Nothing queues it again \
+        unless it is asked for.
         """
     private var runHelp: String {
         banHeld ? QueuedTaskRow.banHeldHelp
@@ -1543,6 +1548,7 @@ struct AuditRow: View {
         case "review", "review-req": return "checklist"
         case "review-reply":         return "arrowshape.turn.up.left.fill"
         case "conflicts":            return "arrow.triangle.merge"
+        case "ci":                   return "hammer.fill"
         case "audit":                return "ladybug.fill"
         case "nudge":                return "bolt.fill"
         case "quota-stall":          return "hourglass"

@@ -140,7 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in if Render.run(what, store: Store()) { exit(0) } }
         }
         // End-to-end self-test of the agent-session tracking path (capture, status,
-        // liveness, focus, completion). Drives a real throwaway terminal window.
+        // liveness, focus, completion). Drives a real throwaway terminal window, and a
+        // headless session a click opens one on.
         // Exit code reflects the outcome so scripts/hooks can gate on it.
         if env["DIPLOMAT_TRACK_TEST"] == "1" {
             Task { let ok = await TrackTest.run(); exit(ok ? 0 : 1) }
@@ -554,7 +555,8 @@ enum Dump {
     /// Modes prefixed "conflict…" route to the Resolve-conflicts prompt instead.
     /// The shared tail of the three prompt dumps: the assembled prompt, the shell
     /// command that would run it, and the AppleScript that would open a terminal on
-    /// it. The prompt file is a throwaway — it exists only so `shellCommand` and
+    /// it, or the tmux command a headless spawn starts instead. The prompt file is a
+    /// throwaway — it exists only so `shellCommand` and
     /// `appleScript` see the real thing, and is removed before returning.
     ///
     /// `withBackgroundScript` is the Review dump's extra: it is the one action the
@@ -583,6 +585,12 @@ enum Dump {
                                    tokenItem: AppConfig.agentTokenKeychainItem))
         print("\n----- SHELL COMMAND -----")
         print(cmd)
+        if AgentSpawner.detaches(AppConfig.agentHeadless) {
+            print("\n----- TMUX (headless; its launcher file holds the shell command) -----")
+            print(AgentSpawner.tmuxCommand(session: AgentSpawner.tmuxSession(),
+                                           launcher: "<launcher>", detached: true))
+            return
+        }
         let term = AgentSpawner.resolved(.ghostty)
         guard withBackgroundScript else {
             print("\n----- APPLESCRIPT (\(term.title)) -----")
@@ -848,8 +856,8 @@ enum Dump {
 
     /// Auto-fix monitor self-test: fetch my open PRs in the target repo (real gh),
     /// print the snapshot table, confirm a first-run diff seeds without dispatching,
-    /// prove a synthetic transition would fire, and print the exact conflict + review
-    /// prompts the monitor would spawn. Opens no terminal.
+    /// prove a synthetic transition would fire, and print the exact conflict, review and
+    /// Fix-CI prompts the monitor would spawn. Opens no terminal.
     static func autofixPoll() async {
         do {
             let (root, me) = try await Dump.primary()
@@ -858,7 +866,9 @@ enum Dump {
             for s in snaps.sorted(by: { $0.number > $1.number }) {
                 print("  #\(s.number)  \(s.mergeable)  "
                     + "decision=\(s.reviewDecision.isEmpty ? "-" : s.reviewDecision)  "
-                    + "unresolved=\(s.threadsUnresolved) iOwe=\(s.threadsIOwe)  \(s.isDraft ? "draft" : "ready")")
+                    + "unresolved=\(s.threadsUnresolved) iOwe=\(s.threadsIOwe)  \(s.isDraft ? "draft" : "ready")  "
+                    + "ci=\(s.ciState.isEmpty ? "-" : s.ciState) base=\(s.baseRef.isEmpty ? "-" : s.baseRef) "
+                    + "failing=\(s.ciFailing) regressions=\(s.ciRegressions)")
             }
             let closed = try await AutofixMonitor.fetchClosedPRs(root: root)
             print("\nrecently closed/merged PRs: \(closed.count)")
@@ -901,6 +911,24 @@ enum Dump {
                                           specificPR: String(s.number), specificAuthor: .mine)
                 review.home = root
                 print(review.buildPrompt())
+            }
+
+            // Failing CI: a PR whose head fails checks its base branch does not.
+            let failing = snaps.filter { !$0.ciRegressions.isEmpty }
+            print("\nmy PRs failing checks their base passes (reconcile → dispatch): \(failing.count)")
+            for s in failing {
+                print("  #\(s.number)  ci=\(s.ciState)  head=\(s.headSha.prefix(10))  base=\(s.baseRef)  "
+                    + "→ \(s.ciRegressions)")
+            }
+            let shared = snaps.filter { !$0.ciFailing.isEmpty && $0.ciRegressions.isEmpty }
+            print("my PRs failing only checks their base fails too (no dispatch): \(shared.count)")
+            for s in shared {
+                print("  #\(s.number)  ci=\(s.ciState)  base=\(s.baseRef)  → \(s.ciFailing)")
+            }
+            if let s = failing.first {
+                print("\n----- FIX CI prompt it would spawn (#\(s.number)) -----")
+                print(CIFixConfig(specificPR: String(s.number), checks: s.ciRegressions, home: root)
+                    .buildPrompt())
             }
 
             // Review-request feed: PRs where someone asked for MY review, with the

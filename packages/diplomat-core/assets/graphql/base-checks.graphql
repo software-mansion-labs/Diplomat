@@ -1,0 +1,25 @@
+# The checks of a base branch's 5 newest commits (the newest often has no result yet),
+# which tell a PR's failing check from one its base fails too (`CIRead`). Read once per
+# base branch that a PR failing a check targets, `$ref` as `refs/heads/<branch>`.
+query ($owner: String!, $name: String!, $ref: String!) {
+  repository(owner: $owner, name: $name) {
+    ref(qualifiedName: $ref) {
+      target {
+        ... on Commit {
+          history(first: 5) {
+            nodes {
+              statusCheckRollup {
+                contexts(first: 100) {
+                  nodes {
+                    ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { workflow { name } } } }
+                    ... on StatusContext { context state createdAt }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
