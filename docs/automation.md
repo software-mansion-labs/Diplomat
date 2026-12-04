@@ -20,8 +20,9 @@ root its PR or issue belongs to.
 
 A prompt-injection ban list (`~/.diplomat/pr-monitor/banned.json`) that cannot be read
 could be banning anyone: until it reads, no community issue is taken, work naming an
-author waits in the queue, the Review wizard refuses a *Specific PR* by someone else,
-and a ban or un-ban fails rather than write over it.
+author waits in the queue, the [Review wizard](actions.md#review-prs) refuses a
+*Specific PR* its author poll found to be someone else's, and a ban or un-ban fails
+rather than write over it.
 
 - **PR auto-fix** - polls my open PRs every 3 minutes, plus immediately on
   toggle-enable and, on macOS, on wake from sleep. A PR that turns CONFLICTING
