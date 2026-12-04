@@ -562,8 +562,16 @@ enum Dump {
     /// `withBackgroundScript` is the Review dump's extra: it is the one action the
     /// auto-fix monitor also spawns *without* stealing focus, so both AppleScript
     /// variants are worth eyeballing there.
-    private static func printPromptDump(header: String, prompt: String,
+    ///
+    /// A prompt that lost an asset is not dumped: Spawn starts nothing on it, so the dump
+    /// exits 1 and says why on stderr.
+    private static func printPromptDump(header: String, prompt build: @autoclosure () -> String,
                                         withBackgroundScript: Bool = false) {
+        let (prompt, failure) = CoreAssets.firstFailure(during: build)
+        if let failure {
+            FileHandle.standardError.write(Data("couldn't build the prompt: \(failure)\n".utf8))
+            exit(1)
+        }
         print("== \(header) ==\n")
         print("----- PROMPT -----")
         print(prompt)

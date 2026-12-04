@@ -471,9 +471,22 @@ public enum CoreAssets {
         return _firstFailure
     }
 
+    private final class Failures: @unchecked Sendable { var first: String? }
+    @TaskLocal private static var buildFailures: Failures?
+
+    /// `build`'s value, and the first asset load that failed while it ran: `firstFailure`
+    /// for one build, in a process that loads assets for more than it.
+    public static func firstFailure<T>(during build: () -> T) -> (value: T, failure: String?) {
+        let failures = Failures()
+        let value = $buildFailures.withValue(failures, operation: build)
+        failureLock.lock(); defer { failureLock.unlock() }
+        return (value, failures.first)
+    }
+
     private static func failed(_ message: String) -> CoreError {
         failureLock.lock(); defer { failureLock.unlock() }
         if _firstFailure == nil { _firstFailure = message }
+        if let failures = buildFailures, failures.first == nil { failures.first = message }
         return CoreError(message: message)
     }
 

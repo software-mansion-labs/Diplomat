@@ -4732,7 +4732,7 @@ final class Store: ObservableObject {
         var prNumber: Int?
         var authorLogin: String?    // whose PR we'd be reviewing — the ban dimension (nil = none)
         /// Telemetry ledger identity ("" = not tracked).
-        var ledgerKey: String = ""
+        var ledgerKey: String
         var counter: AutoCounter?   // which monitor, or the Pipeline, owns this job
         /// The stamp the monitor that owns this job records against the PR when an
         /// agent launches (`ReviewAttempt.requestedAt`) — the request timestamp for a
@@ -4742,16 +4742,40 @@ final class Store: ObservableObject {
         /// retry backoff the reconciler's own dispatch would have. Read only on that
         /// path: a panel spawn keeps no attempt record, and a job with no monitor
         /// behind it (the sweeps) has no stamp to carry.
-        var attemptStamp: String = ""
+        var attemptStamp: String
         /// The checkout the agent works in: its repo root, or the checkout of a repo
         /// listed under Settings → OTHER REPOS. nil is the primary root.
         var directory: String?
         /// What `prompt` was built to let the agent do. An offer to the network states it
         /// beside the prompt (`NetworkOffer.from`).
-        var allows = Allows()
+        var allows: Allows
         /// A Pipeline rating's, whose dispatch runs its job headless here
         /// (`startPipelineRate`) rather than an agent.
         var rating: RateConfig?
+        /// The first asset load that failed while `prompt` was built, which then lacks
+        /// that asset's text: `dispatchAgent` starts nothing on it.
+        let promptFailure: String?
+
+        init(kind: String, auditAction: String, label: String, prompt: @autoclosure () -> String,
+             prURL: String? = nil, prNumber: Int? = nil, authorLogin: String? = nil,
+             ledgerKey: String = "", counter: AutoCounter? = nil, attemptStamp: String = "",
+             directory: String? = nil, allows: Allows = Allows(), rating: RateConfig? = nil) {
+            let built = CoreAssets.firstFailure(during: prompt)
+            self.kind = kind
+            self.auditAction = auditAction
+            self.label = label
+            self.prompt = built.value
+            self.prURL = prURL
+            self.prNumber = prNumber
+            self.authorLogin = authorLogin
+            self.ledgerKey = ledgerKey
+            self.counter = counter
+            self.attemptStamp = attemptStamp
+            self.directory = directory
+            self.allows = allows
+            self.rating = rating
+            promptFailure = built.failure
+        }
 
         struct Allows: Equatable {
             /// A review of the operator's own PR: fixes go on its branch.
@@ -4884,6 +4908,9 @@ final class Store: ObservableObject {
     /// A rating (`AgentJob.rating`) passes the same gates, never through the network,
     /// and in place of a spawn starts its job headless (`startPipelineRate`): no
     /// terminal, run book record or telemetry.
+    ///
+    /// A job whose prompt lost an asset (`AgentJob.promptFailure`) passes the gates and
+    /// then fails, starting and offering nothing.
     @discardableResult
     func dispatchAgent(_ job: AgentJob, source: AgentDispatchGate.Source,
                        attemptNumber: Int = 1,
@@ -5011,6 +5038,10 @@ final class Store: ObservableObject {
         let rowLabel = AgentDispatchGate.label(source: source, core: job.label,
                                                attemptNumber: attemptNumber,
                                                requested: job.requested)
+        if let failure = job.promptFailure {
+            return spawnFailed(job, source: source, rowLabel: rowLabel,
+                               "couldn't build the prompt: \(failure)")
+        }
         if let rating = job.rating {
             startPipelineRate(rating, label: rowLabel)
             return .spawned(terminal: "")
@@ -5031,13 +5062,17 @@ final class Store: ObservableObject {
             await settleAgents()
             return .spawned(terminal: opened?.rawValue ?? AgentWindows.detached)
         } catch {
-            let msg = (error as? LocalizedError)?.errorDescription ?? "\(error)"
-            AuditLog.log(source.rawValue, "spawn-failed",
-                         "\(job.label) failed to spawn: \(msg)")
-            refreshAudit()
-            commsSpawnFailed(label: rowLabel, why: msg)
-            return .failed(msg)
+            return spawnFailed(job, source: source, rowLabel: rowLabel,
+                               (error as? LocalizedError)?.errorDescription ?? "\(error)")
         }
+    }
+
+    private func spawnFailed(_ job: AgentJob, source: AgentDispatchGate.Source,
+                             rowLabel: String, _ msg: String) -> DispatchOutcome {
+        AuditLog.log(source.rawValue, "spawn-failed", "\(job.label) failed to spawn: \(msg)")
+        refreshAudit()
+        commsSpawnFailed(label: rowLabel, why: msg)
+        return .failed(msg)
     }
 
     /// Offer one job the gate passed to its repository's pool, and book the run the pool
