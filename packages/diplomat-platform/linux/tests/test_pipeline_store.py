@@ -1070,13 +1070,13 @@ def test_a_sync_on_roots_not_all_resolved_is_handed_them_by_key(pipe, rater, mon
 
 def test_a_failed_sync_keeps_the_last_result_and_the_forced_items(pipe, monkeypatch):
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
-    answers = [{"error": "gh: rate limited"}, {"error": "gh: rate limited"},
-               _result(_fix())]
+    # Stamped when the sync asks: ran_since reads a result stamped before it began as not run.
+    answers = [lambda: {"error": "gh: rate limited"}] * 2 + [lambda: _result(_fix())]
     handed = []
 
     def tick(settings, started=None):
         handed.append(settings["force"])
-        return answers.pop(0)
+        return answers.pop(0)()
 
     monkeypatch.setattr(pipeline, "tick", tick)
     first = _result()
@@ -2229,12 +2229,13 @@ def test_a_sync_that_found_the_lock_held_retires_nothing(pipe, monkeypatch):
 
 def test_a_takeover_and_a_revoke_are_retired_only_by_a_sync_that_ran(pipe, monkeypatch):
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
-    answers = [_result(at="2026-11-20T10:00:00Z"), _result()]
+    # Stamped when the sync asks: ran_since reads a result stamped before it began as not run.
+    answers = [lambda: _result(at="2026-11-20T10:00:00Z"), _result]
     handed = []
 
     def tick(settings, started=None):
         handed.append(settings["force"])
-        return answers.pop(0)
+        return answers.pop(0)()
 
     monkeypatch.setattr(pipeline, "tick", tick)
     pipe.pipeline_force_now("takeover", ISSUE)
