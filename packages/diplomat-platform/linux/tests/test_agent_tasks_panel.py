@@ -18,7 +18,7 @@ import time
 import pytest
 
 from diplomat_runtime import autofix
-from diplomat_app.panel import Panel
+from diplomat_app.panel import Panel, _task_look
 from diplomat_app.store import Store
 from test_autofix import AT_PROMPT, WORKING, fake_probes, register_run
 from diplomat_app.widgets import (
@@ -103,6 +103,14 @@ def test_an_idle_machine_shows_its_empty_bays(panel):
     assert panel.store.free_auto_slots == panel.store.auto_task_limit == 2
     assert len(_rows(panel, FreeSlotRow)) == 2
     assert _rows(panel, QueuedTaskRow) == []
+
+
+def test_a_ci_fix_wears_its_activity_categorys_look():
+    """It has no action card to borrow a look from."""
+    from diplomat_runtime import activity
+
+    assert _task_look("ci") == (activity.glyph_for("ci"), activity.color_for("ci")) == (
+        "⚒", "#A2845E")
 
 
 def test_a_queued_task_gets_a_row_and_a_bay_for_each_slot_left(panel, monkeypatch):
