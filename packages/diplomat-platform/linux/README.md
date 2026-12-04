@@ -56,9 +56,9 @@ slot**, then the **queue** that has no bay yet.
   them, so *execute now* never reads as the click deleting the task. It holds a bay
   from the moment it starts, and the running row it becomes takes its place.
 - **Free slots** are the rest of the cap. Each running automatic agent takes one -
-  including a review from a sweep, which the queue merely picked the moment for; an
-  agent a wizard press opened on the spot takes none. Queued work starts here on the
-  next poll.
+  including a task from a sweep, which the queue merely picked the moment for - and so
+  does a Pipeline rating while it runs; an agent a wizard press opened on the spot takes
+  none. Queued work starts here on the next poll.
 - **Auto-execute queue** is the switch at the top of the queue (default **on**): off,
   nothing starts by itself and every row waits for *execute now*. The monitors keep
   finding work and queueing it either way. It stays on screen while it is off even
@@ -249,7 +249,7 @@ four knobs and the run deadline beside the cap, which live in the shared `~/.dip
   are left for a Fix-issues sweep.
 - **Run at most N automatic tasks at a time** — this machine's hard cap on
   concurrent automatic agents (default **2**, range 1–16), spanning every monitor
-  above and the reviews a PR sweep queues. The
+  above and the work a sweep, the Pipeline or Comms queues. The
   agent a wizard press opens on the spot is never capped and doesn't count against
   it; work over the cap is not dropped — it waits in the [Agent tasks](#agent-tasks)
   list, in the order you put it, and whatever is left of the cap shows there as empty
