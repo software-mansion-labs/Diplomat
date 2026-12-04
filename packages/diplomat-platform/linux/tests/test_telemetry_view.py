@@ -21,7 +21,9 @@ written through the real recorder into the per-test temp dir.
 
 from __future__ import annotations
 
+import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -730,6 +732,14 @@ def test_a_reading_alone_between_two_silences_is_still_a_reading():
     """It is a measurement the probe did return, and the card counts it in "N of M
     missing". Dropping it made the chart disagree with its own caption."""
     assert [len(r) for r in _quota_runs([None] * 8 + [42.0] + [None] * 8)] == [1]
+
+
+def test_the_telemetry_doc_gives_the_silence_the_line_is_drawn_through():
+    doc = Path(__file__).resolve().parents[4] / "docs" / "telemetry.md"
+    prose = " ".join(doc.read_text(encoding="utf-8").split())
+    n = int(telemetry.model()["quotaFreshSamples"])
+    assert re.findall(r"drawn through a silence of up to (\S+) missed samples",
+                      prose) == [str(n)]
 
 
 def _quota_chart(readings: list[float | None]):
