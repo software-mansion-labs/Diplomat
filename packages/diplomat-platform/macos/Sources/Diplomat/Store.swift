@@ -3803,7 +3803,8 @@ final class Store: ObservableObject {
         // would be the only record of it, and a poll that never happened would lose it.
         // (Every PR monitor's find is both. Work the operator or the Pipeline asked
         // for is re-offered from the list that remembers the ask instead —
-        // `offerRequestedWork`. A wizard click is uncapped and never refused.)
+        // `offerRequestedWork`. A wizard click owns no monitor; when an unreadable ban
+        // list refuses one, its panel says so.)
         guard let item = job.item, let counter = job.counter, counter != .pipeline
         else { return }
         let entry = QueuedAgentTask(
@@ -4815,8 +4816,8 @@ final class Store: ObservableObject {
         case spawned(terminal: String)
         case inFlight
         case banned
-        /// The ban list could not be read, so the job waits as a deferral does: a find is
-        /// queued again and an ask stays.
+        /// The ban list could not be read: a find is queued again and an ask kept, as
+        /// deferrals are; a wizard click is neither.
         case banListUnreadable
         case notAllowed
         case atCapacity
