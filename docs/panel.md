@@ -67,7 +67,7 @@ tint) is shared in [`assets/audit-categories.json`](../packages/diplomat-core/as
 One list for what the machine is doing, what it is about to do, and how much room
 it has left - the agents it has **spawned**, the automatic work it is **holding**,
 and an empty bay per free slot of its [task cap](automation.md#autonomous-monitors). Rows read
-in status order: *awaiting input*, *running*, *starting*, *unknown*, *free slot*,
+in status order: *awaiting input*, *running*, *starting*, *unknown*, *free slots*,
 *queued*, so the sessions asking to be read sit at the top and everything not
 started yet is at the bottom. A run that is over is not on the list at all - the
 pass that resolves one retires it, so its row would be up for a single redraw;
@@ -104,7 +104,7 @@ bays.
   you cannot leave.
 - **Queued** rows are auto-fixes, auto-reviews and the work you asked for by
   sweeping that nothing has started yet. Each
-  carries **execute now** - start it immediately, past whatever is holding it but an
+  carries **execute now** (▶) - start it immediately, past whatever is holding it but an
   unreadable ban list, on a row naming an author -
   and a drag grip: drop a row on another in its band to set the order the queue runs
   in (a drag into another band is refused). That
@@ -116,7 +116,7 @@ bays.
   fixes, both after every auto-fix and auto-review, with the conflict and CI fixes between them,
   because what the monitors find is a debt other people can see and a
   sweep is work you started when you had the time for it. Each also carries
-  **cancel**: nothing GitHub does takes one off the list while its PR is open - you
+  **cancel** (✕): nothing GitHub does takes one off the list while its PR is open - you
   asked for it - and nothing does at all for a fix, since the monitors read PRs and
   never look at an issue. A fix is keyed by its ISSUE number, so it is a row of its
   own beside a review of the PR that happens to share it.

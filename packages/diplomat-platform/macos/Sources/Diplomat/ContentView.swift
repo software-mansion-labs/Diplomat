@@ -461,7 +461,7 @@ struct ContentView: View {
     /// One row of the Agent-tasks list. What this machine is doing, what it is about
     /// to do, and how much room it has left are one question, so they are one list:
     /// the agent sessions it has spawned, the automatic work it is holding, and a row
-    /// per empty slot of its cap.
+    /// of its cap's empty slots.
     private enum AgentTaskItem: Identifiable {
         case session(Store.AgentRow)
         case queued(Store.QueuedAgentTask)
@@ -474,9 +474,8 @@ struct ContentView: View {
         /// A rating job running headless in a bay (`Store.pipelineRateRuns`). Its queued
         /// row's key, like a starting task's.
         case rating(Store.PipelineRateRun)
-        /// An empty slot of the device's cap. Carries its position only, which is all
-        /// that distinguishes one from another.
-        case freeSlot(Int)
+        /// The empty slots of the device's cap, one row for all of them.
+        case freeSlots(Int)
 
         /// Namespaced, because a run id, a queue key and a slot index are three
         /// alphabets sharing one `ForEach`.
@@ -487,7 +486,7 @@ struct ContentView: View {
             case .starting(let q): return "q-\(q.id)"
             case .offering(let o): return "o-\(o.id)"
             case .rating(let r): return "q-\(r.key)"
-            case .freeSlot(let i): return "free-\(i)"
+            case .freeSlots: return "free"
             }
         }
 
@@ -497,7 +496,7 @@ struct ContentView: View {
             case .queued:   return .queued
             case .starting, .offering: return .starting
             case .rating:   return .running
-            case .freeSlot: return .free
+            case .freeSlots: return .free
             }
         }
     }
@@ -517,7 +516,7 @@ struct ContentView: View {
             + store.startingTasks.map(AgentTaskItem.starting)
             + store.networkOffering.map(AgentTaskItem.offering)
             + store.queuedTasks.map(AgentTaskItem.queued)
-            + (0..<store.freeAutoSlots).map(AgentTaskItem.freeSlot)
+            + (store.freeAutoSlots > 0 ? [.freeSlots(store.freeAutoSlots)] : [])
         return items.enumerated()
             .sorted { ($0.element.status, $0.offset) < ($1.element.status, $1.offset) }
             .map(\.element)
@@ -559,12 +558,24 @@ struct ContentView: View {
                 // otherwise the one state you cannot leave is the one that empties
                 // the list.
                 if queued > 0 || !store.queueAutoRun {
-                    QueueAutoRunRow(isOn: $store.queueAutoRun)
+                    QueueAutoRunRow(count: queued, isOn: $store.queueAutoRun)
                 }
-                ForEach(items.filter { $0.status == .queued }) { taskRow($0) }
+                if queued > 0 { queueCard }
             }
         }
         .cardChrome()
+    }
+
+    /// The queue, one line per task in one card, in the order it runs.
+    private var queueCard: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(store.queuedTasks.enumerated()), id: \.element.id) { i, task in
+                // Starts under the badge: the grips are one column, not rows to divide.
+                if i > 0 { Divider().padding(.leading, 22) }
+                taskRow(.queued(task))
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.gray.opacity(0.06)))
     }
 
     @ViewBuilder
@@ -595,8 +606,8 @@ struct ContentView: View {
             OfferingTaskRow(held: held, tint: agentTaskTint(held.job.kind))
         case .rating(let run):
             RatingTaskRow(run: run, tint: agentTaskTint(AgentTaskQueue.rateAction))
-        case .freeSlot:
-            FreeSlotRow()
+        case .freeSlots(let count):
+            FreeSlotsRow(count: count)
         }
     }
 
@@ -1063,12 +1074,13 @@ private struct NetworkTroubleRow: View {
 
 // MARK: - Queued agent-task row
 
-/// The switch above the queue: whether a free bay starts the next queued task.
+/// The queue's header, and its switch: whether a free bay starts the next queued task.
 ///
 /// Off, nothing drains and every row waits for "execute now". The monitors keep
 /// finding work and queueing it either way — that is what separates this from
 /// switching them off in Settings.
 private struct QueueAutoRunRow: View {
+    let count: Int
     @Binding var isOn: Bool
 
     private static let help = """
@@ -1077,24 +1089,27 @@ private struct QueueAutoRunRow: View {
         """
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text("Auto-execute queue")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(.secondary)
+        HStack(spacing: 5) {
+            Image(systemName: "clock.fill").font(.system(size: 8))
+            Text("QUEUED").font(.system(size: 9, weight: .bold)).kerning(0.5)
+            Text("\(count)").font(.system(size: 9).monospacedDigit())
             Spacer(minLength: 4)
+            Text("auto-execute").font(.system(size: 9))
             Toggle("Auto-execute queue", isOn: $isOn)
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .controlSize(.small)
+                .controlSize(.mini)
         }
+        .foregroundStyle(.secondary)
+        .padding(.top, 2)
         .tooltip(QueueAutoRunRow.help)
     }
 }
 
-/// Work nothing has started yet. It carries the things a session row has no use for:
-/// a handle to start it now regardless of what is holding it, a drag grip that sets
-/// the order the queue drains in, and — on a review the operator asked for — a way to
-/// call it off again.
+/// Work nothing has started yet, on one line of the queue's card. It carries the things
+/// a session row has no use for: a handle to start it now regardless of what is holding
+/// it (▶), a drag grip that sets the order the queue drains in, and — on work the
+/// operator asked for — a way to call it off again (✕).
 private struct QueuedTaskRow: View {
     let task: Store.QueuedAgentTask
     let tint: Color
@@ -1153,18 +1168,23 @@ private struct QueuedTaskRow: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "line.3.horizontal")
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(.tertiary)
                 .tooltip("Drag to set the order the queue runs in.")
             // Dimmed against a session's solid badge — nothing is running yet.
-            IconBadge(symbol: kindIcon, tint: tint.opacity(0.45))
+            IconBadge(symbol: kindIcon, tint: tint.opacity(0.5), size: 15)
             VStack(alignment: .leading, spacing: 1) {
-                Text(label).font(.caption).lineLimit(1)
-                HStack(spacing: 3) {
-                    AgentTaskStatusLabel(status: .queued)
+                HStack(spacing: 6) {
+                    Text(label).font(.caption).lineLimit(1)
+                    // What "queued" alone would hide: nothing will start this by itself.
                     if paused {
-                        Text(banHeld ? "· ban list unreadable" : "· monitor off")
-                            .font(.system(size: 9)).foregroundStyle(.secondary)
+                        HStack(spacing: 2) {
+                            Image(systemName: "pause.fill").font(.system(size: 7))
+                            Text(banHeld ? "ban list unreadable" : "monitor off")
+                                .font(.system(size: 9))
+                        }
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
                     }
                 }
                 if let refusal {
@@ -1173,31 +1193,33 @@ private struct QueuedTaskRow: View {
                 }
             }
             Spacer(minLength: 4)
-            // Muted, and to the left of "execute now": the two do opposite things to
-            // the same row, and the destructive one must not be the one the eye lands
-            // on or the hand reaches first.
+            // Muted, and to the left of ▶: the two do opposite things to the same row,
+            // and the destructive one must not be the one the eye lands on or the hand
+            // reaches first.
             if cancellable {
                 Button(action: onCancel) {
-                    Text("cancel")
-                        .font(.system(size: 9, weight: .medium))
-                        .padding(.horizontal, 6).padding(.vertical, 2)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
                         .foregroundStyle(.secondary)
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("cancel")
                 .tooltip(cancelTip)
             }
             Button(action: onRun) {
-                Text("execute now")
-                    .font(.system(size: 9, weight: .medium))
-                    .padding(.horizontal, 6).padding(.vertical, 2)
+                Image(systemName: "play.fill")
+                    .font(.system(size: 7))
                     .foregroundStyle(tint)
-                    .background(Capsule().fill(tint.opacity(0.16)))
+                    .frame(width: 16, height: 16)
+                    .background(Circle().fill(tint.opacity(0.18)))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("execute now")
             .tooltip(runHelp)
         }
-        .padding(6)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.gray.opacity(0.06)))
+        .padding(.horizontal, 6).padding(.vertical, 3)
         .overlay(RoundedRectangle(cornerRadius: 6)
             .stroke(targeted ? Color.accentColor : .clear, lineWidth: 1))
         .contentShape(Rectangle())
@@ -1311,35 +1333,34 @@ private struct OfferingTaskRow: View {
 
 // MARK: - Free-slot row
 
-/// One slot of this device's automatic-task cap with nothing running in it.
+/// The slots of this device's automatic-task cap with nothing running in them, one
+/// outlined bay each on a single row.
 ///
-/// Drawn as an outline rather than left out, so the cap is something the panel
-/// shows rather than something the operator has to remember: an idle machine reads
-/// as two open bays waiting for work, and a full one has none.
-private struct FreeSlotRow: View {
+/// Drawn rather than left out, so the cap is something the panel shows rather than
+/// something the operator has to remember: an idle machine reads as two open bays
+/// waiting for work, and a full one has none.
+private struct FreeSlotsRow: View {
+    let count: Int
+
     private static let help = """
-        A free slot of this machine's automatic-task cap. The next poll starts queued \
-        work here, unless its monitor is switched off. The cap is in Settings.
+        Free slots of this machine's automatic-task cap. The next poll starts queued \
+        work in them, unless its monitor is switched off. The cap is in Settings.
         """
 
     var body: some View {
-        HStack(spacing: 8) {
-            // The hollow twin of a session's IconBadge, at the same size, so every
-            // row lines up down the left edge.
-            RoundedRectangle(cornerRadius: 5)
-                .strokeBorder(Color.secondary.opacity(0.5),
-                              style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
-                .frame(width: 22, height: 22)
-            // The whole row is a status, so it wears the same status line as the rest
-            // of the list rather than a label of its own.
-            AgentTaskStatusLabel(status: .free)
+        HStack(spacing: 4) {
+            ForEach(0..<count, id: \.self) { _ in
+                RoundedRectangle(cornerRadius: 3)
+                    .strokeBorder(Color.secondary.opacity(0.5),
+                                  style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                    .frame(width: 12, height: 12)
+            }
+            Text(count == 1 ? "1 free slot" : "\(count) free slots")
+                .font(.system(size: 9)).foregroundStyle(.secondary)
             Spacer(minLength: 4)
         }
-        .padding(6)
-        .overlay(RoundedRectangle(cornerRadius: 6)
-            .strokeBorder(Color.secondary.opacity(0.35),
-                          style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
-        .tooltip(FreeSlotRow.help)
+        .padding(.horizontal, 6).padding(.vertical, 3)
+        .tooltip(FreeSlotsRow.help)
     }
 }
 
