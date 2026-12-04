@@ -1,11 +1,11 @@
 # Pipeline
 
-Every open issue of the GitHub and GitLab repo roots and the tracked Linear teams, and every open PR
-of yours, rated for risk and complexity and routed: an issue within its repo's
+Every open issue of the GitHub and GitLab repo roots it is [on for](#settings) and the tracked Linear
+teams, and every open PR of yours, rated for risk and complexity and routed: an issue within its repo's
 [limit](#the-fast-track-limit), low/low by default, goes down the **fast track**, from issue to fix PR
 to merge with no person reading the change; everything else is left to a person, unless you
 [hand it to Diplomat](#takeover). A [GitLab root](#gitlab)'s items are only rated and labelled.
-It ships **off**, every switch of it too, and its state is the ratings it keeps on this machine and
+It ships **off**, every step's switch too, and its state is the ratings it keeps on this machine and
 the trackers' own labels.
 
 ## What it does
@@ -50,8 +50,8 @@ What it does not do:
   and a new rating is the higher of those, the model's answer and a PR's [diff floor](#the-diff-floor);
 - approve a PR: GitHub does not let you approve your own, so the clean review is a COMMENT and the
   merge uses your [admin rights](#the-merge);
-- fast-track a PR of yours that closes no issue or one that is not a `candidate`, that was rated while
-  **Fast-track my PRs** was off, or that a person took a fast-track label off, unless you take it over;
+- fast-track a PR of yours that closes no issue or one that is not a `candidate`, or that a person
+  took a fast-track label off, unless you take it over;
 - comment on, assign or close a Linear issue, or hand its login to an agent;
 - fix, fast-track, review, merge, split or take over a GitLab item: it only [rates and labels](#gitlab)
   one.
@@ -75,7 +75,7 @@ A PR:
 |---|---|---|
 | `unrated` | no rating yet | Unrated |
 | `human` | rated, and not on the fast track; every PR that is not yours, once a person labelled it | Human |
-| `fast-track` | yours, labelled `diplomat:fast-track`, closing only `candidate` issues, at least one unless taken over, no clean marker at its head | Fast |
+| `fast-track` | yours, labelled `diplomat:fast-track`, with **Fast-track my PRs** on, closing only `candidate` issues, and unless taken over at least one and within its [limit](#the-fast-track-limit); no clean marker at its head | Fast |
 | `clean` | the same, with a clean marker at its head | Fast |
 | `cleared` | labelled `diplomat:cleared`, clean at its head, and rated within its limit again there by this Diplomat (its state or log says so), or, taken over, labelled so there by this Diplomat; or at a later head carrying that one's change [unchanged](#the-merge) | Fast |
 | `merged`, `closed` | one of the repo's 20 merged or closed PRs updated last, carrying a pipeline label, or read for an ask waiting on it or a merge whose end no read saw | Done |
@@ -105,22 +105,26 @@ a Linear team was not read whole, no issue in the repo it maps to is fixed, spli
    its team names and puts `Fixes ENG-12` in its PR's description.
 2. The PR is rated on its own (**Rate issues and PRs**), from its text and diff, never below its
    [diff floor](#the-diff-floor). Every open PR of yours is rated, not only the ones Diplomat opened.
-3. Within its limit at its first rating (none was kept for it before, or only one it was pushed
-   past, and its timeline showed no rating or fast-track label) and closing only `candidate` issues
-   (the fast track is for the fixes the pipeline asks for), it is labelled `diplomat:fast-track`
-   (**Fast-track my PRs**); a PR rated while that is off, rated past its limit, that the label could
-   not be put on, or that would also close an issue no read judged stays a person's, the last two
-   with a hold saying so. A review run at its repo's depth is queued for its head. It reviews the
-   PR and fixes what it finds on the branch until a full pass at the head finds nothing, LOW
-   findings included, then posts one COMMENT review whose body begins
+3. Rated within its limit, its diff floor too, and closing only `candidate` issues (the fast track is
+   for the fixes the pipeline asks for), it is labelled `diplomat:fast-track` (**Fast-track my PRs**)
+   at the first sync that finds it so, up to 10 PRs a sync (`pipeline.json`
+   `labels.fastTrackPerSync`), whenever it was rated. A label the tracker refused is tried again 1,
+   2, 4 ... syncs later, and a PR that would also close an issue no read judged waits until it would
+   not, both with a hold saying so. A review run at its repo's depth is queued for its head. It
+   reviews the PR and fixes what it finds on the branch until a full pass at the head finds nothing,
+   LOW findings included, then posts one COMMENT review whose body begins
    `Clean at <head sha>`: the **clean marker**. A marker counts only on your own review, submitted
    at the commit it names.
 4. At the clean head the PR is rated again, once per head: the answer is recorded as it arrives,
    so a sync stopped before acting on it never asks again for that head. Still within its limit, it is labelled
-   `diplomat:cleared`; anything else, its labels written or not, takes both labels off and leaves it
-   to a person until you [take it over](#takeover).
+   `diplomat:cleared`; past it, it holds there until its limit takes that rating in.
 5. A cleared PR is [merged](#the-merge) (**Merge cleared PRs**) once nothing holds it, its base
-   merged into it first whenever it is behind.
+   merged into it first whenever it is behind, one PR per repo at a time.
+
+Each step is judged by the switches and limits as they stand at that sync. A PR on the fast track
+they leave out (**Fast-track my PRs** off, its rating, a re-rate or its diff floor past its limit, an
+issue it closes no longer a `candidate`) is held in the Human lane with its labels on, neither
+reviewed, rated again, cleared nor merged, until they take it in again.
 
 A head no clean marker names, as after a push, takes `diplomat:cleared` off, and the PR goes back
 to `fast-track` for a review of that head, unless it carries the cleared change
@@ -129,6 +133,8 @@ the label found gone later counts as a person's removal. A person who takes `dip
 Diplomat does takes it off the fast track until you [take it over](#takeover): Diplomat neither
 labels, reviews nor merges it again, and takes `diplomat:fast-track` off too, so the labels say so. One who
 takes `diplomat:fast-track` off leaves it to a person: Diplomat puts that label back only for a takeover.
+Diplomat writes as you, so it reads that off the PR's label history: the label was on it, and no
+removal of Diplomat's took it off.
 
 An issue's rating covers its title and body when rated, though its fix run also reads later edits
 and comments: what merges is judged on the PR itself, by its rating, its diff floor, the review and
@@ -148,7 +154,7 @@ rating, triage or diff floor**:
   **at any rating or [diff floor](#the-diff-floor)**: a change to CI, a lockfile or a secret included,
   with no person reading it. Every other [hold](#the-merge) still stands.
 
-What took a PR off the fast track before, a re-rating or a label a person took off, no longer
+What kept a PR off the fast track before, a re-rating or a label a person took off, no longer
 counts. A takeover is refused for an item Diplomat may not write to, one carrying a stop label or of
 a banned author, one in a root read in part or whose Linear team has no root, while the ban list
 cannot be read, an issue split already, fixed by an open PR, tracked on GitHub or held by a Linear
@@ -177,11 +183,12 @@ to 20,000), are on its stdin, fenced as untrusted data.
 
 A sync asks for ratings until four wait past the ones you asked for with **Rate now**, in this
 order, newest first within each: your fast-track PRs clean at their head and awaiting the second
-rating, your unrated open PRs, unrated issues Diplomat may write to, other unrated issues. An issue
+rating, your unrated open PRs and those to be rated again, unrated issues Diplomat may write to,
+other unrated issues. An issue
 already split or being fixed is not rated, nor is a Linear issue whose team has no repo root. Until
 its answer is applied, an item is neither fixed nor merged. An ask its item has moved past (a PR
-pushed to, an item labelled or closed meanwhile) is dropped, its answer unread, and a PR asked about
-again at its new head; one you cancel in the queue is not made again until **Rate now**. A failed
+pushed to or retargeted, an item labelled or closed meanwhile) is dropped, its answer unread, and a
+PR asked about again; one you cancel in the queue is not made again until **Rate now**. A failed
 call is a notice, and the item is tried again 1, 2, 4 ... syncs later (a day at most), taking none
 of the four slots meanwhile.
 
@@ -193,10 +200,11 @@ model's answer, the rating kept and the diff floor, a dimension at a time. One a
 apply holds a PR off the fast track, and an issue from its fix, until a later sync does, tried again
 1, 2, 4 ... syncs later, unless a PR's diff at its head allows less: then it is dropped, and the PR
 is rated by its labels again, or rated anew without them. A first rating waits while Diplomat may not
-write to the PR. A PR pushed to meanwhile has it finished at the new head, unless it is a first
-rating made while **Fast-track my PRs** was on, the switch is on still and the PR wears no rating or
-fast-track label: then the PR is rated again at the new head instead, never lower, and that is still
-its first rating.
+write to the PR. A PR pushed to or retargeted meanwhile has it finished there, unless it is a first
+rating made while **Fast-track my PRs** was on, within its limit as is the floor of the PR's files,
+the switch is on still, and the PR wears no rating or fast-track label and would close only
+`candidate` issues: then the PR is rated again instead, never lower, and that is still its first
+rating, or with **Rate issues and PRs** off and no **Rate now** for it, it is finished there.
 
 Where you [mirror](#settings) ratings, a finished one's labels are written at once, and a sync labels
 up to 10 more kept ratings an item does not wear yet (`pipeline.json` `labels.mirrorPerSync`), your
@@ -234,10 +242,11 @@ unless **Fast-track limits** on the Pipeline card raises it. On a GitLab root it
 into Fast and Human: nothing there is fixed, fast-tracked or merged. Complexity goes up to `high`,
 risk to `medium`: a high-risk item goes down the fast track only [taken over](#takeover). A Linear issue
 goes by the root its team maps to. An issue is a `candidate`, and a PR fast-tracked, cleared and
-merged, only with its rating, and a PR's diff floor, within it, unless taken over; **Split big
-issues** splits only an issue more complex than it. A fast-track PR whose re-rate is past it leaves
-the fast track until taken over, also when the limit was lowered after the re-rate; a limit lowered
-while a sync runs stops that sync's fix, fast-track and merge steps.
+merged, only with its rating, and a PR's diff floor and re-rates, within the limit as it stands at
+that sync, unless taken over: a limit raised takes in a PR rated past the one before, and one
+lowered holds a fast-track PR where it is, its labels on. **Split big issues** splits only an issue
+more complex than it. A limit lowered while a sync runs stops that sync's fix, fast-track and merge
+steps.
 
 ## Who Diplomat may write to
 
@@ -263,7 +272,7 @@ someone else's PR is rated only by the labels a person put on it. A PR of yours 
 |---|---|
 | `risk:low`, `risk:medium`, `risk:high` | the risk rating |
 | `complexity:low`, `complexity:medium`, `complexity:high` | the complexity rating |
-| `diplomat:fast-track` | your PR rated within its limit at its first rating, closing only `candidate` issues, or taken over; reviewed until clean |
+| `diplomat:fast-track` | your PR rated within its limit, closing only `candidate` issues, or taken over; reviewed until clean |
 | `diplomat:cleared` | rated within its limit again at its clean head by this Diplomat, or put on there for a takeover: only the [holds](#the-merge) stand before the merge |
 | `diplomat:fractured` | an issue split into sub-issues, labelled before the first is filed |
 
@@ -323,7 +332,8 @@ those attached to each GitHub issue it would close, then the PR again, last, wit
 and each issue it would close, and merges it only if its head is the one the sync read, it is still
 cleared there, and nothing holds it. A draft never ready for review before is marked ready (`gh pr
 ready`) instead when nothing holds it but missing, skipped or required checks, as CI may skip drafts,
-and merged at a later sync once nothing holds it. The issues it would close are
+and merged at a later sync once nothing holds it; or right before its base is merged into it
+(below). The issues it would close are
 GitHub's closing references, each one a closing word names in its title or a commit message, and
 each Linear issue its title, body or a commit message closes or that links it. The holds (those on
 its commits, its base branch and the checks it requires read only for a PR nothing else holds):
@@ -342,7 +352,8 @@ its commits, its base branch and the checks it requires read only for a PR nothi
 - changes requested; an unresolved review thread;
 - a stop label: `do not merge`, `do-not-merge`, `don't merge`, `blocked`, `on hold`, `wip` or
   `work in progress`, matched as triage labels are (`pipeline.json` `stopLabels`);
-- it lacks either fast-track label, or is off the fast track until you take it over;
+- it lacks either fast-track label, a re-rate is past its repo's limit, or it is off the fast track
+  until you take it over;
 - it closes no open issue (unless taken over), or one that is not a `candidate`, carries a stop
   label, or is held by a Linear issue tracking it, as read right before the merge, or one a merge
   this sync asked for may have closed;
@@ -355,7 +366,9 @@ its commits, its base branch and the checks it requires read only for a PR nothi
 - it conflicts with its base, is behind it or could not be compared with it, or GitHub has not computed
   whether it can merge;
 - CI was read for an older commit, is still running, or failed; it has no checks (so a repo without
-  CI never merges), or every check was skipped;
+  CI never merges), or every check was skipped. A failing check its base branch does not fail too
+  gets the [PR auto-fix](automation.md#autonomous-monitors) monitor's Fix-CI agent, and a head it
+  pushes is judged as any other;
 - a status check its base branch requires (branch protection or a ruleset) has not succeeded on its
   head, a skipped or never reported one included, or those checks could not be read;
 - its base branch is locked, restricts pushes or requires deployments; requires linear history and the
@@ -369,14 +382,31 @@ its commits, its base branch and the checks it requires read only for a PR nothi
 
 With **Fast-track my PRs** on too, a cleared PR whose hold, read again, is being behind its base has
 its base merged into it once nothing else would hold it up to date, being a draft aside (CI still
-running at its head would): `gh api -X PUT repos/<repo>/pulls/<n>/update-branch` at the head read,
-GitHub making the merge commit, logged `asked`. A later sync keeps it cleared at any head it moves to
+running at its head would), and its repo's update queue (below) waits on no other PR: a draft is
+marked ready first, so that the CI the merge starts is not a draft's, then `gh api -X PUT
+repos/<repo>/pulls/<n>/update-branch` at the head read, GitHub making the merge commit, logged
+`asked`. A later sync keeps it cleared at any head it moves to
 that carries the change cleared: its diff against its base (GitHub's compare) changes the same files
 to the same contents as at the head cleared, each in the same mode, and its base changed none of
 those files since; what cannot be read whole, a compare of 300 files (GitHub's most) or a tree GitHub
 cuts short, counts as a change. CI then runs at that head, and the PR merges once nothing holds it,
 its base merged in again whenever it falls behind first. A head carrying any other change takes
 `diplomat:cleared` off, for a review of it.
+
+Each repo's **update queue** has its base merged into one cleared PR at a time, so that each merge
+does not start every other cleared PR's CI over. Its cleared PRs line up by when a sync first found
+each cleared, then by number, and the first behind its base that nothing else would hold goes: the
+PR in flight, kept in `state.json`. The others behind their base wait, held `is behind its base
+branch; waits for #140 to merge first`, while it is open and cleared and what holds it is a step of
+its merge: being behind (its base is merged in again), CI running, not reported yet or read for an
+older commit, mergeability not computed yet, its head moved since the sync read it, or what a read
+could not tell (its compare, its base's rules or required checks, the PR itself, its repo read in
+part). Once it is merged or closed the next goes, in the same sync; anything else (CI failed, a
+conflict, a person's review or comment, a stop label, off the fast track, a head carrying another
+change) passes it over, logged `held`, and the next goes in that sync too. So do 3 hours
+(`pipeline.json` `updateWaitSecs`) since its base was last merged into it, unless it is behind again
+at the head that made. One passed over lines up again as if cleared then. A cleared PR up to date
+with nothing holding it merges whatever the queue: it starts no CI.
 
 A hold shows on the card and is logged each time it changes. A merge `gh` refuses (no admin rights, a
 head that moved) is a notice, and the next sync tries again. The PR is read again after every merge,
@@ -392,7 +422,7 @@ team's repo, and each group with no card in any root, whole.
 
 - **Status line** - when the last sync ran (on macOS also what it reads, how often, and which
   switches are off), and **Sync now** to run one at once. Under it, why no sync can run, if none
-  can (no repo root resolves, or with a GitHub root the GitHub login is unknown), and the last
+  can (no repo root resolves or is switched on, or with a GitHub root the GitHub login is unknown), and the last
   sync's notices: a source
   that could not be read, a rating that failed, no Linear login.
 - **Only mine** - on unless switched off: only the groups with an issue or PR you opened or are
@@ -432,20 +462,25 @@ team's repo, and each group with no card in any root, whole.
     [takeover](#takeover) by a sync started at once; **Revoke takeover** once it is taken over or
     asked.
 
-Every action but **Open** is disabled while the pipeline is off, and **Rate now**, **Fracture** and
+A repo the pipeline is off for shows no cards, only that it is off. Every action but **Open** is
+disabled while the pipeline is off, and **Rate now**, **Fracture** and
 **Authorize takeover**, with the reason, where the last sync found it would refuse them.
 
 ## Settings
 
-All of them are on the **Pipeline** card, every switch **default off**; the rows under the master switch show
-only while it is on. A switch turned on syncs at once. One turned off, or **Mirror onto** narrowed,
-also stops a sync already running, which reads the switches again (`control.json`) before every step
+All of them are on the **Pipeline** card, every switch but a repo's **default off**; the rows under the master switch show
+only while it is on. A switch turned on syncs at once. One turned off (a repo's too), or **Mirror onto**
+narrowed, also stops a sync already running, which reads the switches again (`control.json`) before every step
 it takes and every `claude` call.
 
 - **Run the pipeline** - the sync itself, every five minutes. With every switch below off it only
   reads: no label, no `claude` call, but for **Rate now**, **Fracture** and taking back a split's
   label when the split filed nothing. Off, it reads nothing,
   and the work it queued waits.
+- **Repos** - a switch per repo root: the roots the pipeline reads and acts on. Every root is on
+  until one is switched off; a root added after that, or not resolving then, starts off. One
+  switched off is not read, nor are the Linear teams mapped to it, and the pipeline's queued work
+  there is withdrawn; its takeovers stand.
 - **Rate issues and PRs** - the ratings, kept on this machine. **Each rating is one `claude -p` call**,
   allowed five minutes, run from the queue like the fix and review runs, at most four waiting past
   the ones you force. Off, a sync drops the ones waiting that you did not force.
@@ -455,17 +490,17 @@ it takes and every `claude` call.
   default), **My PRs and issues** (also the issues you opened or are assigned; on Linear, created by
   or assigned to the Linear login's user) or **All rated items**.
 - **Open fix PRs** - a Fix-issues run for each `candidate` issue no open PR fixes.
-- **Fast-track my PRs** - `diplomat:fast-track` on each PR of yours rated within its limit at its first rating
+- **Fast-track my PRs** - `diplomat:fast-track` on each PR of yours rated within its limit
   that closes only `candidate` issues, or taken over, a review run per head until clean, and `diplomat:cleared` taken
-  off a PR whose head no marker names and carries no cleared change unchanged. A PR rated while it is
-  off stays a person's.
+  off a PR whose head no marker names and carries no cleared change unchanged. Off, no PR on the fast
+  track is reviewed, cleared or merged.
 - **Fast-track limits** - a complexity and a risk slider per GitHub and GitLab root:
   [the fast-track limit](#the-fast-track-limit). Moving one syncs at once. Beside them, on a GitHub
   root, **Depth**, the [Fix-issues](actions.md#fix-issues) and [Review-PRs](actions.md#review-prs)
   depth (quick, standard, deep or max) of the root's fix and review runs, `deep` unless set; a run
   already queued keeps the depth it was asked at.
-- **Merge cleared PRs** - [the merge](#the-merge), with your admin rights, and, with **Fast-track my
-  PRs** on, its base merged into a cleared PR behind it.
+- **Merge cleared PRs** - [the merge](#the-merge), with your admin rights, while **Fast-track my
+  PRs** is on too, its base merged into a cleared PR behind it first, one PR per repo at a time.
 - **Split big issues** - [fracturing](#fracturing): one issue and one `claude -p` call a sync.
 - **Linear teams** - `ENG=owner/repo, OPS=owner/other`, commas, semicolons or new lines between
   them: each Linear team key (ASCII letters and digits, read in capitals as Linear spells it) and the
@@ -476,7 +511,8 @@ it takes and every `claude` call.
 
 The whole fast track, issue to merge, takes **Rate issues and PRs**, **Open fix PRs**,
 **Fast-track my PRs** and **Merge cleared PRs**. These settings are in UserDefaults (macOS) and
-QSettings (Linux) under the same keys: `pipelineEnabled`, `pipelineRate`, `pipelineMirrorGitHub`,
+QSettings (Linux) under the same keys: `pipelineEnabled`, `pipelineRoots` (a JSON list of the roots
+switched on, missing until one is switched off), `pipelineRate`, `pipelineMirrorGitHub`,
 `pipelineMirrorLinear`, `pipelineMirrorGitLab`, `pipelineMirrorScope`, `pipelineFix`,
 `pipelineFastTrack`, `pipelineMerge`, `pipelineFracture`, `pipelineLinearTeams`, `pipelineLimits`
 and `pipelineDepths` (JSON, each root's limit or depth by its `owner/repo`, on GitLab
@@ -552,18 +588,19 @@ trackers' labels, this is what a sync needs:
 - `state.json` - the labels made per repo, the items taken over, and the guards against repeating a step: each PR's
   re-rates by head, which prove a `cleared` label this Diplomat's own, and the head it was cleared
   at, which alone does for a PR taken over; the later heads that carry
-  that clear, their change the one cleared; the PRs Diplomat took off the fast track, or could not put on it; the items whose rating, its
-  labels or split failed, and when to
+  that clear, their change the one cleared; the PRs Diplomat took off the fast track, and those a person took its label off; the items
+  whose rating, its labels, fast-track label or split failed, and when to
   try again; the issues that would not split and why, and those being split with the parts the
   model answered and those filed so far; and the issues Diplomat filed as parts, with the ban each
   carries; the ratings asked for and not yet applied, and the items whose rating was cancelled in
-  the queue. An item missing from a read keeps these until it is read merged or closed, or goes 90 days unseen. Also each
+  the queue; each repo's [update queue](#the-merge): when each cleared PR lined up, and the PR in
+  flight, with the head its base was merged into it at and when. An item missing from a read keeps these until it is read merged or closed, or goes 90 days unseen. Also each
   merge asked of `gh` whose end no read after it saw, until one does or for 90 days, and what was last
   logged, so the log does not repeat itself. A `state.json` or `ratings.json` that is there but
   cannot be read leaves every sync reading and showing only, with a notice.
 - `rate/` - each rating asked for: the call its job makes, and the answer it leaves for the next
   sync, until the sync no longer asks for it.
-- `control.json` - the switches, **Mirror onto** and the limits as the app has them, and the revokes
+- `control.json` - the switches, the roots switched on, **Mirror onto** and the limits as the app has them, and the revokes
   asked that no sync has answered, rewritten whenever one changes, a takeover or revoke is asked, and
   before each sync.
 - `linear-login.json` - the [Linear login](#linear): its key or tokens, and who it is.

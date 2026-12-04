@@ -56,6 +56,7 @@ from diplomat_runtime.prtarget import PRTarget
 from . import (
     autofixmonitor,
     bans,
+    cifix,
     conflicts,
     deviceallocator,
     diplomacynetwork,
@@ -521,9 +522,10 @@ class Store(QObject):
         # Whether a freed bay or a fresh ask brings the next poll forward
         # (:meth:`_bring_poll_forward`). Off unless the app's poll timer is running.
         self.polls_early = False
-        # The least time from one poll's start to a poll brought forward. A poll is 17
-        # GraphQL points (monitor-prs 12, issues 3, closed-prs 1, review-requests 1),
-        # so one a minute is ~1000 of the 5000 an hour, beside the slow refresh's ~700.
+        # The least time from one poll's start to a poll brought forward. A poll is 18
+        # GraphQL points per root (monitor-prs 13, issues 3, closed-prs 1, review-requests
+        # 1), plus base-checks' 1 per base branch a failing PR targets, so one a minute
+        # with one root is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
         self.early_poll_floor = 60.0
         # The poll brought forward and not yet started, and its guard.
         self._early_poll: threading.Timer | None = None
@@ -923,8 +925,8 @@ class Store(QObject):
 
     @property
     def pr_autofix_enabled(self) -> bool:
-        """Watch my open PRs and auto-resolve conflicts + address review threads.
-        On by default (matches macOS). Switched off, the poll keeps looking and
+        """Watch my open PRs and auto-resolve conflicts, fix failing CI + address review
+        threads. On by default (matches macOS). Switched off, the poll keeps looking and
         queues what it finds for the panel (:meth:`is_paused`); what stops is the
         automatic start."""
         return self._settings.value("prAutofixEnabled", True, bool)
@@ -1239,6 +1241,14 @@ class Store(QObject):
         self._settings.setValue("autofixConflicts", int(value))
 
     @property
+    def autofix_ci_handled(self) -> int:
+        return self._settings.value("autofixCI", 0, int)
+
+    @autofix_ci_handled.setter
+    def autofix_ci_handled(self, value: int) -> None:
+        self._settings.setValue("autofixCI", int(value))
+
+    @property
     def autofix_reviews_handled(self) -> int:
         return self._settings.value("autofixReviews", 0, int)
 
@@ -1357,8 +1367,8 @@ class Store(QObject):
 
     @property
     def comms_model(self) -> str:
-        """The model the triage call runs on."""
-        return str(self._settings.value("commsModel", "haiku", str) or "")
+        """The model the triage call runs on; "" for comms.json's ``model``."""
+        return str(self._settings.value("commsModel", "", str) or "")
 
     @comms_model.setter
     def comms_model(self, value: str) -> None:
@@ -1527,6 +1537,34 @@ class Store(QObject):
         self._settings.setValue("pipelineDepths", json.dumps(
             {**self.pipeline_depths, slug.lower(): depth}, sort_keys=True))
 
+    @property
+    def pipeline_roots(self) -> set[str] | None:
+        """The ``LocalRepo.key``s of the roots the pipeline is on for; None for every root
+        (:func:`pipeline.read_roots`)."""
+        return pipeline.read_roots(str(self._settings.value("pipelineRoots", "", str) or ""))
+
+    def pipeline_on(self, key: str) -> bool:
+        roots = self.pipeline_roots
+        return roots is None or key.lower() in roots
+
+    def _pipeline_off(self) -> set[str]:
+        """The keys of the current roots the pipeline is switched off for."""
+        return {r.key for r in review.repo_roots() if not self.pipeline_on(r.key)}
+
+    def set_pipeline_root(self, key: str, on: bool) -> None:
+        """The first root switched off leaves every other current root on by name, so a root
+        added after it starts off. Twin of ``Store.setPipelineRoot`` and the
+        ``pipelineRoots`` didSet."""
+        current = [r.key for r in review.repo_roots()]
+        old = self.pipeline_roots
+        was = set(current) if old is None else old
+        new = was | {key.lower()} if on else was - {key.lower()}
+        if any(k in was and k not in new for k in current):
+            self._pipeline_cut()
+        self._settings.setValue("pipelineRoots", json.dumps(sorted(new)))
+        self._write_pipeline_control()
+        self._withdraw_pipeline_asks(None)
+
     def _pipeline_cut(self, *, master: bool = False) -> None:
         with self._pipeline_lock:
             self._pipeline_epoch += 1
@@ -1535,7 +1573,7 @@ class Store(QObject):
                 self._pipeline_stale = {w.key for w in self.requested_work if w.pipeline}
 
     def pipeline_control(self) -> dict:
-        """``control.json``'s switches, limits and revokes as they stand
+        """``control.json``'s switches, limits, roots and revokes as they stand
         (:func:`pipeline.write_control`)."""
         return {"enabled": self.pipeline_enabled, "rate": self.pipeline_rate,
                 "mirrorGitHub": self.pipeline_mirror_github,
@@ -1544,7 +1582,9 @@ class Store(QObject):
                 "mirrorScope": self.pipeline_mirror_scope,
                 "fix": self.pipeline_fix, "fastTrack": self.pipeline_fast_track,
                 "merge": self.pipeline_merge, "fracture": self.pipeline_fracture,
-                "limits": self.pipeline_limits, "revoke": sorted(self.pipeline_forced("revoke"))}
+                "limits": self.pipeline_limits,
+                "roots": None if (roots := self.pipeline_roots) is None else sorted(roots),
+                "revoke": sorted(self.pipeline_forced("revoke"))}
 
     def _write_pipeline_control(self) -> None:
         """Headless only into a ``DIPLOMAT_PIPELINE_DIR``, so a render never steers the
@@ -1689,8 +1729,9 @@ class Store(QObject):
     # The Linux port of Store.swift's autofix monitor. A background poll (driven by
     # a QTimer in app.py, independent of the panel) fetches my open PRs + the PRs
     # requesting my review, edge-triggers on new conflicts / review threads, and
-    # spawns the same conflict-fix / review agents the panel wizards do — deduped by
-    # an in-flight sentinel and rate-limited by ReviewReconcile backoff. The pure
+    # spawns the same conflict-fix / review agents the panel wizards do, and Fix-CI
+    # agents on failing checks — deduped by an in-flight sentinel and rate-limited by
+    # ReviewReconcile backoff. The pure
     # decision logic lives in autofix.py; the GitHub and GitLab reads in autofixmonitor.py.
 
     def run_autofix_poll_async(self) -> None:
@@ -1958,12 +1999,18 @@ class Store(QObject):
             autofix.ledger_key(autofix.WORK_CONFLICTS, s.url, s.head_sha): s.number
             for s in snaps if s.mergeable == "CONFLICTING"
         })
+        telemetry.observe_owed(autofix.WORK_CI, "ci", {
+            autofix.ledger_key(autofix.WORK_CI, s.url, s.head_sha): s.number
+            for s in snaps if s.ci_regressions
+        })
         self._reconcile_my_reviews(snaps, now)
         self._reconcile_my_conflicts(snaps, now)
+        self._reconcile_my_ci(snaps, now)
         self.autofix_status = {
             "updatedAt": now,
             "watching": len(snaps),
             "conflictsHandled": self.autofix_conflicts_handled,
+            "ciHandled": self.autofix_ci_handled,
             "reviewsHandled": self.autofix_reviews_handled,
         }
 
@@ -2022,6 +2069,29 @@ class Store(QObject):
         self._staged_queue = self._staged_queue + [
             queued[k] for s in snaps if _undecided_merge_request(s, lab)
             and (k := autofix.queue_key(autofix.WORK_CONFLICTS, s.item)) in queued]
+
+    def _reconcile_my_ci(self, snaps: list, now: float) -> None:
+        """Level-triggered: any PR of mine whose head fails checks its base branch does
+        not, with no agent on it, gets a (re)dispatch, filed under its head sha: a run
+        that died is retried on the backoff ladder, one that ended on its own word
+        concludes that head, and a new failing head waits out the re-request cooldown, or
+        the ladder's delay if longer, counting on from the attempts before it
+        (:func:`autofix.ci_decide`). Records are kept until the PR's checks pass."""
+        key = "myCIAttempts"
+        attempts = self._load_attempts(key)
+        dispatched: dict[str, autofix.ReviewAttempt] = {}
+        for s in snaps:
+            if not s.ci_regressions:
+                continue
+            action, val = autofix.ci_decide(
+                attempts.get(s.item), s.head_sha, self._in_flight(s.url), now)
+            if action == "dispatch" and self._dispatch_ci_fix(s, int(val)):
+                dispatched[s.item] = autofix.ReviewAttempt(s.head_sha, now, int(val))
+        # Onto the records as they stand now: a retirement can conclude one meanwhile.
+        records = {**self._load_attempts(key), **dispatched}
+        keep = {s.item for s in snaps if s.ci_state != "SUCCESS"}
+        self._save_attempts(key, {k: v for k, v in records.items()
+                                  if k in keep or self._held(k)})
 
     def _community_marks(self) -> dict[str, str]:
         """The new-community-issue monitor's mark per root key, as stored. A single
@@ -2228,9 +2298,10 @@ class Store(QObject):
         (:attr:`queue_auto_run`), held when the disk agents write to is below its
         free-space floor (:mod:`diskfloor`), and held again when what is left of the
         limits it spends against will not cover it (:mod:`autobudget`); a panel click
-        is subject to none of them. Every one of those refusals
-        queues the job (:meth:`_stage_queued`), which is what the panel's
-        Agent-tasks list shows as *queued*.
+        is subject to none of them. Every one of those refusals queues the job, which
+        is what the panel's Agent-tasks list shows as *queued*: a monitor's find by
+        :meth:`_stage_queued`, an ask by staying on the ask list, which
+        :meth:`_offer_requested_work` re-offers every poll.
 
         ``bypass_capacity`` is for the two callers that have already answered the
         capacity question themselves: the queue drain (which counted the free slot
@@ -2257,7 +2328,7 @@ class Store(QObject):
                 unreadable or bans.is_banned(job.author_login, bans.read()))
             # The allowlist speaks for the review monitor's work and nothing else, so
             # the counter - which is what makes a job that monitor's - is the whole
-            # test. A sweep, a wizard press and both reconcilers over my own PRs carry
+            # test. A sweep, a wizard press and the reconcilers over my own PRs carry
             # no counter or another one, and are never held here. Reached when a find
             # the queue was holding drains, or is run by hand, after the list stopped
             # covering its author.
@@ -2415,6 +2486,8 @@ class Store(QObject):
                     self.autofix_reviews_handled += 1
                 elif job.counter == "conflicts":
                     self.autofix_conflicts_handled += 1
+                elif job.counter == "ci":
+                    self.autofix_ci_handled += 1
             if source == autofix.SOURCE_PANEL:
                 self.refresh_activity()
             return started
@@ -2456,6 +2529,25 @@ class Store(QObject):
             checkout=root.path,
         )
         return self.dispatch_agent(job, source, attempt) == "spawned"
+
+    def _dispatch_ci_fix(self, s, attempt: int) -> bool:
+        root = self._root_named(s.item)
+        if root is None:
+            return False
+        job = autofix.AgentJob(
+            kind="ci",
+            audit_action="ci",
+            label=f"Fix CI · {self._item_label(s.url, s.number)}",
+            prompt=cifix.CIFixConfig(specific_pr=str(s.number), checks=s.ci_regressions,
+                                     home=root).build_prompt(),
+            pr_url=s.url,
+            pr_number=s.number,
+            ledger_key=autofix.ledger_key(autofix.WORK_CI, s.url, s.head_sha),
+            counter="ci",
+            attempt_stamp=s.head_sha,
+            checkout=root.path,
+        )
+        return self.dispatch_agent(job, autofix.SOURCE_AUTO, attempt) == "spawned"
 
     def _dispatch_my_review(self, s, attempt: int = 1) -> bool:
         root = self._root_named(s.item)
@@ -2967,7 +3059,7 @@ class Store(QObject):
 
     def _stage_queued(self, job: autofix.AgentJob, attempt: int) -> None:
         """Remember one at-capacity refusal as a queued task. Called from the single
-        dispatch gate, so every deferral is queued however it was triggered — the two
+        dispatch gate, so every deferral is queued however it was triggered — the my-PR
         reconcilers, the review-request monitor, or the review edge-trigger. One poll
         can offer the same key twice; which of the two runs is decided in
         :meth:`commit_queue`."""
@@ -3028,8 +3120,8 @@ class Store(QObject):
     # fifty jobs in one session: one context, one terminal, one machine, and no way to
     # see where it has got to or to stop it halfway. Split, each item is a row of the
     # Agent-tasks list, gets a bay of the task cap to itself, and runs when the cap has
-    # room — behind the monitors' finds, ahead of the conflict fixes
-    # (:func:`autofix.queue_band`).
+    # room — behind the monitors' finds, a review ahead of the conflict fixes and an
+    # issue fix behind them (:func:`autofix.queue_band`).
 
     def request_review_sweep(self, cfg: review.ReviewConfig) -> tuple[int, int]:
         """Queue one review per PR ``cfg`` sweeps. Returns ``(queued, already)``.
@@ -3436,6 +3528,7 @@ class Store(QObject):
 
         conflicting = {s.item for s in snaps if s.mergeable == "CONFLICTING"
                        or _undecided_merge_request(s, lab)}
+        failing_ci = autofix.failing_ci(snaps)
         owing_reply = {s.item for s in snaps if s.threads_i_owe > 0}
         # Dropped here rather than left for this cycle's commit to omit: the commit is
         # the far side of two monitor runs, and a row already known to be answered
@@ -3450,7 +3543,7 @@ class Store(QObject):
             if entry.job.item is None or outside(entry):
                 continue
             if autofix.still_owed(entry.job.audit_action, entry.job.item,
-                                  conflicting, owing_reply, closed):
+                                  conflicting, failing_ci, owing_reply, closed):
                 continue
             # An ask outlives its row by design — the row is rebuilt from it on every
             # poll — so it has to be forgotten as well as dropped, or this same cycle
@@ -3516,7 +3609,7 @@ class Store(QObject):
             self.tasks_changed.emit()
 
     def is_paused(self, counter: str | None) -> bool:
-        """Whether the monitor that owns this work is switched off.
+        """Whether the monitor, or the Pipeline, that owns this work is switched off.
 
         A switched-off monitor still finds its work and still queues it — what your
         PRs owe is worth seeing whether or not this machine is set to act on it — but
@@ -3525,7 +3618,7 @@ class Store(QObject):
         who starts the work, not whether it is known."""
         if counter == "review_requests":
             return not self.review_requests_enabled
-        if counter in ("my_reviews", "conflicts"):
+        if counter in ("my_reviews", "conflicts", "ci"):
             return not self.pr_autofix_enabled
         if counter == PIPELINE_COUNTER:
             return not self.pipeline_enabled
@@ -3648,6 +3741,7 @@ class Store(QObject):
             "review_requests": "reviewReqAttempts",
             "my_reviews": "myReviewAttempts",
             "conflicts": "myConflictAttempts",
+            "ci": "myCIAttempts",
         }.get(entry.job.counter or "")
         if key is None or entry.job.item is None:
             return
@@ -4158,10 +4252,12 @@ class Store(QObject):
             if r.network and verdict is not None and (
                     verdict.state == agentstate.FINISHED or verdict.spent):
                 self._forget_offered(r.network)
-        concluded = autofix.concluded(gone, t.states)
-        if concluded:
-            key = "reviewReqAttempts"
-            self._save_attempts(key, autofix.conclude(self._load_attempts(key), concluded, now))
+        for kind, key in ((autofix.WORK_REVIEW_REQ, "reviewReqAttempts"),
+                          (autofix.WORK_CI, "myCIAttempts")):
+            concluded = autofix.concluded(gone, t.states, kind)
+            if concluded:
+                self._save_attempts(key, autofix.conclude(self._load_attempts(key),
+                                                          concluded, now))
         # A run whose agent said its turn was over answered its Pipeline effect, whatever
         # it left; one that died or failed leaves that attempt on the retry ladder.
         reported = [r for r in gone if getattr(t.states.get(r.run_id), "reported", False)]
@@ -5346,18 +5442,22 @@ class Store(QObject):
     # apply: a fix or review asked for once per attempt, a rating once per stamp.
 
     def pipeline_settings_payload(self) -> dict:
-        """The ``PipelineSettings`` JSON a sync is handed."""
+        """The ``PipelineSettings`` JSON a sync is handed: the roots the pipeline is on for,
+        and, as ``offRoots``, those it is off for."""
         teams, _ = pipeline.parse_linear_teams(self.pipeline_linear_teams_raw)
         with self._pipeline_lock:
             force = {kind: sorted(ids) for kind, ids in self._pipeline_force.items()}
         limits = self.pipeline_limits
+        roots = review.repo_roots()
+        off = {r.key for r in roots if not self.pipeline_on(r.key)}
         return {
             "roots": [{"owner": r.owner, "repo": r.repo, "path": r.path,
                        "me": self.known_me(r),
                        "limit": pipeline.limit(limits.get(r.key)),
                        **({"host": r.host} if r.is_gitlab else {})}
-                      for r in review.repo_roots()],
+                      for r in roots if r.key not in off],
             "linearTeams": teams,
+            "offRoots": sorted(off),
             "rate": self.pipeline_rate,
             "mirrorGitHub": self.pipeline_mirror_github,
             "mirrorLinear": self.pipeline_mirror_linear,
@@ -5542,17 +5642,22 @@ class Store(QObject):
 
     def _pipeline_sync_once(self) -> dict:
         """The slow half of a sync, off the Qt thread: ``{"result"}`` or ``{"error"}``,
-        with the force sets it was handed. Held while no root resolves, and while a GitHub
-        root is set and the ``gh`` login is unknown, by which the screen and the asks tell
-        the operator's own as the sync does. A GitLab root's ``glab`` login is asked for
-        when unknown, and the sync runs without it: the core reads it itself."""
+        with the force sets it was handed. Held while no root resolves, while the pipeline
+        is on for none, and while a GitHub root is handed and the ``gh`` login is unknown,
+        by which the screen and the asks tell the operator's own as the sync does. A GitLab
+        root's ``glab`` login is asked for when unknown, and the sync runs without it: the
+        core reads it itself."""
         with self._pipeline_lock:
             epoch = self._pipeline_epoch
         if review.roots_guessed():
             return {"error": "no repo root in Settings resolves to a GitHub or GitLab "
                              "checkout", "forced": {}}
+        on = [r for r in review.repo_roots() if self.pipeline_on(r.key)]
+        if not on:
+            return {"error": "no repo root has the pipeline switched on "
+                             "(Settings → Pipeline → Repos)", "forced": {}}
         self.fetch_me()
-        for r in review.repo_roots():
+        for r in on:
             if r.is_gitlab:
                 try:
                     self.me_for(r)
@@ -5591,7 +5696,10 @@ class Store(QObject):
         banned, unreadable = bans.read(), bans.unreadable()
         attempts = self._load_attempts(PIPELINE_ATTEMPTS)
         now = time.time()
+        off = self._pipeline_off()
         for effect in result.get("effects") or []:
+            if str(effect.get("repo") or "").lower() in off:
+                continue
             try:
                 work = self.pipeline_work(effect) if owed.get(effect.get("kind")) else None
                 if work is not None and autofix.decide(
@@ -5672,7 +5780,8 @@ class Store(QObject):
                                 handed: list[str] | None = None) -> None:
         gone = set(pipeline.withdrawn(self.requested_work, result, fix=self.pipeline_fix,
                                       fast_track=self.pipeline_fast_track,
-                                      rate=self.pipeline_rate, handed=handed))
+                                      rate=self.pipeline_rate, handed=handed,
+                                      off=self._pipeline_off()))
         gone -= {e.id for e in self.starting_tasks}
         roots = len(review.repo_roots())
         carried = set()
@@ -5721,10 +5830,11 @@ class Store(QObject):
         emits it for as long as it is owed, and :func:`autofix.decide` over
         ``pipelineAttempts``, by the effect's ``key`` and ``stamp``, says whether this
         sync's is a new attempt. A fix only while the fix switch is on, a review only
-        while the fast-track one is: the sync may have been handed them before it went
-        off. A queued Linear fix whose effect now names another repo or text is queued
-        again with them, as the same attempt: its agent cannot read Linear. Not one that is
-        starting or that the network carries: a second ask would be a second fix run.
+        while the fast-track one is, and none in a root the pipeline is off for: the sync
+        may have been handed them before it went off. A queued Linear fix whose effect now
+        names another repo or text is queued again with them, as the same attempt: its
+        agent cannot read Linear. Not one that is starting or that the network carries: a
+        second ask would be a second fix run.
 
         The records kept are :func:`pipeline.retained`'s after a ``judged`` sync, every
         one after any other. An ask that could not be queued is an attempt too, retried
@@ -5733,7 +5843,10 @@ class Store(QObject):
         unreadable = bans.unreadable()
         roots = len(review.repo_roots())
         starting = {e.id for e in self.starting_tasks}
+        off = self._pipeline_off()
         for effect in result.get("effects") or []:
+            if str(effect.get("repo") or "").lower() in off:
+                continue
             kind = effect.get("kind")
             if kind == "rate":
                 self._queue_rating(effect, banned, unreadable, roots, starting)

@@ -72,6 +72,7 @@ from .wizardview import WizardView
 _REVIEW_TINT = "#FF2D78"
 _ISSUES_TINT = "#00C7BE"
 _CONFLICT_TINT = "#32ADE6"
+_CI_TINT = "#A2845E"
 _AUDIT_TINT = "#5856D6"
 
 # The window's minimum and default width: what the two-pane body needs.
@@ -150,9 +151,11 @@ def _queued_label(task: autofix.QueuedTask) -> str:
 def _task_look(kind: str) -> tuple[str, str]:
     """The glyph and tint one agent task wears, from ``AgentJob.kind``. The same pair
     its action card carries in the grid, so a queued conflict fix reads as the
-    Resolve-conflicts action it is."""
+    Resolve-conflicts action it is; a CI fix, with no card, its activity category's."""
     if kind == "conflicts":
         return glyphs.G_CONFLICT, _CONFLICT_TINT
+    if kind == "ci":
+        return glyphs.G_CI, _CI_TINT
     if kind == "audit":
         return glyphs.G_AUDIT, _AUDIT_TINT
     if kind == "issues":

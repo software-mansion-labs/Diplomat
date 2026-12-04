@@ -6,7 +6,9 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import math
+import random
 import re
+import statistics
 import time
 from pathlib import Path
 
@@ -130,11 +132,12 @@ def test_a_snapshot_whose_link_names_no_pr_is_passed_over():
 
 def test_the_queue_prices_a_row_against_its_own_repos_pr_only():
     mine, theirs = item(7), f"{OTHER}#7"
-    assert autofix.still_owed("conflicts", mine, {mine}, set(), set())
-    assert not autofix.still_owed("conflicts", mine, {theirs}, set(), set())
-    assert not autofix.still_owed("review-reply", mine, set(), {theirs}, set())
-    assert autofix.still_owed("review-req", mine, set(), set(), {theirs})
-    assert not autofix.still_owed("review-req", mine, set(), set(), {mine})
+    assert autofix.still_owed("conflicts", mine, {mine}, set(), set(), set())
+    assert not autofix.still_owed("conflicts", mine, {theirs}, set(), set(), set())
+    assert not autofix.still_owed("ci", mine, set(), {theirs}, set(), set())
+    assert not autofix.still_owed("review-reply", mine, set(), set(), {theirs}, set())
+    assert autofix.still_owed("review-req", mine, set(), set(), set(), {theirs})
+    assert not autofix.still_owed("review-req", mine, set(), set(), set(), {mine})
 
 
 def test_a_conclusion_is_its_own_repos_request():
@@ -1193,16 +1196,31 @@ def test_allowlist_holds_a_review_monitor_find_whoever_asks(store, monkeypatch):
 
 
 def test_allowlist_speaks_only_for_the_review_monitors_finds(store, monkeypatch):
-    """Everything else keeps running while a list is set: the two reconcilers over my
+    """Everything else keeps running while a list is set: the reconcilers over my
     own PRs carry another counter, and a sweep or a wizard press carries none."""
     calls = _spawn_recorder(monkeypatch, finish=True)
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     store.review_allowlist_raw = "alice"
-    for n, counter in ((21, "my_reviews"), (22, "conflicts"), (23, None)):
+    for n, counter in ((21, "my_reviews"), (22, "conflicts"), (24, "ci"), (23, None)):
         assert store.dispatch_agent(
             _job(number=n, author="bob", counter=counter), autofix.SOURCE_AUTO
         ) == "spawned"
-    assert len(calls) == 3
+    assert len(calls) == 4
+
+
+def test_agent_job_counter_comment_names_the_pipeline_on_both_platforms():
+    """The Pipeline's counter is no monitor's and feeds no tally."""
+    from diplomat_app import store as linux_store
+
+    setters = set(re.findall(r'\bcounter="(\w+)"', inspect.getsource(linux_store)))
+    above, line = re.search(r"(.*)\n(\s*counter: str\b.*)",
+                            inspect.getsource(autofix.AgentJob)).groups()
+    assert set(re.findall(r'"(\w+)"', above + line)) == (
+        setters | {linux_store.PIPELINE_COUNTER})
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "Store.swift").read_text(encoding="utf-8")
+    comment = re.search(r"var counter: AutoCounter\?[ \t]*//(.*)", swift).group(1)
+    assert "Pipeline" in comment and "tally" not in comment
 
 
 def test_a_ban_outranks_the_allowlist(store, monkeypatch):
@@ -1284,6 +1302,71 @@ def test_budget_defaults_and_confidence_table_parity():
     assert autofix.budget_z(95) != 1.96
 
 
+def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
+    """The share of tasks over the bound is not 100% minus the confidence: the docs
+    and both gate comments say which way it misses once twenty tasks price the bound,
+    and that holds for the next task at twenty and across a long ledger, on a
+    lognormal shaped like the render fixtures' task costs (σ 0.55) and on one far
+    less skewed (σ 0.25), which overruns the 80% bound more than 20% of the time at
+    ten tasks."""
+    def next_task_overrun_pct(level: int, sigma: float, n: int = 20) -> float:
+        # The next task's exact chance of landing over each seeded ledger's bound.
+        rng, z, trials, total = random.Random(119), autofix.budget_z(level), 10_000, 0.0
+        for _ in range(trials):
+            ledger = [rng.lognormvariate(0, sigma) for _ in range(n)]
+            mean = sum(ledger) / n
+            sd = math.sqrt(sum((c - mean) ** 2 for c in ledger) / (n - 1))
+            bound = autofix.task_cost_bound(mean, sd, n, z=z, min_sample=2)
+            total += 1 - statistics.NormalDist().cdf(math.log(bound) / sigma)
+        return 100 * total / trials
+
+    def long_ledger_overrun_pct(level: int, sigma: float, n: int = 1000) -> float:
+        costs = [math.exp(sigma * statistics.NormalDist().inv_cdf((i + 0.5) / n))
+                 for i in range(n)]
+        bound = autofix.task_cost_bound(statistics.mean(costs), statistics.stdev(costs),
+                                        n, z=autofix.budget_z(level), min_sample=2)
+        return 100 * sum(c > bound for c in costs) / n
+
+    root = Path(__file__).resolve().parents[4]
+    swift = root / "packages" / "diplomat-core" / "Sources" / "DiplomatCore" / "Autofix.swift"
+    # The Swift comment's claim holds only if its gate uses the same quantiles.
+    table = re.search(r"budgetConfidenceZ: \[Int: Double\] = \[([^\]]*)\]",
+                      swift.read_text(encoding="utf-8"))[1]
+    assert {int(k): float(v) for k, v in re.findall(r"(\d+): ([\d.]+)", table)} == (
+        autofix.BUDGET_CONFIDENCE_Z)
+
+    def joined(path: Path) -> str:
+        lines = re.sub(r"\s*\\?\n[ \t]*(?:///?|#:?)?[ \t]*", " ",
+                       path.read_text(encoding="utf-8"))
+        # Swift's "a " + "b" and Python's "a " f"b" read as "a b".
+        return re.sub(r'"\s*\+?\s*f?"', "", lines)
+
+    claim_sites = (root / "docs" / "automation.md", swift, Path(autofix.__file__))
+    for path in claim_sites:
+        claims = re.findall(r"on real ledgers, when the bound is priced from (\w+) tasks or "
+                            r"more, more than (\d+)% of tasks overrun the (\d+)% bound they "
+                            r"are gated on, and fewer than (\d+)% overrun the (\d+)% one\.",
+                            joined(path), re.I)
+        assert claims == [("twenty", "1", "99", "20", "80")], path.name
+    # Known phrasings that read the bound as a guarantee.
+    others = ("docs/settings.md", "packages/diplomat-platform/linux/README.md",
+              "packages/diplomat-runtime/diplomat_runtime/appconfig.py",
+              "packages/diplomat-runtime/diplomat_runtime/autobudget.py",
+              "packages/diplomat-platform/macos/Sources/Diplomat/AppConfig.swift",
+              "packages/diplomat-platform/macos/Sources/Diplomat/AutoBudget.swift",
+              "packages/diplomat-platform/macos/Sources/Diplomat/SettingsView.swift",
+              "packages/diplomat-core/Sources/DiplomatCoreSmoke/main.swift")
+    for path in (*claim_sites, *(root / p for p in others)):
+        assert not re.search(r"\b(?:come in under|task in twenty|cost at most|how sure|reach "
+                             r"that a task fits|upper bound on what|bound the cost of|95% sure|"
+                             r"needs up to)\b",
+                             joined(path), re.I), path.name
+    for sigma in (0.25, 0.55):
+        for overrun in (next_task_overrun_pct, long_ledger_overrun_pct):
+            over_99, over_80 = overrun(99, sigma), overrun(80, sigma)
+            assert over_99 > 1 and over_80 < 20, (overrun.__name__, sigma, over_99, over_80)
+
+
 def test_an_unsupported_confidence_rounds_up_to_the_stricter_neighbour():
     """A table that cannot honour a hand-edited value must hold work back, never
     wave it through on a looser bound than was asked for."""
@@ -1322,6 +1405,28 @@ def test_task_cost_bound_is_a_prediction_interval_not_one_on_the_mean():
     assert bound > 2.0 + z
     assert autofix.task_cost_bound(2.0, 1.0, 10_000, z=z, min_sample=2) > 2.0 + z
     assert autofix.task_cost_bound(2.0, float("nan"), 9, z=z, min_sample=2) is None
+
+
+def test_the_case_for_the_bound_never_puts_half_the_tasks_above_the_mean():
+    """A right-skewed cost's mean sits above its median, so fewer than half the tasks
+    cost more than it."""
+    root = Path(__file__).resolve().parents[4]
+    homes = ["docs/automation.md",
+             "packages/diplomat-core/Sources/DiplomatCore/Autofix.swift",
+             "packages/diplomat-runtime/diplomat_runtime/autofix.py",
+             "packages/diplomat-platform/linux/tests/test_autobudget.py"]
+
+    def prose(text: str) -> str:
+        lines = text.splitlines()
+        return " ".join(re.sub(r"^\s*(/{2,}|#:?)?\s*", "", ln) for ln in lines).lower()
+
+    claim = re.compile(
+        r"(?<!fewer than )(?<!less than )\bhalf\b[^.]*\bcost more than(?! the median)")
+    assert claim.search(prose("/// Half of all tasks cost more\n/// than the mean.")), \
+        "the pattern no longer sees the claim it guards against"
+    found = {rel: m.group(0) for rel in homes
+             if (m := claim.search(prose((root / rel).read_text(encoding="utf-8"))))}
+    assert found == {}
 
 
 _FIRST = "first"
@@ -2211,8 +2316,8 @@ def test_queue_order_keeps_the_arrangement_and_drops_dead_work():
     assert order(["a", "a", "b"], ["b", "b"]) == ["b", "a"]  # one task, however offered
 
 
-def test_a_conflict_fix_sorts_last_whatever_the_arrangement_says():
-    """The band outranks the arrangement — "always last" is not a default the operator
+def test_a_conflict_fix_sorts_behind_a_monitor_find_whatever_the_arrangement_says():
+    """The band outranks the arrangement — "behind" is not a default the operator
     can drag away from, because the next poll would re-band it and take it back."""
     order = autofix.queue_order
     assert order(["conflicts:o/r#1", "review-req:o/r#2"], []) == ["review-req:o/r#2", "conflicts:o/r#1"]
@@ -2228,10 +2333,10 @@ def test_a_conflict_fix_sorts_last_whatever_the_arrangement_says():
     assert autofix.queue_band("a") == 0
 
 
-def test_requested_work_waits_behind_the_monitors_and_ahead_of_a_conflict_fix():
-    """Four bands, in the order the operator would have chosen by hand: what GitHub is
-    already owed, then the review they asked for, then the issue fix they asked for,
-    then the conflict fix another agent's run may make unnecessary. Sweeping fifty
+def test_a_conflict_fix_waits_behind_requested_reviews_and_ahead_of_requested_fixes():
+    """Bands in the order the operator would have chosen by hand: what GitHub is already
+    owed, then the review they asked for, then the conflict fix holding up a PR already
+    written, then the issue fix they asked for, then an investigation. Sweeping fifty
     drafts otherwise buries every review request behind them for a day.
 
     A requested review outranks a requested issue fix: someone else's PR is waiting on
@@ -2241,18 +2346,18 @@ def test_requested_work_waits_behind_the_monitors_and_ahead_of_a_conflict_fix():
     offered = ["conflicts:o/r#1", "investigate:6", "review:o/r#2", "review-req:o/r#3", "review-reply:o/r#4",
                "issues:o/r#5"]
     assert order(offered, []) == ["review-req:o/r#3", "review-reply:o/r#4",
-                                  "review:o/r#2", "issues:o/r#5", "investigate:6", "conflicts:o/r#1"]
-    # The arrangement cannot lift one out of its band: a saved list that drags the issue
-    # fix ahead still drains the review before it, and one that drags the conflict fix
-    # ahead of the investigation still runs it last.
-    assert order(offered, ["issues:o/r#5", "conflicts:o/r#1", "investigate:6", "review-req:o/r#3"]) == [
-        "review-req:o/r#3", "review-reply:o/r#4", "review:o/r#2", "issues:o/r#5", "investigate:6",
-        "conflicts:o/r#1"
+                                  "review:o/r#2", "conflicts:o/r#1", "issues:o/r#5", "investigate:6"]
+    # The arrangement cannot lift one out of its band: a saved list that drags the
+    # investigation and the issue fix ahead still drains the review and the conflict fix
+    # before them.
+    assert order(offered, ["investigate:6", "issues:o/r#5", "conflicts:o/r#1", "review-req:o/r#3"]) == [
+        "review-req:o/r#3", "review-reply:o/r#4", "review:o/r#2", "conflicts:o/r#1", "issues:o/r#5",
+        "investigate:6"
     ]
-    # A rating waits between the requested review and the requested issue fix.
+    # A rating waits between the requested review and the conflict fix.
     assert (autofix.queue_band("review:o/r#2"), autofix.queue_band("rate:o/r#7"),
-            autofix.queue_band("issues:o/r#5"), autofix.queue_band("investigate:6"),
-            autofix.queue_band("conflicts:o/r#1")) == (1, 2, 3, 4, 5)
+            autofix.queue_band("conflicts:o/r#1"), autofix.queue_band("issues:o/r#5"),
+            autofix.queue_band("investigate:6")) == (1, 2, 3, 4, 5)
     # An investigation is its own band, so a drag into the issue band is refused.
     assert (autofix.queue_reorder(["issues:o/r#5", "investigate:6"], "investigate:6", "issues:o/r#5")
             == ["issues:o/r#5", "investigate:6"])
@@ -2267,14 +2372,222 @@ def test_still_owed_retires_only_what_this_poll_can_answer():
     fetch-backed verbs follow their fetch, and an investigation (numbered by a Slack ts)
     survives even a closed PR sharing its number."""
     owed = autofix.still_owed
-    assert owed("conflicts", 8, {7}, {8}, set()) is False
-    assert owed("conflicts", 7, {7}, set(), set()) is True
-    assert owed("review-reply", 8, {8}, set(), set()) is False
-    assert owed("review-req", 3, set(), set(), set()) is True
-    assert owed("review-req", 3, set(), set(), {3}) is False
-    assert owed("review", 31, set(), set(), {31}) is False
-    assert owed("conflicts", 7, {7}, set(), {7}) is False
-    assert owed("investigate", 1508284197000015, set(), set(), {1508284197000015}) is True
+    assert owed("conflicts", 8, {7}, set(), {8}, set()) is False
+    assert owed("conflicts", 7, {7}, set(), set(), set()) is True
+    assert owed("review-reply", 8, {8}, set(), set(), set()) is False
+    assert owed("review-req", 3, set(), set(), set(), set()) is True
+    assert owed("review-req", 3, set(), set(), set(), {3}) is False
+    assert owed("review", 31, set(), set(), set(), {31}) is False
+    assert owed("conflicts", 7, {7}, set(), set(), {7}) is False
+    assert owed("investigate", 1508284197000015, set(), set(), set(),
+                {1508284197000015}) is True
+
+
+# MARK: - CI regressions: what a failing check owes
+#
+# PARITY: the smoke's "CI regressions: what a failing check owes" section asserts the
+# same verdicts of the Swift twin (CIRead in CIFix.swift).
+
+P, F, C, U = autofix.CI_PASSED, autofix.CI_FAILED, autofix.CI_CANCELLED, autofix.CI_UNDECIDED
+
+
+def _run(name, conclusion, status="COMPLETED", workflow="CI", at="2026-01-01T00:00:00Z"):
+    return autofix.ci_check_run(name, workflow, status, conclusion, at)
+
+
+def test_a_check_run_is_keyed_by_its_workflow_and_judged_by_its_conclusion():
+    assert [_run("build", "FAILURE", workflow=w).key for w in ("CI", None, "")] == [
+        "CI / build", "build", "build"]
+    assert [_run("x", c).outcome for c in (
+        "FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "SUCCESS", "NEUTRAL", "CANCELLED",
+        "SKIPPED", "STALE", "ACTION_REQUIRED", None)] == [F] * 3 + [P] * 2 + [C] + [U] * 4
+    assert _run("x", "FAILURE", status="IN_PROGRESS").outcome == U, (
+        "a run still going has no verdict, whatever its conclusion field holds")
+
+
+def test_a_commit_status_fails_on_failure_or_error():
+    assert [autofix.ci_status("ci/jenkins", s, None).outcome for s in (
+        "ERROR", "FAILURE", "SUCCESS", "PENDING", "EXPECTED", None)] == [F, F, P, U, U, U]
+
+
+def test_a_reruns_result_replaces_the_run_before_it_in_either_order():
+    early, late = "2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z"
+    assert autofix.ci_latest([_run("t", "FAILURE", at=early), _run("t", "SUCCESS", at=late)]) \
+        == {"CI / t": P}
+    assert autofix.ci_latest([_run("t", "SUCCESS", at=late), _run("t", "FAILURE", at=early)]) \
+        == {"CI / t": P}
+    # On a tie the later-listed one stands, as Swift's `>=` has it.
+    assert autofix.ci_latest([_run("t", "SUCCESS"), _run("t", "FAILURE")]) == {"CI / t": F}
+
+
+def test_a_run_with_no_start_time_replaces_the_failure_before_it_in_either_order():
+    queued = _run("t", None, status="QUEUED", at="")
+    assert autofix.ci_latest([_run("t", "FAILURE"), queued]) == {"CI / t": U}
+    assert autofix.ci_latest([queued, _run("t", "FAILURE")]) == {"CI / t": U}
+
+
+def test_a_failing_check_owes_a_fix_unless_its_base_fails_it_at_its_newest_verdict():
+    head = [_run("build", "FAILURE"), _run("lint", "FAILURE"), _run("test", "SUCCESS"),
+            _run("e2e", "FAILURE"), _run("docs", "FAILURE"), _run("pr-only", "FAILURE"),
+            autofix.ci_status("ci/ext", "ERROR", None)]
+    base = [
+        [],  # newest: no CI yet
+        [_run("build", "SUCCESS"), _run("lint", "FAILURE"),
+         _run("e2e", None, status="IN_PROGRESS"), _run("docs", "SUCCESS")],
+        [_run("e2e", "FAILURE"), _run("docs", "FAILURE"),
+         autofix.ci_status("ci/ext", "FAILURE", None)],
+    ]
+    failing = autofix.ci_failing(head)
+    assert failing == ["CI / build", "CI / docs", "CI / e2e", "CI / lint", "CI / pr-only",
+                       "ci/ext"]
+    assert autofix.ci_regressions(failing, base) == ["CI / build", "CI / docs", "CI / pr-only"]
+    assert autofix.ci_regressions(["z", "a"], []) == ["z", "a"], "kept in the order given"
+    assert autofix.ci_regressions(
+        autofix.ci_failing([_run("build", "FAILURE", workflow="Release")]),
+        [[_run("build", "FAILURE", workflow="CI")]]) == [
+        "Release / build"], "the base failing another workflow's job of that name"
+    assert autofix.ci_failing([_run("build", "SUCCESS"), _run("lint", None, status="QUEUED")]) \
+        == []
+
+
+def test_a_cancel_at_the_head_is_failing_and_at_the_base_says_nothing():
+    assert autofix.ci_failing([_run("macos", "CANCELLED"), _run("lint", "SUCCESS")]) == [
+        "CI / macos"]
+    assert autofix.ci_regressions(
+        ["CI / macos", "CI / lint"],
+        [[_run("macos", "CANCELLED"), _run("lint", "CANCELLED")],
+         [_run("macos", "SUCCESS"), _run("lint", "FAILURE")]]) == ["CI / macos"]
+
+
+TIP_CHECKS = [
+    {"name": "build", "status": "COMPLETED", "conclusion": "FAILURE",
+     "startedAt": "2026-01-01T00:00:00Z",
+     "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}},
+    {"name": "lint", "status": "COMPLETED", "conclusion": "FAILURE",
+     "startedAt": "2026-01-01T00:00:00Z", "checkSuite": None},
+    {"context": "ci/ext", "state": "FAILURE", "createdAt": "2026-01-01T00:00:00Z"},
+    None, {}]
+
+
+def test_a_monitor_prs_node_reads_its_head_commits_failing_checks_and_no_others():
+    rollup = {"state": "FAILURE", "contexts": {"nodes": TIP_CHECKS}}
+    tip = {"nodes": [
+        {"commit": {"oid": "a1",
+                    "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}},
+        {"commit": {"oid": "b2", "statusCheckRollup": rollup}}]}
+    assert [c.key for c in autofix.ci_checks(rollup)] == ["CI / build", "lint", "ci/ext"]
+    assert autofix.ci_read({"headRefOid": "b2", "tip": tip}) == (
+        "FAILURE", ("CI / build", "ci/ext", "lint"))
+    # A lagging index can serve the last push's checks: any commit but the head's
+    # reads as nothing.
+    for head in ("c3", "a1", "", None):
+        assert autofix.ci_read({"headRefOid": head, "tip": tip}) == ("", ()), head
+    unnamed = {"nodes": [{"commit": {"oid": "", "statusCheckRollup": rollup}}]}
+    assert autofix.ci_read({"headRefOid": "", "tip": unnamed}) == ("", ())
+    assert autofix.ci_read({"headRefOid": "b2", "tip": {"nodes": []}}) == ("", ())
+
+
+def test_a_base_branchs_answer_reads_newest_first_and_a_gone_branch_has_none():
+    env = {"data": {"repository": {"ref": {"target": {"history": {"nodes": [
+        {"statusCheckRollup": None},
+        {"statusCheckRollup": {"contexts": {"nodes": [
+            {"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}}}
+    base = autofix.ci_base_commits(env)
+    assert [[(c.key, c.outcome) for c in commit] for commit in base] == [[], [("ci/ext", F)]]
+    failing = autofix.ci_failing(autofix.ci_checks({"contexts": {"nodes": TIP_CHECKS}}))
+    assert autofix.ci_regressions(failing, base) == ["CI / build", "lint"]
+    assert autofix.ci_base_commits({"data": {"repository": {"ref": None}}}) == []
+    with pytest.raises(ValueError):
+        autofix.ci_base_commits({"data": None})
+    assert autofix.ci_base_ref("release/1.0") == "refs/heads/release/1.0"
+
+
+def test_a_snapshot_owes_a_fix_only_once_judged_against_its_base():
+    unjudged = dataclasses.replace(_snap(4), head_sha="h", base_ref="main", ci_state="FAILURE",
+                                   ci_failing=("CI / build", "ci/ext"))
+    base = [[_run("build", "SUCCESS"), autofix.ci_status("ci/ext", "FAILURE", None)]]
+    assert unjudged.ci_regressions == ()
+    assert unjudged.judging_ci(base) == dataclasses.replace(unjudged,
+                                                           ci_regressions=("CI / build",))
+    passing = dataclasses.replace(_snap(5), base_ref="dev", ci_state="SUCCESS")
+    no_base = dataclasses.replace(_snap(6), ci_failing=("x",))
+    other = dataclasses.replace(_snap(7), base_ref="release", ci_failing=("x",))
+    assert autofix.bases_needed([unjudged, passing, no_base, other, unjudged]) == [
+        "main", "release"]
+
+
+# MARK: - CIReconcile.decide: when the CI reconciler asks again
+
+
+def _ci_rec(head, attempts, concluded=False):
+    return ReviewAttempt(head, 0.0, attempts, concluded_at=0.0 if concluded else None)
+
+
+def test_ci_decide_asks_a_first_failure_at_once_and_nothing_while_an_agent_is_on_it():
+    assert autofix.ci_decide(None, "a", False, 0.0) == ("dispatch", 1)
+    assert autofix.ci_decide(None, "a", True, 0.0)[0] == "in_flight"
+    assert autofix.ci_decide(_ci_rec("a", 1), "b", True, 600 * 60.0)[0] == "in_flight"
+
+
+def test_ci_decide_retries_a_head_on_the_ladder_until_a_run_concludes_it():
+    assert autofix.ci_decide(_ci_rec("a", 1), "a", False, 4 * 60.0) == ("cooling", 60.0)
+    assert autofix.ci_decide(_ci_rec("a", 1), "a", False, 5 * 60.0) == ("dispatch", 2)
+    assert autofix.ci_decide(_ci_rec("a", 1, concluded=True), "a", False, 600 * 60.0)[0] \
+        == "concluded"
+
+
+def test_ci_decide_holds_a_new_failing_head_an_hour_and_counts_on():
+    assert autofix.ci_decide(_ci_rec("a", 1, concluded=True), "b", False, 59 * 60.0) == (
+        "cooling", 60.0)
+    assert autofix.ci_decide(_ci_rec("a", 1, concluded=True), "b", False, 60 * 60.0) == (
+        "dispatch", 2)
+
+
+def test_ci_decide_pushes_a_head_after_repeated_fixes_out_to_the_ladder_up_to_its_ceiling():
+    assert autofix.ci_decide(_ci_rec("e", 6), "f", False, 159 * 60.0) == ("cooling", 60.0)
+    assert autofix.ci_decide(_ci_rec("e", 6), "f", False, 160 * 60.0) == ("dispatch", 7)
+    assert autofix.ci_decide(_ci_rec("g", 9), "h", False, 179 * 60.0) == ("cooling", 60.0)
+
+
+def _failing(number=1, checks=("CI / build",), head="h1", state="FAILURE", shared=()):
+    """One PR of mine whose head fails ``checks`` where its base passes them, and
+    ``shared`` where its base fails them too."""
+    return dataclasses.replace(_snap(number), head_sha=head, base_ref="main", ci_state=state,
+                               ci_failing=tuple(sorted(checks + shared)),
+                               ci_regressions=tuple(checks))
+
+
+def test_only_a_pr_whose_head_regressed_owes_a_ci_fix_and_it_waits_with_the_conflict_fixes():
+    assert autofix.failing_ci([_failing(1), _failing(2, checks=(), state="SUCCESS"),
+                               _failing(3, checks=(), state="FAILURE")]) == {item(1)}
+    owed = autofix.still_owed
+    assert owed("ci", item(1), {item(1)}, set(), {item(1)}, set()) is False
+    assert owed("ci", item(1), set(), {item(1)}, set(), set()) is True
+    assert owed("ci", item(1), set(), {item(1)}, set(), {item(1)}) is False
+    assert owed("conflicts", item(1), set(), {item(1)}, set(), set()) is False
+    assert autofix.queue_band("ci:o/r#1") == autofix.queue_band("conflicts:o/r#2") == 3
+    assert autofix.queue_order(["issues:o/r#5", "ci:o/r#1", "review-req:o/r#3",
+                                "conflicts:o/r#2"], []) == [
+        "review-req:o/r#3", "ci:o/r#1", "conflicts:o/r#2", "issues:o/r#5"]
+    assert autofix.queue_reorder(["ci:o/r#1", "conflicts:o/r#2"], "ci:o/r#1",
+                                 "conflicts:o/r#2") == ["conflicts:o/r#2", "ci:o/r#1"]
+
+
+def test_only_a_ci_run_its_agent_reported_over_concludes_its_head():
+    from diplomat_runtime import agentstate as A
+
+    def run(run_id, kind, pr):
+        return A.RunRecord(run_id=run_id, dispatched_at=0.0, pr_number=pr, kind=kind,
+                           pr_url=f"https://github.com/{SLUG}/pull/{pr}",
+                           ledger_key=f"{kind}:github.com/o/r#{pr}@abc")
+
+    runs = [run("ci", autofix.WORK_CI, 11), run("gone", autofix.WORK_CI, 12),
+            run("review", autofix.WORK_REVIEW_REQ, 13)]
+    verdicts = {"ci": A.Resolution("ci", A.FINISHED, "r", reported=True),
+                "gone": A.Resolution("gone", A.FINISHED, "pid absent"),
+                "review": A.Resolution("review", A.FINISHED, "r", reported=True)}
+    assert autofix.concluded(runs, verdicts, autofix.WORK_CI) == {item(11)}
+    assert autofix.concluded(runs, verdicts) == {item(13)}
 
 
 def test_an_investigation_is_asked_for_work_with_the_label_the_core_gave_it():
@@ -2311,14 +2624,15 @@ def test_a_rating_is_asked_for_work_keyed_and_labelled_by_its_item():
 
 
 def test_agent_job_kind_comment_names_every_kind_on_both_platforms():
-    """A queued ask's kind is its action; a conflict fix's and an audit's are their own."""
+    """A queued ask's kind is its action; a conflict fix's, a CI fix's and an audit's are
+    their own."""
     swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
              / "Store.swift").read_text(encoding="utf-8")
     for source, field in ((inspect.getsource(autofix.AgentJob), "kind: str"),
                           (swift[swift.index("struct AgentJob"):], "var kind: String")):
         m = re.search(rf"(?m)^([ \t]*)((?:(?:#|//).*\n\1)*){field}\b(.*)", source)
         assert set(re.findall(r'"([\w-]+)"', m[2] + m[3])) == (
-            autofix.QUEUE_REQUESTED_ACTIONS | {"conflicts", "audit"}), field
+            autofix.QUEUE_REQUESTED_ACTIONS | {"conflicts", "ci", "audit"}), field
 
 
 def test_queue_reorder_can_reach_every_position():
@@ -2417,7 +2731,7 @@ def test_a_conflict_fix_queues_behind_every_review_however_it_was_found(store, m
     """The order the monitors run in is not a priority: the conflict reconciler is
     part of the my-PRs poll, which finishes before the review-request fetch begins, so
     a conflict found this cycle would otherwise sit above every review of it. It is
-    the one task another agent's run routinely makes unnecessary, so it goes last."""
+    the one task another agent's run routinely makes unnecessary, so it goes behind them."""
     _spawn_recorder(monkeypatch, finish=False)
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     fake_probes(monkeypatch, live_prs={90, 91})  # cap full
@@ -2441,11 +2755,11 @@ def test_a_conflict_fix_queues_behind_every_review_however_it_was_found(store, m
 
 
 def test_the_drain_drops_a_conflict_fix_the_work_ahead_of_it_already_did(store, monkeypatch):
-    """The whole reason conflict fixes go last: the agent in front of them is working
-    the same branch, and lands its own merge on the way. A queued task carries the
-    verdict of the poll that staged it, so by the time a bay frees the conflict it
-    names can be gone — and starting it then spends a bay opening a diff that has
-    nothing in it, on a branch a second agent is about to touch."""
+    """The whole reason conflict fixes wait behind the reviews: the agent in front of
+    them is working the same branch, and lands its own merge on the way. A queued task
+    carries the verdict of the poll that staged it, so by the time a bay frees the
+    conflict it names can be gone — and starting it then spends a bay opening a diff
+    that has nothing in it, on a branch a second agent is about to touch."""
     calls = _spawn_recorder(monkeypatch, finish=False)  # #7's agent holds the one bay
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     monkeypatch.setattr(
@@ -3121,9 +3435,10 @@ def test_a_panel_spawn_is_never_queued(store, monkeypatch):
 
 
 def test_work_no_monitor_owns_is_not_queued(store, monkeypatch):
-    """The queue's contents are what the next poll would re-offer. A job with no
-    monitor behind it is re-offered by nothing, so queueing it would make the list the
-    only record of it — which is exactly what this list is not."""
+    """A refusal queues only a PR monitor's find. A review ask
+    (:meth:`Store._requested_task`) is PR-scoped work no monitor owns, and the ask list
+    re-offers it every poll (:meth:`Store._offer_requested_work`), so its refusal stages
+    nothing."""
     _spawn_recorder(monkeypatch, finish=False)
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     fake_probes(monkeypatch, live_prs={77, 78})
@@ -3134,6 +3449,24 @@ def test_work_no_monitor_owns_is_not_queued(store, monkeypatch):
     )
     store.commit_queue()
     assert store.queued_tasks == []
+
+
+def test_the_no_monitor_checks_name_what_builds_and_re_offers_an_ask():
+    """Both platforms' "work no monitor owns" checks name the functions that build a
+    review ask's job and re-offer it after a refusal."""
+    from diplomat_app.store import Store
+
+    swift = Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+    queue_test = (swift / "QueueTest.swift").read_text(encoding="utf-8")
+    above = queue_test[:queue_test.index('"work no monitor owns is not queued"')]
+    named = re.findall(r"`(\w+)`", re.findall(r"(?:[ \t]*//.*\n)+", above)[-1])
+    assert named == ["requestedTask", "offerRequestedWork"]
+    store_swift = (swift / "Store.swift").read_text(encoding="utf-8")
+    assert [n for n in named if f"func {n}(" in store_swift] == named
+    named = re.findall(r"`Store\.(\w+)`",
+                       inspect.getdoc(test_work_no_monitor_owns_is_not_queued))
+    assert named == ["_requested_task", "_offer_requested_work"]
+    assert [n for n in named if hasattr(Store, n)] == named
 
 
 # MARK: - reading what the agents are doing must not change it
@@ -3876,3 +4209,257 @@ def test_the_poll_writes_back_what_the_tick_learned(store, monkeypatch):
 
     (kept,) = agentregistry.load()
     assert kept.tty == "pts/512", "the tty the scan found must be persisted"
+
+
+# MARK: - The CI reconciler: my PRs whose checks fail where their base passes
+
+
+def _ci_attempts(store) -> dict:
+    return store._load_attempts("myCIAttempts")
+
+
+def test_a_pr_whose_checks_regressed_gets_one_ci_fix(store, monkeypatch):
+    from diplomat_runtime import activity
+
+    calls = _spawn_recorder(monkeypatch, finish=True)  # finishes: only the backoff holds it
+    configs = []
+    monkeypatch.setattr("diplomat_runtime.promptcore.build_prompt",
+                        lambda cfg: configs.append(cfg) or f"PROMPT:{cfg['kind']}:{cfg['specificPR']}")
+    snaps = [_failing(42, checks=("CI / build", "ci/ext"), head="beef")]
+
+    store._poll_my_prs(snaps)
+
+    assert [c["prompt"] for c in calls] == ["PROMPT:ci:42"]
+    assert configs == [{"kind": "ci", "specificPR": "42", "checks": ["CI / build", "ci/ext"],
+                        "home": {"owner": "o", "repo": "r", "path": "/src/r"}}]
+    assert [e.detail for e in activity.read() if e.action == "ci"] == ["Auto · Fix CI · #42"]
+    assert (store.autofix_ci_handled, store.autofix_conflicts_handled,
+            store.autofix_status["ciHandled"]) == (1, 0, 1)
+    record = _ci_attempts(store)[item(42)]
+    assert (record.requested_at, record.attempts) == ("beef", 1)
+    assert [(t.key, t.duty) for t in telemetry.load().tasks] == [
+        ("ci:github.com/o/r#42@beef", "ci")]
+
+    store._poll_my_prs(snaps)  # inside the 5-minute backoff
+    assert len(calls) == 1 and store.autofix_ci_handled == 1
+
+
+# #3 fails build where its base passes it and lint where its base fails it too; #4 fails
+# only what its base fails.
+OWED = _failing(3, checks=("CI / build",), shared=("CI / lint",), head="h3")
+SHARED = _failing(4, checks=(), shared=("CI / lint",), head="h4")
+
+
+def test_a_pr_is_owed_a_ci_fix_only_for_the_checks_its_base_passes(store, monkeypatch):
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    configs = []
+    monkeypatch.setattr("diplomat_runtime.promptcore.build_prompt",
+                        lambda cfg: configs.append(cfg) or f"PROMPT:{cfg['kind']}:{cfg['specificPR']}")
+    assert (OWED.ci_failing, SHARED.ci_failing) == (("CI / build", "CI / lint"), ("CI / lint",))
+
+    store._poll_my_prs([OWED, SHARED])
+
+    assert [c["prompt"] for c in calls] == ["PROMPT:ci:3"]
+    assert [cfg["checks"] for cfg in configs] == [["CI / build"]]
+    assert [t.key for t in telemetry.load().tasks] == ["ci:github.com/o/r#3@h3"]
+    assert autofix.failing_ci([OWED, SHARED]) == {item(3)}
+
+
+def test_a_pr_failing_only_what_its_base_fails_is_not_queued(store, monkeypatch):
+    _spawn_recorder(monkeypatch, finish=False)
+    fake_probes(monkeypatch, live_prs={90, 91})  # cap full
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots",
+                        lambda *a, **k: [OWED, SHARED])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
+                        lambda *a, **k: [])
+
+    store._autofix_poll_once()
+
+    assert [t.id for t in store.queued_tasks] == ["ci:o/r#3"]
+
+
+def _age_ci_record(store, number, seconds):
+    book = _ci_attempts(store)
+    book[item(number)] = dataclasses.replace(
+        book[item(number)], last_dispatched_at=book[item(number)].last_dispatched_at - seconds)
+    store._save_attempts("myCIAttempts", book)
+
+
+@pytest.mark.parametrize("ending,retried", [("reported", False), ("exited", True)])
+def test_a_ci_run_that_ended_on_its_own_word_concludes_its_head(
+        store, monkeypatch, ending, retried):
+    """A run whose agent said its turn was over answered that head, whatever it left
+    (a re-run of a flaky job, or nothing to fix): no poll re-dispatches it, past the
+    whole ladder. One that merely exited is retried on the same head's ladder."""
+    from diplomat_runtime import activity, agentregistry
+
+    calls = _spawn_recorder(monkeypatch)
+    snaps = [_failing(7, head="h1")]
+    store._poll_my_prs(snaps)
+    (run,) = agentregistry.load()
+    if ending == "reported":
+        fake_probes(monkeypatch, activity={run.run_id: ("idle", time.time() - 5)})
+    else:
+        with open(calls[0]["done"], "w") as fh:
+            fh.write("0")
+        fake_probes(monkeypatch)
+    store._settle_agents()
+    assert agentregistry.load() == [], "the run must actually retire, or this pins nothing"
+    assert (_ci_attempts(store)[item(7)].concluded_at is not None) == (not retried)
+
+    _age_ci_record(store, 7, 4 * 3600)
+    store._poll_my_prs(snaps)
+
+    assert [c["prompt"] for c in calls] == ["PROMPT:ci:7"] * (2 if retried else 1)
+    if retried:
+        assert [e.detail for e in reversed(activity.read()) if e.action == "ci"] == [
+            "Auto · Fix CI · #7", "Auto · Fix CI · #7 · retry 2"]
+        assert store.autofix_ci_handled == 1, "a retry is not new work handled"
+
+
+def test_a_new_failing_head_waits_out_the_cooldown_and_counts_on(store, monkeypatch):
+    """A fix that pushed and failed again does not loop: the next head waits the hour
+    after the dispatch before it, then is that PR's next attempt, not a first one."""
+    from diplomat_runtime import activity
+
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    store._poll_my_prs([_failing(7, head="h1")])
+    _age_ci_record(store, 7, 30 * 60)  # past the 5-minute rung, inside the hour
+
+    store._poll_my_prs([_failing(7, head="h2")])
+    assert len(calls) == 1
+
+    _age_ci_record(store, 7, 31 * 60)
+    store._poll_my_prs([_failing(7, head="h2")])
+    assert [c["prompt"] for c in calls] == ["PROMPT:ci:7"] * 2
+    record = _ci_attempts(store)[item(7)]
+    assert (record.requested_at, record.attempts) == ("h2", 2)
+    assert [e.detail for e in reversed(activity.read()) if e.action == "ci"] == [
+        "Auto · Fix CI · #7", "Auto · Fix CI · #7 · retry 2"]
+
+
+def test_a_ci_record_stands_until_its_checks_pass(store, monkeypatch):
+    """Pending or failing alike (a push mid-run, or a failure the base shares), the
+    record is what holds the next head to the cooldown; passing, or gone from my open
+    PRs, it is done. A root whose read failed keeps its records."""
+    _spawn_recorder(monkeypatch, finish=True)
+    store.auto_task_limit = 5
+    store._poll_my_prs([_failing(n) for n in (1, 2, 3, 4, 5)])
+    assert set(_ci_attempts(store)) == {item(n) for n in (1, 2, 3, 4, 5)}
+
+    store._poll_my_prs([_failing(1, checks=(), state="FAILURE"),
+                        _failing(2, checks=(), state="PENDING"),
+                        _failing(3, checks=(), state="SUCCESS"),
+                        _failing(5, checks=(), state="")])
+    assert set(_ci_attempts(store)) == {item(1), item(2), item(5)}
+
+    store._held_keys = frozenset({SLUG})
+    store._poll_my_prs([])
+    assert set(_ci_attempts(store)) == {item(1), item(2), item(5)}
+    store._held_keys = frozenset()
+    store._poll_my_prs([])
+    assert _ci_attempts(store) == {}
+
+
+def test_a_conclusion_landing_mid_pass_outlives_the_passs_own_records(store, monkeypatch):
+    """The panel's tick can retire a run while the poll dispatches another; the pass
+    saves its dispatches onto the book as it stands then, not as it read it."""
+    store._save_attempts("myCIAttempts", {item(7): ReviewAttempt("h7", time.time(), 1)})
+
+    def dispatch(s, attempt):
+        store._save_attempts("myCIAttempts",
+                             autofix.conclude(_ci_attempts(store), {item(7)}, 5.0))
+        return True
+
+    monkeypatch.setattr(store, "_dispatch_ci_fix", dispatch)
+    store._reconcile_my_ci([_failing(7, head="h7"), _failing(8, head="h8")], time.time())
+
+    book = _ci_attempts(store)
+    assert (book[item(7)].concluded_at, book[item(8)].requested_at) == (5.0, "h8")
+
+
+def test_a_ci_fix_over_the_cap_waits_with_the_conflict_fixes(store, monkeypatch):
+    _spawn_recorder(monkeypatch, finish=False)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    fake_probes(monkeypatch, live_prs={90, 91})  # cap full
+    monkeypatch.setattr(
+        "diplomat_app.autofixmonitor.fetch_snapshots",
+        lambda *a, **k: [_snap(number=1, mergeable="CONFLICTING"), _failing(2),
+                         _snap(number=3, unresolved=3, i_owe=1)],
+    )
+    monkeypatch.setattr(
+        "diplomat_app.autofixmonitor.fetch_review_requests",
+        lambda *a, **k: [_req(number=4, requested_at="2026-01-02")],
+    )
+
+    store._autofix_poll_once()
+
+    assert [t.id for t in store.queued_tasks] == [
+        "review-reply:o/r#3", "review-req:o/r#4", "conflicts:o/r#1", "ci:o/r#2"]
+    assert _ci_attempts(store) == {}, "a deferral writes no attempt record"
+
+
+def test_a_ci_fix_is_held_while_my_pr_monitor_is_off(store, monkeypatch):
+    store.pr_autofix_enabled = False
+    calls = _spawn_recorder(monkeypatch, finish=False)
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots",
+                        lambda *a, **k: [_failing(2)])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
+                        lambda *a, **k: [])
+
+    store._autofix_poll_once()
+    store._autofix_poll_once()
+
+    assert calls == []
+    assert [t.id for t in store.queued_tasks] == ["ci:o/r#2"]
+    assert store.is_paused("ci") and store.drainable_tasks == []
+
+
+def test_the_drain_keeps_a_queued_ci_fix_only_while_its_head_still_fails(store, monkeypatch):
+    store.queued_tasks = [
+        autofix.QueuedTask(f"ci:o/r#{n}", _job(number=n, action="ci", counter="ci"), 1)
+        for n in (7, 8)]
+    monkeypatch.setattr(type(store), "_auto_tasks_running", lambda self: 99)  # no bays
+
+    store._drain_queued_tasks([_failing(7), _failing(8, checks=(), state="SUCCESS")],
+                              closed=set())
+
+    assert [t.id for t in store.queued_tasks] == ["ci:o/r#7"]
+
+
+@pytest.mark.parametrize("still_failing", [True, False])
+def test_the_drain_runs_a_queued_ci_fix_only_while_its_head_still_fails(
+        store, monkeypatch, still_failing):
+    """Its checks can pass while it waits (a re-run, or the agent ahead of it merged the
+    base in); the drain reads this cycle's fetch first. One still failing runs, and its
+    record is filed under its head like the reconciler's own."""
+    calls = _spawn_recorder(monkeypatch, finish=False)
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
+                        lambda *a, **k: [])
+    store.auto_task_limit = 1
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots",
+                        lambda *a, **k: [_failing(7, head="h7"), _failing(8, head="h8")])
+
+    store._autofix_poll_once()
+    assert [t.id for t in store.queued_tasks] == ["ci:o/r#8"]
+    with open(calls[0]["done"], "w") as fh:
+        fh.write("0")  # #7's agent exits → the bay #8 waits for
+    monkeypatch.setattr(
+        "diplomat_app.autofixmonitor.fetch_snapshots",
+        lambda *a, **k: [_failing(7, head="h7"),
+                         _failing(8, head="h8") if still_failing
+                         else _failing(8, checks=(), head="h8", state="SUCCESS")])
+
+    store._autofix_poll_once()
+
+    assert store.queued_tasks == []
+    if not still_failing:
+        assert [c["prompt"] for c in calls] == ["PROMPT:ci:7"]
+        return
+    assert [c["prompt"] for c in calls] == ["PROMPT:ci:7", "PROMPT:ci:8"]
+    record = _ci_attempts(store)[item(8)]
+    assert (record.requested_at, record.attempts) == ("h8", 1)
+    with open(calls[1]["done"], "w") as fh:
+        fh.write("0")
+    store._autofix_poll_once()
+    assert len(calls) == 2, "the queue's dispatch starts the same backoff"

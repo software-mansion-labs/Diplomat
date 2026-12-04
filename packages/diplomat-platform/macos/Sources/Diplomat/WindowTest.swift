@@ -119,6 +119,8 @@ enum WindowTest {
         }
         wide.pipelineResult = PipelineTickResult(at: Date(), items: items,
                                                  graph: PipelineGraph(nodes: nodes, edges: edges))
+        // The operator's defaults may switch the picked root off, which hides the graph.
+        wide.pipelineRoots = nil
         let pipeline = MainWindow(store: wide, screen: .pipeline).window
         pipeline.setContentSize(NSSize(width: MainRoot.width - 300, height: 500))
         pipeline.contentView?.layoutSubtreeIfNeeded()
@@ -442,9 +444,9 @@ enum WindowTest {
         return view.subviews.lazy.compactMap { scrollDepth(of: tip, in: $0, depth: here) }.first
     }
 
-    private static func toolTips(in view: NSView?) -> Set<String> {
+    static func toolTips(in view: NSView?) -> [String] {
         guard let view else { return [] }
-        return view.subviews.reduce(Set(view.toolTip.map { [$0] } ?? [])) { $0.union(toolTips(in: $1)) }
+        return (view.toolTip.map { [$0] } ?? []) + view.subviews.flatMap { toolTips(in: $0) }
     }
 }
 

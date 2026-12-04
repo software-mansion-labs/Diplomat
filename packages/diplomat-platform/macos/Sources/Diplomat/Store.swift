@@ -1063,6 +1063,19 @@ final class Store: ObservableObject {
             persist(Store.pipelineByRootJSON(pipelineDepths), forKey: Keys.pipelineDepths)
         }
     }
+    /// The `LocalRepo.key`s of the roots the pipeline is on for; nil, every root
+    /// (`pipelineOn`).
+    @Published var pipelineRoots: Set<String>? {
+        didSet {
+            guard pipelineRoots != oldValue else { return }
+            func on(_ keys: Set<String>?, _ root: PRRef.LocalRepo) -> Bool { keys?.contains(root.key) ?? true }
+            if roots.contains(where: { on(oldValue, $0) && !on(pipelineRoots, $0) }) { pipelineCut() }
+            persist(pipelineRoots.map { Store.pipelineByRootJSON($0.sorted()) }, forKey: Keys.pipelineRoots)
+            writePipelineControl()
+            withdrawPipelineAsks(nil)
+            if roots.contains(where: { !on(oldValue, $0) && on(pipelineRoots, $0) }) { pipelineSwitched(on: true) }
+        }
+    }
     /// As typed: `ENG=owner/repo, OPS=owner/other` (`Store.pipelineTeams`).
     @Published var pipelineLinearTeamsRaw: String {
         didSet { persist(pipelineLinearTeamsRaw, forKey: Keys.pipelineLinearTeams) }
@@ -1224,6 +1237,7 @@ final class Store: ObservableObject {
         static let prAutofixEnabled = "prAutofixEnabled"
         static let autofixFingerprints = "autofixFingerprints"
         static let autofixConflicts = "autofixConflictsHandled"
+        static let autofixCI = "autofixCIHandled"
         static let autofixReviews = "autofixReviewsHandled"
         static let reviewRequestsEnabled = "reviewRequestsEnabled"
         static let reviewAllowlistRaw = "reviewAllowlistRaw"
@@ -1242,6 +1256,7 @@ final class Store: ObservableObject {
         static let apiWatchEnabled = "apiWatchEnabled"
         static let apiWatchContinues = "apiWatchContinues"
         static let myConflictAttempts = "myConflictAttempts"
+        static let myCIAttempts = "myCIAttempts"
         static let settingsExplain = "settingsExplain"
         static let allocatorSetupDone = "allocatorSetupDone"
         static let queuedTaskOrder = "queuedTaskOrder"
@@ -1270,6 +1285,7 @@ final class Store: ObservableObject {
         static let pipelineFracture = "pipelineFracture"
         static let pipelineLimits = "pipelineLimits"
         static let pipelineDepths = "pipelineDepths"
+        static let pipelineRoots = "pipelineRoots"
         static let pipelineLinearTeams = "pipelineLinearTeams"
         static let pipelineMineOnly = "pipelineMineOnly"
         static let pipelineAttempts = "pipelineAttempts"
@@ -1506,6 +1522,7 @@ final class Store: ObservableObject {
         pipelineFracture = defaults.bool(forKey: Keys.pipelineFracture)
         pipelineLimits = Store.pipelineLimits(defaults.string(forKey: Keys.pipelineLimits))
         pipelineDepths = Store.pipelineDepths(defaults.string(forKey: Keys.pipelineDepths))
+        pipelineRoots = Store.pipelineRoots(defaults.string(forKey: Keys.pipelineRoots))
         pipelineLinearTeamsRaw = defaults.string(forKey: Keys.pipelineLinearTeams) ?? ""
         pipelineMineOnly = defaults.object(forKey: Keys.pipelineMineOnly) as? Bool ?? true
         queuedTaskOrder = (defaults.stringArray(forKey: Keys.queuedTaskOrder) ?? [])
@@ -2365,6 +2382,10 @@ final class Store: ObservableObject {
             saveReviewReqAttempts(ReviewReconcile.conclude(loadReviewReqAttempts(),
                                                            prs: concluded, at: Date()))
         }
+        let ciConcluded = ReviewReconcile.concluded(gone, verdicts: t.states, kind: AutofixWork.kindCI)
+        if !ciConcluded.isEmpty {
+            saveMyCIAttempts(ReviewReconcile.conclude(loadMyCIAttempts(), prs: ciConcluded, at: Date()))
+        }
         concludePipelineRuns(gone, verdicts: t.states)
         // Forgetting deletes every trace a run leaves — record, directory, prompt,
         // handle — so a retirement that was wrong is otherwise just a row that stopped
@@ -2923,10 +2944,10 @@ final class Store: ObservableObject {
     /// run, which polls nothing; the queue self-test turns it on over a stand-in `gh`.
     var pollsEarly = !Headless.active
 
-    /// The least time from one poll's start to a poll brought forward. A poll is 17
-    /// GraphQL points per root (monitor-prs 12, issues 3, closed-prs 1, review-requests
-    /// 1), so one a minute with one root is ~1000 of the 5000 an hour, beside the slow
-    /// refresh's ~700.
+    /// The least time from one poll's start to a poll brought forward. A poll is 18
+    /// GraphQL points per root (monitor-prs 13, issues 3, closed-prs 1, review-requests
+    /// 1), plus base-checks' 1 per base branch a PR failing a check targets, so one a
+    /// minute with one root is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
     var earlyPollFloor: TimeInterval = 60
 
     /// The poll brought forward and not yet started.
@@ -2983,8 +3004,8 @@ final class Store: ObservableObject {
     }
 
     /// One poll: fetch my open PRs, diff against saved fingerprints, and dispatch an
-    /// agent for each PR that just gained a conflict or new review work. No-op until
-    /// our login is known.
+    /// agent for each PR that just gained a conflict, failing CI or new review work.
+    /// No-op until our login is known.
     ///
     /// Both PR monitors poll on every cycle, switched on or off. A switched-off one
     /// still finds what it would have done and queues it (`isPaused`) — the panel is
@@ -3152,10 +3173,11 @@ final class Store: ObservableObject {
     /// The `what` the review-request pass's reads are logged and marked under.
     private static let reviewRequestsRead = "Review requests"
 
-    /// My own PRs: dispatch on new conflicts / new review work. Edge-triggered for the
-    /// real-time case (a transition observed live), plus a level-triggered reconcile pass
-    /// so a review that landed while we were offline — and so was already present the first
-    /// time we saw the PR (which the edge-trigger silently baselines) — still gets an agent.
+    /// My own PRs: dispatch on new conflicts / failing CI / new review work. Edge-triggered
+    /// for the real-time case (a transition observed live), plus a level-triggered reconcile
+    /// pass so a review that landed while we were offline — and so was already present the
+    /// first time we saw the PR (which the edge-trigger silently baselines) — still gets an
+    /// agent.
     private func pollMyPRs(snaps: [PRSnapshot]) async {
         let prior = loadAutofixFingerprints()
         let (events, fingerprints) = AutofixDiff.compute(prior: prior, now: snaps)
@@ -3169,9 +3191,11 @@ final class Store: ObservableObject {
         observeOwed(mine: snaps)
         await reconcileMyReviews(snaps: snaps, now: Date())
         await reconcileMyConflicts(snaps: snaps, now: Date())
+        await reconcileMyCIFailures(snaps: snaps, now: Date())
         autofixStatus = AutofixStatus(
             updatedAt: Date(), watching: snaps.count,
-            conflictsHandled: autofixConflictsHandled, reviewsHandled: autofixReviewsHandled)
+            conflictsHandled: autofixConflictsHandled, ciHandled: autofixCIHandled,
+            reviewsHandled: autofixReviewsHandled)
     }
 
     /// Tell the ledger what my PRs owe, every root's in one observation per kind: an
@@ -3189,6 +3213,12 @@ final class Store: ObservableObject {
             kind: AutofixWork.kindConflicts, duty: "conflicts",
             owed: Dictionary(snaps.filter { $0.mergeable == "CONFLICTING" }.map {
                 (AutofixWork.ledgerKey(kind: AutofixWork.kindConflicts,
+                                       prURL: $0.url, headSha: $0.headSha), $0.number)
+            }, uniquingKeysWith: { first, _ in first }))
+        TelemetryLog.observeOwed(
+            kind: AutofixWork.kindCI, duty: "ci",
+            owed: Dictionary(snaps.filter { !$0.ciRegressions.isEmpty }.map {
+                (AutofixWork.ledgerKey(kind: AutofixWork.kindCI,
                                        prURL: $0.url, headSha: $0.headSha), $0.number)
             }, uniquingKeysWith: { first, _ in first }))
     }
@@ -3276,6 +3306,51 @@ final class Store: ObservableObject {
     }
     private func saveMyConflictAttempts(_ map: [String: ReviewAttempt]) {
         persistJSON(map, forKey: Keys.myConflictAttempts)
+    }
+
+    /// Where a headless self-test lands a retirement among `reconcileMyCIFailures`' awaits.
+    static var ciReconcileGate: (@MainActor () async -> Void)?
+
+    /// Level-triggered reconcile for MY PRs whose head fails checks its base branch does
+    /// not (`PRSnapshot.ciRegressions`): each with no agent on it gets a Fix-CI agent.
+    /// Attempts are stamped with the head sha, so a run that died is retried on the
+    /// `ReviewReconcile` ladder for the same head, and one that ended on its own word
+    /// concludes that head (`retireFinished`). A new failing head waits an hour after the
+    /// last dispatch, or the ladder's delay for the attempts so far if longer, and counts
+    /// on from them (`CIReconcile`): fixes that keep failing slow to the 3h ceiling. A
+    /// record is dropped once its PR's head passes or the PR is no longer open.
+    ///
+    /// Not private: the queue self-test drives it.
+    func reconcileMyCIFailures(snaps: [PRSnapshot], now: Date) async {
+        let prior = loadMyCIAttempts()
+        var dispatched: [String: ReviewAttempt] = [:]
+        for s in snaps where !s.ciRegressions.isEmpty {
+            let key = item(url: s.url, number: s.number)
+            let stamp = AttemptStamp.failingCI(s)
+            let decision = CIReconcile.decide(prior: prior[key], head: stamp,
+                                              inFlight: await inFlight(key), now: now)
+            if case .dispatch(let attemptNumber) = decision,
+               await dispatchCIFix(s, attemptNumber: attemptNumber).didSpawn {
+                dispatched[key] = ReviewAttempt(requestedAt: stamp, lastDispatchedAt: now,
+                                                attempts: attemptNumber)
+            }
+        }
+        if Headless.active, let gate = Store.ciReconcileGate { await gate() }
+        // Onto the records as they stand now: the awaits above let a retirement conclude one.
+        let notPassing = Set(snaps.filter { $0.ciState != "SUCCESS" }
+            .map { item(url: $0.url, number: $0.number) })
+        saveMyCIAttempts(loadMyCIAttempts().merging(dispatched) { _, new in new }
+            .filter { notPassing.contains($0.key) || inUnreadRoot($0.key) })
+    }
+
+    private func loadMyCIAttempts() -> [String: ReviewAttempt] {
+        guard let data = storedJSON(forKey: Keys.myCIAttempts),
+              let decoded = try? JSONDecoder().decode([String: ReviewAttempt].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+    private func saveMyCIAttempts(_ map: [String: ReviewAttempt]) {
+        persistJSON(map, forKey: Keys.myCIAttempts)
     }
 
     /// Each root on its own mark, so one root's failed fetch holds back that root alone.
@@ -3679,8 +3754,8 @@ final class Store: ObservableObject {
     }
 
     /// The `ReviewAttempt.requestedAt` stamp each monitor files its dispatches
-    /// under. The two level-triggered reconcilers have no GitHub timestamp to use —
-    /// the PR simply is or isn't in the state they watch — so a constant stands in.
+    /// under. The review-thread and conflict reconcilers have no GitHub timestamp to
+    /// use — the PR simply is or isn't in the state they watch — so a constant stands in.
     ///
     /// Single-sourced because two places write the same stamp: the reconciler when it
     /// dispatches, and the queue when it runs a dispatch the cap deferred
@@ -3696,6 +3771,8 @@ final class Store: ObservableObject {
         static func reviewRequest(_ r: AutofixMonitor.ReviewRequest) -> String {
             r.requestedAt ?? "-"
         }
+        /// Failing CI is owed per head: a push is a new request.
+        static func failingCI(_ s: PRSnapshot) -> String { s.headSha }
     }
 
     // MARK: - The queue behind the cap
@@ -3713,7 +3790,7 @@ final class Store: ObservableObject {
 
     /// Remember one at-capacity refusal as a queued task. Called from the single
     /// dispatch gate, so every deferral is queued exactly once however it was
-    /// triggered — the two reconcilers, the review-request monitor, or the review
+    /// triggered — the my-PR reconcilers, the review-request monitor, or the review
     /// edge-trigger.
     ///
     /// A second offer of the same key within one poll replaces the first: the
@@ -3826,6 +3903,7 @@ final class Store: ObservableObject {
                     && rootsUnread.contains("\(Store.reviewRequestsRead):\(key)"))
         }
         let conflicting = AgentTaskQueue.conflicting(snaps, roots: roots)
+        let failingCI = AgentTaskQueue.failingCI(snaps)
         let owingReply = Set(snaps.filter { $0.threadsIOwe > 0 }.compactMap(\.item))
         // Dropped here rather than left for this cycle's commit to omit: the commit is
         // the far side of two monitor runs, and a row already known to be answered
@@ -3841,6 +3919,7 @@ final class Store: ObservableObject {
             return !AgentTaskQueue.stillOwed(auditAction: entry.job.auditAction,
                                              item: item,
                                              conflicting: conflicting,
+                                             failingCI: failingCI,
                                              owingReply: owingReply,
                                              closed: closed)
         }
@@ -3902,8 +3981,8 @@ final class Store: ObservableObject {
     // fifty jobs in one session: one context, one terminal, one machine, and no way to
     // see where it has got to or to stop it halfway. Split, each item is a row of the
     // Agent-tasks list, gets a bay of the task cap to itself, and runs when the cap
-    // has room — behind the monitors' finds, ahead of the conflict fixes
-    // (`AgentTaskQueue.band`).
+    // has room — behind the monitors' finds, a review ahead of the conflict fixes and an
+    // issue fix behind them (`AgentTaskQueue.band`).
 
     /// The config behind one ask: a review, an issue fix, a Comms investigation, or a
     /// Pipeline rating.
@@ -4386,7 +4465,7 @@ final class Store: ObservableObject {
         refreshAudit()
     }
 
-    /// Whether the monitor that owns this work is switched off.
+    /// Whether the monitor, or the Pipeline, that owns this work is switched off.
     ///
     /// A switched-off monitor still finds its work and still queues it — what your
     /// PRs owe is worth seeing whether or not this machine is set to act on it — but
@@ -4395,14 +4474,14 @@ final class Store: ObservableObject {
     /// who starts the work, not whether it is known.
     func isPaused(_ counter: AutoCounter?) -> Bool {
         switch counter {
-        case .reviewRequests:        return !reviewRequestsEnabled
-        case .myReviews, .conflicts: return !prAutofixEnabled
-        case .pipeline:              return !pipelineEnabled
+        case .reviewRequests:             return !reviewRequestsEnabled
+        case .myReviews, .conflicts, .ci: return !prAutofixEnabled
+        case .pipeline:                   return !pipelineEnabled
         // A review the operator asked for: no monitor owns it, so neither toggle
         // speaks for it. Switching the monitors off says what this machine may go
         // looking for, not that it should stop doing what it was told — for an ask,
         // that is what `queueAutoRun` says.
-        case nil:                    return false
+        case nil:                         return false
         }
     }
 
@@ -4527,6 +4606,7 @@ final class Store: ObservableObject {
         case .reviewRequests: put(loadReviewReqAttempts, saveReviewReqAttempts)
         case .myReviews: put(loadMyReviewAttempts, saveMyReviewAttempts)
         case .conflicts: put(loadMyConflictAttempts, saveMyConflictAttempts)
+        case .ci: put(loadMyCIAttempts, saveMyCIAttempts)
         // Keyed by effect, which a fix (no `item`) has too; queueing it wrote the record.
         case .pipeline:
             savePipelineAttempts(Store.pipelineSpawned(loadPipelineAttempts(), job: entry.job,
@@ -4630,6 +4710,7 @@ final class Store: ObservableObject {
         case .reviewRequests: reviewRequestsHandled += 1
         case .myReviews: autofixReviewsHandled += 1
         case .conflicts: autofixConflictsHandled += 1
+        case .ci: autofixCIHandled += 1
         case .pipeline, nil: break
         }
     }
@@ -4641,7 +4722,7 @@ final class Store: ObservableObject {
     /// the ban check, in-flight dedup, spawn, tracking, counters - so
     /// a button click and a monitor tick cannot behave differently by accident.
     struct AgentJob: Equatable {
-        var kind: String            // "review" | "issues" | "conflicts" | "audit" | "investigate" | "rate"
+        var kind: String            // "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate"
         var auditAction: String     // activity-feed verb
         var label: String           // label core (source prefix / retry suffix added by the gate)
         var prompt: String
@@ -4652,10 +4733,11 @@ final class Store: ObservableObject {
         var authorLogin: String?    // whose PR we'd be reviewing — the ban dimension (nil = none)
         /// Telemetry ledger identity ("" = not tracked).
         var ledgerKey: String = ""
-        var counter: AutoCounter?   // which auto-handled tally a monitor dispatch feeds
+        var counter: AutoCounter?   // which monitor, or the Pipeline, owns this job
         /// The stamp the monitor that owns this job records against the PR when an
         /// agent launches (`ReviewAttempt.requestedAt`) — the request timestamp for a
-        /// review request, a constant for the two level-triggered reconcilers.
+        /// review request, the head sha for failing CI, a constant for the other
+        /// level-triggered reconcilers.
         /// Carried on the job so a dispatch the *queue* runs later starts the same
         /// retry backoff the reconciler's own dispatch would have. Read only on that
         /// path: a panel spawn keeps no attempt record, and a job with no monitor
@@ -4702,7 +4784,7 @@ final class Store: ObservableObject {
     }
 
     /// `pipeline`: owned by its master switch rather than by a monitor, and tallied nowhere.
-    enum AutoCounter { case reviewRequests, myReviews, conflicts, pipeline }
+    enum AutoCounter { case reviewRequests, myReviews, conflicts, ci, pipeline }
 
     /// What to do about a dispatch the ban gate refused. A monitor's find comes back by
     /// itself once the ban lifts; an ask is retired by the refusal (`settleRequested`).
@@ -4780,8 +4862,9 @@ final class Store: ObservableObject {
     /// (`AutoBudget`), and held while the disk agents write to is below its floor
     /// (`DiskFloor`);
     /// a panel click is subject to none of them. Every one of those refusals queues
-    /// the job (`stageQueued`), which is what the panel's Agent-tasks list shows as
-    /// *queued*.
+    /// the job, which is what the panel's Agent-tasks list shows as *queued*: a
+    /// monitor's find by `stageQueued`, an ask by staying on the ask list, which
+    /// `offerRequestedWork` re-offers every poll.
     ///
     /// `bypassCapacity` is for the two callers that have already answered the
     /// capacity question themselves: the queue drain (which counted the free slot it
@@ -4816,7 +4899,7 @@ final class Store: ObservableObject {
         } ?? false
         // The allowlist speaks for the review monitor's work and nothing else, so the
         // counter — which is what makes a job that monitor's — is the whole test. A
-        // sweep, a wizard press and both reconcilers over my own PRs carry no counter or
+        // sweep, a wizard press and the reconcilers over my own PRs carry no counter or
         // another one, and are never held here. Reached when a find the queue was
         // holding drains, or is run by hand, after the list stopped covering its author.
         let outsideAllowlist = job.counter == .reviewRequests
@@ -5258,6 +5341,24 @@ final class Store: ObservableObject {
         return await dispatchAgent(job, source: source, attemptNumber: attemptNumber)
     }
 
+    /// Fix the checks one of MY PRs fails where its base passes - the CI reconciler's job
+    /// builder.
+    @discardableResult
+    private func dispatchCIFix(_ s: PRSnapshot, attemptNumber: Int) async -> DispatchOutcome {
+        let key = item(url: s.url, number: s.number)
+        guard let root = root(ofItem: key) else { return .failed("\(key) is in no repo root") }
+        let cfg = CIFixConfig(specificPR: String(s.number), checks: s.ciRegressions, home: root)
+        let job = AgentJob(kind: "ci", auditAction: "ci",
+                           label: "Fix CI · \(itemLabel(key))",
+                           prompt: cfg.buildPrompt(), prURL: s.url, prNumber: s.number,
+                           authorLogin: nil,
+                           ledgerKey: AutofixWork.ledgerKey(kind: AutofixWork.kindCI,
+                                                            prURL: s.url, headSha: s.headSha),
+                           counter: .ci, attemptStamp: AttemptStamp.failingCI(s),
+                           directory: root.path)
+        return await dispatchAgent(job, source: .auto, attemptNumber: attemptNumber)
+    }
+
     /// Reply-to-reviews on one of MY PRs (Deep, fix-on-branch, "Fixed in <hash>",
     /// no formal review) — the my-reviews monitor's job builder. Returns whether an
     /// agent launched, so the reconciler only starts its backoff on a real spawn.
@@ -5390,6 +5491,10 @@ final class Store: ObservableObject {
     private var autofixConflictsHandled: Int {
         get { UserDefaults.standard.integer(forKey: Keys.autofixConflicts) }
         set { persist(newValue, forKey: Keys.autofixConflicts) }
+    }
+    private var autofixCIHandled: Int {
+        get { UserDefaults.standard.integer(forKey: Keys.autofixCI) }
+        set { persist(newValue, forKey: Keys.autofixCI) }
     }
     private var autofixReviewsHandled: Int {
         get { UserDefaults.standard.integer(forKey: Keys.autofixReviews) }

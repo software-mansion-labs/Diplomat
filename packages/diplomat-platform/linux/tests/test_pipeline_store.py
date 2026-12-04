@@ -177,7 +177,7 @@ def test_a_sync_is_handed_every_root_the_teams_and_the_switches(pipe, monkeypatc
         "roots": [{"owner": "o", "repo": "r", "path": "/src/r", "me": "alice",
                    "limit": {"risk": "low", "complexity": "low"}}, lab],
         "linearTeams": [{"key": "ENG", "repo": "o/r"}, {"key": "OPS", "repo": "o/other"}],
-        "rate": False, "mirrorGitHub": False, "mirrorLinear": True, "mirrorGitLab": True,
+        "offRoots": [], "rate": False, "mirrorGitHub": False, "mirrorLinear": True, "mirrorGitLab": True,
         "mirrorScope": "all", "fix": True, "fastTrack": True, "merge": False, "fracture": False,
         "force": {"rate": [ISSUE, PR], "fracture": [ISSUE], "takeover": [ISSUE, PR],
                   "revoke": [LINEAR]}, "queued": [],
@@ -331,6 +331,183 @@ def test_a_depth_change_starts_no_sync_and_leaves_each_queued_ask_at_its_depth(p
     _sync(pipe, _result(*effects))
     assert [(w.key, w.config["depth"]) for w in pipe.requested_work] == asked
     assert [pipe.pipeline_work(e).config["depth"] for e in effects] == ["quick"] * 3
+
+
+WEB = LocalRepo("o", "web", "/src/web")
+WEB_ISSUE = "https://github.com/o/web/issues/3"
+
+
+def _web_fix() -> dict:
+    return {**_fix(), "repo": "o/web", "number": 3, "url": WEB_ISSUE,
+            "key": f"pipeline-fix:{WEB_ISSUE}"}
+
+
+@pytest.mark.parametrize("raw, roots", [
+    (None, None),
+    ("", None),
+    ("[]", set()),
+    ('["O/R", "gitlab.example.com/Group/Sub/R"]', {"o/r", "gitlab.example.com/group/sub/r"}),
+    ('["o/r", 2, null, ["a/b"], {"c": "d"}]', {"o/r"}),
+    ('{"o/r": true}', set()),
+    ('"o/r"', set()),
+    ("not json", set()),
+])
+def test_the_pipeline_is_on_for_every_root_until_its_roots_are_set(raw, roots):
+    """Each entry lowercased, and one that is no string dropped; text that is no JSON
+    array switches every root off."""
+    if raw is not None:
+        app_settings().setValue("pipelineRoots", raw)
+    st = Store()
+    assert (st.pipeline_roots, pipeline.read_roots(raw or "")) == (roots, roots)
+    assert st.pipeline_on("O/R") == (roots is None or "o/r" in roots)
+
+
+def test_the_first_root_switched_off_leaves_every_other_current_root_on_by_name(pipe,
+                                                                                monkeypatch):
+    """So a root added after it starts off."""
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
+    pipe.set_pipeline_root("O/R", False)
+    assert app_settings().value("pipelineRoots", "", str) == '["gitlab.example.com/group/sub/r"]'
+    assert [pipe.pipeline_on(k) for k in ("o/r", LAB.key, "o/web")] == [False, True, False]
+    pipe.set_pipeline_root("o/web", True)
+    pipe.set_pipeline_root("o/r", True)
+    assert Store().pipeline_roots == {"gitlab.example.com/group/sub/r", "o/r", "o/web"}
+    assert json.loads(app_settings().value("pipelineRoots", "", str)) == [
+        "gitlab.example.com/group/sub/r", "o/r", "o/web"]
+
+
+def test_only_a_current_root_switched_off_cuts_off_the_running_sync(pipe, monkeypatch):
+    """As after Fix or Fast track turned off: its result neither withdraws nor prunes."""
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
+    epoch = pipe._pipeline_epoch
+    pipe.set_pipeline_root("o/r", True)
+    assert (pipe.pipeline_roots, pipe._pipeline_epoch) == ({"o/r", LAB.key}, epoch)
+    pipe.set_pipeline_root(LAB.key, False)
+    assert pipe._pipeline_epoch == epoch + 1
+    pipe.set_pipeline_root(LAB.key, False)
+    pipe.set_pipeline_root(LAB.key, True)
+    pipe.set_pipeline_root("o/web", True)
+    assert pipe._pipeline_epoch == epoch + 1
+    # One no longer among the roots.
+    pipe.set_pipeline_root("o/web", False)
+    assert (pipe.pipeline_roots, pipe._pipeline_epoch) == ({"o/r", LAB.key}, epoch + 1)
+
+
+def test_a_sync_is_handed_only_the_roots_the_pipeline_is_on_for(pipe, monkeypatch):
+    """Every Linear team too, and the roots it is off for."""
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, WEB, LAB])
+    pipe.pipeline_linear_teams_raw = "ENG=O/R, WEB=o/web, OPS=o/other"
+    pipe.set_pipeline_root("o/r", False)
+    settings = pipe.pipeline_settings_payload()
+    assert [(r["owner"], r["repo"], r.get("host")) for r in settings["roots"]] == [
+        ("o", "web", None), ("group/sub", "r", LAB.host)]
+    assert (settings["linearTeams"], settings["offRoots"]) == (
+        [{"key": "ENG", "repo": "O/R"}, {"key": "WEB", "repo": "o/web"},
+         {"key": "OPS", "repo": "o/other"}], ["o/r"])
+    assert _control()["roots"] == ["gitlab.example.com/group/sub/r", "o/web"]
+
+
+def test_the_roots_the_pipeline_is_on_for_are_written_where_a_running_sync_reads_them(
+        pipe, monkeypatch):
+    """Left out while every root is on; a root whose path stops resolving stays on."""
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
+    pipe._write_pipeline_control()
+    assert "roots" not in _control()
+    pipe.set_pipeline_root(LAB.key, False)
+    assert _control()["roots"] == ["o/r"]
+    monkeypatch.setattr(review, "repo_roots", lambda: [LAB])
+    pipe._write_pipeline_control()
+    assert _control()["roots"] == ["o/r"]
+    pipe.set_pipeline_root("o/r", False)
+    assert _control()["roots"] == []
+
+
+@pytest.mark.skipif(not os.environ.get("DIPLOMAT_CORE_BIN"), reason="DIPLOMAT_CORE_BIN not set")
+@pytest.mark.parametrize("on, stopped", [(False, True), (True, False)])
+def test_the_core_stops_a_sync_whose_root_was_switched_off_since(pipe, tmp_path, monkeypatch,
+                                                                 on, stopped):
+    """The real ``pipeline-tick``, reading the settings and ``control.json`` as written
+    here; a root switched on since, which it was not handed, stops nothing."""
+    gh = tmp_path / "gh"
+    gh.write_text("#!/bin/sh\nexit 1\n")
+    gh.chmod(0o755)
+    monkeypatch.setenv("DIPLOMAT_GH", str(gh))
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, WEB])
+    pipe.set_pipeline_root("o/web", False)
+    settings = pipe.pipeline_settings_payload()
+    pipe.set_pipeline_root("o/r" if stopped else "o/web", on)
+    assert [n for n in pipeline.tick(settings)["notices"] if "switched off" in n] == (
+        ["the pipeline was switched off for o/r, so this sync took no step past that"]
+        if stopped else [])
+
+
+def test_a_sync_is_held_while_the_pipeline_is_on_for_no_root(pipe, monkeypatch):
+    """Nor is glab asked who it acts as in a root the pipeline is off for."""
+    calls, asked = [], []
+    monkeypatch.setattr(pipeline, "tick",
+                        lambda settings, started=None: calls.append(settings) or _result())
+    monkeypatch.setattr("diplomat_app.store.API.fetch_viewer_login",
+                        lambda host=None: asked.append(host) or "carol")
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, LAB])
+    pipe.set_pipeline_root("o/r", False)
+    pipe.set_pipeline_root(LAB.key, False)
+    assert pipe._pipeline_sync_once() == {
+        "error": "no repo root has the pipeline switched on (Settings → Pipeline → Repos)",
+        "forced": {}}
+    pipe.set_pipeline_root("o/r", True)
+    plan = pipe._pipeline_sync_once()
+    assert (plan["handed"], [r["repo"] for r in calls[0]["roots"]], asked) == (None, ["r"], [])
+    pipe.set_pipeline_root(LAB.key, True)
+    pipe._pipeline_sync_once()
+    assert asked == [LAB.host]
+
+
+def test_no_effect_in_a_root_the_pipeline_is_off_for_is_asked_for(pipe, monkeypatch, rater):
+    """Its prompt is not built either: the sync may have been handed the root before it
+    went off."""
+    built, real = [], Store._requested_task
+    monkeypatch.setattr(Store, "_requested_task",
+                        lambda self, work: built.append(work.key) or real(self, work))
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, WEB])
+    pipe.pipeline_linear_teams_raw = "ENG=o/r"
+    pipe.set_pipeline_root("O/R", False)
+    result = _result(_fix(), _linear(), _review(), _rate(forced=True), _web_fix())
+    pipe._build_pipeline_prompts(result)
+    assert built == ["issues:o/web#3"]
+    _sync(pipe, result)
+    assert _keys(pipe) == ["issues:o/web#3"]
+
+
+def test_a_root_switched_off_withdraws_every_ask_queued_there_at_once(pipe, monkeypatch, rater):
+    """Start fix and Rate now too."""
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, WEB])
+    pipe.pipeline_linear_teams_raw = "ENG=o/r"
+    _sync(pipe, _result(_fix(), _linear(), _review(), _rate(_pr(8), 8, forced=True),
+                        _web_fix()))
+    thirteen = _item("https://github.com/o/r/issues/13", label="#13")
+    pipe.pipeline_result = _result(items=(thirteen,))
+    assert pipe.pipeline_start_fix(thirteen) is None
+    assert len(pipe.requested_work) == 6
+    pipe.set_pipeline_root("o/r", False)
+    assert (_keys(pipe), [t.id for t in pipe.queued_tasks]) == (["issues:o/web#3"],
+                                                                 ["issues:o/web#3"])
+    pipe.set_pipeline_root("o/r", True)
+    assert _keys(pipe) == ["issues:o/web#3"]
+
+
+def test_withdrawn_takes_every_ask_in_a_root_switched_off_whatever_the_result(pipe,
+                                                                             monkeypatch):
+    """Though it still owes them, and by hand or not; the others stay."""
+    monkeypatch.setattr(review, "repo_roots", lambda: [ROOT, WEB])
+    effects = (_fix(), _review(), _web_fix())
+    asks = [pipe.pipeline_work(e) for e in effects]
+    asks.append(dataclasses.replace(pipe.pipeline_work(_fix(13)), by_hand=True))
+    owing = _result(*effects, fixable=(ISSUE, "https://github.com/o/r/issues/13", WEB_ISSUE))
+    for result in (owing, None):
+        assert pipeline.withdrawn(asks, result, fix=True, fast_track=True, rate=True,
+                                  off={"o/r"}) == [
+            "issues:o/r#12", "review:o/r#7", "issues:o/r#13"]
+        assert pipeline.withdrawn(asks, result, fix=True, fast_track=True, rate=True) == []
 
 
 # MARK: - Effects to asks
@@ -893,13 +1070,13 @@ def test_a_sync_on_roots_not_all_resolved_is_handed_them_by_key(pipe, rater, mon
 
 def test_a_failed_sync_keeps_the_last_result_and_the_forced_items(pipe, monkeypatch):
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
-    answers = [{"error": "gh: rate limited"}, {"error": "gh: rate limited"},
-               _result(_fix())]
+    # Stamped when the sync asks: ran_since reads a result stamped before it began as not run.
+    answers = [lambda: {"error": "gh: rate limited"}] * 2 + [lambda: _result(_fix())]
     handed = []
 
     def tick(settings, started=None):
         handed.append(settings["force"])
-        return answers.pop(0)
+        return answers.pop(0)()
 
     monkeypatch.setattr(pipeline, "tick", tick)
     first = _result()
@@ -1385,6 +1562,13 @@ def test_a_syncs_deadline_holds_the_labels_a_mirror_writes():
                                   "mirrorGitLab": False}) == pipeline.tick_timeout({})
 
 
+def test_a_syncs_deadline_holds_the_prs_it_puts_on_the_fast_track():
+    """``labels.fastTrackPerSync`` PRs, each read again and labelled as a takeover is."""
+    assert pipeline.tunables()["labels"]["fastTrackPerSync"] == 10
+    assert pipeline.tick_timeout({"fastTrack": True}) == pipeline.tick_timeout({}) + 10 * 6 * 65
+    assert pipeline.tick_timeout({"fastTrack": False}) == pipeline.tick_timeout({})
+
+
 def test_a_syncs_deadline_fits_a_capped_roots_whole_read():
     """A root read whole at ``githubMaxItems`` open issues and as many open PRs, every page
     cut to ``githubPage.least`` by timeouts: 300 / 3 pages of each, the first two in one
@@ -1825,7 +2009,7 @@ def _alive(pid: int) -> bool:
             return fh.read().split(") ")[-1][0] not in "ZX"
     except OSError:
         # No /proc: the kill answers.
-        return not os.path.isdir("/proc")
+        return not os.path.exists("/proc/self/stat")
 
 
 @pytest.mark.skipif(not os.path.exists("/proc/self/stat"), reason="reads the real /proc")
@@ -1846,8 +2030,9 @@ def test_a_core_reaped_while_it_is_read_is_dead():
             while _alive(child):
                 assert time.time() < deadline, "its zombie reads alive"
             parent.stdin.close()
-            while os.path.exists(f"/proc/{child}") and time.time() < deadline:
+            while os.path.exists(f"/proc/{child}"):
                 assert not _alive(child)
+                assert time.time() < deadline, "nothing reaped it"
 
 
 def test_stopping_the_sync_ends_its_core_and_what_the_core_started(pipe, tmp_path,
@@ -2044,12 +2229,13 @@ def test_a_sync_that_found_the_lock_held_retires_nothing(pipe, monkeypatch):
 
 def test_a_takeover_and_a_revoke_are_retired_only_by_a_sync_that_ran(pipe, monkeypatch):
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
-    answers = [_result(at="2026-11-20T10:00:00Z"), _result()]
+    # Stamped when the sync asks: ran_since reads a result stamped before it began as not run.
+    answers = [lambda: _result(at="2026-11-20T10:00:00Z"), _result]
     handed = []
 
     def tick(settings, started=None):
         handed.append(settings["force"])
-        return answers.pop(0)
+        return answers.pop(0)()
 
     monkeypatch.setattr(pipeline, "tick", tick)
     pipe.pipeline_force_now("takeover", ISSUE)
