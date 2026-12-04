@@ -2847,7 +2847,8 @@ enum PipelineTest {
     /// Linear stub bans at the first sync's re-check of ENG-1, after the core's last read of
     /// the ban list; someone else's PR #4; and Linear's ENG-1, claude rating each low/low.
     /// Reading #2 again before merging it, the stub writes `<dir>/flip-merge` and waits for
-    /// control.json to say merge is off; read after its merge, a PR is merged by op. While the
+    /// control.json to say merge is off; read after its merge, a PR is merged by op, and a
+    /// comment on it posts. While the
     /// state's `readErrors` is set, the `Repo` read answers with that error beside its data,
     /// and while its `queuedErrors` is, a `Queued` read fails. The state's `later` holds
     /// low/low #7 and op's draft PR #3 fixing it, likewise clean, and its `more` low/low #8
@@ -3061,7 +3062,9 @@ enum PipelineTest {
         await sync()
         print("  sync 7 gh writes: \(ghWrites())")
         check("sync 7, merge switched back on: #2 is merged at the head it was cleared at",
-              ghWrites() == ["pr merge 2 -R acme/app --admin --squash --match-head-commit " + String(repeating: "a2", count: 20)]
+              ghWrites().first == "pr merge 2 -R acme/app --admin --squash --match-head-commit " + String(repeating: "a2", count: 20)
+                  && ghWrites().dropFirst().map { $0.hasPrefix("pr comment 2 -R acme/app --body ")
+                      && $0.contains("merged automatically at " + String(repeating: "a2", count: 20)) } == [true]
                   && feed().last == "auto pipeline-merge #2: merged a2a2a2a with --admin --squash")
 
         patch { github in
@@ -3083,7 +3086,9 @@ enum PipelineTest {
         await sync()
         print("  sync 9 gh writes: \(ghWrites())")
         check("sync 9: #3 is merged at the head it was marked ready at",
-              ghWrites() == ["pr merge 3 -R acme/app --admin --squash --match-head-commit " + String(repeating: "a3", count: 20)]
+              ghWrites().first == "pr merge 3 -R acme/app --admin --squash --match-head-commit " + String(repeating: "a3", count: 20)
+                  && ghWrites().dropFirst().map { $0.hasPrefix("pr comment 3 -R acme/app --body ")
+                      && $0.contains("merged automatically at " + String(repeating: "a3", count: 20)) } == [true]
                   && feed().last == "auto pipeline-merge #3: merged a3a3a3a with --admin --squash")
 
         patch { github in
