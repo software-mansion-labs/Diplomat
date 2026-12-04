@@ -83,13 +83,16 @@ public enum OpenCodeCLI {
     /// agent's own shell would answer. `environment` is the smoke test's; nil inherits.
     public static func resolve(shell: String,
                                environment: [String: String]? = nil) -> Resolution {
+        // The marker is the probe's last output: with it in, a non-zero status is the rc's
+        // (an EXIT trap); without it, the probe never ran.
         guard let out = run(shell, resolverArguments(shell: shell), within: resolveTimeout,
-                            environment: environment) else {
+                            environment: environment, anyStatus: true) else {
             return Resolution(path: nil, stateHome: nil)
         }
-        return parseResolution(String(decoding: out, as: UTF8.self), name: "opencode") {
+        let found = parseResolution(String(decoding: out, as: UTF8.self), name: "opencode") {
             FileManager.default.isExecutableFile(atPath: $0)
         }
+        return found.stateHome == nil ? Resolution(path: nil, stateHome: nil) : found
     }
 
     /// `$XDG_STATE_HOME` goes on a marked line after a newline, so it stands alone
@@ -220,13 +223,14 @@ public enum OpenCodeCLI {
     }
 
     /// Run a command and return its stdout — nil if it could not be started, overran
-    /// `timeout`, or exited non-zero.
+    /// `timeout`, or exited non-zero without `anyStatus`.
     ///
     /// stdout goes to a temp file, as in `GH.run`: a full 64K pipe blocks the child, and
     /// draining it is an unbounded read the deadline could not interrupt.
     public static func run(_ executable: String, _ arguments: [String],
                            within timeout: TimeInterval,
-                           environment: [String: String]? = nil) -> Data? {
+                           environment: [String: String]? = nil,
+                           anyStatus: Bool = false) -> Data? {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-capture-\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: url.path, contents: nil),
@@ -250,6 +254,6 @@ public enum OpenCodeCLI {
             proc.terminate()
             return nil
         }
-        return proc.terminationStatus == 0 ? try? Data(contentsOf: url) : nil
+        return anyStatus || proc.terminationStatus == 0 ? try? Data(contentsOf: url) : nil
     }
 }

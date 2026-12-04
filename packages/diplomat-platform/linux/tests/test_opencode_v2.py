@@ -1130,6 +1130,11 @@ def test_the_version_is_asked_once_per_binary_on_disk(tmp_path, monkeypatch):
     assert log.read_text().count("x") == 2
 
 
+def test_a_version_line_with_an_undecodable_byte_is_still_read(tmp_path, monkeypatch):
+    fake_opencode(tmp_path, monkeypatch, r"printf 'opencode v2.0.18 \351\n'" + "\n")
+    assert usagescan.opencode_major() == 2
+
+
 def test_the_shell_is_asked_as_a_login_shell_running_an_interactive_one(monkeypatch):
     """What a terminal window runs: the login shell, and Diplomat's interactive one
     inside it (:func:`review.shell_command`)."""
@@ -1229,6 +1234,23 @@ def test_a_filter_the_rc_puts_on_stdout_does_not_hide_the_answer(tmp_path, monke
     pass a line on in pieces."""
     exe = rc_only_install(tmp_path, monkeypatch, shell, rc, f"exec > >({filter_})")
     assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
+
+
+@pytest.mark.parametrize("shell, rc", SHELL_RCS)
+@pytest.mark.parametrize("rest", [r"printf 'Bienvenue \351t\351\n'", "trap 'exit 3' EXIT"])
+def test_an_undecodable_banner_or_a_failing_exit_does_not_hide_the_answer(
+        tmp_path, monkeypatch, shell, rc, rest):
+    exe = rc_only_install(tmp_path, monkeypatch, shell, rc, rest)
+    assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
+
+
+@pytest.mark.parametrize("shell, rc", SHELL_RCS)
+@pytest.mark.parametrize("status", [0, 3])
+def test_a_path_an_rc_prints_before_it_exits_is_not_the_answer(tmp_path, monkeypatch,
+                                                              shell, rc, status):
+    """The probe never ran: ``exec tmux`` failing with no terminal is one such exit."""
+    rc_only_install(tmp_path, monkeypatch, shell, rc, f"command -v ls\nexit {status}")
+    assert usagescan._shell_probe() == (None, None)
 
 
 def test_a_shell_that_never_answers_is_given_up_on_at_the_timeout(tmp_path, monkeypatch,
