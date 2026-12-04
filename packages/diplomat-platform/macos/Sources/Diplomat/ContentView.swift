@@ -318,7 +318,7 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .tooltip(live
-                     ? "A monitor is watching your open PRs and auto-fixing conflicts & new reviews. Click to manage in Settings."
+                     ? "A monitor is watching your open PRs and auto-fixing conflicts, failing CI & new reviews. Click to manage in Settings."
                      : "Auto-fix is enabled but no monitor is currently running. Click to manage in Settings.")
         }
     }
@@ -443,6 +443,7 @@ struct ContentView: View {
         case .review:     return .pink
         case .reply:      return .purple
         case .conflicts:  return .cyan
+        case .ci:         return .brown
         case .audit:      return .indigo
         case .issues:     return .mint
         case .apiRestart: return .orange
@@ -862,6 +863,7 @@ enum DiplomatUI {
     static func agentTaskIcon(_ kind: String) -> String {
         switch kind {
         case "conflicts": return "arrow.triangle.merge"
+        case "ci":        return "hammer.fill"
         case "audit":     return "ladybug.fill"
         case "issues":    return "wrench.and.screwdriver.fill"
         default:          return "checklist"
@@ -871,6 +873,7 @@ enum DiplomatUI {
     static func agentTaskTint(_ kind: String) -> Color {
         switch kind {
         case "conflicts": return .cyan
+        case "ci":        return .brown
         case "audit":     return .indigo
         case "issues":    return .mint
         default:          return .pink
@@ -1545,6 +1548,7 @@ struct AuditRow: View {
         case "review", "review-req": return "checklist"
         case "review-reply":         return "arrowshape.turn.up.left.fill"
         case "conflicts":            return "arrow.triangle.merge"
+        case "ci":                   return "hammer.fill"
         case "audit":                return "ladybug.fill"
         case "nudge":                return "bolt.fill"
         case "quota-stall":          return "hourglass"

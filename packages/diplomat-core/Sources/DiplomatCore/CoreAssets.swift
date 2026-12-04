@@ -86,6 +86,12 @@ public enum CoreAssets {
         public let blocks: [String: String]
     }
 
+    /// `ci.json`: the Fix-CI prompt.
+    public struct CI: Decodable {
+        public let scope: [String: String]
+        public let blocks: [String: String]
+    }
+
     public struct Issues: Decodable {
         public let defaultDepth: String
         public let depths: [DepthEntry]
@@ -483,6 +489,7 @@ public enum CoreAssets {
     private static let _filters = try? loadJSON("filters.json", as: Filters.self)
     private static let _review = try? loadJSON("review.json", as: Review.self)
     private static let _conflicts = try? loadJSON("conflicts.json", as: Conflicts.self)
+    private static let _ci = try? loadJSON("ci.json", as: CI.self)
     private static let _audit = try? loadJSON("audit.json", as: Audit.self)
     private static let _gitlab = try? loadJSON("gitlab.json", as: GitLabModel.self)
     private static let _issues = try? loadJSON("issues.json", as: Issues.self)
@@ -551,6 +558,11 @@ public enum CoreAssets {
 
     public static func conflicts() throws -> Conflicts {
         guard let c = _conflicts else { return try loadJSON("conflicts.json", as: Conflicts.self) }
+        return c
+    }
+
+    public static func ci() throws -> CI {
+        guard let c = _ci else { return try loadJSON("ci.json", as: CI.self) }
         return c
     }
 
