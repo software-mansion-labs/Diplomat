@@ -322,6 +322,61 @@ def test_a_turn_while_the_probe_is_out_takes_no_second_sample(ledger, monkeypatc
     assert (probes, len(telemetry.load().samples)) == ([True], 1)
 
 
+def test_refresh_takes_a_sample_the_pacing_would_not(ledger, monkeypatch):
+    """The quota headline is the ledger's last sample, so a Refresh that took none
+    would keep showing a window the probe stopped reporting as exhausted minutes ago."""
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtGui import QShortcut
+    from PySide6.QtWidgets import QApplication, QLabel, QToolButton
+
+    from diplomat_app.app import DiplomatApp
+    from diplomat_app.panel import Panel
+    from diplomat_app.store import Store
+    from diplomat_app.telemetryview import TelemetryView
+
+    QApplication.instance() or QApplication([])
+    monkeypatch.setattr(Store, "refresh_allocator_install_async", lambda self: None)
+    monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
+    monkeypatch.setattr(quota, "week_left", lambda *, insist=False: 0.63)
+    monkeypatch.setattr(usagescan, "totals", lambda: usagescan.Totals(repo=0.0, other=0.0))
+    telemetry.record_sample(0.0, 0.0, 0.0)
+    store = Store()
+    panel = Panel(store)
+    view = TelemetryView(store)
+    tray = SimpleNamespace(store=store, panel=panel, **{name: lambda *a: None for name in (
+        "show_window", "trigger_refresh", "confirm_quit", "_on_tray_activated",
+        "_notify_comms", "_notify_ban")})
+
+    def readings() -> list:
+        assert store.wait_for_background() == []
+        QCoreApplication.processEvents()
+        return [s.week_left for s in telemetry.load().samples]
+
+    try:
+        store.run_telemetry_sample_async()
+        assert readings() == [0.0], "the timer's turn sampled inside the interval"
+        assert "0.0%" in [w.text() for w in view.findChildren(QLabel)]
+
+        next(b for b in panel.findChildren(QToolButton) if b.toolTip() == "Refresh").click()
+        assert readings() == [0.0, 0.63]
+        assert "63.0%" in [w.text() for w in view.findChildren(QLabel)]
+
+        next(s for s in panel.findChildren(QShortcut)
+             if s.key().toString() == "Ctrl+R").activated.emit()
+        assert readings() == [0.0, 0.63, 0.63]
+
+        DiplomatApp._build_tray(tray)
+        next(a for a in tray.tray.contextMenu().actions() if a.text() == "Refresh").trigger()
+        assert readings() == [0.0, 0.63, 0.63, 0.63]
+    finally:
+        if hasattr(tray, "tray"):
+            tray.tray.hide()
+        panel.deleteLater()
+        view.deleteLater()
+
+
 def test_sampling_is_paced_by_the_ledger_not_by_the_caller(ledger):
     """An applet that restarts every few minutes must not sample every launch — the
     pacing is the last sample's own timestamp."""

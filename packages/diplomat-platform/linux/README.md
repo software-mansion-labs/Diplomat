@@ -361,7 +361,8 @@ python tests/test_logic.py        # the logic tests, dependency-free (no pytest)
   and this applet, diffed field for field (floats included), so the two Telemetry
   screens cannot disagree about what a ledger means. Needs `DIPLOMAT_CORE_BIN`.
 - `tests/test_telemetry.py` - the ledger's IO and the two gatherers: what a poll
-  records, what it clears, incremental transcript scanning, per-task attribution.
+  or Refresh records, what it clears, incremental transcript scanning, per-task
+  attribution.
 - `tests/test_telemetry_view.py` - the screen's own judgement: the empty state, the
   no-quota-readings fallback, the thin-sample warning, what a range flip re-scopes,
   the last reading a silent probe did take, and (by rendering the widget and reading
