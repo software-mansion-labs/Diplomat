@@ -3071,8 +3071,8 @@ class Store(QObject):
         # would be the only record of it, and a poll that never happened would lose it.
         # (Every PR monitor's find is both. A review the operator or the Pipeline
         # asked for is re-offered from the list that remembers the ask instead —
-        # :meth:`_offer_requested_work`. A wizard click is uncapped and never
-        # refused.)
+        # :meth:`_offer_requested_work`. A wizard click owns no monitor; when an
+        # unreadable ban list refuses one, its panel says so.)
         if job.item is None or job.counter in (None, PIPELINE_COUNTER):
             return
         entry = autofix.QueuedTask(
