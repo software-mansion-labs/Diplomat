@@ -1090,7 +1090,7 @@ enum Render {
     private static func seedAutofix(_ store: Store) {
         store.prAutofixEnabled = true
         store.autofixStatus = AutofixStatus(
-            updatedAt: Date(), watching: 28, conflictsHandled: 3, reviewsHandled: 2)
+            updatedAt: Date(), watching: 28, conflictsHandled: 3, ciHandled: 0, reviewsHandled: 2)
     }
 
     /// OTHER REPOS holding a scratch checkout whose `upstream` is software-mansion/radon,

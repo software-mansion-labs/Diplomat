@@ -23,15 +23,18 @@ question.
 
 from __future__ import annotations
 
+import inspect
+import re
 import threading
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from test_autofix import _spawn_recorder, fake_probes, store  # noqa: F401 — fixture
 
 from diplomat_app import bans, issues
 from diplomat_app.store import Store
-from diplomat_runtime import autofix, core, review
+from diplomat_runtime import autofix, core, diskfloor, review
 from diplomat_runtime.models import OpenIssue, OpenPR
 from diplomat_runtime.prtarget import PRTarget
 
@@ -658,6 +661,45 @@ def test_the_monitor_toggles_do_not_hold_an_ask(swept_store, monkeypatch):
 
     assert len(calls) == 2  # both bays spent on the operator's own asks
     assert swept_store.requested_work == []
+
+
+@pytest.mark.parametrize("hold", ["disk", "budget"])
+def test_a_refused_find_is_queued_by_its_refusal_and_an_ask_by_the_ask_list(
+        swept_store, monkeypatch, hold):
+    """Each takes the route ``dispatch_agent`` and ``dispatchAgent`` name for it."""
+    _spawn_recorder(monkeypatch)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    if hold == "disk":
+        monkeypatch.setattr(swept_store, "_lowest_disk",
+                            lambda: diskfloor.Reading("/x", 1, 2))
+    else:
+        monkeypatch.setattr("diplomat_app.store.autobudget.enabled", lambda: True)
+        monkeypatch.setattr("diplomat_app.store.autobudget.decide",
+                            lambda claude=None: autofix.Budget(affordable=False))
+    swept_store.request_review_sweep(_sweep(swept_store))
+    find, ask = _monitor_task(), swept_store.queued_tasks[0]
+
+    staged = {}
+    for task in (find, ask):
+        swept_store._staged_queue = []
+        swept_store._run_queued_task(task, forced=False)
+        staged[task.id] = [e.id for e in swept_store._staged_queue]
+    swept_store._staged_queue = []
+    swept_store._offer_requested_work()
+
+    assert staged == {find.id: [find.id], ask.id: []}
+    assert [e.id for e in swept_store._staged_queue] == [key("review", 1), key("review", 2)]
+
+    def routes(text: str) -> dict[str, str]:
+        said = re.split(r"\n[\s/]*\n", text[text.rindex("Every one of those refusals"):])[0]
+        return dict(re.findall(r"\b(find|ask)\b[^`]*`(\w+)`", said))
+
+    assert routes(inspect.getdoc(Store.dispatch_agent)) == {
+        "find": "_stage_queued", "ask": "_offer_requested_work"}
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "Store.swift").read_text(encoding="utf-8")
+    assert routes(swift[:swift.index("func dispatchAgent(")]) == {
+        "find": "stageQueued", "ask": "offerRequestedWork"}
 
 
 def _monitor_task() -> autofix.QueuedTask:

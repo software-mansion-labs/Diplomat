@@ -336,13 +336,15 @@ By default a spawned agent uses whatever `gh auth login` stored, which is usuall
 `repo, workflow, gist`: push access to every repository you can push to, and
 `workflow` lets a commit add a GitHub Actions workflow that runs with the
 repository's secrets. Review, fix and conflict runs need only `contents` and
-`pull-requests`. To give agents just that (phase 1 of
+`pull-requests`; a [CI fix](automation.md#autonomous-monitors) also reads a failed
+job's log and re-runs a flaky one, which takes `actions`. To give agents just that (phase 1 of
 [#139](https://github.com/latekvo/Diplomat/issues/139)):
 
 1. **Mint** a fine-grained personal access token at
    <https://github.com/settings/personal-access-tokens/new>: *Only select
    repositories* (the ones Diplomat works on), **Contents: Read and write**,
-   **Pull requests: Read and write**, nothing else. An organization may have to
+   **Pull requests: Read and write**, and for CI fixes **Actions: Read and write**
+   and **Commit statuses: Read**, nothing else. An organization may have to
    approve it before it works on the org's repositories.
 2. **Store** it where only you can read it. On macOS, in the login Keychain
    (`-w` last makes `security` prompt for it, so it stays out of your shell history):

@@ -519,8 +519,8 @@ class QueuedTaskRow(QFrame):
         "even from here, until it does."
     )
     _CANCEL_HELP = (
-        "Drop this review from the queue without running it. You asked for it by "
-        "sweeping your PRs, so nothing else will bring it back."
+        "Drop this task from the queue without running it. Nothing queues it again "
+        "unless it is asked for."
     )
 
     def __init__(self, *, task_id: str, label: str, glyph: str, hex_color: str,
