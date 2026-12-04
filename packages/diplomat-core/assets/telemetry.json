@@ -115,8 +115,8 @@
     },
     {
       "id": "pendingFixes",
-      "title": "Conflict fixes",
-      "blurb": "Conflict fixes the monitor had found but not yet started, over time.",
+      "title": "Conflict and CI fixes",
+      "blurb": "Conflict and CI fixes the monitor had found but not yet started, over time.",
       "unit": "count",
       "emoji": "🔀",
       "linuxGlyph": "⋔",
