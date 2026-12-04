@@ -3950,7 +3950,7 @@ check(AuditCategory.of(action: "merge-failed") == .merge)
 check(AuditCategory.of(action: "ban") == .bans, "bans are their own category")
 check(AuditCategory.of(action: "unban") == .bans)
 for verb in ["comms-ping", "comms-review", "comms-fix", "comms-bump", "comms-investigate",
-             "comms-error", "comms-recovered", "comms-notice"] {
+             "investigate", "comms-error", "comms-recovered", "comms-notice"] {
     check(AuditCategory.of(action: verb) == .comms, "\(verb) is a Comms row")
 }
 check(AuditCategory.of(action: "pipeline-fix") == .issues, "a pipeline fix ask is an Issues row")
