@@ -1270,6 +1270,15 @@ do {
                                                         "PATH": "/usr/bin:/bin"])
         check(trapped.fields == ["\(fx.path)/nvm/opencode", ""],
               "\(shell) resolves past an rc's Latin-1 banner and its EXIT trap's exit 3: \(trapped)")
+        for status in [0, 3] {
+            executable("dies/\(rc)", "export PATH=\(fx.path)/nvm:$PATH\ncommand -v ls\nexit \(status)\n")
+            let dead = OpenCodeCLI.resolve(shell: shell,
+                                           environment: ["HOME": "\(fx.path)/dies",
+                                                         "ZDOTDIR": "\(fx.path)/dies",
+                                                         "PATH": "/usr/bin:/bin"])
+            check(dead.fields == [nil, nil],
+                  "\(shell) takes no path an rc printed before its exit \(status): \(dead)")
+        }
     }
     // Homebrew's shape on Apple silicon: `~/.zprofile` alone, which only a login zsh reads.
     if FileManager.default.isExecutableFile(atPath: "/bin/zsh") {

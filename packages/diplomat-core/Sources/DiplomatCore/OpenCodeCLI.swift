@@ -83,14 +83,16 @@ public enum OpenCodeCLI {
     /// agent's own shell would answer. `environment` is the smoke test's; nil inherits.
     public static func resolve(shell: String,
                                environment: [String: String]? = nil) -> Resolution {
-        // The probe ends with a printf, so a non-zero status is the rc's (an EXIT trap).
+        // The marker is the probe's last output: with it in, a non-zero status is the rc's
+        // (an EXIT trap); without it, the probe never ran.
         guard let out = run(shell, resolverArguments(shell: shell), within: resolveTimeout,
                             environment: environment, anyStatus: true) else {
             return Resolution(path: nil, stateHome: nil)
         }
-        return parseResolution(String(decoding: out, as: UTF8.self)) {
+        let found = parseResolution(String(decoding: out, as: UTF8.self)) {
             FileManager.default.isExecutableFile(atPath: $0)
         }
+        return found.stateHome == nil ? Resolution(path: nil, stateHome: nil) : found
     }
 
     /// `$XDG_STATE_HOME` goes on a marked line after a newline, so it stands alone

@@ -1244,6 +1244,15 @@ def test_an_undecodable_banner_or_a_failing_exit_does_not_hide_the_answer(
     assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
 
 
+@pytest.mark.parametrize("shell, rc", SHELL_RCS)
+@pytest.mark.parametrize("status", [0, 3])
+def test_a_path_an_rc_prints_before_it_exits_is_not_the_answer(tmp_path, monkeypatch,
+                                                              shell, rc, status):
+    """The probe never ran: ``exec tmux`` failing with no terminal is one such exit."""
+    rc_only_install(tmp_path, monkeypatch, shell, rc, f"command -v ls\nexit {status}")
+    assert usagescan._shell_probe() == (None, None)
+
+
 def test_a_shell_that_never_answers_is_given_up_on_at_the_timeout(tmp_path, monkeypatch,
                                                                   rc_jobs):
     """What it printed before it hung is not an answer."""
