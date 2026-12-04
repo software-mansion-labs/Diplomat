@@ -29,9 +29,9 @@ The event vocabulary, per unit of auto-work (keyed by :func:`autofix.ledger_key`
     a poll no longer sees it owed and we never started it — someone replied by
     hand, or the PR closed.
 
-plus a ``sample`` every :data:`SAMPLE_INTERVAL_SECS` and on Refresh, carrying
-the account's remaining quota fractions and this machine's cumulative Claude token
-counters, split monitored-repo vs everything else.
+plus a ``sample`` every :data:`SAMPLE_INTERVAL_SECS` carrying the account's
+remaining quota fractions and this machine's cumulative Claude token counters,
+split monitored-repo vs everything else.
 
 The quota fractions are a measurement, and the screen draws them as one
 (:func:`quota_series`): every rate-limit window a reading carries, over the
