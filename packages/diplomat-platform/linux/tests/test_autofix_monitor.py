@@ -249,7 +249,7 @@ def _thread(login):
             "comments": {"totalCount": 1, "nodes": [{"author": {"login": login}, "body": "b"}]}}
 
 
-# argent#817's shape: the first page holds only a thread I answered last.
+# The first page holds only a thread I answered last.
 FIRST_PAGE = _answer(_pr(7, "main", "SUCCESS") | {"reviewThreads": {
     "pageInfo": {"hasNextPage": True, "endCursor": "t1"}, "nodes": [_thread("alice")]}})
 
