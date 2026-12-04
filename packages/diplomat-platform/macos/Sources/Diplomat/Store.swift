@@ -3803,7 +3803,8 @@ final class Store: ObservableObject {
         // would be the only record of it, and a poll that never happened would lose it.
         // (Every PR monitor's find is both. Work the operator or the Pipeline asked
         // for is re-offered from the list that remembers the ask instead —
-        // `offerRequestedWork`. A wizard click is uncapped and never refused.)
+        // `offerRequestedWork`. A wizard click owns no monitor; when an unreadable ban
+        // list refuses one, its panel says so.)
         guard let item = job.item, let counter = job.counter, counter != .pipeline
         else { return }
         let entry = QueuedAgentTask(
@@ -4786,11 +4787,13 @@ final class Store: ObservableObject {
     enum AutoCounter { case reviewRequests, myReviews, conflicts, ci, pipeline }
 
     /// What to do about a dispatch the ban gate refused. A monitor's find comes back by
-    /// itself once the ban lifts; an ask is retired by the refusal (`settleRequested`).
+    /// itself once the ban lifts; an ask is retired by the refusal (`settleRequested`), and
+    /// sweeping again re-queues it, but not an investigation, which no sweep makes, nor a
+    /// Pipeline ask, which the Pipeline makes.
     static func banRemedy(_ job: AgentJob) -> String {
         guard job.requested else { return "un-ban to review" }
-        return job.auditAction == AgentTaskQueue.investigateAction ? "the ask is dropped"
-            : "the ask is dropped, sweep again to re-queue it"
+        return job.auditAction == AgentTaskQueue.investigateAction || job.counter == .pipeline
+            ? "the ask is dropped" : "the ask is dropped, sweep again to re-queue it"
     }
 
     /// One unit of automatic work nothing has started yet: the whole job, held by the
@@ -4813,8 +4816,8 @@ final class Store: ObservableObject {
         case spawned(terminal: String)
         case inFlight
         case banned
-        /// The ban list could not be read, so the job waits as a deferral does: a find is
-        /// queued again and an ask stays.
+        /// The ban list could not be read: a find is queued again and an ask kept, as
+        /// deferrals are; a wizard click is neither.
         case banListUnreadable
         case notAllowed
         case atCapacity

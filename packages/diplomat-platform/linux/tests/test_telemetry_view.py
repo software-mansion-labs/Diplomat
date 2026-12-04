@@ -21,7 +21,9 @@ written through the real recorder into the per-test temp dir.
 
 from __future__ import annotations
 
+import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -175,6 +177,31 @@ def test_the_spread_measures_each_window_separately(store):
     assert len(lines) == 2, "a window was drawn without figures of its own"
     assert lines[0].startswith("◼ 5-hour  2.0%"), "50.5k of a 2.5M window"
     assert lines[1].startswith("◼ 7-day  0.20%"), "the same 50.5k of a 25M week"
+
+
+def test_the_spread_entry_is_read_for_the_fields_its_comment_names(store, monkeypatch):
+    from diplomat_app import telemetryview
+
+    read = set()
+
+    class Recording(dict):
+        def get(self, key, default=None):
+            read.add(key)
+            return super().get(key, default)
+
+        def __getitem__(self, key):
+            read.add(key)
+            return super().__getitem__(key)
+
+    entry = telemetryview._METRIC["limitSpread"]
+    monkeypatch.setitem(telemetryview._METRIC, "limitSpread", Recording(entry))
+    _seed()
+    _view(store)
+    named = re.findall(r"Only its (\w+) is read", entry["_comment"])
+    assert read == set(named), "limitSpread's _comment must name what the screens read"
+    swift = (Path(__file__).parents[2] / "macos" / "Sources" / "Diplomat"
+             / "TelemetryView.swift").read_text(encoding="utf-8")
+    assert re.findall(r'(\w*)\(?"limitSpread"', swift) == named
 
 
 def test_a_week_the_samples_never_priced_says_so_instead_of_drawing_zero(store):
@@ -730,6 +757,14 @@ def test_a_reading_alone_between_two_silences_is_still_a_reading():
     """It is a measurement the probe did return, and the card counts it in "N of M
     missing". Dropping it made the chart disagree with its own caption."""
     assert [len(r) for r in _quota_runs([None] * 8 + [42.0] + [None] * 8)] == [1]
+
+
+def test_the_telemetry_doc_gives_the_silence_the_line_is_drawn_through():
+    doc = Path(__file__).resolve().parents[4] / "docs" / "telemetry.md"
+    prose = " ".join(doc.read_text(encoding="utf-8").split())
+    n = int(telemetry.model()["quotaFreshSamples"])
+    assert re.findall(r"drawn through a silence of up to (\S+) missed samples",
+                      prose) == [str(n)]
 
 
 def _quota_chart(readings: list[float | None]):

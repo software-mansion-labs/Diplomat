@@ -2261,12 +2261,14 @@ class Store(QObject):
     def ban_refusal(job: autofix.AgentJob) -> str:
         """Who a dispatch refused for a ban is about, and what follows (macOS
         ``refusedWho`` and ``banRemedy``). A monitor's find comes back on its own once the
-        ban lifts; an ask is retired (:meth:`_settle_requested`), and only a sweep re-asks
-        for one, never for a Comms investigation."""
+        ban lifts; an ask is retired (:meth:`_settle_requested`), and sweeping again re-queues
+        it, but not a Comms investigation, which no sweep makes, nor a Pipeline ask, which the
+        Pipeline makes."""
         if (job.author_login or "").startswith(bans.SLACK_PREFIX):
             return "the sender is banned (the ask is dropped)"
-        remedy = ("the ask is dropped, sweep again to re-queue it"
-                  if job.requested else "un-ban to review")
+        remedy = ("un-ban to review" if not job.requested
+                  else "the ask is dropped" if job.counter == PIPELINE_COUNTER
+                  else "the ask is dropped, sweep again to re-queue it")
         return f"the PR's author is banned ({remedy})"
 
     def dispatch_agent(self, job: autofix.AgentJob, source: str, attempt: int = 1,
@@ -3069,8 +3071,8 @@ class Store(QObject):
         # would be the only record of it, and a poll that never happened would lose it.
         # (Every PR monitor's find is both. A review the operator or the Pipeline
         # asked for is re-offered from the list that remembers the ask instead —
-        # :meth:`_offer_requested_work`. A wizard click is uncapped and never
-        # refused.)
+        # :meth:`_offer_requested_work`. A wizard click owns no monitor; when an
+        # unreadable ban list refuses one, its panel says so.)
         if job.item is None or job.counter in (None, PIPELINE_COUNTER):
             return
         entry = autofix.QueuedTask(
