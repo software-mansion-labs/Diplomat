@@ -43,7 +43,7 @@ carries a **Merge** (squash) button - or **Resolve conflicts** when GitHub
 reports the PR conflicting, which spawns the fix agent for exactly that PR.
 
 **Left:** the monitoring surfaces. The monitor **status pill** shows whenever a
-monitor is enabled (heartbeat: PRs watched, conflicts/reviews handled; "offline"
+monitor is enabled (heartbeat: PRs watched, conflicts/CI/reviews handled; "offline"
 when polling stops for 15 minutes). The rest appear only when non-empty: the
 **banned** list (prompt-injection bans of PR authors and of [Comms](comms.md#bans) Slack
 senders: who, where, when, the quoted evidence and which agent or check reported it, with the
@@ -56,7 +56,7 @@ opens the [Devices screen](devices.md)); and the
 nudges, and bans.
 
 The activity feed is **filterable in place**: it heads a row of per-category chips
-with counts - Reviews · Replies · Conflicts · Audit · Issues · API restart · Out of
+with counts - Reviews · Replies · Conflicts · CI fixes · Audit · Issues · API restart · Out of
 quota · Merges · Bans · Comms · Network · System - and tapping one mutes that category and drops its
 rows. The taxonomy (which raw action verb maps to which category, plus its icon and
 tint) is shared in [`assets/audit-categories.json`](../packages/diplomat-core/assets/audit-categories.json), with
@@ -113,7 +113,7 @@ bays.
   than to whichever PR GitHub happened to list first.
 - **Requested work** - one row per PR of a Review-PRs sweep, one row per issue of a
   Fix-issues sweep - waits in two bands of its own, swept reviews ahead of swept issue
-  fixes, both after every auto-fix and auto-review and before the conflict fixes,
+  fixes, both after every auto-fix and auto-review, with the conflict and CI fixes between them,
   because what the monitors find is a debt other people can see and a
   sweep is work you started when you had the time for it. Each also carries
   **cancel**: nothing GitHub does takes one off the list while its PR is open - you
@@ -121,17 +121,16 @@ bays.
   never look at an issue. A fix is keyed by its ISSUE number, so it is a row of its
   own beside a review of the PR that happens to share it.
 - **Ratings** - the [Pipeline's](pipeline.md#ratings), one row per item - wait in a band of
-  their own between the swept reviews and the swept issue fixes: a rating takes minutes and
+  their own between the swept reviews and the conflict and CI fixes: a rating takes minutes and
   decides whether a fix is owed at all. One runs headless, with no window to focus, its row
   reading *running* until it returns. **cancel** keeps the Pipeline from asking again until
   **Rate now**.
-- **Resolve-conflicts** rows run last of all, whatever
-  order the monitors found them in, and no drag lifts one out of its band (a drag
-  between bands is refused rather than sprung back on the next poll). An agent
-  working the
-  same branch lands its own merge on the way, so a conflict fix is the work most
-  often made unnecessary by the work ahead of it - and the poll re-offers it for
-  as long as GitHub still calls the PR conflicting, so waiting costs it nothing.
+- **Resolve-conflicts** and **Fix CI** rows share a band after the ratings and ahead of
+  the swept issue fixes, whatever order the monitors found them in, and no drag lifts one
+  out of its band (a drag between bands is refused rather than sprung back on the next
+  poll). An agent working the same branch lands its own merge on the way, so a conflict
+  or CI fix waits for the work most likely to make it unnecessary; it goes ahead of the
+  issue fixes because it holds up a PR already written.
 
 Six things hold work. The cap holds what there is no slot for, and releases it as
 slots free. The [free-disk floor](automation.md#the-free-disk-floor) holds everything

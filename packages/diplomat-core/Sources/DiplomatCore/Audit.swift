@@ -2,10 +2,10 @@ import Foundation
 
 /// Everything the "Full E2E test" action collects, plus the logic that turns it
 /// into the prompt handed to a fresh `claude` session. Pure value type — the prompt
-/// text comes from `assets/audit.json`; only the assembly order/conditions live here,
-/// shared verbatim with the Linux front-end. The one thing `buildPrompt` looks up off
-/// the machine is which model the agent runs on (`AgentModel`), which the attribution
-/// tag names.
+/// text comes from `assets/audit.json`, plus `gitlab.json` for a GitLab repo; only the
+/// assembly order/conditions live here, shared verbatim with the Linux front-end. The
+/// one thing `buildPrompt` looks up off the machine is which model the agent runs on
+/// (`AgentModel`), which the attribution tag names.
 ///
 /// Unlike the other three wizards there is no scope axis at all: the audit always
 /// targets the whole repository. Two independent toggles gate the optional scope:

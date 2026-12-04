@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -43,8 +44,11 @@ def _stub_agent(tmp_path: Path, body: str = 'sleep 30') -> Path:
 
 
 def _run_agent(tmp_path: Path, bindir: Path, prompt: str = "do the thing"):
-    """Run the real spawn command (minus the terminal emulator and tmux, which only
-    add windows) and return the Popen plus the three run-dir paths."""
+    """Run the real spawn command (minus the terminal emulator and tmux) and return
+    the Popen plus the three run-dir paths.
+
+    A pipe held open stands in for the terminal's input: at EOF the closing
+    ``exec "$SHELL" -i`` exits, and the outer shell's pid dies with the agent's."""
     run = tmp_path / "run"
     run.mkdir(exist_ok=True)
     prompt_file, pid_file, done_file = run / "prompt.txt", run / "pid", run / "done"
@@ -52,7 +56,7 @@ def _run_agent(tmp_path: Path, bindir: Path, prompt: str = "do the thing"):
     cmd = review.shell_command(str(prompt_file), str(done_file), str(pid_file))
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
     proc = subprocess.Popen([review.user_shell(), "-i", "-c", cmd], env=env,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, start_new_session=True)
     return proc, pid_file, done_file
 
@@ -79,9 +83,9 @@ def _await_exec(pid: int, timeout: float = 10.0) -> str:
 
     The pid file is written by the ``printf`` BEFORE the exec, so the sample cannot be
     taken the moment it appears: between the two the argv is still the shell's, and
-    reading it there says "wrapper" about a run that is about to be the agent. Waited
-    for rather than slept on, so a shell that never execs still fails — just at the
-    deadline, with the argv it was stuck on.
+    reading it there says "wrapper" about a run that is about to be the agent; inside
+    the exec itself it reads empty. Waited for rather than slept on, so a shell that
+    never execs ends the wait at the deadline, with the argv it was stuck on.
     """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -206,22 +210,42 @@ def test_the_recorded_pid_dies_with_the_agent(tmp_path):
     """What retirement rests on: the pid stops resolving once the agent is done.
 
     The inner shell exists solely to make this true. Recording the OUTER shell's
-    ``$$`` would satisfy every other assertion here — its argv names the agent too —
-    but it ends in ``exec "$SHELL" -i`` to keep the window open, so it stays alive
-    forever and the run is read as still running for as long as the window is open."""
+    ``$$`` would not: it ends in ``exec "$SHELL" -i`` to keep the window open, so it
+    stays alive forever and the run is read as still running for as long as the
+    window is open."""
     bindir = _stub_agent(tmp_path, body="exit 0")
     proc, pid_file, done_file = _run_agent(tmp_path, bindir)
     try:
         assert _await_file(pid_file), "the agent's shell never wrote a pid"
         pid = int(pid_file.read_text().strip())
         assert _await_file(done_file), "the agent never finished"
+        # Not _cmdline, which also reads empty while a shell execs.
+        entry = Path(f"/proc/{pid}")
         deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and _cmdline(pid):
+        while time.monotonic() < deadline and entry.exists():
             time.sleep(0.05)
-        assert not _cmdline(pid), \
+        assert not entry.exists(), \
             f"pid {pid} outlived the agent — it is {_cmdline(pid)!r}"
+        assert proc.poll() is None, \
+            "the window's shell exited too, so a dead pid shows nothing"
     finally:
         _kill(proc)
+
+
+def test_the_two_runs_check_waits_out_the_exec(tmp_path, monkeypatch):
+    """The second run's pid file can be read while its agent is still being exec'd,
+    and a ``/proc/<pid>/cmdline`` read inside the exec is empty. Each pid's first read
+    here is served that empty argv."""
+    real, served = _cmdline, set()
+
+    def mid_exec_first(pid: int) -> str:
+        if pid in served:
+            return real(pid)
+        served.add(pid)
+        return ""
+
+    monkeypatch.setattr(sys.modules[__name__], "_cmdline", mid_exec_first)
+    test_two_runs_on_one_pr_get_distinct_identities(tmp_path)
 
 
 def test_two_runs_on_one_pr_get_distinct_identities(tmp_path):
@@ -247,7 +271,7 @@ def test_two_runs_on_one_pr_get_distinct_identities(tmp_path):
             assert _await_file(pid_file), f"run {i} never wrote a pid"
             pids.append(int(pid_file.read_text().strip()))
         assert pids[0] != pids[1], "two runs on one PR must not share an identity"
-        assert all("claude" in _cmdline(p) for p in pids)
+        assert all("claude" in _await_exec(p) for p in pids)
     finally:
         for p in procs:
             _kill(p)
@@ -265,3 +289,5 @@ def _kill(proc: subprocess.Popen) -> None:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         pass
+    if proc.stdin:
+        proc.stdin.close()

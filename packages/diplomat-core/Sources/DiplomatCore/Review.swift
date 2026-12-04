@@ -75,7 +75,8 @@ public enum SpecificAuthor: String, Equatable, Codable {
 
 /// Everything the Review-PRs wizard collects, plus the logic that turns it into
 /// the prompt handed to a fresh `claude` session. Pure value type — the prompt
-/// text comes from `assets/review.json`; only the assembly order/conditions live
+/// text comes from `assets/review.json`, plus `pipeline.json` for a fast-track review
+/// and `gitlab.json` for a GitLab repo; only the assembly order/conditions live
 /// here, shared verbatim with the Linux front-end. The one thing `buildPrompt`
 /// looks up off the machine is which model the agent runs on (`AgentModel`),
 /// which the attribution tag names.
