@@ -3,7 +3,7 @@
 // the contract). It calls the farm API the `agfleet` CLI uses
 // (https://agfleet.swmtest.xyz/llms.txt) directly:
 //
-//   GET    /v1/devices                 {devices: [{id, platform, model, os, state, ...}]}
+//   GET    /v1/devices                 {devices: [{id, platform, model, os, state, restricted, managed, ...}]}
 //   POST   /v1/leases {device, ttl_s}  {lease: {id, token, expires_at}}; 404/409 when it can't be had
 //   DELETE /v1/leases/<id>             204, or 404 once it is gone
 //   WS     /v1/lease/watch             "OK <transport>", then "ping"/"pong"; closes with the end reason
@@ -125,7 +125,11 @@ async function acquire(req, exclude) {
   if (list.status !== 200) return why(farmError(list));
 
   const want = { ...req, platform: 'android' };
-  const free = (list.data.devices || []).map(toDevice).filter((d) => d.state === 'ready'
+  // A restricted phone is refused to anyone outside its group, and the farm asks for a
+  // managed phone ahead of an unmanaged one (a client's).
+  const free = (list.data.devices || []).filter((d) => !d.restricted)
+    .sort((a, b) => (a.managed === false) - (b.managed === false))
+    .map(toDevice).filter((d) => d.state === 'ready'
     && d.platform === 'android' && !exclude.has(d.key) && matchesRequirements(d, want));
   if (!free.length) {
     return why(`no ${req.version !== 'any' ? `Android ${req.version} ` : 'Android '}phone is free on Argent Fleet`);
@@ -157,8 +161,10 @@ async function devices() {
   if (!s.token) return { reason: 'signed out of Argent Fleet' };
   const r = await call(s, 'GET', '/v1/devices');
   if (r.status !== 200) return { reason: farmError(r) };
-  return { devices: (r.data.devices || []).map(toDevice)
-    .map((d) => (d.state === 'ready' && d.platform !== 'android' ? { ...d, state: 'not-lent' } : d)) };
+  return { devices: (r.data.devices || []).map((raw) => {
+    const d = toDevice(raw);
+    return d.state === 'ready' && (d.platform !== 'android' || raw.restricted) ? { ...d, state: 'not-lent' } : d;
+  }) };
 }
 
 // null once signed in, else why not. Concurrent requests share one browser prompt.
