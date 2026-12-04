@@ -477,7 +477,7 @@ struct ContentView: View {
         /// The empty slots of the device's cap, one row for all of them.
         case freeSlots(Int)
 
-        /// Namespaced, because a run id, a queue key and a slot index are three
+        /// Namespaced, because a run id, a queue key and the free-slots row are three
         /// alphabets sharing one `ForEach`.
         var id: String {
             switch self {
@@ -1176,7 +1176,6 @@ private struct QueuedTaskRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     Text(label).font(.caption).lineLimit(1)
-                    // What "queued" alone would hide: nothing will start this by itself.
                     if paused {
                         HStack(spacing: 2) {
                             Image(systemName: "pause.fill").font(.system(size: 7))
@@ -1331,7 +1330,7 @@ private struct OfferingTaskRow: View {
     }
 }
 
-// MARK: - Free-slot row
+// MARK: - Free-slots row
 
 /// The slots of this device's automatic-task cap with nothing running in them, one
 /// outlined bay each on a single row.
