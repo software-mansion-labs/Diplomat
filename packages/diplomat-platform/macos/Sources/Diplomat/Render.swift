@@ -989,13 +989,13 @@ enum Render {
             queuedFixture(number: 503, kind: "review",
                           auditAction: AgentTaskQueue.reviewAction,
                           label: "Review · #503 · deep", counter: nil),
-            // …and one issue of a Fix-issues sweep, which shares that band and is
-            // cancellable for the same reason.
+            queuedFixture(number: 508, kind: "conflicts", auditAction: "conflicts",
+                          label: "Resolve · #508", counter: .conflicts, attemptNumber: 2),
+            // One issue of a Fix-issues sweep, behind the conflict fix and cancellable
+            // for the same reason.
             queuedFixture(number: 421, kind: "issues",
                           auditAction: AgentTaskQueue.issuesAction,
                           label: "Issues · #421 · deep", counter: nil),
-            queuedFixture(number: 508, kind: "conflicts", auditAction: "conflicts",
-                          label: "Resolve · #508", counter: .conflicts, attemptNumber: 2),
             starting,
         ]
         // Through the real transition rather than assigned: what the snapshot is for

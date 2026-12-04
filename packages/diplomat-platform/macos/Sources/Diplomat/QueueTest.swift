@@ -201,17 +201,15 @@ enum QueueTest {
         check("a unit no longer offered leaves the queue",
               store.queuedTasks.map(\.id) == [key("review-req", 4)])
 
-        // 6. Only work a monitor will offer again may be queued. The queue is a view
-        //    of what the monitors owe, never a record of its own: a job no monitor
-        //    owns would sit there unpauseable, unrecorded, and never re-offered — so
-        //    it is refused at the door. Nothing builds one today; this is what keeps
-        //    that true when something does.
-        _ = await offer(Store.AgentJob(kind: "review", auditAction: "sweep",
-                                       label: "Sweep · #9", prompt: "",
-                                       prURL: "https://github.com/software-mansion/argent/pull/9",
-                                       prNumber: 9, authorLogin: nil, counter: nil))
+        // 6. A refusal queues only a PR monitor's find. Every review ask is PR-scoped
+        //    work no monitor owns (`requestedTask`: the Pipeline's carries `.pipeline`,
+        //    any other no counter), and the ask list re-offers it every poll
+        //    (`offerRequestedWork`), so its refusal stages nothing.
+        let reviewAsk = await offer(job(9, action: AgentTaskQueue.reviewAction,
+                                        label: "Review · #9", counter: nil))
         store.commitQueue()
-        check("work no monitor owns is not queued", store.queuedTasks.isEmpty)
+        check("work no monitor owns is not queued",
+              reviewAsk == .atCapacity && store.queuedTasks.isEmpty)
         let pipelineAsk = await offer(job(10, action: AgentTaskQueue.reviewAction,
                                           label: "Review · #10", counter: .pipeline))
         store.commitQueue()
@@ -754,7 +752,7 @@ enum QueueTest {
               await offer(job(55, action: "conflicts", label: "Resolve · #55",
                               author: "bob", counter: .conflicts)) == .atCapacity)
         check("…nor is work no monitor owns",
-              await offer(job(56, action: "sweep", label: "Review · #56",
+              await offer(job(56, action: AgentTaskQueue.reviewAction, label: "Review · #56",
                               author: "bob", counter: nil)) == .atCapacity)
         // A held find is dropped, not queued: nothing re-offers it while the list
         // stands, so a row would promise an "execute now" the gate refuses again.
@@ -825,12 +823,13 @@ enum QueueTest {
         //     at the top of one. Never sooner than the floor after the last poll started,
         //     and one poll for every bay that frees while it waits. `gh` is a stand-in
         //     that logs each call and names no login, so a poll stops at its viewer
-        //     read and every line it logs is one poll. The last poll, the fourth, it
+        //     read and every line it logs is one poll. The last poll, the sixth, it
         //     answers half a second late, as a loaded runner's `gh` does, so that poll
         //     outlives the check that saw it start.
         let ghLog = feed.appendingPathComponent("gh.log")
         let ghStub = feed.appendingPathComponent("gh")
-        try? "#!/bin/sh\necho call >> '\(ghLog.path)'\n[ $(wc -l < '\(ghLog.path)') -lt 4 ] || sleep 0.5\necho '{\"data\":{\"viewer\":{\"login\":\"\"}}}'\n"
+        let ghHold = feed.appendingPathComponent("gh.hold")
+        try? "#!/bin/sh\necho call >> '\(ghLog.path)'\nwhile [ -e '\(ghHold.path)' ]; do sleep 0.05; done\n[ $(wc -l < '\(ghLog.path)') -lt 6 ] || sleep 0.5\necho '{\"data\":{\"viewer\":{\"login\":\"\"}}}'\n"
             .write(to: ghStub, atomically: true, encoding: .utf8)
         chmod(ghStub.path, 0o755)
         let realGH = ProcessInfo.processInfo.environment["DIPLOMAT_GH"]
@@ -867,41 +866,65 @@ enum QueueTest {
         check("an ask with no bay free brings no poll forward",
               await pollNumber(1, within: 1) == nil)
 
-        let started = Date()
-        await store.runAutofixPollOnce()
-        // Each agent ends the way a real one does - its process gone, past the spawn
-        // grace - and is retired by the settle that sees it.
-        for _ in 61...63 {
-            guard let run = AgentRegistry.load().first(where: { $0.pid == nil }) else { break }
-            AgentRegistry.update {
-                $0.map { r in
-                    guard r.runID == run.runID else { return r }
-                    var gone = r
-                    gone.pid = 4242
-                    gone.dispatchedAt -= 600
-                    return gone
+        /// Frees the three bays, one settle each, while poll `n` is held at its viewer read,
+        /// so all three free while the poll they bring forward waits, however long the
+        /// settles take. Returns when the held poll has ended.
+        func freeBays(holdingPoll n: Int) async -> Date {
+            FileManager.default.createFile(atPath: ghHold.path, contents: nil)
+            let held = Task { await store.runAutofixPollOnce() }
+            _ = await pollNumber(n, within: floor)
+            // Each agent ends the way a real one does - its process gone, past the spawn
+            // grace - and is retired by the settle that sees it.
+            for _ in 61...63 {
+                guard let run = AgentRegistry.load().first(where: { $0.pid == nil }) else { break }
+                AgentRegistry.update {
+                    $0.map { r in
+                        guard r.runID == run.runID else { return r }
+                        var gone = r
+                        gone.pid = 4242
+                        gone.dispatchedAt -= 600
+                        return gone
+                    }
                 }
+                _ = await store.settleAgents()
             }
-            _ = await store.settleAgents()
+            try? FileManager.default.removeItem(at: ghHold)
+            await held.value
+            return Date()
         }
+        let started = Date()
+        let heldEnded = await freeBays(holdingPoll: 1)
         check("three bays freed and their runs retired",
               AgentRegistry.load().isEmpty && store.autoTasksMeasured == 0)
         let early = await pollNumber(2, within: floor + 3)
         check("a freed bay brings the next poll forward to the floor",
               early.map { $0.timeIntervalSince(started) >= floor } == true)
+        // Or to the held poll's end, where the settles outlast the floor.
+        let due = max(started.addingTimeInterval(floor), heldEnded)
         check("…not to the loop's interval",
-              early.map { $0.timeIntervalSince(started) < floor + 3 } == true)
+              early.map { $0.timeIntervalSince(due) < 3 } == true)
         check("three bays freed while it waited are one poll, not three",
               await pollNumber(3, within: 2 * floor + 1) == nil)
         let tick = Date().addingTimeInterval(store.secondsUntilPoll(gap: Store.autofixPollInterval))
         check("the loop's next tick is an interval after that poll, not after the one before",
               early.map { abs(tick.timeIntervalSince($0) - Store.autofixPollInterval) < 1 } == true)
 
+        // A loaded machine's settles outlast the floor.
+        for n in 61...63 { bookAgent(n) }
+        _ = await store.settleAgents()
+        Store.settleGate = { try? await Task.sleep(nanoseconds: UInt64(floor / 2 * 1_000_000_000)) }
+        _ = await freeBays(holdingPoll: 3)
+        Store.settleGate = nil
+        let slowEarly = await pollNumber(4, within: floor + 3)
+        let slowSecond = await pollNumber(5, within: floor + 1)
+        check("three bays freed while it waited are one poll even when their settles outlast the floor",
+              AgentRegistry.load().isEmpty && slowEarly != nil && slowSecond == nil)
+
         // The ask arriving with room is the other trigger. The last poll started over a
         // floor ago, so nothing holds it.
         let asked = Date()
         ask(65)
-        let forAsk = await pollNumber(3, within: 2)
+        let forAsk = await pollNumber(5, within: 2)
         check("an ask with a bay free brings the next poll forward",
               forAsk.map { $0.timeIntervalSince(asked) < 2 } == true)
 
@@ -912,7 +935,7 @@ enum QueueTest {
         ask(67)
         let raised = Date()
         store.autoTaskLimit = 2
-        let forLimit = await pollNumber(4, within: floor + 2)
+        let forLimit = await pollNumber(6, within: floor + 2)
         check("a raised cap brings the next poll forward",
               forLimit.map { $0.timeIntervalSince(raised) < floor + 2 } == true)
 

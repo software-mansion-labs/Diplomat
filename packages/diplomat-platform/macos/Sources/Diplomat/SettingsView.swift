@@ -777,8 +777,8 @@ struct SettingsView: View {
         """
 
     /// The rate-limit budget: whether automatic work waits when the account is running
-    /// low, how sure of that it has to be, and what to keep in hand while the ledger
-    /// cannot yet price a task.
+    /// low, how strict a bound a task must fit under, and what to keep in hand while
+    /// the ledger cannot yet price a task.
     ///
     /// Under the task cap because they are the two halves of one question — the cap
     /// bounds how many automatic agents run at once, this bounds whether any of them
@@ -1405,8 +1405,9 @@ struct SettingsView: View {
     static let pipelineMergeDetail = """
         A cleared PR is merged only while Fast-track my PRs is on and none of the holds in \
         docs/pipeline.md applies to it, checked again right before the merge. One behind its \
-        base has the base merged into it first. Admin rights skip branch protection's approval \
-        requirement, so leave this off where a second pair of eyes is required.
+        base has the base merged into it first, one PR per repo at a time. Admin rights skip \
+        branch protection's approval requirement, so leave this off where a second pair of eyes \
+        is required.
         """
 
     private static let pipelineFractureDetail = """

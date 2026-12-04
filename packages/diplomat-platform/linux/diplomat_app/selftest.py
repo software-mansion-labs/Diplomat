@@ -241,7 +241,8 @@ def _comms_poll(comms) -> int:
     store.fetch_me()
     # A dry run has no later tick to triage what it takes.
     settings = {**store.comms_settings_payload(), "flushAfterSecs": 0}
-    print(f"== comms tick · dir {comms.comms_dir()} · model {settings['model']} ==")
+    model = settings["model"].strip() or comms.default_model()
+    print(f"== comms tick · dir {comms.comms_dir()} · model {model} ==")
     result = comms.tick(settings)
     me = result.get("me") or {}
     if me:

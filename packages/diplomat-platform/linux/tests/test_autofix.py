@@ -6,7 +6,9 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import math
+import random
 import re
+import statistics
 import time
 from pathlib import Path
 
@@ -1170,6 +1172,21 @@ def test_allowlist_speaks_only_for_the_review_monitors_finds(store, monkeypatch)
     assert len(calls) == 3
 
 
+def test_agent_job_counter_comment_names_the_pipeline_on_both_platforms():
+    """The Pipeline's counter is no monitor's and feeds no tally."""
+    from diplomat_app import store as linux_store
+
+    setters = set(re.findall(r'\bcounter="(\w+)"', inspect.getsource(linux_store)))
+    above, line = re.search(r"(.*)\n(\s*counter: str\b.*)",
+                            inspect.getsource(autofix.AgentJob)).groups()
+    assert set(re.findall(r'"(\w+)"', above + line)) == (
+        setters | {linux_store.PIPELINE_COUNTER})
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "Store.swift").read_text(encoding="utf-8")
+    comment = re.search(r"var counter: AutoCounter\?[ \t]*//(.*)", swift).group(1)
+    assert "Pipeline" in comment and "tally" not in comment
+
+
 def test_a_ban_outranks_the_allowlist(store, monkeypatch):
     """Both are standing statements about a person and the ban is the stronger one, so
     an author who is BOTH banned and unlisted reads as banned. The remedy the activity
@@ -1249,6 +1266,71 @@ def test_budget_defaults_and_confidence_table_parity():
     assert autofix.budget_z(95) != 1.96
 
 
+def test_the_budget_prose_says_which_way_skewed_costs_miss_the_confidence():
+    """The share of tasks over the bound is not 100% minus the confidence: the docs
+    and both gate comments say which way it misses once twenty tasks price the bound,
+    and that holds for the next task at twenty and across a long ledger, on a
+    lognormal shaped like the render fixtures' task costs (σ 0.55) and on one far
+    less skewed (σ 0.25), which overruns the 80% bound more than 20% of the time at
+    ten tasks."""
+    def next_task_overrun_pct(level: int, sigma: float, n: int = 20) -> float:
+        # The next task's exact chance of landing over each seeded ledger's bound.
+        rng, z, trials, total = random.Random(119), autofix.budget_z(level), 10_000, 0.0
+        for _ in range(trials):
+            ledger = [rng.lognormvariate(0, sigma) for _ in range(n)]
+            mean = sum(ledger) / n
+            sd = math.sqrt(sum((c - mean) ** 2 for c in ledger) / (n - 1))
+            bound = autofix.task_cost_bound(mean, sd, n, z=z, min_sample=2)
+            total += 1 - statistics.NormalDist().cdf(math.log(bound) / sigma)
+        return 100 * total / trials
+
+    def long_ledger_overrun_pct(level: int, sigma: float, n: int = 1000) -> float:
+        costs = [math.exp(sigma * statistics.NormalDist().inv_cdf((i + 0.5) / n))
+                 for i in range(n)]
+        bound = autofix.task_cost_bound(statistics.mean(costs), statistics.stdev(costs),
+                                        n, z=autofix.budget_z(level), min_sample=2)
+        return 100 * sum(c > bound for c in costs) / n
+
+    root = Path(__file__).resolve().parents[4]
+    swift = root / "packages" / "diplomat-core" / "Sources" / "DiplomatCore" / "Autofix.swift"
+    # The Swift comment's claim holds only if its gate uses the same quantiles.
+    table = re.search(r"budgetConfidenceZ: \[Int: Double\] = \[([^\]]*)\]",
+                      swift.read_text(encoding="utf-8"))[1]
+    assert {int(k): float(v) for k, v in re.findall(r"(\d+): ([\d.]+)", table)} == (
+        autofix.BUDGET_CONFIDENCE_Z)
+
+    def joined(path: Path) -> str:
+        lines = re.sub(r"\s*\\?\n[ \t]*(?:///?|#:?)?[ \t]*", " ",
+                       path.read_text(encoding="utf-8"))
+        # Swift's "a " + "b" and Python's "a " f"b" read as "a b".
+        return re.sub(r'"\s*\+?\s*f?"', "", lines)
+
+    claim_sites = (root / "docs" / "automation.md", swift, Path(autofix.__file__))
+    for path in claim_sites:
+        claims = re.findall(r"on real ledgers, when the bound is priced from (\w+) tasks or "
+                            r"more, more than (\d+)% of tasks overrun the (\d+)% bound they "
+                            r"are gated on, and fewer than (\d+)% overrun the (\d+)% one\.",
+                            joined(path), re.I)
+        assert claims == [("twenty", "1", "99", "20", "80")], path.name
+    # Known phrasings that read the bound as a guarantee.
+    others = ("docs/settings.md", "packages/diplomat-platform/linux/README.md",
+              "packages/diplomat-runtime/diplomat_runtime/appconfig.py",
+              "packages/diplomat-runtime/diplomat_runtime/autobudget.py",
+              "packages/diplomat-platform/macos/Sources/Diplomat/AppConfig.swift",
+              "packages/diplomat-platform/macos/Sources/Diplomat/AutoBudget.swift",
+              "packages/diplomat-platform/macos/Sources/Diplomat/SettingsView.swift",
+              "packages/diplomat-core/Sources/DiplomatCoreSmoke/main.swift")
+    for path in (*claim_sites, *(root / p for p in others)):
+        assert not re.search(r"\b(?:come in under|task in twenty|cost at most|how sure|reach "
+                             r"that a task fits|upper bound on what|bound the cost of|95% sure|"
+                             r"needs up to)\b",
+                             joined(path), re.I), path.name
+    for sigma in (0.25, 0.55):
+        for overrun in (next_task_overrun_pct, long_ledger_overrun_pct):
+            over_99, over_80 = overrun(99, sigma), overrun(80, sigma)
+            assert over_99 > 1 and over_80 < 20, (overrun.__name__, sigma, over_99, over_80)
+
+
 def test_an_unsupported_confidence_rounds_up_to_the_stricter_neighbour():
     """A table that cannot honour a hand-edited value must hold work back, never
     wave it through on a looser bound than was asked for."""
@@ -1287,6 +1369,28 @@ def test_task_cost_bound_is_a_prediction_interval_not_one_on_the_mean():
     assert bound > 2.0 + z
     assert autofix.task_cost_bound(2.0, 1.0, 10_000, z=z, min_sample=2) > 2.0 + z
     assert autofix.task_cost_bound(2.0, float("nan"), 9, z=z, min_sample=2) is None
+
+
+def test_the_case_for_the_bound_never_puts_half_the_tasks_above_the_mean():
+    """A right-skewed cost's mean sits above its median, so fewer than half the tasks
+    cost more than it."""
+    root = Path(__file__).resolve().parents[4]
+    homes = ["docs/automation.md",
+             "packages/diplomat-core/Sources/DiplomatCore/Autofix.swift",
+             "packages/diplomat-runtime/diplomat_runtime/autofix.py",
+             "packages/diplomat-platform/linux/tests/test_autobudget.py"]
+
+    def prose(text: str) -> str:
+        lines = text.splitlines()
+        return " ".join(re.sub(r"^\s*(/{2,}|#:?)?\s*", "", ln) for ln in lines).lower()
+
+    claim = re.compile(
+        r"(?<!fewer than )(?<!less than )\bhalf\b[^.]*\bcost more than(?! the median)")
+    assert claim.search(prose("/// Half of all tasks cost more\n/// than the mean.")), \
+        "the pattern no longer sees the claim it guards against"
+    found = {rel: m.group(0) for rel in homes
+             if (m := claim.search(prose((root / rel).read_text(encoding="utf-8"))))}
+    assert found == {}
 
 
 _FIRST = "first"
@@ -2176,8 +2280,8 @@ def test_queue_order_keeps_the_arrangement_and_drops_dead_work():
     assert order(["a", "a", "b"], ["b", "b"]) == ["b", "a"]  # one task, however offered
 
 
-def test_a_conflict_fix_sorts_last_whatever_the_arrangement_says():
-    """The band outranks the arrangement — "always last" is not a default the operator
+def test_a_conflict_fix_sorts_behind_a_monitor_find_whatever_the_arrangement_says():
+    """The band outranks the arrangement — "behind" is not a default the operator
     can drag away from, because the next poll would re-band it and take it back."""
     order = autofix.queue_order
     assert order(["conflicts:o/r#1", "review-req:o/r#2"], []) == ["review-req:o/r#2", "conflicts:o/r#1"]
@@ -2193,10 +2297,10 @@ def test_a_conflict_fix_sorts_last_whatever_the_arrangement_says():
     assert autofix.queue_band("a") == 0
 
 
-def test_requested_work_waits_behind_the_monitors_and_ahead_of_a_conflict_fix():
-    """Four bands, in the order the operator would have chosen by hand: what GitHub is
-    already owed, then the review they asked for, then the issue fix they asked for,
-    then the conflict fix another agent's run may make unnecessary. Sweeping fifty
+def test_a_conflict_fix_waits_behind_requested_reviews_and_ahead_of_requested_fixes():
+    """Bands in the order the operator would have chosen by hand: what GitHub is already
+    owed, then the review they asked for, then the conflict fix holding up a PR already
+    written, then the issue fix they asked for, then an investigation. Sweeping fifty
     drafts otherwise buries every review request behind them for a day.
 
     A requested review outranks a requested issue fix: someone else's PR is waiting on
@@ -2206,18 +2310,18 @@ def test_requested_work_waits_behind_the_monitors_and_ahead_of_a_conflict_fix():
     offered = ["conflicts:o/r#1", "investigate:6", "review:o/r#2", "review-req:o/r#3", "review-reply:o/r#4",
                "issues:o/r#5"]
     assert order(offered, []) == ["review-req:o/r#3", "review-reply:o/r#4",
-                                  "review:o/r#2", "issues:o/r#5", "investigate:6", "conflicts:o/r#1"]
-    # The arrangement cannot lift one out of its band: a saved list that drags the issue
-    # fix ahead still drains the review before it, and one that drags the conflict fix
-    # ahead of the investigation still runs it last.
-    assert order(offered, ["issues:o/r#5", "conflicts:o/r#1", "investigate:6", "review-req:o/r#3"]) == [
-        "review-req:o/r#3", "review-reply:o/r#4", "review:o/r#2", "issues:o/r#5", "investigate:6",
-        "conflicts:o/r#1"
+                                  "review:o/r#2", "conflicts:o/r#1", "issues:o/r#5", "investigate:6"]
+    # The arrangement cannot lift one out of its band: a saved list that drags the
+    # investigation and the issue fix ahead still drains the review and the conflict fix
+    # before them.
+    assert order(offered, ["investigate:6", "issues:o/r#5", "conflicts:o/r#1", "review-req:o/r#3"]) == [
+        "review-req:o/r#3", "review-reply:o/r#4", "review:o/r#2", "conflicts:o/r#1", "issues:o/r#5",
+        "investigate:6"
     ]
-    # A rating waits between the requested review and the requested issue fix.
+    # A rating waits between the requested review and the conflict fix.
     assert (autofix.queue_band("review:o/r#2"), autofix.queue_band("rate:o/r#7"),
-            autofix.queue_band("issues:o/r#5"), autofix.queue_band("investigate:6"),
-            autofix.queue_band("conflicts:o/r#1")) == (1, 2, 3, 4, 5)
+            autofix.queue_band("conflicts:o/r#1"), autofix.queue_band("issues:o/r#5"),
+            autofix.queue_band("investigate:6")) == (1, 2, 3, 4, 5)
     # An investigation is its own band, so a drag into the issue band is refused.
     assert (autofix.queue_reorder(["issues:o/r#5", "investigate:6"], "investigate:6", "issues:o/r#5")
             == ["issues:o/r#5", "investigate:6"])
@@ -2382,7 +2486,7 @@ def test_a_conflict_fix_queues_behind_every_review_however_it_was_found(store, m
     """The order the monitors run in is not a priority: the conflict reconciler is
     part of the my-PRs poll, which finishes before the review-request fetch begins, so
     a conflict found this cycle would otherwise sit above every review of it. It is
-    the one task another agent's run routinely makes unnecessary, so it goes last."""
+    the one task another agent's run routinely makes unnecessary, so it goes behind them."""
     _spawn_recorder(monkeypatch, finish=False)
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     fake_probes(monkeypatch, live_prs={90, 91})  # cap full
@@ -2406,11 +2510,11 @@ def test_a_conflict_fix_queues_behind_every_review_however_it_was_found(store, m
 
 
 def test_the_drain_drops_a_conflict_fix_the_work_ahead_of_it_already_did(store, monkeypatch):
-    """The whole reason conflict fixes go last: the agent in front of them is working
-    the same branch, and lands its own merge on the way. A queued task carries the
-    verdict of the poll that staged it, so by the time a bay frees the conflict it
-    names can be gone — and starting it then spends a bay opening a diff that has
-    nothing in it, on a branch a second agent is about to touch."""
+    """The whole reason conflict fixes wait behind the reviews: the agent in front of
+    them is working the same branch, and lands its own merge on the way. A queued task
+    carries the verdict of the poll that staged it, so by the time a bay frees the
+    conflict it names can be gone — and starting it then spends a bay opening a diff
+    that has nothing in it, on a branch a second agent is about to touch."""
     calls = _spawn_recorder(monkeypatch, finish=False)  # #7's agent holds the one bay
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     monkeypatch.setattr(
@@ -3086,9 +3190,10 @@ def test_a_panel_spawn_is_never_queued(store, monkeypatch):
 
 
 def test_work_no_monitor_owns_is_not_queued(store, monkeypatch):
-    """The queue's contents are what the next poll would re-offer. A job with no
-    monitor behind it is re-offered by nothing, so queueing it would make the list the
-    only record of it — which is exactly what this list is not."""
+    """A refusal queues only a PR monitor's find. A review ask
+    (:meth:`Store._requested_task`) is PR-scoped work no monitor owns, and the ask list
+    re-offers it every poll (:meth:`Store._offer_requested_work`), so its refusal stages
+    nothing."""
     _spawn_recorder(monkeypatch, finish=False)
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     fake_probes(monkeypatch, live_prs={77, 78})
@@ -3099,6 +3204,24 @@ def test_work_no_monitor_owns_is_not_queued(store, monkeypatch):
     )
     store.commit_queue()
     assert store.queued_tasks == []
+
+
+def test_the_no_monitor_checks_name_what_builds_and_re_offers_an_ask():
+    """Both platforms' "work no monitor owns" checks name the functions that build a
+    review ask's job and re-offer it after a refusal."""
+    from diplomat_app.store import Store
+
+    swift = Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+    queue_test = (swift / "QueueTest.swift").read_text(encoding="utf-8")
+    above = queue_test[:queue_test.index('"work no monitor owns is not queued"')]
+    named = re.findall(r"`(\w+)`", re.findall(r"(?:[ \t]*//.*\n)+", above)[-1])
+    assert named == ["requestedTask", "offerRequestedWork"]
+    store_swift = (swift / "Store.swift").read_text(encoding="utf-8")
+    assert [n for n in named if f"func {n}(" in store_swift] == named
+    named = re.findall(r"`Store\.(\w+)`",
+                       inspect.getdoc(test_work_no_monitor_owns_is_not_queued))
+    assert named == ["_requested_task", "_offer_requested_work"]
+    assert [n for n in named if hasattr(Store, n)] == named
 
 
 # MARK: - reading what the agents are doing must not change it

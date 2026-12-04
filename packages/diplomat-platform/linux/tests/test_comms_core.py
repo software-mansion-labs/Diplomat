@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -108,7 +109,7 @@ def test_an_investigation_round_trips_into_the_queue_and_its_prompt():
     work = autofix.RequestedWork(number=config["number"], url=MESSAGE["permalink"],
                                  author="", config=config)
     assert work.key == "investigate:1508284197000015"
-    assert autofix.queue_band(work.key) == 4
+    assert autofix.queue_band(work.key) == 5
     assert work.label == config["label"]
 
     # ...and the build-prompt payload.
@@ -628,6 +629,23 @@ def test_without_a_login_the_tick_says_how_to_sign_in(slack):
     assert [(e["kind"], e["id"], e["detail"]) for e in events] == [("error", "", why)]
     assert comms.auth() == (None, why)
     assert _Slack.seen == []
+
+
+@pytest.mark.parametrize("schema", [
+    "null", '"x"', "3", "[]",
+    # Foundation on macOS reads it as -infinity, which JSON cannot write.
+    '{"minimum": -1e400}',
+])
+def test_a_classifier_schema_that_is_no_json_object_fails_the_tick_on_its_file(tmp_path, schema):
+    assets = tmp_path / "assets"
+    shutil.copytree(core.assets_dir(), assets)
+    model = json.loads((assets / "comms.json").read_text())
+    model["classifier"]["schema"] = "SCHEMA"
+    (assets / "comms.json").write_text(json.dumps(model).replace('"SCHEMA"', schema))
+    out = _core("comms-tick", stdin={}, env={"DIPLOMAT_CORE": str(assets)})
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == {"me": None, "pings": [], "items": [], "notices": [],
+                                      "error": "assets/comms.json could not be read"}
 
 
 def test_a_refused_login_is_refreshed_once_then_reported(tmp_path, slack, monkeypatch):

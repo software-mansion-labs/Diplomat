@@ -17,7 +17,7 @@ import json
 
 import pytest
 
-from diplomat_runtime import autofix, pipeline, review
+from diplomat_runtime import autofix, comms, core, pipeline, review
 from diplomat_runtime.prref import LocalRepo
 from diplomat_app.settingsview import SettingsView
 from diplomat_app.store import Store
@@ -483,6 +483,13 @@ def test_the_keywords_field_shows_the_format_while_empty(view):
     assert view._comms_keywords.placeholderText() == "deploy, release train, argent*"
 
 
+def test_a_triage_model_never_picked_shows_comms_jsons_as_its_placeholder(
+        make_view, monkeypatch):
+    monkeypatch.setattr(comms, "tunables", lambda: {**core.comms(), "model": "sonnet"})
+    field = make_view()._comms_model
+    assert (field.text(), field.placeholderText()) == ("", "sonnet")
+
+
 def test_a_healthy_screen_draws_no_line_under_any_row(make_view, monkeypatch, tmp_path):
     """The line under a row is for live state: a problem, a test result, an update in
     progress. With none of those, every row is its title and its control, and what a
@@ -730,7 +737,7 @@ def test_the_pipeline_rows_read_as_their_macos_twins_do(make_view, monkeypatch):
     assert rows[3]._detail.text().startswith(
         "A cleared PR is merged only while Fast-track my PRs is on and none of the holds in "
         "docs/pipeline.md applies to it, checked again right before the merge. One behind "
-        "its base has the base merged into it first.")
+        "its base has the base merged into it first, one PR per repo at a time.")
     assert view._pipeline_row.summary() == (
         "Every 5m, the open issues and PRs of the GitHub and GitLab repo roots and the Linear "
         "teams below")
