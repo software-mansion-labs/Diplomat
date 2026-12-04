@@ -3,7 +3,7 @@
 // the contract). It calls the farm API the `agfleet` CLI uses
 // (https://agfleet.swmtest.xyz/llms.txt) directly:
 //
-//   GET    /v1/devices                 {devices: [{id, platform, model, os, state, restricted, managed, ...}]}
+//   GET    /v1/devices                 {devices: [{id, platform, model, os, state, ...}]}
 //   POST   /v1/leases {device, ttl_s}  {lease: {id, token, expires_at}}; 404/409 when it can't be had
 //   DELETE /v1/leases/<id>             204, or 404 once it is gone
 //   WS     /v1/lease/watch             "OK <transport>", then "ping"/"pong"; closes with the end reason
