@@ -350,7 +350,7 @@ def complete_review_threads(nodes: list, page: Callable[[int, str], dict]) -> No
             env = page(n["number"], info["endCursor"])
             more = env["data"]["repository"]["pullRequest"]["reviewThreads"]
             threads["nodes"] += more["nodes"]
-            info = more["pageInfo"]
+            threads["pageInfo"] = info = more["pageInfo"]
 
 
 class API:

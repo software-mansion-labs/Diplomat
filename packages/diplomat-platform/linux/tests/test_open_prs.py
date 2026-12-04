@@ -84,6 +84,8 @@ def test_a_prs_further_thread_pages_are_appended_in_order():
     assert calls == [(1, "t1"), (1, "t2")]
     assert [[t["comments"]["nodes"][0]["author"]["login"] for t in n["reviewThreads"]["nodes"]]
             for n in nodes[:3]] == [["a", "b", "c"], ["d"], ["e"]]
+    complete_review_threads(nodes, page)
+    assert calls == [(1, "t1"), (1, "t2")], "a completed node asks for nothing more"
 
 
 def test_a_thread_past_a_prs_first_page_is_owed(monkeypatch):
