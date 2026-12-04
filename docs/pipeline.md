@@ -366,7 +366,9 @@ its commits, its base branch and the checks it requires read only for a PR nothi
 - it conflicts with its base, is behind it or could not be compared with it, or GitHub has not computed
   whether it can merge;
 - CI was read for an older commit, is still running, or failed; it has no checks (so a repo without
-  CI never merges), or every check was skipped;
+  CI never merges), or every check was skipped. A failing check its base branch does not fail too
+  gets the [PR auto-fix](automation.md#autonomous-monitors) monitor's Fix-CI agent, and a head it
+  pushes is judged as any other;
 - a status check its base branch requires (branch protection or a ruleset) has not succeeded on its
   head, a skipped or never reported one included, or those checks could not be read;
 - its base branch is locked, restricts pushes or requires deployments; requires linear history and the
@@ -410,7 +412,9 @@ A hold shows on the card and is logged each time it changes. A merge `gh` refuse
 head that moved) is a notice, and the next sync tries again. The PR is read again after every merge,
 by a later sync if that read fails or the sync ends first, as `gh` exits 0 on one merged already:
 it counts as Diplomat's merge only if GitHub then shows it merged at that head by you and, read
-only by a later sync, `gh` had said it merged; any other merge is a notice.
+only by a later sync, `gh` had said it merged; any other merge is a notice. On its own merge,
+Diplomat then comments on the PR why it merged: its rating within its repo's limit, or your takeover
+(`pipeline.json` `mergeComment`). A comment `gh` fails to post is a notice, and is not tried again.
 
 ## The Pipeline screen
 

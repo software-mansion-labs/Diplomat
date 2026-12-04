@@ -455,7 +455,8 @@ _VERSION = re.compile(r"(\d+)\.\d+\.\d+")
 
 #: How long the user's shell may take to say where the CLI is. It sources their profile
 #: and rc, which can be slow — a version manager, a prompt framework — so it gets its own
-#: budget rather than the export's, and the two together bound the pricing path.
+#: budget rather than the export's, and together with :data:`_VERSION_TIMEOUT` and
+#: :data:`_EXPORT_TIMEOUT` bounds the pricing path.
 _RESOLVE_TIMEOUT = 10.0
 
 #: How long a resolved install is trusted before the shell is asked again. The usual
@@ -595,8 +596,8 @@ def _major(binary: str) -> int:
     try:
         out = subprocess.run(  # noqa: S603 - resolved absolute path, no shell
             [binary, "--version"],
-            capture_output=True, text=True, timeout=_VERSION_TIMEOUT)
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            capture_output=True, text=True, errors="replace", timeout=_VERSION_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
         return 1
     if out.returncode != 0:
         return 1
@@ -627,8 +628,8 @@ def _shell_probe() -> tuple[str | None, str | None]:
     except OSError:
         return None, None
     try:
-        text = _answer(proc).decode(locale.getpreferredencoding(False))
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        text = _answer(proc).decode(locale.getpreferredencoding(False), errors="replace")
+    except (OSError, subprocess.SubprocessError):
         return None, None
     finally:
         proc.stdout.close()
@@ -637,8 +638,11 @@ def _shell_probe() -> tuple[str | None, str | None]:
         proc.wait()
     lines = _ESCAPE_SEQUENCE.sub("", text).splitlines()
     marks = [i for i, line in enumerate(lines) if line.startswith(_STATE_MARKER)]
-    state_home = lines[marks[-1]][len(_STATE_MARKER):].strip() if marks else None
-    for line in reversed(lines[:marks[-1]] if marks else lines):
+    if not marks:
+        # The probe never ran, so any path is the rc's.
+        return None, None
+    state_home = lines[marks[-1]][len(_STATE_MARKER):].strip()
+    for line in reversed(lines[:marks[-1]]):
         path = line.strip()
         if os.path.isfile(path) and os.access(path, os.X_OK):
             return path, state_home
