@@ -158,8 +158,8 @@ def test_a_priced_ledger_refuses_a_window_that_cannot_cover_a_task(monkeypatch):
     assert budget.window == autofix.WINDOW_WEEK
     assert budget.measured, "the ledger priced this — it is not the standing floor"
     assert budget.left == pytest.approx(0.5)
-    # The mean task is 1% of the window (100k of 10M); what is REQUIRED is above
-    # that, because half of all tasks cost more than the mean.
+    # The mean task is 1% of the window (100k of 10M); what is REQUIRED is the
+    # prediction bound above that.
     assert budget.needed > 1.0
 
 
@@ -318,7 +318,7 @@ def test_the_shortfall_line_says_which_window_and_against_what():
                               left=3.5, needed=12.0, measured=True)
     line = autobudget.shortfall(measured)
     assert "7-day" in line and "3.5%" in line and "12.0%" in line
-    assert "a task needs" in line
+    assert "under the 12.0% a task must fit inside" in line
 
     floored = autofix.Budget(affordable=False, window=autofix.WINDOW_WEEK,
                              left=8.0, needed=20.0, measured=False)

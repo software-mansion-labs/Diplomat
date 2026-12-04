@@ -195,13 +195,13 @@ swaps the panel to a settings screen:
   [Fix-issues](actions.md#fix-issues) sweep.
 - **Run at most N automatic tasks at a time** - this machine's hard cap on
   concurrent automatic agents (**default 2**, range 1-16), across every monitor
-  and the work a sweep queues. The agent a
+  and the work a sweep, the Pipeline or Comms queues. The agent a
   wizard press opens on the spot is never capped and doesn't count against it; work
   over the cap is deferred to the next poll, not dropped. Like the repo roots, it
   lives in the shared `~/.diplomat/config.json` rather than UserDefaults.
 - **Hold work when the limit runs low** - the
   [spending budget](automation.md#the-spending-budget) (**default on**), with the confidence
-  it must reach that a task fits (**default 95%**, one-sided) and what to keep in
+  level of the bound a task must fit under (**default 95%**, one-sided) and what to keep in
   hand while the ledger cannot price a task yet - a share of a window (**default
   20%**) under Claude Code, or dollars on the account (**default $1.00**) under a
   runner billed in money, once that runner has been charged here in the last 14 days. Priced from the same per-task figure the
@@ -336,13 +336,15 @@ By default a spawned agent uses whatever `gh auth login` stored, which is usuall
 `repo, workflow, gist`: push access to every repository you can push to, and
 `workflow` lets a commit add a GitHub Actions workflow that runs with the
 repository's secrets. Review, fix and conflict runs need only `contents` and
-`pull-requests`. To give agents just that (phase 1 of
+`pull-requests`; a [CI fix](automation.md#autonomous-monitors) also reads a failed
+job's log and re-runs a flaky one, which takes `actions`. To give agents just that (phase 1 of
 [#139](https://github.com/latekvo/Diplomat/issues/139)):
 
 1. **Mint** a fine-grained personal access token at
    <https://github.com/settings/personal-access-tokens/new>: *Only select
    repositories* (the ones Diplomat works on), **Contents: Read and write**,
-   **Pull requests: Read and write**, nothing else. An organization may have to
+   **Pull requests: Read and write**, and for CI fixes **Actions: Read and write**
+   and **Commit statuses: Read**, nothing else. An organization may have to
    approve it before it works on the org's repositories.
 2. **Store** it where only you can read it. On macOS, in the login Keychain
    (`-w` last makes `security` prompt for it, so it stays out of your shell history):

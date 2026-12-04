@@ -2,8 +2,9 @@ import Foundation
 
 /// Everything the "Resolve conflicts" wizard collects, plus the logic that turns
 /// it into the prompt handed to a fresh `claude` session. Pure value type — the
-/// prompt text comes from `assets/conflicts.json`; only the assembly order/conditions
-/// live here, shared verbatim with the Linux front-end.
+/// prompt text comes from `assets/conflicts.json`, plus `gitlab.json` for a GitLab
+/// repo; only the assembly order/conditions live here, shared verbatim with the Linux
+/// front-end.
 public struct ConflictConfig {
     /// Whose PRs we sweep for merge conflicts: my own, another user's, or one
     /// specific PR. The same axis the Review wizard uses — see `PRTarget`.
