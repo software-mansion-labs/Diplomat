@@ -635,9 +635,9 @@ class SettingsView(QWidget):
         self._sw_autofix.toggled.connect(self._on_autofix_toggled)
         body.addWidget(self._track(SettingRow(
             "Auto-queue fixes for my PRs", self._sw_autofix,
-            detail="Merge conflicts and new review threads. Off, the monitor still "
-                   "lists what it finds under Agent tasks — queued, for “execute now” "
-                   "only.",
+            detail="Merge conflicts, failing CI and new review threads. Off, the monitor "
+                   "still lists what it finds under Agent tasks — queued, for “execute "
+                   "now” only.",
         )))
 
         # The failing-poll line. The card's pill flags it; this names the error.
@@ -1273,7 +1273,7 @@ class SettingsView(QWidget):
         options.addWidget(nest)
 
         self._comms_model = text_row(
-            "Triage model", st.comms_model, "haiku",
+            "Triage model", st.comms_model, comms.default_model(),
             lambda t: setattr(self.store, "comms_model", t),
             "The model each ping is triaged with. Cheap is right: the answer is one "
             "word and a number.")

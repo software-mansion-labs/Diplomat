@@ -515,7 +515,7 @@ struct SettingsView: View {
     }
 
     private static let conflictsDetail = """
-        Merge conflicts and new review threads. Off, the monitor still lists what it \
+        Merge conflicts, failing CI and new review threads. Off, the monitor still lists what it \
         finds under Agent tasks — queued, for “execute now” only.
         """
 
