@@ -138,12 +138,12 @@ while the disk agents write to is nearly full. The [spending budget](automation.
 too low to afford another agent, and releases it when a window refills or the
 balance is topped up. A
 **monitor you switched off** holds its own work indefinitely: it keeps polling and
-keeps listing what it finds (reading *queued · monitor off*), but nothing starts by
+keeps listing what it finds (reading *⏸ monitor off*), but nothing starts by
 itself - only *execute now* does, or a [Comms](comms.md) ping that asked for that work. So the toggles decide who starts the work, not
 whether you get to see it, and turning both off does not stop the 3-minute GitHub
 poll. **Auto-execute queue** holds every kind at once, the reviews you asked for
 included - which is the one thing no monitor toggle speaks for. While the ban list cannot be
-read, every task naming an author is held, whoever asked for it (reading *queued · ban list
+read, every task naming an author is held, whoever asked for it (reading *⏸ ban list
 unreadable*). The
 [Pipeline](pipeline.md) also holds its own asks while the ban list cannot be read, and after a
 launch or the Pipeline going on, until a sync since has judged their item.
