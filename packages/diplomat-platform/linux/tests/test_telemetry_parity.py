@@ -233,6 +233,9 @@ def _ledger_lines() -> list[str]:
          "duty": "review", "pr": 6},
         {"at": NOW - 1800, "ev": "queued", "key": "conflicts:h/o/r#7@gg",
          "duty": "conflicts", "pr": 7},
+        # Charted with the conflict fixes.
+        {"at": NOW - 1200, "ev": "queued", "key": "ci:h/o/r#90@ci",
+         "duty": "ci", "pr": 90},
     ]
     # Older than the 14-day lookback: folded, but outside every range figure.
     events += [
