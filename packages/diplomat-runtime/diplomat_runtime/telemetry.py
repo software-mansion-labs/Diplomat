@@ -801,15 +801,15 @@ def distribution(values: list[float], *, bin_count: int, z: float,
 class PendingPoint:
     at: float
     reviews: int
-    conflicts: int
+    conflicts: int  # conflict and CI fixes
 
 
 def pending_series(tasks: list[Task], *, now: float, days: float,
                    steps: int) -> list[PendingPoint]:
     """How much work was owed but unstarted, sampled at ``steps`` evenly spaced
     instants ending at ``now``. Split by duty, because the two answer different
-    questions: reviews pile up when peers are waiting on you, conflict fixes when
-    your own branches are rotting against main."""
+    questions: reviews pile up when peers are waiting on you, conflict and CI fixes
+    when your own branches are rotting against main."""
     if steps <= 1 or days <= 0:
         return []
     span = days * 86400
@@ -821,7 +821,7 @@ def pending_series(tasks: list[Task], *, now: float, days: float,
         for task in tasks:
             if not task.pending(t):
                 continue
-            if task.duty == "conflicts":
+            if task.duty in ("conflicts", "ci"):
                 conflicts += 1
             else:
                 reviews += 1

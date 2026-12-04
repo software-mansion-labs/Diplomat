@@ -16,7 +16,8 @@ public enum IssueCatalog {
 
 /// Everything the "Fix issues" wizard collects, plus the logic that turns it into
 /// the prompt handed to a fresh `claude` session. Pure value type — the prompt text
-/// comes from `assets/issues.json`; only the assembly order/conditions live here,
+/// comes from `assets/issues.json`, plus `pipeline.json` for a Pipeline or Linear fix
+/// and `gitlab.json` for a GitLab repo; only the assembly order/conditions live here,
 /// shared verbatim with the Linux front-end. The one thing `buildPrompt` looks up
 /// off the machine is which model the agent runs on (`AgentModel`), which the
 /// attribution tag names.

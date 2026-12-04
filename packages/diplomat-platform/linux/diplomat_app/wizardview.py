@@ -1,11 +1,10 @@
 """Review-PRs wizard — target, scope, depth, action toggles, then SPAWN.
 
-The Linux analogue of ReviewWizardView.swift. Collects the same choices and builds
-the prompt from the shared assets/review.json; dispatching it is
-:class:`~diplomat_app.wizardbase.SpawnWizard`'s job. This wizard adds the one input
-the others don't have — the debounced poll of a specific PR's author, which decides
-which action toggles apply and whose ban is checked. Persistent widget (state
-survives data refreshes).
+The Linux analogue of ReviewWizardView.swift. Collects the same choices and builds the
+prompt; dispatching it is :class:`~diplomat_app.wizardbase.SpawnWizard`'s job. This
+wizard adds the one input the others don't have — the debounced poll of a specific
+PR's author, which decides which action toggles apply and whose ban is checked.
+Persistent widget (state survives data refreshes).
 """
 
 from __future__ import annotations
