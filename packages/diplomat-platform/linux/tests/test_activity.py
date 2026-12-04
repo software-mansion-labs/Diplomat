@@ -37,6 +37,7 @@ def test_category_of_matches_swift_taxonomy() -> None:
         "comms-fix": "comms",
         "comms-bump": "comms",
         "comms-investigate": "comms",
+        "investigate": "comms",
         "comms-error": "comms",
         "comms-recovered": "comms",
         "comms-notice": "comms",
@@ -84,8 +85,8 @@ def test_glyph_falls_back_to_category_glyph() -> None:
     assert activity.glyph_for("ban") == "⊘"  # monochrome, never colour-emoji
     assert [activity.glyph_for(v) for v in (
         "comms-ping", "comms-review", "comms-fix", "comms-bump", "comms-investigate",
-        "comms-error", "comms-recovered", "comms-notice")] == [
-            "✉", "☑", "⊙", "↑", "⌕", "△", "✓", "△"]
+        "investigate", "comms-error", "comms-recovered", "comms-notice")] == [
+            "✉", "☑", "⊙", "↑", "⌕", "⌕", "△", "✓", "△"]
     assert [activity.glyph_for(v) for v in (
         "pipeline-fix", "pipeline-review", "pipeline-rate", "pipeline-merge", "pipeline-fracture",
         "pipeline-notice", "pipeline-error", "pipeline-recovered")] == [
