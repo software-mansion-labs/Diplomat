@@ -111,9 +111,9 @@ a Linear team was not read whole, no issue in the repo it maps to is fixed, spli
    `labels.fastTrackPerSync`), whenever it was rated. A label the tracker refused is tried again 1,
    2, 4 ... syncs later, and a PR that would also close an issue no read judged waits until it would
    not, both with a hold saying so. A review run at its repo's depth is queued for its head. It
-   reviews the PR and fixes what it finds on the branch until a full pass at the head finds nothing,
-   LOW findings included, then posts one COMMENT review whose body begins
-   `Clean at <head sha>`: the **clean marker**. A marker counts only on your own review, submitted
+   reviews the PR and fixes what it finds on the branch until a full pass over its
+   [review diff](actions.md#review-prs) at the head finds nothing, LOW findings included, then
+   posts one COMMENT review whose body begins `Clean at <head sha>`: the **clean marker**. A marker counts only on your own review, submitted
    at the commit it names.
 4. At the clean head the PR is rated again, once per head: the answer is recorded as it arrives,
    so a sync stopped before acting on it never asks again for that head. Still within its limit, it is labelled
