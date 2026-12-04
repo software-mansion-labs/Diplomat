@@ -150,6 +150,11 @@ def batch_defaults() -> tuple[int, list[int], int, list[int]]:
             [int(n) for n in t.get("flushAfterChoices", [1800])])
 
 
+def default_model() -> str:
+    """``model``, the triage model a blank Settings field leaves the tick on."""
+    return str(tunables().get("model", "haiku"))
+
+
 def slider_stop(value: int, stops: list[int]) -> int:
     """Twin of ``CommsSliderStops.index``."""
     at = math.log(max(1, int(value)))

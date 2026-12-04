@@ -294,6 +294,7 @@ def test_a_reply_to_reviews_is_always_on_the_operators_own_pr():
     (lambda: _offer("comms-review", verdict=True), "review pr-337 [verdict=true]"),
     (lambda: _offer("comms-review", own=True), "review-own pr-337 [markReady=false]"),
     (lambda: _offer("conflicts", verdict=True), "conflicts pr-337 []"),
+    (lambda: _offer("ci", verdict=True), "conflicts pr-337 []"),
     (lambda: _offer("issues", number=12, no_prs=True), "issues issue-12 [noPRs=true]"),
     (lambda: _offer("comms-fix", number=12), "issues issue-12 [noPRs=false]"),
     (lambda: _offer("issues", number=None, prompt="abc"),

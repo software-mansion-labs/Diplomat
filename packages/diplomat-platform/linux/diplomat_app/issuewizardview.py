@@ -2,8 +2,8 @@
 
 The Linux analogue of IssueWizard.swift. Collects the same choices — which of the
 repo's open issues to work, how hard to prove each one, and what the run may do
-about it — and builds the prompt from the shared assets/issues.json. One named issue
-opens a session; a scope queues one such session per issue it covers. Both are
+about it — and builds the prompt. One named issue opens a session; a scope queues
+one such session per issue it covers. Both are
 :class:`~diplomat_app.wizardbase.SpawnWizard`'s job. Persistent widget (state
 survives data refreshes).
 """

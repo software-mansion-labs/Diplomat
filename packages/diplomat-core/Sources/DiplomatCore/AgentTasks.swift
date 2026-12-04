@@ -139,12 +139,12 @@ public enum AgentTaskQueue {
     /// The bands whose work waits behind the monitors' finds, nearest-first. Matched off
     /// the queue key, not the job: the operator's saved arrangement is a list of keys and
     /// must band the same way after a restart, with no job to consult (`order`).
-    public static let lastBands: [Set<String>] = [[reviewAction], [rateAction], [issuesAction],
-                                                  [investigateAction], ["conflicts"]]
+    public static let lastBands: [Set<String>] = [[reviewAction], [rateAction], ["conflicts", "ci"],
+                                                  [issuesAction], [investigateAction]]
 
     /// Which band of the queue a task waits in: 0 for the monitors' own finds, 1 for a
-    /// review the operator asked for, 2 for a Pipeline rating, 3 for an issue fix they
-    /// asked for, 4 for a Slack investigation, 5 for a conflict fix. Bands outrank the operator's arrangement;
+    /// review the operator asked for, 2 for a Pipeline rating, 3 for a conflict or CI fix, 4 for
+    /// an issue fix they asked for, 5 for a Slack investigation. Bands outrank the operator's arrangement;
     /// within one, the arrangement decides.
     ///
     /// A monitor's find is first because it is answering something GitHub is already
@@ -158,19 +158,16 @@ public enum AgentTaskQueue {
     /// behind it for a day. A rating is backlog too, but runs in minutes and decides
     /// whether a fix is owed at all, so it goes ahead of the fixes.
     ///
-    /// An investigation comes after both, being a triage's guess at a Slack message, not
-    /// the operator's ask of a known PR or issue; but ahead of a conflict, since someone
-    /// is waiting on its answer.
+    /// A conflict or CI fix comes after the finds, reviews and ratings, as the work most
+    /// often made unnecessary by the work ahead of it: a review-reply agent works the same
+    /// branch and lands its own merge on the way, and a review of someone else's PR can
+    /// leave this one behind a rebase. Run first, it spends a bay of the cap on the branch
+    /// as it was BEFORE that work landed, often on a conflict gone by the time it opens
+    /// the diff. It goes ahead of an issue fix and an investigation: it holds up a PR
+    /// already written, where they start new work.
     ///
-    /// Resolving a conflict stays last: it is the one unit of work that another
-    /// agent's run routinely makes unnecessary — a review-reply agent works the same
-    /// branch and lands its own merge on the way, and a review of someone else's PR
-    /// can leave this one behind a rebase. Run first, a conflict fix spends a bay of
-    /// the cap on the state of the branch as it was BEFORE the work in front of it
-    /// landed — and often on a conflict that no longer exists by the time it opens
-    /// the diff. It is also the cheapest to re-derive: the reconciler re-offers it
-    /// every poll for as long as GitHub still calls the PR conflicting, so a fix
-    /// deferred is never a fix lost.
+    /// An investigation comes last, being a triage's guess at a Slack message, not the
+    /// operator's ask of a known PR or issue.
     public static func band(_ key: String) -> Int {
         let verb = String(key.prefix(while: { $0 != ":" }))
         return (lastBands.firstIndex { $0.contains(verb) }.map { $0 + 1 }) ?? 0
@@ -182,8 +179,9 @@ public enum AgentTaskQueue {
     /// which can be a whole poll period old by the time a slot frees — and in that
     /// gap the agent ahead of it in the queue was working the very branch it is
     /// about to open. So the drain asks again before it spends a bay: a conflict fix
-    /// on a PR GitHub no longer calls conflicting, or a reply on a PR whose threads
-    /// are answered, is work somebody already did.
+    /// on a PR GitHub no longer calls conflicting, a CI fix on a head whose checks
+    /// no longer fail, or a reply on a PR whose threads are answered, is work
+    /// somebody already did.
     ///
     /// A PR that has left the open state retires every verb, the operator's own ask
     /// included: merged or closed, there is no branch left to fix and a review lands
@@ -192,9 +190,9 @@ public enum AgentTaskQueue {
     /// which is the safe direction for the one answer that also forgets the ask
     /// behind the row.
     ///
-    /// While the PR is open, only the two verbs `conflicting`/`owingReply` come from
-    /// are answerable — both are jobs on MY PRs, and `snapshots` is the fetch of
-    /// exactly those. A review requested of me lives in the other fetch, and nothing
+    /// While the PR is open, only the verbs `conflicting`/`failingCI`/`owingReply` come
+    /// from are answerable — all are jobs on MY PRs, and the snapshots they come from
+    /// are the fetch of exactly those. A review requested of me lives in the other fetch, and nothing
     /// on this machine retires it: it is owed until I review it, which is what the
     /// agent is for. A review the operator asked for is owed for the same reason, by
     /// their word rather than GitHub's. Unanswerable is not stale, so it stands.
@@ -205,15 +203,22 @@ public enum AgentTaskQueue {
     /// investigation (numbered by a Slack ts) is always owed: no PR closing answers it.
     public static func stillOwed(auditAction: String, item: String,
                                  conflicting: Set<String>,
+                                 failingCI: Set<String>,
                                  owingReply: Set<String>,
                                  closed: Set<String>) -> Bool {
         if auditAction == investigateAction { return true }
         if closed.contains(item) { return false }
         switch auditAction {
         case "conflicts":    return conflicting.contains(item)
+        case "ci":           return failingCI.contains(item)
         case "review-reply": return owingReply.contains(item)
         default:             return true
         }
+    }
+
+    /// `stillOwed`'s `failingCI`: items whose head fails checks its base branch does not.
+    public static func failingCI(_ snaps: [PRSnapshot]) -> Set<String> {
+        Set(snaps.compactMap { $0.ciRegressions.isEmpty ? nil : $0.item })
     }
 
     /// `stillOwed`'s `conflicting`: items reading CONFLICTING, and on a GitLab root UNKNOWN
@@ -249,7 +254,7 @@ public enum AgentTaskQueue {
     /// queue that outlived its evidence would hand "execute now" a task GitHub no
     /// longer owes.
     ///
-    /// Asked-for work, then conflict fixes, fall to the back in band order whatever order
+    /// Asked-for work and conflict and CI fixes fall to the back in band order whatever order
     /// they were found in (`band`). The monitors find their work
     /// mid-cycle — the conflict reconciler runs before the review-request fetch even
     /// begins — so without the bands a poll's own sequence would decide, and a sweep of
