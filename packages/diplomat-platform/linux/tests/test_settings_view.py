@@ -14,6 +14,7 @@ was last read would otherwise open in the wrong state with nothing to show for i
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -80,6 +81,27 @@ def test_the_slider_cannot_offer_a_cap_the_gate_would_clamp(view):
 def test_the_cap_reads_back_on_the_card(view):
     view._auto_limit._slider.setValue(4)
     assert "4" in view._limits_pill.text()
+
+
+def _swift_literal(name: str) -> str:
+    """SettingsView.swift's multi-line string ``name``, as Swift reads it."""
+    src = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+           / "SettingsView.swift").read_text(encoding="utf-8")
+    body = src.split(f'let {name} = """\n', 1)[1].split('\n        """\n', 1)[0]
+    lines = [line.removeprefix(" " * 8) for line in body.split("\n")]
+    return "".join(line[:-1] if line.endswith("\\") else line + "\n" for line in lines)[:-1]
+
+
+def test_the_cap_names_all_the_work_it_holds_as_its_macos_twin_does(view):
+    """A sweep's, the Pipeline's and Comms' queued work waits for a bay as a monitor's
+    does."""
+    text = ("Across every monitor and what the Pipeline or Comms queues. The agent a "
+            "wizard press opens on the spot is outside the cap; a review or fix it queues "
+            "instead is inside. Work over the cap waits in Agent tasks, in the order you "
+            "put it, and starts when a bay frees — unless you switch off Auto-execute "
+            "queue there.")
+    assert _row_of(view._auto_limit)._detail.text() == text
+    assert _swift_literal("autoTaskLimitDetail") == text
 
 
 def _details(view) -> list:

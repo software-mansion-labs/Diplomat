@@ -896,7 +896,7 @@ class SettingsView(QWidget):
     def _limits_card(self) -> QWidget:
         """How much automatic work this machine may run, and whether it can afford
         it. Its own card, beside the monitors rather than under them: both rows
-        bound *every* automatic agent, whichever monitor started it."""
+        bound *every* automatic agent, whatever started it."""
         card, body, self._limits_pill = settings_card(glyphs.G_LIMITS, "LIMITS", _ORANGE)
 
         self._auto_limit = SliderSetting(
@@ -914,10 +914,9 @@ class SettingsView(QWidget):
         self._auto_limit.changed.connect(self._on_auto_limit_changed)
         body.addWidget(self._track(SettingRow(
             "Run at most", self._auto_limit, stacked=True,
-            detail="Across every monitor and a PR sweep's reviews. The agent a wizard "
-                   "press opens on the spot is "
-                   "outside the cap; a review it queues instead is inside. Work over "
-                   "the cap waits in "
+            detail="Across every monitor and what the Pipeline or Comms queues. The "
+                   "agent a wizard press opens on the spot is outside the cap; a review "
+                   "or fix it queues instead is inside. Work over the cap waits in "
                    "Agent tasks, in the order you put it, and starts when a bay frees "
                    "— unless you switch off Auto-execute queue there.",
         )))
