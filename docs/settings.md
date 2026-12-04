@@ -195,7 +195,7 @@ swaps the panel to a settings screen:
   [Fix-issues](actions.md#fix-issues) sweep.
 - **Run at most N automatic tasks at a time** - this machine's hard cap on
   concurrent automatic agents (**default 2**, range 1-16), across every monitor
-  and the work a sweep queues. The agent a
+  and the work a sweep, the Pipeline or Comms queues. The agent a
   wizard press opens on the spot is never capped and doesn't count against it; work
   over the cap is deferred to the next poll, not dropped. Like the repo roots, it
   lives in the shared `~/.diplomat/config.json` rather than UserDefaults.
