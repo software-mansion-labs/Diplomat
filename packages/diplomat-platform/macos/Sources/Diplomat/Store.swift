@@ -2946,8 +2946,9 @@ final class Store: ObservableObject {
 
     /// The least time from one poll's start to a poll brought forward. A poll is 18
     /// GraphQL points per root (monitor-prs 13, issues 3, closed-prs 1, review-requests
-    /// 1), plus base-checks' 1 per base branch a PR failing a check targets, so one a
-    /// minute with one root is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
+    /// 1), plus base-checks' 1 per base branch a PR failing a check targets and pr-threads'
+    /// 1 per page of a PR's review threads past the first, so one a minute with one root
+    /// is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
     var earlyPollFloor: TimeInterval = 60
 
     /// The poll brought forward and not yet started.
