@@ -1,5 +1,6 @@
 """Pure PR auto-fix logic — the Python twin of DiplomatCore's Autofix.swift,
-ReviewReconcile.swift and the VerdictPolicy / AuthorAllowlist in Review.swift.
+ReviewReconcile.swift, CIRead in CIFix.swift and the VerdictPolicy / AuthorAllowlist in
+Review.swift.
 
 Kept deterministic and side-effect-free so it's testable in isolation: the
 GitHub and GitLab reads live in :mod:`autofixmonitor`, and the spawn/track/persistence in
@@ -33,10 +34,25 @@ class PRSnapshot:
     threads_i_owe: int
     # Head commit sha (headRefOid) - the "which push" part of :func:`ledger_key`.
     head_sha: str = ""
+    # The branch it merges into (baseRefName), "" unread (GitLab).
+    base_ref: str = ""
+    # The head's statusCheckRollup.state ("SUCCESS", "FAILURE", "PENDING", ...), "" with
+    # no checks or unread (GitLab).
+    ci_state: str = ""
+    # The checks failing at the head (:func:`ci_failing`).
+    ci_failing: tuple[str, ...] = ()
+    # Of ``ci_failing``, the checks the base branch does not fail too
+    # (:meth:`judging_ci`): what the CI-fix reconciler owes a fix.
+    ci_regressions: tuple[str, ...] = ()
 
     @property
     def item(self) -> str | None:
         return item_key_from_url(self.url)
+
+    def judging_ci(self, base: list[list[CICheck]]) -> PRSnapshot:
+        """This snapshot with its failing checks judged against its base branch's newest
+        commits (:func:`ci_regressions`). Twin of ``PRSnapshot.judgingCI``."""
+        return replace(self, ci_regressions=tuple(ci_regressions(self.ci_failing, base)))
 
 
 @dataclass(frozen=True)
@@ -87,6 +103,140 @@ def compute_diff(
     return events, fingerprints
 
 
+# MARK: - Which failing checks a PR owes a fix (mirrors CIRead in CIFix.swift)
+
+CI_PASSED = "passed"
+CI_FAILED = "failed"
+# Stopped before it finished (a runner never picked it up, a timeout, a manual cancel):
+# a head's still shows red, but a base's says nothing of its code, as a newer push
+# cancels the run before it.
+CI_CANCELLED = "cancelled"
+# Still running, or ended without a verdict on the code: skipped, stale, or waiting on
+# a person.
+CI_UNDECIDED = "undecided"
+
+
+@dataclass(frozen=True)
+class CICheck:
+    """One check's result on one commit, as ``monitor-prs`` or ``base-checks`` reads it.
+    Twin of ``CICheck``."""
+
+    key: str
+    outcome: str  # CI_PASSED / CI_FAILED / CI_CANCELLED / CI_UNDECIDED
+    # When it started (a check run) or was posted (a status), ISO8601: what tells a
+    # re-run from the run before it. "" for a check run with no start time.
+    at: str
+
+
+def ci_check_run(name: str, workflow: str | None, status: str | None,
+                 conclusion: str | None, started_at: str | None) -> CICheck:
+    """A check run, keyed ``<workflow> / <name>`` for a GitHub Actions job, as two
+    workflows may each name one ``build``. Twin of ``CICheck(name:...)``."""
+    wf = workflow or ""
+    if status != "COMPLETED":
+        outcome = CI_UNDECIDED
+    elif conclusion in ("SUCCESS", "NEUTRAL"):
+        outcome = CI_PASSED
+    elif conclusion in ("FAILURE", "TIMED_OUT", "STARTUP_FAILURE"):
+        outcome = CI_FAILED
+    elif conclusion == "CANCELLED":
+        outcome = CI_CANCELLED
+    else:
+        outcome = CI_UNDECIDED
+    return CICheck(f"{wf} / {name}" if wf else name, outcome, started_at or "")
+
+
+def ci_status(context: str, state: str | None, created_at: str | None) -> CICheck:
+    """A commit status. Twin of ``CICheck(context:...)``."""
+    outcome = {"SUCCESS": CI_PASSED, "FAILURE": CI_FAILED, "ERROR": CI_FAILED}.get(
+        state or "", CI_UNDECIDED)
+    return CICheck(context, outcome, created_at or "")
+
+
+def ci_checks(rollup: dict | None) -> list[CICheck]:
+    """A ``statusCheckRollup``'s checks: a ``CheckRun`` (``name``) or a ``StatusContext``
+    (``context``), any other node skipped. Twin of ``CIRead.Rollup.checks``."""
+    out: list[CICheck] = []
+    for c in ((rollup or {}).get("contexts") or {}).get("nodes") or []:
+        if not c:
+            continue
+        if c.get("name") is not None:
+            wf = (((c.get("checkSuite") or {}).get("workflowRun") or {})
+                  .get("workflow") or {}).get("name")
+            out.append(ci_check_run(c["name"], wf, c.get("status"), c.get("conclusion"),
+                                    c.get("startedAt")))
+        elif c.get("context") is not None:
+            out.append(ci_status(c["context"], c.get("state"), c.get("createdAt")))
+    return out
+
+
+def ci_latest(checks: list[CICheck]) -> dict[str, str]:
+    """Each key's newest outcome among ``checks``: a re-run's, not the run it replaced,
+    and one with no start time's over any that has one; on a tie, the later-listed. Twin
+    of ``CIRead.latest``."""
+    newest: dict[str, CICheck] = {}
+    for c in checks:
+        prior = newest.get(c.key)
+        if prior is None or c.at == "" or (prior.at != "" and c.at >= prior.at):
+            newest[c.key] = c
+    return {k: c.outcome for k, c in newest.items()}
+
+
+def ci_failing(checks: list[CICheck]) -> list[str]:
+    """The checks whose newest result among ``checks`` failed or was cancelled, sorted.
+    Twin of ``CIRead.failing``."""
+    return sorted(k for k, o in ci_latest(checks).items() if o in (CI_FAILED, CI_CANCELLED))
+
+
+def ci_regressions(failing: list[str] | tuple[str, ...],
+                   base: list[list[CICheck]]) -> list[str]:
+    """Of ``failing``, in its order, the checks a base branch does not fail too. Each is
+    judged by the newest of the base's commits (newest first) that passed or failed it,
+    as the newest often has no result yet. One no base commit decided counts: a check
+    that runs only on PRs has no result there. Twin of ``CIRead.regressions``."""
+    judged = [ci_latest(c) for c in base]
+
+    def base_verdict(key: str) -> str | None:
+        return next((o for b in judged if (o := b.get(key)) in (CI_PASSED, CI_FAILED)), None)
+
+    return [k for k in failing if base_verdict(k) != CI_FAILED]
+
+
+def ci_read(node: dict) -> tuple[str, tuple[str, ...]]:
+    """One ``monitor-prs`` PR node's head (``tip``) ``statusCheckRollup.state`` ("" with
+    none) and :func:`ci_failing` checks; neither when the commit read is not the head
+    (``headRefOid``), as a lagging index can leave it behind a push. Twin of
+    ``CIRead.Tip.rollup(at:)``'s state and checks."""
+    tip = (node.get("tip") or {}).get("nodes") or []
+    commit = ((tip[-1] or {}).get("commit") or {}) if tip else {}
+    head = node.get("headRefOid") or ""
+    rollup = commit.get("statusCheckRollup") if head and commit.get("oid") == head else None
+    return (rollup or {}).get("state") or "", tuple(ci_failing(ci_checks(rollup)))
+
+
+def ci_base_commits(env: dict) -> list[list[CICheck]]:
+    """``base-checks``' answer: each of the branch's newest commits' checks, newest
+    first; none for a branch that is gone. An answer with no ``data`` is a failed read,
+    not a base with no results. Twin of ``CIRead.baseCommits``."""
+    data = env.get("data")
+    if not isinstance(data, dict):
+        raise ValueError("base-checks answered no data")
+    ref = (data.get("repository") or {}).get("ref") or {}
+    history = ((ref.get("target") or {}).get("history") or {}).get("nodes") or []
+    return [ci_checks((c or {}).get("statusCheckRollup")) for c in history]
+
+
+def ci_base_ref(branch: str) -> str:
+    """``base-checks``' ``$ref`` for a base branch. Twin of ``CIRead.baseRef``."""
+    return f"refs/heads/{branch}"
+
+
+def bases_needed(snaps: list[PRSnapshot]) -> list[str]:
+    """The base branches whose checks ``snaps`` need judging against: those of PRs
+    failing a check, sorted. Twin of ``CIRead.basesNeeded``."""
+    return sorted({s.base_ref for s in snaps if s.ci_failing and s.base_ref})
+
+
 # MARK: - Retry reconciler (mirrors ReviewReconcile.swift)
 
 RETRY_BASE = 5 * 60.0  # 5 min between the 1st and 2nd attempt
@@ -94,10 +244,10 @@ RETRY_MAX_BACKOFF = 3 * 60 * 60.0  # 3 h ceiling
 RE_REQUEST_COOLDOWN = 60 * 60.0  # 1 h suppression on a changed request stamp
 
 # The ``ReviewAttempt.requested_at`` stamp each monitor files its dispatches under.
-# The two level-triggered reconcilers have no GitHub timestamp to use — the PR
+# The conflict and review-thread reconcilers have no GitHub timestamp to use — the PR
 # simply is or isn't in the state they watch — so a constant stands in. (A review
 # request has a real timestamp, and ``"-"`` is :func:`decide`'s unknown-stamp
-# sentinel for one that is missing.)
+# sentinel for one that is missing; a CI fix's is its head sha.)
 #
 # Single-sourced because two places write the same stamp: the reconciler when it
 # dispatches, and the queue when it runs a dispatch the cap deferred
@@ -121,7 +271,7 @@ def retry_delay(attempts: int) -> float:
 class ReviewAttempt:
     """A record of the last dispatch for one PR (keyed by its item key)."""
 
-    requested_at: str  # ISO8601 stamp, or the sentinel "unresolved"/"conflicting"
+    requested_at: str  # ISO8601 stamp, the sentinel "unresolved"/"conflicting", or a head sha (CI)
     last_dispatched_at: float  # epoch seconds
     attempts: int
     #: When a run for this request ended on its agent's own word that the turn was over
@@ -164,14 +314,30 @@ def decide(
     return ("dispatch", 1)
 
 
-def concluded(retired, verdicts: dict) -> set[str]:
-    """The review requests, by item key, whose run ended on its agent's own word:
-    retired runs dispatched for a review requested of me (:data:`WORK_REVIEW_REQ`) whose
-    verdict is ``reported``. A run that died, failed or was reaped says nothing about
-    whether it meant to post, so its request stays on the retry ladder. Twin of
+def ci_decide(prior: ReviewAttempt | None, head: str, in_flight: bool,
+              now_ts: float) -> tuple[str, float]:
+    """:func:`decide` for the CI reconciler, its stamp being the PR's head. A new failing
+    head waits out :data:`RE_REQUEST_COOLDOWN` after the last dispatch, or the ladder's
+    delay for the attempts so far if longer, and counts on from them: fixes that each
+    fail again slow to the ladder's ceiling. Twin of ``CIReconcile.decide``."""
+    if prior is None or prior.requested_at == head or in_flight:
+        return decide(prior, head, in_flight, False, now_ts)
+    delay = max(RE_REQUEST_COOLDOWN, retry_delay(prior.attempts))
+    elapsed = now_ts - prior.last_dispatched_at
+    if elapsed < delay:
+        return ("cooling", delay - elapsed)
+    return ("dispatch", prior.attempts + 1)
+
+
+def concluded(retired, verdicts: dict, kind: str | None = None) -> set[str]:
+    """The items whose run of ``kind`` (a review requested of me, the default, or a CI
+    fix) ended on its agent's own word: retired runs whose ledger key is ``kind``'s and
+    whose verdict is ``reported``. A run that died, failed or was reaped says nothing
+    about whether it meant to post, so its request stays on the retry ladder. Twin of
     ``ReviewReconcile.concluded``."""
+    kind = WORK_REVIEW_REQ if kind is None else kind
     return {r.item for r in retired
-            if r.ledger_key.startswith(WORK_REVIEW_REQ + ":")
+            if r.ledger_key.startswith(kind + ":")
             and r.item is not None
             and getattr(verdicts.get(r.run_id), "reported", False)}
 
@@ -378,6 +544,7 @@ def auto_review_depth(author: str, me: str, overrides, otherwise: str) -> str:
 WORK_REVIEW_REQ = "review"  # reviews requested of me → duty "review"
 WORK_REVIEW_REPLY = "review-reply"  # replies to reviews on MY PRs → duty "review"
 WORK_CONFLICTS = "conflicts"  # conflict fixes on MY PRs → duty "conflicts"
+WORK_CI = "ci"  # CI fixes on MY PRs → duty "ci"
 
 
 def _pr_ref(pr_url: str) -> str | None:
@@ -474,7 +641,7 @@ def dispatch_decide(
     a standing statement about a person, true before this poll and after it - while
     everything below them is about this machine at this moment. ``outside_allowlist``
     is the caller's business to compute: it is a statement about the review monitor's
-    work alone, so a sweep, a wizard press and the two reconcilers over my own PRs
+    work alone, so a sweep, a wizard press and the reconcilers over my own PRs
     all pass ``False``.
 
     A saturated device leaves the work for a later poll: the reconciler retries it
@@ -837,14 +1004,14 @@ QUEUE_REQUESTED_ACTIONS = frozenset(
     {QUEUE_REVIEW_ACTION, QUEUE_ISSUES_ACTION, QUEUE_INVESTIGATE_ACTION, QUEUE_RATE_ACTION})
 
 # The bands whose work waits behind the rest, nearest-first — a requested review, then
-# a rating, then a conflict fix, then a requested issue fix, then an investigation, which
-# waits behind everything. Matched off the queue key rather than the job, because the
-# operator's saved arrangement is a list of keys and has to be banded the same way after
-# a restart, with no job to consult (`queue_order`).
+# a rating, then a conflict or CI fix, then a requested issue fix, then an investigation,
+# which waits behind everything. Matched off the queue key rather than the job, because
+# the operator's saved arrangement is a list of keys and has to be banded the same way
+# after a restart, with no job to consult (`queue_order`).
 QUEUE_LAST_BANDS = (
     frozenset({QUEUE_REVIEW_ACTION}),
     frozenset({QUEUE_RATE_ACTION}),
-    frozenset({"conflicts"}),
+    frozenset({"conflicts", "ci"}),
     frozenset({QUEUE_ISSUES_ACTION}),
     frozenset({QUEUE_INVESTIGATE_ACTION}),
 )
@@ -852,9 +1019,9 @@ QUEUE_LAST_BANDS = (
 
 def queue_band(key: str) -> int:
     """Which band of the queue a task waits in: 0 for the monitors' own finds, 1 for a
-    review the operator asked for, 2 for a Pipeline rating, 3 for a conflict fix, 4 for an
-    issue fix they asked for, 5 for an investigation somebody asked for in Slack. Bands
-    outrank the operator's arrangement; within one, the arrangement decides.
+    review the operator asked for, 2 for a Pipeline rating, 3 for a conflict or CI fix, 4
+    for an issue fix they asked for, 5 for an investigation somebody asked for in Slack.
+    Bands outrank the operator's arrangement; within one, the arrangement decides.
 
     A monitor's find is first because it is answering something GitHub is already owed
     — a review requested of me, a thread on my PR waiting on a reply — and that debt is
@@ -867,10 +1034,10 @@ def queue_band(key: str) -> int:
     backlog too, but runs in minutes and decides whether a fix is owed at all, so it goes
     ahead of the fixes.
 
-    A conflict fix comes after the finds, reviews and ratings, as the work most often
-    made unnecessary by the work ahead of it: a review-reply agent works the same branch
-    and lands its own merge on the way, and a review of someone else's PR can leave this
-    one behind a rebase. Run first, it spends a bay of the cap on the branch as it was
+    A conflict or CI fix comes after the finds, reviews and ratings, as the work most
+    often made unnecessary by the work ahead of it: a review-reply agent works the same
+    branch and lands its own merge on the way, and a review of someone else's PR can
+    leave this one behind a rebase. Run first, it spends a bay of the cap on the branch as it was
     BEFORE that work landed, often on a conflict gone by the time it opens the diff. It
     goes ahead of an issue fix and an investigation: it holds up a PR already written,
     where they start new work.
@@ -882,15 +1049,15 @@ def queue_band(key: str) -> int:
 
 
 def still_owed(audit_action: str, item: str, conflicting: set[str],
-               owing_reply: set[str], closed: set[str]) -> bool:
+               failing_ci: set[str], owing_reply: set[str], closed: set[str]) -> bool:
     """Does the evidence of THIS poll still owe a task the queue is holding?
 
     A queued task carries the prompt and the verdict of the poll that staged it, which
     can be a whole poll period old by the time a slot frees — and in that gap the
     agent ahead of it in the queue was working the very branch it is about to open. So
     the drain asks again before it spends a bay: a conflict fix on a PR GitHub no
-    longer calls conflicting, or a reply on a PR whose threads are answered, is work
-    somebody already did.
+    longer calls conflicting, a CI fix on a head whose checks no longer fail, or a
+    reply on a PR whose threads are answered, is work somebody already did.
 
     A PR that has left the open state retires every verb, the operator's own ask
     included: merged or closed, there is no branch left to fix and a review lands on a
@@ -898,10 +1065,10 @@ def still_owed(audit_action: str, item: str, conflicting: set[str],
     SAW closed — so a PR missing from it reads as open and its row stands, which is
     the safe direction for the one answer that also forgets the ask behind the row.
 
-    While the PR is open, only the two verbs ``conflicting``/``owing_reply`` come from
-    are answerable — both are jobs on MY PRs, and ``snaps`` is the fetch of exactly
-    those. A review requested of me lives in the other fetch, and nothing on this
-    machine retires it: it is owed until I review it, which is what the agent is for.
+    While the PR is open, only the verbs ``conflicting``/``failing_ci``/``owing_reply``
+    come from are answerable — all are jobs on MY PRs, and ``snaps`` is the fetch of
+    exactly those. A review requested of me lives in the other fetch, and nothing on
+    this machine retires it: it is owed until I review it, which is what the agent is for.
     A review the operator asked for is owed for the same reason, by their word rather
     than GitHub's. Unanswerable is not stale, so it stands.
 
@@ -916,9 +1083,17 @@ def still_owed(audit_action: str, item: str, conflicting: set[str],
         return False
     if audit_action == "conflicts":
         return item in conflicting
+    if audit_action == WORK_CI:
+        return item in failing_ci
     if audit_action == "review-reply":
         return item in owing_reply
     return True
+
+
+def failing_ci(snaps: list[PRSnapshot]) -> set[str]:
+    """:func:`still_owed`'s ``failing_ci``: items whose head fails checks its base branch
+    does not. Twin of ``AgentTaskQueue.failingCI``."""
+    return {s.item for s in snaps if s.ci_regressions and s.item is not None}
 
 
 def free_slots(limit: int, running: int) -> int:
@@ -941,8 +1116,8 @@ def queue_order(offered: list[str], saved: list[str]) -> list[str]:
     resolved, or its author banned — because a queue that outlived its evidence
     would hand "execute now" a task GitHub no longer owes.
 
-    Asked-for work and conflict fixes fall to the back in band order whatever order
-    they were found in (:func:`queue_band`). The
+    Asked-for work and conflict and CI fixes fall to the back in band order whatever
+    order they were found in (:func:`queue_band`). The
     monitors find their work mid-cycle — the conflict reconciler runs before the
     review-request fetch even begins — so without the bands a poll's own sequence would
     decide, and a sweep of fifty drafts offered first would hold up every review GitHub
@@ -996,7 +1171,7 @@ class AgentJob:
     everything that HAPPENS - ban check, in-flight dedup, spawn, registration,
     counters. Twin of Store.AgentJob on macOS."""
 
-    kind: str  # "review" | "issues" | "conflicts" | "audit" | "investigate" | "rate"
+    kind: str  # "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate"
     audit_action: str  # activity-feed verb
     label: str  # label core (source prefix / retry suffix added by dispatch_label)
     prompt: str
@@ -1009,11 +1184,12 @@ class AgentJob:
     # Telemetry ledger identity (see ledger_key). Set for auto jobs only: the screen
     # measures the MONITORS, and a wizard click is the operator's own doing.
     ledger_key: str = ""
-    # "review_requests" | "my_reviews" | "conflicts" | "pipeline"
+    # "review_requests" | "my_reviews" | "conflicts" | "ci" | "pipeline"
     counter: str | None = None
     # The stamp the monitor that owns this job records against the PR when an agent
     # launches (``ReviewAttempt.requested_at``) — the request timestamp for a review
-    # request, one of the STAMP_* constants for the two level-triggered reconcilers.
+    # request, the head sha for a CI fix, one of the STAMP_* constants for the conflict
+    # and review-thread reconcilers.
     # Carried on the job so a dispatch the *queue* runs later starts the same retry
     # backoff the reconciler's own dispatch would have. Read only on that path: a
     # panel spawn keeps no attempt record, and a job with no monitor behind it (the
