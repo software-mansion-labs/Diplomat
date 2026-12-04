@@ -4,8 +4,9 @@ import Foundation
 /// Persisted by the front-end; the *decision* logic lives in `ReviewReconcile` (pure, so
 /// it's unit-tested and shared verbatim).
 public struct ReviewAttempt: Codable, Equatable {
-    /// The "review requested from me" timestamp (ISO8601) this attempt series is for. A
-    /// newer request supersedes it and restarts the series from attempt 1.
+    /// The "review requested from me" timestamp (ISO8601) this attempt series is for, or
+    /// a reconciler's own stamp. A newer request supersedes it and restarts the series
+    /// from attempt 1; a new head of failing CI counts on (`CIReconcile`).
     public var requestedAt: String
     /// When we most recently dispatched an agent for this request. Drives the retry
     /// cooldown — we don't re-dispatch until enough time has passed to see if it landed.
@@ -107,14 +108,15 @@ public enum ReviewReconcile {
         return .dispatch(attemptNumber: 1)
     }
 
-    /// The review requests whose run ended on its agent's own word: retired runs
-    /// dispatched for a review requested of me (`AutofixWork.kindReviewReq`) whose verdict
-    /// is `reported`. A run that died, failed or was reaped says nothing about whether
-    /// it meant to post, so its request stays on the retry ladder.
+    /// The items whose run of `kind` (a review requested of me, a CI fix) ended on its
+    /// agent's own word: retired runs whose ledger key is `kind`'s and whose verdict is
+    /// `reported`. A run that died, failed or was reaped says nothing about whether it
+    /// meant to post, so its request stays on the retry ladder.
     public static func concluded(_ retired: [AgentState.RunRecord],
-                                 verdicts: [String: AgentState.Resolution]) -> Set<String> {
+                                 verdicts: [String: AgentState.Resolution],
+                                 kind: String = AutofixWork.kindReviewReq) -> Set<String> {
         Set(retired.compactMap { r -> String? in
-            guard r.ledgerKey.hasPrefix(AutofixWork.kindReviewReq + ":"),
+            guard r.ledgerKey.hasPrefix(kind + ":"),
                   verdicts[r.runID]?.reported == true else { return nil }
             return r.item
         })

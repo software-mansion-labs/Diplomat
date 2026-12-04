@@ -46,7 +46,7 @@ public enum Telemetry {
     /// One unit of auto-work, folded from every event carrying its key.
     public struct Task: Equatable {
         public let key: String
-        /// The kind of work: `review` or `conflicts`.
+        /// The kind of work: `review`, `conflicts` or `ci`.
         public var duty: String
         public var pr: Int
         /// First time a poll saw it owed. Nil for work dispatched by a trigger that
@@ -385,13 +385,14 @@ public enum Telemetry {
     public struct PendingPoint: Equatable {
         public let at: Double
         public let reviews: Int
+        /// Conflict and CI fixes.
         public let conflicts: Int
     }
 
     /// How much work was owed but unstarted, sampled at `steps` evenly spaced
     /// instants ending at `now`. Split by duty, because the two answer different
-    /// questions: reviews pile up when peers are waiting on you, conflict fixes when
-    /// your own branches are rotting against main.
+    /// questions: reviews pile up when peers are waiting on you, conflict and CI fixes
+    /// when your own branches are rotting against main.
     public static func pendingSeries(_ tasks: [Task], now: Double, days: Double,
                                      steps: Int) -> [PendingPoint] {
         guard steps > 1, days > 0 else { return [] }
@@ -401,7 +402,7 @@ public enum Telemetry {
             let t = start + span * Double(i) / Double(steps - 1)
             var reviews = 0, conflicts = 0
             for task in tasks where task.pending(at: t) {
-                if task.duty == "conflicts" { conflicts += 1 } else { reviews += 1 }
+                if task.duty == "conflicts" || task.duty == "ci" { conflicts += 1 } else { reviews += 1 }
             }
             return PendingPoint(at: t, reviews: reviews, conflicts: conflicts)
         }
@@ -522,8 +523,8 @@ public enum Telemetry {
         public let at: Double
         /// Percent of each window left, or nil when that reading is missing — the
         /// probe was offline, Claude Code was logged out, or (for the 5-hour window)
-        /// the sample postdates its readings. Nil is NOT zero, and a chart must break
-        /// its line rather than draw a plunge to the floor.
+        /// the sample postdates its readings. Nil is NOT zero, and a chart must never
+        /// draw it as a plunge to the floor.
         public let sessionPct: Double?
         public let weekPct: Double?
     }

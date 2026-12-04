@@ -12,6 +12,8 @@ public enum AuditCategory: String, CaseIterable, Sendable {
     case reply
     /// Resolve-conflicts agents (manual wizard or the my-PR conflict reconciler).
     case conflicts
+    /// Fix-CI agents (the my-PR CI reconciler).
+    case ci
     /// Full E2E repo audits.
     case audit
     /// Fix-issues agents working the repo's open issues.
@@ -27,7 +29,7 @@ public enum AuditCategory: String, CaseIterable, Sendable {
     case merge
     /// Prompt-injection bans / un-bans.
     case bans
-    /// The Slack watcher: pings, triage outcomes, poll health.
+    /// The Slack watcher: pings, triage outcomes, investigations, poll health.
     case comms
     /// The Diplomacy Network: offers and their outcomes, pools joined and left, the daemon.
     case network
@@ -40,6 +42,7 @@ public enum AuditCategory: String, CaseIterable, Sendable {
         case .review:     return "Reviews"
         case .reply:      return "Replies"
         case .conflicts:  return "Conflicts"
+        case .ci:         return "CI fixes"
         case .audit:      return "Audit"
         case .issues:     return "Issues"
         case .apiRestart: return "API restart"
@@ -58,6 +61,7 @@ public enum AuditCategory: String, CaseIterable, Sendable {
         case .review:     return "checklist"
         case .reply:      return "arrowshape.turn.up.left.fill"
         case .conflicts:  return "arrow.triangle.merge"
+        case .ci:         return "hammer.fill"
         case .audit:      return "ladybug.fill"
         case .issues:     return "wrench.and.screwdriver.fill"
         case .apiRestart: return "bolt.fill"
@@ -83,6 +87,8 @@ public enum AuditCategory: String, CaseIterable, Sendable {
             return .reply
         case "conflicts":
             return .conflicts
+        case "ci":
+            return .ci
         case "audit":
             return .audit
         case "issues", "community-issue", "pipeline-fix", "pipeline-fracture":
@@ -101,7 +107,7 @@ public enum AuditCategory: String, CaseIterable, Sendable {
              NetworkAudit.start, NetworkAudit.stop:
             return .network
         case "comms-ping", "comms-review", "comms-fix", "comms-bump", "comms-investigate",
-             "comms-error", "comms-recovered", "comms-notice":
+             "investigate", "comms-error", "comms-recovered", "comms-notice":
             return .comms
         default:
             return .system

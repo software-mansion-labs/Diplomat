@@ -237,7 +237,7 @@ enum PipelineTest {
               SettingsView.pipelineMergeDetail.hasPrefix(
                   "A cleared PR is merged only while Fast-track my PRs is on and none of the holds in "
                       + "docs/pipeline.md applies to it, checked again right before the merge. One behind "
-                      + "its base has the base merged into it first."))
+                      + "its base has the base merged into it first, one PR per repo at a time."))
         let settingsWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: 800),
                                       styleMask: [.titled], backing: .buffered, defer: true)
         settingsWindow.isReleasedWhenClosed = false
@@ -1932,6 +1932,28 @@ enum PipelineTest {
         try? FileManager.default.removeItem(at: banDir.appendingPathComponent("banned.json"))
         clearQueue()
         store.savePipelineAttempts([:])
+        await store.applyPipeline(result([fix, fixLinear, .rate(repo: "o/r", number: 90010, url: issue, stamp: "90",
+                                                                 forced: false, author: "bob")]), now: now)
+        try? Data(#"{"banned":[{"login":"bob"}]}"#.utf8).write(to: banDir.appendingPathComponent("banned.json"))
+        let banSkips = feed("ban-skip").count
+        var sweptFix = job(fixKey)
+        sweptFix?.counter = nil
+        if let first = ids().first { await store.executeQueuedTask(first) }
+        await store.drainQueuedTasks(snaps: [], closed: [])
+        let banRefusals = feed("ban-skip").dropFirst(banSkips)
+        check("a pipeline ask refused for a ban names no sweep, in the feed or on execute now, "
+                  + "while a sweep's fix of its issue does",
+              sweptFix.map(Store.banRemedy) == "the ask is dropped, sweep again to re-queue it"
+                  && banRefusals.map { $0.components(separatedBy: " — ").first ?? "" }
+                      == ["auto Rating · r#90010", "auto Issues · r#90010 · deep", "auto Issues · ENG-90010 · deep"]
+                  && banRefusals.map { $0.components(separatedBy: " is banned ").last ?? "" }
+                      == Array(repeating: "(the ask is dropped)", count: 3)
+                  && store.error?.components(separatedBy: " is banned ").last == "(the ask is dropped)."
+                  && store.requestedWork.isEmpty)
+        try? FileManager.default.removeItem(at: banDir.appendingPathComponent("banned.json"))
+        store.error = nil
+        clearQueue()
+        store.savePipelineAttempts([:])
 
         print("\npipeline: ratings")
         clearQueue()
@@ -2825,7 +2847,8 @@ enum PipelineTest {
     /// Linear stub bans at the first sync's re-check of ENG-1, after the core's last read of
     /// the ban list; someone else's PR #4; and Linear's ENG-1, claude rating each low/low.
     /// Reading #2 again before merging it, the stub writes `<dir>/flip-merge` and waits for
-    /// control.json to say merge is off; read after its merge, a PR is merged by op. While the
+    /// control.json to say merge is off; read after its merge, a PR is merged by op, and a
+    /// comment on it posts. While the
     /// state's `readErrors` is set, the `Repo` read answers with that error beside its data,
     /// and while its `queuedErrors` is, a `Queued` read fails. The state's `later` holds
     /// low/low #7 and op's draft PR #3 fixing it, likewise clean, and its `more` low/low #8
@@ -3039,7 +3062,9 @@ enum PipelineTest {
         await sync()
         print("  sync 7 gh writes: \(ghWrites())")
         check("sync 7, merge switched back on: #2 is merged at the head it was cleared at",
-              ghWrites() == ["pr merge 2 -R acme/app --admin --squash --match-head-commit " + String(repeating: "a2", count: 20)]
+              ghWrites().first == "pr merge 2 -R acme/app --admin --squash --match-head-commit " + String(repeating: "a2", count: 20)
+                  && ghWrites().dropFirst().map { $0.hasPrefix("pr comment 2 -R acme/app --body ")
+                      && $0.contains("merged automatically at " + String(repeating: "a2", count: 20)) } == [true]
                   && feed().last == "auto pipeline-merge #2: merged a2a2a2a with --admin --squash")
 
         patch { github in
@@ -3061,7 +3086,9 @@ enum PipelineTest {
         await sync()
         print("  sync 9 gh writes: \(ghWrites())")
         check("sync 9: #3 is merged at the head it was marked ready at",
-              ghWrites() == ["pr merge 3 -R acme/app --admin --squash --match-head-commit " + String(repeating: "a3", count: 20)]
+              ghWrites().first == "pr merge 3 -R acme/app --admin --squash --match-head-commit " + String(repeating: "a3", count: 20)
+                  && ghWrites().dropFirst().map { $0.hasPrefix("pr comment 3 -R acme/app --body ")
+                      && $0.contains("merged automatically at " + String(repeating: "a3", count: 20)) } == [true]
                   && feed().last == "auto pipeline-merge #3: merged a3a3a3a with --admin --squash")
 
         patch { github in

@@ -635,9 +635,9 @@ class SettingsView(QWidget):
         self._sw_autofix.toggled.connect(self._on_autofix_toggled)
         body.addWidget(self._track(SettingRow(
             "Auto-queue fixes for my PRs", self._sw_autofix,
-            detail="Merge conflicts and new review threads. Off, the monitor still "
-                   "lists what it finds under Agent tasks — queued, for “execute now” "
-                   "only.",
+            detail="Merge conflicts, failing CI and new review threads. Off, the monitor "
+                   "still lists what it finds under Agent tasks — queued, for “execute "
+                   "now” only.",
         )))
 
         # The failing-poll line. The card's pill flags it; this names the error.
@@ -896,7 +896,7 @@ class SettingsView(QWidget):
     def _limits_card(self) -> QWidget:
         """How much automatic work this machine may run, and whether it can afford
         it. Its own card, beside the monitors rather than under them: both rows
-        bound *every* automatic agent, whichever monitor started it."""
+        bound *every* automatic agent, whatever started it."""
         card, body, self._limits_pill = settings_card(glyphs.G_LIMITS, "LIMITS", _ORANGE)
 
         self._auto_limit = SliderSetting(
@@ -914,10 +914,9 @@ class SettingsView(QWidget):
         self._auto_limit.changed.connect(self._on_auto_limit_changed)
         body.addWidget(self._track(SettingRow(
             "Run at most", self._auto_limit, stacked=True,
-            detail="Across every monitor and a PR sweep's reviews. The agent a wizard "
-                   "press opens on the spot is "
-                   "outside the cap; a review it queues instead is inside. Work over "
-                   "the cap waits in "
+            detail="Across every monitor and what the Pipeline or Comms queues. The "
+                   "agent a wizard press opens on the spot is outside the cap; a review "
+                   "or fix it queues instead is inside. Work over the cap waits in "
                    "Agent tasks, in the order you put it, and starts when a bay frees "
                    "— unless you switch off Auto-execute queue there.",
         )))
@@ -1273,7 +1272,7 @@ class SettingsView(QWidget):
         options.addWidget(nest)
 
         self._comms_model = text_row(
-            "Triage model", st.comms_model, "haiku",
+            "Triage model", st.comms_model, comms.default_model(),
             lambda t: setattr(self.store, "comms_model", t),
             "The model each ping is triaged with. Cheap is right: the answer is one "
             "word and a number.")
@@ -1493,9 +1492,9 @@ class SettingsView(QWidget):
             "no person approves the PR first",
             "A cleared PR is merged only while Fast-track my PRs is on and none of the holds "
             "in docs/pipeline.md applies to it, checked again right before the merge. One "
-            "behind its base has the base merged into it first. Admin rights skip branch "
-            "protection's approval requirement, so leave this off where a second pair of eyes "
-            "is required.")
+            "behind its base has the base merged into it first, one PR per repo at a time. "
+            "Admin rights skip branch protection's approval requirement, so leave this off "
+            "where a second pair of eyes is required.")
         self._sw_pipeline_fracture = self._pipeline_switch(
             inner, "Split big issues", st.pipeline_fracture, "pipeline_fracture",
             "Each sync splits one issue more complex than its repo's limit into "
