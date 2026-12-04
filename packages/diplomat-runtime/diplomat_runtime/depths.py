@@ -14,9 +14,7 @@ from collections.abc import Callable
 
 class DepthLadder:
     """The depth ladder of one prompt model. ``load`` returns that model's parsed
-    asset (``core.review`` / ``core.issues``) and is called per access, so an edited
-    asset is picked up without a restart — the same way every other core read works.
-    """
+    asset (``core.review`` / ``core.issues``)."""
 
     def __init__(self, load: Callable[[], dict]) -> None:
         self._load = load

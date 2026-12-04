@@ -22,6 +22,7 @@ def test_category_of_matches_swift_taxonomy() -> None:
         "review-req": "review",
         "review-reply": "reply",
         "conflicts": "conflicts",
+        "ci": "ci",
         "audit": "audit",
         "issues": "issues",
         "nudge": "apiRestart",
@@ -61,13 +62,15 @@ def test_category_of_matches_swift_taxonomy() -> None:
         assert activity.category_of(action) == expected, action
 
 
-def test_taxonomy_has_twelve_categories_in_order() -> None:
+def test_taxonomy_has_thirteen_categories_in_order() -> None:
     cats = activity.categories()
     ids = [c.id for c in cats]
     assert ids == [
-        "review", "reply", "conflicts", "audit", "issues", "apiRestart",
+        "review", "reply", "conflicts", "ci", "audit", "issues", "apiRestart",
         "quota", "merge", "bans", "comms", "network", "system",
     ]
+    ci = next(c for c in cats if c.id == "ci")
+    assert (ci.title, ci.glyph, ci.color_hex) == ("CI fixes", "⚒", "#A2845E")
     comms = next(c for c in cats if c.id == "comms")
     assert (comms.title, comms.glyph, comms.color_hex) == ("Comms", "✉", "#007AFF")
     net = next(c for c in cats if c.id == "network")
@@ -89,6 +92,7 @@ def test_glyph_falls_back_to_category_glyph() -> None:
         "pipeline-notice", "pipeline-error", "pipeline-recovered")] == [
             "⊙", "☑", "☑", "✓", "⊶", "△", "△", "✓"]
     assert activity.color_for("comms-investigate") == "#007AFF"
+    assert (activity.glyph_for("ci"), activity.color_for("ci")) == ("⚒", "#A2845E")
     # The Machines screen's own glyph, as macOS marks them all with server.rack.
     assert {activity.glyph_for(v) for v in (
         "machine-pause", "machine-resume", "machine-exclude", "machine-include",

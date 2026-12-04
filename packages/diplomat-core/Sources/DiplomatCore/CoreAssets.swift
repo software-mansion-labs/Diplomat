@@ -86,6 +86,12 @@ public enum CoreAssets {
         public let blocks: [String: String]
     }
 
+    /// `ci.json`: the Fix-CI prompt.
+    public struct CI: Decodable {
+        public let scope: [String: String]
+        public let blocks: [String: String]
+    }
+
     public struct Issues: Decodable {
         public let defaultDepth: String
         public let depths: [DepthEntry]
@@ -304,6 +310,8 @@ public enum CoreAssets {
             public let color: String
             /// The most kept ratings a sync mirrors as labels, past the ones it rates.
             public let mirrorPerSync: Int
+            /// The most PRs a sync reads again to put the fast-track label on.
+            public let fastTrackPerSync: Int
         }
         /// Each level's definition.
         public struct Levels: Decodable {
@@ -333,11 +341,12 @@ public enum CoreAssets {
             public let maxChildren: Int
             public let instructions: [String]
         }
-        /// Diplomat's OAuth application on Linear, which `LinearLogin` signs in to.
-        public struct LinearOAuth: Decodable {
-            public let clientID: String
+        /// Linear's MCP server, which `LinearLogin` signs in to and `LinearMCP` calls.
+        public struct LinearMCP: Decodable {
+            public let url: String
             public let authorize: String
             public let token: String
+            public let register: String
             public let revoke: String
             public let scope: String
             /// `{port}` stands for whichever of `ports` was free.
@@ -359,7 +368,7 @@ public enum CoreAssets {
         public let maxLogBytes: Int
         public let httpTimeoutSecs: Double
         public let linearAPI: String
-        public let linearOAuth: LinearOAuth
+        public let linearMCP: LinearMCP
         public let linearMaxIssues: Int
         public let githubMaxItems: Int
         public let githubPage: GitHubPage
@@ -374,14 +383,16 @@ public enum CoreAssets {
         public let fracture: Fracture
         public let blocks: [String: String]
         public let cleanMarker: String
+        /// How long a repo's update queue waits on the PR it last merged the base into.
+        public let updateWaitSecs: Double
         /// The `--json-schema` arguments, filled by `loadPipeline`: free-form JSON, not decoded.
         public internal(set) var raterSchema: String = ""
         public internal(set) var fractureSchema: String = ""
 
         private enum CodingKeys: String, CodingKey {
             case syncSecs, minSyncSecs, maxItems, maxEvents, maxLogBytes, httpTimeoutSecs,
-                 linearAPI, linearOAuth, linearMaxIssues, githubMaxItems, githubPage, labels, triageLabels, stopLabels, levels, floor,
-                 rater, fracture, blocks, cleanMarker
+                 linearAPI, linearMCP, linearMaxIssues, githubMaxItems, githubPage, labels, triageLabels, stopLabels, levels, floor,
+                 rater, fracture, blocks, cleanMarker, updateWaitSecs
         }
 
         /// The labels that put a merged or closed item on the graph.
@@ -438,12 +449,28 @@ public enum CoreAssets {
     public static func assetsDir() throws -> URL {
         guard let dir = resolvedDir else {
             let tried = candidateDirs().map { $0.path }.joined(separator: ", ")
-            throw CoreError(message: "could not locate the shared assets/ directory (tried: \(tried))")
+            throw failed("could not locate the shared assets/ directory (tried: \(tried))")
         }
         return dir
     }
 
     // MARK: - Loaders (decoded once, cached)
+
+    private static let failureLock = NSLock()
+    private static var _firstFailure: String?
+
+    /// The first asset load that failed in this process: most readers take assets with
+    /// `try?`, so this is where that failure still shows.
+    public static var firstFailure: String? {
+        failureLock.lock(); defer { failureLock.unlock() }
+        return _firstFailure
+    }
+
+    private static func failed(_ message: String) -> CoreError {
+        failureLock.lock(); defer { failureLock.unlock() }
+        if _firstFailure == nil { _firstFailure = message }
+        return CoreError(message: message)
+    }
 
     private static func loadJSON<T: Decodable>(_ name: String, as type: T.Type) throws -> T {
         let url = try assetsDir().appendingPathComponent(name)
@@ -453,7 +480,7 @@ public enum CoreAssets {
         } catch let e as CoreError {
             throw e
         } catch {
-            throw CoreError(message: "failed to read \(url.path): \(error)")
+            throw failed("failed to read \(url.path): \(error)")
         }
     }
 
@@ -462,6 +489,7 @@ public enum CoreAssets {
     private static let _filters = try? loadJSON("filters.json", as: Filters.self)
     private static let _review = try? loadJSON("review.json", as: Review.self)
     private static let _conflicts = try? loadJSON("conflicts.json", as: Conflicts.self)
+    private static let _ci = try? loadJSON("ci.json", as: CI.self)
     private static let _audit = try? loadJSON("audit.json", as: Audit.self)
     private static let _gitlab = try? loadJSON("gitlab.json", as: GitLabModel.self)
     private static let _issues = try? loadJSON("issues.json", as: Issues.self)
@@ -475,9 +503,10 @@ public enum CoreAssets {
         let url = try assetsDir().appendingPathComponent("pipeline.json")
         let root = (try? JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? [String: Any]
         func schema(_ section: String) throws -> String {
-            guard let schema = (root?[section] as? [String: Any])?["schema"],
+            guard let schema = (root?[section] as? [String: Any])?["schema"] as? [String: Any],
+                  JSONSerialization.isValidJSONObject(schema),
                   let data = try? JSONSerialization.data(withJSONObject: schema, options: [.sortedKeys])
-            else { throw CoreError(message: "pipeline.json has no \(section).schema object") }
+            else { throw failed("pipeline.json has no \(section).schema object") }
             return String(decoding: data, as: UTF8.self)
         }
         model.raterSchema = try schema("rater")
@@ -490,10 +519,11 @@ public enum CoreAssets {
         let url = try assetsDir().appendingPathComponent("comms.json")
         guard let root = (try? JSONSerialization.jsonObject(with: Data(contentsOf: url)))
                   as? [String: Any],
-              let schema = (root["classifier"] as? [String: Any])?["schema"],
+              let schema = (root["classifier"] as? [String: Any])?["schema"] as? [String: Any],
+              JSONSerialization.isValidJSONObject(schema),
               let data = try? JSONSerialization.data(withJSONObject: schema,
                                                      options: [.sortedKeys])
-        else { throw CoreError(message: "comms.json has no classifier.schema object") }
+        else { throw failed("comms.json has no classifier.schema object") }
         model.schema = String(decoding: data, as: UTF8.self)
         return model
     }
@@ -528,6 +558,11 @@ public enum CoreAssets {
 
     public static func conflicts() throws -> Conflicts {
         guard let c = _conflicts else { return try loadJSON("conflicts.json", as: Conflicts.self) }
+        return c
+    }
+
+    public static func ci() throws -> CI {
+        guard let c = _ci else { return try loadJSON("ci.json", as: CI.self) }
         return c
     }
 
@@ -575,7 +610,7 @@ public enum CoreAssets {
         do {
             return try String(contentsOf: url, encoding: .utf8)
         } catch {
-            throw CoreError(message: "failed to read \(url.path): \(error)")
+            throw failed("failed to read \(url.path): \(error)")
         }
     }
 }

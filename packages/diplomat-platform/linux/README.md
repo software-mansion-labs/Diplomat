@@ -41,8 +41,9 @@ slot**, then the **queue** that has no bay yet.
 
 - **Running** is an automatic agent up on this machine, drawn in the bay it took,
   with the label its dispatch logged and how long it has been going. A spawn here is
-  a detached `Popen` in a terminal the applet does not own, so the row is a status
-  and nothing more — there is no window to click. The status itself is the one macOS
+  a detached `Popen` in a terminal the applet does not own, or in none when agents
+  run headless, so the row is a status and nothing more — there is no window to
+  click. The status itself is the one macOS
   draws, *awaiting input* included, read off the agent's own tmux pane.
 
   An agent found only by the `ps` scan — no in-flight record behind it, which is
@@ -73,17 +74,17 @@ slot**, then the **queue** that has no bay yet.
   work, so a slot that just freed goes to whatever you put first rather than to
   whichever PR GitHub happened to list first.
 - **Requested work** - one row per PR of a Review-PRs sweep, one per issue of a
-  Fix-issues sweep - runs after every auto-fix and auto-review and before the
-  conflict fixes, swept reviews ahead of swept issue fixes, because what the monitors
+  Fix-issues sweep - runs after every auto-fix and auto-review, swept reviews ahead
+  of the conflict and CI fixes and swept issue fixes after them, because what the monitors
   find is a debt other people can see and a sweep is work you started when you had
   the time for it. Each also carries **cancel**: you asked for it, so nothing else
   will ever take it off the list.
-- **Resolve-conflicts** rows run last of all, whatever order
-  the monitors found them in, and no drag lifts one out of its band (that drag is
-  refused rather than sprung back on the next poll). An agent working the same branch
-  lands its own merge on the way, so a conflict fix is the work most often made
-  unnecessary by the work ahead of it — and the poll re-offers it for as long as
-  GitHub still calls the PR conflicting, so waiting costs it nothing.
+- **Resolve-conflicts** and **Fix CI** rows share a band after the swept reviews and
+  ahead of the swept issue fixes, whatever order the monitors found them in, and no drag
+  lifts one out of its band (that drag is refused rather than sprung back on the next
+  poll). An agent working the same branch lands its own merge on the way, so a conflict
+  or CI fix waits for the work most likely to make it unnecessary; it goes ahead of the
+  issue fixes because it holds up a PR already written.
 
 Seven things hold work. The cap holds what there is no slot for, and releases it as
 slots free. The [free-disk floor](../../../docs/automation.md#the-free-disk-floor)
@@ -106,8 +107,9 @@ The queue is a view of what the monitors would re-offer, not a second copy of th
 state: it is rebuilt from live GitHub evidence on every poll, so a task drops out the
 moment the work is taken by an agent, resolved, or its author banned or outside the
 auto-review list. Every poll also re-checks the rows it is about to run against the
-fetch it has just made — a conflict fix on a PR GitHub no longer calls conflicting, or
-a reply on threads that have been answered, leaves the list instead of opening an agent
+fetch it has just made — a conflict fix on a PR GitHub no longer calls conflicting, a
+CI fix on a head whose checks no longer fail, or a reply on threads that have been
+answered, leaves the list instead of opening an agent
 on work somebody already did. The key
 order is remembered (in `QSettings`), so your arrangement survives the rebuild and a
 restart. *Execute now* keeps the task automatic in every other
@@ -122,8 +124,8 @@ issue instead of handing them all to a single agent. Nothing on GitHub records t
 dispatched, they carry your own label rather than `Auto · `, and each row has a
 **cancel** beside *execute now* — short of a ban on the PR's author, nothing else
 will ever retire one. They wait in two
-bands between the monitors' finds and the conflict fixes, reviews ahead of issue
-fixes, so a fifty-draft sweep never
+bands behind the monitors' finds, reviews ahead of the conflict and CI fixes and issue
+fixes after them, so a fifty-draft sweep never
 holds up a review GitHub is already owed.
 
 The rules the list obeys — the queue key, the arrangement, one drag, the free-slot
@@ -213,9 +215,9 @@ relaunch. Manage it with `./install/install-watchdog.sh` /
 ## Settings
 
 A two-pane screen matching macOS. Most persist via `QSettings`
-(`~/.config/diplomat/…`); the exceptions are the repo roots, the agent runner and
-model, the automatic-task cap, the spending budget's four knobs and the run deadline
-beside the cap, which live in the shared `~/.diplomat/config.json` ([`appconfig.py`](../../diplomat-runtime/diplomat_runtime/appconfig.py)):
+(`~/.config/diplomat/…`); the exceptions are the repo roots, the agent runner, its
+model and whether it runs headless, the automatic-task cap, the spending budget's
+four knobs and the run deadline beside the cap, which live in the shared `~/.diplomat/config.json` ([`appconfig.py`](../../diplomat-runtime/diplomat_runtime/appconfig.py)):
 
 - **GitHub username** — overrides the `gh`-authenticated login for the "My …" tools
   (on a GitLab root "me" is `glab`'s user on that host, which the override does not change).
@@ -254,22 +256,26 @@ beside the cap, which live in the shared `~/.diplomat/config.json` ([`appconfig.
   slots. In `~/.diplomat/config.json`, like the repo roots.
 - **Hold work when the limit runs low** - the
   [spending budget](../../../docs/automation.md#the-spending-budget) (default **on**),
-  with the confidence it must reach that a task fits (default **95%**) and what to
+  with the confidence level of the bound a task must fit under (default **95%**) and what to
   keep in hand while the ledger cannot price one yet - a share of a window (default
   **20%**) under Claude Code, or dollars on the account (default **$1.00**) under a
   runner billed in money, once a task has been charged here in the last 14 days. Priced from the same per-task figure the Telemetry screen
   shows, against the 7-day rate-limit window or both of the OpenRouter ceilings. Held work waits under [Agent tasks](#agent-tasks) and
   starts when a window refills or the balance is topped up; *execute now* overrides
   it, a wizard spawn that
-  opens a terminal on the spot is never gated, and nothing is held at all while the
+  starts on the spot is never gated, and nothing is held at all while the
   usage probe cannot read a window. In `~/.diplomat/config.json`, like the cap above.
 - **Pipeline** - the [Pipeline](../../../docs/pipeline.md) (default **off**): the master
-  switch, one per thing it may do, each GitHub root's fast-track limits, the Linear teams,
-  and the Linear login, signed in through the browser (`$DIPLOMAT_LINEAR_TOKEN` wins over it).
+  switch, one per thing it may do, each repo root's fast-track limits, the Linear teams,
+  and the Linear login, an API key or a sign-in through the browser
+  (`$DIPLOMAT_LINEAR_TOKEN` wins over it).
 - **Claude API errors** — the tmux watcher toggle, plus a count of nudges sent.
 - **Tools — colour & visibility** — retint or hide any tool card. (SKILL.md PRs
   and Installer/CLI PRs ship hidden.)
-- **Spawn terminal** — which terminal SPAWN AGENT opens.
+- **Spawn terminal** — which terminal SPAWN AGENT opens. Headless (AGENT RUNNER)
+  opens none: the agent runs in a detached tmux session (`tmux -L <it> attach`, its
+  server being a `diplomat-*` socket in tmux's socket directory), which ends with its
+  run if nothing is attached to it then; without tmux it opens windowed.
 - **Device allocator (MCP)** - install/uninstall the bundled allocator daemon +
   MCP server (drives the Node installer in `../../device-allocator/`), with status.
 - **Update** — bring this checkout up to the latest GitHub commit (merging when
@@ -333,7 +339,7 @@ python tests/test_logic.py        # the logic tests, dependency-free (no pytest)
 - `tests/test_logic.py` - filters, reverse lookup, prompt assembly, PR-ref
   parsing, the allocator bridge.
 - `tests/test_golden_prompts.py` - every prompt mode is driven through the
-  Python config → `diplomat-core` bridge and compared byte-for-byte against the
+  `diplomat-core` bridge, from its Python config where it has one, and compared byte-for-byte against the
   shared `diplomat-core/Tests/fixtures/prompts/` files (generated by the Swift smoke test), so the
   bridge can only drift from Swift by failing CI. Needs `DIPLOMAT_CORE_BIN`.
 - `tests/test_autofix.py` - the monitors' pure decisions: the dispatch gate,
@@ -389,6 +395,7 @@ diplomat_app/
                   package runs from a checkout, not an install
   store.py        state, QSettings, tool catalog, row mapping, lookup
   conflicts.py    ConflictConfig
+  cifix.py        CIFixConfig
   audit.py        AuditConfig - the Full E2E test
   probes.py       the only thing that LOOKS: ps, tmux panes, gh/glab merge state,
                   each answering present / unavailable / unsupported so a failure to look

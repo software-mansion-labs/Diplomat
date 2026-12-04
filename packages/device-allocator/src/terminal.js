@@ -77,8 +77,12 @@ export function launcherScript(command, launcher) {
   return [
     '#!/bin/sh',
     `export PATH="\${PATH:+$PATH:}"${shq(process.env.PATH || '')}`,
-    ...(tmux ? [`[ -z "$TMUX" ] && exec ${shq(tmux)} -L ${shq(session)} new-session -s ${shq(session)} ${shq(`/bin/sh ${shq(launcher)}`)} \\; set-option destroy-unattached on`] : []),
-    `"\${SHELL:-/bin/bash}" -i -c ${shq(command)}`,
+    // Only the environment's $SHELL: a bash /bin/sh fills an unset one in from passwd.
+    // In the session opened below it is $1, as tmux sets its panes' $SHELL to its
+    // default-shell.
+    'SHELL=${1:-$(printenv SHELL)}; export SHELL="${SHELL:-/bin/bash}"',
+    ...(tmux ? [`[ -z "$TMUX" ] && exec ${shq(tmux)} -L ${shq(session)} new-session -s ${shq(session)} /bin/sh ${shq(launcher)} "$SHELL" \\; set-option destroy-unattached on`] : []),
+    `"$SHELL" -i -c ${shq(command)}`,
     "printf '\\n[repair agent exited - press Enter to close] '",
     'read _',
     '',
@@ -131,7 +135,10 @@ export function openRepairWindow(key, command, launcher) {
       else log('repair: agent dispatched', key, terminal, launcher);
     });
   } else {
-    const child = spawn(file, args, { detached: true, stdio: 'ignore' });
+    // A $TMUX from the pane this daemon was started in would keep the launcher off
+    // its own server and run the agent on that pane's.
+    const { TMUX, TMUX_PANE, ...env } = process.env;
+    const child = spawn(file, args, { detached: true, stdio: 'ignore', env });
     child.on('error', (e) => log('repair: terminal failed', key, terminal, String(e)));
     child.on('spawn', () => log('repair: agent dispatched', key, terminal, launcher));
     child.unref();

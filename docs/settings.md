@@ -13,8 +13,8 @@ swaps the panel to a settings screen:
   for OpenCode 2.x a short chain of `opencode api` calls ahead of its TUI (below);
   the prompt, the staged file, the completion sentinel, the pid a run is identified
   by and every monitor above it are the same whichever it is, which is the point of having one setting
-  rather than a second pipeline. All three are windowed, so a run can be watched and
-  typed into. Like the repo roots the setting lives in the shared
+  rather than a second pipeline. Any of the three can be watched and typed into,
+  [headless](#headless) or not. Like the repo roots the setting lives in the shared
   `~/.diplomat/config.json`, and which runner a given run *started* under is written
   into its run directory, so switching mid-flight can't interrogate a live agent
   through the wrong store.
@@ -35,6 +35,19 @@ swaps the panel to a settings screen:
     `opencode api session.create … && opencode api session.prompt … || exit; opencode
     --session <id>` - the turn is already running when the TUI attaches to it, and the
     TUI is the process the run's pid file names.
+  - <a id="headless"></a>**Windowed / Headless** (**default windowed**) - whether a spawn
+    opens a [spawn terminal](#spawn-terminal) window. A headless agent runs in a tmux
+    session of its own that nothing is attached to (`tmux -L diplomat-<id> new-session
+    -d`), and is read, nudged and reaped through it as a Ghostty run is. On macOS the
+    session is started from your login shell, as a window's would be, and clicking the
+    run's row opens a spawn terminal window on it; a second click raises that one. Linux
+    rows are not clickable: each run's server is a `diplomat-*` socket in tmux's socket
+    directory, `tmux -L <it> attach`. A run that is over (not merely its PR
+    merged) with no window attached ends its session, so a headless one nobody is
+    watching ends with its turn; one a window is on is left to you. Needs
+    tmux; without it agents open windowed. The provider-login wizard and the device
+    allocator's repair agents always open a window. `agentHeadless` in
+    `~/.diplomat/config.json`.
   - **Model** (OpenCode, Hermes) - a model id such as
     `openrouter/moonshotai/kimi-k2` or `ollama-cloud/glm-5.2`. Blank leaves the
     choice to that runner rather than overriding it with a guess: its own picker, or
@@ -133,9 +146,9 @@ swaps the panel to a settings screen:
   is its whole namespace (`group/sub`). A GitLab root is read through `glab`, signed in
   to its host, and "me" there is glab's user on that host, not the GitHub username
   above, read again whenever that host's entry in glab's `config.yml` changes (`glab auth
-  login` as another account rewrites it); its agents are told to use `glab`. GitHub-only whatever the roots: the
-  review audit, the [Pipeline](pipeline.md), the username override and
-  [the narrow agent token](#a-narrow-github-token-for-agents) (an agent on a GitLab root
+  login` as another account rewrites it); its agents are told to use `glab`, and the
+  [Pipeline](pipeline.md#gitlab) only rates and labels there. GitHub-only whatever the roots: the
+  review audit, the username override and [the narrow agent token](#a-narrow-github-token-for-agents) (an agent on a GitLab root
   runs on your full `glab` login). A reading older than a
   minute is taken again when next asked, so a checkout that appears later is picked up by
   the next poll. A row warns when the path isn't absolute, has no `.git`, or has no
@@ -188,7 +201,7 @@ swaps the panel to a settings screen:
   lives in the shared `~/.diplomat/config.json` rather than UserDefaults.
 - **Hold work when the limit runs low** - the
   [spending budget](automation.md#the-spending-budget) (**default on**), with the confidence
-  it must reach that a task fits (**default 95%**, one-sided) and what to keep in
+  level of the bound a task must fit under (**default 95%**, one-sided) and what to keep in
   hand while the ledger cannot price a task yet - a share of a window (**default
   20%**) under Claude Code, or dollars on the account (**default $1.00**) under a
   runner billed in money, once that runner has been charged here in the last 14 days. Priced from the same per-task figure the
@@ -196,7 +209,7 @@ swaps the panel to a settings screen:
   both of the OpenRouter ceilings. Held work waits under [Agent tasks](panel.md#agent-tasks)
   and starts when a window refills or the balance is topped up; *execute now*
   overrides it, a wizard spawn that
-  opens a terminal on the spot is never gated, and nothing is held at all while the
+  starts on the spot is never gated, and nothing is held at all while the
   probe cannot read a limit. In `~/.diplomat/config.json` for the same reason as the
   cap above.
 - **Auto-continue agents on API errors** - the terminal watcher toggle, plus a
@@ -221,6 +234,7 @@ swaps the panel to a settings screen:
   cannot be read holds its task-cap slot until a human closes the window.
   The device allocator opens its repair agents in the same terminal: the applet
   publishes the one its spawns resolve to as `spawnTerminal` in `~/.diplomat/config.json`.
+  Under [headless](#headless) it is where a clicked row opens.
 - **Device allocator (MCP)** - install/uninstall the bundled allocator daemon +
   MCP server (see [`packages/device-allocator/README.md`](../packages/device-allocator/README.md)), with
   install status, the installed version, and whether it is still current. It
@@ -253,11 +267,11 @@ swaps the panel to a settings screen:
   notifications, the triage model, where the token
   is read from, and **Test**. Every one is described in
   [Comms → Settings](comms.md#settings).
-- **Pipeline** - the [Pipeline](pipeline.md) (**default off**): the switch, one switch per thing it
-  may do (rate, mirror the ratings to GitHub and to Linear as labels, open fix PRs, fast-track your
-  PRs, merge cleared PRs with your admin rights, split big issues), which items the mirrors label,
-  each GitHub root's fast-track limits, the Linear teams and the Linear login, signed in through the
-  browser. Every one is
+- **Pipeline** - the [Pipeline](pipeline.md) (**default off**): the switch, one per repo root, one per thing it
+  may do (rate, mirror the ratings to GitHub, to Linear and to GitLab as labels, open fix PRs,
+  fast-track your PRs, merge cleared PRs with your admin rights, split big issues), which items the
+  mirrors label, each repo root's fast-track limits, the Linear teams and the Linear login, an API
+  key or a sign-in through the browser. Every one is
   described in [Pipeline → Settings](pipeline.md#settings), the login in
   [Pipeline → Linear](pipeline.md#linear).
 - **Update** - pull the checkout, rebuild, and relaunch in place. Shows how many
@@ -271,7 +285,7 @@ swaps the panel to a settings screen:
   **unattended daily at 06:00** - see [Autostart on login](development.md#autostart-on-login).
 
 All of it persists across launches: in UserDefaults (`com.ignacy.diplomat`), except
-repo roots, agent runner and model, the automatic-task cap, the 4h give-up switch,
+repo roots, agent runner, model and windowed/headless, the automatic-task cap, the 4h give-up switch,
 the spending budget's four knobs, where the Slack token is read from (never the
 token itself), the allocator daemon's two idle limits and the Diplomacy Network's four
 settings (its switch, the two hours limits and the devices switch), which live in the shared `~/.diplomat/config.json` ([`AppConfig.swift`](../packages/diplomat-platform/macos/Sources/Diplomat/AppConfig.swift)).
@@ -322,13 +336,15 @@ By default a spawned agent uses whatever `gh auth login` stored, which is usuall
 `repo, workflow, gist`: push access to every repository you can push to, and
 `workflow` lets a commit add a GitHub Actions workflow that runs with the
 repository's secrets. Review, fix and conflict runs need only `contents` and
-`pull-requests`. To give agents just that (phase 1 of
+`pull-requests`; a [CI fix](automation.md#autonomous-monitors) also reads a failed
+job's log and re-runs a flaky one, which takes `actions`. To give agents just that (phase 1 of
 [#139](https://github.com/latekvo/Diplomat/issues/139)):
 
 1. **Mint** a fine-grained personal access token at
    <https://github.com/settings/personal-access-tokens/new>: *Only select
    repositories* (the ones Diplomat works on), **Contents: Read and write**,
-   **Pull requests: Read and write**, nothing else. An organization may have to
+   **Pull requests: Read and write**, and for CI fixes **Actions: Read and write**
+   and **Commit statuses: Read**, nothing else. An organization may have to
    approve it before it works on the org's repositories.
 2. **Store** it where only you can read it. On macOS, in the login Keychain
    (`-w` last makes `security` prompt for it, so it stays out of your shell history):

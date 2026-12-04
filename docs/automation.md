@@ -6,7 +6,8 @@ The monitors that dispatch agents without being asked, the task cap, how a run i
 
 The applets don't just render lists - they act on them. Four background
 monitors ship **ON by default** (opt out in Settings). Know what that means
-before running it: they **spawn real terminal windows** running agents,
+before running it: they **spawn real terminal windows** running agents (tmux
+sessions nothing shows, [headless](settings.md#headless)),
 and the auto-fix agents **push to your PR branches**. Those background windows
 open **without stealing focus** - a monitor spawn opens the terminal behind
 whatever you're working in and bounces focus straight back; only a spawn *you*
@@ -24,13 +25,25 @@ author waits in the queue, and a ban or un-ban fails rather than write over it.
 - **PR auto-fix** - polls my open PRs every 3 minutes, plus immediately on
   toggle-enable and, on macOS, on wake from sleep. A PR that turns CONFLICTING
   gets a Resolve-conflicts agent; one carrying review threads gets a
-  fix-on-branch review agent. It's a level-triggered reconciler, not just an
-  edge-trigger diff: a conflict or review that already existed when the monitor
-  first looked (landed overnight, spawn failed, window closed) still gets an
-  agent - deduped by in-flight sessions plus an exponential retry backoff
-  (5m → 10m → … → 3h) that survives applet restarts. Conflicts are *only*
-  level-triggered now (the edge event is a deliberate no-op) and retry on the
-  plain 3-minute tick; the backoff ladder is the review path's.
+  fix-on-branch review agent; one whose CI fails a check its base branch does not
+  gets a Fix-CI agent. It's a level-triggered reconciler, not just an
+  edge-trigger diff: a conflict, review or failing check that already existed when
+  the monitor first looked (landed overnight, spawn failed, window closed) still
+  gets an agent - deduped by in-flight sessions plus an exponential retry backoff
+  (5m → 10m → … → 3h) that survives applet restarts. Conflicts and CI are *only*
+  level-triggered (the conflict edge event is a deliberate no-op).
+  - **Failing CI** - a check failed or cancelled at the PR's head counts only where
+    its base branch does not fail it too, judged by the newest pass or failure the
+    check has across the base's five newest commits (the newest often has none yet):
+    a check the base fails as well is the repo's own, and one that runs only on PRs
+    counts. The agent reads the failed job's log, then fixes the change, merges the
+    base in where the base has fixed it since, or re-runs a flaky or cancelled job
+    (which an agent token needs Actions access for - see [the narrow
+    token](settings.md#a-narrow-github-token-for-agents)). It is asked once per head:
+    a run its CLI reported over is not retried at that head, and a new failing head
+    waits an hour after the last dispatch, longer once several heads in a row failed
+    (the backoff above, carried across them). GitHub only - a GitLab merge request's
+    pipeline is not read.
 - **Review requests** - polls PRs requesting *my* review and dispatches a review at
   the Settings **Review depth** (**default standard**, one focused review of the change
   and affected callers) - or the depth a *Per-author depth* row gives the PR's author,
@@ -107,7 +120,7 @@ Linux; `DIPLOMAT_APIWATCH_SECS`, floor 5s).
 **At most 2 automatic agents run at once** (Settings; 1-16). The two PR monitors above
 are level-triggered over everything GitHub currently owes, so one poll of a busy
 day would otherwise dispatch every pending unit in a single pass - a terminal
-window and an agent session per conflicted PR and per owed review, all at the
+window and an agent session per conflicted or failing PR and per owed review, all at the
 same moment. The cap is the *machine's*, not a monitor's: it spans every monitor,
 the work a sweep queues and the [Pipeline's ratings](pipeline.md#ratings), each a headless
 `claude -p` job holding a bay until it returns, and it counts
@@ -144,7 +157,9 @@ the terminal's own clock, which is not the agent moving - is over whatever its s
 bar still claims, and its window is closed. That ends a session wedged mid-turn.
 A run its CLI reported over retires on the spot, and an automatic one has its window
 closed with it - what it produced is on GitHub or in its report, not on the screen -
-while one you started from the panel keeps its session. An agent a finished run
+while one you started from the panel keeps its session, unless that is a tmux session
+no window is attached to (a [headless](settings.md#headless) run's), which ends with
+it. An agent a finished run
 leaves at its prompt (a panel run's, a merged PR's, or one whose window would not
 close) becomes a *released* record - holding no bay and no PR, left off the
 [Agent tasks](panel.md#agent-tasks) list unless it starts working again - until twenty
@@ -249,12 +264,14 @@ limit gone the next time you sit down to work.
 What a task costs is measured, not guessed. The Telemetry ledger already prices
 every finished agent as a share of the 7-day window (*Limit per task*),
 so the question has a statistical answer - and the one worth asking is about the
-**next** task, not the average one. Half of all tasks cost more than the mean, and
-the distribution is right-skewed (most small, a few enormous), so a gate set at the
-mean would wave the expensive tail through every time. Diplomat therefore computes a
-one-sided upper **prediction bound**, `mean + z·sd·√(1 + 1/n)`: the cost one more
-task will come in under, at the confidence you pick. At the default 95%, roughly one
-auto-task in twenty may still overrun what it was gated on.
+**next** task, not the average one. The distribution is right-skewed (most small, a
+few enormous), so a gate set at the mean would wave the expensive tail through every
+time. Diplomat therefore computes a one-sided upper **prediction bound**,
+`mean + z·sd·√(1 + 1/n)`, with `z` the normal quantile for the confidence you pick.
+Costs are not normal, and `z` takes a short ledger's spread as exact, so the
+confidence sets how strict the gate is rather than how many tasks overrun it: on real
+ledgers, when the bound is priced from twenty tasks or more, more than 1% of tasks
+overrun the 99% bound they are gated on, and fewer than 20% overrun the 80% one.
 
 **Two currencies, because there are two ways an agent is paid for.** Which one
 applies follows from the [runner](settings.md#agent-runner) a spawn uses (a
@@ -314,7 +331,7 @@ Two failure directions, both deliberate:
   next poll offers it again; it sits in the Agent-tasks list and starts when the
   window refills. *Execute now* overrides the budget exactly as it overrides the
   cap - you are looking at the row and know something the ledger does not. A wizard
-  SPAWN that opens a terminal on the spot is never gated at all: spending your own
+  SPAWN that starts on the spot is never gated at all: spending your own
   last slice of the limit is your call. A review that same wizard queues instead is
   priced like the rest of the queue, because what starting it costs is the same
   whoever wanted it.
@@ -327,8 +344,9 @@ The queue is a view of what the monitors would re-offer, not a second copy of
 their state: it is rebuilt from live GitHub evidence on every 3-minute poll, so a
 task drops out the moment the work is taken by an agent, resolved, or its author
 banned or outside the auto-review list. Every poll also re-checks the rows it is about to run against the fetches it
-has just made - a conflict fix on a PR GitHub no longer calls conflicting, or a
-reply on threads that have been answered, leaves the list instead of opening an
+has just made - a conflict fix on a PR GitHub no longer calls conflicting, a CI fix
+on a head whose checks no longer fail, or a reply on threads that have been answered,
+leaves the list instead of opening an
 agent on work somebody already did. GitLab rechecks a merge request's merge status only
 when asked, so each of mine it reads as undecided is asked once more per poll, and one
 still undecided keeps its conflict fix. **A PR that has merged or closed retires every
@@ -346,9 +364,9 @@ swept, so those are remembered instead of re-derived, offered on every poll unti
 each is dispatched, wear your own label rather than `Auto · `, and carry a
 **cancel** button beside *execute now* because otherwise only a ban on the author
 would retire one while the PR is open - and nothing at all would retire a fix. They
-wait in two bands of their own, swept reviews ahead of swept issue fixes - both
-behind everything GitHub is already owed (a review requested of you, a thread
-waiting on your reply), both ahead of the conflict fixes - so sweeping fifty drafts
+wait in two bands of their own, both behind everything GitHub is already owed (a
+review requested of you, a thread waiting on your reply), swept reviews ahead of the
+conflict and CI fixes and swept issue fixes after them - so sweeping fifty drafts
 does not bury a review request behind them for a day, and sweeping fifty issues does
 not bury a swept review. A swept PR that lands before its turn comes is dropped and
 forgotten, with a line in the feed saying so - a row that vanished silently would

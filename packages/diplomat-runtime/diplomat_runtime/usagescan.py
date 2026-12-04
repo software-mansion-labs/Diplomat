@@ -35,8 +35,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+import locale
 import os
 import re
+import selectors
 import shlex
 import shutil
 import subprocess
@@ -453,7 +455,8 @@ _VERSION = re.compile(r"(\d+)\.\d+\.\d+")
 
 #: How long the user's shell may take to say where the CLI is. It sources their profile
 #: and rc, which can be slow — a version manager, a prompt framework — so it gets its own
-#: budget rather than the export's, and the two together bound the pricing path.
+#: budget rather than the export's, and together with :data:`_VERSION_TIMEOUT` and
+#: :data:`_EXPORT_TIMEOUT` bounds the pricing path.
 _RESOLVE_TIMEOUT = 10.0
 
 #: How long a resolved install is trusted before the shell is asked again. The usual
@@ -465,9 +468,10 @@ _RESOLVE_TTL = 60.0
 
 #: What the user's shell is asked, in one pass: where ``opencode`` is, and where its
 #: state lives. The second line is marked so an rc that prints can never be mistaken
-#: for it. Mirrored byte for byte by ``OpenCodeCLI`` in ``diplomat-core``.
+#: for it, and reads ``${XDG_STATE_HOME-}``, since a bare one aborts under an rc's
+#: ``nounset`` when unset. Mirrored byte for byte by ``OpenCodeCLI`` in ``diplomat-core``.
 _SHELL_PROBE = ("command -v opencode; "
-                "printf '\\n@@XDG_STATE_HOME=%s\\n' \"$XDG_STATE_HOME\"")
+                "printf '\\n@@XDG_STATE_HOME=%s\\n' \"${XDG_STATE_HOME-}\"")
 _STATE_MARKER = "@@XDG_STATE_HOME="
 #: OSC, DCS, APC, PM and SOS strings (ended by BEL or ST), and CSI sequences: a shell
 #: integration sourced by the rc prints them on the answer's own line.
@@ -592,8 +596,8 @@ def _major(binary: str) -> int:
     try:
         out = subprocess.run(  # noqa: S603 - resolved absolute path, no shell
             [binary, "--version"],
-            capture_output=True, text=True, timeout=_VERSION_TIMEOUT)
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            capture_output=True, text=True, errors="replace", timeout=_VERSION_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
         return 1
     if out.returncode != 0:
         return 1
@@ -618,19 +622,59 @@ def _shell_probe() -> tuple[str | None, str | None]:
     shell = review.user_shell()
     inner = f"{shlex.quote(shell)} -i -c {shlex.quote(_SHELL_PROBE)}"
     try:
-        out = subprocess.run(  # noqa: S603 - the user's own shell, quoted argument
+        proc = subprocess.Popen(  # noqa: S603 - the user's own shell, quoted argument
             [shell, "-l", "-c", inner], stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=_RESOLVE_TIMEOUT)
-    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
         return None, None
-    lines = _ESCAPE_SEQUENCE.sub("", out.stdout).splitlines()
+    try:
+        text = _answer(proc).decode(locale.getpreferredencoding(False), errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+    finally:
+        proc.stdout.close()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+    lines = _ESCAPE_SEQUENCE.sub("", text).splitlines()
     marks = [i for i, line in enumerate(lines) if line.startswith(_STATE_MARKER)]
-    state_home = lines[marks[-1]][len(_STATE_MARKER):].strip() if marks else None
-    for line in reversed(lines[:marks[-1]] if marks else lines):
+    if not marks:
+        # The probe never ran, so any path is the rc's.
+        return None, None
+    state_home = lines[marks[-1]][len(_STATE_MARKER):].strip()
+    for line in reversed(lines[:marks[-1]]):
         path = line.strip()
         if os.path.isfile(path) and os.access(path, os.X_OK):
             return path, state_home
     return None, state_home
+
+
+def _answer(proc: subprocess.Popen) -> bytearray:
+    """What the probe's shell printed: all of it by EOF, or once the shell has exited,
+    its marker line is in and nothing more is waiting. A job the rc started can hold
+    stdout open, and write to it, long after the answer; a filter the rc put on it
+    (``exec > >(tee log)``) can still be passing the answer on after the shell exits.
+    :class:`subprocess.TimeoutExpired` past :data:`_RESOLVE_TIMEOUT`."""
+    deadline = time.monotonic() + _RESOLVE_TIMEOUT
+    marker = _STATE_MARKER.encode()
+    out = bytearray()
+    with selectors.DefaultSelector() as ready:
+        ready.register(proc.stdout, selectors.EVENT_READ)
+        while (left := deadline - time.monotonic()) > 0:
+            # Sampled before the pipe is: all the shell wrote itself is in it once it
+            # has exited.
+            exited = proc.poll() is not None
+            mark = out.rfind(marker)
+            done = exited and mark >= 0 and b"\n" in out[mark:]
+            if not ready.select(0 if done else min(left, 0.05)):
+                if done:
+                    return out
+                continue
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                return out
+            out += chunk
+    raise subprocess.TimeoutExpired(proc.args, _RESOLVE_TIMEOUT)
 
 
 def opencode_task_tokens(session_id: str) -> float | None:
