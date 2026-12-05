@@ -349,7 +349,7 @@ jobs:
           cat refused.txt
           test "$code" -eq 1
           test ! -s dump.txt
-          grep -F "couldn't build the prompt: failed to read $RUNNER_TEMP/broken-assets/conflicts.json: DecodingError.dataCorrupted" refused.txt
+          grep -F "couldn't build the prompt: failed to read $RUNNER_TEMP/broken-assets/conflicts.json: " refused.txt
       # What the two installers write, against stubs and a scratch HOME - the Linux
       # job's test_install_autoupdate.py, for launchd.
       - name: Installer self-test

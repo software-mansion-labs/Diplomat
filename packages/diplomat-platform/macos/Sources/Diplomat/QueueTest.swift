@@ -2038,12 +2038,18 @@ enum QueueTest {
                   && feedDetails("spawn-failed").dropFirst(failedLost) == ["Resolve · #92 failed to spawn: \(lostWhy)"])
         var whole = ConflictConfig(target: .specific, me: "qt", specificPR: "93")
         whole.home = argent
+        func wholeAmidLoss() -> String {
+            let elsewhere = DispatchSemaphore(value: 0)
+            Task.detached { _ = try? CoreAssets.graphql("qt-no-such-query-elsewhere"); elsewhere.signal() }
+            elsewhere.wait()
+            return whole.buildPrompt()
+        }
         let wholeOutcome = await store.dispatchAgent(
             Store.AgentJob(kind: "conflicts", auditAction: "conflicts", label: "Resolve · #93",
-                           prompt: whole.buildPrompt(),
+                           prompt: wholeAmidLoss(),
                            prURL: "https://github.com/software-mansion/argent/pull/93", prNumber: 93),
             source: .panel)
-        check("…while a whole prompt built after it goes on to the terminal",
+        check("…while a whole prompt built after it, as another task lost an asset, goes on to the terminal",
               wholeOutcome == .failed(AgentSpawner.SpawnError.headless.localizedDescription)
                   && AgentSpawner.refusedTerminals == terminalsLost + 1 && AgentRegistry.load().isEmpty)
         store.queueAutoRun = autoRun
