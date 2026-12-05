@@ -1219,11 +1219,11 @@ final class Store: ObservableObject {
     /// is not the same as "nothing is owed", and must not empty the list.
     private var stagedQueue: [QueuedAgentTask] = []
 
-    /// The operator's drag order, by queue key. Pruned to what is still offered on
-    /// every commit, so it can't grow past the work it describes. Held in memory and
-    /// mirrored to disk, like every other persisted setting — a read-through property
-    /// would lose the arrangement for a whole session in the modes where writes are
-    /// suppressed.
+    /// The operator's drag order, by queue key. Pruned to what is still offered or
+    /// starting on every commit, so it can't grow past the work it describes. Held in
+    /// memory and mirrored to disk, like every other persisted setting — a read-through
+    /// property would lose the arrangement for a whole session in the modes where writes
+    /// are suppressed.
     private var queuedTaskOrder: [String] {
         didSet { persist(queuedTaskOrder, forKey: Keys.queuedTaskOrder) }
     }
@@ -3834,19 +3834,23 @@ final class Store: ObservableObject {
             !offered.contains(entry.id) && entry.job.item.map(inUnreadRoot) == true
         }
         stagedQueue = []
-        let ordered = AgentTaskQueue.order(offered: staged.map(\.id), saved: queuedTaskOrder)
+        let ordered = arrangement(staged.map(\.id))
         queuedTaskOrder = ordered
-        // Work already starting is still offered — the attempt record that stops it
+        // Work already starting can still be offered — the attempt record that stops it
         // being offered is written when its spawn answers — so a poll landing mid-
-        // dispatch would draw it a second time, back in the queue it just left. It
-        // keeps its place in the saved ARRANGEMENT, because a start that fails is
-        // re-offered, and dropping the key here would send it to the back.
+        // dispatch would draw it a second time, back in the queue it just left.
         let starting = Set(startingTasks.map(\.id))
         queuedTasks = ordered.compactMap { id in
             starting.contains(id) ? nil : staged.first { $0.id == id }
         }
         let waiting = Set(staged.map(\.job.label))
         forgetJobRefusals { waiting.contains($0) }
+    }
+
+    /// `keys` in the operator's saved order, with the work starting kept in its place: a
+    /// start that fails is re-offered, and dropping its key would send it to the back.
+    private func arrangement(_ keys: [String]) -> [String] {
+        AgentTaskQueue.order(offered: keys + startingTasks.map(\.id), saved: queuedTaskOrder)
     }
 
     func forgetJobRefusals(keeping keep: (String) -> Bool) {
@@ -4349,12 +4353,12 @@ final class Store: ObservableObject {
     ///
     /// Without this it would appear on the next poll, up to a poll period after the
     /// press — and a press that leaves the panel exactly as it was reads as a press
-    /// that did nothing. Re-arranged through the same `AgentTaskQueue.order` the commit
-    /// uses, so the rows land in their band and in the operator's arrangement, not
-    /// merely at the end.
+    /// that did nothing. Re-arranged through the same `arrangement` the commit uses, so
+    /// the rows land in their band and in the operator's arrangement, not merely at the
+    /// end.
     private func publishRequested(_ entries: [RequestedWork]) {
         let tasks = queuedTasks + entries.compactMap(requestedTask)
-        let ordered = AgentTaskQueue.order(offered: tasks.map(\.id), saved: queuedTaskOrder)
+        let ordered = arrangement(tasks.map(\.id))
         queuedTaskOrder = ordered
         queuedTasks = ordered.compactMap { id in tasks.last { $0.id == id } }
     }
@@ -4679,7 +4683,8 @@ final class Store: ObservableObject {
     /// rebuilds the list and the restart that empties it.
     func moveQueuedTask(_ id: String, onto target: String) {
         let current = queuedTasks
-        let ordered = AgentTaskQueue.reorder(current.map(\.id), moving: id, onto: target)
+        let ordered = AgentTaskQueue.reorder(arrangement(current.map(\.id)),
+                                             moving: id, onto: target)
         queuedTaskOrder = ordered
         queuedTasks = ordered.compactMap { key in current.first { $0.id == key } }
     }
