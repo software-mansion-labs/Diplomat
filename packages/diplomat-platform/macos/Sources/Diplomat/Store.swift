@@ -4580,8 +4580,17 @@ final class Store: ObservableObject {
         startingTasks.removeAll { $0.id == id }
     }
 
+    /// Take `job`'s row, and this cycle's offer of it, off the queue as it starts: either
+    /// would start it again once it ends, past its retry backoff.
+    private func dropStarted(_ job: AgentJob) {
+        guard let item = job.item else { return }
+        let id = AgentTaskQueue.key(auditAction: job.auditAction, item: item)
+        stagedQueue.removeAll { $0.id == id }
+        dropQueuedTask(id)
+    }
+
     /// Take one task off the queue without starting it — the work it stands for is
-    /// already done.
+    /// already done or running.
     ///
     /// Its place in the saved arrangement is left alone: that list drops keys nothing
     /// offers on the next commit (`AgentTaskQueue.order`), and a task that turns out
@@ -5014,11 +5023,14 @@ final class Store: ObservableObject {
                                                requested: job.requested)
         if let rating = job.rating {
             startPipelineRate(rating, label: rowLabel)
+            dropStarted(job)
             return .spawned(terminal: "")
         }
         if network {
-            return await offerToNetwork(job, source: source, attemptNumber: attemptNumber,
-                                        forced: forced, rowLabel: rowLabel)
+            let outcome = await offerToNetwork(job, source: source, attemptNumber: attemptNumber,
+                                               forced: forced, rowLabel: rowLabel)
+            if outcome.didSpawn { dropStarted(job) }
+            return outcome
         }
         do {
             let opened = try await spawnTracked(
@@ -5027,6 +5039,7 @@ final class Store: ObservableObject {
                 ledgerKey: source == .auto ? job.ledgerKey : "", pipeline: job.counter == .pipeline,
                 directory: job.directory, terminal: terminal,
                 restoreFocusTo: AgentDispatchGate.stealsFocus(source) ? nil : frontmostAppBundleID)
+            dropStarted(job)
             bumpAutoCounter(job, source: source, attemptNumber: attemptNumber)
             recordTelemetryStart(job, source: source, attemptNumber: attemptNumber)
             await settleAgents()
