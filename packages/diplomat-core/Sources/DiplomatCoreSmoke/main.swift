@@ -4176,7 +4176,8 @@ do {
 
 // ---- API: the panel's open PRs are read a page at a time (mirrors test_open_prs.py) ----
 // The stub answers the page `<owner>-<after>.json` names (`-.json` for the first) and
-// logs each call's cursor; a page it has no file for fails the call.
+// logs each call's cursor, and a `pr-threads` call's PR; a page it has no file for fails
+// the call.
 do {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-prs-\(getpid())")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -4184,9 +4185,10 @@ do {
     let gh = dir.appendingPathComponent("gh"), log = dir.appendingPathComponent("log")
     try """
     #!/bin/sh
-    owner=; after=
-    for a in "$@"; do case "$a" in owner=*) owner="${a#owner=}";; after=*) after="${a#after=}";; esac; done
-    echo "$owner-$after" >> '\(log.path)'
+    owner=; after=; number=
+    for a in "$@"; do case "$a" in owner=*) owner="${a#owner=}";; after=*) after="${a#after=}";;
+      number=*) number=" #${a#number=}";; esac; done
+    echo "$owner-$after$number" >> '\(log.path)'
     exec cat "\(dir.path)/$owner-$after.json"
     """.write(to: gh, atomically: true, encoding: .utf8)
     chmod(gh.path, 0o755)
@@ -4217,7 +4219,59 @@ do {
     let twoCalls = calls()
     check(two == [1, 2] && twoCalls == ["two-", "two-c1"],
           "the last page ends the reading, got: \(two) after \(twoCalls)")
+
+    func thread(_ by: String) -> String {
+        #"{"isResolved":false,"viewerCanResolve":true,"comments":{"totalCount":1,"nodes":[{"author":{"login":"\#(by)"},"body":"b"}]}}"#
+    }
+    func threads(_ by: [String], next: String?) -> String {
+        let info = next.map { #"{"hasNextPage":true,"endCursor":"\#($0)"}"# } ?? #"{"hasNextPage":false,"endCursor":"end"}"#
+        return #"{"pageInfo":\#(info),"nodes":[\#(by.map(thread).joined(separator: ","))]}"#
+    }
+    func pr(_ number: Int, _ threads: String) -> String {
+        #"{"number":\#(number),"title":"t","url":"u","isDraft":false,"createdAt":"2026-01-01T00:00:00Z","#
+            + #""reviewDecision":"APPROVED","mergeable":"MERGEABLE","author":{"login":"me"},"files":{"nodes":[]},"#
+            + #""timelineItems":{"nodes":[]},"reviewThreads":\#(threads)}"#
+    }
+    func threadsAnswer(_ threads: String) -> String {
+        #"{"data":{"repository":{"pullRequest":{"reviewThreads":\#(threads)}}}}"#
+    }
+    let firstPage = #"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":"e"},"nodes":["#
+        + pr(7, threads(["me"], next: "t1")) + "," + pr(8, threads(["rev"], next: nil)) + "]}}}}"
+    try firstPage.write(to: dir.appendingPathComponent("threads-.json"), atomically: true, encoding: .utf8)
+    try threadsAnswer(threads(["rev"], next: "t2"))
+        .write(to: dir.appendingPathComponent("threads-t1.json"), atomically: true, encoding: .utf8)
+    try threadsAnswer(threads(["rev2"], next: nil))
+        .write(to: dir.appendingPathComponent("threads-t2.json"), atomically: true, encoding: .utf8)
+    let paged = try await API.fetchOpenPRs(PRRef.LocalRepo(owner: "threads", repo: "r", path: ""))
+    let pagedCalls = calls()
+    let authors = paged.map { $0.reviewThreads.map { $0.lastCommentAuthor ?? "-" } }
+    check(authors == [["me", "rev", "rev2"], ["rev"]],
+          "a PR's threads past its first page are read on to the last, in order, got: \(authors)")
+    check(pagedCalls == ["threads-", "threads-t1 #7", "threads-t2 #7"],
+          "…asking pr-threads after each page's cursor, and only for the PR with more, got: \(pagedCalls)")
+    check(paged.first?.unaddressedThreads(me: "me").count == 2,
+          "…so the threads owed a reply past the first page are counted")
     print("open PRs paged ok")
+}
+
+// ---- ReviewThreadPages: a read with no PR past its first page is handed back untouched ----
+do {
+    // Spaced as no re-encoding would be.
+    let search = #"{ "data": { "search": { "nodes": [ {}, { "number": 3, "reviewThreads": { "pageInfo": { "hasNextPage": false, "endCursor": "x" }, "nodes": [] } } ] } } }"#
+    let data = Data(search.utf8)
+    var asked = 0
+    let same = try await ReviewThreadPages.complete(data, path: ["data", "search", "nodes"],
+                                                    page: { _, _ in asked += 1; return Data() })
+    check(same == data && asked == 0, "no PR with more threads: the read is returned byte for byte, nothing asked")
+    let more = Data(#"{"data":{"search":{"nodes":[{},{"number":3,"reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"x"},"nodes":[]}}]}}}"#.utf8)
+    var threw: Error?
+    do {
+        _ = try await ReviewThreadPages.complete(more, path: ["data", "search", "nodes"],
+                                                 page: { _, _ in Data(#"{"data":{"repository":{"pullRequest":null}}}"#.utf8) })
+    } catch { threw = error }
+    check(threw?.localizedDescription == "pr-threads answered no threads for #3",
+          "an answer with no threads fails the read, got: \(String(describing: threw))")
+    print("review thread pages ok")
 }
 
 // ---- GH: the login shell's answer is read without waiting on what it left behind ----
