@@ -562,6 +562,15 @@ jobs:
         env:
           DIPLOMAT_FULL_VOLUME_REQUIRED: '1'
         run: npm test
+      # NixOS has only /usr/bin/env and /bin/sh (one stub here: /bin links to /usr/bin).
+      # The real /usr/bin stays under /usr so its ../lib symlinks resolve. As root: sudo's
+      # secure_path would search the stub for full-volume.sh's commands.
+      - name: The same tests on a NixOS-shaped host
+        run: |
+          stub=$(mktemp -d)
+          cp /usr/bin/env "$stub"; cp "$(readlink -f /bin/sh)" "$stub/sh"
+          sudo unshare -m sh -c 'mkdir -p /usr/nixos-sw && mount --bind /usr/bin /usr/nixos-sw && mount --bind "$0" /usr/bin && exec "$@"' \
+            "$stub" /usr/nixos-sw/env PATH="/usr/nixos-sw:$(dirname "$(command -v node)")" DIPLOMAT_FULL_VOLUME_REQUIRED=1 npm test
       # The example provider, loaded by this daemon against a fake farm, so it keeps to
       # the contract it demonstrates.
       - name: Example provider (docs/examples/agfleet)
