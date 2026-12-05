@@ -244,7 +244,8 @@ def test_without_tmux_the_agent_runs_under_the_bare_interactive_shell(
     monkeypatch.setenv("DIPLOMAT_SHELL", "/usr/bin/zsh")
 
     assert review.agent_argv("/tmp/p.txt") == [
-        "env", "SHELL=/usr/bin/zsh", "/usr/bin/zsh", "-i", "-c", review.shell_command("/tmp/p.txt")
+        "env", "SHELL=/usr/bin/zsh", "/usr/bin/zsh", "-i", "-c",
+        review.shell_command("/tmp/p.txt")
     ]
 
 
