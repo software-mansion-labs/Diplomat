@@ -198,7 +198,7 @@ class DiplomatApp:
         act_open = QAction("Open", menu)
         act_open.triggered.connect(self.show_window)
         act_refresh = QAction("Refresh", menu)
-        act_refresh.triggered.connect(self.trigger_refresh)
+        act_refresh.triggered.connect(self.panel.refresh_by_hand)
         act_quit = QAction("Quit", menu)
         act_quit.triggered.connect(self.confirm_quit)
         menu.addAction(act_open)
