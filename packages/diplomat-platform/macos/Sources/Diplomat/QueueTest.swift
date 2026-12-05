@@ -1580,6 +1580,14 @@ enum QueueTest {
               else echo '{"data":{"repository":{"ref":null}}}'; fi
               exit 0 ;;
             esac
+            case "$*" in *"reviewThreads(first: 100, after:"*)
+              name=$(echo "$*" | grep -o ' name=[A-Za-z]*' | sed 's/^ name=//')
+              after=$(echo "$*" | grep -o ' after=[^ ]*' | sed 's/^ after=//')
+              echo "threads-$name $(echo "$*" | grep -o 'owner=[^ ]*') $(echo "$*" | grep -o 'number=[0-9]*') after=$after" >> '\(heldLog.path)'
+              if [ -f '\(heldDir.path)'/fail-threads-$name ]; then echo 'HTTP 502: Bad Gateway' >&2; exit 1; fi
+              cat '\(heldDir.path)'/threads-$name-$after.json
+              exit 0 ;;
+            esac
             for slug in o1/alpha o2/beta O2/Beta software-mansion/argent; do
               for what in author review-requested; do
                 case "$*" in *"q=repo:$slug $what:"*)
@@ -2278,6 +2286,32 @@ enum QueueTest {
         emptyBook()
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
         store.pinRoots([argent])
+
+        // 36. A PR of mine with more review threads than monitor-prs reads on its first
+        //     page has the rest read, so a thread owed past that page is owed.
+        func threadNode(_ by: String) -> String {
+            #"{"isResolved":false,"viewerCanResolve":true,"comments":{"totalCount":1,"nodes":[{"author":{"login":"\#(by)"},"body":"b"}]}}"#
+        }
+        setenv("DIPLOMAT_GH", heldStub.path, 1)
+        try? FileManager.default.removeItem(at: heldLog)
+        heldAnswer("author", "argent", search([
+            #"{"number":95021,"title":"t","url":"\#(argentPR(95021))","isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"APPROVED","headRefOid":"m1","reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"t1"},"nodes":[\#(threadNode("alice"))]}}"#,
+        ]))
+        heldAnswer("threads", "argent-t1", #"{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":"t2"},"nodes":[\#(threadNode("rev"))]}}}}}"#)
+        let paged = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice"))?.first
+        let threadCalls = ((try? String(contentsOf: heldLog, encoding: .utf8)) ?? "").split(separator: "\n")
+            .map(String.init).filter { $0.hasPrefix("threads-") }
+        check("a read of my PRs reads a PR's threads past the first page, so the one owed there is owed: "
+              + "\(paged.map { "unresolved=\($0.threadsUnresolved) iOwe=\($0.threadsIOwe)" } ?? "none") \(threadCalls)",
+              paged?.threadsUnresolved == 2 && paged?.threadsIOwe == 1
+                  && threadCalls == ["threads-argent owner=software-mansion number=95021 after=t1"])
+        heldFail("threads", "argent", true)
+        let threadsReadFailed = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) == nil
+        check("…while a read of those threads that fails fails the read of the root's PRs", threadsReadFailed)
+        heldFail("threads", "argent", false)
+        heldAnswer("author", "argent", nil)
+        heldAnswer("threads", "argent-t1", nil)
+        if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
 
         // 13. The redirect above is the only thing between a run of this test and the
         //    operator's real activity log, so prove it caught the writes.
