@@ -2,11 +2,10 @@ import Foundation
 import DiplomatCore
 
 /// Headless self-test of prompts whose asset does not load, against a copy of the assets
-/// with `conflicts.json` and `review.json` broken and `issues.json` whole: nothing starts
-/// on such a prompt, a sweep of them queues nothing, and the drain goes past one to the
-/// task behind it. Feed, book, ban list and config are scratch, and the process table
-/// pinned, as in `QueueTest`; a dispatch that gets past all that meets
-/// `AgentSpawner.refuseHeadless`.
+/// with `conflicts.json`, `review.json` and `issues.json` broken: nothing starts on such
+/// a prompt, a sweep of them queues nothing, and the drain goes past one, though not past
+/// any other spawn failure. Feed, book, ban list and config are scratch, and the process
+/// table pinned; a dispatch that gets past all that meets `AgentSpawner.refuseHeadless`.
 ///
 ///   DIPLOMAT_CORE=<those assets> DIPLOMAT_LOST_ASSET_TEST=1 swift run Diplomat
 enum LostAssetTest {
@@ -18,9 +17,9 @@ enum LostAssetTest {
             if !ok { pass = false }
         }
         guard (try? CoreAssets.conflicts()) == nil, (try? CoreAssets.review()) == nil,
-              (try? CoreAssets.issues()) != nil, let dir = try? CoreAssets.assetsDir() else {
-            print("LOST ASSET TEST FAILED — DIPLOMAT_CORE must name assets whose conflicts.json "
-                + "and review.json do not load and whose issues.json does")
+              (try? CoreAssets.issues()) == nil, let dir = try? CoreAssets.assetsDir() else {
+            print("LOST ASSET TEST FAILED — DIPLOMAT_CORE must name assets whose conflicts.json, "
+                + "review.json and issues.json do not load")
             return false
         }
         func lost(_ asset: String) -> String {
@@ -90,7 +89,7 @@ enum LostAssetTest {
               held == .atCapacity && spawnFailures().count == 1, "\(held)")
         store.reviewRequestsEnabled = true
 
-        // 3. A Review-PRs sweep.
+        // 3. The sweeps.
         store.prs = [31, 32].map {
             OpenPR(number: $0, title: "PR \($0)", url: url($0), isDraft: true, author: "qt",
                    createdAt: Date(), readyForReviewAt: nil, files: [], reviewDecision: nil,
@@ -102,23 +101,35 @@ enum LostAssetTest {
               swept.queued == 0 && swept.already == 0
                   && swept.lost?.hasPrefix(lost("review.json")) == true
                   && store.requestedWork.isEmpty && store.queuedTasks.isEmpty, "\(swept)")
+        store.issues = [51, 52].map {
+            OpenIssue(number: $0, title: "issue \($0)",
+                      url: "https://github.com/software-mansion/argent/issues/\($0)",
+                      author: "qt", authorAssociation: "MEMBER", createdAt: Date(),
+                      updatedAt: Date(), commentCount: 0, assignees: [], labels: [],
+                      memberResponded: false)
+        }
+        let fixes = store.requestIssueSweep(IssueConfig(depth: "deep", me: "qt"))
+        check("…and so does one whose prompts lost issues.json",
+              fixes.queued == 0 && fixes.already == 0
+                  && fixes.lost?.hasPrefix(lost("issues.json")) == true
+                  && store.requestedWork.isEmpty && store.queuedTasks.isEmpty, "\(fixes)")
 
-        // 4. The drain.
-        var fix = IssueConfig(target: .all, me: "qt").forIssue(421)
-        fix.home = argent
-        let issueKey = AgentTaskQueue.key(auditAction: "issues", item: "software-mansion/argent#421")
+        // 4. The drain. The fixes' prompts read no asset.
+        func fix(_ n: Int) -> Store.QueuedAgentTask {
+            Store.QueuedAgentTask(
+                id: AgentTaskQueue.key(auditAction: "issues", item: "software-mansion/argent#\(n)"),
+                job: Store.AgentJob(kind: "issues", auditAction: "issues", label: "Fix · #\(n)",
+                                    prompt: "Fix issue #\(n).",
+                                    prURL: "https://github.com/software-mansion/argent/issues/\(n)"),
+                attemptNumber: 1)
+        }
         store.queuedTasks = [
             Store.QueuedAgentTask(
                 id: AgentTaskQueue.key(auditAction: "review", item: "software-mansion/argent#31"),
                 job: Store.AgentJob(kind: "review", auditAction: "review", label: "Review · #31",
                                     prompt: review(31), prURL: url(31), prNumber: 31),
                 attemptNumber: 1),
-            Store.QueuedAgentTask(
-                id: issueKey,
-                job: Store.AgentJob(kind: "issues", auditAction: "issues", label: "Fix · #421",
-                                    prompt: fix.buildPrompt(),
-                                    prURL: "https://github.com/software-mansion/argent/issues/421"),
-                attemptNumber: 1),
+            fix(421), fix(422),
         ]
         let drainTerminals = AgentSpawner.refusedTerminals
         await store.drainQueuedTasks(snaps: [], closed: [])
@@ -130,6 +141,8 @@ enum LostAssetTest {
                   && drained.last == "Fix · #421 failed to spawn: "
                       + AgentSpawner.SpawnError.headless.localizedDescription
                   && AgentSpawner.refusedTerminals == drainTerminals + 1, "\(drained)")
+        check("…and stops at that one's spawn failure",
+              store.queuedTasks.map(\.id) == [fix(422).id], "\(store.queuedTasks.map(\.id))")
 
         print(pass ? "\nLOST ASSET TEST OK" : "\nLOST ASSET TEST FAILED")
         return pass

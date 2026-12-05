@@ -310,7 +310,7 @@ jobs:
           DIPLOMAT_SPAWN_SCRIPT_TEST=1 swift run Diplomat
           DIPLOMAT_FULL_VOLUME_REQUIRED=1 DIPLOMAT_LOWDISK_TEST=1 swift run Diplomat
           cp -R ../../diplomat-core/assets "$RUNNER_TEMP/lost-assets"
-          perl -0777 -pi -e 's/\{/{,/' "$RUNNER_TEMP/lost-assets/conflicts.json" "$RUNNER_TEMP/lost-assets/review.json"
+          perl -0777 -pi -e 's/\{/{,/' "$RUNNER_TEMP/lost-assets/"{conflicts,review,issues}.json
           DIPLOMAT_CORE="$RUNNER_TEMP/lost-assets" DIPLOMAT_LOST_ASSET_TEST=1 swift run Diplomat
           # Twice, for the two arms of the terminal ladder. The first takes whichever
           # one the runner's own tmux decides; the second forces the machine without

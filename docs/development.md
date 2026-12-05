@@ -212,8 +212,9 @@ DIPLOMAT_LOWDISK_TEST=1 swift run Diplomat    # self-test: the free-disk floor a
                                                      #   unless DIPLOMAT_FULL_VOLUME_REQUIRED=1.
 DIPLOMAT_LOST_ASSET_TEST=1 swift run Diplomat # self-test: spawn, sweep and drain on prompts whose
                                                      #   asset does not load, with DIPLOMAT_CORE naming a
-                                                     #   copy of the assets whose conflicts.json and
-                                                     #   review.json do not decode. Spawns nothing.
+                                                     #   copy of the assets whose conflicts.json,
+                                                     #   review.json and issues.json do not decode.
+                                                     #   Spawns nothing.
 DIPLOMAT_RENDER=panel    ./Diplomat.app/Contents/MacOS/Diplomat  # snapshot a screen to PNG (out
                                                      #   path: DIPLOMAT_RENDER_OUT). States: panel|panel-procs
                                                      #   natural|settings[-explain]|settings-live|approved
