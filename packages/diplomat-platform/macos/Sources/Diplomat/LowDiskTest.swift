@@ -164,8 +164,12 @@ enum LowDiskTest {
         check("the drain meets the full volume with a bay free",
               drainHeld && AgentRegistry.load().isEmpty)
         if drainHeld { await store.drainQueuedTasks(snaps: [], closed: []) }
-        check("the drain stops at the first task the disk holds, leaving the rest unasked",
-              store.queuedTasks.map(\.id) == [4, 5].map { QueueTest.key("review-req", $0) },
+        check("the drain stops at the first task the disk holds, which waits in its place",
+              store.queuedTasks.map(\.id) == [3, 4, 5].map { QueueTest.key("review-req", $0) },
+              "\(store.queuedTasks.map(\.id))")
+        store.commitQueue()
+        check("…the only one it asked, so the only one its refusal staged",
+              store.queuedTasks.map(\.id) == [QueueTest.key("review-req", 3)],
               "\(store.queuedTasks.map(\.id))")
 
         check("drain: full-volume.sh frees the volume", volume("drain") == 0)

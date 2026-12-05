@@ -694,6 +694,26 @@ enum NetworkTest {
         check("…and automatic work asks a daemon not asked yet",
               unasked == .networkDown("The Diplomacy Network daemon is stopping.")
                 && requests(NetworkRoute.offer).count == offersBefore + 3)
+        let clicked = Store.QueuedAgentTask(
+            id: AgentTaskQueue.key(auditAction: "review-req", item: "o/r#90219"),
+            job: job(90219), attemptNumber: 1)
+        script.refuse(NetworkRoute.offer, (503, "The Diplomacy Network daemon is stopping."))
+        store.queuedTasks = [clicked]
+        let click = Task { await store.executeQueuedTask(clicked.id) }
+        for _ in 0..<1000 where !store.startingTasks.contains(where: { $0.id == clicked.id }) {
+            await Task.yield()
+        }
+        let pollMidClick = store.startingTasks.contains { $0.id == clicked.id }
+        store.commitQueue()  // a poll that no longer offers it
+        await click.value
+        let leftOff = !store.queuedTasks.contains { $0.id == clicked.id }
+        store.queuedTasks = [clicked]
+        await store.executeQueuedTask(clicked.id)
+        script.refuse(NetworkRoute.offer, nil)
+        check("an execute now refused under a poll that stopped offering it leaves it off the list",
+              pollMidClick && leftOff)
+        check("…and one refused with no poll between waits in its place",
+              store.queuedTasks.map(\.id) == [clicked.id])
         stopDaemon()
         store.queuedTasks = []
 

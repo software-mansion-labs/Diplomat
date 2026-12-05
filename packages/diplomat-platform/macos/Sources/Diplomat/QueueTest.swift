@@ -1516,6 +1516,15 @@ enum QueueTest {
                 return (action, detail)
             }
         }
+        func feedDetails(_ action: String) -> [String] {
+            let text = (try? String(contentsOf: feed.appendingPathComponent("audit.jsonl"),
+                                    encoding: .utf8)) ?? ""
+            return text.split(separator: "\n").compactMap { line in
+                guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                      obj["action"] as? String == action else { return nil }
+                return obj["detail"] as? String
+            }
+        }
         store.pinRoots([rootA, rootB])
         store.communityIssuesEnabled = true
         store.autofixPollError = nil
@@ -1677,16 +1686,17 @@ enum QueueTest {
               heldFailed.map(\.action) == ["root-read-failed"]
                   && heldFailed.first?.detail.hasPrefix("PRs of o2/beta unreadable, its work waits: ") == true
                   && heldFailed.first?.detail.contains("cannot be searched") == true)
-        // A free bay and a disk below its floor: the drain would take a row it tried
-        // off the queue and re-stage it into a cycle that does not offer it, so a row
-        // that stands was never tried. Nothing spawns past the disk floor.
+        // A free bay and a disk below its floor, the first low-disk spell: a row the
+        // drain tried would log it. Nothing spawns past the disk floor.
         heldAnswer("author", "alpha", nil)
         setenv(DiskFloor.envOverride, "99999999999999999999", 1)
         if Store.agentDisk()?.low == true {
+            let lowDiskBefore = feedDetails("low-disk").count
             store.autoTaskLimit = 2
             await store.runAutofixPollOnce()
             check("…and the drain does not start it while a bay is free",
-                  store.queuedTasks.map(\.id).contains(heldRow))
+                  store.queuedTasks.map(\.id).contains(heldRow)
+                      && feedDetails("low-disk").count == lowDiskBefore)
             store.autoTaskLimit = 1
         } else {
             check("the disk floor holds every dispatch for the drain check", false)
@@ -1801,15 +1811,6 @@ enum QueueTest {
         //     the top of the poll, before the offer and the commit drop its rows. A free
         //     bay and a disk below its floor, so a task the drain tried would write a
         //     low-disk line instead of spawning.
-        func feedDetails(_ action: String) -> [String] {
-            let text = (try? String(contentsOf: feed.appendingPathComponent("audit.jsonl"),
-                                    encoding: .utf8)) ?? ""
-            return text.split(separator: "\n").compactMap { line in
-                guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                      obj["action"] as? String == action else { return nil }
-                return obj["detail"] as? String
-            }
-        }
         store.pinRoots([rootA, rootB])
         store.requestedWork = []
         store.queuedTasks = []
@@ -1879,6 +1880,16 @@ enum QueueTest {
             check("…until the read succeeds again, when it is dispatched",
                   feedDetails("low-disk").count == lowDiskBefore + 1
                       && store.queuedTasks.map(\.id).contains(waitingReq))
+            heldFail("review-requested", "Beta", true)
+            await store.runAutofixPollOnce()
+            check("…and stands when the drain is refused it and the read fails again after",
+                  store.queuedTasks.map(\.id).contains(waitingReq))
+            heldFail("review-requested", "Beta", false)
+            await store.runAutofixPollOnce()
+            heldAnswer("review-requested", "Beta", nil)
+            await store.runAutofixPollOnce()
+            check("…and its refusal keeps no row its monitor stopped offering",
+                  !store.queuedTasks.map(\.id).contains(waitingReq))
             store.autoTaskLimit = 1
         } else {
             check("the disk floor holds every dispatch for the waiting-request check", false)
@@ -1924,17 +1935,13 @@ enum QueueTest {
         let invKey = AgentTaskQueue.key(auditAction: InvestigateConfig.kind, item: String(invNumber))
         let invQueued = store.queuedTasks.map(\.id) == [invKey]
         store.queueAutoRun = true
-        setenv(DiskFloor.envOverride, "99999999999999999999", 1)
-        if Store.agentDisk()?.low == true {
-            store.autoTaskLimit = 2
-            await store.drainQueuedTasks(snaps: [], closed: [], read: [rootA, mixed])
-            store.autoTaskLimit = 1
-            check("the drain tries an investigation whatever roots it read",
-                  invQueued && store.queuedTasks.isEmpty)
-        } else {
-            check("the disk floor holds every dispatch for the investigation check", false)
-        }
-        setenv(DiskFloor.envOverride, "0", 1)
+        // Tried past a free bay, it fails at the terminal no self-test may open
+        // (`AgentSpawner.refuseHeadless`), which takes it off the list.
+        store.autoTaskLimit = 2
+        await store.drainQueuedTasks(snaps: [], closed: [], read: [rootA, mixed])
+        store.autoTaskLimit = 1
+        check("the drain tries an investigation whatever roots it read",
+              invQueued && store.queuedTasks.isEmpty)
 
         // 33. An investigation, or an ask stored without its home, would still run in the
         //     primary root: one whose repo left the roots is neither started nor kept, and
@@ -1951,17 +1958,11 @@ enum QueueTest {
                                              config: .investigate(goneInvestigation), repo: "o2/beta"))
         let goneInvKey = AgentTaskQueue.key(auditAction: InvestigateConfig.kind, item: String(goneNumber))
         store.pinRoots([rootA])
-        setenv(DiskFloor.envOverride, "99999999999999999999", 1)
-        if Store.agentDisk()?.low == true {
-            store.autoTaskLimit = 2
-            await store.drainQueuedTasks(snaps: [], closed: [], read: [rootA])
-            store.autoTaskLimit = 1
-            check("the drain starts no investigation asked in a root just taken out",
-                  store.queuedTasks.map(\.id) == [goneInvKey])
-        } else {
-            check("the disk floor holds every dispatch for the gone-investigation check", false)
-        }
-        setenv(DiskFloor.envOverride, "0", 1)
+        store.autoTaskLimit = 2
+        await store.drainQueuedTasks(snaps: [], closed: [], read: [rootA])
+        store.autoTaskLimit = 1
+        check("the drain starts no investigation asked in a root just taken out",
+              store.queuedTasks.map(\.id) == [goneInvKey])
         let homeless = ReviewConfig(depth: "deep", target: .mine, me: "alice",
                                     includeDrafts: true, includeReady: false)
         store.requestedWork.append(Store.RequestedWork(
