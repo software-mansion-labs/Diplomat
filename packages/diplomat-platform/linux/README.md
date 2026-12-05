@@ -37,7 +37,7 @@ a cap of two reads `0`, `2 free`, over two empty bays; a saturated one with thre
 more owed reads `5`, `3 queued`, over two running agents and the queue behind them.
 
 Rows read in the order of the bay's own filling: **running**, **starting**, **free
-slot**, then the **queue** that has no bay yet.
+slots**, then the **queue** that has no bay yet.
 
 - **Running** is an automatic agent up on this machine, drawn in the bay it took,
   with the label its dispatch logged and how long it has been going. A spawn here is
@@ -55,20 +55,21 @@ slot**, then the **queue** that has no bay yet.
   has taken it, and the spawn has not answered yet. Seconds, and a row for all of
   them, so *execute now* never reads as the click deleting the task. It holds a bay
   from the moment it starts, and the running row it becomes takes its place.
-- **Free slots** are the rest of the cap. Each running automatic agent takes one -
-  including a task from a sweep, which the queue merely picked the moment for - and so
-  does a Pipeline rating while it runs; an agent a wizard press opened on the spot takes
-  none. Queued work starts here on the next poll.
-- **Auto-execute queue** is the switch at the top of the queue (default **on**): off,
+- **Free slots** are the rest of the cap, an empty bay each on one row. Each running
+  automatic agent takes one - including a task from a sweep, which the queue merely
+  picked the moment for - and so does a Pipeline rating while it runs; an agent a wizard
+  press opened on the spot takes none. Queued work starts here on the next poll.
+- **Auto-execute queue** is the *auto-execute* switch in the queue's header (default
+  **on**): off,
   nothing starts by itself and every row waits for *execute now*. The monitors keep
   finding work and queueing it either way. It stays on screen while it is off even
   with the list empty — otherwise the state that empties the list would be the one you
   cannot leave.
 - **Queued** rows are auto-fixes, auto-reviews and the reviews and issue fixes you
   asked for that nothing
-  has started yet. Each
-  carries **execute now** — start it immediately, past whatever is holding it but an
-  unreadable ban list, on a row naming an author — and a
+  has started yet, one line each in one card. Each
+  carries **execute now**, its ▶ — start it immediately,
+  past whatever is holding it but an unreadable ban list, on a row naming an author — and a
   drag grip: drop a row on another to set the order the queue runs in. That order is
   honoured at the top of the next poll, *before* the monitors go looking for more
   work, so a slot that just freed goes to whatever you put first rather than to
@@ -77,8 +78,8 @@ slot**, then the **queue** that has no bay yet.
   Fix-issues sweep - runs after every auto-fix and auto-review, swept reviews ahead
   of the conflict and CI fixes and swept issue fixes after them, because what the monitors
   find is a debt other people can see and a sweep is work you started when you had
-  the time for it. Each also carries **cancel**: you asked for it, so nothing else
-  will ever take it off the list.
+  the time for it. Each also carries **cancel**, the ✕ beside ▶: you asked for it, so
+  nothing else will ever take it off the list.
 - **Resolve-conflicts** and **Fix CI** rows share a band after the swept reviews and
   ahead of the swept issue fixes, whatever order the monitors found them in, and no drag
   lifts one out of its band (that drag is refused rather than sprung back on the next
@@ -92,14 +93,14 @@ holds everything while the disk agents write to is nearly full. The [spending bu
 everything priced in an account too low to afford another agent, and releases it when a
 window refills or the balance is topped up. A **monitor you switched off** holds its
 own work indefinitely: it
-keeps polling and keeps listing what it finds (reading *queued · monitor off*), but
+keeps polling and keeps listing what it finds (reading *❚❚ monitor off*), but
 nothing starts by itself — only *execute now* does, or a [Comms](../../../docs/comms.md)
 ping that asked for that work. So the toggles decide who starts
 the work, not whether you get to see it, and turning both off does not stop the
 3-minute GitHub poll. **Auto-execute queue** holds every kind at once, the reviews you
 asked for included — which is the one thing no monitor toggle speaks for. While the
 **ban list** cannot be read, every task naming an author is held, whoever asked for it
-(reading *queued · ban list unreadable*). The
+(reading *❚❚ ban list unreadable*). The
 **author allowlist** holds every review request from outside it, whoever asks and
 whatever else is free; it is the only one of the seven that drops the work rather than
 listing it, because nothing about it changes on the next poll.
