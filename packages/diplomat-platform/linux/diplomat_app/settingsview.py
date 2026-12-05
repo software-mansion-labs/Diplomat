@@ -664,7 +664,7 @@ class SettingsView(QWidget):
                    "Re-reviews check new commits and open findings. "
                    "A review that never lands (agent died, window closed) is retried. "
                    "Off, the requests still list under Agent tasks, queued for "
-                   "“execute now” only.",
+                   "“execute now” or a Comms ping.",
         )))
 
         # Who an auto-review may run for, how deep it goes, and what it may submit.
