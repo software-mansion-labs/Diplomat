@@ -96,7 +96,7 @@ public enum GH {
     /// end would wait for that job. The wait is on the deadline rather than
     /// `waitUntilExit`: corelibs sees a process exit only once every descendant
     /// holding its end of the launch socketpair has, so that job would hold the
-    /// wait past the kill.
+    /// wait.
     public static func loginShellWhichGH() throws -> String? {
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/sh"
         let outURL = FileManager.default.temporaryDirectory
@@ -116,7 +116,9 @@ public enum GH {
         proc.terminationHandler = { _ in exited.signal() }
         do { try proc.run() } catch { proc.terminationHandler = nil; return nil }
         if exited.wait(timeout: .now() + lookupTimeout) == .timedOut {
-            stop(proc)
+            // The whole group, as `OpenCodeCLI.run` kills it: what a hung profile
+            // started outlives the shell.
+            kill(-proc.processIdentifier, SIGKILL)
             throw GHError.loginShellStalled(shell: shell, seconds: lookupTimeout)
         }
         let path = (try? Data(contentsOf: outURL))

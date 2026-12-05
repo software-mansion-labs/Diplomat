@@ -222,7 +222,8 @@ public enum OpenCodeCLI {
     }
 
     /// Run a command and return its stdout — nil if it could not be started, overran
-    /// `timeout`, or exited non-zero without `anyStatus`.
+    /// `timeout` (its whole process group is then killed), or exited non-zero without
+    /// `anyStatus`.
     ///
     /// stdout goes to a temp file, as in `GH.run`: a full 64K pipe blocks the child, and
     /// draining it is an unbounded read the deadline could not interrupt.
@@ -250,7 +251,9 @@ public enum OpenCodeCLI {
         let deadline = Date().addingTimeInterval(timeout)
         while proc.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
         guard !proc.isRunning else {
-            proc.terminate()
+            // `Process` makes the child its group's leader, and what a hung rc started
+            // outlives its shell.
+            kill(-proc.processIdentifier, SIGKILL)
             return nil
         }
         return anyStatus || proc.terminationStatus == 0 ? try? Data(contentsOf: url) : nil
