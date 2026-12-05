@@ -2474,6 +2474,7 @@ class Store(QObject):
                 token = bool(review.token_export())
                 activity.log(source, job.audit_action,
                              row_label + (review.TOKEN_AUDIT_NOTE if token else ""))
+            self._drop_started(job)
             # The telemetry ledger tracks the MONITORS, so only an auto dispatch is
             # recorded — a wizard click is the operator's own doing and has no queue
             # instant to be late against.
@@ -3600,12 +3601,21 @@ class Store(QObject):
                     verdict == diplomacynetwork.VERDICT_REFUSED and not verdict.own):
                 stopped.add(here)
 
+    def _drop_started(self, job: autofix.AgentJob) -> None:
+        """Take ``job``'s row, and this cycle's offer of it, off the queue as it starts:
+        either would start it again once it ends, past its retry backoff."""
+        if job.item is None:
+            return
+        key = autofix.queue_key(job.audit_action, job.item)
+        self._staged_queue = [e for e in self._staged_queue if e.id != key]
+        self._drop_queued_task(key)
+
     def _drop_queued_task(self, task_id: str) -> None:
         """Take one task off the queue without starting it — the work it stands for
-        is already done. Its place in the saved arrangement is left alone: that list
-        drops keys nothing offers on the next commit (:func:`autofix.queue_order`),
-        and a task that turns out to be owed after all should come back where the
-        operator put it, not at the end."""
+        is already done or running. Its place in the saved arrangement is left alone:
+        that list drops keys nothing offers on the next commit
+        (:func:`autofix.queue_order`), and a task that turns out to be owed after all
+        should come back where the operator put it, not at the end."""
         remaining = [e for e in self.queued_tasks if e.id != task_id]
         if len(remaining) != len(self.queued_tasks):
             self.queued_tasks = remaining
