@@ -478,8 +478,8 @@ class Store(QObject):
         # be a staler answer to a question already being re-asked, and would hand
         # "execute now" a prompt assembled against a PR that has since moved on. What
         # IS persisted is `queued_task_order` — the operator's arrangement — and
-        # `requested_work`, the sweeps the operator asked for, both being things a
-        # poll cannot reconstruct. Always REPLACED, never mutated in place: the poll
+        # `requested_work`, the work asked for, both being things a poll cannot
+        # reconstruct. Always REPLACED, never mutated in place: the poll
         # worker writes it while the GUI thread reads it to draw the rows.
         self.queued_tasks: list[autofix.QueuedTask] = []
         # Queued work whose dispatch is under way: it has left the queue and its spawn
@@ -1090,8 +1090,8 @@ class Store(QObject):
         """Whether a free bay starts the next queued task by itself. On by default.
 
         Off, nothing automatic starts on this machine: the monitors keep finding
-        work and every find queues, including the reviews a sweep asked for — which
-        the monitor toggles do not speak for. Rows then move on "execute now" only."""
+        work and every find queues, and so does every ask — which the monitor toggles
+        do not speak for. Rows then move on "execute now" only."""
         return self._settings.value("queueAutoRun", True, bool)
 
     @queue_auto_run.setter
@@ -1100,8 +1100,8 @@ class Store(QObject):
 
     @property
     def requested_work(self) -> list[autofix.RequestedWork]:
-        """The work the operator has asked for by sweeping a scope and nothing has
-        started yet, in the order their sweeps asked for it.
+        """The reviews, issue fixes, investigations and ratings asked for that nothing
+        has started yet, in the order they were asked for.
 
         Persisted, alone among the things the queue is built from, because it is the
         only one GitHub cannot answer for: a poll can always re-derive that a PR
@@ -1889,9 +1889,9 @@ class Store(QObject):
                 self._poll_review_requests(read, complete)
                 self._poll_community_issues(read, complete)
                 # Last, so the monitors' finds keep the places they were found in:
-                # the operator's own sweep bands behind them anyway, and a fifty-item
-                # ask offered first would otherwise decide the arrangement of a queue
-                # it is meant to wait in.
+                # asked-for work has bands of its own anyway, and a fifty-item ask
+                # offered first would otherwise decide the arrangement of a queue it is
+                # meant to wait in.
                 self._offer_requested_work()
                 # A cycle that failed part-way knows what it fetched, not what is
                 # owed — committing then would drop every task the failing half would
@@ -3115,7 +3115,7 @@ class Store(QObject):
         if self.queued_tasks != before:
             self.tasks_changed.emit()
 
-    # MARK: - the work the operator asks for
+    # MARK: - the work asked for
     #
     # A Review-PRs or Fix-issues sweep is expanded here into one queued task per PR /
     # per issue, rather than handed to a single agent as "review every draft PR of
@@ -3310,9 +3310,9 @@ class Store(QObject):
         return task
 
     def _publish_requested(self, entries: list[autofix.QueuedTask]) -> None:
-        """Put freshly asked-for reviews into the queue there and then.
+        """Put freshly asked-for work into the queue there and then.
 
-        Without this they would appear on the next poll, up to a poll period after the
+        Without this it would appear on the next poll, up to a poll period after the
         press — and a press that leaves the panel exactly as it was reads as a press
         that did nothing. Re-arranged through the same :func:`autofix.queue_order` the
         commit uses, so the rows land in their band and in the operator's arrangement,
@@ -3439,13 +3439,13 @@ class Store(QObject):
         about, without starting it.
 
         A sweep is the one thing in this list that can be asked for by the fifty, and
-        the only one GitHub does not answer for: a monitor's row leaves when the work
-        is no longer owed, while an ask on a PR that is still open stands until it
-        runs — and a fix stands whatever happens to its issue, the poll reading PRs
-        alone. Without a way back out, a mis-aimed sweep is a day of agents nobody can
-        call off. A pipeline ask's attempt record is concluded (:func:`pipeline.cancelled`),
-        or its next sync would queue it again; a rating, which keeps none, is cancelled in
-        the core instead, on a worker (:func:`pipeline.rate`)."""
+        asks are the rows GitHub does not answer for: a monitor's row leaves when the
+        work is no longer owed, while an ask on a PR that is still open stands until it
+        runs — and a fix stands whatever happens to its issue. Without a way back out, a
+        mis-aimed sweep is a day of agents nobody can call off. A pipeline ask's attempt
+        record is concluded (:func:`pipeline.cancelled`), or its next sync would queue it
+        again; a rating, which keeps none, is cancelled in the core instead, on a worker
+        (:func:`pipeline.rate`)."""
         entry = next((e for e in self.queued_tasks if e.id == task_id), None)
         if entry is None or not entry.job.requested:
             return
@@ -3539,10 +3539,10 @@ class Store(QObject):
         # from spawning. Paused work is swept too — a switched-off monitor's row is
         # still a claim about what the PR owes.
         for entry in list(self.queued_tasks):
-            # A task with no PR to ask about stands: that is a Fix-issues ask, numbered
-            # in the issue space, and pricing issue #421 against the PRs closed this
-            # cycle would retire it for something that happened to the PR of the same
-            # number.
+            # A task with no PR number stands, which is every ask but a review. A fix
+            # is numbered in the issue space, and pricing issue #421 against the PRs
+            # closed this cycle would retire it for something that happened to the PR
+            # of the same number.
             if entry.job.item is None or outside(entry):
                 continue
             if autofix.still_owed(entry.job.audit_action, entry.job.item,
@@ -3626,17 +3626,17 @@ class Store(QObject):
             return not self.pr_autofix_enabled
         if counter == PIPELINE_COUNTER:
             return not self.pipeline_enabled
-        # A review the operator asked for: no monitor owns it, so neither toggle
-        # speaks for it. Switching the monitors off says what this machine may go
-        # looking for, not that it should stop doing what it was told — for an ask,
-        # that is what :attr:`queue_auto_run` says.
+        # Any other ask, the community-issue monitor's fixes among them: no toggle speaks
+        # for it. Switching a monitor off says what this machine may go looking for, not
+        # that it should hold what it already took on — for an ask, that is what
+        # :attr:`queue_auto_run` says.
         return False
 
     @property
     def drainable_tasks(self) -> list[autofix.QueuedTask]:
         """The queued tasks the drain may start, in the operator's order — everything
-        whose monitor is still on, plus the reviews the operator asked for, which no
-        monitor speaks for either way, less what :meth:`is_held` holds.
+        whose monitor is still on, plus the asks, which no monitor speaks for either
+        way, less what :meth:`is_held` holds.
 
         Empty while :attr:`queue_auto_run` is off, including the asks: that switch is
         over the queue itself, not over what fills it."""
@@ -3759,7 +3759,7 @@ class Store(QObject):
         """The queued row's "execute now": start this task immediately, past the
         holds that are the machine's own judgement.
 
-        It stays AUTO work - same ``Auto · `` label, same auto-handled counter, and once
+        It stays AUTO work - the label and counter the queue would have given it, and once
         running it occupies a slot like any other automatic agent, so the rest of the
         queue waits behind it. Of the five asymmetries the gate draws between a click
         and a monitor tick (capacity, disk, budget, counters, label) this borrows
