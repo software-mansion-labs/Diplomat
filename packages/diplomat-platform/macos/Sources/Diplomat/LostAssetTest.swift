@@ -61,7 +61,6 @@ enum LostAssetTest {
             return cfg.buildPrompt()
         }
 
-        // 1. The Resolve-conflicts SPAWN.
         var conflict = ConflictConfig(target: .specific, me: "qt", specificPR: "92")
         conflict.home = argent
         let terminals = AgentSpawner.refusedTerminals
@@ -78,7 +77,7 @@ enum LostAssetTest {
         check("…and says so in the feed",
               spawnFailures() == ["Resolve · #92 failed to spawn: \(why)"], "\(spawnFailures())")
 
-        // 2. The gates come first: a find held by a switched-off monitor is queued.
+        // The gates come first: a find held by a switched-off monitor is queued.
         store.reviewRequestsEnabled = false
         let held = await store.dispatchAgent(
             Store.AgentJob(kind: "review", auditAction: "review-req", label: "Review-req · #93",
@@ -89,7 +88,6 @@ enum LostAssetTest {
               held == .atCapacity && spawnFailures().count == 1, "\(held)")
         store.reviewRequestsEnabled = true
 
-        // 3. The sweeps.
         store.prs = [31, 32].map {
             OpenPR(number: $0, title: "PR \($0)", url: url($0), isDraft: true, author: "qt",
                    createdAt: Date(), readyForReviewAt: nil, files: [], reviewDecision: nil,
@@ -114,7 +112,7 @@ enum LostAssetTest {
                   && fixes.lost?.hasPrefix(lost("issues.json")) == true
                   && store.requestedWork.isEmpty && store.queuedTasks.isEmpty, "\(fixes)")
 
-        // 4. The drain. The fixes' prompts read no asset.
+        // The fixes' prompts read no asset.
         func fix(_ n: Int) -> Store.QueuedAgentTask {
             Store.QueuedAgentTask(
                 id: AgentTaskQueue.key(auditAction: "issues", item: "software-mansion/argent#\(n)"),

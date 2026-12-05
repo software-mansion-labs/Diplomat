@@ -157,8 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["DIPLOMAT_LOWDISK_TEST"] == "1" {
             Task { @MainActor in let ok = await LowDiskTest.run(); exit(ok ? 0 : 1) }
         }
-        // Self-test of prompts whose asset does not load: spawn, sweep and drain against
-        // a broken copy of the assets (DIPLOMAT_CORE). Spawns nothing.
+        // Self-test of prompts whose asset does not load (DIPLOMAT_CORE). Spawns nothing.
         if env["DIPLOMAT_LOST_ASSET_TEST"] == "1" {
             Task { @MainActor in let ok = await LostAssetTest.run(); exit(ok ? 0 : 1) }
         }
