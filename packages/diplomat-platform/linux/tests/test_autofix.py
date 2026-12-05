@@ -3241,6 +3241,43 @@ def test_a_task_being_started_stays_on_the_panel(store, monkeypatch):
     assert [t.id for t in store.queued_tasks] == ["review-req:o/r#3", "review-req:o/r#4"]
 
 
+def test_a_start_that_fails_comes_back_where_it_was_whatever_moved_meanwhile(
+        store, monkeypatch):
+    """A drag, an ask and a poll all rewrite the arrangement while a start is under way,
+    the poll's offer of the starting work answered in flight. Each keeps that key."""
+    store.queue_auto_run = False
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots", lambda *a, **k: [])
+    reqs = [_req(number=n, requested_at="2026-01-02") for n in (3, 4, 5, 6)]
+    monkeypatch.setattr(
+        "diplomat_app.autofixmonitor.fetch_review_requests", lambda *a, **k: reqs
+    )
+    store._autofix_poll_once()
+    first, _, fifth, sixth = store.queued_tasks
+    arrangements = []
+
+    def spawn(*_a, **_k):
+        store.move_queued_task(sixth.id, fifth.id)
+        arrangements.append(store.queued_task_order)
+        store.request_one(autofix.RequestedWork(
+            number=1, url=f"https://github.com/{SLUG}/pull/1", author="", repo=SLUG,
+            config={"kind": "review"}))
+        arrangements.append(store.queued_task_order)
+        store._autofix_poll_once()
+        arrangements.append(store.queued_task_order)
+        raise review.SpawnError("no terminal")
+
+    monkeypatch.setattr(review, "spawn", spawn)
+    store._execute_queued_task(first)
+
+    dragged = ["review-req:o/r#3", "review-req:o/r#4", "review-req:o/r#6",
+               "review-req:o/r#5"]
+    assert arrangements == [dragged, dragged + ["review:o/r#1"],
+                            dragged + ["review:o/r#1"]]
+    store._autofix_poll_once()
+    assert [t.id for t in store.queued_tasks] == dragged + ["review:o/r#1"]
+
+
 def test_the_drain_skips_a_task_the_operator_started_under_it(store, monkeypatch):
     """The drain waits on a spawn per task, so the list moves while it walks: an
     "execute now" during one of those takes that row off the queue and starts it
