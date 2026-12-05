@@ -1315,11 +1315,24 @@ def test_a_shell_with_no_state_home_means_the_default(tmp_path, monkeypatch):
 
 
 def test_an_rc_that_prints_paths_does_not_name_the_binary(tmp_path, monkeypatch):
-    """The answer is the last executable path before the marker, so a banner — even
-    one naming an executable — ahead of it is not mistaken for the CLI."""
+    """The answer is the last executable ``opencode`` path before the marker, so a
+    banner — even one naming an executable — ahead of it is not mistaken for the CLI."""
     exe = fake_opencode(tmp_path, monkeypatch, V2)
     monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(tmp_path, "echo /bin/ls\necho hi\n"))
     assert usagescan.opencode_binary() == str(exe)
+
+
+def test_an_rc_that_prints_a_path_names_no_binary_when_none_is_installed(tmp_path,
+                                                                        monkeypatch):
+    """``command -v opencode`` prints nothing then, which leaves the rc's lines."""
+    wrapper = tmp_path / "my-opencode"
+    wrapper.write_text("#!/bin/sh\n", encoding="utf-8")
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setenv("DIPLOMAT_SHELL",
+                       quiet_shell(tmp_path, f"echo {wrapper}\necho /bin/ls\n"))
+    assert usagescan._shell_probe() == (None, os.environ["XDG_STATE_HOME"])
+    assert usagescan.opencode_binary() is None
 
 
 def test_a_shell_integrations_escapes_do_not_hide_the_binary(tmp_path, monkeypatch):
