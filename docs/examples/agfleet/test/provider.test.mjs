@@ -382,4 +382,31 @@ const pass = (m) => { ok++; console.log(`  PASS ${m}`); };
   farm.close();
 }
 
+// 7. A restricted phone is never leased or shown free; a managed phone goes ahead of an
+//    unmanaged one listed before it.
+{
+  const farm = await startFarm([
+    { id: 'CLIENT', platform: 'android', model: 'Galaxy S24', os: 'Android 16', state: 'ready', managed: false },
+    { id: 'PIXEL', platform: 'android', model: 'Pixel 9a', os: 'Android 16', state: 'ready', managed: true },
+    { id: 'MATE', platform: 'android', model: 'HUAWEI Mate 60 Pro', os: 'Android 12', state: 'ready', restricted: true, managed: false },
+  ]);
+  const box = sandbox();
+  const d = startDaemon(box, farm.url);
+  await healthy(d);
+  const r = await d.call('POST', '/request', { ownerPid: ME, platform: 'android' });
+  assert.equal(r.key, 'fleet:PIXEL');
+  pass('a managed phone is leased ahead of an unmanaged one');
+
+  const m = await d.call('POST', '/request', { ownerPid: ME, platform: 'android', version: '12', source: 'remote' });
+  assert.equal(m.outcome, 'remote-unavailable');
+  assert.match(m.reason, /no Android 12 phone is free/);
+  assert.equal(farm.leaseFor('MATE'), undefined);
+  const listed = await d.call('POST', '/remote/devices');
+  assert.equal(listed.devices.find((x) => x.key === 'fleet:MATE').state, 'not-lent');
+  pass('a restricted phone is neither leased nor listed free');
+  await d.call('POST', '/release', { ownerPid: ME });
+  await d.stop();
+  farm.close();
+}
+
 console.log(`\nfleet: ${ok} checks passed`);
