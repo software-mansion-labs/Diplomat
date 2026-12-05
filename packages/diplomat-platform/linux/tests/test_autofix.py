@@ -3018,6 +3018,28 @@ def test_one_poll_offering_a_task_twice_queues_the_backoff_aware_one(store, monk
     assert [(t.id, t.attempt) for t in store.queued_tasks] == [("review-reply:o/r#5", 2)]
 
 
+def test_work_the_reconciler_starts_leaves_the_edge_triggers_offer_of_it(store, monkeypatch):
+    """A bay frees between the edge-trigger's refusal and the reconciler's start: the
+    refusal's offer, committed, would start the work again once its agent ends, past
+    the backoff."""
+    store.review_requests_enabled = False
+    store.auto_task_limit = 1
+    calls = _spawn_recorder(monkeypatch)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    load = iter([1, 0])
+    monkeypatch.setattr(store, "_auto_tasks_running", lambda: next(load, 0))
+    snaps = [_snap(number=5, unresolved=1, i_owe=1)]
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots", lambda *a, **k: snaps)
+    monkeypatch.setattr(
+        "diplomat_app.autofixmonitor.fetch_review_requests", lambda *a, **k: []
+    )
+    store._save_fingerprints({item(5): PRFingerprint("MERGEABLE", "", 0)})  # threads went up
+
+    store._autofix_poll_once()
+
+    assert len(calls) == 1
+    assert store.queued_tasks == []
+
 def test_a_switched_off_queue_starts_nothing_at_all(store, monkeypatch):
     """The switch over the queue itself. Neither monitor toggle speaks for a review the
     operator asked for, so without this one nothing stops a fifty-PR sweep emptying into
