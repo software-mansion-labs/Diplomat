@@ -6,8 +6,8 @@ reviews in one session on a repo with fifty drafts. That puts them through the
 machinery the monitors' own work already goes through: the task cap starts them a bay
 at a time, the panel draws and reorders them, "execute now" jumps one ahead.
 
-What is theirs alone is that they are the only queued tasks the applet has to
-REMEMBER. Every other row is re-derived from GitHub each poll, and neither a PR nor an
+Like every ask, they are queued tasks the applet has to REMEMBER. A monitor's row is
+re-derived from GitHub each poll, and neither a PR nor an
 issue records anything about somebody having swept it — so the ask is stored,
 re-offered until it is dispatched, and dropped when something answers for it. That
 cycle is most of what is tested here.
@@ -634,7 +634,7 @@ def test_a_queued_review_waits_for_the_cap_like_any_automatic_agent(swept_store,
 
 def test_a_running_requested_review_is_not_labelled_automatic(swept_store, monkeypatch):
     """It is dispatched as auto work — it waits for the cap and holds a bay — but the
-    "Auto · " prefix says a MONITOR found the work, and this one the operator did.
+    "Auto · " prefix would pass it off as a monitor's find, and the operator asked for it.
     Left on, a requested review of #1 reads exactly like the review-reply monitor's
     own dispatch on #1."""
     from diplomat_runtime import activity

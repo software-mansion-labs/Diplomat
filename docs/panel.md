@@ -102,8 +102,8 @@ bays.
   finding work and queueing it either way. It stays on screen while it is off even
   with the list empty - otherwise the state that empties the list would be the one
   you cannot leave.
-- **Queued** rows are auto-fixes, auto-reviews and the work you asked for by
-  sweeping that nothing has started yet. Each
+- **Queued** rows are auto-fixes, auto-reviews and the reviews, issue fixes, ratings
+  and investigations asked for that nothing has started yet. Each
   carries **execute now** - start it immediately, past whatever is holding it but an
   unreadable ban list, on a row naming an author -
   and a drag grip: drop a row on another in its band to set the order the queue runs
@@ -111,26 +111,28 @@ bays.
   order is honoured at the top of the next poll, *before* the monitors go looking
   for more work, so a slot that just freed goes to whatever you put first rather
   than to whichever PR GitHub happened to list first.
-- **Requested work** - one row per PR of a Review-PRs sweep, one row per issue of a
-  Fix-issues sweep - waits in two bands of its own, swept reviews ahead of swept issue
-  fixes, both after every auto-fix and auto-review, with the conflict and CI fixes between them,
-  because what the monitors find is a debt other people can see and a
-  sweep is work you started when you had the time for it. Each also carries
-  **cancel**: nothing GitHub does takes one off the list while its PR is open - you
-  asked for it - and nothing does at all for a fix, since the monitors read PRs and
-  never look at an issue. A fix is keyed by its ISSUE number, so it is a row of its
+- **Requested work** - the reviews and issue fixes asked for, such as one row per PR
+  of a Review-PRs sweep or per issue of a Fix-issues sweep - waits in two bands of its
+  own, reviews ahead of issue fixes, both after every auto-fix and auto-review, with the
+  conflict and CI fixes between them, because what the monitors find is a debt other
+  people can see and a sweep is work you started when you had the time for it. Each also
+  carries **cancel**: nothing GitHub does takes one off the list while its PR is open,
+  and nothing does at all for a fix. A fix is keyed by its ISSUE number, so it is a row of its
   own beside a review of the PR that happens to share it.
 - **Ratings** - the [Pipeline's](pipeline.md#ratings), one row per item - wait in a band of
-  their own between the swept reviews and the conflict and CI fixes: a rating takes minutes and
-  decides whether a fix is owed at all. One runs headless, with no window to focus, its row
-  reading *running* until it returns. **cancel** keeps the Pipeline from asking again until
-  **Rate now**.
+  their own between the requested reviews and the conflict and CI fixes: a rating takes
+  minutes and decides whether a fix is owed at all. One runs headless, with no window to
+  focus, its row reading *running* until it returns. **cancel** keeps the Pipeline from
+  asking again until **Rate now**.
 - **Resolve-conflicts** and **Fix CI** rows share a band after the ratings and ahead of
-  the swept issue fixes, whatever order the monitors found them in, and no drag lifts one
-  out of its band (a drag between bands is refused rather than sprung back on the next
-  poll). An agent working the same branch lands its own merge on the way, so a conflict
-  or CI fix waits for the work most likely to make it unnecessary; it goes ahead of the
-  issue fixes because it holds up a PR already written.
+  the requested issue fixes, whatever order the monitors found them in, and no drag lifts
+  one out of its band (a drag between bands is refused rather than sprung back on the
+  next poll). An agent working the same branch lands its own merge on the way, so a
+  conflict or CI fix waits for the work most likely to make it unnecessary; it goes
+  ahead of the issue fixes because it holds up a PR already written.
+- **Investigations** - [Comms'](comms.md), one row per Slack message - wait in a band of their
+  own after the requested issue fixes, last of all: each is a triage's reading of a Slack
+  message, not an ask of a known PR or issue. Each carries **cancel**.
 
 Six things hold work. The cap holds what there is no slot for, and releases it as
 slots free. The [free-disk floor](automation.md#the-free-disk-floor) holds everything
@@ -141,7 +143,7 @@ balance is topped up. A
 keeps listing what it finds (reading *queued · monitor off*), but nothing starts by
 itself - only *execute now* does, or a [Comms](comms.md) ping that asked for that work. So the toggles decide who starts the work, not
 whether you get to see it, and turning both off does not stop the 3-minute GitHub
-poll. **Auto-execute queue** holds every kind at once, the reviews you asked for
+poll. **Auto-execute queue** holds every kind at once, the work asked for
 included - which is the one thing no monitor toggle speaks for. While the ban list cannot be
 read, every task naming an author is held, whoever asked for it (reading *queued · ban list
 unreadable*). The

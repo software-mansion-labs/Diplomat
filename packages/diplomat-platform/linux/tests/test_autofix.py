@@ -1058,8 +1058,8 @@ def test_dispatch_gate_matrix_parity():
     )
     assert autofix.dispatch_label(autofix.SOURCE_PANEL, "Review · #7") == "Review · #7"
     # A review the operator asked for is dispatched as auto work — it waits for the
-    # cap and holds a bay — but the prefix answers who found the work, and that was
-    # them. Without this it reads identically to the review-reply monitor's own row.
+    # cap and holds a bay — but the prefix would pass it off as a monitor's find.
+    # Without this it reads identically to the review-reply monitor's own row.
     assert (autofix.dispatch_label(autofix.SOURCE_AUTO, "Review · #7", requested=True)
             == "Review · #7")
     assert (autofix.dispatch_label(autofix.SOURCE_AUTO, "Review · #7", 2, requested=True)
@@ -2334,9 +2334,9 @@ def test_a_conflict_fix_sorts_behind_a_monitor_find_whatever_the_arrangement_say
 
 
 def test_a_conflict_fix_waits_behind_requested_reviews_and_ahead_of_requested_fixes():
-    """Bands in the order the operator would have chosen by hand: what GitHub is already
-    owed, then the review they asked for, then the conflict fix holding up a PR already
-    written, then the issue fix they asked for, then an investigation. Sweeping fifty
+    """Six bands, in the order the operator would have chosen by hand: what GitHub is
+    already owed, then a requested review, a rating, the conflict fix holding up a PR
+    already written, a requested issue fix, then an investigation. Sweeping fifty
     drafts otherwise buries every review request behind them for a day.
 
     A requested review outranks a requested issue fix: someone else's PR is waiting on
@@ -2623,6 +2623,24 @@ def test_a_rating_is_asked_for_work_keyed_and_labelled_by_its_item():
                             prompt="").requested
 
 
+def test_requested_names_every_verb_it_is_read_off():
+    asks, finds = re.split(r"\swhile\s", autofix.AgentJob.requested.__doc__, maxsplit=1)
+    assert set(re.findall(r"``([a-z-]+)``", asks)) == autofix.QUEUE_REQUESTED_ACTIONS
+    assert (set(re.findall(r"``([a-z-]+)``", finds))
+            == {"review-req", "review-reply", "conflicts", "ci"})
+
+
+@pytest.mark.parametrize("doc", ["packages/diplomat-platform/linux/README.md", "docs/panel.md"])
+def test_the_queue_docs_bullet_the_bands_in_band_order(doc):
+    bullet = {"review": "Requested work", "issues": "Requested work", "rate": "Ratings",
+              "investigate": "Investigations", "conflicts": "Resolve-conflicts",
+              "ci": "Resolve-conflicts"}
+    text = (Path(__file__).resolve().parents[4] / doc).read_text(encoding="utf-8")
+    heads = [h for h in re.findall(r"^- \*\*([^*]+)\*\*", text, re.M) if h in bullet.values()]
+    expected = dict.fromkeys(bullet[v] for b in autofix.QUEUE_LAST_BANDS for v in sorted(b))
+    assert heads == list(expected)
+
+
 def test_agent_job_kind_comment_names_every_kind_on_both_platforms():
     """A queued ask's kind is its action; a conflict fix's, a CI fix's and an audit's are
     their own."""
@@ -2655,7 +2673,7 @@ def test_queue_reorder_can_reach_every_position():
     # Within the conflict band a drag works like any other.
     assert (ro(["conflicts:o/r#1", "conflicts:o/r#2"], "conflicts:o/r#1", "conflicts:o/r#2")
             == ["conflicts:o/r#2", "conflicts:o/r#1"])
-    # The requested-review band is a band like the other three: a drag out of it is
+    # The requested-review band is a band like the others: a drag out of it is
     # refused whichever side it is heading for.
     three = ["review-req:o/r#1", "review:o/r#2", "conflicts:o/r#3"]
     assert ro(three, "review:o/r#2", "review-req:o/r#1") == three

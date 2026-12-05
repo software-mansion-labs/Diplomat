@@ -604,8 +604,8 @@ def ledger_key(kind: str, pr_url: str, head_sha: str) -> str:
 #   against - a human spending their own last slice is their call (dispatch_decide);
 # - counters: only a monitor's FIRST dispatch counts as auto-handled work
 #   (dispatch_bumps_counter);
-# - label: rows a monitor found carry the "Auto · " prefix, retries are surfaced
-#   the same way on both (dispatch_label).
+# - label: auto work carries the "Auto · " prefix unless it is an ask, retries are
+#   surfaced the same way on both (dispatch_label).
 #
 # Swift twin: AgentDispatchGate in DiplomatCore/Autofix.swift - keep semantics
 # byte-equivalent (see the parity tests on both sides).
@@ -903,12 +903,12 @@ def dispatch_label(source: str, core: str, attempt: int = 1,
     """The activity/session label both interfaces produce: same core, the source
     prefix and retry suffix applied identically everywhere.
 
-    ``requested`` drops the prefix for work the operator asked for by name and the
-    queue merely chose the moment for — a review from a PR sweep. Such a job is
-    dispatched as ``SOURCE_AUTO`` in every other respect (it waits for the cap, it
-    holds a bay while it runs), but "Auto · " answers *who decided there was work
-    here*, and for this one that was the operator. Without it a requested review of
-    #12 and the review-reply monitor's own dispatch on #12 read as the same row."""
+    ``requested`` drops the prefix for an ask (:attr:`AgentJob.requested`). A review from
+    a PR sweep, say, is dispatched as ``SOURCE_AUTO`` in every other respect (it waits
+    for the cap, it holds a bay while it runs), but "Auto · " would pass it off as a
+    monitor's find, and the operator asked for that one. Without the flag a requested
+    review of #12 and the review-reply monitor's own dispatch on #12 read as the same
+    row."""
     retry = f" · retry {attempt}" if attempt > 1 else ""
     prefix = "Auto · " if source == SOURCE_AUTO and not requested else ""
     return f"{prefix}{core}{retry}"
@@ -935,25 +935,25 @@ def dispatch_bumps_counter(source: str, attempt: int) -> bool:
 # the operator's arrangement of it is remembered, because that is the one thing a
 # poll cannot reconstruct.
 #
-# The exception is the work the operator asks for by sweeping a scope
-# (QUEUE_REQUESTED_ACTIONS) — a Review-PRs sweep's reviews, a Fix-issues sweep's
-# fixes. GitHub has nothing to re-offer them from — a PR does not record that someone
-# wanted it reviewed, nor an issue that someone swept it — so that ask is the
-# front-end's own list (``Store.requested_work``), and it is the front-end that offers
-# one task per item on each poll until each is dispatched.
+# The exception is the work asked for (QUEUE_REQUESTED_ACTIONS) — reviews, issue
+# fixes, investigations and ratings. GitHub has nothing to re-offer them from — a PR
+# does not record that someone wanted it reviewed, nor an issue that someone swept it
+# — so that ask is the front-end's own list (``Store.requested_work``), and it is the
+# front-end that offers one task per item on each poll until each is dispatched.
 
 
 def queue_key(audit_action: str, item: str) -> str:
     """A queued task's identity, stable across polls and applet restarts: the
-    monitor's verb plus the item key (:func:`prref.item_key`) it is about, a GitLab merge
-    request's rating its ``<root key>!<n>`` (:func:`merge_request`). Not the
-    ledger key (:func:`ledger_key`) - that one is scoped to a head sha, so a push during
-    the wait would read as a different task and lose the operator's place for it.
+    verb plus the item it is about: an item key (:func:`prref.item_key`), a GitLab merge
+    request's rating's ``<root key>!<n>`` (:func:`merge_request`), a Linear issue's
+    :func:`linear_item` or an investigation's Slack ts. Not the ledger
+    key (:func:`ledger_key`) - that one is scoped to a head sha, so a push during the
+    wait would read as a different task and lose the operator's place for it.
 
     The verb is part of the key because a PR can owe two different monitors at once
     (a conflict *and* an unaddressed review); they are two tasks, and the one that
     dispatches first makes the other read as in-flight rather than overwriting it. It
-    is also what keeps the two numbering spaces apart: issue #421 and PR #421 are
+    is also what keeps the numbering spaces apart: issue #421 and PR #421 are
     unrelated pieces of work, and only the verb says which one a key names."""
     return f"{audit_action}:{item}"
 
@@ -1019,9 +1019,9 @@ QUEUE_LAST_BANDS = (
 
 def queue_band(key: str) -> int:
     """Which band of the queue a task waits in: 0 for the monitors' own finds, 1 for a
-    review the operator asked for, 2 for a Pipeline rating, 3 for a conflict or CI fix, 4
-    for an issue fix they asked for, 5 for an investigation somebody asked for in Slack.
-    Bands outrank the operator's arrangement; within one, the arrangement decides.
+    requested review, 2 for a Pipeline rating, 3 for a conflict or CI fix, 4 for a
+    requested issue fix, 5 for an investigation somebody asked for in Slack. Bands
+    outrank the operator's arrangement; within one, the arrangement decides.
 
     A monitor's find is first because it is answering something GitHub is already owed
     — a review requested of me, a thread on my PR waiting on a reply — and that debt is
@@ -1042,8 +1042,8 @@ def queue_band(key: str) -> int:
     goes ahead of an issue fix and an investigation: it holds up a PR already written,
     where they start new work.
 
-    An investigation comes last, being a triage's reading of a Slack message, not the
-    operator's ask of a known PR or issue."""
+    An investigation comes last, being a triage's reading of a Slack message, not an ask
+    of a known PR or issue."""
     verb, _, _ = key.partition(":")
     return next((i + 1 for i, band in enumerate(QUEUE_LAST_BANDS) if verb in band), 0)
 
@@ -1069,11 +1069,11 @@ def still_owed(audit_action: str, item: str, conflicting: set[str],
     come from are answerable — all are jobs on MY PRs, and ``snaps`` is the fetch of
     exactly those. A review requested of me lives in the other fetch, and nothing on
     this machine retires it: it is owed until I review it, which is what the agent is for.
-    A review the operator asked for is owed for the same reason, by their word rather
-    than GitHub's. Unanswerable is not stale, so it stands.
+    A requested review is owed for the same reason, by its asker's word rather than
+    GitHub's. Unanswerable is not stale, so it stands.
 
     ``item`` and the sets are item keys. Only ever asked about a task whose number is
-    a PR's. A Fix-issues ask the operator made is numbered in the other space entirely,
+    a PR's. An issue fix is numbered in the other space entirely,
     and the caller stands it down rather than pricing issue #421 against the PRs closed
     this cycle. An investigation is numbered by a Slack ts and is about no PR, so it
     always stands."""
@@ -1192,8 +1192,8 @@ class AgentJob:
     # and review-thread reconcilers.
     # Carried on the job so a dispatch the *queue* runs later starts the same retry
     # backoff the reconciler's own dispatch would have. Read only on that path: a
-    # panel spawn keeps no attempt record, and a job with no monitor behind it (the
-    # sweeps) has no stamp to carry. A rating's is the stamp its job runs at.
+    # panel spawn keeps no attempt record, and an ask has no reconciler's stamp to
+    # carry. A rating's is instead the stamp its job runs at.
     attempt_stamp: str = ""
     # The checkout the agent works in: a repo root's, or another one listed in Settings.
     # None is whichever root is primary at spawn time, so a monitor job, which can wait
@@ -1214,19 +1214,20 @@ class AgentJob:
 
     @property
     def requested(self) -> bool:
-        """Whether the operator asked for this exact unit of work, as opposed to a
-        monitor having found it. Read off the verb, which already distinguishes them:
-        the monitors dispatch under ``review-req`` and ``review-reply``, while a plain
-        ``review`` or ``issues`` is a wizard spawn — a click, or one item of the sweep
-        a click queued. It decides the label (:func:`dispatch_label`) and, in the
-        front-end, which queued rows can be cancelled."""
+        """Whether this exact unit of work is an ask, as opposed to a find the monitors
+        re-derive every poll. Read off the verb, which already distinguishes them:
+        ``review``, ``issues``, ``investigate`` and ``rate`` are asks — a Review or
+        Fix-issues wizard click, or one of ``Store.requested_work`` — while the monitors
+        dispatch under ``review-req``, ``review-reply``, ``conflicts`` and ``ci``. It
+        decides the label (:func:`dispatch_label`) and, in the front-end, which queued
+        rows can be cancelled."""
         return self.audit_action in QUEUE_REQUESTED_ACTIONS
 
 
 @dataclass(frozen=True)
 class RequestedWork:
-    """One PR a Review-PRs sweep asked to have reviewed, or one issue a Fix-issues
-    sweep asked to have fixed, waiting for a free slot.
+    """One PR to review, issue to fix, investigation to run or item to rate that was
+    asked for, waiting for a free slot.
 
     A sweep is expanded into one of these per item it covers instead of one agent told
     to work through all fifty, so each gets a bay of the task cap to itself and the
@@ -1243,8 +1244,9 @@ class RequestedWork:
     Twin of Store.RequestedWork on macOS.
     """
 
-    #: The PR number, or the issue number — two numbering spaces, told apart by the
-    #: verb in :attr:`key` and nowhere else. 0 for a Linear issue's fix or rating.
+    #: The PR number, the issue number, or an investigation's Slack ts — three
+    #: numbering spaces, told apart by the verb in :attr:`key` and nowhere else. 0 for
+    #: a Linear issue's fix or rating.
     number: int
     url: str
     #: Whose PR / issue — the pipeline's ban dimension. Empty where the sweep names

@@ -2048,8 +2048,8 @@ check(AgentTaskQueue.band("investigate:9") == 5 && AgentTaskQueue.band("issues:3
 check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1", "review:2",
                                      "review-req:3", "review-reply:4"], saved: [])
       == ["review-req:3", "review-reply:4", "review:2", "conflicts:1", "issues:5", "investigate:6"],
-      "what GitHub is owed runs before the reviews the operator asked for, which run before "
-      + "a conflict fix, which runs before an issue fix and an investigation")
+      "what GitHub is owed runs before the reviews asked for, which run before a conflict "
+      + "fix, which runs before an issue fix and an investigation")
 check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1"],
                            saved: ["investigate:6", "issues:5", "conflicts:1"])
       == ["conflicts:1", "issues:5", "investigate:6"],

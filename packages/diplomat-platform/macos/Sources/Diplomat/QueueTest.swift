@@ -438,9 +438,9 @@ enum QueueTest {
         emptyBook()
         store.queuedTasks = []
 
-        // 14. The work the operator asks for. A whose-PRs sweep is queued one PR at a
-        //    time — and a Fix-issues scope one ISSUE at a time — rather than handed to a
-        //    single agent, and these are the only queued tasks nothing on GitHub would
+        // 14. The work asked for. A whose-PRs sweep is queued one PR at a time — and a
+        //    Fix-issues scope one ISSUE at a time — rather than handed to a single agent,
+        //    and like every ask these are queued tasks nothing on GitHub would
         //    re-offer, so the list that remembers the ask has to survive a commit and
         //    the dispatch that answers one has to take it off. (Seeded empty: a headless
         //    Store reads the operator's real list, and a developer mid-sweep would

@@ -360,20 +360,22 @@ the fix's own prompt re-reads the issue when its turn comes and stops if somebod
 closed it since.) The key order is remembered, so your
 arrangement survives the rebuild and a restart.
 
-The one exception is the work **you** ask for by sweeping - a review per PR, or a
-fix per issue (see [Review PRs](actions.md#review-prs) and [Fix
+The one exception is the work asked for, such as a [rating](pipeline.md#ratings),
+an [investigation](comms.md) or the work **you** ask for by sweeping - a review per
+PR, or a fix per issue (see [Review PRs](actions.md#review-prs) and [Fix
 issues](actions.md#fix-issues)): nothing on GitHub records that a PR or an issue was
 swept, so those are remembered instead of re-derived, offered on every poll until
 each is dispatched, wear your own label rather than `Auto · `, and carry a
 **cancel** button beside *execute now* because otherwise only a ban on the author
 would retire one while the PR is open - and nothing at all would retire a fix. They
-wait in two bands of their own, both behind everything GitHub is already owed (a
-review requested of you, a thread waiting on your reply), swept reviews ahead of the
-conflict and CI fixes and swept issue fixes after them - so sweeping fifty drafts
-does not bury a review request behind them for a day, and sweeping fifty issues does
-not bury a swept review. A swept PR that lands before its turn comes is dropped and
-forgotten, with a line in the feed saying so - a row that vanished silently would
-read exactly like one that ran.
+wait in bands of their own - requested reviews, then ratings, then requested issue
+fixes, then investigations - all behind everything GitHub is already owed (a review
+requested of you, a thread waiting on your reply), the reviews and ratings ahead of
+the conflict and CI fixes and the issue fixes and investigations after them - so
+sweeping fifty drafts does not bury a review request behind them for a day, and
+sweeping fifty issues does not bury a swept review. A swept PR that lands before its
+turn comes is dropped and forgotten, with a line in the feed saying so - a row that
+vanished silently would read exactly like one that ran.
 
 *Execute now* keeps the task automatic in every other respect:
 same label, same auto-handled counter - the cap, the free-disk
