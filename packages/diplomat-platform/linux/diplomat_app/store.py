@@ -4562,7 +4562,7 @@ class Store(QObject):
 
     # MARK: telemetry samples
 
-    def run_telemetry_sample_async(self) -> None:
+    def run_telemetry_sample_async(self, *, force: bool = False) -> None:
         """Take one quota/token reading for the telemetry ledger, off the UI thread.
 
         Driven by its own timer rather than off the back of the auto-fix poll,
@@ -4570,13 +4570,13 @@ class Store(QObject):
         tokens that goes on the monitored repo is worth knowing whether or not
         the monitors are enabled, and pricing the rate-limit window needs an
         unbroken sample series regardless. :func:`telemetry.sample_due` does the pacing, so calling
-        this more often than the sample interval is free.
+        this more often than the sample interval is free. ``force`` skips it, for Refresh.
 
         The quota probe insists (:func:`quota.week_left`), so a worker can outlive
         the gap between turns — and until it writes, :func:`telemetry.sample_due` still
         says a sample is owed. The lock is what keeps that from becoming several.
         """
-        if not telemetry.sample_due():
+        if not force and not telemetry.sample_due():
             return
         if not self._telemetry_sample_lock.acquire(blocking=False):
             return  # a sample is already being taken

@@ -168,11 +168,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["DIPLOMAT_SWEEP_TEST"] == "1" {
             exit(SweepTest.run() ? 0 : 1)
         }
-        // Self-test of WHICH credential the quota probe spends. Both halves of the
-        // candidate list are fixtures, so it reads nothing off this machine and dials
-        // nothing.
+        // Self-test of WHICH credential the quota probe spends, and of ↻ asking it. Both
+        // halves of the candidate list are fixtures, so it reads no credential off this
+        // machine and dials nothing.
         if env["DIPLOMAT_QUOTA_TEST"] == "1" {
-            exit(QuotaTest.run() ? 0 : 1)
+            Task { @MainActor in exit(await QuotaTest.run() ? 0 : 1) }
         }
         // Device-allocator self-test: exercise the exact paths the live panel uses —
         // resolve node, shell the installer's --check, and Codable-decode the daemon's
