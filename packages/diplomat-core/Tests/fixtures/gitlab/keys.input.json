@@ -23,7 +23,14 @@
     "https://GitLab.Example.com:8443/Acme/Widget/-/merge_requests/5",
     "https://gitlab.example.com/group/sub/proj/-/issues/7",
     "https://gitlab.example.com/group/sub/proj/-/work_items/7",
-    "https://example.com/acme/widget"
+    "https://example.com/acme/widget",
+    "https://gitlab.com/g/p/-/issues/3?from=gitlab.com/g/p/-/merge_requests/9",
+    "https://github.com/acme/widget/issues/3?from=github.com/acme/widget/pull/9",
+    "https://github.com/acme/widget/pull/5x",
+    "https://gitlab.example.com/group/sub/proj/-/issues/7x",
+    "see https://github.com/acme/widget/pull/5",
+    "see https://gitlab.example.com/group/sub/proj/-/issues/7",
+    " https://github.com/acme/widget/pull/5\n"
   ],
   "split": [
     "acme/widget#5",

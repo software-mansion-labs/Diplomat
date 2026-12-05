@@ -19,7 +19,14 @@
     "gitlab.example.com/acme/widget#5",
     "gitlab.example.com/group/sub/proj#7",
     "gitlab.example.com/group/sub/proj#7",
-    null
+    null,
+    "gitlab.com/g/p#3",
+    "acme/widget#3",
+    null,
+    null,
+    null,
+    null,
+    "acme/widget#5"
   ],
   "split": [
     [
