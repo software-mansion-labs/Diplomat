@@ -2261,12 +2261,14 @@ class Store(QObject):
     def ban_refusal(job: autofix.AgentJob) -> str:
         """Who a dispatch refused for a ban is about, and what follows (macOS
         ``refusedWho`` and ``banRemedy``). A monitor's find comes back on its own once the
-        ban lifts; an ask is retired (:meth:`_settle_requested`), and only a sweep re-asks
-        for one, never for a Comms investigation."""
+        ban lifts; an ask is retired (:meth:`_settle_requested`), and sweeping again re-queues
+        it, but not a Comms investigation, which no sweep makes, nor a Pipeline ask, which the
+        Pipeline makes."""
         if (job.author_login or "").startswith(bans.SLACK_PREFIX):
             return "the sender is banned (the ask is dropped)"
-        remedy = ("the ask is dropped, sweep again to re-queue it"
-                  if job.requested else "un-ban to review")
+        remedy = ("un-ban to review" if not job.requested
+                  else "the ask is dropped" if job.counter == PIPELINE_COUNTER
+                  else "the ask is dropped, sweep again to re-queue it")
         return f"the PR's author is banned ({remedy})"
 
     def dispatch_agent(self, job: autofix.AgentJob, source: str, attempt: int = 1,
@@ -2305,7 +2307,7 @@ class Store(QObject):
 
         ``bypass_capacity`` is for the two callers that have already answered the
         capacity question themselves: the queue drain (which counted the free slot
-        it is filling, and skips paused work by construction) and "execute now"
+        it is filling, and skips held work by construction) and "execute now"
         (where the operator is overriding both holds deliberately). It skips the
         measurement — not just its verdict — so neither pays for a second ``ps``
         scan, and so a forced run cannot re-queue itself for want of a slot.
@@ -3055,7 +3057,8 @@ class Store(QObject):
     # Two holds put work here. The device's cap holds work it has no slot for, and the
     # drain releases it as slots free. A switched-off monitor holds its own work
     # indefinitely: it is queued so the panel can show what the PRs owe, and only a
-    # click ("execute now") or the toggle coming back on starts it.
+    # click ("execute now"), a Comms ping that asks for it, or the toggle coming back
+    # on starts it.
 
     def _stage_queued(self, job: autofix.AgentJob, attempt: int) -> None:
         """Remember one at-capacity refusal as a queued task. Called from the single
@@ -3069,8 +3072,8 @@ class Store(QObject):
         # would be the only record of it, and a poll that never happened would lose it.
         # (Every PR monitor's find is both. A review the operator or the Pipeline
         # asked for is re-offered from the list that remembers the ask instead —
-        # :meth:`_offer_requested_work`. A wizard click is uncapped and never
-        # refused.)
+        # :meth:`_offer_requested_work`. A wizard click owns no monitor; when an
+        # unreadable ban list refuses one, its panel says so.)
         if job.item is None or job.counter in (None, PIPELINE_COUNTER):
             return
         entry = autofix.QueuedTask(
@@ -3613,9 +3616,10 @@ class Store(QObject):
 
         A switched-off monitor still finds its work and still queues it — what your
         PRs owe is worth seeing whether or not this machine is set to act on it — but
-        nothing automatic starts it. It waits for "execute now", or for the toggle to
-        come back on. That is the whole difference the two toggles make: they decide
-        who starts the work, not whether it is known."""
+        nothing automatic starts it. It waits for "execute now", a Comms ping that asks
+        for it (:meth:`is_held`), or for the toggle to come back on. That is the whole
+        difference the two toggles make: they decide who starts the work, not whether
+        it is known."""
         if counter == "review_requests":
             return not self.review_requests_enabled
         if counter in ("my_reviews", "conflicts", "ci"):

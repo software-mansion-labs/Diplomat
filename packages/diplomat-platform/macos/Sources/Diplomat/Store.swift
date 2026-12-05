@@ -3010,8 +3010,7 @@ final class Store: ObservableObject {
     /// Both PR monitors poll on every cycle, switched on or off. A switched-off one
     /// still finds what it would have done and queues it (`isPaused`) — the panel is
     /// where the operator sees what their PRs owe, and that question does not go away
-    /// with the toggle that answers it automatically. Nothing of a paused monitor's is
-    /// started here; only "execute now" starts it.
+    /// with the toggle that answers it automatically.
     func runAutofixPollOnce() async {
         guard !autofixPollInFlight else { return }
         autofixPollInFlight = true
@@ -3786,7 +3785,8 @@ final class Store: ObservableObject {
     // Two holds put work here. The device's cap holds work it has no slot for, and
     // the drain releases it as slots free. A switched-off monitor holds its own work
     // indefinitely: it is queued so the panel can show what the PRs owe, and only a
-    // click ("execute now") or the toggle coming back on starts it.
+    // click ("execute now"), a Comms ping that asks for it, or the toggle coming back
+    // on starts it.
 
     /// Remember one at-capacity refusal as a queued task. Called from the single
     /// dispatch gate, so every deferral is queued exactly once however it was
@@ -3803,7 +3803,8 @@ final class Store: ObservableObject {
         // would be the only record of it, and a poll that never happened would lose it.
         // (Every PR monitor's find is both. Work the operator or the Pipeline asked
         // for is re-offered from the list that remembers the ask instead —
-        // `offerRequestedWork`. A wizard click is uncapped and never refused.)
+        // `offerRequestedWork`. A wizard click owns no monitor; when an unreadable ban
+        // list refuses one, its panel says so.)
         guard let item = job.item, let counter = job.counter, counter != .pipeline
         else { return }
         let entry = QueuedAgentTask(
@@ -4468,9 +4469,10 @@ final class Store: ObservableObject {
     ///
     /// A switched-off monitor still finds its work and still queues it — what your
     /// PRs owe is worth seeing whether or not this machine is set to act on it — but
-    /// nothing automatic starts it. It waits for "execute now", or for the toggle to
-    /// come back on. That is the whole difference the two toggles make: they decide
-    /// who starts the work, not whether it is known.
+    /// nothing automatic starts it. It waits for "execute now", a Comms ping that asks
+    /// for it (`isHeld`), or for the toggle to come back on. That is the whole
+    /// difference the two toggles make: they decide who starts the work, not whether
+    /// it is known.
     func isPaused(_ counter: AutoCounter?) -> Bool {
         switch counter {
         case .reviewRequests:             return !reviewRequestsEnabled
@@ -4786,11 +4788,13 @@ final class Store: ObservableObject {
     enum AutoCounter { case reviewRequests, myReviews, conflicts, ci, pipeline }
 
     /// What to do about a dispatch the ban gate refused. A monitor's find comes back by
-    /// itself once the ban lifts; an ask is retired by the refusal (`settleRequested`).
+    /// itself once the ban lifts; an ask is retired by the refusal (`settleRequested`), and
+    /// sweeping again re-queues it, but not an investigation, which no sweep makes, nor a
+    /// Pipeline ask, which the Pipeline makes.
     static func banRemedy(_ job: AgentJob) -> String {
         guard job.requested else { return "un-ban to review" }
-        return job.auditAction == AgentTaskQueue.investigateAction ? "the ask is dropped"
-            : "the ask is dropped, sweep again to re-queue it"
+        return job.auditAction == AgentTaskQueue.investigateAction || job.counter == .pipeline
+            ? "the ask is dropped" : "the ask is dropped, sweep again to re-queue it"
     }
 
     /// One unit of automatic work nothing has started yet: the whole job, held by the
@@ -4813,8 +4817,8 @@ final class Store: ObservableObject {
         case spawned(terminal: String)
         case inFlight
         case banned
-        /// The ban list could not be read, so the job waits as a deferral does: a find is
-        /// queued again and an ask stays.
+        /// The ban list could not be read: a find is queued again and an ask kept, as
+        /// deferrals are; a wizard click is neither.
         case banListUnreadable
         case notAllowed
         case atCapacity
@@ -4867,7 +4871,7 @@ final class Store: ObservableObject {
     ///
     /// `bypassCapacity` is for the two callers that have already answered the
     /// capacity question themselves: the queue drain (which counted the free slot it
-    /// is filling, and skips paused work by construction) and "execute now" (where
+    /// is filling, and skips held work by construction) and "execute now" (where
     /// the operator is overriding both holds deliberately). It skips the measurement —
     /// not just its verdict — so neither pays for a second `ps` scan, and so a forced
     /// run cannot re-queue itself for want of a slot.

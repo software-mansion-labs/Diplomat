@@ -564,7 +564,7 @@ struct SettingsView: View {
         Inline comments — read-only, never their branch. \
         Re-reviews check new commits and open findings. \
         A review that never lands (agent died, window closed) is retried. Off, the \
-        requests still list under Agent tasks, queued for “execute now” only.
+        requests still list under Agent tasks, queued for “execute now” or a Comms ping.
         """
 
     /// Two counts that only exist once the monitor has run: how many reviews it has

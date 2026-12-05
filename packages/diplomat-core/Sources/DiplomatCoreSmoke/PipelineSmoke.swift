@@ -6680,6 +6680,34 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     check(offTrack.result.notices.contains("#11 was not taken over: Fast-track my PRs is off") && offTrack.writes.isEmpty
           && item(offTrack.result, prURL(11))?.takeoverRefused == "Fast-track my PRs is off",
           "#11 with Fast-track my PRs off: \(offTrack.result.notices)")
+    // Switched off since the sync started, the same. A limit lowered since stops it as it stops
+    // every fast-track step: no notice blames the tracker.
+    let ftOn = PipelineSettings(roots: [root], fastTrack: true)
+    let riskier = PipelineSettings.Root(owner: root.owner, repo: root.repo, path: root.path, me: root.me,
+                                        limit: rating(.medium, .low))
+    func midSync(_ name: String, _ s: PipelineSettings, _ change: (inout PipelineControl) -> Void) throws -> Synced {
+        var control = PipelineControl(settings: s)
+        change(&control)
+        try fm.createDirectory(at: dir(name), withIntermediateDirectories: true)
+        control.save(in: dir(name))
+        let t = only([4, 11])
+        t.prs[0].body = "Fixes #4."
+        return sync(t, with(s, takeover: [prURL(11)]), dir(name), t0, mirror: nil)
+    }
+    let switchedOff = try midSync("ft-switched-off", ftOn) { $0.fastTrack = false }
+    let limitLowered = try midSync("ft-lowered", PipelineSettings(roots: [riskier], fastTrack: true)) {
+        $0.limits = ["acme/app": low]
+    }
+    let loweredKept = try kept(dir("ft-lowered"))
+    check(switchedOff.result.notices == ["#11 was not taken over: Fast-track my PRs is off",
+                                         "Fast track is switched off, so this sync took no fast track step past that"]
+          && switchedOff.writes.isEmpty
+          && item(switchedOff.result, prURL(11))?.takeoverRefused == "Fast-track my PRs is off",
+          "#11 with Fast-track my PRs switched off mid-sync: \(switchedOff.result.notices) "
+            + "\(String(describing: item(switchedOff.result, prURL(11))?.takeoverRefused))")
+    check(limitLowered.result.notices == ["acme/app's fast-track limit was lowered, so this sync took no fast track step past that"]
+          && limitLowered.writes.isEmpty && item(limitLowered.result, prURL(11))?.takeoverRefused == nil && loweredKept.isEmpty,
+          "#11 with the limit lowered mid-sync: \(limitLowered.result.notices) \(loweredKept)")
     // Judged as the read right before it has the item.
     let claimed = only([3])
     claimed.onItem = { n in if n == 3 { claimed.issues[0].assignees = ["alice"] } }

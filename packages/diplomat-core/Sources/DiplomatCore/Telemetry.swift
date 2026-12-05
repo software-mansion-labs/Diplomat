@@ -3,7 +3,7 @@ import Foundation
 /// The Telemetry screen's arithmetic: fold the append-only ledger into per-task
 /// records, then reduce those into the figures both front-ends render.
 ///
-/// **Why a ledger and not counters.** Four of the seven figures are about *time* —
+/// **Why a ledger and not counters.** Most of the screen's figures are about *time* —
 /// how long work waited, how long it ran, how much was owed on each of the last
 /// fourteen days — and a counter can't be asked what it read last Tuesday. So the
 /// monitors append events (`~/.diplomat/pr-monitor/telemetry.jsonl`, one JSON
@@ -523,8 +523,8 @@ public enum Telemetry {
         public let at: Double
         /// Percent of each window left, or nil when that reading is missing — the
         /// probe was offline, Claude Code was logged out, or (for the 5-hour window)
-        /// the sample postdates its readings. Nil is NOT zero, and a chart must break
-        /// its line rather than draw a plunge to the floor.
+        /// the sample postdates its readings. Nil is NOT zero, and a chart must never
+        /// draw it as a plunge to the floor.
         public let sessionPct: Double?
         public let weekPct: Double?
     }

@@ -1118,9 +1118,8 @@ def test_banned_author_blocks_both_interfaces(store, monkeypatch):
 
 
 def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, monkeypatch):
-    """It could be banning anyone, so an author's job waits as a deferral does, a find
-    queued again, and no one is said to be banned. A job with no author is nobody's
-    text, and runs."""
+    """It could be banning anyone, so an author's job is refused, a find queued again,
+    and no one is said to be banned. A job with no author is nobody's text, and runs."""
     from diplomat_app import bans, widgets
     from diplomat_runtime import activity
 
@@ -1139,6 +1138,42 @@ def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, mon
     assert widgets.dispatch_status_text(autofix.VERDICT_BANNED, "T") == (
         "Author is banned for prompt injection - un-ban to review.")
     assert store.dispatch_agent(_job(number=10, author=""), autofix.SOURCE_AUTO) == "spawned"
+
+
+def test_a_wizard_click_an_unreadable_ban_list_refuses_reaches_the_staging_and_is_dropped(
+        store, monkeypatch):
+    """As ``_stage_queued`` and ``stageQueued`` say: the click owns no monitor."""
+    from PySide6.QtWidgets import QApplication
+
+    from diplomat_app import bans
+    from diplomat_app.wizardview import WizardView
+    from diplomat_runtime.prtarget import PRTarget
+    from diplomat_runtime.review import SpecificAuthor
+
+    QApplication.instance() or QApplication([])
+    reached = []
+    stage = store._stage_queued
+    monkeypatch.setattr(store, "_stage_queued",
+                        lambda job, attempt: (reached.append(job), stage(job, attempt)))
+    bans.banned_path().parent.mkdir(parents=True)
+    bans.banned_path().write_text("{")
+    w = WizardView(store)
+    w.target.setCurrentIndex(w.target.findData(PRTarget.SPECIFIC))
+    w.specific_pr.setText("455")
+    w._specific_author, w._specific_author_login = SpecificAuthor.THEIRS, "octocat"
+    w._spawn()
+    assert w.status.text() == "The prompt-injection ban list could not be read."
+    assert [(j.item, j.author_login, j.counter) for j in reached] == [
+        (item(455), "octocat", None)]
+    assert store._staged_queue == []
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "Store.swift").read_text(encoding="utf-8")
+    for source, guard in ((inspect.getsource(type(store)._stage_queued), "if job.item"),
+                          (swift[swift.index("func stageQueued("):], "guard let item")):
+        prose = " ".join(re.findall(r"(?m)^\s*(?:#|//) ?(.*)$", source[:source.index(guard)]))
+        assert re.search(r"A wizard click[^.]*\.", prose)[0] == (
+            "A wizard click owns no monitor; when an unreadable ban list refuses one, its "
+            "panel says so."), guard
 
 
 def test_allowlist_holds_a_review_monitor_find_whoever_asks(store, monkeypatch):

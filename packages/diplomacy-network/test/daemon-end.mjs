@@ -276,8 +276,13 @@ try {
     assert.ok(Date.now() - from < 30000, 'answered, and gone, with the engine still silent');
     assert.deepEqual(world(m), [2, 1, 1]);
 
+    // The engine answers again, too slowly to have it all removed within 3 s.
+    fs.writeFileSync(path.join(m.dockerDir, 'slow'), '600');
     for (const hold of holds) fs.rmSync(hold);
+    m.env.DN_INSTALLER_ANSWER_MS = '120000';
+    const removing = Date.now();
     assert.deepEqual(await m.install('--stop-daemon'), { ok: true, daemonRunning: false, pid: null, ended: { offers: 0, runs: 0 } });
+    assert.ok(Date.now() - removing > 3000, 'removed in more than the 3 s the first answer was due in');
     assert.deepEqual([world(m), kept(m)], [[0, 0, 0], ['identity.json', 'pools', 'links.json', 'offers.json']]);
   });
 

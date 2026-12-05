@@ -1861,7 +1861,7 @@ final class PipelineSync {
         if let why = banHold(e) { return why }
         if let stop = stops(e).first { return "it carries the label \(stop)" }
         if e.item.kind == .pr {
-            if !settings.fastTrack { return "Fast-track my PRs is off" }
+            if !settings.fastTrack || !control().fastTrack { return "Fast-track my PRs is off" }
             if let x = fixed(by: e).map({ entries[$0] }).first(where: { open($0) && !isCandidate($0, for: e, taken: true) }) {
                 return "it closes \(x.item.label), which Diplomat may not fix: " + (fixRefusal(x) ?? "it is fixed in another root")
             }
@@ -1910,7 +1910,8 @@ final class PipelineSync {
                 continue
             }
             if e.item.kind == .pr {
-                guard add(i, model.labels.fastTrack, .fastTrack) else {
+                guard let added = putOn(i, model.labels.fastTrack, .fastTrack) else { continue }
+                guard added else {
                     notice("\(e.item.label) was not taken over: \(model.labels.fastTrack) could not be put on")
                     continue
                 }
