@@ -283,8 +283,10 @@ struct IssueWizardView: View {
             status = "Issues haven't loaded yet — refresh, then sweep."
             return
         }
-        let (queued, already) = store.requestIssueSweep(cfg)
-        if queued > 0 {
+        let (queued, already, lost) = store.requestIssueSweep(cfg)
+        if let lost {
+            status = "Couldn't queue the sweep: \(lost)"
+        } else if queued > 0 {
             let waiting = already > 0 ? " (\(already) already queued)" : ""
             status = "Queued \(queued) fix\(queued == 1 ? "" : "es")\(waiting)"
                 + " — they start as slots free."

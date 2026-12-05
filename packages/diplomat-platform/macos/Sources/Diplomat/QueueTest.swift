@@ -2014,6 +2014,44 @@ enum QueueTest {
               freeBay == .failed(AgentSpawner.SpawnError.headless.localizedDescription)
                   && AgentSpawner.refusedTerminals == refusedBefore + 1 && spawned == 0
                   && AgentRegistry.load().isEmpty)
+        // A prompt whose build lost an asset never reaches it. This process has read its
+        // assets already, so queries that do not exist stand in for a broken one.
+        var lostLoad = ""
+        func lostPrompt() -> String {
+            for query in ["qt-no-such-query", "qt-no-such-query-either"] {
+                do { _ = try CoreAssets.graphql(query) } catch where lostLoad.isEmpty {
+                    lostLoad = (error as? CoreAssets.CoreError)?.message ?? ""
+                } catch {}
+            }
+            return "partial"
+        }
+        let (terminalsLost, failedLost) = (AgentSpawner.refusedTerminals, feedDetails("spawn-failed").count)
+        let lost = await store.dispatchAgent(
+            Store.AgentJob(kind: "conflicts", auditAction: "conflicts", label: "Resolve · #92",
+                           prompt: lostPrompt(),
+                           prURL: "https://github.com/software-mansion/argent/pull/92", prNumber: 92),
+            source: .panel)
+        let lostWhy = "couldn't build the prompt: \(lostLoad)"
+        check("a prompt that lost an asset fails with its first failed load, asks for no terminal and books no run",
+              !lostLoad.isEmpty && lost == .failed(lostWhy)
+                  && AgentSpawner.refusedTerminals == terminalsLost && AgentRegistry.load().isEmpty
+                  && feedDetails("spawn-failed").dropFirst(failedLost) == ["Resolve · #92 failed to spawn: \(lostWhy)"])
+        var whole = ConflictConfig(target: .specific, me: "qt", specificPR: "93")
+        whole.home = argent
+        func wholeAmidLoss() -> String {
+            let elsewhere = DispatchSemaphore(value: 0)
+            Task.detached { _ = try? CoreAssets.graphql("qt-no-such-query-elsewhere"); elsewhere.signal() }
+            elsewhere.wait()
+            return whole.buildPrompt()
+        }
+        let wholeOutcome = await store.dispatchAgent(
+            Store.AgentJob(kind: "conflicts", auditAction: "conflicts", label: "Resolve · #93",
+                           prompt: wholeAmidLoss(),
+                           prURL: "https://github.com/software-mansion/argent/pull/93", prNumber: 93),
+            source: .panel)
+        check("…while a whole prompt built after it, as another task lost an asset, goes on to the terminal",
+              wholeOutcome == .failed(AgentSpawner.SpawnError.headless.localizedDescription)
+                  && AgentSpawner.refusedTerminals == terminalsLost + 1 && AgentRegistry.load().isEmpty)
         store.queueAutoRun = autoRun
         store.prAutofixEnabled = heldAsk.prAutofix
         store.reviewRequestsEnabled = heldAsk.reviewReqs
