@@ -30,7 +30,9 @@
     "https://gitlab.example.com/group/sub/proj/-/issues/7x",
     "see https://github.com/acme/widget/pull/5",
     "see https://gitlab.example.com/group/sub/proj/-/issues/7",
-    " https://github.com/acme/widget/pull/5\n"
+    " https://github.com/acme/widget/pull/5\n",
+    "\u200bhttps://github.com/acme/widget/pull/5\u200b",
+    "https://github.com/acme/widget/pull/5\u001f"
   ],
   "split": [
     "acme/widget#5",

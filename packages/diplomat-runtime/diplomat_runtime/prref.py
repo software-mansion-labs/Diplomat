@@ -54,6 +54,9 @@ _GITLAB_ITEM = re.compile(
     r"/-/(?:merge_requests|issues|work_items)/([0-9]+)(?:[/?#]|$)",
     re.IGNORECASE,
 )
+#: Swift's ``.whitespacesAndNewlines``: ``str.strip()``'s set plus U+200B, less U+001C-U+001F.
+_SWIFT_SPACE = ("\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007"
+                "\u2008\u2009\u200a\u200b\u2028\u2029\u202f\u205f\u3000")
 # OWNER/REPO#N shorthand (whole string); OWNER may be nested, and a merge request may
 # be OWNER/REPO!N.
 _SHORTHAND = {
@@ -165,7 +168,7 @@ def _link(url: str, kind: str) -> tuple[str, str, str, str] | None:
 def item_key_from_url(url: str) -> str | None:
     """:func:`item_key` of a GitHub or GitLab PR (merge request) or issue link, any
     trailing path or query, or ``None`` for any other."""
-    s = url.strip()
+    s = url.strip(_SWIFT_SPACE)
     m = _GITHUB_ITEM.match(s)
     if m and (n := _int64(m.group(3))):
         return item_key(m.group(1), m.group(2), n)
