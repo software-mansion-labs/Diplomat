@@ -348,6 +348,38 @@ enum QueueTest {
         check("a start that did not take comes back where it was, not at the back",
               store.queuedTasks.map(\.id) == [key("review-req", 4), key("conflicts", 6)])
 
+        // Whatever else rewrote the arrangement while it was starting: a drag, an ask, a
+        // poll whose offer of the starting work was answered in flight.
+        let four = key("review-req", 4), five = key("review-req", 5), eight = key("review-req", 8)
+        let writers: [(String, () async -> Void)] = [
+            ("a drag", { store.moveQueuedTask(eight, onto: five) }),
+            ("an ask", {
+                store.requestOne(Store.RequestedWork(
+                    number: 9, url: "https://github.com/software-mansion/argent/pull/9",
+                    author: "", config: .review(ReviewConfig(
+                        depth: "deep", target: .mine, me: "alice",
+                        includeDrafts: true, includeReady: false).forPR(9))))
+            }),
+            ("a poll that did not offer it", {
+                _ = await offer(job(5))
+                _ = await offer(job(8))
+                store.commitQueue()
+            }),
+        ]
+        for (what, write) in writers {
+            for n in [4, 5, 8] { _ = await offer(job(n)) }
+            store.commitQueue()
+            store.moveQueuedTaskToFront(four)
+            store.beginStarting(store.queuedTasks[0])
+            await write()
+            store.endStarting(four)
+            for n in [4, 5, 8] { _ = await offer(job(n)) }
+            store.commitQueue()
+            check("…and after \(what) meanwhile",
+                  store.queuedTasks.map(\.id) == [four, eight, five])
+        }
+        store.requestedWork = []
+
         // Its bay is spoken for from the moment it starts. Drawn free, the panel would
         // stand a row that is launching next to the empty slot it is launching into —
         // one row more than the cap allows. (Raised after the offers above: with room
