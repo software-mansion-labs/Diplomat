@@ -157,6 +157,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["DIPLOMAT_LOWDISK_TEST"] == "1" {
             Task { @MainActor in let ok = await LowDiskTest.run(); exit(ok ? 0 : 1) }
         }
+        // Self-test of prompts whose asset does not load: spawn, sweep and drain against
+        // a broken copy of the assets (DIPLOMAT_CORE). Spawns nothing.
+        if env["DIPLOMAT_LOST_ASSET_TEST"] == "1" {
+            Task { @MainActor in let ok = await LostAssetTest.run(); exit(ok ? 0 : 1) }
+        }
         // Self-test of what a resolved tick hands the panel: the rows, and the bays
         // measured beside them. The evidence is a literal, so it reads no `ps` and
         // depends on nothing else running on the machine.
@@ -862,6 +867,12 @@ enum Dump {
         return ok
     }
 
+    /// A prompt as Spawn takes it: its text, or why nothing starts on it.
+    private static func spawnable(_ build: @autoclosure () -> String) -> String {
+        let (prompt, failure) = CoreAssets.firstFailure(during: build)
+        return failure.map { "couldn't build the prompt: \($0)" } ?? prompt
+    }
+
     /// Auto-fix monitor self-test: fetch my open PRs in the target repo (real gh),
     /// print the snapshot table, confirm a first-run diff seeds without dispatching,
     /// prove a synthetic transition would fire, and print the exact conflict, review and
@@ -912,13 +923,13 @@ enum Dump {
                 print("\n----- CONFLICT prompt it would spawn (#\(s.number)) -----")
                 var conflict = ConflictConfig(target: .specific, me: me, specificPR: String(s.number))
                 conflict.home = root
-                print(conflict.buildPrompt())
+                print(spawnable(conflict.buildPrompt()))
                 print("\n----- REVIEW prompt it would spawn (#\(s.number), Deep · known-mine · flags off/off/on) -----")
                 var review = ReviewConfig(depth: "deep", target: .specific, me: me,
                                           markReady: false, leaveReviews: false, replyToReviews: true,
                                           specificPR: String(s.number), specificAuthor: .mine)
                 review.home = root
-                print(review.buildPrompt())
+                print(spawnable(review.buildPrompt()))
             }
 
             // Failing CI: a PR whose head fails checks its base branch does not.
@@ -935,8 +946,8 @@ enum Dump {
             }
             if let s = failing.first {
                 print("\n----- FIX CI prompt it would spawn (#\(s.number)) -----")
-                print(CIFixConfig(specificPR: String(s.number), checks: s.ciRegressions, home: root)
-                    .buildPrompt())
+                print(spawnable(CIFixConfig(specificPR: String(s.number), checks: s.ciRegressions,
+                                            home: root).buildPrompt()))
             }
 
             // Review-request feed: PRs where someone asked for MY review, with the
@@ -984,7 +995,7 @@ enum Dump {
                                          specificPR: String(sample), specificAuthor: .theirs)
             requested.home = root
             requested.automaticVerdict = sampleVerdict
-            print(requested.buildPrompt())
+            print(spawnable(requested.buildPrompt()))
 
             // New community issues: the scan the monitor runs, against a mark a week back
             // (a live mark is the newest issue, which would show nothing).
@@ -1003,7 +1014,7 @@ enum Dump {
                 print("\n----- COMMUNITY FIX prompt (#\(first.number)) -----")
                 var fix = IssueConfig(target: .contributors, me: me).forIssue(first.number)
                 fix.home = root
-                print(fix.buildPrompt())
+                print(spawnable(fix.buildPrompt()))
             }
         } catch {
             print("AUTOFIX POLL ERROR: \((error as? LocalizedError)?.errorDescription ?? "\(error)")")

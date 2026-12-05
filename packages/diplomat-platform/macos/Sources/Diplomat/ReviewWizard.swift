@@ -1261,8 +1261,10 @@ struct ReviewWizardView: View {
             status = "PRs haven't loaded yet — refresh, then sweep."
             return
         }
-        let (queued, already) = store.requestReviewSweep(cfg)
-        if queued > 0 {
+        let (queued, already, lost) = store.requestReviewSweep(cfg)
+        if let lost {
+            status = "Couldn't queue the sweep: \(lost)"
+        } else if queued > 0 {
             let waiting = already > 0 ? " (\(already) already queued)" : ""
             status = "Queued \(queued) review\(queued == 1 ? "" : "s")\(waiting)"
                 + " — they start as slots free."

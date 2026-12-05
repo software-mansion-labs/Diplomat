@@ -3876,7 +3876,8 @@ final class Store: ObservableObject {
     ///
     /// Capacity is re-counted per task because each spawn fills a slot. A spawn
     /// failure stops the drain: it means terminal automation is broken, not that this
-    /// one task was unlucky, and each entry is taken off the list before it is tried —
+    /// one task was unlucky (bar a prompt that lost an asset, which is that task's own),
+    /// and each entry is taken off the list before it is tried —
     /// so walking the whole queue into the same failure would clear the panel of every
     /// queued row at once, for a reason none of them caused. With the network on, a
     /// rating still runs here (`offersToNetwork`), so the cap, the budget or the disk
@@ -3959,7 +3960,7 @@ final class Store: ObservableObject {
             // saturate-and-drain episodes instead of one apiece.
             capacityLogged = false
             switch await runQueuedTask(entry, forced: false) {
-            case .failed: return
+            case .failed where entry.job.promptFailure == nil: return
             // Every remaining entry run in the same place would be priced against the
             // same windows (one in the same currency), or the same disk, or offered to
             // the same silent daemon, and get the same answer, and the dispatch has
@@ -4220,7 +4221,7 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Queue one review per PR `cfg` sweeps. Returns `(queued, already)`.
+    /// Queue one review per PR `cfg` sweeps (`requestSweep`).
     ///
     /// The PRs come from the panel's own last fetch rather than a fresh one: it is the
     /// list the operator was looking at when they pressed the button, which is the list
@@ -4228,11 +4229,11 @@ final class Store: ObservableObject {
     /// drain (`AgentTaskQueue.stillOwed`); one the sweep should not have caught in the
     /// first place is what **cancel** is for.
     @discardableResult
-    func requestReviewSweep(_ cfg: ReviewConfig) -> (queued: Int, already: Int) {
+    func requestReviewSweep(_ cfg: ReviewConfig) -> (queued: Int, already: Int, lost: String?) {
         let targets = Filters.sweptPRs(prs, author: cfg.sweepAuthor,
                                        includeDrafts: cfg.includeDrafts,
                                        includeReady: cfg.includeReady)
-        return request(targets.map { pr in
+        return requestSweep(targets.map { pr in
             RequestedWork(number: pr.number, url: pr.url,
                           // The ban dimension, and only someone else's PR has one.
                           author: cfg.disposition == .theirs ? pr.author : "",
@@ -4240,7 +4241,7 @@ final class Store: ObservableObject {
         })
     }
 
-    /// Queue one fix per issue `cfg` sweeps. Returns `(queued, already)`.
+    /// Queue one fix per issue `cfg` sweeps (`requestSweep`).
     ///
     /// The issues come from the panel's own last fetch, for the same reason the PRs
     /// above do. What the drain cannot do for these is retire them: the monitor poll
@@ -4249,17 +4250,28 @@ final class Store: ObservableObject {
     /// has been dealt with since — and **cancel** is the way out of an ask the sweep
     /// should not have caught.
     @discardableResult
-    func requestIssueSweep(_ cfg: IssueConfig) -> (queued: Int, already: Int) {
+    func requestIssueSweep(_ cfg: IssueConfig) -> (queued: Int, already: Int, lost: String?) {
         let targets = Filters.sweptIssues(issues, target: cfg.target,
                                           author: cfg.sweepAuthor,
                                           unassignedOnly: cfg.unassignedOnly)
-        return request(targets.map { issue in
+        return requestSweep(targets.map { issue in
             RequestedWork(number: issue.number, url: issue.url,
                           // The ban dimension. Only a scope that names one person has
                           // one, matching the login the wizard would ban-check.
                           author: cfg.target == .someone ? issue.author : "",
                           config: .issues(cfg.forIssue(issue.number)))
         })
+    }
+
+    /// `request` for a sweep: `(queued, already)`, or nothing queued and the first asset
+    /// load its prompts lost. They are built before any ask is stored, so a press that
+    /// cannot build them gets the error rather than asks that fail on every poll.
+    private func requestSweep(_ asks: [RequestedWork]) -> (queued: Int, already: Int, lost: String?) {
+        if let lost = asks.lazy.compactMap({ self.requestedTask($0)?.job.promptFailure }).first {
+            return (0, 0, lost)
+        }
+        let (queued, already) = request(asks)
+        return (queued, already, nil)
     }
 
     /// Store and publish whichever of `asks` is not already queued, and say how many
