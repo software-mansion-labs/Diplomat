@@ -480,7 +480,8 @@ def test_a_comms_asks_cancel_says_what_brings_it_back_naming_no_sweep(comms_stor
     _tick(comms_store, monkeypatch, _ask(1, "review", 12), _ask(2, "fix_issue", 7),
           (_message(3, "the screenshot tool hangs"), _decision("investigate", 0, "hangs")))
     panel = Panel(comms_store)
-    tips = [next(b for b in row.findChildren(QPushButton) if b.text() == "cancel").toolTip()
+    tips = [next(b for b in row.findChildren(QPushButton)
+                 if b.accessibleName() == "cancel").toolTip()
             for row in panel.findChildren(QueuedTaskRow)]
     panel.deleteLater()
 
@@ -1277,7 +1278,7 @@ def test_the_readme_names_the_ping_that_starts_a_switched_off_monitors_work():
     README's hold paragraph names that ping beside "execute now"."""
     readme = " ".join((Path(__file__).resolve().parents[1] / "README.md")
                       .read_text(encoding="utf-8").split())
-    held = readme.split("(reading *queued · monitor off*), but ", 1)[1].split(" So", 1)[0]
+    held = readme.split("(reading *❚❚ monitor off*), but ", 1)[1].split(" So", 1)[0]
     assert held == ("nothing starts by itself — only *execute now* does, or a "
                     "[Comms](../../../docs/comms.md) ping that asked for that work.")
 
