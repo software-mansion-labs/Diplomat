@@ -221,6 +221,22 @@ def test_a_prompt_builds_past_a_broken_asset_it_has_no_use_for(name, asset, tmp_
     monkeypatch.setenv("DIPLOMAT_CORE", str(tmp_path / "assets"))
     assert promptcore.build_prompt(payload).encode("utf-8") == golden
 
+def test_build_prompt_wraps_oserror_when_core_cannot_run(tmp_path, monkeypatch):
+    binary = tmp_path / "diplomat-core"
+    binary.write_text("not executable")
+
+    monkeypatch.setattr(promptcore, "core_bin", lambda: str(binary))
+
+    def cannot_run(*args, **kwargs):
+        raise PermissionError("Permission denied")
+
+    monkeypatch.setattr(promptcore.subprocess, "run", cannot_run)
+
+    with pytest.raises(
+        RuntimeError,
+        match=r"^diplomat-core could not be run: Permission denied$",
+    ):
+        promptcore.build_prompt({"kind": "review"})
 
 def test_build_prompt_names_the_kinds_the_core_expects():
     with pytest.raises(RuntimeError, match="unknown kind") as err:
