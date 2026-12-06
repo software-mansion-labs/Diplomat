@@ -478,7 +478,7 @@ struct SettingsView: View {
 
     /// How much automatic work this machine may run, and whether it can afford to. Its
     /// own card, beside the monitors rather than under them: both rows bound *every*
-    /// automatic agent, whichever monitor found its work.
+    /// automatic agent, whatever started it.
     private var limitsSection: some View {
         let n = store.autoTaskLimit
         return SettingsCard(symbol: "speedometer", title: "LIMITS", tint: .orange,
@@ -515,7 +515,7 @@ struct SettingsView: View {
     }
 
     private static let conflictsDetail = """
-        Merge conflicts and new review threads. Off, the monitor still lists what it \
+        Merge conflicts, failing CI and new review threads. Off, the monitor still lists what it \
         finds under Agent tasks — queued, for “execute now” only.
         """
 
@@ -564,7 +564,7 @@ struct SettingsView: View {
         Inline comments — read-only, never their branch. \
         Re-reviews check new commits and open findings. \
         A review that never lands (agent died, window closed) is retried. Off, the \
-        requests still list under Agent tasks, queued for “execute now” only.
+        requests still list under Agent tasks, queued for “execute now” or a Comms ping.
         """
 
     /// Two counts that only exist once the monitor has run: how many reviews it has
@@ -742,9 +742,9 @@ struct SettingsView: View {
         }
     }
 
-    /// The device-wide ceiling on concurrent automatic agents. It governs every
-    /// monitor — a poll of any can find any number of pending units at once, and this
-    /// is what keeps them from all opening at the same moment.
+    /// The device-wide ceiling on concurrent automatic agents. It governs all automatic
+    /// work — a poll of any monitor can find any number of pending units at once, and
+    /// this is what keeps them from all opening at the same moment.
     private var autoTaskLimitRow: some View {
         let n = store.autoTaskLimit
         let lo = AgentDispatchGate.minAutoTaskLimit, hi = AgentDispatchGate.maxAutoTaskLimit
@@ -769,9 +769,9 @@ struct SettingsView: View {
     /// `Text(...)` in a builder is what tips this file over the type-checker's time
     /// limit on a CI runner, while still compiling here.
     private static let autoTaskLimitDetail = """
-        Across every monitor and a PR sweep's reviews. \
-        The agent a wizard press opens on the spot is outside the cap; a review it \
-        queues instead is inside. Work over the cap waits in Agent tasks, in the \
+        Across every monitor and what the Pipeline or Comms queues. \
+        The agent a wizard press opens on the spot is outside the cap; a review or fix \
+        it queues instead is inside. Work over the cap waits in Agent tasks, in the \
         order you put it, and starts when a bay frees — unless you switch off \
         Auto-execute queue there.
         """

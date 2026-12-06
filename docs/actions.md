@@ -58,11 +58,15 @@ Each thread gives the trigger, expected and observed behavior, and impact. A par
 fix can pass review. Incidental existing defects stay in the operator’s summary.
 Filing a follow-up issue requires an explicit request.
 
-With Final E2E off, a re-review of someone else’s PR covers changes since the last
-submitted Diplomat review and outstanding findings. If the previous head can’t be
-compared reliably, the reviewer uses the full PR diff. A thread ends when its
-original reproduction passes. If reverting the central behavior leaves tests
-green, the reviewer may put one optional coverage suggestion in the review body.
+A re-review covers the changes since an earlier Diplomat review of the PR finished, plus
+outstanding findings; only the Final E2E pass takes the whole PR again. It starts from the
+newer of two commits: the one Diplomat's last submitted review names (on a fast-track PR,
+the clean marker), and `refs/diplomat/reviewed/<owner>/<repo>/<number>` (lowercased),
+which every finished review records in the checkout it ran in - the only trace a review of
+your own PR leaves off the fast track. If neither is an ancestor of the head, or the PR was
+retargeted, the reviewer uses the full PR diff. A thread ends when its original
+reproduction passes. If reverting the central behavior leaves tests green, the reviewer
+may put one optional coverage suggestion in the review body.
 
 Contextual controls (the action checkboxes, the someone-else's handle field, and the
 single-PR field) **appear only where they apply** - for a specific PR the wizard

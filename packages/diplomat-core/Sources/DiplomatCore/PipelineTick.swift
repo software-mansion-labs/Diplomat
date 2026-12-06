@@ -1861,7 +1861,7 @@ final class PipelineSync {
         if let why = banHold(e) { return why }
         if let stop = stops(e).first { return "it carries the label \(stop)" }
         if e.item.kind == .pr {
-            if !settings.fastTrack { return "Fast-track my PRs is off" }
+            if !settings.fastTrack || !control().fastTrack { return "Fast-track my PRs is off" }
             if let x = fixed(by: e).map({ entries[$0] }).first(where: { open($0) && !isCandidate($0, for: e, taken: true) }) {
                 return "it closes \(x.item.label), which Diplomat may not fix: " + (fixRefusal(x) ?? "it is fixed in another root")
             }
@@ -1910,7 +1910,8 @@ final class PipelineSync {
                 continue
             }
             if e.item.kind == .pr {
-                guard add(i, model.labels.fastTrack, .fastTrack) else {
+                guard let added = putOn(i, model.labels.fastTrack, .fastTrack) else { continue }
+                guard added else {
                     notice("\(e.item.label) was not taken over: \(model.labels.fastTrack) could not be put on")
                     continue
                 }
@@ -2418,6 +2419,17 @@ final class PipelineSync {
         repos[e.item.repo]?.mergeFlags.first { e.gate?.mergeFlags.contains($0) ?? true }
     }
 
+    /// Why `e` merges at `head`, for its PR: taken over, or rated within its repo's limit.
+    func mergeComment(_ e: PipelineEntry, head: String) -> String? {
+        let texts = model.mergeComment
+        if takenOver(e) { return texts.takenOver.replacingOccurrences(of: "{head}", with: head) }
+        guard let r = e.item.rating else { return nil }
+        let limit = limit(e)
+        return [("{head}", head), ("{risk}", r.risk.rawValue), ("{complexity}", r.complexity.rawValue),
+                ("{maxRisk}", limit.risk.rawValue), ("{maxComplexity}", limit.complexity.rawValue)]
+            .reduce(texts.rated) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+    }
+
     // MARK: - Merge
 
     /// The PR as GitHub has it now, read with `Gate`; nil (with a notice saying it `outcome`)
@@ -2441,10 +2453,10 @@ final class PipelineSync {
     static let progress = Set([PipelineGate.Hold.behind, .ciPending, .ciStale, .ciMissing, .mergeabilityUnknown,
                                .uncompared, .requiredUnread, .baseRulesUnread].map(\.code) + ["moved"])
 
-    /// Each cleared PR no hold stops but being a draft or behind its base, read again: merged
-    /// at exactly the head the sync read if nothing changed and nothing holds it now; a draft
-    /// never ready before is marked ready instead, and merged at a later sync once nothing
-    /// holds it. Of those behind their base that nothing else would hold, a repo's update queue
+    /// Each cleared PR no hold stops but being a draft, behind its base or without checks, read
+    /// again: merged at exactly the head the sync read if nothing changed and nothing holds it
+    /// now; a draft never ready before is marked ready instead, and merged at a later sync once
+    /// nothing holds it. Of those behind their base that nothing else would hold, a repo's update queue
     /// has its base merged into one at a time (`lineUp`), for a later sync to carry its clear
     /// to the head that makes (`carrySyncs`).
     func merge() {
@@ -2459,7 +2471,8 @@ final class PipelineSync {
         var codes = holdCodes
         var behindOnly: [(i: Int, fresh: PipelineEntry)] = []
         for i in entries.indices where entries[i].item.stage == .cleared
-            && [nil, PipelineGate.Hold.draft.code, PipelineGate.Hold.behind.code].contains(holdCodes[entries[i].id]) {
+            && [nil, PipelineGate.Hold.draft.code, PipelineGate.Hold.behind.code,
+                PipelineGate.Hold.ciMissing.code].contains(holdCodes[entries[i].id]) {
             let e = entries[i]
             guard let root = e.root, let n = e.number, let head = e.item.headSha, may(.merge) else { continue }
             mergeRead.insert(e.id)
@@ -2487,8 +2500,11 @@ final class PipelineSync {
                 let held = mergeHold(fresh, fixes: closes.fixes, unjudged: closes.unjudged)
                 if held == .behind {
                     isBehind = true
+                    // No checks: merging its base in starts them, unless it just did not for the
+                    // PR the queue waits on.
+                    let inFlight = state.updating[e.item.repo]?.id == e.id
                     upToDate = mergeHold(fresh, fixes: closes.fixes, unjudged: closes.unjudged, upToDate: true)
-                        .flatMap { $0 == .draft ? nil : ($0.code, $0.message) }
+                        .flatMap { $0 == .draft || ($0 == .ciMissing && !inFlight) ? nil : ($0.code, $0.message) }
                         ?? fresh.unwritable.map { ("unwritable", $0) } ?? (flag == nil ? ("no-method", noMethod) : nil)
                 }
                 let gate = held.map { (code: $0.code, message: $0.message) }
@@ -2516,7 +2532,8 @@ final class PipelineSync {
                 }
                 continue
             }
-            state.merging[e.id] = PipelineMerge(head: head, flag: flag, at: now)
+            let asked = PipelineMerge(head: head, flag: flag, at: now, comment: mergeComment(fresh, head: head))
+            state.merging[e.id] = asked
             persist()
             let out = io.gh(["pr", "merge", "\(n)", "-R", root.name, "--admin", flag,
                              "--match-head-commit", head])
@@ -2526,7 +2543,7 @@ final class PipelineSync {
             // gh exits 0 on a PR merged already, at any head and by anyone, and GitHub may merge
             // one all the same when gh fails: only a read after tells this merge's.
             let after = reread(e, out.ok ? "may have been merged" : "was not merged (\(out.why))")
-            guard let after, ended(e, after, head: head, flag: flag, ours: true, why: out.ok ? nil : out.why) else {
+            guard let after, ended(e, after, asked, ours: true, why: out.ok ? nil : out.why) else {
                 continue
             }
             entries[i].item.state = "merged"
@@ -2560,23 +2577,24 @@ final class PipelineSync {
                 if mergeRead.contains(id) {
                     state.merging[id] = nil
                 } else {
-                    ended(e, e, head: asked.head, flag: asked.flag, ours: false, why: nil)
+                    ended(e, e, asked, ours: false, why: nil)
                 }
                 continue
             }
             // `reread` needs a head, and a merged PR's read names none.
             e.item.headSha = asked.head
             guard let after = reread(e, "may have been merged") else { continue }
-            ended(e, after, head: asked.head, flag: asked.flag, ours: asked.merged == true, why: nil)
+            ended(e, after, asked, ours: asked.merged == true, why: nil)
         }
     }
 
-    /// Logs how the merge of `e` at `head` with `flag` ended, as `after` reads, and forgets
-    /// it: merged at that head by me, it is this merge if `ours`, else a notice; `why` gh
-    /// failed. True when `after` is merged.
+    /// Logs how `asked`, the merge of `e`, ended, as `after` reads, and forgets it: merged at
+    /// its head by me, it is this merge if `ours`, and its comment is posted, else a notice;
+    /// `why` gh failed. True when `after` is merged.
     @discardableResult
-    func ended(_ e: PipelineEntry, _ after: PipelineEntry, head: String, flag: String, ours: Bool,
+    func ended(_ e: PipelineEntry, _ after: PipelineEntry, _ asked: PipelineMerge, ours: Bool,
                why: String?) -> Bool {
+        let head = asked.head
         state.merging[e.id] = nil
         guard after.item.state == "merged" else {
             notice("\(e.item.label) was not merged: " + (why ?? "it is still \(after.item.state)"))
@@ -2584,7 +2602,13 @@ final class PipelineSync {
         }
         if after.item.headSha == head, after.mergedBy?.lowercased() == e.root?.me.lowercased() {
             if ours {
-                log(e.id, .merged, "merged \(head.prefix(7)) with --admin \(flag)")
+                log(e.id, .merged, "merged \(head.prefix(7)) with --admin \(asked.flag)")
+                // Saved first: a sync that dies posting it never posts it again.
+                persist()
+                if let body = asked.comment, let root = e.root, let n = e.number {
+                    let out = io.gh(["pr", "comment", "\(n)", "-R", root.name, "--body", body])
+                    if !out.ok { notice("\(e.item.label) was merged, but gh failed to post its merge comment: \(out.why)") }
+                }
             } else {
                 notice("\(e.item.label) was merged at \(head.prefix(7)), "
                        + "but gh did not say it was this Diplomat's merge")

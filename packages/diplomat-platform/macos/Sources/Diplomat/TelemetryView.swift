@@ -142,7 +142,7 @@ struct TelemetryView: View {
     // MARK: - Cards
 
     /// A card's heading row: tinted symbol, title, the headline number on the right —
-    /// the one shape all four cards share. `valueTint` colours the number as the
+    /// the one shape every card shares. `valueTint` colours the number as the
     /// series it quotes when that is not the card's own.
     private func cardHead(_ id: String, _ value: String,
                           valueTint: Color? = nil) -> some View {
@@ -506,13 +506,13 @@ private struct SpreadChart: View {
     }
 }
 
-/// Owed-but-unstarted work over the lookback: reviews and conflict fixes stacked into
-/// one area on a count axis with day gridlines.
+/// Owed-but-unstarted work over the lookback: reviews and conflict and CI fixes stacked
+/// into one area on a count axis with day gridlines.
 ///
 /// Stacked rather than overlaid because the two kinds of work queue for the same
 /// executors — the top edge is the whole backlog those executors owe, which is the
 /// number that decides whether anything waits. Reviews are the lower band: they outrank
-/// conflict fixes for a free slot (`AgentTaskQueue.band`), so the band above is exactly
+/// the fixes for a free slot (`AgentTaskQueue.band`), so the band above is exactly
 /// the work waiting behind the band below.
 private struct PendingChart: View {
     let points: [Telemetry.PendingPoint]

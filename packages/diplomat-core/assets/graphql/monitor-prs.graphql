@@ -1,6 +1,7 @@
 # The PR auto-fix monitor's snapshot of my open PRs (search by author qualifier in
-# $q), with each PR's mergeability, review verdict, and per-thread resolvability —
-# everything the AutofixDiff / reconcilers need, in one request.
+# $q), with each PR's mergeability, review verdict, per-thread resolvability, base
+# branch and its head's checks — everything the AutofixDiff / reconcilers need, in one
+# request. A base branch's checks are read apart (`base-checks`), once per branch.
 #
 # Keep the `first:` caps tight: GraphQL rate-limit cost multiplies nested
 # connections (search x reviewThreads x comments), so oversized limits burn the
@@ -16,11 +17,28 @@ query ($q: String!) {
         mergeable
         reviewDecision
         headRefOid
+        baseRefName
         reviewThreads(first: 40) {
           nodes {
             isResolved
             viewerCanResolve
             comments(last: 1) { totalCount nodes { author { login } body } }
+          }
+        }
+        tip: commits(last: 1) {
+          nodes {
+            commit {
+              oid
+              statusCheckRollup {
+                state
+                contexts(first: 100) {
+                  nodes {
+                    ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { workflow { name } } } }
+                    ... on StatusContext { context state createdAt }
+                  }
+                }
+              }
+            }
           }
         }
       }

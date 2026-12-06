@@ -56,9 +56,9 @@ slot**, then the **queue** that has no bay yet.
   them, so *execute now* never reads as the click deleting the task. It holds a bay
   from the moment it starts, and the running row it becomes takes its place.
 - **Free slots** are the rest of the cap. Each running automatic agent takes one -
-  including a review from a sweep, which the queue merely picked the moment for; an
-  agent a wizard press opened on the spot takes none. Queued work starts here on the
-  next poll.
+  including a task from a sweep, which the queue merely picked the moment for - and so
+  does a Pipeline rating while it runs; an agent a wizard press opened on the spot takes
+  none. Queued work starts here on the next poll.
 - **Auto-execute queue** is the switch at the top of the queue (default **on**): off,
   nothing starts by itself and every row waits for *execute now*. The monitors keep
   finding work and queueing it either way. It stays on screen while it is off even
@@ -75,16 +75,16 @@ slot**, then the **queue** that has no bay yet.
   whichever PR GitHub happened to list first.
 - **Requested work** - one row per PR of a Review-PRs sweep, one per issue of a
   Fix-issues sweep - runs after every auto-fix and auto-review, swept reviews ahead
-  of the conflict fixes and swept issue fixes after them, because what the monitors
+  of the conflict and CI fixes and swept issue fixes after them, because what the monitors
   find is a debt other people can see and a sweep is work you started when you had
   the time for it. Each also carries **cancel**: you asked for it, so nothing else
   will ever take it off the list.
-- **Resolve-conflicts** rows run after the swept reviews and ahead of the swept issue
-  fixes, whatever order the monitors found them in, and no drag lifts one out of its
-  band (that drag is refused rather than sprung back on the next poll). An agent working
-  the same branch lands its own merge on the way, so a conflict fix waits for the work
-  most likely to make it unnecessary; it goes ahead of the issue fixes because it holds
-  up a PR already written.
+- **Resolve-conflicts** and **Fix CI** rows share a band after the swept reviews and
+  ahead of the swept issue fixes, whatever order the monitors found them in, and no drag
+  lifts one out of its band (that drag is refused rather than sprung back on the next
+  poll). An agent working the same branch lands its own merge on the way, so a conflict
+  or CI fix waits for the work most likely to make it unnecessary; it goes ahead of the
+  issue fixes because it holds up a PR already written.
 
 Seven things hold work. The cap holds what there is no slot for, and releases it as
 slots free. The [free-disk floor](../../../docs/automation.md#the-free-disk-floor)
@@ -93,7 +93,8 @@ everything priced in an account too low to afford another agent, and releases it
 window refills or the balance is topped up. A **monitor you switched off** holds its
 own work indefinitely: it
 keeps polling and keeps listing what it finds (reading *queued · monitor off*), but
-nothing starts by itself — only *execute now* does. So the toggles decide who starts
+nothing starts by itself — only *execute now* does, or a [Comms](../../../docs/comms.md)
+ping that asked for that work. So the toggles decide who starts
 the work, not whether you get to see it, and turning both off does not stop the
 3-minute GitHub poll. **Auto-execute queue** holds every kind at once, the reviews you
 asked for included — which is the one thing no monitor toggle speaks for. While the
@@ -107,8 +108,9 @@ The queue is a view of what the monitors would re-offer, not a second copy of th
 state: it is rebuilt from live GitHub evidence on every poll, so a task drops out the
 moment the work is taken by an agent, resolved, or its author banned or outside the
 auto-review list. Every poll also re-checks the rows it is about to run against the
-fetch it has just made — a conflict fix on a PR GitHub no longer calls conflicting, or
-a reply on threads that have been answered, leaves the list instead of opening an agent
+fetch it has just made — a conflict fix on a PR GitHub no longer calls conflicting, a
+CI fix on a head whose checks no longer fail, or a reply on threads that have been
+answered, leaves the list instead of opening an agent
 on work somebody already did. The key
 order is remembered (in `QSettings`), so your arrangement survives the rebuild and a
 restart. *Execute now* keeps the task automatic in every other
@@ -123,7 +125,7 @@ issue instead of handing them all to a single agent. Nothing on GitHub records t
 dispatched, they carry your own label rather than `Auto · `, and each row has a
 **cancel** beside *execute now* — short of a ban on the PR's author, nothing else
 will ever retire one. They wait in two
-bands behind the monitors' finds, reviews ahead of the conflict fixes and issue
+bands behind the monitors' finds, reviews ahead of the conflict and CI fixes and issue
 fixes after them, so a fifty-draft sweep never
 holds up a review GitHub is already owed.
 
@@ -248,7 +250,7 @@ four knobs and the run deadline beside the cap, which live in the shared `~/.dip
   are left for a Fix-issues sweep.
 - **Run at most N automatic tasks at a time** — this machine's hard cap on
   concurrent automatic agents (default **2**, range 1–16), spanning every monitor
-  above and the reviews a PR sweep queues. The
+  above and the work a sweep, the Pipeline or Comms queues. The
   agent a wizard press opens on the spot is never capped and doesn't count against
   it; work over the cap is not dropped — it waits in the [Agent tasks](#agent-tasks)
   list, in the order you put it, and whatever is left of the cap shows there as empty
@@ -338,7 +340,7 @@ python tests/test_logic.py        # the logic tests, dependency-free (no pytest)
 - `tests/test_logic.py` - filters, reverse lookup, prompt assembly, PR-ref
   parsing, the allocator bridge.
 - `tests/test_golden_prompts.py` - every prompt mode is driven through the
-  Python config → `diplomat-core` bridge and compared byte-for-byte against the
+  `diplomat-core` bridge, from its Python config where it has one, and compared byte-for-byte against the
   shared `diplomat-core/Tests/fixtures/prompts/` files (generated by the Swift smoke test), so the
   bridge can only drift from Swift by failing CI. Needs `DIPLOMAT_CORE_BIN`.
 - `tests/test_autofix.py` - the monitors' pure decisions: the dispatch gate,
@@ -394,6 +396,7 @@ diplomat_app/
                   package runs from a checkout, not an install
   store.py        state, QSettings, tool catalog, row mapping, lookup
   conflicts.py    ConflictConfig
+  cifix.py        CIFixConfig
   audit.py        AuditConfig - the Full E2E test
   probes.py       the only thing that LOOKS: ps, tmux panes, gh/glab merge state,
                   each answering present / unavailable / unsupported so a failure to look
@@ -409,7 +412,7 @@ diplomat_app/
   diplomacynetwork.py  bridge to the Diplomacy Network daemon: its socket, its installer's
                   daemon verbs, the switch as last read, the retired mesh node
   networkview.py  the Network screen: the daemon's status, the hours, one card per pool
-  telemetryview.py  the Telemetry screen: the bell curves, the rate-limit windows, the backlog series, the token split
+  telemetryview.py  the Telemetry screen: the bell curves, the rate-limit windows, the backlog and finished-work series, the token split
   pipelineview.py the Pipeline screen: the picked repo's open issues and PRs as a graph, Only mine and lane filters, an item's actions and detail
   widgets.py      cards, chips, rows
   panel.py        the main window (header, search, grid, results, agent tasks, devices)
