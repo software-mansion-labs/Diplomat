@@ -150,8 +150,8 @@ def _left_unread() -> str:
 
 #: Why a gate refused work while the list is :func:`unreadable`.
 UNREADABLE = "the prompt-injection ban list could not be read"
-#: The dispatch verdict for that refusal: the job waits as a deferral does, a find
-#: queued again and an ask kept (macOS ``DispatchOutcome.banListUnreadable``).
+#: The dispatch verdict for that refusal: a find is queued again and an ask kept, as
+#: deferrals are; a wizard click is neither (macOS ``DispatchOutcome.banListUnreadable``).
 VERDICT_UNREADABLE = "ban-list-unreadable"
 
 

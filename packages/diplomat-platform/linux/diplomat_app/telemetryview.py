@@ -250,14 +250,14 @@ class SpreadChart(QWidget):
 
 
 class PendingChart(QWidget):
-    """Owed-but-unstarted work over the lookback: reviews and conflict fixes stacked
-    into one area on a count axis with day gridlines.
+    """Owed-but-unstarted work over the lookback: reviews and conflict and CI fixes
+    stacked into one area on a count axis with day gridlines.
 
     Stacked rather than overlaid because the two kinds of work queue for the same
     executors — the top edge is the whole backlog those executors owe, which is the
     number that decides whether anything waits. Reviews are the lower band: they
-    outrank conflict fixes for a free slot (:func:`autofix.queue_band`), so the band
-    above is exactly the work waiting behind the band below.
+    outrank conflict and CI fixes for a free slot (:func:`autofix.queue_band`), so the
+    band above is exactly the work waiting behind the band below.
     """
 
     def __init__(self) -> None:
@@ -766,7 +766,7 @@ class TelemetryView(QWidget):
     def _card_head(self, layout, metric_id: str, value: str, *,
                    caption: str | None = None, value_tint: str | None = None) -> None:
         """A card's heading row: tinted glyph, title, the headline number on the
-        right — the one shape all four cards share. ``value_tint`` colours the
+        right — the one shape every card shares. ``value_tint`` colours the
         number as the series it quotes when that is not the card's own."""
         row = QHBoxLayout()
         row.setSpacing(6)
