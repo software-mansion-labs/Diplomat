@@ -24,6 +24,7 @@ const RC_BIN = path.join(BASE, 'rc-bin');
 const USER_SHELL = path.join(BASE, 'user-shell');
 const TMUX = path.join(BASE, 'tmux');
 const TMUX_RECORD = path.join(BASE, 'tmux-argv');
+const DEFAULT_SHELL = path.join(BASE, 'default-shell');
 fs.mkdirSync(BIN);
 fs.mkdirSync(RC_BIN);
 fs.writeFileSync(path.join(BASE, 'fake.json'), '[]');
@@ -33,8 +34,13 @@ script(path.join(RC_BIN, 'claude'), 'for a; do :; done; printf "claude-ran %s\\n
 // Only an interactive shell reads its "rc", which hands off to tmux outside one.
 script(USER_SHELL, `[ "$1" = -i ] && { [ -n "$TMUX" ] || exit 0; PATH='${RC_BIN}':$PATH; }
 [ "$2" = -c ] || exit 97; exec /bin/sh -c "$3"`);
+// As real tmux: the pane's $SHELL is its default-shell, a shell without that rc, which
+// runs a lone command string; more than one argument is run as an argv.
+script(DEFAULT_SHELL, `[ "$1" = -i ] && shift; [ "$1" = -c ] || exit 97; exec /bin/sh -c "$2"`);
 script(TMUX, `printf '%s\\n' "$@" > '${TMUX_RECORD}'; [ "$3" = new-session ] || exit 98
-TMUX=fake exec /bin/sh -c "$6"`);
+shift 5; n=$#; for a; do [ "$a" = ';' ] && break; set -- "$@" "$a"; done; shift $n
+export TMUX=fake SHELL='${DEFAULT_SHELL}'
+[ $# -gt 1 ] || set -- "$SHELL" -c "$1"; exec "$@"`);
 
 process.env.DA_EXPOSE_TEST = '1';
 process.env.DA_BASE_DIR = BASE;
@@ -95,11 +101,20 @@ console.log('ok   resolution + Linux argv');
 // macOS drives Ghostty through osascript; Linux runs the terminal's own argv.
 const MAC = process.platform === 'darwin';
 const OPENER = MAC ? 'osascript' : 'konsole';
+const OPENER_TMUX = path.join(BASE, 'opener-tmux');
 // Renamed into place, as the record is read the moment it exists.
-fake(OPENER, `printf '%s\\n' "$@" > '${RECORD}.tmp' && mv '${RECORD}.tmp' '${RECORD}'`);
+fake(OPENER, `printf '%s\\n' "\${TMUX-unset}" "\${TMUX_PANE-unset}" > '${OPENER_TMUX}'
+printf '%s\\n' "$@" > '${RECORD}.tmp' && mv '${RECORD}.tmp' '${RECORD}'`);
 setTerminal(MAC ? 'ghostty' : 'konsole');
+// A daemon started from the operator's tmux pane.
+process.env.TMUX = '/tmp/tmux-1000/default,4321,7';
+process.env.TMUX_PANE = '%7';
 const r = repair('ios:FIRST');
 assert.ok(await waitFor(RECORD), `${OPENER} was never invoked`);
+delete process.env.TMUX;
+delete process.env.TMUX_PANE;
+// Linux only: a macOS window takes its env from the terminal app, not osascript.
+if (!MAC) assert.equal(fs.readFileSync(OPENER_TMUX, 'utf8'), 'unset\nunset\n', 'the window inherited the daemon\'s $TMUX');
 const argv = fs.readFileSync(RECORD, 'utf8');
 let launcher;
 if (MAC) {
@@ -123,7 +138,7 @@ assert.equal(ran.status, 0, ran.stderr);
 // Its own server, so the agent's `tmux kill-server` reaches nobody else's sessions.
 const session = `diplomat-repair-${path.basename(launcher, '.sh')}`;
 assert.equal(fs.readFileSync(TMUX_RECORD, 'utf8'), [
-  '-L', session, 'new-session', '-s', session, `/bin/sh ${shq(launcher)}`,
+  '-L', session, 'new-session', '-s', session, '/bin/sh', launcher, USER_SHELL,
   ';', 'set-option', 'destroy-unattached', 'on', ''].join('\n'));
 assert.match(ran.stdout, /claude-ran A device managed/);
 assert.match(ran.stdout, /press Enter to close/);
@@ -179,11 +194,10 @@ script(path.join(DAEMON_BIN, 'claude'), 'echo claude-ran daemon');
 const order = spawnSync('/bin/sh', [staged(`${DAEMON_BIN}:/usr/bin:/bin`)],
   { input: '\n', encoding: 'utf8', env: { HOME: BASE, PATH: `${RC_BIN}:/usr/bin:/bin` } });
 assert.match(order.stdout, /claude-ran x/, 'the daemon\'s PATH shadowed the window\'s');
-// By default tmux runs the session under the $SHELL it is handed, else the passwd one.
 const TMUX_SHELL = path.join(BASE, 'tmux-shell');
-script(path.join(BASE, 'env-tmux'), `printenv SHELL > '${TMUX_SHELL}'`);
+script(path.join(BASE, 'env-tmux'), `printf '%s\\n' "$(printenv SHELL)" "$8" > '${TMUX_SHELL}'`);
 spawnSync('/bin/sh', [staged('/usr/bin:/bin', path.join(BASE, 'env-tmux'))], { env: { HOME: BASE, PATH: '/usr/bin:/bin' } });
-assert.equal(fs.readFileSync(TMUX_SHELL, 'utf8'), '/bin/bash\n', 'tmux was not handed the fallback $SHELL');
+assert.equal(fs.readFileSync(TMUX_SHELL, 'utf8'), '/bin/bash\n/bin/bash\n', 'the fallback $SHELL was not exported and handed to the run inside tmux');
 console.log('ok   no $SHELL: bash, window PATH, then the daemon\'s');
 
 // tmux: Linux takes it from PATH, as review.terminal_argv does; macOS keeps

@@ -97,7 +97,7 @@ OFFERS = [{"verb": verb, "ownPR": False, "number": number, "repoKey": key, "labe
 
 KINDS = [{"verb": verb, "ownPR": own}
          for verb in ("review-req", "review", "comms-review", "review-reply", "conflicts",
-                      "issues", "comms-fix", "audit", "investigate", "comms-investigate",
+                      "ci", "issues", "comms-fix", "audit", "investigate", "comms-investigate",
                       "monitor", "REVIEW", "")
          for own in (False, True)]
 

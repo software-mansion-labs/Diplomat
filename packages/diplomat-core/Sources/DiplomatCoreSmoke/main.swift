@@ -1202,7 +1202,7 @@ extension OpenCodeCLI.Resolution { var fields: [String?] { [path, stateHome] } }
 // The resolver: one login shell, an interactive one inside it, and a probe that prints
 // the path and then the shell's state root on a marked line.
 check(OpenCodeCLI.resolverArguments(shell: "/bin/zsh")
-        == ["-l", "-c", "'/bin/zsh' -i -c 'command -v opencode; printf '\\''\\n@@XDG_STATE_HOME=%s\\n'\\'' \"$XDG_STATE_HOME\"'"],
+        == ["-l", "-c", "'/bin/zsh' -i -c 'command -v opencode; printf '\\''\\n@@XDG_STATE_HOME=%s\\n'\\'' \"${XDG_STATE_HOME-}\"'"],
       "the resolver's shape: \(OpenCodeCLI.resolverArguments(shell: "/bin/zsh"))")
 let executables: Set<String> = ["/opt/a/opencode", "/opt/b/opencode"]
 let found = OpenCodeCLI.parseResolution(
@@ -1253,6 +1253,33 @@ do {
                                    environment: ["HOME": fx.path, "PATH": "/usr/bin:/bin"])
     check(bash.fields == ["\(fx.path)/nvm/opencode", "\(fx.path)/state"],
           "an install only ~/.bashrc puts on PATH resolves, with that rc's state root: \(bash)")
+    for (shell, rc, nounset) in [("/bin/bash", ".bashrc", "set -u"), ("/bin/zsh", ".zshrc", "setopt nounset")]
+        where FileManager.default.isExecutableFile(atPath: shell) {
+        executable("strict/\(rc)", "\(nounset)\nexport PATH=\(fx.path)/nvm:$PATH\n")
+        let strict = OpenCodeCLI.resolve(shell: shell,
+                                         environment: ["HOME": "\(fx.path)/strict",
+                                                       "ZDOTDIR": "\(fx.path)/strict",
+                                                       "PATH": "/usr/bin:/bin"])
+        check(strict.fields == ["\(fx.path)/nvm/opencode", ""],
+              "\(shell) resolves under an rc's \(nounset), with an unset state root: \(strict)")
+        executable("trap/\(rc)", "export PATH=\(fx.path)/nvm:$PATH\n"
+                                 + "printf 'Bienvenue \\351t\\351\\n'\ntrap 'exit 3' EXIT\n")
+        let trapped = OpenCodeCLI.resolve(shell: shell,
+                                          environment: ["HOME": "\(fx.path)/trap",
+                                                        "ZDOTDIR": "\(fx.path)/trap",
+                                                        "PATH": "/usr/bin:/bin"])
+        check(trapped.fields == ["\(fx.path)/nvm/opencode", ""],
+              "\(shell) resolves past an rc's Latin-1 banner and its EXIT trap's exit 3: \(trapped)")
+        for status in [0, 3] {
+            executable("dies/\(rc)", "export PATH=\(fx.path)/nvm:$PATH\ncommand -v ls\nexit \(status)\n")
+            let dead = OpenCodeCLI.resolve(shell: shell,
+                                           environment: ["HOME": "\(fx.path)/dies",
+                                                         "ZDOTDIR": "\(fx.path)/dies",
+                                                         "PATH": "/usr/bin:/bin"])
+            check(dead.fields == [nil, nil],
+                  "\(shell) takes no path an rc printed before its exit \(status): \(dead)")
+        }
+    }
     // Homebrew's shape on Apple silicon: `~/.zprofile` alone, which only a login zsh reads.
     if FileManager.default.isExecutableFile(atPath: "/bin/zsh") {
         executable("brew/opencode", stub)
@@ -1305,6 +1332,12 @@ do {
     versioned("1.4.3")
     check(!OpenCodeCLI.isService(binary: versionedPath) && asked() == 2,
           "a binary rewritten in place is asked again")
+    executable("failing/opencode", "#!/bin/sh\necho 'opencode v2.0.18'\nexit 1\n")
+    check(!OpenCodeCLI.isService(binary: fx.appendingPathComponent("failing/opencode").path),
+          "a version query that exits non-zero reads as 1.x, whatever it printed")
+    executable("latin1/opencode", "#!/bin/sh\nprintf 'opencode v2.0.18 \\351\\n'\n")
+    check(OpenCodeCLI.isService(binary: fx.appendingPathComponent("latin1/opencode").path),
+          "a version line with a non-UTF-8 byte is still read")
 }
 print("opencode 2.x service assertions passed")
 
@@ -2066,37 +2099,37 @@ check(AgentTaskQueue.reorder(["conflicts:1", "conflicts:2"],
       "within the conflict band a drag works like any other")
 
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/r#8",
-                               conflicting: ["o/r#7"], owingReply: ["o/r#8"], closed: []) == false,
+                               conflicting: ["o/r#7"], failingCI: [], owingReply: ["o/r#8"], closed: []) == false,
       "a conflict fix on a PR this fetch no longer calls conflicting is work already done")
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/r#7",
-                               conflicting: ["o/r#7"], owingReply: [], closed: []),
+                               conflicting: ["o/r#7"], failingCI: [], owingReply: [], closed: []),
       "…and one the fetch still calls conflicting is dispatched")
 check(AgentTaskQueue.stillOwed(auditAction: "review-reply", item: "o/r#8",
-                               conflicting: ["o/r#8"], owingReply: [], closed: []) == false,
+                               conflicting: ["o/r#8"], failingCI: [], owingReply: [], closed: []) == false,
       "a reply on a PR whose threads are answered is work already done")
 check(AgentTaskQueue.stillOwed(auditAction: "review-req", item: "o/r#3",
-                               conflicting: [], owingReply: [], closed: []),
+                               conflicting: [], failingCI: [], owingReply: [], closed: []),
       "a review requested of me is not in this fetch to check — unanswerable is not stale")
 // A closed PR is the one answer that reaches every verb, including the two the fetches
 // above cannot speak for: a review of a merged diff is nobody's work.
 check(AgentTaskQueue.stillOwed(auditAction: "review-req", item: "o/r#3",
-                               conflicting: [], owingReply: [], closed: ["o/r#3"]) == false,
+                               conflicting: [], failingCI: [], owingReply: [], closed: ["o/r#3"]) == false,
       "…until its PR closes, which no agent of mine can put back")
 check(AgentTaskQueue.stillOwed(auditAction: "review", item: "o/r#31",
-                               conflicting: [], owingReply: [], closed: ["o/r#31"]) == false,
+                               conflicting: [], failingCI: [], owingReply: [], closed: ["o/r#31"]) == false,
       "a review the operator asked for goes the same way — merged is merged")
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/r#7",
-                               conflicting: ["o/r#7"], owingReply: [], closed: ["o/r#7"]) == false,
+                               conflicting: ["o/r#7"], failingCI: [], owingReply: [], closed: ["o/r#7"]) == false,
       "closed outranks a fetch that still calls the PR conflicting")
 check(AgentTaskQueue.stillOwed(auditAction: "investigate", item: "1508284197000015",
-                               conflicting: [], owingReply: [], closed: ["1508284197000015"]),
+                               conflicting: [], failingCI: [], owingReply: [], closed: ["1508284197000015"]),
       "an investigation is about no PR, so no PR closing retires it, even one of its number")
 
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/a#7",
-                               conflicting: ["o/a#7"], owingReply: [], closed: ["o/b#7"]),
+                               conflicting: ["o/a#7"], failingCI: [], owingReply: [], closed: ["o/b#7"]),
       "#7 closing in another repo retires nothing here")
 check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/a#7",
-                               conflicting: ["o/b#7"], owingReply: [], closed: []) == false,
+                               conflicting: ["o/b#7"], failingCI: [], owingReply: [], closed: []) == false,
       "…and #7 conflicting in another repo owes nothing here")
 
 section("agent state: what every dispatched run resolves to")
@@ -2626,6 +2659,9 @@ check(AutofixWork.ledgerKey(kind: "review-reply", prURL: "https://github.com/a/b
 check(AutofixWork.ledgerKey(kind: "conflicts", prURL: "https://github.com/a/b/pull/9",
                             headSha: "F00")
       == "conflicts:github.com/a/b#9@F00")
+check(AutofixWork.ledgerKey(kind: AutofixWork.kindCI, prURL: "https://github.com/a/b/pull/9",
+                            headSha: "F00")
+      == "ci:github.com/a/b#9@F00")
 check(AutofixWork.ledgerKey(kind: "review", prURL: "https://GitHub.com/Acme/App/pull/5",
                             headSha: "AbC")
       == "review:github.com/Acme/App#5@AbC",
@@ -2644,6 +2680,195 @@ check(AutofixWork.ledgerKey(kind: "review", prURL: "", headSha: "x") == "")
 
 print("autofix work identity assertions passed")
 
+section("CI regressions: what a failing check owes")
+// PARITY: diplomat-platform/linux/tests/test_autofix.py asserts the same verdicts of the
+// Python twin (`autofix.ci_*`).
+do {
+    func run(_ name: String, _ conclusion: String?, status: String = "COMPLETED",
+             workflow: String? = "CI", at: String = "2026-01-01T00:00:00Z") -> CICheck {
+        CICheck(name: name, workflow: workflow, status: status, conclusion: conclusion, startedAt: at)
+    }
+    check(run("build", "FAILURE").key == "CI / build" && run("build", "FAILURE", workflow: nil).key == "build"
+            && run("build", "FAILURE", workflow: "").key == "build",
+          "an Actions job is keyed by its workflow too; another app's check by its name")
+    check(["FAILURE", "TIMED_OUT", "STARTUP_FAILURE"].allSatisfy { run("x", $0).outcome == .failed }
+            && ["SUCCESS", "NEUTRAL"].allSatisfy { run("x", $0).outcome == .passed }
+            && run("x", "CANCELLED").outcome == .cancelled
+            && ["SKIPPED", "STALE", "ACTION_REQUIRED", nil].allSatisfy { run("x", $0).outcome == .undecided },
+          "a check run fails on a failure or timeout, passes on success or neutral, is cancelled, "
+          + "and says nothing otherwise")
+    check(run("x", "FAILURE", status: "IN_PROGRESS").outcome == .undecided,
+          "a run still going has no verdict, whatever its conclusion field holds")
+    check(CICheck(context: "ci/jenkins", state: "ERROR", createdAt: nil).outcome == .failed
+            && CICheck(context: "ci/jenkins", state: "FAILURE", createdAt: nil).outcome == .failed
+            && CICheck(context: "ci/jenkins", state: "SUCCESS", createdAt: nil).outcome == .passed
+            && CICheck(context: "ci/jenkins", state: "PENDING", createdAt: nil).outcome == .undecided
+            && CICheck(context: "ci/jenkins", state: "EXPECTED", createdAt: nil).outcome == .undecided,
+          "a commit status fails on failure or error")
+    check(CIRead.latest([run("t", "FAILURE", at: "2026-01-01T00:00:00Z"),
+                         run("t", "SUCCESS", at: "2026-01-01T01:00:00Z")]) == ["CI / t": .passed]
+            && CIRead.latest([run("t", "SUCCESS", at: "2026-01-01T01:00:00Z"),
+                              run("t", "FAILURE", at: "2026-01-01T00:00:00Z")]) == ["CI / t": .passed],
+          "a re-run's result replaces the run before it, in whichever order they are listed")
+    check(CIRead.latest([run("t", "FAILURE", at: "2026-01-01T00:00:00Z"), run("t", nil, status: "QUEUED", at: "")])
+            == ["CI / t": .undecided]
+            && CIRead.latest([run("t", nil, status: "QUEUED", at: ""), run("t", "FAILURE", at: "2026-01-01T00:00:00Z")])
+            == ["CI / t": .undecided],
+          "a run with no start time replaces the failure before it")
+
+    let head = [run("build", "FAILURE"), run("lint", "FAILURE"), run("test", "SUCCESS"),
+                run("e2e", "FAILURE"), run("docs", "FAILURE"), run("pr-only", "FAILURE"),
+                CICheck(context: "ci/ext", state: "ERROR", createdAt: nil)]
+    let base: [[CICheck]] = [
+        [],                                                         // newest: no CI yet
+        [run("build", "SUCCESS"), run("lint", "FAILURE"), run("e2e", nil, status: "IN_PROGRESS"),
+         run("docs", "SUCCESS")],
+        [run("e2e", "FAILURE"), run("docs", "FAILURE"), CICheck(context: "ci/ext", state: "FAILURE", createdAt: nil)],
+    ]
+    check(CIRead.failing(head) == ["CI / build", "CI / docs", "CI / e2e", "CI / lint", "CI / pr-only", "ci/ext"],
+          "the head's failing checks, sorted, got \(CIRead.failing(head))")
+    check(CIRead.regressions(failing: CIRead.failing(head), base: base)
+            == ["CI / build", "CI / docs", "CI / pr-only"],
+          "a check the base passed, passed most recently, or never decided owes a fix; one it fails "
+          + "at its newest verdict does not, got \(CIRead.regressions(failing: CIRead.failing(head), base: base))")
+    check(CIRead.regressions(failing: CIRead.failing([run("build", "FAILURE", workflow: "Release")]),
+                             base: [[run("build", "FAILURE", workflow: "CI")]]) == ["Release / build"],
+          "the base failing another workflow's job of that name is not this one failing")
+    check(CIRead.failing([run("build", "SUCCESS"), run("lint", nil, status: "QUEUED")]).isEmpty,
+          "a head with nothing failed owes nothing")
+    check(CIRead.failing([run("macos", "CANCELLED"), run("lint", "SUCCESS")]) == ["CI / macos"],
+          "a job cancelled at the head leaves the PR red, so it is failing there")
+    check(CIRead.regressions(failing: ["CI / macos", "CI / lint"],
+                             base: [[run("macos", "CANCELLED"), run("lint", "CANCELLED")],
+                                    [run("macos", "SUCCESS"), run("lint", "FAILURE")]]) == ["CI / macos"],
+          "a run the base cancelled says nothing of it: the newest it passed or failed decides")
+
+    let tipJSON = #"""
+    {"nodes": [{"commit": {"oid": "a1", "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}},
+               {"commit": {"oid": "b2", "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
+        {"name": "build", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-01-01T00:00:00Z",
+         "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}},
+        {"name": "lint", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-01-01T00:00:00Z",
+         "checkSuite": null},
+        {"context": "ci/ext", "state": "FAILURE", "createdAt": "2026-01-01T00:00:00Z"},
+        null, {}]}}}}]}
+    """#
+    let tip = try JSONDecoder().decode(CIRead.Tip.self, from: Data(tipJSON.utf8))
+    check(tip.rollup(at: "b2")?.state == "FAILURE"
+            && tip.rollup(at: "b2")?.checks.map(\.key) == ["CI / build", "lint", "ci/ext"],
+          "monitor-prs' tip reads its last commit's checks, nulls and empty nodes skipped, got "
+          + "\(String(describing: tip.rollup(at: "b2")?.checks))")
+    check(tip.rollup(at: "c3") == nil && tip.rollup(at: "a1") == nil && tip.rollup(at: "") == nil,
+          "checks read for any commit but the head are none of the head's: a lagging index can serve the last push's")
+    let baseJSON = #"""
+    {"data": {"repository": {"ref": {"target": {"history": {"nodes": [
+        {"statusCheckRollup": null},
+        {"statusCheckRollup": {"contexts": {"nodes": [{"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}}}
+    """#
+    let baseCommits = try CIRead.baseCommits(Data(baseJSON.utf8))
+    check(baseCommits.count == 2 && baseCommits[0].isEmpty
+            && CIRead.regressions(failing: CIRead.failing(tip.rollup(at: "b2")?.checks ?? []), base: baseCommits)
+            == ["CI / build", "lint"],
+          "base-checks' answer decodes newest first, a commit with no checks empty, got \(baseCommits)")
+    check(try CIRead.baseCommits(Data(#"{"data": {"repository": {"ref": null}}}"#.utf8)).isEmpty,
+          "a base branch that is gone has no results to judge by")
+    check(CIRead.baseRef("release/1.0") == "refs/heads/release/1.0", "a base is read as a branch, never a tag")
+
+    let unjudged = PRSnapshot(number: 4, title: "t", url: "https://github.com/o/r/pull/4", isDraft: false,
+                              mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                              headSha: "h", baseRef: "main", ciState: "FAILURE",
+                              ciFailing: ["CI / build", "ci/ext"])
+    let judged = unjudged.judgingCI(base: baseCommits)
+    check(unjudged.ciRegressions.isEmpty && judged.ciRegressions == ["CI / build"]
+            && judged.ciFailing == unjudged.ciFailing && judged.headSha == "h" && judged.baseRef == "main",
+          "a snapshot is owed a fix only once judged against its base, the rest of it kept")
+    let passing = PRSnapshot(number: 5, title: "t", url: "https://github.com/o/r/pull/5", isDraft: false,
+                             mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                             baseRef: "dev", ciState: "SUCCESS")
+    let other = PRSnapshot(number: 6, title: "t", url: "https://github.com/o/r/pull/6", isDraft: false,
+                           mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                           baseRef: "release", ciFailing: ["x"])
+    check(CIRead.basesNeeded([unjudged, passing, other, unjudged]) == ["main", "release"],
+          "only a base some failing PR targets is read, once")
+
+    let snap = { (n: Int, failing: [String]) in
+        PRSnapshot(number: n, title: "t", url: "https://github.com/o/r/pull/\(n)", isDraft: false,
+                   mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                   ciState: failing.isEmpty ? "SUCCESS" : "FAILURE", ciRegressions: failing)
+    }
+    check(AgentTaskQueue.failingCI([snap(1, ["CI / build"]), snap(2, [])]) == ["o/r#1"],
+          "only a PR whose head fails a check its base does not owes a CI fix")
+    check(AgentTaskQueue.stillOwed(auditAction: "ci", item: "o/r#1", conflicting: ["o/r#1"],
+                                   failingCI: [], owingReply: ["o/r#1"], closed: []) == false
+            && AgentTaskQueue.stillOwed(auditAction: "ci", item: "o/r#1", conflicting: [],
+                                        failingCI: ["o/r#1"], owingReply: [], closed: [])
+            && AgentTaskQueue.stillOwed(auditAction: "ci", item: "o/r#1", conflicting: [],
+                                        failingCI: ["o/r#1"], owingReply: [], closed: ["o/r#1"]) == false,
+          "a queued CI fix stands while its head still fails, and goes once it does not or the PR closes")
+    check(AgentTaskQueue.stillOwed(auditAction: "conflicts", item: "o/r#1", conflicting: [],
+                                   failingCI: ["o/r#1"], owingReply: [], closed: []) == false,
+          "…and failing CI owes no conflict fix")
+    check(AgentTaskQueue.band("ci:1") == AgentTaskQueue.band("conflicts:2")
+            && AgentTaskQueue.order(offered: ["issues:5", "ci:1", "review-req:3", "conflicts:2"], saved: [])
+            == ["review-req:3", "ci:1", "conflicts:2", "issues:5"]
+            && AgentTaskQueue.reorder(["ci:1", "conflicts:2"], moving: "ci:1", onto: "conflicts:2")
+            == ["conflicts:2", "ci:1"],
+          "a CI fix waits in the conflict fixes' band, arranged among them as found or dragged")
+
+    let prompt = CIFixConfig(specificPR: "12", checks: ["CI / build", "ci/ext"],
+                             home: PRRef.LocalRepo(owner: "acme", repo: "app", path: "/w/app")).buildPrompt()
+    check(prompt.hasPrefix("Take PR #12 in acme/app. ")
+            && prompt.contains("its base branch does not fail them: `CI / build`, `ci/ext`. "),
+          "the prompt names its PR as every single-PR prompt does, and the checks it was read failing")
+    check(CIFixConfig(specificPR: "1", checks: ["a`b\nc", String(repeating: "x", count: 200)]).checkList
+            == "`abc`, `\(String(repeating: "x", count: 120))`",
+          "a check's name cannot close its backticks, break a line or run on")
+    check(CIFixConfig(specificPR: "1", checks: (1...12).map { "c\($0)" }).checkList
+            .hasSuffix("`c10` and 2 more"),
+          "the prompt names ten checks and counts the rest")
+    check(!prompt.contains("CLAUDE.md"), "the CI prompt leaves the agent's own instructions to it")
+
+    check(AuditCategory.of(action: "ci") == .ci, "a CI fix's activity line is its own type")
+    check(NetworkOffer.kind(verb: "ci", ownPR: true) == NetworkOffer.kindConflicts
+            && NetworkOffer.item(kind: NetworkOffer.kindConflicts, number: 9, prompt: "") == "pr-9",
+          "a CI fix is offered to the network with a conflict fix's rules: its PR, pushed to")
+
+    let owed = Telemetry.fold(lines: [#"{"at": 0, "ev": "queued", "key": "ci:github.com/o/r#1@a", "duty": "ci", "pr": 1}"#])
+    let point = Telemetry.pendingSeries(owed.tasks, now: 100, days: 1, steps: 2).last
+    check(point?.conflicts == 1 && point?.reviews == 0,
+          "an owed CI fix is charted with the conflict fixes, not the reviews")
+}
+do {
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    let at = { (mins: Double) in t0.addingTimeInterval(mins * 60) }
+    func rec(_ head: String, attempts: Int, concluded: Bool = false) -> ReviewAttempt {
+        ReviewAttempt(requestedAt: head, lastDispatchedAt: t0, attempts: attempts, concludedAt: concluded ? t0 : nil)
+    }
+    check(CIReconcile.decide(prior: nil, head: "a", inFlight: false, now: t0) == .dispatch(attemptNumber: 1)
+            && CIReconcile.decide(prior: nil, head: "a", inFlight: true, now: t0) == .skipInFlight
+            && CIReconcile.decide(prior: rec("a", attempts: 1), head: "b", inFlight: true, now: at(600)) == .skipInFlight,
+          "a first failure is asked at once, and nothing is asked while an agent is on the PR")
+    check(CIReconcile.decide(prior: rec("a", attempts: 1), head: "a", inFlight: false, now: at(4))
+            == .skipCoolingDown(60) && CIReconcile.decide(prior: rec("a", attempts: 1), head: "a",
+                                                            inFlight: false, now: at(5)) == .dispatch(attemptNumber: 2)
+            && CIReconcile.decide(prior: rec("a", attempts: 1, concluded: true), head: "a", inFlight: false,
+                                  now: at(600)) == .skipConcluded,
+          "a run that died is retried at its head on the ladder; one that reported over concludes the head")
+    check(CIReconcile.decide(prior: rec("a", attempts: 1, concluded: true), head: "b", inFlight: false, now: at(59))
+            == .skipCoolingDown(60)
+            && CIReconcile.decide(prior: rec("a", attempts: 1, concluded: true), head: "b", inFlight: false,
+                                  now: at(60)) == .dispatch(attemptNumber: 2),
+          "a new failing head waits an hour after the last dispatch, and counts on from it")
+    check(CIReconcile.decide(prior: rec("e", attempts: 6), head: "f", inFlight: false, now: at(159))
+            == .skipCoolingDown(60)
+            && CIReconcile.decide(prior: rec("e", attempts: 6), head: "f", inFlight: false, now: at(160))
+            == .dispatch(attemptNumber: 7)
+            && CIReconcile.decide(prior: rec("g", attempts: 9), head: "h", inFlight: false, now: at(179))
+            == .skipCoolingDown(60),
+          "fixes that keep failing push the next head out to the ladder's delay, up to its 3h ceiling")
+}
+print("CI regression assertions passed")
+
 // ---- telemetry ----
 section("telemetry")
 // The cross-platform diff lives in tests/test_telemetry_parity.py; these are the
@@ -2651,9 +2876,9 @@ section("telemetry")
 let tNow = 1_785_000_000.0
 let tLines = [
     // Two intervals price the window: 25% of it bought 2.5M tokens, so it is worth
-    // 10M. The third spans a RESET (more left than before), which prices nothing, and
-    // ends after every local task below has started, so the 5-hour readings cover
-    // them all.
+    // 10M. The third spans a RESET (more left than before), which prices only the
+    // week, and ends after every local task below has started, so the 5-hour
+    // readings cover them all.
     #"{"at": 1784900000, "ev": "sample", "sessionLeft": 1.0, "weekLeft": 1.0, "repoTokens": 0, "otherTokens": 0}"#,
     #"{"at": 1784903600, "ev": "sample", "sessionLeft": 0.85, "weekLeft": 0.99, "repoTokens": 1000000, "otherTokens": 500000}"#,
     #"{"at": 1784907200, "ev": "sample", "sessionLeft": 0.75, "weekLeft": 0.98, "repoTokens": 1600000, "otherTokens": 900000}"#,
@@ -3113,6 +3338,46 @@ for (name, p, rule) in [("mine sweep", mineSweep, "Fixed in <commit_hash>"),
     check(p.components(separatedBy: rule).count == 2, "\(name) says '\(rule)' once")
 }
 
+// ---- the review range: every re-review starts where an earlier one finished ----
+section("review range")
+let incremental = "A re-review starts from the newest ancestor of the current head"
+let fullRange = "Use the full merge-base-to-head diff, even when this head was reviewed before"
+let record = "git update-ref refs/diplomat/reviewed/"
+let fastTrackReview = ReviewConfig(depth: "standard", target: .specific, me: "latekvo", specificPR: "440",
+                                   specificAuthor: .mine, fastTrack: true).buildPrompt()
+let gatedFinal = ReviewConfig(depth: "deep", target: .specific, me: "latekvo", specificPR: "440",
+                              finalPass: true).buildPrompt()
+for (name, p) in [("known mine", km), ("fast track", fastTrackReview), ("mine sweep", mineSweep),
+                  ("known theirs", kt), ("theirs sweep", other.buildPrompt()), ("gated", gated),
+                  ("gated final", gatedFinal)] {
+    check(p.components(separatedBy: incremental).count == 2, "\(name) reviews only what changed since an earlier review")
+    check(p.components(separatedBy: record).count == 2, "\(name) records where the next review starts")
+    // A thread reply on my own PR is a review with an empty body, at whatever head it met.
+    check(p.contains("whose body opens with the Diplomat tag") && !p.contains("review bearing the Diplomat tag"),
+          "\(name) starts only from a review whose body carries the tag")
+    check(p.range(of: incremental)!.lowerBound < p.range(of: "judge its premise")!.lowerBound,
+          "\(name) sets the range before the premise and depth read it")
+    check(!p.contains(fullRange) || name == "gated final", "\(name) reviews the whole PR only on a verdict pass")
+}
+let configRef = "refs/diplomat/reviewed/\(cfg.owner.lowercased())/\(cfg.repo.lowercased())"
+check(km.components(separatedBy: "\(configRef)/440").count == 3, "both blocks name the PR's own ref")
+check(mineSweep.contains("\(configRef)/<number>` in this checkout"), "a sweep leaves the number to the agent")
+var casedHome = ReviewConfig(depth: "quick", target: .specific, me: "latekvo", specificPR: "7", specificAuthor: .theirs)
+casedHome.home = PRRef.LocalRepo(owner: "Acme-Labs", repo: "Widget", path: "/w/widget")
+check(casedHome.buildPrompt().contains("git update-ref refs/diplomat/reviewed/acme-labs/widget/7 <full sha>"),
+      "the ref is the repo's coordinates lowercased")
+check(fastTrackReview.contains("Iterate until a full pass over the review diff at the head finds nothing"),
+      "the fast track's clean pass covers the review diff")
+let theirsFinalSweep = ReviewConfig(depth: "max", target: .someone, username: "someuser", finalPass: true).buildPrompt()
+for p in [ktv, theirsFinalSweep] {
+    check(p.contains(fullRange) && p.contains(record) && !p.contains(incremental),
+          "a verdict pass reviews the whole PR and still records its head")
+}
+let finalB = gatedFinal.range(of: "▸ CASE B")!.lowerBound
+check(gatedFinal[finalB...].contains(fullRange) && !gatedFinal[..<finalB].contains(fullRange),
+      "only CASE B widens the range to the whole PR for its verdict")
+print("review range assertions passed")
+
 // ---- the after-run check of a review's lifecycle (mirrors test_reviewaudit.py) ----
 section("ReviewAudit")
 do {
@@ -3236,7 +3501,7 @@ let focusedVerdict = requestedVerdict.buildPrompt()
 check(focusedVerdict.contains("one focused pass") && focusedVerdict.contains("still APPROVE"))
 check(!focusedVerdict.contains("FULL E2E pass") && !focusedVerdict.contains("Keep dispatching swarms"))
 check(focusedVerdict.contains("On the same head check outstanding threads only"))
-check(focusedVerdict.contains("history was rewritten") && focusedVerdict.contains("use the full current PR diff"))
+check(focusedVerdict.contains("If neither commit is an ancestor of the head, or the target changed, use the full current PR diff"))
 check(!focusedVerdict.contains("Thank you for contributing"))
 // `quick` dispatches no swarm — and without this negative the loop above would pass just
 // as well on a move list appended to every depth.
@@ -3497,6 +3762,12 @@ do {
     check(stamped["o/r#11"]?.concludedAt == t0 && stamped["o/r#13"]?.concludedAt == nil
             && stamped["o/r#15"] == nil && stamped["o/other#11"]?.concludedAt == nil,
           "a conclusion stamps the record it answers, in its own repo only, and invents none")
+    let ciRuns = [run("idle", kind: AutofixWork.kindCI, pr: 21),
+                  run("ended", kind: AutofixWork.kindCI, pr: 22)]
+    check(ReviewReconcile.concluded(ciRuns, verdicts: verdicts, kind: AutofixWork.kindCI) == ["o/r#21"]
+            && ReviewReconcile.concluded(ciRuns, verdicts: verdicts).isEmpty
+            && ReviewReconcile.concluded(runs, verdicts: verdicts, kind: AutofixWork.kindCI).isEmpty,
+          "a CI-fix run its runner reported over concludes its own kind's record, and no review request's")
     let otherRepo = [run("idle", kind: AutofixWork.kindReviewReq, pr: 11, repo: "other")]
     check(ReviewReconcile.concluded(otherRepo, verdicts: verdicts) == ["o/other#11"],
           "a run concludes the request of its own repo's #11")
@@ -3719,7 +3990,7 @@ check(AuditCategory.of(action: "merge-failed") == .merge)
 check(AuditCategory.of(action: "ban") == .bans, "bans are their own category")
 check(AuditCategory.of(action: "unban") == .bans)
 for verb in ["comms-ping", "comms-review", "comms-fix", "comms-bump", "comms-investigate",
-             "comms-error", "comms-recovered", "comms-notice"] {
+             "investigate", "comms-error", "comms-recovered", "comms-notice"] {
     check(AuditCategory.of(action: verb) == .comms, "\(verb) is a Comms row")
 }
 check(AuditCategory.of(action: "pipeline-fix") == .issues, "a pipeline fix ask is an Issues row")
@@ -3810,6 +4081,7 @@ let goldenModes: [(String, String)] = [
                                       me: goldenMe).buildPrompt()),
     ("conflicts-single", ConflictConfig(target: .specific, me: goldenMe,
                                         specificPR: "337").buildPrompt()),
+    ("ci-single", CIFixConfig(specificPR: "337", checks: ["CI / build", "ci/jenkins"]).buildPrompt()),
     ("audit", AuditConfig().buildPrompt()),
     ("audit-issues", AuditConfig(fixIssues: true).buildPrompt()),
     ("audit-prs", AuditConfig(openPRs: true).buildPrompt()),
