@@ -51,7 +51,8 @@ swaps the panel to a settings screen:
   - <a id="claude-code-accounts"></a>**Claude Code accounts** (Claude Code) - the
     Claude Code config directories (`CLAUDE_CONFIG_DIR`) agents may run under, each
     signed in to its own account beforehand (`CLAUDE_CONFIG_DIR=~/.claude-work claude`,
-    then `/login`). One row each: a name, the directory, and what its probe reads.
+    then `/login`; Claude Code keys the sign-in by the directory as typed, so no
+    trailing slash). One row each: a name, the directory, and what its probe reads.
     With two or more, **When an account runs out** picks how work is spread
     ([details](automation.md#claude-code-accounts)). A spawn exports the chosen
     directory, or unsets the variable for `~/.claude`, right before the agent

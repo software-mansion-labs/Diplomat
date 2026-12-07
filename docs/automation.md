@@ -314,8 +314,8 @@ the next task goes to the first account, in strategy order, that can afford it:
 
 The gate holds work only when no account can afford the task, and its feed line names
 the account closest to affording it. A wizard spawn, *execute now* and a gate switched
-off skip accounts that are empty. Comms triage and Pipeline ratings follow the account
-last picked.
+off skip accounts that are empty. An account with no stored sign-in is never picked.
+Comms triage and Pipeline ratings follow the account last picked.
 
 Four knobs, in **Settings → LIMITS** under the task cap (the same titles on both
 platforms), and in `~/.diplomat/config.json` beside the task cap:
