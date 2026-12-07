@@ -3529,10 +3529,12 @@ final class Store: ObservableObject {
 
     /// Each root on its own `CommandMark`, read as the community issues are: a root whose
     /// read fails keeps its mark and is logged, never failed as a poll. A root with no mark
-    /// only takes one (`Commands.baseline`).
+    /// only takes one (`Commands.baseline`). A command found but not taken holds the mark
+    /// at it (`Commands.advance`'s `deferred`), so a later read still returns it.
     ///
-    /// Not private: the queue self-test drives it with a stubbed gh.
-    func pollDiplomatComments(_ polled: [PRRef.LocalRepo]) async {
+    /// Not private: the queue self-test drives it with a stubbed gh, and `clock` in place of
+    /// each root's read time.
+    func pollDiplomatComments(_ polled: [PRRef.LocalRepo], clock: Date? = nil) async {
         guard diplomatCommentsEnabled else { return }
         if rootsResolved {
             let current: Set<String> = Set(roots.map(\.key))
@@ -3542,7 +3544,7 @@ final class Store: ObservableObject {
         var read: [PRRef.LocalRepo] = []
         var failed: [(root: PRRef.LocalRepo, error: Error)] = []
         for root in polled {
-            let now = Date()
+            let now = clock ?? Date()
             let held: CommandMark? = diplomatCommentMarks[root.key]
             let me: String
             var answer: CommandRead.Page?
@@ -3566,8 +3568,10 @@ final class Store: ObservableObject {
             }
             let found: [ForgeComment] = Commands.scan(page.comments, me: me, mark: mark, now: now)
             let taken: [ForgeComment] = queueDiplomatComments(found, root: root)
+            let takenIDs: Set<String> = Set(taken.map(\.id))
+            let deferred: [ForgeComment] = found.filter { !takenIDs.contains($0.id) }
             diplomatCommentMarks[root.key] = Commands.advance(mark, taken: taken, now: now,
-                                                              heldAt: page.heldAt)
+                                                              heldAt: page.heldAt, deferred: deferred)
         }
         noteRootsRead(Store.diplomatCommentsRead, read: read, failed: failed)
     }
@@ -3583,8 +3587,7 @@ final class Store: ObservableObject {
     /// Queue `found`, `root`'s commands (`Commands.scan`), and return the ones taken. One
     /// ask per item: a comment on an item whose ask waits is added to it, so one agent
     /// handles them all, in order. One whose ask is starting, or carried by the network,
-    /// would miss the prompt already sent: it is not taken, so a later poll's overlap
-    /// offers it again.
+    /// would miss the prompt already sent: it is not taken, and a later poll offers it again.
     ///
     /// Not private: the queue self-test drives it.
     @discardableResult

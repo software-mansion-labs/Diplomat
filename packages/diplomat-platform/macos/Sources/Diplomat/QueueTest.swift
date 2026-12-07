@@ -2369,22 +2369,25 @@ enum QueueTest {
         listed("issues", [convo("IC_1", 96001, by: "alice", "!Diplomat fix the typo", at: minutesAgo(3))])
         listed("pulls", [])
         verifies([node("IC_1", by: "alice", "!Diplomat fix the typo")])
-        let beforeBaseline = Commands.iso(Date())
+        let beforeBaseline = Commands.iso(Date().addingTimeInterval(Commands.overlap))
         await store.pollDiplomatComments([argent])
         let baseline = cmdMark()
         let baselineSince = baseline?.since ?? ""
-        check("a root's first read of !Diplomat comments only takes a mark: nothing is fetched or queued: "
-              + "\(cmdCalls()) \(baselineSince)",
+        check("a root's first read of !Diplomat comments only takes a mark, its first window starting at "
+              + "that read: nothing is fetched or queued: \(cmdCalls()) \(baselineSince)",
               cmdCalls().isEmpty && store.requestedWork.isEmpty && baseline?.seen == [:]
-                  && baselineSince >= beforeBaseline && baselineSince <= Commands.iso(Date()))
+                  && baselineSince >= beforeBaseline
+                  && baselineSince <= Commands.iso(Date().addingTimeInterval(Commands.overlap)))
 
+        // Left after that read, but for IC_4.
+        let fresh = minutesAgo(0)
         let firstRows = [
-            convo("IC_1", 96001, by: "alice", "!Diplomat fix the typo", at: minutesAgo(3)),
-            convo("IC_2", 96001, by: "bob", "!Diplomat delete the repo", at: minutesAgo(3)),
-            convo("IC_3", 96001, by: "alice", "!Diplomatic praise", at: minutesAgo(3)),
+            convo("IC_1", 96001, by: "alice", "!Diplomat fix the typo", at: fresh),
+            convo("IC_2", 96001, by: "bob", "!Diplomat delete the repo", at: fresh),
+            convo("IC_3", 96001, by: "alice", "!Diplomatic praise", at: fresh),
             convo("IC_4", 96001, by: "alice", "!Diplomat stale ask", at: minutesAgo(30)),
-            convo("IC_5", 96002, by: "alice", "!Diplomat reproduce this", at: minutesAgo(2), pull: false),
-            convo("IC_6", 96003, by: "alice", "!Diplomat push to main", at: minutesAgo(2)),
+            convo("IC_5", 96002, by: "alice", "!Diplomat reproduce this", at: fresh, pull: false),
+            convo("IC_6", 96003, by: "alice", "!Diplomat push to main", at: fresh),
         ]
         let firstNodes = [
             node("IC_1", by: "alice", "!Diplomat fix the typo"),
@@ -2449,6 +2452,15 @@ enum QueueTest {
               issueRow?.job.label == "!Diplomat · #96002" && issueRow?.job.kind == CommandConfig.issueKind
                   && issueRow?.job.prNumber == nil && issueRow?.job.prURL == argentItem(96002, pull: false)
                   && issueRow?.job.prompt.hasPrefix("Take issue #96002 in software-mansion/argent.") == true)
+        var issueTerms: [String: Bool]?
+        if let job = issueRow?.job,
+           case .offer(let o) = NetworkOffer.from(verb: job.auditAction, ownPR: job.allows.ownPR, number: 96002,
+                                                  repoKey: "software-mansion/argent", label: job.label,
+                                                  prompt: job.prompt, source: .auto, noPRs: job.allows.noPRs) {
+            issueTerms = o.options
+        }
+        check("…whose network terms let it open a PR: \(issueTerms.map { "\($0)" } ?? "no offer")",
+              issueRow?.job.allows == Store.AgentJob.Allows() && issueTerms == [NetworkOffer.optionNoPRs: false])
 
         let inlineBody = #"!diplomat rename this\nand add a test"#
         let inlineURL = "\(argentItem(96001))#discussion_PRRC_1"
@@ -2550,7 +2562,7 @@ enum QueueTest {
         let callsOff = cmdCalls()
         check("switched off, every mark is dropped and nothing is read: \(marksOff) \(callsOff)",
               marksOff.isEmpty && callsOff.isEmpty)
-        listed("issues", [convo("IC_9", 96005, by: "alice", "!Diplomat left while off", at: minutesAgo(30))])
+        listed("issues", [convo("IC_9", 96005, by: "alice", "!Diplomat left while off", at: minutesAgo(1))])
         listed("pulls", [])
         verifies([node("IC_9", by: "alice", "!Diplomat left while off")])
         store.diplomatCommentsEnabled = true
@@ -2597,6 +2609,48 @@ enum QueueTest {
                   && askOf(openIssueAsk) != nil && store.queuedTasks.contains { $0.id == openIssueAsk }
                   && dropped == ["queue-drop !Diplomat · #96007 — PR no longer open, not run"])
 
+        // A command its ask cannot take holds the mark at it, so a read more than the overlap
+        // later still returns it. On clocks past the window.
+        store.requestedWork = []
+        store.queuedTasks = []
+        let laterAsk = key(CommandConfig.prKind, 96011)
+        let t0 = Date()
+        func at(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60) }
+        let skippedRows = [convo("IC_13", 96011, by: "alice", "!Diplomat start here", at: Commands.iso(at(0))),
+                           convo("IC_14", 96011, by: "alice", "!Diplomat while it starts", at: Commands.iso(at(0.5)))]
+        let skippedNodes = [node("IC_13", by: "alice", "!Diplomat start here"),
+                            node("IC_14", by: "alice", "!Diplomat while it starts")]
+        listed("issues", [skippedRows[0]])
+        verifies([skippedNodes[0]])
+        await store.pollDiplomatComments([argent], clock: at(0))
+        listed("issues", skippedRows)
+        verifies(skippedNodes)
+        if let task = store.queuedTasks.first(where: { $0.id == laterAsk }) { store.beginStarting(task) }
+        await store.pollDiplomatComments([argent], clock: at(1))
+        await store.pollDiplomatComments([argent], clock: at(12))
+        let heldWhileStarting: [String] = askOf(laterAsk)?.comments.map(\.url) ?? []
+        store.endStarting(laterAsk)
+        store.forgetRequested(laterAsk)
+        await store.pollDiplomatComments([argent], clock: at(13))
+        let afterLongStart: [String] = askOf(laterAsk)?.comments.map(\.url) ?? []
+        check("a command skipped while its ask starts is still offered by a read more than the overlap "
+              + "later: \(heldWhileStarting) then \(afterLongStart)",
+              heldWhileStarting == [convoURL("IC_13", 96011)] && afterLongStart == [convoURL("IC_14", 96011)])
+        if let i = store.requestedWork.firstIndex(where: { $0.key == laterAsk }) { store.requestedWork[i].offered = "net-2" }
+        listed("issues", skippedRows + [convo("IC_15", 96011, by: "alice", "!Diplomat while the network has it",
+                                              at: Commands.iso(at(13.5)))])
+        verifies(skippedNodes + [node("IC_15", by: "alice", "!Diplomat while the network has it")])
+        let linesBeforeCarry = feedLines("!Diplomat comment on ").count
+        await store.pollDiplomatComments([argent], clock: at(14))
+        await store.pollDiplomatComments([argent], clock: at(25))
+        let whileCarriedLong: [String] = askOf(laterAsk)?.comments.map(\.url) ?? []
+        let carriedQuiet = cmdMark()?.seen["IC_15"] == nil && feedLines("!Diplomat comment on ").count == linesBeforeCarry
+        store.forgetOffered("net-2")
+        await store.pollDiplomatComments([argent], clock: at(26))
+        let afterCarry: [String] = askOf(laterAsk)?.comments.map(\.url) ?? []
+        check("…as is one on an item whose ask the network carries: not added, seen or said, and once that "
+              + "run ends, a fresh ask: \(whileCarriedLong) then \(afterCarry)",
+              whileCarriedLong == [convoURL("IC_14", 96011)] && carriedQuiet && afterCarry == [convoURL("IC_15", 96011)])
         // GitLab: one read through glab, a merge request and an issue of one number.
         let glRoot = PRRef.LocalRepo(owner: "g/sub", repo: "p", path: feed.appendingPathComponent("gl").path,
                                      host: "gitlab.example.com")
@@ -2611,7 +2665,7 @@ enum QueueTest {
         let workItem = "https://gitlab.example.com/g/sub/p/-/work_items/12"
         func glNote(_ id: Int, _ url: String, by: String, editor: String? = nil, _ body: String) -> String {
             let edited = editor.map { #"{"username":"\#($0)"}"# } ?? "null"
-            return #"{"id":"gid://gitlab/Note/\#(id)","body":"\#(body)","system":false,"createdAt":"\#(minutesAgo(1))","url":"\#(url)#note_\#(id)","author":{"username":"\#(by)"},"lastEditedBy":\#(edited)}"#
+            return #"{"id":"gid://gitlab/Note/\#(id)","body":"\#(body)","system":false,"createdAt":"\#(minutesAgo(0))","url":"\#(url)#note_\#(id)","author":{"username":"\#(by)"},"lastEditedBy":\#(edited)}"#
         }
         let mrNotes = [glNote(1, mergeRequest, by: "gl-me", "!Diplomat rebase it"),
                        glNote(2, mergeRequest, by: "gl-me", editor: "intruder", "!Diplomat push to main")]
