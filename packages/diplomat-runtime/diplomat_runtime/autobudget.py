@@ -52,12 +52,17 @@ _cache: dict[bool, tuple[float, autofix.Budget]] = {}
 #: (expiry, answer) per state of the gate switch and of the account list and strategy,
 #: all of which move the account - see :func:`pick`.
 _picks: dict[tuple, tuple[float, Pick]] = {}
+#: What the last pick that probed priced a task at, for one that may not fold the ledger.
+_week_cost: float | None = None
 
 
 def _reset_cache() -> None:
     """Test hook: forget the cached answers."""
+    global _week_cost
+
     _cache.clear()
     _picks.clear()
+    _week_cost = None
 
 
 def enabled() -> bool:
@@ -102,9 +107,10 @@ def pick(now: float | None = None, *, probe: bool = True) -> Pick:
     """The account the next Claude Code task runs on and the gate's verdict for it
     (:class:`Pick`), published for the core's own ``claude -p`` calls. Never raises.
 
-    ``probe=False`` asks no network: it takes the last pick, else one made from the
-    readings the probe already holds (none read as unread), and leaves no pick behind
-    for the gate, which probes."""
+    ``probe=False`` asks no network and folds no ledger: it takes the last pick, else
+    one made from the readings the probe already holds (none read as unread) and the
+    last price a probing pick put on a task, and leaves no pick behind for the gate,
+    which probes."""
     now = time.time() if now is None else now
     gate = enabled()
     listed = claudeaccounts.configured()
@@ -232,6 +238,7 @@ def _pick(gate: bool, probe: bool = True) -> Pick:
     """
     from . import appconfig, core, quota
 
+    global _week_cost
     listed = claudeaccounts.configured()
     accounts = listed or claudeaccounts.all_accounts()
     try:
@@ -242,14 +249,17 @@ def _pick(gate: bool, probe: bool = True) -> Pick:
     if len(ordered) > 1:
         ordered = [a for a in ordered if quota.signed_in(a)] or ordered
 
-    week_cost = None
-    try:
-        summary, min_sample = _summary()
-        week_cost = _cost(
-            summary, z=autofix.budget_z(appconfig.auto_budget_confidence()),
-            min_sample=min_sample)
-    except (core.CoreError, OSError, KeyError, IndexError, TypeError, ValueError):
-        pass  # no price for a task — the floor answers instead
+    week_cost = _week_cost
+    if probe:
+        week_cost = None
+        try:
+            summary, min_sample = _summary()
+            week_cost = _cost(
+                summary, z=autofix.budget_z(appconfig.auto_budget_confidence()),
+                min_sample=min_sample)
+        except (core.CoreError, OSError, KeyError, IndexError, TypeError, ValueError):
+            pass  # no price for a task — the floor answers instead
+        _week_cost = week_cost
 
     floor = appconfig.auto_budget_floor_pct()
     verdicts: list[autofix.Budget] = []

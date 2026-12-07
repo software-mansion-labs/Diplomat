@@ -258,6 +258,28 @@ def test_a_settings_edit_is_picked_up_at_once(home, monkeypatch):
     _configure(home, "b", "a", strategy=claudeaccounts.ORDERED)
     assert autobudget.pick(now).account.id == b
 
+def test_a_pick_that_probes_nothing_folds_no_ledger(home, monkeypatch):
+    """The UI thread takes the task's price from the last pick that probed, and none
+    before there was one."""
+    a, b = _configure(home, "a", "b", strategy=claudeaccounts.ORDERED)
+    _probe(monkeypatch, {a: (0.05, None), b: (0.5, None)})
+
+    def summarized():
+        raise AssertionError("the ledger was folded on the UI thread")
+
+    monkeypatch.setattr(autobudget, "_summary", summarized)
+    first = autobudget.pick(probe=False)
+    assert (first.account.id, first.budget.measured) == (b, False)
+
+    monkeypatch.setattr(autobudget, "_summary", lambda *a: (None, 5))
+    monkeypatch.setattr(autobudget, "_cost", lambda *a, **k: 7.5)
+    now = time.time()
+    autobudget.pick(now)
+    monkeypatch.setattr(autobudget, "_summary", summarized)
+
+    later = autobudget.pick(now + autobudget._TTL_SECS + 1, probe=False)
+    assert (later.budget.needed, later.budget.measured) == (7.5, True)
+
 # MARK: - The run deadline's reading
 
 
