@@ -90,6 +90,10 @@ def directory_path(run_id: str) -> Path:
     return run_dir(run_id) / "directory"
 
 
+def account_path(run_id: str) -> Path:
+    return run_dir(run_id) / "account"
+
+
 def port_path(run_id: str) -> Path:
     return run_dir(run_id) / "port"
 
@@ -283,6 +287,24 @@ def run_runner(run_id: str) -> str:
         return runner_path(run_id).read_text(encoding="utf-8").strip()
     except OSError:
         return ""
+
+
+def stage_account(run_id: str, account_id: str) -> None:
+    """Record the Claude Code account (``claudeaccounts.Account.id``) a run was spawned
+    on."""
+    try:
+        account_path(run_id).write_text(account_id, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def run_account(run_id: str) -> str | None:
+    """The Claude Code account this run was spawned on, or ``None`` for one with no
+    record."""
+    try:
+        return account_path(run_id).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
 
 
 def stage_directory(run_id: str, path: str) -> None:
