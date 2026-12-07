@@ -60,6 +60,8 @@ _INSIST_ATTEMPTS = 5
 _INSIST_WAIT_SECS = 30.0
 
 #: Per account id: (last attempt, last good, week fraction, when that week resets).
+#: Wall-clock times: the window is spent elsewhere while this machine is suspended,
+#: which :func:`time.monotonic` does not count.
 _caches: dict[str, dict] = {}
 #: How many probe rounds have been made, and how many came back with a reading.
 #: ``autofix.budget_decide`` SKIPS a ceiling with no reading and calls one with none
@@ -314,7 +316,7 @@ def reading(account: Account, *, insist: bool = False,
     if not probe_enabled():
         return None
     cache = _cache_of(account)
-    now = time.monotonic()
+    now = time.time()
     interval = _TTL_SECS if cache["week"] is not None else _RETRY_SECS
     if probe and ((insist and not _fresh(cache, now)) or cache["attempt"] == 0.0
                   or now - cache["attempt"] >= interval):
@@ -322,11 +324,11 @@ def reading(account: Account, *, insist: bool = False,
         if not _attempt(now, account) and insist and not cache["final"]:
             for _ in range(_INSIST_ATTEMPTS):
                 time.sleep(_INSIST_WAIT_SECS)
-                t = time.monotonic()
+                t = time.time()
                 # Another caller's probe may have answered meanwhile.
                 if _fresh(cache, t) or _attempt(t, account) or cache["final"]:
                     break
-        now = time.monotonic()
+        now = time.time()
     if cache["week"] is not None and now - cache["good"] > _KEEP_SECS:
         cache["week"] = None  # stale beyond trust
     if cache["week"] is None or (insist and not _fresh(cache, now)):
