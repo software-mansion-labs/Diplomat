@@ -97,23 +97,18 @@ def _account_note(account: claudeaccounts.Account | None) -> str:
             if account is not None and len(claudeaccounts.configured()) > 1 else "")
 
 
-def accounts_sample(listed: list[claudeaccounts.Account],
-                    readings: dict[str, claudeaccounts.Reading], totals) -> dict:
-    """The ledger's sample with Claude Code accounts configured: the legacy fields, the
-    first account's reading as ``weekLeft``, and every account's reading and counter."""
-
-    def entry(account: claudeaccounts.Account) -> dict:
+def _sample_accounts(listed: list[claudeaccounts.Account],
+                     readings: dict[str, claudeaccounts.Reading],
+                     totals) -> list[telemetry.AccountReading]:
+    """Each configured account's reading and token counter, for the ledger's sample."""
+    out = []
+    for account in listed:
         got = readings.get(account.id)
-        return {"id": account.id,
-                "weekLeft": got.week_left if got is not None else None,
-                "resetsAt": got.resets_at if got is not None else None,
-                "tokens": totals.accounts.get(account.id, 0.0)}
-
-    first = readings.get(listed[0].id)
-    return {"at": time.time(), "ev": "sample",
-            "weekLeft": first.week_left if first is not None else None,
-            "repoTokens": totals.repo, "otherTokens": totals.other,
-            "accounts": [entry(a) for a in listed]}
+        out.append(telemetry.AccountReading(
+            id=account.id, week_left=got.week_left if got is not None else None,
+            resets_at=got.resets_at if got is not None else None,
+            tokens=totals.accounts.get(account.id, 0.0)))
+    return out
 
 
 def _count(n: int, noun: str) -> str:
@@ -2529,12 +2524,9 @@ class Store(QObject):
             # recorded — a wizard click is the operator's own doing and has no queue
             # instant to be late against.
             if source == autofix.SOURCE_AUTO and job.ledger_key:
-                if spawned_on is None:
-                    telemetry.record_started(job.ledger_key, attempt=attempt)
-                else:
-                    telemetry.append({"at": time.time(), "ev": "started",
-                                      "key": job.ledger_key, "attempt": attempt,
-                                      "account": spawned_on.id})
+                telemetry.record_started(
+                    job.ledger_key, attempt=attempt,
+                    account=None if spawned_on is None else spawned_on.id)
             # Retries are re-dispatches, not new work handled - count once, and
             # only for the monitor (a manual run is the user's own action).
             if autofix.dispatch_bumps_counter(source, attempt):
@@ -4652,15 +4644,15 @@ class Store(QObject):
                 try:
                     if listed:
                         readings = quota.readings(insist=True)
+                        first = readings.get(listed[0].id)
+                        week = first.week_left if first is not None else None
                     else:
-                        week = quota.week_left(insist=True)
+                        readings, week = {}, quota.week_left(insist=True)
                     totals = usagescan.totals()
                 except OSError:
                     return  # an unreadable ~/.claude costs this sample, nothing else
-                if listed:
-                    telemetry.append(accounts_sample(listed, readings, totals))
-                else:
-                    telemetry.record_sample(week, totals.repo, totals.other)
+                telemetry.record_sample(week, totals.repo, totals.other,
+                                        _sample_accounts(listed, readings, totals))
             finally:
                 # Held until the sample is on disk: released a moment earlier, the
                 # next turn would find `sample_due` still true and take a second one.
