@@ -1,9 +1,9 @@
 """Claude Code's first-run screens: read off an agent's pane, and holding its run's bay.
 
-A run whose agent stopped at the trust prompt or at the first-run theme picker reads
-as at its prompt, and a run at its prompt gives its bay back: with a cap of one, every
-poll started another agent that stopped at the same screen. These pin that such a run
-keeps its bay, in both languages.
+A run whose agent waits at the trust prompt or at the first-run theme picker reads as
+at its prompt, which would give its bay back: with a cap of one, every poll would start
+another agent that stops at the same screen. These pin that such a run keeps its bay,
+in both languages.
 
 Twin of the "first-run screens" checks in the core smoke binary
 (``DiplomatCoreSmoke/main.swift``), which hold ``AgentActivity.firstRunScreen`` to the

@@ -221,11 +221,7 @@ public enum ClaudeAccounts {
         let trusted = Set(projects.compactMap { key, value in
             JSONInput.flag((value as? [String: Any])?["hasTrustDialogAccepted"]) ? normalized(key) : nil
         })
-        var path = normalized(dir)
-        if let real = realpath(path, nil) {
-            path = String(cString: real)
-            free(real)
-        }
+        var path = OpenCodeCLI.physicalPath(normalized(dir))
         while !trusted.contains(path) {
             let parent = (path as NSString).deletingLastPathComponent
             if parent == path { return false }

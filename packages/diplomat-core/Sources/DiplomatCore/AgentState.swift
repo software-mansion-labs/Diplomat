@@ -480,8 +480,8 @@ public enum AgentState {
         public var spent: Bool = false
         /// The Claude Code first-run screen a live agent's own screen shows. Its run
         /// holds its bay though it reads as at its prompt: the agent does nothing until
-        /// someone answers, and every poll that took the bay back started another agent
-        /// that stopped at the same screen.
+        /// someone answers, and a poll handed the bay would start another agent that
+        /// stops at the same screen.
         public var firstRun: AgentActivity.FirstRunScreen?
 
         public var occupying: Bool {
