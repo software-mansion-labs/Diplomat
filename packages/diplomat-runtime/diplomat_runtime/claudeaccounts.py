@@ -51,6 +51,13 @@ class Account:
         return Path(self.dir)
 
     @property
+    def state_file(self) -> Path:
+        """Claude Code's state file, holding ``hasCompletedOnboarding`` and each folder's
+        ``projects[<dir>].hasTrustDialogAccepted``. The default account's sits beside its
+        home."""
+        return (self.home.parent if self.is_default else self.home) / ".claude.json"
+
+    @property
     def keychain_service(self) -> str:
         """The macOS Keychain item Claude Code keeps this account's token in."""
         if self.is_default:
@@ -70,6 +77,10 @@ def _default_dir() -> str:
     return os.path.normpath(str(Path.home() / ".claude"))
 
 
+def _normalized(path: str) -> str:
+    return os.path.normpath(path if os.path.isabs(path) else os.path.join(os.getcwd(), path))
+
+
 def parse(raw: object) -> list[Account]:
     """The ``claudeAccounts`` value parsed: entries without a ``dir`` and repeats of one
     are dropped, a blank ``name`` falls back to the directory's own name."""
@@ -86,7 +97,7 @@ def parse(raw: object) -> list[Account]:
         d = raw_dir.strip()
         if d == "~" or d.startswith("~/"):
             d = str(Path.home()) + d[1:]
-        d = os.path.normpath(os.path.join(os.getcwd(), d) if not os.path.isabs(d) else d)
+        d = _normalized(d)
         acc_id = "" if d == home else d
         if any(a.id == acc_id for a in out):
             continue
@@ -195,3 +206,34 @@ def current() -> Account | None:
     except (OSError, ValueError, AttributeError):
         return listed[0]
     return next((a for a in listed if a.id == wanted), listed[0])
+
+
+def _state(account: Account) -> dict:
+    try:
+        obj = json.loads(account.state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return obj if isinstance(obj, dict) else {}
+
+
+def is_set_up(account: Account) -> bool:
+    """Whether ``account`` finished Claude Code's first-run setup. One that has not
+    stops every agent at its theme picker. An unreadable state file reads as not."""
+    return _state(account).get("hasCompletedOnboarding") is True
+
+
+def trusts(account: Account, directory: str) -> bool:
+    """Whether ``account`` trusts ``directory``: Claude Code asks once per folder and
+    account, and trust in a folder covers everything under it."""
+    projects = _state(account).get("projects")
+    if not isinstance(projects, dict):
+        return False
+    trusted = {_normalized(key) for key, value in projects.items()
+               if isinstance(value, dict) and value.get("hasTrustDialogAccepted") is True}
+    path = _normalized(directory)
+    while path not in trusted:
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
+    return True

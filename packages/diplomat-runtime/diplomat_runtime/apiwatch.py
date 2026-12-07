@@ -208,6 +208,42 @@ def looks_busy(visible: str) -> bool:
     return any(marker in tail for marker in BUSY_MARKERS)
 
 
+# The Claude Code screens that wait for a human before an agent's first turn can start
+# (mirrors AgentActivity.FirstRunScreen). The trust prompt's cursor starts on "No,
+# exit", and Down then Enter answers yes; a typed "2" does nothing.
+FIRST_RUN_TRUST = "trust"
+FIRST_RUN_SETUP = "setup"
+#: How the operator is told which screen it is: "at Claude Code's <phrase>".
+FIRST_RUN_PHRASES = {FIRST_RUN_TRUST: "trust prompt", FIRST_RUN_SETUP: "first-run setup"}
+
+# How many non-empty lines up from the bottom a first-run marker may sit: the setup
+# heading is about twenty above the picker's last line.
+FIRST_RUN_TAIL_LINES = 30
+
+_ANSI_CSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def _squeezed(text: str) -> str:
+    return "".join(text.lower().split())
+
+
+_FIRST_RUN_MARKERS = (
+    (FIRST_RUN_TRUST, _squeezed("Yes, I trust this folder")),
+    (FIRST_RUN_SETUP, _squeezed("Choose the text style that looks best with your terminal")),
+)
+
+
+def first_run_screen(visible: str) -> str | None:
+    """The first-run screen ``visible`` shows, if any (mirrors
+    AgentActivity.firstRunScreen). Whitespace is dropped before matching, so a marker a
+    narrow pane wrapped still matches. A screen showing the interrupt hint is a working
+    agent, and a marker on it is scrollback."""
+    if looks_busy(visible):
+        return None
+    text = _squeezed(last_lines(_ANSI_CSI.sub("", visible), FIRST_RUN_TAIL_LINES))
+    return next((screen for screen, marker in _FIRST_RUN_MARKERS if marker in text), None)
+
+
 def next_backoff(prev_interval: float | None) -> float:
     """The delay before the next nudge to a pane: the base cooldown on the first hit,
     then double the prior interval each retry, capped at the 3h ceiling."""

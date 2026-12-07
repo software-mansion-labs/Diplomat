@@ -25,6 +25,12 @@ public struct ClaudeAccount: Equatable, Sendable {
         isDefault ? AgentModel.claudeHomeURL() : URL(fileURLWithPath: dir, isDirectory: true)
     }
 
+    /// Claude Code's state file, holding `hasCompletedOnboarding` and each folder's
+    /// `projects[<dir>].hasTrustDialogAccepted`. The default account's sits beside its home.
+    public var stateFile: URL {
+        (isDefault ? home.deletingLastPathComponent() : home).appendingPathComponent(".claude.json")
+    }
+
     /// The login-Keychain item Claude Code keeps this account's OAuth token in on macOS:
     /// suffixed with the first 8 hex digits of SHA-256 of `CLAUDE_CONFIG_DIR` when that
     /// is set.
