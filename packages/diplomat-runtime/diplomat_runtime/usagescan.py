@@ -375,8 +375,11 @@ def task_run(prompt: str, started_at: float, ended_at: float,
     wanted = (prompt or "").strip()
     if not wanted:
         return None
-    homes = [a.home / "projects" for a in sorted(claudeaccounts.all_accounts(),
-                                                 key=lambda a: a.id != account)]
+    accounts = claudeaccounts.all_accounts()
+    if account is not None and all(a.id != account for a in accounts):
+        # Taken off the list since; its id is its directory, "" the default one.
+        accounts.append(claudeaccounts.parse([{"dir": account or "~/.claude"}])[0])
+    homes = [a.home / "projects" for a in sorted(accounts, key=lambda a: a.id != account)]
     if not any(root.is_dir() for root in homes):
         return None
     roots = repo_roots()

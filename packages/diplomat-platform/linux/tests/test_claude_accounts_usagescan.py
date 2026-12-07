@@ -178,6 +178,24 @@ def test_a_finished_run_is_priced_from_its_own_accounts_directory(home, monkeypa
     (task,) = telemetry.load().tasks
     assert task.tokens == 900
 
+def test_a_run_on_an_account_taken_off_the_list_is_searched_there_first(home):
+    _configure(home, "default")
+    gone = str(home / ".claude-work")
+    _session(home / ".claude" / "projects" / "p" / "s.jsonl", "review PR #41", 100, home)
+    _session(home / ".claude-work" / "projects" / "q" / "s.jsonl", "review PR #41", 900, home)
+
+    run = usagescan.task_run("review PR #41", time.time() - 60, time.time(), account=gone)
+
+    assert run is not None and run.tokens == 900
+
+
+def test_a_run_on_the_default_account_finds_it_unlisted(home):
+    _configure(home, "work")
+    _session(home / ".claude" / "projects" / "p" / "s.jsonl", "review PR #41", 100, home)
+
+    assert usagescan.task_run("review PR #41", time.time() - 60, time.time(),
+                              account="").tokens == 100
+
 # MARK: - The sample
 
 
