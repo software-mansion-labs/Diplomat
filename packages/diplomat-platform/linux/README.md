@@ -80,6 +80,10 @@ slots**, then the **queue** that has no bay yet.
   find is a debt other people can see and a sweep is work you started when you had
   the time for it. Each also carries **cancel**, the ✕ beside ▶: you asked for it, so
   nothing else will ever take it off the list.
+- **`!Diplomat` asks** - one row per PR or issue with a [`!Diplomat`
+  comment](../../../docs/automation.md#autonomous-monitors) of yours, labelled
+  `!Diplomat · #N` - wait in the first band, with the auto-fixes and auto-reviews, ahead
+  of every sweep: each is an ask of the moment, not a backlog. Each carries **cancel**.
 - **Resolve-conflicts** and **Fix CI** rows share a band after the swept reviews and
   ahead of the swept issue fixes, whatever order the monitors found them in, and no drag
   lifts one out of its band (that drag is refused rather than sprung back on the next
@@ -249,6 +253,10 @@ four knobs and the run deadline beside the cap, which live in the shared `~/.dip
   monitor](../../../docs/automation.md#autonomous-monitors) (default **ON**). Unlike the two
   toggles above, switched off it queues nothing, and issues filed while it is off
   are left for a Fix-issues sweep.
+- **Act on my !Diplomat comments** - the [`!Diplomat` comment
+  monitor](../../../docs/automation.md#autonomous-monitors) (default **ON**). Like the
+  toggle above, switched off it reads nothing, and comments left while it is off are
+  never run.
 - **Run at most N automatic tasks at a time** — this machine's hard cap on
   concurrent automatic agents (default **2**, range 1–16), spanning every monitor
   above and the work a sweep, the Pipeline or Comms queues. The
