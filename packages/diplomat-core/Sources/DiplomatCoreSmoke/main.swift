@@ -4273,6 +4273,7 @@ do {
         ("/bin/zsh", ".zshrc", addBin),
         ("/bin/bash", ".bash_profile", addBin + "echo Welcome\n"),
         ("/bin/bash", ".bashrc", addBin),
+        ("/bin/dash", ".profile", addBin + "echo Welcome\n"),
     ] where FileManager.default.isExecutableFile(atPath: real) {
         tried += 1
         let home = dir.appendingPathComponent("home-\(tried)")
@@ -4293,11 +4294,11 @@ do {
 
 // ---- GH: a login shell that never answers is given up on, then killed ----
 // SHELL names a stub that ignores the terminate and sleeps on under its own pid, so
-// only the lookup's five-second deadline can end the wait, and only the kill armed
+// only the lookup's ten-second deadline can end the wait, and only the kill armed
 // five seconds behind the terminate can remove the stub.
 let stalledShell = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-shell-\(getpid()).sh")
 let stalledPidFile = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-shell-\(getpid()).pid")
-try "#!/bin/sh\ntrap '' TERM\necho $$ > \(stalledPidFile.path)\nexec sleep 30\n"
+try "#!/bin/sh\ntrap '' TERM\necho $$ > \(stalledPidFile.path)\nexec sleep 60\n"
     .write(to: stalledShell, atomically: true, encoding: .utf8)
 chmod(stalledShell.path, 0o755)
 defer {
@@ -4320,11 +4321,11 @@ do {
     }
     catch { outcome = "other: \(error)" }
     let elapsed = Date().timeIntervalSince(started)
-    check(outcome == "stalled by this shell after 5s",
+    check(outcome == "stalled by this shell after 10s",
           "a login shell that never answers is reported as stalled, got: \(outcome)")
     check(advice.contains(stalledShell.path) && advice.contains("DIPLOMAT_GH"),
           "what the operator reads names the shell and the way out, got: \(advice)")
-    check(elapsed >= 4.5 && elapsed < 9,
+    check(elapsed >= 9.5 && elapsed < 14,
           "the lookup's own deadline ends the wait, not the stub's death (\(Int(elapsed))s)")
     stalledPid = Int32((try? String(contentsOf: stalledPidFile, encoding: .utf8))?
         .trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0
@@ -4394,7 +4395,7 @@ if !ghAtCandidatePath {
 // ---- GH: the stalled login shell is killed ----
 // The kill is armed five seconds behind the terminate the stub ignored: wait it out.
 do {
-    let deadline = stalledAt.addingTimeInterval(13)
+    let deadline = stalledAt.addingTimeInterval(18)
     while alive(stalledPid) && Date() < deadline { usleep(100_000) }
     check(!alive(stalledPid),
           "the stalled login shell is killed once the terminate it ignored has had five seconds")

@@ -82,10 +82,10 @@ public enum GH {
         throw GHError.ghNotFound
     }
 
-    /// How long the login shell may take to say where gh lives. It sources the
-    /// user's profile, which is free to hang, under `pathLock`, so every `run`
-    /// would wait behind it; `timeout` bounds the gh call, not this.
-    private static let lookupTimeout: TimeInterval = 5
+    /// How long the shell may take to say where gh lives: as long as `LoginShell.locate`
+    /// gives the same profile and rc. They are free to hang, and this holds `pathLock`, so
+    /// every `run` would wait behind it; `timeout` bounds the gh call, not this.
+    private static let lookupTimeout = LoginShell.timeout
 
     /// Last resort: ask the user's shell where gh lives, as `LoginShell.locate` asks it
     /// (covers exotic installs). The path it names; nil when it names none;
