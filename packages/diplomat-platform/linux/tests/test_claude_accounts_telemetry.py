@@ -57,7 +57,7 @@ def test_a_sample_built_without_readings_carries_the_default_accounts():
     sample = telemetry.Sample(at=0.0, session_left=None, week_left=.4,
                               repo_tokens=10.0, other_tokens=5.0)
     assert sample.accounts == (telemetry.AccountReading(
-        id="", week_left=.4, resets_at=None, tokens=15.0),)
+        id="", week_left=.4, resets_at=None, tokens=15.0, legacy=True),)
 
 
 def test_markers_with_no_account_lines_sit_on_the_week_readings():
@@ -66,3 +66,22 @@ def test_markers_with_no_account_lines_sit_on_the_week_readings():
              telemetry.QuotaPoint(at=200.0, session_pct=None, week_pct=60.0)]
     [span] = telemetry.task_span_series([task], now=200.0, days=1, quota=quota)
     assert (span.started_pct, span.account) == (70.0, "/x")
+
+def test_a_legacy_reading_prices_only_against_another():
+    """The default account configured, then the list emptied, then configured again. A
+    sample without accounts counts every account's tokens, so across either switch the
+    default account's own counter is no base for a delta: only the interval between the
+    two legacy samples prices the week, 100k tokens over 1%."""
+    lines = [json.dumps(e) for e in [
+        {"at": 0, "ev": "sample", "weekLeft": .5, "repoTokens": 45e6, "otherTokens": 15e6,
+         "accounts": [{"id": "", "weekLeft": .5, "tokens": 1000},
+                      {"id": "/g", "weekLeft": .9, "tokens": 59_999_000}]},
+        {"at": 900, "ev": "sample", "weekLeft": .49, "repoTokens": 45e6, "otherTokens": 15e6},
+        {"at": 1800, "ev": "sample", "weekLeft": .48, "repoTokens": 45_075_000,
+         "otherTokens": 15_025_000},
+        {"at": 2700, "ev": "sample", "weekLeft": .47, "repoTokens": 0, "otherTokens": 0,
+         "accounts": [{"id": "", "weekLeft": .47, "tokens": 90e6}]},
+    ]]
+    samples = telemetry.fold(lines).samples
+    assert [r.legacy for s in samples for r in s.accounts] == [False, False, True, True, False]
+    assert telemetry.calibrate(samples, session=False) == pytest.approx(1e7)

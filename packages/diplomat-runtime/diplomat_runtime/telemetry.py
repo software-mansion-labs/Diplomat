@@ -298,8 +298,9 @@ def record_completion(key: str, prompt: str, started_at: float,
     Which transcript depends on what ran it, and the run says which by what it left
     behind. A matched session id under a foreign runner is priced by that runner's own
     store — OpenCode through its exporter, Hermes from the session row it keeps
-    running totals on. Everything else is a Claude Code run, found in ``~/.claude`` by
-    the prompt it opened with.
+    running totals on. Everything else is a Claude Code run, found by the prompt it
+    opened with among every account's transcripts, ``account``'s (the one it was
+    spawned on) first.
 
     ``exited_at`` is the completion sentinel's mtime, for a run that left one. A Claude
     Code run is dated from its transcript's last turn instead - written seconds before
@@ -307,9 +308,6 @@ def record_completion(key: str, prompt: str, started_at: float,
     poll period later, and would inflate the run time by that much. A foreign runner is
     priced by session id rather than by transcript and leaves nothing finer than the
     poll.
-
-    ``account`` is the Claude Code account the run was spawned on, whose transcripts
-    are searched first.
 
     Attribution can fail either way — the applet restarting mid-agent loses the prompt
     the match needs, and a session whose window was closed before it was matched has
@@ -524,6 +522,8 @@ class AccountReading:
     resets_at: float | None
     #: Its cumulative token counter, monotonic like the sample's own.
     tokens: float | None
+    #: Built from the sample's own fields, so ``tokens`` is every account's sum.
+    legacy: bool = False
 
 
 @dataclass(frozen=True)
@@ -546,7 +546,7 @@ class Sample:
         if not self.accounts:
             object.__setattr__(self, "accounts", (AccountReading(
                 id="", week_left=self.week_left, resets_at=None,
-                tokens=self.repo_tokens + self.other_tokens),))
+                tokens=self.repo_tokens + self.other_tokens, legacy=True),))
 
 
 @dataclass
@@ -741,7 +741,8 @@ def calibrate(samples: list[Sample], *, session: bool) -> float | None:
 
     The week is measured per account and pooled: each interval of each account pairs
     that account's reading with its own token counter, so one account's spending is
-    never set against another's window.
+    never set against another's window. A ``legacy`` reading's counter is every
+    account's sum, so it pairs only with another legacy one.
     """
     tokens = 0.0
     util = 0.0
@@ -765,7 +766,8 @@ def calibrate(samples: list[Sample], *, session: bool) -> float | None:
             continue
         for r0 in a.accounts:
             r1 = next((r for r in b.accounts if r.id == r0.id), None)
-            if r1 is None or r0.tokens is None or r1.tokens is None:
+            if (r1 is None or r1.legacy != r0.legacy
+                    or r0.tokens is None or r1.tokens is None):
                 continue
             add(r0.week_left, r1.week_left, r1.tokens - r0.tokens)
     if util <= 0 or tokens <= 0:
@@ -1508,7 +1510,8 @@ def parity_payload(ledger: Ledger, summary: Summary) -> dict:
                 "weekLeft": _opt(s.week_left),
                 "repoTokens": _r(s.repo_tokens), "otherTokens": _r(s.other_tokens),
                 "accounts": [{"id": a.id, "weekLeft": _opt(a.week_left),
-                              "resetsAt": _opt(a.resets_at), "tokens": _opt(a.tokens)}
+                              "resetsAt": _opt(a.resets_at), "tokens": _opt(a.tokens),
+                              "legacy": a.legacy}
                              for a in s.accounts],
             }
             for s in ledger.samples

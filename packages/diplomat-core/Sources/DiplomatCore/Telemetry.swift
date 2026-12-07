@@ -129,7 +129,7 @@ public enum Telemetry {
             self.otherTokens = otherTokens
             self.accounts = accounts.isEmpty
                 ? [AccountReading(id: "", weekLeft: weekLeft, resetsAt: nil,
-                                  tokens: repoTokens + otherTokens)]
+                                  tokens: repoTokens + otherTokens, legacy: true)]
                 : accounts
         }
     }
@@ -143,12 +143,16 @@ public enum Telemetry {
         public let resetsAt: Double?
         /// Its cumulative token counter, monotonic like the sample's own.
         public let tokens: Double?
+        /// Built from the sample's own fields, so `tokens` is every account's sum.
+        public let legacy: Bool
 
-        public init(id: String, weekLeft: Double?, resetsAt: Double?, tokens: Double?) {
+        public init(id: String, weekLeft: Double?, resetsAt: Double?, tokens: Double?,
+                    legacy: Bool = false) {
             self.id = id
             self.weekLeft = weekLeft
             self.resetsAt = resetsAt
             self.tokens = tokens
+            self.legacy = legacy
         }
     }
 
@@ -324,7 +328,8 @@ public enum Telemetry {
     ///
     /// The week is measured per account and pooled: each interval of each account
     /// pairs that account's reading with its own token counter, so one account's
-    /// spending is never set against another's window.
+    /// spending is never set against another's window. A `legacy` reading's counter is
+    /// every account's sum, so it pairs only with another legacy one.
     public static func calibrate(_ samples: [Sample], session: Bool) -> Double? {
         var tokens = 0.0, util = 0.0
         func add(_ left0: Double?, _ left1: Double?, _ dTokens: Double) {
@@ -344,6 +349,7 @@ public enum Telemetry {
             }
             for r0 in a.accounts {
                 guard let r1 = b.accounts.first(where: { $0.id == r0.id }),
+                      r1.legacy == r0.legacy,
                       let t0 = r0.tokens, let t1 = r1.tokens else { continue }
                 add(r0.weekLeft, r1.weekLeft, t1 - t0)
             }

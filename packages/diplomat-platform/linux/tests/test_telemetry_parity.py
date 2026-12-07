@@ -714,7 +714,8 @@ R_DEFAULT, R_GMAIL, R_SWM, R_SWM_NEXT = NOW + 2 * DAY, NOW + 5 * DAY, NOW + 3600
 def _account_samples() -> list[dict]:
     """Samples written with accounts configured: the default account, GMAIL, and SWM
     from the fifth on. Each carries the readings by id and, as the writers do, the first
-    account's reading and the summed counters at the top level."""
+    account's reading and the summed counters at the top level. Then the list is
+    emptied, and two samples carry no readings of their own."""
     rows = [
         (T0, [("", .70, R_DEFAULT, 6_100_000.0), (GMAIL, .90, R_GMAIL, 100_000.0)]),
         (T0 + 900, [("", .68, R_DEFAULT, 6_300_000.0), (GMAIL, .88, R_GMAIL, 400_000.0)]),
@@ -747,6 +748,11 @@ def _account_samples() -> list[dict]:
         events.append({"at": at, "ev": "sample", "weekLeft": readings[0][1],
                        "repoTokens": total * .75, "otherTokens": total * .25,
                        "accounts": accounts})
+    # Their counters sum every account, 2M past the default account's own above.
+    events += [{"at": NOW - 600, "ev": "sample", "weekLeft": .56,
+                "repoTokens": 6_975_000.0, "otherTokens": 2_325_000.0},
+               {"at": NOW - 300, "ev": "sample", "weekLeft": .55,
+                "repoTokens": 7_050_000.0, "otherTokens": 2_350_000.0}]
     return events
 
 
@@ -803,7 +809,9 @@ def test_each_account_is_its_own_line(accounts_both):
     assert [line["id"] for line in p["accounts"]] == ["", GMAIL, SWM], (
         "one line per account, in order of first appearance"
     )
-    assert lines[""]["points"][-1] == {"at": NOW - 900, "pct": 57.0}
+    assert lines[""]["points"][-3:] == [{"at": NOW - 900, "pct": 57.0},
+                                        {"at": NOW - 600, "pct": 56.0},
+                                        {"at": NOW - 300, "pct": 55.0}]
     assert len(lines[""]["points"]) == len(p["quota"]), (
         "the legacy samples carry on the default account's line"
     )
@@ -814,11 +822,11 @@ def test_each_account_is_its_own_line(accounts_both):
     )
     assert [pt["pct"] for pt in lines[SWM]["points"]] == [50.0, 45.0, 100.0, 97.0, 95.0]
     assert [(line["leftPct"], line["resetsAt"]) for line in p["accounts"]] == [
-        (57.0, R_DEFAULT), (None, R_GMAIL), (95.0, R_SWM_NEXT)], (
+        (55.0, None), (None, R_GMAIL), (95.0, R_SWM_NEXT)], (
         "left now is each line's own, nil once its newest reading is stale; the reset "
         "is its newest reading's"
     )
-    assert p["weekLeftPct"] == 57.0, "the top-level reading keeps its meaning"
+    assert p["weekLeftPct"] == 55.0, "the top-level reading keeps its meaning"
     runs = [len(r) for r in telemetry.quota_runs(
         [telemetry.AccountPoint(at=pt["at"], pct=pt["pct"])
          for pt in lines[SWM]["points"]], lambda pt: pt.pct)]
@@ -852,11 +860,12 @@ def test_the_week_is_priced_per_account_and_pooled():
     """Each account's interval against its own counter, summed: the default account
     1M tokens over 11%, GMAIL 899,950 over 6% (a restart and a missing sample price
     nothing, a flat interval its tokens), SWM 500k over 5% (a reset and a missing
-    counter price nothing)."""
+    counter price nothing). Once the list is emptied, the two legacy samples price 100k
+    over 1% between them; the 2M across the switch is no account's spending."""
     lines = [json.dumps(e) for e in _account_samples()]
     swift, python = _swift(lines), _python(lines)
     assert python == swift
-    assert swift["weekLimitTokens"] == pytest.approx(2_399_950 / 0.22, rel=1e-9)
+    assert swift["weekLimitTokens"] == pytest.approx(2_499_950 / 0.23, rel=1e-9)
 
 
 def test_a_sample_with_no_usable_accounts_folds_the_same_on_both_sides():
@@ -868,6 +877,7 @@ def test_a_sample_with_no_usable_accounts_folds_the_same_on_both_sides():
     swift, python = _swift(lines), _python(lines)
     assert python == swift
     assert all(s["accounts"] == [{"id": "", "weekLeft": .5, "resetsAt": None,
-                                  "tokens": 300.0}] for s in python["samples"]), (
+                                  "tokens": 300.0, "legacy": True}]
+               for s in python["samples"]), (
         "a sample with no readings of its own carries the default account's"
     )

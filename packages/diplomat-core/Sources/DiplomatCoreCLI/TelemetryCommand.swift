@@ -64,7 +64,8 @@ enum TelemetryCommand {
                     "repoTokens": r(s.repoTokens), "otherTokens": r(s.otherTokens),
                     "accounts": s.accounts.map { a -> [String: Any] in
                         ["id": a.id, "weekLeft": opt(a.weekLeft),
-                         "resetsAt": opt(a.resetsAt), "tokens": opt(a.tokens)]
+                         "resetsAt": opt(a.resetsAt), "tokens": opt(a.tokens),
+                         "legacy": a.legacy]
                     },
                 ]
             },
