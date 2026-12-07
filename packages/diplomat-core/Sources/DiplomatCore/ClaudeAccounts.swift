@@ -25,6 +25,12 @@ public struct ClaudeAccount: Equatable, Sendable {
         isDefault ? AgentModel.claudeHomeURL() : URL(fileURLWithPath: dir, isDirectory: true)
     }
 
+    /// Claude Code's state file, holding `hasCompletedOnboarding` and each folder's
+    /// `projects[<dir>].hasTrustDialogAccepted`. The default account's sits beside its home.
+    public var stateFile: URL {
+        (isDefault ? home.deletingLastPathComponent() : home).appendingPathComponent(".claude.json")
+    }
+
     /// The login-Keychain item Claude Code keeps this account's OAuth token in on macOS:
     /// suffixed with the first 8 hex digits of SHA-256 of `CLAUDE_CONFIG_DIR` when that
     /// is set.
@@ -193,5 +199,38 @@ public enum ClaudeAccounts {
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let id = obj["id"] as? String else { return first }
         return listed.first { $0.id == id } ?? first
+    }
+
+    // MARK: - Claude Code's own state
+
+    private static func state(_ account: ClaudeAccount) -> [String: Any]? {
+        (try? Data(contentsOf: account.stateFile)).flatMap { JSONInput.parse($0) }
+    }
+
+    /// Whether `account` finished Claude Code's first-run setup. One that has not stops
+    /// every agent at its theme picker. An unreadable state file reads as not.
+    public static func isSetUp(_ account: ClaudeAccount) -> Bool {
+        JSONInput.flag(state(account)?["hasCompletedOnboarding"])
+    }
+
+    /// Whether `account` trusts `dir`: Claude Code asks once per folder and account, and
+    /// trust in a folder covers everything under it. It keys folders by their physical
+    /// path, so `dir` is read through its symlinks when it exists.
+    public static func trusts(_ account: ClaudeAccount, dir: String) -> Bool {
+        guard let projects = state(account)?["projects"] as? [String: Any] else { return false }
+        let trusted = Set(projects.compactMap { key, value in
+            JSONInput.flag((value as? [String: Any])?["hasTrustDialogAccepted"]) ? normalized(key) : nil
+        })
+        var path = normalized(dir)
+        if let real = realpath(path, nil) {
+            path = String(cString: real)
+            free(real)
+        }
+        while !trusted.contains(path) {
+            let parent = (path as NSString).deletingLastPathComponent
+            if parent == path { return false }
+            path = parent
+        }
+        return true
     }
 }

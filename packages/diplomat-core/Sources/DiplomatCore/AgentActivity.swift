@@ -37,4 +37,43 @@ public enum AgentActivity {
             return busyMarkers.contains { lower.contains($0) }
         }
     }
+
+    /// A Claude Code screen that waits for a human before the agent's first turn can
+    /// start. Python twin: `apiwatch.first_run_screen`.
+    public enum FirstRunScreen: String, Sendable {
+        /// The per-folder, per-account trust prompt. Its cursor starts on "No, exit", and
+        /// Down then Enter answers yes; a typed "2" does nothing.
+        case trust
+        /// The theme picker of an account that never finished Claude Code's first run.
+        case setup
+
+        /// How the operator is told which screen it is: "at Claude Code's <phrase>".
+        public var phrase: String { self == .trust ? "trust prompt" : "first-run setup" }
+    }
+
+    /// How many non-empty lines up from the bottom a first-run marker may sit: the setup
+    /// heading is about twenty above the picker's last line.
+    public static let firstRunTailLines = 30
+
+    static let firstRunMarkers: [(FirstRunScreen, String)] = [
+        (.trust, squeezed("Yes, I trust this folder")),
+        (.setup, squeezed("Choose the text style that looks best with your terminal")),
+    ]
+
+    /// The first-run screen `visible` shows, if any. Whitespace is dropped before
+    /// matching, so a marker a narrow pane wrapped still matches. A screen showing the
+    /// interrupt hint is a working agent, and a marker on it is scrollback.
+    public static func firstRunScreen(in visible: String) -> FirstRunScreen? {
+        guard !looksBusy(visible) else { return nil }
+        let plain = visible.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[ -/]*[@-~]", with: "",
+                                                 options: .regularExpression)
+        let lines = plain.split(whereSeparator: \.isNewline)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let text = squeezed(lines.suffix(firstRunTailLines).joined())
+        return firstRunMarkers.first { text.contains($0.1) }?.0
+    }
+
+    private static func squeezed(_ text: String) -> String {
+        text.lowercased().filter { !$0.isWhitespace }
+    }
 }

@@ -104,7 +104,8 @@ public enum AgentState {
     /// session sitting at its prompt is spending none — left counted, a machine whose
     /// finished windows are all still open defers automatic work indefinitely while
     /// doing nothing. `.unknown` is deliberately present: a bay released on missing
-    /// evidence is exactly the burst this cap exists to stop.
+    /// evidence is exactly the burst this cap exists to stop. A run at a Claude Code
+    /// first-run screen holds one in any state but `ended` (`Resolution.firstRun`).
     public static let occupying: Set<RunState> = [.running, .starting, .unknown]
 
     /// States that block a second dispatch onto the same PR — every state that is not
@@ -476,8 +477,16 @@ public enum AgentState {
         /// Whether the network gave this run's offer up with its attempts used
         /// (`networkSpent`).
         public var spent: Bool = false
+        /// The Claude Code first-run screen a live agent's own screen shows, whatever
+        /// the verdict. It holds the run's bay though it reads as at its prompt: the
+        /// agent does nothing until someone answers, and every poll that took the bay
+        /// back started another agent that stopped at the same screen.
+        public var firstRun: AgentActivity.FirstRunScreen?
 
-        public var occupying: Bool { AgentState.occupying.contains(state) && !lapsed }
+        public var occupying: Bool {
+            (AgentState.occupying.contains(state)
+                || firstRun != nil && !AgentState.ended.contains(state)) && !lapsed
+        }
     }
 
     // MARK: - Turn reports
@@ -679,8 +688,9 @@ public enum AgentState {
     ///    its prompt that gave its bay back and still holds a task worth reading, and
     ///    `.unknown` is almost always the tick where the evidence could not be read at
     ///    all — ending a run on that would retire it for being old on the one pass that
-    ///    saw nothing. An untracked run is not ended here but lapsed
-    ///    (`Resolution.lapsed`).
+    ///    saw nothing. A run at a first-run screen (`Resolution.firstRun`) is at its
+    ///    prompt but kept its bay, so it is overruled as a `.running` is. An untracked
+    ///    run is not ended here but lapsed (`Resolution.lapsed`).
     ///
     /// The first rung skips an untracked run: a landed PR does not make its agent leave,
     /// so the next scan would only re-book it.
@@ -715,7 +725,8 @@ public enum AgentState {
             return out
         }
         let out = resolveByPid(record, evidence: evidence, now: now, done: done)
-        guard out.state == .running else { return out }
+        guard out.state == .running || out.firstRun != nil && out.state == .awaitingInput
+        else { return out }
         let cutoff = ApiErrorMatch.humanInterval(deadline ?? 0)
         if let seen = lapsedFor(record, now: now, deadline: deadline) {
             var kept = out
@@ -822,8 +833,9 @@ public enum AgentState {
     /// Every run this reaches is one `capLoad` is counting — a bay is what there is to
     /// hand back — but not the reverse, and the gap is deliberate on both sides. An
     /// untracked run is exempt above. So is a run on a tick whose evidence could not be
-    /// read, which the caller keeps out by asking this about a `.running` verdict and
-    /// no other: a bay held by a run nobody could look at this pass is a bay kept.
+    /// read, which the caller keeps out by asking this about a `.running` verdict or a
+    /// first-run screen's and no other: a bay held by a run nobody could look at this
+    /// pass is a bay kept.
     public static func pastDeadline(_ record: RunRecord, tokens: Observation<Bool>,
                                     now: TimeInterval,
                                     deadline: TimeInterval?) -> TimeInterval? {
@@ -998,8 +1010,15 @@ public enum AgentState {
     /// otherwise holds a bay until a human closes the window.
     private static func classifyActivity(_ record: RunRecord, evidence: Evidence,
                                          now: TimeInterval,
-                                         done: (RunState, String) -> Resolution,
+                                         done verdict: (RunState, String) -> Resolution,
                                          aliveReason: String) -> Resolution {
+        let screen = record.tty.isEmpty ? nil
+            : evidence.tails.value?[record.tty].flatMap(AgentActivity.firstRunScreen(in:))
+        func done(_ state: RunState, _ reason: String) -> Resolution {
+            var out = verdict(state, reason)
+            out.firstRun = screen
+            return out
+        }
         if let quiet = wentQuiet(record, now: now) {
             // The one rung that stamps `wedged`; see `Resolution.wedged`.
             var out = done(.finished,
@@ -1033,6 +1052,7 @@ public enum AgentState {
                         "\(aliveReason); no screen for tty \(record.tty.isEmpty ? "?" : record.tty)")
         }
         if AgentActivity.looksBusy(tail) { return done(.running, "\(aliveReason); working") }
+        if let screen { return done(.awaitingInput, "\(aliveReason); at Claude Code's \(screen.phrase)") }
         // An agent that has not started its first turn shows the same bare prompt as one
         // that has finished its last, so inside `firstTurnGrace` this joins the "alive,
         // and we cannot yet tell" answers above rather than reading as idle. Only for a
