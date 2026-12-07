@@ -183,6 +183,8 @@ def _rotate_if_large(path: Path) -> None:
     events it wrote during the rewrite, which is why this runs at the cap rather
     than on a timer.
     """
+    # The file a symlinked ledger names: a rename over the link replaces the link.
+    path = path.resolve()
     try:
         if path.stat().st_size <= MAX_LEDGER_BYTES:
             return
