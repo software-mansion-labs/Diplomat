@@ -45,6 +45,7 @@ class Pane:
     tty: str  # "/dev/pts/N" — for the audit line only
     tail: str  # last SCANNED_TAIL_LINES non-empty visible rows
     server: str | None = None  # its server's `-L` label; None = the default server
+    screen: str = ""  # every visible row, blank ones kept; :func:`pane_on_tty` alone
 
 
 def is_available() -> bool:
@@ -226,15 +227,16 @@ def send_keys(pane: Pane, *keys: str) -> bool:
 
 
 def pane_on_tty(tty: str) -> Pane | None:
-    """The pane running on ``tty`` (the ``ps`` spelling, no ``/dev/``), its tail
-    captured now; None for no such pane and for no tmux."""
+    """The pane running on ``tty`` (the ``ps`` spelling, no ``/dev/``), its tail and
+    screen captured now; None for no such pane and for no tmux."""
     if not tty or shutil.which("tmux") is None:
         return None
     for server, pane_id, pane_tty in _pane_rows("#{pane_id} #{pane_tty}") or []:
         if pane_tty.removeprefix("/dev/") == tty and pane_id:
             captured = _run(_argv(server, "capture-pane", "-p", "-t", pane_id))
             return None if captured is None else Pane(
-                pane_id=pane_id, tty=pane_tty, tail=last_lines(captured), server=server)
+                pane_id=pane_id, tty=pane_tty, tail=last_lines(captured), server=server,
+                screen=captured)
     return None
 
 
