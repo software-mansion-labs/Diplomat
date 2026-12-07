@@ -46,9 +46,18 @@ public enum AgentActivity {
         case trust
         /// The theme picker of an account that never finished Claude Code's first run.
         case setup
+        /// The warning an account that never accepted Bypass Permissions mode shows an
+        /// agent spawned in it. Never answered for the operator.
+        case bypass
 
         /// How the operator is told which screen it is: "at Claude Code's <phrase>".
-        public var phrase: String { self == .trust ? "trust prompt" : "first-run setup" }
+        public var phrase: String {
+            switch self {
+            case .trust: return "trust prompt"
+            case .setup: return "first-run setup"
+            case .bypass: return "bypass-permissions warning"
+            }
+        }
     }
 
     /// How many non-empty lines up from the bottom a first-run marker may sit: the setup
@@ -58,17 +67,34 @@ public enum AgentActivity {
     static let firstRunMarkers: [(FirstRunScreen, String)] = [
         (.trust, squeezed("Yes, I trust this folder")),
         (.setup, squeezed("Choose the text style that looks best with your terminal")),
+        (.bypass, squeezed("Claude Code running in Bypass Permissions mode")),
     ]
+
+    /// What the footer of Claude Code's REPL shows in each permission mode, and no
+    /// first-run screen does. A REPL whose transcript quotes a marker is no first-run
+    /// screen, and keys sent to it would land at the agent's prompt.
+    public static let replMarkers = ["? for shortcuts", "shift+tab to cycle",
+                                     "bypass permissions on", "accept edits on",
+                                     "plan mode on", "auto mode on", "manual mode on"]
+        .map(squeezed)
+
+    /// How many non-empty lines up from the bottom the REPL footer may sit: notices
+    /// under it, and tmux's status line, put it fifth.
+    public static let replFooterLines = 10
 
     /// The first-run screen `visible` shows, if any. Whitespace is dropped before
     /// matching, so a marker a narrow pane wrapped still matches. A screen showing the
-    /// interrupt hint is a working agent, and a marker on it is scrollback.
+    /// interrupt hint or the REPL's footer is the agent's own, and a marker on it is
+    /// something it printed.
     public static func firstRunScreen(in visible: String) -> FirstRunScreen? {
         guard !looksBusy(visible) else { return nil }
         let plain = visible.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[ -/]*[@-~]", with: "",
                                                  options: .regularExpression)
         let lines = plain.split(whereSeparator: \.isNewline)
             .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let footer = lines.suffix(replFooterLines).map { squeezed(String($0)) }
+        guard !footer.contains(where: { line in replMarkers.contains { line.contains($0) } })
+        else { return nil }
         let text = squeezed(lines.suffix(firstRunTailLines).joined())
         return firstRunMarkers.first { text.contains($0.1) }?.0
     }

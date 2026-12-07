@@ -276,6 +276,9 @@ public enum AgentState {
         /// is first read.
         public var quietDigest: String
         public var quietSince: TimeInterval?
+        /// Whether the last screen of this run that could be read showed a first-run
+        /// screen, so a tick that cannot read it keeps the stillness exemption.
+        public var atFirstRun: Bool
         /// When a backstop last ended this run and its window would NOT close. `nil`
         /// until one does. Written by the reaper, read by both backstops
         /// (`reapCooling`) — a memory of an earlier tick's action, the way `quietSince`
@@ -302,7 +305,7 @@ public enum AgentState {
                     source: String = AgentDispatchGate.Source.auto.rawValue,
                     ledgerKey: String = "", pid: Int? = nil, tty: String = "",
                     quietDigest: String = "", quietSince: TimeInterval? = nil,
-                    reapRefusedAt: TimeInterval? = nil,
+                    atFirstRun: Bool = false, reapRefusedAt: TimeInterval? = nil,
                     untracked: Bool = false, released: Bool = false,
                     network: String? = nil, pipeline: Bool = false) {
             self.runID = runID
@@ -317,6 +320,7 @@ public enum AgentState {
             self.tty = tty
             self.quietDigest = quietDigest
             self.quietSince = quietSince
+            self.atFirstRun = atFirstRun
             self.reapRefusedAt = reapRefusedAt
             self.untracked = untracked
             self.released = released
@@ -594,6 +598,7 @@ public enum AgentState {
         return records.map { r in
             guard !r.tty.isEmpty, let tail = seen[r.tty] else { return r }
             var out = r
+            out.atFirstRun = AgentActivity.firstRunScreen(in: tail) != nil
             let digest = paneDigest(tail)
             if digest != r.quietDigest {
                 out.quietDigest = digest
@@ -1008,21 +1013,28 @@ public enum AgentState {
     /// because it exists precisely to overrule one: a run whose screen has not changed
     /// in `quietTimeout` is wedged whatever its status bar still claims, and the frozen
     /// `esc to interrupt` of an agent that died mid-turn is the exact case that
-    /// otherwise holds a bay until a human closes the window. A first-run screen is
-    /// exempt: it is still by nature, and ending its run hands the bay to the next poll,
-    /// whose agent stops at the same screen. The run deadline bounds it instead.
+    /// otherwise holds a bay until a human closes the window.
+    ///
+    /// A first-run screen is exempt while it has been still for less than `runDeadline`:
+    /// it is still by nature, and ending its run hands the bay to the next poll, whose
+    /// agent stops at the same screen. A tick that cannot read the screen goes by the
+    /// last one read (`RunRecord.atFirstRun`). Past `runDeadline`, and at once for a
+    /// released run, the backstop ends it after all: the run deadline does not reach
+    /// every run (an untracked or released one, one started by hand, any while no token
+    /// reading says there is room).
     private static func classifyActivity(_ record: RunRecord, evidence: Evidence,
                                          now: TimeInterval,
                                          done verdict: (RunState, String) -> Resolution,
                                          aliveReason: String) -> Resolution {
-        let screen = record.tty.isEmpty ? nil
-            : evidence.tails.value?[record.tty].flatMap(AgentActivity.firstRunScreen(in:))
+        let shown = record.tty.isEmpty ? nil : evidence.tails.value?[record.tty]
+        let screen = shown.flatMap(AgentActivity.firstRunScreen(in:))
+        let held = (screen != nil || shown == nil && record.atFirstRun) && !record.released
         func done(_ state: RunState, _ reason: String) -> Resolution {
             var out = verdict(state, reason)
             out.firstRun = screen
             return out
         }
-        if screen == nil, let quiet = wentQuiet(record, now: now) {
+        if let quiet = wentQuiet(record, now: now), !(held && quiet < runDeadline) {
             // The one rung that stamps `wedged`; see `Resolution.wedged`.
             var out = done(.finished,
                            "\(aliveReason); its screen has not changed in "
@@ -1199,6 +1211,7 @@ public enum AgentState {
             moved.tty = tty
             moved.quietDigest = ""
             moved.quietSince = nil
+            moved.atFirstRun = false
             out.append(moved)
         }
         let known = Set(out.compactMap(\.item))
