@@ -39,18 +39,126 @@ enum QueueTest {
     @discardableResult
     @MainActor
     static func run() async -> Bool {
-        var pass = true
-        func check(_ name: String, _ ok: Bool) {
-            print("\(ok ? "PASS" : "FAIL") — \(name)")
-            if !ok { pass = false }
-        }
+        let run = QueueTestRun()
+        defer { run.finish() }
+        run.setUp()
+        await run.refusedJobQueued()
+        await run.duplicateOffers()
+        await run.prOwingMonitors()
+        await run.dragOrder()
+        await run.staleWorkDropped()
+        await run.unownedWorkNotQueued()
+        await run.pausedMonitorQueue()
+        await run.pausedMonitorFinds()
+        await run.queueSwitch()
+        run.freeSlots()
+        await run.startingTask()
+        await run.drainRefresh()
+        await run.operatorSweeps()
+        run.fixIssuesScope()
+        run.communityIssueMonitor()
+        await run.settleOverlap()
+        await run.bookWriteBack()
+        await run.autoReviewAllowlist()
+        await run.unansweredRuns()
+        await run.pollForwarding()
+        await run.multipleRoots()
+        run.rootCommunityMarks()
+        run.askRehoming()
+        await run.gitLabRoots()
+        run.reviewRequestRecords()
+        run.selectedRoot()
+        run.legacyKeys()
+        await run.unresolvedRoots()
+        await run.unreadableRoot()
+        await run.removedRootDrain()
+        await run.waitingReviewRequest()
+        await run.unreadMarkers()
+        await run.investigationRoots()
+        await run.homelessAsks()
+        await run.headlessDispatch()
+        await run.failingCI()
+        run.scratchFeed()
+        return run.pass
+    }
+}
 
+/// One `QueueTest.run()`: its sections, in the order they run, and the state they share.
+/// Sections, not one function: compiling an async function takes memory that grows with
+/// its length times its awaits.
+private final class QueueTestRun {
+    var pass = true
+    @Late var feed: URL
+    @Late var agents: URL
+    @Late var bans: URL
+    @Late var store: Store
+    @Late var argent: PRRef.LocalRepo
+    @Late var sweep: ReviewConfig
+    @Late var filedBase: Date
+    @Late var claude: URL
+    var realGH: String?
+    @Late var rootA: PRRef.LocalRepo
+    @Late var rootB: PRRef.LocalRepo
+    @Late var none: String
+    @Late var noIssues: String
+    @Late var heldDir: URL
+    @Late var heldLog: URL
+    @Late var heldStub: URL
+    @Late var heldAsk: (prAutofix: Bool, reviewReqs: Bool)
+    @Late var mixed: PRRef.LocalRepo
+    @Late var autoRun: Bool
+}
+
+@MainActor
+private extension QueueTestRun {
+    func key(_ verb: String, _ n: Int) -> String { QueueTest.key(verb, n) }
+
+    func check(_ name: String, _ ok: Bool) {
+        print("\(ok ? "PASS" : "FAIL") — \(name)")
+        if !ok { pass = false }
+    }
+
+    /// Stand one automatic agent up, the way a dispatch books it: a record with no
+    /// pid yet, which is exactly what a spawn nothing has observed yet looks like —
+    /// and which holds a bay of the cap from the moment it is written. Only for
+    /// `AgentState.spawnGrace`, though: past it the bay frees, and a section whose
+    /// polls may outlast it dates it `ahead` to keep its work queued.
+    func bookAgent(_ number: Int, label: String = "", ahead: TimeInterval = 0) {
+        let now = Date().timeIntervalSince1970
+        AgentRegistry.createRun(
+            AgentState.RunRecord(
+                runID: AgentRegistry.newRunID(now: now), dispatchedAt: now + ahead,
+                prNumber: number,
+                prURL: "https://github.com/software-mansion/argent/pull/\(number)",
+                kind: "review",
+                label: label.isEmpty ? "Auto · Review · #\(number)" : label,
+                source: AgentDispatchGate.Source.auto.rawValue),
+            prompt: "")
+    }
+
+    func emptyBook() { AgentRegistry.forget(Set(AgentRegistry.load().map(\.runID))) }
+
+    func job(_ number: Int, action: String = "review-req", label: String? = nil,
+             author: String? = nil,
+             counter: Store.AutoCounter? = .reviewRequests, url: String? = nil) -> Store.AgentJob {
+        Store.AgentJob(kind: "review", auditAction: action,
+                       label: label ?? "Review-req · #\(number)", prompt: "",
+                       prURL: url ?? "https://github.com/software-mansion/argent/pull/\(number)",
+                       prNumber: number, authorLogin: author,
+                       counter: counter,
+                       attemptStamp: Store.AttemptStamp.unresolvedReview)
+    }
+
+    func offer(_ j: Store.AgentJob, attempt: Int = 1) async -> Store.DispatchOutcome {
+        await store.dispatchAgent(j, source: .auto, attemptNumber: attempt)
+    }
+
+    func setUp() {
         // Before ANY Store call: the at-capacity branch logs, and `AuditLog.dir` is
         // read per write, so redirecting it here is enough to keep the real feed clean.
-        let feed = FileManager.default.temporaryDirectory
+        feed = FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-queuetest-\(UUID().uuidString)")
         setenv("DIPLOMAT_AUDIT_DIR", feed.path, 1)
-        defer { try? FileManager.default.removeItem(at: feed) }
         // Same reason, one layer further out: an auto dispatch that is NOT over the cap
         // asks the rate-limit budget, and that probe would otherwise spend the
         // developer's own OAuth token on a live request to Anthropic — and answer
@@ -62,16 +170,14 @@ enum QueueTest {
         // And the run book, for the same reason one layer down: every agent this test
         // stands up is a real record, and one written into the operator's book would be
         // an agent their panel draws and their cap holds a bay for.
-        let agents = FileManager.default.temporaryDirectory
+        agents = FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-queuetest-agents-\(UUID().uuidString)")
         setenv("DIPLOMAT_AGENTS_DIR", agents.path, 1)
-        defer { try? FileManager.default.removeItem(at: agents) }
         // And the ban list, which every gate reads.
-        let bans = FileManager.default.temporaryDirectory
+        bans = FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-queuetest-bans-\(UUID().uuidString)")
         setenv("DA_BAN_DIR", bans.path, 1)
         try? FileManager.default.createDirectory(at: bans, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: bans) }
         // And the machine the book is resolved against. `emptyBook()` below controls the
         // records; it cannot control `ps`, and the cap load is not a fold over records
         // alone — `AgentState.synthesizeUntracked` makes every live agent with no record
@@ -82,33 +188,13 @@ enum QueueTest {
         // unavailable: a machine that was looked at and had nothing on it, which is what
         // every assertion here means by a quiet box.
         AgentProbes.pinDump(.present(""))
-        defer { AgentProbes.pinDump(nil) }
 
-        /// Stand one automatic agent up, the way a dispatch books it: a record with no
-        /// pid yet, which is exactly what a spawn nothing has observed yet looks like —
-        /// and which holds a bay of the cap from the moment it is written. Only for
-        /// `AgentState.spawnGrace`, though: past it the bay frees, and a section whose
-        /// polls may outlast it dates it `ahead` to keep its work queued.
-        func bookAgent(_ number: Int, label: String = "", ahead: TimeInterval = 0) {
-            let now = Date().timeIntervalSince1970
-            AgentRegistry.createRun(
-                AgentState.RunRecord(
-                    runID: AgentRegistry.newRunID(now: now), dispatchedAt: now + ahead,
-                    prNumber: number,
-                    prURL: "https://github.com/software-mansion/argent/pull/\(number)",
-                    kind: "review",
-                    label: label.isEmpty ? "Auto · Review · #\(number)" : label,
-                    source: AgentDispatchGate.Source.auto.rawValue),
-                prompt: "")
-        }
-        func emptyBook() { AgentRegistry.forget(Set(AgentRegistry.load().map(\.runID))) }
-
-        let store = Store()
+        store = Store()
         // A headless Store still READS the operator's real settings — pin every one
         // this test's outcome depends on, or a machine with a monitor switched off
         // fails assertions about work that monitor owns.
-        let argent = PRRef.LocalRepo(owner: "software-mansion", repo: "argent",
-                                     path: AgentSpawner.repoPath)
+        argent = PRRef.LocalRepo(owner: "software-mansion", repo: "argent",
+                                 path: AgentSpawner.repoPath)
         store.pinRoots([argent])
         store.selectedRepo = ""
         store.prAutofixEnabled = true       // headless-guarded: persists nothing, polls nothing
@@ -128,28 +214,18 @@ enum QueueTest {
         // own live agents can't turn this into a spawn.)
         store.autoTaskLimit = 1
         bookAgent(1)
+    }
 
-        func job(_ number: Int, action: String = "review-req", label: String? = nil,
-                 author: String? = nil,
-                 counter: Store.AutoCounter? = .reviewRequests, url: String? = nil) -> Store.AgentJob {
-            Store.AgentJob(kind: "review", auditAction: action,
-                           label: label ?? "Review-req · #\(number)", prompt: "",
-                           prURL: url ?? "https://github.com/software-mansion/argent/pull/\(number)",
-                           prNumber: number, authorLogin: author,
-                           counter: counter,
-                           attemptStamp: Store.AttemptStamp.unresolvedReview)
-        }
-        func offer(_ j: Store.AgentJob, attempt: Int = 1) async -> Store.DispatchOutcome {
-            await store.dispatchAgent(j, source: .auto, attemptNumber: attempt)
-        }
-
+    func refusedJobQueued() async {
         // 1. A refusal is queued, not dropped — the whole feature rests on the gate
         //    handing the job over instead of returning `.atCapacity` and forgetting it.
         check("an over-cap auto job is refused", await offer(job(2)) == .atCapacity)
         store.commitQueue()
         check("…and lands in the queue rather than vanishing",
               store.queuedTasks.map(\.id) == [key("review-req", 2)])
+    }
 
+    func duplicateOffers() async {
         // 2. One unit offered twice in a cycle is one task. The review edge-trigger and
         //    the level-triggered reconciler both reach the same PR in one poll; two
         //    rows for one agent would be a lie about what is pending, and the
@@ -166,7 +242,9 @@ enum QueueTest {
                   AgentDispatchGate.label(source: .auto, core: $0.job.label,
                                           attemptNumber: $0.attemptNumber)
               } == "Auto · Review-req · #2 · retry 3")
+    }
 
+    func prOwingMonitors() async {
         // 3. A PR can owe two monitors at once — a conflict and an unaddressed review
         //    are two agents' worth of work, so two rows.
         _ = await offer(job(2))
@@ -176,6 +254,9 @@ enum QueueTest {
         check("one PR owing two monitors is two tasks",
               store.queuedTasks.map(\.id)
                   == [key("review-req", 2), key("review-req", 4), key("conflicts", 2)])
+    }
+
+    func dragOrder() async {
         // …and the conflict fix is last though it was offered second: the band
         // outranks the order the monitors found things in (`AgentTaskQueue.band`).
 
@@ -193,14 +274,18 @@ enum QueueTest {
         check("…and the next poll re-offers them in that order",
               store.queuedTasks.map(\.id)
                   == [key("review-req", 4), key("review-req", 2), key("conflicts", 2)])
+    }
 
+    func staleWorkDropped() async {
         // 5. Work GitHub stops owing drops out. A queue that outlived its evidence
         //    would offer "execute now" on a review that has already been answered.
         _ = await offer(job(4))
         store.commitQueue()
         check("a unit no longer offered leaves the queue",
               store.queuedTasks.map(\.id) == [key("review-req", 4)])
+    }
 
+    func unownedWorkNotQueued() async {
         // 6. A refusal queues only a PR monitor's find. Every review ask is PR-scoped
         //    work no monitor owns (`requestedTask`: the Pipeline's carries `.pipeline`,
         //    any other no counter), and the ask list re-offers it every poll
@@ -215,7 +300,9 @@ enum QueueTest {
         store.commitQueue()
         check("a refused Pipeline ask is left to the ask list, which re-offers it every poll",
               pipelineAsk == .atCapacity && store.queuedTasks.isEmpty)
+    }
 
+    func pausedMonitorQueue() async {
         // 7. A monitor switched off still queues its work — the panel is where the
         //    operator sees what their PRs owe — but nothing automatic starts it. The
         //    drain walks `drainableTasks`, so that list is where the rule lives — a
@@ -234,7 +321,9 @@ enum QueueTest {
               store.queuedTasks.map(\.id) == [key("review-req", 4), key("conflicts", 6)])
         check("…but the drain will no longer start it",
               store.drainableTasks.map(\.id) == [key("review-req", 4)])
+    }
 
+    func pausedMonitorFinds() async {
         // 8. A switched-off monitor keeps FINDING work: the poll runs both monitors
         //    either way and the queue is where the off one puts what it found. This is
         //    the toggle's whole meaning now — who starts the work, not whether it is
@@ -259,7 +348,9 @@ enum QueueTest {
               await offer(job(8, action: "conflicts", label: "Resolve · #8",
                               counter: .conflicts)) == .atCapacity)
         store.autoTaskLimit = 1
+    }
 
+    func queueSwitch() async {
         // 8b. The switch over the queue itself, which is what neither monitor toggle
         //     can be: neither speaks for a review the operator asked for, so without
         //     this one nothing stops a fifty-PR sweep emptying into agents a bay at
@@ -280,7 +371,9 @@ enum QueueTest {
         store.queueAutoRun = true
         check("switched back on, the queue is the drain's again",
               store.drainableTasks.map(\.id) == [key("review-req", 4), key("conflicts", 6)])
+    }
 
+    func freeSlots() {
         // 9. The empty slots the panel draws under the tasks. The seeded agent is up
         //    against a cap of one, so this device has no room; the panel must not
         //    offer a bay the gate would refuse to fill.
@@ -295,7 +388,9 @@ enum QueueTest {
         store.pinAutoTasksMeasured(5)
         check("more agents up than the cap allows is zero slots, never negative",
               store.freeAutoSlots == 0)
+    }
 
+    func startingTask() async {
         // 10. Starting a task takes seconds - a `ps` scan, an AppleScript
         //    terminal - and for all of them it belongs to neither list.
         //    Held in neither, "execute now" reads as the click DELETING the row: it
@@ -390,7 +485,9 @@ enum QueueTest {
         check("…and says why nothing opened",
               store.error?.contains("already on this PR") == true)
         store.error = nil
+    }
 
+    func drainRefresh() async {
         // 12. The refresh the drain makes before it starts anything. A queued task
         //    carries the verdict of the poll that staged it, and by the time a bay
         //    frees an agent working the same branch has been and gone — so the list is
@@ -437,7 +534,9 @@ enum QueueTest {
               store.queuedTasks.map(\.id) == [key("conflicts", 21)])
         emptyBook()
         store.queuedTasks = []
+    }
 
+    func operatorSweeps() async {
         // 14. The work the operator asks for. A whose-PRs sweep is queued one PR at a
         //    time — and a Fix-issues scope one ISSUE at a time — rather than handed to a
         //    single agent, and these are the only queued tasks nothing on GitHub would
@@ -457,8 +556,8 @@ enum QueueTest {
                    readyForReviewAt: nil, files: [], reviewDecision: nil, reviewThreads: [])
         }
         store.prs = [openPR(31), openPR(32), openPR(33, draft: false), openPR(34, author: "bob")]
-        let sweep = ReviewConfig(depth: "deep", target: .mine, me: "alice",
-                                 includeDrafts: true, includeReady: false)
+        sweep = ReviewConfig(depth: "deep", target: .mine, me: "alice",
+                             includeDrafts: true, includeReady: false)
         let fanOut = store.requestReviewSweep(sweep)
         check("a sweep queues one review per PR in scope, not one agent for all",
               fanOut.queued == 2 && fanOut.already == 0
@@ -550,7 +649,9 @@ enum QueueTest {
         emptyBook()
         store.requestedWork = []
         store.queuedTasks = []
+    }
 
+    func fixIssuesScope() {
         // 15. A Fix-issues scope is the same fan-out over the other numbering space.
         //    What is worth pinning here is that the two never collide: issue #31 and
         //    PR #31 are unrelated work, and only the queue verb says which a row is.
@@ -593,10 +694,12 @@ enum QueueTest {
         store.queuedTasks = []
         store.issues = []
         store.prs = []
+    }
 
+    func communityIssueMonitor() {
         // 15b. The new-community-issue monitor queues each outsider's issue filed after
         //      its mark once, as the same ask a sweep of the community leaves.
-        let filedBase = Date()
+        filedBase = Date()
         func filed(_ number: Int, _ assoc: String = "NONE", minutes: Double = 1,
                    author: String = "") -> OpenIssue {
             let at = filedBase.addingTimeInterval(minutes * 60)
@@ -657,7 +760,9 @@ enum QueueTest {
               store.requestedWork.map(\.key) == [key("issues", 77)])
         store.requestedWork = []
         store.queuedTasks = []
+    }
 
+    func settleOverlap() async {
         // 16. Settles do not overlap: the tick is a suspension point, and a settle
         //     arriving across it would retire the same finished run again. The display
         //     refresh yields to one under way; every other caller waits for it. The
@@ -699,7 +804,9 @@ enum QueueTest {
         }
         check("a settle arriving while one is under way waits, so a finished run is retired once",
               retired.count == 1 && AgentRegistry.load().isEmpty)
+    }
 
+    func bookWriteBack() async {
         // 17. The write-back merges into the book on disk rather than replacing it with
         //     the tick's copy. A spawn that registered while the tick resolved is in the
         //     book and not in the copy, so the copy written back is an agent nothing
@@ -715,6 +822,9 @@ enum QueueTest {
         await across.value
         check("a run registered while the tick resolved is in the book after the write-back",
               AgentRegistry.load().compactMap(\.prNumber) == [21, 22])
+    }
+
+    func autoReviewAllowlist() async {
         // 18. The auto-review allowlist, from the line the operator types to the verdict
         //    the gate returns — the setting is blank for every other section here, and
         //    that state is what those sections rest on.
@@ -762,12 +872,14 @@ enum QueueTest {
         store.reviewAllowlistRaw = ""
         store.queuedTasks = []
         emptyBook()
+    }
 
+    func unansweredRuns() async {
         // 19. A finished run is a finished task only if its agent answered. One whose
         //     transcript holds its prompt and then an interrupt spent nothing and did
         //     nothing, so retiring it leaves its ledger entry open. Twin of
         //     test_telemetry.py's never-answered test.
-        let claude = feed.appendingPathComponent("claude")
+        claude = feed.appendingPathComponent("claude")
         setenv("DIPLOMAT_CLAUDE_DIR", claude.path, 1)
         func transcript(_ name: String, _ records: [String]) {
             let file = claude.appendingPathComponent("projects/q/\(name)")
@@ -818,7 +930,9 @@ enum QueueTest {
         check("…and a truncated transcript forgets the message it ended on",
               spent() - moreBlocks == 42)
         unsetenv("DIPLOMAT_CLAUDE_DIR")
+    }
 
+    func pollForwarding() async {
         // 20. A freed bay, or an ask, brings the next poll forward: the queue drains only
         //     at the top of one. Never sooner than the floor after the last poll started,
         //     and one poll for every bay that frees while it waits. `gh` is a stand-in
@@ -832,7 +946,7 @@ enum QueueTest {
         try? "#!/bin/sh\necho call >> '\(ghLog.path)'\nwhile [ -e '\(ghHold.path)' ]; do sleep 0.05; done\n[ $(wc -l < '\(ghLog.path)') -lt 6 ] || sleep 0.5\necho '{\"data\":{\"viewer\":{\"login\":\"\"}}}'\n"
             .write(to: ghStub, atomically: true, encoding: .utf8)
         chmod(ghStub.path, 0o755)
-        let realGH = ProcessInfo.processInfo.environment["DIPLOMAT_GH"]
+        realGH = ProcessInfo.processInfo.environment["DIPLOMAT_GH"]
         setenv("DIPLOMAT_GH", ghStub.path, 1)
         func polls() -> Int {
             ((try? String(contentsOf: ghLog, encoding: .utf8)) ?? "")
@@ -946,13 +1060,15 @@ enum QueueTest {
         store.requestedWork = []
         store.queuedTasks = []
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
+    }
 
+    func multipleRoots() async {
         // 21. Two repo roots. One poll reads both, and the same number in each is two
         //     pieces of work: two queue rows, two ledger entries, each run in its own
         //     checkout. `gh` is a stand-in answering per repo: one PR number conflicting in both,
         //     and another one's review asked in both.
-        let rootA = PRRef.LocalRepo(owner: "o1", repo: "alpha", path: feed.appendingPathComponent("alpha").path)
-        let rootB = PRRef.LocalRepo(owner: "o2", repo: "beta", path: feed.appendingPathComponent("beta").path)
+        rootA = PRRef.LocalRepo(owner: "o1", repo: "alpha", path: feed.appendingPathComponent("alpha").path)
+        rootB = PRRef.LocalRepo(owner: "o2", repo: "beta", path: feed.appendingPathComponent("beta").path)
         store.pinRoots([rootA, rootB])
         store.selectedRepo = ""
         let multiLog = feed.appendingPathComponent("gh-multi.log")
@@ -963,7 +1079,7 @@ enum QueueTest {
         func requested(_ slug: String, _ sha: String) -> String {
             #"{"data":{"search":{"nodes":[{"number":90005,"title":"t","url":"https://github.com/\#(slug)/pull/90005","author":{"login":"qt-outsider"},"authorAssociation":"NONE","headRefOid":"\#(sha)"}]}}}"#
         }
-        let none = #"{"data":{"search":{"nodes":[]}}}"#
+        none = #"{"data":{"search":{"nodes":[]}}}"#
         let stubScript = """
             #!/bin/sh
             echo "$*" | grep -o 'q=repo:[^ ]* [^ ]*' >> '\(multiLog.path)'
@@ -1028,17 +1144,20 @@ enum QueueTest {
         store.queuedTasks = []
         emptyBook()
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
+    }
 
-        // 22. Each root keeps its own community-issue mark: a root's first scan starts
-        //     from then, whatever another root's mark says.
-        func filedIn(_ root: PRRef.LocalRepo, _ number: Int, minutes: Double) -> OpenIssue {
-            let at = filedBase.addingTimeInterval(minutes * 60)
-            return OpenIssue(number: number, title: "issue \(number)",
-                             url: "https://github.com/\(root.slug)/issues/\(number)",
-                             author: "outsider\(number)", authorAssociation: "NONE",
-                             createdAt: at, updatedAt: at, commentCount: 0, assignees: [],
-                             labels: [], memberResponded: false)
-        }
+    // 22. Each root keeps its own community-issue mark: a root's first scan starts
+    //     from then, whatever another root's mark says.
+    func filedIn(_ root: PRRef.LocalRepo, _ number: Int, minutes: Double) -> OpenIssue {
+        let at = filedBase.addingTimeInterval(minutes * 60)
+        return OpenIssue(number: number, title: "issue \(number)",
+                         url: "https://github.com/\(root.slug)/issues/\(number)",
+                         author: "outsider\(number)", authorAssociation: "NONE",
+                         createdAt: at, updatedAt: at, commentCount: 0, assignees: [],
+                         labels: [], memberResponded: false)
+    }
+
+    func rootCommunityMarks() {
         store.requestedWork = []
         store.communityIssuesEnabled = true
         store.queueCommunityIssues([filedIn(rootA, 80, minutes: 10)], root: rootA, me: store.effectiveMe)
@@ -1086,7 +1205,9 @@ enum QueueTest {
         store.communityIssuesEnabled = false
         store.requestedWork = []
         store.queuedTasks = []
+    }
 
+    func askRehoming() {
         // 23. An ask is re-homed from its repo each time it is offered, and dropped (said
         //     in the feed) once that repo is no longer a root.
         var rootSweep = ReviewConfig(depth: "deep", target: .mine, me: "alice",
@@ -1121,7 +1242,9 @@ enum QueueTest {
         store.pinRoots([rootA, rootB])
         store.requestedWork = []
         store.queuedTasks = []
+    }
 
+    func gitLabRoots() async {
         // 24a. "Me" in a GitLab root: glab's user on its host, cached only once read.
         let glabStub = feed.appendingPathComponent("glab")
         let glabCalls = feed.appendingPathComponent("glab-calls")
@@ -1353,7 +1476,9 @@ enum QueueTest {
         store.communityIssuesEnabled = false
         store.pinRoots([rootA, rootB])
         unsetenv("DIPLOMAT_GLAB")
+    }
 
+    func reviewRequestRecords() {
         // 24b. A review-request record outlives a poll its root's path failed to resolve
         //      for: o/other#7's run concluded long ago and the request is still owed.
         //      A poll of o/r alone keeps what `retainedReviewReqAttempts` returns; the
@@ -1378,7 +1503,9 @@ enum QueueTest {
         check("…and one in a polled root that no longer owes it is dropped, resolved or not",
               Store.retainedReviewReqAttempts(["o/r#7": concludedRec], owed: [:], polled: [polledR],
                                               complete: false, now: Date()).isEmpty)
+    }
 
+    func selectedRoot() {
         // 25. The selected root decides which lists the right column reads.
         func rootPR(_ root: PRRef.LocalRepo, _ number: Int) -> OpenPR {
             OpenPR(number: number, title: "PR \(number)",
@@ -1440,7 +1567,9 @@ enum QueueTest {
         store.selectedRepo = ""
         store.requestedWork = []
         store.queuedTasks = []
+    }
 
+    func legacyKeys() {
         // 26. What a one-repo build stored by bare number reads as the primary root's.
         check("a legacy bare-number key reads as the primary's item, a keyed one as itself",
               Store.migrated(["5": 1, "o2/beta#6": 2], primary: "o1/alpha")
@@ -1467,14 +1596,27 @@ enum QueueTest {
         check("an ask stored without its repo is its link's, else the configured repo's",
               decoded.map(\.repo) == ["o1/alpha", "o2/beta", "o1/alpha"]
                   && decoded.first?.key == AgentTaskQueue.key(auditAction: "review", item: "o1/alpha#4"))
+    }
 
+    func unreadLines() -> [(action: String, detail: String)] {
+        let text = (try? String(contentsOf: feed.appendingPathComponent("audit.jsonl"),
+                                encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").compactMap { line in
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let action = obj["action"] as? String, action.hasPrefix("root-read-"),
+                  let detail = obj["detail"] as? String else { return nil }
+            return (action, detail)
+        }
+    }
+
+    func unresolvedRoots() async {
         // 27. Several root paths none of which resolved: the one root is a guess, so the
         //     monitor poll stands down before any fetch.
         //     Then one root's unreadable issues: logged once per streak, failing no poll.
         let rootsLog = feed.appendingPathComponent("gh-roots.log")
         let issuesFail = feed.appendingPathComponent("gh-roots.fail")
         let rootsStub = feed.appendingPathComponent("gh-roots")
-        let noIssues = #"{"data":{"repository":{"issues":{"nodes":[]}}}}"#
+        noIssues = #"{"data":{"repository":{"issues":{"nodes":[]}}}}"#
         try? """
             #!/bin/sh
             echo "$*" >> '\(rootsLog.path)'
@@ -1505,17 +1647,6 @@ enum QueueTest {
               store.autofixPollError == guessedMessage && !guessedAsked.contains("q=repo:")
                   && !guessedAsked.contains("issues(states: OPEN") && store.queuedTasks.isEmpty)
         store.pinRoots([configuredRoot])
-
-        func unreadLines() -> [(action: String, detail: String)] {
-            let text = (try? String(contentsOf: feed.appendingPathComponent("audit.jsonl"),
-                                    encoding: .utf8)) ?? ""
-            return text.split(separator: "\n").compactMap { line in
-                guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                      let action = obj["action"] as? String, action.hasPrefix("root-read-"),
-                      let detail = obj["detail"] as? String else { return nil }
-                return (action, detail)
-            }
-        }
         store.pinRoots([rootA, rootB])
         store.communityIssuesEnabled = true
         store.autofixPollError = nil
@@ -1550,16 +1681,38 @@ enum QueueTest {
         store.queuedTasks = []
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
         store.pinRoots([argent])
+    }
 
+    func heldAnswer(_ what: String, _ repo: String, _ json: String?) {
+        let file = heldDir.appendingPathComponent("\(what)-\(repo).json")
+        if let json { try? json.write(to: file, atomically: true, encoding: .utf8) }
+        else { try? FileManager.default.removeItem(at: file) }
+    }
+
+    func heldFail(_ what: String, _ repo: String, _ on: Bool) {
+        let flag = heldDir.appendingPathComponent("fail-\(what)-\(repo)").path
+        if on { FileManager.default.createFile(atPath: flag, contents: Data()) }
+        else { try? FileManager.default.removeItem(atPath: flag) }
+    }
+
+    func requestedPR(_ slug: String, _ number: Int) -> String {
+        #"{"data":{"search":{"nodes":[{"number":\#(number),"title":"t","url":"https://github.com/\#(slug)/pull/\#(number)","author":{"login":"qt-outsider"},"authorAssociation":"NONE","headRefOid":"r\#(number)"}]}}}"#
+    }
+
+    func heldRecords<V: Decodable>(_ key: String, as: V.Type) -> [String: V] {
+        store.headlessJSON?[key].flatMap { try? JSONDecoder().decode([String: V].self, from: $0) } ?? [:]
+    }
+
+    func unreadableRoot() async {
         // 28. A root whose PRs or review requests gh cannot read holds only its own work:
         //     its rows, fingerprints and attempt records stand untouched, as for a root
         //     that failed to resolve, and only a read failing in every root fails the
         //     poll. `gh` answers each root's search from a file, or fails it while a
         //     `fail-<what>-<repo>` flag exists. At capacity, so finds queue.
-        let heldDir = feed.appendingPathComponent("gh-held")
+        heldDir = feed.appendingPathComponent("gh-held")
         try? FileManager.default.createDirectory(at: heldDir, withIntermediateDirectories: true)
-        let heldLog = heldDir.appendingPathComponent("log")
-        let heldStub = heldDir.appendingPathComponent("gh")
+        heldLog = heldDir.appendingPathComponent("log")
+        heldStub = heldDir.appendingPathComponent("gh")
         try? """
             #!/bin/sh
             echo "$*" | grep -o 'q=repo:[^ ]* [^ ]*' >> '\(heldLog.path)'
@@ -1596,26 +1749,10 @@ enum QueueTest {
             case "$*" in *"q=repo:"*) echo '\(none)' ;; *) echo '{"data":{"viewer":{"login":"alice"}}}' ;; esac
             """.write(to: heldStub, atomically: true, encoding: .utf8)
         chmod(heldStub.path, 0o755)
-        func heldAnswer(_ what: String, _ repo: String, _ json: String?) {
-            let file = heldDir.appendingPathComponent("\(what)-\(repo).json")
-            if let json { try? json.write(to: file, atomically: true, encoding: .utf8) }
-            else { try? FileManager.default.removeItem(at: file) }
-        }
-        func heldFail(_ what: String, _ repo: String, _ on: Bool) {
-            let flag = heldDir.appendingPathComponent("fail-\(what)-\(repo)").path
-            if on { FileManager.default.createFile(atPath: flag, contents: Data()) }
-            else { try? FileManager.default.removeItem(atPath: flag) }
-        }
         func conflictingPR(_ slug: String, _ number: Int, _ sha: String) -> String {
             #"{"data":{"search":{"nodes":[{"number":\#(number),"title":"t","url":"https://github.com/\#(slug)/pull/\#(number)","isDraft":false,"mergeable":"CONFLICTING","reviewDecision":"","headRefOid":"\#(sha)","reviewThreads":{"nodes":[]}}]}}}"#
         }
-        func requestedPR(_ slug: String, _ number: Int) -> String {
-            #"{"data":{"search":{"nodes":[{"number":\#(number),"title":"t","url":"https://github.com/\#(slug)/pull/\#(number)","author":{"login":"qt-outsider"},"authorAssociation":"NONE","headRefOid":"r\#(number)"}]}}}"#
-        }
-        func heldRecords<V: Decodable>(_ key: String, as: V.Type) -> [String: V] {
-            store.headlessJSON?[key].flatMap { try? JSONDecoder().decode([String: V].self, from: $0) } ?? [:]
-        }
-        let heldAsk = (prAutofix: store.prAutofixEnabled, reviewReqs: store.reviewRequestsEnabled)
+        heldAsk = (prAutofix: store.prAutofixEnabled, reviewReqs: store.reviewRequestsEnabled)
         store.prAutofixEnabled = true
         store.reviewRequestsEnabled = true
         store.communityIssuesEnabled = false
@@ -1768,7 +1905,7 @@ enum QueueTest {
         heldFail("review-requested", "beta", false)
         heldAnswer("review-requested", "alpha", nil)
         heldAnswer("review-requested", "beta", nil)
-        let mixed = PRRef.LocalRepo(owner: "O2", repo: "Beta", path: rootB.path)
+        mixed = PRRef.LocalRepo(owner: "O2", repo: "Beta", path: rootB.path)
         store.pinRoots([rootA, mixed])
         store.autofixPollError = nil
         store.queuedTasks = []
@@ -1796,26 +1933,29 @@ enum QueueTest {
               mixedAskQueued && !store.queuedTasks.map(\.id).contains(mixedAskKey))
         heldFail("author", "Beta", false)
         heldAnswer("author", "Beta", nil)
+    }
 
-        // 29. The drain starts nothing in a root just taken out of Settings: it runs at
-        //     the top of the poll, before the offer and the commit drop its rows. A free
-        //     bay and a disk below its floor, so a task the drain tried would write a
-        //     low-disk line instead of spawning.
-        func feedDetails(_ action: String) -> [String] {
-            let text = (try? String(contentsOf: feed.appendingPathComponent("audit.jsonl"),
-                                    encoding: .utf8)) ?? ""
-            return text.split(separator: "\n").compactMap { line in
-                guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                      obj["action"] as? String == action else { return nil }
-                return obj["detail"] as? String
-            }
+    // 29. The drain starts nothing in a root just taken out of Settings: it runs at
+    //     the top of the poll, before the offer and the commit drop its rows. A free
+    //     bay and a disk below its floor, so a task the drain tried would write a
+    //     low-disk line instead of spawning.
+    func feedDetails(_ action: String) -> [String] {
+        let text = (try? String(contentsOf: feed.appendingPathComponent("audit.jsonl"),
+                                encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").compactMap { line in
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  obj["action"] as? String == action else { return nil }
+            return obj["detail"] as? String
         }
+    }
+
+    func removedRootDrain() async {
         store.pinRoots([rootA, rootB])
         store.requestedWork = []
         store.queuedTasks = []
         store.autofixPollError = nil
         heldAnswer("review-requested", "beta", requestedPR("o2/beta", 7))
-        let autoRun = store.queueAutoRun
+        autoRun = store.queueAutoRun
         store.queueAutoRun = false
         var goneIssue = IssueConfig(target: .contributors, me: "alice")
         goneIssue.home = rootB
@@ -1847,7 +1987,9 @@ enum QueueTest {
         setenv(DiskFloor.envOverride, "0", 1)
         store.queueAutoRun = autoRun
         heldAnswer("review-requested", "beta", nil)
+    }
 
+    func waitingReviewRequest() async {
         // 30. A queued review request waits while its root's review requests stay
         //     unreadable: the hold its failed read gives it lasts a cycle, the marker
         //     the whole streak. A mixed-case root, item keys being lowercase.
@@ -1888,7 +2030,9 @@ enum QueueTest {
         heldFail("review-requested", "Beta", false)
         heldAnswer("review-requested", "Beta", nil)
         store.queuedTasks = []
+    }
 
+    func unreadMarkers() async {
         // 31. A root taken out of Settings loses its unread markers, so added back it
         //     logs its next failed read.
         func issuesUnread() -> Int {
@@ -1910,7 +2054,9 @@ enum QueueTest {
         heldFail("issues", "Beta", false)
         await store.runAutofixPollOnce()
         store.communityIssuesEnabled = false
+    }
 
+    func investigationRoots() async {
         // 32. An investigation, about no repo's item, is never outside the roots read.
         store.requestedWork = []
         store.queuedTasks = []
@@ -1935,7 +2081,9 @@ enum QueueTest {
             check("the disk floor holds every dispatch for the investigation check", false)
         }
         setenv(DiskFloor.envOverride, "0", 1)
+    }
 
+    func homelessAsks() async {
         // 33. An investigation, or an ask stored without its home, would still run in the
         //     primary root: one whose repo left the roots is neither started nor kept, and
         //     its drop is said.
@@ -1988,7 +2136,9 @@ enum QueueTest {
               store.requestedWork.map(\.key) == [legacyInvKey]
                   && store.queuedTasks.map(\.id) == [legacyInvKey]
                   && feedDetails("queue-drop").count == dropsBefore + 2)
+    }
 
+    func headlessDispatch() async {
         // 34. Past a free bay a dispatch reaches the terminal, which no self-test may
         //     open (`AgentSpawner.refuseHeadless`): it fails, counted, and no agent runs.
         emptyBook()
@@ -2024,7 +2174,9 @@ enum QueueTest {
         emptyBook()
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
         store.pinRoots([argent])
+    }
 
+    func failingCI() async {
         // 35. Failing CI on my PRs: a head failing a check its base branch passes is owed a
         //     Fix-CI agent, through the conflict fixes' band, switch and drain re-check, with
         //     its attempts stamped by head. At capacity, so finds queue.
@@ -2214,7 +2366,7 @@ enum QueueTest {
         try? "idle \(Date().timeIntervalSince1970)\n"
             .write(to: AgentRegistry.activityPath(ciRun.runID), atomically: true, encoding: .utf8)
         // Retired among a reconcile's awaits, whose save must not undo the conclusion.
-        Store.ciReconcileGate = { _ = await store.settleAgents() }
+        Store.ciReconcileGate = { _ = await self.store.settleAgents() }
         await store.reconcileMyCIFailures(snaps: ciSnaps, now: Date().addingTimeInterval(60))
         Store.ciReconcileGate = nil
         unsetenv("DIPLOMAT_CLAUDE_DIR")
@@ -2278,7 +2430,9 @@ enum QueueTest {
         emptyBook()
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
         store.pinRoots([argent])
+    }
 
+    func scratchFeed() {
         // 13. The redirect above is the only thing between a run of this test and the
         //    operator's real activity log, so prove it caught the writes.
         check("the at-capacity lines it provoked went to the scratch feed",
@@ -2286,7 +2440,13 @@ enum QueueTest {
                   atPath: feed.appendingPathComponent("audit.jsonl").path))
 
         print(pass ? "\nQUEUE TEST OK" : "\nQUEUE TEST FAILED")
-        return pass
+    }
+
+    func finish() {
+        AgentProbes.pinDump(nil)
+        try? FileManager.default.removeItem(at: bans)
+        try? FileManager.default.removeItem(at: agents)
+        try? FileManager.default.removeItem(at: feed)
     }
 }
 
