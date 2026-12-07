@@ -173,6 +173,9 @@ enum Render {
     static func seedLive(_ store: Store) {
         let _ = seedProcessesIfNeeded("procs", store: store)
         let _ = seedAutofix(store)
+        // Read from the real defaults, an auto-review list would refuse the authorless
+        // review ask ahead of the dedup.
+        store.reviewAllowlistRaw = ""
         store.pinInFlight(Set(store.agentRows.compactMap(\.record.item)))
         store.queuedTasks = [
             queuedFixture(number: 337, kind: "review", auditAction: "review-req",

@@ -2282,6 +2282,7 @@ enum QueueTest {
         // 36. `DIPLOMAT_RENDER=live`: each queued row's execute now is refused as in flight
         //     by the session drawn on its PR, before it reaches a terminal.
         let refusedBeforeLive = AgentSpawner.refusedTerminals
+        store.reviewAllowlistRaw = "alice"   // the operator's own list, which the window reads
         Render.seedLive(store)
         var liveAnswers: [String?] = []
         for id in [key("review-req", 337), key("conflicts", 462)] {
