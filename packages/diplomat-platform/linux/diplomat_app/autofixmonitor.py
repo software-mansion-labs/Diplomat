@@ -144,6 +144,19 @@ def fetch_diplomat_comments(root: LocalRepo, me: str, since: str) -> commands.Co
     return commands.CommandPage(commands.read_verified(page.comments, env), page.held_at)
 
 
+def react_to_command(root: LocalRepo, comment: commands.ForgeComment) -> None:
+    """👀 on ``comment``, so its author sees an agent took it (``commands-react``; on
+    GitLab ``gitlab-commands-react``, whose refusal comes in its payload and is raised
+    here like a failed call)."""
+    if not root.is_gitlab:
+        gh.graphql("commands-react", variables={"id": comment.id})
+        return
+    why = commands.read_refusal(
+        glab.graphql("gitlab-commands-react", root.host, {"id": comment.id}))
+    if why:
+        raise gh.GHError(why)
+
+
 def fetch_open_issues(root: LocalRepo) -> list[OpenIssue]:
     """The repo's newest open issues, the same read the panel lists them from, for
     the new-community-issue monitor (:meth:`Store._poll_community_issues`)."""

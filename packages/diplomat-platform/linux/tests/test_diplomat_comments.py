@@ -52,12 +52,16 @@ def _comment(number: int = 7, cid: str = "IC_1", *, author: str = "alice", edito
 def watched(store, monkeypatch):  # noqa: F811 — the shared Store fixture
     """The store, the cap full, and a poll whose comment read answers ``found``, ending
     a page at ``held_at``. Each read is recorded as ``(root key, me, since)``, each
-    prompt payload in ``prompts``."""
+    prompt payload in ``prompts``, each 👀 as ``(root key, comment id)`` in
+    ``reacted``."""
     fake_probes(monkeypatch, live_prs=CAP_FULL)
     monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots", lambda *a, **k: [])
     monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
                         lambda *a, **k: [])
     store.found, store.held_at, store.reads, store.prompts = [], None, [], []
+    store.reacted = []
+    monkeypatch.setattr("diplomat_app.autofixmonitor.react_to_command",
+                        lambda root, c: store.reacted.append((root.key, c.id)))
 
     def fetch(root, me, since):
         store.reads.append((root.key, me, since))
@@ -195,6 +199,7 @@ def test_a_gitlab_root_is_commanded_by_glabs_login(watched, monkeypatch):
     assert watched.reads[-1][:2] == ("gitlab.com/g/p", "carol")
     assert [a.key for a in watched.requested_work] == [
         "command:gitlab.com/g/p#3", "command-issue:gitlab.com/g/p#3"]
+    assert watched.reacted == [("gitlab.com/g/p", "IC_1"), ("gitlab.com/g/p", "IC_3")]
     assert watched.prompts[-1]["home"]["host"] == "gitlab.com"
     # The item's own link, as the forge gave it.
     assert _row(watched, "command-issue:gitlab.com/g/p#3").job.pr_url == issue.item_url
@@ -214,7 +219,7 @@ def test_a_comment_that_is_no_command_of_mine_is_not_queued(watched, fields):
     watched.found[:] = [_comment(**fields)]
     watched._autofix_poll_once()
 
-    assert watched.requested_work == []
+    assert (watched.requested_work, watched.reacted) == ([], [])
     assert _marks(watched)["o/r"]["seen"] == {}
 
 
@@ -280,6 +285,8 @@ def test_a_second_command_on_a_waiting_ask_is_added_to_it(watched):
         f"!Diplomat comment on #7 - queued: {first.url}",
         f"!Diplomat comment on #7 - added to the queued ask: {second.url}"]
     assert set(_marks(watched)["o/r"]["seen"]) == {"IC_1", "IC_2"}
+    # Each once, as it went into the ask.
+    assert watched.reacted == [("o/r", "IC_1"), ("o/r", "IC_2")]
 
 
 def test_the_row_carries_an_added_comment_at_once(watched):
@@ -340,6 +347,7 @@ def test_a_command_left_for_a_starting_ask_holds_the_mark_past_the_overlap(watch
     _later(monkeypatch, 15)
     watched._autofix_poll_once()
     assert _marks(watched)["o/r"]["since"] == left.created_at
+    assert watched.reacted == [("o/r", "IC_1")]
 
     watched._end_starting(row.id)
     watched._forget_requested(row.id)
@@ -348,6 +356,7 @@ def test_a_command_left_for_a_starting_ask_holds_the_mark_past_the_overlap(watch
 
     [ask] = watched.requested_work
     assert [x["body"] for x in ask.config["comments"]] == ["!Diplomat also this"]
+    assert watched.reacted == [("o/r", "IC_1"), ("o/r", "IC_2")]
 
 
 def test_a_command_on_an_ask_the_network_carries_waits_for_its_run(watched, monkeypatch):
@@ -368,6 +377,7 @@ def test_a_command_on_an_ask_the_network_carries_waits_for_its_run(watched, monk
     assert "IC_2" not in _marks(watched)["o/r"]["seen"]
     assert _marks(watched)["o/r"]["since"] == left.created_at
     assert _feed("command") == [f"!Diplomat comment on #7 - queued: {first.url}"]
+    assert watched.reacted == [("o/r", "IC_1")]
 
     # The run ended (Store._retire_finished).
     watched._forget_offered("t1")
@@ -377,6 +387,7 @@ def test_a_command_on_an_ask_the_network_carries_waits_for_its_run(watched, monk
     [ask] = watched.requested_work
     assert [x["body"] for x in ask.config["comments"]] == ["!Diplomat also this"]
     assert _feed("command")[-1] == f"!Diplomat comment on #7 - queued: {left.url}"
+    assert watched.reacted == [("o/r", "IC_1"), ("o/r", "IC_2")]
 
 
 def test_a_command_on_an_ask_that_started_but_is_not_yet_running_waits_too(watched):
@@ -448,6 +459,75 @@ def test_a_comment_already_in_its_ask_is_taken_without_a_line(watched):
     assert len(ask.config["comments"]) == 1
     assert len(_feed("command")) == 1
     assert c.id in _marks(watched)["o/r"]["seen"]
+    assert watched.reacted == [("o/r", c.id)]
+
+
+# ---- the 👀 ------------------------------------------------------------------
+
+
+def test_the_reaction_comes_after_the_mark_is_stored(watched, monkeypatch):
+    """So a slow or failing one costs no ask and no mark."""
+    watched._autofix_poll_once()
+    stored: list = []
+    monkeypatch.setattr("diplomat_app.autofixmonitor.react_to_command",
+                        lambda root, c: stored.append(
+                            (c.id, set(_marks(watched)["o/r"]["seen"]),
+                             [a.key for a in watched.requested_work])))
+    watched.found[:] = [_comment(7, "IC_1")]
+    watched._autofix_poll_once()
+    assert stored == [("IC_1", {"IC_1"}, ["command:o/r#7"])]
+
+
+def _gitlab_refusing(monkeypatch) -> list[list[str]]:
+    from diplomat_runtime import glab
+
+    monkeypatch.setattr(review, "repo_roots", lambda: [LAB])
+    monkeypatch.setattr("diplomat_runtime.models.API.fetch_viewer_login",
+                        lambda host=None: "alice")
+    asked: list[list[str]] = []
+    monkeypatch.setattr(glab, "run", lambda args, timeout=60.0: asked.append(args) or json.dumps(
+        {"data": {"awardEmojiAdd": {"errors": ["Name has already been taken"]}}}).encode())
+    return asked
+
+
+def _github_refusing(monkeypatch) -> list[list[str]]:
+    monkeypatch.setattr(gh.time, "sleep", lambda _: None)
+    asked: list[list[str]] = []
+
+    def fake_run(args, timeout=60.0):
+        asked.append(args)
+        raise gh.GHError("gh exited 1: Could not resolve to a node")
+
+    monkeypatch.setattr(gh, "run", fake_run)
+    return asked
+
+
+@pytest.mark.parametrize("forge, refusing, why", [
+    ("github", _github_refusing, "gh exited 1: Could not resolve to a node"),
+    ("gitlab", _gitlab_refusing, "Name has already been taken"),
+])
+def test_a_reaction_that_fails_is_a_line_and_the_ask_and_mark_stand(
+        watched, monkeypatch, no_command_reactions, forge, refusing, why):
+    """Through the real call: gh failing, or GitLab refusing in its payload. Not tried
+    again."""
+    monkeypatch.setattr("diplomat_app.autofixmonitor.react_to_command", no_command_reactions)
+    asked = refusing(monkeypatch)
+    root = LAB if forge == "gitlab" else ROOT
+    watched._autofix_poll_once()
+    c = _comment(7, "IC_1", root=root)
+    watched.found[:] = [c]
+    watched._autofix_poll_once()
+
+    assert asked, "the reaction reached the forge"
+    assert watched.autofix_poll_error is None
+    assert [a.key for a in watched.requested_work] == [f"command:{root.key}#7"]
+    assert "IC_1" in _marks(watched)[root.key]["seen"]
+    assert _feed("command") == [
+        f"!Diplomat comment on #7 - queued: {c.url}",
+        f"!Diplomat comment on #7 - queued, but 👀 could not be added to {c.url}: {why}"]
+    calls = len(asked)
+    watched._autofix_poll_once()
+    assert len(asked) == calls and len(_feed("command")) == 2
 
 
 # ---- reads that fail --------------------------------------------------------

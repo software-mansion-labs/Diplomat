@@ -2267,6 +2267,7 @@ class Store(QObject):
         marks = self._command_marks()
         read: list[LocalRepo] = []
         failed: list[tuple[LocalRepo, Exception]] = []
+        picked: list[tuple[LocalRepo, commands.ForgeComment, str]] = []
         for root in roots:
             now = datetime.now(timezone.utc)
             try:
@@ -2282,8 +2283,9 @@ class Store(QObject):
             if mark is None:
                 marks[root.key] = commands.baseline(now)
                 continue
-            taken, deferred = self._queue_diplomat_comments(
+            taken, deferred, asked = self._queue_diplomat_comments(
                 root, commands.scan(page.comments, me, mark, now))
+            picked += [(root, c, said) for c, said in asked]
             marks[root.key] = commands.advance(mark, taken, now, page.held_at, deferred)
         self._note_roots_read("!Diplomat comments", read, failed)
         if complete:
@@ -2291,18 +2293,35 @@ class Store(QObject):
             marks = {k: v for k, v in marks.items() if k in current}
         self._settings.setValue("diplomatCommentMarks",
                                 json.dumps({k: m.to_json() for k, m in marks.items()}))
+        # Last, so a slow or failing reaction costs no ask and no mark.
+        for root, c, said in picked:
+            self._react_to_command(root, c, said)
 
-    def _queue_diplomat_comments(self, root: LocalRepo, found: list[commands.ForgeComment]
-                                 ) -> tuple[list[commands.ForgeComment],
-                                            list[commands.ForgeComment]]:
+    @staticmethod
+    def _react_to_command(root: LocalRepo, c: commands.ForgeComment, said: str) -> None:
+        """👀 on a comment that went into an ask (:func:`autofixmonitor.react_to_command`).
+        Best effort: a failure is a feed line after ``said``, the line that queued it, and
+        is not tried again."""
+        try:
+            autofixmonitor.react_to_command(root, c)
+        except Exception as exc:  # noqa: BLE001 — the ask stands either way
+            activity.log("auto", commands.PR_KIND if c.on_pr else commands.ISSUE_KIND,
+                         f"{said}, but 👀 could not be added to {c.url}: {str(exc)[:120]}")
+
+    def _queue_diplomat_comments(
+            self, root: LocalRepo, found: list[commands.ForgeComment]
+    ) -> tuple[list[commands.ForgeComment], list[commands.ForgeComment],
+               list[tuple[commands.ForgeComment, str]]]:
         """Queue each of ``found`` as the ask of its item, or onto that ask while it waits,
-        so one agent takes every comment waiting on an item, in order; return the ones
-        taken and the ones left for a later read, which hold the mark for them
-        (:func:`commands.advance`). One on an item whose ask is starting, or carried by the
+        so one agent takes every comment waiting on an item, in order. Return the ones
+        taken; the ones left for a later read, which hold the mark for them
+        (:func:`commands.advance`); and each that went into an ask, with the head of the
+        feed line saying so. One on an item whose ask is starting, or carried by the
         Diplomacy Network, is left: that agent's prompt is built."""
         roots = len(review.repo_roots())
         taken: list[commands.ForgeComment] = []
         deferred: list[commands.ForgeComment] = []
+        asked: list[tuple[commands.ForgeComment, str]] = []
         for c in found:
             cfg = commands.CommandConfig.from_comment(c)
             ask = autofix.RequestedWork(number=c.number, url=c.item_url, author="",
@@ -2320,9 +2339,10 @@ class Store(QObject):
                 how = "added to the queued ask" if added else ""
             taken.append(c)
             if how:
-                activity.log("auto", cfg.verb, f"!Diplomat comment on "
-                             f"{item_label(ask.item or '', roots)} - {how}: {c.url}")
-        return taken, deferred
+                said = f"!Diplomat comment on {item_label(ask.item or '', roots)} - {how}"
+                activity.log("auto", cfg.verb, f"{said}: {c.url}")
+                asked.append((c, said))
+        return taken, deferred, asked
 
     def _add_to_ask(self, key: str, c: commands.ForgeComment) -> bool | None:
         """Add ``c`` to the ``!Diplomat`` ask ``key`` and redraw its row, so the prompt it

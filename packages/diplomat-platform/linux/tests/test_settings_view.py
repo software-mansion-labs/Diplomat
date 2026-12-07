@@ -1364,10 +1364,10 @@ def test_the_diplomat_comments_switch_sits_under_community_issues_and_writes_thr
     assert rows.index(row) == rows.index(_row_of(view._sw_community)) + 1
     assert switch.accessibleName() == "Act on my !Diplomat comments"
     assert row._detail.text() == (
-        "A comment of yours starting with !Diplomat on a PR or issue in a repo root queues "
-        "an agent to do what it asks. Only your own account's comments count, and only ones "
-        "nobody else edited. Off, comments are not read, and ones left meanwhile are never "
-        "run.")
+        "A comment of yours starting with !Diplomat on a PR or issue in a repo root gets 👀 "
+        "and an agent that does what it asks. Only your own account's comments count, and "
+        "only ones nobody else edited. Off, comments are not read, and ones left meanwhile "
+        "are never run.")
     assert switch.isChecked() is True
 
     view.store._settings.setValue("diplomatCommentMarks",
