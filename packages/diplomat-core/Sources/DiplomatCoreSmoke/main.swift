@@ -4266,15 +4266,19 @@ do {
     let shell = ProcessInfo.processInfo.environment["SHELL"]
     defer { if let shell { setenv("SHELL", shell, 1) } else { unsetenv("SHELL") } }
     let addBin = "export PATH=\(bin.path):$PATH\n"
-    // A login PATH without gh, so only the rc puts one on it.
-    let noGh = "PATH=/usr/bin:/bin\n"
+    // A login PATH that holds no gh, whatever the host has installed, so only the rc puts
+    // one on it.
+    let noGh = "PATH=/nonexistent\n"
     var tried = 0
     for (real, files) in [
         ("/bin/zsh", [".zprofile": addBin + "echo Welcome\n"]),
         ("/bin/zsh", [".zprofile": addBin + "printf 'Bienvenue \\351t\\351\\n'\n"]),
         ("/bin/zsh", [".zprofile": noGh, ".zshrc": addBin]),
-        // An rc that needs the terminal it lacks here, as tmux's autostart does.
+        // The profile answers before an rc that needs the terminal it lacks here, as tmux's
+        // autostart does, or takes long.
         ("/bin/zsh", [".zprofile": addBin, ".zshrc": "exec /usr/bin/false\n"]),
+        ("/bin/zsh", [".zprofile": addBin, ".zshrc": "sleep 30\n"]),
+        ("/bin/bash", [".bash_profile": addBin, ".bashrc": "sleep 30\n"]),
         ("/bin/bash", [".bash_profile": addBin + "echo Welcome\n"]),
         ("/bin/bash", [".bash_profile": noGh, ".bashrc": addBin]),
         ("/bin/dash", [".profile": addBin + "echo Welcome\n"]),

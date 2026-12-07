@@ -123,7 +123,7 @@ public enum GH {
         proc.arguments = arguments
         proc.standardOutput = outHandle
         proc.standardError = FileHandle.nullDevice
-        // An interactive shell that inherited a terminal would try to drive it.
+        // A profile or rc that reads stdin would otherwise wait on an inherited terminal.
         proc.standardInput = FileHandle.nullDevice
         let exited = DispatchSemaphore(value: 0)
         proc.terminationHandler = { _ in exited.signal() }
