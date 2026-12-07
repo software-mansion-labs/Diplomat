@@ -21,8 +21,10 @@ func commandsSmoke() throws {
     check(Commands.iso(now) == "2026-12-07T12:00:00Z" && Commands.overlap == 600
             && Commands.lookback == 7 * 86_400,
           "a mark is a UTC time with a Z; the overlap is ten minutes, the lookback a week")
-    check(Commands.baseline(now: now) == CommandMark(since: "2026-12-07T12:00:00Z", seen: [:]),
-          "a first read is a baseline at the read's start, nothing seen")
+    check(Commands.baseline(now: now) == CommandMark(since: "2026-12-07T12:10:00Z", seen: [:])
+            && Commands.windowStart(Commands.baseline(now: now), now: now) == "2026-12-07T12:00:00Z",
+          "a first read is a baseline whose first window starts at the read's start, nothing seen "
+            + "(PARITY: test_commands.py)")
     func start(_ since: String) -> String { Commands.windowStart(CommandMark(since: since), now: now) }
     check(start("2026-12-07T11:55:00Z") == "2026-12-07T11:45:00Z",
           "a read starts ten minutes before its mark, got \(start("2026-12-07T11:55:00Z"))")
@@ -76,6 +78,17 @@ func commandsSmoke() throws {
                            seen: ["mid": "2026-12-07T11:47:00Z", "keep": "2026-12-07T11:52:00Z",
                                   "IC_a": "2026-12-07T11:50:00Z", "IC_late": "2026-12-07T11:58:00Z"]),
           "a read cut short by a full page resumes where it was held")
+    let waiting = [comment("IC_w2", "2026-12-07T11:57:00Z"), comment("IC_w1", "2026-12-07T11:53:00Z")]
+    check(Commands.advance(before, taken: taken, now: now, heldAt: nil, deferred: waiting)
+            == CommandMark(since: "2026-12-07T11:53:00Z",
+                           seen: ["mid": "2026-12-07T11:47:00Z", "keep": "2026-12-07T11:52:00Z",
+                                  "IC_a": "2026-12-07T11:50:00Z",
+                                  "IC_late": "2026-12-07T11:58:00Z"])
+            && Commands.advance(before, taken: [], now: now, heldAt: "2026-12-07T11:56:00Z",
+                                deferred: [comment("IC_w2", "2026-12-07T11:57:00Z")]).since
+                == "2026-12-07T11:56:00Z",
+          "a command left for a later read holds the mark at its own time, so every later window "
+            + "returns it until it is taken (PARITY: test_commands.py)")
 
     section("!Diplomat comments: the GitHub read")
     // Modelled on real `issues/comments` and `pulls/comments` rows, trimmed.
