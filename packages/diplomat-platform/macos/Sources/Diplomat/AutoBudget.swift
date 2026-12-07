@@ -31,8 +31,15 @@ enum AutoBudget {
         let budget: AgentDispatchGate.Budget
     }
 
-    /// `gated` is the gate switch the pick was made under; nil (a pin) answers either.
-    private static var claudeCache: (until: TimeInterval, gated: Bool?, pick: ClaudePick)?
+    /// What a cached pick was made under: the gate switch and the accounts as Settings
+    /// last had them, so an edit to either takes effect at once.
+    private struct PickKey: Equatable {
+        let gated: Bool
+        let accounts: [String]
+        let strategy: ClaudeAccountStrategy
+    }
+    /// `key` nil (a pin) answers under any.
+    private static var claudeCache: (until: TimeInterval, key: PickKey?, pick: ClaudePick)?
     private static var moneyCache: (until: TimeInterval, budget: AgentDispatchGate.Budget)?
     private static let lock = NSLock()
 
@@ -99,8 +106,11 @@ enum AutoBudget {
     static func pick(now: TimeInterval = Date().timeIntervalSince1970,
                      probe: Bool = true) -> ClaudePick {
         let gated = enabled
+        let accounts = ClaudeAccounts.all()
+        let strategy = ClaudeAccounts.strategy()
+        let key = PickKey(gated: gated, accounts: accounts.map(\.id), strategy: strategy)
         lock.lock()
-        if let cached = claudeCache, now < cached.until, cached.gated == nil || cached.gated == gated {
+        if let cached = claudeCache, now < cached.until, cached.key == nil || cached.key == key {
             lock.unlock()
             return cached.pick
         }
@@ -114,15 +124,15 @@ enum AutoBudget {
         // samples are written every 15 minutes, and a gate reading one of those would let
         // a quarter-hour of spending — several agents' worth — go unnoticed.
         let listed = ClaudeAccounts.configured()
-        let chosen = choose(ClaudeAccounts.all(),
+        let chosen = choose(accounts,
                             readings: probe ? Quota.readings() : Quota.cachedReadings(),
-                            strategy: ClaudeAccounts.strategy(), cost: weekCost,
+                            strategy: strategy, cost: weekCost,
                             floor: AppConfig.autoBudgetFloorPct, gated: gated,
                             named: listed.count > 1, signedIn: Quota.signedIn)
         if !listed.isEmpty { ClaudeAccounts.publish(chosen.account) }
         guard probe else { return chosen }
         lock.lock()
-        claudeCache = (now + ttlSecs, gated, chosen)
+        claudeCache = (now + ttlSecs, key, chosen)
         lock.unlock()
         return chosen
     }

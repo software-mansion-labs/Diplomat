@@ -163,7 +163,16 @@ enum UsageScan {
         let roots = repoRoots()
 
         var seen = Set<String>()
+        var scanned: [String] = []
         for account in ClaudeAccounts.all() {
+            // The walk reports paths with symlinks resolved (`/var` as `/private/var`),
+            // which `resolvingSymlinksInPath` would undo again.
+            let dir = projectsDir(account).path
+            scanned.append(dir + "/")
+            if let real = realpath(dir, nil) {
+                scanned.append(String(cString: real) + "/")
+                free(real)
+            }
             guard let walker = fm.enumerator(at: projectsDir(account),
                                              includingPropertiesForKeys: [.contentModificationDateKey,
                                                                           .fileSizeKey])
@@ -210,7 +219,11 @@ enum UsageScan {
         // disk rather than growing forever. Deliberately NOT pruned by age: Claude
         // Code appends to an old transcript when a session is resumed, and a
         // forgotten cursor would re-read that file from byte zero and double-count.
-        files = files.filter { seen.contains($0.key) }
+        // Nor outside the directories scanned: an account taken off the list and put
+        // back would have its transcripts read whole again.
+        files = files.filter { path, _ in
+            seen.contains(path) || !scanned.contains { path.hasPrefix($0) }
+        }
 
         state = ["startedAt": state["startedAt"] ?? Date().timeIntervalSince1970,
                  "scannedAt": Date().timeIntervalSince1970,
