@@ -44,13 +44,14 @@ from .widgets import (
     ActionCard,
     ActivityRow,
     BanRow,
-    FreeSlotRow,
+    FreeSlotsRow,
     GlyphLabel,
     IconChip,
     NetworkTaskRow,
     NoticeRow,
     QueueAutoRunRow,
     QueuedTaskRow,
+    QueuedTasksCard,
     ResultRow,
     RunningTaskRow,
     SectionHeader,
@@ -875,14 +876,17 @@ class Panel(QWidget):
                 label=held.row_label, glyph=glyph, hex_color=tint, offering=True)))
         for _rank, row in sorted(ranked, key=lambda pair: pair[0]):
             self.tasks_col.addWidget(row)
-        for _ in range(free):
-            self.tasks_col.addWidget(FreeSlotRow())
+        if free:
+            self.tasks_col.addWidget(FreeSlotsRow(free))
         # Drawn with the queue, and also when it is empty but switched off: otherwise
         # the one state you cannot leave is the one that empties the list.
         if queued or not self.store.queue_auto_run:
-            switch = QueueAutoRunRow(on=self.store.queue_auto_run)
+            switch = QueueAutoRunRow(on=self.store.queue_auto_run, count=len(queued))
             switch.toggled.connect(self._set_queue_auto_run)
             self.tasks_col.addWidget(switch)
+        if queued:
+            card = QueuedTasksCard()
+            self.tasks_col.addWidget(card)
         for task in queued:
             glyph, tint = _task_look(task.job.kind)
             row = QueuedTaskRow(
@@ -908,7 +912,7 @@ class Panel(QWidget):
             row.dropped.connect(
                 lambda dragged, tid=task.id: self.store.move_queued_task(dragged, tid)
             )
-            self.tasks_col.addWidget(row)
+            card.add_row(row)
 
     def _toggle_tasks(self) -> None:
         self._tasks_expanded = not self._tasks_expanded

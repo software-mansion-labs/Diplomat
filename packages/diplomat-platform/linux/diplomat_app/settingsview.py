@@ -14,12 +14,13 @@ a problem, a test result, an update in progress - so it is never boilerplate.
 from __future__ import annotations
 
 import dataclasses
+import math
 import os
 import shutil
 import time
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QDir, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QColorDialog,
@@ -39,6 +40,7 @@ from diplomat_runtime import (
     apiwatch,
     appconfig,
     autofix,
+    claudeaccounts,
     comms,
     pipeline,
     review,
@@ -72,6 +74,17 @@ _BROWN, _CYAN = "#AC8E68", "#32ADE6"
 _GREEN, _RED, _GREY = "#34C759", "#FF3B30", "#8E8E93"
 
 
+def account_status(reading: claudeaccounts.Reading | None, now: float) -> str:
+    """What an account row says its probe read: ``62% left · resets in 14h``."""
+    if reading is None:
+        return "no reading"
+    text = f"{100 * reading.week_left:.0f}% left"
+    if reading.resets_at is not None:
+        hours = max(1, math.ceil((reading.resets_at - now) / 3600))
+        text += f" · resets in {hours}h" if hours <= 48 else f" · resets in {round(hours / 24)}d"
+    return text
+
+
 def _style_swatch(btn: QPushButton, hex_color: str) -> None:
     """The tool tint well: the colour itself, as a rounded block. A "●" glyph in the
     tint (what this was) is mostly the button's own background."""
@@ -90,6 +103,9 @@ class SettingsView(QWidget):
     _linear_answered = Signal(str, str, object)
     # Linear's consent page, as the sign-in's core hands it over.
     _linear_page_arrived = Signal(str)
+    # What the quota probe read of each Claude Code account, by id, and which ids are
+    # signed in.
+    _account_readings = Signal(object, object)
 
     def __init__(self, store: Store) -> None:
         super().__init__()
@@ -296,6 +312,48 @@ class SettingsView(QWidget):
         nest.addWidget(holder)
         body.addWidget(self._runner_nest)
 
+        # The Claude Code accounts, shown only for Claude Code.
+        self._accounts_nest, accounts = nested_settings(_PURPLE)
+        self._accounts_host = QWidget()
+        self._accounts_list = QVBoxLayout(self._accounts_host)
+        self._accounts_list.setContentsMargins(0, 0, 0, 0)
+        self._accounts_list.setSpacing(6)
+        add = QPushButton("Add…")
+        add.setToolTip("Pick a Claude Code config directory you signed in under")
+        add.clicked.connect(self._add_account)
+        col = QWidget()
+        col_layout = QVBoxLayout(col)
+        col_layout.setContentsMargins(0, 0, 0, 0)
+        col_layout.setSpacing(6)
+        col_layout.addWidget(self._accounts_host)
+        col_layout.addWidget(add, 0, Qt.AlignmentFlag.AlignLeft)
+        self._accounts_row = self._track(SettingRow(
+            "Claude Code accounts", col, stacked=True,
+            detail="Claude Code config directories (CLAUDE_CONFIG_DIR), each signed in "
+                   "beforehand: `CLAUDE_CONFIG_DIR=~/.claude-work claude`, then /login "
+                   "(no trailing slash: Claude Code keys the sign-in by the path as typed). "
+                   "A spawn exports the chosen one right before the agent. None listed = "
+                   "~/.claude alone.",
+        ))
+        accounts.addWidget(self._accounts_row)
+        self._strategy_picker = SegmentedControl(
+            [("Use the one that resets soonest", claudeaccounts.RESET),
+             ("Use them in order", claudeaccounts.ORDERED)], tint=_PURPLE)
+        self._strategy_picker.changed.connect(self._on_strategy_changed)
+        self._strategy_row = self._track(SettingRow(
+            "When an account runs out", self._strategy_picker, stacked=True,
+            detail="Soonest reset spends what an account has left before its 7-day "
+                   "window wipes it. In order drains the first; the rest take over only "
+                   "while it is empty.",
+        ))
+        accounts.addWidget(self._strategy_row)
+        body.addWidget(self._accounts_nest)
+        self._readings: dict[str, claudeaccounts.Reading] = {}
+        self._signed_in: set[str] | None = None
+        self._account_status: list[tuple[QLabel, str, str]] = []
+        self._account_readings.connect(self._on_account_readings)
+        self._refresh_accounts_ui()
+
         # Without tmux, headless is still offered and stored, says so, and spawns
         # windowed (`review.detaches`).
         headless = "Headless" if shutil.which("tmux") else "Headless (needs tmux)"
@@ -345,6 +403,9 @@ class SettingsView(QWidget):
         foreign = chosen != runner.CLAUDE
         self._runner_pill.set_state(label, _PURPLE)
         self._runner_nest.setVisible(foreign)
+        self._accounts_nest.setVisible(not foreign)
+        if not foreign:
+            self._probe_accounts()
         self._model_field.setPlaceholderText(f"model — blank lets {label} choose")
         # OpenCode's is resolved through the user's shell, as its spawns are, which may
         # name a different install than this app's PATH does.
@@ -369,6 +430,153 @@ class SettingsView(QWidget):
             if foreign else
             "SPAWN AGENT picks up whatever flags your shell alias for `claude` gives it."
         ))
+
+    # MARK: Claude Code accounts
+
+    def _set_accounts(self, entries: list[dict]) -> None:
+        self._save(lambda: setattr(self.store, "claude_accounts", entries))
+        self._refresh_accounts_ui()
+        self._probe_accounts()
+
+    def _pick_account_dir(self, title: str, start: str) -> str:
+        """A directory picker that shows dot-directories, where Claude Code's live."""
+        dialog = QFileDialog(self, title, start)
+        dialog.setFileMode(QFileDialog.FileMode.Directory)
+        dialog.setOptions(QFileDialog.Option.ShowDirsOnly
+                          | QFileDialog.Option.DontUseNativeDialog)
+        dialog.setFilter(QDir.Filter.AllDirs | QDir.Filter.Hidden
+                         | QDir.Filter.NoDotAndDotDot)
+        return dialog.selectedFiles()[0] if dialog.exec() and dialog.selectedFiles() else ""
+
+    @staticmethod
+    def _account_id(entry: dict) -> str | None:
+        parsed = claudeaccounts.parse([entry])
+        return parsed[0].id if parsed else None
+
+    def _add_account(self) -> None:
+        chosen = self._pick_account_dir("Add a Claude Code account", os.path.expanduser("~"))
+        # None listed stands for the default directory, which the first pick joins.
+        entries = self.store.claude_accounts or [{"name": "", "dir": "~/.claude"}]
+        if chosen and self._account_id({"dir": chosen}) not in map(self._account_id, entries):
+            self._set_accounts([*entries, {"name": "", "dir": chosen}])
+
+    def _choose_account(self, index: int) -> None:
+        entries = self.store.claude_accounts
+        chosen = self._pick_account_dir("Choose the account's directory",
+                                        os.path.expanduser(entries[index]["dir"]))
+        if chosen:
+            entries[index]["dir"] = chosen
+            self._set_accounts(entries)
+
+    def _rename_account(self, index: int, name: str) -> None:
+        entries = self.store.claude_accounts
+        if index < len(entries) and entries[index]["name"] != name.strip():
+            entries[index]["name"] = name.strip()
+            self._save(lambda: setattr(self.store, "claude_accounts", entries))
+
+    def _remove_account(self, index: int) -> None:
+        entries = self.store.claude_accounts
+        del entries[index]
+        self._set_accounts(entries)
+
+    def _raise_account(self, index: int) -> None:
+        entries = self.store.claude_accounts
+        entries[index - 1], entries[index] = entries[index], entries[index - 1]
+        self._set_accounts(entries)
+
+    def _on_strategy_changed(self, key: object) -> None:
+        self._save(lambda: setattr(self.store, "claude_account_strategy", str(key)))
+
+    def _refresh_accounts_ui(self) -> None:
+        while self._accounts_list.count():
+            item = self._accounts_list.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        entries = self.store.claude_accounts
+        self._account_status = []
+        for i, entry in enumerate(entries):
+            self._accounts_list.addWidget(self._account_row(i, entry))
+        self._accounts_host.setVisible(bool(entries))
+        self._strategy_row.setVisible(len(entries) > 1)
+        self._strategy_picker.set_value(self.store.claude_account_strategy)
+        self._show_account_readings()
+
+    def _account_row(self, index: int, entry: dict) -> QWidget:
+        row = QWidget()
+        col = QVBoxLayout(row)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(2)
+        line = QHBoxLayout()
+        line.setSpacing(6)
+        where = os.path.expanduser(entry["dir"])
+        name = QLineEdit(entry["name"])
+        name.setPlaceholderText(os.path.basename(os.path.normpath(where)))
+        name.setAccessibleName(f"Name: {entry['dir']}")
+        name.setFixedWidth(120)
+        name.editingFinished.connect(
+            lambda i=index, field=name: self._rename_account(i, field.text()))
+        line.addWidget(name)
+        path = ElidedLabel(entry["dir"], 10, _GREY)
+        path.setToolTip(entry["dir"])
+        line.addWidget(path, 1)
+        for glyph, tip, act, enabled in (
+            ("Choose…", "Pick another directory for this account", self._choose_account,
+             True),
+            ("↑", "Move up - the order \"Use them in order\" drains them in",
+             self._raise_account, index > 0),
+            ("✕", "Stop using this account", self._remove_account, True),
+        ):
+            btn = QPushButton(glyph)
+            btn.setToolTip(tip)
+            btn.setAccessibleName(f"{tip.split(' - ')[0]}: {entry['dir']}")
+            if glyph != "Choose…":
+                btn.setFixedWidth(26)
+            btn.setEnabled(enabled)
+            btn.clicked.connect(lambda _=False, i=index, f=act: f(i))
+            line.addWidget(btn)
+        col.addLayout(line)
+        status = QLabel("")
+        status.setTextFormat(Qt.TextFormat.PlainText)
+        col.addWidget(status)
+        problem = "" if os.path.isdir(where) else "Folder not found"
+        self._account_status.append((status, self._account_id(entry) or "", problem))
+        return row
+
+    def _probe_accounts(self) -> None:
+        """Ask the quota probe about every account off the UI thread; it answers from
+        its cache when it has asked lately."""
+        if not self.store.claude_accounts:
+            return
+
+        def ask() -> None:
+            from diplomat_runtime import quota
+
+            try:
+                answer = quota.readings()
+                signed = {a.id for a in claudeaccounts.configured() if quota.signed_in(a)}
+            except Exception:  # noqa: BLE001 - a probe failure is "no reading"
+                answer, signed = {}, None
+            self._account_readings.emit(answer, signed)
+
+        self.store.start_background(ask, name="account-readings")
+
+    def _on_account_readings(self, readings: object, signed: object) -> None:
+        self._readings = readings if isinstance(readings, dict) else {}
+        self._signed_in = signed if isinstance(signed, set) else None
+        self._show_account_readings()
+
+    def _show_account_readings(self) -> None:
+        now = time.time()
+        for label, account_id, problem in self._account_status:
+            if problem:
+                label.setText(f"⚠ {problem}")
+                label.setStyleSheet(f"font-size: 10px; color: {_ORANGE};")
+            elif self._signed_in is not None and account_id not in self._signed_in:
+                label.setText("not signed in")
+                label.setStyleSheet(f"font-size: 10px; color: {_ORANGE};")
+            else:
+                label.setText(account_status(self._readings.get(account_id), now))
+                label.setStyleSheet(muted(10))
 
     def _open_provider_setup(self) -> None:
         try:
@@ -664,7 +872,7 @@ class SettingsView(QWidget):
                    "Re-reviews check new commits and open findings. "
                    "A review that never lands (agent died, window closed) is retried. "
                    "Off, the requests still list under Agent tasks, queued for "
-                   "“execute now” only.",
+                   "“execute now” or a Comms ping.",
         )))
 
         # Who an auto-review may run for, how deep it goes, and what it may submit.
@@ -896,7 +1104,7 @@ class SettingsView(QWidget):
     def _limits_card(self) -> QWidget:
         """How much automatic work this machine may run, and whether it can afford
         it. Its own card, beside the monitors rather than under them: both rows
-        bound *every* automatic agent, whichever monitor started it."""
+        bound *every* automatic agent, whatever started it."""
         card, body, self._limits_pill = settings_card(glyphs.G_LIMITS, "LIMITS", _ORANGE)
 
         self._auto_limit = SliderSetting(
@@ -914,10 +1122,9 @@ class SettingsView(QWidget):
         self._auto_limit.changed.connect(self._on_auto_limit_changed)
         body.addWidget(self._track(SettingRow(
             "Run at most", self._auto_limit, stacked=True,
-            detail="Across every monitor and a PR sweep's reviews. The agent a wizard "
-                   "press opens on the spot is "
-                   "outside the cap; a review it queues instead is inside. Work over "
-                   "the cap waits in "
+            detail="Across every monitor and what the Pipeline or Comms queues. The "
+                   "agent a wizard press opens on the spot is outside the cap; a review "
+                   "or fix it queues instead is inside. Work over the cap waits in "
                    "Agent tasks, in the order you put it, and starts when a bay frees "
                    "— unless you switch off Auto-execute queue there.",
         )))

@@ -582,7 +582,8 @@ enum Dump {
                                    pidPath: AgentRegistry.pidPath(run).path,
                                    runner: runner, port: 0,
                                    serviceSession: service ? OpenCodeAPI.newSessionID() : nil,
-                                   tokenItem: AppConfig.agentTokenKeychainItem))
+                                   tokenItem: AppConfig.agentTokenKeychainItem,
+                                   account: ClaudeAccounts.current()))
         print("\n----- SHELL COMMAND -----")
         print(cmd)
         if AgentSpawner.detaches(AppConfig.agentHeadless) {

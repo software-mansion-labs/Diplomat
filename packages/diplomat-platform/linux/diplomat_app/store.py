@@ -33,6 +33,7 @@ from diplomat_runtime import (
     appconfig,
     autobudget,
     autofix,
+    claudeaccounts,
     comms,
     core,
     diskfloor,
@@ -88,6 +89,26 @@ def app_settings() -> QSettings:
     """
     return QSettings(QSettings.defaultFormat(), QSettings.Scope.UserScope,
                      "diplomat", "diplomat")
+
+
+def _account_note(account: claudeaccounts.Account | None) -> str:
+    """The feed's mention of the account a spawn signs in as, where there is a choice."""
+    return (f" · account {account.name}"
+            if account is not None and len(claudeaccounts.configured()) > 1 else "")
+
+
+def _sample_accounts(listed: list[claudeaccounts.Account],
+                     readings: dict[str, claudeaccounts.Reading],
+                     totals) -> list[telemetry.AccountReading]:
+    """Each configured account's reading and token counter, for the ledger's sample."""
+    out = []
+    for account in listed:
+        got = readings.get(account.id)
+        out.append(telemetry.AccountReading(
+            id=account.id, week_left=got.week_left if got is not None else None,
+            resets_at=got.resets_at if got is not None else None,
+            tokens=totals.accounts.get(account.id, 0.0)))
+    return out
 
 
 def _count(n: int, noun: str) -> str:
@@ -891,6 +912,26 @@ class Store(QObject):
     @agent_headless.setter
     def agent_headless(self, value: bool) -> None:
         appconfig.set_bool(appconfig.AGENT_HEADLESS, value)
+
+    @property
+    def claude_accounts(self) -> list[dict]:
+        """The Claude Code accounts a Claude Code spawn signs in as (Settings → AGENT
+        RUNNER), ``{"name", "dir"}`` each, stored as typed. In :mod:`appconfig`: the
+        spawner and the core read them Qt-free (:mod:`claudeaccounts`)."""
+        return appconfig.claude_accounts()
+
+    @claude_accounts.setter
+    def claude_accounts(self, value: list[dict]) -> None:
+        appconfig.set_claude_accounts(list(value))
+
+    @property
+    def claude_account_strategy(self) -> str:
+        """How the next task picks between them (:data:`claudeaccounts.STRATEGIES`)."""
+        return claudeaccounts.strategy()
+
+    @claude_account_strategy.setter
+    def claude_account_strategy(self, value: str) -> None:
+        appconfig.set_value(claudeaccounts.STRATEGY_KEY, value)
 
     @property
     def spawn_title(self) -> str:
@@ -2261,12 +2302,14 @@ class Store(QObject):
     def ban_refusal(job: autofix.AgentJob) -> str:
         """Who a dispatch refused for a ban is about, and what follows (macOS
         ``refusedWho`` and ``banRemedy``). A monitor's find comes back on its own once the
-        ban lifts; an ask is retired (:meth:`_settle_requested`), and only a sweep re-asks
-        for one, never for a Comms investigation."""
+        ban lifts; an ask is retired (:meth:`_settle_requested`), and sweeping again re-queues
+        it, but not a Comms investigation, which no sweep makes, nor a Pipeline ask, which the
+        Pipeline makes."""
         if (job.author_login or "").startswith(bans.SLACK_PREFIX):
             return "the sender is banned (the ask is dropped)"
-        remedy = ("the ask is dropped, sweep again to re-queue it"
-                  if job.requested else "un-ban to review")
+        remedy = ("un-ban to review" if not job.requested
+                  else "the ask is dropped" if job.counter == PIPELINE_COUNTER
+                  else "the ask is dropped, sweep again to re-queue it")
         return f"the PR's author is banned ({remedy})"
 
     def dispatch_agent(self, job: autofix.AgentJob, source: str, attempt: int = 1,
@@ -2305,7 +2348,7 @@ class Store(QObject):
 
         ``bypass_capacity`` is for the two callers that have already answered the
         capacity question themselves: the queue drain (which counted the free slot
-        it is filling, and skips paused work by construction) and "execute now"
+        it is filling, and skips held work by construction) and "execute now"
         (where the operator is overriding both holds deliberately). It skips the
         measurement — not just its verdict — so neither pays for a second ``ps``
         scan, and so a forced run cannot re-queue itself for want of a slot.
@@ -2447,6 +2490,7 @@ class Store(QObject):
             # it was dispatched, not on having a PR: the cap counts automatic runs
             # and pricing follows the ledger key.
             started = "spawned"
+            spawned_on: claudeaccounts.Account | None = None
             if networked:
                 # Networked, nothing starts an agent on this machine, whatever the
                 # daemon answers.
@@ -2454,15 +2498,17 @@ class Store(QObject):
                 if not isinstance(started, diplomacynetwork.Offered):
                     return started
             elif rating:
+                # The core's `claude -p` signs in as the account last published.
+                if claudeaccounts.configured():
+                    spawned_on = autobudget.account()
                 if not self._start_rating(job, row_label):
                     return autofix.VERDICT_IN_FLIGHT
             else:
                 try:
-                    self._spawn_tracked(job.prompt, job.pr_url, job.pr_number,
-                                        source, job.ledger_key,
-                                        label=row_label, kind=job.kind,
-                                        checkout=job.checkout,
-                                        pipeline=job.counter == PIPELINE_COUNTER)
+                    spawned_on = self._spawn_tracked(
+                        job.prompt, job.pr_url, job.pr_number, source, job.ledger_key,
+                        label=row_label, kind=job.kind, checkout=job.checkout,
+                        pipeline=job.counter == PIPELINE_COUNTER)
                 except review.SpawnError as exc:
                     activity.log(source, "spawn-failed",
                                  f"{job.label} failed to spawn: {exc}")
@@ -2471,12 +2517,16 @@ class Store(QObject):
                     return "failed"
                 token = bool(review.token_export())
                 activity.log(source, job.audit_action,
-                             row_label + (review.TOKEN_AUDIT_NOTE if token else ""))
+                             row_label + (review.TOKEN_AUDIT_NOTE if token else "")
+                             + _account_note(spawned_on))
+            self._drop_started(job)
             # The telemetry ledger tracks the MONITORS, so only an auto dispatch is
             # recorded — a wizard click is the operator's own doing and has no queue
             # instant to be late against.
             if source == autofix.SOURCE_AUTO and job.ledger_key:
-                telemetry.record_started(job.ledger_key, attempt=attempt)
+                telemetry.record_started(
+                    job.ledger_key, attempt=attempt,
+                    account=None if spawned_on is None else spawned_on.id)
             # Retries are re-dispatches, not new work handled - count once, and
             # only for the monitor (a manual run is the user's own action).
             if autofix.dispatch_bumps_counter(source, attempt):
@@ -2634,8 +2684,9 @@ class Store(QObject):
     def _spawn_tracked(self, prompt: str, url: str | None, number: int | None,
                        source: str, ledger_key: str = "", label: str = "",
                        kind: str = "", checkout: str | None = None,
-                       pipeline: bool = False) -> None:
-        """Register a run, then spawn its agent into it. Raises
+                       pipeline: bool = False) -> claudeaccounts.Account | None:
+        """Register a run, then spawn its agent into it, and return the Claude Code
+        account it signs in as where any are configured. Raises
         :class:`review.SpawnError` when the run can't be booked or no terminal
         launched; the run is forgotten unless the book refuses that write too.
 
@@ -2690,10 +2741,15 @@ class Store(QObject):
             raise review.SpawnError(
                 f"couldn't register the run: {exc.strerror or exc}") from exc
         chosen = agentregistry.stage_runner(record.run_id)
+        account = (autobudget.account()
+                   if chosen == runner.CLAUDE and claudeaccounts.configured() else None)
         if checkout:
             agentregistry.stage_directory(record.run_id, checkout)
         port = None
-        staged = {"checkout": checkout} if checkout else {}
+        staged: dict = {"checkout": checkout} if checkout else {}
+        if account is not None:
+            agentregistry.stage_account(record.run_id, account.id)
+            staged["account"] = account
         try:
             if chosen == runner.OPENCODE:
                 session_id = review.stage_opencode_session(
@@ -2715,6 +2771,7 @@ class Store(QObject):
             # as FAILED once the spawn grace runs out.
             self._write_book(lambda: agentregistry.forget({record.run_id}))
             raise
+        return account
 
     def _offer_target(self, job: autofix.AgentJob) -> tuple[str, int | None]:
         """The job's repository (a :attr:`LocalRepo.key`, "" for none) and PR or issue:
@@ -3055,7 +3112,8 @@ class Store(QObject):
     # Two holds put work here. The device's cap holds work it has no slot for, and the
     # drain releases it as slots free. A switched-off monitor holds its own work
     # indefinitely: it is queued so the panel can show what the PRs owe, and only a
-    # click ("execute now") or the toggle coming back on starts it.
+    # click ("execute now"), a Comms ping that asks for it, or the toggle coming back
+    # on starts it.
 
     def _stage_queued(self, job: autofix.AgentJob, attempt: int) -> None:
         """Remember one at-capacity refusal as a queued task. Called from the single
@@ -3069,8 +3127,8 @@ class Store(QObject):
         # would be the only record of it, and a poll that never happened would lose it.
         # (Every PR monitor's find is both. A review the operator or the Pipeline
         # asked for is re-offered from the list that remembers the ask instead —
-        # :meth:`_offer_requested_work`. A wizard click is uncapped and never
-        # refused.)
+        # :meth:`_offer_requested_work`. A wizard click owns no monitor; when an
+        # unreadable ban list refuses one, its panel says so.)
         if job.item is None or job.counter in (None, PIPELINE_COUNTER):
             return
         entry = autofix.QueuedTask(
@@ -3597,12 +3655,21 @@ class Store(QObject):
                     verdict == diplomacynetwork.VERDICT_REFUSED and not verdict.own):
                 stopped.add(here)
 
+    def _drop_started(self, job: autofix.AgentJob) -> None:
+        """Take ``job``'s row, and this cycle's offer of it, off the queue as it starts:
+        either would start it again once it ends, past its retry backoff."""
+        if job.item is None:
+            return
+        key = autofix.queue_key(job.audit_action, job.item)
+        self._staged_queue = [e for e in self._staged_queue if e.id != key]
+        self._drop_queued_task(key)
+
     def _drop_queued_task(self, task_id: str) -> None:
         """Take one task off the queue without starting it — the work it stands for
-        is already done. Its place in the saved arrangement is left alone: that list
-        drops keys nothing offers on the next commit (:func:`autofix.queue_order`),
-        and a task that turns out to be owed after all should come back where the
-        operator put it, not at the end."""
+        is already done or running. Its place in the saved arrangement is left alone:
+        that list drops keys nothing offers on the next commit
+        (:func:`autofix.queue_order`), and a task that turns out to be owed after all
+        should come back where the operator put it, not at the end."""
         remaining = [e for e in self.queued_tasks if e.id != task_id]
         if len(remaining) != len(self.queued_tasks):
             self.queued_tasks = remaining
@@ -3613,9 +3680,10 @@ class Store(QObject):
 
         A switched-off monitor still finds its work and still queues it — what your
         PRs owe is worth seeing whether or not this machine is set to act on it — but
-        nothing automatic starts it. It waits for "execute now", or for the toggle to
-        come back on. That is the whole difference the two toggles make: they decide
-        who starts the work, not whether it is known."""
+        nothing automatic starts it. It waits for "execute now", a Comms ping that asks
+        for it (:meth:`is_held`), or for the toggle to come back on. That is the whole
+        difference the two toggles make: they decide who starts the work, not whether
+        it is known."""
         if counter == "review_requests":
             return not self.review_requests_enabled
         if counter in ("my_reviews", "conflicts", "ci"):
@@ -4231,7 +4299,7 @@ class Store(QObject):
         retired = [
             (r, agentregistry.finished_at(r.run_id), _run_prompt(r.run_id),
              agentregistry.bound_session(r.run_id),
-             agentregistry.run_runner(r.run_id))
+             agentregistry.run_runner(r.run_id), agentregistry.run_account(r.run_id))
             for r in gone if r.ledger_key and r.run_id not in failed and r.runs_here
         ]
         # Only a run whose agent is done: a merge retires one that may still be filling
@@ -4290,10 +4358,10 @@ class Store(QObject):
             me = self.me
             self.start_background(lambda: self._audit_reviews(audited, me))
         probes.forget_adopted({r.run_id for r in gone})
-        for r, exited_at, prompt, session_id, agent_runner in retired:
+        for r, exited_at, prompt, session_id, agent_runner, account in retired:
             telemetry.record_completion(r.ledger_key, prompt, r.dispatched_at,
                                         exited_at, now, session_id=session_id,
-                                        agent_runner=agent_runner)
+                                        agent_runner=agent_runner, account=account)
         self._network_claims_logged -= {r.network for r in gone if r.network}
         if self._record_network_outcomes(gone, snapshot, now) or retired:
             self.telemetry_changed.emit()
@@ -4462,8 +4530,9 @@ class Store(QObject):
         # Off the book on disk rather than off the last tick: this runs on the poll,
         # where a tick may be seconds old, and a spawn since then is a run whose
         # currency the reading would otherwise miss.
+        book = agentregistry.load()
         self._tokens_left = probes.tokens_left(
-            agentregistry.runners_of(agentregistry.load()))
+            agentregistry.runners_of(book), agentregistry.claude_accounts_of(book))
 
     # MARK: monitor persistence + poll-error state
 
@@ -4558,7 +4627,7 @@ class Store(QObject):
         unbroken sample series regardless. :func:`telemetry.sample_due` does the pacing, so calling
         this more often than the sample interval is free. ``force`` skips it, for Refresh.
 
-        The quota probe insists (:func:`quota.week_left`), so a worker can outlive
+        The quota probe insists (:func:`quota.reading`), so a worker can outlive
         the gap between turns — and until it writes, :func:`telemetry.sample_due` still
         says a sample is owed. The lock is what keeps that from becoming several.
         """
@@ -4571,12 +4640,19 @@ class Store(QObject):
             from diplomat_runtime import quota, usagescan
 
             try:
+                listed = claudeaccounts.configured()
                 try:
-                    week = quota.week_left(insist=True)
+                    if listed:
+                        readings = quota.readings(insist=True)
+                        first = readings.get(listed[0].id)
+                        week = first.week_left if first is not None else None
+                    else:
+                        readings, week = {}, quota.week_left(insist=True)
                     totals = usagescan.totals()
                 except OSError:
                     return  # an unreadable ~/.claude costs this sample, nothing else
-                telemetry.record_sample(week, totals.repo, totals.other)
+                telemetry.record_sample(week, totals.repo, totals.other,
+                                        _sample_accounts(listed, readings, totals))
             finally:
                 # Held until the sample is on disk: released a moment earlier, the
                 # next turn would find `sample_due` still true and take a second one.
