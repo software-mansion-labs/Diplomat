@@ -4740,7 +4740,7 @@ final class Store: ObservableObject {
         case .inFlight:
             error = "\(entry.job.label): an agent is already on this PR."
         case .banned:
-            let who = BanList.refusedWho(entry.job.authorLogin ?? "")
+            let who = BanList.refusedWho(entry.job)
             error = "\(entry.job.label): \(who) is banned (\(Store.banRemedy(entry.job)))."
         case .banListUnreadable:
             error = "\(entry.job.label): \(BanList.unreadReason)."
@@ -4812,7 +4812,7 @@ final class Store: ObservableObject {
         /// audits). Deduped as PR-scoped only with `prNumber`.
         var prURL: String?
         var prNumber: Int?
-        var authorLogin: String?    // whose PR we'd be reviewing — the ban dimension (nil = none)
+        var authorLogin: String?    // whose PR, issue or Slack ask — the ban dimension (nil = none)
         /// Telemetry ledger identity ("" = not tracked).
         var ledgerKey: String = ""
         var counter: AutoCounter?   // which monitor, or the Pipeline, owns this job
@@ -5061,7 +5061,7 @@ final class Store: ObservableObject {
                 stageQueued(job, attemptNumber: attemptNumber)
                 return .banListUnreadable
             }
-            let who = BanList.refusedWho(job.authorLogin ?? "")
+            let who = BanList.refusedWho(job)
             AuditLog.log(source.rawValue, "ban-skip",
                          "\(job.label) — \(who) is banned (\(Store.banRemedy(job)))")
             refreshAudit()

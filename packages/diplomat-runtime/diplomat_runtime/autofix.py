@@ -1182,7 +1182,7 @@ class AgentJob:
     # Set for a PR-scoped job only, never an issue's, and None for a PR in another
     # listed checkout; with ``pr_url`` it makes :attr:`item`, the dedup key.
     pr_number: int | None = None
-    author_login: str | None = None  # whose PR we'd review - the ban dimension
+    author_login: str | None = None  # whose PR, issue or Slack ask - the ban dimension
     # Telemetry ledger identity (see ledger_key). Set for auto jobs only: the screen
     # measures the MONITORS, and a wizard click is the operator's own doing.
     ledger_key: str = ""
