@@ -260,7 +260,8 @@ struct SettingsView: View {
         // %.0f rounds a tie to even, as the Linux twin's format does.
         let left = String(format: "%.0f%% left", 100 * reading.weekLeft)
         guard let resetsAt = reading.resetsAt else { return left }
-        return left + " · resets in \(max(1, Int(((resetsAt - now) / 3600).rounded(.up))))h"
+        let hours = max(1, Int(((resetsAt - now) / 3600).rounded(.up)))
+        return left + " · resets in " + (hours <= 48 ? "\(hours)h" : "\(Int((Double(hours) / 24).rounded(.toNearestOrEven)))d")
     }
 
     private func claudeAccountPanel() -> NSOpenPanel {

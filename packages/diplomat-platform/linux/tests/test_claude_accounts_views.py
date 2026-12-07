@@ -70,6 +70,10 @@ def test_a_reading_says_what_is_left_and_when_it_resets():
     assert account_status(claudeaccounts.Reading(0.385, None), now) == "38% left"
     assert account_status(claudeaccounts.Reading(0.0, now + 600), now) == \
         "0% left · resets in 1h"
+    assert account_status(claudeaccounts.Reading(0.385, now + 48 * 3600), now) == \
+        "38% left · resets in 48h"
+    assert account_status(claudeaccounts.Reading(0.385, now + 100.5 * 3600), now) == \
+        "38% left · resets in 4d"
     assert account_status(None, now) == "no reading"
 
 

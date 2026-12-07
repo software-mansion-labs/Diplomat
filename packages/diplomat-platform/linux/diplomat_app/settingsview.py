@@ -80,7 +80,8 @@ def account_status(reading: claudeaccounts.Reading | None, now: float) -> str:
         return "no reading"
     text = f"{100 * reading.week_left:.0f}% left"
     if reading.resets_at is not None:
-        text += f" · resets in {max(1, math.ceil((reading.resets_at - now) / 3600))}h"
+        hours = max(1, math.ceil((reading.resets_at - now) / 3600))
+        text += f" · resets in {hours}h" if hours <= 48 else f" · resets in {round(hours / 24)}d"
     return text
 
 

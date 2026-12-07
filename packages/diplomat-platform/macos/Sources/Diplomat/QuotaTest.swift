@@ -222,6 +222,10 @@ enum QuotaTest {
                                                     signedIn: true, now: 1000) == "38% left"
                 && SettingsView.claudeAccountStatus(ClaudeAccounts.Reading(weekLeft: 0.625, resetsAt: 900),
                                                     signedIn: true, now: 1000) == "62% left · resets in 1h"
+                && SettingsView.claudeAccountStatus(ClaudeAccounts.Reading(weekLeft: 0.385, resetsAt: 1000 + 48 * 3600),
+                                                    signedIn: true, now: 1000) == "38% left · resets in 48h"
+                && SettingsView.claudeAccountStatus(ClaudeAccounts.Reading(weekLeft: 0.385, resetsAt: 1000 + 100.5 * 3600),
+                                                    signedIn: true, now: 1000) == "38% left · resets in 4d"
                 && SettingsView.claudeAccountStatus(nil, signedIn: true, now: 1000) == "no reading"
                 && SettingsView.claudeAccountStatus(nil, signedIn: false, now: 1000) == "not signed in")
 
