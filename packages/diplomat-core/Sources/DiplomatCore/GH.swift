@@ -71,7 +71,7 @@ public enum GH {
         pathLock.lock()
         defer { pathLock.unlock() }
         if let p = cachedPath { return p }
-        for c in candidatePaths where FileManager.default.isExecutableFile(atPath: c) {
+        for c in candidatePaths where LoginShell.isExecutable(c) {
             cachedPath = c
             return c
         }
@@ -122,7 +122,7 @@ public enum GH {
         let path = (try? Data(contentsOf: outURL))
             .flatMap { String(data: $0, encoding: .utf8) }?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+        return LoginShell.isExecutable(path) ? path : nil
     }
 
     static func stop(_ proc: Process) {

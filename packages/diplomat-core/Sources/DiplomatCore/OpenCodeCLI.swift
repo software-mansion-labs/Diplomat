@@ -69,7 +69,7 @@ public enum OpenCodeCLI {
         resolveLock.lock()
         defer { resolveLock.unlock() }
         if let c = cached, now.timeIntervalSince(c.at) < resolveTTL,
-           let path = c.resolution.path, FileManager.default.isExecutableFile(atPath: path) {
+           let path = c.resolution.path, LoginShell.isExecutable(path) {
             return c.resolution
         }
         let asked = resolve(shell: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh")
@@ -89,9 +89,8 @@ public enum OpenCodeCLI {
                             environment: environment, anyStatus: true) else {
             return Resolution(path: nil, stateHome: nil)
         }
-        let found = parseResolution(String(decoding: out, as: UTF8.self)) {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }
+        let found = parseResolution(String(decoding: out, as: UTF8.self),
+                                    isExecutable: LoginShell.isExecutable)
         return found.stateHome == nil ? Resolution(path: nil, stateHome: nil) : found
     }
 

@@ -631,6 +631,15 @@ func gitlabSmoke() async throws {
     let bareEnv = ["PATH": "/nonexistent", "SHELL": loginShell.path]
     check(GLab.locate(env: bareEnv, candidates: []) == stub.path,
           "a glab outside the candidates and a bare PATH is the one the login shell names")
+    let glabFolder = stubDir.appendingPathComponent("dirs/glab")
+    try FileManager.default.createDirectory(at: glabFolder, withIntermediateDirectories: true)
+    let dirShell = stubDir.appendingPathComponent("dirshell")
+    try "#!/bin/sh\necho '\(glabFolder.path)'\n".write(to: dirShell, atomically: true, encoding: .utf8)
+    chmod(dirShell.path, 0o755)
+    let dirFound = GLab.locate(env: ["PATH": glabFolder.deletingLastPathComponent().path,
+                                     "SHELL": dirShell.path],
+                               candidates: [glabFolder.path])
+    check(dirFound == nil, "a glab directory is no glab, wherever it is found: \(dirFound ?? "nil")")
 
     setenv("DIPLOMAT_GLAB", stub.path, 1)
     defer { unsetenv("DIPLOMAT_GLAB") }
