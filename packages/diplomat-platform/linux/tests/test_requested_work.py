@@ -702,6 +702,46 @@ def test_a_refused_find_is_queued_by_its_refusal_and_an_ask_by_the_ask_list(
         "find": "stageQueued", "ask": "offerRequestedWork"}
 
 
+def test_a_failed_cycle_drops_asks_no_refusal_staged_and_the_next_re_offers_them(
+        swept_store, monkeypatch):
+    """What the staging reset in ``_autofix_poll_once`` and its macOS twin say of the
+    offers it drops."""
+    fake_probes(monkeypatch, live_prs=CAP_FULL)
+    swept_store.request_review_sweep(_sweep(swept_store))
+    refused = []
+    stage = swept_store._stage_queued
+    monkeypatch.setattr(swept_store, "_stage_queued",
+                        lambda job, attempt: refused.append(job) or stage(job, attempt))
+
+    def down(*a, **k):
+        raise RuntimeError("gh: not authenticated")
+
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots", lambda *a, **k: [])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_closed_prs", lambda *a, **k: set())
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests", down)
+    swept_store._autofix_poll_once()
+    failed, dropped = swept_store.autofix_poll_error, [e.id for e in swept_store._staged_queue]
+    _poll(swept_store, monkeypatch)
+
+    assert failed == "gh: not authenticated"
+    assert dropped == [key("review", 1), key("review", 2)]
+    assert refused == []
+    assert swept_store.autofix_poll_error is None
+    assert [e.id for e in swept_store._staged_queue] == dropped
+    assert [t.id for t in swept_store.queued_tasks] == dropped
+
+    def said(src: str, reset: str) -> str:
+        text = src[:src.index(reset)]
+        return " ".join(re.sub(r"#|//", " ", text[text.rindex("re-offered by"):]).split())
+
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "Store.swift").read_text(encoding="utf-8")
+    store_py = Path(inspect.getfile(Store)).read_text(encoding="utf-8")
+    assert said(store_py, "self._staged_queue = []") == said(swift, "stagedQueue = []") \
+        == "re-offered by the cycle that succeeds."
+
+
 def _monitor_task() -> autofix.QueuedTask:
     return autofix.QueuedTask(
         id=autofix.queue_key("conflicts", "o/r#7"),
