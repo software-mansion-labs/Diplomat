@@ -66,6 +66,10 @@ enum QueueTest {
             .appendingPathComponent("diplomat-queuetest-agents-\(UUID().uuidString)")
         setenv("DIPLOMAT_AGENTS_DIR", agents.path, 1)
         defer { try? FileManager.default.removeItem(at: agents) }
+        // And the shared config, whose Claude Code accounts decide which transcripts the
+        // usage scan reads.
+        setenv("DIPLOMAT_CONFIG", FileManager.default.temporaryDirectory
+            .appendingPathComponent("diplomat-queuetest-config-\(UUID().uuidString).json").path, 1)
         // And the ban list, which every gate reads.
         let bans = FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-queuetest-bans-\(UUID().uuidString)")
