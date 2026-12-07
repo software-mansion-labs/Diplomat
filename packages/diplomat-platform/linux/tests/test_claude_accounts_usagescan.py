@@ -136,6 +136,30 @@ def test_the_runs_own_account_is_searched_first(home):
     assert usagescan.task_run("review PR #41", start, end, account=work).tokens == 900
 
 
+def test_a_finished_run_is_priced_from_its_own_accounts_directory(home, monkeypatch):
+    """Two accounts can hold a transcript opening with the same prompt (a retry of one
+    PR's review); the run's own account is the one that ran it."""
+    from diplomat_runtime import agentregistry, agentstate
+    from diplomat_app.store import Store
+    from test_autofix import register_run
+
+    _configure(home, "default", "work")
+    work = claudeaccounts.configured()[1]
+    record = register_run(7, ledger_key="review:h/o/r#7@aa", prompt="review PR #7")
+    agentregistry.stage_account(record.run_id, work.id)
+    _session(home / ".claude" / "projects" / "p" / "s.jsonl", "review PR #7", 100, home)
+    _session(home / ".claude-work" / "projects" / "q" / "s.jsonl", "review PR #7", 900, home)
+    agentregistry.done_path(record.run_id).write_text("0", encoding="utf-8")
+    tick = agentstate.tick([record], agentstate.Evidence(
+        processes=agentstate.Observation.present({}),
+        sentinels=agentstate.Observation.present({record.run_id})), time.time(), 2)
+    monkeypatch.setattr("diplomat_runtime.reviewaudit.audit", lambda *a: [])
+
+    Store._retire_finished(Store(), tick)
+
+    (task,) = telemetry.load().tasks
+    assert task.tokens == 900
+
 # MARK: - The sample
 
 

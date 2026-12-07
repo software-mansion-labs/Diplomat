@@ -290,7 +290,8 @@ def record_cleared(key: str) -> None:
 
 def record_completion(key: str, prompt: str, started_at: float,
                       exited_at: float | None, noticed_at: float,
-                      session_id: str = "", agent_runner: str = "") -> None:
+                      session_id: str = "", agent_runner: str = "",
+                      account: str | None = None) -> None:
     """Record a finished agent, pricing it from its own transcript and dating it
     from the best evidence of when it exited.
 
@@ -306,6 +307,9 @@ def record_completion(key: str, prompt: str, started_at: float,
     poll period later, and would inflate the run time by that much. A foreign runner is
     priced by session id rather than by transcript and leaves nothing finer than the
     poll.
+
+    ``account`` is the Claude Code account the run was spawned on, whose transcripts
+    are searched first.
 
     Attribution can fail either way — the applet restarting mid-agent loses the prompt
     the match needs, and a session whose window was closed before it was matched has
@@ -331,7 +335,7 @@ def record_completion(key: str, prompt: str, started_at: float,
         elif session_id and agent_runner == runner.OPENCODE:
             tokens = usagescan.opencode_task_tokens(session_id)
         else:
-            run = usagescan.task_run(prompt, started_at, exited_at or noticed_at)
+            run = usagescan.task_run(prompt, started_at, exited_at or noticed_at, account)
             tokens = run.tokens if run is not None else None
     except OSError:
         tokens = None

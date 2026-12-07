@@ -4299,7 +4299,7 @@ class Store(QObject):
         retired = [
             (r, agentregistry.finished_at(r.run_id), _run_prompt(r.run_id),
              agentregistry.bound_session(r.run_id),
-             agentregistry.run_runner(r.run_id))
+             agentregistry.run_runner(r.run_id), agentregistry.run_account(r.run_id))
             for r in gone if r.ledger_key and r.run_id not in failed and r.runs_here
         ]
         # Only a run whose agent is done: a merge retires one that may still be filling
@@ -4358,10 +4358,10 @@ class Store(QObject):
             me = self.me
             self.start_background(lambda: self._audit_reviews(audited, me))
         probes.forget_adopted({r.run_id for r in gone})
-        for r, exited_at, prompt, session_id, agent_runner in retired:
+        for r, exited_at, prompt, session_id, agent_runner, account in retired:
             telemetry.record_completion(r.ledger_key, prompt, r.dispatched_at,
                                         exited_at, now, session_id=session_id,
-                                        agent_runner=agent_runner)
+                                        agent_runner=agent_runner, account=account)
         self._network_claims_logged -= {r.network for r in gone if r.network}
         if self._record_network_outcomes(gone, snapshot, now) or retired:
             self.telemetry_changed.emit()
