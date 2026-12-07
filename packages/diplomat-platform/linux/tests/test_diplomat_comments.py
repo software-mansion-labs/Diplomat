@@ -13,7 +13,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from test_autofix import _failing, fake_probes, store  # noqa: F401 — fixture
+from test_autofix import _failing, fake_probes, store  # noqa: F401 - fixture
 
 from diplomat_app.panel import _queued_label
 from diplomat_app.store import GITHUB_LOGIN_UNKNOWN
@@ -49,7 +49,7 @@ def _comment(number: int = 7, cid: str = "IC_1", *, author: str = "alice", edito
 
 
 @pytest.fixture
-def watched(store, monkeypatch):  # noqa: F811 — the shared Store fixture
+def watched(store, monkeypatch):  # noqa: F811 - the shared Store fixture
     """The store, the cap full, and a poll whose comment read answers ``found``, ending
     a page at ``held_at``. Each read is recorded as ``(root key, me, since)``, each
     prompt payload in ``prompts``, each 👀 as ``(root key, comment id)`` in

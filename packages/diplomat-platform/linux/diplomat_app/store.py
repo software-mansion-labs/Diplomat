@@ -2276,7 +2276,7 @@ class Store(QObject):
                 if mark is not None:
                     page = autofixmonitor.fetch_diplomat_comments(
                         root, me, commands.window_start(mark, now))
-            except Exception as exc:  # noqa: BLE001 — any failure leaves the root unread
+            except Exception as exc:  # noqa: BLE001 - any failure leaves the root unread
                 failed.append((root, exc))
                 continue
             read.append(root)
@@ -2304,7 +2304,7 @@ class Store(QObject):
         is not tried again."""
         try:
             autofixmonitor.react_to_command(root, c)
-        except Exception as exc:  # noqa: BLE001 — the ask stands either way
+        except Exception as exc:  # noqa: BLE001 - the ask stands either way
             activity.log("auto", commands.PR_KIND if c.on_pr else commands.ISSUE_KIND,
                          f"{said}, but 👀 could not be added to {c.url}: {str(exc)[:120]}")
 
