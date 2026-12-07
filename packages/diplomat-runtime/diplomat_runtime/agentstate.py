@@ -679,8 +679,8 @@ class Resolution:
     spent: bool = False
     #: The Claude Code first-run screen a live agent's own screen shows
     #: (:func:`apiwatch.first_run_screen`). Its run holds its bay though it reads as at
-    #: its prompt: the agent does nothing until someone answers, and every poll that took
-    #: the bay back started another agent that stopped at the same screen.
+    #: its prompt: the agent does nothing until someone answers, and a poll handed the bay
+    #: would start another agent that stops at the same screen.
     first_run: str | None = None
 
     @property
