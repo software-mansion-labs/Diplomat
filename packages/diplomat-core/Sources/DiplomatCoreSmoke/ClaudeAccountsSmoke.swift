@@ -133,7 +133,8 @@ private func accountTelemetrySmoke() throws {
     func sample(_ at: Double, _ extra: String) -> String {
         #"{"at": \#(at), "ev": "sample", "weekLeft": 0.5, "repoTokens": 100, "otherTokens": 200\#(extra)}"#
     }
-    let legacy = Telemetry.AccountReading(id: "", weekLeft: 0.5, resetsAt: nil, tokens: 300)
+    let legacy = Telemetry.AccountReading(id: "", weekLeft: 0.5, resetsAt: nil, tokens: 300,
+                                          legacy: true)
     let folded = Telemetry.fold(lines: [
         sample(1, ""),
         sample(2, #", "accounts": []"#),
@@ -159,6 +160,19 @@ private func accountTelemetrySmoke() throws {
     let pooled = Telemetry.calibrate(priced, session: false)
     check(pooled.map { abs($0 - 2_000_000 / 0.2) < 1e-3 } == true,
           "the week is priced per account and pooled: \(String(describing: pooled))")
+
+    // The default account configured, then the list emptied, then configured again: a
+    // reading without accounts counts every account's tokens, which is no delta from
+    // the default account's own counter either way. Only the two legacy samples price.
+    let switched = Telemetry.fold(lines: [
+        #"{"at": 0, "ev": "sample", "weekLeft": 0.5, "repoTokens": 45000000, "otherTokens": 15000000, "accounts": [{"id": "", "weekLeft": 0.5, "tokens": 1000}, {"id": "/g", "weekLeft": 0.9, "tokens": 59999000}]}"#,
+        #"{"at": 900, "ev": "sample", "weekLeft": 0.49, "repoTokens": 45000000, "otherTokens": 15000000}"#,
+        #"{"at": 1800, "ev": "sample", "weekLeft": 0.48, "repoTokens": 45075000, "otherTokens": 15025000}"#,
+        #"{"at": 2700, "ev": "sample", "weekLeft": 0.47, "repoTokens": 0, "otherTokens": 0, "accounts": [{"id": "", "weekLeft": 0.47, "tokens": 90000000}]}"#,
+    ]).samples
+    let switchedPrice = Telemetry.calibrate(switched, session: false)
+    check(switchedPrice.map { abs($0 - 10_000_000) < 1 } == true,
+          "a legacy reading was priced against an account's own counter: \(String(describing: switchedPrice))")
 
     let now = 1_785_000_000.0, step = 900.0
     func at(_ k: Double) -> Double { now - k * step }

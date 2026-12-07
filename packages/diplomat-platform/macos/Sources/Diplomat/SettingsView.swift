@@ -279,15 +279,27 @@ struct SettingsView: View {
         panel.allowsMultipleSelection = true
         panel.message = "Choose Claude Code config directories you have signed in under"
         panel.prompt = "Add"
-        guard panel.runModal() == .OK else { return }
-        // None listed stands for the default directory, which the first pick joins.
-        var entries = store.claudeAccounts.isEmpty
-            ? [AppConfig.ClaudeAccountEntry(name: "", dir: "~/.claude")] : store.claudeAccounts
-        func id(_ dir: String) -> String? { ClaudeAccounts.parse([["dir": dir]]).first?.id }
-        for url in panel.urls where !entries.map({ id($0.dir) }).contains(id(url.path)) {
-            entries.append(AppConfig.ClaudeAccountEntry(name: "", dir: url.path))
-        }
+        guard panel.runModal() == .OK,
+              let entries = SettingsView.addingClaudeAccounts(panel.urls.map(\.path),
+                                                              to: store.claudeAccounts)
+        else { return }
         store.claudeAccounts = entries
+    }
+
+    /// `entries` with the directories `dirs` not already listed, or nil when that is
+    /// none. None listed stands for the default directory, which the first pick joins.
+    /// Twin of `settingsview._add_account`.
+    nonisolated static func addingClaudeAccounts(_ dirs: [String],
+                                                 to entries: [AppConfig.ClaudeAccountEntry])
+        -> [AppConfig.ClaudeAccountEntry]? {
+        func id(_ dir: String) -> String? { ClaudeAccounts.parse([["dir": dir]]).first?.id }
+        var out = entries.isEmpty ? [AppConfig.ClaudeAccountEntry(name: "", dir: "~/.claude")] : entries
+        var added = false
+        for dir in dirs where !out.map({ id($0.dir) }).contains(id(dir)) {
+            out.append(AppConfig.ClaudeAccountEntry(name: "", dir: dir))
+            added = true
+        }
+        return added ? out : nil
     }
 
     private func chooseClaudeAccount(replacing i: Int) {

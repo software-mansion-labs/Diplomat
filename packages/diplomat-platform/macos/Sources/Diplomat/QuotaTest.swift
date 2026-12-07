@@ -165,20 +165,26 @@ enum QuotaTest {
         check("an account with a credential in either place is signed in, one with none is not",
               Quota.signedIn(personal) && Quota.signedIn(gmailAcct) && !Quota.signedIn(nowhere))
 
-        let resetsAt = 1_796_713_200.323287   // 2026-12-08T07:00:00.323287Z
+        let resetsAt = 1_796_713_200.0   // 2026-12-08T07:00:00Z
         var fetched: [String] = []
         let fetchLock = NSLock()
         Quota.stubFetch { token in
-            fetchLock.lock(); fetched.append(token); fetchLock.unlock()
+            fetchLock.lock()
+            fetched.append(token)
+            let calls = fetched.filter { $0 == token }.count
+            fetchLock.unlock()
             switch token {
             case "oat-personal":
-                return ["five_hour": NSNull(),
-                        "seven_day": ["utilization": 100.0,
-                                      "resets_at": "2026-12-08T07:00:00.323287+00:00"]]
+                return .payload(["five_hour": NSNull(),
+                                 "seven_day": ["utilization": 100.0,
+                                               "resets_at": "2026-12-08T07:00:00.323287+00:00"]])
             case "oat-gmail":
-                return ["seven_day": ["utilization": 61.5, "resets_at": NSNull()]]
+                return .payload(["seven_day": ["utilization": 61.5, "resets_at": NSNull()]])
+            case "oat-flaky":
+                // Throttled twice, then an answer.
+                return calls <= 2 ? .failed : .payload(["seven_day": ["utilization": 50.0]])
             default:
-                return nil   // a 401: the token expired while nobody used it
+                return .refused   // a 401: the token expired while nobody used it
             }
         }
         setenv("DIPLOMAT_QUOTA_PROBE", "1", 1)
@@ -187,7 +193,7 @@ enum QuotaTest {
         check("every account is probed, each with its own token",
               Set(fetched) == ["oat-personal", "oat-work", "oat-gmail"] && fetched.count == 3)
         check("each reading is its own account's, with when its window resets",
-              read[""]?.weekLeft == 0 && abs((read[""]?.resetsAt ?? 0) - resetsAt) < 1e-5
+              read[""]?.weekLeft == 0 && read[""]?.resetsAt == resetsAt
                 && read[gmail.path] == ClaudeAccounts.Reading(weekLeft: 0.385, resetsAt: nil))
         check("…and an account whose token is refused has none",
               read[work.path] == nil && read.count == 2)
@@ -199,12 +205,40 @@ enum QuotaTest {
               Quota.readings() == read && fetched.isEmpty)
         check("the single-valued reading is the first account's", Quota.weekLeft() == 0)
 
-        check("resets_at with microseconds and an offset parses",
-              abs((Quota.epoch("2026-12-08T07:00:00.323287+00:00") ?? 0) - resetsAt) < 1e-5)
-        check("…as does another offset, a whole second and Z",
+        // Insisting: a token refused outright is final, a failure that can clear is
+        // tried again.
+        Quota.pinInsistWait(0.01)
+        let refusedBefore = fetched.filter { $0 == "oat-work" }.count
+        check("an insisting probe does not retry a refused token",
+              Quota.reading(workAcct, insist: true) == nil
+                && fetched.filter { $0 == "oat-work" }.count == refusedBefore + 1)
+        let flaky = ClaudeAccount(id: dir.appendingPathComponent("flaky").path, name: "Flaky",
+                                  dir: dir.appendingPathComponent("flaky").path)
+        try? fm.createDirectory(at: flaky.home, withIntermediateDirectories: true)
+        token(flaky.home, "oat-flaky")
+        check("…and retries a throttled one until it answers",
+              Quota.reading(flaky, insist: true)?.weekLeft == 0.5
+                && fetched.filter { $0 == "oat-flaky" }.count == 3)
+        func kind(_ answer: Quota.Answer) -> String {
+            switch answer {
+            case .payload: return "payload"
+            case .refused: return "refused"
+            case .failed: return "failed"
+            }
+        }
+        check("401, 403 and other 4xx are refusals; 429, 5xx, no response and a garbled body can clear",
+              [401, 403, 404].allSatisfy { kind(Quota.answer(status: $0, data: Data("{}".utf8))) == "refused" }
+                && [429, 500, 503].allSatisfy { kind(Quota.answer(status: $0, data: Data("{}".utf8))) == "failed" }
+                && kind(Quota.answer(status: nil, data: nil)) == "failed"
+                && kind(Quota.answer(status: 200, data: Data("<html>".utf8))) == "failed"
+                && kind(Quota.answer(status: 200, data: Data("{}".utf8))) == "payload")
+
+        check("resets_at with microseconds and an offset parses, in whole seconds",
+              Quota.epoch("2026-12-08T07:00:00.323287+00:00") == resetsAt)
+        check("…as does another offset, a fraction and Z",
               Quota.epoch("2026-12-08T08:00:00+01:00") == 1_796_713_200
                 && Quota.epoch("2026-12-08T07:00:00Z") == 1_796_713_200
-                && Quota.epoch("2026-12-08T07:00:00.5Z") == 1_796_713_200.5)
+                && Quota.epoch("2026-12-08T07:00:00.5Z") == 1_796_713_200)
         check("…and a missing, null or garbled one is no time",
               Quota.epoch(nil) == nil && Quota.epoch(NSNull()) == nil
                 && Quota.epoch("soon") == nil && Quota.epoch("2026-12-08T07:00:00.+00:00") == nil)
@@ -228,6 +262,15 @@ enum QuotaTest {
                                                     signedIn: true, now: 1000) == "38% left · resets in 4d"
                 && SettingsView.claudeAccountStatus(nil, signedIn: true, now: 1000) == "no reading"
                 && SettingsView.claudeAccountStatus(nil, signedIn: false, now: 1000) == "not signed in")
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? ""
+        let defaultRow = AppConfig.ClaudeAccountEntry(name: "", dir: "~/.claude")
+        let workRow = AppConfig.ClaudeAccountEntry(name: "", dir: work.path)
+        check("Add… with none listed and the default picked saves nothing",
+              SettingsView.addingClaudeAccounts([home + "/.claude"], to: []) == nil)
+        check("…another picked joins the default",
+              SettingsView.addingClaudeAccounts([work.path], to: []) == [defaultRow, workRow])
+        check("…and one already listed adds nothing",
+              SettingsView.addingClaudeAccounts([work.path + "/"], to: [defaultRow, workRow]) == nil)
 
         // The pick, over given readings: cost 5% a task, floor 10%.
         let now = 1_796_000_000.0
@@ -305,6 +348,16 @@ enum QuotaTest {
               ClaudeAccounts.current() == gmailAcct)
         check("the gate's verdict is the pick's, naming its account",
               AutoBudget.decide(claude: true) == live.budget && live.budget.account == "Gmail")
+        // A Settings edit moves the next pick at once, not when the cached one expires.
+        writeConfig(listed.merging([ClaudeAccounts.strategyKey: "ordered"]) { $1 })
+        check("a strategy changed in Settings takes effect at once", AutoBudget.pick().account == workAcct)
+        var reordered = listed
+        reordered[ClaudeAccounts.accountsKey] = [["name": "Gmail", "dir": gmail.path],
+                                                 ["name": "Personal", "dir": "~/.claude"],
+                                                 ["name": "Work", "dir": work.path]]
+        writeConfig(reordered.merging([ClaudeAccounts.strategyKey: "ordered"]) { $1 })
+        check("…and so does the list reordered", AutoBudget.pick().account == gmailAcct)
+        writeConfig(listed)
         // Gmail signs out with its reading still cached: Work, unread but signed in, is
         // where the next task goes.
         Quota.pinKeychain(nil, service: gmailAcct.keychainService)
@@ -369,14 +422,30 @@ enum QuotaTest {
                                    account: gmailAcct.id) == 7)
         check("…and found in any account's when its record names none",
               UsageScan.taskTokens(prompt: "price the gmail run", startedAt: t0, endedAt: t0 + 120) == 7)
+        // Gmail taken off the list, written to meanwhile, and put back.
+        var withoutGmail = listed
+        withoutGmail[ClaudeAccounts.accountsKey] = [["name": "Personal", "dir": "~/.claude"],
+                                                    ["name": "Work", "dir": work.path]]
+        writeConfig(withoutGmail)
+        _ = UsageScan.totals()
+        transcript(gmail, "c.jsonl", [#"{"type":"user","message":{"content":"price the gmail run"}}"#,
+                                      usage("m3", 7), usage("m5", 11)])
+        writeConfig(listed)
+        check("an account taken off the list and put back counts only what it wrote meanwhile",
+              UsageScan.totals().accounts[gmail.path] == 18)
+        try? fm.removeItem(at: work.appendingPathComponent("projects/q/b.jsonl"))
+        _ = UsageScan.totals()
+        let cursors = ((try? JSONSerialization.jsonObject(with: Data(contentsOf: cursor)))
+            as? [String: Any])?["files"] as? [String: Any] ?? [:]
+        check("…while a transcript gone from a scanned directory loses its cursor",
+              !cursors.keys.contains { $0.hasSuffix("/q/b.jsonl") }
+                && cursors.keys.contains { $0.hasSuffix("/q/c.jsonl") })
 
-        // The ledger. Work loses its credential, so the insisting probe has no retries
-        // to sit out.
+        // The ledger. Work's token is refused, which the insisting probe does not retry.
         func lastLine() -> [String: Any] {
             let line = TelemetryLog.readLines().last { !$0.isEmpty } ?? ""
             return (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] ?? [:]
         }
-        token(work, nil)
         TelemetryLog.takeSample()
         let sample = lastLine()
         let entries = sample["accounts"] as? [[String: Any]] ?? []
@@ -385,19 +454,19 @@ enum QuotaTest {
         check("…each with its own reading, reset and tokens",
               entries.count == 3
                 && entries[0]["weekLeft"] as? Double == 0
-                && abs((entries[0]["resetsAt"] as? Double ?? 0) - resetsAt) < 1e-5
+                && entries[0]["resetsAt"] as? Double == resetsAt
                 && entries[0]["tokens"] as? Double == 40
                 && entries[1]["weekLeft"] is NSNull && entries[1]["resetsAt"] is NSNull
                 && entries[1]["tokens"] as? Double == 300
                 && entries[2]["weekLeft"] as? Double == 0.385 && entries[2]["resetsAt"] is NSNull
-                && entries[2]["tokens"] as? Double == 7)
+                && entries[2]["tokens"] as? Double == 18)
         check("…and its top-level reading is the first account's",
               sample["weekLeft"] as? Double == 0 && sample["repoTokens"] != nil)
         TelemetryLog.started(key: "k1", attempt: 1, account: gmailAcct.id)
         check("a start records the account it went to", lastLine()["account"] as? String == gmail.path)
 
         // A spawn's pick asks the endpoint nothing. With nothing read yet every account
-        // is unread and the first signed in takes the task (Work has lost its sign-in).
+        // is unread and the first takes the task.
         Quota.resetCache()
         AutoBudget.resetCache()
         fetched = []
