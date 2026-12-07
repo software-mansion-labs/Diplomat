@@ -8,6 +8,7 @@ stub come from ``test_autofix``, the poll stubs mirror ``test_community_issues``
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -173,12 +174,19 @@ def test_a_gitlab_root_is_commanded_by_glabs_login(watched, monkeypatch):
     monkeypatch.setattr("diplomat_runtime.models.API.fetch_viewer_login",
                         lambda host=None: "carol" if host == "gitlab.com" else "alice")
     watched._autofix_poll_once()
-    watched.found[:] = [_comment(3, author="carol", root=LAB), _comment(4, "IC_2", root=LAB)]
+    issue = dataclasses.replace(
+        _comment(3, "IC_3", author="carol", on_pr=False, root=LAB),
+        item_url="https://gitlab.com/g/p/-/work_items/3")
+    watched.found[:] = [_comment(3, author="carol", root=LAB), _comment(4, "IC_2", root=LAB),
+                        issue]
     watched._autofix_poll_once()
 
     assert watched.reads[-1][:2] == ("gitlab.com/g/p", "carol")
-    assert [a.key for a in watched.requested_work] == ["command:gitlab.com/g/p#3"]
+    assert [a.key for a in watched.requested_work] == [
+        "command:gitlab.com/g/p#3", "command-issue:gitlab.com/g/p#3"]
     assert watched.prompts[-1]["home"]["host"] == "gitlab.com"
+    # The item's own link, as the forge gave it.
+    assert _row(watched, "command-issue:gitlab.com/g/p#3").job.pr_url == issue.item_url
 
 
 # ---- who commands -----------------------------------------------------------
@@ -306,6 +314,49 @@ def test_a_command_on_a_starting_ask_waits_for_the_next_poll(watched):
 
     [ask] = watched.requested_work
     assert [x["body"] for x in ask.config["comments"]] == ["!Diplomat also this"]
+
+
+def test_a_command_on_an_ask_that_started_but_is_not_yet_running_waits_too(watched):
+    """Its dispatch settles the ask before the start ends."""
+    watched._autofix_poll_once()
+    watched.found[:] = [_comment(7, "IC_1")]
+    watched._autofix_poll_once()
+    row = _row(watched, "command:o/r#7")
+    watched._begin_starting(row)
+    watched._forget_requested(row.id)
+    watched.found[:] = [_comment(7, "IC_2", minutes=1)]
+    watched._autofix_poll_once()
+
+    assert watched.requested_work == []
+    assert "IC_2" not in _marks(watched)["o/r"]["seen"]
+
+
+def test_a_comment_is_not_added_to_an_ask_that_started_or_went_meanwhile(watched,
+                                                                         monkeypatch):
+    """Both while its prompt is assembled, off the lock: an execute-now or a cancel."""
+    watched._autofix_poll_once()
+    watched.found[:] = [_comment(7, "IC_1")]
+    watched._autofix_poll_once()
+    key = "command:o/r#7"
+    row = _row(watched, key)
+    build = watched._requested_task
+
+    def starting(entry):
+        watched._begin_starting(row)
+        return build(entry)
+
+    monkeypatch.setattr(watched, "_requested_task", starting)
+    assert watched._add_to_ask(key, _comment(7, "IC_2", minutes=1)) is None
+    assert len(watched.requested_work[0].config["comments"]) == 1
+    watched._end_starting(key)
+
+    def cancelled(entry):
+        watched._forget_requested(key)
+        return build(entry)
+
+    monkeypatch.setattr(watched, "_requested_task", cancelled)
+    assert watched._add_to_ask(key, _comment(7, "IC_2", minutes=1)) is None
+    assert watched.requested_work == []
 
 
 def test_a_queued_comment_is_not_queued_again(watched):
