@@ -31,7 +31,8 @@ import DiplomatCore
 ///   file older than our first scan is seeded at EOF; only what happens from now on
 ///   counts.
 ///
-/// `DIPLOMAT_CLAUDE_DIR` moves where transcripts are read from, which is how a
+/// Every Claude Code account's transcripts are read (`ClaudeAccounts.all`), each under its
+/// own `projects/`. `DIPLOMAT_CLAUDE_DIR` moves the default account's, which is how a
 /// headless self-test points this at a fixture instead of the user's real logs.
 enum UsageScan {
 
@@ -41,14 +42,9 @@ enum UsageScan {
     private static let costFields = ["input_tokens", "output_tokens",
                                      "cache_creation_input_tokens"]
 
-    static var claudeDir: URL {
-        if let override = ProcessInfo.processInfo.environment["DIPLOMAT_CLAUDE_DIR"],
-           !override.isEmpty {
-            return URL(fileURLWithPath: override)
-        }
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
+    static func projectsDir(_ account: ClaudeAccount) -> URL {
+        account.home.appendingPathComponent("projects")
     }
-    static var projectsDir: URL { claudeDir.appendingPathComponent("projects") }
 
     private static var cursorURL: URL {
         let name = (try? CoreAssets.telemetry())?.cursorFile ?? "usage-cursor.json"
@@ -144,7 +140,9 @@ enum UsageScan {
     /// within a run of the cursor file; if that file is lost the counters restart at
     /// zero, which every consumer detects as a drop and treats as a segment
     /// boundary rather than a negative delta.
-    struct Totals { var repo: Double; var other: Double }
+    ///
+    /// `accounts` is the same total split by Claude Code account (`ClaudeAccount.id`).
+    struct Totals { var repo: Double; var other: Double; var accounts: [String: Double] = [:] }
 
     /// Advance every transcript's cursor and return the cumulative counters. Safe on
     /// a poll: it stats each transcript and reads only appended bytes.
@@ -156,6 +154,8 @@ enum UsageScan {
         let stored = state["totals"] as? [String: Any] ?? [:]
         var repo = (stored["repo"] as? NSNumber)?.doubleValue ?? 0
         var other = (stored["other"] as? NSNumber)?.doubleValue ?? 0
+        var accounts = (stored["accounts"] as? [String: Any])?
+            .compactMapValues { ($0 as? NSNumber)?.doubleValue } ?? [:]
         // A first run has no horizon to compare against, so nothing is "new" and
         // every existing transcript is seeded at EOF.
         let firstRun = state["scannedAt"] == nil
@@ -163,9 +163,20 @@ enum UsageScan {
         let roots = repoRoots()
 
         var seen = Set<String>()
-        if let walker = fm.enumerator(at: projectsDir,
-                                      includingPropertiesForKeys: [.contentModificationDateKey,
-                                                                   .fileSizeKey]) {
+        var scanned: [String] = []
+        for account in ClaudeAccounts.all() {
+            // The walk reports paths with symlinks resolved (`/var` as `/private/var`),
+            // which `resolvingSymlinksInPath` would undo again.
+            let dir = projectsDir(account).path
+            scanned.append(dir + "/")
+            if let real = realpath(dir, nil) {
+                scanned.append(String(cString: real) + "/")
+                free(real)
+            }
+            guard let walker = fm.enumerator(at: projectsDir(account),
+                                             includingPropertiesForKeys: [.contentModificationDateKey,
+                                                                          .fileSizeKey])
+            else { continue }
             for case let url as URL in walker where url.pathExtension == "jsonl" {
                 let path = url.path
                 seen.insert(path)
@@ -199,6 +210,7 @@ enum UsageScan {
                 let chunk = scanChunk(data, roots: roots, last: last)
                 repo += chunk.repo
                 other += chunk.other
+                accounts[account.id, default: 0] += chunk.repo + chunk.other
                 files[path] = cursor(offset + chunk.consumed, mtime, chunk.last)
             }
         }
@@ -207,17 +219,21 @@ enum UsageScan {
         // disk rather than growing forever. Deliberately NOT pruned by age: Claude
         // Code appends to an old transcript when a session is resumed, and a
         // forgotten cursor would re-read that file from byte zero and double-count.
-        files = files.filter { seen.contains($0.key) }
+        // Nor outside the directories scanned: an account taken off the list and put
+        // back would have its transcripts read whole again.
+        files = files.filter { path, _ in
+            seen.contains(path) || !scanned.contains { path.hasPrefix($0) }
+        }
 
         state = ["startedAt": state["startedAt"] ?? Date().timeIntervalSince1970,
                  "scannedAt": Date().timeIntervalSince1970,
-                 "totals": ["repo": repo, "other": other],
+                 "totals": ["repo": repo, "other": other, "accounts": accounts],
                  "files": files]
         if let data = try? JSONSerialization.data(withJSONObject: state) {
             try? fm.createDirectory(at: AuditLog.dir, withIntermediateDirectories: true)
             try? data.write(to: cursorURL, options: .atomic)
         }
-        return Totals(repo: repo, other: other)
+        return Totals(repo: repo, other: other, accounts: accounts)
     }
 
     private static func cursor(_ offset: Int, _ mtime: TimeInterval, _ last: Last?) -> [String: Any] {
@@ -248,13 +264,15 @@ enum UsageScan {
     /// bookkeeping) and no guessing at how Claude Code mangles a cwd into a directory
     /// name.
     ///
+    /// Every account's transcripts are searched, `account`'s (the run's own) first.
+    ///
     /// Returning nil is normal and expected — the applet restarting mid-agent loses
     /// the prompt the match needs. An OpenCode run writes no such transcript at all,
     /// keeping its sessions in a store of its own, and is priced by
     /// `opencodeTaskTokens`; the screen reports whatever neither can attribute as
     /// unattributed rather than pretending it was free.
     static func taskTokens(prompt: String, startedAt: TimeInterval,
-                           endedAt: TimeInterval) -> Double? {
+                           endedAt: TimeInterval, account: String? = nil) -> Double? {
         let wanted = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !wanted.isEmpty else { return nil }
         let roots = repoRoots()
@@ -262,7 +280,13 @@ enum UsageScan {
             let chunk = scanChunk(data, roots: roots)
             return chunk.repo + chunk.other
         }
-        for url in candidates(startedAt: startedAt, endedAt: endedAt) {
+        var dirs = ClaudeAccounts.all().map(projectsDir)
+        if let account {
+            let own = projectsDir(ClaudeAccounts.all().first { $0.id == account }
+                ?? ClaudeAccount(id: account, name: account, dir: account))
+            dirs = [own] + dirs.filter { $0 != own }
+        }
+        for url in dirs.flatMap({ candidates(in: $0, startedAt: startedAt, endedAt: endedAt) }) {
             guard openingPrompt(url) == wanted else { continue }
             guard let data = try? Data(contentsOf: url) else { return 0 }
             var tokens = fileTokens(data)
@@ -313,7 +337,7 @@ enum UsageScan {
     /// Transcripts that could belong to a run spanning `[startedAt, endedAt]`, newest
     /// first. A transcript is appended to while its agent works, so its mtime lands
     /// at or after the agent's last turn — never before it started.
-    private static func candidates(startedAt: TimeInterval,
+    private static func candidates(in projectsDir: URL, startedAt: TimeInterval,
                                    endedAt: TimeInterval) -> [URL] {
         let fm = FileManager.default
         guard let walker = fm.enumerator(at: projectsDir,

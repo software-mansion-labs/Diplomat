@@ -218,12 +218,12 @@ public enum CommsClassifier {
     }
 
     /// Every child Comms and the pipeline start gets this; curl is handed a token on stdin
-    /// instead.
+    /// instead. Its `claude -p` signs in as the Claude Code account in use.
     static var childEnvironment: [String: String] {
         var env = ProcessInfo.processInfo.environment
         env[SlackToken.envVar] = nil
         env[LinearAPI.envVar] = nil
-        return env
+        return ClaudeAccounts.apply(ClaudeAccounts.current(), to: env)
     }
 
     /// Run `exe` for at most `timeout`, then stop it as `GH.run` does. All three streams

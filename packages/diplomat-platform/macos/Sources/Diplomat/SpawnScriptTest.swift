@@ -442,6 +442,61 @@ enum SpawnScriptTest {
         check("a run given a checkout starts in it",
               cwd.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
                 == elsewhere.resolvingSymlinksInPath(), "cwd \(cwd ?? "nil")")
+        // The account a Claude Code run signs in as: set in the inner shell, after the rc
+        // that may set it too, as the command just before the agent's.
+        print("\nclaude code accounts: what the spawn signs in as")
+        let gmail = ClaudeAccount(id: "/x/.claude-gmail", name: "Gmail", dir: "/x/.claude-gmail")
+        let personal = ClaudeAccount(id: "", name: "Personal", dir: "/x/.claude")
+        func accountLine(_ runner: AgentRunner, _ account: ClaudeAccount?) -> String {
+            AgentSpawner.shellCommand(AgentSpawner.SpawnPlan(
+                promptFile: URL(fileURLWithPath: "/tmp/p.txt"), donePath: "/tmp/d",
+                pidPath: "/tmp/pid", runner: runner, port: 0, account: account))
+        }
+        let onGmail = accountLine(.claude, gmail)
+        let inner = onGmail.range(of: "\"$SHELL\" -i -c '")?.upperBound
+        let export = onGmail.range(of: "export CLAUDE_CONFIG_DIR=")
+        let claudeAt = onGmail.range(of: "claude \"$(cat ")?.lowerBound
+        check("a run on an account exports its directory inside the inner shell, just before the agent",
+              inner != nil && export != nil && claudeAt != nil
+                && inner! < export!.lowerBound && export!.upperBound < claudeAt!
+                && onGmail.contains("LINEAR_TOKEN; export CLAUDE_CONFIG_DIR='\\''/x/.claude-gmail'\\''; claude "),
+              onGmail)
+        check("…the default account's unsets it",
+              accountLine(.claude, personal).contains("LINEAR_TOKEN; unset CLAUDE_CONFIG_DIR; claude "))
+        check("…no account configured leaves the line as it was",
+              !accountLine(.claude, nil).contains("CLAUDE_CONFIG_DIR"))
+        check("…and another runner is not signed in as one",
+              !accountLine(.opencode, gmail).contains("CLAUDE_CONFIG_DIR"))
+        let configSeen = tokenDir.appendingPathComponent("config-dir")
+        stub("claude", "printf %s \"${CLAUDE_CONFIG_DIR-unset}\" > '\(configSeen.path)'")
+        // An rc exporting one of its own, which the account has to win over.
+        let rc = tokenDir.appendingPathComponent("rc.sh")
+        try? "export CLAUDE_CONFIG_DIR=/from-rc\n".write(to: rc, atomically: true, encoding: .utf8)
+        func signedInAs(_ account: ClaudeAccount?) -> String? {
+            try? FileManager.default.removeItem(at: configSeen)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            p.arguments = ["-c", AgentSpawner.shellCommand(AgentSpawner.SpawnPlan(
+                promptFile: tokenDir.appendingPathComponent("prompt.txt"),
+                donePath: tokenDir.appendingPathComponent("done").path,
+                pidPath: tokenDir.appendingPathComponent("pid").path,
+                runner: .claude, port: 0, account: account))]
+            p.environment = ["PATH": "\(stubs.path):/usr/bin:/bin", "SHELL": "/bin/sh",
+                             "HOME": tokenDir.path, "ENV": rc.path,
+                             "CLAUDE_CONFIG_DIR": "/inherited"]
+            p.standardOutput = Pipe()
+            p.standardError = Pipe()
+            try? p.run()
+            p.waitUntilExit()
+            return try? String(contentsOf: configSeen, encoding: .utf8)
+        }
+        check("the agent runs on the account, over the rc's", signedInAs(gmail) == "/x/.claude-gmail",
+              "saw \(signedInAs(gmail) ?? "nil")")
+        let pid = (try? String(contentsOf: tokenDir.appendingPathComponent("pid"), encoding: .utf8)) ?? ""
+        check("…and the run's pid file holds the inner shell's pid", Int(pid).map { $0 > 1 } == true,
+              "pid file \(pid)")
+        check("…on the default directory for the default account", signedInAs(personal) == "unset")
+        check("…and on whatever the rc set with none configured", signedInAs(nil) == "/from-rc")
         let plain = AgentSpawner.shellCommand(AgentSpawner.SpawnPlan(
             promptFile: URL(fileURLWithPath: "/tmp/p.txt"), donePath: "/tmp/d",
             pidPath: "/tmp/pid", runner: .claude, port: 0))
