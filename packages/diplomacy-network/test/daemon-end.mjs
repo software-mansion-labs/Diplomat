@@ -261,13 +261,17 @@ try {
     await m.linked();
     const run = await waiting(m, await own(m, 'pr-1', 'wait never\nsay never'), 'never');
     const agentPid = m.agent(run.runId).pid;
-    // The engine takes every listing and every removal of a container and answers none.
+    // The engine takes every listing and every removal of a container and answers none,
+    // and runs the job's stop only once the daemon is gone.
     const holds = ['hold-ps', 'hold-rm'].map((name) => path.join(m.dockerDir, name));
-    for (const hold of holds) fs.writeFileSync(hold, '');
+    const stopping = path.join(m.dockerDir, 'hold-exec-stop');
+    for (const hold of [...holds, stopping]) fs.writeFileSync(hold, '');
     m.setConfig({ networkEnabled: false });
     assert.deepEqual(await m.exit, { code: 1, signal: null });
     assert.match(m.log(), /\] switched off with what this daemon made in docker still there: the docker engine did not answer within 1\.5 s\n[^\n]*\] ended\n$/);
-    assert.deepEqual([world(m), alive(agentPid), kept(m).slice(0, 3)], [[2, 1, 1], false, ['runs', 'mirrors', 'ca']], 'its job is stopped; what a container left behind may hold stays');
+    assert.deepEqual([world(m), alive(agentPid), kept(m).slice(0, 3)], [[2, 1, 1], true, ['runs', 'mirrors', 'ca']], 'it does not wait out its job\'s stop; what a container left behind may hold stays');
+    fs.rmSync(stopping);
+    await until('the job stopped by the stop the daemon asked for', () => !alive(agentPid));
 
     const from = Date.now();
     assert.deepEqual(await m.install('--stop-daemon'), {
