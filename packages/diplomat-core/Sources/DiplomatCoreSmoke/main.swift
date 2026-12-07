@@ -4077,6 +4077,10 @@ let goldenModes: [(String, String)] = [
                                      me: goldenMe).buildPrompt()),
     ("review-single-unknown", ReviewConfig(depth: "max", target: .specific, me: goldenMe,
                                            specificPR: "337").buildPrompt()),
+    // Soft approval off, so it closes on `blocks.noVerdict`, which only this root emits.
+    ("review-single-theirs", ReviewConfig(depth: "max", target: .specific, me: goldenMe,
+                                          specificPR: "337", softApprove: false,
+                                          specificAuthor: .theirs).buildPrompt()),
     ("conflicts-mine", ConflictConfig(me: goldenMe).buildPrompt()),
     ("conflicts-user", ConflictConfig(target: .someone, username: "someuser",
                                       me: goldenMe).buildPrompt()),
@@ -4112,6 +4116,12 @@ let goldenModes: [(String, String)] = [
     ("issues-single-gitlab", { var c = IssueConfig(target: .specific, me: goldenMe, specificIssue: "421")
                                c.home = goldenGitLab
                                return c.buildPrompt() }()),
+    ("conflicts-single-gitlab", { var c = ConflictConfig(target: .specific, me: goldenMe, specificPR: "337")
+                                  c.home = goldenGitLab
+                                  return c.buildPrompt() }()),
+    ("audit-gitlab", { var c = AuditConfig()
+                       c.home = goldenGitLab
+                       return c.buildPrompt() }()),
     // goldenLinear's text carries a fence line, which its golden pins defanged.
     ("issues-linear", IssueConfig(me: goldenMe, linear: goldenLinear, pipeline: true).buildPrompt()),
     ("issues-pipeline", IssueConfig(target: .specific, me: goldenMe, specificIssue: "421",
