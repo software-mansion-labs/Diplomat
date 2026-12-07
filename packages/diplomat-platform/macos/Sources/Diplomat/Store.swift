@@ -2369,6 +2369,9 @@ final class Store: ObservableObject {
                 // wedged.
                 merged.quietDigest = f.quietDigest
                 merged.quietSince = f.quietSince
+                // What keeps the stillness exemption through a tick that cannot read
+                // the screen, so it is only worth anything written down too.
+                merged.atFirstRun = f.atFirstRun
                 return merged
             }
             // The rows with no line on disk to merge into, in `learned`'s order.

@@ -210,11 +210,15 @@ def looks_busy(visible: str) -> bool:
 
 # The Claude Code screens that wait for a human before an agent's first turn can start
 # (mirrors AgentActivity.FirstRunScreen). The trust prompt's cursor starts on "No,
-# exit", and Down then Enter answers yes; a typed "2" does nothing.
+# exit", and Down then Enter answers yes; a typed "2" does nothing. The bypass warning
+# is what an account that never accepted Bypass Permissions mode shows an agent spawned
+# in it, and is never answered for the operator.
 FIRST_RUN_TRUST = "trust"
 FIRST_RUN_SETUP = "setup"
+FIRST_RUN_BYPASS = "bypass"
 #: How the operator is told which screen it is: "at Claude Code's <phrase>".
-FIRST_RUN_PHRASES = {FIRST_RUN_TRUST: "trust prompt", FIRST_RUN_SETUP: "first-run setup"}
+FIRST_RUN_PHRASES = {FIRST_RUN_TRUST: "trust prompt", FIRST_RUN_SETUP: "first-run setup",
+                     FIRST_RUN_BYPASS: "bypass-permissions warning"}
 
 # How many non-empty lines up from the bottom a first-run marker may sit: the setup
 # heading is sixteen above the picker's last line.
@@ -230,17 +234,33 @@ def _squeezed(text: str) -> str:
 _FIRST_RUN_MARKERS = (
     (FIRST_RUN_TRUST, _squeezed("Yes, I trust this folder")),
     (FIRST_RUN_SETUP, _squeezed("Choose the text style that looks best with your terminal")),
+    (FIRST_RUN_BYPASS, _squeezed("Claude Code running in Bypass Permissions mode")),
 )
+
+# What the footer of Claude Code's REPL shows in each permission mode, and no first-run
+# screen does. A REPL whose transcript quotes a marker is no first-run screen, and keys
+# sent to it would land at the agent's prompt (mirrors AgentActivity.replMarkers).
+REPL_MARKERS = tuple(_squeezed(m) for m in (
+    "? for shortcuts", "shift+tab to cycle", "bypass permissions on", "accept edits on",
+    "plan mode on", "auto mode on", "manual mode on"))
+
+# How many non-empty lines up from the bottom the REPL footer may sit: notices under
+# it, and tmux's status line, put it fifth.
+REPL_FOOTER_LINES = 10
 
 
 def first_run_screen(visible: str) -> str | None:
     """The first-run screen ``visible`` shows, if any (mirrors
     AgentActivity.firstRunScreen). Whitespace is dropped before matching, so a marker a
-    narrow pane wrapped still matches. A screen showing the interrupt hint is a working
-    agent, and a marker on it is scrollback."""
+    narrow pane wrapped still matches. A screen showing the interrupt hint or the REPL's
+    footer is the agent's own, and a marker on it is something it printed."""
     if looks_busy(visible):
         return None
-    text = _squeezed(last_lines(_ANSI_CSI.sub("", visible), FIRST_RUN_TAIL_LINES))
+    plain = _ANSI_CSI.sub("", visible)
+    footer = [_squeezed(line) for line in last_lines(plain, REPL_FOOTER_LINES).splitlines()]
+    if any(marker in line for line in footer for marker in REPL_MARKERS):
+        return None
+    text = _squeezed(last_lines(plain, FIRST_RUN_TAIL_LINES))
     return next((screen for screen, marker in _FIRST_RUN_MARKERS if marker in text), None)
 
 

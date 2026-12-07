@@ -67,6 +67,23 @@ from . import (
     remotemachines,
 )
 
+def _trust_prompt_folder(screen: str) -> str | None:
+    """The folder Claude Code's trust prompt on ``screen`` names, while its cursor is on
+    "No, exit"; None otherwise. The menu wraps, so Down then Enter answers yes from there
+    alone. The path is the rows after "Accessing workspace:" up to a blank one, as the
+    prompt wraps it at the pane's width."""
+    rows = [" ".join(row.split()) for row in screen.splitlines()]
+    if "❯ No, exit" not in rows or "Accessing workspace:" not in rows:
+        return None
+    path: list[str] = []
+    for row in rows[rows.index("Accessing workspace:") + 1:]:
+        if row:
+            path.append(row)
+        elif path:
+            break
+    return "".join(path) or None
+
+
 #: The review-request monitor's verb.
 REVIEW_REQ_ACTION = "review-req"
 #: The ``AgentJob.counter`` of the Pipeline's asks, which its master switch pauses.
@@ -4007,8 +4024,8 @@ class Store(QObject):
                 run = ("run claude there once" if account.is_default
                        else f"run {claudeaccounts.CONFIG_DIR_ENV}={account.dir} claude "
                             "there once")
-                line = (f"{record.label} waits at Claude Code's {where} on account "
-                        f"{account.name}: {run}")
+                line = (f"{record.label or record.run_id} waits at Claude Code's {where} "
+                        f"on account {account.name}: {run}")
             activity.log("auto", "first-run", line)
             self.refresh_activity()
 
@@ -4033,9 +4050,11 @@ class Store(QObject):
             return False
         pane = tmuxwatch.pane_on_tty(record.tty)
         # Looked at again: the tick's screen may be seconds old, and an Enter at the
-        # agent's own prompt would send whatever the operator has typed there.
-        return (pane is not None
-                and apiwatch.first_run_screen(pane.tail) == apiwatch.FIRST_RUN_TRUST
+        # agent's own prompt would send whatever the operator has typed there. The folder
+        # is the prompt's own: a spawn whose `cd` failed asks about wherever it stayed.
+        named = _trust_prompt_folder(pane.screen) if pane is not None else None
+        return (named is not None and os.path.realpath(named) == os.path.realpath(folder)
+                and apiwatch.first_run_screen(pane.screen) == apiwatch.FIRST_RUN_TRUST
                 and tmuxwatch.send_keys(pane, "Down", "Enter"))
 
     def _note_unreadable_config(self) -> None:
@@ -4176,6 +4195,9 @@ class Store(QObject):
                     tty=fresh.tty or r.tty,
                     quiet_digest=fresh.quiet_digest,
                     quiet_since=fresh.quiet_since,
+                    # What keeps the stillness exemption through a tick that cannot
+                    # read the screen, so it is only worth anything written down too.
+                    at_first_run=fresh.at_first_run,
                 ))
             booked = {r.run_id for r in book}
             out.extend(r for r in t.records if r.untracked and r.run_id not in booked)

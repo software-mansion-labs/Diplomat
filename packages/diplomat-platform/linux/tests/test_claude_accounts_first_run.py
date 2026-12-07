@@ -21,24 +21,46 @@ from test_autofix import (ROOT, _fixture_root, agent_alive, fake_probes,  # noqa
 from test_claude_accounts_budget import _probe
 from test_claude_accounts_views import _statuses, app, make_view  # noqa: F401
 
+
+
+def _trust(folder: str, cursor_on_yes: bool = False) -> str:
+    """The trust prompt for ``folder`` as an 80-column pane shows it."""
+    rows = [folder[i:i + 79] for i in range(0, len(folder), 79)]
+    no, yes = ("  ", "❯ ") if cursor_on_yes else ("❯ ", "  ")
+    return "\n".join([" Accessing workspace:", "", *(" " + r for r in rows), "",
+                      " Quick safety check: Is this a project you created or one you trust?",
+                      "", " Security guide", "", f" {no}No, exit",
+                      f" {yes}Yes, I trust this folder", "",
+                      " Enter to confirm · Esc to cancel", ""])
+
+
 #: The screens as a tmux capture shows them.
-TRUST = f"""\
- Accessing workspace:
- {ROOT.path}
- Quick safety check: Is this a project you created or one you trust? (Like your
- own code, a well-known open source project, or work from your team). If not,
- take a moment to review what's in this folder first.
- Claude Code'll be able to read, edit, and execute files here.
- Security guide
- ❯ No, exit
-   Yes, I trust this folder
- Enter to confirm · Esc to cancel"""
+TRUST = _trust(ROOT.path)
 SETUP = """\
  Let's get started.
  Choose the text style that looks best with your terminal
  To change this later, run /theme
  ❯ ✔ Auto (match terminal)
      Dark mode"""
+
+BYPASS = """\
+  WARNING: Claude Code running in Bypass Permissions mode
+
+  In Bypass Permissions mode, Claude Code will not ask for your approval
+  before running potentially dangerous commands.
+  This mode should only be used in a sandboxed container/VM that has
+  restricted internet access and can easily be restored if damaged.
+
+  By proceeding, you accept all responsibility for actions taken while running
+  in Bypass Permissions mode.
+
+  https://code.claude.com/docs/en/security
+
+  ❯ No, exit
+    Yes, I accept
+
+  Enter to confirm · Esc to cancel
+"""
 
 LABEL = "Auto · Review · #7"
 PR_URL = "https://github.com/o/r/pull/7"
@@ -165,7 +187,8 @@ def first_run(store, home, monkeypatch):
     monkeypatch.setattr(store_module.activity, "log", log)
     sent: list[tuple[str, tuple[str, ...]]] = []
     monkeypatch.setattr(tmuxwatch, "pane_on_tty", lambda tty: tmuxwatch.Pane(
-        pane_id="%0", tty=f"/dev/{tty}", tail=_screens.get(tty, ""), server="diplomat-x"))
+        pane_id="%0", tty=f"/dev/{tty}", tail="", server="diplomat-x",
+        screen=_screens.get(tty, "")))
     monkeypatch.setattr(tmuxwatch, "send_keys",
                         lambda p, *keys: sent.append((p.pane_id, keys)) or True)
     return run, lines, sent
@@ -264,6 +287,19 @@ def test_the_setup_screen_is_never_answered(store, home, first_run, monkeypatch)
                      f"run CLAUDE_CONFIG_DIR={work.dir} claude there once"]
 
 
+def test_the_bypass_warning_is_never_answered(store, home, first_run, monkeypatch):
+    run, lines, sent = first_run
+    work = _on(home, run, "work", ROOT.path)
+    _screen(monkeypatch, BYPASS)
+
+    store._settle_agents()
+    store._settle_agents()
+
+    assert sent == []
+    assert lines == [f"{LABEL} waits at Claude Code's bypass-permissions warning on "
+                     f"account work: run CLAUDE_CONFIG_DIR={work.dir} claude there once"]
+
+
 def test_a_run_in_no_tmux_pane_is_left_to_the_operator(store, home, first_run, monkeypatch):
     run, lines, sent = first_run
     _on(home, run, "work", ROOT.path)
@@ -288,6 +324,80 @@ def test_a_pane_that_moved_on_is_not_typed_into(store, home, first_run, monkeypa
 
     assert sent == []
     assert lines[0].startswith(f"{LABEL} waits at Claude Code's trust prompt")
+
+
+def test_a_menu_whose_cursor_left_no_exit_is_not_answered(store, home, first_run,
+                                                          monkeypatch):
+    """The menu wraps: Down from "Yes, I trust this folder" lands on "No, exit", and
+    Enter there makes Claude Code exit."""
+    run, lines, sent = first_run
+    work = _on(home, run, "work", ROOT.path)
+    _screen(monkeypatch, _trust(ROOT.path, cursor_on_yes=True))
+
+    store._settle_agents()
+    store._settle_agents()
+
+    assert sent == []
+    assert lines == [f"{LABEL} waits at Claude Code's trust prompt for {ROOT.path} on "
+                     f"account work: run CLAUDE_CONFIG_DIR={work.dir} claude there once"]
+
+
+def test_a_prompt_for_another_folder_is_not_answered(store, home, first_run, monkeypatch):
+    """A spawn whose `cd` into a missing checkout failed asks about wherever it stayed."""
+    run, lines, sent = first_run
+    _on(home, run, "work", "/")
+    _screen(monkeypatch, _trust("/"))
+
+    store._settle_agents()
+
+    assert sent == []
+    assert lines[0].startswith(f"{LABEL} waits at Claude Code's trust prompt for "
+                               f"{ROOT.path} on account work")
+
+
+def test_a_folder_the_prompt_wraps_is_read_whole(store, home, first_run, monkeypatch,
+                                                 tmp_path):
+    run, _lines, sent = first_run
+    checkout = tmp_path / "a-checkout-whose-path-takes-more-than-one-row-of-an-80-column-pane"
+    checkout.mkdir()
+    assert len(str(checkout)) > 79
+    agentregistry.stage_directory(run.run_id, str(checkout))
+    _on(home, run, "work", str(tmp_path))
+    _screen(monkeypatch, _trust(str(checkout)))
+
+    store._settle_agents()
+
+    assert sent == [("%0", ("Down", "Enter"))]
+
+
+def test_the_prompts_folder_is_compared_through_symlinks(store, home, first_run,
+                                                         monkeypatch, tmp_path):
+    """Claude Code names the folder by its physical path."""
+    run, lines, sent = first_run
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    agentregistry.stage_directory(run.run_id, str(tmp_path / "link"))
+    _on(home, run, "work", str(tmp_path / "real"))
+    _screen(monkeypatch, _trust(str(tmp_path / "real")))
+
+    store._settle_agents()
+
+    assert sent == [("%0", ("Down", "Enter"))]
+    assert lines == [f"Trusted {tmp_path / 'link'} for account work, as ~/.claude does"]
+
+
+def test_a_run_with_no_label_is_named_by_its_id(store, home, first_run, monkeypatch):
+    _run, lines, _sent = first_run
+    unlabelled = register_run(8, pid=4343, tty="pts/4", dispatched_at=time.time() - 3600)
+    fake_probes(monkeypatch,
+                processes={**agent_alive(4242, tty="pts/3", elapsed=3600),
+                           **agent_alive(4343, tty="pts/4", elapsed=3600)},
+                tails={"pts/3": "❯", "pts/4": SETUP})
+
+    store._settle_agents()
+
+    assert lines == [f"{unlabelled.run_id} waits at Claude Code's first-run setup on "
+                     "account Claude Code: run claude there once"]
 
 
 def test_a_run_in_its_own_checkout_asks_about_that_folder(store, home, first_run,
@@ -364,6 +474,7 @@ def test_down_then_enter_reach_the_runs_own_pane(tmp_path):
 
     pane = tmuxwatch.pane_on_tty(tty)
     assert (pane.server, pane.pane_id, pane.tty.removeprefix("/dev/")) == (name, pane_id, tty)
+    assert pane.screen.startswith("Yes, I trust this folder\n\n")
     assert tmuxwatch.send_keys(pane, "Down", "Enter") is True
     _until(typed.exists, "read the keys")
     assert typed.read_bytes() == b"\x1b[B\r"
