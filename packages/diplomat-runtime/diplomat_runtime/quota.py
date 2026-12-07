@@ -5,7 +5,7 @@ A GET against the OAuth usage endpoint (the same data Claude Code's ``/usage``
 screen shows) using the OAuth access token Claude Code already holds, converted
 to the fraction of the window still unspent. The endpoint's budget is per account
 and every Claude Code session on the machine spends it, so a caller that can
-afford to wait retries the refusals (``insist``). That, paired with the token
+afford to wait retries the throttled attempts (``insist``). That, paired with the token
 counters from :mod:`usagescan`, is what lets the Telemetry screen say a task cost
 a *share of the limit* rather than an unanchored token count: Anthropic publishes
 a utilization percentage and never a token budget, and the budget is dynamic, so
@@ -47,7 +47,7 @@ _TTL_SECS = 55.0
 #: Faster retry while there is no good reading yet, so a transient failure at
 #: startup doesn't leave the gate blind for a full TTL.
 _RETRY_SECS = 10.0
-#: The extra attempts an *insisting* caller makes once the first is refused, and the
+#: The extra attempts an *insisting* caller makes once the first fails, and the
 #: wait between them: six attempts over two and a half minutes.
 #:
 #: On a machine running several Claude Code sessions a single attempt is refused
@@ -252,18 +252,19 @@ def _attempt(now: float, account: Account | None = None) -> bool:
         return False   # nothing to ask with: not a round, and not a refusal
     with _probes_lock:
         _probes["rounds"] += 1
-    refused = 0
+    # A refused token or an answer without the window will not change on a retry.
+    settled = 0
     for token in tokens:
         payload = _fetch(token)
         week = _week_fraction(payload)
         if week is None:
-            refused += payload == REFUSED
+            settled += payload == REFUSED or isinstance(payload, dict)
             continue
         cache.update(good=now, week=week, resets=_resets_at(payload), final=False)
         with _probes_lock:
             _probes["readings"] += 1
         return True
-    cache["final"] = refused == len(tokens)
+    cache["final"] = settled == len(tokens)
     return False
 
 
@@ -297,8 +298,9 @@ def reading(account: Account, *, insist: bool = False,
     when unavailable (probe disabled, no credentials, or offline past the keep window,
     or past the TTL for a caller that insists). Never raises.
 
-    ``insist`` keeps trying (:data:`_INSIST_ATTEMPTS`) rather than settling for one
-    refused attempt, so the call blocks for up to two and a half minutes. It is for a
+    ``insist`` keeps trying (:data:`_INSIST_ATTEMPTS`) after a throttled or failed
+    attempt, so the call blocks for up to two and a half minutes; a refused token or
+    an answer without the window ends it at once. It is for a
     caller with its own long cadence and nobody waiting on it — the telemetry sample,
     which gets one turn every 15 minutes and leaves a hole in the ledger if it comes
     back empty. A caller gating a dispatch takes the single attempt: a stale reading
@@ -316,7 +318,7 @@ def reading(account: Account, *, insist: bool = False,
     interval = _TTL_SECS if cache["week"] is not None else _RETRY_SECS
     if probe and ((insist and not _fresh(cache, now)) or cache["attempt"] == 0.0
                   or now - cache["attempt"] >= interval):
-        # No token, and every token refused, are failures retrying cannot fix.
+        # No token, and every token refused or answered, are what retrying cannot fix.
         if not _attempt(now, account) and insist and not cache["final"]:
             for _ in range(_INSIST_ATTEMPTS):
                 time.sleep(_INSIST_WAIT_SECS)

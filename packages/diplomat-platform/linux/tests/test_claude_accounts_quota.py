@@ -240,6 +240,17 @@ def test_an_insisting_probe_does_not_wait_out_a_refused_token(home, monkeypatch)
     assert (asked, slept) == (["oat-old"], [])
 
 
+def test_an_insisting_probe_does_not_wait_out_an_answer_without_the_window(home, monkeypatch):
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [_account(home, ".claude", "oat-x")])
+    asked: list[str] = []
+    slept: list[float] = []
+    monkeypatch.setattr(quota, "_fetch", lambda token: asked.append(token) or {"seven_day": None})
+    monkeypatch.setattr(quota.time, "sleep", slept.append)
+
+    assert quota.week_left(insist=True) is None
+    assert (asked, slept) == (["oat-x"], [])
+
+
 def test_one_token_that_may_clear_keeps_the_insisting_probe_trying(home, monkeypatch):
     appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [_account(home, ".claude", "oat-file")])
     monkeypatch.setattr(quota, "_account_tokens", lambda _a: ["oat-stale", "oat-live"])
