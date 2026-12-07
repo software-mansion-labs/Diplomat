@@ -485,6 +485,24 @@ final class Store: ObservableObject {
         return stored as? [String: Date] ?? [:]
     }
 
+    /// Whether the operator's `!Diplomat` comments queue agents (`pollDiplomatComments`).
+    /// Persisted; kicks a poll on enable. Off, nothing is read and every mark is dropped, so
+    /// switching it back on never runs the comments left meanwhile.
+    @Published var diplomatCommentsEnabled: Bool {
+        didSet {
+            persist(diplomatCommentsEnabled, forKey: Keys.diplomatCommentsEnabled)
+            if !diplomatCommentsEnabled { diplomatCommentMarks = [:] }
+            if diplomatCommentsEnabled && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
+        }
+    }
+
+    /// How far each root's `!Diplomat` comments have been read, by root key. A root with no
+    /// mark is baselined by its first read, so adding a root never runs its backlog; dropped
+    /// as `communityIssuesSince`'s are.
+    private(set) var diplomatCommentMarks: [String: CommandMark] {
+        didSet { persistJSON(diplomatCommentMarks, forKey: Keys.diplomatCommentMarks) }
+    }
+
     /// The logins the auto-review monitor is limited to, as the operator typed them.
     /// Blank ⇒ every author, which is what an applet that was never told otherwise
     /// does. Stored raw because this is a text field: parsing on the way in would
@@ -1283,6 +1301,8 @@ final class Store: ObservableObject {
         static let reviewAllowlistRaw = "reviewAllowlistRaw"
         static let communityIssuesEnabled = "communityIssuesEnabled"
         static let communityIssuesSince = "communityIssuesSince"
+        static let diplomatCommentsEnabled = "diplomatCommentsEnabled"
+        static let diplomatCommentMarks = "diplomatCommentMarks"
         static let reviewReqAttempts = "reviewReqAttempts"
         static let myReviewAttempts = "myReviewAttempts"
         static let reviewRequestsHandled = "reviewRequestsHandled"
@@ -1519,6 +1539,9 @@ final class Store: ObservableObject {
         communityIssuesEnabled = defaults.object(forKey: Keys.communityIssuesEnabled) as? Bool ?? true
         communityIssuesSince = Store.communityMarks(defaults.object(forKey: Keys.communityIssuesSince),
                                                     primary: primary)
+        diplomatCommentsEnabled = defaults.object(forKey: Keys.diplomatCommentsEnabled) as? Bool ?? true
+        diplomatCommentMarks = defaults.data(forKey: Keys.diplomatCommentMarks)
+            .flatMap { try? JSONDecoder().decode([String: CommandMark].self, from: $0) } ?? [:]
         queueAutoRun = defaults.object(forKey: Keys.queueAutoRun) as? Bool ?? true
         // Auto-approvals OFF by default — an auto-review never submits a verdict on my
         // behalf until I explicitly opt in.
@@ -3147,6 +3170,7 @@ final class Store: ObservableObject {
             if let snaps { await pollMyPRs(snaps: snaps) }
             await pollReviewRequests(read, complete: complete)
             await pollCommunityIssues(read)
+            await pollDiplomatComments(read)
             // Last, so the monitors' finds keep the places they were found in: the
             // operator's own sweep bands behind them anyway, and a fifty-item ask
             // offered first would otherwise decide the arrangement of a queue it is
@@ -3498,6 +3522,97 @@ final class Store: ObservableObject {
         }
         marks[key] = scan.since
         if !scan.fresh.isEmpty { refreshAudit() }
+    }
+
+    /// The `what` the `!Diplomat` comment reads are logged under (`noteRootsRead`).
+    private static let diplomatCommentsRead = "!Diplomat comments"
+
+    /// Each root on its own `CommandMark`, read as the community issues are: a root whose
+    /// read fails keeps its mark and is logged, never failed as a poll. A root with no mark
+    /// only takes one (`Commands.baseline`).
+    ///
+    /// Not private: the queue self-test drives it with a stubbed gh.
+    func pollDiplomatComments(_ polled: [PRRef.LocalRepo]) async {
+        guard diplomatCommentsEnabled else { return }
+        if rootsResolved {
+            let current: Set<String> = Set(roots.map(\.key))
+            let kept: [String: CommandMark] = diplomatCommentMarks.filter { current.contains($0.key) }
+            if kept.count != diplomatCommentMarks.count { diplomatCommentMarks = kept }
+        }
+        var read: [PRRef.LocalRepo] = []
+        var failed: [(root: PRRef.LocalRepo, error: Error)] = []
+        for root in polled {
+            let now = Date()
+            let held: CommandMark? = diplomatCommentMarks[root.key]
+            let me: String
+            var answer: CommandRead.Page?
+            do {
+                me = try await signedInLogin(root)
+                if let mark = held {
+                    answer = try await AutofixMonitor.fetchDiplomatComments(
+                        root: root, me: me, since: Commands.windowStart(mark, now: now))
+                }
+            } catch {
+                failed.append((root, error))
+                continue
+            }
+            // Switched off while that ran: a mark written now would run, once it is back on,
+            // what was left meanwhile.
+            guard diplomatCommentsEnabled else { return }
+            read.append(root)
+            guard let mark = held, let page = answer else {
+                diplomatCommentMarks[root.key] = Commands.baseline(now: now)
+                continue
+            }
+            let found: [ForgeComment] = Commands.scan(page.comments, me: me, mark: mark, now: now)
+            let taken: [ForgeComment] = queueDiplomatComments(found, root: root)
+            diplomatCommentMarks[root.key] = Commands.advance(mark, taken: taken, now: now,
+                                                              heldAt: page.heldAt)
+        }
+        noteRootsRead(Store.diplomatCommentsRead, read: read, failed: failed)
+    }
+
+    /// Who may command the agents in `root`: the forge's signed-in account, never
+    /// `usernameOverride`, which can name anyone. Throws while unknown.
+    private func signedInLogin(_ root: PRRef.LocalRepo) async throws -> String {
+        guard !root.isGitLab else { return try await me(for: root) }
+        guard !me.isEmpty else { throw GHError.unanswered(Store.githubLoginUnknown) }
+        return me
+    }
+
+    /// Queue `found`, `root`'s commands (`Commands.scan`), and return the ones taken. One
+    /// ask per item: a comment on an item whose ask waits is added to it, so one agent
+    /// handles them all, in order. One whose ask is starting, or carried by the network,
+    /// would miss the prompt already sent: it is not taken, so a later poll's overlap
+    /// offers it again.
+    ///
+    /// Not private: the queue self-test drives it.
+    @discardableResult
+    func queueDiplomatComments(_ found: [ForgeComment], root: PRRef.LocalRepo) -> [ForgeComment] {
+        let starting: Set<String> = Set(startingTasks.map(\.id))
+        var taken: [ForgeComment] = []
+        for c in found {
+            let ask = RequestedWork(number: c.number, url: c.itemURL, author: "",
+                                    config: .command(CommandConfig(comment: c)), repo: root.key)
+            let key: String = ask.key
+            guard !starting.contains(key) else { continue }
+            let what = "!Diplomat comment on \(itemLabel(ask.item))"
+            if let at = requestedWork.firstIndex(where: { $0.key == key }) {
+                let held: RequestedWork = requestedWork[at]
+                guard held.offered.isEmpty, case .command(let cfg) = held.config else { continue }
+                let added = RequestedWork(number: held.number, url: held.url, author: held.author,
+                                          config: .command(cfg.adding(c)), repo: held.repo)
+                requestedWork[at] = added
+                publishRequested([added])
+                AuditLog.log("auto", ask.config.action, "\(what) - added to the queued ask: \(c.url)")
+            } else {
+                requestOne(ask)
+                AuditLog.log("auto", ask.config.action, "\(what) - queued: \(c.url)")
+            }
+            taken.append(c)
+        }
+        if !taken.isEmpty { refreshAudit() }
+        return taken
     }
 
     /// PRs that request MY review: dispatch a review whenever I OWE
@@ -4056,8 +4171,8 @@ final class Store: ObservableObject {
     // has room — behind the monitors' finds, a review ahead of the conflict fixes and an
     // issue fix behind them (`AgentTaskQueue.band`).
 
-    /// The config behind one ask: a review, an issue fix, a Comms investigation, or a
-    /// Pipeline rating.
+    /// The config behind one ask: a review, an issue fix, a Comms investigation, a
+    /// Pipeline rating, or the operator's `!Diplomat` comments on one item.
     ///
     /// Everything downstream reads an ask through `action` / `noun` / `depth` /
     /// `buildPrompt`, so the queue, the panel and the drain never branch on which kind
@@ -4068,6 +4183,7 @@ final class Store: ObservableObject {
         case issues(IssueConfig)
         case investigate(InvestigateConfig)
         case rate(RateConfig)
+        case command(CommandConfig)
 
         /// The queue verb this ask waits under, which is also its `AgentJob.kind`
         /// and the verb its dispatch writes to the activity feed.
@@ -4077,6 +4193,7 @@ final class Store: ObservableObject {
             case .issues: return AgentTaskQueue.issuesAction
             case .investigate: return AgentTaskQueue.investigateAction
             case .rate: return AgentTaskQueue.rateAction
+            case .command(let cfg): return cfg.verb
             }
         }
 
@@ -4087,6 +4204,7 @@ final class Store: ObservableObject {
             case .issues: return "Issues"
             case .investigate: return "Investigate"
             case .rate: return "Rating"
+            case .command: return "!Diplomat"
             }
         }
 
@@ -4095,7 +4213,7 @@ final class Store: ObservableObject {
             case .review(let cfg): return cfg.depth
             case .issues(let cfg): return cfg.depth
             case .investigate: return "slack"
-            case .rate: return ""
+            case .rate, .command: return ""
             }
         }
 
@@ -4105,6 +4223,7 @@ final class Store: ObservableObject {
             case .issues(let cfg): return cfg.buildPrompt()
             case .investigate(let cfg): return cfg.buildPrompt()
             case .rate: return ""
+            case .command(let cfg): return cfg.buildPrompt()
             }
         }
 
@@ -4113,7 +4232,7 @@ final class Store: ObservableObject {
             switch self {
             case .review(let cfg): return .init(review: cfg)
             case .issues(let cfg): return .init(issues: cfg)
-            case .investigate, .rate: return .init()
+            case .investigate, .rate, .command: return .init()
             }
         }
 
@@ -4122,14 +4241,15 @@ final class Store: ObservableObject {
             switch self {
             case .review(let cfg): return cfg.fastTrack == true
             case .issues(let cfg): return cfg.pipeline == true || cfg.linear != nil
-            case .investigate: return false
+            case .investigate, .command: return false
             case .rate: return true
             }
         }
     }
 
-    /// One PR to review, issue to fix or investigation to run that a sweep or a Slack
-    /// message asked for, or a Pipeline sync's ask, waiting for a free slot.
+    /// One PR to review, issue to fix or investigation to run that a sweep, a Slack
+    /// message or a `!Diplomat` comment asked for, or a Pipeline sync's ask, waiting for a
+    /// free slot.
     ///
     /// This is the only work in the queue the applet has to REMEMBER. Everything else
     /// there is a monitor's find, re-derived from GitHub on every poll — but a PR
@@ -4177,8 +4297,8 @@ final class Store: ObservableObject {
         /// many repo roots are loaded (`PRRef.itemLabel`). Carries the depth because that
         /// is the choice a sweep is worth re-reading later: the same PR queued from a
         /// `max` sweep and from a `quick` one are different jobs. An investigation's
-        /// number is a meaningless Slack ts, so it wears its own label; a rating has no
-        /// depth.
+        /// number is a meaningless Slack ts, so it wears its own label; a rating and a
+        /// `!Diplomat` ask have no depth.
         func label(roots: Int) -> String {
             if case .investigate(let cfg) = config { return cfg.label }
             if case .rate = config {
@@ -4191,6 +4311,7 @@ final class Store: ObservableObject {
             if case .issues(let cfg) = config, let linear = cfg.linear {
                 return "\(config.noun) · \(linear.identifier) · \(config.depth)"
             }
+            if case .command = config { return "\(config.noun) · \(PRRef.itemLabel(item: item, roots: roots))" }
             return "\(config.noun) · \(PRRef.itemLabel(item: item, roots: roots)) · \(config.depth)"
         }
 
@@ -4238,6 +4359,8 @@ final class Store: ObservableObject {
                 config = .investigate(try c.decode(InvestigateConfig.self, forKey: .config))
             } else if action == AgentTaskQueue.rateAction {
                 config = .rate(try c.decode(RateConfig.self, forKey: .config))
+            } else if action == CommandConfig.prKind || action == CommandConfig.issueKind {
+                config = .command(try c.decode(CommandConfig.self, forKey: .config))
             } else {
                 config = .review(try c.decode(ReviewConfig.self, forKey: .config))
             }
@@ -4257,6 +4380,7 @@ final class Store: ObservableObject {
             case .issues(let cfg): try c.encode(cfg, forKey: .config)
             case .investigate(let cfg): try c.encode(cfg, forKey: .config)
             case .rate(let cfg): try c.encode(cfg, forKey: .config)
+            case .command(let cfg): try c.encode(cfg, forKey: .config)
             }
         }
     }
@@ -4396,13 +4520,18 @@ final class Store: ObservableObject {
             break
         case .rate(let cfg):
             rating = cfg
+        case .command(var cfg):
+            guard let root else { return nil }
+            cfg.home = root
+            config = .command(cfg)
         }
         // A fix is deliberately NOT PR-scoped (an issue link, no PR number): the dispatch
         // dedup keys on a PR number, so an issue number would collide with the PR sharing
         // it. The assignee claim, visible to every machine, keeps two agents off one issue.
-        // Nor is a rating, which runs no agent.
-        let isPR = action == AgentTaskQueue.reviewAction
-        let link: String? = isPR || rating != nil ? entry.url
+        // Nor is a rating, which runs no agent, nor a `!Diplomat` ask on an issue.
+        let isPR: Bool = action == AgentTaskQueue.reviewAction || action == CommandConfig.prKind
+        let linked: Bool = isPR || rating != nil || action == CommandConfig.issueKind
+        let link: String? = linked ? entry.url
             : action == AgentTaskQueue.issuesAction ? entry.issueLink(in: roots) : nil
         return QueuedAgentTask(
             id: entry.key,
@@ -4804,7 +4933,9 @@ final class Store: ObservableObject {
     /// the ban check, in-flight dedup, spawn, tracking, counters - so
     /// a button click and a monitor tick cannot behave differently by accident.
     struct AgentJob: Equatable {
-        var kind: String            // "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate"
+        /// "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate" |
+        /// "command" | "command-issue"
+        var kind: String
         var auditAction: String     // activity-feed verb
         var label: String           // label core (source prefix / retry suffix added by the gate)
         var prompt: String

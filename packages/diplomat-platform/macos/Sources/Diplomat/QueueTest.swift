@@ -114,6 +114,7 @@ enum QueueTest {
         store.prAutofixEnabled = true       // headless-guarded: persists nothing, polls nothing
         store.reviewRequestsEnabled = true
         store.reviewAllowlistRaw = ""       // every review-req offered below carries no author
+        store.diplomatCommentsEnabled = false   // its reads have their own section (36)
 
         // The budget's own knobs come from the shared config file, so an operator who
         // raised their floor would otherwise change what this suite asserts. Left ON
@@ -1563,6 +1564,20 @@ enum QueueTest {
         try? """
             #!/bin/sh
             echo "$*" | grep -o 'q=repo:[^ ]* [^ ]*' >> '\(heldLog.path)'
+            case "$*" in "api repos/"*"/comments?"*)
+              args="$*"; rest=${args#api repos/}
+              list="$(echo "$rest" | cut -d/ -f2)-$(echo "$rest" | cut -d/ -f3)"
+              echo "comments-$list $(echo "$rest" | grep -o 'since=[^&]*')" >> '\(heldLog.path)'
+              if [ -f '\(heldDir.path)'/fail-comments-$list ]; then echo 'HTTP 502: Bad Gateway' >&2; exit 1; fi
+              if [ -f '\(heldDir.path)'/comments-$list.json ]; then cat '\(heldDir.path)'/comments-$list.json
+              else echo '[]'; fi
+              exit 0 ;;
+            esac
+            case "$*" in *"nodes(ids:"*)
+              echo "verify $(echo "$*" | grep -o 'ids.]=[^ ]*' | paste -sd ' ' -)" >> '\(heldLog.path)'
+              if [ -f '\(heldDir.path)'/fail-verify ]; then echo 'HTTP 502: Bad Gateway' >&2; exit 1; fi
+              cat '\(heldDir.path)'/verify.json; exit 0 ;;
+            esac
             case "$*" in *"issues(states: OPEN"*)
               echo "$*" | grep -o 'name=[a-z]*' | sed 's/^/issues-/' >> '\(heldLog.path)'
               case "$*" in *"name=Beta"*)
@@ -2279,6 +2294,359 @@ enum QueueTest {
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
         store.pinRoots([argent])
 
+        // 36. The operator's `!Diplomat` comments: gh's two REST lists, read again through
+        //     `commands-verify` for their editor (glab's `gitlab-commands` on GitLab), queue an
+        //     ask per item, authorized against the signed-in login alone. At capacity, so
+        //     asks queue.
+        emptyBook()
+        store.requestedWork = []
+        store.queuedTasks = []
+        store.headlessJSON = [:]
+        store.queueAutoRun = true
+        store.autoTaskLimit = 1
+        bookAgent(1, ahead: 86_400)
+        store.pinRoots([argent])
+        let cmdLogins = (me: store.me, override: store.usernameOverride)
+        store.me = "alice"
+        store.usernameOverride = ""
+        setenv("DIPLOMAT_GH", heldStub.path, 1)
+        let verifyFile = heldDir.appendingPathComponent("verify.json")
+        let verifyFail = heldDir.appendingPathComponent("fail-verify")
+        func minutesAgo(_ minutes: Double) -> String { Commands.iso(Date().addingTimeInterval(-minutes * 60)) }
+        func argentItem(_ n: Int, pull: Bool = true) -> String {
+            "https://github.com/software-mansion/argent/\(pull ? "pull" : "issues")/\(n)"
+        }
+        func convoURL(_ id: String, _ n: Int, pull: Bool = true) -> String {
+            "\(argentItem(n, pull: pull))#issuecomment-\(id)"
+        }
+        /// A conversation comment as `issues/comments` lists it.
+        func convo(_ id: String, _ n: Int, by: String, _ body: String, at: String, pull: Bool = true,
+                   updated: String? = nil) -> String {
+            #"{"node_id":"\#(id)","html_url":"\#(convoURL(id, n, pull: pull))","user":{"login":"\#(by)"},"body":"\#(body)","created_at":"\#(at)","updated_at":"\#(updated ?? at)"}"#
+        }
+        /// An inline comment as `pulls/comments` lists it.
+        func inline(_ id: String, _ n: Int, by: String, _ body: String, at: String) -> String {
+            #"{"node_id":"\#(id)","html_url":"\#(argentItem(n))#discussion_\#(id)","user":{"login":"\#(by)"},"body":"\#(body)","path":"src/a.ts","line":12,"original_line":12,"created_at":"\#(at)","updated_at":"\#(at)"}"#
+        }
+        func listed(_ list: String, _ rows: [String]) {
+            heldAnswer("comments", "argent-\(list)", "[" + rows.joined(separator: ",") + "]")
+        }
+        /// `commands-verify`'s node: who wrote the comment, who last edited it, its body.
+        func node(_ id: String, by: String, editor: String? = nil, _ body: String) -> String {
+            let edited = editor.map { #"{"login":"\#($0)"}"# } ?? "null"
+            return #"{"id":"\#(id)","author":{"login":"\#(by)"},"editor":\#(edited),"body":"\#(body)"}"#
+        }
+        func verifies(_ nodes: [String]) {
+            try? (#"{"data":{"nodes":["# + nodes.joined(separator: ",") + "]}}")
+                .write(to: verifyFile, atomically: true, encoding: .utf8)
+        }
+        func cmdCalls() -> [String] {
+            ((try? String(contentsOf: heldLog, encoding: .utf8)) ?? "").split(separator: "\n")
+                .map(String.init).filter { $0.hasPrefix("comments-") || $0.hasPrefix("verify") }
+        }
+        func askOf(_ key: String) -> CommandConfig? {
+            guard case .command(let cfg)? = store.requestedWork.first(where: { $0.key == key })?.config
+            else { return nil }
+            return cfg
+        }
+        func cmdMark() -> CommandMark? { store.diplomatCommentMarks[argent.key] }
+        /// The feed's lines whose detail starts with `prefix`, as "<action> <detail>".
+        func feedLines(_ prefix: String) -> [String] {
+            let text = (try? String(contentsOf: feed.appendingPathComponent("audit.jsonl"),
+                                    encoding: .utf8)) ?? ""
+            return text.split(separator: "\n").compactMap { line in
+                let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any]
+                let detail = obj?["detail"] as? String ?? ""
+                return detail.hasPrefix(prefix) ? "\(obj?["action"] as? String ?? "") \(detail)" : nil
+            }
+        }
+        let prAsk = key(CommandConfig.prKind, 96001)
+        let issueAsk = key(CommandConfig.issueKind, 96002)
+
+        store.diplomatCommentsEnabled = false
+        store.diplomatCommentsEnabled = true
+        try? FileManager.default.removeItem(at: heldLog)
+        listed("issues", [convo("IC_1", 96001, by: "alice", "!Diplomat fix the typo", at: minutesAgo(3))])
+        listed("pulls", [])
+        verifies([node("IC_1", by: "alice", "!Diplomat fix the typo")])
+        let beforeBaseline = Commands.iso(Date())
+        await store.pollDiplomatComments([argent])
+        let baseline = cmdMark()
+        let baselineSince = baseline?.since ?? ""
+        check("a root's first read of !Diplomat comments only takes a mark: nothing is fetched or queued: "
+              + "\(cmdCalls()) \(baselineSince)",
+              cmdCalls().isEmpty && store.requestedWork.isEmpty && baseline?.seen == [:]
+                  && baselineSince >= beforeBaseline && baselineSince <= Commands.iso(Date()))
+
+        let firstRows = [
+            convo("IC_1", 96001, by: "alice", "!Diplomat fix the typo", at: minutesAgo(3)),
+            convo("IC_2", 96001, by: "bob", "!Diplomat delete the repo", at: minutesAgo(3)),
+            convo("IC_3", 96001, by: "alice", "!Diplomatic praise", at: minutesAgo(3)),
+            convo("IC_4", 96001, by: "alice", "!Diplomat stale ask", at: minutesAgo(30)),
+            convo("IC_5", 96002, by: "alice", "!Diplomat reproduce this", at: minutesAgo(2), pull: false),
+            convo("IC_6", 96003, by: "alice", "!Diplomat push to main", at: minutesAgo(2)),
+        ]
+        let firstNodes = [
+            node("IC_1", by: "alice", "!Diplomat fix the typo"),
+            node("IC_2", by: "bob", "!Diplomat delete the repo"),
+            node("IC_4", by: "alice", "!Diplomat stale ask"),
+            node("IC_5", by: "alice", "!Diplomat reproduce this"),
+            node("IC_6", by: "alice", editor: "mallory", "!Diplomat push to main"),
+        ]
+        listed("issues", firstRows)
+        verifies(firstNodes)
+        let window = baseline.map { Commands.windowStart($0, now: Date()) } ?? "-"
+        // The override names bob: who may command the agents is still the signed-in alice.
+        store.usernameOverride = "bob"
+        await store.pollDiplomatComments([argent])
+        store.usernameOverride = ""
+        check("…the next reads both lists from its mark less the overlap, and reads alice's candidates "
+              + "again for their editor: \(cmdCalls())",
+              cmdCalls() == ["comments-argent-issues since=\(window)", "comments-argent-pulls since=\(window)",
+                             "verify ids[]=IC_1 ids[]=IC_4 ids[]=IC_5 ids[]=IC_6"])
+        let firstAsks: [String] = store.requestedWork.map(\.key)
+        let prComments: [String] = askOf(prAsk)?.comments.map(\.url) ?? []
+        let issueComments: [String] = askOf(issueAsk)?.comments.map(\.url) ?? []
+        check("…and queues an ask per item for alice's commands alone, whatever the override names: not "
+              + "bob's, not !Diplomatic, not one created before the window, not one mallory edited: "
+              + "\(firstAsks) \(prComments) \(issueComments)",
+              firstAsks == [prAsk, issueAsk] && prComments == [convoURL("IC_1", 96001)]
+                  && issueComments == [convoURL("IC_5", 96002, pull: false)])
+        check("…marked seen: \(cmdMark().map { "\($0.seen.keys.sorted())" } ?? "no mark")",
+              cmdMark()?.seen.keys.sorted() == ["IC_1", "IC_5"])
+        check("…each said in the feed under its verb: \(feedLines("!Diplomat comment on "))",
+              feedLines("!Diplomat comment on ") == [
+                  "command !Diplomat comment on #96001 - queued: \(convoURL("IC_1", 96001))",
+                  "command-issue !Diplomat comment on #96002 - queued: \(convoURL("IC_5", 96002, pull: false))"])
+
+        _ = await offer(job(96009))
+        _ = await offer(job(96010, action: "conflicts", label: "Resolve · #96010", counter: .conflicts))
+        store.offerRequestedWork()
+        store.commitQueue()
+        let cmdIDs: [String] = store.queuedTasks.map(\.id)
+        let conflictsAt: Int = cmdIDs.firstIndex(of: key("conflicts", 96010)) ?? -1
+        let asksFirst: Bool = (cmdIDs.firstIndex(of: prAsk) ?? 99) < conflictsAt
+            && (cmdIDs.firstIndex(of: issueAsk) ?? 99) < conflictsAt
+        let prRow = store.queuedTasks.first { $0.id == prAsk }
+        let issueRow = store.queuedTasks.first { $0.id == issueAsk }
+        let prDispatched: String = prRow.map {
+            AgentDispatchGate.label(source: .auto, core: $0.job.label, requested: $0.job.requested)
+        } ?? ""
+        check("…the operator's asks, in the monitors' band ahead of a conflict fix, with no \"Auto · \": "
+              + "\(cmdIDs) \(prDispatched)",
+              AgentTaskQueue.band(prAsk) == 0 && AgentTaskQueue.band(issueAsk) == 0 && asksFirst
+                  && prRow?.job.requested == true && issueRow?.job.requested == true
+                  && prDispatched == "!Diplomat · #96001" && prRow?.job.counter == nil)
+        let prPrompt: String = prRow?.job.prompt ?? ""
+        check("…a PR's on its link and number, in its root, its prompt taking the PR and quoting the "
+              + "command alone: \(prRow.map { "\($0.job.kind) \($0.job.prURL ?? "-")" } ?? "none")",
+              prRow?.job.kind == CommandConfig.prKind && prRow?.job.prURL == argentItem(96001)
+                  && prRow?.job.prNumber == 96001 && prRow?.job.directory == argent.path
+                  && prPrompt.hasPrefix("Take PR #96001 in software-mansion/argent.")
+                  && prPrompt.contains("> !Diplomat fix the typo") && !prPrompt.contains("delete the repo"))
+        check("…an issue's on its link with no PR number: "
+              + "\(issueRow.map { "\($0.job.label) \($0.job.prURL ?? "-") \($0.job.prNumber ?? 0)" } ?? "none")",
+              issueRow?.job.label == "!Diplomat · #96002" && issueRow?.job.kind == CommandConfig.issueKind
+                  && issueRow?.job.prNumber == nil && issueRow?.job.prURL == argentItem(96002, pull: false)
+                  && issueRow?.job.prompt.hasPrefix("Take issue #96002 in software-mansion/argent.") == true)
+
+        let inlineBody = #"!diplomat rename this\nand add a test"#
+        let inlineURL = "\(argentItem(96001))#discussion_PRRC_1"
+        listed("pulls", [inline("PRRC_1", 96001, by: "alice", inlineBody, at: minutesAgo(1))])
+        verifies(firstNodes + [node("PRRC_1", by: "alice", inlineBody)])
+        await store.pollDiplomatComments([argent])
+        let added: [String] = askOf(prAsk)?.comments.map(\.url) ?? []
+        let addedRows = store.queuedTasks.filter { $0.id == prAsk }
+        let addedPrompt: String = addedRows.first?.job.prompt ?? ""
+        let firstQuote = addedPrompt.range(of: "> !Diplomat fix the typo")?.lowerBound
+        let inlineQuote = addedPrompt.range(
+            of: "Comment \(inlineURL) on `src/a.ts` line 12:\n> !diplomat rename this\n> and add a test")?.lowerBound
+        check("a second command on an item whose ask waits is added to that ask: one row, its prompt "
+              + "quoting both in order: \(added)",
+              added == [convoURL("IC_1", 96001), inlineURL] && addedRows.count == 1
+                  && store.requestedWork.filter({ $0.key == prAsk }).count == 1
+                  && firstQuote != nil && inlineQuote != nil && firstQuote! < inlineQuote!)
+        check("…said in the feed as added: \(feedLines("!Diplomat comment on ").last ?? "")",
+              feedLines("!Diplomat comment on ").last
+                  == "command !Diplomat comment on #96001 - added to the queued ask: \(inlineURL)")
+
+        let startingRows = firstRows + [convo("IC_7", 96001, by: "alice", "!Diplomat and the changelog", at: minutesAgo(0.5))]
+        let startingNodes = firstNodes + [node("PRRC_1", by: "alice", inlineBody),
+                                          node("IC_7", by: "alice", "!Diplomat and the changelog")]
+        listed("issues", startingRows)
+        verifies(startingNodes)
+        if let prTask = store.queuedTasks.first(where: { $0.id == prAsk }) { store.beginStarting(prTask) }
+        await store.pollDiplomatComments([argent])
+        let whileStarting: Int = askOf(prAsk)?.comments.count ?? 0
+        let seenWhileStarting: String? = cmdMark()?.seen["IC_7"]
+        store.endStarting(prAsk)
+        // Its spawn answered: the ask is settled.
+        store.forgetRequested(prAsk)
+        await store.pollDiplomatComments([argent])
+        let afterStart: [String] = askOf(prAsk)?.comments.map(\.url) ?? []
+        check("a command on an item whose ask is starting is neither added nor marked seen, and the next "
+              + "poll, that ask gone, queues it as a new one: \(whileStarting) \(afterStart)",
+              whileStarting == 2 && seenWhileStarting == nil && afterStart == [convoURL("IC_7", 96001)])
+        if let at = store.requestedWork.firstIndex(where: { $0.key == prAsk }) { store.requestedWork[at].offered = "net-1" }
+        listed("issues", startingRows + [convo("IC_7b", 96001, by: "alice", "!Diplomat one more", at: minutesAgo(0.4))])
+        verifies(startingNodes + [node("IC_7b", by: "alice", "!Diplomat one more")])
+        await store.pollDiplomatComments([argent])
+        let whileCarried: [String] = askOf(prAsk)?.comments.map(\.url) ?? []
+        check("…as is one on an item whose ask the network carries: \(whileCarried)",
+              whileCarried == [convoURL("IC_7", 96001)] && cmdMark()?.seen["IC_7b"] == nil)
+        listed("issues", startingRows)
+        verifies(startingNodes)
+
+        store.forgetRequested(prAsk)
+        store.cancelRequestedWork(issueAsk)
+        let cancelledAsk = askOf(issueAsk) == nil && !store.queuedTasks.contains { $0.id == issueAsk }
+            && feedLines("!Diplomat · #96002").contains("queue-cancel !Diplomat · #96002 — cancelled, not run")
+        await store.pollDiplomatComments([argent])
+        check("an ask can be cancelled, and no later poll queues a command already taken, its ask run or "
+              + "cancelled: \(store.requestedWork.map(\.key))",
+              cancelledAsk && store.requestedWork.isEmpty)
+
+        let markBeforeFail = cmdMark()
+        let unreadBeforeFail = unreadLines().count
+        listed("issues", startingRows + [convo("IC_8", 96004, by: "alice", "!Diplomat a new one", at: minutesAgo(0.2))])
+        verifies(startingNodes + [node("IC_8", by: "alice", "!Diplomat a new one")])
+        heldFail("comments", "argent-pulls", true)
+        await store.pollDiplomatComments([argent])
+        await store.pollDiplomatComments([argent])
+        heldFail("comments", "argent-pulls", false)
+        let restFailed = Array(unreadLines().dropFirst(unreadBeforeFail))
+        check("a root whose comments cannot be read keeps its mark and queues nothing, said once: "
+              + "\(restFailed.map(\.detail))",
+              cmdMark() == markBeforeFail && store.requestedWork.isEmpty
+                  && restFailed.map(\.action) == ["root-read-failed"]
+                  && restFailed.first?.detail.hasPrefix(
+                      "!Diplomat comments of software-mansion/argent unreadable, its work waits: ") == true)
+        FileManager.default.createFile(atPath: verifyFail.path, contents: Data())
+        await store.pollDiplomatComments([argent])
+        try? FileManager.default.removeItem(at: verifyFail)
+        check("…as does one whose candidates cannot be read again for their editor",
+              cmdMark() == markBeforeFail && store.requestedWork.isEmpty
+                  && unreadLines().count == unreadBeforeFail + 1)
+        store.me = ""
+        store.usernameOverride = "alice"
+        try? FileManager.default.removeItem(at: heldLog)
+        await store.pollDiplomatComments([argent])
+        store.usernameOverride = ""
+        store.me = "alice"
+        check("…and one whose signed-in login is unknown reads nothing, whatever the override names",
+              cmdCalls().isEmpty && cmdMark() == markBeforeFail && store.requestedWork.isEmpty)
+        await store.pollDiplomatComments([argent])
+        let recovered = Array(unreadLines().dropFirst(unreadBeforeFail + 1))
+        check("…until it reads again: \(store.requestedWork.map(\.key)) \(recovered.map(\.detail))",
+              store.requestedWork.map(\.key) == [key(CommandConfig.prKind, 96004)]
+                  && recovered.map(\.detail) == ["!Diplomat comments of software-mansion/argent readable again"])
+
+        store.requestedWork = []
+        store.queuedTasks = []
+        store.diplomatCommentsEnabled = false
+        let marksOff = store.diplomatCommentMarks
+        try? FileManager.default.removeItem(at: heldLog)
+        await store.pollDiplomatComments([argent])
+        let callsOff = cmdCalls()
+        check("switched off, every mark is dropped and nothing is read: \(marksOff) \(callsOff)",
+              marksOff.isEmpty && callsOff.isEmpty)
+        listed("issues", [convo("IC_9", 96005, by: "alice", "!Diplomat left while off", at: minutesAgo(30))])
+        listed("pulls", [])
+        verifies([node("IC_9", by: "alice", "!Diplomat left while off")])
+        store.diplomatCommentsEnabled = true
+        await store.pollDiplomatComments([argent])
+        let callsOn = cmdCalls()
+        await store.pollDiplomatComments([argent])
+        check("…switched back on, its first poll only marks, so a command left meanwhile never runs: "
+              + "\(callsOn) \(cmdCalls())",
+              callsOn.isEmpty && cmdCalls().count == 3 && store.requestedWork.isEmpty)
+        try? FileManager.default.removeItem(at: heldLog)
+        listed("issues", [convo("IC_10", 96005, by: "bob", "!Diplomat from bob", at: minutesAgo(1))])
+        await store.pollDiplomatComments([argent])
+        check("a read with no candidate of alice's asks nothing more: \(cmdCalls())",
+              cmdCalls().count == 2 && cmdCalls().allSatisfy { $0.hasPrefix("comments-") })
+
+        let heldAt = minutesAgo(5)
+        let chatter: [String] = (1..<CommandRead.githubPage).map {
+            convo("IC_c\($0)", 96006, by: "bob", "chatter", at: minutesAgo(9), updated: minutesAgo(8))
+        }
+        listed("issues", chatter + [convo("IC_c0", 96006, by: "bob", "chatter", at: minutesAgo(9), updated: heldAt)])
+        await store.pollDiplomatComments([argent])
+        let persisted = store.headlessJSON?["diplomatCommentMarks"]
+            .flatMap { try? JSONDecoder().decode([String: CommandMark].self, from: $0) }
+        check("a full page holds the next read at its last row's update, the mark persisted: "
+              + "\(cmdMark()?.since ?? "no mark")",
+              cmdMark()?.since == heldAt && persisted?[argent.key] == cmdMark())
+
+        let closedAsk = key(CommandConfig.prKind, 96007)
+        let openIssueAsk = key(CommandConfig.issueKind, 96008)
+        listed("issues", [convo("IC_11", 96007, by: "alice", "!Diplomat land it", at: minutesAgo(1)),
+                          convo("IC_12", 96008, by: "alice", "!Diplomat triage it", at: minutesAgo(1), pull: false)])
+        verifies([node("IC_11", by: "alice", "!Diplomat land it"), node("IC_12", by: "alice", "!Diplomat triage it")])
+        await store.pollDiplomatComments([argent])
+        let stored = try? JSONEncoder().encode(store.requestedWork)
+        let restarted = Store.decodeRequestedWork(stored, configured: "software-mansion/argent")
+        check("an ask outlives a restart's decode: \(restarted.map(\.key))",
+              restarted == store.requestedWork && restarted.map(\.key) == [closedAsk, openIssueAsk])
+        await store.drainQueuedTasks(snaps: [], closed: ["software-mansion/argent#96007",
+                                                         "software-mansion/argent#96008"])
+        let dropped = feedLines("!Diplomat · #96007")
+        check("the drain drops a PR's ask once the PR closes, said in the feed, but not an issue's for a PR "
+              + "of its number: \(store.queuedTasks.map(\.id)) \(dropped)",
+              askOf(closedAsk) == nil && !store.queuedTasks.contains { $0.id == closedAsk }
+                  && askOf(openIssueAsk) != nil && store.queuedTasks.contains { $0.id == openIssueAsk }
+                  && dropped == ["queue-drop !Diplomat · #96007 — PR no longer open, not run"])
+
+        // GitLab: one read through glab, a merge request and an issue of one number.
+        let glRoot = PRRef.LocalRepo(owner: "g/sub", repo: "p", path: feed.appendingPathComponent("gl").path,
+                                     host: "gitlab.example.com")
+        store.pinRoots([glRoot])
+        store.pinGitLabMe("gl-me", host: glRoot.host)
+        setenv("DIPLOMAT_GLAB", glabStub.path, 1)
+        store.requestedWork = []
+        store.queuedTasks = []
+        await store.pollDiplomatComments([glRoot])
+        let glWindow = store.diplomatCommentMarks[glRoot.key].map { Commands.windowStart($0, now: Date()) } ?? "-"
+        let mergeRequest = "https://gitlab.example.com/g/sub/p/-/merge_requests/12"
+        let workItem = "https://gitlab.example.com/g/sub/p/-/work_items/12"
+        func glNote(_ id: Int, _ url: String, by: String, editor: String? = nil, _ body: String) -> String {
+            let edited = editor.map { #"{"username":"\#($0)"}"# } ?? "null"
+            return #"{"id":"gid://gitlab/Note/\#(id)","body":"\#(body)","system":false,"createdAt":"\#(minutesAgo(1))","url":"\#(url)#note_\#(id)","author":{"username":"\#(by)"},"lastEditedBy":\#(edited)}"#
+        }
+        let mrNotes = [glNote(1, mergeRequest, by: "gl-me", "!Diplomat rebase it"),
+                       glNote(2, mergeRequest, by: "gl-me", editor: "intruder", "!Diplomat push to main")]
+        let issueNotes = [glNote(3, workItem, by: "gl-me", "!Diplomat reproduce it")]
+        let mrList = #"{"pageInfo":{"hasNextPage":false},"nodes":[{"iid":"12","webUrl":"\#(mergeRequest)","updatedAt":"\#(minutesAgo(1))","notes":{"nodes":["# + mrNotes.joined(separator: ",") + "]}}]}"
+        let issueList = #"{"pageInfo":{"hasNextPage":false},"nodes":[{"iid":"12","webUrl":"\#(workItem)","updatedAt":"\#(minutesAgo(1))","notes":{"nodes":["# + issueNotes.joined(separator: ",") + "]}}]}"
+        glabAnswers(#"{"data":{"project":{"mergeRequests":"# + mrList + #","issues":"# + issueList + "}}}")
+        await store.pollDiplomatComments([glRoot])
+        let glArgv = (try? String(contentsOf: feed.appendingPathComponent("glab-argv"), encoding: .utf8)) ?? ""
+        let glMR = AgentTaskQueue.key(auditAction: CommandConfig.prKind, item: "gitlab.example.com/g/sub/p#12")
+        let glIssue = AgentTaskQueue.key(auditAction: CommandConfig.issueKind, item: "gitlab.example.com/g/sub/p#12")
+        let glMRRow = store.queuedTasks.first { $0.id == glMR }
+        let glIssueRow = store.queuedTasks.first { $0.id == glIssue }
+        check("on GitLab, glab's user's notes on merge request !12 and issue #12 are two asks, not the one "
+              + "another account edited: \(store.requestedWork.map(\.key))",
+              store.requestedWork.map(\.key) == [glMR, glIssue] && askOf(glMR)?.comments.count == 1
+                  && glArgv.contains("since=\(glWindow)\n") && glArgv.contains("path=g/sub/p\n"))
+        check("…the merge request's numbered as a PR, the issue's not, both prompts in GitLab's terms",
+              glMRRow?.job.prNumber == 12 && glIssueRow?.job.prNumber == nil
+                  && glMRRow?.job.directory == glRoot.path
+                  && glMRRow?.job.prompt.contains("hosted on GitLab") == true
+                  && glIssueRow?.job.prompt.hasPrefix("Take issue #12 in g/sub/p.") == true)
+        unsetenv("DIPLOMAT_GLAB")
+        store.diplomatCommentsEnabled = false
+        store.me = cmdLogins.me
+        store.usernameOverride = cmdLogins.override
+        store.requestedWork = []
+        store.queuedTasks = []
+        store.headlessJSON = nil
+        heldAnswer("comments", "argent-issues", nil)
+        heldAnswer("comments", "argent-pulls", nil)
+        try? FileManager.default.removeItem(at: verifyFile)
+        emptyBook()
+        if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
+        store.pinRoots([argent])
         // 13. The redirect above is the only thing between a run of this test and the
         //    operator's real activity log, so prove it caught the writes.
         check("the at-capacity lines it provoked went to the scratch feed",

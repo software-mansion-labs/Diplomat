@@ -178,6 +178,42 @@ enum AutofixMonitor {
         }
     }
 
+    /// `root`'s comments since `since` (`Commands.windowStart`), as `Commands.scan` reads
+    /// them. On GitHub, `me`'s commands among the conversation and inline comments
+    /// (`CommandRead.github`), each read again for who last edited it, which REST does not
+    /// say (`commands-verify`); on GitLab every user note, editor included
+    /// (`gitlab-commands`). Also counts the rows read and the candidates among them, for
+    /// the live dump.
+    static func readDiplomatComments(root: PRRef.LocalRepo, me: String, since: String) async throws
+        -> (rows: Int, candidates: Int, page: CommandRead.Page) {
+        guard !root.isGitLab else {
+            let page = try CommandRead.decode(try GitLab.commands(try await GLab.graphql(
+                "gitlab-commands", host: root.host, variables: [("path", root.slug), ("since", since)])))
+            let mine = page.comments.filter {
+                $0.author.lowercased() == me.lowercased() && Commands.isCommand($0.body)
+            }
+            return (page.comments.count, mine.count, page)
+        }
+        let list = "?since=\(since)&sort=updated&direction=asc&per_page=\(CommandRead.githubPage)"
+        let repo = "repos/\(root.owner)/\(root.repo)"
+        let issues = try await GH.run(["api", "\(repo)/issues/comments\(list)"])
+        let reviews = try await GH.run(["api", "\(repo)/pulls/comments\(list)"])
+        let found = try CommandRead.github(issueComments: issues, reviewComments: reviews, me: me)
+        func count(_ data: Data) -> Int { ((try? JSONSerialization.jsonObject(with: data)) as? [Any])?.count ?? 0 }
+        let rows = count(issues) + count(reviews)
+        guard !found.comments.isEmpty else { return (rows, 0, found) }
+        let ids: [(String, String)] = found.comments.map { ("ids[]", $0.id) }
+        let nodes = try await GH.graphql("commands-verify", repo: nil, variables: ids)
+        let verified = CommandRead.Page(comments: try CommandRead.verified(found.comments, nodes: nodes),
+                                        heldAt: found.heldAt)
+        return (rows, found.comments.count, verified)
+    }
+
+    /// `readDiplomatComments`' page: what a poll scans.
+    static func fetchDiplomatComments(root: PRRef.LocalRepo, me: String, since: String) async throws
+        -> CommandRead.Page {
+        try await readDiplomatComments(root: root, me: me, since: since).page
+    }
     /// Decode the GraphQL search response into snapshots. Non-PR search nodes (no
     /// `number`) are skipped. `me` distinguishes threads I still owe a reply on from ones
     /// waiting on the reviewer — via the shared `ThreadTriage.owed` rule (same one the
