@@ -4024,8 +4024,8 @@ class Store(QObject):
                 run = ("run claude there once" if account.is_default
                        else f"run {claudeaccounts.CONFIG_DIR_ENV}={account.dir} claude "
                             "there once")
-                line = (f"{record.label} waits at Claude Code's {where} on account "
-                        f"{account.name}: {run}")
+                line = (f"{record.label or record.run_id} waits at Claude Code's {where} "
+                        f"on account {account.name}: {run}")
             activity.log("auto", "first-run", line)
             self.refresh_activity()
 

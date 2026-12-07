@@ -354,6 +354,20 @@ def test_the_prompts_folder_is_compared_through_symlinks(store, home, first_run,
     assert lines == [f"Trusted {tmp_path / 'link'} for account work, as ~/.claude does"]
 
 
+def test_a_run_with_no_label_is_named_by_its_id(store, home, first_run, monkeypatch):
+    _run, lines, _sent = first_run
+    unlabelled = register_run(8, pid=4343, tty="pts/4", dispatched_at=time.time() - 3600)
+    fake_probes(monkeypatch,
+                processes={**agent_alive(4242, tty="pts/3", elapsed=3600),
+                           **agent_alive(4343, tty="pts/4", elapsed=3600)},
+                tails={"pts/3": "❯", "pts/4": SETUP})
+
+    store._settle_agents()
+
+    assert lines == [f"{unlabelled.run_id} waits at Claude Code's first-run setup on "
+                     "account Claude Code: run claude there once"]
+
+
 def test_a_run_in_its_own_checkout_asks_about_that_folder(store, home, first_run,
                                                           monkeypatch):
     run, lines, sent = first_run
