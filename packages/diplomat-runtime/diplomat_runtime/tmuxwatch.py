@@ -219,6 +219,25 @@ def send_continue(pane: Pane, message: str) -> bool:
     return _run(_argv(pane.server, "send-keys", "-t", pane.pane_id, "Enter")) is not None
 
 
+def send_keys(pane: Pane, *keys: str) -> bool:
+    """Press ``keys``, tmux key names such as ``Down``, in the pane. False when the pane
+    no longer exists."""
+    return _run(_argv(pane.server, "send-keys", "-t", pane.pane_id, *keys)) is not None
+
+
+def pane_on_tty(tty: str) -> Pane | None:
+    """The pane running on ``tty`` (the ``ps`` spelling, no ``/dev/``), its tail
+    captured now; None for no such pane and for no tmux."""
+    if not tty or shutil.which("tmux") is None:
+        return None
+    for server, pane_id, pane_tty in _pane_rows("#{pane_id} #{pane_tty}") or []:
+        if pane_tty.removeprefix("/dev/") == tty and pane_id:
+            captured = _run(_argv(server, "capture-pane", "-p", "-t", pane_id))
+            return None if captured is None else Pane(
+                pane_id=pane_id, tty=pane_tty, tail=last_lines(captured), server=server)
+    return None
+
+
 #: What every tmux session opened for a run is named for. Matched exactly on the way
 #: out (see :func:`kill_session`), and distinctive enough that nothing an operator
 #: would type by hand collides with it — the name is the whole permission to end a
