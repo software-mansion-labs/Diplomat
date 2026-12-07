@@ -59,6 +59,9 @@ enum Quota {
     }
     /// By `ClaudeAccount.id`.
     private static var probes: [String: Probe] = [:]
+    /// Each account's last reading and when it was taken, under `lock` alone, which a
+    /// probe never holds across a request (`cachedReadings`).
+    private static var lastGood: [String: (reading: ClaudeAccounts.Reading, at: TimeInterval)] = [:]
     private static let lock = NSLock()
 
     private static func probe(_ id: String) -> Probe {
@@ -282,7 +285,7 @@ enum Quota {
             guard let read = reading(fetch(token)) else { continue }
             p.good = now
             p.reading = read
-            lock.lock(); probeReadings += 1; lock.unlock()
+            lock.lock(); probeReadings += 1; lastGood[account.id] = (read, now); lock.unlock()
             return true
         }
         return false
@@ -349,6 +352,18 @@ enum Quota {
         return out
     }
 
+    /// What the probe last read of each account of `ClaudeAccounts.all`, by id, without
+    /// asking again or waiting on a probe that is: for a caller that must not wait on
+    /// the network.
+    static func cachedReadings() -> [String: ClaudeAccounts.Reading] {
+        guard probeEnabled else { return [:] }
+        let ids = Set(ClaudeAccounts.all().map(\.id))
+        let now = Date().timeIntervalSinceReferenceDate
+        lock.lock(); defer { lock.unlock() }
+        return lastGood.filter { ids.contains($0.key) && now - $0.value.at <= keepSecs }
+            .mapValues(\.reading)
+    }
+
     /// The first account's unspent fraction of its 7-day window.
     static func weekLeft(insist: Bool = false) -> Double? {
         reading(ClaudeAccounts.all()[0], insist: insist)?.weekLeft
@@ -359,6 +374,7 @@ enum Quota {
         lock.lock()
         defer { lock.unlock() }
         probes = [:]
+        lastGood = [:]
         probeRounds = 0
         probeReadings = 0
     }

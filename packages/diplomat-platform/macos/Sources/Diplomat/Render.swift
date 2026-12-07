@@ -544,11 +544,17 @@ enum Render {
         return true
     }
 
-    /// Three Claude Code accounts in a scratch config, named for the screens that list
-    /// them. Returns their ids, in order. Nothing reads or writes their directories.
+    /// Three Claude Code accounts in a scratch config, their directories in a scratch
+    /// HOME, named for the screens that list them. Returns their ids, in order.
     @MainActor
     private static func listClaudeAccounts(_ store: Store, in scratch: URL) -> [String] {
+        let home = scratch.appendingPathComponent("home")
         let dirs = ["~/.claude", "~/.claude-work", "~/.claude-gmail"]
+        for dir in dirs {
+            try? FileManager.default.createDirectory(
+                at: home.appendingPathComponent(String(dir.dropFirst(2))), withIntermediateDirectories: true)
+        }
+        setenv("HOME", home.path, 1)
         let entries = zip(["Personal", "Work", "Gmail"], dirs).map { ["name": $0, "dir": $1] }
         let config = scratch.appendingPathComponent("config.json")
         try? JSONSerialization.data(withJSONObject: [ClaudeAccounts.accountsKey: entries])

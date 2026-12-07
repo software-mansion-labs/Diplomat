@@ -173,15 +173,12 @@ struct SettingsView: View {
             SettingRow(title: "Claude Code accounts", detail: SettingsView.claudeAccountsDetail,
                        stacked: true) {
                 VStack(alignment: .leading, spacing: 4) {
-                    if entries.isEmpty {
-                        Text("None listed - agents use the default ~/.claude")
-                            .font(.caption).foregroundStyle(.secondary).padding(7)
-                    }
                     ForEach(Array(entries.enumerated()), id: \.offset) { i, entry in
                         claudeAccountRow(i, entry)
                     }
                     Button("Add…") { chooseClaudeAccounts() }
                         .buttonStyle(.bordered).controlSize(.small)
+                        .tooltip("Pick a Claude Code config directory you signed in under")
                 }
             }
             if entries.count > 1 {
@@ -198,15 +195,15 @@ struct SettingsView: View {
     }
 
     private static let claudeAccountsDetail = """
-        Claude Code config directories (`CLAUDE_CONFIG_DIR`) you have already signed in \
-        under with `claude`. Each task runs on one of them, and moves on to another when \
-        one runs out. None listed = the default ~/.claude.
+        Claude Code config directories (CLAUDE_CONFIG_DIR), each signed in beforehand: \
+        `CLAUDE_CONFIG_DIR=~/.claude-work claude`, then /login (no trailing slash: Claude \
+        Code keys the sign-in by the path as typed). A spawn exports the chosen one right \
+        before the agent. None listed = ~/.claude alone.
         """
 
     private static let claudeStrategyDetail = """
-        Soonest reset spends what an account has left before its 7-day window resets it. \
-        In order keeps to the first account, and uses the next only while those above it \
-        are out.
+        Soonest reset spends what an account has left before its 7-day window wipes it. \
+        In order drains the first; the rest take over only while it is empty.
         """
 
     private func claudeAccountRow(_ i: Int, _ entry: AppConfig.ClaudeAccountEntry) -> some View {
@@ -215,11 +212,15 @@ struct SettingsView: View {
                     set: { if i < store.claudeAccounts.count { store.claudeAccounts[i][keyPath: path] = $0 } })
         }
         let account = ClaudeAccounts.parse([["name": entry.name, "dir": entry.dir]]).first
+        var isDir: ObjCBool = false
+        let found = account.map {
+            FileManager.default.fileExists(atPath: $0.dir, isDirectory: &isDir) && isDir.boolValue
+        } ?? false
         let signedIn = account.map { !store.claudeAccountsSignedOut.contains($0.id) } ?? false
-        let status = account.map {
+        let status = !found ? "Folder not found" : account.map {
             SettingsView.claudeAccountStatus(store.claudeAccountReadings[$0.id], signedIn: signedIn,
                                              now: Date().timeIntervalSince1970)
-        } ?? "Blank - skipped"
+        } ?? ""
         return HStack(spacing: 6) {
             Image(systemName: "person.crop.circle").font(.caption).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 1) {
@@ -228,7 +229,7 @@ struct SettingsView: View {
                 TextField("~/.claude", text: field(\.dir))
                     .textFieldStyle(.plain).font(.caption).lineLimit(1)
                 Text(status).font(.caption2)
-                    .foregroundStyle(signedIn ? Color.secondary : Color.orange)
+                    .foregroundStyle(found && signedIn ? Color.secondary : Color.orange)
             }
             Spacer()
             Button { store.claudeAccounts.swapAt(i, i - 1) } label: {
@@ -236,9 +237,10 @@ struct SettingsView: View {
             }
             .buttonStyle(.borderless).foregroundStyle(.secondary)
             .disabled(i == 0)
-            .tooltip("Move up - in order, the first is used first")
+            .tooltip("Move up - the order \"Use them in order\" drains them in")
             Button("Choose…") { chooseClaudeAccount(replacing: i) }
                 .buttonStyle(.bordered).controlSize(.small)
+                .tooltip("Pick another directory for this account")
             Button { store.claudeAccounts.remove(at: i) } label: {
                 Image(systemName: "xmark.circle.fill")
             }
@@ -255,9 +257,10 @@ struct SettingsView: View {
                                                 now: TimeInterval) -> String {
         guard signedIn else { return "not signed in" }
         guard let reading else { return "no reading" }
-        let left = "\(Int((reading.weekLeft * 100).rounded()))% left"
-        guard let resetsAt = reading.resetsAt, resetsAt > now else { return left }
-        return left + " · resets in \(Int(((resetsAt - now) / 3600).rounded(.up)))h"
+        // %.0f rounds a tie to even, as the Linux twin's format does.
+        let left = String(format: "%.0f%% left", 100 * reading.weekLeft)
+        guard let resetsAt = reading.resetsAt else { return left }
+        return left + " · resets in \(max(1, Int(((resetsAt - now) / 3600).rounded(.up))))h"
     }
 
     private func claudeAccountPanel() -> NSOpenPanel {
@@ -276,9 +279,14 @@ struct SettingsView: View {
         panel.message = "Choose Claude Code config directories you have signed in under"
         panel.prompt = "Add"
         guard panel.runModal() == .OK else { return }
-        let listed = Set(store.claudeAccounts.map { RepoRoots.expand($0.dir) })
-        store.claudeAccounts += panel.urls.map(\.path).filter { !listed.contains($0) }
-            .map { AppConfig.ClaudeAccountEntry(name: "", dir: $0) }
+        // None listed stands for the default directory, which the first pick joins.
+        var entries = store.claudeAccounts.isEmpty
+            ? [AppConfig.ClaudeAccountEntry(name: "", dir: "~/.claude")] : store.claudeAccounts
+        func id(_ dir: String) -> String? { ClaudeAccounts.parse([["dir": dir]]).first?.id }
+        for url in panel.urls where !entries.map({ id($0.dir) }).contains(id(url.path)) {
+            entries.append(AppConfig.ClaudeAccountEntry(name: "", dir: url.path))
+        }
+        store.claudeAccounts = entries
     }
 
     private func chooseClaudeAccount(replacing i: Int) {

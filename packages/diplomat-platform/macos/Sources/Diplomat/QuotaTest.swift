@@ -219,7 +219,9 @@ enum QuotaTest {
               SettingsView.claudeAccountStatus(ClaudeAccounts.Reading(weekLeft: 0.615, resetsAt: 1000 + 13.2 * 3600),
                                                signedIn: true, now: 1000) == "62% left · resets in 14h"
                 && SettingsView.claudeAccountStatus(ClaudeAccounts.Reading(weekLeft: 0.385, resetsAt: nil),
-                                                    signedIn: true, now: 1000) == "39% left"
+                                                    signedIn: true, now: 1000) == "38% left"
+                && SettingsView.claudeAccountStatus(ClaudeAccounts.Reading(weekLeft: 0.625, resetsAt: 900),
+                                                    signedIn: true, now: 1000) == "62% left · resets in 1h"
                 && SettingsView.claudeAccountStatus(nil, signedIn: true, now: 1000) == "no reading"
                 && SettingsView.claudeAccountStatus(nil, signedIn: false, now: 1000) == "not signed in")
 
@@ -231,7 +233,8 @@ enum QuotaTest {
         func pick(_ readings: [String: ClaudeAccounts.Reading], _ strategy: ClaudeAccountStrategy,
                   gated: Bool, signedOut: Set<String> = []) -> AutoBudget.ClaudePick {
             AutoBudget.choose(accounts, readings: readings, strategy: strategy, cost: 5,
-                              floor: 10, gated: gated, signedIn: { !signedOut.contains($0.id) })
+                              floor: 10, gated: gated, named: true,
+                              signedIn: { !signedOut.contains($0.id) })
         }
         let roomy = [personal.id: r(0.40, 5), workAcct.id: r(0.30, 1)]
         check("soonest reset: the account whose window resets first",
@@ -251,9 +254,15 @@ enum QuotaTest {
                 && pick(drained, .ordered, gated: false).account == gmailAcct)
         let short = [personal.id: r(0.03, 5), workAcct.id: r(0.02, 1), gmailAcct.id: r(0.01, 3)]
         let refused = pick(short, .reset, gated: true)
-        check("when every account refuses, the gate refuses on the one with the most left",
-              !refused.budget.affordable && refused.about == personal && refused.budget.left == 3)
-        check("…and a spawn it does not gate takes the first in order", refused.account == workAcct)
+        check("when every account refuses, the gate refuses on the one with the most left, by name",
+              !refused.budget.affordable && refused.budget.account == "Personal"
+                && refused.budget.left == 3)
+        let shortFirstEmpty = [personal.id: r(0.03, 5), workAcct.id: r(0, 1), gmailAcct.id: r(0.01, 3)]
+        check("…and the task goes to the first with anything left",
+              pick(shortFirstEmpty, .reset, gated: true).account == gmailAcct)
+        check("with one account listed, a verdict names none",
+              AutoBudget.choose([personal], readings: roomy, strategy: .reset, cost: 5, floor: 10,
+                                gated: true, named: false, signedIn: { _ in true }).budget.account == "")
         let empty = [personal.id: r(0, 5), workAcct.id: r(0, 1), gmailAcct.id: r(0, 3)]
         check("ungated with nothing left anywhere: the first in order",
               pick(empty, .ordered, gated: false).account == personal
@@ -270,12 +279,14 @@ enum QuotaTest {
                    signedOut: [personal.id, workAcct.id, gmailAcct.id]).account == workAcct)
 
         check("the feed names the account a refusal is about",
-              AutoBudget.shortfall(refused.budget, account: "Personal")
+              AutoBudget.shortfall(refused.budget)
                 == "3.0% of the 7-day rate limit left on Personal, under the 5.0% a task must fit inside")
         let floorOnly = AgentDispatchGate.Budget(affordable: false, window: AgentDispatchGate.windowWeek,
                                                  left: 3, needed: 10)
+        var floorOnGmail = floorOnly
+        floorOnGmail.account = "Gmail"
         check("…in the kept-in-hand wording too",
-              AutoBudget.shortfall(floorOnly, account: "Gmail")
+              AutoBudget.shortfall(floorOnGmail)
                 == "3.0% of the 7-day rate limit left on Gmail, under the 10.0% kept in hand until the ledger can price a task")
         check("…and with no account named, says what it always said",
               AutoBudget.shortfall(floorOnly)
@@ -288,9 +299,8 @@ enum QuotaTest {
         check("the live pick goes where there is room", live.account == gmailAcct)
         check("…and is published for the core's own claude -p calls",
               ClaudeAccounts.current() == gmailAcct)
-        let verdict = AutoBudget.verdict(claude: true)
         check("the gate's verdict is the pick's, naming its account",
-              verdict.budget == live.budget && verdict.account == "Gmail")
+              AutoBudget.decide(claude: true) == live.budget && live.budget.account == "Gmail")
         // Gmail signs out with its reading still cached: Work, unread but signed in, is
         // where the next task goes.
         Quota.pinKeychain(nil, service: gmailAcct.keychainService)
@@ -382,6 +392,19 @@ enum QuotaTest {
         TelemetryLog.started(key: "k1", attempt: 1, account: gmailAcct.id)
         check("a start records the account it went to", lastLine()["account"] as? String == gmail.path)
 
+        // A spawn's pick asks the endpoint nothing. With nothing read yet every account
+        // is unread and the first signed in takes the task (Work has lost its sign-in).
+        Quota.resetCache()
+        AutoBudget.resetCache()
+        fetched = []
+        let cold = await Store.spawnAccount()
+        check("a spawn's pick asks the endpoint nothing", fetched.isEmpty && cold == personal)
+        _ = Quota.readings()
+        AutoBudget.resetCache()
+        fetched = []
+        let warm = await Store.spawnAccount()
+        check("…and goes by what the probe has read", fetched.isEmpty && warm == gmailAcct)
+
         // A spawn, refused its terminal (headless) while its run is still booked.
         let store = Store()
         var staged: [String?] = []
@@ -400,7 +423,7 @@ enum QuotaTest {
         writeConfig([AppConfig.autoBudgetGateKey: true])
         AutoBudget.resetCache()
         await spawn()
-        check("with no accounts configured, a spawn is booked on the default", staged == [""])
+        check("with no accounts configured, a spawn records no account", staged == [nil])
         AgentSpawner.onHeadlessRefusal = nil
         TelemetryLog.takeSample()
         check("…and a sample is the line it always was",

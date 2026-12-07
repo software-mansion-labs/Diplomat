@@ -50,13 +50,12 @@ struct TelemetryView: View {
     private func title(_ id: String) -> String { metric(id)?.title ?? id }
     private func blurb(_ id: String) -> String { metric(id)?.blurb ?? "" }
 
-    /// The colours of the rate-limit chart's account lines after the first, which is
-    /// the 7-day window's own (`accountTint`).
-    static let accountPalette = ["#64A8D8", "#D98BA0", "#9AA5B1", "#7FB7A4"]
-
+    /// The `i`th account's line: the 7-day window's own colour, then the model's
+    /// `accountColors`, cycled.
     private func accountTint(_ i: Int) -> Color {
-        i == 0 ? tint("quotaWeek")
-            : Color(hex: TelemetryView.accountPalette[(i - 1) % TelemetryView.accountPalette.count]) ?? .gray
+        let colors = model?.accountColors ?? []
+        guard i > 0, !colors.isEmpty else { return i == 0 ? tint("quotaWeek") : .gray }
+        return Color(hex: colors[(i - 1) % colors.count]) ?? .gray
     }
 
     /// What the chart calls an account: its name in Settings, else its directory's, else

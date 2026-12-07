@@ -2101,7 +2101,7 @@ final class Store: ObservableObject {
         var claudeAccount: ClaudeAccount?
         if runner == .claude {
             if let account { claudeAccount = account } else { claudeAccount = await Store.spawnAccount() }
-            AgentRegistry.stageAccount(record.runID, claudeAccount?.id ?? "")
+            if let claudeAccount { AgentRegistry.stageAccount(record.runID, claudeAccount.id) }
         }
         if let directory { AgentRegistry.stageDirectory(record.runID, directory) }
         var service = false
@@ -2165,11 +2165,15 @@ final class Store: ObservableObject {
     }
 
     /// The Claude Code account the next spawn signs in as (`AutoBudget.pick`), or nil
-    /// with none configured, which leaves the spawn as it was and probes nothing.
+    /// with none configured, which leaves the spawn as it was. Asks no endpoint: a
+    /// spawn a click starts must not wait on one.
     static func spawnAccount() async -> ClaudeAccount? {
-        guard !ClaudeAccounts.configured().isEmpty else { return nil }
-        // Off the main actor: the probe behind it dials the usage endpoint.
-        return await Task.detached(priority: .userInitiated) { AutoBudget.pick().account }.value
+        let listed = ClaudeAccounts.configured()
+        guard listed.count > 1 else { return listed.first }
+        // Off the main actor: the pick reads credentials and folds the ledger.
+        return await Task.detached(priority: .userInitiated) {
+            AutoBudget.pick(probe: false).account
+        }.value
     }
 
     /// Stop tracking one run — the row's ✕.
@@ -3800,11 +3804,10 @@ final class Store: ObservableObject {
     /// like `logAtCapacity`, and cleared the moment a dispatch in its currency finds room
     /// again. Without that, a machine sitting under its floor would write one of these per
     /// owed PR per poll, for hours.
-    private func logUnaffordable(_ budget: AgentDispatchGate.Budget, claude: Bool,
-                                 account: String) {
+    private func logUnaffordable(_ budget: AgentDispatchGate.Budget, claude: Bool) {
         guard budgetLogged.insert(claude).inserted else { return }
         AuditLog.log("auto", "no-budget",
-                     "Deferring auto work — " + AutoBudget.shortfall(budget, account: account))
+                     "Deferring auto work — " + AutoBudget.shortfall(budget))
         refreshAudit()
     }
 
@@ -5026,14 +5029,11 @@ final class Store: ObservableObject {
         // set and this one clear — that is the whole difference between deferring work
         // and forcing it.
         var budget = AgentDispatchGate.Budget(affordable: true)
-        var budgetAccount = ""
         let claude = AutoBudget.inClaude(job)
         if source == .auto, !agentOnPR, !forced, !lowDisk, !atCapacity, !network,
            AutoBudget.enabled {
             // Off the main actor: the probe behind it dials the usage endpoint.
-            (budget, budgetAccount) = await Task.detached(priority: .utility) {
-                AutoBudget.verdict(claude: claude)
-            }.value
+            budget = await Task.detached(priority: .utility) { AutoBudget.decide(claude: claude) }.value
             if budget.affordable { budgetLogged.remove(claude) }
         }
         switch AgentDispatchGate.decide(source: source, banned: banned,
@@ -5053,7 +5053,7 @@ final class Store: ObservableObject {
             stageQueued(job, attemptNumber: attemptNumber)
             return .atCapacity
         case .unaffordable:
-            logUnaffordable(budget, claude: claude, account: budgetAccount)
+            logUnaffordable(budget, claude: claude)
             stageQueued(job, attemptNumber: attemptNumber)
             return .unaffordable
         case .banned:

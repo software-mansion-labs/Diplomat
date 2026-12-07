@@ -23,13 +23,12 @@ enum AutoBudget {
     /// times in a row about a machine whose spend cannot have moved meanwhile.
     static let ttlSecs: TimeInterval = 20
 
-    /// The Claude Code account the next task goes to, and the verdict on it.
+    /// The Claude Code account the next task goes to, and the gate's verdict.
     struct ClaudePick {
         let account: ClaudeAccount
-        /// `about`'s verdict: `account`'s, unless every account refused, when it is
-        /// the refusal of the one with the most left.
+        /// The first affordable account's verdict; when every one refuses, the refusal
+        /// of the one with the most left. Names its account where several are listed.
         let budget: AgentDispatchGate.Budget
-        let about: ClaudeAccount
     }
 
     /// `gated` is the gate switch the pick was made under; nil (a pin) answers either.
@@ -50,8 +49,7 @@ enum AutoBudget {
         guard Headless.active else { return }
         lock.lock(); defer { lock.unlock() }
         if claude {
-            let first = ClaudeAccounts.all()[0]
-            claudeCache = (.infinity, nil, ClaudePick(account: first, budget: budget, about: first))
+            claudeCache = (.infinity, nil, ClaudePick(account: ClaudeAccounts.all()[0], budget: budget))
         } else {
             moneyCache = (.infinity, budget)
         }
@@ -72,19 +70,7 @@ enum AutoBudget {
     /// degrade to the same place: no measurement, and `budgetDecide`'s fail-open.
     static func decide(claude: Bool = AppConfig.agentRunner == .claude,
                        now: TimeInterval = Date().timeIntervalSince1970) -> AgentDispatchGate.Budget {
-        verdict(claude: claude, now: now).budget
-    }
-
-    /// `decide`, with the account a Claude Code verdict is about named for the feed: ""
-    /// in money, and unless several accounts are configured.
-    static func verdict(claude: Bool, now: TimeInterval = Date().timeIntervalSince1970)
-        -> (budget: AgentDispatchGate.Budget, account: String) {
-        guard claude else { return (decideMoneyCached(now), "") }
-        let pick = pick(now: now)
-        return (pick.budget, ClaudeAccounts.configured().count > 1 ? pick.about.name : "")
-    }
-
-    private static func decideMoneyCached(_ now: TimeInterval) -> AgentDispatchGate.Budget {
+        if claude { return pick(now: now).budget }
         lock.lock()
         if let cached = moneyCache, now < cached.until {
             lock.unlock()
@@ -103,11 +89,15 @@ enum AutoBudget {
     /// account it was let through for; the core's own `claude -p` calls follow it
     /// (`ClaudeAccounts.publish`).
     ///
+    /// Without `probe` it asks no endpoint: the cached pick, else one over the readings
+    /// the probe already holds, which is not cached in turn.
+    ///
     /// Priced the same way the Telemetry screen prices it: the ledger's
     /// finished-and-locally-run tasks, each as a share of the window, give a mean and a
     /// spread, and the upper prediction bound on those is what one more task is required
     /// to fit inside.
-    static func pick(now: TimeInterval = Date().timeIntervalSince1970) -> ClaudePick {
+    static func pick(now: TimeInterval = Date().timeIntervalSince1970,
+                     probe: Bool = true) -> ClaudePick {
         let gated = enabled
         lock.lock()
         if let cached = claudeCache, now < cached.until, cached.gated == nil || cached.gated == gated {
@@ -123,11 +113,14 @@ enum AutoBudget {
         // What is LEFT comes from the probe rather than from the ledger's last sample:
         // samples are written every 15 minutes, and a gate reading one of those would let
         // a quarter-hour of spending — several agents' worth — go unnoticed.
-        let chosen = choose(ClaudeAccounts.all(), readings: Quota.readings(),
+        let listed = ClaudeAccounts.configured()
+        let chosen = choose(ClaudeAccounts.all(),
+                            readings: probe ? Quota.readings() : Quota.cachedReadings(),
                             strategy: ClaudeAccounts.strategy(), cost: weekCost,
                             floor: AppConfig.autoBudgetFloorPct, gated: gated,
-                            signedIn: Quota.signedIn)
-        if !ClaudeAccounts.configured().isEmpty { ClaudeAccounts.publish(chosen.account) }
+                            named: listed.count > 1, signedIn: Quota.signedIn)
+        if !listed.isEmpty { ClaudeAccounts.publish(chosen.account) }
+        guard probe else { return chosen }
         lock.lock()
         claudeCache = (now + ttlSecs, gated, chosen)
         lock.unlock()
@@ -138,35 +131,30 @@ enum AutoBudget {
     /// and floor (`budgetDecide`), in `strategy`'s order; an account with no reading is
     /// affordable, as a single unread window always was.
     ///
-    /// Gated, the first affordable account; when none is, the gate refuses on the one
-    /// with the most left, and a spawn it does not gate takes the first in order.
-    /// Ungated, the first with anything left or no reading, else the first in order.
-    ///
-    /// Only signed-in accounts are considered, unless none is.
+    /// Gated, the first affordable account. Ungated, or gated with none affordable, the
+    /// first with anything left or no reading, else the first in order. Only signed-in
+    /// accounts are considered, unless none is. `named` puts the account's name on a
+    /// verdict that read it.
     static func choose(_ accounts: [ClaudeAccount], readings: [String: ClaudeAccounts.Reading],
                        strategy: ClaudeAccountStrategy, cost: Double?, floor: Double,
-                       gated: Bool, signedIn: (ClaudeAccount) -> Bool) -> ClaudePick {
+                       gated: Bool, named: Bool, signedIn: (ClaudeAccount) -> Bool) -> ClaudePick {
         let all = ClaudeAccounts.order(accounts, readings: readings, strategy: strategy)
         // A lone account is used signed in or not, so it is not asked.
         let usable = all.count > 1 ? all.filter(signedIn) : all
         let ordered = usable.isEmpty ? all : usable
-        let verdicts = ordered.map {
-            AgentDispatchGate.budgetDecide(
-                [(AgentDispatchGate.windowWeek, readings[$0.id].map { 100 * $0.weekLeft }, cost)],
+        let verdicts = ordered.map { account -> AgentDispatchGate.Budget in
+            var verdict = AgentDispatchGate.budgetDecide(
+                [(AgentDispatchGate.windowWeek, readings[account.id].map { 100 * $0.weekLeft }, cost)],
                 floor: floor, unit: AgentDispatchGate.unitPct)
+            if named, !verdict.window.isEmpty { verdict.account = account.name }
+            return verdict
         }
-        let i: Int
-        if gated {
-            if let ok = verdicts.firstIndex(where: \.affordable) {
-                i = ok
-            } else {
-                let most = verdicts.indices.max { verdicts[$0].left < verdicts[$1].left } ?? 0
-                return ClaudePick(account: ordered[0], budget: verdicts[most], about: ordered[most])
-            }
-        } else {
-            i = ordered.firstIndex { readings[$0.id].map { $0.weekLeft > 0 } ?? true } ?? 0
-        }
-        return ClaudePick(account: ordered[i], budget: verdicts[i], about: ordered[i])
+        let affordable = verdicts.firstIndex(where: \.affordable)
+        let budget = affordable.map { verdicts[$0] }
+            ?? verdicts[verdicts.indices.max { verdicts[$0].left < verdicts[$1].left } ?? 0]
+        if gated, let affordable { return ClaudePick(account: ordered[affordable], budget: budget) }
+        let open = ordered.firstIndex { readings[$0.id].map { $0.weekLeft > 0 } ?? true } ?? 0
+        return ClaudePick(account: ordered[open], budget: budget)
     }
 
     /// Do the accounts this machine's in-flight agents draw on still have room to
@@ -318,11 +306,9 @@ enum AutoBudget {
     /// A clause rather than a sentence, because what is being deferred differs by caller
     /// while the arithmetic behind it is the one thing every caller must quote
     /// identically.
-    ///
-    /// `account` names the Claude Code account the figures are about, "" for none.
-    static func shortfall(_ budget: AgentDispatchGate.Budget, account: String = "") -> String {
+    static func shortfall(_ budget: AgentDispatchGate.Budget) -> String {
         let ceiling = ceilings[budget.window] ?? "limit"
-        let on = account.isEmpty ? "" : " on \(account)"
+        let on = budget.account.isEmpty ? "" : " on \(budget.account)"
         let fmt: (Double) -> String =
             budget.unit == AgentDispatchGate.unitUsd ? Telemetry.money : Telemetry.percent
         let left = fmt(budget.left)
