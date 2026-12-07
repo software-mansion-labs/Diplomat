@@ -8,7 +8,7 @@ import DiplomatCore
 /// screen shows) using the OAuth access token Claude Code already holds, converted
 /// to the fraction of the window still unspent. The endpoint's budget is per account
 /// and every Claude Code session on the machine spends it, so a caller that can afford
-/// to wait retries the refusals (`insist`). That, paired with the token
+/// to wait retries the throttled requests (`insist`). That, paired with the token
 /// counters from `UsageScan`, is what lets the Telemetry screen say a task cost a
 /// *share of the limit* rather than an unanchored token count: Anthropic publishes a
 /// utilization percentage and never a token budget, and the budget is dynamic, so
@@ -34,8 +34,8 @@ enum Quota {
     /// Faster retry while there is no good reading yet, so a transient failure at
     /// startup doesn't leave the gate blind for a full TTL.
     private static let retrySecs: TimeInterval = 10
-    /// The extra attempts an *insisting* caller makes once the first is refused, and
-    /// the wait between them: six attempts over two and a half minutes.
+    /// The extra attempts an *insisting* caller makes once the first fails in a way that
+    /// can clear, and the wait between them: six attempts over two and a half minutes.
     ///
     /// On a machine running several Claude Code sessions a single attempt is refused
     /// (HTTP 429) more often than it succeeds, which is what leaves most of the
@@ -44,7 +44,12 @@ enum Quota {
     /// than doubling: what decides whether an attempt lands is how soon after a refill
     /// it arrives.
     private static let insistAttempts = 5
-    private static let insistWaitSecs: TimeInterval = 30
+    private static var insistWaitSecs: TimeInterval = 30
+    /// Shorten the wait between an insisting caller's attempts, for a headless self-test.
+    static func pinInsistWait(_ secs: TimeInterval) {
+        guard Headless.active else { return }
+        insistWaitSecs = secs
+    }
     /// How long a last-good reading keeps answering through failures, for a caller
     /// that does not insist, before the probe admits it doesn't know.
     private static let keepSecs: TimeInterval = 1800
@@ -191,33 +196,51 @@ enum Quota {
 
     // MARK: - The probe
 
+    /// What one GET came back with.
+    enum Answer {
+        case payload([String: Any])
+        /// Turned away for good: a 401 after the token expired while nobody used the
+        /// account, which Claude Code refreshes only when an agent runs there.
+        case refused
+        /// Throttled (429), a server error, no answer, or a body that isn't an object:
+        /// another try may land.
+        case failed
+    }
+
+    /// The `Answer` an HTTP status and body make; a nil status is no response at all.
+    static func answer(status: Int?, data: Data?) -> Answer {
+        guard let status, status != 429, status < 500 else { return .failed }
+        guard (200..<300).contains(status) else { return .refused }
+        guard let data, let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return .failed }
+        return .payload(object)
+    }
+
     /// Stands in for the endpoint in a headless self-test, by token.
-    private static var fetchStub: ((String) -> [String: Any]?)?
-    static func stubFetch(_ stub: ((String) -> [String: Any]?)?) {
+    private static var fetchStub: ((String) -> Answer)?
+    static func stubFetch(_ stub: ((String) -> Answer)?) {
         guard Headless.active else { return }
         fetchStub = stub
     }
 
-    /// One GET with one token. nil on any failure — offline, a 401 after the token
-    /// expired mid-window, or a body that isn't an object. Blocking: it runs on the
-    /// same background task as the sample it feeds.
-    private static func fetch(_ token: String) -> [String: Any]? {
+    /// One GET with one token. Blocking: it runs on the same background task as the
+    /// sample it feeds.
+    private static func fetch(_ token: String) -> Answer {
         if let fetchStub { return fetchStub(token) }
         var req = URLRequest(url: usageURL, timeoutInterval: timeoutSecs)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue(beta, forHTTPHeaderField: "anthropic-beta")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var payload: [String: Any]?
+        var result = Answer.failed
         let done = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: req) { data, _, _ in
+        URLSession.shared.dataTask(with: req) { data, response, _ in
             defer { done.signal() }
-            guard let data else { return }
-            payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            result = answer(status: (response as? HTTPURLResponse)?.statusCode, data: data)
         }.resume()
         // The request already carries its own timeout; the wait is bounded a little
         // wider so a poll can never park here forever if the task never calls back.
         _ = done.wait(timeout: .now() + timeoutSecs + 2)
-        return payload
+        return result
     }
 
     /// The unspent fraction of one window from its `utilization` percent. Clamped to
@@ -246,49 +269,53 @@ enum Quota {
         return ClaudeAccounts.Reading(weekLeft: week, resetsAt: epoch(window?["resets_at"]))
     }
 
-    /// An ISO-8601 instant as epoch seconds. The endpoint writes microseconds
-    /// (`2026-12-08T07:00:00.323287+00:00`), which `ISO8601DateFormatter` refuses, so the
-    /// fraction is cut off before parsing and added back after.
+    /// An ISO-8601 instant as whole epoch seconds, any fraction dropped, as the Linux
+    /// twin reads it. The endpoint writes microseconds
+    /// (`2026-12-08T07:00:00.323287+00:00`), which `ISO8601DateFormatter` refuses.
     static func epoch(_ raw: Any?) -> Double? {
-        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespaces),
+        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty else { return nil }
         var whole = text
-        var fraction = 0.0
         if let dot = text.firstIndex(of: ".") {
             let digits = text[text.index(after: dot)...].prefix { $0.isASCII && $0.isNumber }
             guard !digits.isEmpty else { return nil }
-            fraction = Double("0." + digits) ?? 0
             whole = String(text[..<dot]) + String(text[text.index(after: dot)...].dropFirst(digits.count))
         }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
-        guard let date = formatter.date(from: whole) else { return nil }
-        return date.timeIntervalSince1970 + fraction
+        return formatter.date(from: whole)?.timeIntervalSince1970
     }
 
-    /// One round of the probe for one account, folded into its cache. True when it came
-    /// back with a reading. Called with `p.lock` held.
+    /// One round of the probe for one account, folded into its cache: whether it came
+    /// back with a reading, and if not, whether another round could (`Answer.failed`
+    /// on some token). Called with `p.lock` held.
     ///
     /// Every credential is tried until one answers: "the token was refused" and "the
     /// account has no reading" are the same silence to every caller above, and only
     /// this loop can tell them apart. It stops at the first that yields a window, so
     /// the extra request is spent only where the probe was already failing.
-    private static func attempt(_ p: Probe, _ account: ClaudeAccount, _ now: TimeInterval) -> Bool {
+    private static func attempt(_ p: Probe, _ account: ClaudeAccount,
+                                _ now: TimeInterval) -> (read: Bool, retry: Bool) {
         p.attempt = now
         let tokens = oauthTokens(account)
         // Nothing to ask with: not a round, and not a refusal. The warning this feeds
         // names what it measured — asked and not answered — and a logged-out machine
         // did not ask.
-        if tokens.isEmpty { return false }
+        if tokens.isEmpty { return (false, false) }
         lock.lock(); probeRounds += 1; lock.unlock()
+        var retry = false
         for token in tokens {
-            guard let read = reading(fetch(token)) else { continue }
+            let got = fetch(token)
+            guard case .payload(let payload) = got, let read = reading(payload) else {
+                if case .failed = got { retry = true }
+                continue
+            }
             p.good = now
             p.reading = read
             lock.lock(); probeReadings += 1; lastGood[account.id] = (read, now); lock.unlock()
-            return true
+            return (true, false)
         }
-        return false
+        return (false, retry)
     }
 
     /// Called with `p.lock` held.
@@ -300,8 +327,9 @@ enum Quota {
     /// disabled, no credentials, or offline past the keep window, or past the TTL for a
     /// caller that insists). Never throws.
     ///
-    /// `insist` keeps trying (`insistAttempts`) rather than settling for one refused
-    /// attempt, so the call blocks for up to two and a half minutes. It is for a caller
+    /// `insist` keeps trying (`insistAttempts`) while an attempt fails in a way that can
+    /// clear, so the call blocks for up to two and a half minutes; a token refused
+    /// outright, or none to ask with, ends it at once. It is for a caller
     /// with its own long cadence and nobody waiting on it — the telemetry sample, which
     /// gets one turn every 15 minutes and leaves a hole in the ledger if it comes back
     /// empty. A caller gating a dispatch takes the single attempt: a stale reading now
@@ -317,18 +345,19 @@ enum Quota {
         var now = Date().timeIntervalSinceReferenceDate
         let interval = p.reading != nil ? ttlSecs : retrySecs
         if (insist && !fresh(p, now)) || p.attempt == 0 || now - p.attempt >= interval {
-            // No token is the one failure retrying cannot fix.
-            if !attempt(p, account, now), insist, !oauthTokens(account).isEmpty {
-                for _ in 0..<insistAttempts {
-                    // The lock is dropped across the wait, so a dispatch asking
-                    // meanwhile is not queued behind the retries.
-                    p.lock.unlock()
-                    Thread.sleep(forTimeInterval: insistWaitSecs)
-                    p.lock.lock()
-                    let t = Date().timeIntervalSinceReferenceDate
-                    // Another caller's probe may have answered meanwhile.
-                    if fresh(p, t) || attempt(p, account, t) { break }
-                }
+            var round = attempt(p, account, now)
+            var tries = 0
+            while insist, !round.read, round.retry, tries < insistAttempts {
+                tries += 1
+                // The lock is dropped across the wait, so a dispatch asking meanwhile
+                // is not queued behind the retries.
+                p.lock.unlock()
+                Thread.sleep(forTimeInterval: insistWaitSecs)
+                p.lock.lock()
+                let t = Date().timeIntervalSinceReferenceDate
+                // Another caller's probe may have answered meanwhile.
+                if fresh(p, t) { break }
+                round = attempt(p, account, t)
             }
             now = Date().timeIntervalSinceReferenceDate
         }
