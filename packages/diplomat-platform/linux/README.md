@@ -82,8 +82,8 @@ slots**, then the **queue** that has no bay yet.
   nothing else will ever take it off the list.
 - **`!Diplomat` asks** - one row per PR or issue with a [`!Diplomat`
   comment](../../../docs/automation.md#autonomous-monitors) of yours, labelled
-  `!Diplomat · #N` - wait in the first band, with the auto-fixes and auto-reviews, ahead
-  of every sweep: each is an ask of the moment, not a backlog. Each carries **cancel**.
+  `!Diplomat · #N` - wait in the first band, with the review requests and review replies
+  the monitors find, ahead of every sweep: each is an ask of the moment, not a backlog. Each carries **cancel**.
 - **Resolve-conflicts** and **Fix CI** rows share a band after the swept reviews and
   ahead of the swept issue fixes, whatever order the monitors found them in, and no drag
   lifts one out of its band (that drag is refused rather than sprung back on the next
