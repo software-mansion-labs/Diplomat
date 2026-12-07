@@ -10,6 +10,7 @@ the Python builder is wrong.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -258,6 +259,28 @@ def test_the_assets_readme_names_the_goldens_the_known_author_tier_reaches():
     named = set(re.findall(r"`([\w.-]+)`", prose))
     assert {k: holders(k) for k in keys} == {
         k: set() if k in named else named & set(GOLDEN_MODES) for k in keys}
+
+
+# MARK: - The Linux README
+
+
+def test_a_file_the_linux_readme_says_needs_core_bin_skips_without_it(monkeypatch):
+    linux = Path(__file__).resolve().parents[1]
+    readme = (linux / "README.md").read_text(encoding="utf-8")
+    needing = [b.split("`")[1] for b in re.split(r"\n(?=- )|\n\n", readme)
+               if b.startswith("- `tests/") and "Needs `DIPLOMAT_CORE_BIN`" in " ".join(b.split())]
+    assert needing
+    monkeypatch.delenv("DIPLOMAT_CORE_BIN", raising=False)
+
+    def skips(name: str) -> bool:
+        spec = importlib.util.spec_from_file_location(f"readme_{Path(name).stem}", linux / name)
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, spec.name, module)
+        spec.loader.exec_module(module)
+        mark = getattr(module, "pytestmark", None)
+        return mark is not None and (mark.name, mark.args) == ("skipif", (True,))
+
+    assert {n: skips(n) for n in needing} == dict.fromkeys(needing, True)
 
 
 # MARK: - The assets each builder's docs name
