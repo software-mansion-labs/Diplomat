@@ -4021,8 +4021,10 @@ class Store(QObject):
             else:
                 where = apiwatch.FIRST_RUN_PHRASES[screen] + (
                     f" for {folder}" if screen == apiwatch.FIRST_RUN_TRUST else "")
-                run = ("run claude there once" if account.is_default
-                       else f"run {claudeaccounts.CONFIG_DIR_ENV}={account.dir} claude "
+                claude = ("claude --dangerously-skip-permissions"
+                          if screen == apiwatch.FIRST_RUN_BYPASS else "claude")
+                run = (f"run {claude} there once" if account.is_default
+                       else f"run {claudeaccounts.CONFIG_DIR_ENV}={account.dir} {claude} "
                             "there once")
                 line = (f"{record.label or record.run_id} waits at Claude Code's {where} "
                         f"on account {account.name}: {run}")
