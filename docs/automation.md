@@ -319,10 +319,12 @@ finished Claude Code's first-run setup, is never picked. Comms triage and Pipeli
 ratings follow the account last picked.
 
 Each account trusts folders on its own. An agent on another account that stops at
-Claude Code's "Do you trust this folder?" prompt, in a folder `~/.claude` already
-trusts, is answered "Yes" (tmux-hosted runs: headless and Ghostty) and the feed says
-so. Any other first-run screen is left to you with one feed line; the run keeps its
-slot of the cap meanwhile, so no further agent piles up behind it.
+Claude Code's trust prompt ("Quick safety check: Is this a project you created or one
+you trust?"), in a folder `~/.claude` already trusts, is answered "Yes, I trust this
+folder" (tmux-hosted runs: headless and Ghostty) and the feed says so. The trust prompt
+elsewhere, the first-run theme picker and the bypass-permissions warning are left to
+you with one feed line; the run keeps its slot of the cap meanwhile, for up to 4 hours,
+so no further agent piles up behind it.
 
 Four knobs, in **Settings → LIMITS** under the task cap (the same titles on both
 platforms), and in `~/.diplomat/config.json` beside the task cap:
