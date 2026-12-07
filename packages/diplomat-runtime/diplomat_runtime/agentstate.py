@@ -663,7 +663,8 @@ class Resolution:
     #: :func:`close_on_retire`'s, which retires it whether or not its window closes.
     expired: bool = False
     #: Whether the deadline took this run's bay without ending it: an untracked run
-    #: still RUNNING a deadline after the scan first saw it (:func:`lapsed_for`). Ending
+    #: still holding one (RUNNING, or at a first-run screen) a deadline after the scan
+    #: first saw it (:func:`lapsed_for`). Ending
     #: it would free nothing, since the next scan re-books the same agent, and a screen
     #: that stays unreadable keeps it RUNNING on every pass.
     lapsed: bool = False

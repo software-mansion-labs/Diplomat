@@ -464,7 +464,8 @@ public enum AgentState {
         /// `closeOnRetire`'s, which retires it whether or not its window closes.
         public var expired: Bool = false
         /// Whether the deadline took this run's bay without ending it: an untracked run
-        /// still `.running` a deadline after the scan first saw it (`lapsedFor`). Ending
+        /// still holding one (`.running`, or at a first-run screen) a deadline after the
+        /// scan first saw it (`lapsedFor`). Ending
         /// it would free nothing, since the next scan re-books the same agent, and a
         /// screen that stays unreadable keeps it `.running` on every pass.
         public var lapsed: Bool = false
