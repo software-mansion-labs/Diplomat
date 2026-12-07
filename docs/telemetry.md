@@ -25,6 +25,8 @@ default 14):
   same picture. A missing reading is a probe that could not answer, not an empty
   window, so the line never dives to the floor and back: it is drawn through a
   silence of up to 4 missed samples and breaks across a longer one.
+
+  <img alt="Rate limit left with three Claude Code accounts" src="img/telemetry-accounts.png" width="560" />
 - **Owed work** over time - work the monitors had found but nobody had started yet,
   auto-reviews and conflict and CI fixes stacked into one area on a count axis. Stacked
   because both queue for the same executors, with reviews taking a free slot first:
