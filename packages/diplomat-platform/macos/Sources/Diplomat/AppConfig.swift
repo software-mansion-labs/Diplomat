@@ -259,6 +259,37 @@ enum AppConfig {
         return setRepoRoots(blank ? [] : paths)
     }
 
+    /// One row of Settings' Claude Code accounts, as typed.
+    struct ClaudeAccountEntry: Equatable {
+        var name: String
+        var dir: String
+    }
+
+    /// `ClaudeAccounts.accountsKey` exactly as stored, blank rows included: what Settings
+    /// edits. The core reads the same key (`ClaudeAccounts.configured`).
+    static var editableClaudeAccounts: [ClaudeAccountEntry] {
+        (read()[ClaudeAccounts.accountsKey] as? [Any] ?? []).compactMap {
+            guard let obj = $0 as? [String: Any] else { return nil }
+            return ClaudeAccountEntry(name: obj["name"] as? String ?? "", dir: obj["dir"] as? String ?? "")
+        }
+    }
+
+    /// Store the list Settings edits; one with no directory in it removes the key.
+    @discardableResult
+    static func setClaudeAccounts(_ entries: [ClaudeAccountEntry]) -> Bool {
+        guard var obj = editable() else { return false }
+        if entries.allSatisfy({ $0.dir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            obj.removeValue(forKey: ClaudeAccounts.accountsKey)
+        } else {
+            obj[ClaudeAccounts.accountsKey] = entries.map { ["name": $0.name, "dir": $0.dir] }
+        }
+        return write(obj)
+    }
+
+    static var claudeAccountStrategy: ClaudeAccountStrategy {
+        .from(string(ClaudeAccounts.strategyKey))
+    }
+
     /// `set` for a number, which has no "empty means remove" spelling of its own.
     @discardableResult
     static func setInt(_ key: String, _ value: Int) -> Bool {

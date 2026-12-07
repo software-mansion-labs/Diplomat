@@ -579,13 +579,14 @@ def merged_prs(items: set[str], roots: Iterable[LocalRepo] = ()) -> Observation:
     return Observation.present(merged)
 
 
-def tokens_left(runners: Iterable[str] = ()) -> Observation:
+def tokens_left(runners: Iterable[str] = (),
+                accounts: Iterable[str | None] = ()) -> Observation:
     """Whether the accounts this machine's in-flight agents spend still have room in
     them — the precondition on the resolver's run deadline.
 
-    ``runners`` is which agent CLI each of those runs was started under; see
-    :func:`autobudget.tokens_left` for why the reading is about them rather than about
-    the runner the next spawn would use.
+    ``runners`` is which agent CLI each of those runs was started under, and
+    ``accounts`` which Claude Code account; see :func:`autobudget.tokens_left` for why
+    the reading is about them rather than about what the next spawn would use.
 
     UNSUPPORTED covers every "no reading", including a ceiling that exists but would not
     answer — :func:`autobudget.tokens_left` returns ``None`` for a probe switched off, a
@@ -603,7 +604,7 @@ def tokens_left(runners: Iterable[str] = ()) -> Observation:
     """
     from diplomat_runtime import autobudget
 
-    answer = autobudget.tokens_left(runners)
+    answer = autobudget.tokens_left(runners, accounts)
     if answer is None:
         return Observation.unsupported(
             "are unavailable (no spending limit this machine can read)")
