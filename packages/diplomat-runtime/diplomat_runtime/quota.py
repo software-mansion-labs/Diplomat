@@ -169,9 +169,9 @@ REFUSED = "refused"
 
 
 def _fetch(token: str) -> dict | str | None:
-    """One GET with one token: the payload, :data:`REFUSED` for an HTTP error other
-    than a throttle (429) or the endpoint's own failure (5xx), and None for any other
-    failure, offline included: those may clear by the next attempt."""
+    """One GET with one token: the payload, :data:`REFUSED` for a 4xx other than a
+    throttle (429), and None for any other failure (a 429, a 5xx, no answer, a body
+    that isn't an object): those may clear by the next attempt."""
     req = urllib.request.Request(_USAGE_URL, headers={
         "Authorization": f"Bearer {token}",
         "anthropic-beta": _BETA,
@@ -181,7 +181,7 @@ def _fetch(token: str) -> dict | str | None:
         with urllib.request.urlopen(req, timeout=_TIMEOUT_SECS) as resp:  # noqa: S310
             raw = json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
-        return None if exc.code == 429 or exc.code >= 500 else REFUSED
+        return REFUSED if 400 <= exc.code < 500 and exc.code != 429 else None
     except Exception:  # noqa: BLE001 — a probe failure must never take a poll down
         return None
     return raw if isinstance(raw, dict) else None

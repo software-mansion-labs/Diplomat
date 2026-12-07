@@ -249,3 +249,27 @@ def test_one_token_that_may_clear_keeps_the_insisting_probe_trying(home, monkeyp
 
     assert quota.week_left(insist=True) is None
     assert len(asked) == 2 * (quota._INSIST_ATTEMPTS + 1)
+
+@pytest.mark.parametrize("code, expected", [(400, quota.REFUSED), (404, quota.REFUSED),
+                                            (499, quota.REFUSED), (302, None)])
+def test_only_a_4xx_other_than_429_is_refused(monkeypatch, code, expected):
+    def urlopen(*_a, **_k):
+        raise _http_error(code)
+
+    monkeypatch.setattr(quota.urllib.request, "urlopen", urlopen)
+    assert quota._fetch("oat-test") is expected
+
+
+def test_a_garbled_body_may_clear(monkeypatch):
+    class Body:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def read(self):
+            return b"<html>gateway</html>"
+
+    monkeypatch.setattr(quota.urllib.request, "urlopen", lambda *_a, **_k: Body())
+    assert quota._fetch("oat-test") is None
