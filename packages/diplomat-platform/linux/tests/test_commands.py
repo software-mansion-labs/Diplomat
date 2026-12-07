@@ -257,6 +257,13 @@ def test_gitlabs_answer_reads_back_through_the_neutral_json():
     assert commands.read_decode({"comments": [], "heldAt": None}) == commands.CommandPage([])
 
 
+def test_a_gitlab_awards_refusal_is_its_payloads_errors():
+    # PARITY: CommandsSmoke.swift
+    assert commands.read_refusal({"data": {"awardEmojiAdd": {"errors": []}}}) == ""
+    assert commands.read_refusal({"data": {"awardEmojiAdd": {"errors": ["a", "b"]}}}) == "a; b"
+    assert commands.read_refusal({"data": {"awardEmojiAdd": None}}) == "GitLab answered no award"
+
+
 def test_the_verify_query_takes_its_ids_as_repeated_pairs(monkeypatch):
     argv: list[list[str]] = []
     monkeypatch.setattr(gh, "run", lambda args, timeout=60.0: argv.append(args) or b'{"data": {}}')

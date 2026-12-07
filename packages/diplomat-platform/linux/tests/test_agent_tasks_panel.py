@@ -594,3 +594,26 @@ def _drop_event(key: str):
     event = QDropEvent(QPointF(1, 1), Qt.DropAction.MoveAction, mime,
                        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
     return event, mime
+
+
+def test_a_diplomat_comments_ask_wears_its_own_look_and_can_be_cancelled(panel):
+    from PySide6.QtWidgets import QPushButton
+
+    from diplomat_app.widgets import IconChip
+
+    assert _task_look("command") == _task_look("command-issue") == (
+        glyphs.G_COMMAND, "#AF52DE") == ("!", "#AF52DE")
+    panel.store.queued_tasks = [autofix.QueuedTask(
+        id="command:o/r#7",
+        job=autofix.AgentJob(kind="command", audit_action="command", label="!Diplomat · #7",
+                             prompt="P", pr_url="https://github.com/o/r/pull/7",
+                             pr_number=7),
+        attempt=1)]
+    panel._rebuild_agent_tasks()
+
+    [row] = _rows(panel, QueuedTaskRow)
+    [chip] = row.findChildren(IconChip)
+    assert (chip._glyph, chip._tint) == ("!", "#AF52DE")
+    assert _row_text(row).strip() == "!Diplomat · #7"
+    assert [b.accessibleName() for b in row.findChildren(QPushButton)] == [
+        "cancel", "execute now"]
