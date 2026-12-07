@@ -328,7 +328,8 @@ enum Quota {
     /// caller that insists). Never throws.
     ///
     /// `insist` keeps trying (`insistAttempts`) while an attempt fails in a way that can
-    /// clear, so the call blocks for up to two and a half minutes; a token refused
+    /// clear, so the call blocks for up to two and a half minutes of waits plus the
+    /// attempts themselves, each request up to `timeoutSecs` + 2 s; a token refused
     /// outright, or none to ask with, ends it at once. It is for a caller
     /// with its own long cadence and nobody waiting on it — the telemetry sample, which
     /// gets one turn every 15 minutes and leaves a hole in the ledger if it comes back

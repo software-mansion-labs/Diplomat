@@ -1090,10 +1090,24 @@ enum CommsTest {
               store.commsPlace(of: BannedAuthor(login: "slack:U0ZED1",
                                                 pr: hijack.message.permalink)) == "#general"
                 && store.commsPlace(of: BannedAuthor(login: "mallory", place: "#ops")) == nil)
-        check("a dispatch refused for a ban names a GitHub author as the PR's, a Slack one "
-              + "as the sender",
-              BanList.refusedWho("Mallory") == "the PR's author"
-                && BanList.refusedWho("slack:U0MAL123") == "the sender")
+        func refused(_ kind: String, _ url: String, by login: String = "Mallory") -> String {
+            BanList.refusedWho(Store.AgentJob(kind: kind, auditAction: kind, label: "", prompt: "",
+                                              prURL: url, authorLogin: login))
+        }
+        let pr = "https://github.com/o/r/pull/7", issue = "https://github.com/o/r/issues/7"
+        let mr = "https://gitlab.example.com/g/r/-/merge_requests/5"
+        let workItem = "https://gitlab.example.com/g/r/-/work_items/5"
+        let linear = "https://linear.app/acme/issue/ENG-12/a-thing"
+        let q = AgentTaskQueue.self
+        check("a dispatch refused for a ban names the author of the PR or issue the job works "
+              + "on, a rating's by its link, and a Slack one as the sender",
+              [refused(q.reviewAction, pr), refused(q.rateAction, pr), refused(q.rateAction, mr)]
+                  == Array(repeating: "the PR's author", count: 3)
+                && [refused(q.issuesAction, issue), refused(q.issuesAction, linear),
+                    refused(q.rateAction, issue), refused(q.rateAction, workItem),
+                    refused(q.rateAction, linear)]
+                    == Array(repeating: "the issue's author", count: 5)
+                && refused(q.investigateAction, "", by: "slack:U0MAL123") == "the sender")
         store.commsNotify = false
 
         // MARK: a ban the daemon records

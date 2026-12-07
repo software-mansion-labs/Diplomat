@@ -52,7 +52,7 @@ from diplomat_runtime.gh import GHError
 from diplomat_runtime.models import API, Filters, Fmt, OpenIssue, OpenPR
 from diplomat_runtime.prref import (GITHUB, LocalRepo, item_key, item_key_from_url,
                                     item_label, migrate_item_key, migrate_queue_key,
-                                    repo_of_key, root_named, split_item_key)
+                                    parse_pr_ref, repo_of_key, root_named, split_item_key)
 from diplomat_runtime.prtarget import PRTarget
 from . import (
     autofixmonitor,
@@ -2298,6 +2298,18 @@ class Store(QObject):
     # MARK: - the one dispatch pipeline (buttons and monitors are triggers, not paths)
 
     @staticmethod
+    def refused_who(job: autofix.AgentJob) -> str:
+        """Who a dispatch refused for a ban is about: the Slack sender, or the author of
+        the issue or PR the job works on (macOS ``BanList.refusedWho``)."""
+        if (job.author_login or "").startswith(bans.SLACK_PREFIX):
+            return "the sender"
+        # A rating's link is a PR's or an issue's, any repo's.
+        issue = job.kind == autofix.QUEUE_ISSUES_ACTION or (
+            job.kind == autofix.QUEUE_RATE_ACTION
+            and parse_pr_ref(job.pr_url or "", "", "").number is None)
+        return "the issue's author" if issue else "the PR's author"
+
+    @staticmethod
     def ban_refusal(job: autofix.AgentJob) -> str:
         """Who a dispatch refused for a ban is about, and what follows (macOS
         ``refusedWho`` and ``banRemedy``). A monitor's find comes back on its own once the
@@ -2309,7 +2321,7 @@ class Store(QObject):
         remedy = ("un-ban to review" if not job.requested
                   else "the ask is dropped" if job.counter == PIPELINE_COUNTER
                   else "the ask is dropped, sweep again to re-queue it")
-        return f"the PR's author is banned ({remedy})"
+        return f"{Store.refused_who(job)} is banned ({remedy})"
 
     def dispatch_agent(self, job: autofix.AgentJob, source: str, attempt: int = 1,
                        bypass_capacity: bool = False,
@@ -5376,8 +5388,7 @@ class Store(QObject):
     def _note_comms_banned(self, entry: autofix.QueuedTask) -> None:
         """An ask the dispatch refused for a ban is retired with it
         (:meth:`_settle_requested`): each ping that owned it says so, and why."""
-        who = ("the sender" if (entry.job.author_login or "").startswith(bans.SLACK_PREFIX)
-               else "the PR's author")
+        who = self.refused_who(entry.job)
         with self._comms_feed_lock:
             owners = self._comms_owned.get(entry.id)
             if not owners:
