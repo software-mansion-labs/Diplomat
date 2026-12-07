@@ -413,18 +413,25 @@ final class Store: ObservableObject {
     @Published var claudeAccountReadings: [String: ClaudeAccounts.Reading] = [:]
     /// The configured accounts with no credential stored (`Quota.signedIn`), by id.
     @Published var claudeAccountsSignedOut: Set<String> = []
+    /// The configured accounts that never finished Claude Code's first-run setup
+    /// (`ClaudeAccounts.isSetUp`), by id.
+    @Published var claudeAccountsNotSetUp: Set<String> = []
 
-    /// Re-read `claudeAccountReadings` and `claudeAccountsSignedOut`, off the main
-    /// actor: the probe dials the usage endpoint once its cache is older than a minute.
+    /// Re-read `claudeAccountReadings`, `claudeAccountsSignedOut` and
+    /// `claudeAccountsNotSetUp`, off the main actor: the probe dials the usage endpoint
+    /// once its cache is older than a minute.
     func refreshClaudeAccountReadings() {
         guard !Headless.active else { return }
         Task {
-            let (read, out) = await Task.detached(priority: .utility) {
-                (Quota.readings(),
-                 Set(ClaudeAccounts.configured().filter { !Quota.signedIn($0) }.map(\.id)))
+            let (read, out, fresh) = await Task.detached(priority: .utility) {
+                let listed = ClaudeAccounts.configured()
+                return (Quota.readings(),
+                        Set(listed.filter { !Quota.signedIn($0) }.map(\.id)),
+                        Set(listed.filter { !ClaudeAccounts.isSetUp($0) }.map(\.id)))
             }.value
             if read != claudeAccountReadings { claudeAccountReadings = read }
             if out != claudeAccountsSignedOut { claudeAccountsSignedOut = out }
+            if fresh != claudeAccountsNotSetUp { claudeAccountsNotSetUp = fresh }
         }
     }
 
@@ -2295,6 +2302,7 @@ final class Store: ObservableObject {
             if Headless.active, let gate = Store.settleGate { await gate() }
             bookWritten(Store.persistRunChanges(pass.tick.records))
             publish(pass)
+            await answerFirstRuns(pass.tick)
             await retireFinished(pass)
             if !networkEnabled { await retireNetworkRuns(pass) }
             noteSilentProbes()
@@ -2475,6 +2483,55 @@ final class Store: ObservableObject {
         if !audited.isEmpty { Store.auditReviews(audited, me: me) }
         OpenCodeProbe.forgetAdopted(Set(gone.map(\.runID)))
         await settleLedger(priced)
+    }
+
+    /// The first-run screens each run in the book has been answered or reported at.
+    private var firstRunsSeen: [String: Set<AgentActivity.FirstRunScreen>] = [:]
+
+    /// Answer or report, once per screen, each tracked run held at a Claude Code first-run
+    /// screen (`Resolution.firstRun`).
+    private func answerFirstRuns(_ t: AgentState.Tick) async {
+        let booked = Set(t.records.map(\.runID))
+        firstRunsSeen = firstRunsSeen.filter { booked.contains($0.key) }
+        let waiting = t.rows.compactMap {
+            r, verdict -> (AgentState.RunRecord, AgentActivity.FirstRunScreen)? in
+            guard !r.untracked, let screen = verdict.firstRun,
+                  firstRunsSeen[r.runID, default: []].insert(screen).inserted else { return nil }
+            return (r, screen)
+        }
+        guard !waiting.isEmpty else { return }
+        let root = AgentSpawner.repoPath
+        let lines = await Task.detached(priority: .userInitiated) {
+            waiting.map { Store.answerFirstRun($0.0, $0.1, root: root) }
+        }.value
+        for line in lines { AuditLog.log("auto", "first-run", line) }
+        refreshAudit()
+    }
+
+    /// Answer a trust prompt on an account other than the default with "Yes, I trust this
+    /// folder" (Down, Enter) when ~/.claude trusts the folder, in a tmux pane, where keys
+    /// reach the agent without a window; else tell the operator what to run. The feed's
+    /// line.
+    nonisolated static func answerFirstRun(_ r: AgentState.RunRecord,
+                                           _ screen: AgentActivity.FirstRunScreen,
+                                           root: String) -> String {
+        let id = AgentRegistry.runAccount(r.runID) ?? ""
+        let home = ClaudeAccounts.parse([["dir": "~/.claude"]])[0]
+        // A run outlives its account's removal from Settings; its id is its dir.
+        let account = ClaudeAccounts.all().first { $0.id == id }
+            ?? (id.isEmpty ? home : ClaudeAccounts.parse([["dir": id]])[0])
+        let own = AgentRegistry.runDirectory(r.runID)
+        let folder = own.isEmpty ? root : own
+        if screen == .trust, !account.isDefault, ClaudeAccounts.trusts(home, dir: folder),
+           TerminalFocus.pressKeys(tty: r.tty, ["Down", "Enter"],
+                                   showing: { AgentActivity.firstRunScreen(in: $0) == .trust }) {
+            return "Trusted \(folder) for account \(account.name), as ~/.claude does"
+        }
+        let what = screen == .trust ? "\(screen.phrase) for \(folder)" : screen.phrase
+        let run = account.isDefault ? "claude"
+            : "\(ClaudeAccounts.configDirEnv)=\(account.dir) claude"
+        return "\(r.label.isEmpty ? r.runID : r.label) waits at Claude Code's \(what) "
+            + "on account \(account.name): run \(run) there once"
     }
 
     /// The feed's verb for a run leaving the book. A merged PR's run is "retire" wherever

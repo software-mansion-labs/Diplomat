@@ -128,7 +128,8 @@ enum AutoBudget {
                             readings: probe ? Quota.readings() : Quota.cachedReadings(),
                             strategy: strategy, cost: weekCost,
                             floor: AppConfig.autoBudgetFloorPct, gated: gated,
-                            named: listed.count > 1, signedIn: Quota.signedIn)
+                            named: listed.count > 1, signedIn: Quota.signedIn,
+                            setUp: ClaudeAccounts.isSetUp)
         if !listed.isEmpty { ClaudeAccounts.publish(chosen.account) }
         guard probe else { return chosen }
         lock.lock()
@@ -143,15 +144,20 @@ enum AutoBudget {
     ///
     /// Gated, the first affordable account. Ungated, or gated with none affordable, the
     /// first with anything left or no reading, else the first in order. Only signed-in
-    /// accounts are considered, unless none is. `named` puts the account's name on a
-    /// verdict that read it.
+    /// accounts are considered, unless none is, and of those only the ones `setUp`
+    /// (Claude Code's first-run setup done), unless none is. `named` puts the account's
+    /// name on a verdict that read it.
     static func choose(_ accounts: [ClaudeAccount], readings: [String: ClaudeAccounts.Reading],
                        strategy: ClaudeAccountStrategy, cost: Double?, floor: Double,
-                       gated: Bool, named: Bool, signedIn: (ClaudeAccount) -> Bool) -> ClaudePick {
+                       gated: Bool, named: Bool, signedIn: (ClaudeAccount) -> Bool,
+                       setUp: (ClaudeAccount) -> Bool) -> ClaudePick {
         let all = ClaudeAccounts.order(accounts, readings: readings, strategy: strategy)
-        // A lone account is used signed in or not, so it is not asked.
-        let usable = all.count > 1 ? all.filter(signedIn) : all
-        let ordered = usable.isEmpty ? all : usable
+        func keep(_ list: [ClaudeAccount], _ test: (ClaudeAccount) -> Bool) -> [ClaudeAccount] {
+            let kept = list.filter(test)
+            return kept.isEmpty ? list : kept
+        }
+        // A lone account is used whatever its state, so it is not asked.
+        let ordered = all.count > 1 ? keep(keep(all, signedIn), setUp) : all
         let verdicts = ordered.map { account -> AgentDispatchGate.Budget in
             var verdict = AgentDispatchGate.budgetDecide(
                 [(AgentDispatchGate.windowWeek, readings[account.id].map { 100 * $0.weekLeft }, cost)],

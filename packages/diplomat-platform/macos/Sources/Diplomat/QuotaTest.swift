@@ -251,17 +251,23 @@ enum QuotaTest {
                 && TelemetryView.accountName("", among: []) == "Claude Code")
         check("Settings says what is left and when it resets, or that there is no reading",
               SettingsView.claudeAccountStatus(ClaudeAccounts.Reading(weekLeft: 0.615, resetsAt: 1000 + 13.2 * 3600),
-                                               signedIn: true, now: 1000) == "62% left · resets in 14h"
+                                               signedIn: true, setUp: true, now: 1000) == "62% left · resets in 14h"
                 && SettingsView.claudeAccountStatus(ClaudeAccounts.Reading(weekLeft: 0.385, resetsAt: nil),
-                                                    signedIn: true, now: 1000) == "38% left"
+                                                    signedIn: true, setUp: true, now: 1000) == "38% left"
                 && SettingsView.claudeAccountStatus(ClaudeAccounts.Reading(weekLeft: 0.625, resetsAt: 900),
-                                                    signedIn: true, now: 1000) == "62% left · resets in 1h"
+                                                    signedIn: true, setUp: true, now: 1000) == "62% left · resets in 1h"
                 && SettingsView.claudeAccountStatus(ClaudeAccounts.Reading(weekLeft: 0.385, resetsAt: 1000 + 48 * 3600),
-                                                    signedIn: true, now: 1000) == "38% left · resets in 48h"
+                                                    signedIn: true, setUp: true, now: 1000) == "38% left · resets in 48h"
                 && SettingsView.claudeAccountStatus(ClaudeAccounts.Reading(weekLeft: 0.385, resetsAt: 1000 + 100.5 * 3600),
-                                                    signedIn: true, now: 1000) == "38% left · resets in 4d"
-                && SettingsView.claudeAccountStatus(nil, signedIn: true, now: 1000) == "no reading"
-                && SettingsView.claudeAccountStatus(nil, signedIn: false, now: 1000) == "not signed in")
+                                                    signedIn: true, setUp: true, now: 1000) == "38% left · resets in 4d"
+                && SettingsView.claudeAccountStatus(nil, signedIn: true, setUp: true, now: 1000) == "no reading"
+                && SettingsView.claudeAccountStatus(nil, signedIn: false, setUp: true, now: 1000) == "not signed in")
+        check("…and that an account signed in but never set up needs claude run with it once",
+              SettingsView.claudeAccountStatus(ClaudeAccounts.Reading(weekLeft: 0.385, resetsAt: nil),
+                                               signedIn: true, setUp: false, now: 1000)
+                == "not set up - run claude with it once"
+                && SettingsView.claudeAccountStatus(nil, signedIn: false, setUp: false, now: 1000)
+                == "not signed in")
         let home = ProcessInfo.processInfo.environment["HOME"] ?? ""
         let defaultRow = AppConfig.ClaudeAccountEntry(name: "", dir: "~/.claude")
         let workRow = AppConfig.ClaudeAccountEntry(name: "", dir: work.path)
@@ -278,10 +284,11 @@ enum QuotaTest {
             ClaudeAccounts.Reading(weekLeft: left, resetsAt: days.map { now + $0 * 86_400 })
         }
         func pick(_ readings: [String: ClaudeAccounts.Reading], _ strategy: ClaudeAccountStrategy,
-                  gated: Bool, signedOut: Set<String> = []) -> AutoBudget.ClaudePick {
+                  gated: Bool, signedOut: Set<String> = [], fresh: Set<String> = []) -> AutoBudget.ClaudePick {
             AutoBudget.choose(accounts, readings: readings, strategy: strategy, cost: 5,
                               floor: 10, gated: gated, named: true,
-                              signedIn: { !signedOut.contains($0.id) })
+                              signedIn: { !signedOut.contains($0.id) },
+                              setUp: { !fresh.contains($0.id) })
         }
         let roomy = [personal.id: r(0.40, 5), workAcct.id: r(0.30, 1)]
         check("soonest reset: the account whose window resets first",
@@ -309,7 +316,8 @@ enum QuotaTest {
               pick(shortFirstEmpty, .reset, gated: true).account == gmailAcct)
         check("with one account listed, a verdict names none",
               AutoBudget.choose([personal], readings: roomy, strategy: .reset, cost: 5, floor: 10,
-                                gated: true, named: false, signedIn: { _ in true }).budget.account == "")
+                                gated: true, named: false, signedIn: { _ in true },
+                                setUp: { _ in true }).budget.account == "")
         let empty = [personal.id: r(0, 5), workAcct.id: r(0, 1), gmailAcct.id: r(0, 3)]
         check("ungated with nothing left anywhere: the first in order",
               pick(empty, .ordered, gated: false).account == personal
@@ -324,6 +332,18 @@ enum QuotaTest {
         check("…unless none is signed in, when the pick is as it was",
               pick(roomy, .reset, gated: true,
                    signedOut: [personal.id, workAcct.id, gmailAcct.id]).account == workAcct)
+        check("an account that never finished Claude Code's setup is skipped, as a signed-out one is",
+              pick(roomy, .reset, gated: true, fresh: [workAcct.id]).account == personal
+                && pick(roomy, .ordered, gated: false, fresh: [personal.id]).account == workAcct)
+        check("…unless none of the signed-in ones is set up, when the signed-in filter alone holds",
+              pick(roomy, .reset, gated: true, signedOut: [workAcct.id],
+                   fresh: [personal.id, gmailAcct.id]).account == personal
+                && pick(roomy, .reset, gated: true,
+                        fresh: [personal.id, workAcct.id, gmailAcct.id]).account == workAcct)
+        check("a lone account is used set up or not",
+              AutoBudget.choose([gmailAcct], readings: [:], strategy: .reset, cost: 5, floor: 10,
+                                gated: true, named: false, signedIn: { _ in false },
+                                setUp: { _ in false }).account == gmailAcct)
 
         check("the feed names the account a refusal is about",
               AutoBudget.shortfall(refused.budget)
