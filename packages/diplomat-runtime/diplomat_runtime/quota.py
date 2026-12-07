@@ -171,7 +171,7 @@ REFUSED = "refused"
 def _fetch(token: str) -> dict | str | None:
     """One GET with one token: the payload, :data:`REFUSED` for an HTTP error other
     than a throttle (429) or the endpoint's own failure (5xx), and None for any other
-    failure — those, offline included, may clear by the next attempt."""
+    failure, offline included: those may clear by the next attempt."""
     req = urllib.request.Request(_USAGE_URL, headers={
         "Authorization": f"Bearer {token}",
         "anthropic-beta": _BETA,
