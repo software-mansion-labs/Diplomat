@@ -1,7 +1,7 @@
 import Foundation
 
 /// Each `assets/graphql/gitlab-*` answer as the JSON its GitHub twin query answers, so one
-/// parser reads both. Pure but for the `Lookup` an adapter is handed. Python twin:
+/// parser reads both; `gitlab-commands`' as `CommandRead`'s neutral JSON. Pure but for the `Lookup` an adapter is handed. Python twin:
 /// `diplomat_runtime/gitlab.py`, held to the same output by `Tests/fixtures/gitlab/`.
 ///
 /// GitLab has no author association: a project member reads `MEMBER`, anyone else `NONE`.
@@ -32,6 +32,7 @@ public enum GitLab {
         case "monitor-prs": return try monitorPRs(data)
         case "closed-prs": return try closedPRs(data)
         case "mr": return try mergeRequest(data)
+        case "commands": return try commands(data)
         default: throw GHError.unanswered("no GitLab adapter named \(name)")
         }
     }
@@ -129,6 +130,45 @@ public enum GitLab {
     /// Note openings of a submitted review; the last is GitHub's `COMMENTED`.
     private static let reviewed = ["approved this merge request", "requested changes", "left review comments"]
     private static let answeredStates: Set<String> = ["REVIEWED", "APPROVED", "REQUESTED_CHANGES"]
+
+    /// `gitlab-commands` as `CommandRead.decode` reads it: every user note on the merge
+    /// requests and issues read, and `heldAt`, the earliest last-item update of a list whose
+    /// page was full. A note's gid is spelled as a plain `Note`'s whatever its class: a reply
+    /// in its thread turns a note into a `DiscussionNote`, which would read as a new comment.
+    public static func commands(_ data: Data) throws -> Data {
+        let project = try self.project(data)
+        var comments: [JSON] = []
+        var held: [String] = []
+        for (name, onPR) in [("mergeRequests", true), ("issues", false)] {
+            let items = list(project[name])
+            let page = (project[name] as? JSON)?["pageInfo"] as? JSON
+            if page?["hasNextPage"] as? Bool == true, let last = items.last,
+               let at = try utc(last["updatedAt"]) as? String {
+                held.append(at)
+            }
+            for item in items {
+                for note in list(item["notes"]) where note["system"] as? Bool != true {
+                    let position = note["position"] as? JSON
+                    comments.append([
+                        "id": noteID(note["id"] as? String ?? ""), "url": note["url"] as? String ?? "",
+                        "itemURL": item["webUrl"] as? String ?? "", "number": number(item), "onPR": onPR,
+                        "author": username(note["author"]) ?? "", "editor": username(note["lastEditedBy"]) ?? "",
+                        "body": note["body"] as? String ?? "", "createdAt": try utc(note["createdAt"]),
+                        "path": position?["filePath"] as? String ?? "",
+                        "line": position?["newLine"] as? Int ?? position?["oldLine"] as? Int ?? 0,
+                    ])
+                }
+            }
+        }
+        return try encode(["comments": comments, "heldAt": held.min() ?? NSNull()])
+    }
+
+    private static func noteID(_ gid: String) -> String {
+        guard let re = try? NSRegularExpression(pattern: #"^gid://gitlab/\w*Note/([0-9]+)$"#),
+              let m = re.firstMatch(in: gid, range: NSRange(gid.startIndex..., in: gid)),
+              let n = Range(m.range(at: 1), in: gid) else { return gid }
+        return "gid://gitlab/Note/\(gid[n])"
+    }
 
     /// `gitlab-mr` as `gh pr view --json state,author` prints it.
     public static func mergeRequest(_ data: Data) throws -> Data {

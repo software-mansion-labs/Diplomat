@@ -475,7 +475,7 @@ func gitlabSmoke() async throws {
         .filter { $0 != "glab-config" && $0 != "keys" }
     check(Set(["prs", "issues", "monitor-prs", "closed-prs", "review-requests",
                "review-requests-nofiles", "review-requests-window", "mr", "member-paths",
-               "issues-paged", "review-requests-paged"]).isSubset(of: Set(names)),
+               "issues-paged", "review-requests-paged", "commands"]).isSubset(of: Set(names)),
           "a fixture for every adapter in \(fixtures.path): \(names)")
     for name in names {
         let input = try Data(contentsOf: fixtures.appendingPathComponent("\(name).input.json"))
