@@ -67,9 +67,9 @@ function parse(args, valued) {
 }
 
 function staged(command, args) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(readJson(file('slow'))) || 0);
   if (fs.existsSync(file('down'))) die('Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?');
   const names = [command, ...args.filter((arg) => /^[\w-]+$/.test(arg)).map((arg) => `${command}-${arg}`)];
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(readJson(file('slow'))) || 0);
   while (names.some((name) => fs.existsSync(file(`hold-${name}`)))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   const f = names.map((name) => file(`fail-${name}`)).find((name) => fs.existsSync(name));
   if (!f) return;
