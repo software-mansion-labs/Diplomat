@@ -46,10 +46,10 @@ class Pick:
     budget: autofix.Budget
 
 
-#: (expiry, answer) of the money verdict — see :func:`decide`. The Claude Code
+#: (expiry, answer) of the money verdict - see :func:`decide`. The Claude Code
 #: window's is :data:`_picks`'.
 _cache: dict[bool, tuple[float, autofix.Budget]] = {}
-#: (expiry, answer) per state of the gate switch, which moves the account — see
+#: (expiry, answer) per state of the gate switch, which moves the account - see
 #: :func:`pick`.
 _picks: dict[bool, tuple[float, Pick]] = {}
 
@@ -214,7 +214,7 @@ def _pick(gate: bool) -> Pick:
     Priced the same way the Telemetry screen prices it: the ledger's
     finished-and-locally-run tasks, each as a share of the window, give a mean and a
     spread, and the upper prediction bound on those is what one more task is required
-    to fit inside — on whichever account it runs.
+    to fit inside, on whichever account it runs.
 
     What is LEFT comes from the probe rather than from the ledger's last sample:
     samples are written every 15 minutes, and a gate reading one of those would let

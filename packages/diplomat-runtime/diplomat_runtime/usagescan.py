@@ -4,9 +4,10 @@ Claude Code's are read off disk and are most of this module; an OpenCode run kee
 its own elsewhere, and "The other runner's transcript" below is where it is priced.
 
 Claude Code appends every turn to ``~/.claude/projects/<munged-cwd>/<session>.jsonl``
-(every configured account's own directory's, :mod:`claudeaccounts`) with a ``usage`` block, and stamps each record with the ``cwd`` it ran in. That is
-enough to answer both token questions the Telemetry screen asks, and neither needs
-anything Anthropic doesn't already write to disk:
+(each configured account's own directory, :mod:`claudeaccounts`) with a ``usage``
+block, and stamps each record with the ``cwd`` it ran in. That is enough to answer
+both token questions the Telemetry screen asks, and neither needs anything Anthropic
+doesn't already write to disk:
 
 * **how much of this machine's spend went on the monitored repos** — sum every
   turn, split by whether its ``cwd`` is inside a repo root the agents work in;
