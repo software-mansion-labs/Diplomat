@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { daemonsUnder, killDaemonsUnder, onInterrupt } from './lib/interrupt.mjs';
+import { daemonsUnder, onInterrupt } from './lib/interrupt.mjs';
 
 const TESTS = ['remote-pool.mjs', '../../../docs/examples/agfleet/test/provider.test.mjs']
   .map((f) => fileURLToPath(new URL(f, import.meta.url)));
@@ -20,19 +20,22 @@ const tmps = [];
 const children = new Set();
 const cleanup = () => {
   for (const c of children) c.kill('SIGKILL');
-  for (const t of tmps) {
-    for (const f of fs.readdirSync(t)) killDaemonsUnder(path.join(t, f));
-    fs.rmSync(t, { recursive: true, force: true });
-  }
+  const daemons = tmps.flatMap((t) => fs.readdirSync(t).flatMap((f) => daemonsUnder(path.join(t, f))));
+  for (const pid of daemons) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+  // Killed, a daemon still lands the write it is in.
+  for (const end = Date.now() + 5000; Date.now() < end && daemons.some(alive););
+  for (const t of tmps) fs.rmSync(t, { recursive: true, force: true });
 };
 onInterrupt(cleanup);
 
-// A sandbox whose daemon has recorded a remote lease.
+// The pid of a running daemon that has recorded a remote lease. Read from its sandbox:
+// scanning every daemon on the machine can outlast the lease.
 function leasing(tmp) {
   for (const f of fs.readdirSync(tmp)) {
     try {
-      const { leases } = JSON.parse(fs.readFileSync(path.join(tmp, f, 'leases.json'), 'utf8'));
-      if (leases.some((l) => l.remote)) return path.join(tmp, f);
+      const read = (name) => JSON.parse(fs.readFileSync(path.join(tmp, f, name), 'utf8'));
+      const { pid } = read('daemon.json');
+      if (read('leases.json').leases.some((l) => l.remote) && alive(pid)) return pid;
     } catch {}
   }
   return null;
@@ -50,11 +53,10 @@ async function run(test, { interrupt }) {
   const closed = new Promise((r) => child.once('close', (code, signal) => r({ code, signal })));
   let daemons = [];
   if (interrupt) {
-    let box;
-    for (let i = 0; i < 600 && !(box = leasing(tmp)); i++) await delay(50);
-    assert.ok(box, `${test}: no daemon leased a remote device within 30 s:\n${out}`);
-    daemons = daemonsUnder(box);
-    assert.equal(daemons.length, 1);
+    let pid;
+    for (let i = 0; i < 600 && !(pid = leasing(tmp)); i++) await delay(50);
+    assert.ok(pid, `${test}: no daemon leased a remote device within 30 s:\n${out}`);
+    daemons = [pid];
     child.kill('SIGTERM');
   }
   const end = await closed;

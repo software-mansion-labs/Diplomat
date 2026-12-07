@@ -4,7 +4,7 @@
 // lapsed session prompts one sign-in and a user who never answers is left alone for a while.
 // Run: node test/provider.test.mjs   (DIPLOMAT_ALLOCATOR_DIR picks the allocator checkout)
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
 import fs from 'node:fs';
@@ -58,12 +58,16 @@ function sandbox({ token = API_TOKEN, opener = 'answer' } = {}) {
 }
 
 // Daemons still running and sandboxes when this test ends, however it ends: a failed
-// assertion or a runner's SIGTERM would otherwise leave them for good. SIGKILL: a
-// daemon stopping on SIGTERM writes its leases, recreating its sandbox.
+// assertion or a runner's SIGTERM would otherwise leave them for good. A daemon writes
+// into its sandbox until it stops, so the sandboxes go once none runs. SIGKILL, as one
+// stopping on SIGTERM first spends up to 3 s giving back its leases.
 const live = new Set();
 const boxes = [];
+// Not kill(pid, 0): a killed child is a zombie (Z) until the event loop, blocked here, reaps it.
+const running = (pid) => /^\s*[^\sZ]/.test(spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout);
 process.on('exit', () => {
   for (const c of live) c.kill('SIGKILL');
+  for (const end = Date.now() + 5000; Date.now() < end && [...live].some((c) => running(c.pid)););
   for (const dir of boxes) fs.rmSync(dir, { recursive: true, force: true });
 });
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(1));
