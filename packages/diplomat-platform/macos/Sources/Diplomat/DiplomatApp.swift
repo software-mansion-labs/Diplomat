@@ -172,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // candidate list are fixtures, so it reads nothing off this machine and dials
         // nothing.
         if env["DIPLOMAT_QUOTA_TEST"] == "1" {
-            exit(QuotaTest.run() ? 0 : 1)
+            Task { @MainActor in exit(await QuotaTest.run() ? 0 : 1) }
         }
         // Device-allocator self-test: exercise the exact paths the live panel uses —
         // resolve node, shell the installer's --check, and Codable-decode the daemon's
@@ -582,7 +582,8 @@ enum Dump {
                                    pidPath: AgentRegistry.pidPath(run).path,
                                    runner: runner, port: 0,
                                    serviceSession: service ? OpenCodeAPI.newSessionID() : nil,
-                                   tokenItem: AppConfig.agentTokenKeychainItem))
+                                   tokenItem: AppConfig.agentTokenKeychainItem,
+                                   account: ClaudeAccounts.current()))
         print("\n----- SHELL COMMAND -----")
         print(cmd)
         if AgentSpawner.detaches(AppConfig.agentHeadless) {

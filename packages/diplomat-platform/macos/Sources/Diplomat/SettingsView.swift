@@ -60,6 +60,7 @@ struct SettingsView: View {
             await store.refreshAllocatorInstall()
             // Cheap local git fetch/compare — off the UI thread inside the Store.
             store.refreshUpdateStatus()
+            store.refreshClaudeAccountReadings()
         }
     }
 
@@ -159,8 +160,145 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden()
             }
-            if foreign { modelRow(name) }
+            if foreign { modelRow(name) } else { claudeAccountsBlock }
             headlessRow
+        }
+    }
+
+    // MARK: Claude Code accounts
+
+    private var claudeAccountsBlock: some View {
+        let entries = store.claudeAccounts
+        return NestedSettings(tint: .purple) {
+            SettingRow(title: "Claude Code accounts", detail: SettingsView.claudeAccountsDetail,
+                       stacked: true) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(entries.enumerated()), id: \.offset) { i, entry in
+                        claudeAccountRow(i, entry)
+                    }
+                    Button("Add…") { chooseClaudeAccounts() }
+                        .buttonStyle(.bordered).controlSize(.small)
+                        .tooltip("Pick a Claude Code config directory you signed in under")
+                }
+            }
+            if entries.count > 1 {
+                SettingRow(title: "When an account runs out",
+                           detail: SettingsView.claudeStrategyDetail, stacked: true) {
+                    Picker("When an account runs out", selection: $store.claudeAccountStrategy) {
+                        Text("Use the one that resets soonest").tag(ClaudeAccountStrategy.reset)
+                        Text("Use them in order").tag(ClaudeAccountStrategy.ordered)
+                    }
+                    .pickerStyle(.radioGroup).labelsHidden()
+                }
+            }
+        }
+    }
+
+    private static let claudeAccountsDetail = """
+        Claude Code config directories (CLAUDE_CONFIG_DIR), each signed in beforehand: \
+        `CLAUDE_CONFIG_DIR=~/.claude-work claude`, then /login (no trailing slash: Claude \
+        Code keys the sign-in by the path as typed). A spawn exports the chosen one right \
+        before the agent. None listed = ~/.claude alone.
+        """
+
+    private static let claudeStrategyDetail = """
+        Soonest reset spends what an account has left before its 7-day window wipes it. \
+        In order drains the first; the rest take over only while it is empty.
+        """
+
+    private func claudeAccountRow(_ i: Int, _ entry: AppConfig.ClaudeAccountEntry) -> some View {
+        func field(_ path: WritableKeyPath<AppConfig.ClaudeAccountEntry, String>) -> Binding<String> {
+            Binding(get: { i < store.claudeAccounts.count ? store.claudeAccounts[i][keyPath: path] : "" },
+                    set: { if i < store.claudeAccounts.count { store.claudeAccounts[i][keyPath: path] = $0 } })
+        }
+        let account = ClaudeAccounts.parse([["name": entry.name, "dir": entry.dir]]).first
+        var isDir: ObjCBool = false
+        let found = account.map {
+            FileManager.default.fileExists(atPath: $0.dir, isDirectory: &isDir) && isDir.boolValue
+        } ?? false
+        let signedIn = account.map { !store.claudeAccountsSignedOut.contains($0.id) } ?? false
+        let status = !found ? "Folder not found" : account.map {
+            SettingsView.claudeAccountStatus(store.claudeAccountReadings[$0.id], signedIn: signedIn,
+                                             now: Date().timeIntervalSince1970)
+        } ?? ""
+        return HStack(spacing: 6) {
+            Image(systemName: "person.crop.circle").font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                TextField(account?.name ?? "name", text: field(\.name))
+                    .textFieldStyle(.plain).font(.callout).lineLimit(1)
+                TextField("~/.claude", text: field(\.dir))
+                    .textFieldStyle(.plain).font(.caption).lineLimit(1)
+                Text(status).font(.caption2)
+                    .foregroundStyle(found && signedIn ? Color.secondary : Color.orange)
+            }
+            Spacer()
+            Button { store.claudeAccounts.swapAt(i, i - 1) } label: {
+                Image(systemName: "arrow.up")
+            }
+            .buttonStyle(.borderless).foregroundStyle(.secondary)
+            .disabled(i == 0)
+            .tooltip("Move up - the order \"Use them in order\" drains them in")
+            Button("Choose…") { chooseClaudeAccount(replacing: i) }
+                .buttonStyle(.bordered).controlSize(.small)
+                .tooltip("Pick another directory for this account")
+            Button { store.claudeAccounts.remove(at: i) } label: {
+                Image(systemName: "xmark.circle.fill")
+            }
+            .buttonStyle(.borderless).foregroundStyle(.secondary)
+            .tooltip("Stop using this account")
+        }
+        .padding(7)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.gray.opacity(0.12)))
+    }
+
+    /// The line under an account: what the probe last read of it. Twin of
+    /// `settingsview.claude_account_status`.
+    nonisolated static func claudeAccountStatus(_ reading: ClaudeAccounts.Reading?, signedIn: Bool,
+                                                now: TimeInterval) -> String {
+        guard signedIn else { return "not signed in" }
+        guard let reading else { return "no reading" }
+        // %.0f rounds a tie to even, as the Linux twin's format does.
+        let left = String(format: "%.0f%% left", 100 * reading.weekLeft)
+        guard let resetsAt = reading.resetsAt else { return left }
+        return left + " · resets in \(max(1, Int(((resetsAt - now) / 3600).rounded(.up))))h"
+    }
+
+    private func claudeAccountPanel() -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        // Claude Code's config directories are dot-directories.
+        panel.showsHiddenFiles = true
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        return panel
+    }
+
+    private func chooseClaudeAccounts() {
+        let panel = claudeAccountPanel()
+        panel.allowsMultipleSelection = true
+        panel.message = "Choose Claude Code config directories you have signed in under"
+        panel.prompt = "Add"
+        guard panel.runModal() == .OK else { return }
+        // None listed stands for the default directory, which the first pick joins.
+        var entries = store.claudeAccounts.isEmpty
+            ? [AppConfig.ClaudeAccountEntry(name: "", dir: "~/.claude")] : store.claudeAccounts
+        func id(_ dir: String) -> String? { ClaudeAccounts.parse([["dir": dir]]).first?.id }
+        for url in panel.urls where !entries.map({ id($0.dir) }).contains(id(url.path)) {
+            entries.append(AppConfig.ClaudeAccountEntry(name: "", dir: url.path))
+        }
+        store.claudeAccounts = entries
+    }
+
+    private func chooseClaudeAccount(replacing i: Int) {
+        let panel = claudeAccountPanel()
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose the Claude Code config directory this account signs in under"
+        panel.prompt = "Use"
+        if i < store.claudeAccounts.count, !store.claudeAccounts[i].dir.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: RepoRoots.expand(store.claudeAccounts[i].dir))
+        }
+        if panel.runModal() == .OK, let url = panel.url, i < store.claudeAccounts.count {
+            store.claudeAccounts[i].dir = url.path
         }
     }
 
