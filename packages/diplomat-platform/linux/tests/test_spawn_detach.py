@@ -186,7 +186,8 @@ def test_the_agent_runs_under_an_interactive_shell_inside_its_own_tmux_session(
     # split is what that shell will do, so the whole command has to survive it intact.
     assert len(argv) == 7
     assert shlex.split(argv[6]) == [
-        "/usr/bin/zsh", "-i", "-c", review.shell_command("/tmp/p.txt", "/tmp/done")
+        "env", "SHELL=/usr/bin/zsh", "/usr/bin/zsh", "-i", "-c",
+        review.shell_command("/tmp/p.txt", "/tmp/done")
     ]
 
 
@@ -209,7 +210,8 @@ def test_a_named_session_is_the_runs_handle_on_its_own_window(
     # The command is still ONE argument after the name, for the default-shell's `-c`.
     assert len(argv) == 7
     assert shlex.split(argv[6]) == [
-        "/usr/bin/zsh", "-i", "-c", review.shell_command("/tmp/p.txt", "/tmp/done")
+        "env", "SHELL=/usr/bin/zsh", "/usr/bin/zsh", "-i", "-c",
+        review.shell_command("/tmp/p.txt", "/tmp/done")
     ]
 
 
@@ -242,7 +244,8 @@ def test_without_tmux_the_agent_runs_under_the_bare_interactive_shell(
     monkeypatch.setenv("DIPLOMAT_SHELL", "/usr/bin/zsh")
 
     assert review.agent_argv("/tmp/p.txt") == [
-        "/usr/bin/zsh", "-i", "-c", review.shell_command("/tmp/p.txt")
+        "env", "SHELL=/usr/bin/zsh", "/usr/bin/zsh", "-i", "-c",
+        review.shell_command("/tmp/p.txt")
     ]
 
 
@@ -324,8 +327,8 @@ def test_a_headless_spawn_opens_its_session_detached_with_no_terminal(
     # On a server that ends nothing for want of a client.
     assert argv[8:] == [";", "set-option", "-t", "=diplomat-17-abc:", "destroy-unattached",
                         "off", ";", "set-option", "-s", "exit-unattached", "off"]
-    shell, i, c, command = shlex.split(argv[7])
-    assert (shell, i, c) == ("/usr/bin/zsh", "-i", "-c")
+    *shell, command = shlex.split(argv[7])
+    assert shell == ["env", "SHELL=/usr/bin/zsh", "/usr/bin/zsh", "-i", "-c"]
     assert _windowed_command() == command + 'exec "$SHELL" -i'
     assert "TMUX" not in kwargs["env"]
 
@@ -343,7 +346,8 @@ def test_a_spawn_not_asked_for_headless_opens_a_window(
     assert review.detaches() is False
     assert popen_spy[0][0][0] == [
         term.exec_name, *term.prefix, "tmux", "-L", "diplomat-17-abc", "new-session",
-        "-s", "diplomat-17-abc", f"/usr/bin/zsh -i -c {shlex.quote(_windowed_command())}"]
+        "-s", "diplomat-17-abc",
+        f"env SHELL=/usr/bin/zsh /usr/bin/zsh -i -c {shlex.quote(_windowed_command())}"]
 
 
 def test_headless_without_tmux_opens_windowed(popen_spy, spawn_paths, monkeypatch):
@@ -358,7 +362,8 @@ def test_headless_without_tmux_opens_windowed(popen_spy, spawn_paths, monkeypatc
 
     assert review.detaches() is False
     assert popen_spy[0][0][0] == [
-        term.exec_name, *term.prefix, "/usr/bin/zsh", "-i", "-c", _windowed_command()]
+        term.exec_name, *term.prefix, "env", "SHELL=/usr/bin/zsh", "/usr/bin/zsh", "-i", "-c",
+        _windowed_command()]
 
 
 def test_the_provider_login_opens_a_window_even_headless(with_tmux, popen_spy, spawn_paths):
@@ -538,6 +543,59 @@ def test_a_run_that_is_over_leaves_a_session_a_window_is_on(
         os.close(terminal)
     _until(lambda: not _tmux(name, "list-clients").stdout.strip(), "detached its client")
     assert _tmux(name, "has-session", "-t", f"={name}").returncode == 0
+
+
+@pytest.mark.parametrize("tmux", [pytest.param(True, marks=needs_tmux), False],
+                         ids=["tmux-default-shell", "diplomat-shell"])
+def test_the_agent_and_its_window_get_the_shell_they_run_under_as_shell(
+        monkeypatch, tmp_path, tmux):
+    """Not tmux's default-shell, which it sets as its panes' ``$SHELL``, nor the
+    ``$SHELL`` that ``DIPLOMAT_SHELL`` overrides."""
+    from diplomat_runtime import runner
+
+    monkeypatch.setattr(review, "repo_path", lambda: str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("ENV", raising=False)
+    if tmux:
+        (tmp_path / ".tmux.conf").write_text("set -g default-shell /bin/bash\n")
+        monkeypatch.setenv("SHELL", "/bin/sh")
+        monkeypatch.delenv("DIPLOMAT_SHELL", raising=False)
+    else:
+        real_which = review.shutil.which
+        monkeypatch.setattr(review.shutil, "which",
+                            lambda n: None if n == "tmux" else real_which(n))
+        monkeypatch.setenv("SHELL", "/bin/bash")
+        monkeypatch.setenv("DIPLOMAT_SHELL", "/bin/sh")
+    seen, done = tmp_path / "seen", tmp_path / "done"
+    monkeypatch.setattr(runner, "agent_command",
+                        lambda *a, **k: f'printf %s "$SHELL" > {seen}')
+    name = f"diplomat-{uuid.uuid4().hex[:8]}"
+    argv = review.agent_argv(str(tmp_path / "p.txt"), str(done), session=name)
+    terminal, pane = pty.openpty()
+    window = subprocess.Popen(argv, stdin=pane, stdout=pane, stderr=pane,
+                              start_new_session=True,
+                              env={**review.spawn_env(), "TERM": "xterm-256color"})
+    os.close(pane)
+
+    def left_in() -> str:
+        pid = (_tmux(name, "list-panes", "-t", f"={name}", "-F", "#{pane_pid}").stdout.strip()
+               if tmux else str(window.pid))
+        return subprocess.run(["ps", "-o", "args=", "-p", pid],
+                              capture_output=True, text=True).stdout.strip()
+
+    try:
+        _until(done.exists, "ran the agent")
+        assert seen.read_text() == "/bin/sh"
+        _until(lambda: left_in() and " -c " not in left_in(), "ended in a shell")
+        assert left_in() == "/bin/sh -i"
+    finally:
+        if tmux:
+            _tmux(name, "kill-server")
+        window.kill()
+        # Before the wait: an exiting shell blocks on output no one reads.
+        os.close(terminal)
+        window.wait()
 
 
 @pytest.mark.parametrize("state, network, untracked, ends", [

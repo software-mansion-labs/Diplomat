@@ -817,13 +817,17 @@ def terminal_argv(command: str, session: str | None = None,
     end what no client is on, so both are off on its server, which is the run's alone.
     """
     shell = user_shell()
+    # Handed to itself as $SHELL, for the agent and a trailing `exec "$SHELL"`: tmux
+    # sets its panes' $SHELL to its default-shell, and DIPLOMAT_SHELL overrides the
+    # environment's.
+    run = ["env", f"SHELL={shell}", shell, "-i", "-c", command]
     if shutil.which("tmux") is None:
-        return [shell, "-i", "-c", command]
+        return run
     name = session or tmuxwatch.SESSION_PREFIX + uuid.uuid4().hex[:8]
     # One string, which tmux hands to its default-shell's `-c`; that shell splits it
     # back into the argv above.
     argv = ["tmux", "-L", name, "new-session", *(["-d"] if detached else []), "-s", name,
-            f"{shlex.quote(shell)} -i -c {shlex.quote(command)}"]
+            shlex.join(run)]
     if detached:
         argv += [";", "set-option", "-t", f"={name}:", "destroy-unattached", "off",
                  ";", "set-option", "-s", "exit-unattached", "off"]
