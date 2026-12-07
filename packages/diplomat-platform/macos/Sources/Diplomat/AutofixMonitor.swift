@@ -288,3 +288,41 @@ enum AutofixMonitor {
         }
     }
 }
+
+// Out of DiplomatApp.swift: CI reads every `DIPLOMAT_` variable read there as a launch mode.
+extension Dump {
+    /// The `!Diplomat` comment read of every repo root (real gh / glab) from a mark at
+    /// `DIPLOMAT_COMMANDS_SINCE` (ISO-8601 UTC), by default the lookback's start: rows
+    /// read, candidates, the commands a poll would queue, where a full page holds the next
+    /// read, and the prompt of the first command's ask. Queues nothing and writes no mark.
+    static func diplomatComments() async {
+        let now = Date()
+        let mark = CommandMark(since: ProcessInfo.processInfo.environment["DIPLOMAT_COMMANDS_SINCE"]
+            ?? Commands.iso(now.addingTimeInterval(-Commands.lookback)))
+        let start = Commands.windowStart(mark, now: now)
+        print("\n== !Diplomat comments since \(start) ==")
+        for root in RepoPaths.roots {
+            do {
+                let me = root.isGitLab ? try await API.fetchGitLabViewer(host: root.host)
+                                       : try await API.fetchViewerLogin()
+                let read = try await AutofixMonitor.readDiplomatComments(root: root, me: me, since: start)
+                let found = Commands.scan(read.page.comments, me: me, mark: mark, now: now)
+                print("\(root.host)/\(root.slug) as @\(me): \(read.rows) rows, \(read.candidates) candidates, "
+                    + "\(found.count) commands, heldAt \(read.page.heldAt ?? "-")")
+                for c in found {
+                    let editor = c.editor.isEmpty ? "unedited" : "edited by @\(c.editor)"
+                    print("  \(c.createdAt)  \(c.onPR ? CommandConfig.prKind : CommandConfig.issueKind) "
+                        + "#\(c.number)  \(editor)  \(c.url)")
+                }
+                guard let first = found.first else { continue }
+                var ask = CommandConfig(comment: first)
+                for c in found.dropFirst() where c.itemURL == first.itemURL { ask = ask.adding(c) }
+                ask.home = root
+                print("\n----- !DIPLOMAT prompt (\(first.itemURL)) -----")
+                print(ask.buildPrompt())
+            } catch {
+                print("\(root.host)/\(root.slug): READ ERROR \((error as? LocalizedError)?.errorDescription ?? "\(error)")")
+            }
+        }
+    }
+}
