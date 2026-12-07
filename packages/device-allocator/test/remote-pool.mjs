@@ -34,6 +34,7 @@ const LOCAL = [
 
 function sandbox({ remote = REMOTE, mode = 'ok', config = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'da-remote-'));
+  boxes.push(dir);
   fs.mkdirSync(path.join(dir, 'pool'));
   fs.writeFileSync(path.join(dir, 'pool', 'devices.json'), JSON.stringify(remote));
   fs.writeFileSync(path.join(dir, 'pool', 'mode'), mode);
@@ -51,10 +52,15 @@ function sandbox({ remote = REMOTE, mode = 'ok', config = {} } = {}) {
   };
 }
 
-// Every daemon still running when this test ends, however it ends: a failed assertion
-// or a SIGTERM from a runner's timeout would otherwise leave them up for good.
+// Every daemon still running and every sandbox when this test ends, however it ends: a
+// failed assertion or a SIGTERM from a runner's timeout would otherwise leave them for
+// good. SIGKILL: a daemon stopping on SIGTERM writes its leases, recreating its sandbox.
 const live = new Set();
-process.on('exit', () => { for (const c of live) c.kill('SIGTERM'); });
+const boxes = [];
+process.on('exit', () => {
+  for (const c of live) c.kill('SIGKILL');
+  for (const dir of boxes) fs.rmSync(dir, { recursive: true, force: true });
+});
 onInterrupt(() => {}); // its exit(1) runs the hook above
 
 function startDaemon(box, extraEnv = {}, provider = PROVIDER) {

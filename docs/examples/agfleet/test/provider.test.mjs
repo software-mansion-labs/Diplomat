@@ -34,6 +34,7 @@ const LOCAL = [
 // config, and logging stand-ins for adb and the browser.
 function sandbox({ token = API_TOKEN, opener = 'answer' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'da-fleet-'));
+  boxes.push(dir);
   const home = path.join(dir, 'home');
   if (token) {
     fs.mkdirSync(path.join(home, '.config', 'agfleet'), { recursive: true });
@@ -56,10 +57,15 @@ function sandbox({ token = API_TOKEN, opener = 'answer' } = {}) {
   };
 }
 
-// Daemons still running when this test ends, however it ends: a failed assertion or a
-// runner's SIGTERM would otherwise leave them up for good.
+// Daemons still running and sandboxes when this test ends, however it ends: a failed
+// assertion or a runner's SIGTERM would otherwise leave them for good. SIGKILL: a
+// daemon stopping on SIGTERM writes its leases, recreating its sandbox.
 const live = new Set();
-process.on('exit', () => { for (const c of live) c.kill('SIGTERM'); });
+const boxes = [];
+process.on('exit', () => {
+  for (const c of live) c.kill('SIGKILL');
+  for (const dir of boxes) fs.rmSync(dir, { recursive: true, force: true });
+});
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(1));
 
 function startDaemon(box, farmUrl, extraEnv = {}, provider = PROVIDER) {
