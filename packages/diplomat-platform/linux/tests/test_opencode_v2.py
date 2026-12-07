@@ -655,6 +655,8 @@ def test_a_1x_run_is_priced_from_export(tmp_path, monkeypatch):
     assert usagescan.opencode_task_tokens(SID) == 12510 + 2 + 7
 
 
+@pytest.mark.skipif(not hasattr(locale, "getencoding"),
+                    reason="3.10's subprocess asks C for the locale's encoding")
 def test_an_export_is_read_as_utf8_under_any_locale(tmp_path, monkeypatch):
     """OpenCode prints UTF-8 whatever the locale; this text does not decode as EUC-JP."""
     export = {"info": {}, "messages": [

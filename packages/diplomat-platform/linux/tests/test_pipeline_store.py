@@ -1719,6 +1719,8 @@ def test_a_long_answer_reaches_the_line_hook_whole(tmp_path, monkeypatch):
     assert "".join(lines) == whole
 
 
+@pytest.mark.skipif(not hasattr(locale, "getencoding"),
+                    reason="3.10's subprocess asks C for the locale's encoding")
 @pytest.mark.parametrize("ask", [
     lambda: promptcore.cli(["x"]),
     lambda: promptcore.cli(["x"], line=lambda text: None),
