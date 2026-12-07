@@ -111,9 +111,9 @@ a Linear team was not read whole, no issue in the repo it maps to is fixed, spli
    `labels.fastTrackPerSync`), whenever it was rated. A label the tracker refused is tried again 1,
    2, 4 ... syncs later, and a PR that would also close an issue no read judged waits until it would
    not, both with a hold saying so. A review run at its repo's depth is queued for its head. It
-   reviews the PR and fixes what it finds on the branch until a full pass at the head finds nothing,
-   LOW findings included, then posts one COMMENT review whose body begins
-   `Clean at <head sha>`: the **clean marker**. A marker counts only on your own review, submitted
+   reviews the PR and fixes what it finds on the branch until a full pass over its
+   [review diff](actions.md#review-prs) at the head finds nothing, LOW findings included, then
+   posts one COMMENT review whose body begins `Clean at <head sha>`: the **clean marker**. A marker counts only on your own review, submitted
    at the commit it names.
 4. At the clean head the PR is rated again, once per head: the answer is recorded as it arrives,
    so a sync stopped before acting on it never asks again for that head. Still within its limit, it is labelled
@@ -366,7 +366,9 @@ its commits, its base branch and the checks it requires read only for a PR nothi
 - it conflicts with its base, is behind it or could not be compared with it, or GitHub has not computed
   whether it can merge;
 - CI was read for an older commit, is still running, or failed; it has no checks (so a repo without
-  CI never merges), or every check was skipped;
+  CI never merges), or every check was skipped. A failing check its base branch does not fail too
+  gets the [PR auto-fix](automation.md#autonomous-monitors) monitor's Fix-CI agent, and a head it
+  pushes is judged as any other;
 - a status check its base branch requires (branch protection or a ruleset) has not succeeded on its
   head, a skipped or never reported one included, or those checks could not be read;
 - its base branch is locked, restricts pushes or requires deployments; requires linear history and the
@@ -379,8 +381,9 @@ its commits, its base branch and the checks it requires read only for a PR nothi
   none of those it allows.
 
 With **Fast-track my PRs** on too, a cleared PR whose hold, read again, is being behind its base has
-its base merged into it once nothing else would hold it up to date, being a draft aside (CI still
-running at its head would), and its repo's update queue (below) waits on no other PR: a draft is
+its base merged into it once nothing else would hold it up to date, being a draft or having no checks
+aside (CI still running at its head would, as would no checks at the PR the queue waits on), and its
+repo's update queue (below) waits on no other PR: a draft is
 marked ready first, so that the CI the merge starts is not a draft's, then `gh api -X PUT
 repos/<repo>/pulls/<n>/update-branch` at the head read, GitHub making the merge commit, logged
 `asked`. A later sync keeps it cleared at any head it moves to
@@ -410,7 +413,9 @@ A hold shows on the card and is logged each time it changes. A merge `gh` refuse
 head that moved) is a notice, and the next sync tries again. The PR is read again after every merge,
 by a later sync if that read fails or the sync ends first, as `gh` exits 0 on one merged already:
 it counts as Diplomat's merge only if GitHub then shows it merged at that head by you and, read
-only by a later sync, `gh` had said it merged; any other merge is a notice.
+only by a later sync, `gh` had said it merged; any other merge is a notice. On its own merge,
+Diplomat then comments on the PR why it merged: its rating within its repo's limit, or your takeover
+(`pipeline.json` `mergeComment`). A comment `gh` fails to post is a notice, and is not tried again.
 
 ## The Pipeline screen
 

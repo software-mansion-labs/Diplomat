@@ -172,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // candidate list are fixtures, so it reads nothing off this machine and dials
         // nothing.
         if env["DIPLOMAT_QUOTA_TEST"] == "1" {
-            exit(QuotaTest.run() ? 0 : 1)
+            Task { @MainActor in exit(await QuotaTest.run() ? 0 : 1) }
         }
         // Device-allocator self-test: exercise the exact paths the live panel uses —
         // resolve node, shell the installer's --check, and Codable-decode the daemon's
@@ -582,7 +582,8 @@ enum Dump {
                                    pidPath: AgentRegistry.pidPath(run).path,
                                    runner: runner, port: 0,
                                    serviceSession: service ? OpenCodeAPI.newSessionID() : nil,
-                                   tokenItem: AppConfig.agentTokenKeychainItem))
+                                   tokenItem: AppConfig.agentTokenKeychainItem,
+                                   account: ClaudeAccounts.current()))
         print("\n----- SHELL COMMAND -----")
         print(cmd)
         if AgentSpawner.detaches(AppConfig.agentHeadless) {
@@ -856,8 +857,8 @@ enum Dump {
 
     /// Auto-fix monitor self-test: fetch my open PRs in the target repo (real gh),
     /// print the snapshot table, confirm a first-run diff seeds without dispatching,
-    /// prove a synthetic transition would fire, and print the exact conflict + review
-    /// prompts the monitor would spawn. Opens no terminal.
+    /// prove a synthetic transition would fire, and print the exact conflict, review and
+    /// Fix-CI prompts the monitor would spawn. Opens no terminal.
     static func autofixPoll() async {
         do {
             let (root, me) = try await Dump.primary()
@@ -866,7 +867,9 @@ enum Dump {
             for s in snaps.sorted(by: { $0.number > $1.number }) {
                 print("  #\(s.number)  \(s.mergeable)  "
                     + "decision=\(s.reviewDecision.isEmpty ? "-" : s.reviewDecision)  "
-                    + "unresolved=\(s.threadsUnresolved) iOwe=\(s.threadsIOwe)  \(s.isDraft ? "draft" : "ready")")
+                    + "unresolved=\(s.threadsUnresolved) iOwe=\(s.threadsIOwe)  \(s.isDraft ? "draft" : "ready")  "
+                    + "ci=\(s.ciState.isEmpty ? "-" : s.ciState) base=\(s.baseRef.isEmpty ? "-" : s.baseRef) "
+                    + "failing=\(s.ciFailing) regressions=\(s.ciRegressions)")
             }
             let closed = try await AutofixMonitor.fetchClosedPRs(root: root)
             print("\nrecently closed/merged PRs: \(closed.count)")
@@ -909,6 +912,24 @@ enum Dump {
                                           specificPR: String(s.number), specificAuthor: .mine)
                 review.home = root
                 print(review.buildPrompt())
+            }
+
+            // Failing CI: a PR whose head fails checks its base branch does not.
+            let failing = snaps.filter { !$0.ciRegressions.isEmpty }
+            print("\nmy PRs failing checks their base passes (reconcile → dispatch): \(failing.count)")
+            for s in failing {
+                print("  #\(s.number)  ci=\(s.ciState)  head=\(s.headSha.prefix(10))  base=\(s.baseRef)  "
+                    + "→ \(s.ciRegressions)")
+            }
+            let shared = snaps.filter { !$0.ciFailing.isEmpty && $0.ciRegressions.isEmpty }
+            print("my PRs failing only checks their base fails too (no dispatch): \(shared.count)")
+            for s in shared {
+                print("  #\(s.number)  ci=\(s.ciState)  base=\(s.baseRef)  → \(s.ciFailing)")
+            }
+            if let s = failing.first {
+                print("\n----- FIX CI prompt it would spawn (#\(s.number)) -----")
+                print(CIFixConfig(specificPR: String(s.number), checks: s.ciRegressions, home: root)
+                    .buildPrompt())
             }
 
             // Review-request feed: PRs where someone asked for MY review, with the

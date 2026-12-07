@@ -3,7 +3,7 @@ import Foundation
 /// The Telemetry screen's arithmetic: fold the append-only ledger into per-task
 /// records, then reduce those into the figures both front-ends render.
 ///
-/// **Why a ledger and not counters.** Four of the seven figures are about *time* —
+/// **Why a ledger and not counters.** Most of the screen's figures are about *time* —
 /// how long work waited, how long it ran, how much was owed on each of the last
 /// fourteen days — and a counter can't be asked what it read last Tuesday. So the
 /// monitors append events (`~/.diplomat/pr-monitor/telemetry.jsonl`, one JSON
@@ -23,9 +23,9 @@ import Foundation
 /// - `cleared` — a poll no longer sees it owed and we never started it (someone
 ///               replied by hand, the PR closed).
 ///
-/// plus one `sample` per poll carrying the account's remaining quota fractions and
-/// this machine's cumulative Claude token counters, split monitored-repo vs
-/// everything else.
+/// plus one `sample` per poll carrying the remaining quota fractions and this
+/// machine's cumulative Claude token counters, split monitored-repo vs everything
+/// else, and, with several Claude Code accounts configured, each account's own.
 ///
 /// The quota fractions are a measurement, and the screen draws them as one
 /// (`quotaSeries`): every rate-limit window a reading carries, over the lookback,
@@ -46,7 +46,7 @@ public enum Telemetry {
     /// One unit of auto-work, folded from every event carrying its key.
     public struct Task: Equatable {
         public let key: String
-        /// The kind of work: `review` or `conflicts`.
+        /// The kind of work: `review`, `conflicts` or `ci`.
         public var duty: String
         public var pr: Int
         /// First time a poll saw it owed. Nil for work dispatched by a trigger that
@@ -68,6 +68,9 @@ public enum Telemetry {
         /// translate between how two tools write the same model.
         public var usd: Double?
         public var model: String
+        /// The Claude Code account it ran on (`ClaudeAccount.id`), from the first
+        /// `started` or `done` naming one; "" for the default account or none named.
+        public var account: String
 
         /// Whether the tokens it spent came out of the account the quota probe reads.
         ///
@@ -113,6 +116,44 @@ public enum Telemetry {
         public let weekLeft: Double?
         public let repoTokens: Double
         public let otherTokens: Double
+        /// Each account's reading. A sample written without any (no accounts configured)
+        /// carries the default account's, built from the fields above.
+        public let accounts: [AccountReading]
+
+        public init(at: Double, sessionLeft: Double?, weekLeft: Double?, repoTokens: Double,
+                    otherTokens: Double, accounts: [AccountReading] = []) {
+            self.at = at
+            self.sessionLeft = sessionLeft
+            self.weekLeft = weekLeft
+            self.repoTokens = repoTokens
+            self.otherTokens = otherTokens
+            self.accounts = accounts.isEmpty
+                ? [AccountReading(id: "", weekLeft: weekLeft, resetsAt: nil,
+                                  tokens: repoTokens + otherTokens, legacy: true)]
+                : accounts
+        }
+    }
+
+    /// One Claude Code account's reading in a sample.
+    public struct AccountReading: Equatable {
+        /// `ClaudeAccount.id`.
+        public let id: String
+        public let weekLeft: Double?
+        /// Epoch seconds its 7-day window resets at.
+        public let resetsAt: Double?
+        /// Its cumulative token counter, monotonic like the sample's own.
+        public let tokens: Double?
+        /// Built from the sample's own fields, so `tokens` is every account's sum.
+        public let legacy: Bool
+
+        public init(id: String, weekLeft: Double?, resetsAt: Double?, tokens: Double?,
+                    legacy: Bool = false) {
+            self.id = id
+            self.weekLeft = weekLeft
+            self.resetsAt = resetsAt
+            self.tokens = tokens
+            self.legacy = legacy
+        }
     }
 
     /// Everything the ledger holds, in file order.
@@ -138,6 +179,7 @@ public enum Telemetry {
     public static func fold(lines: [String]) -> Ledger {
         var order: [String] = []
         var byKey: [String: Task] = [:]
+        var named: Set<String> = []
         var samples: [Sample] = []
 
         for line in lines {
@@ -153,15 +195,23 @@ public enum Telemetry {
                                       sessionLeft: number(obj["sessionLeft"]),
                                       weekLeft: number(obj["weekLeft"]),
                                       repoTokens: number(obj["repoTokens"]) ?? 0,
-                                      otherTokens: number(obj["otherTokens"]) ?? 0))
+                                      otherTokens: number(obj["otherTokens"]) ?? 0,
+                                      accounts: readings(obj["accounts"])))
                 continue
             }
             guard let key = obj["key"] as? String, !key.isEmpty else { continue }
             let fresh = byKey[key] == nil
             var task = byKey[key] ?? Task(key: key, duty: "", pr: 0, queuedAt: nil,
                                           startedAt: nil, doneAt: nil, clearedAt: nil,
-                                          tokens: nil, runner: "", usd: nil, model: "")
+                                          tokens: nil, runner: "", usd: nil, model: "",
+                                          account: "")
             if let duty = obj["duty"] as? String, !duty.isEmpty { task.duty = duty }
+            // "" names the default account, so whether one was named is kept apart.
+            if ev == "started" || ev == "done", !named.contains(key),
+               let account = obj["account"] as? String {
+                task.account = account
+                named.insert(key)
+            }
             if let pr = number(obj["pr"]), pr > 0 { task.pr = clampedInt(pr) }
             let known: Bool
             switch ev {
@@ -227,6 +277,21 @@ public enum Telemetry {
         return Ledger(tasks: order.compactMap { byKey[$0] }, samples: samples)
     }
 
+    /// A sample's `accounts` entries: one that is not an object or has no string `id`
+    /// is skipped, and an id repeated in one sample is first-wins.
+    private static func readings(_ raw: Any?) -> [AccountReading] {
+        guard let list = raw as? [Any] else { return [] }
+        var out: [AccountReading] = []
+        for entry in list {
+            guard let obj = entry as? [String: Any], let id = obj["id"] as? String,
+                  !out.contains(where: { $0.id == id }) else { continue }
+            out.append(AccountReading(id: id, weekLeft: number(obj["weekLeft"]),
+                                      resetsAt: number(obj["resetsAt"]),
+                                      tokens: number(obj["tokens"])))
+        }
+        return out
+    }
+
     /// JSON numbers arrive as `NSNumber`; a hand-edited file can hold a numeric
     /// string. A JSON boolean is neither: `JSONInput` hands it over as a `Flag`, so
     /// `true` reads as absent here as it does in `telemetry._number`. Non-finite values
@@ -260,18 +325,34 @@ public enum Telemetry {
     /// (`dUtil < 0`), an exhausted window, and an interval that spent nothing. Returns
     /// nil when no interval survives — the screen then falls back to the caller's
     /// heuristic ceiling and says the figure is an estimate.
+    ///
+    /// The week is measured per account and pooled: each interval of each account
+    /// pairs that account's reading with its own token counter, so one account's
+    /// spending is never set against another's window. A `legacy` reading's counter is
+    /// every account's sum, so it pairs only with another legacy one.
     public static func calibrate(_ samples: [Sample], session: Bool) -> Double? {
         var tokens = 0.0, util = 0.0
-        for i in 1..<max(samples.count, 1) {
-            let a = samples[i - 1], b = samples[i]
-            guard let left0 = session ? a.sessionLeft : a.weekLeft,
-                  let left1 = session ? b.sessionLeft : b.weekLeft else { continue }
+        func add(_ left0: Double?, _ left1: Double?, _ dTokens: Double) {
+            guard let left0, let left1 else { return }
             let dUtil = left0 - left1
-            guard dUtil >= 0, left0 > 0 else { continue }
-            let dTokens = (b.repoTokens + b.otherTokens) - (a.repoTokens + a.otherTokens)
-            guard dTokens > 0 else { continue }   // also drops a counter reset
+            guard dUtil >= 0, left0 > 0 else { return }
+            guard dTokens > 0 else { return }   // also drops a counter reset
             tokens += dTokens
             util += dUtil
+        }
+        for i in 1..<max(samples.count, 1) {
+            let a = samples[i - 1], b = samples[i]
+            if session {
+                add(a.sessionLeft, b.sessionLeft,
+                    (b.repoTokens + b.otherTokens) - (a.repoTokens + a.otherTokens))
+                continue
+            }
+            for r0 in a.accounts {
+                guard let r1 = b.accounts.first(where: { $0.id == r0.id }),
+                      r1.legacy == r0.legacy,
+                      let t0 = r0.tokens, let t1 = r1.tokens else { continue }
+                add(r0.weekLeft, r1.weekLeft, t1 - t0)
+            }
         }
         guard util > 0, tokens > 0 else { return nil }
         return tokens / util
@@ -385,13 +466,14 @@ public enum Telemetry {
     public struct PendingPoint: Equatable {
         public let at: Double
         public let reviews: Int
+        /// Conflict and CI fixes.
         public let conflicts: Int
     }
 
     /// How much work was owed but unstarted, sampled at `steps` evenly spaced
     /// instants ending at `now`. Split by duty, because the two answer different
-    /// questions: reviews pile up when peers are waiting on you, conflict fixes when
-    /// your own branches are rotting against main.
+    /// questions: reviews pile up when peers are waiting on you, conflict and CI fixes
+    /// when your own branches are rotting against main.
     public static func pendingSeries(_ tasks: [Task], now: Double, days: Double,
                                      steps: Int) -> [PendingPoint] {
         guard steps > 1, days > 0 else { return [] }
@@ -401,7 +483,7 @@ public enum Telemetry {
             let t = start + span * Double(i) / Double(steps - 1)
             var reviews = 0, conflicts = 0
             for task in tasks where task.pending(at: t) {
-                if task.duty == "conflicts" { conflicts += 1 } else { reviews += 1 }
+                if task.duty == "conflicts" || task.duty == "ci" { conflicts += 1 } else { reviews += 1 }
             }
             return PendingPoint(at: t, reviews: reviews, conflicts: conflicts)
         }
@@ -513,6 +595,59 @@ public enum Telemetry {
         return nil
     }
 
+    /// One reading on an account's line.
+    public struct AccountPoint: Equatable {
+        public let at: Double
+        /// Percent of its 7-day window left; nil when unread, which is not zero.
+        public let pct: Double?
+    }
+
+    /// One account's 7-day window over the range, for the rate-limit chart.
+    public struct AccountLine: Equatable {
+        /// `ClaudeAccount.id`.
+        public let id: String
+        /// Drawn through and broken by `quotaRuns`, as the week line is.
+        public let points: [AccountPoint]
+        /// What is left now, by `Summary.weekLeftPct`'s freshness rule.
+        public let leftPct: Double?
+        /// When its window resets, off its newest reading.
+        public let resetsAt: Double?
+    }
+
+    /// One line per account read in the range, in order of first appearance. A sample
+    /// without an entry for an account is a silence on its line, as a sample not
+    /// taken is.
+    public static func accountLines(_ samples: [Sample], now: Double,
+                                    days: Double) -> [AccountLine] {
+        let start = now - days * 86_400
+        var order: [String] = []
+        var points: [String: [AccountPoint]] = [:]
+        var resets: [String: Double] = [:]
+        for s in samples where s.at >= start && s.at <= now {
+            for r in s.accounts {
+                if points[r.id] == nil { order.append(r.id) }
+                points[r.id, default: []].append(
+                    AccountPoint(at: s.at, pct: r.weekLeft.map { 100 * $0 }))
+                if r.weekLeft != nil { resets[r.id] = r.resetsAt }
+            }
+        }
+        return order.map { id in
+            let line = points[id] ?? []
+            return AccountLine(id: id, points: line,
+                               leftPct: freshWeekPct(quotaPoints(line), now: now),
+                               resetsAt: resets[id])
+        }
+    }
+
+    /// `quotaRuns` over one account's line.
+    public static func quotaRuns(_ points: [AccountPoint]) -> [[(Double, Double)]] {
+        quotaRuns(quotaPoints(points), { $0.weekPct })
+    }
+
+    static func quotaPoints(_ points: [AccountPoint]) -> [QuotaPoint] {
+        points.map { QuotaPoint(at: $0.at, sessionPct: nil, weekPct: $0.pct) }
+    }
+
     private static var sampleIntervalSecs: Double {
         (try? CoreAssets.telemetry())?.sampleIntervalSecs ?? 900
     }
@@ -522,8 +657,8 @@ public enum Telemetry {
         public let at: Double
         /// Percent of each window left, or nil when that reading is missing — the
         /// probe was offline, Claude Code was logged out, or (for the 5-hour window)
-        /// the sample postdates its readings. Nil is NOT zero, and a chart must break
-        /// its line rather than draw a plunge to the floor.
+        /// the sample postdates its readings. Nil is NOT zero, and a chart must never
+        /// draw it as a plunge to the floor.
         public let sessionPct: Double?
         public let weekPct: Double?
     }
@@ -547,14 +682,16 @@ public enum Telemetry {
     // MARK: - Task lifespans, drawn over the quota chart
 
     /// One task's life, for the rate-limit chart's overlay markers. `done` is nil for
-    /// a task still running. `startedPct`/`donePct` are the weekly-quota level at each instant, read
-    /// off the same readings the purple line is drawn from so a marker sits on that
-    /// line — nil only when no reading carries a week value.
+    /// a task still running. `startedPct`/`donePct` are the weekly-quota level at each
+    /// instant, read off its account's line so a marker sits on that line — nil only
+    /// when no reading on it carries a week value.
     public struct TaskSpan: Equatable {
         public let started: Double
         public let done: Double?
         public let startedPct: Double?
         public let donePct: Double?
+        /// `Task.account`.
+        public let account: String
     }
 
     /// The 7-day-left percentage at `time`, interpolated along the readings the weekly
@@ -579,15 +716,23 @@ public enum Telemetry {
     /// Every task that STARTED inside the range, in fold order. Belonging by start
     /// matches `startedCount` and keeps a marker to the stretch the axis covers — a
     /// task begun before the range would hang its start dot off the left edge.
+    ///
+    /// A marker is placed on its account's line, else on the first line (an account
+    /// read nowhere in the range), else on `quota`'s week readings.
     public static func taskSpanSeries(_ tasks: [Task], now: Double,
                                       days: Double,
-                                      quota: [QuotaPoint]) -> [TaskSpan] {
+                                      quota: [QuotaPoint],
+                                      accounts: [AccountLine] = []) -> [TaskSpan] {
         let start = now - days * 86_400
+        let first = accounts.first.map { quotaPoints($0.points) }
         return tasks.compactMap { t in
             guard let s = t.startedAt, s >= start, s <= now else { return nil }
+            let on = accounts.first { $0.id == t.account }.map { quotaPoints($0.points) }
+                ?? first ?? quota
             return TaskSpan(started: s, done: t.doneAt,
-                            startedPct: weekPctAt(s, quota),
-                            donePct: t.doneAt.flatMap { weekPctAt($0, quota) })
+                            startedPct: weekPctAt(s, on),
+                            donePct: t.doneAt.flatMap { weekPctAt($0, on) },
+                            account: t.account)
         }
     }
 
@@ -651,6 +796,9 @@ public enum Telemetry {
         /// what is left right now, which is the number the reader checks first.
         public let quota: [QuotaPoint]
         public let weekLeftPct: Double?
+        /// The 7-day window of each account, one line apiece. `quota` and
+        /// `weekLeftPct` stay the samples' own reading, which is the first account's.
+        public let accounts: [AccountLine]
 
         /// Task lifespans that began in the range, drawn as start/finish markers over
         /// the quota curves.
@@ -772,6 +920,7 @@ public enum Telemetry {
         let finished = finishedSeries(ledger.tasks, now: now, days: days,
                                       bucketHours: bucketHours)
         let quota = quotaSeries(ledger.samples, now: now, days: days)
+        let lines = accountLines(ledger.samples, now: now, days: days)
         let (repo, other) = tokenSplit(samples)
         let total = repo + other
 
@@ -791,7 +940,9 @@ public enum Telemetry {
             quota: quota,
             // The last reading that CARRIED a value, not the last sample.
             weekLeftPct: freshWeekPct(quota, now: now),
-            taskSpans: taskSpanSeries(ledger.tasks, now: now, days: days, quota: quota),
+            accounts: lines,
+            taskSpans: taskSpanSeries(ledger.tasks, now: now, days: days, quota: quota,
+                                      accounts: lines),
             pending: series,
             pendingReviewsNow: series.last?.reviews ?? 0,
             pendingConflictsNow: series.last?.conflicts ?? 0,

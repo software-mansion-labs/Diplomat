@@ -276,19 +276,28 @@ try {
     assert.ok(Date.now() - from < 30000, 'answered, and gone, with the engine still silent');
     assert.deepEqual(world(m), [2, 1, 1]);
 
+    // The engine answers again, too slowly to have it all removed within 3 s.
+    fs.writeFileSync(path.join(m.dockerDir, 'slow'), '600');
     for (const hold of holds) fs.rmSync(hold);
+    m.env.DN_INSTALLER_ANSWER_MS = '120000';
+    const removing = Date.now();
     assert.deepEqual(await m.install('--stop-daemon'), { ok: true, daemonRunning: false, pid: null, ended: { offers: 0, runs: 0 } });
+    assert.ok(Date.now() - removing > 3000, 'removed in more than the 3 s the first answer was due in');
     assert.deepEqual([world(m), kept(m)], [[0, 0, 0], ['identity.json', 'pools', 'links.json', 'offers.json']]);
   });
 
   await check('a switch-off that finds the docker engine down says what the engine said and ends with a failure; the installer asks again while its answer may wait, and removes everything once the engine is back', async () => {
-    const m = await bench.machine('down', { env: { DN_SWITCH_OFF_WAIT_MS: '1500', DN_INSTALLER_ANSWER_MS: '6000' } }).start();
+    const m = await bench.machine('down', { env: { DN_INSTALLER_ANSWER_MS: '6000' } }).start();
     await m.linked();
     await waiting(m, await own(m, 'pr-1', 'wait never\nsay never'), 'never');
     const down = path.join(m.dockerDir, 'down');
     fs.writeFileSync(down, '');
+    // The engine says so 1.6 s into each call, as one on a loaded machine may.
+    const slow = path.join(m.dockerDir, 'slow');
+    fs.writeFileSync(slow, '1600');
     m.setConfig({ networkEnabled: false });
     assert.deepEqual(await m.exit, { code: 1, signal: null });
+    fs.rmSync(slow);
     assert.match(m.log(), /\] switched off with what this daemon made in docker still there: (?!the docker engine did not answer)[^\n]+\n[^\n]*\] ended\n$/);
     assert.deepEqual([world(m), kept(m).slice(0, 3)], [[2, 1, 1], ['runs', 'mirrors', 'ca']]);
 
@@ -454,13 +463,15 @@ try {
   });
 
   await check('a start that outlasts the switch-off is said to be left, with a failure: a container the engine makes after the daemon went is removed by the installer', async () => {
-    const a = bench.machine('out1', { env: { DN_SWITCH_OFF_WAIT_MS: '1500' } });
+    const a = bench.machine('out1');
     const git = heldGit(a);
     await a.start();
     await a.linked();
     fs.writeFileSync(git.hold, '');
     await own(a, 'pr-1', 'say started');
     await until('the start to wait for its mirror', git.waiting);
+    // An engine on a loaded machine: 600 ms a call.
+    fs.writeFileSync(path.join(a.dockerDir, 'slow'), '600');
     a.setConfig({ networkEnabled: false });
     assert.deepEqual(await a.exit, { code: 1, signal: null });
     assert.match(a.log(), /\] switched off with what this daemon made in docker still there: a job was still being started\n/);

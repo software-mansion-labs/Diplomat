@@ -268,9 +268,15 @@ public struct ReviewConfig: Codable, Equatable {
         blocks["diplomatTag"].map { AgentModel.fillTag($0, model: AgentModel.detected()) }
     }
 
-    private func reviewOnlyInstructions(_ blocks: [String: String]) -> String {
-        let range = effFinalPass ? "finalVerification" : "incrementalReviewRange"
-        return [blocks["reviewOnly"], blocks[range]].compactMap { $0 }.joined(separator: " ")
+    /// The diff this run reviews - the whole PR for a verdict pass, else what changed
+    /// since an earlier review - and where the next review starts. The ref names the repo,
+    /// as one checkout serves every repo its remotes name, lowercased so every run on a PR
+    /// names the same one.
+    private func reviewRange(_ blocks: [String: String], final: Bool) -> String {
+        let (owner, repo) = targetRepo
+        let ref = "\(owner)/\(repo)/\(isSinglePR ? prRef.numberString : "<number>")".lowercased()
+        return [blocks[final ? "finalVerification" : "incrementalReviewRange"], blocks["recordReview"]]
+            .compactMap { $0?.replacingOccurrences(of: "{ref}", with: ref) }.joined(separator: " ")
     }
 
     /// How a review on someone else's PR is built, whenever this run may submit one, and
@@ -346,7 +352,8 @@ public struct ReviewConfig: Codable, Equatable {
         if let n = PRRef.LocalRepo.gitlabNote(targetLocal) { out.append(n) }
 
         // For someone else's PRs, frame the whole task as look-don't-touch up front.
-        if isReviewOnly { out.append(reviewOnlyInstructions(blocks)) }
+        if isReviewOnly, let b = blocks["reviewOnly"] { out.append(b) }
+        out.append(reviewRange(blocks, final: effFinalPass))
         let chosen = ReviewCatalog.depth(id: depth)
         if let b = blocks["premise"] { out.append(b) }
         out.append(chosen.fragment)
@@ -382,6 +389,7 @@ public struct ReviewConfig: Codable, Equatable {
         // First and foremost: screen + verify + fix/dismiss every reviewer finding
         // already on the PR, BEFORE the agent's own review.
         out.append(fill(specific["reviewerFindingsFirst"] ?? ""))
+        out.append(reviewRange(blocks, final: false))
         if let b = blocks["premise"] { out.append(b) }
         out.append(chosen.fragment)
         if let bar = blocks["bar"] { out.append(bar) }
@@ -413,7 +421,8 @@ public struct ReviewConfig: Codable, Equatable {
         var out: [String] = []
         out.append(fill(scope["single"] ?? ""))
         if let n = PRRef.LocalRepo.gitlabNote(targetLocal) { out.append(n) }
-        out.append(reviewOnlyInstructions(blocks))
+        out.append(blocks["reviewOnly"] ?? "")
+        out.append(reviewRange(blocks, final: effFinalPass))
         if let b = blocks["premise"] { out.append(b) }
         out.append(chosen.fragment)
         if let bar = blocks["bar"] { out.append(bar) }
@@ -444,6 +453,7 @@ public struct ReviewConfig: Codable, Equatable {
         // The review work itself is the same regardless of author; only the
         // disposition differs, so everything both cases share comes before the split
         // and CASE B is the last section: whatever follows its header is CASE B's alone.
+        out.append(reviewRange(blocks, final: false))
         if let b = blocks["premise"] { out.append(b) }
         out.append(chosen.fragment)
         if let bar = blocks["bar"] { out.append(bar) }
@@ -459,7 +469,9 @@ public struct ReviewConfig: Codable, Equatable {
 
         // CASE B — it's someone else's: review only, hands off the branch.
         out.append(fill(specific["otherHeader"] ?? ""))
-        out.append(reviewOnlyInstructions(blocks))
+        out.append(blocks["reviewOnly"] ?? "")
+        // A verdict pass widens the shared range to the whole PR, which only CASE B takes.
+        if effFinalPass { out.append(blocks["finalVerification"] ?? "") }
         out += reviewBlocks(blocks)
         out.append(fill(specific["otherNoMarkReady"] ?? ""))
         if let b = verdictClose(blocks) { out.append(b) }

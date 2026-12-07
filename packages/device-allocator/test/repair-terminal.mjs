@@ -32,7 +32,7 @@ fs.mkdirSync(SYS);
 // The system PATH this test hands its daemon and windows: the host tools the scripts
 // below call, from wherever the host keeps them (not /usr/bin on NixOS), and no real
 // `claude` or terminal.
-for (const tool of ['mv', 'printenv', 'tee']) {
+for (const tool of ['bash', 'mv', 'printenv', 'tee']) {
   fs.symlinkSync(execFileSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim(), path.join(SYS, tool));
 }
 fs.writeFileSync(path.join(BASE, 'fake.json'), '[]');
@@ -183,30 +183,38 @@ const staged = (daemonPath, tmux = '/nonexistent-tmux') => {
   }
   return file;
 };
+fs.writeFileSync(path.join(BASE, '.bashrc'), `PATH='${RC_BIN}':$PATH\n`);
+runs(staged(SYS), { PATH: SYS });
+fs.rmSync(path.join(BASE, '.bashrc'));
+runs(staged(SYS), { PATH: `${RC_BIN}:${SYS}` });
+// A bash /bin/sh's $SHELL, on any /bin/sh: filled in from passwd, not exported.
+const FILLED = path.join(BASE, 'filled.sh');
+fs.writeFileSync(FILLED, `SHELL=/nonexistent-login-shell; . ${shq(staged(SYS))}\n`);
+runs(FILLED, { PATH: `${RC_BIN}:${SYS}` });
+runs(staged(`${RC_BIN}:${SYS}`), { PATH: SYS });
+const DAEMON_BIN = path.join(BASE, 'daemon-bin');
+fs.mkdirSync(DAEMON_BIN);
+script(path.join(DAEMON_BIN, 'claude'), 'echo claude-ran daemon');
+const order = spawnSync('/bin/sh', [staged(`${DAEMON_BIN}:${SYS}`)],
+  { input: '\n', encoding: 'utf8', env: { HOME: BASE, PATH: `${RC_BIN}:${SYS}` } });
+assert.match(order.stdout, /claude-ran x/, 'the daemon\'s PATH shadowed the window\'s');
+// The fallback is exported and handed to the run inside tmux: bash from PATH (NixOS
+// keeps it off /bin), sh without one.
 const TMUX_SHELL = path.join(BASE, 'tmux-shell');
 script(path.join(BASE, 'env-tmux'), `printf '%s\\n' "$(printenv SHELL)" "$8" > '${TMUX_SHELL}'`);
-spawnSync('/bin/sh', [staged(SYS, path.join(BASE, 'env-tmux'))], { env: { HOME: BASE, PATH: SYS } });
-assert.equal(fs.readFileSync(TMUX_SHELL, 'utf8'), '/bin/bash\n/bin/bash\n', 'the fallback $SHELL was not exported and handed to the run inside tmux');
-if (!fs.existsSync('/bin/bash')) {
-  console.log('SKIP no $SHELL: no /bin/bash to fall back to');
-} else {
-  fs.writeFileSync(path.join(BASE, '.bashrc'), `PATH='${RC_BIN}':$PATH\n`);
-  runs(staged(SYS), { PATH: SYS });
-  fs.rmSync(path.join(BASE, '.bashrc'));
-  runs(staged(SYS), { PATH: `${RC_BIN}:${SYS}` });
-  // A bash /bin/sh's $SHELL, on any /bin/sh: filled in from passwd, not exported.
-  const FILLED = path.join(BASE, 'filled.sh');
-  fs.writeFileSync(FILLED, `SHELL=/nonexistent-login-shell; . ${shq(staged(SYS))}\n`);
-  runs(FILLED, { PATH: `${RC_BIN}:${SYS}` });
-  runs(staged(`${RC_BIN}:${SYS}`), { PATH: SYS });
-  const DAEMON_BIN = path.join(BASE, 'daemon-bin');
-  fs.mkdirSync(DAEMON_BIN);
-  script(path.join(DAEMON_BIN, 'claude'), 'echo claude-ran daemon');
-  const order = spawnSync('/bin/sh', [staged(`${DAEMON_BIN}:${SYS}`)],
-    { input: '\n', encoding: 'utf8', env: { HOME: BASE, PATH: `${RC_BIN}:${SYS}` } });
-  assert.match(order.stdout, /claude-ran x/, 'the daemon\'s PATH shadowed the window\'s');
-  console.log('ok   no $SHELL: bash, window PATH, then the daemon\'s');
-}
+const NO_BASH = path.join(BASE, 'no-bash');
+const SW = path.join(BASE, 'sw');
+fs.mkdirSync(NO_BASH);
+fs.mkdirSync(SW);
+fs.symlinkSync(execFileSync('/bin/sh', ['-c', 'command -v printenv'], { encoding: 'utf8' }).trim(), path.join(NO_BASH, 'printenv'));
+script(path.join(SW, 'bash'), 'exit 0');
+const fallback = (daemonPath) => {
+  spawnSync('/bin/sh', [staged(daemonPath, path.join(BASE, 'env-tmux'))], { env: { HOME: BASE, PATH: NO_BASH } });
+  return fs.readFileSync(TMUX_SHELL, 'utf8');
+};
+assert.equal(fallback(SW), `${SW}/bash\n${SW}/bash\n`);
+assert.equal(fallback(NO_BASH), '/bin/sh\n/bin/sh\n');
+console.log('ok   no $SHELL: bash, window PATH, then the daemon\'s');
 
 // tmux: Linux takes it from PATH, as review.terminal_argv does; macOS keeps
 // TerminalFocus.binary's fixed list, an app started by launchd or Finder having no shell PATH.

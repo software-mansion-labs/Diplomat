@@ -20,18 +20,32 @@ root its PR or issue belongs to.
 
 A prompt-injection ban list (`~/.diplomat/pr-monitor/banned.json`) that cannot be read
 could be banning anyone: until it reads, no community issue is taken, work naming an
-author waits in the queue, and a ban or un-ban fails rather than write over it.
+author waits in the queue, the [Review wizard](actions.md#review-prs) refuses a
+*Specific PR* its author poll found to be someone else's, and a ban or un-ban fails
+rather than write over it.
 
 - **PR auto-fix** - polls my open PRs every 3 minutes, plus immediately on
   toggle-enable and, on macOS, on wake from sleep. A PR that turns CONFLICTING
   gets a Resolve-conflicts agent; one carrying review threads gets a
-  fix-on-branch review agent. It's a level-triggered reconciler, not just an
-  edge-trigger diff: a conflict or review that already existed when the monitor
-  first looked (landed overnight, spawn failed, window closed) still gets an
-  agent - deduped by in-flight sessions plus an exponential retry backoff
-  (5m → 10m → … → 3h) that survives applet restarts. Conflicts are *only*
-  level-triggered now (the edge event is a deliberate no-op) and retry on the
-  plain 3-minute tick; the backoff ladder is the review path's.
+  fix-on-branch review agent; one whose CI fails a check its base branch does not
+  gets a Fix-CI agent. It's a level-triggered reconciler, not just an
+  edge-trigger diff: a conflict, review or failing check that already existed when
+  the monitor first looked (landed overnight, spawn failed, window closed) still
+  gets an agent - deduped by in-flight sessions plus an exponential retry backoff
+  (5m → 10m → … → 3h) that survives applet restarts. Conflicts and CI are *only*
+  level-triggered (the conflict edge event is a deliberate no-op).
+  - **Failing CI** - a check failed or cancelled at the PR's head counts only where
+    its base branch does not fail it too, judged by the newest pass or failure the
+    check has across the base's five newest commits (the newest often has none yet):
+    a check the base fails as well is the repo's own, and one that runs only on PRs
+    counts. The agent reads the failed job's log, then fixes the change, merges the
+    base in where the base has fixed it since, or re-runs a flaky or cancelled job
+    (which an agent token needs Actions access for - see [the narrow
+    token](settings.md#a-narrow-github-token-for-agents)). It is asked once per head:
+    a run its CLI reported over is not retried at that head, and a new failing head
+    waits an hour after the last dispatch, longer once several heads in a row failed
+    (the backoff above, carried across them). GitHub only - a GitLab merge request's
+    pipeline is not read.
 - **Review requests** - polls PRs requesting *my* review and dispatches a review at
   the Settings **Review depth** (**default standard**, one focused review of the change
   and affected callers) - or the depth a *Per-author depth* row gives the PR's author,
@@ -108,13 +122,14 @@ Linux; `DIPLOMAT_APIWATCH_SECS`, floor 5s).
 **At most 2 automatic agents run at once** (Settings; 1-16). The two PR monitors above
 are level-triggered over everything GitHub currently owes, so one poll of a busy
 day would otherwise dispatch every pending unit in a single pass - a terminal
-window and an agent session per conflicted PR and per owed review, all at the
+window and an agent session per conflicted or failing PR and per owed review, all at the
 same moment. The cap is the *machine's*, not a monitor's: it spans every monitor,
-the work a sweep queues and the [Pipeline's ratings](pipeline.md#ratings), each a headless
-`claude -p` job holding a bay until it returns, and it counts
+the work a sweep or [Comms](comms.md) queues and the Pipeline's agents and
+[ratings](pipeline.md#ratings), each rating a headless `claude -p` job holding a bay until
+it returns, and it counts
 agents that are really running (`ps`, so it survives an applet restart) rather than
-a tally that can drift. The agent a wizard press opens on the spot is outside it
-and is never refused; what a press leaves in the queue instead - the reviews of a
+a tally that can drift. The agent a wizard press opens on the spot is outside it;
+what a press leaves in the queue instead - the reviews of a
 whose-PRs sweep, the fixes of a Fix-issues one - is on the cap like every other
 queued task.
 
@@ -287,6 +302,21 @@ no gate whatsoever.
 What is *left* comes from the live probe rather than the ledger's last sample:
 samples are 15 minutes apart, and several agents' worth of spending fits in that gap.
 
+<a id="claude-code-accounts"></a>**Several Claude Code accounts.** With more than one
+[account](settings.md#claude-code-accounts) listed, each window is probed on its own and
+the next task goes to the first account, in strategy order, that can afford it:
+
+- **Use the one that resets soonest** (`reset`, default) - accounts by how soon their
+  7-day window resets, so what one has left is spent before its reset wipes it.
+  An account the probe cannot read comes after the ones it can.
+- **Use them in order** (`ordered`) - the list's order: the first is drained, the
+  rest take over only while it is empty.
+
+The gate holds work only when no account can afford the task, and its feed line names
+the account closest to affording it. A wizard spawn, *execute now* and a gate switched
+off skip accounts that are empty. An account with no stored sign-in is never picked.
+Comms triage and Pipeline ratings follow the account last picked.
+
 Four knobs, in **Settings → LIMITS** under the task cap (the same titles on both
 platforms), and in `~/.diplomat/config.json` beside the task cap:
 
@@ -332,8 +362,9 @@ The queue is a view of what the monitors would re-offer, not a second copy of
 their state: it is rebuilt from live GitHub evidence on every 3-minute poll, so a
 task drops out the moment the work is taken by an agent, resolved, or its author
 banned or outside the auto-review list. Every poll also re-checks the rows it is about to run against the fetches it
-has just made - a conflict fix on a PR GitHub no longer calls conflicting, or a
-reply on threads that have been answered, leaves the list instead of opening an
+has just made - a conflict fix on a PR GitHub no longer calls conflicting, a CI fix
+on a head whose checks no longer fail, or a reply on threads that have been answered,
+leaves the list instead of opening an
 agent on work somebody already did. GitLab rechecks a merge request's merge status only
 when asked, so each of mine it reads as undecided is asked once more per poll, and one
 still undecided keeps its conflict fix. **A PR that has merged or closed retires every
@@ -353,7 +384,7 @@ each is dispatched, wear your own label rather than `Auto · `, and carry a
 would retire one while the PR is open - and nothing at all would retire a fix. They
 wait in two bands of their own, both behind everything GitHub is already owed (a
 review requested of you, a thread waiting on your reply), swept reviews ahead of the
-conflict fixes and swept issue fixes after them - so sweeping fifty drafts
+conflict and CI fixes and swept issue fixes after them - so sweeping fifty drafts
 does not bury a review request behind them for a day, and sweeping fifty issues does
 not bury a swept review. A swept PR that lands before its turn comes is dropped and
 forgotten, with a line in the feed saying so - a row that vanished silently would

@@ -17,8 +17,10 @@ from __future__ import annotations
 import base64
 import contextlib
 import dataclasses
+import inspect
 import json
 import os
+import re
 import shlex
 import signal
 import stat
@@ -652,6 +654,25 @@ def test_a_1x_run_is_priced_from_export(tmp_path, monkeypatch):
     assert usagescan.opencode_task_tokens(SID) == 12510 + 2 + 7
 
 
+def test_the_budgets_the_resolve_timeouts_comment_names_bound_the_pricing_path(
+        tmp_path, monkeypatch, rc_jobs):
+    """A wedged shell, version check and export each wait out their own timeout."""
+    comment = re.search(r"((?:#:.*\n)+)_RESOLVE_TIMEOUT = ",
+                        inspect.getsource(usagescan)).group(1)
+    named = ["_RESOLVE_TIMEOUT", *re.findall(r":data:`(_\w+_TIMEOUT)`", comment)]
+    budget = 1.0
+    for name in ("_RESOLVE_TIMEOUT", "_VERSION_TIMEOUT", "_EXPORT_TIMEOUT"):
+        monkeypatch.setattr(usagescan, name, budget)
+    fake_opencode(tmp_path, monkeypatch, "exec sleep 30\n")
+    monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(
+        tmp_path, f"sleep 60 & echo $! >> {shlex.quote(str(rc_jobs))}\nwait\n"))
+    started = time.monotonic()
+    assert usagescan.opencode_task_tokens(SID) is None
+    elapsed = time.monotonic() - started
+    bound = sum(getattr(usagescan, name) for name in named)
+    assert bound <= elapsed < bound + budget
+
+
 # MARK: - Stopping
 
 
@@ -1109,6 +1130,11 @@ def test_the_version_is_asked_once_per_binary_on_disk(tmp_path, monkeypatch):
     assert log.read_text().count("x") == 2
 
 
+def test_a_version_line_with_an_undecodable_byte_is_still_read(tmp_path, monkeypatch):
+    fake_opencode(tmp_path, monkeypatch, r"printf 'opencode v2.0.18 \351\n'" + "\n")
+    assert usagescan.opencode_major() == 2
+
+
 def test_the_shell_is_asked_as_a_login_shell_running_an_interactive_one(monkeypatch):
     """What a terminal window runs: the login shell, and Diplomat's interactive one
     inside it (:func:`review.shell_command`)."""
@@ -1208,6 +1234,23 @@ def test_a_filter_the_rc_puts_on_stdout_does_not_hide_the_answer(tmp_path, monke
     pass a line on in pieces."""
     exe = rc_only_install(tmp_path, monkeypatch, shell, rc, f"exec > >({filter_})")
     assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
+
+
+@pytest.mark.parametrize("shell, rc", SHELL_RCS)
+@pytest.mark.parametrize("rest", [r"printf 'Bienvenue \351t\351\n'", "trap 'exit 3' EXIT"])
+def test_an_undecodable_banner_or_a_failing_exit_does_not_hide_the_answer(
+        tmp_path, monkeypatch, shell, rc, rest):
+    exe = rc_only_install(tmp_path, monkeypatch, shell, rc, rest)
+    assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
+
+
+@pytest.mark.parametrize("shell, rc", SHELL_RCS)
+@pytest.mark.parametrize("status", [0, 3])
+def test_a_path_an_rc_prints_before_it_exits_is_not_the_answer(tmp_path, monkeypatch,
+                                                              shell, rc, status):
+    """The probe never ran: ``exec tmux`` failing with no terminal is one such exit."""
+    rc_only_install(tmp_path, monkeypatch, shell, rc, f"command -v ls\nexit {status}")
+    assert usagescan._shell_probe() == (None, None)
 
 
 def test_a_shell_that_never_answers_is_given_up_on_at_the_timeout(tmp_path, monkeypatch,

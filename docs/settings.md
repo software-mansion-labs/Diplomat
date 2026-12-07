@@ -48,6 +48,16 @@ swaps the panel to a settings screen:
     tmux; without it agents open windowed. The provider-login wizard and the device
     allocator's repair agents always open a window. `agentHeadless` in
     `~/.diplomat/config.json`.
+  - <a id="claude-code-accounts"></a>**Claude Code accounts** (Claude Code) - the
+    Claude Code config directories (`CLAUDE_CONFIG_DIR`) agents may run under, each
+    signed in to its own account beforehand (`CLAUDE_CONFIG_DIR=~/.claude-work claude`,
+    then `/login`; Claude Code keys the sign-in by the directory as typed, so no
+    trailing slash). One row each: a name, the directory, and what its probe reads.
+    With two or more, **When an account runs out** picks how work is spread
+    ([details](automation.md#claude-code-accounts)). A spawn exports the chosen
+    directory, or unsets the variable for `~/.claude`, right before the agent
+    command. Empty = `~/.claude` alone, as before. `claudeAccounts` and
+    `claudeAccountStrategy` in `~/.diplomat/config.json`.
   - **Model** (OpenCode, Hermes) - a model id such as
     `openrouter/moonshotai/kimi-k2` or `ollama-cloud/glm-5.2`. Blank leaves the
     choice to that runner rather than overriding it with a guess: its own picker, or
@@ -195,7 +205,7 @@ swaps the panel to a settings screen:
   [Fix-issues](actions.md#fix-issues) sweep.
 - **Run at most N automatic tasks at a time** - this machine's hard cap on
   concurrent automatic agents (**default 2**, range 1-16), across every monitor
-  and the work a sweep queues. The agent a
+  and the work a sweep, the Pipeline or Comms queues. The agent a
   wizard press opens on the spot is never capped and doesn't count against it; work
   over the cap is deferred to the next poll, not dropped. Like the repo roots, it
   lives in the shared `~/.diplomat/config.json` rather than UserDefaults.
@@ -336,13 +346,15 @@ By default a spawned agent uses whatever `gh auth login` stored, which is usuall
 `repo, workflow, gist`: push access to every repository you can push to, and
 `workflow` lets a commit add a GitHub Actions workflow that runs with the
 repository's secrets. Review, fix and conflict runs need only `contents` and
-`pull-requests`. To give agents just that (phase 1 of
+`pull-requests`; a [CI fix](automation.md#autonomous-monitors) also reads a failed
+job's log and re-runs a flaky one, which takes `actions`. To give agents just that (phase 1 of
 [#139](https://github.com/latekvo/Diplomat/issues/139)):
 
 1. **Mint** a fine-grained personal access token at
    <https://github.com/settings/personal-access-tokens/new>: *Only select
    repositories* (the ones Diplomat works on), **Contents: Read and write**,
-   **Pull requests: Read and write**, nothing else. An organization may have to
+   **Pull requests: Read and write**, and for CI fixes **Actions: Read and write**
+   and **Commit statuses: Read**, nothing else. An organization may have to
    approve it before it works on the org's repositories.
 2. **Store** it where only you can read it. On macOS, in the login Keychain
    (`-w` last makes `security` prompt for it, so it stays out of your shell history):

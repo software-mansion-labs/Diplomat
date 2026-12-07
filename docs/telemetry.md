@@ -15,15 +15,20 @@ default 14):
   each with its own fitted normal, interval and mean rule. Each window is priced
   from its own quota readings, so either can be measurable while the other is not.
 - **Rate limit left** - what the usage probe measured to be left of the 7-day
-  window, drawn where it was sampled rather than resampled onto a grid. The usage
+  window, drawn where it was sampled rather than resampled onto a grid. With several
+  [Claude Code accounts](settings.md#claude-code-accounts), one line each, named in
+  the legend with what each has left. The usage
   endpoint reports the week alone; older ledger samples also carry the 5-hour
   window, which is drawn as a sawtooth fill beneath the line wherever the range
   holds such readings. The axis is pinned to 0-100% rather than scaled to the data,
   so "we never dropped below 60%" and a week of exhaustion cannot come out as the
   same picture. A missing reading is a probe that could not answer, not an empty
-  window, so the line breaks across one instead of diving to the floor and back.
+  window, so the line never dives to the floor and back: it is drawn through a
+  silence of up to 4 missed samples and breaks across a longer one.
+
+  <img alt="Rate limit left with three Claude Code accounts" src="img/telemetry-accounts.png" width="560" />
 - **Owed work** over time - work the monitors had found but nobody had started yet,
-  auto-reviews and conflict fixes stacked into one area on a count axis. Stacked
+  auto-reviews and conflict and CI fixes stacked into one area on a count axis. Stacked
   because both queue for the same executors, with reviews taking a free slot first:
   the fixes ride on top of the reviews, and the top edge is everything the pool
   owes. Work picked up between two points on the chart never appears as a backlog,
@@ -66,7 +71,8 @@ Two gatherers fill in what GitHub doesn't know:
   with the token Claude Code already holds, i.e. the same data its `/usage` screen
   shows. `DIPLOMAT_QUOTA_PROBE=0` turns it off.
 - **Token attribution** (`usagescan.py` / `UsageScan.swift`) - Claude Code appends
-  every turn to `~/.claude/projects/**/*.jsonl` with a `usage` block and the `cwd` it
+  every turn to `~/.claude/projects/**/*.jsonl` (each account's own directory's, with
+  several [accounts](settings.md#claude-code-accounts)) with a `usage` block and the `cwd` it
   ran in, which is enough for both token questions. The repo-vs-everything-else split
   is that `cwd` (the checkout **and** its `-worktrees` siblings); a single task's cost
   is the transcript whose *opening user message is that task's prompt verbatim* - an
@@ -84,13 +90,6 @@ Two gatherers fill in what GitHub doesn't know:
   the same three fields, so one ledger holds every runner in one unit. Hermes' row
   also carries what the provider **charged**, and the model it charged for, which is
   the unit the [spending budget](automation.md#the-spending-budget) holds that machine to.
-- **Balance** (`spend.py` / `Spend.swift`) - the money twin of the quota probe, and
-  what the spending budget reads when the runner is billed by a provider rather than
-  out of a rate-limit window. One GET each against OpenRouter's `/api/v1/key` and
-  `/api/v1/credits`, keyed from `~/.hermes/.env`, giving dollars left on the key's own
-  cap and on the account's credit balance. Cached and degraded exactly as the quota
-  probe is; `DIPLOMAT_SPEND_PROBE=0` turns it off and `DIPLOMAT_HERMES_ENV` moves
-  where the key is read from.
 
 The probe reports **what is left of the 7-day window** on every sample, and that
 reading is what *rate limit left* draws - measured, not derived. What Anthropic never
@@ -108,7 +107,19 @@ than rescaling another figure into it. The 5-hour window is priced the same way 
 the older samples that carry it, and that price is applied only to tasks started no
 later than the last of them - a task after it has no 5-hour share.
 
+With several Claude Code accounts each sample carries every account's reading and its
+own token counter, and the window is priced from all of them pooled: `Δtokens / Δutil`
+per account per interval, summed. Accounts on different plans blend into one price.
+
 The arithmetic is shared: [`Telemetry.swift`](../packages/diplomat-core/Sources/DiplomatCore/Telemetry.swift)
 and `diplomat_runtime/telemetry.py` are diffed field-for-field over one ledger by
 `tests/test_telemetry_parity.py`, so the two screens cannot disagree about what a
 ledger means.
+
+**Balance** (`spend.py` / `Spend.swift`), the money twin of the quota probe, writes
+nothing to the ledger: it is what the spending budget reads when the runner is billed
+by a provider rather than out of a rate-limit window. One GET each against OpenRouter's
+`/api/v1/key` and `/api/v1/credits`, keyed from `~/.hermes/.env`, giving dollars left
+on the key's own cap and on the account's credit balance. Cached and degraded exactly
+as the quota probe is; `DIPLOMAT_SPEND_PROBE=0` turns it off and `DIPLOMAT_HERMES_ENV`
+moves where the key is read from.

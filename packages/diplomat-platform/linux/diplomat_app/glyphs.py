@@ -29,17 +29,18 @@ G_SEARCH = "⌕"   # reverse-lookup search
 G_DEVICES = "⧉"  # devices section
 G_ACTIVITY = "▤" # activity feed section
 G_BAN = "⊘"      # banned author (no-entry)
-G_TASKS = "◷"    # agent-tasks section header, and a queued task awaiting its turn
-# The three states of one bay of the task cap, drawn as one filling up: empty,
-# filling (a spawn under way), full (an agent running in it).
-G_FREE_SLOT = "◌"  # an empty bay: a slot of the task cap with nothing in it
+G_TASKS = "◷"    # agent-tasks section header, and the queue's
+# A bay of the task cap filling up: a spawn under way, then an agent running in it.
 G_STARTING = "◍"  # a task whose spawn is under way (the bay filling in)
 G_RUNNING = "●"   # an agent up and running in the bay it took
 # A session that finished its turn and waits at its prompt: still on screen, no
 # longer holding its bay — so it draws part-full, between the running ● it was and
-# the empty ◌ it handed back.
+# the empty bay it handed back.
 G_AWAITING = "◔"
 G_GRIP = "≡"     # the drag grip that orders the queue
+# A queued task something other than the cap is holding: a pause. Not ⏸, which DejaVu
+# lacks, so it would fall back to a colour emoji.
+G_HELD = "❚❚"
 G_TELEMETRY = "◫" # telemetry screen header (the per-figure glyphs live in
                   # assets/telemetry.json, like the tool and category ones)
 G_COMMS = "✉"    # Comms screen header button (matches the comms activity
@@ -80,6 +81,7 @@ G_UPDATE = "↓"      # pulling the latest applet
 G_REVIEW = "☑"   # Review-PRs action
 G_ISSUES = "⊙"   # Fix-issues action (GitHub's own open-issue mark)
 G_CONFLICT = "⋔" # Resolve-conflicts action
+G_CI = "⚒"       # Fix-CI task (the monitor's alone; no card)
 G_AUDIT = "◉"    # Full-E2E action
 G_FINAL = "✦"    # escalation toggles (final pass, feature requests)
 

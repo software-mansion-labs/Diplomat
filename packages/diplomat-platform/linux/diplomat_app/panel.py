@@ -44,13 +44,14 @@ from .widgets import (
     ActionCard,
     ActivityRow,
     BanRow,
-    FreeSlotRow,
+    FreeSlotsRow,
     GlyphLabel,
     IconChip,
     NetworkTaskRow,
     NoticeRow,
     QueueAutoRunRow,
     QueuedTaskRow,
+    QueuedTasksCard,
     ResultRow,
     RunningTaskRow,
     SectionHeader,
@@ -72,6 +73,7 @@ from .wizardview import WizardView
 _REVIEW_TINT = "#FF2D78"
 _ISSUES_TINT = "#00C7BE"
 _CONFLICT_TINT = "#32ADE6"
+_CI_TINT = "#A2845E"
 _AUDIT_TINT = "#5856D6"
 
 # The window's minimum and default width: what the two-pane body needs.
@@ -150,9 +152,11 @@ def _queued_label(task: autofix.QueuedTask) -> str:
 def _task_look(kind: str) -> tuple[str, str]:
     """The glyph and tint one agent task wears, from ``AgentJob.kind``. The same pair
     its action card carries in the grid, so a queued conflict fix reads as the
-    Resolve-conflicts action it is."""
+    Resolve-conflicts action it is; a CI fix, with no card, its activity category's."""
     if kind == "conflicts":
         return glyphs.G_CONFLICT, _CONFLICT_TINT
+    if kind == "ci":
+        return glyphs.G_CI, _CI_TINT
     if kind == "audit":
         return glyphs.G_AUDIT, _AUDIT_TINT
     if kind == "issues":
@@ -866,14 +870,17 @@ class Panel(QWidget):
                 label=held.row_label, glyph=glyph, hex_color=tint, offering=True)))
         for _rank, row in sorted(ranked, key=lambda pair: pair[0]):
             self.tasks_col.addWidget(row)
-        for _ in range(free):
-            self.tasks_col.addWidget(FreeSlotRow())
+        if free:
+            self.tasks_col.addWidget(FreeSlotsRow(free))
         # Drawn with the queue, and also when it is empty but switched off: otherwise
         # the one state you cannot leave is the one that empties the list.
         if queued or not self.store.queue_auto_run:
-            switch = QueueAutoRunRow(on=self.store.queue_auto_run)
+            switch = QueueAutoRunRow(on=self.store.queue_auto_run, count=len(queued))
             switch.toggled.connect(self._set_queue_auto_run)
             self.tasks_col.addWidget(switch)
+        if queued:
+            card = QueuedTasksCard()
+            self.tasks_col.addWidget(card)
         for task in queued:
             glyph, tint = _task_look(task.job.kind)
             row = QueuedTaskRow(
@@ -899,7 +906,7 @@ class Panel(QWidget):
             row.dropped.connect(
                 lambda dragged, tid=task.id: self.store.move_queued_task(dragged, tid)
             )
-            self.tasks_col.addWidget(row)
+            card.add_row(row)
 
     def _toggle_tasks(self) -> None:
         self._tasks_expanded = not self._tasks_expanded

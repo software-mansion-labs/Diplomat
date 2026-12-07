@@ -18,6 +18,7 @@
 //   down             the engine does not answer
 //   fail-<command>   that subcommand fails once per line in the file, printing the line
 //   hold-<command>   that subcommand does not go on while this file exists
+//   slow             a call started while this file exists first waits the milliseconds it holds
 //   fail-<command>-<argument>, hold-<command>-<argument>
 //                    the same, of the calls with that argument among theirs
 //   old-engine       a network gets a gateway address whatever it was asked for
@@ -26,7 +27,7 @@
 //   no-storage-opt   a container asked for with a size for its writable layer is refused
 //   held-<container> what a probe in that container's pid namespace prints, in place of
 //                    `held 0`; empty, the probe is killed before it prints
-// calls.jsonl records every invocation's arguments.
+// calls.jsonl records every invocation's arguments; docker-calls.mjs reads it.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -66,6 +67,7 @@ function parse(args, valued) {
 }
 
 function staged(command, args) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(readJson(file('slow'))) || 0);
   if (fs.existsSync(file('down'))) die('Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?');
   const names = [command, ...args.filter((arg) => /^[\w-]+$/.test(arg)).map((arg) => `${command}-${arg}`)];
   while (names.some((name) => fs.existsSync(file(`hold-${name}`)))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);

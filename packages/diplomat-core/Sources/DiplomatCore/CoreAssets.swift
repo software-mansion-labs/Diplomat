@@ -86,6 +86,12 @@ public enum CoreAssets {
         public let blocks: [String: String]
     }
 
+    /// `ci.json`: the Fix-CI prompt.
+    public struct CI: Decodable {
+        public let scope: [String: String]
+        public let blocks: [String: String]
+    }
+
     public struct Issues: Decodable {
         public let defaultDepth: String
         public let depths: [DepthEntry]
@@ -153,6 +159,8 @@ public enum CoreAssets {
         public let cursorFile: String
         public let sampleIntervalSecs: Double
         public let quotaFreshSamples: Double
+        /// Line colours for the second Claude Code account on.
+        public let accountColors: [String]
         public let retainDays: Double
         public let maxLedgerBytes: Int
         public let ranges: [Range]
@@ -375,8 +383,13 @@ public enum CoreAssets {
         public let floor: Floor
         public let rater: Rater
         public let fracture: Fracture
+        public struct MergeComment: Decodable {
+            public let rated: String
+            public let takenOver: String
+        }
         public let blocks: [String: String]
         public let cleanMarker: String
+        public let mergeComment: MergeComment
         /// How long a repo's update queue waits on the PR it last merged the base into.
         public let updateWaitSecs: Double
         /// The `--json-schema` arguments, filled by `loadPipeline`: free-form JSON, not decoded.
@@ -386,7 +399,7 @@ public enum CoreAssets {
         private enum CodingKeys: String, CodingKey {
             case syncSecs, minSyncSecs, maxItems, maxEvents, maxLogBytes, httpTimeoutSecs,
                  linearAPI, linearMCP, linearMaxIssues, githubMaxItems, githubPage, labels, triageLabels, stopLabels, levels, floor,
-                 rater, fracture, blocks, cleanMarker, updateWaitSecs
+                 rater, fracture, blocks, cleanMarker, mergeComment, updateWaitSecs
         }
 
         /// The labels that put a merged or closed item on the graph.
@@ -483,6 +496,7 @@ public enum CoreAssets {
     private static let _filters = try? loadJSON("filters.json", as: Filters.self)
     private static let _review = try? loadJSON("review.json", as: Review.self)
     private static let _conflicts = try? loadJSON("conflicts.json", as: Conflicts.self)
+    private static let _ci = try? loadJSON("ci.json", as: CI.self)
     private static let _audit = try? loadJSON("audit.json", as: Audit.self)
     private static let _gitlab = try? loadJSON("gitlab.json", as: GitLabModel.self)
     private static let _issues = try? loadJSON("issues.json", as: Issues.self)
@@ -551,6 +565,11 @@ public enum CoreAssets {
 
     public static func conflicts() throws -> Conflicts {
         guard let c = _conflicts else { return try loadJSON("conflicts.json", as: Conflicts.self) }
+        return c
+    }
+
+    public static func ci() throws -> CI {
+        guard let c = _ci else { return try loadJSON("ci.json", as: CI.self) }
         return c
     }
 
