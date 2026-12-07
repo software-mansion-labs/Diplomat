@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from diplomat_runtime import appconfig, claudeaccounts
+from diplomat_runtime import appconfig, claudeaccounts, quota
 from diplomat_app.settingsview import SettingsView, account_status
 from diplomat_app.store import Store
 
@@ -30,6 +30,7 @@ def home(tmp_path, monkeypatch) -> Path:
         (home / d).mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("DIPLOMAT_CLAUDE_DIR", str(home / ".claude"))
+    monkeypatch.setattr(quota.sys, "platform", "linux")
     return home
 
 
@@ -81,7 +82,7 @@ def test_none_listed_is_the_default_directory_and_no_strategy(make_view):
     assert not view._accounts_nest.isHidden()
     assert view._accounts_host.isHidden()
     assert view._strategy_row.isHidden()
-    assert view._accounts_row._summary.text() == "None listed: agents use ~/.claude."
+    assert view._accounts_row.summary() == ""
 
 
 def test_the_editor_belongs_to_claude_code_alone(make_view):
@@ -143,14 +144,32 @@ def test_the_strategy_is_stored_where_the_gate_reads_it(make_view, home):
 
 def test_each_row_shows_its_own_accounts_reading(make_view, home):
     work = str(home / ".claude-work")
+    (home / ".claude-other").mkdir()
     appconfig.set_claude_accounts([{"name": "", "dir": "~/.claude"},
                                    {"name": "", "dir": work},
+                                   {"name": "", "dir": str(home / ".claude-other")},
                                    {"name": "", "dir": str(home / ".claude-gone")}])
     view = make_view()
 
-    view._on_account_readings({work: claudeaccounts.Reading(0.5, time.time() + 7200)})
+    view._on_account_readings({work: claudeaccounts.Reading(0.5, time.time() + 7200)},
+                              {"", work})
 
-    assert _statuses(view) == ["no reading", "50% left · resets in 2h", "⚠ Folder not found"]
+    assert _statuses(view) == ["no reading", "50% left · resets in 2h", "not signed in",
+                               "⚠ Folder not found"]
+
+
+def test_the_rows_learn_who_is_signed_in_from_the_credentials(make_view, home):
+    (home / ".claude-work" / ".credentials.json").write_text(
+        '{"claudeAiOauth": {"accessToken": "oat-work"}}')
+    appconfig.set_claude_accounts([{"name": "", "dir": "~/.claude"},
+                                   {"name": "", "dir": str(home / ".claude-work")}])
+    view = make_view()
+    view.store.wait_for_background()
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.processEvents()
+
+    assert _statuses(view) == ["not signed in", "no reading"]
 
 # MARK: - The Telemetry screen
 

@@ -51,7 +51,7 @@ def test_the_accounts_directory_is_set_right_before_the_agent(home):
     work = _configure(home, "default", "work")[1]
     cmd = review.shell_command("/tmp/p.txt", "/tmp/d", "/tmp/pid", account=work)
     assert _inner(cmd) == (f"printf %s $$ > /tmp/pid; {UNSET}"
-                           f"export CLAUDE_CONFIG_DIR={shlex.quote(work.dir)}; {AGENT}")
+                           f"export CLAUDE_CONFIG_DIR='{work.dir}'; {AGENT}")
 
 
 def test_the_default_account_unsets_whatever_the_rc_exported(home):
@@ -64,7 +64,7 @@ def test_without_an_inner_shell_it_still_leads_the_agent(home, monkeypatch):
     monkeypatch.setattr(review, "repo_path", lambda: "/repo")
     work = _configure(home, "work")[0]
     assert review.shell_command("/tmp/p.txt", done_path="/tmp/d", account=work) == (
-        f"cd /repo 2>/dev/null; {UNSET}export CLAUDE_CONFIG_DIR={shlex.quote(work.dir)}; "
+        f"cd /repo 2>/dev/null; {UNSET}export CLAUDE_CONFIG_DIR='{work.dir}'; "
         f"{AGENT}; {{ printf %s $? > /tmp/d; }} 2>/dev/null || :; exec \"$SHELL\" -i")
 
 
@@ -136,6 +136,7 @@ def _job(number=9):
 
 def _recorder(monkeypatch) -> list[dict]:
     calls: list[dict] = []
+    monkeypatch.setattr("diplomat_runtime.quota.signed_in", lambda _account: True)
 
     def spawn(prompt, preferred, **kw):
         calls.append(kw)

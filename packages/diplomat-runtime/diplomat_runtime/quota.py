@@ -113,6 +113,13 @@ def _account_tokens(account: Account) -> list[str]:
     return _tokens_in(account.home, account.keychain_service)
 
 
+def signed_in(account: Account) -> bool:
+    """Whether ``account`` holds any credentials. One without opens Claude Code's
+    login screen instead of working; one whose token was refused still works, as Claude
+    Code refreshes it."""
+    return bool(_account_tokens(account))
+
+
 def _tokens_in(home: Path, service: str) -> list[str]:
     """Claude Code's OAuth access tokens to try, in order: the credentials file it
     writes (Linux, and any explicit ``DIPLOMAT_CLAUDE_DIR`` sandbox), then the macOS

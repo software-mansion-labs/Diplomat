@@ -37,8 +37,9 @@ class Pick:
 
     One answer for both, so the account the gate priced is the one the spawn uses."""
 
-    #: With the gate on, the first account in strategy order that can afford a task;
-    #: otherwise, or when none can, the first that is not empty; else the first.
+    #: Of the accounts signed in (every one, when none is): with the gate on, the first
+    #: in strategy order that can afford a task; otherwise, or when none can, the first
+    #: that is not empty; else the first.
     account: claudeaccounts.Account
     #: The first affordable account's verdict; when every one refuses, the refusal of
     #: the one with the most left.
@@ -228,6 +229,8 @@ def _pick(gate: bool) -> Pick:
     except Exception:  # noqa: BLE001 — a probe failure must never take a dispatch down
         readings = {}
     ordered = claudeaccounts.order(accounts, readings, claudeaccounts.strategy())
+    if len(ordered) > 1:
+        ordered = [a for a in ordered if quota.signed_in(a)] or ordered
 
     week_cost = None
     try:

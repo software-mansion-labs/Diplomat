@@ -142,6 +142,23 @@ def test_an_insisting_sample_probes_the_accounts_at_once(home, monkeypatch):
     assert log.index("oat-fast") < [i for i, t in enumerate(log) if t == "oat-slow"][1], log
 
 
+def test_signed_in_is_holding_credentials_whether_or_not_they_answer(home, monkeypatch):
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [
+        _account(home, ".claude", None),
+        _account(home, ".claude-gmail", "oat-expired"),
+        _account(home, ".claude-swm", "")])
+    (home / ".claude-other").mkdir()
+    (home / ".claude-other" / ".credentials.json").write_text("{not json")
+    _answers(monkeypatch, {})   # every token refused, as an expired one is
+
+    default, gmail, swm = claudeaccounts.configured()
+    other = claudeaccounts.parse([{"dir": str(home / ".claude-other")}])[0]
+
+    assert [quota.signed_in(a) for a in (default, gmail, swm, other)] == [
+        False, True, False, False]
+    assert quota.reading(gmail) is None
+
+
 @pytest.mark.parametrize("raw, expected", [
     (RESETS, RESETS_AT),
     ("2026-12-08T07:00:00Z", RESETS_AT),

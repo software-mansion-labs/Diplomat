@@ -102,8 +102,9 @@ class SettingsView(QWidget):
     _linear_answered = Signal(str, str, object)
     # Linear's consent page, as the sign-in's core hands it over.
     _linear_page_arrived = Signal(str)
-    # What the quota probe read of each Claude Code account, by id.
-    _account_readings = Signal(object)
+    # What the quota probe read of each Claude Code account, by id, and which ids are
+    # signed in.
+    _account_readings = Signal(object, object)
 
     def __init__(self, store: Store) -> None:
         super().__init__()
@@ -328,7 +329,8 @@ class SettingsView(QWidget):
         self._accounts_row = self._track(SettingRow(
             "Claude Code accounts", col, stacked=True,
             detail="Claude Code config directories (CLAUDE_CONFIG_DIR), each signed in "
-                   "beforehand: `CLAUDE_CONFIG_DIR=~/.claude-work claude`, then /login. "
+                   "beforehand: `CLAUDE_CONFIG_DIR=~/.claude-work claude`, then /login "
+                   "(no trailing slash: Claude Code keys the sign-in by the path as typed). "
                    "A spawn exports the chosen one right before the agent. None listed = "
                    "~/.claude alone.",
         ))
@@ -346,6 +348,7 @@ class SettingsView(QWidget):
         accounts.addWidget(self._strategy_row)
         body.addWidget(self._accounts_nest)
         self._readings: dict[str, claudeaccounts.Reading] = {}
+        self._signed_in: set[str] | None = None
         self._account_status: list[tuple[QLabel, str, str]] = []
         self._account_readings.connect(self._on_account_readings)
         self._refresh_accounts_ui()
@@ -493,7 +496,6 @@ class SettingsView(QWidget):
         for i, entry in enumerate(entries):
             self._accounts_list.addWidget(self._account_row(i, entry))
         self._accounts_host.setVisible(bool(entries))
-        self._accounts_row.set_summary("" if entries else "None listed: agents use ~/.claude.")
         self._strategy_row.setVisible(len(entries) > 1)
         self._strategy_picker.set_value(self.store.claude_account_strategy)
         self._show_account_readings()
@@ -550,14 +552,16 @@ class SettingsView(QWidget):
 
             try:
                 answer = quota.readings()
+                signed = {a.id for a in claudeaccounts.configured() if quota.signed_in(a)}
             except Exception:  # noqa: BLE001 - a probe failure is "no reading"
-                answer = {}
-            self._account_readings.emit(answer)
+                answer, signed = {}, None
+            self._account_readings.emit(answer, signed)
 
         self.store.start_background(ask, name="account-readings")
 
-    def _on_account_readings(self, readings: object) -> None:
+    def _on_account_readings(self, readings: object, signed: object) -> None:
         self._readings = readings if isinstance(readings, dict) else {}
+        self._signed_in = signed if isinstance(signed, set) else None
         self._show_account_readings()
 
     def _show_account_readings(self) -> None:
@@ -565,6 +569,9 @@ class SettingsView(QWidget):
         for label, account_id, problem in self._account_status:
             if problem:
                 label.setText(f"⚠ {problem}")
+                label.setStyleSheet(f"font-size: 10px; color: {_ORANGE};")
+            elif self._signed_in is not None and account_id not in self._signed_in:
+                label.setText("not signed in")
                 label.setStyleSheet(f"font-size: 10px; color: {_ORANGE};")
             else:
                 label.setText(account_status(self._readings.get(account_id), now))

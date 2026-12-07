@@ -224,8 +224,7 @@ def totals() -> Totals:
     bytes. Never raises.
 
     With accounts configured, every account's transcripts are read and each keeps a
-    counter of its own from zero; the default account's continues the shared totals,
-    which counted it alone until then, as a sample with no ``accounts`` says.
+    counter of its own, from zero.
     """
     state = read_object(cursor_path()) or {}
     files = state.get("files")
@@ -243,8 +242,6 @@ def totals() -> Totals:
         if isinstance(raw, dict):
             counters = {k: float(v) for k, v in raw.items()
                         if isinstance(v, (int, float)) and not isinstance(v, bool)}
-        else:
-            counters = {"": repo + other}
     # A first run has no horizon to compare against, so nothing is "new" and every
     # existing transcript is seeded at EOF.
     first_run = "scannedAt" not in state

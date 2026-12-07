@@ -83,10 +83,7 @@ def test_with_none_configured_the_cursor_is_written_as_it_always_was(home):
     assert sorted(_cursor()) == ["files", "scannedAt", "startedAt", "totals"]
 
 
-def test_the_default_account_continues_the_totals_it_had_alone(home):
-    """Before accounts were configured the shared totals were the default directory's
-    alone, and the ledger's samples from then read as its. Its counter starting at
-    zero instead would read as a drop of everything it had spent."""
+def test_every_accounts_counter_starts_at_zero(home):
     usagescan.totals()
     _append(home / ".claude" / "projects" / "p" / "a.jsonl", _turn(home, 700))
     usagescan.totals()
@@ -94,7 +91,7 @@ def test_the_default_account_continues_the_totals_it_had_alone(home):
     _configure(home, "default", "work")
     got = usagescan.totals()
 
-    assert got.accounts == {"": 700, str(home / ".claude-work"): 0}
+    assert (got.repo, got.accounts) == (700, {"": 0, str(home / ".claude-work"): 0})
 
 
 def test_an_account_taken_off_the_list_and_put_back_carries_on(home):

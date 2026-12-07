@@ -15,12 +15,19 @@ from diplomat_runtime import (agentregistry, agentstate, appconfig, autobudget, 
 DAY = 86400.0
 
 
+#: Ids of the accounts with no sign-in (:func:`quota.signed_in`).
+_signed_out: set[str] = set()
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch) -> Path:
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("DIPLOMAT_CLAUDE_DIR", str(home / ".claude"))
+    _signed_out.clear()
+    monkeypatch.setattr("diplomat_runtime.quota.signed_in",
+                        lambda account: account.id not in _signed_out)
     autobudget._reset_cache()
     return home
 
@@ -164,6 +171,38 @@ def test_with_one_account_the_shortfall_reads_as_it_always_did(home, monkeypatch
     assert autobudget.shortfall(budget) == (
         "10.0% of the 7-day rate limit left, under the 20.0% kept in hand until the "
         "ledger can price a task")
+
+
+@pytest.mark.parametrize("strategy", claudeaccounts.STRATEGIES)
+@pytest.mark.parametrize("gate", [True, False])
+def test_an_account_with_no_sign_in_is_never_picked(home, monkeypatch, strategy, gate):
+    """A spawn there opens Claude Code's login screen and the agent never works."""
+    a, b, c = _configure(home, "a", "b", "c", strategy=strategy)
+    now = time.time()
+    _signed_out.update({a, b})
+    _probe(monkeypatch, {b: (0.9, now + DAY), c: (0.4, now + 5 * DAY)})
+    _gate(gate)
+
+    picked = autobudget.pick()
+
+    assert picked.account.id == c
+    assert picked.budget.left == pytest.approx(40.0)
+
+
+def test_with_no_account_signed_in_the_pick_falls_back_as_before(home, monkeypatch):
+    a, b = _configure(home, "a", "b", strategy=claudeaccounts.ORDERED)
+    _signed_out.update({a, b})
+    _probe(monkeypatch, {a: (0.0, None), b: (0.5, None)})
+
+    assert autobudget.pick().account.id == b
+
+
+def test_an_account_with_a_refused_token_is_still_picked(home, monkeypatch):
+    """Signed in, it works: Claude Code refreshes an expired token on its next run."""
+    a, b = _configure(home, "a", "b", strategy=claudeaccounts.ORDERED)
+    _probe(monkeypatch, {b: (0.5, None)})
+
+    assert autobudget.pick().account.id == a
 
 
 # MARK: - One answer, published
