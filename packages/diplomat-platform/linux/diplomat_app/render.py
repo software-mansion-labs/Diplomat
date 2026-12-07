@@ -570,7 +570,7 @@ def _queue_fixture(store: Store) -> None:
     # dispatched and still holds the record for, one visible only to the `ps` scan
     # (what an applet restart leaves behind), and one that finished its turn and sits
     # at its prompt. That third is the arrangement worth having a picture of — it is
-    # drawn as a row and yet holds no bay, so four rows stand above the free one
+    # drawn as a row and yet holds no bay, so four rows stand above the one free bay
     # rather than the three a cap of four would otherwise allow.
     now = time.time()
     for number, kind, label, age, pid, tty in (

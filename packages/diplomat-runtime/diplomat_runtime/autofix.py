@@ -851,6 +851,8 @@ class Budget:
     measured: bool = False
     #: Which currency the two figures are in (:data:`UNIT_PCT`, :data:`UNIT_USD`).
     unit: str = UNIT_PCT
+    #: The Claude Code account the verdict is about, by name, where several are listed.
+    account: str = ""
 
 
 def budget_decide(windows: list[tuple[str, float | None, float | None]],

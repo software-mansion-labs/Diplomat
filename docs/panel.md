@@ -67,7 +67,7 @@ tint) is shared in [`assets/audit-categories.json`](../packages/diplomat-core/as
 One list for what the machine is doing, what it is about to do, and how much room
 it has left - the agents it has **spawned**, the automatic work it is **holding**,
 and an empty bay per free slot of its [task cap](automation.md#autonomous-monitors). Rows read
-in status order: *awaiting input*, *running*, *starting*, *unknown*, *free slot*,
+in status order: *awaiting input*, *running*, *starting*, *unknown*, *free slots*,
 *queued*, so the sessions asking to be read sit at the top and everything not
 started yet is at the bottom. A run that is over is not on the list at all - the
 pass that resolves one retires it, so its row would be up for a single redraw;
@@ -104,7 +104,7 @@ bays.
   you cannot leave.
 - **Queued** rows are auto-fixes, auto-reviews and the reviews, issue fixes, ratings
   and investigations asked for that nothing has started yet. Each
-  carries **execute now** - start it immediately, past whatever is holding it but an
+  carries **execute now** (▶) - start it immediately, past whatever is holding it but an
   unreadable ban list, on a row naming an author -
   and a drag grip: drop a row on another in its band to set the order the queue runs
   in (a drag into another band is refused). That
@@ -116,7 +116,7 @@ bays.
   own, reviews ahead of issue fixes, both after every auto-fix and auto-review, with the
   conflict and CI fixes between them, because what the monitors find is a debt other
   people can see and a sweep is work you started when you had the time for it. Each also
-  carries **cancel**: nothing GitHub does takes one off the list while its PR is open,
+  carries **cancel** (✕): nothing GitHub does takes one off the list while its PR is open,
   and nothing does at all for a fix. A fix is keyed by its ISSUE number, so it is a row of its
   own beside a review of the PR that happens to share it.
 - **Ratings** - the [Pipeline's](pipeline.md#ratings), one row per item - wait in a band of
@@ -140,12 +140,12 @@ while the disk agents write to is nearly full. The [spending budget](automation.
 too low to afford another agent, and releases it when a window refills or the
 balance is topped up. A
 **monitor you switched off** holds its own work indefinitely: it keeps polling and
-keeps listing what it finds (reading *queued · monitor off*), but nothing starts by
+keeps listing what it finds (reading *⏸ monitor off*), but nothing starts by
 itself - only *execute now* does, or a [Comms](comms.md) ping that asked for that work. So the toggles decide who starts the work, not
 whether you get to see it, and turning both off does not stop the 3-minute GitHub
 poll. **Auto-execute queue** holds every kind at once, the work asked for
 included - which is the one thing no monitor toggle speaks for. While the ban list cannot be
-read, every task naming an author is held, whoever asked for it (reading *queued · ban list
+read, every task naming an author is held, whoever asked for it (reading *⏸ ban list
 unreadable*). The
 [Pipeline](pipeline.md) also holds its own asks while the ban list cannot be read, and after a
 launch or the Pipeline going on, until a sync since has judged their item.

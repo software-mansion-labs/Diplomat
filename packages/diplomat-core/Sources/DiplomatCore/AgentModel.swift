@@ -465,7 +465,7 @@ public enum AgentModel {
     /// only through the `diplomat-core` CLI: a value it resolved itself would be a
     /// second implementation of the same lookup, which is the drift the whole
     /// single-sourced prompt builder exists to prevent.
-    private static func configURL() -> URL {
+    static func configURL() -> URL {
         envPath("DIPLOMAT_CONFIG") ?? homePath(".diplomat/config.json")
     }
 

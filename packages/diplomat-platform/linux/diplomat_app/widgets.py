@@ -216,12 +216,13 @@ class IconChip(QLabel):
     """
 
     def __init__(self, glyph: str, hex_color: str, size: int = 26,
-                 *, active: bool = True) -> None:
+                 *, active: bool = True, radius: float = 6) -> None:
         super().__init__()
         self._glyph = glyph
         self._tint = hex_color
         self._active = active
         self._size = size
+        self._radius = radius
         self.setFixedSize(size, size)
 
     def set_tint(self, hex_color: str) -> None:
@@ -240,7 +241,7 @@ class IconChip(QLabel):
         fill = QColor(self._tint) if self._active else QColor(glyphs.CHIP_OFF)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(fill)
-        painter.drawRoundedRect(box, 6, 6)
+        painter.drawRoundedRect(box, self._radius, self._radius)
         glyph_color = "white" if self._active else glyphs.MUTED
         _draw_glyph(painter, box, self._glyph, glyph_color, int(self._size * 0.64))
         painter.end()
@@ -463,7 +464,8 @@ class ActivityRow(QFrame):
 
 
 class QueueAutoRunRow(QFrame):
-    """The switch above the queue: whether a free bay starts the next queued task.
+    """The queue's header: how many tasks are queued, and the switch for whether a free
+    bay starts the next one.
 
     Off, nothing drains and every row waits for "execute now". The monitors keep
     finding work and queueing it either way — that is what separates this from
@@ -475,29 +477,62 @@ class QueueAutoRunRow(QFrame):
     _HELP = ("On, a queued task starts as soon as a bay frees. Off, the queue moves "
              "only when you press “execute now”.")
 
-    def __init__(self, *, on: bool) -> None:
+    def __init__(self, *, on: bool, count: int) -> None:
         super().__init__()
         self.setToolTip(self._HELP)
         row = QHBoxLayout(self)
-        row.setContentsMargins(6, 0, 6, 0)
+        row.setContentsMargins(2, 0, 2, 0)
         row.setSpacing(6)
-        label = QLabel("Auto-execute queue")
-        label.setStyleSheet(muted(9, bold=True))
-        row.addWidget(label)
+        row.addWidget(GlyphLabel(glyphs.G_TASKS, 12, glyphs.MUTED, font_px=10))
+        title = QLabel("QUEUED")
+        title.setStyleSheet(muted(9, bold=True))
+        row.addWidget(title)
+        n = QLabel(str(count))
+        n.setStyleSheet(muted(9, mono=True))
+        row.addWidget(n)
         row.addStretch(1)
+        label = QLabel("auto-execute")
+        label.setStyleSheet(muted(9))
+        row.addWidget(label)
         self.switch = SwitchToggle()
         self.switch.setChecked(on)
         self.switch.toggled.connect(self.toggled.emit)
         row.addWidget(self.switch, 0, Qt.AlignmentFlag.AlignVCenter)
 
 
-class QueuedTaskRow(QFrame):
-    """One unit of work nothing has started yet.
+class QueuedTasksCard(QFrame):
+    """The one card every queued row sits in, a hairline between each two."""
 
-    It carries the things the rest of the panel has no use for: a handle to start it
-    now regardless of what is holding it (``run_requested``), a drag grip that sets the
+    def __init__(self) -> None:
+        super().__init__()
+        self.setStyleSheet(
+            "QueuedTasksCard { background-color: rgba(128,128,128,0.06);"
+            " border-radius: 6px; }"
+        )
+        self._col = QVBoxLayout(self)
+        self._col.setContentsMargins(0, 0, 0, 0)
+        self._col.setSpacing(0)
+
+    def add_row(self, row: QueuedTaskRow) -> None:
+        if self._col.count():
+            line = QFrame()
+            line.setFixedHeight(1)
+            # Starts at the badge: the grips stand in one unbroken column.
+            line.setStyleSheet(
+                "background-color: rgba(128,128,128,0.16);"
+                f" margin-left: {QueuedTaskRow.BADGE_X}px;"
+            )
+            self._col.addWidget(line)
+        self._col.addWidget(row)
+
+
+class QueuedTaskRow(QFrame):
+    """One unit of work nothing has started yet, a row of the queue's card.
+
+    It carries the things the rest of the panel has no use for: a ▶ to start it now
+    regardless of what is holding it (``run_requested``), a drag grip that sets the
     order the queue drains in — drop this row on another and that one emits ``dropped``
-    with the dragged row's queue key — and, on an ask, a way to call it off again
+    with the dragged row's queue key — and, on an ask, a ✕ to call it off again
     (``cancel_requested``).
     """
 
@@ -523,6 +558,12 @@ class QueuedTaskRow(QFrame):
         "unless it is asked for."
     )
 
+    _MARGIN = 6
+    _GRIP = 12
+    _SPACING = 6
+    #: Where the kind chip starts, which the card's separators line up with.
+    BADGE_X = _MARGIN + _GRIP + _SPACING
+
     def __init__(self, *, task_id: str, label: str, glyph: str, hex_color: str,
                  paused: bool, ban_held: bool = False, cancellable: bool = False,
                  refusal: str = "", cancel_help: str | None = None) -> None:
@@ -532,26 +573,34 @@ class QueuedTaskRow(QFrame):
         self.setAcceptDrops(True)
         self._set_targeted(False)
         row = QHBoxLayout(self)
-        row.setContentsMargins(6, 6, 6, 6)
-        row.setSpacing(8)
+        row.setContentsMargins(self._MARGIN, 3, self._MARGIN, 3)
+        row.setSpacing(self._SPACING)
 
-        grip = GlyphLabel(glyphs.G_GRIP, 14, glyphs.MUTED, font_px=12)
+        grip = GlyphLabel(glyphs.G_GRIP, self._GRIP, glyphs.MUTED, font_px=9)
         grip.setToolTip("Drag onto another queued row to set the order the queue runs in.")
         grip.setCursor(Qt.CursorShape.OpenHandCursor)
         row.addWidget(grip, 0, Qt.AlignmentFlag.AlignVCenter)
         # The panel's "off" chip (neutral fill, grey glyph), as the free devices and
         # lookup misses wear — nothing has started yet.
-        row.addWidget(IconChip(glyph, hex_color, 22, active=False),
+        row.addWidget(IconChip(glyph, hex_color, 15, active=False, radius=4),
                       0, Qt.AlignmentFlag.AlignVCenter)
 
         col = QVBoxLayout()
         col.setSpacing(1)
+        line = QHBoxLayout()
+        line.setSpacing(self._SPACING)
         title = ElidedLabel(label, 10, "#d8dbde")
-        col.addWidget(title)
-        hold = (" · ban list unreadable" if ban_held else " · monitor off") if paused else ""
-        status = QLabel(f"{glyphs.G_TASKS} queued{hold}")
-        status.setStyleSheet(muted(9))
-        col.addWidget(status)
+        # No wider than its text, so a hold reads as part of the label; it still
+        # elides first when the row runs short.
+        title.setMaximumWidth(title.fontMetrics().horizontalAdvance(label) + 1)
+        line.addWidget(title, 1)
+        if paused:
+            hold = QLabel(f"{glyphs.G_HELD} "
+                          + ("ban list unreadable" if ban_held else "monitor off"))
+            hold.setStyleSheet(muted(9))
+            line.addWidget(hold)
+        line.addStretch()
+        col.addLayout(line)
         if refusal:
             self.refusal = ElidedLabel(f"not offered: {refusal}", 9, "#FF9500")
             self.refusal.setToolTip(plain_tooltip(refusal))
@@ -559,30 +608,32 @@ class QueuedTaskRow(QFrame):
         row.addLayout(col, 1)
 
         if cancellable:
-            # Muted, and to the left of "execute now": the two do opposite things to
-            # the same row, and the destructive one must not be the one the eye lands
-            # on or the hand reaches first.
-            cancel = QPushButton("cancel")
+            # Muted, and to the left of ▶: the two do opposite things to the same
+            # row, and the destructive one must not be the one the eye lands on or
+            # the hand reaches first.
+            cancel = QPushButton("✕")
+            cancel.setAccessibleName("cancel")
             cancel.setCursor(Qt.CursorShape.PointingHandCursor)
             cancel.setToolTip(cancel_help or self._CANCEL_HELP)
+            cancel.setFixedSize(16, 16)
             cancel.setStyleSheet(
                 f"QPushButton {{ color: {glyphs.MUTED}; background-color: transparent;"
-                " border: none; border-radius: 8px; padding: 2px 7px;"
-                " font-size: 9px; font-weight: 600; }"
+                " border: none; padding: 0; font-size: 12px; }"
                 "QPushButton:hover { color: #FF3B30; }"
             )
             cancel.clicked.connect(self.cancel_requested.emit)
             row.addWidget(cancel, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        run = QPushButton("execute now")
+        run = QPushButton("▶")
+        run.setAccessibleName("execute now")
         run.setCursor(Qt.CursorShape.PointingHandCursor)
         run.setToolTip(self._BAN_HELD_HELP if ban_held
                        else self._PAUSED_HELP if paused else self._HELD_HELP)
+        run.setFixedSize(16, 16)
         run.setStyleSheet(
-            f"QPushButton {{ color: {hex_color}; background-color: {tint_bg(hex_color, 0.16)};"
-            " border: none; border-radius: 8px; padding: 2px 7px;"
-            " font-size: 9px; font-weight: 600; }"
-            f"QPushButton:hover {{ background-color: {tint_bg(hex_color, 0.30)}; }}"
+            f"QPushButton {{ color: {hex_color}; background-color: {tint_bg(hex_color, 0.18)};"
+            " border: none; border-radius: 8px; padding: 0 0 0 1px; font-size: 7px; }"
+            f"QPushButton:hover {{ background-color: {tint_bg(hex_color, 0.32)}; }}"
         )
         run.clicked.connect(self.run_requested.emit)
         row.addWidget(run, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -630,8 +681,9 @@ class QueuedTaskRow(QFrame):
         """Outline the row while a drop would land on it."""
         border = "palette(highlight)" if targeted else "transparent"
         self.setStyleSheet(
-            "QueuedTaskRow { background-color: rgba(128,128,128,0.06);"
-            f" border-radius: 6px; border: 1px solid {border}; }}"
+            # Not unset: card_host's fill cascades to every descendant; the card is the fill.
+            f"QueuedTaskRow {{ background-color: transparent; border-radius: 6px;"
+            f" border: 1px solid {border}; }}"
         )
 
     def _dragged_key(self, event) -> str | None:
@@ -807,39 +859,35 @@ class StartingTaskRow(QFrame):
         row.addLayout(col, 1)
 
 
-class FreeSlotRow(QFrame):
-    """One slot of this device's automatic-task cap with nothing running in it.
+class FreeSlotsRow(QWidget):
+    """The slots of this device's automatic-task cap with nothing running in them: a
+    hollow box each, then how many.
 
-    Drawn as an outline rather than left out, so the cap is something the panel shows
-    rather than something the operator has to remember: an idle machine reads as two
-    open bays waiting for work, and a full one has none.
+    Drawn rather than left out, so the cap is something the panel shows rather than
+    something the operator has to remember: an idle machine reads as two open bays
+    waiting for work, and a full one has none.
     """
 
     _HELP = (
-        "A free slot of this machine's automatic-task cap. The next poll starts "
-        "queued work here, unless its monitor is switched off. The cap is in Settings."
+        "Free slots of this machine's automatic-task cap. The next poll starts "
+        "queued work in them, unless its monitor is switched off. The cap is in Settings."
     )
 
-    def __init__(self) -> None:
+    def __init__(self, count: int) -> None:
         super().__init__()
+        self.count = count
         self.setToolTip(self._HELP)
-        self.setStyleSheet(
-            "FreeSlotRow { border: 1px dashed rgba(128,128,128,0.45);"
-            " border-radius: 6px; }"
-        )
         row = QHBoxLayout(self)
-        row.setContentsMargins(6, 6, 6, 6)
-        row.setSpacing(8)
-        # The hollow twin of a queued row's IconChip, at the same size, so every row
-        # lines up down the left edge.
-        bay = QLabel()
-        bay.setFixedSize(22, 22)
-        bay.setStyleSheet(
-            "border: 1px dashed rgba(128,128,128,0.55); border-radius: 5px;"
-        )
-        row.addWidget(bay, 0, Qt.AlignmentFlag.AlignVCenter)
-        # The whole row is a status, so it wears a status line rather than a label.
-        text = QLabel(f"{glyphs.G_FREE_SLOT} free slot")
+        row.setContentsMargins(6, 2, 6, 2)
+        row.setSpacing(4)
+        for _ in range(count):
+            bay = QLabel()
+            bay.setFixedSize(12, 12)
+            bay.setStyleSheet(
+                "border: 1px dashed rgba(128,128,128,0.55); border-radius: 3px;"
+            )
+            row.addWidget(bay, 0, Qt.AlignmentFlag.AlignVCenter)
+        text = QLabel(f"{count} free slot" + ("" if count == 1 else "s"))
         text.setStyleSheet(muted(9))
         row.addWidget(text, 1)
 

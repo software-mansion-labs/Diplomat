@@ -550,7 +550,8 @@ enum AgentProbes {
     /// Whether the accounts this machine's in-flight agents spend still have room in
     /// them — the precondition on the resolver's run deadline.
     ///
-    /// `runners` is which agent CLI each of those runs was started under; see
+    /// `runners` is which agent CLI each of those runs was started under, and `accounts`
+    /// which Claude Code account each Claude run was; see
     /// `AutoBudget.tokensLeft` for why the reading is about them rather than about the
     /// runner the next spawn would use.
     ///
@@ -567,8 +568,9 @@ enum AgentProbes {
     /// every Claude Code session on the box — the deadline is disarmed while its switch
     /// still reads ON. That is the safe direction (nothing is retired on a reading nobody
     /// took), but it is not the visible one.
-    static func tokensLeft(_ runners: Set<String> = []) -> Observation<Bool> {
-        guard let answer = AutoBudget.tokensLeft(runners) else {
+    static func tokensLeft(_ runners: Set<String> = [],
+                           accounts: Set<String> = []) -> Observation<Bool> {
+        guard let answer = AutoBudget.tokensLeft(runners, accounts: accounts) else {
             return .unsupported("are unavailable (no spending limit this machine can read)")
         }
         return .present(answer)

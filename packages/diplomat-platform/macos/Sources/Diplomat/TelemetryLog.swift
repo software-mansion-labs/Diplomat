@@ -127,9 +127,13 @@ enum TelemetryLog {
                 "key": key, "duty": duty, "pr": pr])
     }
 
-    static func started(key: String, attempt: Int) {
-        append(["at": Date().timeIntervalSince1970, "ev": "started",
-                "key": key, "attempt": attempt])
+    /// `account` is the Claude Code account (`ClaudeAccount.id`) the run went to; nil
+    /// when none are configured.
+    static func started(key: String, attempt: Int, account: String? = nil) {
+        var event: [String: Any] = ["at": Date().timeIntervalSince1970, "ev": "started",
+                                    "key": key, "attempt": attempt]
+        if let account { event["account"] = account }
+        append(event)
     }
 
     static func cleared(key: String) {
@@ -161,10 +165,31 @@ enum TelemetryLog {
         append(event)
     }
 
-    static func sample(weekLeft: Double?, repoTokens: Double, otherTokens: Double) {
-        append(["at": Date().timeIntervalSince1970, "ev": "sample",
-                "weekLeft": weekLeft as Any? ?? NSNull(),
-                "repoTokens": repoTokens, "otherTokens": otherTokens])
+    /// `accounts` is one entry per Claude Code account, written only while some are
+    /// configured: `{"id", "weekLeft", "resetsAt", "tokens"}`.
+    static func sample(weekLeft: Double?, repoTokens: Double, otherTokens: Double,
+                       accounts: [[String: Any]]? = nil) {
+        var event: [String: Any] = ["at": Date().timeIntervalSince1970, "ev": "sample",
+                                    "weekLeft": weekLeft as Any? ?? NSNull(),
+                                    "repoTokens": repoTokens, "otherTokens": otherTokens]
+        if let accounts { event["accounts"] = accounts }
+        append(event)
+    }
+
+    /// Probe every account, advance the transcript counters, and append the sample.
+    /// Blocks while the probe insists (`Quota.reading`).
+    static func takeSample() {
+        let all = ClaudeAccounts.all()
+        let readings = Quota.readings(insist: true)
+        let totals = UsageScan.totals()
+        let accounts = ClaudeAccounts.configured().isEmpty ? nil : all.map { a -> [String: Any] in
+            let r = readings[a.id]
+            return ["id": a.id, "weekLeft": r?.weekLeft as Any? ?? NSNull(),
+                    "resetsAt": r?.resetsAt as Any? ?? NSNull(),
+                    "tokens": totals.accounts[a.id] ?? 0]
+        }
+        sample(weekLeft: readings[all[0].id]?.weekLeft, repoTokens: totals.repo,
+               otherTokens: totals.other, accounts: accounts)
     }
 
     // MARK: - Reading

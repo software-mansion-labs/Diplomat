@@ -435,16 +435,19 @@ public enum AgentDispatchGate {
         public let measured: Bool
         /// Which currency the two figures are in (`unitPct`, `unitUsd`).
         public let unit: String
+        /// The Claude Code account the verdict is about, by name, where several are listed.
+        public var account: String
 
         public init(affordable: Bool, window: String = "", left: Double = 0,
                     needed: Double = 0, measured: Bool = false,
-                    unit: String = AgentDispatchGate.unitPct) {
+                    unit: String = AgentDispatchGate.unitPct, account: String = "") {
             self.affordable = affordable
             self.window = window
             self.left = left
             self.needed = needed
             self.measured = measured
             self.unit = unit
+            self.account = account
         }
     }
 
