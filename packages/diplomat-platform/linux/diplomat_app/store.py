@@ -2282,9 +2282,9 @@ class Store(QObject):
             if mark is None:
                 marks[root.key] = commands.baseline(now)
                 continue
-            taken = self._queue_diplomat_comments(
+            taken, deferred = self._queue_diplomat_comments(
                 root, commands.scan(page.comments, me, mark, now))
-            marks[root.key] = commands.advance(mark, taken, now, page.held_at)
+            marks[root.key] = commands.advance(mark, taken, now, page.held_at, deferred)
         self._note_roots_read("!Diplomat comments", read, failed)
         if complete:
             current = {r.key for r in roots}
@@ -2293,40 +2293,46 @@ class Store(QObject):
                                 json.dumps({k: m.to_json() for k, m in marks.items()}))
 
     def _queue_diplomat_comments(self, root: LocalRepo, found: list[commands.ForgeComment]
-                                 ) -> list[commands.ForgeComment]:
+                                 ) -> tuple[list[commands.ForgeComment],
+                                            list[commands.ForgeComment]]:
         """Queue each of ``found`` as the ask of its item, or onto that ask while it waits,
         so one agent takes every comment waiting on an item, in order; return the ones
-        taken. One on an item whose ask is starting is not: that agent's prompt is built,
-        and a later poll's overlap offers the comment again."""
+        taken and the ones left for a later read, which hold the mark for them
+        (:func:`commands.advance`). One on an item whose ask is starting, or carried by the
+        Diplomacy Network, is left: that agent's prompt is built."""
         roots = len(review.repo_roots())
         taken: list[commands.ForgeComment] = []
+        deferred: list[commands.ForgeComment] = []
         for c in found:
             cfg = commands.CommandConfig.from_comment(c)
             ask = autofix.RequestedWork(number=c.number, url=c.item_url, author="",
                                         config=cfg.to_json(), repo=root.key)
             if any(e.id == ask.key for e in self.starting_tasks):
+                deferred.append(c)
                 continue
             if self._request([ask])[0]:
                 how = "queued"
             else:
                 added = self._add_to_ask(ask.key, c)
                 if added is None:
+                    deferred.append(c)
                     continue
                 how = "added to the queued ask" if added else ""
             taken.append(c)
             if how:
                 activity.log("auto", cfg.verb, f"!Diplomat comment on "
                              f"{item_label(ask.item or '', roots)} - {how}: {c.url}")
-        return taken
+        return taken, deferred
 
     def _add_to_ask(self, key: str, c: commands.ForgeComment) -> bool | None:
         """Add ``c`` to the ``!Diplomat`` ask ``key`` and redraw its row, so the prompt it
         runs with carries it: True, or False when the ask holds it already. ``None`` when
-        no such ask waits, or it started meanwhile. Not :meth:`_request`, which keeps a
-        waiting ask as it is."""
+        no such ask waits to take it: none does, the Diplomacy Network carries it, or it
+        started or went meanwhile. Not :meth:`_request`, which keeps a waiting ask as it
+        is."""
         with self._requested_lock:
             ask = next((r for r in self.requested_work if r.key == key), None)
-        if ask is None:
+        if ask is None or ask.offered:
             return None
         cfg = commands.CommandConfig.from_json(ask.config)
         more = cfg.adding(c)

@@ -86,18 +86,29 @@ def _row(store, key: str) -> autofix.QueuedTask:
     return task
 
 
+def _later(monkeypatch, minutes: float) -> None:
+    """The store's clock ``minutes`` ahead: a poll after the machine slept."""
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.now(tz) + timedelta(minutes=minutes)
+
+    monkeypatch.setattr("diplomat_app.store.datetime", Later)
+
+
 # ---- the mark ---------------------------------------------------------------
 
 
 def test_a_root_with_no_mark_is_baselined_without_a_read(watched):
     watched.found[:] = [_comment(minutes=-1)]
-    before = _at()
+    before = _at(10)
     watched._autofix_poll_once()
 
     assert (watched.reads, watched.requested_work) == ([], [])
     assert list(_marks(watched)) == ["o/r"]
     assert _marks(watched)["o/r"]["seen"] == {}
-    assert before <= _marks(watched)["o/r"]["since"] <= _at()
+    # Its first window starts at the read.
+    assert before <= _marks(watched)["o/r"]["since"] <= _at(10)
 
 
 def test_a_read_asks_from_the_mark_less_the_overlap(watched):
@@ -192,15 +203,15 @@ def test_a_gitlab_root_is_commanded_by_glabs_login(watched, monkeypatch):
 # ---- who commands -----------------------------------------------------------
 
 
-@pytest.mark.parametrize("comment", [
-    _comment(author="bob"),
-    _comment(editor="bob"),
-    _comment(body="!Diplomatic fix it"),
-    _comment(minutes=-30),
+@pytest.mark.parametrize("fields", [
+    {"author": "bob"},
+    {"editor": "bob"},
+    {"body": "!Diplomatic fix it"},
+    {"minutes": -30},
 ], ids=["another author", "edited by another", "another word", "before the window"])
-def test_a_comment_that_is_no_command_of_mine_is_not_queued(watched, comment):
+def test_a_comment_that_is_no_command_of_mine_is_not_queued(watched, fields):
     watched._autofix_poll_once()
-    watched.found[:] = [comment]
+    watched.found[:] = [_comment(**fields)]
     watched._autofix_poll_once()
 
     assert watched.requested_work == []
@@ -314,6 +325,58 @@ def test_a_command_on_a_starting_ask_waits_for_the_next_poll(watched):
 
     [ask] = watched.requested_work
     assert [x["body"] for x in ask.config["comments"]] == ["!Diplomat also this"]
+
+
+def test_a_command_left_for_a_starting_ask_holds_the_mark_past_the_overlap(watched,
+                                                                         monkeypatch):
+    """So a poll more than the overlap later, as after the machine slept, still reads it."""
+    watched._autofix_poll_once()
+    watched.found[:] = [_comment(7, "IC_1")]
+    watched._autofix_poll_once()
+    row = _row(watched, "command:o/r#7")
+    watched._begin_starting(row)
+    left = _comment(7, "IC_2", body="!Diplomat also this")
+    watched.found[:] = [left]
+    _later(monkeypatch, 15)
+    watched._autofix_poll_once()
+    assert _marks(watched)["o/r"]["since"] == left.created_at
+
+    watched._end_starting(row.id)
+    watched._forget_requested(row.id)
+    _later(monkeypatch, 18)
+    watched._autofix_poll_once()
+
+    [ask] = watched.requested_work
+    assert [x["body"] for x in ask.config["comments"]] == ["!Diplomat also this"]
+
+
+def test_a_command_on_an_ask_the_network_carries_waits_for_its_run(watched, monkeypatch):
+    """The network has that ask's prompt: the comment is neither added to it, logged nor
+    seen, and holds the mark until the run is over and a poll asks afresh."""
+    watched._autofix_poll_once()
+    first = _comment(7, "IC_1")
+    watched.found[:] = [first]
+    watched._autofix_poll_once()
+    watched._mark_offered("command:o/r#7", "t1")
+    left = _comment(7, "IC_2", body="!Diplomat also this")
+    watched.found[:] = [left]
+    _later(monkeypatch, 15)
+    watched._poll_diplomat_comments([ROOT])
+
+    [ask] = watched.requested_work
+    assert len(ask.config["comments"]) == 1
+    assert "IC_2" not in _marks(watched)["o/r"]["seen"]
+    assert _marks(watched)["o/r"]["since"] == left.created_at
+    assert _feed("command") == [f"!Diplomat comment on #7 - queued: {first.url}"]
+
+    # The run ended (Store._retire_finished).
+    watched._forget_offered("t1")
+    _later(monkeypatch, 18)
+    watched._autofix_poll_once()
+
+    [ask] = watched.requested_work
+    assert [x["body"] for x in ask.config["comments"]] == ["!Diplomat also this"]
+    assert _feed("command")[-1] == f"!Diplomat comment on #7 - queued: {left.url}"
 
 
 def test_a_command_on_an_ask_that_started_but_is_not_yet_running_waits_too(watched):
