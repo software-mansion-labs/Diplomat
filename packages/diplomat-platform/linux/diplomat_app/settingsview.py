@@ -103,8 +103,8 @@ class SettingsView(QWidget):
     _linear_answered = Signal(str, str, object)
     # Linear's consent page, as the sign-in's core hands it over.
     _linear_page_arrived = Signal(str)
-    # What the quota probe read of each Claude Code account, by id, and which ids are
-    # signed in.
+    # What the quota probe read of each Claude Code account, by id, which ids are
+    # signed in, and which are set up.
     _account_readings = Signal(object, object, object)
 
     def __init__(self, store: Store) -> None:
@@ -564,7 +564,7 @@ class SettingsView(QWidget):
         self.store.start_background(ask, name="account-readings")
 
     def _on_account_readings(self, readings: object, signed: object,
-                             set_up: object = None) -> None:
+                             set_up: object) -> None:
         self._readings = readings if isinstance(readings, dict) else {}
         self._signed_in = signed if isinstance(signed, set) else None
         self._set_up = set_up if isinstance(set_up, set) else None

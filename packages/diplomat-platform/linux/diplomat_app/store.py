@@ -3991,8 +3991,7 @@ class Store(QObject):
         live = {r.run_id for r in t.records}
         self._first_run_noted = {k for k in self._first_run_noted if k[0] in live}
         for record in t.records:
-            verdict = t.states.get(record.run_id)
-            screen = verdict.first_run if verdict is not None else None
+            screen = t.states[record.run_id].first_run
             if (screen is None or record.untracked
                     or (record.run_id, screen) in self._first_run_noted):
                 continue

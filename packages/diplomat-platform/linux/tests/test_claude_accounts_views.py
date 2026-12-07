@@ -156,7 +156,7 @@ def test_each_row_shows_its_own_accounts_reading(make_view, home):
     view = make_view()
 
     view._on_account_readings({work: claudeaccounts.Reading(0.5, time.time() + 7200)},
-                              {"", work})
+                              {"", work}, None)
 
     assert _statuses(view) == ["no reading", "50% left · resets in 2h", "not signed in",
                                "⚠ Folder not found"]
