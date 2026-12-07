@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import urllib.parse
 
-from diplomat_runtime import core, gh, gitlab, glab
+from diplomat_runtime import commands, core, gh, gitlab, glab
 from diplomat_runtime.autofix import (PRSnapshot, ReviewRequest, bases_needed,
                                       ci_base_commits, ci_base_ref, ci_read)
 from diplomat_runtime.models import API, OpenIssue, is_unanswered_run_finding, thread_owed
@@ -121,6 +121,27 @@ def fetch_closed_prs(root: LocalRepo) -> set[str]:
     nodes = ((env.get("data") or {}).get("search") or {}).get("nodes") or []
     return {item_key(root.owner, root.repo, n["number"], root.host)
             for n in nodes if n and n.get("number") is not None}
+
+
+def fetch_diplomat_comments(root: LocalRepo, me: str, since: str) -> commands.CommandPage:
+    """The comments in ``root`` updated since ``since`` that may be ``me``'s ``!Diplomat``
+    commands, for :meth:`Store._poll_diplomat_comments` to scan. On GitHub, one REST page
+    each of conversation and review comments; ``me``'s commands among them are read
+    again (``commands-verify``) for their editor, which REST does not give, and their
+    current body. On GitLab, every user note on the merge requests and issues updated
+    since (``gitlab-commands``). Any of these failing fails the root's read."""
+    if root.is_gitlab:
+        return commands.read_decode(gitlab.commands(
+            glab.project("gitlab-commands", root, {"since": since})))
+    query = f"since={since}&sort=updated&direction=asc&per_page={commands.GITHUB_PAGE}"
+    issue_rows, review_rows = (
+        json.loads(gh.run(["api", f"repos/{root.slug}/{kind}/comments?{query}"]))
+        for kind in ("issues", "pulls"))
+    page = commands.read_github(issue_rows, review_rows, me)
+    if not page.comments:
+        return page
+    env = gh.graphql("commands-verify", variables=[("ids[]", c.id) for c in page.comments])
+    return commands.CommandPage(commands.read_verified(page.comments, env), page.held_at)
 
 
 def fetch_open_issues(root: LocalRepo) -> list[OpenIssue]:

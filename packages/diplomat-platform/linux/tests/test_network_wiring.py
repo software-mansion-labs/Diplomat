@@ -1753,6 +1753,29 @@ def test_each_option_is_what_the_jobs_own_prompt_allows(store, on, daemon, monke
     assert _offered_options(store, d, sweep) == {"kind": "audit", "readOnly": not allowed}
 
 
+def test_a_diplomat_comments_issue_ask_may_open_prs_and_its_pr_ask_keeps_its_terms(
+        store, on, daemon, monkeypatch):
+    """An issue's prompt opens a draft PR, as on macOS, whose ``Allows()`` leaves
+    ``noPRs`` false."""
+    from diplomat_runtime import commands
+
+    d = daemon({"/offer": lambda body: (200, {"taskId": body["kind"] + body["item"]})})
+    _spawn_recorder(monkeypatch)
+
+    def ask(number: int, on_pr: bool) -> autofix.AgentJob:
+        item = f"https://github.com/o/r/{'pull' if on_pr else 'issues'}/{number}"
+        c = commands.ForgeComment(id=f"IC_{number}", url=f"{item}#c", item_url=item,
+                                  number=number, on_pr=on_pr, author="alice",
+                                  body="!Diplomat go", created_at="2026-12-07T10:00:00Z")
+        return store._requested_task(autofix.RequestedWork(
+            number=number, url=item, author="",
+            config=commands.CommandConfig.from_comment(c).to_json(), repo="o/r")).job
+
+    assert _offered_options(store, d, ask(7, True)) == {"kind": "review-own",
+                                                        "markReady": False}
+    assert _offered_options(store, d, ask(8, False)) == {"kind": "issues", "noPRs": False}
+
+
 def test_a_review_follows_the_prompt_builders_gates():
     """The builder gives no verdict on the operator's own PR and marks nothing ready on
     someone else's, whatever the toggles say."""
