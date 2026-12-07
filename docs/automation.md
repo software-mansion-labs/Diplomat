@@ -302,6 +302,21 @@ no gate whatsoever.
 What is *left* comes from the live probe rather than the ledger's last sample:
 samples are 15 minutes apart, and several agents' worth of spending fits in that gap.
 
+<a id="claude-code-accounts"></a>**Several Claude Code accounts.** With more than one
+[account](settings.md#claude-code-accounts) listed, each window is probed on its own and
+the next task goes to the first account, in strategy order, that can afford it:
+
+- **Use the one that resets soonest** (`reset`, default) - accounts by how soon their
+  7-day window resets, so what one has left is spent before its reset wipes it.
+  An account the probe cannot read comes after the ones it can.
+- **Use them in order** (`ordered`) - the list's order: the first is drained, the
+  rest take over only while it is empty.
+
+The gate holds work only when no account can afford the task, and its feed line names
+the account closest to affording it. A wizard spawn, *execute now* and a gate switched
+off skip accounts that are empty. An account with no stored sign-in is never picked.
+Comms triage and Pipeline ratings follow the account last picked.
+
 Four knobs, in **Settings → LIMITS** under the task cap (the same titles on both
 platforms), and in `~/.diplomat/config.json` beside the task cap:
 

@@ -1994,7 +1994,8 @@ def test_the_poll_takes_the_token_reading_the_deadline_needs(store, monkeypatch)
 
     taken = []
     monkeypatch.setattr("diplomat_app.probes.tokens_left",
-                        lambda runners=(): taken.append(1) or A.Observation.present(True))
+                        lambda runners=(), accounts=():
+                        taken.append(1) or A.Observation.present(True))
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     fake_probes(monkeypatch)
     monkeypatch.setattr(type(store), "effective_me", property(lambda self: ""))
@@ -2071,7 +2072,7 @@ def test_the_poll_reads_the_budget_before_it_settles_the_agents(store, monkeypat
     order: list[str] = []
     monkeypatch.setattr(
         "diplomat_app.probes.tokens_left",
-        lambda runners=(): order.append("budget") or A.Observation.present(True))
+        lambda runners=(), accounts=(): order.append("budget") or A.Observation.present(True))
     monkeypatch.setattr(type(store), "_settle_agents",
                         lambda self: order.append("settle"))
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
@@ -2094,7 +2095,8 @@ def test_the_poll_leaves_the_endpoint_alone_with_the_deadline_switched_off(
 
     taken = []
     monkeypatch.setattr("diplomat_app.probes.tokens_left",
-                        lambda runners=(): taken.append(1) or A.Observation.present(True))
+                        lambda runners=(), accounts=():
+                        taken.append(1) or A.Observation.present(True))
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     monkeypatch.setattr("diplomat_runtime.appconfig.run_deadline", lambda: None)
     fake_probes(monkeypatch)
@@ -2122,7 +2124,7 @@ def test_the_budget_reading_is_taken_in_the_currencies_the_deadline_can_spend(
 
     asked: list[set[str]] = []
 
-    def spy(runners=()):
+    def spy(runners=(), accounts=()):
         asked.append(set(runners))
         return A.Observation.present(True)
 
@@ -2159,7 +2161,7 @@ def test_a_reading_taken_before_the_switch_went_off_is_not_carried_back_in(
     from diplomat_runtime import appconfig
 
     monkeypatch.setattr(probes, "tokens_left",
-                        lambda runners=(): A.Observation.present(True))
+                        lambda runners=(), accounts=(): A.Observation.present(True))
     store.refresh_token_budget()
     assert store._tokens_left == A.Observation.present(True), "the switch was on"
 
@@ -3017,6 +3019,28 @@ def test_one_poll_offering_a_task_twice_queues_the_backoff_aware_one(store, monk
 
     assert [(t.id, t.attempt) for t in store.queued_tasks] == [("review-reply:o/r#5", 2)]
 
+
+def test_work_the_reconciler_starts_leaves_the_edge_triggers_offer_of_it(store, monkeypatch):
+    """A bay frees between the edge-trigger's refusal and the reconciler's start: the
+    refusal's offer, committed, would start the work again once its agent ends, past
+    the backoff."""
+    store.review_requests_enabled = False
+    store.auto_task_limit = 1
+    calls = _spawn_recorder(monkeypatch)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    load = iter([1, 0])
+    monkeypatch.setattr(store, "_auto_tasks_running", lambda: next(load, 0))
+    snaps = [_snap(number=5, unresolved=1, i_owe=1)]
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots", lambda *a, **k: snaps)
+    monkeypatch.setattr(
+        "diplomat_app.autofixmonitor.fetch_review_requests", lambda *a, **k: []
+    )
+    store._save_fingerprints({item(5): PRFingerprint("MERGEABLE", "", 0)})  # threads went up
+
+    store._autofix_poll_once()
+
+    assert len(calls) == 1
+    assert store.queued_tasks == []
 
 def test_a_switched_off_queue_starts_nothing_at_all(store, monkeypatch):
     """The switch over the queue itself. Neither monitor toggle speaks for a review the

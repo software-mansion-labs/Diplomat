@@ -884,6 +884,22 @@ enum NetworkTest {
               isOffered(await store.dispatchAgent(job(90252), source: .auto)))
         store.autoTaskLimit = 3
 
+        // A row a commit kept (a held root's) and this cycle's offer, of work its monitor
+        // then starts: either would start it again once its run ends, past the backoff.
+        store.commitQueue()   // ends the cycle the refusals above staged work in
+        store.queueAutoRun = false
+        _ = await store.dispatchAgent(job(90253), source: .auto)
+        store.commitQueue()
+        _ = await store.dispatchAgent(job(90253), source: .auto)
+        store.queueAutoRun = true
+        let keptRow = store.queuedTasks.map(\.id)
+        let started = await store.dispatchAgent(job(90253), source: .auto)
+        check("a job its monitor starts leaves the queue",
+              keptRow == [AgentTaskQueue.key(auditAction: "review-req", item: "o/r#90253")]
+                && isOffered(started) && store.queuedTasks.isEmpty)
+        store.commitQueue()
+        check("…and this cycle's offer of it", store.queuedTasks.isEmpty)
+
         func options(_ verb: String, _ allows: Store.AgentJob.Allows, _ n: Int,
                      prompt: String) async -> [String: Bool]? {
             let j = Store.AgentJob(kind: verb, auditAction: verb, label: "\(verb) · #\(n)",

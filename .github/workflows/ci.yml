@@ -124,13 +124,16 @@ jobs:
       # screen it shows, so nothing else on this job would so much as construct it.
       # The Linux side gets this for free (its Panel builds every page up front, so
       # every panel-building test covers it). The fixture writes through the real
-      # recorder into a scratch dir, never the runner's ~/.diplomat.
+      # recorder into a scratch dir, never the runner's ~/.diplomat. `-accounts` is a
+      # ledger of three Claude Code accounts, which draws a line apiece.
       - name: Headless telemetry render
         working-directory: packages/diplomat-platform/macos
         run: |
-          DIPLOMAT_RENDER=telemetry DIPLOMAT_RENDER_OUT="$RUNNER_TEMP/telemetry.png" \
-            swift run Diplomat
-          test -s "$RUNNER_TEMP/telemetry.png"
+          for mode in telemetry telemetry-accounts; do
+            DIPLOMAT_RENDER=$mode DIPLOMAT_RENDER_OUT="$RUNNER_TEMP/$mode.png" \
+              swift run Diplomat
+            test -s "$RUNNER_TEMP/$mode.png"
+          done
       # Settings, for the same reason, and in both of its states: the Explain switch
       # decides whether each row's paragraph is built at all, so one render covers
       # only half the view tree. ImageRenderer draws AppKit controls as placeholder
@@ -138,7 +141,7 @@ jobs:
       - name: Headless settings render
         working-directory: packages/diplomat-platform/macos
         run: |
-          for mode in settings settings-explain settings-unsaved; do
+          for mode in settings settings-explain settings-unsaved settings-accounts; do
             DIPLOMAT_RENDER=$mode DIPLOMAT_RENDER_OUT="$RUNNER_TEMP/$mode.png" \
               swift run Diplomat
             test -s "$RUNNER_TEMP/$mode.png"
@@ -217,8 +220,9 @@ jobs:
       # PUBLISH_TEST composes the tick it publishes as a literal, so no probe runs and
       # its verdict does not depend on what else is on the runner. QUOTA_TEST pins both
       # halves of the probe's credential list — a fixture directory and a stand-in for
-      # the login Keychain — so it reads no ~/.claude, opens no Keychain item and dials
-      # nothing. QUEUE_TEST is the one
+      # the login Keychain — and stands in for the endpoint, so it reads no ~/.claude,
+      # opens no Keychain item and dials nothing; its accounts, ledger and runs are
+      # under a scratch HOME. QUEUE_TEST is the one
       # that touches state at all: reaching the cap's refusal branch means a `ps` scan, a
       # ban-list read and an `at-capacity` audit line, so it points DIPLOMAT_AUDIT_DIR at
       # a scratch dir of its own. It returns before any spawn or fetch. WATCHDOG_TEST
