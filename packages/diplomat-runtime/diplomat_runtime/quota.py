@@ -11,8 +11,11 @@ a *share of the limit* rather than an unanchored token count: Anthropic publishe
 a utilization percentage and never a token budget, and the budget is dynamic, so
 the window has to be priced from what actually happened (:func:`telemetry.calibrate`).
 
+Every Claude Code account (:func:`claudeaccounts.all_accounts`) is probed on its own,
+with its own cache.
+
 ``DIPLOMAT_QUOTA_PROBE=0`` disables it (the tests run offline and deterministic);
-``DIPLOMAT_CLAUDE_DIR`` moves where the credentials are read from.
+``DIPLOMAT_CLAUDE_DIR`` moves where the default account's credentials are read from.
 """
 
 from __future__ import annotations
@@ -20,10 +23,18 @@ from __future__ import annotations
 import getpass
 import json
 import os
+import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+
+from . import claudeaccounts
+from .claudeaccounts import Account, Reading
 
 _USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 _BETA = "oauth-2025-04-20"
@@ -47,13 +58,15 @@ _RETRY_SECS = 10.0
 _INSIST_ATTEMPTS = 5
 _INSIST_WAIT_SECS = 30.0
 
-#: (last attempt, last good, week fraction).
-_cache: dict = {"attempt": 0.0, "good": 0.0, "week": None}
+#: Per account id: (last attempt, last good, week fraction, when that week resets).
+_caches: dict[str, dict] = {}
 #: How many probe rounds have been made, and how many came back with a reading.
 #: ``autofix.budget_decide`` SKIPS a ceiling with no reading and calls one with none
 #: affordable, so a probe that stops answering does not gate less — it stops gating,
 #: and nothing else on the machine looks wrong. Hence the ratio.
 _probes: dict = {"rounds": 0, "readings": 0}
+#: The accounts of one insisting call are probed on threads of their own.
+_probes_lock = threading.Lock()
 #: How long a last-good reading keeps answering through failures, for a caller that
 #: does not insist, before the probe admits it doesn't know.
 _KEEP_SECS = 1800.0
@@ -65,12 +78,13 @@ def probe_enabled() -> bool:
 
 def _reset_cache() -> None:
     """Test hook: forget any cached reading, and any memory of having probed."""
-    _cache.update(attempt=0.0, good=0.0, week=None)
+    _caches.clear()
     _probes.update(rounds=0, readings=0)
 
 
 def probe_stats() -> tuple[int, int]:
-    """``(probe rounds made, rounds that came back with a reading)``."""
+    """``(probe rounds made, rounds that came back with a reading)``, over every
+    account."""
     return _probes["rounds"], _probes["readings"]
 
 
@@ -89,6 +103,17 @@ def _token_in(raw: object) -> str | None:
 
 
 def _oauth_tokens() -> list[str]:
+    """The default account's tokens (:func:`_tokens_in`)."""
+    return _tokens_in(_claude_dir(), "Claude Code-credentials")
+
+
+def _account_tokens(account: Account) -> list[str]:
+    if account.is_default:
+        return _oauth_tokens()
+    return _tokens_in(account.home, account.keychain_service)
+
+
+def _tokens_in(home: Path, service: str) -> list[str]:
     """Claude Code's OAuth access tokens to try, in order: the credentials file it
     writes (Linux, and any explicit ``DIPLOMAT_CLAUDE_DIR`` sandbox), then the macOS
     login Keychain. Re-read per probe because Claude Code refreshes them as it runs.
@@ -106,7 +131,7 @@ def _oauth_tokens() -> list[str]:
     """
     out: list[str] = []
     try:
-        raw = json.loads((_claude_dir() / ".credentials.json").read_text(encoding="utf-8"))
+        raw = json.loads((home / ".credentials.json").read_text(encoding="utf-8"))
         token = _token_in(raw)
         if token:
             out.append(token)
@@ -120,7 +145,7 @@ def _oauth_tokens() -> list[str]:
             try:
                 proc = subprocess.run(  # noqa: S603 — fixed argv, reads the user's own item
                     ["security", "find-generic-password", *scope,
-                     "-s", "Claude Code-credentials", "-w"],
+                     "-s", service, "-w"],
                     capture_output=True, text=True, timeout=_TIMEOUT_SECS, check=False)
                 token = _token_in(json.loads(proc.stdout.strip() or "{}"))
                 if token and token not in out:
@@ -164,39 +189,91 @@ def _week_fraction(payload: object) -> float | None:
     return _fraction_left(payload.get("seven_day")) if isinstance(payload, dict) else None
 
 
-def _attempt(now: float) -> bool:
+#: An ISO 8601 instant with a zone, any fraction of a second dropped:
+#: ``2026-12-08T07:00:00.323287+00:00``.
+_INSTANT = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})")
+
+
+def _resets_at(payload: object) -> float | None:
+    """When the 7-day window of one usage payload resets, in whole epoch seconds."""
+    window = payload.get("seven_day") if isinstance(payload, dict) else None
+    raw = window.get("resets_at") if isinstance(window, dict) else None
+    match = _INSTANT.fullmatch(raw.strip()) if isinstance(raw, str) else None
+    if match is None:
+        return None
+    zone = "+00:00" if match.group(2) == "Z" else match.group(2)
+    try:
+        return datetime.fromisoformat(match.group(1) + zone).timestamp()
+    except ValueError:
+        return None
+
+
+def _first() -> Account:
+    return claudeaccounts.all_accounts()[0]
+
+
+def _cache_of(account: Account) -> dict:
+    return _caches.setdefault(account.id, {"attempt": 0.0, "good": 0.0, "week": None,
+                                           "resets": None})
+
+
+def _attempt(now: float, account: Account | None = None) -> bool:
     """One round of the probe, folded into the cache. True when it came back with a
-    reading.
+    reading. ``account`` defaults to the first of :func:`claudeaccounts.all_accounts`.
 
     Every credential is tried until one answers: "the token was refused" and "the
     account has no reading" are the same silence to every caller above, and only this
     loop can tell them apart. It stops at the first that yields a window, so the extra
     request is spent only where the probe was already failing.
     """
-    _cache["attempt"] = now
-    tokens = _oauth_tokens()
+    account = account or _first()
+    cache = _cache_of(account)
+    cache["attempt"] = now
+    tokens = _account_tokens(account)
     if not tokens:
         return False   # nothing to ask with: not a round, and not a refusal
-    _probes["rounds"] += 1
+    with _probes_lock:
+        _probes["rounds"] += 1
     for token in tokens:
-        week = _week_fraction(_fetch(token))
+        payload = _fetch(token)
+        week = _week_fraction(payload)
         if week is None:
             continue
-        _cache["good"] = now
-        _cache["week"] = week
-        _probes["readings"] += 1
+        cache.update(good=now, week=week, resets=_resets_at(payload))
+        with _probes_lock:
+            _probes["readings"] += 1
         return True
     return False
 
 
-def _fresh(now: float) -> bool:
-    return _cache["week"] is not None and now - _cache["good"] < _TTL_SECS
+def _fresh(cache: dict, now: float) -> bool:
+    return cache["week"] is not None and now - cache["good"] < _TTL_SECS
 
 
 def week_left(*, insist: bool = False) -> float | None:
-    """The unspent fraction of the 7-day window, or None when unavailable (probe
-    disabled, no credentials, or offline past the keep window, or past the TTL for a
-    caller that insists). Never raises.
+    """What :func:`reading` has left of the first account's window."""
+    got = reading(_first(), insist=insist)
+    return got.week_left if got is not None else None
+
+
+def readings(*, insist: bool = False) -> dict[str, Reading]:
+    """:func:`reading` for every account, by id; one with no reading is left out.
+
+    An insisting call probes the accounts at once, so one account's refusals do not
+    age another's reading past the TTL."""
+    accounts = claudeaccounts.all_accounts()
+    if insist and len(accounts) > 1:
+        with ThreadPoolExecutor(max_workers=len(accounts)) as pool:
+            got = list(pool.map(lambda a: reading(a, insist=True), accounts))
+    else:
+        got = [reading(a, insist=insist) for a in accounts]
+    return {a.id: r for a, r in zip(accounts, got) if r is not None}
+
+
+def reading(account: Account, *, insist: bool = False) -> Reading | None:
+    """``account``'s 7-day window: the unspent fraction and when it resets, or None
+    when unavailable (probe disabled, no credentials, or offline past the keep window,
+    or past the TTL for a caller that insists). Never raises.
 
     ``insist`` keeps trying (:data:`_INSIST_ATTEMPTS`) rather than settling for one
     refused attempt, so the call blocks for up to two and a half minutes. It is for a
@@ -210,21 +287,22 @@ def week_left(*, insist: bool = False) -> float | None:
     """
     if not probe_enabled():
         return None
+    cache = _cache_of(account)
     now = time.monotonic()
-    interval = _TTL_SECS if _cache["week"] is not None else _RETRY_SECS
-    if ((insist and not _fresh(now)) or _cache["attempt"] == 0.0
-            or now - _cache["attempt"] >= interval):
+    interval = _TTL_SECS if cache["week"] is not None else _RETRY_SECS
+    if ((insist and not _fresh(cache, now)) or cache["attempt"] == 0.0
+            or now - cache["attempt"] >= interval):
         # No token is the one failure retrying cannot fix.
-        if not _attempt(now) and insist and _oauth_tokens():
+        if not _attempt(now, account) and insist and _account_tokens(account):
             for _ in range(_INSIST_ATTEMPTS):
                 time.sleep(_INSIST_WAIT_SECS)
                 t = time.monotonic()
                 # Another caller's probe may have answered meanwhile.
-                if _fresh(t) or _attempt(t):
+                if _fresh(cache, t) or _attempt(t, account):
                     break
         now = time.monotonic()
-    if _cache["week"] is not None and now - _cache["good"] > _KEEP_SECS:
-        _cache["week"] = None  # stale beyond trust
-    if insist and not _fresh(now):
+    if cache["week"] is not None and now - cache["good"] > _KEEP_SECS:
+        cache["week"] = None  # stale beyond trust
+    if cache["week"] is None or (insist and not _fresh(cache, now)):
         return None
-    return _cache["week"]
+    return Reading(week_left=cache["week"], resets_at=cache["resets"])

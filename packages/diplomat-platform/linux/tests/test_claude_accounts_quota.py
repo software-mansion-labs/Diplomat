@@ -1,0 +1,187 @@
+"""The quota probe with several Claude Code accounts: each read with its own
+credentials and cached on its own, the window's reset time parsed off the endpoint's
+answer, and the single-valued callers still answering for the first account."""
+
+from __future__ import annotations
+
+import json
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from diplomat_runtime import appconfig, claudeaccounts, quota
+
+RESETS = "2026-12-08T07:00:00.323287+00:00"
+RESETS_AT = datetime(2026, 12, 8, 7, 0, 0, tzinfo=timezone.utc).timestamp()
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch) -> Path:
+    """A home whose ``~/.claude`` is the default account, probe switched on, on Linux
+    (the credentials file alone)."""
+    home = tmp_path / "home"
+    (home / ".claude").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("DIPLOMAT_CLAUDE_DIR", str(home / ".claude"))
+    monkeypatch.setenv("DIPLOMAT_QUOTA_PROBE", "1")
+    monkeypatch.setattr(quota.sys, "platform", "linux")
+    monkeypatch.setattr(quota.time, "sleep", lambda _: None)
+    quota._reset_cache()
+    return home
+
+
+def _account(home: Path, name: str, token: str | None) -> dict:
+    d = home / name
+    d.mkdir(exist_ok=True)
+    if token is not None:
+        (d / ".credentials.json").write_text(
+            json.dumps({"claudeAiOauth": {"accessToken": token}}))
+    return {"name": name, "dir": str(d)}
+
+
+def _answers(monkeypatch, by_token: dict[str, dict | None]) -> list[str]:
+    asked: list[str] = []
+
+    def fetch(token):
+        asked.append(token)
+        return by_token.get(token)
+
+    monkeypatch.setattr(quota, "_fetch", fetch)
+    return asked
+
+
+def _week(util: float, resets: str | None = None) -> dict:
+    window: dict = {"utilization": util}
+    if resets is not None:
+        window["resets_at"] = resets
+    return {"five_hour": None, "seven_day": window}
+
+
+def test_every_account_is_read_with_its_own_credentials(home, monkeypatch):
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [
+        _account(home, ".claude", "oat-default"),
+        _account(home, ".claude-gmail", "oat-gmail"),
+        _account(home, ".claude-swm", None)])   # signed in nowhere this probe can see
+    asked = _answers(monkeypatch, {"oat-default": _week(100.0, RESETS),
+                                   "oat-gmail": _week(61.5)})
+
+    got = quota.readings()
+
+    assert got == {
+        "": claudeaccounts.Reading(week_left=0.0, resets_at=RESETS_AT),
+        str(home / ".claude-gmail"): claudeaccounts.Reading(week_left=0.385, resets_at=None),
+    }
+    assert asked == ["oat-default", "oat-gmail"]
+    # Two rounds, two readings: the account with nothing to ask with is no round.
+    assert quota.probe_stats() == (2, 2)
+
+
+def test_one_accounts_refusal_leaves_the_others_reading_alone(home, monkeypatch):
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [
+        _account(home, ".claude", "oat-default"),
+        _account(home, ".claude-gmail", "oat-gmail")])
+    clock = [1000.0]
+    monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
+    _answers(monkeypatch, {"oat-default": _week(10.0), "oat-gmail": _week(20.0)})
+    assert len(quota.readings()) == 2
+
+    _answers(monkeypatch, {"oat-default": _week(30.0)})   # gmail refused from now on
+    clock[0] += quota._TTL_SECS
+    got = quota.readings()
+
+    assert got[""].week_left == 0.7
+    # Kept through its refusal as the single-account probe keeps one, not overwritten
+    # by the other account's answer.
+    assert got[str(home / ".claude-gmail")].week_left == 0.8
+    assert quota.probe_stats() == (4, 3)
+
+
+def test_week_left_answers_for_the_first_account_listed(home, monkeypatch):
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [
+        _account(home, ".claude-gmail", "oat-gmail"),
+        _account(home, ".claude", "oat-default")])
+    _answers(monkeypatch, {"oat-default": _week(10.0), "oat-gmail": _week(75.0)})
+
+    assert quota.week_left() == 0.25
+
+
+def test_with_none_configured_the_default_directory_is_the_one_read(home, monkeypatch):
+    (home / ".claude" / ".credentials.json").write_text(
+        json.dumps({"claudeAiOauth": {"accessToken": "oat-default"}}))
+    _answers(monkeypatch, {"oat-default": _week(10.0, RESETS)})
+
+    assert quota.readings() == {"": claudeaccounts.Reading(0.9, RESETS_AT)}
+    assert quota.week_left() == 0.9
+
+
+def test_an_insisting_sample_probes_the_accounts_at_once(home, monkeypatch):
+    """The sample insists, and a refused account retries for minutes. Asked one after
+    the other, the account behind it would be read only after those retries."""
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [
+        _account(home, ".claude", "oat-slow"),
+        _account(home, ".claude-gmail", "oat-fast")])
+    fast_asked = threading.Event()
+    log: list[str] = []
+
+    def fetch(token):
+        log.append(token)
+        if token == "oat-fast":
+            fast_asked.set()
+            return _week(50.0)
+        return _week(10.0) if log.count("oat-slow") > 1 else None
+
+    monkeypatch.setattr(quota, "_fetch", fetch)
+    # Sequential, the slow account's retry waits this out before the fast one is asked.
+    monkeypatch.setattr(quota.time, "sleep", lambda _secs: fast_asked.wait(2.0))
+
+    got = quota.readings(insist=True)
+
+    assert len(got) == 2
+    assert log.index("oat-fast") < [i for i, t in enumerate(log) if t == "oat-slow"][1], log
+
+
+@pytest.mark.parametrize("raw, expected", [
+    (RESETS, RESETS_AT),
+    ("2026-12-08T07:00:00Z", RESETS_AT),
+    ("2026-12-08T07:00:00.5Z", RESETS_AT),
+    ("2026-12-08T09:00:00.323287+02:00", RESETS_AT),
+    (" 2026-12-08T07:00:00+00:00 ", RESETS_AT),
+    ("2026-12-08T07:00:00", None),      # no zone: no instant
+    ("2026-13-08T07:00:00Z", None),
+    ("not a time", None),
+    ("", None),
+    (None, None),
+    (1797318000, None),
+])
+def test_the_reset_time_is_read_to_the_second(raw, expected):
+    payload = {"seven_day": {"utilization": 1.0, "resets_at": raw}}
+    assert quota._resets_at(payload) == expected
+
+
+def test_a_payload_without_a_reset_time_has_none():
+    assert quota._resets_at({"seven_day": {"utilization": 1.0}}) is None
+    assert quota._resets_at({"seven_day": None}) is None
+    assert quota._resets_at(None) is None
+
+
+def test_on_macos_another_accounts_keychain_item_is_its_own(home, monkeypatch):
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [_account(home, ".claude-gmail", None)])
+    monkeypatch.setattr(quota.sys, "platform", "darwin")
+    services: list[str] = []
+
+    def run(argv, **_):
+        services.append(argv[argv.index("-s") + 1])
+
+        class Done:
+            stdout = json.dumps({"claudeAiOauth": {"accessToken": "oat-gmail"}})
+        return Done()
+
+    monkeypatch.setattr(quota.subprocess, "run", run)
+    _answers(monkeypatch, {"oat-gmail": _week(10.0)})
+
+    assert quota.week_left() == 0.9
+    account = claudeaccounts.configured()[0]
+    assert set(services) == {account.keychain_service}
+    assert account.keychain_service.startswith("Claude Code-credentials-")

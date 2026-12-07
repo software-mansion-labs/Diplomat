@@ -33,6 +33,7 @@ from diplomat_runtime import (
     appconfig,
     autobudget,
     autofix,
+    claudeaccounts,
     comms,
     core,
     diskfloor,
@@ -88,6 +89,31 @@ def app_settings() -> QSettings:
     """
     return QSettings(QSettings.defaultFormat(), QSettings.Scope.UserScope,
                      "diplomat", "diplomat")
+
+
+def _account_note(account: claudeaccounts.Account | None) -> str:
+    """The feed's mention of the account a spawn signs in as, where there is a choice."""
+    return (f" · account {account.name}"
+            if account is not None and len(claudeaccounts.configured()) > 1 else "")
+
+
+def accounts_sample(listed: list[claudeaccounts.Account],
+                    readings: dict[str, claudeaccounts.Reading], totals) -> dict:
+    """The ledger's sample with Claude Code accounts configured: the legacy fields, the
+    first account's reading as ``weekLeft``, and every account's reading and counter."""
+
+    def entry(account: claudeaccounts.Account) -> dict:
+        got = readings.get(account.id)
+        return {"id": account.id,
+                "weekLeft": got.week_left if got is not None else None,
+                "resetsAt": got.resets_at if got is not None else None,
+                "tokens": totals.accounts.get(account.id, 0.0)}
+
+    first = readings.get(listed[0].id)
+    return {"at": time.time(), "ev": "sample",
+            "weekLeft": first.week_left if first is not None else None,
+            "repoTokens": totals.repo, "otherTokens": totals.other,
+            "accounts": [entry(a) for a in listed]}
 
 
 def _count(n: int, noun: str) -> str:
@@ -891,6 +917,26 @@ class Store(QObject):
     @agent_headless.setter
     def agent_headless(self, value: bool) -> None:
         appconfig.set_bool(appconfig.AGENT_HEADLESS, value)
+
+    @property
+    def claude_accounts(self) -> list[dict]:
+        """The Claude Code accounts a Claude Code spawn signs in as (Settings → AGENT
+        RUNNER), ``{"name", "dir"}`` each, stored as typed. In :mod:`appconfig`: the
+        spawner and the core read them Qt-free (:mod:`claudeaccounts`)."""
+        return appconfig.claude_accounts()
+
+    @claude_accounts.setter
+    def claude_accounts(self, value: list[dict]) -> None:
+        appconfig.set_claude_accounts(list(value))
+
+    @property
+    def claude_account_strategy(self) -> str:
+        """How the next task picks between them (:data:`claudeaccounts.STRATEGIES`)."""
+        return claudeaccounts.strategy()
+
+    @claude_account_strategy.setter
+    def claude_account_strategy(self, value: str) -> None:
+        appconfig.set_value(claudeaccounts.STRATEGY_KEY, value)
 
     @property
     def spawn_title(self) -> str:
@@ -2449,6 +2495,7 @@ class Store(QObject):
             # it was dispatched, not on having a PR: the cap counts automatic runs
             # and pricing follows the ledger key.
             started = "spawned"
+            spawned_on: claudeaccounts.Account | None = None
             if networked:
                 # Networked, nothing starts an agent on this machine, whatever the
                 # daemon answers.
@@ -2456,15 +2503,17 @@ class Store(QObject):
                 if not isinstance(started, diplomacynetwork.Offered):
                     return started
             elif rating:
+                # The core's `claude -p` signs in as the account last published.
+                if claudeaccounts.configured():
+                    spawned_on = autobudget.account()
                 if not self._start_rating(job, row_label):
                     return autofix.VERDICT_IN_FLIGHT
             else:
                 try:
-                    self._spawn_tracked(job.prompt, job.pr_url, job.pr_number,
-                                        source, job.ledger_key,
-                                        label=row_label, kind=job.kind,
-                                        checkout=job.checkout,
-                                        pipeline=job.counter == PIPELINE_COUNTER)
+                    spawned_on = self._spawn_tracked(
+                        job.prompt, job.pr_url, job.pr_number, source, job.ledger_key,
+                        label=row_label, kind=job.kind, checkout=job.checkout,
+                        pipeline=job.counter == PIPELINE_COUNTER)
                 except review.SpawnError as exc:
                     activity.log(source, "spawn-failed",
                                  f"{job.label} failed to spawn: {exc}")
@@ -2473,13 +2522,19 @@ class Store(QObject):
                     return "failed"
                 token = bool(review.token_export())
                 activity.log(source, job.audit_action,
-                             row_label + (review.TOKEN_AUDIT_NOTE if token else ""))
+                             row_label + (review.TOKEN_AUDIT_NOTE if token else "")
+                             + _account_note(spawned_on))
             self._drop_started(job)
             # The telemetry ledger tracks the MONITORS, so only an auto dispatch is
             # recorded — a wizard click is the operator's own doing and has no queue
             # instant to be late against.
             if source == autofix.SOURCE_AUTO and job.ledger_key:
-                telemetry.record_started(job.ledger_key, attempt=attempt)
+                if spawned_on is None:
+                    telemetry.record_started(job.ledger_key, attempt=attempt)
+                else:
+                    telemetry.append({"at": time.time(), "ev": "started",
+                                      "key": job.ledger_key, "attempt": attempt,
+                                      "account": spawned_on.id})
             # Retries are re-dispatches, not new work handled - count once, and
             # only for the monitor (a manual run is the user's own action).
             if autofix.dispatch_bumps_counter(source, attempt):
@@ -2637,8 +2692,9 @@ class Store(QObject):
     def _spawn_tracked(self, prompt: str, url: str | None, number: int | None,
                        source: str, ledger_key: str = "", label: str = "",
                        kind: str = "", checkout: str | None = None,
-                       pipeline: bool = False) -> None:
-        """Register a run, then spawn its agent into it. Raises
+                       pipeline: bool = False) -> claudeaccounts.Account | None:
+        """Register a run, then spawn its agent into it, and return the Claude Code
+        account it signs in as where any are configured. Raises
         :class:`review.SpawnError` when the run can't be booked or no terminal
         launched; the run is forgotten unless the book refuses that write too.
 
@@ -2693,10 +2749,15 @@ class Store(QObject):
             raise review.SpawnError(
                 f"couldn't register the run: {exc.strerror or exc}") from exc
         chosen = agentregistry.stage_runner(record.run_id)
+        account = (autobudget.account()
+                   if chosen == runner.CLAUDE and claudeaccounts.configured() else None)
         if checkout:
             agentregistry.stage_directory(record.run_id, checkout)
         port = None
-        staged = {"checkout": checkout} if checkout else {}
+        staged: dict = {"checkout": checkout} if checkout else {}
+        if account is not None:
+            agentregistry.stage_account(record.run_id, account.id)
+            staged["account"] = account
         try:
             if chosen == runner.OPENCODE:
                 session_id = review.stage_opencode_session(
@@ -2718,6 +2779,7 @@ class Store(QObject):
             # as FAILED once the spawn grace runs out.
             self._write_book(lambda: agentregistry.forget({record.run_id}))
             raise
+        return account
 
     def _offer_target(self, job: autofix.AgentJob) -> tuple[str, int | None]:
         """The job's repository (a :attr:`LocalRepo.key`, "" for none) and PR or issue:
@@ -4476,8 +4538,9 @@ class Store(QObject):
         # Off the book on disk rather than off the last tick: this runs on the poll,
         # where a tick may be seconds old, and a spawn since then is a run whose
         # currency the reading would otherwise miss.
+        book = agentregistry.load()
         self._tokens_left = probes.tokens_left(
-            agentregistry.runners_of(agentregistry.load()))
+            agentregistry.runners_of(book), agentregistry.claude_accounts_of(book))
 
     # MARK: monitor persistence + poll-error state
 
@@ -4572,7 +4635,7 @@ class Store(QObject):
         unbroken sample series regardless. :func:`telemetry.sample_due` does the pacing, so calling
         this more often than the sample interval is free.
 
-        The quota probe insists (:func:`quota.week_left`), so a worker can outlive
+        The quota probe insists (:func:`quota.reading`), so a worker can outlive
         the gap between turns — and until it writes, :func:`telemetry.sample_due` still
         says a sample is owed. The lock is what keeps that from becoming several.
         """
@@ -4585,12 +4648,19 @@ class Store(QObject):
             from diplomat_runtime import quota, usagescan
 
             try:
+                listed = claudeaccounts.configured()
                 try:
-                    week = quota.week_left(insist=True)
+                    if listed:
+                        readings = quota.readings(insist=True)
+                    else:
+                        week = quota.week_left(insist=True)
                     totals = usagescan.totals()
                 except OSError:
                     return  # an unreadable ~/.claude costs this sample, nothing else
-                telemetry.record_sample(week, totals.repo, totals.other)
+                if listed:
+                    telemetry.append(accounts_sample(listed, readings, totals))
+                else:
+                    telemetry.record_sample(week, totals.repo, totals.other)
             finally:
                 # Held until the sample is on disk: released a moment earlier, the
                 # next turn would find `sample_due` still true and take a second one.

@@ -20,8 +20,9 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterable
+from dataclasses import dataclass, replace
 
-from . import autofix
+from . import autofix, claudeaccounts
 
 #: How long one answer is reused. The probe behind it is already cached for ~a
 #: minute (:data:`quota._TTL_SECS`, :data:`spend._TTL_SECS`), but the ledger fold and
@@ -29,14 +30,33 @@ from . import autofix
 #: this eight times in a row about a machine whose spend cannot have moved meanwhile.
 _TTL_SECS = 20.0
 
-#: (expiry, answer) — see :func:`decide`.
-#: Per currency: ``True`` is the Claude Code window.
+
+@dataclass(frozen=True)
+class Pick:
+    """Which Claude Code account the next task runs on, and the gate's verdict.
+
+    One answer for both, so the account the gate priced is the one the spawn uses."""
+
+    #: With the gate on, the first account in strategy order that can afford a task;
+    #: otherwise, or when none can, the first that is not empty; else the first.
+    account: claudeaccounts.Account
+    #: The first affordable account's verdict; when every one refuses, the refusal of
+    #: the one with the most left.
+    budget: autofix.Budget
+
+
+#: (expiry, answer) of the money verdict — see :func:`decide`. The Claude Code
+#: window's is :data:`_picks`'.
 _cache: dict[bool, tuple[float, autofix.Budget]] = {}
+#: (expiry, answer) per state of the gate switch, which moves the account — see
+#: :func:`pick`.
+_picks: dict[bool, tuple[float, Pick]] = {}
 
 
 def _reset_cache() -> None:
     """Test hook: forget the cached answers."""
     _cache.clear()
+    _picks.clear()
 
 
 def enabled() -> bool:
@@ -55,8 +75,8 @@ def in_claude(job: autofix.AgentJob) -> bool:
 
 def decide(now: float | None = None, claude: bool | None = None) -> autofix.Budget:
     """The budget verdict for one more automatic task, from live evidence, in the
-    Claude Code window when ``claude`` (a Pipeline rating's, whatever the runner) and
-    by default in the selected runner's currency.
+    Claude Code window when ``claude`` (a Pipeline rating's, whatever the runner;
+    :func:`pick`'s account's) and by default in the selected runner's currency.
 
     Never raises. A probe that cannot answer, a ledger that will not parse and an
     unreadable config all degrade to the same place: no measurement, and
@@ -67,15 +87,40 @@ def decide(now: float | None = None, claude: bool | None = None) -> autofix.Budg
     now = time.time() if now is None else now
     if claude is None:
         claude = runner.selected() == runner.CLAUDE
+    if claude:
+        return pick(now).budget
     cached = _cache.get(claude)
     if cached is not None and now < cached[0]:
         return cached[1]
-    budget = _decide_claude() if claude else _decide_money()
+    budget = _decide_money()
     _cache[claude] = (now + _TTL_SECS, budget)
     return budget
 
 
-def tokens_left(runners: Iterable[str] = ()) -> bool | None:
+def pick(now: float | None = None) -> Pick:
+    """The account the next Claude Code task runs on and the gate's verdict for it
+    (:class:`Pick`), published for the core's own ``claude -p`` calls. Never raises."""
+    now = time.time() if now is None else now
+    gate = enabled()
+    cached = _picks.get(gate)
+    if cached is not None and now < cached[0]:
+        return cached[1]
+    chosen = _pick(gate)
+    if claudeaccounts.configured():
+        claudeaccounts.publish(chosen.account)
+    _picks[gate] = (now + _TTL_SECS, chosen)
+    return chosen
+
+
+def account() -> claudeaccounts.Account:
+    """The account the next Claude Code task runs on: :func:`pick`'s, where there is a
+    choice to make."""
+    listed = claudeaccounts.configured()
+    return pick().account if len(listed) > 1 else (listed or claudeaccounts.all_accounts())[0]
+
+
+def tokens_left(runners: Iterable[str] = (),
+                accounts: Iterable[str | None] = ()) -> bool | None:
     """Do the accounts this machine's in-flight agents draw on still have room to
     spend, or ``None`` when no ceiling on any of them could be read?
 
@@ -97,6 +142,11 @@ def tokens_left(runners: Iterable[str] = ()) -> bool | None:
     machine with nothing in flight; so does a run whose own record is missing, which is
     where the answer came from before there was one.
 
+    ``accounts`` is the Claude Code account each such run was spawned on
+    (:func:`agentregistry.claude_accounts_of`), ``None`` for one with no record and
+    empty for none in flight: both read as the first account, the one every run used
+    before there was a choice.
+
     Which ceilings there are is the currency split :func:`decide` makes — the Anthropic
     window for Claude Code, money for everything else — so two runs under different
     money runners ask about one balance, the one this machine is configured to spend.
@@ -114,7 +164,14 @@ def tokens_left(runners: Iterable[str] = ()) -> bool | None:
         chosen = runner.selected()
         asked = {r or chosen for r in runners} or {chosen}
         if runner.CLAUDE in asked:
-            readings.append(quota.week_left())
+            known = claudeaccounts.all_accounts()
+            by_id = {a.id: a for a in known}
+            for wanted in {known[0].id if a is None else a for a in accounts} or {known[0].id}:
+                # A run on an account since taken off the list still spends it.
+                account = (by_id.get(wanted)
+                           or claudeaccounts.parse([{"dir": wanted or "~/.claude"}])[0])
+                got = quota.reading(account)
+                readings.append(got.week_left if got is not None else None)
         if asked - {runner.CLAUDE}:
             balance = spend.balance()
             readings.extend((balance.key_left, balance.credit_left))
@@ -149,13 +206,14 @@ def _summary(usd_runner: str = ""):
     ), int(model["minSample"])
 
 
-def _decide_claude() -> autofix.Budget:
-    """The verdict for a machine spending the Anthropic 7-day rate-limit window.
+def _pick(gate: bool) -> Pick:
+    """The verdict for a machine spending the Anthropic 7-day rate-limit window, one
+    per account, and the account the next task goes to.
 
     Priced the same way the Telemetry screen prices it: the ledger's
     finished-and-locally-run tasks, each as a share of the window, give a mean and a
     spread, and the upper prediction bound on those is what one more task is required
-    to fit inside.
+    to fit inside — on whichever account it runs.
 
     What is LEFT comes from the probe rather than from the ledger's last sample:
     samples are written every 15 minutes, and a gate reading one of those would let
@@ -163,10 +221,13 @@ def _decide_claude() -> autofix.Budget:
     """
     from . import appconfig, core, quota
 
+    listed = claudeaccounts.configured()
+    accounts = listed or claudeaccounts.all_accounts()
     try:
-        week_left = quota.week_left()
+        readings = quota.readings()
     except Exception:  # noqa: BLE001 — a probe failure must never take a dispatch down
-        week_left = None
+        readings = {}
+    ordered = claudeaccounts.order(accounts, readings, claudeaccounts.strategy())
 
     week_cost = None
     try:
@@ -177,10 +238,26 @@ def _decide_claude() -> autofix.Budget:
     except (core.CoreError, OSError, KeyError, IndexError, TypeError, ValueError):
         pass  # no price for a task — the floor answers instead
 
-    return autofix.budget_decide(
-        [(autofix.WINDOW_WEEK,
-          None if week_left is None else 100.0 * week_left, week_cost)],
-        floor=appconfig.auto_budget_floor_pct(), unit=autofix.UNIT_PCT)
+    floor = appconfig.auto_budget_floor_pct()
+    verdicts: list[autofix.Budget] = []
+    for account in ordered:
+        got = readings.get(account.id)
+        verdict = autofix.budget_decide(
+            [(autofix.WINDOW_WEEK, None if got is None else 100.0 * got.week_left,
+              week_cost)],
+            floor=floor, unit=autofix.UNIT_PCT)
+        if len(listed) > 1 and verdict.window:
+            verdict = replace(verdict, account=account.name)
+        verdicts.append(verdict)
+    affordable = next((i for i, v in enumerate(verdicts) if v.affordable), None)
+    budget = (verdicts[affordable] if affordable is not None
+              else max(verdicts, key=lambda v: v.left))
+    if gate and affordable is not None:
+        account = ordered[affordable]
+    else:
+        account = next((a for a in ordered
+                        if a.id not in readings or readings[a.id].week_left > 0), ordered[0])
+    return Pick(account=account, budget=budget)
 
 
 def _decide_money() -> autofix.Budget:
@@ -264,8 +341,9 @@ def shortfall(budget: autofix.Budget) -> str:
     ceiling = _CEILINGS.get(budget.window, "limit")
     fmt = telemetry.money if budget.unit == autofix.UNIT_USD else telemetry.percent
     left, needed = fmt(budget.left), fmt(budget.needed)
+    on = f" on {budget.account}" if budget.account else ""
     if budget.measured:
-        return (f"{left} of the {ceiling} left, under the {needed} a task "
+        return (f"{left} of the {ceiling} left{on}, under the {needed} a task "
                 f"must fit inside")
-    return (f"{left} of the {ceiling} left, under the {needed} kept "
+    return (f"{left} of the {ceiling} left{on}, under the {needed} kept "
             f"in hand until the ledger can price a task")

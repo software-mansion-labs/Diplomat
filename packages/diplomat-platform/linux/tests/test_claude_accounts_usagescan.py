@@ -1,0 +1,192 @@
+"""The token half of the telemetry with several Claude Code accounts: every account's
+transcripts scanned, a counter per account kept across restarts, a task priced from
+whichever account's directory it ran in, and the sample that carries all of it."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from diplomat_runtime import appconfig, claudeaccounts, quota, telemetry, usagescan
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch) -> Path:
+    home = tmp_path / "home"
+    repo = tmp_path / "repo"
+    for d in (home / ".claude" / "projects", home / ".claude-work" / "projects", repo):
+        d.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("DIPLOMAT_CLAUDE_DIR", str(home / ".claude"))
+    monkeypatch.setattr(usagescan, "repo_roots", lambda: [repo])
+    return home
+
+
+def _configure(home: Path, *names: str) -> None:
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [
+        {"name": n, "dir": str(home / (".claude" if n == "default" else f".claude-{n}"))}
+        for n in names])
+
+
+def _append(path: Path, *records: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        for rec in records:
+            fh.write(json.dumps(rec) + "\n")
+
+
+def _turn(home: Path, tokens: int, *, repo: bool = True) -> dict:
+    cwd = str(home.parent / "repo") if repo else "/elsewhere"
+    return {"type": "assistant", "cwd": cwd,
+            "message": {"usage": {"input_tokens": tokens, "output_tokens": 0}}}
+
+
+def _cursor() -> dict:
+    return json.loads(usagescan.cursor_path().read_text(encoding="utf-8"))
+
+
+# MARK: - Counting
+
+
+def test_every_accounts_transcripts_are_counted_and_kept_apart(home):
+    _configure(home, "default", "work")
+    work = str(home / ".claude-work")
+    usagescan.totals()   # seeds
+
+    _append(home / ".claude" / "projects" / "p" / "a.jsonl", _turn(home, 300))
+    _append(home / ".claude-work" / "projects" / "q" / "b.jsonl",
+            _turn(home, 500, repo=False))
+    first = usagescan.totals()
+
+    assert (first.repo, first.other) == (300, 500)
+    assert first.accounts == {"": 300, work: 500}
+
+    _append(home / ".claude-work" / "projects" / "q" / "b.jsonl", _turn(home, 40))
+    second = usagescan.totals()
+
+    assert (second.repo, second.other) == (340, 500)
+    assert second.accounts == {"": 300, work: 540}
+    assert _cursor()["accounts"] == {"": 300, work: 540}
+
+
+def test_with_none_configured_the_cursor_is_written_as_it_always_was(home):
+    usagescan.totals()
+    _append(home / ".claude" / "projects" / "p" / "a.jsonl", _turn(home, 700))
+    _append(home / ".claude-work" / "projects" / "q" / "b.jsonl", _turn(home, 99))
+
+    got = usagescan.totals()
+
+    assert got == usagescan.Totals(repo=700.0, other=0.0)
+    assert sorted(_cursor()) == ["files", "scannedAt", "startedAt", "totals"]
+
+
+def test_the_default_account_continues_the_totals_it_had_alone(home):
+    """Before accounts were configured the shared totals were the default directory's
+    alone, and the ledger's samples from then read as its. Its counter starting at
+    zero instead would read as a drop of everything it had spent."""
+    usagescan.totals()
+    _append(home / ".claude" / "projects" / "p" / "a.jsonl", _turn(home, 700))
+    usagescan.totals()
+
+    _configure(home, "default", "work")
+    got = usagescan.totals()
+
+    assert got.accounts == {"": 700, str(home / ".claude-work"): 0}
+
+
+def test_an_account_taken_off_the_list_and_put_back_carries_on(home):
+    _configure(home, "default", "work")
+    work = str(home / ".claude-work")
+    usagescan.totals()
+    _append(home / ".claude-work" / "projects" / "q" / "b.jsonl", _turn(home, 500))
+    usagescan.totals()
+
+    _configure(home, "default")
+    assert usagescan.totals().accounts == {"": 0}
+
+    _configure(home, "default", "work")
+    _append(home / ".claude-work" / "projects" / "q" / "c.jsonl", _turn(home, 25))
+    assert usagescan.totals().accounts[work] == 525
+
+
+# MARK: - One task
+
+
+def _session(path: Path, prompt: str, tokens: int, home: Path) -> None:
+    _append(path, {"type": "user", "message": {"content": prompt}}, _turn(home, tokens))
+
+
+def test_a_task_is_found_in_whichever_accounts_directory_it_ran_in(home):
+    _configure(home, "default", "work")
+    _session(home / ".claude-work" / "projects" / "q" / "s.jsonl", "review PR #41", 900, home)
+
+    run = usagescan.task_run("review PR #41", time.time() - 60, time.time())
+
+    assert run is not None and run.tokens == 900
+
+
+def test_the_runs_own_account_is_searched_first(home):
+    _configure(home, "default", "work")
+    work = str(home / ".claude-work")
+    _session(home / ".claude" / "projects" / "p" / "s.jsonl", "review PR #41", 100, home)
+    _session(home / ".claude-work" / "projects" / "q" / "s.jsonl", "review PR #41", 900, home)
+    start, end = time.time() - 60, time.time()
+
+    assert usagescan.task_run("review PR #41", start, end).tokens == 100
+    assert usagescan.task_run("review PR #41", start, end, account=work).tokens == 900
+
+
+# MARK: - The sample
+
+
+def _sample_store(monkeypatch, readings, totals):
+    from diplomat_app.store import Store
+
+    monkeypatch.setattr(quota, "readings", lambda *, insist=False: readings)
+    monkeypatch.setattr(quota, "week_left", lambda *, insist=False: 0.5)
+    monkeypatch.setattr(usagescan, "totals", lambda: totals)
+    store = Store()
+    store.run_telemetry_sample_async()
+    assert store.wait_for_background() == []
+    lines = telemetry.ledger_path().read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines]
+
+
+def test_the_sample_carries_every_accounts_reading_and_counter(home, monkeypatch):
+    _configure(home, "default", "work", "gmail")
+    work, gmail = str(home / ".claude-work"), str(home / ".claude-gmail")
+    readings = {"": claudeaccounts.Reading(0.0, 1797200000.0),
+                gmail: claudeaccounts.Reading(0.385, None)}
+    totals = usagescan.Totals(repo=100.0, other=50.0,
+                              accounts={"": 123456.0, work: 7890.0, gmail: 0.0})
+
+    (sample,) = _sample_store(monkeypatch, readings, totals)
+
+    assert sample.pop("at") == pytest.approx(time.time(), abs=60)
+    assert sample == {
+        "ev": "sample", "weekLeft": 0.0, "repoTokens": 100.0, "otherTokens": 50.0,
+        "accounts": [
+            {"id": "", "weekLeft": 0.0, "resetsAt": 1797200000.0, "tokens": 123456.0},
+            {"id": work, "weekLeft": None, "resetsAt": None, "tokens": 7890.0},
+            {"id": gmail, "weekLeft": 0.385, "resetsAt": None, "tokens": 0.0},
+        ]}
+
+
+def test_the_first_accounts_missing_reading_is_a_missing_week(home, monkeypatch):
+    _configure(home, "work", "default")
+    totals = usagescan.Totals(repo=0.0, other=0.0, accounts={})
+
+    (sample,) = _sample_store(monkeypatch, {"": claudeaccounts.Reading(0.9, None)}, totals)
+
+    assert sample["weekLeft"] is None
+    assert [a["id"] for a in sample["accounts"]] == [str(home / ".claude-work"), ""]
+
+
+def test_with_none_configured_the_sample_is_the_line_it_always_was(home, monkeypatch):
+    (sample,) = _sample_store(monkeypatch, {}, usagescan.Totals(repo=1.0, other=2.0))
+
+    assert sorted(sample) == ["at", "ev", "otherTokens", "repoTokens", "weekLeft"]
+    assert (sample["weekLeft"], sample["repoTokens"], sample["otherTokens"]) == (0.5, 1.0, 2.0)
