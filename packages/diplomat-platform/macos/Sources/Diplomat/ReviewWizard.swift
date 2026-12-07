@@ -252,6 +252,9 @@ enum AgentSpawner {
         var tokenItem: String = ""
         /// Where the agent starts, or nil for the repo root (`repoPath`).
         var directory: String? = nil
+        /// The Claude Code account a Claude Code run signs in as, or nil with none
+        /// configured (`ClaudeAccounts.shellPrefix`).
+        var account: ClaudeAccount? = nil
     }
 
     /// What a spawn produced: the handle the applet keeps so it can raise the window
@@ -578,12 +581,16 @@ enum AgentSpawner {
     ///
     /// With a `plan.tokenItem`, everything after that `unset` runs behind `tokenExport`,
     /// whose export the agent inherits.
+    ///
+    /// A Claude Code run's `plan.account` is set in the inner shell, after the rc files
+    /// that might set it otherwise, as its own command ahead of the agent's.
     static func shellCommand(_ plan: SpawnPlan) -> String {
         let agent = plan.runner.agentCommand(promptFile: plan.promptFile.path,
                                              model: AppConfig.agentModel, port: plan.port,
                                              serviceSession: plan.serviceSession,
                                              settingsFile: plan.settingsPath)
-        let inner = "printf %s $$ > \(shq(plan.pidPath)); unset \(SlackToken.envVar) \(LinearAPI.envVar); \(agent)"
+        let account = ClaudeAccounts.shellPrefix(plan.runner == .claude ? plan.account : nil)
+        let inner = "printf %s $ > \(shq(plan.pidPath)); unset \(SlackToken.envVar) \(LinearAPI.envVar); \(account)\(agent)"
         var body = "\"$SHELL\" -i -c \(shq(inner)); " + sentinel(plan.donePath)
         if let token = tokenExport(keychainItem: plan.tokenItem) {
             body = "\(token) && { \(body); }"
@@ -594,6 +601,10 @@ enum AgentSpawner {
     /// Appended to the audit line of a run spawned behind `tokenExport`. Same text on
     /// the Linux side (`review.TOKEN_AUDIT_NOTE`).
     static let tokenAuditNote = " · agent GH token"
+
+    /// Appended to the audit line of a run, naming its Claude Code account, while
+    /// several are configured.
+    static func accountAuditNote(_ account: ClaudeAccount) -> String { " · account \(account.name)" }
 
     /// The shell test that exports the operator's agent token as `GH_TOKEN`, or nil for
     /// a run left on whatever `gh auth login` stored. Twin of `review.token_export`.
