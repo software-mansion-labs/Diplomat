@@ -2298,6 +2298,19 @@ do {
                           " Yes, I trust this folder", elapsed: AgentState.runDeadline + 3600)
     check(parked.state == .finished && parked.expired && !parked.occupying,
           "the run deadline still ends one: \(parked)")
+    // Still by nature: ended by the stillness backstop, its bay went to the next poll,
+    // whose agent stopped at the same screen.
+    let trustTail = " ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm"
+    func stillFor21m(_ screen: String) -> AgentState.Resolution {
+        let seen = AgentState.observeQuiescence([rec("r1", age: 1500)], tails: .present(["pts/3": screen]),
+                                                now: now - AgentState.quietTimeout - 60)
+        return firstRun(seen[0], screen, elapsed: 1500)
+    }
+    let stillTrusting = stillFor21m(trustTail)
+    check(stillTrusting.state == .awaitingInput && !stillTrusting.wedged
+            && stillTrusting.firstRun == .trust && stillTrusting.occupying,
+          "a trust prompt unchanged for 21 minutes still holds its bay: \(stillTrusting)")
+    check(stillFor21m(atPrompt).wedged, "…while the same stillness at its prompt is wedged")
     // The projections, on one mixed tick.
     let mixed = [rec("auto"), rec("clicked", pid: 7, tty: "pts/9",
                                   source: AgentDispatchGate.Source.panel.rawValue)]

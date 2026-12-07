@@ -478,10 +478,10 @@ public enum AgentState {
         /// Whether the network gave this run's offer up with its attempts used
         /// (`networkSpent`).
         public var spent: Bool = false
-        /// The Claude Code first-run screen a live agent's own screen shows, whatever
-        /// the verdict. It holds the run's bay though it reads as at its prompt: the
-        /// agent does nothing until someone answers, and every poll that took the bay
-        /// back started another agent that stopped at the same screen.
+        /// The Claude Code first-run screen a live agent's own screen shows. Its run
+        /// holds its bay though it reads as at its prompt: the agent does nothing until
+        /// someone answers, and every poll that took the bay back started another agent
+        /// that stopped at the same screen.
         public var firstRun: AgentActivity.FirstRunScreen?
 
         public var occupying: Bool {
@@ -1008,7 +1008,9 @@ public enum AgentState {
     /// because it exists precisely to overrule one: a run whose screen has not changed
     /// in `quietTimeout` is wedged whatever its status bar still claims, and the frozen
     /// `esc to interrupt` of an agent that died mid-turn is the exact case that
-    /// otherwise holds a bay until a human closes the window.
+    /// otherwise holds a bay until a human closes the window. A first-run screen is
+    /// exempt: it is still by nature, and ending its run hands the bay to the next poll,
+    /// whose agent stops at the same screen. The run deadline bounds it instead.
     private static func classifyActivity(_ record: RunRecord, evidence: Evidence,
                                          now: TimeInterval,
                                          done verdict: (RunState, String) -> Resolution,
@@ -1020,7 +1022,7 @@ public enum AgentState {
             out.firstRun = screen
             return out
         }
-        if let quiet = wentQuiet(record, now: now) {
+        if screen == nil, let quiet = wentQuiet(record, now: now) {
             // The one rung that stamps `wedged`; see `Resolution.wedged`.
             var out = done(.finished,
                            "\(aliveReason); its screen has not changed in "
