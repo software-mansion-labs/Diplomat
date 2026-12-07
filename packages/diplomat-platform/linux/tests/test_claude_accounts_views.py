@@ -165,6 +165,7 @@ def test_each_row_shows_its_own_accounts_reading(make_view, home):
 def test_the_rows_learn_who_is_signed_in_from_the_credentials(make_view, home):
     (home / ".claude-work" / ".credentials.json").write_text(
         '{"claudeAiOauth": {"accessToken": "oat-work"}}')
+    (home / ".claude-work" / ".claude.json").write_text('{"hasCompletedOnboarding": true}')
     appconfig.set_claude_accounts([{"name": "", "dir": "~/.claude"},
                                    {"name": "", "dir": str(home / ".claude-work")}])
     view = make_view()
