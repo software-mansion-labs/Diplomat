@@ -120,8 +120,8 @@ public struct ReviewConfig: Codable, Equatable {
     public var softApprove: Bool
 
     /// For a specific PR: whether it's mine, someone else's, or not yet determined. The
-    /// wizard polls the PR's author and sets this; the monitors set it directly (they
-    /// always know). Ignored unless single-PR.
+    /// wizard polls the PR's author and sets this; `forPR` and the monitors set it
+    /// directly. Ignored unless single-PR.
     public var specificAuthor: SpecificAuthor
 
     /// A single PR of mine on the pipeline's fast track (read only with `specificAuthor`
