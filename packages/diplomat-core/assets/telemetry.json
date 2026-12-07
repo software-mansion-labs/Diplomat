@@ -9,6 +9,8 @@
   "retainDays": 60,
   "_quotaFreshnessComment": "quotaFreshSamples = how many missed samples a quota reading survives before it stops being an answer to \"what is left right now\" \u2014 the silence the chart draws through, and past which the headline reads \"\u2014\". One number for both, or a broken line ends up captioned with a figure. A sample the ledger never took counts as missed too. Four is at least 75 minutes: enough to ride out a few missed samples, and on a machine whose probe is answering it never fires at all.",
   "quotaFreshSamples": 4,
+  "_accountColorsComment": "Rate-limit-left lines for the second Claude Code account on; the first takes that metric's own colour. Cycled past the end.",
+  "accountColors": ["#5E9ED6", "#4FB3A9", "#C98A4B", "#8E9AAF"],
   "maxLedgerBytes": 4194304,
 
   "_rangesComment": "The lookback the screen offers. 14 days is the default: a week is short enough that one quiet weekend halves every average, and 30+ smooths out exactly the regression you opened the screen to find. bucketHours is how wide one bar of the finished-work chart is at that range, picked so every range draws 28-42 bars \u2014 the band where a bar is still thick enough to see and there are still enough of them to have a shape. Each divides its range exactly, so no bar covers a shorter stretch of time than the ones beside it and their heights compare.",

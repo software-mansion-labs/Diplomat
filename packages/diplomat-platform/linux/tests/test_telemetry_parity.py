@@ -700,3 +700,184 @@ def test_a_repeated_key_and_a_17_digit_double_fold_the_same_on_both_sides():
     swift, python = _swift(lines), _python(lines)
     assert python == swift
     assert [(t["pr"], t["tokens"]) for t in python["tasks"]] == [(5, 1791274860.771028)]
+
+
+# MARK: - Several Claude Code accounts
+
+GMAIL = "/home/op/.claude-gmail"
+SWM = "/home/op/.claude-swm"
+#: When the accounts were configured: after the fixture's last legacy sample.
+T0 = NOW - 20 * 3600
+R_DEFAULT, R_GMAIL, R_SWM, R_SWM_NEXT = NOW + 2 * DAY, NOW + 5 * DAY, NOW + 3600, NOW + 7 * DAY
+
+
+def _account_samples() -> list[dict]:
+    """Samples written with accounts configured: the default account, GMAIL, and SWM
+    from the fifth on. Each carries the readings by id and, as the writers do, the first
+    account's reading and the summed counters at the top level. Then the list is
+    emptied, and two samples carry no readings of their own."""
+    rows = [
+        (T0, [("", .70, R_DEFAULT, 6_100_000.0), (GMAIL, .90, R_GMAIL, 100_000.0)]),
+        (T0 + 900, [("", .68, R_DEFAULT, 6_300_000.0), (GMAIL, .88, R_GMAIL, 400_000.0)]),
+        # The default account went unread (a 401) while GMAIL was read.
+        (T0 + 1800, [("", None, None, 6_400_000.0), (GMAIL, .85, R_GMAIL, 700_000.0)]),
+        # GMAIL's counter restarted.
+        (T0 + 2700, [("", .66, R_DEFAULT, 6_500_000.0), (GMAIL, .85, R_GMAIL, 50.0)]),
+        (T0 + 3600, [("", .65, R_DEFAULT, 6_600_000.0), (GMAIL, .84, R_GMAIL, 250_050.0),
+                     (SWM, .50, R_SWM, 1_000_000.0)]),
+        # A flat GMAIL interval, and SWM with no counter.
+        (T0 + 4500, [("", .64, R_DEFAULT, 6_700_000.0), (GMAIL, .84, R_GMAIL, 300_000.0),
+                     (SWM, .45, R_SWM, None)]),
+        # SWM's window reset; GMAIL is missing from this sample, then unread.
+        (NOW - 2700, [("", .60, R_DEFAULT, 7_000_000.0), (SWM, 1.0, R_SWM_NEXT, 1_200_000.0)]),
+        (NOW - 1800, [("", .58, R_DEFAULT, 7_200_000.0), (SWM, .97, R_SWM_NEXT, 1_500_000.0),
+                      (GMAIL, None, None, 300_000.0)]),
+        (NOW - 900, [("", .57, R_DEFAULT, 7_300_000.0), (SWM, .95, R_SWM_NEXT, 1_700_000.0),
+                     (GMAIL, None, None, 300_000.0)]),
+    ]
+    events = []
+    for at, readings in rows:
+        accounts: list = [{"id": i, "weekLeft": left, "resetsAt": resets, "tokens": tokens}
+                          for i, left, resets, tokens in readings]
+        if at == T0 + 1800:
+            # Entries both sides must skip: not an object, an id that is no string, and a
+            # second GMAIL, which must not displace the first.
+            accounts += [5, {"id": 7, "weekLeft": .1, "tokens": 1.0},
+                         {"id": GMAIL, "weekLeft": .01, "resetsAt": 1.0, "tokens": 1.0}]
+        total = sum(t for *_x, t in readings if t is not None)
+        events.append({"at": at, "ev": "sample", "weekLeft": readings[0][1],
+                       "repoTokens": total * .75, "otherTokens": total * .25,
+                       "accounts": accounts})
+    # Their counters sum every account, 2M past the default account's own above.
+    events += [{"at": NOW - 600, "ev": "sample", "weekLeft": .56,
+                "repoTokens": 6_975_000.0, "otherTokens": 2_325_000.0},
+               {"at": NOW - 300, "ev": "sample", "weekLeft": .55,
+                "repoTokens": 7_050_000.0, "otherTokens": 2_350_000.0}]
+    return events
+
+
+def _account_ledger_lines() -> list[str]:
+    """The legacy fixture, then accounts configured, with tasks on each."""
+    events = _account_samples() + [
+        {"at": T0 + 1000, "ev": "started", "key": "review:h/o/r#60@a1", "attempt": 1,
+         "account": GMAIL},
+        {"at": T0 + 3000, "ev": "done", "key": "review:h/o/r#60@a1", "tokens": 200_000.0,
+         "runner": "claude", "account": GMAIL},
+        {"at": NOW - 2000, "ev": "started", "key": "review:h/o/r#61@b1", "attempt": 1,
+         "account": SWM},
+        {"at": NOW - 1000, "ev": "done", "key": "review:h/o/r#61@b1", "tokens": 150_000.0,
+         "runner": "claude", "account": SWM},
+        # Named the default account first: "" is a name, so the retry's does not stick.
+        {"at": NOW - 2500, "ev": "started", "key": "review:h/o/r#62@c1", "attempt": 1,
+         "account": ""},
+        {"at": NOW - 2200, "ev": "started", "key": "review:h/o/r#62@c1", "attempt": 2,
+         "account": GMAIL},
+        {"at": NOW - 2100, "ev": "done", "key": "review:h/o/r#62@c1", "tokens": 90_000.0,
+         "account": GMAIL},
+        # Named on its completion alone.
+        {"at": T0 + 2000, "ev": "started", "key": "review:h/o/r#63@d1", "attempt": 1},
+        {"at": T0 + 2500, "ev": "done", "key": "review:h/o/r#63@d1", "tokens": 80_000.0,
+         "account": SWM},
+        # An account read nowhere in the range.
+        {"at": NOW - 3000, "ev": "started", "key": "review:h/o/r#64@e1", "attempt": 1,
+         "account": "/home/op/.claude-gone"},
+        # A `queued` names no account.
+        {"at": NOW - 600, "ev": "queued", "key": "review:h/o/r#65@f1", "duty": "review",
+         "pr": 65, "account": GMAIL},
+    ]
+    return _ledger_lines() + [json.dumps(e, sort_keys=True) for e in events]
+
+
+@pytest.fixture(scope="module")
+def accounts_both():
+    lines = _account_ledger_lines()
+    return _swift(lines), _python(lines)
+
+
+def test_a_ledger_with_several_accounts_matches(accounts_both):
+    swift, python = accounts_both
+    assert python == swift, (
+        "the Swift core and the Linux applet disagree about a ledger with accounts\n"
+        f"  swift:  {json.dumps(swift, indent=2, sort_keys=True)}\n"
+        f"  python: {json.dumps(python, indent=2, sort_keys=True)}"
+    )
+
+
+def test_each_account_is_its_own_line(accounts_both):
+    _swift, p = accounts_both
+    lines = {line["id"]: line for line in p["accounts"]}
+    assert [line["id"] for line in p["accounts"]] == ["", GMAIL, SWM], (
+        "one line per account, in order of first appearance"
+    )
+    assert lines[""]["points"][-3:] == [{"at": NOW - 900, "pct": 57.0},
+                                        {"at": NOW - 600, "pct": 56.0},
+                                        {"at": NOW - 300, "pct": 55.0}]
+    assert len(lines[""]["points"]) == len(p["quota"]), (
+        "the legacy samples carry on the default account's line"
+    )
+    assert [pt["pct"] for pt in lines[GMAIL]["points"]] == [
+        90.0, 88.0, 85.0, 85.0, 84.0, 84.0, None, None], (
+        "a sample without the account is no point on its line, and a repeated id is "
+        "first-wins"
+    )
+    assert [pt["pct"] for pt in lines[SWM]["points"]] == [50.0, 45.0, 100.0, 97.0, 95.0]
+    assert [(line["leftPct"], line["resetsAt"]) for line in p["accounts"]] == [
+        (55.0, None), (None, R_GMAIL), (95.0, R_SWM_NEXT)], (
+        "left now is each line's own, nil once its newest reading is stale; the reset "
+        "is its newest reading's"
+    )
+    assert p["weekLeftPct"] == 55.0, "the top-level reading keeps its meaning"
+    runs = [len(r) for r in telemetry.quota_runs(
+        [telemetry.AccountPoint(at=pt["at"], pct=pt["pct"])
+         for pt in lines[SWM]["points"]], lambda pt: pt.pct)]
+    assert runs == [2, 3], "a long silence on one account's line breaks it"
+
+
+def test_a_task_names_its_account_and_sits_on_its_line(accounts_both):
+    _swift, p = accounts_both
+    accounts = {t["key"]: t["account"] for t in p["tasks"]}
+    assert (accounts["review:h/o/r#60@a1"], accounts["review:h/o/r#61@b1"],
+            accounts["review:h/o/r#62@c1"], accounts["review:h/o/r#63@d1"],
+            accounts["review:h/o/r#65@f1"], accounts["review:h/o/r#1@aa"]) == (
+        GMAIL, SWM, "", SWM, "", "")
+    spans = {sp["started"]: sp for sp in p["taskSpans"]}
+    gmail = spans[T0 + 1000]
+    assert (gmail["account"], gmail["startedPct"], gmail["donePct"]) == (
+        GMAIL, round(88 - 3 * 100 / 900, 6), round(85 - 300 / 900, 6))
+    swm = spans[NOW - 2000]
+    assert (swm["startedPct"], swm["donePct"]) == (
+        round(100 - 3 * 700 / 900, 6), round(97 - 2 * 800 / 900, 6))
+    assert spans[T0 + 2000]["startedPct"] == 50.0, (
+        "a task started before its account's first reading is clamped to it"
+    )
+    gone = spans[NOW - 3000]
+    assert gone["account"] == "/home/op/.claude-gone" and 60 < gone["startedPct"] < 64, (
+        "an account read nowhere sits on the first line"
+    )
+
+
+def test_the_week_is_priced_per_account_and_pooled():
+    """Each account's interval against its own counter, summed: the default account
+    1M tokens over 11%, GMAIL 899,950 over 6% (a restart and a missing sample price
+    nothing, a flat interval its tokens), SWM 500k over 5% (a reset and a missing
+    counter price nothing). Once the list is emptied, the two legacy samples price 100k
+    over 1% between them; the 2M across the switch is no account's spending."""
+    lines = [json.dumps(e) for e in _account_samples()]
+    swift, python = _swift(lines), _python(lines)
+    assert python == swift
+    assert swift["weekLimitTokens"] == pytest.approx(2_499_950 / 0.23, rel=1e-9)
+
+
+def test_a_sample_with_no_usable_accounts_folds_the_same_on_both_sides():
+    lines = [json.dumps({"at": NOW - 900 * i, "ev": "sample", "weekLeft": .5,
+                         "repoTokens": 100, "otherTokens": 200, **extra})
+             for i, extra in enumerate([{}, {"accounts": []}, {"accounts": "x"},
+                                        {"accounts": [None, {"id": None}, {"x": 1}]},
+                                        {"accounts": {"id": ""}}])]
+    swift, python = _swift(lines), _python(lines)
+    assert python == swift
+    assert all(s["accounts"] == [{"id": "", "weekLeft": .5, "resetsAt": None,
+                                  "tokens": 300.0, "legacy": True}]
+               for s in python["samples"]), (
+        "a sample with no readings of its own carries the default account's"
+    )

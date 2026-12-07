@@ -1994,7 +1994,8 @@ def test_the_poll_takes_the_token_reading_the_deadline_needs(store, monkeypatch)
 
     taken = []
     monkeypatch.setattr("diplomat_app.probes.tokens_left",
-                        lambda runners=(): taken.append(1) or A.Observation.present(True))
+                        lambda runners=(), accounts=():
+                        taken.append(1) or A.Observation.present(True))
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     fake_probes(monkeypatch)
     monkeypatch.setattr(type(store), "effective_me", property(lambda self: ""))
@@ -2071,7 +2072,7 @@ def test_the_poll_reads_the_budget_before_it_settles_the_agents(store, monkeypat
     order: list[str] = []
     monkeypatch.setattr(
         "diplomat_app.probes.tokens_left",
-        lambda runners=(): order.append("budget") or A.Observation.present(True))
+        lambda runners=(), accounts=(): order.append("budget") or A.Observation.present(True))
     monkeypatch.setattr(type(store), "_settle_agents",
                         lambda self: order.append("settle"))
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
@@ -2094,7 +2095,8 @@ def test_the_poll_leaves_the_endpoint_alone_with_the_deadline_switched_off(
 
     taken = []
     monkeypatch.setattr("diplomat_app.probes.tokens_left",
-                        lambda runners=(): taken.append(1) or A.Observation.present(True))
+                        lambda runners=(), accounts=():
+                        taken.append(1) or A.Observation.present(True))
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     monkeypatch.setattr("diplomat_runtime.appconfig.run_deadline", lambda: None)
     fake_probes(monkeypatch)
@@ -2122,7 +2124,7 @@ def test_the_budget_reading_is_taken_in_the_currencies_the_deadline_can_spend(
 
     asked: list[set[str]] = []
 
-    def spy(runners=()):
+    def spy(runners=(), accounts=()):
         asked.append(set(runners))
         return A.Observation.present(True)
 
@@ -2159,7 +2161,7 @@ def test_a_reading_taken_before_the_switch_went_off_is_not_carried_back_in(
     from diplomat_runtime import appconfig
 
     monkeypatch.setattr(probes, "tokens_left",
-                        lambda runners=(): A.Observation.present(True))
+                        lambda runners=(), accounts=(): A.Observation.present(True))
     store.refresh_token_budget()
     assert store._tokens_left == A.Observation.present(True), "the switch was on"
 

@@ -31,7 +31,7 @@ import weakref
 from dataclasses import dataclass, replace
 from enum import Enum
 
-from . import appconfig, comms, core, localrepos, pipeline, runner, tmuxwatch
+from . import appconfig, claudeaccounts, comms, core, localrepos, pipeline, runner, tmuxwatch
 from .configbase import PRSweepConfig, listed_payload
 from .depths import DepthLadder
 from .prref import LocalRepo
@@ -539,7 +539,8 @@ def shell_command(prompt_file: str, done_path: str | None = None,
                   pid_path: str | None = None, port: int | None = None,
                   settings_file: str | None = None,
                   opencode_session: str | None = None,
-                  checkout: str | None = None, detached: bool = False) -> str:
+                  checkout: str | None = None, detached: bool = False,
+                  account: claudeaccounts.Account | None = None) -> str:
     """``cd '<repo>' 2>/dev/null; unset DIPLOMAT_SLACK_TOKEN DIPLOMAT_LINEAR_TOKEN; <agent>; [{ printf %s $? > done; } 2>/dev/null || :;] [exec "$SHELL" -i]``
 
     ``<agent>`` is :func:`runner.agent_command` — ``claude "$(cat '<file>')"``, another
@@ -636,9 +637,14 @@ def shell_command(prompt_file: str, done_path: str | None = None,
 
     ``checkout`` replaces :func:`repo_path` as ``<repo>``: a wizard run on a link to
     one of the other checkouts listed in Settings works in that one.
+
+    ``account`` is the Claude Code account a Claude Code agent signs in as, when any
+    are configured (:func:`claudeaccounts.shell_prefix`). Its ``CLAUDE_CONFIG_DIR`` is
+    set right before ``<agent>``, after the rc, which may export its own.
     """
     repo = shlex.quote(checkout or repo_path())
-    agent_cmd = runner.agent_command(prompt_file, port, settings_file, opencode_session)
+    agent_cmd = (claudeaccounts.shell_prefix(account)
+                 + runner.agent_command(prompt_file, port, settings_file, opencode_session))
     done = (f"{{ printf %s $? > {shlex.quote(done_path)}; }} 2>/dev/null || :; "
             if done_path else "")
     if pid_path is None and not opencode_session:
@@ -757,7 +763,8 @@ def agent_argv(prompt_file: str, done_path: str | None = None,
                settings_file: str | None = None,
                session: str | None = None,
                opencode_session: str | None = None,
-               checkout: str | None = None, detached: bool = False) -> list[str]:
+               checkout: str | None = None, detached: bool = False,
+               account: claudeaccounts.Account | None = None) -> list[str]:
     """What the terminal is asked to run: the agent under the user's INTERACTIVE
     shell (``-i``, so their rc is sourced and a `claude` alias resolves — a plain
     `bash -c` gets neither), inside a tmux session of its own wherever tmux exists.
@@ -778,7 +785,7 @@ def agent_argv(prompt_file: str, done_path: str | None = None,
     """
     return terminal_argv(
         shell_command(prompt_file, done_path, pid_path, port, settings_file,
-                      opencode_session, checkout, detached),
+                      opencode_session, checkout, detached, account),
         session=session, detached=detached)
 
 
@@ -870,7 +877,8 @@ def spawn(prompt: str, preferred: SpawnTerminal | None, done_path: str | None = 
           pid_path: str | None = None, prompt_file: str | None = None,
           port: int | None = None, settings_file: str | None = None,
           session: str | None = None, opencode_session: str | None = None,
-          checkout: str | None = None) -> str:
+          checkout: str | None = None,
+          account: claudeaccounts.Account | None = None) -> str:
     """Stage the prompt, open a new terminal window (none where :func:`detaches`),
     run the agent. Returns the prompt file path. Fully detached from the applet.
 
@@ -883,13 +891,14 @@ def spawn(prompt: str, preferred: SpawnTerminal | None, done_path: str | None = 
     directory in :mod:`.agentregistry`); one staged here is removed again if the
     terminal fails to launch. ``session`` names the run's tmux session, so a
     backstop can close its window without a tty — see :func:`terminal_argv`.
-    ``checkout`` is where the agent works when that is not :func:`repo_path`."""
+    ``checkout`` is where the agent works when that is not :func:`repo_path`, and
+    ``account`` the Claude Code account it signs in as."""
     check_token()
     detached = detaches()
     term = None if detached else resolved(preferred)
     file = prompt_file or write_prompt(prompt)
     argv = agent_argv(file, done_path, pid_path, port, settings_file, session,
-                      opencode_session, checkout, detached)
+                      opencode_session, checkout, detached, account)
     if term is not None:
         argv = [term.exec_name, *term.prefix, *argv]
     try:

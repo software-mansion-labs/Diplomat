@@ -649,7 +649,7 @@ def test_a_run_is_priced_before_its_directory_is_deleted(ledger, monkeypatch):
     seen = {}
     monkeypatch.setattr(telemetry, "record_completion",
                         lambda key, prompt, started, at, noticed, session_id="",
-                        agent_runner="": seen.update(
+                        agent_runner="", account=None: seen.update(
                             prompt=prompt, at=at, session_id=session_id,
                             agent_runner=agent_runner))
     tick = agentstate.tick([record], agentstate.Evidence(
