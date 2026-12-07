@@ -12,12 +12,16 @@ same screens.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from diplomat_runtime import agentstate as A
 from diplomat_runtime import apiwatch
 
-from test_agent_state import AT_PROMPT, PAST_DEADLINE, T0, WORKING, ev, item, proc, rec
+from test_agent_state import (
+    AT_PROMPT, PAST_DEADLINE, T0, WORKING, ev, item, proc, rec, released,
+)
 from test_agent_state_parity import CORE_BIN, _payload, _python, _swift
 
 # tmux captures of Claude Code 2.1.326: in a folder its account never trusted (path
@@ -72,6 +76,50 @@ SETUP_SCREEN = """
 
 """
 
+# Claude Code 2.1.326 started with --dangerously-skip-permissions, past the trust prompt,
+# on an account that never accepted that mode.
+BYPASS_SCREEN = """
+────────────────────────────────────────────────────────────────────────────────
+  WARNING: Claude Code running in Bypass Permissions mode
+
+  In Bypass Permissions mode, Claude Code will not ask for your approval before running
+  potentially dangerous commands.
+  This mode should only be used in a sandboxed container/VM that has restricted internet access
+  and can easily be restored if damaged.
+
+  By proceeding, you accept all responsibility for actions taken while running in Bypass
+  Permissions mode.
+
+  https://code.claude.com/docs/en/security
+
+  ❯ No, exit
+    Yes, I accept
+
+  Enter to confirm · Esc to cancel
+
+
+
+"""
+
+# The same build's REPL footer in each permission mode, with the notices under it.
+REPL_FOOTERS = [
+    "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents",
+    "  ⏸ manual mode on · ? for shortcuts",
+    "  ⏵⏵ accept edits on (shift+tab to cycle)",
+    "  ⏸ plan mode on (shift+tab to cycle)",
+    "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
+]
+REPL_NOTICES = """\
+                                                       Not logged in · Run /login
+                                         Update available · run brew upgrade claude-code
+                                                                    ◐ medium · /effort"""
+
+
+def repl(transcript: str, footer: str) -> str:
+    """A REPL screen: the agent's transcript, its prompt box and its footer."""
+    rule = "─" * 80
+    return f"{transcript}\n{rule}\n❯ \n{rule}\n{footer}\n{REPL_NOTICES}\n"
+
 
 # MARK: - Reading the screen
 
@@ -101,6 +149,32 @@ def test_a_marker_left_in_scrollback_is_not_a_screen():
     assert apiwatch.first_run_screen(TRUST_SCREEN + WORKING) is None
 
 
+def test_the_bypass_warning_is_its_own_screen():
+    assert apiwatch.first_run_screen(BYPASS_SCREEN) == apiwatch.FIRST_RUN_BYPASS
+    assert apiwatch.FIRST_RUN_PHRASES[apiwatch.FIRST_RUN_BYPASS] == "bypass-permissions warning"
+
+
+@pytest.mark.parametrize("footer", REPL_FOOTERS)
+def test_a_repl_quoting_a_first_run_screen_is_the_agents_own(footer):
+    """An agent reviewing this code prints the markers; keys sent to its screen would
+    land at its prompt."""
+    for screen in (TRUST_SCREEN, SETUP_SCREEN, BYPASS_SCREEN):
+        assert apiwatch.first_run_screen(repl(screen, footer)) is None
+
+
+def test_each_repl_marker_alone_marks_a_footer():
+    for marker in ("? for shortcuts", "shift+tab to cycle", "bypass permissions on",
+                   "accept edits on", "plan mode on", "auto mode on", "manual mode on"):
+        assert apiwatch.first_run_screen(repl(TRUST_SCREEN, f"  {marker}")) is None, marker
+
+
+def test_a_repl_footer_left_above_a_dialog_does_not_hide_it():
+    """Ten lines up is past the footer's deepest place and inside every dialog."""
+    for screen, want in ((TRUST_SCREEN, apiwatch.FIRST_RUN_TRUST),
+                         (BYPASS_SCREEN, apiwatch.FIRST_RUN_BYPASS)):
+        assert apiwatch.first_run_screen(repl("● Done.", REPL_FOOTERS[0]) + screen) == want
+
+
 # MARK: - The run it belongs to
 
 
@@ -112,6 +186,7 @@ def _tick(screen: str, **kw) -> A.Tick:
 @pytest.mark.parametrize("screen,want,phrase", [
     (TRUST_SCREEN, apiwatch.FIRST_RUN_TRUST, "trust prompt"),
     (SETUP_SCREEN, apiwatch.FIRST_RUN_SETUP, "first-run setup"),
+    (BYPASS_SCREEN, apiwatch.FIRST_RUN_BYPASS, "bypass-permissions warning"),
 ])
 def test_a_run_at_a_first_run_screen_holds_its_bay_and_its_pr(screen, want, phrase):
     t = _tick(screen)
@@ -170,6 +245,78 @@ def test_a_first_run_screen_unchanged_past_the_stillness_timeout_keeps_its_bay()
     assert still_for_21m(AT_PROMPT).states["r1"].wedged
 
 
+
+def test_the_record_remembers_the_last_screen_it_could_read():
+    def observe(record, tails, at):
+        return A.observe_quiescence([record], tails, at)[0]
+
+    seen = observe(rec(), A.Observation.present({"pts/3": TRUST_SCREEN}), T0)
+    assert seen.at_first_run is True
+    for unread in (A.Observation.unavailable("are unreadable"),
+                   A.Observation.present({"pts/9": AT_PROMPT})):
+        assert observe(seen, unread, T0 + 8).at_first_run is True
+    assert observe(seen, A.Observation.present({"pts/3": AT_PROMPT}), T0 + 8).at_first_run is False
+
+
+def test_a_run_that_moves_to_another_window_forgets_the_old_screen():
+    moved = A.synthesize_untracked([rec(run_id="untracked:o/r#337", pid=None, untracked=True,
+                                        at_first_run=True)],
+                                   A.Observation.present({item(337): "pts/5"}), T0)
+    assert (moved[0].tty, moved[0].at_first_run) == ("pts/5", False)
+
+
+def test_the_record_carries_it_through_the_book():
+    record = rec(at_first_run=True)
+    assert A.RunRecord.from_json(record.to_json()) == record
+    for written in ({}, {"atFirstRun": 1}, {"atFirstRun": "true"}):
+        assert A.RunRecord.from_json({**rec().to_json(), **written}).at_first_run is False
+
+
+@pytest.mark.parametrize("tails", [A.Observation.unavailable("are unreadable (tmux would not answer)"),
+                                   A.Observation.present({"pts/9": AT_PROMPT})],
+                         ids=["unreadable", "no-pane"])
+def test_a_tick_that_cannot_read_the_screen_keeps_the_exemption(tails):
+    """Twenty-one minutes at the trust prompt, then one tick blind: the run is not
+    wedged, its bay is not handed on and its window is not closed."""
+    first = A.tick([rec(dispatched_at=T0 - 1500)],
+                   ev(processes={4242: proc(elapsed=1500)}, tails={"pts/3": TRUST_SCREEN}),
+                   T0 - A.QUIET_TIMEOUT - 60, 1, A.RUN_DEADLINE)
+    blind = A.tick(first.records, ev(processes={4242: proc(elapsed=1500)}, tails=tails),
+                   T0, 1, A.RUN_DEADLINE)
+    got = blind.states["r1"]
+    assert (got.state, got.wedged) == (A.RUNNING, False)
+    assert blind.cap_load == {"r1"} and blind.reapable == []
+    forgot = replace(first.records[0], at_first_run=False)
+    assert A.resolve_one(forgot, ev(processes={4242: proc(elapsed=1500)}, tails=tails),
+                         T0, A.RUN_DEADLINE).wedged
+
+
+def _still(record: A.RunRecord, screen: str, quiet: float, **evidence) -> A.Resolution:
+    record = replace(record, quiet_digest=A.pane_digest(screen), quiet_since=T0 - quiet)
+    return A.resolve_one(record, ev(tails={"pts/3": screen}, **evidence), T0, A.RUN_DEADLINE)
+
+
+def test_a_released_run_at_a_first_run_screen_is_not_exempt():
+    got = _still(released(), TRUST_SCREEN, A.QUIET_TIMEOUT + 60, processes={4242: proc()})
+    assert (got.state, got.wedged) == (A.FINISHED, True)
+
+
+@pytest.mark.parametrize("record,evidence", [
+    (rec(run_id="untracked:o/r#337", pid=None, untracked=True, label="", kind=""),
+     {"live_agents": {337: "pts/3"}}),
+    (rec(dispatched_at=T0 - PAST_DEADLINE),
+     {"processes": {4242: proc(elapsed=PAST_DEADLINE)},
+      "tokens": A.Observation.unavailable("no limit readable")}),
+], ids=["untracked", "no-token-reading"])
+def test_the_exemption_lasts_one_run_deadline_of_stillness(record, evidence):
+    """For the runs no deadline ends, the stillness backstop is the end."""
+    held = _still(record, SETUP_SCREEN, A.RUN_DEADLINE - 60, **evidence)
+    assert (held.state, held.first_run, held.wedged) == (
+        A.AWAITING_INPUT, apiwatch.FIRST_RUN_SETUP, False)
+    over = _still(record, SETUP_SCREEN, A.RUN_DEADLINE, **evidence)
+    assert (over.state, over.wedged, over.occupying) == (A.FINISHED, True, False)
+
+
 @pytest.mark.parametrize("state", A.STATE_ORDER)
 def test_a_first_run_screen_occupies_in_every_state_but_an_ended_one(state):
     held = A.Resolution("r1", state, "", first_run=apiwatch.FIRST_RUN_TRUST)
@@ -183,26 +330,42 @@ def test_a_first_run_screen_occupies_in_every_state_but_an_ended_one(state):
 
 @pytest.mark.skipif(not CORE_BIN, reason="DIPLOMAT_CORE_BIN not set")
 def test_both_sides_resolve_first_run_screens_alike():
+    still = {"quiet_digest": A.pane_digest(TRUST_SCREEN), "quiet_since": T0 - A.QUIET_TIMEOUT - 60}
     records = [
         rec(run_id="trust", pid=1, tty="pts/1", pr_number=301),
         rec(run_id="setup", pid=2, tty="pts/2", pr_number=302),
         rec(run_id="idle", pid=3, tty="pts/3", pr_number=303),
         rec(run_id="old", pid=4, tty="pts/4", pr_number=304, dispatched_at=T0 - PAST_DEADLINE),
-        rec(run_id="still", pid=5, tty="pts/5", pr_number=305,
-            quiet_digest=A.pane_digest(TRUST_SCREEN), quiet_since=T0 - A.QUIET_TIMEOUT),
+        rec(run_id="still", pid=5, tty="pts/5", pr_number=305, **still),
         rec(run_id="untracked:o/r#306", pid=None, untracked=True, label="", kind="",
             tty="pts/6", pr_number=306, dispatched_at=T0 - PAST_DEADLINE),
+        rec(run_id="bypass", pid=7, tty="pts/7", pr_number=307),
+        rec(run_id="blind", pid=8, tty="pts/8", pr_number=308, at_first_run=True, **still),
+        released(run_id="untracked:o/r#309", pid=9, tty="pts/9", pr_number=309, **still),
+        rec(run_id="untracked:o/r#310", pid=None, untracked=True, label="", kind="",
+            tty="pts/10", pr_number=310, quiet_digest=A.pane_digest(SETUP_SCREEN),
+            quiet_since=T0 - A.RUN_DEADLINE),
+        rec(run_id="quoting", pid=11, tty="pts/11", pr_number=311),
     ]
     evidence = ev(processes={1: proc(tty="pts/1"), 2: proc(tty="pts/2"),
                              3: proc(tty="pts/3"), 4: proc(tty="pts/4", elapsed=PAST_DEADLINE),
-                             5: proc(tty="pts/5")},
+                             5: proc(tty="pts/5"), 7: proc(tty="pts/7"), 8: proc(tty="pts/8"),
+                             9: proc(tty="pts/9"), 11: proc(tty="pts/11")},
                   tails={"pts/1": TRUST_SCREEN, "pts/2": SETUP_SCREEN, "pts/3": AT_PROMPT,
-                         "pts/4": TRUST_SCREEN, "pts/5": TRUST_SCREEN, "pts/6": SETUP_SCREEN},
-                  live_agents={306: "pts/6"})
-    swift = _swift(_payload(records, evidence, limit=3))
-    assert swift == _python(records, evidence, limit=3)
-    assert {k: v["firstRun"] for k, v in swift["states"].items()} == {
+                         "pts/4": TRUST_SCREEN, "pts/5": TRUST_SCREEN, "pts/6": SETUP_SCREEN,
+                         "pts/7": BYPASS_SCREEN, "pts/9": TRUST_SCREEN,
+                         "pts/10": SETUP_SCREEN, "pts/11": repl(TRUST_SCREEN, REPL_FOOTERS[0])},
+                  live_agents={306: "pts/6", 309: "pts/9", 310: "pts/10"})
+    swift = _swift(_payload(records, evidence, limit=6))
+    assert swift == _python(records, evidence, limit=6)
+    states = swift["states"]
+    assert {k: v["firstRun"] for k, v in states.items()} == {
         "trust": "trust", "setup": "setup", "idle": None, "old": None, "still": "trust",
-        "untracked:o/r#306": "setup"}
-    assert swift["states"]["untracked:o/r#306"]["lapsed"]
-    assert swift["capLoad"] == ["setup", "still", "trust"] and swift["freeSlots"] == 0
+        "untracked:o/r#306": "setup", "bypass": "bypass", "blind": None,
+        "untracked:o/r#309": "trust", "untracked:o/r#310": "setup", "quoting": None}
+    assert states["untracked:o/r#306"]["lapsed"]
+    assert [k for k, v in states.items() if v["wedged"]] == ["untracked:o/r#309",
+                                                             "untracked:o/r#310"]
+    assert swift["capLoad"] == ["blind", "bypass", "setup", "still", "trust"]
+    assert swift["freeSlots"] == 1
+    assert {r["runId"]: r["atFirstRun"] for r in swift["records"]}["blind"] is True

@@ -409,6 +409,9 @@ class RunRecord:
     #: against when there was last some. ``""``/``None`` until its screen is first read.
     quiet_digest: str = ""
     quiet_since: float | None = None
+    #: Whether the last screen of this run that could be read showed a first-run screen,
+    #: so a tick that cannot read it keeps the stillness exemption.
+    at_first_run: bool = False
     #: When a backstop last ended this run and its window would NOT close. ``None``
     #: until one does. Written by the reaper, read by both backstops
     #: (:func:`_reap_cooling`) — a memory of an earlier tick's action, like
@@ -452,6 +455,7 @@ class RunRecord:
             "label": self.label, "source": self.source,
             "ledgerKey": self.ledger_key, "pid": self.pid, "tty": self.tty,
             "quietDigest": self.quiet_digest, "quietSince": self.quiet_since,
+            "atFirstRun": self.at_first_run,
             "reapRefusedAt": self.reap_refused_at, "untracked": self.untracked,
             "released": self.released, "pipeline": self.pipeline,
         }
@@ -474,6 +478,7 @@ class RunRecord:
             tty=_text(obj.get("tty")),
             quiet_digest=_text(obj.get("quietDigest")),
             quiet_since=_number(obj.get("quietSince")),
+            at_first_run=_flag(obj.get("atFirstRun")),
             reap_refused_at=_number(obj.get("reapRefusedAt")),
             untracked=_flag(obj.get("untracked")),
             released=_flag(obj.get("released")),
@@ -762,6 +767,7 @@ def observe_quiescence(records: list[RunRecord], tails: Observation,
         if tail is None:
             out.append(r)
             continue
+        r = replace(r, at_first_run=apiwatch.first_run_screen(tail) is not None)
         digest = pane_digest(tail)
         if digest != r.quiet_digest:
             out.append(replace(r, quiet_digest=digest, quiet_since=now))
@@ -1178,18 +1184,26 @@ def _classify_activity(record: RunRecord, evidence: Evidence, now: float, verdic
     because it exists precisely to overrule one: a run whose screen has not changed in
     :data:`QUIET_TIMEOUT` is wedged whatever its status bar still claims, and the
     frozen ``esc to interrupt`` of an agent that died mid-turn is the exact case that
-    otherwise holds a bay until a human closes the window. A first-run screen is exempt:
-    it is still by nature, and ending its run hands the bay to the next poll, whose
-    agent stops at the same screen. The run deadline bounds it instead.
+    otherwise holds a bay until a human closes the window.
+
+    A first-run screen is exempt while it has been still for less than
+    :data:`RUN_DEADLINE`: it is still by nature, and ending its run hands the bay to the
+    next poll, whose agent stops at the same screen. A tick that cannot read the screen
+    goes by the last one read (:attr:`RunRecord.at_first_run`). Past
+    :data:`RUN_DEADLINE`, and at once for a released run, the backstop ends it after
+    all: the run deadline does not reach every run (an untracked or released one, one
+    started by hand, any while no token reading says there is room).
     """
-    tail = evidence.tails.value.get(record.tty) if evidence.tails.ok and record.tty else None
-    screen = apiwatch.first_run_screen(tail) if tail is not None else None
+    shown = evidence.tails.value.get(record.tty) if evidence.tails.ok and record.tty else None
+    screen = apiwatch.first_run_screen(shown) if shown is not None else None
+    held = ((screen is not None or shown is None and record.at_first_run)
+            and not record.released)
 
     def done(state: str, reason: str) -> Resolution:
         return replace(verdict(state, reason), first_run=screen)
 
-    quiet = went_quiet(record, now) if screen is None else None
-    if quiet is not None:
+    quiet = went_quiet(record, now)
+    if quiet is not None and not (held and quiet < RUN_DEADLINE):
         # The one rung that stamps `wedged`; see :attr:`Resolution.wedged`.
         return replace(done(FINISHED, f"{alive_reason}; its screen has not changed in "
                                       f"{apiwatch.human_interval(quiet)}"), wedged=True)
@@ -1314,7 +1328,7 @@ def synthesize_untracked(records: list[RunRecord], live_agents: Observation,
         # process instead, whose tty never changes, and no record takes another's tty.
         tty = live.get(r.item) if r.untracked and r.pid is None else None
         if tty and tty != r.tty and tty not in held:
-            r = replace(r, tty=tty, quiet_digest="", quiet_since=None)
+            r = replace(r, tty=tty, quiet_digest="", quiet_since=None, at_first_run=False)
         out.append(r)
     known = {r.item for r in out if r.item is not None}
     by_key = {r.key: r for r in roots}

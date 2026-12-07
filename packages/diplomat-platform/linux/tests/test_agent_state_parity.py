@@ -165,6 +165,7 @@ def _python(records, evidence, now=T0, limit=LIMIT,
                      "source": r.source,
                      "pid": r.pid, "tty": r.tty, "dispatchedAt": r.dispatched_at,
                      "quietDigest": r.quiet_digest, "quietSince": r.quiet_since,
+                     "atFirstRun": r.at_first_run,
                      "reapRefusedAt": r.reap_refused_at}
                     for r in t.records],
     }

@@ -4176,6 +4176,9 @@ class Store(QObject):
                     tty=fresh.tty or r.tty,
                     quiet_digest=fresh.quiet_digest,
                     quiet_since=fresh.quiet_since,
+                    # What keeps the stillness exemption through a tick that cannot
+                    # read the screen, so it is only worth anything written down too.
+                    at_first_run=fresh.at_first_run,
                 ))
             booked = {r.run_id for r in book}
             out.extend(r for r in t.records if r.untracked and r.run_id not in booked)
