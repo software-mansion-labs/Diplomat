@@ -1950,6 +1950,12 @@ enum PipelineTest {
                       == Array(repeating: "(the ask is dropped)", count: 3)
                   && store.error?.components(separatedBy: " is banned ").last == "(the ask is dropped)."
                   && store.requestedWork.isEmpty)
+        check("…and names the issue's author, a rating of an issue's too",
+              banRefusals.map { $0.components(separatedBy: " — ").last?
+                  .components(separatedBy: " is banned ").first ?? "" }
+                  == Array(repeating: "the issue's author", count: 3)
+                  && store.error?.components(separatedBy: " is banned ").first?
+                      .components(separatedBy: ": ").last == "the issue's author")
         try? FileManager.default.removeItem(at: banDir.appendingPathComponent("banned.json"))
         store.error = nil
         clearQueue()
