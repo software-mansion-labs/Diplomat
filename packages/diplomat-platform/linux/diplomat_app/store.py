@@ -1920,8 +1920,7 @@ class Store(QObject):
                 # Start this cycle's staging empty — the one place it is reset, so a
                 # cycle that failed part-way and never committed does not carry its
                 # offers into this one. They are re-offered by the cycle that
-                # succeeds, since the refusal that staged them wrote no attempt
-                # record.
+                # succeeds.
                 self._staged_queue = []
                 # Both PR monitors run whatever their toggles say; a switched-off one
                 # queues what it finds instead of dispatching it (see is_paused).
