@@ -4252,6 +4252,45 @@ do {
 print("corelibs: a job the login shell backgrounds holds its exit socket, so the read's shape is not observable here")
 #endif
 
+// ---- GH: the login shell names gh past what the profile prints, and the rc's PATH counts ----
+// SHELL is a wrapper that gives the real shell a throwaway HOME, so each case is that
+// shell reading only the startup file written for it.
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-ghrc-\(getpid())")
+    let bin = dir.appendingPathComponent("bin")
+    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let gh = bin.appendingPathComponent("gh")
+    try "#!/bin/sh\necho stub\n".write(to: gh, atomically: true, encoding: .utf8)
+    chmod(gh.path, 0o755)
+    let shell = ProcessInfo.processInfo.environment["SHELL"]
+    defer { if let shell { setenv("SHELL", shell, 1) } else { unsetenv("SHELL") } }
+    let addBin = "export PATH=\(bin.path):$PATH\n"
+    var tried = 0
+    for (real, file, rc) in [
+        ("/bin/zsh", ".zprofile", addBin + "echo Welcome\n"),
+        ("/bin/zsh", ".zprofile", addBin + "printf 'Bienvenue \\351t\\351\\n'\n"),
+        ("/bin/zsh", ".zshrc", addBin),
+        ("/bin/bash", ".bash_profile", addBin + "echo Welcome\n"),
+        ("/bin/bash", ".bashrc", addBin),
+    ] where FileManager.default.isExecutableFile(atPath: real) {
+        tried += 1
+        let home = dir.appendingPathComponent("home-\(tried)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try rc.write(to: home.appendingPathComponent(file), atomically: true, encoding: .utf8)
+        let wrapper = dir.appendingPathComponent("shell-\(tried)")
+        try "#!/bin/sh\nexport HOME=\(home.path) ZDOTDIR=\(home.path)\nexec \(real) \"$@\"\n"
+            .write(to: wrapper, atomically: true, encoding: .utf8)
+        chmod(wrapper.path, 0o755)
+        setenv("SHELL", wrapper.path, 1)
+        var found = "nil"
+        do { found = try GH.loginShellWhichGH() ?? "nil" } catch { found = "\(error)" }
+        check(found == gh.path, "\(real) with \(file) `\(rc.split(separator: "\n").last ?? "")` names \(gh.path), got: \(found)")
+    }
+    check(tried > 0, "at least one real shell was asked")
+    print("gh located past a profile banner and on an rc's PATH, \(tried) shells")
+}
+
 // ---- GH: a login shell that never answers is given up on, then killed ----
 // SHELL names a stub that ignores the terminate and sleeps on under its own pid, so
 // only the lookup's five-second deadline can end the wait, and only the kill armed

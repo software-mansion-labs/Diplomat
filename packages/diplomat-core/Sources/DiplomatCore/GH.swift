@@ -21,7 +21,7 @@ public enum GHError: LocalizedError {
             return "`gh` CLI not found. Install GitHub CLI and run `gh auth login`."
         case .loginShellStalled(let shell, let seconds):
             return "`gh` is not at \(GH.candidatePaths.joined(separator: ", ")), and "
-                + "`\(shell) -lc 'command -v gh'` did not answer within \(Int(seconds))s. "
+                + "`\(shell)` did not say where it is within \(Int(seconds))s. "
                 + "Set `DIPLOMAT_GH` to where `gh` is."
         case .process(let code, let stderr):
             let s = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -87,9 +87,9 @@ public enum GH {
     /// would wait behind it; `timeout` bounds the gh call, not this.
     private static let lookupTimeout: TimeInterval = 5
 
-    /// Last resort: ask a login shell where gh lives (covers exotic installs). The
-    /// path it names; nil when it names none; `GHError.loginShellStalled` when it
-    /// has not exited by `lookupTimeout`.
+    /// Last resort: ask the user's shell where gh lives, as `LoginShell.locate` asks it
+    /// (covers exotic installs). The path it names; nil when it names none;
+    /// `GHError.loginShellStalled` when it has not exited by `lookupTimeout`.
     ///
     /// stdout is a file rather than a pipe: a job the profile leaves in the
     /// background keeps a pipe open after the shell exits, and reading it to the
@@ -109,9 +109,11 @@ public enum GH {
         }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: shell)
-        proc.arguments = ["-lc", "command -v gh"]
+        proc.arguments = LoginShell.arguments(shell: shell, probe: LoginShell.locateProbe("gh"))
         proc.standardOutput = outHandle
         proc.standardError = FileHandle.nullDevice
+        // An interactive shell that inherited a terminal would try to drive it.
+        proc.standardInput = FileHandle.nullDevice
         let exited = DispatchSemaphore(value: 0)
         proc.terminationHandler = { _ in exited.signal() }
         do { try proc.run() } catch { proc.terminationHandler = nil; return nil }
@@ -119,10 +121,10 @@ public enum GH {
             stop(proc)
             throw GHError.loginShellStalled(shell: shell, seconds: lookupTimeout)
         }
-        let path = (try? Data(contentsOf: outURL))
-            .flatMap { String(data: $0, encoding: .utf8) }?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+        let out = (try? Data(contentsOf: outURL)) ?? Data()
+        return OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self)) {
+            FileManager.default.isExecutableFile(atPath: $0)
+        }.path
     }
 
     static func stop(_ proc: Process) {
