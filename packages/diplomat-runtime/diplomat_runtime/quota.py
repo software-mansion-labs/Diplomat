@@ -299,7 +299,8 @@ def reading(account: Account, *, insist: bool = False,
     or past the TTL for a caller that insists). Never raises.
 
     ``insist`` keeps trying (:data:`_INSIST_ATTEMPTS`) after a throttled or failed
-    attempt, so the call blocks for up to two and a half minutes; a refused token or
+    attempt, so the call blocks for up to two and a half minutes of waits plus the
+    attempts, each connect and read up to :data:`_TIMEOUT_SECS`; a refused token or
     an answer without the window ends it at once. It is for a
     caller with its own long cadence and nobody waiting on it — the telemetry sample,
     which gets one turn every 15 minutes and leaves a hole in the ledger if it comes

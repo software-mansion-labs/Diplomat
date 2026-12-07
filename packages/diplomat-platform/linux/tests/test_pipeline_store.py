@@ -752,6 +752,23 @@ def test_a_pipeline_ask_refused_for_a_ban_names_no_sweep(pipe, rater, monkeypatc
     assert pipe.requested_work == []
 
 
+@pytest.mark.parametrize("kind, url, who", [
+    (autofix.QUEUE_ISSUES_ACTION, ISSUE, "the issue's author"),
+    (autofix.QUEUE_ISSUES_ACTION, LINEAR, "the issue's author"),
+    (autofix.QUEUE_RATE_ACTION, ISSUE, "the issue's author"),
+    (autofix.QUEUE_RATE_ACTION, LAB_ISSUE, "the issue's author"),
+    (autofix.QUEUE_RATE_ACTION, LINEAR, "the issue's author"),
+    (autofix.QUEUE_RATE_ACTION, PR, "the PR's author"),
+    (autofix.QUEUE_RATE_ACTION, LAB_MR, "the PR's author"),
+    (autofix.QUEUE_REVIEW_ACTION, PR, "the PR's author"),
+])
+def test_a_ban_refusal_names_the_author_of_the_item_the_job_works_on(kind, url, who):
+    job = autofix.AgentJob(kind=kind, audit_action=kind, label="l", prompt="", pr_url=url,
+                           author_login="carol")
+    assert Store.refused_who(job) == who
+    assert Store.ban_refusal(job).startswith(f"{who} is banned (")
+
+
 def _unreadable_bans() -> None:
     bans.banned_path().parent.mkdir(parents=True, exist_ok=True)
     bans.banned_path().write_text("{", encoding="utf-8")
