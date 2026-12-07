@@ -89,7 +89,8 @@ rather than write over it.
   a review's summary body; on GitLab every note, diff notes included. Only comments left
   after the monitor's first scan of a root count, so switching it on or adding a root never
   queues a backlog; one left while the machine was asleep or off is picked up once it is
-  back, if under a week old. A PR or issue gets one ask: a later comment on it while the ask
+  back, if under a week old. Each comment it queues gets a 👀 reaction, so you can see it was
+  taken. A PR or issue gets one ask: a later comment on it while the ask
   waits joins it, so one agent handles them in order. The ask waits in the queue's first
   band, with the monitors' finds - an ask of the moment, not a backlog - labelled
   `!Diplomat · #N` rather than `Auto · `, and cancellable. One on a PR that merges or closes
