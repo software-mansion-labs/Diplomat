@@ -196,6 +196,10 @@ func commandsSmoke() throws {
           "a GitLab note edited by someone else, or another's, does not run")
     check(try CommandRead.decode(Data(#"{"comments": [], "heldAt": null}"#.utf8)) == CommandRead.Page(comments: []),
           "a read held nowhere decodes as such")
+    check(CommandRead.refusal(Data(#"{"data": {"awardEmojiAdd": {"errors": []}}}"#.utf8)) == ""
+            && CommandRead.refusal(Data(#"{"data": {"awardEmojiAdd": {"errors": ["a", "b"]}}}"#.utf8)) == "a; b"
+            && CommandRead.refusal(Data(#"{"data": {"awardEmojiAdd": null}}"#.utf8)) == "GitLab answered no award",
+          "a GitLab award's refusal is its payload's errors (PARITY: test_commands.py)")
 
     section("!Diplomat comments: the queued ask")
     let onPR = ForgeComment(id: "PRRC_1", url: "https://github.com/o/r/pull/7#discussion_r1",

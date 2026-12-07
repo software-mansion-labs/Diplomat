@@ -259,6 +259,15 @@ def read_decode(obj: dict) -> CommandPage:
     return CommandPage([ForgeComment.from_json(c) for c in obj["comments"]], obj.get("heldAt"))
 
 
+def read_refusal(env: dict) -> str:
+    """Why ``gitlab-commands-react`` added no 👀, from its payload's ``errors``; "" when it
+    did. Twin of ``CommandRead.refusal``."""
+    award = ((env or {}).get("data") or {}).get("awardEmojiAdd")
+    if not isinstance(award, dict):
+        return "GitLab answered no award"
+    return "; ".join(str(e) for e in award.get("errors") or [])
+
+
 # MARK: - The queued ask
 
 

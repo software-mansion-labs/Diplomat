@@ -208,6 +208,14 @@ public enum CommandRead {
         try JSONDecoder().decode(Page.self, from: data)
     }
 
+    /// Why `gitlab-commands-react` added no 👀, from its payload's `errors`; "" when it did.
+    public static func refusal(_ data: Data) -> String {
+        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let award = (obj?["data"] as? [String: Any])?["awardEmojiAdd"] as? [String: Any]
+        guard let award else { return "GitLab answered no award" }
+        return (award["errors"] as? [Any] ?? []).map { "\($0)" }.joined(separator: "; ")
+    }
+
     private static func rows(_ data: Data) throws -> [[String: Any]] {
         guard let rows = try JSONSerialization.jsonObject(with: data) as? [Any] else {
             throw GHError.unanswered("a comment list was expected")
