@@ -268,7 +268,7 @@ def test_a_file_the_linux_readme_says_needs_core_bin_skips_without_it(monkeypatc
     linux = Path(__file__).resolve().parents[1]
     readme = (linux / "README.md").read_text(encoding="utf-8")
     needing = [b.split("`")[1] for b in re.split(r"\n(?=- )|\n\n", readme)
-               if b.startswith("- `tests/") and "Needs `DIPLOMAT_CORE_BIN`" in b]
+               if b.startswith("- `tests/") and "Needs `DIPLOMAT_CORE_BIN`" in " ".join(b.split())]
     assert needing
     monkeypatch.delenv("DIPLOMAT_CORE_BIN", raising=False)
 
