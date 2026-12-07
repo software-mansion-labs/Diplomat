@@ -69,7 +69,7 @@ def test_every_accounts_transcripts_are_counted_and_kept_apart(home):
 
     assert (second.repo, second.other) == (340, 500)
     assert second.accounts == {"": 300, work: 540}
-    assert _cursor()["accounts"] == {"": 300, work: 540}
+    assert _cursor()["totals"]["accounts"] == {"": 300, work: 540}
 
 
 def test_with_none_configured_the_cursor_is_written_as_it_always_was(home):
@@ -81,6 +81,7 @@ def test_with_none_configured_the_cursor_is_written_as_it_always_was(home):
 
     assert got == usagescan.Totals(repo=700.0, other=0.0)
     assert sorted(_cursor()) == ["files", "scannedAt", "startedAt", "totals"]
+    assert sorted(_cursor()["totals"]) == ["other", "repo"]
 
 
 def test_every_accounts_counter_starts_at_zero(home):
@@ -108,6 +109,23 @@ def test_an_account_taken_off_the_list_and_put_back_carries_on(home):
     _append(home / ".claude-work" / "projects" / "q" / "c.jsonl", _turn(home, 25))
     assert usagescan.totals().accounts[work] == 525
 
+
+def test_the_counters_are_kept_where_the_macos_scanner_keeps_them(home):
+    """One cursor format for both front-ends: ``totals.accounts``, id -> tokens."""
+    _configure(home, "default", "work")
+    work = str(home / ".claude-work")
+    usagescan.cursor_path().parent.mkdir(parents=True, exist_ok=True)
+    usagescan.cursor_path().write_text(json.dumps({
+        "startedAt": time.time() - 60, "scannedAt": time.time() - 30, "files": {},
+        "totals": {"repo": 30.0, "other": 0.0, "accounts": {"": 10.0, work: 20.0}}}))
+    _append(home / ".claude-work" / "projects" / "q" / "b.jsonl", _turn(home, 5))
+
+    got = usagescan.totals()
+
+    assert got.accounts == {"": 10.0, work: 25.0}
+    assert _cursor()["totals"] == {"repo": 35.0, "other": 0.0,
+                                   "accounts": {"": 10.0, work: 25.0}}
+    assert "accounts" not in _cursor()
 
 # MARK: - One task
 

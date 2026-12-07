@@ -239,7 +239,7 @@ def totals() -> Totals:
     listed = claudeaccounts.configured()
     counters: dict[str, float] = {}
     if listed:
-        raw = state.get("accounts")
+        raw = stored.get("accounts")
         if isinstance(raw, dict):
             counters = {k: float(v) for k, v in raw.items()
                         if isinstance(v, (int, float)) and not isinstance(v, bool)}
@@ -310,7 +310,7 @@ def totals() -> Totals:
     }
     if listed:
         # Every account's, listed or not, so one taken off and put back carries on.
-        cursor["accounts"] = counters
+        cursor["totals"]["accounts"] = counters
     with contextlib.suppress(OSError):
         write_atomic(cursor_path(), cursor)
     return Totals(repo=repo, other=other,
