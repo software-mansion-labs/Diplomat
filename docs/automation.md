@@ -314,8 +314,15 @@ the next task goes to the first account, in strategy order, that can afford it:
 
 The gate holds work only when no account can afford the task, and its feed line names
 the account closest to affording it. A wizard spawn, *execute now* and a gate switched
-off skip accounts that are empty. An account with no stored sign-in is never picked.
-Comms triage and Pipeline ratings follow the account last picked.
+off skip accounts that are empty. An account with no stored sign-in, or that never
+finished Claude Code's first-run setup, is never picked. Comms triage and Pipeline
+ratings follow the account last picked.
+
+Each account trusts folders on its own. An agent on another account that stops at
+Claude Code's "Do you trust this folder?" prompt, in a folder `~/.claude` already
+trusts, is answered "Yes" (tmux-hosted runs: headless and Ghostty) and the feed says
+so. Any other first-run screen is left to you with one feed line; the run keeps its
+slot of the cap meanwhile, so no further agent piles up behind it.
 
 Four knobs, in **Settings → LIMITS** under the task cap (the same titles on both
 platforms), and in `~/.diplomat/config.json` beside the task cap:
