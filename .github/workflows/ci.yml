@@ -309,6 +309,7 @@ jobs:
           DIPLOMAT_NETWORK_TEST=1 swift run Diplomat
           DIPLOMAT_SWEEP_TEST=1 swift run Diplomat
           DIPLOMAT_QUOTA_TEST=1 swift run Diplomat
+          DIPLOMAT_FIRSTRUN_TEST=1 swift run Diplomat
           DIPLOMAT_APIWATCH_TEST=1 swift run Diplomat
           DIPLOMAT_PUBLISH_TEST=1 swift run Diplomat
           DIPLOMAT_SPAWN_SCRIPT_TEST=1 swift run Diplomat
