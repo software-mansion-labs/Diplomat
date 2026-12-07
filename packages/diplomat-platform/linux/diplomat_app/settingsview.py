@@ -931,9 +931,9 @@ class SettingsView(QWidget):
         body.addWidget(self._track(SettingRow(
             "Act on my !Diplomat comments", self._sw_diplomat_comments,
             detail="A comment of yours starting with !Diplomat on a PR or issue in a repo "
-                   "root queues an agent to do what it asks. Only your own account's "
-                   "comments count, and only ones nobody else edited. Off, comments are "
-                   "not read, and ones left meanwhile are never run.",
+                   "root gets 👀 and an agent that does what it asks. Only your own "
+                   "account's comments count, and only ones nobody else edited. Off, "
+                   "comments are not read, and ones left meanwhile are never run.",
         )))
         return card
 

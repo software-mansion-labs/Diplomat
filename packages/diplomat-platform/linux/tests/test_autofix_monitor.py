@@ -356,3 +356,54 @@ def test_a_gitlab_root_reads_its_notes_through_glab(monkeypatch, fetch):
     assert page == commands.read_decode(
         json.loads((fixtures / "commands.expected.json").read_text()))
     assert page.held_at is not None and page.comments
+
+
+
+# MARK: - The 👀 on a queued command
+
+def _command(cid: str) -> "commands.ForgeComment":
+    from diplomat_runtime import commands
+
+    return commands.ForgeComment(id=cid, url="u", item_url="https://github.com/o/r/pull/7",
+                                 number=7, on_pr=True, author="alice", body="!Diplomat go",
+                                 created_at="2026-12-07T10:00:00Z")
+
+
+def test_the_reaction_on_github_is_one_mutation_on_the_comments_node(monkeypatch,
+                                                                     no_command_reactions):
+    from diplomat_runtime import core
+
+    calls = _flaky(monkeypatch, b'{"data": {"addReaction": {"reaction": {"content": "EYES"}}}}',
+                   failures=0)
+    no_command_reactions(ROOT, _command("PRRC_kwDO1"))
+    assert calls == [["api", "graphql", "-f", f"query={core.read_graphql('commands-react')}",
+                      "-f", "id=PRRC_kwDO1"]]
+
+
+def test_a_reaction_github_refuses_raises(monkeypatch, no_command_reactions):
+    calls = _flaky(monkeypatch, b"", failures=2)
+    with pytest.raises(gh.GHError, match="TLS handshake timeout"):
+        no_command_reactions(ROOT, _command("IC_1"))
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("errors", [[], ["Name has already been taken"]])
+def test_the_reaction_on_gitlab_awards_the_note_and_raises_a_refusal(monkeypatch,
+                                                                     no_command_reactions,
+                                                                     errors):
+    """Not a project query: the note's gid names it alone. A refusal is in the payload."""
+    from diplomat_runtime import core, glab
+
+    asked: list[list[str]] = []
+    answer = json.dumps({"data": {"awardEmojiAdd": {"errors": errors}}}).encode()
+    monkeypatch.setattr(glab, "run", lambda args, timeout=60.0: asked.append(args) or answer)
+    lab = LocalRepo("group/sub", "proj", "/src/proj", "gitlab.example.com")
+
+    if errors:
+        with pytest.raises(gh.GHError, match="Name has already been taken"):
+            no_command_reactions(lab, _command("gid://gitlab/Note/5"))
+    else:
+        no_command_reactions(lab, _command("gid://gitlab/Note/5"))
+    assert asked == [["api", "--hostname", "gitlab.example.com", "graphql",
+                      "-f", f"query={core.read_graphql('gitlab-commands-react')}",
+                      "-f", "id=gid://gitlab/Note/5"]]
