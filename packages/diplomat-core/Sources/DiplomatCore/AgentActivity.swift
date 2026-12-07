@@ -52,7 +52,7 @@ public enum AgentActivity {
     }
 
     /// How many non-empty lines up from the bottom a first-run marker may sit: the setup
-    /// heading is about twenty above the picker's last line.
+    /// heading is sixteen above the picker's last line.
     public static let firstRunTailLines = 30
 
     static let firstRunMarkers: [(FirstRunScreen, String)] = [

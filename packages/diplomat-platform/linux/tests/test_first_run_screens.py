@@ -153,12 +153,21 @@ def test_an_untracked_agent_at_a_first_run_screen_lapses_past_the_deadline():
         A.AWAITING_INPUT, apiwatch.FIRST_RUN_SETUP, True, False)
 
 
-def test_a_first_run_screen_still_for_twenty_minutes_is_wedged_and_gives_its_bay_back():
-    record = rec(quiet_digest=A.pane_digest(TRUST_SCREEN), quiet_since=T0 - A.QUIET_TIMEOUT)
-    got = A.resolve_one(record, ev(processes={4242: proc()}, tails={"pts/3": TRUST_SCREEN}),
-                        T0, A.RUN_DEADLINE)
-    assert (got.state, got.wedged, got.first_run, got.occupying) == (
-        A.FINISHED, True, apiwatch.FIRST_RUN_TRUST, False)
+def test_a_first_run_screen_unchanged_past_the_stillness_timeout_keeps_its_bay():
+    """Still by nature: ended by the stillness backstop, its bay went to the next poll,
+    whose agent stopped at the same screen."""
+    def still_for_21m(screen: str) -> A.Tick:
+        record = rec(quiet_digest=A.pane_digest(screen),
+                     quiet_since=T0 - A.QUIET_TIMEOUT - 60)
+        return A.tick([record], ev(processes={4242: proc()}, tails={"pts/3": screen}),
+                      T0, 1, A.RUN_DEADLINE)
+
+    t = still_for_21m(TRUST_SCREEN)
+    got = t.states["r1"]
+    assert (got.state, got.wedged, got.first_run) == (
+        A.AWAITING_INPUT, False, apiwatch.FIRST_RUN_TRUST)
+    assert t.cap_load == {"r1"} and t.reapable == [] and t.retirable == []
+    assert still_for_21m(AT_PROMPT).states["r1"].wedged
 
 
 @pytest.mark.parametrize("state", A.STATE_ORDER)
@@ -195,5 +204,5 @@ def test_both_sides_resolve_first_run_screens_alike():
     assert {k: v["firstRun"] for k, v in swift["states"].items()} == {
         "trust": "trust", "setup": "setup", "idle": None, "old": None, "still": "trust",
         "untracked:o/r#306": "setup"}
-    assert swift["states"]["untracked:o/r#306"]["lapsed"] and swift["states"]["still"]["wedged"]
-    assert swift["capLoad"] == ["setup", "trust"] and swift["freeSlots"] == 1
+    assert swift["states"]["untracked:o/r#306"]["lapsed"]
+    assert swift["capLoad"] == ["setup", "still", "trust"] and swift["freeSlots"] == 0

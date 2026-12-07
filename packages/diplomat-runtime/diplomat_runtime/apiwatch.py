@@ -217,7 +217,7 @@ FIRST_RUN_SETUP = "setup"
 FIRST_RUN_PHRASES = {FIRST_RUN_TRUST: "trust prompt", FIRST_RUN_SETUP: "first-run setup"}
 
 # How many non-empty lines up from the bottom a first-run marker may sit: the setup
-# heading is about twenty above the picker's last line.
+# heading is sixteen above the picker's last line.
 FIRST_RUN_TAIL_LINES = 30
 
 _ANSI_CSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
