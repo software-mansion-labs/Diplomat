@@ -4589,6 +4589,12 @@ final class Store: ObservableObject {
         banListUnreadable && !(task.job.authorLogin ?? "").isEmpty
     }
 
+    /// Held by its switched-off monitor: of `isHeld`'s holds, the one nothing automatic
+    /// releases, and the one the queued row reads as *monitor off*.
+    func heldByMonitor(_ task: QueuedAgentTask) -> Bool {
+        isPaused(task.job.counter) && !commsOwnedKeys.contains(task.id)
+    }
+
     /// Dispatch one queued task past the capacity check its caller already made, and
     /// record the attempt its monitor would have recorded.
     ///

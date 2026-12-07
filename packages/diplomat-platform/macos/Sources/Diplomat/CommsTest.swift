@@ -548,7 +548,7 @@ enum CommsTest {
         store.reviewRequestsEnabled = false
         let held = monitorFind("review-req", 90043, "Review-req · #90043 (@dave)")
         store.queuedTasks = [held] + store.queuedTasks
-        check("a switched-off monitor's find is held", store.isHeld(held)
+        check("a switched-off monitor's find is held", store.isHeld(held) && store.heldByMonitor(held)
                 && !store.drainableTasks.map(\.id).contains("review-req:o/r#90043"))
         let askHeld = item(.review, 90043)
         await apply([askHeld])
@@ -558,7 +558,8 @@ enum CommsTest {
                 && folded(askHeld)?.queueKey == "review-req:o/r#90043"
                 && outcome(askHeld) == "already queued, at the front of its band")
         check("…and drains though its monitor is off: the ping asked for it",
-              !store.isHeld(held) && store.drainableTasks.map(\.id).contains("review-req:o/r#90043"))
+              !store.isHeld(held) && !store.heldByMonitor(held)
+                && store.drainableTasks.map(\.id).contains("review-req:o/r#90043"))
 
         // A commit whose monitor no longer offers the find (the request was withdrawn).
         store.offerRequestedWork()
