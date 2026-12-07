@@ -19,6 +19,7 @@ import contextlib
 import dataclasses
 import inspect
 import json
+import locale
 import os
 import re
 import shlex
@@ -652,6 +653,16 @@ def test_a_2x_run_is_priced_from_session_export(tmp_path, monkeypatch):
 def test_a_1x_run_is_priced_from_export(tmp_path, monkeypatch):
     fake_opencode(tmp_path, monkeypatch, _exporter(V1, "export"))
     assert usagescan.opencode_task_tokens(SID) == 12510 + 2 + 7
+
+
+def test_an_export_is_read_as_utf8_under_any_locale(tmp_path, monkeypatch):
+    """OpenCode prints UTF-8 whatever the locale; this text does not decode as EUC-JP."""
+    export = {"info": {}, "messages": [
+        {"text": "zażółć — ready", "tokens": {"input": 10, "output": 5}}]}
+    fake_opencode(tmp_path, monkeypatch, V2 + "cat <<'JSON'\n"
+                  + json.dumps(export, ensure_ascii=False) + "\nJSON\n")
+    monkeypatch.setattr(locale, "getencoding", lambda: "euc_jp")
+    assert usagescan.opencode_task_tokens(SID) == 15
 
 
 def test_the_budgets_the_resolve_timeouts_comment_names_bound_the_pricing_path(
