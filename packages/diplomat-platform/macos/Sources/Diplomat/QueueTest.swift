@@ -2279,6 +2279,29 @@ enum QueueTest {
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
         store.pinRoots([argent])
 
+        // 36. `DIPLOMAT_RENDER=live`: each queued row's execute now is refused as in flight
+        //     by the session drawn on its PR, before it reaches a terminal.
+        let refusedBeforeLive = AgentSpawner.refusedTerminals
+        Render.seedLive(store)
+        var liveAnswers: [String?] = []
+        for id in [key("review-req", 337), key("conflicts", 462)] {
+            store.error = nil
+            await store.executeQueuedTask(id)
+            liveAnswers.append(store.error)
+        }
+        check("the live window's execute now finds an agent on each PR and opens no terminal: "
+              + "\(liveAnswers.map { $0 ?? "nil" })",
+              liveAnswers == ["Review-req · #337 (@octocat): an agent is already on this PR.",
+                              "Resolve · #462: an agent is already on this PR."]
+                  && AgentSpawner.refusedTerminals == refusedBeforeLive)
+        store.error = nil
+        store.queuedTasks = []
+        store.startingTasks.forEach { store.endStarting($0.id) }
+        store.pinAgentRows([])
+        store.pinInFlight([])
+        store.prAutofixEnabled = heldAsk.prAutofix
+        store.reviewRequestsEnabled = heldAsk.reviewReqs
+
         // 13. The redirect above is the only thing between a run of this test and the
         //    operator's real activity log, so prove it caught the writes.
         check("the at-capacity lines it provoked went to the scratch feed",
