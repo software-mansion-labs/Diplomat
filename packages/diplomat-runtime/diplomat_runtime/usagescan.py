@@ -253,7 +253,7 @@ def totals() -> Totals:
     scanned: list[str] = []
     for account in listed or claudeaccounts.all_accounts():
         root_dir = account.home / "projects"
-        scanned.append(str(root_dir) + os.sep)
+        scanned.append(os.path.realpath(root_dir) + os.sep)
         if not root_dir.is_dir():
             continue
         for path in sorted(root_dir.rglob("*.jsonl")):
@@ -301,8 +301,10 @@ def totals() -> Totals:
     # cursor would make the scanner re-read that file from byte zero and
     # double-count everything in it. For the same reason an account taken off the
     # list keeps its transcripts' cursors, against its return.
+    # Compared resolved: a cursor can name its file through a symlink its directory
+    # is not listed by, or the other way round.
     files = {k: v for k, v in files.items()
-             if k in seen or not any(k.startswith(root) for root in scanned)}
+             if k in seen or not any(os.path.realpath(k).startswith(root) for root in scanned)}
 
     # Unsaved, the next scan starts again from the stored cursor AND the stored totals,
     # so it re-reads exactly the bytes these totals counted and the sum stays exact.

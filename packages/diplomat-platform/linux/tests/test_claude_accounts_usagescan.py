@@ -142,6 +142,25 @@ def test_a_transcript_gone_from_a_scanned_directory_loses_its_cursor(home):
 
     assert str(gone) not in _cursor()["files"]
 
+def test_a_cursor_spelled_through_a_symlink_is_still_inside_its_directory(home, tmp_path):
+    """A scanned directory reached through a symlink and a cursor written under the
+    resolved path (or the other way round) name one place; a gone transcript there
+    still loses its cursor."""
+    real = tmp_path / "elsewhere" / ".claude-work"
+    (real / "projects").mkdir(parents=True)
+    link = home / ".claude-linked"
+    link.symlink_to(real)
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [{"name": "work", "dir": str(link)}])
+    gone = str(real.resolve() / "projects" / "q" / "gone.jsonl")
+    usagescan.cursor_path().parent.mkdir(parents=True, exist_ok=True)
+    usagescan.cursor_path().write_text(json.dumps({
+        "startedAt": 1.0, "scannedAt": 2.0, "totals": {"repo": 0.0, "other": 0.0},
+        "files": {gone: {"offset": 10, "mtime": 1.0}}}))
+
+    usagescan.totals()
+
+    assert gone not in _cursor()["files"]
+
 def test_the_counters_are_kept_where_the_macos_scanner_keeps_them(home):
     """One cursor format for both front-ends: ``totals.accounts``, id -> tokens."""
     _configure(home, "default", "work")
