@@ -2187,13 +2187,13 @@ private func classifierSmoke() throws {
 
     section("comms: locating claude past an alias")
     let fakeShell = dir.appendingPathComponent("fakeshell")
-    try "#!/bin/sh\necho 'welcome!'\necho \"claude: aliased to claude --dangerously-skip-permissions\"\necho \(stub.path)\n"
+    try "#!/bin/sh\necho 'welcome!'\necho /bin/ls\nprintf '@@LOCATED=\(stub.path)\\n/bin/ls\\n'\nexit 3\n"
         .write(to: fakeShell, atomically: true, encoding: .utf8)
     chmod(fakeShell.path, 0o755)
     check(LoginShell.locate("claude", shell: fakeShell.path) == stub.path,
-          "the path line is taken past the banner and the alias text")
+          "the path is the marker line's, whatever else the shell prints or exits with")
     check(LoginShell.arguments(shell: "/bin/zsh", probe: LoginShell.locateProbe("claude"))
-          == ["-l", "-c", "'/bin/zsh' -i -c 'whence -p '\\''claude'\\'' 2>/dev/null || type -P '\\''claude'\\'' 2>/dev/null'"],
+          == ["-l", "-c", "'/bin/zsh' -i -c 'printf '\\''\\n@@LOCATED=%s\\n'\\'' \"$(whence -p '\\''claude'\\'' 2>/dev/null || type -P '\\''claude'\\'' 2>/dev/null)\"'"],
           "the probe asks for the file, not the alias: \(LoginShell.arguments(shell: "/bin/zsh", probe: LoginShell.locateProbe("claude")))")
     let bin = dir.appendingPathComponent("bin", isDirectory: true)
     let profileBin = dir.appendingPathComponent("profile-bin", isDirectory: true)
@@ -2227,6 +2227,19 @@ private func classifierSmoke() throws {
         check(found == bin.appendingPathComponent("claude").path,
               "\(shell) whose rc prints a shell integration's escapes still names the file: "
               + String(describing: found))
+    }
+    try (rc + "which ls\ntrap 'exit 3' EXIT\n")
+        .write(to: dir.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
+    try (rc + "which ls\ntrap 'exit 3' EXIT\n")
+        .write(to: dir.appendingPathComponent(".bashrc"), atomically: true, encoding: .utf8)
+    for shell in ["/bin/zsh", "/bin/bash"] where FileManager.default.isExecutableFile(atPath: shell) {
+        let found = LoginShell.locate("claude", shell: shell, environment: env)
+        check(found == bin.appendingPathComponent("claude").path,
+              "\(shell) whose rc exits 3 after the probe still names the file: "
+              + String(describing: found))
+        let missing = LoginShell.locate("diplomat-smoke-no-such-cli", shell: shell, environment: env)
+        check(missing == nil,
+              "\(shell) names no missing CLI, whatever path its rc prints: \(String(describing: missing))")
     }
 }
 
@@ -2549,7 +2562,7 @@ private func childEnvironmentSmoke() throws {
           "the classifier's claude is started without DIPLOMAT_SLACK_TOKEN")
 
     let shellEnv = dir.appendingPathComponent("shell.env")
-    let shell = try script("shell", "env > '\(shellEnv.path)'\necho '\(stub.path)'\n")
+    let shell = try script("shell", "env > '\(shellEnv.path)'\necho '\(LoginShell.locateMarker)\(stub.path)'\n")
     let oldShell = ProcessInfo.processInfo.environment["SHELL"]
     setenv("SHELL", shell.path, 1)
     defer { if let oldShell { setenv("SHELL", oldShell, 1) } else { unsetenv("SHELL") } }

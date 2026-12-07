@@ -16,12 +16,16 @@ public enum LoginShell {
         ["-l", "-c", "\(AgentRunner.shq(shell)) -i -c \(AgentRunner.shq(probe))"]
     }
 
+    /// Opens the line `locateProbe` answers on.
+    public static let locateMarker = "@@LOCATED="
+
     /// Skips aliases and functions. Not `command -v`, which prints an alias's text: an
     /// operator's `alias claude='claude --dangerously-skip-permissions'` is exactly what a
-    /// sandboxed call must not pick up.
+    /// sandboxed call must not pick up. The answer is on the marker line (empty for a
+    /// miss), so neither a path an rc prints nor its EXIT trap's status passes for one.
     public static func locateProbe(_ name: String) -> String {
         let q = AgentRunner.shq(name)
-        return "whence -p \(q) 2>/dev/null || type -P \(q) 2>/dev/null"
+        return "printf '\\n\(locateMarker)%s\\n' \"$(whence -p \(q) 2>/dev/null || type -P \(q) 2>/dev/null)\""
     }
 
     /// Nil when `shell` names no executable in time. `environment`, when given, replaces
@@ -29,12 +33,13 @@ public enum LoginShell {
     public static func locate(_ name: String, shell: String,
                               environment: [String: String]? = nil) -> String? {
         guard let out = OpenCodeCLI.run(shell, arguments(shell: shell, probe: locateProbe(name)),
-                                        within: timeout, environment: environment) else {
-            return nil
-        }
-        return OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self)) {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }.path
+                                        within: timeout, environment: environment,
+                                        anyStatus: true),
+              let line = String(decoding: out, as: UTF8.self)
+                  .split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix(locateMarker) })
+        else { return nil }
+        let path = String(line.dropFirst(locateMarker.count))
+        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
     }
 
     /// `name` on this process's own `PATH`.

@@ -626,7 +626,7 @@ func gitlabSmoke() async throws {
         catch { return (error as? LocalizedError)?.errorDescription ?? "\(error)" }
     }
     let loginShell = stubDir.appendingPathComponent("loginshell")
-    try "#!/bin/sh\necho 'welcome!'\necho '\(stub.path)'\n".write(to: loginShell, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\necho 'welcome!'\necho '\(LoginShell.locateMarker)\(stub.path)'\n".write(to: loginShell, atomically: true, encoding: .utf8)
     chmod(loginShell.path, 0o755)
     let bareEnv = ["PATH": "/nonexistent", "SHELL": loginShell.path]
     check(GLab.locate(env: bareEnv, candidates: []) == stub.path,
