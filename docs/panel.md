@@ -120,6 +120,10 @@ bays.
   asked for it - and nothing does at all for a fix, since the monitors read PRs and
   never look at an issue. A fix is keyed by its ISSUE number, so it is a row of its
   own beside a review of the PR that happens to share it.
+- **`!Diplomat` asks** - one row per PR or issue with a [`!Diplomat`
+  comment](automation.md#autonomous-monitors) of yours, labelled `!Diplomat · #N` - wait in
+  the first band, with the auto-fixes and auto-reviews, ahead of every sweep: each is an
+  ask of the moment, not a backlog. Each carries **cancel** (✕).
 - **Ratings** - the [Pipeline's](pipeline.md#ratings), one row per item - wait in a band of
   their own between the swept reviews and the conflict and CI fixes: a rating takes minutes and
   decides whether a fix is owed at all. One runs headless, with no window to focus, its row
