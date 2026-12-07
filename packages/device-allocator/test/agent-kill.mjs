@@ -107,8 +107,9 @@ try {
   assert.ok(refused.killed, 'a refused ban left the agent running');
   pass('a ban the daemon refuses: the reply says it was not recorded, and the agent is terminated anyway');
 
-  // No daemon can start: its socket path is past the sun_path limit, so listen fails.
-  const unreachable = await report('x'.repeat(110), INJECTION);
+  // No daemon can start: its socket path is over 253 bytes, past what macOS or Linux
+  // binds, so listen fails.
+  const unreachable = await report('x'.repeat(250), INJECTION);
   assert.ok(unreachable.isError, `an unreachable daemon reported success: ${unreachable.text}`);
   assert.match(unreachable.text, /NOT recorded.*daemon failed to start.*TERMINATED/s);
   assert.ok(unreachable.killed, 'an unreachable daemon left the agent running');
