@@ -98,26 +98,34 @@ def decide(now: float | None = None, claude: bool | None = None) -> autofix.Budg
     return budget
 
 
-def pick(now: float | None = None) -> Pick:
+def pick(now: float | None = None, *, probe: bool = True) -> Pick:
     """The account the next Claude Code task runs on and the gate's verdict for it
-    (:class:`Pick`), published for the core's own ``claude -p`` calls. Never raises."""
+    (:class:`Pick`), published for the core's own ``claude -p`` calls. Never raises.
+
+    ``probe=False`` asks no network: it takes the last pick, else one made from the
+    readings the probe already holds (none read as unread), and leaves no pick behind
+    for the gate, which probes."""
     now = time.time() if now is None else now
     gate = enabled()
     cached = _picks.get(gate)
     if cached is not None and now < cached[0]:
         return cached[1]
-    chosen = _pick(gate)
+    chosen = _pick(gate, probe)
     if claudeaccounts.configured():
         claudeaccounts.publish(chosen.account)
-    _picks[gate] = (now + _TTL_SECS, chosen)
+    if probe:
+        _picks[gate] = (now + _TTL_SECS, chosen)
     return chosen
 
 
 def account() -> claudeaccounts.Account:
-    """The account the next Claude Code task runs on: :func:`pick`'s, where there is a
-    choice to make."""
+    """The account a spawn runs on: :func:`pick`'s, where there is a choice to make.
+    Probes nothing, as a spawn can be on the UI thread; the gate's pick is the one
+    to hand where the gate decided it."""
     listed = claudeaccounts.configured()
-    return pick().account if len(listed) > 1 else (listed or claudeaccounts.all_accounts())[0]
+    if len(listed) > 1:
+        return pick(probe=False).account
+    return (listed or claudeaccounts.all_accounts())[0]
 
 
 def tokens_left(runners: Iterable[str] = (),
@@ -207,7 +215,7 @@ def _summary(usd_runner: str = ""):
     ), int(model["minSample"])
 
 
-def _pick(gate: bool) -> Pick:
+def _pick(gate: bool, probe: bool = True) -> Pick:
     """The verdict for a machine spending the Anthropic 7-day rate-limit window, one
     per account, and the account the next task goes to.
 
@@ -225,7 +233,7 @@ def _pick(gate: bool) -> Pick:
     listed = claudeaccounts.configured()
     accounts = listed or claudeaccounts.all_accounts()
     try:
-        readings = quota.readings()
+        readings = quota.readings(probe=probe)
     except Exception:  # noqa: BLE001 — a probe failure must never take a dispatch down
         readings = {}
     ordered = claudeaccounts.order(accounts, readings, claudeaccounts.strategy())

@@ -192,3 +192,27 @@ def test_another_runners_spawn_signs_in_as_no_account(store, home, monkeypatch):
     assert "account" not in calls[0]
     (record,) = agentregistry.load()
     assert agentregistry.run_account(record.run_id) is None
+
+def test_a_spawn_from_the_ui_asks_the_network_nothing(store, home, monkeypatch):
+    """A panel click or a wizard spawns on the UI thread, where a probe would freeze the
+    window for as long as the endpoint takes. The spawn takes what the probe already
+    holds; the gate, in the poll, still asks."""
+    from diplomat_runtime import quota
+
+    a, b = _configure(home, "a", "b")
+    appconfig.set_value(claudeaccounts.STRATEGY_KEY, claudeaccounts.ORDERED)
+    monkeypatch.setenv("DIPLOMAT_QUOTA_PROBE", "1")
+    monkeypatch.setattr(quota, "_account_tokens", lambda account: [f"oat-{account.name}"])
+    monkeypatch.setattr(quota, "_fetch", lambda token: {"seven_day": {"utilization": 100}})
+    assert quota.reading(a).week_left == 0.0   # the poll read a; b was never asked
+    fetched: list[str] = []
+    monkeypatch.setattr(quota, "_fetch", lambda token: fetched.append(token))
+    calls = _recorder(monkeypatch)
+
+    assert store.dispatch_agent(_job(), autofix.SOURCE_PANEL) == "spawned"
+
+    assert fetched == []
+    assert [c["account"].id for c in calls] == [b.id], "a's cached 0% was not used"
+
+    autobudget.decide(claude=True)
+    assert fetched == ["oat-b"], "the gate stopped probing"

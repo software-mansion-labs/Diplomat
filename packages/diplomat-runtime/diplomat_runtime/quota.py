@@ -263,7 +263,7 @@ def week_left(*, insist: bool = False) -> float | None:
     return got.week_left if got is not None else None
 
 
-def readings(*, insist: bool = False) -> dict[str, Reading]:
+def readings(*, insist: bool = False, probe: bool = True) -> dict[str, Reading]:
     """:func:`reading` for every account, by id; one with no reading is left out.
 
     An insisting call probes the accounts at once, so one account's refusals do not
@@ -273,11 +273,12 @@ def readings(*, insist: bool = False) -> dict[str, Reading]:
         with ThreadPoolExecutor(max_workers=len(accounts)) as pool:
             got = list(pool.map(lambda a: reading(a, insist=True), accounts))
     else:
-        got = [reading(a, insist=insist) for a in accounts]
+        got = [reading(a, insist=insist, probe=probe) for a in accounts]
     return {a.id: r for a, r in zip(accounts, got) if r is not None}
 
 
-def reading(account: Account, *, insist: bool = False) -> Reading | None:
+def reading(account: Account, *, insist: bool = False,
+            probe: bool = True) -> Reading | None:
     """``account``'s 7-day window: the unspent fraction and when it resets, or None
     when unavailable (probe disabled, no credentials, or offline past the keep window,
     or past the TTL for a caller that insists). Never raises.
@@ -291,14 +292,16 @@ def reading(account: Account, *, insist: bool = False) -> Reading | None:
 
     An insisting caller gets only a reading under :data:`_TTL_SECS` old: the sample
     is stamped when it is written, and the screen dates its reading by that stamp.
+
+    ``probe=False`` answers from the cache alone, for a caller on the UI thread.
     """
     if not probe_enabled():
         return None
     cache = _cache_of(account)
     now = time.monotonic()
     interval = _TTL_SECS if cache["week"] is not None else _RETRY_SECS
-    if ((insist and not _fresh(cache, now)) or cache["attempt"] == 0.0
-            or now - cache["attempt"] >= interval):
+    if probe and ((insist and not _fresh(cache, now)) or cache["attempt"] == 0.0
+                  or now - cache["attempt"] >= interval):
         # No token is the one failure retrying cannot fix.
         if not _attempt(now, account) and insist and _account_tokens(account):
             for _ in range(_INSIST_ATTEMPTS):
