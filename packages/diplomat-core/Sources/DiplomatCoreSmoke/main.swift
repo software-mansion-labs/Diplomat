@@ -2272,6 +2272,45 @@ do {
       "…but still blocks a second agent: it holds the PR's context, waiting to be typed at")
     check(AgentState.occupying.contains(.unknown) && AgentState.blocking.contains(.unknown),
       "a run nothing is known about keeps both its bay and its dedup")
+    // A first-run screen keeps its bay (twin of test_first_run_screens.py): read as at
+    // the prompt, every poll started another agent that stopped at the same screen.
+    func firstRun(_ r: AgentState.RunRecord, _ screen: String,
+                  elapsed: TimeInterval = 60) -> AgentState.Resolution {
+        AgentState.resolveOne(r, evidence: AgentState.Evidence(
+            processes: .present([4242: AgentState.ProcInfo(tty: "pts/3", elapsed: elapsed,
+                                                           isAgent: true)]),
+            sentinels: .present([]), tails: .present(["pts/3": screen]),
+            mergedPRs: .present([]), liveAgents: .present([:]), tokensLeft: .present(true)),
+            now: now, deadline: AgentState.runDeadline)
+    }
+    let trusting = firstRun(rec("r1"), " ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm")
+    check(trusting.state == .awaitingInput && trusting.firstRun == .trust && trusting.occupying
+            && trusting.reason == "pid 4242 alive; at Claude Code's trust prompt",
+          "a run at the trust prompt holds its bay: \(trusting)")
+    let settingUp = firstRun(rec("r1", age: 6),
+                             " Choose the text style that looks best with your terminal")
+    check(settingUp.state == .awaitingInput && settingUp.firstRun == .setup && settingUp.occupying,
+          "…and at the setup screen, seconds after dispatch too: \(settingUp)")
+    let idle = firstRun(rec("r1"), atPrompt)
+    check(idle.state == .awaitingInput && idle.firstRun == nil && !idle.occupying,
+          "the same run at its prompt gives its bay back: \(idle)")
+    let parked = firstRun(rec("r1", age: AgentState.runDeadline + 3600),
+                          " Yes, I trust this folder", elapsed: AgentState.runDeadline + 3600)
+    check(parked.state == .finished && parked.expired && !parked.occupying,
+          "the run deadline still ends one: \(parked)")
+    // Still by nature: ended by the stillness backstop, its bay went to the next poll,
+    // whose agent stopped at the same screen.
+    let trustTail = " ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm"
+    func stillFor21m(_ screen: String) -> AgentState.Resolution {
+        let seen = AgentState.observeQuiescence([rec("r1", age: 1500)], tails: .present(["pts/3": screen]),
+                                                now: now - AgentState.quietTimeout - 60)
+        return firstRun(seen[0], screen, elapsed: 1500)
+    }
+    let stillTrusting = stillFor21m(trustTail)
+    check(stillTrusting.state == .awaitingInput && !stillTrusting.wedged
+            && stillTrusting.firstRun == .trust && stillTrusting.occupying,
+          "a trust prompt unchanged for 21 minutes still holds its bay: \(stillTrusting)")
+    check(stillFor21m(atPrompt).wedged, "…while the same stillness at its prompt is wedged")
     // The projections, on one mixed tick.
     let mixed = [rec("auto"), rec("clicked", pid: 7, tty: "pts/9",
                                   source: AgentDispatchGate.Source.panel.rawValue)]
@@ -3817,6 +3856,76 @@ let staleTail = """
 """
 check(!AgentActivity.looksBusy(staleTail), "stale hint in scrollback must not read busy")
 check(!AgentActivity.looksBusy(""), "empty buffer ⇒ not busy")
+// Claude Code's first-run screens (twin of test_first_run_screens.py): tmux captures
+// of 2.1.326 in a folder its account never trusted (path shortened), and on a config
+// directory that never finished its first run (welcome banner cut).
+let trustScreen = """
+
+────────────────────────────────────────────────────────────────────────────────
+ Accessing workspace:
+
+ /Users/me/dev/repo
+
+ Quick safety check: Is this a project you created or one you trust? (Like your own code, a
+ well-known open source project, or work from your team). If not, take a moment to review what's in
+ this folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ Security guide
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ Enter to confirm · Esc to cancel
+
+
+
+"""
+let setupScreen = """
+
+ Let's get started.
+
+ Choose the text style that looks best with your terminal
+ To change this later, run /theme
+
+ ❯ ✔ Auto (match terminal)
+     Dark mode
+     Light mode
+     Dark mode (colorblind-friendly)
+     Light mode (colorblind-friendly)
+     Dark mode (ANSI colors only)
+     Light mode (ANSI colors only)
+
+ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  1  function greet() {
+  2 -  console.log("Hello, World!");
+  2 +  console.log("Hello, Claude!");
+  3  }
+ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  Syntax theme: Monokai Extended (ctrl+t to disable)
+
+
+
+"""
+check(AgentActivity.firstRunScreen(in: trustScreen) == .trust, "the trust prompt")
+check(AgentActivity.firstRunScreen(in: setupScreen) == .setup, "the first-run theme picker")
+check([idleTail, busyTail, ""].allSatisfy { AgentActivity.firstRunScreen(in: $0) == nil },
+      "an agent's own screen is no first-run screen")
+check(AgentActivity.firstRunScreen(in: trustScreen.replacingOccurrences(
+        of: "Yes, I trust this folder", with: "Yes, I tru\n st this  folder")) == .trust,
+      "a marker a narrow pane wrapped")
+check(AgentActivity.firstRunScreen(in: setupScreen.replacingOccurrences(
+        of: "Choose the text", with: "\u{1B}[1mCHOOSE\u{1B}[22m the \u{1B}[38;5;2mtext")) == .setup,
+      "a coloured marker")
+func trustScreenThen(_ n: Int) -> String {
+    trustScreen + (0..<n).map { "line \($0)" }.joined(separator: "\n")
+}
+check(AgentActivity.firstRunScreen(in: trustScreenThen(28)) == .trust
+        && AgentActivity.firstRunScreen(in: trustScreenThen(29)) == nil,
+      "the marker counts on the last 30 non-empty lines and no further up")
+check(AgentActivity.firstRunScreen(in: trustScreen + busyTail) == nil,
+      "a marker above a working status bar is scrollback")
 print("agent activity assertions passed")
 
 // ---- Claude API-error detection (terminal auto-continue) ----

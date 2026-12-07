@@ -663,7 +663,8 @@ class Resolution:
     #: :func:`close_on_retire`'s, which retires it whether or not its window closes.
     expired: bool = False
     #: Whether the deadline took this run's bay without ending it: an untracked run
-    #: still RUNNING a deadline after the scan first saw it (:func:`lapsed_for`). Ending
+    #: still holding one (RUNNING, or at a first-run screen) a deadline after the scan
+    #: first saw it (:func:`lapsed_for`). Ending
     #: it would free nothing, since the next scan re-books the same agent, and a screen
     #: that stays unreadable keeps it RUNNING on every pass.
     lapsed: bool = False
@@ -677,10 +678,9 @@ class Resolution:
     #: failed network run never ran: withdrawn, refused, or unknown to the daemon.
     spent: bool = False
     #: The Claude Code first-run screen a live agent's own screen shows
-    #: (:func:`apiwatch.first_run_screen`), whatever the verdict. It holds the run's bay
-    #: though it reads as at its prompt: the agent does nothing until someone answers,
-    #: and every poll that took the bay back started another agent that stopped at the
-    #: same screen.
+    #: (:func:`apiwatch.first_run_screen`). Its run holds its bay though it reads as at
+    #: its prompt: the agent does nothing until someone answers, and a poll handed the bay
+    #: would start another agent that stops at the same screen.
     first_run: str | None = None
 
     @property
@@ -1178,7 +1178,9 @@ def _classify_activity(record: RunRecord, evidence: Evidence, now: float, verdic
     because it exists precisely to overrule one: a run whose screen has not changed in
     :data:`QUIET_TIMEOUT` is wedged whatever its status bar still claims, and the
     frozen ``esc to interrupt`` of an agent that died mid-turn is the exact case that
-    otherwise holds a bay until a human closes the window.
+    otherwise holds a bay until a human closes the window. A first-run screen is exempt:
+    it is still by nature, and ending its run hands the bay to the next poll, whose
+    agent stops at the same screen. The run deadline bounds it instead.
     """
     tail = evidence.tails.value.get(record.tty) if evidence.tails.ok and record.tty else None
     screen = apiwatch.first_run_screen(tail) if tail is not None else None
@@ -1186,7 +1188,7 @@ def _classify_activity(record: RunRecord, evidence: Evidence, now: float, verdic
     def done(state: str, reason: str) -> Resolution:
         return replace(verdict(state, reason), first_run=screen)
 
-    quiet = went_quiet(record, now)
+    quiet = went_quiet(record, now) if screen is None else None
     if quiet is not None:
         # The one rung that stamps `wedged`; see :attr:`Resolution.wedged`.
         return replace(done(FINISHED, f"{alive_reason}; its screen has not changed in "
