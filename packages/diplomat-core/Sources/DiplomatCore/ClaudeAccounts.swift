@@ -43,7 +43,7 @@ public enum ClaudeAccountStrategy: String, CaseIterable, Sendable {
     case ordered
 
     public static func from(_ raw: String) -> ClaudeAccountStrategy {
-        ClaudeAccountStrategy(rawValue: raw.trimmingCharacters(in: .whitespaces)) ?? .reset
+        ClaudeAccountStrategy(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines)) ?? .reset
     }
 }
 
@@ -70,7 +70,21 @@ public enum ClaudeAccounts {
     }
 
     static func defaultDir() -> String {
-        PrivateFiles.home.appendingPathComponent(".claude").standardizedFileURL.path
+        normalized(PrivateFiles.home.appendingPathComponent(".claude").path)
+    }
+
+    /// `path` made absolute and lexically clean, as Python's `os.path.normpath` does.
+    /// Not `standardizedFileURL`: on macOS that drops a `/private` prefix when the rest
+    /// exists, and this is exported as `CLAUDE_CONFIG_DIR` and hashed into the Keychain
+    /// item's name.
+    static func normalized(_ path: String) -> String {
+        let abs = path.hasPrefix("/") ? path : FileManager.default.currentDirectoryPath + "/" + path
+        var parts: [Substring] = []
+        for part in abs.split(separator: "/") where part != "." {
+            if part == ".." { _ = parts.popLast() } else { parts.append(part) }
+        }
+        let lead = abs.hasPrefix("//") && !abs.hasPrefix("///") ? "//" : "/"
+        return lead + parts.joined(separator: "/")
     }
 
     /// The `claudeAccounts` value parsed: entries without a `dir` and repeats of one are
@@ -81,13 +95,12 @@ public enum ClaudeAccounts {
         var out: [ClaudeAccount] = []
         for entry in list {
             guard let obj = entry as? [String: Any],
-                  let rawDir = (obj["dir"] as? String)?.trimmingCharacters(in: .whitespaces),
+                  let rawDir = (obj["dir"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !rawDir.isEmpty else { continue }
-            let dir = URL(fileURLWithPath: PrivateFiles.expandingTilde(rawDir))
-                .standardizedFileURL.path
+            let dir = normalized(PrivateFiles.expandingTilde(rawDir))
             let id = dir == home ? "" : dir
             guard !out.contains(where: { $0.id == id }) else { continue }
-            let named = ((obj["name"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+            let named = ((obj["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             out.append(ClaudeAccount(id: id, name: named.isEmpty ? (dir as NSString).lastPathComponent : named,
                                      dir: dir))
         }
