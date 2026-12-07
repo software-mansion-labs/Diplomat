@@ -1,8 +1,9 @@
-"""The Claude Code accounts on screen: Settings' editor under the Agent runner, and
-what its rows say the probe read."""
+"""The Claude Code accounts on screen: Settings' editor under the Agent runner, what
+its rows say the probe read, and the Telemetry screen's line per account."""
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 
@@ -150,3 +151,104 @@ def test_each_row_shows_its_own_accounts_reading(make_view, home):
     view._on_account_readings({work: claudeaccounts.Reading(0.5, time.time() + 7200)})
 
     assert _statuses(view) == ["no reading", "50% left · resets in 2h", "⚠ Folder not found"]
+
+# MARK: - The Telemetry screen
+
+
+@pytest.fixture
+def store(app):
+    s = Store()
+    s.me = "latekvo"
+    s.has_loaded = True
+    return s
+
+
+def _ledger(home: Path, *, accounts: bool) -> list[str]:
+    """Two days of samples for the default account and ``~/.claude-work``, the latter
+    read from the second day on, with one task on each. Their ids."""
+    from diplomat_runtime import telemetry
+
+    ids = ["", str(home / ".claude-work")]
+    now = time.time()
+    for k in range(48):
+        at = now - 2 * 86400 + k * 3600
+        entries = [{"id": "", "weekLeft": 0.9 - k * 0.01, "resetsAt": now + 86400,
+                    "tokens": 1000.0 * k}]
+        if k >= 24:
+            entries.append({"id": ids[1], "weekLeft": 0.6 - (k - 24) * 0.005,
+                            "resetsAt": None, "tokens": 500.0 * k})
+        sample = {"at": at, "ev": "sample", "weekLeft": entries[0]["weekLeft"],
+                  "repoTokens": 600.0 * k, "otherTokens": 400.0 * k}
+        if accounts:
+            sample["accounts"] = entries
+        telemetry.append(sample)
+    for n, acc in enumerate(ids):
+        key = f"review:o/r#{n}@sha"
+        started = {"at": now - 3600 * (3 + n), "ev": "started", "key": key, "attempt": 1}
+        if accounts:
+            started["account"] = acc
+        telemetry.append(started)
+        telemetry.append({"at": now - 3600 * (2 + n), "ev": "done", "key": key,
+                          "tokens": 40_000.0})
+    telemetry._reset_cache()
+    return ids
+
+
+def _quota_card(view):
+    from PySide6.QtWidgets import QLabel
+
+    from diplomat_app.telemetryview import QuotaChart
+
+    labels = [lbl.text() for lbl in view.quota_host.findChildren(QLabel)]
+    (chart,) = view.quota_host.findChildren(QuotaChart)
+    return labels, chart
+
+
+def test_each_account_is_its_own_line_named_in_the_key(store, home):
+    from diplomat_app.telemetryview import TelemetryView, account_tint
+
+    appconfig.set_claude_accounts([{"name": "Personal", "dir": "~/.claude"},
+                                   {"name": "Work", "dir": str(home / ".claude-work")}])
+    _ledger(home, accounts=True)
+
+    labels, chart = _quota_card(TelemetryView(store))
+
+    assert [color for color, _points in chart._lines] == [account_tint(0), account_tint(1)]
+    assert [len(points) for _color, points in chart._lines] == [48, 24]
+    assert "◼ Personal 43.0%" in labels and "◼ Work 48.5%" in labels
+    headline = next(t for t in labels if "<span" in t)
+    assert re.findall(r'color: (#\w+)">([^<]+)<', headline) == [
+        (account_tint(0), "43.0%"), (account_tint(1), "48.5%")]
+    # Each task's markers ride its own account's line: the second, on the first's,
+    # would sit at 46.0%.
+    assert [round(sp.started_pct, 1) for sp in chart._spans] == [45.0, 50.0]
+
+
+def test_one_account_draws_the_chart_it_always_did(store, home):
+    from diplomat_app.telemetryview import TelemetryView
+
+    _ledger(home, accounts=False)
+
+    labels, chart = _quota_card(TelemetryView(store))
+
+    assert chart._lines == ()
+    assert "◼ 7-day 43.0%" in labels and "43.0%" in labels
+    assert not any("<span" in t for t in labels)
+
+
+def test_the_lines_take_the_weeks_tint_first_and_then_distinct_ones():
+    from diplomat_app.telemetryview import _tint, account_tint
+
+    tints = [account_tint(i) for i in range(5)]
+    assert tints[0] == _tint("quotaWeek")
+    assert len(set(tints)) == 5
+
+
+def test_a_line_is_named_by_the_list_else_by_its_directory(home):
+    from diplomat_app.telemetryview import account_name
+
+    listed = claudeaccounts.parse([{"name": "Work", "dir": str(home / ".claude-work")}])
+    assert account_name(str(home / ".claude-work"), listed) == "Work"
+    assert account_name("/old/.claude-gmail", listed) == ".claude-gmail"
+    assert account_name("", listed) == "Claude Code"
+    assert account_name("", claudeaccounts.parse([{"name": "Me", "dir": "~/.claude"}])) == "Me"
