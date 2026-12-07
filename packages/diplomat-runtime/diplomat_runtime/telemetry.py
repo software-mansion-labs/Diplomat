@@ -29,9 +29,10 @@ The event vocabulary, per unit of auto-work (keyed by :func:`autofix.ledger_key`
     a poll no longer sees it owed and we never started it — someone replied by
     hand, or the PR closed.
 
-plus a ``sample`` every :data:`SAMPLE_INTERVAL_SECS` carrying the account's
-remaining quota fractions and this machine's cumulative Claude token counters,
-split monitored-repo vs everything else.
+plus a ``sample`` every :data:`SAMPLE_INTERVAL_SECS` carrying the remaining quota
+fractions and this machine's cumulative Claude token counters, split monitored-repo
+vs everything else, and, with several Claude Code accounts configured, each
+account's own.
 
 The quota fractions are a measurement, and the screen draws them as one
 (:func:`quota_series`): every rate-limit window a reading carries, over the
@@ -244,8 +245,12 @@ def record_queued(key: str, duty: str, pr: int) -> None:
     append({"at": time.time(), "ev": "queued", "key": key, "duty": duty, "pr": pr})
 
 
-def record_started(key: str, attempt: int = 1) -> None:
-    append({"at": time.time(), "ev": "started", "key": key, "attempt": attempt})
+def record_started(key: str, attempt: int = 1, account: str | None = None) -> None:
+    """``account`` is the Claude Code account it was spawned on (``Account.id``)."""
+    event = {"at": time.time(), "ev": "started", "key": key, "attempt": attempt}
+    if account is not None:
+        event["account"] = account
+    append(event)
 
 
 def record_done(key: str, at: float, tokens: float | None,
@@ -426,9 +431,17 @@ def _with_unwritten() -> Ledger:
 
 
 def record_sample(week_left: float | None, repo_tokens: float,
-                  other_tokens: float) -> None:
-    append({"at": time.time(), "ev": "sample", "weekLeft": week_left,
-            "repoTokens": repo_tokens, "otherTokens": other_tokens})
+                  other_tokens: float,
+                  accounts: list[AccountReading] | None = None) -> None:
+    """``accounts``: one reading per account in use, written only when accounts are
+    configured."""
+    event = {"at": time.time(), "ev": "sample", "weekLeft": week_left,
+             "repoTokens": repo_tokens, "otherTokens": other_tokens}
+    if accounts:
+        event["accounts"] = [{"id": a.id, "weekLeft": a.week_left,
+                              "resetsAt": a.resets_at, "tokens": a.tokens}
+                             for a in accounts]
+    append(event)
 
 
 # MARK: - Fold
@@ -455,6 +468,9 @@ class Task:
     #: between how two tools write the same model.
     usd: float | None = None
     model: str = ""
+    #: The Claude Code account it ran on (``Account.id``), from the first ``started``
+    #: or ``done`` naming one; "" for the default account or none named.
+    account: str = ""
 
     @property
     def anthropic(self) -> bool:
@@ -494,6 +510,19 @@ class Task:
 
 
 @dataclass(frozen=True)
+class AccountReading:
+    """One Claude Code account's reading in a sample."""
+
+    #: ``Account.id``.
+    id: str
+    week_left: float | None
+    #: Epoch seconds its 7-day window resets at.
+    resets_at: float | None
+    #: Its cumulative token counter, monotonic like the sample's own.
+    tokens: float | None
+
+
+@dataclass(frozen=True)
 class Sample:
     """One poll's reading of the account's quota and this machine's token
     counters. ``repo_tokens``/``other_tokens`` are cumulative and monotonic within
@@ -505,6 +534,16 @@ class Sample:
     week_left: float | None
     repo_tokens: float
     other_tokens: float
+    #: Each account's reading. A sample with none of its own (written before accounts,
+    #: or with none configured) carries the default account's, built from the fields
+    #: above, so that account's line runs on across the change.
+    accounts: tuple[AccountReading, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.accounts:
+            object.__setattr__(self, "accounts", (AccountReading(
+                id="", week_left=self.week_left, resets_at=None,
+                tokens=self.repo_tokens + self.other_tokens),))
 
 
 @dataclass
@@ -546,6 +585,24 @@ def _number(raw: object) -> float | None:
     return value if math.isfinite(value) else None
 
 
+def _readings(raw: object) -> tuple[AccountReading, ...]:
+    """A sample's ``accounts`` entries: one that is not an object or has no string
+    ``id`` is skipped, and an id repeated in one sample is first-wins."""
+    if not isinstance(raw, list):
+        return ()
+    out: list[AccountReading] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        acc_id = entry.get("id")
+        if not isinstance(acc_id, str) or any(r.id == acc_id for r in out):
+            continue
+        out.append(AccountReading(id=acc_id, week_left=_number(entry.get("weekLeft")),
+                                  resets_at=_number(entry.get("resetsAt")),
+                                  tokens=_number(entry.get("tokens"))))
+    return tuple(out)
+
+
 def fold(lines: list[str]) -> Ledger:
     """Fold raw ledger lines into tasks and samples.
 
@@ -559,6 +616,7 @@ def fold(lines: list[str]) -> Ledger:
     """
     order: list[str] = []
     by_key: dict[str, Task] = {}
+    named: set[str] = set()
     samples: list[Sample] = []
 
     for line in lines:
@@ -582,6 +640,7 @@ def fold(lines: list[str]) -> Ledger:
                 week_left=_number(obj.get("weekLeft")),
                 repo_tokens=_number(obj.get("repoTokens")) or 0.0,
                 other_tokens=_number(obj.get("otherTokens")) or 0.0,
+                accounts=_readings(obj.get("accounts")),
             ))
             continue
 
@@ -602,6 +661,11 @@ def fold(lines: list[str]) -> Ledger:
         duty = obj.get("duty")
         if isinstance(duty, str) and duty:
             task.duty = duty
+        # "" names the default account, so whether one was named is kept apart.
+        account = obj.get("account")
+        if ev in ("started", "done") and key not in named and isinstance(account, str):
+            task.account = account
+            named.add(key)
         pr = _number(obj.get("pr"))
         if pr is not None and pr > 0:
             task.pr = _clamped_int(pr)
@@ -671,22 +735,36 @@ def calibrate(samples: list[Sample], *, session: bool) -> float | None:
     (``d_util < 0``), an exhausted window, and an interval that spent nothing.
     Returns None when no interval survives — the caller then falls back to the
     heuristic ceiling and the screen says the figure is an estimate.
+
+    The week is measured per account and pooled: each interval of each account pairs
+    that account's reading with its own token counter, so one account's spending is
+    never set against another's window.
     """
     tokens = 0.0
     util = 0.0
-    for a, b in zip(samples, samples[1:]):
-        left0 = a.session_left if session else a.week_left
-        left1 = b.session_left if session else b.week_left
+
+    def add(left0: float | None, left1: float | None, d_tokens: float) -> None:
+        nonlocal tokens, util
         if left0 is None or left1 is None:
-            continue
+            return
         d_util = left0 - left1
         if d_util < 0 or left0 <= 0:
-            continue
-        d_tokens = (b.repo_tokens + b.other_tokens) - (a.repo_tokens + a.other_tokens)
+            return
         if d_tokens <= 0:  # also drops a counter reset
-            continue
+            return
         tokens += d_tokens
         util += d_util
+
+    for a, b in zip(samples, samples[1:]):
+        if session:
+            add(a.session_left, b.session_left,
+                (b.repo_tokens + b.other_tokens) - (a.repo_tokens + a.other_tokens))
+            continue
+        for r0 in a.accounts:
+            r1 = next((r for r in b.accounts if r.id == r0.id), None)
+            if r1 is None or r0.tokens is None or r1.tokens is None:
+                continue
+            add(r0.week_left, r1.week_left, r1.tokens - r0.tokens)
     if util <= 0 or tokens <= 0:
         return None
     return tokens / util
@@ -961,6 +1039,55 @@ def _fresh_week_pct(quota: list[QuotaPoint], now: float) -> float | None:
     return None
 
 
+@dataclass(frozen=True)
+class AccountPoint:
+    """One reading on an account's line."""
+
+    at: float
+    #: Percent of its 7-day window left; None when unread, which is not zero.
+    pct: float | None
+
+
+@dataclass(frozen=True)
+class AccountLine:
+    """One account's 7-day window over the range, for the rate-limit chart."""
+
+    #: ``Account.id``.
+    id: str
+    #: Drawn through and broken by :func:`quota_runs`, as the week line is.
+    points: tuple[AccountPoint, ...]
+    #: What is left now, by :attr:`Summary.week_left_pct`'s freshness rule.
+    left_pct: float | None
+    #: When its window resets, off its newest reading.
+    resets_at: float | None
+
+
+def _as_quota(points) -> list[QuotaPoint]:
+    return [QuotaPoint(at=p.at, session_pct=None, week_pct=p.pct) for p in points]
+
+
+def account_lines(samples: list[Sample], *, now: float,
+                  days: float) -> list[AccountLine]:
+    """One line per account read in the range, in order of first appearance. A sample
+    without an entry for an account is a silence on its line, as a sample not taken
+    is. Twin of ``Telemetry.accountLines``."""
+    start = now - days * 86400
+    points: dict[str, list[AccountPoint]] = {}
+    resets: dict[str, float | None] = {}
+    for s in samples:
+        if not start <= s.at <= now:
+            continue
+        for r in s.accounts:
+            points.setdefault(r.id, []).append(AccountPoint(
+                at=s.at, pct=None if r.week_left is None else 100 * r.week_left))
+            if r.week_left is not None:
+                resets[r.id] = r.resets_at
+    return [AccountLine(id=acc_id, points=tuple(line),
+                        left_pct=_fresh_week_pct(_as_quota(line), now),
+                        resets_at=resets.get(acc_id))
+            for acc_id, line in points.items()]
+
+
 # MARK: - Task lifespans, drawn over the quota chart
 
 
@@ -968,13 +1095,15 @@ def _fresh_week_pct(quota: list[QuotaPoint], now: float) -> float | None:
 class TaskSpan:
     """One task's life, for the rate-limit chart's overlay markers. ``done`` is None
     for a task still running. ``started_pct``/``done_pct`` are the weekly-quota level at
-    each instant, read off the same readings the purple line is drawn from so a marker
-    sits on that line - None only when no reading carries a week value."""
+    each instant, read off its account's line so a marker sits on that line - None
+    only when no reading on it carries a week value."""
 
     started: float
     done: float | None
     started_pct: float | None
     done_pct: float | None
+    #: :attr:`Task.account`.
+    account: str = ""
 
 
 def week_pct_at(time: float, quota: list[QuotaPoint]) -> float | None:
@@ -998,21 +1127,32 @@ def week_pct_at(time: float, quota: list[QuotaPoint]) -> float | None:
 
 
 def task_span_series(tasks: list[Task], *, now: float, days: float,
-                     quota: list[QuotaPoint]) -> list[TaskSpan]:
+                     quota: list[QuotaPoint],
+                     accounts: list[AccountLine] = ()) -> list[TaskSpan]:
     """Every task that STARTED inside the range, in fold order. Belonging by start
     matches ``started_count`` and keeps a marker to the stretch the axis covers — a
-    task begun before the range would hang its start dot off the left edge."""
+    task begun before the range would hang its start dot off the left edge.
+
+    A marker is placed on its account's line, else on the first line (an account read
+    nowhere in the range), else on ``quota``'s week readings."""
     start = now - days * 86400
-    return [
-        TaskSpan(
+    lines: dict[str, list[QuotaPoint]] = {}
+    for line in accounts:
+        lines.setdefault(line.id, _as_quota(line.points))
+    first = _as_quota(accounts[0].points) if accounts else quota
+    spans: list[TaskSpan] = []
+    for t in tasks:
+        if t.started_at is None or not start <= t.started_at <= now:
+            continue
+        on = lines.get(t.account, first)
+        spans.append(TaskSpan(
             started=t.started_at,
             done=t.done_at,
-            started_pct=week_pct_at(t.started_at, quota),
-            done_pct=None if t.done_at is None else week_pct_at(t.done_at, quota),
-        )
-        for t in tasks
-        if t.started_at is not None and start <= t.started_at <= now
-    ]
+            started_pct=week_pct_at(t.started_at, on),
+            done_pct=None if t.done_at is None else week_pct_at(t.done_at, on),
+            account=t.account,
+        ))
+    return spans
 
 
 # MARK: - Token split
@@ -1078,6 +1218,9 @@ class Summary:
     #: is left right now, which is the number the reader checks first.
     quota: tuple[QuotaPoint, ...] = ()
     week_left_pct: float | None = None
+    #: The 7-day window of each account, one line apiece. ``quota`` and
+    #: ``week_left_pct`` stay the samples' own reading, which is the first account's.
+    accounts: tuple[AccountLine, ...] = ()
 
     #: Task lifespans that began in the range, drawn as start/finish markers over the
     #: quota curves.
@@ -1184,6 +1327,7 @@ def summarize(ledger: Ledger, *, now: float, days: float, steps: int,
     finished = finished_series(ledger.tasks, now=now, days=days,
                                bucket_hours=bucket_hours)
     quota = quota_series(ledger.samples, now=now, days=days)
+    lines = account_lines(ledger.samples, now=now, days=days)
     repo, other = token_split(samples)
     total = repo + other
 
@@ -1203,8 +1347,9 @@ def summarize(ledger: Ledger, *, now: float, days: float, steps: int,
         quota=tuple(quota),
         # The last reading that CARRIED a value, not the last sample.
         week_left_pct=_fresh_week_pct(quota, now),
+        accounts=tuple(lines),
         task_spans=tuple(task_span_series(ledger.tasks, now=now, days=days,
-                                          quota=quota)),
+                                          quota=quota, accounts=lines)),
         pending=tuple(series),
         pending_reviews_now=series[-1].reviews if series else 0,
         pending_conflicts_now=series[-1].conflicts if series else 0,
@@ -1349,10 +1494,22 @@ def parity_payload(ledger: Ledger, summary: Summary) -> dict:
                 "tokens": _opt(t.tokens), "runner": t.runner,
                 "usd": _opt(t.usd), "model": t.model,
                 "runSecs": _opt(t.run_secs), "waitSecs": _opt(t.wait_secs),
+                "account": t.account,
             }
             for t in ledger.tasks
         ],
         "sampleCount": len(ledger.samples),
+        "samples": [
+            {
+                "at": _r(s.at), "sessionLeft": _opt(s.session_left),
+                "weekLeft": _opt(s.week_left),
+                "repoTokens": _r(s.repo_tokens), "otherTokens": _r(s.other_tokens),
+                "accounts": [{"id": a.id, "weekLeft": _opt(a.week_left),
+                              "resetsAt": _opt(a.resets_at), "tokens": _opt(a.tokens)}
+                             for a in s.accounts],
+            }
+            for s in ledger.samples
+        ],
         "sessionLimitTokens": _opt(summary.session_limit_tokens),
         "weekLimitTokens": _opt(summary.week_limit_tokens),
         "perTask": _dist(d),
@@ -1368,9 +1525,14 @@ def parity_payload(ledger: Ledger, summary: Summary) -> dict:
                    "weekPct": _opt(q.week_pct)}
                   for q in summary.quota],
         "weekLeftPct": _opt(summary.week_left_pct),
+        "accounts": [{"id": line.id,
+                      "points": [{"at": _r(p.at), "pct": _opt(p.pct)} for p in line.points],
+                      "leftPct": _opt(line.left_pct), "resetsAt": _opt(line.resets_at)}
+                     for line in summary.accounts],
         "taskSpans": [{"started": _r(sp.started), "done": _opt(sp.done),
                        "startedPct": _opt(sp.started_pct),
-                       "donePct": _opt(sp.done_pct)}
+                       "donePct": _opt(sp.done_pct),
+                       "account": sp.account}
                       for sp in summary.task_spans],
         "pending": [{"at": _r(p.at), "reviews": p.reviews, "conflicts": p.conflicts}
                     for p in summary.pending],
