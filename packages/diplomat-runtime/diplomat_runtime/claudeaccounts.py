@@ -224,13 +224,18 @@ def is_set_up(account: Account) -> bool:
 
 def trusts(account: Account, directory: str) -> bool:
     """Whether ``account`` trusts ``directory``: Claude Code asks once per folder and
-    account, and trust in a folder covers everything under it."""
+    account, and trust in a folder covers everything under it. It keys folders by their
+    physical path, so ``directory`` is read through its symlinks when it exists."""
     projects = _state(account).get("projects")
     if not isinstance(projects, dict):
         return False
     trusted = {_normalized(key) for key, value in projects.items()
                if isinstance(value, dict) and value.get("hasTrustDialogAccepted") is True}
     path = _normalized(directory)
+    try:
+        path = os.path.realpath(path, strict=True)
+    except OSError:
+        pass
     while path not in trusted:
         parent = os.path.dirname(path)
         if parent == path:

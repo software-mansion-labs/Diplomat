@@ -200,4 +200,37 @@ public enum ClaudeAccounts {
               let id = obj["id"] as? String else { return first }
         return listed.first { $0.id == id } ?? first
     }
+
+    // MARK: - Claude Code's own state
+
+    private static func state(_ account: ClaudeAccount) -> [String: Any]? {
+        (try? Data(contentsOf: account.stateFile)).flatMap { JSONInput.parse($0) }
+    }
+
+    /// Whether `account` finished Claude Code's first-run setup. One that has not stops
+    /// every agent at its theme picker. An unreadable state file reads as not.
+    public static func isSetUp(_ account: ClaudeAccount) -> Bool {
+        JSONInput.flag(state(account)?["hasCompletedOnboarding"])
+    }
+
+    /// Whether `account` trusts `dir`: Claude Code asks once per folder and account, and
+    /// trust in a folder covers everything under it. It keys folders by their physical
+    /// path, so `dir` is read through its symlinks when it exists.
+    public static func trusts(_ account: ClaudeAccount, dir: String) -> Bool {
+        guard let projects = state(account)?["projects"] as? [String: Any] else { return false }
+        let trusted = Set(projects.compactMap { key, value in
+            JSONInput.flag((value as? [String: Any])?["hasTrustDialogAccepted"]) ? normalized(key) : nil
+        })
+        var path = normalized(dir)
+        if let real = realpath(path, nil) {
+            path = String(cString: real)
+            free(real)
+        }
+        while !trusted.contains(path) {
+            let parent = (path as NSString).deletingLastPathComponent
+            if parent == path { return false }
+            path = parent
+        }
+        return true
+    }
 }
