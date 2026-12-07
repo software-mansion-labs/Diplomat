@@ -1,8 +1,9 @@
 import Foundation
 
 /// Each `assets/graphql/gitlab-*` answer as the JSON its GitHub twin query answers, so one
-/// parser reads both; `gitlab-commands`' as `CommandRead`'s neutral JSON. Pure but for the `Lookup` an adapter is handed. Python twin:
-/// `diplomat_runtime/gitlab.py`, held to the same output by `Tests/fixtures/gitlab/`.
+/// parser reads both; `gitlab-commands`' as `CommandRead`'s neutral JSON. Pure but for the
+/// `Lookup` an adapter is handed. Python twin: `diplomat_runtime/gitlab.py`, held to the
+/// same output by `Tests/fixtures/gitlab/`.
 ///
 /// GitLab has no author association: a project member reads `MEMBER`, anyone else `NONE`.
 /// A merge request's number is its iid, a resolvable discussion is a review thread, and

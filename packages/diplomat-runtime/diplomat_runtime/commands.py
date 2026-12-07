@@ -12,6 +12,7 @@ the ``diplomat-core`` CLI.
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 
@@ -131,8 +132,9 @@ def is_command(body: str) -> bool:
 
 def baseline(now: datetime) -> CommandMark:
     """The mark of a root read for the first time, or with the switch just turned on:
-    its backlog is never run."""
-    return CommandMark(iso(now))
+    its backlog is never run, so its first window starts at ``now`` rather than
+    :data:`OVERLAP` before it."""
+    return CommandMark(iso(now + OVERLAP))
 
 
 def window_start(mark: CommandMark, now: datetime) -> str:
@@ -166,11 +168,13 @@ def scan(comments: list[ForgeComment], me: str, mark: CommandMark,
 
 
 def advance(mark: CommandMark, taken: list[ForgeComment], now: datetime,
-            held_at: str | None) -> CommandMark:
+            held_at: str | None, deferred: Sequence[ForgeComment] = ()) -> CommandMark:
     """The mark after a read that began at ``now`` queued ``taken``: ``since`` is
-    ``held_at`` for a read cut short by a full page, else ``now``; ``seen`` keeps only
-    what a later window can still return."""
-    since = held_at if held_at is not None else iso(now)
+    ``held_at`` for a read cut short by a full page, else ``now``, but no later than the
+    oldest of ``deferred``, the commands left for a later read to offer again; ``seen``
+    keeps only what a later window can still return."""
+    since = min([held_at if held_at is not None else iso(now)]
+                + [c.created_at for c in deferred])
     seen = {**mark.seen, **{c.id: c.created_at for c in taken}}
     parsed = _parse(since)
     floor = iso(parsed - OVERLAP) if parsed is not None else since

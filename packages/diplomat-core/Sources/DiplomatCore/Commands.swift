@@ -92,8 +92,11 @@ public enum Commands {
     }
 
     /// The mark of a root read for the first time, or with the switch just turned on: its
-    /// backlog is never run.
-    public static func baseline(now: Date) -> CommandMark { CommandMark(since: iso(now)) }
+    /// backlog is never run, so its first window starts at `now` rather than `overlap`
+    /// before it.
+    public static func baseline(now: Date) -> CommandMark {
+        CommandMark(since: iso(now.addingTimeInterval(overlap)))
+    }
 
     /// The `since` the forge is asked with: `overlap` before the mark, but no further
     /// back than `lookback`. An unreadable mark reads as the lookback.
@@ -117,11 +120,12 @@ public enum Commands {
     }
 
     /// The mark after a read that began at `now` queued `taken`: `since` is `heldAt` for a
-    /// read cut short by a full page, else `now`; `seen` keeps only what a later window
-    /// can still return.
+    /// read cut short by a full page, else `now`, but no later than the oldest of `deferred`,
+    /// the commands left for a later read to offer again; `seen` keeps only what a later
+    /// window can still return.
     public static func advance(_ mark: CommandMark, taken: [ForgeComment], now: Date,
-                               heldAt: String?) -> CommandMark {
-        let since = heldAt ?? iso(now)
+                               heldAt: String?, deferred: [ForgeComment] = []) -> CommandMark {
+        let since = ([heldAt ?? iso(now)] + deferred.map(\.createdAt)).min() ?? iso(now)
         var seen = mark.seen
         for c in taken { seen[c.id] = c.createdAt }
         let floor = CommsLog.parseISO(since).map { iso($0.addingTimeInterval(-overlap)) } ?? since

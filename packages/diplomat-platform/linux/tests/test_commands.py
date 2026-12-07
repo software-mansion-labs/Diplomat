@@ -52,7 +52,9 @@ def test_a_mark_is_a_utc_time_and_a_first_read_a_baseline():
     assert commands.iso(NOW) == "2026-12-07T12:00:00Z"
     assert commands.OVERLAP.total_seconds() == 600
     assert commands.LOOKBACK.total_seconds() == 7 * 86_400
-    assert commands.baseline(NOW) == CommandMark("2026-12-07T12:00:00Z", {})
+    # PARITY: CommandsSmoke.swift - the first window starts at the read's start.
+    assert commands.baseline(NOW) == CommandMark("2026-12-07T12:10:00Z", {})
+    assert commands.window_start(commands.baseline(NOW), NOW) == "2026-12-07T12:00:00Z"
 
 
 def test_a_read_starts_ten_minutes_before_its_mark_but_never_more_than_a_week_back():
@@ -117,6 +119,18 @@ def test_a_read_cut_short_resumes_where_it_was_held():
         "2026-12-07T11:56:00Z", {"mid": "2026-12-07T11:47:00Z", "keep": "2026-12-07T11:52:00Z",
                                  "IC_a": "2026-12-07T11:50:00Z",
                                  "IC_late": "2026-12-07T11:58:00Z"})
+
+
+def test_a_command_left_for_a_later_read_holds_the_mark_at_its_own_time():
+    # PARITY: CommandsSmoke.swift
+    waiting = [_comment("IC_w2", "2026-12-07T11:57:00Z"), _comment("IC_w1", "2026-12-07T11:53:00Z")]
+    assert commands.advance(BEFORE, TAKEN, NOW, None, waiting) == CommandMark(
+        "2026-12-07T11:53:00Z", {"mid": "2026-12-07T11:47:00Z", "keep": "2026-12-07T11:52:00Z",
+                                 "IC_a": "2026-12-07T11:50:00Z",
+                                 "IC_late": "2026-12-07T11:58:00Z"})
+    assert commands.advance(BEFORE, [], NOW, "2026-12-07T11:56:00Z",
+                            [_comment("IC_w2", "2026-12-07T11:57:00Z")]).since == \
+        "2026-12-07T11:56:00Z"
 
 
 def test_a_stored_mark_reads_back_or_is_none():
