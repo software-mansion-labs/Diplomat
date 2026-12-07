@@ -720,9 +720,9 @@ struct SettingsView: View {
     }
 
     private static let diplomatCommentsDetail = """
-        A comment of yours starting with !Diplomat on a PR or issue in a repo root queues an \
-        agent to do what it asks. Only your own account's comments count, and only ones nobody \
-        else edited. Off, comments are not read, and ones left meanwhile are never run.
+        A comment of yours starting with !Diplomat on a PR or issue in a repo root gets 👀 and \
+        an agent that does what it asks. Only your own account's comments count, and only ones \
+        nobody else edited. Off, comments are not read, and ones left meanwhile are never run.
         """
 
     private static let reviewRequestsDetail = """

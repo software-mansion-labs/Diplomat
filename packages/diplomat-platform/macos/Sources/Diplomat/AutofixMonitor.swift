@@ -214,6 +214,18 @@ enum AutofixMonitor {
         -> CommandRead.Page {
         try await readDiplomatComments(root: root, me: me, since: since).page
     }
+
+    /// Put 👀 on `c`, a command just queued (`commands-react`, `gitlab-commands-react` on
+    /// GitLab). GitLab answers a refusal in its payload, which throws here.
+    static func reactToCommand(root: PRRef.LocalRepo, comment c: ForgeComment) async throws {
+        guard root.isGitLab else {
+            _ = try await GH.graphql("commands-react", repo: nil, variables: [("id", c.id)])
+            return
+        }
+        let answer = try await GLab.graphql("gitlab-commands-react", host: root.host, variables: [("id", c.id)])
+        let refusal = CommandRead.refusal(answer)
+        guard refusal.isEmpty else { throw GHError.unanswered(refusal) }
+    }
     /// Decode the GraphQL search response into snapshots. Non-PR search nodes (no
     /// `number`) are skipped. `me` distinguishes threads I still owe a reply on from ones
     /// waiting on the reviewer — via the shared `ThreadTriage.owed` rule (same one the

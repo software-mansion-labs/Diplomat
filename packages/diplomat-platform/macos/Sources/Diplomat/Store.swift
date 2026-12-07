@@ -3530,7 +3530,8 @@ final class Store: ObservableObject {
     /// Each root on its own `CommandMark`, read as the community issues are: a root whose
     /// read fails keeps its mark and is logged, never failed as a poll. A root with no mark
     /// only takes one (`Commands.baseline`). A command found but not taken holds the mark
-    /// at it (`Commands.advance`'s `deferred`), so a later read still returns it.
+    /// at it (`Commands.advance`'s `deferred`), so a later read still returns it. Each
+    /// command queued gets 👀 (`reactToCommands`).
     ///
     /// Not private: the queue self-test drives it with a stubbed gh, and `clock` in place of
     /// each root's read time.
@@ -3567,11 +3568,13 @@ final class Store: ObservableObject {
                 continue
             }
             let found: [ForgeComment] = Commands.scan(page.comments, me: me, mark: mark, now: now)
-            let taken: [ForgeComment] = queueDiplomatComments(found, root: root)
-            let takenIDs: Set<String> = Set(taken.map(\.id))
+            let put = queueDiplomatComments(found, root: root)
+            let takenIDs: Set<String> = Set(put.taken.map(\.id))
             let deferred: [ForgeComment] = found.filter { !takenIDs.contains($0.id) }
-            diplomatCommentMarks[root.key] = Commands.advance(mark, taken: taken, now: now,
+            diplomatCommentMarks[root.key] = Commands.advance(mark, taken: put.taken, now: now,
                                                               heldAt: page.heldAt, deferred: deferred)
+            // After the mark, so a slow or failing reaction costs no ask and no mark.
+            await reactToCommands(put.queued, root: root)
         }
         noteRootsRead(Store.diplomatCommentsRead, read: read, failed: failed)
     }
@@ -3584,40 +3587,70 @@ final class Store: ObservableObject {
         return me
     }
 
-    /// Queue `found`, `root`'s commands (`Commands.scan`), and return the ones taken. One
-    /// ask per item: a comment on an item whose ask waits is added to it, so one agent
-    /// handles them all, in order. One whose ask is starting, or carried by the network,
-    /// would miss the prompt already sent: it is not taken, and a later poll offers it again.
+    /// The ask `c` alone makes in `root`.
+    private func commandAsk(_ c: ForgeComment, root: PRRef.LocalRepo) -> RequestedWork {
+        RequestedWork(number: c.number, url: c.itemURL, author: "",
+                      config: .command(CommandConfig(comment: c)), repo: root.key)
+    }
+
+    /// Queue `found`, `root`'s commands (`Commands.scan`). One ask per item: a comment on an
+    /// item whose ask waits is added to it, so one agent handles them all, in order. One
+    /// whose ask is starting, or carried by the network, would miss the prompt already sent:
+    /// it is not taken, and a later poll offers it again. `taken` is what is in an ask now,
+    /// `queued` what this call put there.
     ///
     /// Not private: the queue self-test drives it.
     @discardableResult
-    func queueDiplomatComments(_ found: [ForgeComment], root: PRRef.LocalRepo) -> [ForgeComment] {
+    func queueDiplomatComments(_ found: [ForgeComment], root: PRRef.LocalRepo)
+        -> (taken: [ForgeComment], queued: [ForgeComment]) {
         let starting: Set<String> = Set(startingTasks.map(\.id))
         var taken: [ForgeComment] = []
+        var queued: [ForgeComment] = []
         for c in found {
-            let ask = RequestedWork(number: c.number, url: c.itemURL, author: "",
-                                    config: .command(CommandConfig(comment: c)), repo: root.key)
+            let ask: RequestedWork = commandAsk(c, root: root)
             let key: String = ask.key
             guard !starting.contains(key) else { continue }
             let what = "!Diplomat comment on \(itemLabel(ask.item))"
-            if let at = requestedWork.firstIndex(where: { $0.key == key }) {
-                let held: RequestedWork = requestedWork[at]
-                guard held.offered.isEmpty, case .command(let cfg) = held.config else { continue }
-                let added = RequestedWork(number: held.number, url: held.url, author: held.author,
-                                          config: .command(cfg.adding(c)), repo: held.repo)
-                requestedWork[at] = added
-                publishRequested([added])
-                AuditLog.log("auto", ask.config.action, "\(what) - added to the queued ask: \(c.url)")
-            } else {
+            guard let at = requestedWork.firstIndex(where: { $0.key == key }) else {
                 requestOne(ask)
                 AuditLog.log("auto", ask.config.action, "\(what) - queued: \(c.url)")
+                taken.append(c)
+                queued.append(c)
+                continue
             }
+            let held: RequestedWork = requestedWork[at]
+            guard held.offered.isEmpty, case .command(let cfg) = held.config else { continue }
             taken.append(c)
+            let next: CommandConfig = cfg.adding(c)
+            guard next != cfg else { continue }
+            let added = RequestedWork(number: held.number, url: held.url, author: held.author,
+                                      config: .command(next), repo: held.repo)
+            requestedWork[at] = added
+            publishRequested([added])
+            AuditLog.log("auto", ask.config.action, "\(what) - added to the queued ask: \(c.url)")
+            queued.append(c)
         }
-        if !taken.isEmpty { refreshAudit() }
-        return taken
+        if !queued.isEmpty { refreshAudit() }
+        return (taken, queued)
     }
 
+    /// Put 👀 on each of `queued`, so the operator sees an agent took it. Best effort: a
+    /// failure is said in the feed and never retried, its ask and mark standing.
+    private func reactToCommands(_ queued: [ForgeComment], root: PRRef.LocalRepo) async {
+        var said = false
+        for c in queued {
+            do {
+                try await AutofixMonitor.reactToCommand(root: root, comment: c)
+            } catch {
+                let ask: RequestedWork = commandAsk(c, root: root)
+                let why = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                AuditLog.log("auto", ask.config.action, "!Diplomat comment on \(itemLabel(ask.item)) - "
+                             + "queued, but 👀 could not be added: \(why.prefix(120))")
+                said = true
+            }
+        }
+        if said { refreshAudit() }
+    }
     /// PRs that request MY review: dispatch a review whenever I OWE
     /// one — i.e. the latest "review requested from me" is newer than my last review of
     /// that PR. Robust to re-requests (a fresh request re-qualifies even after I reviewed
