@@ -297,7 +297,8 @@ def test_the_bypass_warning_is_never_answered(store, home, first_run, monkeypatc
 
     assert sent == []
     assert lines == [f"{LABEL} waits at Claude Code's bypass-permissions warning on "
-                     f"account work: run CLAUDE_CONFIG_DIR={work.dir} claude there once"]
+                     f"account work: run CLAUDE_CONFIG_DIR={work.dir} claude "
+                     "--dangerously-skip-permissions there once"]
 
 
 def test_a_run_in_no_tmux_pane_is_left_to_the_operator(store, home, first_run, monkeypatch):
