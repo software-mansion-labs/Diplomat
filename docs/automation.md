@@ -20,7 +20,9 @@ root its PR or issue belongs to.
 
 A prompt-injection ban list (`~/.diplomat/pr-monitor/banned.json`) that cannot be read
 could be banning anyone: until it reads, no community issue is taken, work naming an
-author waits in the queue, and a ban or un-ban fails rather than write over it.
+author waits in the queue, the [Review wizard](actions.md#review-prs) refuses a
+*Specific PR* its author poll found to be someone else's, and a ban or un-ban fails
+rather than write over it.
 
 - **PR auto-fix** - polls my open PRs every 3 minutes, plus immediately on
   toggle-enable and, on macOS, on wake from sleep. A PR that turns CONFLICTING
@@ -126,8 +128,8 @@ the work a sweep or [Comms](comms.md) queues and the Pipeline's agents and
 [ratings](pipeline.md#ratings), each rating a headless `claude -p` job holding a bay until
 it returns, and it counts
 agents that are really running (`ps`, so it survives an applet restart) rather than
-a tally that can drift. The agent a wizard press opens on the spot is outside it
-and is never refused; what a press leaves in the queue instead - the reviews of a
+a tally that can drift. The agent a wizard press opens on the spot is outside it;
+what a press leaves in the queue instead - the reviews of a
 whose-PRs sweep, the fixes of a Fix-issues one - is on the cap like every other
 queued task.
 
@@ -299,6 +301,21 @@ no gate whatsoever.
 
 What is *left* comes from the live probe rather than the ledger's last sample:
 samples are 15 minutes apart, and several agents' worth of spending fits in that gap.
+
+<a id="claude-code-accounts"></a>**Several Claude Code accounts.** With more than one
+[account](settings.md#claude-code-accounts) listed, each window is probed on its own and
+the next task goes to the first account, in strategy order, that can afford it:
+
+- **Use the one that resets soonest** (`reset`, default) - accounts by how soon their
+  7-day window resets, so what one has left is spent before its reset wipes it.
+  An account the probe cannot read comes after the ones it can.
+- **Use them in order** (`ordered`) - the list's order: the first is drained, the
+  rest take over only while it is empty.
+
+The gate holds work only when no account can afford the task, and its feed line names
+the account closest to affording it. A wizard spawn, *execute now* and a gate switched
+off skip accounts that are empty. An account with no stored sign-in is never picked.
+Comms triage and Pipeline ratings follow the account last picked.
 
 Four knobs, in **Settings → LIMITS** under the task cap (the same titles on both
 platforms), and in `~/.diplomat/config.json` beside the task cap:

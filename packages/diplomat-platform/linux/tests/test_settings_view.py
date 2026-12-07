@@ -245,6 +245,18 @@ def test_the_depth_rows_stay_editable_while_the_monitor_is_off(make_view):
     assert not view._verdict_rows.isVisibleTo(view)
 
 
+def test_the_review_requests_detail_names_the_ping_that_starts_its_held_work(view):
+    """A Comms ping that asks for a review the switched-off monitor holds starts it
+    (test_comms_store.py), so "execute now" is not the only way. Word for word as
+    SettingsView.swift's."""
+    detail = _row_of(view._sw_review_req)._detail.text()
+    assert detail == _swift_literal("reviewRequestsDetail") == (
+        "Inline comments — read-only, never their branch. Re-reviews check new commits and "
+        "open findings. A review that never lands (agent died, window closed) is retried. "
+        "Off, the requests still list under Agent tasks, queued for “execute now” or a "
+        "Comms ping.")
+
+
 def test_a_removed_me_row_can_be_added_back(view):
     from PySide6.QtWidgets import QLabel, QPushButton
 

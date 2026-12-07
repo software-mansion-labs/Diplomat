@@ -11,9 +11,9 @@ import DiplomatCore
 /// * how that share is distributed, as a histogram with a fitted normal and a
 ///   confidence interval on its mean — beside the same for the 5-hour window, for
 ///   tasks the ledger's 5-hour readings covered;
-/// * what the probe measured to be left of the 7-day window over the lookback, over
-///   whatever 5-hour readings the range holds, with each task's start and finish
-///   marked on it;
+/// * what the probe measured to be left of the 7-day window over the lookback, one
+///   line per Claude Code account, over whatever 5-hour readings the range holds,
+///   with each task's start and finish marked on it;
 /// * how many auto-reviews were owed but unstarted, over the lookback;
 /// * the same for auto-fixes;
 /// * how many tasks finished in each equal bucket of the lookback;
@@ -50,6 +50,21 @@ struct TelemetryView: View {
     private func symbol(_ id: String) -> String { metric(id)?.sfSymbol ?? "circle" }
     private func title(_ id: String) -> String { metric(id)?.title ?? id }
     private func blurb(_ id: String) -> String { metric(id)?.blurb ?? "" }
+
+    /// The `i`th account's line: the 7-day window's own colour, then the model's
+    /// `accountColors`, cycled.
+    private func accountTint(_ i: Int) -> Color {
+        let colors = model?.accountColors ?? []
+        guard i > 0, !colors.isEmpty else { return i == 0 ? tint("quotaWeek") : .gray }
+        return Color(hex: colors[(i - 1) % colors.count]) ?? .gray
+    }
+
+    /// What the chart calls an account: its name in Settings, else its directory's, else
+    /// (the default directory, unlisted) "Claude Code".
+    nonisolated static func accountName(_ id: String, among listed: [ClaudeAccount]) -> String {
+        if let account = listed.first(where: { $0.id == id }) { return account.name }
+        return id.isEmpty ? "Claude Code" : (id as NSString).lastPathComponent
+    }
 
     /// How wide one bar of the finished-work chart is at the selected lookback.
     private var bucketHours: Double { model?.bucketHours(days: Int(days)) ?? 24 }
@@ -143,18 +158,21 @@ struct TelemetryView: View {
     // MARK: - Cards
 
     /// A card's heading row: tinted symbol, title, the headline number on the right —
-    /// the one shape all four cards share. `valueTint` colours the number as the
+    /// the one shape every card shares. `valueTint` colours the number as the
     /// series it quotes when that is not the card's own.
     private func cardHead(_ id: String, _ value: String,
                           valueTint: Color? = nil) -> some View {
+        cardHead(id, Text(value).foregroundStyle(valueTint ?? tint(id)))
+    }
+
+    private func cardHead(_ id: String, _ value: Text) -> some View {
         HStack(spacing: 6) {
             Image(systemName: symbol(id)).font(.system(size: 10, weight: .bold))
                 .foregroundStyle(tint(id))
             Text(title(id).uppercased()).font(.system(size: 9, weight: .bold))
                 .foregroundStyle(.secondary).kerning(1)
             Spacer(minLength: 4)
-            Text(value).font(.system(size: 17, weight: .bold).monospacedDigit())
-                .foregroundStyle(valueTint ?? tint(id))
+            value.font(.system(size: 17, weight: .bold).monospacedDigit())
         }
     }
 
@@ -248,9 +266,24 @@ struct TelemetryView: View {
     private func quotaCard(_ s: Telemetry.Summary, now: Double) -> some View {
         let weekText = s.weekLeftPct.map { Telemetry.percent($0) } ?? "—"
         let gaps = s.quota.filter { $0.weekPct == nil }.count
-        let key = quotaKey(s, weekText: weekText)
+        // One account draws, keys and heads the card as the 7-day window alone.
+        let lines = s.accounts.count > 1 ? s.accounts : []
+        let listed = ClaudeAccounts.parse(store.claudeAccounts.map { ["name": $0.name, "dir": $0.dir] })
+        let lefts = lines.map { $0.leftPct.map { Telemetry.percent($0) } ?? "—" }
+        let weekKeys: [(Color, String)] = lines.isEmpty
+            ? [(tint("quotaWeek"), "\(title("quotaWeek")) \(weekText)")]
+            : lines.indices.map {
+                (accountTint($0), "\(TelemetryView.accountName(lines[$0].id, among: listed)) \(lefts[$0])")
+            }
+        let key = quotaKey(s, week: weekKeys)
+        let headline = lines.isEmpty
+            ? Text(weekText).foregroundStyle(tint("quotaWeek"))
+            : lefts.indices.dropFirst().reduce(Text(lefts[0]).foregroundStyle(accountTint(0))) {
+                $0 + Text(" · ").foregroundStyle(.secondary)
+                    + Text(lefts[$1]).foregroundStyle(accountTint($1))
+            }
         VStack(alignment: .leading, spacing: 6) {
-            cardHead("quotaLeft", weekText, valueTint: tint("quotaWeek"))
+            cardHead("quotaLeft", headline)
             note(blurb("quotaLeft"))
             if s.quota.isEmpty {
                 note("No quota readings in this range. The probe uses the OAuth token "
@@ -261,7 +294,9 @@ struct TelemetryView: View {
                 if s.quota.count > 1 {
                     QuotaChart(points: s.quota, days: days, now: now,
                                sessionTint: tint("quotaLeft"),
-                               weekTint: tint("quotaWeek"), spans: s.taskSpans)
+                               weekTint: tint("quotaWeek"),
+                               accounts: lines.indices.map { (lines[$0].points, accountTint($0)) },
+                               spans: s.taskSpans)
                         .frame(height: 120)
                 }
                 legend(key)
@@ -358,8 +393,8 @@ struct TelemetryView: View {
 
     /// The rate-limit card's key: the week, then whatever else its chart draws. One
     /// reading draws no chart, so it keys the week alone.
-    private func quotaKey(_ s: Telemetry.Summary, weekText: String) -> [(Color, String)] {
-        var key: [(Color, String)] = [(tint("quotaWeek"), "\(title("quotaWeek")) \(weekText)")]
+    private func quotaKey(_ s: Telemetry.Summary, week: [(Color, String)]) -> [(Color, String)] {
+        var key = week
         guard s.quota.count > 1 else { return key }
         if s.quota.contains(where: { $0.sessionPct != nil }) {
             key.append((tint("quotaLeft"), "5-hour"))
@@ -698,6 +733,9 @@ private struct QuotaChart: View {
     let now: Double
     let sessionTint: Color
     let weekTint: Color
+    /// With several Claude Code accounts, each one's 7-day line in its colour, drawn in
+    /// place of the one from `points`.
+    let accounts: [([Telemetry.AccountPoint], Color)]
     /// Task lifespans that began in the range, overlaid as start/finish markers.
     let spans: [Telemetry.TaskSpan]
 
@@ -737,20 +775,27 @@ private struct QuotaChart: View {
                 ctx.fill(fill, with: .color(sessionTint.opacity(0.30)))
             }
 
-            for run in Telemetry.quotaRuns(points, { $0.weekPct }) {
-                var line = Path()
-                for (i, point) in run.enumerated() {
-                    let p = CGPoint(x: xOf(point.0), y: yOf(point.1))
-                    if i == 0 { line.move(to: p) } else { line.addLine(to: p) }
+            func stroke(_ runs: [[(Double, Double)]], _ tint: Color) {
+                for run in runs {
+                    var line = Path()
+                    for (i, point) in run.enumerated() {
+                        let p = CGPoint(x: xOf(point.0), y: yOf(point.1))
+                        if i == 0 { line.move(to: p) } else { line.addLine(to: p) }
+                    }
+                    line.addLine(to: CGPoint(x: xEnd(run), y: yOf(run[run.count - 1].1)))
+                    ctx.stroke(line, with: .color(tint), lineWidth: 1.8)
                 }
-                line.addLine(to: CGPoint(x: xEnd(run), y: yOf(run[run.count - 1].1)))
-                ctx.stroke(line, with: .color(weekTint), lineWidth: 1.8)
             }
+            if accounts.isEmpty {
+                stroke(Telemetry.quotaRuns(points, { $0.weekPct }), weekTint)
+            }
+            // The first account last, so its line stays on top where they meet.
+            for (line, tint) in accounts.reversed() { stroke(Telemetry.quotaRuns(line), tint) }
 
             // Task lifespans on the weekly line: a green dot where each began, a red
             // one where it finished, joined by a thin dashed green→red tie. Each dot
-            // sits at its instant's weekly-quota level (startedPct/donePct), so it
-            // rides the line; a nil pct — no week reading to place it against — drops
+            // sits at its instant's weekly-quota level (startedPct/donePct) on its
+            // account's line, so it rides that line; a nil pct — no week reading to place it against — drops
             // to a lane near the floor. A nil `done` (still running) is a
             // lone start dot. The finish dot goes on top: a run shorter than a point
             // would otherwise read as still running.

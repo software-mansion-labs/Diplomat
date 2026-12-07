@@ -3069,6 +3069,21 @@ private func pipelineUpdateQueue(base: URL, root: PipelineSettings.Root, t0: Dat
                                   + "of its base being merged into it"),
           "CI hanging: \(h2.writes) \(h3.writes) \(details(h3))")
 
+    // No checks at either head, as when GitHub drops a push's event: main merged into #13 all
+    // the same, as that starts them. Behind again with none at that head either, #13 is not
+    // updated again until passed over.
+    let none = try two("no-checks") { t in (t.prs[0].ciState, t.prs[1].ciState) = (nil, nil) }
+    let n1 = sync(none, both, dir("no-checks"), t0)
+    (none.prs[0].ciState, none.prs[0].behind) = (nil, 1)
+    let n2 = sync(none, both, dir("no-checks"), later(5))
+    let n3 = sync(none, both, dir("no-checks"), later(180))
+    check(n1.writes == ["update #13 \(c3)"] && stageOf(n1.result, prURL(14)) == waits(13)
+          && n2.writes.isEmpty && stageOf(n2.result, prURL(14)) == waits(13)
+          && n3.writes == ["update #14 \(d4)"]
+          && details(n3).contains("#13 held: passed over in the update queue: it did not merge within 180 minutes "
+                                  + "of its base being merged into it"),
+          "no checks: \(n1.writes) \(n2.writes) \(n3.writes) \(stageOf(n2.result, prURL(14))) \(details(n3))")
+
     // Past it, but behind again at the head main was merged in at, its CI passed there: main
     // merged in again, still in flight.
     let busy = try two("busy")
@@ -6680,6 +6695,34 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     check(offTrack.result.notices.contains("#11 was not taken over: Fast-track my PRs is off") && offTrack.writes.isEmpty
           && item(offTrack.result, prURL(11))?.takeoverRefused == "Fast-track my PRs is off",
           "#11 with Fast-track my PRs off: \(offTrack.result.notices)")
+    // Switched off since the sync started, the same. A limit lowered since stops it as it stops
+    // every fast-track step: no notice blames the tracker.
+    let ftOn = PipelineSettings(roots: [root], fastTrack: true)
+    let riskier = PipelineSettings.Root(owner: root.owner, repo: root.repo, path: root.path, me: root.me,
+                                        limit: rating(.medium, .low))
+    func midSync(_ name: String, _ s: PipelineSettings, _ change: (inout PipelineControl) -> Void) throws -> Synced {
+        var control = PipelineControl(settings: s)
+        change(&control)
+        try fm.createDirectory(at: dir(name), withIntermediateDirectories: true)
+        control.save(in: dir(name))
+        let t = only([4, 11])
+        t.prs[0].body = "Fixes #4."
+        return sync(t, with(s, takeover: [prURL(11)]), dir(name), t0, mirror: nil)
+    }
+    let switchedOff = try midSync("ft-switched-off", ftOn) { $0.fastTrack = false }
+    let limitLowered = try midSync("ft-lowered", PipelineSettings(roots: [riskier], fastTrack: true)) {
+        $0.limits = ["acme/app": low]
+    }
+    let loweredKept = try kept(dir("ft-lowered"))
+    check(switchedOff.result.notices == ["#11 was not taken over: Fast-track my PRs is off",
+                                         "Fast track is switched off, so this sync took no fast track step past that"]
+          && switchedOff.writes.isEmpty
+          && item(switchedOff.result, prURL(11))?.takeoverRefused == "Fast-track my PRs is off",
+          "#11 with Fast-track my PRs switched off mid-sync: \(switchedOff.result.notices) "
+            + "\(String(describing: item(switchedOff.result, prURL(11))?.takeoverRefused))")
+    check(limitLowered.result.notices == ["acme/app's fast-track limit was lowered, so this sync took no fast track step past that"]
+          && limitLowered.writes.isEmpty && item(limitLowered.result, prURL(11))?.takeoverRefused == nil && loweredKept.isEmpty,
+          "#11 with the limit lowered mid-sync: \(limitLowered.result.notices) \(loweredKept)")
     // Judged as the read right before it has the item.
     let claimed = only([3])
     claimed.onItem = { n in if n == 3 { claimed.issues[0].assignees = ["alice"] } }

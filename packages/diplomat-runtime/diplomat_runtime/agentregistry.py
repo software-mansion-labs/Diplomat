@@ -90,6 +90,10 @@ def directory_path(run_id: str) -> Path:
     return run_dir(run_id) / "directory"
 
 
+def account_path(run_id: str) -> Path:
+    return run_dir(run_id) / "account"
+
+
 def port_path(run_id: str) -> Path:
     return run_dir(run_id) / "port"
 
@@ -285,6 +289,24 @@ def run_runner(run_id: str) -> str:
         return ""
 
 
+def stage_account(run_id: str, account_id: str) -> None:
+    """Record the Claude Code account (``claudeaccounts.Account.id``) a run was spawned
+    on."""
+    try:
+        account_path(run_id).write_text(account_id, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def run_account(run_id: str) -> str | None:
+    """The Claude Code account this run was spawned on, or ``None`` for one with no
+    record."""
+    try:
+        return account_path(run_id).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+
+
 def stage_directory(run_id: str, path: str) -> None:
     """Record the checkout a run works in, when that is not the repo root. Its session
     is found by the directory the agent ran in (:func:`probes.agent_sessions`)."""
@@ -313,6 +335,18 @@ def runners_of(records: list[RunRecord]) -> set[str]:
     make of it.
     """
     return {run_runner(r.run_id) for r in records if deadline_applies(r)}
+
+
+def claude_accounts_of(records: list[RunRecord]) -> set[str | None]:
+    """The Claude Code accounts the same runs were spawned on, ``None`` for a run with
+    no record of one; a run under another CLI is left out, and one with no runner
+    record counts as the selected runner's, as :func:`autobudget.tokens_left` reads
+    it."""
+    from . import runner
+
+    chosen = runner.selected()
+    return {run_account(r.run_id) for r in records
+            if deadline_applies(r) and (run_runner(r.run_id) or chosen) == runner.CLAUDE}
 
 
 def stage_port(run_id: str) -> int | None:

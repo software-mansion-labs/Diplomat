@@ -3151,6 +3151,7 @@ check(runs(spaced([0.8, 0.8] + nulls(8) + [0.6, 0.6, 0.6], every: interval)) == 
 check(runs(spaced(nulls(8) + [0.4] + nulls(8), every: interval)) == [1],
       "a reading alone between two silences was dropped, or a silence drawn as a run")
 print("telemetry assertions passed")
+try claudeAccountsSmoke()
 
 // ---- known-mine single-PR review prompt (auto-fix monitor) ----
 section("known-mine review prompt")
@@ -3338,6 +3339,46 @@ for (name, p, rule) in [("mine sweep", mineSweep, "Fixed in <commit_hash>"),
     check(p.components(separatedBy: rule).count == 2, "\(name) says '\(rule)' once")
 }
 
+// ---- the review range: every re-review starts where an earlier one finished ----
+section("review range")
+let incremental = "A re-review starts from the newest ancestor of the current head"
+let fullRange = "Use the full merge-base-to-head diff, even when this head was reviewed before"
+let record = "git update-ref refs/diplomat/reviewed/"
+let fastTrackReview = ReviewConfig(depth: "standard", target: .specific, me: "latekvo", specificPR: "440",
+                                   specificAuthor: .mine, fastTrack: true).buildPrompt()
+let gatedFinal = ReviewConfig(depth: "deep", target: .specific, me: "latekvo", specificPR: "440",
+                              finalPass: true).buildPrompt()
+for (name, p) in [("known mine", km), ("fast track", fastTrackReview), ("mine sweep", mineSweep),
+                  ("known theirs", kt), ("theirs sweep", other.buildPrompt()), ("gated", gated),
+                  ("gated final", gatedFinal)] {
+    check(p.components(separatedBy: incremental).count == 2, "\(name) reviews only what changed since an earlier review")
+    check(p.components(separatedBy: record).count == 2, "\(name) records where the next review starts")
+    // A thread reply on my own PR is a review with an empty body, at whatever head it met.
+    check(p.contains("whose body opens with the Diplomat tag") && !p.contains("review bearing the Diplomat tag"),
+          "\(name) starts only from a review whose body carries the tag")
+    check(p.range(of: incremental)!.lowerBound < p.range(of: "judge its premise")!.lowerBound,
+          "\(name) sets the range before the premise and depth read it")
+    check(!p.contains(fullRange) || name == "gated final", "\(name) reviews the whole PR only on a verdict pass")
+}
+let configRef = "refs/diplomat/reviewed/\(cfg.owner.lowercased())/\(cfg.repo.lowercased())"
+check(km.components(separatedBy: "\(configRef)/440").count == 3, "both blocks name the PR's own ref")
+check(mineSweep.contains("\(configRef)/<number>` in this checkout"), "a sweep leaves the number to the agent")
+var casedHome = ReviewConfig(depth: "quick", target: .specific, me: "latekvo", specificPR: "7", specificAuthor: .theirs)
+casedHome.home = PRRef.LocalRepo(owner: "Acme-Labs", repo: "Widget", path: "/w/widget")
+check(casedHome.buildPrompt().contains("git update-ref refs/diplomat/reviewed/acme-labs/widget/7 <full sha>"),
+      "the ref is the repo's coordinates lowercased")
+check(fastTrackReview.contains("Iterate until a full pass over the review diff at the head finds nothing"),
+      "the fast track's clean pass covers the review diff")
+let theirsFinalSweep = ReviewConfig(depth: "max", target: .someone, username: "someuser", finalPass: true).buildPrompt()
+for p in [ktv, theirsFinalSweep] {
+    check(p.contains(fullRange) && p.contains(record) && !p.contains(incremental),
+          "a verdict pass reviews the whole PR and still records its head")
+}
+let finalB = gatedFinal.range(of: "▸ CASE B")!.lowerBound
+check(gatedFinal[finalB...].contains(fullRange) && !gatedFinal[..<finalB].contains(fullRange),
+      "only CASE B widens the range to the whole PR for its verdict")
+print("review range assertions passed")
+
 // ---- the after-run check of a review's lifecycle (mirrors test_reviewaudit.py) ----
 section("ReviewAudit")
 do {
@@ -3461,7 +3502,7 @@ let focusedVerdict = requestedVerdict.buildPrompt()
 check(focusedVerdict.contains("one focused pass") && focusedVerdict.contains("still APPROVE"))
 check(!focusedVerdict.contains("FULL E2E pass") && !focusedVerdict.contains("Keep dispatching swarms"))
 check(focusedVerdict.contains("On the same head check outstanding threads only"))
-check(focusedVerdict.contains("history was rewritten") && focusedVerdict.contains("use the full current PR diff"))
+check(focusedVerdict.contains("If neither commit is an ancestor of the head, or the target changed, use the full current PR diff"))
 check(!focusedVerdict.contains("Thank you for contributing"))
 // `quick` dispatches no swarm — and without this negative the loop above would pass just
 // as well on a move list appended to every depth.

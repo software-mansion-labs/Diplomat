@@ -1,4 +1,5 @@
 import Foundation
+import DiplomatCore
 
 /// How much of the Claude 7-day rate-limit window is left — the other half of the
 /// telemetry sample, and the macOS twin of the shared runtime's `quota.py`.
@@ -7,15 +8,19 @@ import Foundation
 /// screen shows) using the OAuth access token Claude Code already holds, converted
 /// to the fraction of the window still unspent. The endpoint's budget is per account
 /// and every Claude Code session on the machine spends it, so a caller that can afford
-/// to wait retries the refusals (`insist`). That, paired with the token
+/// to wait retries the throttled requests (`insist`). That, paired with the token
 /// counters from `UsageScan`, is what lets the Telemetry screen say a task cost a
 /// *share of the limit* rather than an unanchored token count: Anthropic publishes a
 /// utilization percentage and never a token budget, and the budget is dynamic, so
 /// the window has to be priced from what actually happened
 /// (`Telemetry.calibrate`).
 ///
+/// Each Claude Code account (`ClaudeAccounts.all`) is probed with its own credentials
+/// and cached on its own.
+///
 /// `DIPLOMAT_QUOTA_PROBE=0` disables it (the self-tests run offline and
-/// deterministic); `DIPLOMAT_CLAUDE_DIR` moves where the credentials are read from.
+/// deterministic); `DIPLOMAT_CLAUDE_DIR` moves where the default account's credentials
+/// are read from.
 enum Quota {
 
     private static let usageURL = URL(string: "https://api.anthropic.com/api/oauth/usage")!
@@ -29,8 +34,8 @@ enum Quota {
     /// Faster retry while there is no good reading yet, so a transient failure at
     /// startup doesn't leave the gate blind for a full TTL.
     private static let retrySecs: TimeInterval = 10
-    /// The extra attempts an *insisting* caller makes once the first is refused, and
-    /// the wait between them: six attempts over two and a half minutes.
+    /// The extra attempts an *insisting* caller makes once the first fails in a way that
+    /// can clear, and the wait between them: six attempts over two and a half minutes.
     ///
     /// On a machine running several Claude Code sessions a single attempt is refused
     /// (HTTP 429) more often than it succeeds, which is what leaves most of the
@@ -39,20 +44,41 @@ enum Quota {
     /// than doubling: what decides whether an attempt lands is how soon after a refill
     /// it arrives.
     private static let insistAttempts = 5
-    private static let insistWaitSecs: TimeInterval = 30
+    private static var insistWaitSecs: TimeInterval = 30
+    /// Shorten the wait between an insisting caller's attempts, for a headless self-test.
+    static func pinInsistWait(_ secs: TimeInterval) {
+        guard Headless.active else { return }
+        insistWaitSecs = secs
+    }
     /// How long a last-good reading keeps answering through failures, for a caller
     /// that does not insist, before the probe admits it doesn't know.
     private static let keepSecs: TimeInterval = 1800
 
-    private struct Cache {
+    /// One account's cache, behind its own lock so a slow account does not hold up the
+    /// others.
+    private final class Probe {
+        let lock = NSLock()
         var attempt: TimeInterval = 0
         var good: TimeInterval = 0
-        var week: Double?
+        var reading: ClaudeAccounts.Reading?
     }
-    private static var cache = Cache()
+    /// By `ClaudeAccount.id`.
+    private static var probes: [String: Probe] = [:]
+    /// Each account's last reading and when it was taken, under `lock` alone, which a
+    /// probe never holds across a request (`cachedReadings`).
+    private static var lastGood: [String: (reading: ClaudeAccounts.Reading, at: TimeInterval)] = [:]
     private static let lock = NSLock()
 
-    /// How many probe rounds have been made, and how many came back with a reading.
+    private static func probe(_ id: String) -> Probe {
+        lock.lock(); defer { lock.unlock() }
+        if let p = probes[id] { return p }
+        let p = Probe()
+        probes[id] = p
+        return p
+    }
+
+    /// How many probe rounds have been made, and how many came back with a reading,
+    /// over every account.
     /// `AgentDispatchGate.budgetDecide` SKIPS a ceiling with no reading and calls one
     /// with none affordable, so a probe that stops answering does not gate less — it
     /// stops gating, and nothing else on the machine looks wrong. Hence the ratio.
@@ -87,15 +113,22 @@ enum Quota {
     /// The file stays FIRST — same order as the Linux twin — so that pointing
     /// `DIPLOMAT_CLAUDE_DIR` at a fixture directory decides the probe's answer rather
     /// than being shadowed by whatever the real login Keychain happens to hold.
-    static func oauthTokens() -> [String] {
+    static func oauthTokens(_ account: ClaudeAccount = ClaudeAccounts.all()[0]) -> [String] {
         var out: [String] = []
-        let url = UsageScan.claudeDir.appendingPathComponent(".credentials.json")
+        let url = account.home.appendingPathComponent(".credentials.json")
         if let data = try? Data(contentsOf: url), let token = accessToken(data) {
             out.append(token)
         }
-        for token in keychainTokens() where !out.contains(token) { out.append(token) }
+        for token in keychainTokens(service: account.keychainService) where !out.contains(token) {
+            out.append(token)
+        }
         return out
     }
+
+    /// Whether `account` has a credential stored at all. One without is signed out, and
+    /// an agent spawned there meets Claude Code's login screen; one whose token is only
+    /// refused is still signed in, and Claude Code refreshes it when an agent runs.
+    static func signedIn(_ account: ClaudeAccount) -> Bool { !oauthTokens(account).isEmpty }
 
     /// The `claudeAiOauth.accessToken` inside a credentials blob, whether it came
     /// from the file or the Keychain — both hold the same JSON.
@@ -117,22 +150,24 @@ enum Quota {
     /// Headless-gated like every other pin: left set in a live applet the probe would
     /// spend its requests on a fixture token forever.
     ///
-    /// Read WITHOUT `lock`, and so written without it: the reader is `oauthTokens`,
-    /// which runs inside `attempt` with `lock` already held, and `NSLock` does not
-    /// recurse. A self-test sets this once before it probes at all, which is the only
-    /// ordering either side needs.
-    private static var pinnedKeychain: String??
-    static func pinKeychain(_ token: String?) {
+    /// By Keychain service; once anything is pinned, a service not in it holds nothing.
+    /// Unlocked: a self-test pins before it probes at all, which is the only ordering
+    /// either side needs.
+    private static var pinnedKeychain: [String: String]?
+    static func pinKeychain(_ token: String?, service: String = "Claude Code-credentials") {
         guard Headless.active else { return }
-        pinnedKeychain = .some(token)
+        var pins = pinnedKeychain ?? [:]
+        pins[service] = token
+        pinnedKeychain = pins
     }
 
     /// Under Claude Code's own account first: without `-a`, `security` answers with
     /// whichever same-named item it meets first, and an empty one under account
     /// "unknown" blinded every probe here for a week.
-    static func keychainQueries(account: String) -> [[String]] {
+    static func keychainQueries(account: String,
+                                service: String = "Claude Code-credentials") -> [[String]] {
         [["-a", account], []].map {
-            ["find-generic-password"] + $0 + ["-s", "Claude Code-credentials", "-w"]
+            ["find-generic-password"] + $0 + ["-s", service, "-w"]
         }
     }
 
@@ -140,11 +175,11 @@ enum Quota {
     /// from an unsigned or re-signed binary trips an authorization prompt for an item
     /// another app owns, and a modal appearing behind a background poll is worse than
     /// no reading at all.
-    private static func keychainTokens() -> [String] {
-        if let pinned = pinnedKeychain { return pinned.map { [$0] } ?? [] }
+    private static func keychainTokens(service: String) -> [String] {
+        if let pinned = pinnedKeychain { return pinned[service].map { [$0] } ?? [] }
         let user = ProcessInfo.processInfo.environment["USER"] ?? ""
         let account = user.isEmpty ? NSUserName() : user
-        return keychainQueries(account: account).compactMap { args -> String? in
+        return keychainQueries(account: account, service: service).compactMap { args -> String? in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
             p.arguments = args
@@ -161,25 +196,51 @@ enum Quota {
 
     // MARK: - The probe
 
-    /// One GET with one token. nil on any failure — offline, a 401 after the token
-    /// expired mid-window, or a body that isn't an object. Blocking: it runs on the
-    /// same background task as the sample it feeds.
-    private static func fetch(_ token: String) -> [String: Any]? {
+    /// What one GET came back with.
+    enum Answer {
+        case payload([String: Any])
+        /// Turned away for good: a 401 after the token expired while nobody used the
+        /// account, which Claude Code refreshes only when an agent runs there.
+        case refused
+        /// Throttled (429), a server error, no answer, or a body that isn't an object:
+        /// another try may land.
+        case failed
+    }
+
+    /// The `Answer` an HTTP status and body make; a nil status is no response at all.
+    static func answer(status: Int?, data: Data?) -> Answer {
+        guard let status, status != 429, status < 500 else { return .failed }
+        guard (200..<300).contains(status) else { return .refused }
+        guard let data, let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return .failed }
+        return .payload(object)
+    }
+
+    /// Stands in for the endpoint in a headless self-test, by token.
+    private static var fetchStub: ((String) -> Answer)?
+    static func stubFetch(_ stub: ((String) -> Answer)?) {
+        guard Headless.active else { return }
+        fetchStub = stub
+    }
+
+    /// One GET with one token. Blocking: it runs on the same background task as the
+    /// sample it feeds.
+    private static func fetch(_ token: String) -> Answer {
+        if let fetchStub { return fetchStub(token) }
         var req = URLRequest(url: usageURL, timeoutInterval: timeoutSecs)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue(beta, forHTTPHeaderField: "anthropic-beta")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var payload: [String: Any]?
+        var result = Answer.failed
         let done = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: req) { data, _, _ in
+        URLSession.shared.dataTask(with: req) { data, response, _ in
             defer { done.signal() }
-            guard let data else { return }
-            payload = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            result = answer(status: (response as? HTTPURLResponse)?.statusCode, data: data)
         }.resume()
         // The request already carries its own timeout; the wait is bounded a little
         // wider so a poll can never park here forever if the task never calls back.
         _ = done.wait(timeout: .now() + timeoutSecs + 2)
-        return payload
+        return result
     }
 
     /// The unspent fraction of one window from its `utilization` percent. Clamped to
@@ -201,42 +262,74 @@ enum Quota {
         fractionLeft(payload?["seven_day"])
     }
 
-    /// One round of the probe, folded into the cache. True when it came back with a
-    /// reading. Called with `lock` held.
+    /// The 7-day reading in one usage payload, with when that window resets.
+    static func reading(_ payload: [String: Any]?) -> ClaudeAccounts.Reading? {
+        guard let week = weekFraction(payload) else { return nil }
+        let window = payload?["seven_day"] as? [String: Any]
+        return ClaudeAccounts.Reading(weekLeft: week, resetsAt: epoch(window?["resets_at"]))
+    }
+
+    /// An ISO-8601 instant as whole epoch seconds, any fraction dropped, as the Linux
+    /// twin reads it. The endpoint writes microseconds
+    /// (`2026-12-08T07:00:00.323287+00:00`), which `ISO8601DateFormatter` refuses.
+    static func epoch(_ raw: Any?) -> Double? {
+        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else { return nil }
+        var whole = text
+        if let dot = text.firstIndex(of: ".") {
+            let digits = text[text.index(after: dot)...].prefix { $0.isASCII && $0.isNumber }
+            guard !digits.isEmpty else { return nil }
+            whole = String(text[..<dot]) + String(text[text.index(after: dot)...].dropFirst(digits.count))
+        }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: whole)?.timeIntervalSince1970
+    }
+
+    /// One round of the probe for one account, folded into its cache: whether it came
+    /// back with a reading, and if not, whether another round could (`Answer.failed`
+    /// on some token). Called with `p.lock` held.
     ///
     /// Every credential is tried until one answers: "the token was refused" and "the
     /// account has no reading" are the same silence to every caller above, and only
     /// this loop can tell them apart. It stops at the first that yields a window, so
     /// the extra request is spent only where the probe was already failing.
-    private static func attempt(_ now: TimeInterval) -> Bool {
-        cache.attempt = now
-        let tokens = oauthTokens()
+    private static func attempt(_ p: Probe, _ account: ClaudeAccount,
+                                _ now: TimeInterval) -> (read: Bool, retry: Bool) {
+        p.attempt = now
+        let tokens = oauthTokens(account)
         // Nothing to ask with: not a round, and not a refusal. The warning this feeds
         // names what it measured — asked and not answered — and a logged-out machine
         // did not ask.
-        if tokens.isEmpty { return false }
-        probeRounds += 1
+        if tokens.isEmpty { return (false, false) }
+        lock.lock(); probeRounds += 1; lock.unlock()
+        var retry = false
         for token in tokens {
-            guard let week = weekFraction(fetch(token)) else { continue }
-            cache.good = now
-            cache.week = week
-            probeReadings += 1
-            return true
+            let got = fetch(token)
+            guard case .payload(let payload) = got, let read = reading(payload) else {
+                if case .failed = got { retry = true }
+                continue
+            }
+            p.good = now
+            p.reading = read
+            lock.lock(); probeReadings += 1; lastGood[account.id] = (read, now); lock.unlock()
+            return (true, false)
         }
-        return false
+        return (false, retry)
     }
 
-    /// Called with `lock` held.
-    private static func fresh(_ now: TimeInterval) -> Bool {
-        cache.week != nil && now - cache.good < ttlSecs
+    /// Called with `p.lock` held.
+    private static func fresh(_ p: Probe, _ now: TimeInterval) -> Bool {
+        p.reading != nil && now - p.good < ttlSecs
     }
 
-    /// The unspent fraction of the 7-day window, or nil when unavailable (probe
+    /// What is left of `account`'s 7-day window, or nil when unavailable (probe
     /// disabled, no credentials, or offline past the keep window, or past the TTL for a
     /// caller that insists). Never throws.
     ///
-    /// `insist` keeps trying (`insistAttempts`) rather than settling for one refused
-    /// attempt, so the call blocks for up to two and a half minutes. It is for a caller
+    /// `insist` keeps trying (`insistAttempts`) while an attempt fails in a way that can
+    /// clear, so the call blocks for up to two and a half minutes; a token refused
+    /// outright, or none to ask with, ends it at once. It is for a caller
     /// with its own long cadence and nobody waiting on it — the telemetry sample, which
     /// gets one turn every 15 minutes and leaves a hole in the ledger if it comes back
     /// empty. A caller gating a dispatch takes the single attempt: a stale reading now
@@ -244,40 +337,73 @@ enum Quota {
     ///
     /// An insisting caller gets only a reading under `ttlSecs` old: the sample is
     /// stamped when it is written, and the screen dates its reading by that stamp.
-    static func weekLeft(insist: Bool = false) -> Double? {
+    static func reading(_ account: ClaudeAccount, insist: Bool = false) -> ClaudeAccounts.Reading? {
         guard probeEnabled else { return nil }
-        lock.lock()
-        defer { lock.unlock() }
+        let p = probe(account.id)
+        p.lock.lock()
+        defer { p.lock.unlock() }
         var now = Date().timeIntervalSinceReferenceDate
-        let interval = cache.week != nil ? ttlSecs : retrySecs
-        if (insist && !fresh(now)) || cache.attempt == 0 || now - cache.attempt >= interval {
-            // No token is the one failure retrying cannot fix.
-            if !attempt(now), insist, !oauthTokens().isEmpty {
-                for _ in 0..<insistAttempts {
-                    // The lock is dropped across the wait, so a dispatch asking
-                    // meanwhile is not queued behind the retries.
-                    lock.unlock()
-                    Thread.sleep(forTimeInterval: insistWaitSecs)
-                    lock.lock()
-                    let t = Date().timeIntervalSinceReferenceDate
-                    // Another caller's probe may have answered meanwhile.
-                    if fresh(t) || attempt(t) { break }
-                }
+        let interval = p.reading != nil ? ttlSecs : retrySecs
+        if (insist && !fresh(p, now)) || p.attempt == 0 || now - p.attempt >= interval {
+            var round = attempt(p, account, now)
+            var tries = 0
+            while insist, !round.read, round.retry, tries < insistAttempts {
+                tries += 1
+                // The lock is dropped across the wait, so a dispatch asking meanwhile
+                // is not queued behind the retries.
+                p.lock.unlock()
+                Thread.sleep(forTimeInterval: insistWaitSecs)
+                p.lock.lock()
+                let t = Date().timeIntervalSinceReferenceDate
+                // Another caller's probe may have answered meanwhile.
+                if fresh(p, t) { break }
+                round = attempt(p, account, t)
             }
             now = Date().timeIntervalSinceReferenceDate
         }
-        if cache.week != nil, now - cache.good > keepSecs {
-            cache.week = nil   // stale beyond trust
+        if p.reading != nil, now - p.good > keepSecs {
+            p.reading = nil   // stale beyond trust
         }
-        if insist, !fresh(now) { return nil }
-        return cache.week
+        if insist, !fresh(p, now) { return nil }
+        return p.reading
+    }
+
+    /// Every account of `ClaudeAccounts.all` that has a reading, by id. Probed side by
+    /// side, so an insisting caller's retries on one account do not age another's.
+    static func readings(insist: Bool = false) -> [String: ClaudeAccounts.Reading] {
+        let accounts = ClaudeAccounts.all()
+        var out: [String: ClaudeAccounts.Reading] = [:]
+        let outLock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: accounts.count) { i in
+            guard let r = reading(accounts[i], insist: insist) else { return }
+            outLock.lock(); out[accounts[i].id] = r; outLock.unlock()
+        }
+        return out
+    }
+
+    /// What the probe last read of each account of `ClaudeAccounts.all`, by id, without
+    /// asking again or waiting on a probe that is: for a caller that must not wait on
+    /// the network.
+    static func cachedReadings() -> [String: ClaudeAccounts.Reading] {
+        guard probeEnabled else { return [:] }
+        let ids = Set(ClaudeAccounts.all().map(\.id))
+        let now = Date().timeIntervalSinceReferenceDate
+        lock.lock(); defer { lock.unlock() }
+        return lastGood.filter { ids.contains($0.key) && now - $0.value.at <= keepSecs }
+            .mapValues(\.reading)
+    }
+
+    /// The first account's unspent fraction of its 7-day window.
+    static func weekLeft(insist: Bool = false) -> Double? {
+        reading(ClaudeAccounts.all()[0], insist: insist)?.weekLeft
     }
 
     /// Self-test hook: forget any cached reading, and any memory of having probed.
     static func resetCache() {
         lock.lock()
         defer { lock.unlock() }
-        cache = Cache()
+        probes = [:]
+        lastGood = [:]
         probeRounds = 0
         probeReadings = 0
     }

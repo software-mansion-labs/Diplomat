@@ -1861,7 +1861,7 @@ final class PipelineSync {
         if let why = banHold(e) { return why }
         if let stop = stops(e).first { return "it carries the label \(stop)" }
         if e.item.kind == .pr {
-            if !settings.fastTrack { return "Fast-track my PRs is off" }
+            if !settings.fastTrack || !control().fastTrack { return "Fast-track my PRs is off" }
             if let x = fixed(by: e).map({ entries[$0] }).first(where: { open($0) && !isCandidate($0, for: e, taken: true) }) {
                 return "it closes \(x.item.label), which Diplomat may not fix: " + (fixRefusal(x) ?? "it is fixed in another root")
             }
@@ -1910,7 +1910,8 @@ final class PipelineSync {
                 continue
             }
             if e.item.kind == .pr {
-                guard add(i, model.labels.fastTrack, .fastTrack) else {
+                guard let added = putOn(i, model.labels.fastTrack, .fastTrack) else { continue }
+                guard added else {
                     notice("\(e.item.label) was not taken over: \(model.labels.fastTrack) could not be put on")
                     continue
                 }
@@ -2452,10 +2453,10 @@ final class PipelineSync {
     static let progress = Set([PipelineGate.Hold.behind, .ciPending, .ciStale, .ciMissing, .mergeabilityUnknown,
                                .uncompared, .requiredUnread, .baseRulesUnread].map(\.code) + ["moved"])
 
-    /// Each cleared PR no hold stops but being a draft or behind its base, read again: merged
-    /// at exactly the head the sync read if nothing changed and nothing holds it now; a draft
-    /// never ready before is marked ready instead, and merged at a later sync once nothing
-    /// holds it. Of those behind their base that nothing else would hold, a repo's update queue
+    /// Each cleared PR no hold stops but being a draft, behind its base or without checks, read
+    /// again: merged at exactly the head the sync read if nothing changed and nothing holds it
+    /// now; a draft never ready before is marked ready instead, and merged at a later sync once
+    /// nothing holds it. Of those behind their base that nothing else would hold, a repo's update queue
     /// has its base merged into one at a time (`lineUp`), for a later sync to carry its clear
     /// to the head that makes (`carrySyncs`).
     func merge() {
@@ -2470,7 +2471,8 @@ final class PipelineSync {
         var codes = holdCodes
         var behindOnly: [(i: Int, fresh: PipelineEntry)] = []
         for i in entries.indices where entries[i].item.stage == .cleared
-            && [nil, PipelineGate.Hold.draft.code, PipelineGate.Hold.behind.code].contains(holdCodes[entries[i].id]) {
+            && [nil, PipelineGate.Hold.draft.code, PipelineGate.Hold.behind.code,
+                PipelineGate.Hold.ciMissing.code].contains(holdCodes[entries[i].id]) {
             let e = entries[i]
             guard let root = e.root, let n = e.number, let head = e.item.headSha, may(.merge) else { continue }
             mergeRead.insert(e.id)
@@ -2498,8 +2500,11 @@ final class PipelineSync {
                 let held = mergeHold(fresh, fixes: closes.fixes, unjudged: closes.unjudged)
                 if held == .behind {
                     isBehind = true
+                    // No checks: merging its base in starts them, unless it just did not for the
+                    // PR the queue waits on.
+                    let inFlight = state.updating[e.item.repo]?.id == e.id
                     upToDate = mergeHold(fresh, fixes: closes.fixes, unjudged: closes.unjudged, upToDate: true)
-                        .flatMap { $0 == .draft ? nil : ($0.code, $0.message) }
+                        .flatMap { $0 == .draft || ($0 == .ciMissing && !inFlight) ? nil : ($0.code, $0.message) }
                         ?? fresh.unwritable.map { ("unwritable", $0) } ?? (flag == nil ? ("no-method", noMethod) : nil)
                 }
                 let gate = held.map { (code: $0.code, message: $0.message) }
