@@ -598,6 +598,22 @@ def test_the_agent_and_its_window_get_the_shell_they_run_under_as_shell(
         window.wait()
 
 
+@pytest.mark.parametrize("bash", [True, False], ids=["bash-on-path", "no-bash"])
+def test_with_no_shell_set_the_agent_runs_under_the_bash_on_path_else_sh(
+        monkeypatch, tmp_path, bash):
+    """NixOS keeps bash off /bin."""
+    shell = str(tmp_path / "bash") if bash else "/bin/sh"
+    if bash:
+        (tmp_path / "bash").write_text("#!/bin/sh\n")
+        (tmp_path / "bash").chmod(0o755)
+    monkeypatch.delenv("DIPLOMAT_SHELL", raising=False)
+    monkeypatch.delenv("SHELL", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    assert review.terminal_argv("claude x") == [
+        "env", f"SHELL={shell}", shell, "-i", "-c", "claude x"]
+
+
 @pytest.mark.parametrize("state, network, untracked, ends", [
     ("finished", None, False, True),
     ("failed", None, False, True),
