@@ -255,12 +255,13 @@ def test_one_account_draws_the_chart_it_always_did(store, home):
     assert not any("<span" in t for t in labels)
 
 
-def test_the_lines_take_the_weeks_tint_first_and_then_distinct_ones():
+def test_the_lines_take_the_weeks_tint_first_then_the_models_colours_cycled():
+    from diplomat_runtime import core
     from diplomat_app.telemetryview import _tint, account_tint
 
-    tints = [account_tint(i) for i in range(5)]
-    assert tints[0] == _tint("quotaWeek")
-    assert len(set(tints)) == 5
+    colors = core.telemetry()["accountColors"]
+    tints = [account_tint(i) for i in range(len(colors) + 2)]
+    assert tints == [_tint("quotaWeek"), *colors, colors[0]]
 
 
 def test_a_line_is_named_by_the_list_else_by_its_directory(home):

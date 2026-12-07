@@ -82,14 +82,14 @@ def _blurb(metric_id: str) -> str:
 
 #: The lines of the Claude Code accounts after the first, which keeps the 7-day
 #: window's own tint.
-_ACCOUNT_TINTS = ("#5E9ED6", "#4FB3A9", "#C98A4B", "#8E9AAF")
+_ACCOUNT_COLORS = tuple(core.telemetry()["accountColors"])
 
 
 def account_tint(index: int) -> str:
     """The colour of the ``index``-th account's line on the rate-limit chart."""
     if index == 0:
         return _tint("quotaWeek")
-    return _ACCOUNT_TINTS[(index - 1) % len(_ACCOUNT_TINTS)]
+    return _ACCOUNT_COLORS[(index - 1) % len(_ACCOUNT_COLORS)]
 
 
 def account_name(account_id: str, listed: list[claudeaccounts.Account]) -> str:
