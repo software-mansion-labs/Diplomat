@@ -18,13 +18,15 @@ import time
 import pytest
 
 from diplomat_runtime import autofix
+from diplomat_app import glyphs
 from diplomat_app.panel import Panel, _task_look
 from diplomat_app.store import Store
 from test_autofix import AT_PROMPT, WORKING, fake_probes, register_run
 from diplomat_app.widgets import (
-    FreeSlotRow,
+    FreeSlotsRow,
     QueueAutoRunRow,
     QueuedTaskRow,
+    QueuedTasksCard,
     RunningTaskRow,
     StartingTaskRow,
 )
@@ -71,12 +73,25 @@ def panel(app, monkeypatch):
 
 
 def _rows(panel, kind) -> list:
-    layout = panel.tasks_col
-    return [
-        layout.itemAt(i).widget()
-        for i in range(layout.count())
-        if isinstance(layout.itemAt(i).widget(), kind)
-    ]
+    return [w for w in _drawn(panel) if isinstance(w, kind)]
+
+
+def _drawn(panel) -> list:
+    """The list's widgets in draw order, the queued rows inside their card included."""
+    out = []
+    for i in range(panel.tasks_col.count()):
+        w = panel.tasks_col.itemAt(i).widget()
+        out.append(w)
+        if isinstance(w, QueuedTasksCard):
+            out += [w.layout().itemAt(j).widget() for j in range(w.layout().count())]
+    return out
+
+
+def _free_slots(panel) -> int:
+    """How many empty bays the free-slots strip draws; 0 with no strip."""
+    strips = _rows(panel, FreeSlotsRow)
+    assert len(strips) <= 1
+    return strips[0].count if strips else 0
 
 
 def _queued(number: int, *, counter="review_requests", action="review-req", kind="review",
@@ -101,7 +116,8 @@ def test_an_idle_machine_shows_its_empty_bays(panel):
     """The list is always there, and on a machine with nothing to do it is the whole
     cap: the panel is where the cap is visible, rather than something to remember."""
     assert panel.store.free_auto_slots == panel.store.auto_task_limit == 2
-    assert len(_rows(panel, FreeSlotRow)) == 2
+    [strip] = _rows(panel, FreeSlotsRow)
+    assert (strip.count, _row_text(strip).strip()) == (2, "2 free slots")
     assert _rows(panel, QueuedTaskRow) == []
 
 
@@ -120,7 +136,8 @@ def test_a_queued_task_gets_a_row_and_a_bay_for_each_slot_left(panel, monkeypatc
 
     rows = _rows(panel, QueuedTaskRow)
     assert len(rows) == 1
-    assert len(_rows(panel, FreeSlotRow)) == 1  # cap 2, one agent up
+    [strip] = _rows(panel, FreeSlotsRow)  # cap 2, one agent up
+    assert (strip.count, _row_text(strip).strip()) == (1, "1 free slot")
 
 
 def test_a_running_agent_holds_the_bay_it_took(panel, monkeypatch):
@@ -138,7 +155,8 @@ def test_a_running_agent_holds_the_bay_it_took(panel, monkeypatch):
     assert "Auto · Review-req · #512 (@octocat)" in _row_text(rows[0])
     assert "running" in _row_text(rows[0])
     # Cap of two: the agent takes one bay and the other is still drawn free.
-    assert _row_kinds(panel) == ["RunningTaskRow", "FreeSlotRow"]
+    assert _row_kinds(panel) == ["RunningTaskRow", "FreeSlotsRow"]
+    assert _free_slots(panel) == 1
 
 
 def test_a_finished_agent_keeps_its_row_and_gives_the_bay_back(panel, monkeypatch):
@@ -163,13 +181,14 @@ def test_a_finished_agent_keeps_its_row_and_gives_the_bay_back(panel, monkeypatc
     assert "running" not in _row_text(rows[0])
     # Cap of two with nothing working: BOTH bays are free, under the row that explains
     # the terminal still on screen.
-    assert _row_kinds(panel) == ["RunningTaskRow", "FreeSlotRow", "FreeSlotRow"]
+    assert _row_kinds(panel) == ["RunningTaskRow", "FreeSlotsRow"]
+    assert _free_slots(panel) == 2
 
 
 def test_every_bay_of_the_cap_is_drawn_whatever_is_in_it(panel, monkeypatch):
-    """Running, starting and free are three states of the same bay, so their rows
-    always add up to the cap. Drop any one of them and the list stops being a picture
-    of the machine's capacity."""
+    """Running, starting and free are three states of the same bay, so the running and
+    starting rows and the strip's empty bays always add up to the cap. Drop any one of
+    them and the list stops being a picture of the machine's capacity."""
     panel.store.auto_task_limit = 3  # one bay per state
     _live(monkeypatch, register_run(512, pid=5121, tty="pts/1", label="Auto · #512"))
     task = _queued(508)
@@ -177,7 +196,12 @@ def test_every_bay_of_the_cap_is_drawn_whatever_is_in_it(panel, monkeypatch):
     panel.store._begin_starting(task)
     panel._rebuild_agent_tasks()
 
-    assert _row_kinds(panel) == ["RunningTaskRow", "StartingTaskRow", "FreeSlotRow"]
+    assert _row_kinds(panel) == ["RunningTaskRow", "StartingTaskRow", "FreeSlotsRow"]
+    assert 1 + 1 + _free_slots(panel) == panel.store.auto_task_limit
+
+    panel.store.auto_task_limit = 2  # full: no bay left to draw
+    panel._rebuild_agent_tasks()
+    assert _row_kinds(panel) == ["RunningTaskRow", "StartingTaskRow"]
 
 
 def test_an_agent_only_ps_can_see_is_still_given_a_row(panel, monkeypatch):
@@ -216,7 +240,8 @@ def test_a_running_rating_holds_a_bay_and_a_row_of_its_own(panel):
     [row] = _rows(panel, RunningTaskRow)
     assert "Rating · #7 ● running · for 5m" in _row_text(row)
     assert row.toolTip() == RunningTaskRow._RATING_HELP
-    assert _row_kinds(panel) == ["RunningTaskRow", "FreeSlotRow"]
+    assert _row_kinds(panel) == ["RunningTaskRow", "FreeSlotsRow"]
+    assert _free_slots(panel) == 1
     assert _task_count(panel) == 1
 
 
@@ -231,7 +256,7 @@ def test_a_manual_spawn_gets_a_row_but_takes_no_bay(panel, monkeypatch):
     panel._rebuild_agent_tasks()
 
     assert len(_rows(panel, RunningTaskRow)) == 1
-    assert len(_rows(panel, FreeSlotRow)) == panel.store.auto_task_limit
+    assert _free_slots(panel) == panel.store.auto_task_limit
 
 
 def test_the_task_count_covers_what_is_running(panel, monkeypatch):
@@ -253,7 +278,7 @@ def test_a_paused_monitors_row_says_nothing_will_start_it(panel):
     panel.store.queued_tasks = [_queued(512)]
     panel._rebuild_agent_tasks()
     row = _rows(panel, QueuedTaskRow)[0]
-    assert "monitor off" in _row_text(row)
+    assert f"{glyphs.G_HELD} monitor off" in _row_text(row)
 
     panel.store.review_requests_enabled = True
     panel._rebuild_agent_tasks()
@@ -262,8 +287,6 @@ def test_a_paused_monitors_row_says_nothing_will_start_it(panel):
 
 def test_a_row_an_unreadable_ban_list_holds_says_so(panel):
     """Not that its monitor is off: it is on, and starts the row once the list reads."""
-    from PySide6.QtWidgets import QPushButton
-
     from diplomat_app import bans
 
     panel.store.queued_tasks = [_queued(512, author="octocat"), _queued(508)]
@@ -272,10 +295,10 @@ def test_a_row_an_unreadable_ban_list_holds_says_so(panel):
     bans.banned_path().write_text("{")
     panel.store.refresh_activity()
     rows = _rows(panel, QueuedTaskRow)
-    run = next(b for b in rows[0].findChildren(QPushButton) if b.text() == "execute now")
-    assert ("ban list unreadable" in _row_text(rows[0]), "monitor off" in _row_text(rows[0]),
-            "ban list cannot be read" in run.toolTip(), _row_text(rows[1]).endswith("queued")) == (
-        True, False, True, True)
+    run = _run_button(rows[0])
+    assert (f"{glyphs.G_HELD} ban list unreadable" in _row_text(rows[0]),
+            "monitor off" in _row_text(rows[0]), "ban list cannot be read" in run.toolTip(),
+            glyphs.G_HELD in _row_text(rows[1])) == (True, False, True, False)
     bans.banned_path().unlink()
     panel.store.refresh_activity()
     assert "ban list unreadable" not in _row_text(_rows(panel, QueuedTaskRow)[0])
@@ -345,7 +368,8 @@ def test_a_pipeline_asks_cancel_says_what_asks_for_it_again(panel):
         _queued(34, counter="pipeline", action="rate", kind="rate"),
     ]
     panel._rebuild_agent_tasks()
-    tips = [next(b for b in row.findChildren(QPushButton) if b.text() == "cancel").toolTip()
+    tips = [next(b for b in row.findChildren(QPushButton)
+                 if b.accessibleName() == "cancel").toolTip()
             for row in _rows(panel, QueuedTaskRow)]
     assert tips == [
         "Drop this review from the queue without running it. The pipeline asks for it again "
@@ -389,8 +413,9 @@ def test_a_starting_task_keeps_a_row_where_its_agent_will_be(panel):
     assert rows[0].findChildren(QPushButton) == []
     assert [t.id for t in panel.store.queued_tasks] == ["review-req:508"]
     # One bay left of the cap of two, because the starting task holds the other.
-    assert _row_kinds(panel) == ["StartingTaskRow", "FreeSlotRow",
+    assert _row_kinds(panel) == ["StartingTaskRow", "FreeSlotsRow",
                                  "QueueAutoRunRow", "QueuedTaskRow"]
+    assert _free_slots(panel) == 1
 
 
 def test_a_starting_task_draws_above_a_session_nothing_is_known_about(panel, monkeypatch):
@@ -414,7 +439,8 @@ def test_a_starting_task_draws_above_a_session_nothing_is_known_about(panel, mon
     panel._rebuild_agent_tasks()
 
     assert "unknown" in _row_text(_rows(panel, RunningTaskRow)[0])
-    assert _row_kinds(panel) == ["StartingTaskRow", "RunningTaskRow", "FreeSlotRow"]
+    assert _row_kinds(panel) == ["StartingTaskRow", "RunningTaskRow", "FreeSlotsRow"]
+    assert _free_slots(panel) == 1
 
 
 def test_the_task_count_carries_a_starting_row(panel):
@@ -441,12 +467,18 @@ def test_execute_now_asks_the_store_to_run_that_task(panel):
 
 
 def test_the_switch_that_holds_the_queue_sits_at_the_top_of_it(panel):
-    """Where the queue starts, so the thing it governs is the thing under it."""
+    """Where the queue starts, so the thing it governs is the thing under it — in the
+    queue's header, over the one card every queued row shares."""
     panel.store.queued_tasks = [_queued(512), _queued(508)]
     panel._rebuild_agent_tasks()
 
-    assert _row_kinds(panel) == ["FreeSlotRow", "FreeSlotRow", "QueueAutoRunRow",
+    assert _row_kinds(panel) == ["FreeSlotsRow", "QueueAutoRunRow",
                                  "QueuedTaskRow", "QueuedTaskRow"]
+    assert _free_slots(panel) == 2
+    [header] = _rows(panel, QueueAutoRunRow)
+    assert "QUEUED 2 auto-execute" in _row_text(header)
+    [card] = _rows(panel, QueuedTasksCard)
+    assert [row.parent() for row in _rows(panel, QueuedTaskRow)] == [card, card]
 
 
 def test_the_switch_holds_the_queue_and_starts_it_again(panel, monkeypatch):
@@ -516,13 +548,8 @@ def _switch(panel):
 
 def _row_kinds(panel) -> list[str]:
     """The task rows in the order the list draws them."""
-    layout = panel.tasks_col
-    kinds = (RunningTaskRow, StartingTaskRow, FreeSlotRow, QueueAutoRunRow, QueuedTaskRow)
-    return [
-        type(layout.itemAt(i).widget()).__name__
-        for i in range(layout.count())
-        if isinstance(layout.itemAt(i).widget(), kinds)
-    ]
+    kinds = (RunningTaskRow, StartingTaskRow, FreeSlotsRow, QueueAutoRunRow, QueuedTaskRow)
+    return [type(w).__name__ for w in _drawn(panel) if isinstance(w, kinds)]
 
 
 def _task_count(panel) -> int:
@@ -551,7 +578,8 @@ def _row_text(row) -> str:
 def _run_button(row):
     from PySide6.QtWidgets import QPushButton
 
-    return row.findChildren(QPushButton)[0]
+    return next(b for b in row.findChildren(QPushButton)
+                if b.accessibleName() == "execute now")
 
 
 def _drop_event(key: str):
