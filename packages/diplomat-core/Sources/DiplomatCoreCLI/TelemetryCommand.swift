@@ -18,7 +18,7 @@ import Foundation
 ///   "bucketHours": 12, "usdRunner": "hermes",
 ///   "lines": ["{\"at\": …, \"ev\": \"queued\", …}", …] }
 /// ```
-/// Output: the folded tasks, then every figure the screen shows — including the
+/// Output: the folded tasks and samples, then every figure the screen shows — including the
 /// FORMATTED strings, so the duration/percent/token spellings are pinned too.
 /// Floats are rounded to `places` decimals on both sides: the two run the same
 /// arithmetic in different languages, and comparing raw doubles would fail on the
@@ -53,9 +53,21 @@ enum TelemetryCommand {
                     "tokens": opt(t.tokens), "runner": t.runner,
                     "usd": opt(t.usd), "model": t.model,
                     "runSecs": opt(t.runSecs), "waitSecs": opt(t.waitSecs),
+                    "account": t.account,
                 ]
             },
             "sampleCount": ledger.samples.count,
+            "samples": ledger.samples.map { s -> [String: Any] in
+                [
+                    "at": r(s.at), "sessionLeft": opt(s.sessionLeft),
+                    "weekLeft": opt(s.weekLeft),
+                    "repoTokens": r(s.repoTokens), "otherTokens": r(s.otherTokens),
+                    "accounts": s.accounts.map { a -> [String: Any] in
+                        ["id": a.id, "weekLeft": opt(a.weekLeft),
+                         "resetsAt": opt(a.resetsAt), "tokens": opt(a.tokens)]
+                    },
+                ]
+            },
             "sessionLimitTokens": opt(s.sessionLimitTokens),
             "weekLimitTokens": opt(s.weekLimitTokens),
             "perTask": dist(s.perTask),
@@ -68,10 +80,18 @@ enum TelemetryCommand {
             "quota": s.quota.map { ["at": r($0.at), "sessionPct": opt($0.sessionPct),
                                     "weekPct": opt($0.weekPct)] },
             "weekLeftPct": opt(s.weekLeftPct),
+            "accounts": s.accounts.map { line -> [String: Any] in
+                [
+                    "id": line.id,
+                    "points": line.points.map { ["at": r($0.at), "pct": opt($0.pct)] },
+                    "leftPct": opt(line.leftPct), "resetsAt": opt(line.resetsAt),
+                ]
+            },
             "taskSpans": s.taskSpans.map { ["started": r($0.started),
                                             "done": opt($0.done),
                                             "startedPct": opt($0.startedPct),
-                                            "donePct": opt($0.donePct)] },
+                                            "donePct": opt($0.donePct),
+                                            "account": $0.account] },
             "pending": s.pending.map { ["at": r($0.at), "reviews": $0.reviews,
                                         "conflicts": $0.conflicts] },
             "pendingReviewsNow": s.pendingReviewsNow,

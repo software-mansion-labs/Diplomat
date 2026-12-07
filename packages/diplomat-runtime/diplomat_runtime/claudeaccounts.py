@@ -10,7 +10,6 @@ import hashlib
 import json
 import math
 import os
-import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -93,7 +92,7 @@ def parse(raw: object) -> list[Account]:
             continue
         name = entry.get("name")
         name = name.strip() if isinstance(name, str) else ""
-        out.append(Account(id=acc_id, name=name or os.path.basename(d), dir=d))
+        out.append(Account(id=acc_id, name=name or os.path.basename(d) or d, dir=d))
     return out
 
 
@@ -145,7 +144,8 @@ def shell_prefix(account: Account | None) -> str:
         return ""
     if account.is_default:
         return f"unset {CONFIG_DIR_ENV}; "
-    return f"export {CONFIG_DIR_ENV}={shlex.quote(account.dir)}; "
+    quoted = "'" + account.dir.replace("'", "'\\''") + "'"
+    return f"export {CONFIG_DIR_ENV}={quoted}; "
 
 
 def apply(account: Account | None, env: dict[str, str]) -> dict[str, str]:
@@ -162,8 +162,10 @@ def apply(account: Account | None, env: dict[str, str]) -> dict[str, str]:
 
 def current_path() -> Path:
     """Where the front-ends publish the account their last pick chose, for the
-    ``claude -p`` calls the core makes (Comms triage, Pipeline rating)."""
-    return Path.home() / ".diplomat" / "pr-monitor" / "claude-account.json"
+    ``claude -p`` calls the core makes (Comms triage, Pipeline rating). Beside the
+    activity feed, so a redirect of that for tests covers this too."""
+    from . import activity
+    return activity._dir() / "claude-account.json"
 
 
 def publish(account: Account) -> None:
