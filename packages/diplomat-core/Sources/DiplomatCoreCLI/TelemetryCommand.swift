@@ -18,7 +18,7 @@ import Foundation
 ///   "bucketHours": 12, "usdRunner": "hermes",
 ///   "lines": ["{\"at\": …, \"ev\": \"queued\", …}", …] }
 /// ```
-/// Output: the folded tasks, then every figure the screen shows — including the
+/// Output: the folded tasks and samples, then every figure the screen shows — including the
 /// FORMATTED strings, so the duration/percent/token spellings are pinned too.
 /// Floats are rounded to `places` decimals on both sides: the two run the same
 /// arithmetic in different languages, and comparing raw doubles would fail on the
