@@ -3151,6 +3151,7 @@ check(runs(spaced([0.8, 0.8] + nulls(8) + [0.6, 0.6, 0.6], every: interval)) == 
 check(runs(spaced(nulls(8) + [0.4] + nulls(8), every: interval)) == [1],
       "a reading alone between two silences was dropped, or a silence drawn as a run")
 print("telemetry assertions passed")
+try claudeAccountsSmoke()
 
 // ---- known-mine single-PR review prompt (auto-fix monitor) ----
 section("known-mine review prompt")

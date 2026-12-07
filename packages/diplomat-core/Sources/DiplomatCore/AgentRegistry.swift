@@ -79,6 +79,10 @@ public enum AgentRegistry {
         runDir(runID).appendingPathComponent("directory")
     }
 
+    public static func accountPath(_ runID: String) -> URL {
+        runDir(runID).appendingPathComponent("account")
+    }
+
     public static func portPath(_ runID: String) -> URL {
         runDir(runID).appendingPathComponent("port")
     }
@@ -298,6 +302,17 @@ public enum AgentRegistry {
     /// ever had.
     public static func runRunner(_ runID: String) -> String {
         read(runnerPath(runID))
+    }
+
+    /// Record the Claude Code account (`ClaudeAccount.id`) a run was spawned on.
+    public static func stageAccount(_ runID: String, _ id: String) {
+        try? id.write(to: accountPath(runID), atomically: true, encoding: .utf8)
+    }
+
+    /// The Claude Code account this run was spawned on, or nil for one with no record.
+    public static func runAccount(_ runID: String) -> String? {
+        guard let raw = try? String(contentsOf: accountPath(runID), encoding: .utf8) else { return nil }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Record the checkout a run works in, when that is not the repo root. Its session is

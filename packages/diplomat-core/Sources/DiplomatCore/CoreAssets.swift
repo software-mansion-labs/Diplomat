@@ -159,6 +159,8 @@ public enum CoreAssets {
         public let cursorFile: String
         public let sampleIntervalSecs: Double
         public let quotaFreshSamples: Double
+        /// Line colours for the second Claude Code account on.
+        public let accountColors: [String]
         public let retainDays: Double
         public let maxLedgerBytes: Int
         public let ranges: [Range]

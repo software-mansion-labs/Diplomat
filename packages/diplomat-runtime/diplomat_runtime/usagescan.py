@@ -4,9 +4,10 @@ Claude Code's are read off disk and are most of this module; an OpenCode run kee
 its own elsewhere, and "The other runner's transcript" below is where it is priced.
 
 Claude Code appends every turn to ``~/.claude/projects/<munged-cwd>/<session>.jsonl``
-with a ``usage`` block, and stamps each record with the ``cwd`` it ran in. That is
-enough to answer both token questions the Telemetry screen asks, and neither needs
-anything Anthropic doesn't already write to disk:
+(each configured account's own directory, :mod:`claudeaccounts`) with a ``usage``
+block, and stamps each record with the ``cwd`` it ran in. That is enough to answer
+both token questions the Telemetry screen asks, and neither needs anything Anthropic
+doesn't already write to disk:
 
 * **how much of this machine's spend went on the monitored repos** — sum every
   turn, split by whether its ``cwd`` is inside a repo root the agents work in;
@@ -43,9 +44,10 @@ import shlex
 import shutil
 import subprocess
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import claudeaccounts
 from .atomicjson import read_object, write_atomic
 
 #: Token fields that count toward a rate-limit window. Cache *reads* are excluded
@@ -212,6 +214,8 @@ class Totals:
 
     repo: float
     other: float
+    #: Per Claude Code account id, both halves summed, while any are configured.
+    accounts: dict[str, float] = field(default_factory=dict)
 
 
 def totals() -> Totals:
@@ -219,6 +223,9 @@ def totals() -> Totals:
 
     Safe to call on a poll: it stats each transcript and reads only appended
     bytes. Never raises.
+
+    With accounts configured, every account's transcripts are read and each keeps a
+    counter of its own, from zero.
     """
     state = read_object(cursor_path()) or {}
     files = state.get("files")
@@ -229,15 +236,26 @@ def totals() -> Totals:
         stored = {}
     repo = float(stored.get("repo") or 0.0)
     other = float(stored.get("other") or 0.0)
+    listed = claudeaccounts.configured()
+    counters: dict[str, float] = {}
+    if listed:
+        raw = stored.get("accounts")
+        if isinstance(raw, dict):
+            counters = {k: float(v) for k, v in raw.items()
+                        if isinstance(v, (int, float)) and not isinstance(v, bool)}
     # A first run has no horizon to compare against, so nothing is "new" and every
     # existing transcript is seeded at EOF.
     first_run = "scannedAt" not in state
     scanned_at = float(state.get("scannedAt") or 0.0)
     roots = repo_roots()
 
-    root_dir = projects_dir()
     seen: set[str] = set()
-    if root_dir.is_dir():
+    scanned: list[str] = []
+    for account in listed or claudeaccounts.all_accounts():
+        root_dir = account.home / "projects"
+        scanned.append(os.path.realpath(root_dir) + os.sep)
+        if not root_dir.is_dir():
+            continue
         for path in sorted(root_dir.rglob("*.jsonl")):
             key = str(path)
             seen.add(key)
@@ -273,25 +291,36 @@ def totals() -> Totals:
             d_repo, d_other, consumed, last = _scan_chunk(data, roots, last)
             repo += d_repo
             other += d_other
+            if listed:
+                counters[account.id] = counters.get(account.id, 0.0) + d_repo + d_other
             files[key] = _cursor(offset + consumed, st.st_mtime, last)
 
     # Drop cursors for transcripts that are gone, so the state file tracks what is
     # on disk rather than growing forever. Deliberately NOT pruned by age: Claude
     # Code appends to an old transcript when a session is resumed, and a forgotten
     # cursor would make the scanner re-read that file from byte zero and
-    # double-count everything in it.
-    files = {k: v for k, v in files.items() if k in seen}
+    # double-count everything in it. For the same reason an account taken off the
+    # list keeps its transcripts' cursors, against its return.
+    # Compared resolved: a cursor can name its file through a symlink its directory
+    # is not listed by, or the other way round.
+    files = {k: v for k, v in files.items()
+             if k in seen or not any(os.path.realpath(k).startswith(root) for root in scanned)}
 
     # Unsaved, the next scan starts again from the stored cursor AND the stored totals,
     # so it re-reads exactly the bytes these totals counted and the sum stays exact.
+    cursor = {
+        "startedAt": state.get("startedAt") or time.time(),
+        "scannedAt": time.time(),
+        "totals": {"repo": repo, "other": other},
+        "files": files,
+    }
+    if listed:
+        # Every account's, listed or not, so one taken off and put back carries on.
+        cursor["totals"]["accounts"] = counters
     with contextlib.suppress(OSError):
-        write_atomic(cursor_path(), {
-            "startedAt": state.get("startedAt") or time.time(),
-            "scannedAt": time.time(),
-            "totals": {"repo": repo, "other": other},
-            "files": files,
-        })
-    return Totals(repo=repo, other=other)
+        write_atomic(cursor_path(), cursor)
+    return Totals(repo=repo, other=other,
+                  accounts={a.id: counters.get(a.id, 0.0) for a in listed})
 
 
 def _cursor(offset: int, mtime: float, last: Last | None) -> dict:
@@ -329,8 +358,10 @@ class TaskRun:
     last_turn_at: float
 
 
-def task_run(prompt: str, started_at: float, ended_at: float) -> TaskRun | None:
+def task_run(prompt: str, started_at: float, ended_at: float,
+             account: str | None = None) -> TaskRun | None:
     """The agent that ran ``prompt``, or None if its transcript can't be found.
+    Every Claude Code account's transcripts are searched, ``account``'s (an id) first.
 
     The link is the prompt itself. A Claude Code agent is launched as
     ``claude "$(cat <staged prompt>)"``, so the transcript's opening user message
@@ -350,18 +381,25 @@ def task_run(prompt: str, started_at: float, ended_at: float) -> TaskRun | None:
     wanted = (prompt or "").strip()
     if not wanted:
         return None
-    root = projects_dir()
-    if not root.is_dir():
+    accounts = claudeaccounts.all_accounts()
+    if account is not None and all(a.id != account for a in accounts):
+        # Taken off the list since; its id is its directory, "" the default one.
+        accounts.append(claudeaccounts.parse([{"dir": account or "~/.claude"}])[0])
+    homes = [a.home / "projects" for a in sorted(accounts, key=lambda a: a.id != account)]
+    if not any(root.is_dir() for root in homes):
         return None
     roots = repo_roots()
-    for path, mtime in _candidates(root, started_at, ended_at):
-        if _opening_prompt(path) != wanted:
+    for root in homes:
+        if not root.is_dir():
             continue
-        tokens = _file_tokens(path, roots)
-        # Its subagents' transcripts, which Claude Code keeps under <session>/.
-        for sub in sorted(path.with_suffix("").rglob("*.jsonl")):
-            tokens += _file_tokens(sub, roots)
-        return TaskRun(tokens=tokens, last_turn_at=mtime)
+        for path, mtime in _candidates(root, started_at, ended_at):
+            if _opening_prompt(path) != wanted:
+                continue
+            tokens = _file_tokens(path, roots)
+            # Its subagents' transcripts, which Claude Code keeps under <session>/.
+            for sub in sorted(path.with_suffix("").rglob("*.jsonl")):
+                tokens += _file_tokens(sub, roots)
+            return TaskRun(tokens=tokens, last_turn_at=mtime)
     return None
 
 
