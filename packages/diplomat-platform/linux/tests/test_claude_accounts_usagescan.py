@@ -110,6 +110,38 @@ def test_an_account_taken_off_the_list_and_put_back_carries_on(home):
     assert usagescan.totals().accounts[work] == 525
 
 
+def test_an_account_put_back_reads_only_what_its_transcripts_gained_meanwhile(home):
+    """Its live transcript kept growing while it was off the list. With its cursor
+    forgotten the file would be new on its return and read whole, counting again
+    everything its counter already holds."""
+    _configure(home, "default", "work")
+    work = str(home / ".claude-work")
+    live = home / ".claude-work" / "projects" / "q" / "b.jsonl"
+    usagescan.totals()
+    _append(live, _turn(home, 500))
+    usagescan.totals()
+
+    _configure(home, "default")
+    usagescan.totals()
+    assert str(live) in _cursor()["files"]
+    _append(live, _turn(home, 25))
+
+    _configure(home, "default", "work")
+    assert usagescan.totals().accounts[work] == 525
+
+
+def test_a_transcript_gone_from_a_scanned_directory_loses_its_cursor(home):
+    _configure(home, "default", "work")
+    gone = home / ".claude" / "projects" / "p" / "a.jsonl"
+    _append(gone, _turn(home, 5))
+    usagescan.totals()
+    assert str(gone) in _cursor()["files"]
+
+    gone.unlink()
+    usagescan.totals()
+
+    assert str(gone) not in _cursor()["files"]
+
 def test_the_counters_are_kept_where_the_macos_scanner_keeps_them(home):
     """One cursor format for both front-ends: ``totals.accounts``, id -> tokens."""
     _configure(home, "default", "work")
