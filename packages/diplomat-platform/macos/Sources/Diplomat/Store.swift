@@ -3854,13 +3854,15 @@ final class Store: ObservableObject {
     // show and the operator can arrange, drained in THEIR order at the top of a cycle,
     // before the monitors go looking for more.
     //
-    // Two holds put work here. The device's cap holds work it has no slot for, and
-    // the drain releases it as slots free. A switched-off monitor holds its own work
-    // indefinitely: it is queued so the panel can show what the PRs owe, and only a
-    // click ("execute now"), a Comms ping that asks for it, or the toggle coming back
-    // on starts it.
+    // The dispatch gate's holds put work here: the device's cap, a switched-off
+    // monitor, a switched-off queue, low disk, the budget, an unreadable ban list, and
+    // a network that does not take automatic work. The cap holds work it has no slot
+    // for, and the drain releases it as slots free. A switched-off monitor holds its
+    // own work indefinitely: it is queued so the panel can show what the PRs owe, and
+    // only a click ("execute now"), a Comms ping that asks for it, or the toggle coming
+    // back on starts it.
 
-    /// Remember one at-capacity refusal as a queued task. Called from the single
+    /// Remember one held job as a queued task. Called from the single
     /// dispatch gate, so every deferral is queued exactly once however it was
     /// triggered — the my-PR reconcilers, the review-request monitor, or the review
     /// edge-trigger.
