@@ -43,6 +43,25 @@ SETUP = """\
  ❯ ✔ Auto (match terminal)
      Dark mode"""
 
+BYPASS = """\
+  WARNING: Claude Code running in Bypass Permissions mode
+
+  In Bypass Permissions mode, Claude Code will not ask for your approval
+  before running potentially dangerous commands.
+  This mode should only be used in a sandboxed container/VM that has
+  restricted internet access and can easily be restored if damaged.
+
+  By proceeding, you accept all responsibility for actions taken while running
+  in Bypass Permissions mode.
+
+  https://code.claude.com/docs/en/security
+
+  ❯ No, exit
+    Yes, I accept
+
+  Enter to confirm · Esc to cancel
+"""
+
 LABEL = "Auto · Review · #7"
 PR_URL = "https://github.com/o/r/pull/7"
 
@@ -266,6 +285,19 @@ def test_the_setup_screen_is_never_answered(store, home, first_run, monkeypatch)
     assert sent == []
     assert lines == [f"{LABEL} waits at Claude Code's first-run setup on account work: "
                      f"run CLAUDE_CONFIG_DIR={work.dir} claude there once"]
+
+
+def test_the_bypass_warning_is_never_answered(store, home, first_run, monkeypatch):
+    run, lines, sent = first_run
+    work = _on(home, run, "work", ROOT.path)
+    _screen(monkeypatch, BYPASS)
+
+    store._settle_agents()
+    store._settle_agents()
+
+    assert sent == []
+    assert lines == [f"{LABEL} waits at Claude Code's bypass-permissions warning on "
+                     f"account work: run CLAUDE_CONFIG_DIR={work.dir} claude there once"]
 
 
 def test_a_run_in_no_tmux_pane_is_left_to_the_operator(store, home, first_run, monkeypatch):
