@@ -2193,7 +2193,7 @@ private func classifierSmoke() throws {
     check(LoginShell.locate("claude", shell: fakeShell.path) == stub.path,
           "the path is the marker line's, whatever else the shell prints or exits with")
     check(LoginShell.arguments(shell: "/bin/zsh", probe: LoginShell.locateProbe("claude"))
-          == ["-l", "-c", "'/bin/zsh' -i -c 'printf '\\''\\n@@LOCATED=%s\\n'\\'' \"$(whence -p '\\''claude'\\'' 2>/dev/null || type -P '\\''claude'\\'' 2>/dev/null)\"'"],
+          == ["-l", "-c", "'/bin/zsh' -i -c 'printf '\\''\\n@@LOCATED=%s\\n'\\'' \"$(type -P '\\''claude'\\'' 2>/dev/null || whence -p '\\''claude'\\'' 2>/dev/null)\"'"],
           "the probe asks for the file, not the alias: \(LoginShell.arguments(shell: "/bin/zsh", probe: LoginShell.locateProbe("claude")))")
     let bin = dir.appendingPathComponent("bin", isDirectory: true)
     let profileBin = dir.appendingPathComponent("profile-bin", isDirectory: true)
@@ -2240,6 +2240,16 @@ private func classifierSmoke() throws {
         let missing = LoginShell.locate("diplomat-smoke-no-such-cli", shell: shell, environment: env)
         check(missing == nil,
               "\(shell) names no missing CLI, whatever path its rc prints: \(String(describing: missing))")
+    }
+    // Homebrew's command-not-found hook as bash 4+ runs it with stdout not a terminal.
+    try (rc + "command_not_found_handle() { echo \"$1: command not found\"; return 127; }\n")
+        .write(to: dir.appendingPathComponent(".bashrc"), atomically: true, encoding: .utf8)
+    for shell in ["/bin/bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash"]
+    where FileManager.default.isExecutableFile(atPath: shell) {
+        let found = LoginShell.locate("claude", shell: shell, environment: env)
+        check(found == bin.appendingPathComponent("claude").path,
+              "\(shell) whose rc prints a missing command's name still names the file: "
+              + String(describing: found))
     }
 }
 

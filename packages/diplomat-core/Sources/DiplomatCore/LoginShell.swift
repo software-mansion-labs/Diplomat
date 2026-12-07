@@ -23,9 +23,11 @@ public enum LoginShell {
     /// operator's `alias claude='claude --dangerously-skip-permissions'` is exactly what a
     /// sandboxed call must not pick up. The answer is on the marker line (empty for a
     /// miss), so neither a path an rc prints nor its EXIT trap's status passes for one.
+    /// `type -P` goes first: bash has no `whence`, and an rc's `command_not_found_handle`
+    /// (Homebrew's) says so on stdout, onto the marker line.
     public static func locateProbe(_ name: String) -> String {
         let q = AgentRunner.shq(name)
-        return "printf '\\n\(locateMarker)%s\\n' \"$(whence -p \(q) 2>/dev/null || type -P \(q) 2>/dev/null)\""
+        return "printf '\\n\(locateMarker)%s\\n' \"$(type -P \(q) 2>/dev/null || whence -p \(q) 2>/dev/null)\""
     }
 
     /// Nil when `shell` names no executable in time. `environment`, when given, replaces
