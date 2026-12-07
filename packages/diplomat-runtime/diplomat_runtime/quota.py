@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -162,9 +163,15 @@ def _tokens_in(home: Path, service: str) -> list[str]:
     return out
 
 
-def _fetch(token: str) -> dict | None:
-    """One GET with one token. None on any failure — offline, a 401 after the token
-    expired mid-window, a body that isn't an object."""
+#: What :func:`_fetch` answers for a token the endpoint refused, which it will refuse
+#: again: an expired one, which only Claude Code refreshes, on the account's next run.
+REFUSED = "refused"
+
+
+def _fetch(token: str) -> dict | str | None:
+    """One GET with one token: the payload, :data:`REFUSED` for an HTTP error other
+    than a throttle (429) or the endpoint's own failure (5xx), and None for any other
+    failure — those, offline included, may clear by the next attempt."""
     req = urllib.request.Request(_USAGE_URL, headers={
         "Authorization": f"Bearer {token}",
         "anthropic-beta": _BETA,
@@ -173,6 +180,8 @@ def _fetch(token: str) -> dict | None:
     try:
         with urllib.request.urlopen(req, timeout=_TIMEOUT_SECS) as resp:  # noqa: S310
             raw = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return None if exc.code == 429 or exc.code >= 500 else REFUSED
     except Exception:  # noqa: BLE001 — a probe failure must never take a poll down
         return None
     return raw if isinstance(raw, dict) else None
@@ -220,8 +229,9 @@ def _first() -> Account:
 
 
 def _cache_of(account: Account) -> dict:
+    # "final": the last attempt failed in a way no retry can fix.
     return _caches.setdefault(account.id, {"attempt": 0.0, "good": 0.0, "week": None,
-                                           "resets": None})
+                                           "resets": None, "final": False})
 
 
 def _attempt(now: float, account: Account | None = None) -> bool:
@@ -238,18 +248,22 @@ def _attempt(now: float, account: Account | None = None) -> bool:
     cache["attempt"] = now
     tokens = _account_tokens(account)
     if not tokens:
+        cache["final"] = True
         return False   # nothing to ask with: not a round, and not a refusal
     with _probes_lock:
         _probes["rounds"] += 1
+    refused = 0
     for token in tokens:
         payload = _fetch(token)
         week = _week_fraction(payload)
         if week is None:
+            refused += payload == REFUSED
             continue
-        cache.update(good=now, week=week, resets=_resets_at(payload))
+        cache.update(good=now, week=week, resets=_resets_at(payload), final=False)
         with _probes_lock:
             _probes["readings"] += 1
         return True
+    cache["final"] = refused == len(tokens)
     return False
 
 
@@ -302,13 +316,13 @@ def reading(account: Account, *, insist: bool = False,
     interval = _TTL_SECS if cache["week"] is not None else _RETRY_SECS
     if probe and ((insist and not _fresh(cache, now)) or cache["attempt"] == 0.0
                   or now - cache["attempt"] >= interval):
-        # No token is the one failure retrying cannot fix.
-        if not _attempt(now, account) and insist and _account_tokens(account):
+        # No token, and every token refused, are failures retrying cannot fix.
+        if not _attempt(now, account) and insist and not cache["final"]:
             for _ in range(_INSIST_ATTEMPTS):
                 time.sleep(_INSIST_WAIT_SECS)
                 t = time.monotonic()
                 # Another caller's probe may have answered meanwhile.
-                if _fresh(cache, t) or _attempt(t, account):
+                if _fresh(cache, t) or _attempt(t, account) or cache["final"]:
                     break
         now = time.monotonic()
     if cache["week"] is not None and now - cache["good"] > _KEEP_SECS:

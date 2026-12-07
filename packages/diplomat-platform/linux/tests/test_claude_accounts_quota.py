@@ -202,3 +202,50 @@ def test_on_macos_another_accounts_keychain_item_is_its_own(home, monkeypatch):
     account = claudeaccounts.configured()[0]
     assert set(services) == {account.keychain_service}
     assert account.keychain_service.startswith("Claude Code-credentials-")
+
+def _http_error(code: int):
+    import urllib.error
+
+    return urllib.error.HTTPError(quota._USAGE_URL, code, "no", {}, None)
+
+
+@pytest.mark.parametrize("failure, expected", [
+    (_http_error(401), quota.REFUSED),
+    (_http_error(403), quota.REFUSED),
+    (_http_error(429), None),
+    (_http_error(500), None),
+    (_http_error(503), None),
+    (TimeoutError("timed out"), None),
+    (OSError("network unreachable"), None),
+])
+def test_a_refusal_that_cannot_clear_is_told_apart(monkeypatch, failure, expected):
+    def urlopen(*_a, **_k):
+        raise failure
+
+    monkeypatch.setattr(quota.urllib.request, "urlopen", urlopen)
+    assert quota._fetch("oat-test") is expected
+
+
+def test_an_insisting_probe_does_not_wait_out_a_refused_token(home, monkeypatch):
+    """An account nobody used lately has an expired token, which only Claude Code
+    refreshes, on its next run: asking again for two and a half minutes holds the
+    sample for nothing."""
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [_account(home, ".claude", "oat-old")])
+    asked: list[str] = []
+    slept: list[float] = []
+    monkeypatch.setattr(quota, "_fetch", lambda token: asked.append(token) or quota.REFUSED)
+    monkeypatch.setattr(quota.time, "sleep", slept.append)
+
+    assert quota.week_left(insist=True) is None
+    assert (asked, slept) == (["oat-old"], [])
+
+
+def test_one_token_that_may_clear_keeps_the_insisting_probe_trying(home, monkeypatch):
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [_account(home, ".claude", "oat-file")])
+    monkeypatch.setattr(quota, "_account_tokens", lambda _a: ["oat-stale", "oat-live"])
+    asked: list[str] = []
+    monkeypatch.setattr(quota, "_fetch", lambda token: asked.append(token) or (
+        quota.REFUSED if token == "oat-stale" else None))
+
+    assert quota.week_left(insist=True) is None
+    assert len(asked) == 2 * (quota._INSIST_ATTEMPTS + 1)
