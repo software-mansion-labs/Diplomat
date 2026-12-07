@@ -247,6 +247,17 @@ def test_switching_the_gate_is_not_answered_from_the_other_states_pick(home, mon
     assert autobudget.pick(now).account.id == a
 
 
+def test_a_settings_edit_is_picked_up_at_once(home, monkeypatch):
+    a, b = _configure(home, "a", "b", strategy=claudeaccounts.ORDERED)
+    now = time.time()
+    _probe(monkeypatch, {a: (0.5, now + 5 * DAY), b: (0.5, now + DAY)})
+
+    assert autobudget.pick(now).account.id == a
+    appconfig.set_value(claudeaccounts.STRATEGY_KEY, claudeaccounts.RESET)
+    assert autobudget.pick(now).account.id == b
+    _configure(home, "b", "a", strategy=claudeaccounts.ORDERED)
+    assert autobudget.pick(now).account.id == b
+
 # MARK: - The run deadline's reading
 
 

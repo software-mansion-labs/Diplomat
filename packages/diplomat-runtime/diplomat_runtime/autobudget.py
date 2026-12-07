@@ -49,9 +49,9 @@ class Pick:
 #: (expiry, answer) of the money verdict - see :func:`decide`. The Claude Code
 #: window's is :data:`_picks`'.
 _cache: dict[bool, tuple[float, autofix.Budget]] = {}
-#: (expiry, answer) per state of the gate switch, which moves the account - see
-#: :func:`pick`.
-_picks: dict[bool, tuple[float, Pick]] = {}
+#: (expiry, answer) per state of the gate switch and of the account list and strategy,
+#: all of which move the account - see :func:`pick`.
+_picks: dict[tuple, tuple[float, Pick]] = {}
 
 
 def _reset_cache() -> None:
@@ -107,14 +107,16 @@ def pick(now: float | None = None, *, probe: bool = True) -> Pick:
     for the gate, which probes."""
     now = time.time() if now is None else now
     gate = enabled()
-    cached = _picks.get(gate)
+    listed = claudeaccounts.configured()
+    key = (gate, tuple(a.id for a in listed), claudeaccounts.strategy())
+    cached = _picks.get(key)
     if cached is not None and now < cached[0]:
         return cached[1]
     chosen = _pick(gate, probe)
-    if claudeaccounts.configured():
+    if listed:
         claudeaccounts.publish(chosen.account)
     if probe:
-        _picks[gate] = (now + _TTL_SECS, chosen)
+        _picks[key] = (now + _TTL_SECS, chosen)
     return chosen
 
 
