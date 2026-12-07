@@ -16,8 +16,8 @@ public enum LoginShell {
         ["-l", "-c", "\(AgentRunner.shq(shell)) -i -c \(AgentRunner.shq(probe))"]
     }
 
-    /// Skips aliases and functions. `command -v` prints an alias's text, so it is only the
-    /// fallback for a shell with neither `whence -p` nor `type -P` (dash): an operator's
+    /// Skips aliases and functions. `command -v`, which prints an alias's text, comes last,
+    /// for a shell with neither `whence -p` nor `type -P` (dash): an operator's
     /// `alias claude='claude --dangerously-skip-permissions'` is exactly what a sandboxed
     /// call must not pick up.
     public static func locateProbe(_ name: String) -> String {
@@ -33,8 +33,16 @@ public enum LoginShell {
                                         within: timeout, environment: environment) else {
             return nil
         }
-        return OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self)) {
-            FileManager.default.isExecutableFile(atPath: $0)
+        return answer(out, name: name)
+    }
+
+    /// The `name` executable a `locateProbe` run named, out of all the shell printed. Only a
+    /// path to a file called `name` counts: with none installed, the last executable line is
+    /// whatever the profile or rc printed (`which ls`), or the bare name `command -v` gives
+    /// a function.
+    public static func answer(_ out: Data, name: String) -> String? {
+        OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self)) {
+            $0.hasSuffix("/\(name)") && FileManager.default.isExecutableFile(atPath: $0)
         }.path
     }
 

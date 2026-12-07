@@ -87,18 +87,29 @@ public enum GH {
     /// every `run` would wait behind it; `timeout` bounds the gh call, not this.
     private static let lookupTimeout = LoginShell.timeout
 
-    /// Last resort: ask the user's shell where gh lives, as `LoginShell.locate` asks it
-    /// (covers exotic installs). The path it names; nil when it names none;
-    /// `GHError.loginShellStalled` when it has not exited by `lookupTimeout`.
-    ///
+    /// Last resort: ask the user's shell where gh lives (covers exotic installs). The login
+    /// shell alone first, since the rc an interactive one reads may take long, wait on a
+    /// terminal, or exit for want of one (`exec tmux`); then, for a gh only an rc puts on
+    /// `PATH`, as `LoginShell.locate` asks. The path it names; nil when it names none;
+    /// `GHError.loginShellStalled` when the two have not exited by `lookupTimeout`.
+    public static func loginShellWhichGH() throws -> String? {
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/sh"
+        let probe = LoginShell.locateProbe("gh")
+        let deadline = DispatchTime.now() + lookupTimeout
+        for arguments in [["-l", "-c", probe], LoginShell.arguments(shell: shell, probe: probe)] {
+            if let found = try ask(shell, arguments, until: deadline) { return found }
+        }
+        return nil
+    }
+
     /// stdout is a file rather than a pipe: a job the profile leaves in the
     /// background keeps a pipe open after the shell exits, and reading it to the
     /// end would wait for that job. The wait is on the deadline rather than
     /// `waitUntilExit`: corelibs sees a process exit only once every descendant
     /// holding its end of the launch socketpair has, so that job would hold the
     /// wait past the kill.
-    public static func loginShellWhichGH() throws -> String? {
-        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/sh"
+    private static func ask(_ shell: String, _ arguments: [String],
+                            until deadline: DispatchTime) throws -> String? {
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-\(UUID().uuidString).which")
         guard FileManager.default.createFile(atPath: outURL.path, contents: nil),
@@ -109,7 +120,7 @@ public enum GH {
         }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: shell)
-        proc.arguments = LoginShell.arguments(shell: shell, probe: LoginShell.locateProbe("gh"))
+        proc.arguments = arguments
         proc.standardOutput = outHandle
         proc.standardError = FileHandle.nullDevice
         // An interactive shell that inherited a terminal would try to drive it.
@@ -117,14 +128,11 @@ public enum GH {
         let exited = DispatchSemaphore(value: 0)
         proc.terminationHandler = { _ in exited.signal() }
         do { try proc.run() } catch { proc.terminationHandler = nil; return nil }
-        if exited.wait(timeout: .now() + lookupTimeout) == .timedOut {
+        if exited.wait(timeout: deadline) == .timedOut {
             stop(proc)
             throw GHError.loginShellStalled(shell: shell, seconds: lookupTimeout)
         }
-        let out = (try? Data(contentsOf: outURL)) ?? Data()
-        return OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self)) {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }.path
+        return LoginShell.answer((try? Data(contentsOf: outURL)) ?? Data(), name: "gh")
     }
 
     static func stop(_ proc: Process) {
