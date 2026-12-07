@@ -14,7 +14,8 @@ import pytest
 
 from diplomat_runtime import (agentregistry, appconfig, autobudget, claudeaccounts, quota,
                               tmuxwatch)
-from test_apiwatch import _open_like_a_spawn, _pane_of, _until, needs_tmux, plain_shell  # noqa: F401
+from test_apiwatch import (_open_like_a_spawn, _pane_of, _until, needs_tmux,  # noqa: F401
+                           plain_shell)
 from test_autofix import (ROOT, _fixture_root, agent_alive, fake_probes,  # noqa: F401
                           register_run, store)
 from test_claude_accounts_budget import _probe
