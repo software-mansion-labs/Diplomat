@@ -15,11 +15,23 @@ import DiplomatCore
 ///
 ///     DIPLOMAT_FIRSTRUN_TEST=1 swift run Diplomat
 enum FirstRunTest {
-    static func trustScreen(_ folder: String) -> String {
-        """
+    /// The trust prompt as Claude Code draws it: `folder` broken every `wrap` characters
+    /// as a narrow pane breaks it, the cursor on "No, exit" unless `onYes`.
+    static func trustScreen(_ folder: String, wrap: Int = 0, onYes: Bool = false) -> String {
+        var rows: [String] = []
+        var rest: Substring = Substring(folder)
+        while wrap > 0, rest.count > wrap {
+            rows.append(String(rest.prefix(wrap)))
+            rest = rest.dropFirst(wrap)
+        }
+        rows.append(String(rest))
+        let shown: String = rows.joined(separator: "\n ")
+        let no: String = onYes ? "   No, exit" : " ❯ No, exit"
+        let yes: String = onYes ? " ❯ Yes, I trust this folder" : "   Yes, I trust this folder"
+        return """
          Accessing workspace:
 
-         \(folder)
+         \(shown)
 
          Quick safety check: Is this a project you created or one you trust? (Like your
          own code, a well-known open source project, or work from your team). If not,
@@ -29,11 +41,30 @@ enum FirstRunTest {
 
          Security guide
 
-         ❯ No, exit
-           Yes, I trust this folder
+        \(no)
+        \(yes)
 
          Enter to confirm · Esc to cancel
         """
+    }
+
+    static let bypassScreen = """
+          WARNING: Claude Code running in Bypass Permissions mode
+
+          In Bypass Permissions mode, Claude Code will not ask for your approval before running
+          potentially dangerous commands.
+
+          ❯ No, exit
+            Yes, I accept
+
+          Enter to confirm · Esc to cancel
+        """
+
+    /// `path` as the kernel names it, which is how Claude Code shows a folder.
+    static func real(_ path: String) -> String {
+        guard let p = realpath(path, nil) else { return path }
+        defer { free(p) }
+        return String(cString: p)
     }
 
     static let setupScreen = """
@@ -108,6 +139,19 @@ enum FirstRunTest {
                 && ClaudeAccounts.isSetUp(ClaudeAccounts.parse([["dir": work.path]])[0])
                 && !ClaudeAccounts.isSetUp(ClaudeAccounts.parse([["dir": fresh.path]])[0]))
 
+        // A spawn records the folder its agent starts in, the repo root included.
+        var recorded: [String] = []
+        AgentSpawner.onHeadlessRefusal = {
+            recorded = AgentRegistry.load().map { AgentRegistry.runDirectory($0.runID) }
+        }
+        let spawner = Store()
+        _ = try? await spawner.spawnTracked(kind: "review", label: "x", prURL: nil, prNumber: nil,
+                                            prompt: "p", source: "panel",
+                                            terminal: spawner.terminal)
+        AgentSpawner.onHeadlessRefusal = nil
+        check("a spawn records the repo root as the folder its agent starts in",
+              recorded == [dev.appendingPathComponent("root").path])
+
         guard let tmux = TerminalFocus.binary else {
             print("SKIP — no tmux, so no pane to answer in")
             print("\nFIRSTRUN TEST \(pass ? "OK" : "FAILED")")
@@ -134,7 +178,7 @@ enum FirstRunTest {
         // Short: a socket path is capped near 104 bytes.
         let sockets = "/tmp/diplomat-frt-\(UUID().uuidString.prefix(8))"
         try? fm.createDirectory(atPath: sockets, withIntermediateDirectories: true)
-        let saved = ["TMUX", "TMUX_PANE", "TMUX_TMPDIR"].map { ($0, ProcessInfo.processInfo.environment[$0]) }
+        let saved = ["TMUX", "TMUX_PANE", "TMUX_TMPDIR", "DIPLOMAT_TMUX"].map { ($0, ProcessInfo.processInfo.environment[$0]) }
         unsetenv("TMUX")
         unsetenv("TMUX_PANE")
         setenv("TMUX_TMPDIR", sockets, 1)
@@ -190,28 +234,59 @@ enum FirstRunTest {
             return id
         }
         let repo = dev.appendingPathComponent("repo").path
+        let moved = dev.appendingPathComponent("moved").path
+        let cursor = dev.appendingPathComponent("cursor").path
+        let half = dev.appendingPathComponent("half").path
         let elsewhere = scratch.appendingPathComponent("elsewhere").path
         let root = dev.appendingPathComponent("root").path
-        for d in [repo, elsewhere, root] { try? fm.createDirectory(atPath: d, withIntermediateDirectories: true) }
-        // Work in a folder ~/.claude trusts the parent of: answered. The same in one it
-        // does not trust: told. ~/.claude's own run in a trusted folder: told, since the
-        // prompt says that account does not trust it. Fresh at the setup screen: told.
-        // Work in the repo root, with no checkout of its own: answered there.
-        let inherit = pane("inherit", trustScreen(repo))
-        let untrusted = pane("untrusted", trustScreen(elsewhere))
-        let own = pane("default", trustScreen(repo))
+        for d in [repo, moved, cursor, half, elsewhere, root] {
+            try? fm.createDirectory(atPath: d, withIntermediateDirectories: true)
+        }
+        // Every prompt names its folder as Claude Code does, through its symlinks.
+        // Work in a folder ~/.claude trusts the parent of, the path wrapped: answered.
+        // The same in one it does not trust: told. ~/.claude's own run in a trusted folder:
+        // told, since the prompt says that account does not trust it. Fresh at the setup
+        // screen: told. Work in the repo root, booked before spawns recorded it: answered.
+        // Work whose `cd` failed, so the prompt asks about /: told. Work with the cursor
+        // already on "Yes", where Down would wrap to "No, exit": told. Work whose Enter
+        // does not go through after Down did: told. Work at the bypass-permissions warning:
+        // told, with the flag that shows it.
+        let inherit = pane("inherit", trustScreen(real(repo), wrap: 40))
+        let untrusted = pane("untrusted", trustScreen(real(elsewhere)))
+        let own = pane("default", trustScreen(real(repo)))
         let setup = pane("setup", setupScreen)
-        let atRoot = pane("root", trustScreen(root))
-        let all = [inherit, untrusted, own, setup, atRoot]
+        let atRoot = pane("root", trustScreen(real(root)))
+        let lost = pane("moved", trustScreen("/"))
+        let onYes = pane("cursor", trustScreen(real(cursor), onYes: true))
+        let stuck = pane("half", trustScreen(real(half)))
+        let warned = pane("bypass", bypassScreen)
+        let all: [Pane] = [inherit, untrusted, own, setup, atRoot, lost, onYes, stuck, warned]
         guard all.allSatisfy({ $0.pid > 0 && !$0.tty.isEmpty }) else {
-            check("fixture: five panes on a private tmux server", false)
+            check("fixture: nine panes on a private tmux server", false)
             return
         }
-        let ids = [book("Auto · inherit", account: work, folder: repo, inherit),
-                   book("Auto · untrusted", account: work, folder: elsewhere, untrusted),
-                   book("Auto · default", account: "", folder: repo, own),
-                   book("Auto · setup", account: fresh, folder: repo, setup),
-                   book("Auto · root", account: work, folder: nil, atRoot)]
+        let ids: [String] = [
+            book("Auto · inherit", account: work, folder: repo, inherit),
+            book("Auto · untrusted", account: work, folder: elsewhere, untrusted),
+            book("Auto · default", account: "", folder: repo, own),
+            book("Auto · setup", account: fresh, folder: repo, setup),
+            book("Auto · root", account: work, folder: nil, atRoot),
+            book("Auto · moved", account: work, folder: moved, lost),
+            book("Auto · cursor", account: work, folder: cursor, onYes),
+            book("Auto · half", account: work, folder: half, stuck),
+            book("Auto · bypass", account: work, folder: repo, warned),
+        ]
+        // Enter fails for one pane, after Down went through.
+        let paneID: String = (tmuxRun(["display-message", "-p", "-t", "=half:", "#{pane_id}"]) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let wrapper = scratch.appendingPathComponent("tmux")
+        try? """
+            #!/bin/sh
+            case "$*" in *"send-keys -t \(paneID) Enter"*) exit 1 ;; esac
+            exec '\(tmux)' "$@"
+            """.write(to: wrapper, atomically: true, encoding: .utf8)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
+        setenv("DIPLOMAT_TMUX", wrapper.path, 1)
         // Each agent as old as its run, so the pid is adopted as the run's own.
         var agents = all
         func pin() {
@@ -221,12 +296,14 @@ enum FirstRunTest {
                 .joined(separator: "\n")))
             AgentProbes.resetCache()
         }
-        // Wait for every pane to draw.
-        for _ in 0..<50 where !all.allSatisfy({ p in
-            (tmuxRun(["capture-pane", "-p", "-t", "=\(p.session):"]) ?? "").contains("Choose")
-                || (tmuxRun(["capture-pane", "-p", "-t", "=\(p.session):"]) ?? "").contains("trust this")
-        }) { usleep(100_000) }
-        check("fixture: runs without a checkout work in the repo root", AgentSpawner.repoPath == root)
+        func drawn(_ p: Pane) -> Bool {
+            let screen: String = tmuxRun(["capture-pane", "-p", "-t", "=\(p.session):"]) ?? ""
+            return screen.contains("Choose") || screen.contains("trust this")
+                || screen.contains("Bypass")
+        }
+        for _ in 0..<50 where !all.allSatisfy(drawn) { usleep(100_000) }
+        check("fixture: runs booked without a folder work in the repo root",
+              AgentSpawner.repoPath == root)
 
         let store = Store()
         func feed() -> [String] {
@@ -234,28 +311,46 @@ enum FirstRunTest {
         }
         pin()
         let pass1 = await store.settleAgents()
-        check("each run resolves the screen its pane shows",
-              ids.map { pass1.tick.states[$0]?.firstRun } == [.trust, .trust, .trust, .setup, .trust])
-        check("every one of them holds a bay of the cap", store.autoTasksMeasured == 5)
+        let screens: [AgentActivity.FirstRunScreen?] = ids.map { pass1.tick.states[$0]?.firstRun }
+        let expected: [AgentActivity.FirstRunScreen?] = [.trust, .trust, .trust, .setup, .trust,
+                                                         .trust, .trust, .trust, .bypass]
+        check("each run resolves the screen its pane shows", screens == expected)
+        check("every one of them holds a bay of the cap", store.autoTasksMeasured == 9)
         // The answer is two separate presses: Down (ESC [ B), then Enter.
         let answer = "\u{1B}[B\r"
         usleep(300_000)
         check("a trust prompt on another account, in a folder ~/.claude trusts the parent of, is answered",
               inherit.typed == answer)
-        check("…and so is one in the repo root, for a run with no checkout of its own",
+        check("…and so is one in the repo root, for a run booked before spawns recorded it",
               atRoot.typed == answer)
         check("a folder ~/.claude does not trust, ~/.claude's own run and the setup screen get no keys",
               untrusted.typed.isEmpty && own.typed.isEmpty && setup.typed.isEmpty)
-        let said = [
+        check("a prompt that asks about another folder than the run's gets no keys",
+              lost.typed.isEmpty)
+        check("a prompt whose cursor is not on \"No, exit\" gets no keys", onYes.typed.isEmpty)
+        let halfTrusted: Bool = feed().contains("Trusted \(half) for account Work, as ~/.claude does")
+        check("an Enter that fails after Down is no answer",
+              stuck.typed == "\u{1B}[B" && !halfTrusted)
+        check("the bypass-permissions warning gets no keys", warned.typed.isEmpty)
+        func told(_ name: String, _ folder: String) -> String {
+            "Auto · \(name) waits at Claude Code's trust prompt for \(folder) on account Work: "
+                + "run CLAUDE_CONFIG_DIR=\(work) claude there once"
+        }
+        var said: [String] = [
             "Trusted \(repo) for account Work, as ~/.claude does",
             "Trusted \(root) for account Work, as ~/.claude does",
-            "Auto · untrusted waits at Claude Code's trust prompt for \(elsewhere) on account Work: "
-                + "run CLAUDE_CONFIG_DIR=\(work) claude there once",
-            "Auto · default waits at Claude Code's trust prompt for \(repo) on account Personal: "
-                + "run claude there once",
+            told("untrusted", elsewhere),
+            "Auto · default waits at Claude Code's trust prompt for \(repo) on account "
+                + "Personal: run claude there once",
             "Auto · setup waits at Claude Code's first-run setup on account Fresh: "
                 + "run CLAUDE_CONFIG_DIR=\(fresh) claude there once",
-        ].sorted()
+            told("moved", moved),
+            told("cursor", cursor),
+            told("half", half),
+            "Auto · bypass waits at Claude Code's bypass-permissions warning on account Work: "
+                + "run CLAUDE_CONFIG_DIR=\(work) claude --dangerously-skip-permissions there once",
+        ]
+        said.sort()
         check("the feed says what was answered and what the operator has to run", feed() == said)
         if feed() != said { print(feed().joined(separator: "\n")) }
 
@@ -265,18 +360,21 @@ enum FirstRunTest {
         usleep(300_000)
         check("a screen still showing next tick is neither answered nor reported again",
               inherit.typed == answer && atRoot.typed == answer && untrusted.typed.isEmpty
-                && feed() == said && pass2.tick.states[ids[0]]?.firstRun == .trust)
+                && stuck.typed == "\u{1B}[B" && feed() == said
+                && pass2.tick.states[ids[0]]?.firstRun == .trust)
 
         // The setup screen gives way to the trust prompt, in a folder ~/.claude trusts.
-        try? trustScreen(repo).write(to: setup.screen, atomically: true, encoding: .utf8)
+        try? trustScreen(real(repo)).write(to: setup.screen, atomically: true, encoding: .utf8)
         // Past the dump cache (`ApiErrorWatcher.dumpSessionsCached`).
         usleep(5_500_000)
         pin()
         let pass3 = await store.settleAgents()
         usleep(300_000)
+        said.append("Trusted \(repo) for account Fresh, as ~/.claude does")
+        said.sort()
         check("a run past the setup screen is answered at the trust prompt that follows it",
               pass3.tick.states[ids[3]]?.firstRun == .trust && setup.typed == answer
-                && feed() == (said + ["Trusted \(repo) for account Fresh, as ~/.claude does"]).sorted())
+                && feed() == said)
 
         check("no keys are pressed in a pane whose screen no longer shows what was decided",
               !TerminalFocus.pressKeys(tty: untrusted.tty, ["Down"], showing: { _ in false })
@@ -285,14 +383,14 @@ enum FirstRunTest {
 
         if let claude = ProcessInfo.processInfo.environment["DIPLOMAT_FIRSTRUN_CLAUDE"], !claude.isEmpty {
             // Claude Code itself, signed in nowhere but past its setup.
-            let real = scratch.appendingPathComponent("real")
+            let account = scratch.appendingPathComponent("real")
             let folder = dev.appendingPathComponent("real-repo")
-            for d in [real, folder] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
+            for d in [account, folder] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
             try? JSONSerialization.data(withJSONObject: ["hasCompletedOnboarding": true])
-                .write(to: real.appendingPathComponent(".claude.json"))
-            let cli = pane("claude", "", command: "cd '\(folder.path)' && CLAUDE_CONFIG_DIR='\(real.path)' "
+                .write(to: account.appendingPathComponent(".claude.json"))
+            let cli = pane("claude", "", command: "cd '\(folder.path)' && CLAUDE_CONFIG_DIR='\(account.path)' "
                            + "exec '\(claude)'")
-            let id = book("Auto · claude", account: real.path, folder: folder.path, cli)
+            let id = book("Auto · claude", account: account.path, folder: folder.path, cli)
             agents.append(cli)
             for _ in 0..<100 where !(tmuxRun(["capture-pane", "-p", "-t", "=claude:"]) ?? "")
                 .contains("trust this folder") { usleep(100_000) }
@@ -300,7 +398,7 @@ enum FirstRunTest {
             pin()
             let live = await store.settleAgents()
             func trusted() -> Bool {
-                guard let data = try? Data(contentsOf: real.appendingPathComponent(".claude.json")),
+                guard let data = try? Data(contentsOf: account.appendingPathComponent(".claude.json")),
                       let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                       let projects = obj["projects"] as? [String: Any] else { return false }
                 return projects.contains { key, value in
