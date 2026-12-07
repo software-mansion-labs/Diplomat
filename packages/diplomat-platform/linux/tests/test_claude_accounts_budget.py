@@ -292,3 +292,14 @@ def test_the_runs_accounts_come_off_the_book(home, monkeypatch, tmp_path):
                run("3", "hermes", None), run("4", None, "")]
 
     assert agentregistry.claude_accounts_of(records) == {"/x/.claude-a", None, ""}
+
+def test_a_run_with_no_runner_record_is_the_selected_runners(home, monkeypatch, tmp_path):
+    monkeypatch.setattr(agentregistry, "run_dir", lambda run_id: tmp_path / "runs" / run_id)
+    (tmp_path / "runs" / "1").mkdir(parents=True)
+    agentregistry.stage_account("1", "/x/.claude-a")
+    records = [agentstate.RunRecord(run_id="1", dispatched_at=time.time(),
+                                    source=agentstate.SOURCE_AUTO)]
+
+    assert agentregistry.claude_accounts_of(records) == {"/x/.claude-a"}
+    appconfig.set_value(appconfig.AGENT_RUNNER, "hermes")
+    assert agentregistry.claude_accounts_of(records) == set()

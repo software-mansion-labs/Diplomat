@@ -339,11 +339,14 @@ def runners_of(records: list[RunRecord]) -> set[str]:
 
 def claude_accounts_of(records: list[RunRecord]) -> set[str | None]:
     """The Claude Code accounts the same runs were spawned on, ``None`` for a run with
-    no record of one; a run another CLI was recorded under is left out."""
+    no record of one; a run under another CLI is left out, and one with no runner
+    record counts as the selected runner's, as :func:`autobudget.tokens_left` reads
+    it."""
     from . import runner
 
+    chosen = runner.selected()
     return {run_account(r.run_id) for r in records
-            if deadline_applies(r) and run_runner(r.run_id) in ("", runner.CLAUDE)}
+            if deadline_applies(r) and (run_runner(r.run_id) or chosen) == runner.CLAUDE}
 
 
 def stage_port(run_id: str) -> int | None:
