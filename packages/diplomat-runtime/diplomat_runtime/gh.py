@@ -72,13 +72,14 @@ def graphql(
     query_name: str,
     *,
     repo: tuple[str, str] | None = None,
-    variables: dict[str, str] | None = None,
+    variables: dict[str, str] | list[tuple[str, str]] | None = None,
     typed_variables: dict[str, str] | None = None,
 ) -> dict:
     """Run a shared assets/graphql query, returning the decoded JSON envelope.
 
     ``repo`` fills the query's ``$owner``/``$name``; a query that names no repo
-    passes none. ``variables`` go through gh's ``-f``, which sends the value as a string;
+    passes none. ``variables`` go through gh's ``-f``, which sends the value as a string, and
+    as a list of pairs may repeat a key ``k[]`` to send an array of them;
     ``typed_variables`` through ``-F``, which lets gh parse it into the JSON type
     the query declares — the spelling a ``Boolean!`` needs.
 
@@ -90,7 +91,7 @@ def graphql(
     args = ["api", "graphql", "-f", f"query={query}"]
     if repo is not None:
         args += ["-f", f"owner={repo[0]}", "-f", f"name={repo[1]}"]
-    for k, v in (variables or {}).items():
+    for k, v in variables.items() if isinstance(variables, dict) else variables or ():
         args += ["-f", f"{k}={v}"]
     for k, v in (typed_variables or {}).items():
         args += ["-F", f"{k}={v}"]
