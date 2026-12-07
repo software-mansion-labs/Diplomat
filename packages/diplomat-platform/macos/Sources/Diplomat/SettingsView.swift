@@ -215,8 +215,9 @@ struct SettingsView: View {
                     set: { if i < store.claudeAccounts.count { store.claudeAccounts[i][keyPath: path] = $0 } })
         }
         let account = ClaudeAccounts.parse([["name": entry.name, "dir": entry.dir]]).first
+        let signedIn = account.map { !store.claudeAccountsSignedOut.contains($0.id) } ?? false
         let status = account.map {
-            SettingsView.claudeAccountStatus(store.claudeAccountReadings[$0.id],
+            SettingsView.claudeAccountStatus(store.claudeAccountReadings[$0.id], signedIn: signedIn,
                                              now: Date().timeIntervalSince1970)
         } ?? "Blank - skipped"
         return HStack(spacing: 6) {
@@ -227,7 +228,7 @@ struct SettingsView: View {
                 TextField("~/.claude", text: field(\.dir))
                     .textFieldStyle(.plain).font(.caption).lineLimit(1)
                 Text(status).font(.caption2)
-                    .foregroundStyle(account == nil ? Color.orange : Color.secondary)
+                    .foregroundStyle(signedIn ? Color.secondary : Color.orange)
             }
             Spacer()
             Button { store.claudeAccounts.swapAt(i, i - 1) } label: {
@@ -250,8 +251,9 @@ struct SettingsView: View {
 
     /// The line under an account: what the probe last read of it. Twin of
     /// `settingsview.claude_account_status`.
-    nonisolated static func claudeAccountStatus(_ reading: ClaudeAccounts.Reading?,
+    nonisolated static func claudeAccountStatus(_ reading: ClaudeAccounts.Reading?, signedIn: Bool,
                                                 now: TimeInterval) -> String {
+        guard signedIn else { return "not signed in" }
         guard let reading else { return "no reading" }
         let left = "\(Int((reading.weekLeft * 100).rounded()))% left"
         guard let resetsAt = reading.resetsAt, resetsAt > now else { return left }

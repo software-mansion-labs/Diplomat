@@ -492,6 +492,9 @@ enum SpawnScriptTest {
         }
         check("the agent runs on the account, over the rc's", signedInAs(gmail) == "/x/.claude-gmail",
               "saw \(signedInAs(gmail) ?? "nil")")
+        let pid = (try? String(contentsOf: tokenDir.appendingPathComponent("pid"), encoding: .utf8)) ?? ""
+        check("…and the run's pid file holds the inner shell's pid", Int(pid).map { $0 > 1 } == true,
+              "pid file \(pid)")
         check("…on the default directory for the default account", signedInAs(personal) == "unset")
         check("…and on whatever the rc set with none configured", signedInAs(nil) == "/from-rc")
         let plain = AgentSpawner.shellCommand(AgentSpawner.SpawnPlan(

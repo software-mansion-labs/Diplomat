@@ -210,7 +210,7 @@ enum Render {
             let _ = seedListedRepos(store)
             SettingsView(isPresented: .constant(true))
         case "settings-accounts":
-            // Three Claude Code accounts under the runner, one unread.
+            // Three Claude Code accounts under the runner, one signed out.
             let _ = seedSettings(store, explain: false)
             let _ = seedClaudeAccounts(store)
             SettingsView(isPresented: .constant(true))
@@ -570,6 +570,7 @@ enum Render {
             ids[0]: ClaudeAccounts.Reading(weekLeft: 0, resetsAt: now + 14 * 3600),
             ids[2]: ClaudeAccounts.Reading(weekLeft: 0.385, resetsAt: now + 4.2 * 86_400),
         ]
+        store.claudeAccountsSignedOut = [ids[1]]
         store.claudeAccountStrategy = .reset
         return true
     }

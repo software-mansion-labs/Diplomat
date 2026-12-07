@@ -154,9 +154,8 @@ enum UsageScan {
         let stored = state["totals"] as? [String: Any] ?? [:]
         var repo = (stored["repo"] as? NSNumber)?.doubleValue ?? 0
         var other = (stored["other"] as? NSNumber)?.doubleValue ?? 0
-        // A cursor file with no split counted the default account's transcripts alone.
         var accounts = (stored["accounts"] as? [String: Any])?
-            .compactMapValues { ($0 as? NSNumber)?.doubleValue } ?? ["": repo + other]
+            .compactMapValues { ($0 as? NSNumber)?.doubleValue } ?? [:]
         // A first run has no horizon to compare against, so nothing is "new" and
         // every existing transcript is seeded at EOF.
         let firstRun = state["scannedAt"] == nil
@@ -164,11 +163,8 @@ enum UsageScan {
         let roots = repoRoots()
 
         var seen = Set<String>()
-        var walked = Set<String>()
         for account in ClaudeAccounts.all() {
-            let dir = projectsDir(account)
-            guard walked.insert(dir.standardizedFileURL.path).inserted,
-                  let walker = fm.enumerator(at: dir,
+            guard let walker = fm.enumerator(at: projectsDir(account),
                                              includingPropertiesForKeys: [.contentModificationDateKey,
                                                                           .fileSizeKey])
             else { continue }

@@ -590,7 +590,7 @@ enum AgentSpawner {
                                              serviceSession: plan.serviceSession,
                                              settingsFile: plan.settingsPath)
         let account = ClaudeAccounts.shellPrefix(plan.runner == .claude ? plan.account : nil)
-        let inner = "printf %s $ > \(shq(plan.pidPath)); unset \(SlackToken.envVar) \(LinearAPI.envVar); \(account)\(agent)"
+        let inner = "printf %s $$ > \(shq(plan.pidPath)); unset \(SlackToken.envVar) \(LinearAPI.envVar); \(account)\(agent)"
         var body = "\"$SHELL\" -i -c \(shq(inner)); " + sentinel(plan.donePath)
         if let token = tokenExport(keychainItem: plan.tokenItem) {
             body = "\(token) && { \(body); }"

@@ -160,6 +160,10 @@ enum QuotaTest {
               Quota.oauthTokens(personal) == ["oat-personal"]
                 && Quota.oauthTokens(workAcct) == ["oat-work"]
                 && Quota.oauthTokens(gmailAcct) == ["oat-gmail"])
+        let nowhere = ClaudeAccount(id: dir.appendingPathComponent("none").path, name: "None",
+                                    dir: dir.appendingPathComponent("none").path)
+        check("an account with a credential in either place is signed in, one with none is not",
+              Quota.signedIn(personal) && Quota.signedIn(gmailAcct) && !Quota.signedIn(nowhere))
 
         let resetsAt = 1_796_713_200.323287   // 2026-12-08T07:00:00.323287Z
         var fetched: [String] = []
@@ -205,15 +209,29 @@ enum QuotaTest {
               Quota.epoch(nil) == nil && Quota.epoch(NSNull()) == nil
                 && Quota.epoch("soon") == nil && Quota.epoch("2026-12-08T07:00:00.+00:00") == nil)
 
+        // What the screens call an account and its reading.
+        check("the chart names an account as Settings does, else by its directory",
+              TelemetryView.accountName(gmail.path, among: accounts) == "Gmail"
+                && TelemetryView.accountName("/x/.claude-old", among: accounts) == ".claude-old"
+                && TelemetryView.accountName("", among: accounts) == "Personal"
+                && TelemetryView.accountName("", among: []) == "Claude Code")
+        check("Settings says what is left and when it resets, or that there is no reading",
+              SettingsView.claudeAccountStatus(ClaudeAccounts.Reading(weekLeft: 0.615, resetsAt: 1000 + 13.2 * 3600),
+                                               signedIn: true, now: 1000) == "62% left · resets in 14h"
+                && SettingsView.claudeAccountStatus(ClaudeAccounts.Reading(weekLeft: 0.385, resetsAt: nil),
+                                                    signedIn: true, now: 1000) == "39% left"
+                && SettingsView.claudeAccountStatus(nil, signedIn: true, now: 1000) == "no reading"
+                && SettingsView.claudeAccountStatus(nil, signedIn: false, now: 1000) == "not signed in")
+
         // The pick, over given readings: cost 5% a task, floor 10%.
         let now = 1_796_000_000.0
         func r(_ left: Double, _ days: Double?) -> ClaudeAccounts.Reading {
             ClaudeAccounts.Reading(weekLeft: left, resetsAt: days.map { now + $0 * 86_400 })
         }
         func pick(_ readings: [String: ClaudeAccounts.Reading], _ strategy: ClaudeAccountStrategy,
-                  gated: Bool) -> AutoBudget.ClaudePick {
+                  gated: Bool, signedOut: Set<String> = []) -> AutoBudget.ClaudePick {
             AutoBudget.choose(accounts, readings: readings, strategy: strategy, cost: 5,
-                              floor: 10, gated: gated)
+                              floor: 10, gated: gated, signedIn: { !signedOut.contains($0.id) })
         }
         let roomy = [personal.id: r(0.40, 5), workAcct.id: r(0.30, 1)]
         check("soonest reset: the account whose window resets first",
@@ -240,6 +258,16 @@ enum QuotaTest {
         check("ungated with nothing left anywhere: the first in order",
               pick(empty, .ordered, gated: false).account == personal
                 && pick(empty, .reset, gated: false).account == workAcct)
+        check("an account signed in nowhere is skipped, first in order or not",
+              pick(roomy, .reset, gated: true, signedOut: [workAcct.id]).account == personal
+                && pick(roomy, .ordered, gated: false, signedOut: [personal.id]).account == workAcct)
+        let unreadOut = pick(drained, .reset, gated: true, signedOut: [gmailAcct.id])
+        check("…even unread, which would otherwise be affordable: the gate refuses instead",
+              !unreadOut.budget.affordable && unreadOut.account != gmailAcct
+                && pick(drained, .ordered, gated: false, signedOut: [gmailAcct.id]).account == personal)
+        check("…unless none is signed in, when the pick is as it was",
+              pick(roomy, .reset, gated: true,
+                   signedOut: [personal.id, workAcct.id, gmailAcct.id]).account == workAcct)
 
         check("the feed names the account a refusal is about",
               AutoBudget.shortfall(refused.budget, account: "Personal")
@@ -263,6 +291,13 @@ enum QuotaTest {
         let verdict = AutoBudget.verdict(claude: true)
         check("the gate's verdict is the pick's, naming its account",
               verdict.budget == live.budget && verdict.account == "Gmail")
+        // Gmail signs out with its reading still cached: Work, unread but signed in, is
+        // where the next task goes.
+        Quota.pinKeychain(nil, service: gmailAcct.keychainService)
+        AutoBudget.resetCache()
+        check("the live pick passes over an account signed out", AutoBudget.pick().account == workAcct)
+        Quota.pinKeychain("oat-gmail", service: gmailAcct.keychainService)
+        AutoBudget.resetCache()
 
         let claude = AgentRunner.claude.rawValue
         check("the deadline reads the accounts its runs are on: a drained one is no room",
@@ -286,8 +321,7 @@ enum QuotaTest {
               AutoBudget.claudeAccounts(of: runs) == [gmailAcct.id, ""])
         _ = AgentRegistry.forget(Set(runs.map(\.runID)))
 
-        // Token scan. A cursor file from before the split counted the default
-        // account's transcripts alone.
+        // Token scan, from a cursor file written before there were accounts.
         let cursor = AuditLog.dir.appendingPathComponent(
             (try? CoreAssets.telemetry())?.cursorFile ?? "usage-cursor.json")
         try? fm.createDirectory(at: AuditLog.dir, withIntermediateDirectories: true)
@@ -296,8 +330,7 @@ enum QuotaTest {
             "startedAt": then, "scannedAt": then, "files": [String: Any](),
             "totals": ["repo": 100.0, "other": 20.0]]).write(to: cursor)
         let before = UsageScan.totals()
-        check("the default account takes over the counter it always had",
-              before.accounts == ["": 120])
+        check("each account's counter starts at zero", before.accounts.isEmpty)
         func transcript(_ home: URL, _ name: String, _ lines: [String]) {
             let url = home.appendingPathComponent("projects/q/\(name)")
             try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -314,7 +347,7 @@ enum QuotaTest {
         check("every account's transcripts are scanned",
               after.repo + after.other - before.repo - before.other == 347)
         check("…each counted to its own account",
-              after.accounts == ["": 160, work.path: 300, gmail.path: 7])
+              after.accounts == ["": 40, work.path: 300, gmail.path: 7])
         check("…and the split survives a restart", UsageScan.totals().accounts == after.accounts)
         let t0 = Date().timeIntervalSince1970 - 60
         check("a run is priced from its own account's transcripts",
@@ -339,7 +372,7 @@ enum QuotaTest {
               entries.count == 3
                 && entries[0]["weekLeft"] as? Double == 0
                 && abs((entries[0]["resetsAt"] as? Double ?? 0) - resetsAt) < 1e-5
-                && entries[0]["tokens"] as? Double == 160
+                && entries[0]["tokens"] as? Double == 40
                 && entries[1]["weekLeft"] is NSNull && entries[1]["resetsAt"] is NSNull
                 && entries[1]["tokens"] as? Double == 300
                 && entries[2]["weekLeft"] as? Double == 0.385 && entries[2]["resetsAt"] is NSNull

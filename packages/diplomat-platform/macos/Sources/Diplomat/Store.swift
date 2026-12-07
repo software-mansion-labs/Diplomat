@@ -411,14 +411,20 @@ final class Store: ObservableObject {
     }
     /// What the quota probe last read of each account, by `ClaudeAccount.id`.
     @Published var claudeAccountReadings: [String: ClaudeAccounts.Reading] = [:]
+    /// The configured accounts with no credential stored (`Quota.signedIn`), by id.
+    @Published var claudeAccountsSignedOut: Set<String> = []
 
-    /// Re-read `claudeAccountReadings`, off the main actor: the probe dials the usage
-    /// endpoint once its cache is older than a minute.
+    /// Re-read `claudeAccountReadings` and `claudeAccountsSignedOut`, off the main
+    /// actor: the probe dials the usage endpoint once its cache is older than a minute.
     func refreshClaudeAccountReadings() {
         guard !Headless.active else { return }
         Task {
-            let read = await Task.detached(priority: .utility) { Quota.readings() }.value
+            let (read, out) = await Task.detached(priority: .utility) {
+                (Quota.readings(),
+                 Set(ClaudeAccounts.configured().filter { !Quota.signedIn($0) }.map(\.id)))
+            }.value
             if read != claudeAccountReadings { claudeAccountReadings = read }
+            if out != claudeAccountsSignedOut { claudeAccountsSignedOut = out }
         }
     }
 

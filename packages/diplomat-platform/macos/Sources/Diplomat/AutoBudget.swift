@@ -125,7 +125,8 @@ enum AutoBudget {
         // a quarter-hour of spending — several agents' worth — go unnoticed.
         let chosen = choose(ClaudeAccounts.all(), readings: Quota.readings(),
                             strategy: ClaudeAccounts.strategy(), cost: weekCost,
-                            floor: AppConfig.autoBudgetFloorPct, gated: gated)
+                            floor: AppConfig.autoBudgetFloorPct, gated: gated,
+                            signedIn: Quota.signedIn)
         if !ClaudeAccounts.configured().isEmpty { ClaudeAccounts.publish(chosen.account) }
         lock.lock()
         claudeCache = (now + ttlSecs, gated, chosen)
@@ -140,10 +141,15 @@ enum AutoBudget {
     /// Gated, the first affordable account; when none is, the gate refuses on the one
     /// with the most left, and a spawn it does not gate takes the first in order.
     /// Ungated, the first with anything left or no reading, else the first in order.
+    ///
+    /// Only signed-in accounts are considered, unless none is.
     static func choose(_ accounts: [ClaudeAccount], readings: [String: ClaudeAccounts.Reading],
                        strategy: ClaudeAccountStrategy, cost: Double?, floor: Double,
-                       gated: Bool) -> ClaudePick {
-        let ordered = ClaudeAccounts.order(accounts, readings: readings, strategy: strategy)
+                       gated: Bool, signedIn: (ClaudeAccount) -> Bool) -> ClaudePick {
+        let all = ClaudeAccounts.order(accounts, readings: readings, strategy: strategy)
+        // A lone account is used signed in or not, so it is not asked.
+        let usable = all.count > 1 ? all.filter(signedIn) : all
+        let ordered = usable.isEmpty ? all : usable
         let verdicts = ordered.map {
             AgentDispatchGate.budgetDecide(
                 [(AgentDispatchGate.windowWeek, readings[$0.id].map { 100 * $0.weekLeft }, cost)],

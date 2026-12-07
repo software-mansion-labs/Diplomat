@@ -117,6 +117,11 @@ enum Quota {
         return out
     }
 
+    /// Whether `account` has a credential stored at all. One without is signed out, and
+    /// an agent spawned there meets Claude Code's login screen; one whose token is only
+    /// refused is still signed in, and Claude Code refreshes it when an agent runs.
+    static func signedIn(_ account: ClaudeAccount) -> Bool { !oauthTokens(account).isEmpty }
+
     /// The `claudeAiOauth.accessToken` inside a credentials blob, whether it came
     /// from the file or the Keychain — both hold the same JSON.
     private static func accessToken(_ data: Data) -> String? {
