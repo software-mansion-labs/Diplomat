@@ -3587,7 +3587,7 @@ final class Store: ObservableObject {
         return me
     }
 
-    /// The ask `c` alone makes in `root`.
+    /// `c`'s ask in `root`. No author: the operator's own ask has no one to ban.
     private func commandAsk(_ c: ForgeComment, root: PRRef.LocalRepo) -> RequestedWork {
         RequestedWork(number: c.number, url: c.itemURL, author: "",
                       config: .command(CommandConfig(comment: c)), repo: root.key)
