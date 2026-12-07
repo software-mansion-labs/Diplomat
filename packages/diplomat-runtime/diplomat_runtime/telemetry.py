@@ -433,8 +433,8 @@ def _with_unwritten() -> Ledger:
 def record_sample(week_left: float | None, repo_tokens: float,
                   other_tokens: float,
                   accounts: list[AccountReading] | None = None) -> None:
-    """``accounts``: one reading per account in use, written only when accounts are
-    configured."""
+    """``accounts``: a reading per account in use, in config order; passed only when
+    accounts are configured."""
     event = {"at": time.time(), "ev": "sample", "weekLeft": week_left,
              "repoTokens": repo_tokens, "otherTokens": other_tokens}
     if accounts:
@@ -534,9 +534,8 @@ class Sample:
     week_left: float | None
     repo_tokens: float
     other_tokens: float
-    #: Each account's reading. A sample with none of its own (written before accounts,
-    #: or with none configured) carries the default account's, built from the fields
-    #: above, so that account's line runs on across the change.
+    #: Each account's reading. A sample written without any (no accounts configured)
+    #: carries the default account's, built from the fields above.
     accounts: tuple[AccountReading, ...] = ()
 
     def __post_init__(self) -> None:

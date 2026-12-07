@@ -116,9 +116,8 @@ public enum Telemetry {
         public let weekLeft: Double?
         public let repoTokens: Double
         public let otherTokens: Double
-        /// Each account's reading. A sample with none of its own (written before
-        /// accounts, or with none configured) carries the default account's, built from
-        /// the fields above, so that account's line runs on across the change.
+        /// Each account's reading. A sample written without any (no accounts configured)
+        /// carries the default account's, built from the fields above.
         public let accounts: [AccountReading]
 
         public init(at: Double, sessionLeft: Double?, weekLeft: Double?, repoTokens: Double,
