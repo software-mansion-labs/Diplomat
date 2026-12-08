@@ -97,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.setActivationPolicy(.regular)
             NSApp.applicationIconImage = AppIcon.image()
             let store = Store()
+            MemoryGuard.shared.start()
             let window = MainWindow(store: store)
             self.store = store
             mainWindow = window
@@ -156,6 +157,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // a real volume filled and drained. Spawns nothing; skips where none can mount.
         if env["DIPLOMAT_LOWDISK_TEST"] == "1" {
             Task { @MainActor in let ok = await LowDiskTest.run(); exit(ok ? 0 : 1) }
+        }
+        // Self-test of the memory floors: the dispatcher, and the stop against fake agents
+        // holding real memory. Spawns no agent.
+        if env["DIPLOMAT_LOWMEMORY_TEST"] == "1" {
+            Task { @MainActor in let ok = await LowMemoryTest.run(); exit(ok ? 0 : 1) }
         }
         // Self-test of prompts whose asset does not load (DIPLOMAT_CORE). Spawns nothing.
         if env["DIPLOMAT_LOST_ASSET_TEST"] == "1" {

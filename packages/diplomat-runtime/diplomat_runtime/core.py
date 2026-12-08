@@ -46,7 +46,7 @@ def _read_json(name: str) -> dict:
     path = assets_dir() / name
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CoreError(f"failed to read {path}: {exc}") from exc
 
 

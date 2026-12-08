@@ -182,6 +182,8 @@ class DiplomatApp:
         self.network_timer.timeout.connect(self.store.run_network_cycle_async)
         self.network_timer.start()
 
+        self.store.start_memory_guard()
+
         # Optional prefill (also used for manual UI checks).
         prefill = os.environ.get("DIPLOMAT_PREFILL")
         if prefill:
@@ -275,6 +277,7 @@ class DiplomatApp:
         # Before the widgets a worker is about to signal go away. The window and the
         # tray icon are already hidden, so the pause this can cost goes unseen.
         self.store.stop_pipeline_sync()
+        self.store.stop_memory_guard()
         self.store.wait_for_background()
         self.app.quit()
 

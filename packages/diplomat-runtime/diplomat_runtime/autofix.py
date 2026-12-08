@@ -614,6 +614,8 @@ def ledger_key(kind: str, pr_url: str, head_sha: str) -> str:
 #   (dispatch_decide);
 # - disk: only auto work is held to the free-space floor (:mod:`diskfloor`) - a
 #   human starting one agent on a tight disk is their call (dispatch_decide);
+# - memory: only auto work is held to the free-memory floor (:mod:`memfloor`),
+#   for the same reason (dispatch_decide);
 # - budget: only auto work is held to what is left of the limits it spends
 #   against - a human spending their own last slice is their call (dispatch_decide);
 # - counters: only a monitor's FIRST dispatch counts as auto-handled work
@@ -634,6 +636,7 @@ VERDICT_AT_CAPACITY = "at_capacity"  # this device already runs its cap (auto on
 VERDICT_UNAFFORDABLE = "unaffordable"  # not enough rate limit left (auto only)
 VERDICT_NOT_ALLOWED = "not_allowed"  # author outside the auto-review allowlist
 VERDICT_LOW_DISK = "low_disk"  # the disk agents write to is below its floor (auto only)
+VERDICT_LOW_MEMORY = "low_memory"  # this device's memory is below its floor (auto only)
 
 
 def dispatch_decide(
@@ -644,12 +647,13 @@ def dispatch_decide(
     unaffordable: bool = False,
     outside_allowlist: bool = False,
     low_disk: bool = False,
+    low_memory: bool = False,
     paused: bool = False,
     network: bool = False,
 ) -> str:
     """The one decision both interfaces obey, in fixed precedence: ban, then the
     auto-review allowlist, then in-flight, then (auto only) this device's free
-    disk, its concurrency cap and its rate-limit budget.
+    disk, its free memory, its concurrency cap and its rate-limit budget.
 
     The two author verdicts lead together because they are the same kind of fact -
     a standing statement about a person, true before this poll and after it - while
@@ -673,13 +677,16 @@ def dispatch_decide(
     the one the feed should name while several hold; and one ``statvfs`` is the
     cheapest of the measurements.
 
+    Memory comes next, for the disk's reason: an agent started short of it pushes the
+    machine toward swapping, wherever its bay or its budget stands.
+
     Capacity arrives as its two halves: ``at_capacity`` is this device running its
     cap, ``paused`` is the operator holding the work (a paused item, or the queue's
     auto-run off). Either one is ``at_capacity``.
 
-    With ``network`` on another machine may run the job, so this device's disk, cap
-    and budget are not asked: they reach the daemon through :func:`network.admit`.
-    ``paused`` still holds: it is about the work, not the machine."""
+    With ``network`` on another machine may run the job, so this device's disk,
+    memory, cap and budget are not asked: they reach the daemon through
+    :func:`network.admit`. ``paused`` still holds: it is about the work, not the machine."""
     if banned:
         return VERDICT_BANNED
     if outside_allowlist:
@@ -690,6 +697,8 @@ def dispatch_decide(
         return VERDICT_AT_CAPACITY if source == SOURCE_AUTO and paused else VERDICT_PROCEED
     if source == SOURCE_AUTO and low_disk:
         return VERDICT_LOW_DISK
+    if source == SOURCE_AUTO and low_memory:
+        return VERDICT_LOW_MEMORY
     if source == SOURCE_AUTO and (at_capacity or paused):
         return VERDICT_AT_CAPACITY
     if source == SOURCE_AUTO and unaffordable:

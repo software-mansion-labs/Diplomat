@@ -244,6 +244,14 @@ def no_free_disk_floor(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_free_memory_floor(monkeypatch):
+    """:func:`no_free_disk_floor`, for memory (test_lowmemory.py, test_memfloor.py)."""
+    monkeypatch.setenv("DIPLOMAT_MIN_FREE_MEMORY_PCT", "0")
+    monkeypatch.setenv("DIPLOMAT_MEMORY_STOP_PCT", "0")
+    yield
+
+
+@pytest.fixture(autouse=True)
 def isolated_activity_feed(tmp_path, monkeypatch):
     """Redirect the shared ``~/.diplomat/pr-monitor`` activity feed to a per-test temp
     dir so tests never scribble on the user's real audit.jsonl. The monitor + API-error
