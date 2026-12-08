@@ -1,6 +1,6 @@
 # Automatic work
 
-The monitors that dispatch agents without being asked, the task cap, how a run is known to be over, the free-disk floor that holds work when the disk runs low, and the spending budget that holds work when the account does.
+The monitors that dispatch agents without being asked, the task cap, how a run is known to be over, the free-disk floor that holds work when the disk runs low, the memory floors that hold it and stop the heaviest agent when memory does, and the spending budget that holds work when the account does.
 
 ## Autonomous monitors
 
@@ -256,6 +256,17 @@ line per episode naming the volume, its free space and the floor. *Execute now* 
 a wizard SPAWN go past it. The [06:00 update](development.md#autostart-on-login)
 skips its merge and build below the same floor, since a merge that runs out of space
 halfway leaves a half-updated checkout.
+
+## The memory floors
+
+Automatic work is held the same way, checked right after the disk, while less than
+**20%** of memory is available or macOS reports memory pressure; the feed carries one
+`low-memory` line per episode. Under **5%**, or at critical pressure, the automatic
+agent whose processes hold the most memory (1 GiB at least) is killed, with its whole
+process tree, at most once a minute, and the feed says which and how much in a
+`low-memory-stop` line. Panel runs are never stopped. Both floors are in
+`config.json` (`minFreeMemoryPct`, `memoryStopPct`) and overridable with
+`DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT`; 0 turns one off.
 
 ## The spending budget
 

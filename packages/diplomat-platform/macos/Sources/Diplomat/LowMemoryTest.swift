@@ -1,0 +1,302 @@
+import Darwin
+import Foundation
+import DiplomatCore
+
+/// Headless self-test of the memory floors through their real entry points:
+/// `dispatchAgent` against the dispatch floor, and `MemoryGuard` against the stop floor
+/// with real processes holding real memory. A floor is set to 101%, which every machine
+/// is under, or to 0, which turns it off; feed, book and config are scratch as in
+/// `LowDiskTest`. The fake agents are shells on a pty of their own (`script`) whose
+/// `python3` children hold about 3.5 GiB between them for some seconds.
+///
+///   DIPLOMAT_LOWMEMORY_TEST=1 swift run Diplomat
+enum LowMemoryTest {
+    final class Checks {
+        var pass = true
+        func callAsFunction(_ name: String, _ ok: Bool, _ detail: @autoclosure () -> String = "") {
+            print("\(ok ? "PASS" : "FAIL") — \(name)\(ok ? "" : " \(detail())")")
+            if !ok { pass = false }
+        }
+    }
+
+    @MainActor
+    static func run() async -> Bool {
+        let check = Checks()
+        let fm = FileManager.default
+        let scratch = fm.temporaryDirectory.appendingPathComponent("diplomat-lowmemory-\(getpid())")
+        try? fm.createDirectory(at: scratch.appendingPathComponent("repo"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: scratch) }
+        setenv("DIPLOMAT_AUDIT_DIR", scratch.appendingPathComponent("feed").path, 1)
+        setenv("DIPLOMAT_AGENTS_DIR", scratch.appendingPathComponent("agents").path, 1)
+        setenv("DIPLOMAT_CONFIG", scratch.appendingPathComponent("config.json").path, 1)
+        setenv("DIPLOMAT_CLAUDE_DIR", scratch.appendingPathComponent("claude").path, 1)
+        setenv("DIPLOMAT_REPO", scratch.appendingPathComponent("repo").path, 1)
+        setenv("DIPLOMAT_QUOTA_PROBE", "0", 1)
+        setenv(DiskFloor.envOverride, "0", 1)
+        setenv(MemoryFloor.stopEnvOverride, "0", 1)
+        AgentProbes.pinDump(.present(""))
+        defer { AgentProbes.pinDump(nil) }
+
+        await dispatch(check)
+        setenv(MemoryFloor.envOverride, "0", 1)
+        stop(check, scratch: scratch)
+
+        print(check.pass ? "\nLOWMEMORY TEST OK" : "\nLOWMEMORY TEST FAILED")
+        return check.pass
+    }
+
+    /// Whether `s` is `MemoryFloor.describe` of a reading against `floor`: the
+    /// percentage available, or macOS's pressure, is whatever this machine reads.
+    static func isReason(_ s: Substring, floor: Int) -> Bool {
+        let n = s.prefix { $0.isNumber }
+        if !n.isEmpty, String(s.dropFirst(n.count)) == "% of memory available, under the \(floor)% floor" {
+            return true
+        }
+        for level in ["warning", "critical"] {
+            let head = "macOS reports \(level) memory pressure ("
+            guard s.hasPrefix(head) else { continue }
+            let rest = s.dropFirst(head.count)
+            let m = rest.prefix { $0.isNumber }
+            return !m.isEmpty && String(rest.dropFirst(m.count)) == "% of memory available)"
+        }
+        return false
+    }
+
+    // MARK: the dispatcher
+
+    @MainActor
+    private static func dispatch(_ check: Checks) async {
+        func setFloor(_ pct: String) { setenv(MemoryFloor.envOverride, pct, 1) }
+        func lines() -> [AuditEntry] { AuditLog.read().filter { $0.action == "low-memory" } }
+        let store = Store()
+        store.prAutofixEnabled = true
+        store.reviewRequestsEnabled = true
+        store.reviewAllowlistRaw = ""
+        store.autoTaskLimit = 1
+        store.queueAutoRun = true
+        func holdTheBay() {
+            AgentRegistry.forget(Set(AgentRegistry.load().map(\.runID)))
+            let now = Date().timeIntervalSince1970
+            AgentRegistry.createRun(
+                AgentState.RunRecord(
+                    runID: AgentRegistry.newRunID(now: now), dispatchedAt: now, prNumber: 1,
+                    prURL: "https://github.com/software-mansion/argent/pull/1", kind: "review",
+                    label: "Auto · Review · #1", source: AgentDispatchGate.Source.auto.rawValue),
+                prompt: "")
+        }
+        func job(_ number: Int) -> Store.AgentJob {
+            Store.AgentJob(kind: "review", auditAction: "review-req",
+                           label: "Review-req · #\(number)", prompt: "",
+                           prURL: "https://github.com/software-mansion/argent/pull/\(number)",
+                           prNumber: number, authorLogin: nil,
+                           counter: .reviewRequests,
+                           attemptStamp: Store.AttemptStamp.unresolvedReview)
+        }
+        func offer(_ n: Int) async -> Store.DispatchOutcome {
+            holdTheBay()
+            return await store.dispatchAgent(job(n), source: .auto)
+        }
+        func queued() -> [String] { store.queuedTasks.map(\.id) }
+        func keys(_ ns: [Int]) -> [String] { ns.map { QueueTest.key("review-req", $0) } }
+
+        setFloor("0")
+        check("with the floor off, the cap is what holds a job", await offer(2) == .atCapacity)
+        check("…and no low-memory line is written", lines().isEmpty)
+        store.commitQueue()
+
+        setFloor("101")
+        var outcomes: [Store.DispatchOutcome] = []
+        for n in [3, 4, 5] { outcomes.append(await offer(n)) }
+        check("an auto job is held for memory, ahead of the full bay",
+              outcomes == [.lowMemory, .lowMemory, .lowMemory], "\(outcomes)")
+        check("nothing was booked beside the agent already up",
+              AgentRegistry.load().map(\.prNumber) == [1], "\(AgentRegistry.load().map(\.prNumber))")
+        check("nothing was logged as started", !AuditLog.read().contains { $0.action == "review-req" })
+        let held = lines()
+        check("one low-memory line for the whole episode", held.count == 1, "\(held)")
+        let prefix = "Deferring auto work — "
+        check("…saying what memory reads against the 101% floor",
+              held.first.map { $0.detail.hasPrefix(prefix)
+                  && isReason($0.detail.dropFirst(prefix.count), floor: 101) } == true,
+              held.first?.detail ?? "none")
+        store.commitQueue()
+        check("held, not dropped: the jobs are queued", queued() == keys([3, 4, 5]), "\(queued())")
+        // With the bay free only memory stands between the drain and a spawn: guarded, so
+        // a machine whose memory cannot be read fails here instead of opening a terminal.
+        AgentRegistry.forget(Set(AgentRegistry.load().map(\.runID)))
+        let drainHeld = MemoryFloor.read()?.low == true
+        check("the drain meets low memory with a bay free", drainHeld && AgentRegistry.load().isEmpty)
+        if drainHeld { await store.drainQueuedTasks(snaps: [], closed: []) }
+        check("the drain stops at the first task memory holds, leaving the rest unasked",
+              queued() == keys([4, 5]), "\(queued())")
+
+        setFloor("0")
+        check("with memory back, the job goes through to the cap", await offer(6) == .atCapacity)
+        setFloor("101")
+        check("a second episode is held again", await offer(7) == .lowMemory)
+        check("…and gets a line of its own", lines().count == 2, "\(lines())")
+        setenv(DiskFloor.envOverride, "99999999999999999999", 1)
+        check("a low disk is named ahead of low memory", await offer(8) == .lowDisk)
+        check("…and writes no memory line", lines().count == 2, "\(lines())")
+        setenv(DiskFloor.envOverride, "0", 1)
+        AgentRegistry.forget(Set(AgentRegistry.load().map(\.runID)))
+    }
+
+    // MARK: the stop
+
+    /// One fake agent: `/bin/sh` on a pty of its own, writing its tty and then its pid
+    /// where a spawn's shell writes the pid, with one child.
+    final class FakeRun {
+        let record: AgentState.RunRecord
+        let script = Process()
+        /// Held open: `script` ends its session when its input does.
+        let input = Pipe()
+        var pid: Int32 = 0
+        var child: Int32 = 0
+
+        init?(_ n: Int, source: AgentDispatchGate.Source, child: String) {
+            let now = Date().timeIntervalSince1970
+            guard let record = AgentRegistry.createRun(AgentState.RunRecord(
+                runID: AgentRegistry.newRunID(now: now), dispatchedAt: now, prNumber: n,
+                prURL: "https://github.com/software-mansion/argent/pull/\(n)", kind: "review",
+                label: "Auto · Review · #\(n)", source: source.rawValue), prompt: "") else { return nil }
+            self.record = record
+            let tty = AgentRegistry.runDir(record.runID).appendingPathComponent("tty.txt").path
+            script.executableURL = URL(fileURLWithPath: "/usr/bin/script")
+            script.arguments = ["-q", "/dev/null", "/bin/sh", "-c",
+                                "tty > '\(tty)'; echo $$ > '\(AgentRegistry.pidPath(record.runID).path)'; "
+                                    + "\(child) & wait"]
+            script.standardInput = input
+            script.standardOutput = FileHandle.nullDevice
+            script.standardError = FileHandle.nullDevice
+            guard (try? script.run()) != nil else { return nil }
+        }
+
+        var pids: [Int32] { [child, pid].filter { $0 > 0 } }
+
+        /// Fill in the shell's pid and its child, and put the shell's tty on the record.
+        func adopt() -> Bool {
+            if pid == 0,
+               let raw = try? String(contentsOf: AgentRegistry.pidPath(record.runID), encoding: .utf8),
+               let n = Int32(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+               let tty = try? String(contentsOf: AgentRegistry.runDir(record.runID)
+                                         .appendingPathComponent("tty.txt"), encoding: .utf8) {
+                pid = n
+                let id = record.runID
+                AgentRegistry.update { book in
+                    book.map { r in
+                        guard r.runID == id else { return r }
+                        var seeded = r
+                        seeded.tty = tty.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return seeded
+                    }
+                }
+            }
+            if pid > 0, child == 0 {
+                child = TerminalFocus.processes().first { $0.value.ppid == Int(pid) }.map { Int32($0.key) } ?? 0
+            }
+            return child > 0
+        }
+
+        func end() {
+            for p in pids { kill(p, SIGKILL) }
+            if script.isRunning { kill(script.processIdentifier, SIGKILL) }
+            script.waitUntilExit()
+            try? input.fileHandleForWriting.close()
+        }
+    }
+
+    static func usage(_ pid: Int32) -> (rss: UInt64, footprint: UInt64) {
+        var info = rusage_info_v2()
+        let rc = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(pid, RUSAGE_INFO_V2, $0)
+            }
+        }
+        return rc == 0 ? (info.ri_resident_size, info.ri_phys_footprint) : (0, 0)
+    }
+
+    static func alive(_ pid: Int32) -> Bool { pid > 0 && kill(pid, 0) == 0 }
+
+    private static func stop(_ check: Checks, scratch: URL) {
+        let mib: UInt64 = 1 << 20
+        let mapped = scratch.appendingPathComponent("mapped")
+        FileManager.default.createFile(atPath: mapped.path, contents: nil)
+        try? FileHandle(forWritingTo: mapped).truncate(atOffset: 1400 * mib)
+        func hold(_ mb: Int) -> String {
+            "python3 -c \"b = b'x' * (\(mb) << 20); import time; time.sleep(600)\""
+        }
+        // A: the heaviest automatic run. B: one more over the stop's minimum, which only
+        // the cooldown spares. P: the operator's, heavier than both. L: an automatic run
+        // whose resident size is a mapped file's, over A's and over the minimum, while
+        // its footprint is a few MiB.
+        let runs = [FakeRun(2, source: .auto, child: hold(1150)),
+                    FakeRun(3, source: .auto, child: hold(1100)),
+                    FakeRun(4, source: .panel, child: hold(1200)),
+                    FakeRun(5, source: .auto, child: "python3 -c \"import mmap, time; "
+                        + "f = open('\(mapped.path)', 'rb'); "
+                        + "m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ); "
+                        + "sum(m[i] for i in range(0, len(m), 16384)); time.sleep(600)\"")]
+        defer { for run in runs { run?.end() } }
+        guard let a = runs[0], let b = runs[1], let p = runs[2], let l = runs[3] else {
+            check("the fake runs start", false)
+            return
+        }
+        func up() -> Bool {
+            [a, b, p, l].allSatisfy { $0.adopt() }
+                && usage(a.child).footprint >= 1140 * mib && usage(b.child).footprint >= 1090 * mib
+                && usage(p.child).footprint >= 1190 * mib && usage(l.child).rss >= 1390 * mib
+        }
+        let deadline = Date().addingTimeInterval(30)
+        while !up(), Date() < deadline { usleep(100_000) }
+        check("the fake runs hold their memory", up(),
+              "\([a, b, p, l].map { ($0.pids, usage($0.child)) })")
+        check("…the mapped one resident past the heaviest's footprint, with a footprint of a few MiB",
+              usage(l.child).rss > usage(a.child).footprint + 100 * mib
+                  && usage(l.child).footprint < 64 * mib, "\(usage(l.child))")
+
+        var tidied: [String] = []
+        let guardian = MemoryGuard()
+        guardian.tidy = { tidied.append($0.runID) }
+        func stops() -> [AuditEntry] { AuditLog.read().filter { $0.action == "low-memory-stop" } }
+        func gone(_ run: FakeRun) -> Bool {
+            let deadline = Date().addingTimeInterval(5)
+            while run.pids.contains(where: alive), Date() < deadline { usleep(50_000) }
+            return !run.pids.contains(where: alive)
+        }
+        func standing(_ runs: [FakeRun]) -> Bool { runs.allSatisfy { $0.pids.allSatisfy(alive) } }
+
+        setenv(MemoryFloor.stopEnvOverride, "0", 1)
+        check("above the stop floor nothing is stopped",
+              guardian.tick(now: 1000) == nil && stops().isEmpty && standing([a, b, p, l]))
+
+        setenv(MemoryFloor.stopEnvOverride, "101", 1)
+        let first = guardian.tick(now: 1000)
+        check("under it the heaviest automatic run is stopped", first?.runID == a.record.runID,
+              first?.label ?? "none")
+        check("…every process of it", gone(a), "\(a.pids.filter(alive))")
+        check("…while the lighter, the mapped and the operator's runs stand", standing([b, p, l]))
+        let lines = stops()
+        let head = "Stopped \(a.record.label): its processes held "
+        let line = lines.first?.detail ?? ""
+        let rest = line.dropFirst(head.count)
+        let gb = Double(rest.prefix { $0 != " " }) ?? 0
+        let tail = rest.drop { $0 != " " }
+        check("one stop line, naming the run, its size and why",
+              lines.count == 1 && line.hasPrefix(head) && (1.2...1.3).contains(gb)
+                  && tail.hasPrefix(" GB while ")
+                  && isReason(tail.dropFirst(" GB while ".count), floor: 101), line)
+        check("…and its window is closed after", tidied == [a.record.runID], "\(tidied)")
+
+        check("no second stop inside the cooldown",
+              guardian.tick(now: 1059) == nil && stops().count == 1 && standing([b, p, l]))
+        let second = guardian.tick(now: 1060)
+        check("past it the next heaviest automatic run is stopped",
+              second?.runID == b.record.runID && gone(b) && standing([p, l]) && stops().count == 2,
+              second?.label ?? "none")
+        check("a run whose footprint is under the minimum is never stopped, nor the operator's",
+              guardian.tick(now: 1200) == nil && standing([p, l]) && stops().count == 2
+                  && tidied == [a.record.runID, b.record.runID], "\(tidied)")
+        setenv(MemoryFloor.stopEnvOverride, "0", 1)
+    }
+}

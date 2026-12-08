@@ -35,6 +35,7 @@ enum CommsTest {
         setenv("DA_BASE_DIR", scratch.appendingPathComponent("allocator").path, 1)
         setenv("DIPLOMAT_QUOTA_PROBE", "0", 1)
         setenv(DiskFloor.envOverride, "0", 1)
+        setenv(MemoryFloor.envOverride, "0", 1)
         AgentProbes.pinDump(.present(""))
         defer { AgentProbes.pinDump(nil) }
 

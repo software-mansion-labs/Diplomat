@@ -92,6 +92,7 @@ enum NetworkTest {
         setenv(DiplomacyNetwork.package.baseEnv, base.path, 1)
         setenv("DIPLOMAT_QUOTA_PROBE", "0", 1)
         setenv(DiskFloor.envOverride, "0", 1)
+        setenv(MemoryFloor.envOverride, "0", 1)
         AgentProbes.pinDump(.present(""))
         defer { AgentProbes.pinDump(nil) }
         // A retired review run asks `gh` about its review.
@@ -538,6 +539,13 @@ enum NetworkTest {
         await store.runNetworkCycleOnce(now: t0 + 203)
         check("a low disk admits nothing, and says disk", admitIs(0, NetworkAdmit.disk))
         setenv(DiskFloor.envOverride, "0", 1)
+        func lowMemoryAdmit() async -> Bool {
+            setenv(MemoryFloor.envOverride, "101", 1)
+            await store.runNetworkCycleOnce(now: t0 + 203.5)
+            setenv(MemoryFloor.envOverride, "0", 1)
+            return admitIs(0, NetworkAdmit.memory)
+        }
+        check("low memory admits nothing, and says memory", await lowMemoryAdmit())
         store.queueAutoRun = false
         await store.runNetworkCycleOnce(now: t0 + 204)
         check("a paused queue admits nothing, and says paused", admitIs(0, NetworkAdmit.paused))

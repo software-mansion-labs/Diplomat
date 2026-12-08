@@ -210,6 +210,8 @@ DIPLOMAT_LOWDISK_TEST=1 swift run Diplomat    # self-test: the free-disk floor a
                                                      #   through the dispatcher and the 06:00 updater.
                                                      #   Spawns nothing; skips where no volume can mount
                                                      #   unless DIPLOMAT_FULL_VOLUME_REQUIRED=1.
+DIPLOMAT_LOWMEMORY_TEST=1 swift run Diplomat  # self-test: the memory floors, through the dispatcher
+                                                     #   and the stop, against fake agents holding ~3.5 GiB.
 DIPLOMAT_LOST_ASSET_TEST=1 swift run Diplomat # self-test: spawn, sweep and drain on prompts whose
                                                      #   asset does not load, with DIPLOMAT_CORE naming a
                                                      #   copy of the assets whose conflicts.json,
@@ -509,6 +511,7 @@ packages/
         TrackTest.swift            E2E self-test of the run book + this platform's probes (DIPLOMAT_TRACK_TEST)
         QueueTest.swift            self-test of the deferred-task queue (DIPLOMAT_QUEUE_TEST)
         LowDiskTest.swift          self-test of the free-disk floor on a real volume (DIPLOMAT_LOWDISK_TEST)
+        LowMemoryTest.swift        self-test of the memory floors (DIPLOMAT_LOWMEMORY_TEST)
         LostAssetTest.swift        self-test of prompts whose asset does not load (DIPLOMAT_LOST_ASSET_TEST)
         SweepTest.swift            self-test of asking each runner's own store (DIPLOMAT_SWEEP_TEST)
         ApiWatchTest.swift         self-test of who the API-error watcher may type into (DIPLOMAT_APIWATCH_TEST)
@@ -540,6 +543,7 @@ packages/
         AppLog.swift               the diagnostic log (~/Library/Logs/diplomat.log), timed polls, the session's system events
         HangWatch.swift            the main-thread hang watch, its samples, the 15-minute heartbeat
         AppLogTest.swift           self-test of both (DIPLOMAT_APPLOG_TEST)
+        MemoryGuard.swift          stops the heaviest automatic agent under the memory stop floor
         RepoPaths.swift            locate this app's own checkout (DIPLOMAT_SELF_REPO → the checkout the bundle sits in → the one it recorded → ~/dev/diplomat),
                                    the sibling packages it reaches for, and the agents' repo roots
         AppConfig.swift            the cross-process settings file (~/.diplomat/config.json), shared with the
