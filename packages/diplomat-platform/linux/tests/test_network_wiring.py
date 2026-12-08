@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import shutil
 import socketserver
 import subprocess
@@ -16,6 +17,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -1404,6 +1406,35 @@ def test_a_job_refused_for_its_own_reason_does_not_stop_the_queue(
     assert lines("network-unavailable")[:-1] == [
         "Review · #6 was not offered: This machine is not in that pool."], "and again for another"
     assert calls == []
+
+
+def test_a_refused_find_is_staged_back_and_a_refused_ask_comes_back_from_the_ask_list(
+        swept_store, on, daemon, monkeypatch):
+    """Each takes the route ``offerToNetwork``'s doc names for it."""
+    d = daemon({"/offer": _refuses("pr-1", "pr-6")})
+    _spawn_recorder(monkeypatch)
+    swept_store.request_review_sweep(_sweep(swept_store))
+    find = autofix.QueuedTask("review-req:o/r#6", job(6), 1)
+    ask = swept_store.queued_tasks[0]
+
+    staged = {}
+    for task in (find, ask):
+        swept_store._staged_queue = []
+        swept_store._run_queued_task(task, forced=False)
+        staged[task.id] = [e.id for e in swept_store._staged_queue]
+    swept_store._staged_queue = []
+    swept_store._offer_requested_work()
+
+    assert [b["item"] for b in d.sent("offer")] == ["pr-6", "pr-1"]
+    assert staged == {find.id: [find.id], ask.id: []}
+    assert [e.id for e in swept_store._staged_queue] == [ask.id, "review:o/r#2"]
+
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "Store.swift").read_text(encoding="utf-8")
+    doc = swift[:swift.index("private func offerToNetwork(")]
+    said = re.split(r"\n\s*///\s*\n", doc[doc.rindex("A job the network does not take"):])[0]
+    assert dict(re.findall(r"\b(find|ask)\b[^`]*`(\w+)`", said)) == {
+        "find": "stageQueued", "ask": "offerRequestedWork"}
 
 
 def test_a_refusal_of_a_jobs_own_ends_with_the_offer_that_goes_through(
