@@ -1272,8 +1272,10 @@ struct ReviewWizardView: View {
             status = "PRs haven't loaded yet — refresh, then sweep."
             return
         }
-        let (queued, already) = store.requestReviewSweep(cfg)
-        if queued > 0 {
+        let (queued, already, lost) = store.requestReviewSweep(cfg)
+        if let lost {
+            status = "Couldn't queue the sweep: \(lost)"
+        } else if queued > 0 {
             let waiting = already > 0 ? " (\(already) already queued)" : ""
             status = "Queued \(queued) review\(queued == 1 ? "" : "s")\(waiting)"
                 + " — they start as slots free."
@@ -1297,9 +1299,10 @@ struct ReviewWizardView: View {
 /// so refusals read identically everywhere.
 ///
 /// A wizard SPAWN is a `.panel` dispatch, and none of the automatic-task cap, the
-/// rate-limit budget and the free-disk floor applies to a human's click, so
-/// `.atCapacity`, `.unaffordable` and `.lowDisk` are answers only a monitor gets -
-/// as is `.notAllowed`, which speaks for the review monitor's own finds.
+/// rate-limit budget, the free-disk floor and the memory floor applies to a human's
+/// click, so `.atCapacity`, `.unaffordable`, `.lowDisk` and `.lowMemory` are answers
+/// only a monitor gets - as is `.notAllowed`, which speaks for the review monitor's
+/// own finds.
 /// They are spelled out rather than folded into a `default`, so adding an outcome
 /// keeps failing this switch until someone decides what the wizard should say about it.
 func statusText(for outcome: Store.DispatchOutcome, terminal: String) -> String {
@@ -1312,6 +1315,7 @@ func statusText(for outcome: Store.DispatchOutcome, terminal: String) -> String 
     case .atCapacity: return "This machine is at its cap of concurrent automatic tasks."
     case .unaffordable: return "Too little rate limit left for automatic work."
     case .lowDisk: return "Too little free disk for automatic work."
+    case .lowMemory: return "Too little free memory for automatic work."
     case .failed(let msg): return "Failed: \(msg)"
     case .offered: return "Offered to the pool · \(Fmt.clock(Date()))"
     case .offering: return NetworkText.offering

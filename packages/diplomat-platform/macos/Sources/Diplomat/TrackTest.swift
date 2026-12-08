@@ -274,6 +274,19 @@ enum TrackTest {
         check("parse counts only threads I owe a reply on, a run's unanswered finding among them",
               parsed?.threadsIOwe == 2)
 
+        // 5b. The login PATH step 7 compares the agent's against, from a profile that
+        //     prints (as `eval $(ssh-agent)` does).
+        let zdot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diplomat-track-zdot-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: zdot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: zdot) }
+        try? Data("echo 'Agent pid 4242'\nPATH=/diplomat/a:/diplomat/b\n".utf8)
+            .write(to: zdot.appendingPathComponent(".zprofile"))
+        let profiled = loginPath(shell: "/bin/zsh", environment: [
+            "HOME": zdot.path, "ZDOTDIR": zdot.path, "PATH": "/usr/bin:/bin"])
+        check("the login PATH leaves out what the profile prints: \(profiled)",
+              profiled == "/diplomat/a:/diplomat/b")
+
         // 6. Live cycle against a real, self-closing terminal window.
         await liveCycle(check: check)
         // 7. The same against a headless spawn, which opens a window only when clicked.
@@ -801,9 +814,7 @@ enum TrackTest {
         if let shell = env["SHELL"] {
             setenv("SHELL", shell, 1)
             let seen = bin.appendingPathComponent("path")
-            let login = OpenCodeCLI.run(shell, ["-l", "-c", "printf %s \"$PATH\""],
-                                        within: LoginShell.timeout)
-                .map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let login = loginPath(shell: shell)
             if let started = try? AgentSpawner.runDetachedSpawn(
                 command: "printf %s \"$PATH\" > \(AgentSpawner.shq(seen.path)); sleep 5") {
                 defer { _ = TerminalFocus.killSession(named: started.0) }
@@ -817,6 +828,18 @@ enum TrackTest {
                 check("a headless spawn starts from the real login shell", false)
             }
         }
+    }
+
+    /// `$PATH` as `shell`'s login profile leaves it, written to a file as the pane's is:
+    /// what the profile prints goes to stdout, not into the answer. `environment`, when
+    /// given, replaces this process's own.
+    private static func loginPath(shell: String, environment: [String: String]? = nil) -> String {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diplomat-login-path-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        _ = OpenCodeCLI.run(shell, ["-l", "-c", "printf %s \"$PATH\" > \(AgentSpawner.shq(file.path))"],
+                            within: LoginShell.timeout, environment: environment)
+        return (try? String(contentsOf: file, encoding: .utf8)) ?? ""
     }
 
     /// Best-effort cleanup of a throwaway window: a window the user already closed makes

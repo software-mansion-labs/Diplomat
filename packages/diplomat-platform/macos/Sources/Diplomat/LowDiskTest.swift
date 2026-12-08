@@ -81,6 +81,7 @@ enum LowDiskTest {
         setenv("DIPLOMAT_CONFIG", scratch.appendingPathComponent("config.json").path, 1)
         setenv("DIPLOMAT_QUOTA_PROBE", "0", 1)
         setenv("DIPLOMAT_CLAUDE_DIR", scratch.appendingPathComponent("claude").path, 1)
+        setenv(MemoryFloor.envOverride, "0", 1)
         AgentProbes.pinDump(.present(""))
         defer { AgentProbes.pinDump(nil) }
 

@@ -4,7 +4,7 @@
 // lapsed session prompts one sign-in and a user who never answers is left alone for a while.
 // Run: node test/provider.test.mjs   (DIPLOMAT_ALLOCATOR_DIR picks the allocator checkout)
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
 import fs from 'node:fs';
@@ -34,6 +34,7 @@ const LOCAL = [
 // config, and logging stand-ins for adb and the browser.
 function sandbox({ token = API_TOKEN, opener = 'answer' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'da-fleet-'));
+  boxes.push(dir);
   const home = path.join(dir, 'home');
   if (token) {
     fs.mkdirSync(path.join(home, '.config', 'agfleet'), { recursive: true });
@@ -56,10 +57,19 @@ function sandbox({ token = API_TOKEN, opener = 'answer' } = {}) {
   };
 }
 
-// Daemons still running when this test ends, however it ends: a failed assertion or a
-// runner's SIGTERM would otherwise leave them up for good.
+// Daemons still running and sandboxes when this test ends, however it ends: a failed
+// assertion or a runner's SIGTERM would otherwise leave them for good. A daemon writes
+// into its sandbox until it stops, so the sandboxes go once none runs. SIGKILL, as one
+// stopping on SIGTERM first spends up to 3 s giving back its leases.
 const live = new Set();
-process.on('exit', () => { for (const c of live) c.kill('SIGTERM'); });
+const boxes = [];
+// Not kill(pid, 0): a killed child is a zombie (Z) until the event loop, blocked here, reaps it.
+const running = (pid) => /^\s*[^\sZ]/.test(spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout);
+process.on('exit', () => {
+  for (const c of live) c.kill('SIGKILL');
+  for (const end = Date.now() + 5000; Date.now() < end && [...live].some((c) => running(c.pid)););
+  for (const dir of boxes) fs.rmSync(dir, { recursive: true, force: true });
+});
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(1));
 
 function startDaemon(box, farmUrl, extraEnv = {}, provider = PROVIDER) {
@@ -73,6 +83,8 @@ function startDaemon(box, farmUrl, extraEnv = {}, provider = PROVIDER) {
       DA_ALLOC_GRACE_MS: '150', DA_REAP_INTERVAL_MS: '250', DA_POOL_INTERVAL_MS: '400',
       DA_IDLE_INTERVAL_MS: '999999', DA_IDLE_LIMIT_MS: '999999',
       DA_FLEET_PING_MS: '200', DA_FLEET_RECONNECT_MS: '2000', DA_FLEET_LOGIN_TIMEOUT_MS: '1500',
+      // The browser's curl would otherwise send its requests for 127.0.0.1 to the environment's proxy.
+      no_proxy: '127.0.0.1',
       ...extraEnv,
     },
   });
@@ -307,7 +319,8 @@ const pass = (m) => { ok++; console.log(`  PASS ${m}`); };
   const farm = await startFarm(PHONES);
   let d;
   const lapsed = sandbox({ token: 'b'.repeat(64) });
-  d = startDaemon(lapsed, farm.url);
+  // A proxy in the environment does not come between the browser and the farm.
+  d = startDaemon(lapsed, farm.url, { http_proxy: 'http://127.0.0.1:9' });
   await healthy(d);
   const [x, y] = await Promise.all([
     d.call('POST', '/request', { ownerPid: ME, platform: 'android' }),

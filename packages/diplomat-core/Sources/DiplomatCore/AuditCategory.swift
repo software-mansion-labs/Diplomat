@@ -8,7 +8,8 @@ import Foundation
 public enum AuditCategory: String, CaseIterable, Sendable {
     /// Reviewing PRs — a manual Review-PRs spawn or an auto review-request pickup.
     case review
-    /// Responding to review comments left on my own PRs (the review-reply agent).
+    /// Responding to review comments left on my own PRs (the review-reply agent), and to my
+    /// own `!Diplomat` comments on a PR.
     case reply
     /// Resolve-conflicts agents (manual wizard or the my-PR conflict reconciler).
     case conflicts
@@ -16,7 +17,7 @@ public enum AuditCategory: String, CaseIterable, Sendable {
     case ci
     /// Full E2E repo audits.
     case audit
-    /// Fix-issues agents working the repo's open issues.
+    /// Fix-issues agents working the repo's open issues, and my `!Diplomat` comments on one.
     case issues
     /// The API-error watcher nudging a stalled agent back to work.
     case apiRestart
@@ -83,7 +84,7 @@ public enum AuditCategory: String, CaseIterable, Sendable {
         switch action {
         case "review", "review-req", "pipeline-review", "pipeline-rate":
             return .review
-        case "review-reply":
+        case "review-reply", CommandConfig.prKind:
             return .reply
         case "conflicts":
             return .conflicts
@@ -91,7 +92,7 @@ public enum AuditCategory: String, CaseIterable, Sendable {
             return .ci
         case "audit":
             return .audit
-        case "issues", "community-issue", "pipeline-fix", "pipeline-fracture":
+        case "issues", "community-issue", "pipeline-fix", "pipeline-fracture", CommandConfig.issueKind:
             return .issues
         case "nudge":
             return .apiRestart
