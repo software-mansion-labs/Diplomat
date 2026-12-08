@@ -103,7 +103,7 @@ def _later(monkeypatch, minutes: float) -> None:
 # ---- the mark ---------------------------------------------------------------
 
 
-#: Older than a week, inside the lookback.
+#: Weeks back, inside the lookback.
 WEEKS_AGO = -20 * 24 * 60
 
 
