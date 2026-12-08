@@ -1,10 +1,10 @@
 # Automatic work
 
-The monitors that dispatch agents without being asked, the task cap, how a run is known to be over, the free-disk floor that holds work when the disk runs low, and the spending budget that holds work when the account does.
+The monitors that dispatch agents without being asked, the task cap, how a run is known to be over, the free-disk floor that holds work when the disk runs low, the memory floors that hold it and stop the heaviest agent when memory does, and the spending budget that holds work when the account does.
 
 ## Autonomous monitors
 
-The applets don't just render lists - they act on them. Four background
+The applets don't just render lists - they act on them. Five background
 monitors ship **ON by default** (opt out in Settings). Know what that means
 before running it: they **spawn real terminal windows** running agents (tmux
 sessions nothing shows, [headless](settings.md#headless)),
@@ -81,6 +81,24 @@ rather than write over it.
   fixes wait in the issue-fix band of the queue as cancellable asks, like a sweep's.
   Switched off, it queues nothing and forgets its mark, so issues filed meanwhile are
   left for a sweep. Banned authors are skipped.
+- **`!Diplomat` comments** - on each poll, reads the PR and issue comments left on each
+  root since its last read (merge request and issue notes on GitLab) and queues an agent on each PR or issue where a
+  comment of mine opens with the word `!Diplomat` (any capitalisation). Mine means written by
+  the account `gh` or `glab` is signed in as, never the [username override](settings.md#settings),
+  and edited by nobody else. GitHub's conversation and inline review comments are read, not
+  a review's summary body; on GitLab every note, diff notes included. Only comments left
+  after the monitor's first scan of a root count, so switching it on or adding a root never
+  queues a backlog; one left while the machine was asleep or off is picked up once it is
+  back, if under a week old. Each comment it queues gets a 👀 reaction, so you can see it was
+  taken. A PR or issue gets one ask: a later comment on it while the ask
+  waits joins it, so one agent handles them in order. The ask waits in the queue's first
+  band, with the monitors' finds - an ask of the moment, not a backlog - labelled
+  `!Diplomat · #N` rather than `Auto · `, and cancellable. One on a PR that merges or closes
+  before its turn is dropped. The agent does what each comment asks - on a PR it pushes
+  plain commits to the branch, on an issue it opens a draft PR unless the comment asks for
+  something else - and replies to each comment with what it did, or why it did nothing when
+  the comment is unclear or cannot be done. Switched off, it reads nothing, and comments
+  left meanwhile are never run.
 - **Claude API-error watcher** - Claude Code runs only; the banners it matches are
   Claude Code's, and an OpenCode or Hermes agent that errors reads as a finished
   turn instead - its runner says so, so the run is retired, its bay and its PR are
@@ -257,6 +275,19 @@ a wizard SPAWN go past it. The [06:00 update](development.md#autostart-on-login)
 skips its merge and build below the same floor, since a merge that runs out of space
 halfway leaves a half-updated checkout.
 
+## The memory floors
+
+Automatic work is held the same way, checked right after the disk, while less than
+**20%** of memory is available, macOS reports memory pressure, or memory is under the
+stop floor; the feed carries one `low-memory` line per episode. Under **5%**, or at
+critical pressure, the automatic agent whose processes hold the most memory (1 GiB at
+least) is frozen and killed with every process of its tree and its terminal session, at
+most once a minute, and the feed says which and how much in a `low-memory-stop` line.
+Panel runs are never stopped. An OpenCode 2.x run's tool calls run in the shared
+OpenCode server, not under its agent, so its builds are not weighed. Both floors are in
+`config.json` (`minFreeMemoryPct`, `memoryStopPct`) and overridable with
+`DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT`; 0 turns one off.
+
 ## The spending budget
 
 The cap bounds how many automatic agents run at once. The budget bounds whether any
@@ -375,7 +406,7 @@ the fix's own prompt re-reads the issue when its turn comes and stops if somebod
 closed it since.) The key order is remembered, so your
 arrangement survives the rebuild and a restart.
 
-The one exception is the work **you** ask for by sweeping - a review per PR, or a
+The exception is the work **you** ask for by sweeping - a review per PR, or a
 fix per issue (see [Review PRs](actions.md#review-prs) and [Fix
 issues](actions.md#fix-issues)): nothing on GitHub records that a PR or an issue was
 swept, so those are remembered instead of re-derived, offered on every poll until
@@ -388,9 +419,11 @@ conflict and CI fixes and swept issue fixes after them - so sweeping fifty draft
 does not bury a review request behind them for a day, and sweeping fifty issues does
 not bury a swept review. A swept PR that lands before its turn comes is dropped and
 forgotten, with a line in the feed saying so - a row that vanished silently would
-read exactly like one that ran.
+read exactly like one that ran. A [`!Diplomat` comment's](#autonomous-monitors) ask is
+remembered the same way, since each comment is queued once, and carries **cancel** too,
+but waits in the first band.
 
 *Execute now* keeps the task automatic in every other respect:
-same label, same auto-handled counter - the cap, the free-disk
-floor and the rate-limit budget are the three holds it overrides. The agent it starts
+same label, same auto-handled counter - the cap, the free-disk and memory
+floors and the rate-limit budget are the four holds it overrides. The agent it starts
 occupies a slot of the cap like any other automatic one.

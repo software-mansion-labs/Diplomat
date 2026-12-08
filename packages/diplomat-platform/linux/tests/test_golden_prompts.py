@@ -28,6 +28,7 @@ from diplomat_app.cifix import CIFixConfig  # noqa: E402
 from diplomat_app.conflicts import ConflictConfig  # noqa: E402
 from diplomat_app.issues import IssueConfig  # noqa: E402
 from diplomat_runtime import appconfig  # noqa: E402
+from diplomat_runtime.commands import CommandComment, CommandConfig  # noqa: E402
 from diplomat_runtime.issuetarget import IssueTarget  # noqa: E402
 from diplomat_runtime.prref import LocalRepo  # noqa: E402
 from diplomat_runtime.prtarget import PRTarget  # noqa: E402
@@ -120,6 +121,23 @@ GOLDEN_MODES: dict[str, object] = {
     "review-fast-track": lambda: ReviewConfig(
         depth="max", target=PRTarget.SPECIFIC, me=ME, specific_pr="337",
         specific_author=SpecificAuthor.MINE, fast_track=True),
+    # !Diplomat comments: an inline one on a line and a multi-line CRLF one on a GitHub PR,
+    # and one on a GitLab issue.
+    "command-pr": lambda: CommandConfig(
+        337, True, "https://github.com/acme/widget/pull/337", (
+            CommandComment("https://github.com/acme/widget/pull/337#discussion_r101",
+                           "!Diplomat this should return early when the list is empty",
+                           "2026-12-01T10:00:00Z", "src/list.ts", 42),
+            CommandComment("https://github.com/acme/widget/pull/337#issuecomment-202",
+                           "!Diplomat\r\nTwo more things:\r\n- rename `fetchAll` to `fetchPage`\r\n"
+                           "- add a test for the empty page", "2026-12-01T10:05:00Z"),
+        ), LocalRepo("acme", "widget", "/w/widget")),
+    "command-issue-gitlab": lambda: CommandConfig(
+        421, False, "https://gitlab.example.com/group/sub/proj/-/work_items/421", (
+            CommandComment("https://gitlab.example.com/group/sub/proj/-/work_items/421#note_9001",
+                           "!Diplomat find out why this only happens on Android 14",
+                           "2026-12-01T11:00:00Z"),
+        ), GITLAB_HOME),
 }
 
 
@@ -191,6 +209,8 @@ def _without_schema(section: str):
     ("investigate", "comms.json", _without_schema("classifier"),
      "comms.json has no classifier.schema object"),
     ("comms-classifier", "comms.json", _invalid, "failed to read {path}: "),
+    ("command-pr", "command.json", _invalid, "failed to read {path}: "),
+    ("command-issue-gitlab", "gitlab.json", _invalid, "failed to read {path}: "),
 ])
 def test_a_prompt_whose_asset_does_not_load_is_not_built(name, asset, spoil, error, tmp_path,
                                                          monkeypatch):
@@ -212,6 +232,7 @@ def test_a_prompt_whose_asset_does_not_load_is_not_built(name, asset, spoil, err
     ("investigate", "config.json"),
     ("comms-classifier", "config.json"),
     ("comms-classifier-multi", "config.json"),
+    ("command-pr", "config.json"),
 ])
 def test_a_prompt_builds_past_a_broken_asset_it_has_no_use_for(name, asset, tmp_path, monkeypatch):
     golden = (GOLDEN_DIR / f"{name}.expected.txt").read_bytes()
@@ -317,6 +338,7 @@ BUILDERS = {
     "conflicts": (ConflictConfig, "Conflict.swift"),
     "ci": (CIFixConfig, "CIFix.swift"),
     "audit": (AuditConfig, "Audit.swift"),
+    "command": (CommandConfig, "Commands.swift"),
 }
 
 # The GitLab roots no golden covers.

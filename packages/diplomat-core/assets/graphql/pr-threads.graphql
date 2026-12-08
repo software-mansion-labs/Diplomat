@@ -1,0 +1,15 @@
+# One PR's review threads after $after, 100 a page: the rest of a PR whose
+# `monitor-prs` or `prs` read stopped at its first page, in the same thread shape.
+query($owner: String!, $name: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          isResolved viewerCanResolve
+          comments(last: 1) { totalCount nodes { author { login } body } }
+        }
+      }
+    }
+  }
+}

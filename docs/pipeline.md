@@ -26,7 +26,7 @@ Every five minutes while it is on, a **sync**:
 
 Labels, child issues and the merge are done by the sync itself, in code. The fix and review runs are
 agents and each rating a headless `claude -p` job, all queued like a sweep's asks: behind the [task cap](automation.md#autonomous-monitors), the
-[spending budget](automation.md#the-spending-budget) and the disk floor, and held while the ban list cannot be
+[spending budget](automation.md#the-spending-budget) and the disk and memory floors, and held while the ban list cannot be
 read and, after a launch or the pipeline going on, until a sync since has judged their item. A run is asked for once (a review
 once per head, a new head's no sooner than an hour after the last one was queued or, if it ran, began),
 retried on the monitors' backoff when a run dies, and taken off the queue when a later

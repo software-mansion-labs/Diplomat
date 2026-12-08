@@ -9,6 +9,7 @@ associations, the "APPROVED" sentinel) sourced from the shared
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -337,6 +338,21 @@ class Fmt:
 OPEN_PR_PAGES = 4
 
 
+def complete_review_threads(nodes: list, page: Callable[[int, str], dict]) -> None:
+    """Appends to each PR node its review threads past the first page, read with
+    ``page(number, after)`` (a ``pr-threads`` envelope). Nodes without ``pageInfo``
+    (GitLab's, non-PR search nodes) are skipped. Mirrors ReviewThreadPages.complete in
+    Models.swift."""
+    for n in nodes:
+        threads = (n or {}).get("reviewThreads") or {}
+        info = threads.get("pageInfo")
+        while info and info["hasNextPage"]:
+            env = page(n["number"], info["endCursor"])
+            more = env["data"]["repository"]["pullRequest"]["reviewThreads"]
+            threads["nodes"] += more["nodes"]
+            threads["pageInfo"] = info = more["pageInfo"]
+
+
 class API:
     """Each read asks the root's host: ``gh`` for github.com, else ``glab``, whose
     answer :mod:`gitlab` turns into GitHub's shape for the parsing here."""
@@ -372,6 +388,8 @@ class API:
                 if not page["pageInfo"]["hasNextPage"]:
                     break
                 after = page["pageInfo"]["endCursor"]
+            complete_review_threads(
+                nodes, lambda number, after: API.review_threads_page(root, number, after))
         out: list[OpenPR] = []
         for n in nodes:
             author = (n.get("author") or {}).get("login", "ghost")
@@ -405,6 +423,13 @@ class API:
                 )
             )
         return out
+
+    @staticmethod
+    def review_threads_page(root: LocalRepo, number: int, after: str) -> dict:
+        """One PR's review threads after ``after`` (``pr-threads``). Mirrors
+        API.reviewThreadsPage in Models.swift."""
+        return gh.graphql("pr-threads", repo=(root.owner, root.repo),
+                          variables={"after": after}, typed_variables={"number": str(number)})
 
     @staticmethod
     def fetch_open_issues(root: LocalRepo) -> list[OpenIssue]:

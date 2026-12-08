@@ -20,7 +20,7 @@ const STATE = path.join(BASE, 'state');
 fs.mkdirSync(STATE, { recursive: true });
 
 // `emu kill` only records its target: the wedged instance never exits, so the AVD lock is never freed.
-const FAKE_ADB = `#!/bin/bash
+const FAKE_ADB = `#!/bin/sh
 S="${STATE}"; SERIAL="emulator-5554"
 if [ "$1" = "devices" ]; then
   echo "List of devices attached"
@@ -39,7 +39,7 @@ if [ "$1" = "-s" ]; then
 fi
 exit 0
 `;
-const FAKE_EMULATOR = `#!/bin/bash
+const FAKE_EMULATOR = `#!/bin/sh
 S="${STATE}"; avd=""; wipe=0
 echo "$*" >> "$S/launches"
 while [ $# -gt 0 ]; do

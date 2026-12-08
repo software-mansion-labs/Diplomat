@@ -600,6 +600,8 @@ def ledger_key(kind: str, pr_url: str, head_sha: str) -> str:
 #   (dispatch_decide);
 # - disk: only auto work is held to the free-space floor (:mod:`diskfloor`) - a
 #   human starting one agent on a tight disk is their call (dispatch_decide);
+# - memory: only auto work is held to the free-memory floor (:mod:`memfloor`),
+#   for the same reason (dispatch_decide);
 # - budget: only auto work is held to what is left of the limits it spends
 #   against - a human spending their own last slice is their call (dispatch_decide);
 # - counters: only a monitor's FIRST dispatch counts as auto-handled work
@@ -620,6 +622,7 @@ VERDICT_AT_CAPACITY = "at_capacity"  # this device already runs its cap (auto on
 VERDICT_UNAFFORDABLE = "unaffordable"  # not enough rate limit left (auto only)
 VERDICT_NOT_ALLOWED = "not_allowed"  # author outside the auto-review allowlist
 VERDICT_LOW_DISK = "low_disk"  # the disk agents write to is below its floor (auto only)
+VERDICT_LOW_MEMORY = "low_memory"  # this device's memory is below its floor (auto only)
 
 
 def dispatch_decide(
@@ -630,12 +633,13 @@ def dispatch_decide(
     unaffordable: bool = False,
     outside_allowlist: bool = False,
     low_disk: bool = False,
+    low_memory: bool = False,
     paused: bool = False,
     network: bool = False,
 ) -> str:
     """The one decision both interfaces obey, in fixed precedence: ban, then the
     auto-review allowlist, then in-flight, then (auto only) this device's free
-    disk, its concurrency cap and its rate-limit budget.
+    disk, its free memory, its concurrency cap and its rate-limit budget.
 
     The two author verdicts lead together because they are the same kind of fact -
     a standing statement about a person, true before this poll and after it - while
@@ -659,13 +663,16 @@ def dispatch_decide(
     the one the feed should name while several hold; and one ``statvfs`` is the
     cheapest of the measurements.
 
+    Memory comes next, for the disk's reason: an agent started short of it pushes the
+    machine toward swapping, wherever its bay or its budget stands.
+
     Capacity arrives as its two halves: ``at_capacity`` is this device running its
     cap, ``paused`` is the operator holding the work (a paused item, or the queue's
     auto-run off). Either one is ``at_capacity``.
 
-    With ``network`` on another machine may run the job, so this device's disk, cap
-    and budget are not asked: they reach the daemon through :func:`network.admit`.
-    ``paused`` still holds: it is about the work, not the machine."""
+    With ``network`` on another machine may run the job, so this device's disk,
+    memory, cap and budget are not asked: they reach the daemon through
+    :func:`network.admit`. ``paused`` still holds: it is about the work, not the machine."""
     if banned:
         return VERDICT_BANNED
     if outside_allowlist:
@@ -676,6 +683,8 @@ def dispatch_decide(
         return VERDICT_AT_CAPACITY if source == SOURCE_AUTO and paused else VERDICT_PROCEED
     if source == SOURCE_AUTO and low_disk:
         return VERDICT_LOW_DISK
+    if source == SOURCE_AUTO and low_memory:
+        return VERDICT_LOW_MEMORY
     if source == SOURCE_AUTO and (at_capacity or paused):
         return VERDICT_AT_CAPACITY
     if source == SOURCE_AUTO and unaffordable:
@@ -997,13 +1006,18 @@ def queued_root(key: str) -> str | None:
 # ones the Review-PRs and Fix-issues spawns write to the activity feed, because each ask
 # is that spawn, split into one task per PR / per issue. The third is a Comms
 # investigation: numbered by the Slack message's ts, and about no PR. The fourth is a
-# Pipeline rating, run headless rather than by an agent.
+# Pipeline rating, run headless rather than by an agent. The last two are the operator's
+# ``!Diplomat`` comments on a PR / merge request and on an issue (``commands.PR_KIND``,
+# ``commands.ISSUE_KIND``).
 QUEUE_REVIEW_ACTION = "review"
 QUEUE_ISSUES_ACTION = "issues"
 QUEUE_INVESTIGATE_ACTION = "investigate"
 QUEUE_RATE_ACTION = "rate"
+QUEUE_COMMAND_ACTION = "command"
+QUEUE_COMMAND_ISSUE_ACTION = "command-issue"
 QUEUE_REQUESTED_ACTIONS = frozenset(
-    {QUEUE_REVIEW_ACTION, QUEUE_ISSUES_ACTION, QUEUE_INVESTIGATE_ACTION, QUEUE_RATE_ACTION})
+    {QUEUE_REVIEW_ACTION, QUEUE_ISSUES_ACTION, QUEUE_INVESTIGATE_ACTION, QUEUE_RATE_ACTION,
+     QUEUE_COMMAND_ACTION, QUEUE_COMMAND_ISSUE_ACTION})
 
 # The bands whose work waits behind the rest, nearest-first — a requested review, then
 # a rating, then a conflict or CI fix, then a requested issue fix, then an investigation,
@@ -1045,7 +1059,10 @@ def queue_band(key: str) -> int:
     where they start new work.
 
     An investigation comes last, being a triage's reading of a Slack message, not the
-    operator's ask of a known PR or issue."""
+    operator's ask of a known PR or issue.
+
+    The operator's ``!Diplomat`` comments band 0 with the monitors' finds, on either
+    verb: each is their explicit ask of one item, made right now."""
     verb, _, _ = key.partition(":")
     return next((i + 1 for i, band in enumerate(QUEUE_LAST_BANDS) if verb in band), 0)
 
@@ -1173,7 +1190,9 @@ class AgentJob:
     everything that HAPPENS - ban check, in-flight dedup, spawn, registration,
     counters. Twin of Store.AgentJob on macOS."""
 
-    kind: str  # "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate"
+    # "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate" | "command"
+    # | "command-issue"
+    kind: str
     audit_action: str  # activity-feed verb
     label: str  # label core (source prefix / retry suffix added by dispatch_label)
     prompt: str
@@ -1315,7 +1334,7 @@ class RequestedWork:
         """The row this task wears while ``roots`` repo roots are loaded, its item named
         by :func:`item_label`. Carries the depth because that is the choice a sweep is
         worth re-reading later: the same PR queued from a `max` sweep and from a `quick`
-        one are different jobs. A rating has none.
+        one are different jobs. A rating and a ``!Diplomat`` ask have none.
 
         An investigation's label comes from its config (``InvestigateConfig.label``):
         its number is a Slack ts, which reads as nothing on a row."""
@@ -1327,6 +1346,8 @@ class RequestedWork:
                  else self.linear or f"#{self.number}")
         if self.action == QUEUE_RATE_ACTION:
             return f"Rating · {named}"
+        if self.action in (QUEUE_COMMAND_ACTION, QUEUE_COMMAND_ISSUE_ACTION):
+            return f"!Diplomat · {named}"
         noun = "Issues" if self.action == QUEUE_ISSUES_ACTION else "Review"
         return f"{noun} · {named} · {self.config.get('depth', '')}"
 

@@ -199,6 +199,7 @@ extension Store {
             NetworkAdmit.slots(
                 limit: limit, running: NetworkAdmit.running(snapshot) + load,
                 lowDisk: Store.agentDisk()?.low == true,
+                lowMemory: MemoryFloor.read()?.low == true,
                 affordable: !AutoBudget.enabled || AutoBudget.decide().affordable,
                 autoRun: autoRun)
         }.value
