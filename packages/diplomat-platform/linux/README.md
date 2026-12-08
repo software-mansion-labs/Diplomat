@@ -254,9 +254,9 @@ four knobs and the run deadline beside the cap, which live in the shared `~/.dip
   toggles above, switched off it queues nothing, and issues filed while it is off
   are left for a Fix-issues sweep.
 - **Act on my !Diplomat comments** - the [`!Diplomat` comment
-  monitor](../../../docs/automation.md#autonomous-monitors) (default **ON**). Like the
-  toggle above, switched off it reads nothing, and comments left while it is off are
-  never run.
+  monitor](../../../docs/automation.md#autonomous-monitors) (default **ON**). Switched
+  off it reads nothing; back on, it runs every command of the last 30 days without your
+  👀, those left while it was off included.
 - **Run at most N automatic tasks at a time** — this machine's hard cap on
   concurrent automatic agents (default **2**, range 1–16), spanning every monitor
   above and the work a sweep, the Pipeline or Comms queues. The
