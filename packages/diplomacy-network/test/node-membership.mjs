@@ -978,6 +978,21 @@ await check('a store that keeps when another member was last heard in the pool d
   }
 });
 
+await check('a store that keeps nowhere when another member was last heard keeps the first word at once: a machine that signed minutes before it, whose others then stop, comes back after a month however often it restarts', async () => {
+  const w = createWorld({ seed: 68 });
+  const [r, a] = await w.pool(['r', 'a']);
+  r.disk.remove(heardFile(POOL));
+  await w.restart(r);
+  await w.run(60);
+  assert.ok(w.net.now() - (w.heard(r)?.heard ?? 0) <= 60, 'the first word is on disk');
+  w.net.kill('a');
+  for (let day = 0; day < 33; day += 3) {
+    await w.run(3 * 24 * 3600);
+    await w.restart(r);
+  }
+  assert.deepEqual([w.view(r).returning, w.asks(r).back.map((e) => e.pk)], [true, [a.pk]]);
+});
+
 await check('a hello counts as hearing the pool only once it lets its sender in: not one with a copy of a member record, nor one with an invite that ran out', async () => {
   for (const sent of ['record', 'old', 'fresh']) {
     const w = createWorld({ seed: 97 });
@@ -1058,6 +1073,62 @@ await check('a machine that leaves a pool, or whose repository is removed, while
       await w.run(600);
       assert.deepEqual(w.members(r), [r.pk], act);
     }
+  }
+});
+
+await check('a machine back after a month that leaves a pool, or whose repository is removed and added again, while a member it still holds answers stays out of it, and asks nobody of it in the pool linked again', async () => {
+  for (const act of ['leave', 'again']) {
+    const w = createWorld({ seed: 95 });
+    const [r, a] = await w.pool(['r', 'a']);
+    const c = w.add('c');
+    await w.start(c);
+    // c's voucher leads through a, so r and a hold each other however long a is silent.
+    await c.node.join({ invite: a.node.invite({ pool: POOL }).invite });
+    await w.net.until(() => [r, a, c].every((h) => w.members(h).length === 3), { what: 'every host a member' });
+    await w.run(3600);
+    w.net.kill('a');
+    await w.run(31 * 24 * 3600);
+    Object.assign(w.net.faults, { minMs: 15000, maxMs: 15000 });
+    let answered = false;
+    w.net.tap(({ from, to, kind }) => (from === 'a' && to === 'r' && kind === 'sync' ? (out) => { answered ||= JSON.parse(out).ok; } : undefined));
+    await w.restart(a);
+    await w.net.until(() => answered, { stepMs: 1, what: `${act}: r's answer on its way` });
+    assert.deepEqual([w.view(a).returning, w.asks(a).back.map((e) => e.pk)], [true, [c.pk, r.pk].sort()], act);
+    if (act === 'leave') a.node.leave({ pool: POOL });
+    else a.node.setPools([]);
+    if (act === 'again') a.node.setPools(a.pools);
+    await w.run(120);
+    Object.assign(w.net.faults, { minMs: 5, maxMs: 40 });
+    const doc = JSON.parse(a.disk.read(poolFile(POOL)));
+    assert.deepEqual([doc.linked, a.disk.read(asksFile(POOL))], [act === 'again', null], act);
+    await w.restart(a);
+    const sent = w.net.count({ from: 'a', kind: 'hello' });
+    await w.run(3600);
+    assert.deepEqual([w.view(a).left ?? false, w.net.count({ from: 'a', kind: 'hello' }) - sent], [act === 'leave', 0], act);
+  }
+});
+
+await check('a machine that leaves a pool, or whose repository is removed, or removed and added again, while the voucher it asked for is on its way is let in by it nowhere', async () => {
+  for (const act of ['leave', 'remove', 'again']) {
+    const w = createWorld({ seed: 7 });
+    const [r, a] = ['r', 'a'].map((name) => w.add(name));
+    for (const h of [r, a]) await w.start(h);
+    const { invite } = r.node.invite({ pool: POOL });
+    Object.assign(w.net.faults, { minMs: 15000, maxMs: 15000 });
+    let given = false;
+    w.net.tap(({ from, kind }) => (from === 'a' && kind === 'hello' ? (out) => { given ||= JSON.parse(out).ok; } : undefined));
+    await a.node.join({ invite });
+    await w.net.until(() => given, { stepMs: 1, what: `${act}: the voucher on its way` });
+    if (act === 'leave') a.node.leave({ pool: POOL });
+    else a.node.setPools([]);
+    if (act === 'again') a.node.setPools(a.pools);
+    await w.run(120);
+    Object.assign(w.net.faults, { minMs: 5, maxMs: 40 });
+    assert.equal(JSON.parse(a.disk.read(poolFile(POOL))).linked, act === 'again', act);
+    a.node.setPools(a.pools);
+    await w.restart(a);
+    await w.run(600);
+    assert.deepEqual([w.view(a).left ?? false, w.members(a), w.members(r)], [act === 'leave', act === 'leave' ? [] : [a.pk], [r.pk]], act);
   }
 });
 

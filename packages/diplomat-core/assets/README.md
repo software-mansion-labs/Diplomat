@@ -17,6 +17,7 @@ threshold in one file and both platforms pick it up; the golden-prompt tests
 | `graphql/prs.graphql` | open-PR query, 25 a page (uses `$owner`/`$name` variables, `$after` the previous page's cursor); the callers read four pages |
 | `graphql/issues.graphql` | open-issue query (uses `$owner`/`$name` variables) |
 | `graphql/monitor-prs.graphql` | the PR auto-fix monitor's snapshot of my open PRs (search query in `$q`): mergeability, review verdict, per-thread resolution, base branch and the head's checks |
+| `graphql/pr-threads.graphql` | one PR's review threads after a cursor (`$owner`/`$name`/`$number`/`$after`), 100 a page: the rest of a PR whose `prs` or `monitor-prs` read holds only its first page |
 | `graphql/base-checks.graphql` | the checks of a base branch's 5 newest commits (`$owner`/`$name`, `$ref` as `refs/heads/<branch>`), read once per base branch that a PR failing a check targets |
 | `graphql/review-requests.graphql` | PRs requesting my review (`$q`), with the request/last-review timestamps; `$withFiles` optionally pulls changed paths for the verdict gate |
 | `graphql/my-reviews.graphql` | my reviews on one PR (`$owner`/`$name`/`$number`/`$me`), PENDING ones included: what the check a retiring review run gets reads |
@@ -71,6 +72,6 @@ threshold in one file and both platforms pick it up; the golden-prompt tests
   bridge): a drift fails a CI job before it ships. Build the binary with `packages/diplomat-platform/linux/install/build-core.sh`.
 - **The known-author single-PR tier** in `review.json`
   (`specific.mineOnly` / `specific.reviewerFindingsFirst`
-  and `blocks.noVerdict`) exists because the monitors always know the PR's author,
-  so they skip the author-poll CASE A/B prompt the wizards use. Its one golden,
+  and `blocks.noVerdict`) goes into every single-PR review whose author is known;
+  only a wizard whose author poll is unresolved spawns the CASE A/B prompt. Its one golden,
   `review-fast-track`, holds all of it but `blocks.noVerdict`.
