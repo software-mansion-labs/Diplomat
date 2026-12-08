@@ -336,6 +336,26 @@ def test_sampling_is_paced_by_the_ledger_not_by_the_caller(ledger):
     assert telemetry.sample_due(time.time() + telemetry.SAMPLE_INTERVAL_SECS + 1)
 
 
+def test_the_ledger_docs_tie_samples_to_the_interval_not_the_poll():
+    packages = Path(__file__).resolve().parents[3]
+    swift = (packages / "diplomat-core" / "Sources" / "DiplomatCore"
+             / "Telemetry.swift").read_text(encoding="utf-8")
+    assert swift.partition("/// plus ")[2].partition(" carrying")[0] == (
+        "a `sample` every `sampleIntervalSecs`")
+    assert swift.partition("what you want — ")[2].partition(" interval's")[0] == (
+        f"a {telemetry.SAMPLE_INTERVAL_SECS / 60:g}-minute")
+    assert swift.partition("/// Oldest and newest ")[2].partition(" in ")[0] == "sample"
+    freshness = core.telemetry()["_quotaFreshnessComment"]
+    assert freshness.partition("ride out a few ")[2].partition(",")[0] == "missed samples"
+
+    def how_often(path: Path) -> str:
+        return path.read_text(encoding="utf-8").partition("How often ")[2].partition(".")[0]
+
+    macos = (packages / "diplomat-platform" / "macos" / "Sources" / "Diplomat"
+             / "TelemetryLog.swift")
+    assert how_often(Path(telemetry.__file__)) == how_often(macos) == "a sample is written"
+
+
 def _quota_headline(ledger, readings, *, now):
     """The week left as the card would print it, from ``(age_secs, session, week)``
     triples."""
@@ -818,6 +838,17 @@ def test_a_deleted_transcript_drops_its_cursor(scanner):
     usagescan.totals()
     state = json.loads(usagescan.cursor_path().read_text(encoding="utf-8"))
     assert state["files"] == {}
+
+
+def test_both_scanners_credit_the_transcripts_to_the_runners_not_the_agents():
+    """Every Claude Code turn is summed, the operator's own included."""
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "UsageScan.swift").read_text(encoding="utf-8")
+    swift_doc = swift.partition("\nenum UsageScan")[0].replace("///", "")
+    for doc in (swift_doc, usagescan.__doc__):
+        source = re.search(r"telemetry comes from: the (\w+)' own transcripts",
+                           " ".join(doc.split()))
+        assert source and source[1] == "runners", doc[:200]
 
 
 # MARK: - Per-task attribution
