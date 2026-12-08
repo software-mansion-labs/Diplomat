@@ -486,21 +486,19 @@ final class Store: ObservableObject {
     }
 
     /// Whether the operator's `!Diplomat` comments queue agents (`pollDiplomatComments`).
-    /// Persisted; kicks a poll on enable. Off, nothing is read and every mark is dropped, so
-    /// switching it back on never runs the comments left meanwhile.
+    /// Persisted; kicks a poll on enable. Off, nothing is read and the marks stand, so
+    /// switching it back on runs the commands left meanwhile, `Commands.lookback` back at most.
     @Published var diplomatCommentsEnabled: Bool {
         didSet {
             persist(diplomatCommentsEnabled, forKey: Keys.diplomatCommentsEnabled)
-            if !diplomatCommentsEnabled { diplomatCommentMarks = [:] }
             if diplomatCommentsEnabled && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
         }
     }
 
     /// How far each root's `!Diplomat` comments have been read, by root key. A root with no
-    /// mark is baselined by its first read, so adding a root never runs its backlog; dropped
-    /// as `communityIssuesSince`'s are.
+    /// mark reads back `Commands.lookback`; dropped as `communityIssuesSince`'s are.
     private(set) var diplomatCommentMarks: [String: CommandMark] {
-        didSet { persistJSON(diplomatCommentMarks, forKey: Keys.diplomatCommentMarks) }
+        didSet { persistJSON(diplomatCommentMarks, forKey: Keys.diplomatCommentReads) }
     }
 
     /// The logins the auto-review monitor is limited to, as the operator typed them.
@@ -1302,7 +1300,7 @@ final class Store: ObservableObject {
         static let communityIssuesEnabled = "communityIssuesEnabled"
         static let communityIssuesSince = "communityIssuesSince"
         static let diplomatCommentsEnabled = "diplomatCommentsEnabled"
-        static let diplomatCommentMarks = "diplomatCommentMarks"
+        static let diplomatCommentReads = "diplomatCommentReads"
         static let reviewReqAttempts = "reviewReqAttempts"
         static let myReviewAttempts = "myReviewAttempts"
         static let reviewRequestsHandled = "reviewRequestsHandled"
@@ -1492,6 +1490,8 @@ final class Store: ObservableObject {
         if !Headless.active {
             Store.migrateLegacyDefaultsIfNeeded()
             Store.migrateTerminalChoiceIfNeeded()
+            // The `!Diplomat` marks' old key: they may stand past a command never taken.
+            UserDefaults.standard.removeObject(forKey: "diplomatCommentMarks")
         }
         let defaults = UserDefaults.standard
         usernameOverride = defaults.string(forKey: Keys.usernameOverride) ?? ""
@@ -1540,7 +1540,7 @@ final class Store: ObservableObject {
         communityIssuesSince = Store.communityMarks(defaults.object(forKey: Keys.communityIssuesSince),
                                                     primary: primary)
         diplomatCommentsEnabled = defaults.object(forKey: Keys.diplomatCommentsEnabled) as? Bool ?? true
-        diplomatCommentMarks = defaults.data(forKey: Keys.diplomatCommentMarks)
+        diplomatCommentMarks = defaults.data(forKey: Keys.diplomatCommentReads)
             .flatMap { try? JSONDecoder().decode([String: CommandMark].self, from: $0) } ?? [:]
         queueAutoRun = defaults.object(forKey: Keys.queueAutoRun) as? Bool ?? true
         // Auto-approvals OFF by default — an auto-review never submits a verdict on my
@@ -3530,9 +3530,9 @@ final class Store: ObservableObject {
 
     /// Each root on its own `CommandMark`, read as the community issues are: a root whose
     /// read fails keeps its mark and is logged, never failed as a poll. A root with no mark
-    /// only takes one (`Commands.baseline`). A command found but not taken holds the mark
-    /// at it (`Commands.advance`'s `deferred`), so a later read still returns it. Each
-    /// command queued gets 👀 (`reactToCommands`).
+    /// reads back `Commands.lookback` (`CommandMark.unread`). A command found but not taken
+    /// holds the mark at it (`Commands.advance`'s `deferred`), so a later read still returns
+    /// it. Each command queued gets 👀 (`reactToCommands`), which later reads skip.
     ///
     /// Not private: the queue self-test drives it with a stubbed gh, and `clock` in place of
     /// each root's read time.
@@ -3547,27 +3547,20 @@ final class Store: ObservableObject {
         var failed: [(root: PRRef.LocalRepo, error: Error)] = []
         for root in polled {
             let now = clock ?? Date()
-            let held: CommandMark? = diplomatCommentMarks[root.key]
+            let mark: CommandMark = diplomatCommentMarks[root.key] ?? .unread
             let me: String
-            var answer: CommandRead.Page?
+            let page: CommandRead.Page
             do {
                 me = try await signedInLogin(root)
-                if let mark = held {
-                    answer = try await AutofixMonitor.fetchDiplomatComments(
-                        root: root, me: me, since: Commands.windowStart(mark, now: now))
-                }
+                page = try await AutofixMonitor.fetchDiplomatComments(
+                    root: root, me: me, since: Commands.windowStart(mark, now: now))
             } catch {
                 failed.append((root, error))
                 continue
             }
-            // Switched off while that ran: a mark written now would run, once it is back on,
-            // what was left meanwhile.
+            // Switched off while that ran: nothing more is queued.
             guard diplomatCommentsEnabled else { return }
             read.append(root)
-            guard let mark = held, let page = answer else {
-                diplomatCommentMarks[root.key] = Commands.baseline(now: now)
-                continue
-            }
             let found: [ForgeComment] = Commands.scan(page.comments, me: me, mark: mark, now: now)
             let put = queueDiplomatComments(found, root: root)
             let takenIDs: Set<String> = Set(put.taken.map(\.id))
@@ -3635,8 +3628,9 @@ final class Store: ObservableObject {
         return (taken, queued)
     }
 
-    /// Put 👀 on each of `queued`, so the operator sees an agent took it. Best effort: a
-    /// failure is said in the feed and never retried, its ask and mark standing.
+    /// Put 👀 on each of `queued`: what tells the operator, and every later read, that an
+    /// agent took it. Best effort: a failure is said in the feed and never retried, its ask
+    /// and mark standing; only this machine's `seen` then keeps it from being queued again.
     private func reactToCommands(_ queued: [ForgeComment], root: PRRef.LocalRepo) async {
         var said = false
         for c in queued {

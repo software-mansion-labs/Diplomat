@@ -184,35 +184,55 @@ enum AutofixMonitor {
     }
 
     /// `root`'s comments since `since` (`Commands.windowStart`), as `Commands.scan` reads
-    /// them. On GitHub, `me`'s commands among the conversation and inline comments
-    /// (`CommandRead.github`), each read again for who last edited it, which REST does not
-    /// say (`commands-verify`); on GitLab every user note, editor included
-    /// (`gitlab-commands`). Also counts the rows read and the candidates among them, for
-    /// the live dump.
+    /// them, each once: page after page, each from the last one's `heldAt`, until a short
+    /// page, one held no later than its `since`, or `CommandRead.maxPages`; held at the
+    /// last `heldAt`, nil after a short page. On GitHub, `me`'s commands among the
+    /// conversation and inline comments (`CommandRead.github`), each read again for who
+    /// last edited it, which REST does not say, and for my 👀 (`commands-verify`); on
+    /// GitLab every user note, editor and 👀 included (`gitlab-commands`). Also counts the
+    /// rows read and the candidates among them, for the live dump.
     static func readDiplomatComments(root: PRRef.LocalRepo, me: String, since: String) async throws
         -> (rows: Int, candidates: Int, page: CommandRead.Page) {
-        guard !root.isGitLab else {
-            let page = try CommandRead.decode(try GitLab.commands(try await GLab.graphql(
-                "gitlab-commands", host: root.host, variables: [("path", root.slug), ("since", since)])))
-            let mine = page.comments.filter {
-                $0.author.lowercased() == me.lowercased() && Commands.isCommand($0.body)
-            }
-            return (page.comments.count, mine.count, page)
-        }
-        let list = "?since=\(since)&sort=updated&direction=asc&per_page=\(CommandRead.githubPage)"
         let repo = "repos/\(root.owner)/\(root.repo)"
-        let issues = try await GH.run(["api", "\(repo)/issues/comments\(list)"])
-        let reviews = try await GH.run(["api", "\(repo)/pulls/comments\(list)"])
-        let found = try CommandRead.github(issueComments: issues, reviewComments: reviews, me: me)
         func count(_ data: Data) -> Int { ((try? JSONSerialization.jsonObject(with: data)) as? [Any])?.count ?? 0 }
-        let rows = count(issues) + count(reviews)
-        guard !found.comments.isEmpty else { return (rows, 0, found) }
-        let ids: [(String, String)] = found.comments.map { ("ids[]", $0.id) }
-        let nodes = try await GH.graphql("commands-verify", repo: nil, variables: ids)
-        let verified = CommandRead.Page(comments: try CommandRead.verified(found.comments, nodes: nodes),
-                                        heldAt: found.heldAt)
-        return (rows, found.comments.count, verified)
+        var rows = 0
+        var comments: [ForgeComment] = []
+        var ids = Set<String>()
+        var from = since
+        var heldAt: String?
+        for _ in 0..<CommandRead.maxPages {
+            let page: CommandRead.Page
+            if root.isGitLab {
+                page = try CommandRead.decode(try GitLab.commands(try await GLab.graphql(
+                    "gitlab-commands", host: root.host, variables: [("path", root.slug), ("since", from)])))
+                rows += page.comments.count
+            } else {
+                let list = "?since=\(from)&sort=updated&direction=asc&per_page=\(CommandRead.githubPage)"
+                let issues = try await GH.run(["api", "\(repo)/issues/comments\(list)"])
+                let reviews = try await GH.run(["api", "\(repo)/pulls/comments\(list)"])
+                page = try CommandRead.github(issueComments: issues, reviewComments: reviews, me: me)
+                rows += count(issues) + count(reviews)
+            }
+            for c in page.comments where ids.insert(c.id).inserted { comments.append(c) }
+            heldAt = page.heldAt
+            guard let next = page.heldAt, next > from else { break }
+            from = next
+        }
+        guard !root.isGitLab else {
+            let mine = comments.filter { $0.author.lowercased() == me.lowercased() && Commands.isCommand($0.body) }
+            return (rows, mine.count, CommandRead.Page(comments: comments, heldAt: heldAt))
+        }
+        var verified: [ForgeComment] = []
+        for start in stride(from: 0, to: comments.count, by: verifyBatch) {
+            let batch = Array(comments[start..<min(start + verifyBatch, comments.count)])
+            let nodes = try await GH.graphql("commands-verify", repo: nil, variables: batch.map { ("ids[]", $0.id) })
+            verified += try CommandRead.verified(batch, nodes: nodes)
+        }
+        return (rows, comments.count, CommandRead.Page(comments: verified, heldAt: heldAt))
     }
+
+    /// The most ids one `commands-verify` asks for: GraphQL's `nodes(ids:)` limit.
+    private static let verifyBatch = 100
 
     /// `readDiplomatComments`' page: what a poll scans.
     static func fetchDiplomatComments(root: PRRef.LocalRepo, me: String, since: String) async throws
@@ -298,8 +318,9 @@ enum AutofixMonitor {
 extension Dump {
     /// The `!Diplomat` comment read of every repo root (real gh / glab) from a mark at
     /// `DIPLOMAT_COMMANDS_SINCE` (ISO-8601 UTC), by default the lookback's start: rows
-    /// read, candidates, the commands a poll would queue, where a full page holds the next
-    /// read, and the prompt of the first command's ask. Queues nothing and writes no mark.
+    /// read, candidates, the commands a poll would queue and those my 👀 says were taken,
+    /// where a full page holds the next read, and the prompt of the first command's ask.
+    /// Queues nothing and writes no mark.
     static func diplomatComments() async {
         let now = Date()
         let mark = CommandMark(since: ProcessInfo.processInfo.environment["DIPLOMAT_COMMANDS_SINCE"]
@@ -312,8 +333,10 @@ extension Dump {
                                        : try await API.fetchViewerLogin()
                 let read = try await AutofixMonitor.readDiplomatComments(root: root, me: me, since: start)
                 let found = Commands.scan(read.page.comments, me: me, mark: mark, now: now)
+                let reacted = Commands.scan(read.page.comments.filter(\.reacted)
+                    .map { var c = $0; c.reacted = false; return c }, me: me, mark: mark, now: now)
                 print("\(root.host)/\(root.slug) as @\(me): \(read.rows) rows, \(read.candidates) candidates, "
-                    + "\(found.count) commands, heldAt \(read.page.heldAt ?? "-")")
+                    + "\(found.count) commands, \(reacted.count) already 👀'd, heldAt \(read.page.heldAt ?? "-")")
                 for c in found {
                     let editor = c.editor.isEmpty ? "unedited" : "edited by @\(c.editor)"
                     print("  \(c.createdAt)  \(c.onPR ? CommandConfig.prKind : CommandConfig.issueKind) "
