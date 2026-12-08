@@ -1,3 +1,4 @@
 # The !Diplomat candidates a REST read found, read again by node id: REST has no
-# editor, and a comment someone else edited never counts. A deleted one reads null.
-query($ids: [ID!]!) { nodes(ids: $ids) { id ... on Comment { author { login } editor { login } body } } }
+# editor, and a comment someone else edited never counts. The viewer's EYES marks one an
+# agent took. A deleted one reads null.
+query($ids: [ID!]!) { nodes(ids: $ids) { id ... on Comment { author { login } editor { login } body } ... on Reactable { reactionGroups { content viewerHasReacted } } } }
