@@ -1064,18 +1064,20 @@ def dispatch_status_text(verdict: str, terminal_title: str, *,
         return "Author is banned for prompt injection - un-ban to review."
     if verdict == bans.VERDICT_UNREADABLE:
         return "The prompt-injection ban list could not be read."
-    # A wizard SPAWN is a panel dispatch, so none of the task cap, the disk floor and
-    # the rate-limit budget applies to it, and the allowlist speaks for the review
-    # monitor's own finds. Spelled out anyway, and matching the Swift twin word for
-    # word, because the fallback below reads every unknown verdict as a spawn failure -
-    # the one answer that would send someone looking at a terminal that was never asked
-    # to open.
+    # A wizard SPAWN is a panel dispatch, so none of the task cap, the disk and memory
+    # floors and the rate-limit budget applies to it, and the allowlist speaks for the
+    # review monitor's own finds. Spelled out anyway, and matching the Swift twin word
+    # for word, because the fallback below reads every unknown verdict as a spawn
+    # failure - the one answer that would send someone looking at a terminal that was
+    # never asked to open.
     if verdict == autofix.VERDICT_AT_CAPACITY:
         return "This machine is at its cap of concurrent automatic tasks."
     if verdict == autofix.VERDICT_UNAFFORDABLE:
         return "Too little rate limit left for automatic work."
     if verdict == autofix.VERDICT_LOW_DISK:
         return "Too little free disk for automatic work."
+    if verdict == autofix.VERDICT_LOW_MEMORY:
+        return "Too little free memory for automatic work."
     if verdict == autofix.VERDICT_NOT_ALLOWED:
         return "Author is outside the auto-review list."
     return "Spawn failed - see the activity feed."

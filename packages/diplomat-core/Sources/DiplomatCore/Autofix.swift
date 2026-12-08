@@ -143,6 +143,7 @@ public enum AutofixDiff {
 ///   (`decide`);
 /// - disk: only auto work is held to the free-space floor (`DiskFloor`) — a human
 ///   starting one agent on a tight disk is their call (`decide`);
+/// - memory: likewise the memory floor (`MemoryFloor`) (`decide`);
 /// - budget: only auto work is held to what is left of the limits it spends
 ///   against — a human spending their own last slice is their call (`decide`);
 /// - counters: only a monitor's FIRST dispatch counts as auto-handled work
@@ -180,11 +181,14 @@ public enum AgentDispatchGate {
         /// The disk agents write to is below its free-space floor (auto only).
         /// Deferred, not dropped — see `decide`.
         case lowDisk
+        /// This machine's memory is below its floor, or under pressure (auto only).
+        /// Deferred, not dropped — see `decide`.
+        case lowMemory
     }
 
     /// The one decision both interfaces obey, in fixed precedence: ban, then the
     /// auto-review allowlist, then in-flight, then (auto only) this device's free
-    /// disk, its concurrency cap and its spending budget.
+    /// disk, its free memory, its concurrency cap and its spending budget.
     ///
     /// The two author verdicts lead together because they are the same kind of fact —
     /// a standing statement about a person, true before this poll and after it — while
@@ -205,19 +209,21 @@ public enum AgentDispatchGate {
     ///
     /// The disk leads both: an agent on a nearly full disk cannot finish whatever
     /// its bay or budget, and a freed bay frees no space, so it is the hold the feed
-    /// should name.
+    /// should name. Memory follows it, ahead of the cap: it costs a read where the cap
+    /// costs a `ps` scan, which a machine short of memory is better spared.
     ///
     /// `paused` is the operator holding the work (a paused item, or auto-run off), and
     /// reads as `.atCapacity`.
     ///
-    /// With `network` another machine may run the job, so this device's disk, cap and
-    /// budget are not asked (they reach the daemon through `NetworkAdmit`); `paused`
+    /// With `network` another machine may run the job, so this device's disk, memory, cap
+    /// and budget are not asked (they reach the daemon through `NetworkAdmit`); `paused`
     /// still holds, being about the work and not the machine.
     public static func decide(source: Source, banned: Bool, agentOnPR: Bool,
                               atCapacity: Bool,
                               unaffordable: Bool = false,
                               outsideAllowlist: Bool = false,
                               lowDisk: Bool = false,
+                              lowMemory: Bool = false,
                               paused: Bool = false,
                               network: Bool = false) -> Verdict {
         if banned { return .banned }
@@ -225,6 +231,7 @@ public enum AgentDispatchGate {
         if agentOnPR { return .inFlight }
         if network { return source == .auto && paused ? .atCapacity : .proceed }
         if source == .auto, lowDisk { return .lowDisk }
+        if source == .auto, lowMemory { return .lowMemory }
         if source == .auto, atCapacity || paused { return .atCapacity }
         if source == .auto, unaffordable { return .unaffordable }
         return .proceed

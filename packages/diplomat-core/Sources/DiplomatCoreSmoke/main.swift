@@ -104,6 +104,115 @@ check((try? JSONDecoder().decode(CoreAssets.Config.self,
                                  from: Data(#"{"owner": "o", "repo": "r"}"#.utf8)))
           .map { $0.minFreeDiskGiB == nil } == true, "no minFreeDiskGiB is no floor")
 
+section("memory floors")
+// Python twin: test_memfloor.py asserts the same numbers and wording.
+check(MemoryFloor.floor(env: [:]) == 20 && MemoryFloor.stopFloor(env: [:]) == 5,
+      "the floors are config.json's 20% and 5%, got \(String(describing: MemoryFloor.floor(env: [:]))) "
+      + "and \(String(describing: MemoryFloor.stopFloor(env: [:])))")
+check(MemoryFloor.floor(env: [MemoryFloor.envOverride: "35"]) == 35
+      && MemoryFloor.stopFloor(env: [MemoryFloor.stopEnvOverride: "7"]) == 7
+      && MemoryFloor.floor(env: [MemoryFloor.stopEnvOverride: "7"]) == 20
+      && MemoryFloor.stopFloor(env: [MemoryFloor.envOverride: "35"]) == 5,
+      "each override sets its own floor alone")
+check(MemoryFloor.floor(env: [MemoryFloor.envOverride: "0"]) == 0, "an override of 0 turns it off")
+for junk in ["", "-1", "+20", " 20", "20%", "1.5"] {
+    check(MemoryFloor.floor(env: [MemoryFloor.envOverride: junk]) == 20
+          && MemoryFloor.stopFloor(env: [MemoryFloor.stopEnvOverride: junk]) == 5,
+          "an override that is not a whole percentage falls back to the asset: \(junk)")
+}
+check(MemoryFloor.floor(env: [MemoryFloor.envOverride: "99999999999999999999999"]) == .max,
+      "an override past what Int holds is a floor no machine passes")
+check(MemoryFloor.floor(env: [:], asset: 12.5) == 13 && MemoryFloor.stopFloor(env: [:], asset: 3) == 3,
+      "a fractional asset floor holds from the next whole percentage")
+check(MemoryFloor.floor(env: [:], asset: 1e300) == .max, "a huge asset floor is no trap")
+for junk in [-1, .nan, .infinity] as [Double] {
+    check(MemoryFloor.floor(env: [:], asset: junk) == nil
+          && MemoryFloor.stopFloor(env: [:], asset: junk) == nil, "an asset floor of \(junk) is none")
+}
+for value in ["\"20\"", "true", "null", "[20]"] {
+    let raw = #"{"owner": "o", "repo": "r", "minFreeDiskGiB": 5, "minFreeMemoryPct": "# + value
+        + #", "memoryStopPct": "# + value + "}"
+    let cfg = try? JSONDecoder().decode(CoreAssets.Config.self, from: Data(raw.utf8))
+    check(cfg?.owner == "o" && cfg?.minFreeDiskGiB == 5 && cfg?.minFreeMemoryPct == nil
+          && cfg?.memoryStopPct == nil,
+          "a memory floor of \(value) drops only that floor, got \(String(describing: cfg))")
+}
+do {
+    func reading(_ pct: Int, _ p: MemoryFloor.Pressure?, floor: Int = 20, stop: Int = 5) -> MemoryFloor.Reading {
+        .init(availablePct: pct, pressure: p, floorPct: floor, stopPct: stop)
+    }
+    check(!reading(20, .normal).low && reading(19, .normal).low && reading(19, nil).low,
+          "exactly the floor is enough, a point under is not")
+    check(reading(80, .warning).low && reading(80, .critical).low && !reading(80, nil).low,
+          "pressure holds work whatever is available")
+    check(!reading(5, .warning).critical && reading(4, .normal).critical && reading(4, nil).critical
+          && reading(80, .critical).critical && !reading(80, .warning).critical,
+          "the stop floor, or critical pressure, stops")
+    check(!reading(0, .critical, floor: 0, stop: 0).low && !reading(0, .critical, floor: 0, stop: 0).critical,
+          "a floor of 0 holds nothing, pressure included")
+    check(reading(80, nil, floor: 20, stop: 90).low && reading(50, .critical, floor: 0, stop: 5).low
+          && !reading(50, .warning, floor: 0, stop: 5).low,
+          "under the stop floor work waits too, wherever the dispatch floor is")
+    check(MemoryFloor.describe(reading(80, nil, floor: 20, stop: 90))
+          == "80% of memory available, under the 90% floor", "…and is told by the stop floor")
+    check(MemoryFloor.Pressure(rawValue: 1) == .normal && MemoryFloor.Pressure(rawValue: 2) == .warning
+          && MemoryFloor.Pressure(rawValue: 4) == .critical && MemoryFloor.Pressure(rawValue: 3) == nil,
+          "pressure is kern.memorystatus_vm_pressure_level")
+    check(MemoryFloor.describe(reading(12, .normal)) == "12% of memory available, under the 20% floor",
+          "the dispatch reason line")
+    check(MemoryFloor.describe(reading(3, nil)) == "3% of memory available, under the 5% floor",
+          "the stop reason names the stop floor")
+    check(MemoryFloor.describe(reading(40, .warning))
+          == "macOS reports warning memory pressure (40% of memory available)"
+          && MemoryFloor.describe(reading(3, .critical))
+          == "macOS reports critical memory pressure (3% of memory available)",
+          "the pressure reason lines")
+}
+let meminfo = "MemTotal:       16000000 kB\nMemFree:          400000 kB\nMemAvailable:    3199999 kB\n"
+check(MemoryFloor.availablePct(meminfo: meminfo) == 19, "MemAvailable of MemTotal, rounded down")
+check(MemoryFloor.availablePct(meminfo: "MemTotal: 0 kB\nMemAvailable: 0 kB\n") == nil
+      && MemoryFloor.availablePct(meminfo: "MemTotal: 100 kB\n") == nil,
+      "no total or no MemAvailable is no reading")
+let liveMemory = MemoryFloor.read(env: [MemoryFloor.envOverride: "101", MemoryFloor.stopEnvOverride: "0"])
+check(liveMemory.map { (0...100).contains($0.availablePct) && $0.low && !$0.critical
+                       && $0.floorPct == 101 && $0.stopPct == 0 } == true,
+      "this machine reads, against the floors asked, got \(String(describing: liveMemory))")
+do {
+    let gib = UInt64(1) << 30
+    // A: 10 ─ 11 ─ {12, 13}, and 14 orphaned in A's session; B: 20 ─ 21; C: 30; a ppid cycle
+    // 40 ⇄ 41; 50's parent unlisted; O: 70 ─ 71 in session 77, beside 72; Z: 80 in
+    // session 1, beside 81; Z0: 90 in session 0, beside 91.
+    let table: [Int32: (ppid: Int32, sid: Int32, bytes: UInt64)] = [
+        1: (0, 1, 9 * gib), 10: (1, 10, 1), 11: (10, 10, gib), 12: (11, 10, 2), 13: (11, 10, 3),
+        14: (1, 10, 4), 15: (1, 15, 5 * gib),
+        20: (1, 20, gib / 2), 21: (20, 20, gib / 2), 30: (1, 30, gib / 2),
+        40: (41, 40, gib), 41: (40, 40, gib), 50: (99, 50, 2 * gib), 60: (60, 60, 2 * gib),
+        70: (1, 77, gib), 71: (70, 77, 1), 72: (1, 77, 5 * gib),
+        80: (1, 1, gib), 81: (1, 1, 3 * gib), 90: (1, 0, gib), 91: (1, 0, 3 * gib)]
+    func pick(_ runs: [(id: String, pid: Int32)], own: Int32 = 999, min: UInt64 = gib) -> String {
+        MemoryFloor.heaviest(runs: runs, table: table, ownSid: own, minBytes: min)
+            .map { "\($0.id) \($0.bytes) \($0.pids)" } ?? "none"
+    }
+    check(pick([("A", 10), ("B", 20)]) == "A \(gib + 10) [10, 11, 12, 13, 14]",
+          "a run is its pid, every descendant, and an orphan in its session, by pid: "
+          + pick([("A", 10), ("B", 20)]))
+    check(pick([("B", 20), ("A", 10)]).hasPrefix("A "), "the heavier wins wherever it is listed")
+    check(pick([("C", 30)]) == "none" && pick([("C", 30)], min: gib / 2) == "C \(gib / 2) [30]",
+          "a run under minBytes is not stopped; at it, it is")
+    check(pick([("B", 20), ("B2", 20)]).hasPrefix("B ") && pick([("B2", 20), ("B", 20)]).hasPrefix("B2 "),
+          "the first of equally heavy runs wins")
+    check(pick([("X", 40)]) == "X \(2 * gib) [40, 41]", "a ppid cycle ends: \(pick([("X", 40)]))")
+    check(pick([("Y", 50), ("S", 60)]) == "Y \(2 * gib) [50]" && pick([("S", 60)]) == "S \(2 * gib) [60]",
+          "a parent not in the table, or a process its own parent, is a run of one")
+    check(pick([("O", 70)], own: 77) == "O \(gib + 1) [70, 71]"
+          && pick([("O", 70)]) == "O \(6 * gib + 1) [70, 71, 72]",
+          "this app's own session adds nothing, even when the run shares it: "
+          + pick([("O", 70)], own: 77))
+    check(pick([("Z", 80)], own: 0) == "Z \(gib) [80]" && pick([("Z0", 90)], own: 1) == "Z0 \(gib) [90]",
+          "a session id of 1 or less adds nothing")
+    check(pick([("gone", 77)]) == "none" && pick([]) == "none", "a pid not in the table has no processes")
+}
+
 section("filters on synthetic fixture")
 let now = Date()
 let old = now.addingTimeInterval(-15 * 86400)
@@ -1769,6 +1878,20 @@ check(AgentDispatchGate.decide(source: .auto, banned: false, agentOnPR: true,
                                atCapacity: false,
                                lowDisk: true) == .inFlight,
       "an agent already on the PR outranks the disk — nothing would start either way")
+check(AgentDispatchGate.decide(source: .auto, banned: false, agentOnPR: false,
+                               atCapacity: false, lowMemory: true) == .lowMemory
+      && AgentDispatchGate.decide(source: .panel, banned: false, agentOnPR: false,
+                                  atCapacity: false, lowMemory: true) == .proceed,
+      "the memory floor gates auto dispatch, never a click")
+check(AgentDispatchGate.decide(source: .auto, banned: false, agentOnPR: false,
+                               atCapacity: true, unaffordable: true,
+                               lowDisk: true, lowMemory: true) == .lowDisk
+      && AgentDispatchGate.decide(source: .auto, banned: false, agentOnPR: false,
+                                  atCapacity: true, unaffordable: true,
+                                  lowMemory: true) == .lowMemory
+      && AgentDispatchGate.decide(source: .auto, banned: false, agentOnPR: true,
+                                  atCapacity: false, lowMemory: true) == .inFlight,
+      "the disk, then memory, then capacity and the budget; an agent on the PR outranks them all")
 // The auto-review allowlist: an author verdict like the ban, so it holds whoever
 // asks, and it ranks below the ban because a ban's remedy is the only one that would
 // work on an author carrying both.

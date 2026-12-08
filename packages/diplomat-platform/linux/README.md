@@ -101,9 +101,12 @@ slots**, then the **queue** that has no bay yet.
   triage's reading of a Slack message, not an ask of a known PR or issue. Each carries
   **cancel**.
 
-Seven things hold work. The cap holds what there is no slot for, and releases it as
+Eight things hold work. The cap holds what there is no slot for, and releases it as
 slots free. The [free-disk floor](../../../docs/automation.md#the-free-disk-floor)
-holds everything while the disk agents write to is nearly full. The [spending budget](../../../docs/automation.md#the-spending-budget) holds
+holds everything while the disk agents write to is nearly full, and the
+[free-memory floor](../../../docs/automation.md#the-memory-floors) while this
+machine's memory is short; under its lower mark, the automatic agent holding the most
+memory is stopped. The [spending budget](../../../docs/automation.md#the-spending-budget) holds
 everything priced in an account too low to afford another agent, and releases it when a
 window refills or the balance is topped up. A **monitor you switched off** holds its
 own work indefinitely: it
@@ -116,7 +119,7 @@ asked for included — which is the one thing no monitor toggle speaks for. Whil
 **ban list** cannot be read, every task naming an author is held, whoever asked for it
 (reading *❚❚ ban list unreadable*). The
 **author allowlist** holds every review request from outside it, whoever asks and
-whatever else is free; it is the only one of the seven that drops the work rather than
+whatever else is free; it is the only one of the eight that drops the work rather than
 listing it, because nothing about it changes on the next poll.
 
 The queue is a view of what the monitors would re-offer, not a second copy of their
