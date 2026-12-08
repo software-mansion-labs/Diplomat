@@ -313,6 +313,9 @@ jobs:
           DIPLOMAT_PUBLISH_TEST=1 swift run Diplomat
           DIPLOMAT_SPAWN_SCRIPT_TEST=1 swift run Diplomat
           DIPLOMAT_FULL_VOLUME_REQUIRED=1 DIPLOMAT_LOWDISK_TEST=1 swift run Diplomat
+          cp -R ../../diplomat-core/assets "$RUNNER_TEMP/lost-assets"
+          perl -0777 -pi -e 's/\{/{,/' "$RUNNER_TEMP/lost-assets/"{conflicts,review,issues}.json
+          DIPLOMAT_CORE="$RUNNER_TEMP/lost-assets" DIPLOMAT_LOST_ASSET_TEST=1 swift run Diplomat
           # Twice, for the two arms of the terminal ladder. The first takes whichever
           # one the runner's own tmux decides; the second forces the machine without
           # tmux, where Ghostty must be refused rather than offered — a spawn there
@@ -337,6 +340,20 @@ jobs:
           code=0
           DIPLOMAT_LOOKUP=abc perl -e 'alarm 60; exec @ARGV' .build/debug/Diplomat || code=$?
           test "$code" -eq 2
+      # The app builds its prompts in-process, so diplomat-core's build-prompt refusal
+      # never reaches it.
+      - name: A prompt that lost an asset is not dumped
+        working-directory: packages/diplomat-platform/macos
+        run: |
+          cp -R ../../diplomat-core/assets "$RUNNER_TEMP/broken-assets"
+          perl -0777 -pi -e 's/\{/{,/' "$RUNNER_TEMP/broken-assets/conflicts.json"
+          code=0
+          DIPLOMAT_CORE="$RUNNER_TEMP/broken-assets" DIPLOMAT_PRINT_PROMPT=conflicts \
+            perl -e 'alarm 60; exec @ARGV' .build/debug/Diplomat > dump.txt 2> refused.txt || code=$?
+          cat refused.txt
+          test "$code" -eq 1
+          test ! -s dump.txt
+          grep -F "couldn't build the prompt: failed to read $RUNNER_TEMP/broken-assets/conflicts.json: " refused.txt
       # What the two installers write, against stubs and a scratch HOME - the Linux
       # job's test_install_autoupdate.py, for launchd.
       - name: Installer self-test
