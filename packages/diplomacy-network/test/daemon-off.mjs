@@ -259,9 +259,10 @@ try {
     assert.equal((await m.call('GET', '/health')).status, 503);
     await again();
     assert.deepEqual([fs.existsSync(m.socket), fs.existsSync(`${m.socket}.lock`)], [false, false]);
-    // A socket that cannot be listened on at all is an error, and nothing stays held.
-    const long = path.join(m.base, `${'s'.repeat(200)}.sock`);
-    await assert.rejects(holdSocket(long), (err) => err.code !== 'EADDRINUSE');
+    // A socket that cannot be listened on at all (its path is over 253 bytes, past what
+    // macOS or Linux binds) is an error, and nothing stays held.
+    const long = path.join(m.base, `${'s'.repeat(245)}.sock`);
+    await assert.rejects(holdSocket(long), { code: 'EINVAL', syscall: 'listen' });
     assert.deepEqual(fs.readdirSync(m.base).filter((name) => name.startsWith('sss')), []);
   });
 

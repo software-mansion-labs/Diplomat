@@ -2,7 +2,8 @@ import Foundation
 import DiplomatCore
 
 // macOS side of the PR auto-fix monitor: fetch a snapshot of my open PRs (one GraphQL
-// call via `gh`, plus one per base branch a PR failing a check targets; one via `glab` on
+// call via `gh`, plus one per base branch a PR failing a check targets and one per page of
+// a PR's review threads past the first; one via `glab` on
 // a GitLab root) so the shared AutofixDiff can decide what changed. The diffing lives in
 // DiplomatCore; the spawn/track happens in Store. The queries live in `assets/graphql/`,
 // shared with the Linux monitor. A GitLab answer is put in its GitHub twin's shape
@@ -12,13 +13,17 @@ enum AutofixMonitor {
     /// mergeability, review verdict, review-thread resolution and, on GitHub only, checks
     /// (`assets/graphql/monitor-prs`, `gitlab-monitor-prs` on GitLab). A PR failing a check
     /// is judged against its base branch's, read once per branch (`base-checks`), and left
-    /// unjudged with no base branch read; that read failing fails the root's. GraphQL never
+    /// unjudged with no base branch read; that read failing fails the root's, as does a
+    /// failed read of a PR's review threads past the first page (`pr-threads`). GraphQL never
     /// makes GitLab check mergeability, so an unchecked merge request is re-read through
     /// `API.recheckedMergeable`, staying `UNKNOWN` if that has no definite answer.
     static func fetchSnapshots(root: PRRef.LocalRepo, me: String) async throws -> [PRSnapshot] {
         guard root.isGitLab else {
             let q = "repo:\(root.owner)/\(root.repo) author:\(me) is:pr is:open"
-            let snaps = try parse(try await GH.graphql("monitor-prs", repo: nil, variables: [("q", q)]), me: me)
+            let snaps = try parse(try await ReviewThreadPages.complete(
+                try await GH.graphql("monitor-prs", repo: nil, variables: [("q", q)]),
+                path: ["data", "search", "nodes"],
+                page: { try await API.reviewThreadsPage(root, number: $0, after: $1) }), me: me)
             var bases: [String: [[CICheck]]] = [:]
             for base in CIRead.basesNeeded(snaps) {
                 bases[base] = try CIRead.baseCommits(try await GH.graphql(
@@ -178,6 +183,54 @@ enum AutofixMonitor {
         }
     }
 
+    /// `root`'s comments since `since` (`Commands.windowStart`), as `Commands.scan` reads
+    /// them. On GitHub, `me`'s commands among the conversation and inline comments
+    /// (`CommandRead.github`), each read again for who last edited it, which REST does not
+    /// say (`commands-verify`); on GitLab every user note, editor included
+    /// (`gitlab-commands`). Also counts the rows read and the candidates among them, for
+    /// the live dump.
+    static func readDiplomatComments(root: PRRef.LocalRepo, me: String, since: String) async throws
+        -> (rows: Int, candidates: Int, page: CommandRead.Page) {
+        guard !root.isGitLab else {
+            let page = try CommandRead.decode(try GitLab.commands(try await GLab.graphql(
+                "gitlab-commands", host: root.host, variables: [("path", root.slug), ("since", since)])))
+            let mine = page.comments.filter {
+                $0.author.lowercased() == me.lowercased() && Commands.isCommand($0.body)
+            }
+            return (page.comments.count, mine.count, page)
+        }
+        let list = "?since=\(since)&sort=updated&direction=asc&per_page=\(CommandRead.githubPage)"
+        let repo = "repos/\(root.owner)/\(root.repo)"
+        let issues = try await GH.run(["api", "\(repo)/issues/comments\(list)"])
+        let reviews = try await GH.run(["api", "\(repo)/pulls/comments\(list)"])
+        let found = try CommandRead.github(issueComments: issues, reviewComments: reviews, me: me)
+        func count(_ data: Data) -> Int { ((try? JSONSerialization.jsonObject(with: data)) as? [Any])?.count ?? 0 }
+        let rows = count(issues) + count(reviews)
+        guard !found.comments.isEmpty else { return (rows, 0, found) }
+        let ids: [(String, String)] = found.comments.map { ("ids[]", $0.id) }
+        let nodes = try await GH.graphql("commands-verify", repo: nil, variables: ids)
+        let verified = CommandRead.Page(comments: try CommandRead.verified(found.comments, nodes: nodes),
+                                        heldAt: found.heldAt)
+        return (rows, found.comments.count, verified)
+    }
+
+    /// `readDiplomatComments`' page: what a poll scans.
+    static func fetchDiplomatComments(root: PRRef.LocalRepo, me: String, since: String) async throws
+        -> CommandRead.Page {
+        try await readDiplomatComments(root: root, me: me, since: since).page
+    }
+
+    /// Put 👀 on `c`, a command just queued (`commands-react`, `gitlab-commands-react` on
+    /// GitLab). GitLab answers a refusal in its payload, which throws here.
+    static func reactToCommand(root: PRRef.LocalRepo, comment c: ForgeComment) async throws {
+        guard root.isGitLab else {
+            _ = try await GH.graphql("commands-react", repo: nil, variables: [("id", c.id)])
+            return
+        }
+        let answer = try await GLab.graphql("gitlab-commands-react", host: root.host, variables: [("id", c.id)])
+        let refusal = CommandRead.refusal(answer)
+        guard refusal.isEmpty else { throw GHError.unanswered(refusal) }
+    }
     /// Decode the GraphQL search response into snapshots. Non-PR search nodes (no
     /// `number`) are skipped. `me` distinguishes threads I still owe a reply on from ones
     /// waiting on the reviewer — via the shared `ThreadTriage.owed` rule (same one the
@@ -237,6 +290,44 @@ enum AutofixMonitor {
                 baseRef: n.baseRefName ?? "",
                 ciState: rollup?.state ?? "",
                 ciFailing: CIRead.failing(rollup?.checks ?? []))
+        }
+    }
+}
+
+// Out of DiplomatApp.swift: CI reads every `DIPLOMAT_` variable read there as a launch mode.
+extension Dump {
+    /// The `!Diplomat` comment read of every repo root (real gh / glab) from a mark at
+    /// `DIPLOMAT_COMMANDS_SINCE` (ISO-8601 UTC), by default the lookback's start: rows
+    /// read, candidates, the commands a poll would queue, where a full page holds the next
+    /// read, and the prompt of the first command's ask. Queues nothing and writes no mark.
+    static func diplomatComments() async {
+        let now = Date()
+        let mark = CommandMark(since: ProcessInfo.processInfo.environment["DIPLOMAT_COMMANDS_SINCE"]
+            ?? Commands.iso(now.addingTimeInterval(-Commands.lookback)))
+        let start = Commands.windowStart(mark, now: now)
+        print("\n== !Diplomat comments since \(start) ==")
+        for root in RepoPaths.roots {
+            do {
+                let me = root.isGitLab ? try await API.fetchGitLabViewer(host: root.host)
+                                       : try await API.fetchViewerLogin()
+                let read = try await AutofixMonitor.readDiplomatComments(root: root, me: me, since: start)
+                let found = Commands.scan(read.page.comments, me: me, mark: mark, now: now)
+                print("\(root.host)/\(root.slug) as @\(me): \(read.rows) rows, \(read.candidates) candidates, "
+                    + "\(found.count) commands, heldAt \(read.page.heldAt ?? "-")")
+                for c in found {
+                    let editor = c.editor.isEmpty ? "unedited" : "edited by @\(c.editor)"
+                    print("  \(c.createdAt)  \(c.onPR ? CommandConfig.prKind : CommandConfig.issueKind) "
+                        + "#\(c.number)  \(editor)  \(c.url)")
+                }
+                guard let first = found.first else { continue }
+                var ask = CommandConfig(comment: first)
+                for c in found.dropFirst() where c.itemURL == first.itemURL { ask = ask.adding(c) }
+                ask.home = root
+                print("\n----- !DIPLOMAT prompt (\(first.itemURL)) -----")
+                print(ask.buildPrompt())
+            } catch {
+                print("\(root.host)/\(root.slug): READ ERROR \((error as? LocalizedError)?.errorDescription ?? "\(error)")")
+            }
         }
     }
 }

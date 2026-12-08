@@ -21,12 +21,20 @@ const BIN = path.join(BASE, 'bin');
 const CONFIG = path.join(BASE, 'config.json');
 const RECORD = path.join(BASE, 'osascript-argv');
 const RC_BIN = path.join(BASE, 'rc-bin');
+const SYS = path.join(BASE, 'sys-bin');
 const USER_SHELL = path.join(BASE, 'user-shell');
 const TMUX = path.join(BASE, 'tmux');
 const TMUX_RECORD = path.join(BASE, 'tmux-argv');
 const DEFAULT_SHELL = path.join(BASE, 'default-shell');
 fs.mkdirSync(BIN);
 fs.mkdirSync(RC_BIN);
+fs.mkdirSync(SYS);
+// The system PATH this test hands its daemon and windows: the host tools the scripts
+// below call, from wherever the host keeps them (not /usr/bin on NixOS), and no real
+// `claude` or terminal.
+for (const tool of ['bash', 'mv', 'printenv', 'tee']) {
+  fs.symlinkSync(execFileSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim(), path.join(SYS, tool));
+}
 fs.writeFileSync(path.join(BASE, 'fake.json'), '[]');
 const script = (file, body) => fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 const fake = (name, body) => script(path.join(BIN, name), body);
@@ -48,7 +56,7 @@ process.env.DA_FAKE_DEVICES = path.join(BASE, 'fake.json');
 process.env.DIPLOMAT_CONFIG = CONFIG;
 process.env.DIPLOMAT_TMUX = TMUX;
 const REAL_PATH = process.env.PATH;
-process.env.PATH = `${BIN}:/usr/bin:/bin`;
+process.env.PATH = `${BIN}:${SYS}`;
 
 const { ensureDirs } = await import('../src/state.js');
 ensureDirs();
@@ -89,10 +97,7 @@ assert.equal(resolveTerminal('darwin'), 'terminal', 'corrupt config degrades to 
 setTerminal(undefined);
 fake('gnome-terminal', 'exit 0');
 fake('kitty', 'exit 0');
-// BIN alone: a host's /usr/bin may hold a terminal listed ahead of gnome-terminal.
-process.env.PATH = BIN;
 assert.equal(resolveTerminal('linux'), 'gnome-terminal', 'unpublished on Linux: first installed');
-process.env.PATH = `${BIN}:/usr/bin:/bin`;
 assert.deepEqual(openArgv('gnome-terminal', '/x/l.sh'), ['gnome-terminal', ['--', '/bin/sh', '/x/l.sh']]);
 assert.deepEqual(openArgv('kitty', '/x/l.sh'), ['kitty', ['/bin/sh', '/x/l.sh']]);
 console.log('ok   resolution + Linux argv');
@@ -131,7 +136,7 @@ assert.equal(path.dirname(launcher), REPAIRS_DIR);
 // The staged command really runs the agent, in tmux under the operator's interactive
 // $SHELL and with the multi-line reason intact, and tees into the log the record
 // points at.
-const TERM_ENV = { PATH: '/usr/bin:/bin', SHELL: USER_SHELL };
+const TERM_ENV = { PATH: SYS, SHELL: USER_SHELL };
 const ran = spawnSync('/bin/sh', [launcher], { input: '\n', encoding: 'utf8', env: TERM_ENV });
 assert.equal(ran.status, 0, ran.stderr);
 // Closing the window only detaches tmux: the session has to end with it, agent and all.
@@ -179,20 +184,19 @@ const staged = (daemonPath, tmux = '/nonexistent-tmux') => {
   return file;
 };
 fs.writeFileSync(path.join(BASE, '.bashrc'), `PATH='${RC_BIN}':$PATH\n`);
-runs(staged('/usr/bin:/bin'), { PATH: '/usr/bin:/bin' });
+runs(staged(SYS), { PATH: SYS });
 fs.rmSync(path.join(BASE, '.bashrc'));
-runs(staged('/usr/bin:/bin'), { PATH: `${RC_BIN}:/usr/bin:/bin` });
+runs(staged(SYS), { PATH: `${RC_BIN}:${SYS}` });
 // A bash /bin/sh's $SHELL, on any /bin/sh: filled in from passwd, not exported.
 const FILLED = path.join(BASE, 'filled.sh');
-fs.writeFileSync(FILLED, `SHELL=/nonexistent-login-shell; . ${shq(staged('/usr/bin:/bin'))}\n`);
-runs(FILLED, { PATH: `${RC_BIN}:/usr/bin:/bin` });
-// BIN: a host's /usr/bin may hold a real `claude`.
-runs(staged(`${RC_BIN}:/usr/bin:/bin`), { PATH: BIN });
+fs.writeFileSync(FILLED, `SHELL=/nonexistent-login-shell; . ${shq(staged(SYS))}\n`);
+runs(FILLED, { PATH: `${RC_BIN}:${SYS}` });
+runs(staged(`${RC_BIN}:${SYS}`), { PATH: SYS });
 const DAEMON_BIN = path.join(BASE, 'daemon-bin');
 fs.mkdirSync(DAEMON_BIN);
 script(path.join(DAEMON_BIN, 'claude'), 'echo claude-ran daemon');
-const order = spawnSync('/bin/sh', [staged(`${DAEMON_BIN}:/usr/bin:/bin`)],
-  { input: '\n', encoding: 'utf8', env: { HOME: BASE, PATH: `${RC_BIN}:/usr/bin:/bin` } });
+const order = spawnSync('/bin/sh', [staged(`${DAEMON_BIN}:${SYS}`)],
+  { input: '\n', encoding: 'utf8', env: { HOME: BASE, PATH: `${RC_BIN}:${SYS}` } });
 assert.match(order.stdout, /claude-ran x/, 'the daemon\'s PATH shadowed the window\'s');
 // The fallback is exported and handed to the run inside tmux: bash from PATH (NixOS
 // keeps it off /bin), sh without one.

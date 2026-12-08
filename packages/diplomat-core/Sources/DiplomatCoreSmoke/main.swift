@@ -33,6 +33,8 @@ setenv("DIPLOMAT_CLAUDE_DIR", fence.appendingPathComponent("claude").path, 1)
 setenv("DIPLOMAT_HERMES_CONFIG", fence.appendingPathComponent("hermes.yaml").path, 1)
 setenv("DIPLOMAT_OPENCODE_CONFIG_DIR", fence.appendingPathComponent("opencode-config").path, 1)
 setenv("DIPLOMAT_OPENCODE_STATE_DIR", fence.appendingPathComponent("opencode-state").path, 1)
+// curl would otherwise send the smoke's requests for 127.0.0.1 to the environment's proxy.
+setenv("no_proxy", "127.0.0.1", 1)
 
 section("core assets")
 let cfg = try CoreAssets.config()
@@ -682,7 +684,7 @@ check(AgentModel.displayName("<synthetic>") == "",
 check(AgentModel.displayName("default") == "" && AgentModel.displayName("opusplan") == "",
       "aliases that stand for a policy rather than a model")
 // The two forms the tag takes. An undetected model must leave it byte-identical to
-// what every golden file holds, which is what makes the model an addition, not a rewrite.
+// what every tagged golden holds, which is what makes the model an addition, not a rewrite.
 check(AgentModel.fillTag("\\[[Diplomat](u){model}\\]: ", model: "Opus 5")
         == "\\[[Diplomat](u), Opus 5\\]: ")
 check(AgentModel.fillTag("\\[[Diplomat](u){model}\\]: ", model: "") == "\\[[Diplomat](u)\\]: ")
@@ -1206,31 +1208,39 @@ check(OpenCodeCLI.resolverArguments(shell: "/bin/zsh")
       "the resolver's shape: \(OpenCodeCLI.resolverArguments(shell: "/bin/zsh"))")
 let executables: Set<String> = ["/opt/a/opencode", "/opt/b/opencode"]
 let found = OpenCodeCLI.parseResolution(
-    "welcome back!\n/opt/a/opencode\n\n@@XDG_STATE_HOME=/x/state\n/opt/b/opencode\n") {
+    "welcome back!\n/opt/a/opencode\n\n@@XDG_STATE_HOME=/x/state\n/opt/b/opencode\n",
+    name: "opencode") {
     executables.contains($0)
 }
 check(found.fields == ["/opt/a/opencode", "/x/state"],
-      "the path is the last executable line above the marker, whatever an rc prints: \(found)")
-check(OpenCodeCLI.parseResolution("/opt/b/opencode\n/opt/a/opencode  \n@@XDG_STATE_HOME=\n") {
+      "the path is the last executable opencode line above the marker, whatever an rc prints: \(found)")
+check(OpenCodeCLI.parseResolution("/opt/b/opencode\n/opt/a/opencode  \n@@XDG_STATE_HOME=\n",
+                                  name: "opencode") {
         executables.contains($0)
       }.fields == ["/opt/a/opencode", ""],
       "an unset XDG_STATE_HOME is \"\", which is the default root")
-check(OpenCodeCLI.parseResolution("opencode: aliased to oc\n@@XDG_STATE_HOME=/s\n") {
+check(OpenCodeCLI.parseResolution("opencode: aliased to oc\n@@XDG_STATE_HOME=/s\n", name: "opencode") {
         executables.contains($0)
       }.fields == [nil, "/s"],
       "an alias names no executable")
-check(OpenCodeCLI.parseResolution("/opt/a/opencode\n") { executables.contains($0) }.fields
+check(OpenCodeCLI.parseResolution("/opt/a/opencode\n", name: "opencode") { executables.contains($0) }.fields
         == ["/opt/a/opencode", nil],
       "a shell that never printed the marker said nothing about its state root")
-check(OpenCodeCLI.parseResolution("@@XDG_STATE_HOME=/rc\n/opt/a/opencode\n@@XDG_STATE_HOME=/s\n") {
+check(OpenCodeCLI.parseResolution("@@XDG_STATE_HOME=/rc\n/opt/a/opencode\n@@XDG_STATE_HOME=/s\n",
+                                  name: "opencode") {
         executables.contains($0)
       }.fields == ["/opt/a/opencode", "/s"],
       "the probe's own marker is the last one")
 check(OpenCodeCLI.parseResolution("\u{1B}]1337;RemoteHost=u@h\u{07}\u{1B}]1337;CurrentDir=/tmp\u{1B}\\"
-        + "\u{1B}[?2004h/opt/a/opencode\n\u{1B}]133;D\u{07}@@XDG_STATE_HOME=/s\n") {
+        + "\u{1B}[?2004h/opt/a/opencode\n\u{1B}]133;D\u{07}@@XDG_STATE_HOME=/s\n",
+        name: "opencode") {
         executables.contains($0)
       }.fields == ["/opt/a/opencode", "/s"],
       "a shell integration's escapes, on the path's own line, are not part of the path")
+check(OpenCodeCLI.parseResolution("/opt/a/my-opencode\n/bin/ls\n@@XDG_STATE_HOME=/s\n",
+                                  name: "opencode") { _ in true }
+        .fields == [nil, "/s"],
+      "another executable's path, which an rc printed, is not opencode")
 
 // …against real shells, over a throwaway HOME.
 do {
@@ -1279,6 +1289,16 @@ do {
             check(dead.fields == [nil, nil],
                   "\(shell) takes no path an rc printed before its exit \(status): \(dead)")
         }
+    }
+    for (shell, rc) in [("/bin/bash", ".bashrc"), ("/bin/zsh", ".zshrc")]
+        where FileManager.default.isExecutableFile(atPath: shell) {
+        executable("printing/\(rc)", "export PATH=\(fx.path)/none\necho /bin/ls\n")
+        let none = OpenCodeCLI.resolve(shell: shell,
+                                       environment: ["HOME": "\(fx.path)/printing",
+                                                     "ZDOTDIR": "\(fx.path)/printing",
+                                                     "PATH": "/usr/bin:/bin"])
+        check(none.fields == [nil, ""],
+              "\(shell) with no opencode names none, whatever path its rc prints: \(none)")
     }
     // Homebrew's shape on Apple silicon: `~/.zprofile` alone, which only a login zsh reads.
     if FileManager.default.isExecutableFile(atPath: "/bin/zsh") {
@@ -2057,8 +2077,8 @@ check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1"]
 check(AgentTaskQueue.reorder(["issues:5", "investigate:6"], moving: "investigate:6",
                              onto: "issues:5") == ["issues:5", "investigate:6"],
       "an investigation cannot be dragged out of its band")
-check(AgentTaskQueue.requestedActions == ["review", "issues", "investigate", "rate"],
-      "an investigation and a rating are asked-for work, cancellable like the sweeps'")
+check(AgentTaskQueue.requestedActions == ["review", "issues", "investigate", "rate", "command", "command-issue"],
+      "an investigation, a rating and a !Diplomat comment are asked-for work, cancellable like the sweeps'")
 check(AgentTaskQueue.order(offered: ["review:1", "issues:2"], saved: ["issues:2"])
       == ["review:1", "issues:2"],
       "a requested review is its own band ahead of issues, so it drains first however "
@@ -2868,6 +2888,8 @@ do {
           "fixes that keep failing push the next head out to the ladder's delay, up to its 3h ceiling")
 }
 print("CI regression assertions passed")
+
+try commandsSmoke()
 
 // ---- telemetry ----
 section("telemetry")
@@ -4128,6 +4150,22 @@ let goldenModes: [(String, String)] = [
                                     pipeline: true).buildPrompt()),
     ("review-fast-track", ReviewConfig(depth: "max", target: .specific, me: goldenMe, specificPR: "337",
                                        specificAuthor: .mine, fastTrack: true).buildPrompt()),
+    // An inline comment on a line, and a multi-line one written with CRLFs, as GitHub keeps them.
+    ("command-pr", CommandConfig(number: 337, onPR: true, url: "https://github.com/acme/widget/pull/337", comments: [
+        CommandComment(url: "https://github.com/acme/widget/pull/337#discussion_r101",
+                       body: "!Diplomat this should return early when the list is empty",
+                       path: "src/list.ts", line: 42, createdAt: "2026-12-01T10:00:00Z"),
+        CommandComment(url: "https://github.com/acme/widget/pull/337#issuecomment-202",
+                       body: "!Diplomat\r\nTwo more things:\r\n- rename `fetchAll` to `fetchPage`\r\n"
+                           + "- add a test for the empty page",
+                       createdAt: "2026-12-01T10:05:00Z"),
+    ], home: PRRef.LocalRepo(owner: "acme", repo: "widget", path: "/w/widget")).buildPrompt()),
+    ("command-issue-gitlab", CommandConfig(
+        number: 421, onPR: false, url: "https://gitlab.example.com/group/sub/proj/-/work_items/421", comments: [
+            CommandComment(url: "https://gitlab.example.com/group/sub/proj/-/work_items/421#note_9001",
+                           body: "!Diplomat find out why this only happens on Android 14",
+                           createdAt: "2026-12-01T11:00:00Z"),
+        ], home: goldenGitLab).buildPrompt()),
 ]
 let goldenDir = try CoreAssets.assetsDir().deletingLastPathComponent().appendingPathComponent("Tests/fixtures/prompts")
 if ProcessInfo.processInfo.environment["DIPLOMAT_GOLDEN_WRITE"] == "1" {
@@ -4187,7 +4225,8 @@ do {
 
 // ---- API: the panel's open PRs are read a page at a time (mirrors test_open_prs.py) ----
 // The stub answers the page `<owner>-<after>.json` names (`-.json` for the first) and
-// logs each call's cursor; a page it has no file for fails the call.
+// logs each call's cursor, and a `pr-threads` call's PR; a page it has no file for fails
+// the call.
 do {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-prs-\(getpid())")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -4195,9 +4234,10 @@ do {
     let gh = dir.appendingPathComponent("gh"), log = dir.appendingPathComponent("log")
     try """
     #!/bin/sh
-    owner=; after=
-    for a in "$@"; do case "$a" in owner=*) owner="${a#owner=}";; after=*) after="${a#after=}";; esac; done
-    echo "$owner-$after" >> '\(log.path)'
+    owner=; after=; number=
+    for a in "$@"; do case "$a" in owner=*) owner="${a#owner=}";; after=*) after="${a#after=}";;
+      number=*) number=" #${a#number=}";; esac; done
+    echo "$owner-$after$number" >> '\(log.path)'
     exec cat "\(dir.path)/$owner-$after.json"
     """.write(to: gh, atomically: true, encoding: .utf8)
     chmod(gh.path, 0o755)
@@ -4228,7 +4268,59 @@ do {
     let twoCalls = calls()
     check(two == [1, 2] && twoCalls == ["two-", "two-c1"],
           "the last page ends the reading, got: \(two) after \(twoCalls)")
+
+    func thread(_ by: String) -> String {
+        #"{"isResolved":false,"viewerCanResolve":true,"comments":{"totalCount":1,"nodes":[{"author":{"login":"\#(by)"},"body":"b"}]}}"#
+    }
+    func threads(_ by: [String], next: String?) -> String {
+        let info = next.map { #"{"hasNextPage":true,"endCursor":"\#($0)"}"# } ?? #"{"hasNextPage":false,"endCursor":"end"}"#
+        return #"{"pageInfo":\#(info),"nodes":[\#(by.map(thread).joined(separator: ","))]}"#
+    }
+    func pr(_ number: Int, _ threads: String) -> String {
+        #"{"number":\#(number),"title":"t","url":"u","isDraft":false,"createdAt":"2026-01-01T00:00:00Z","#
+            + #""reviewDecision":"APPROVED","mergeable":"MERGEABLE","author":{"login":"me"},"files":{"nodes":[]},"#
+            + #""timelineItems":{"nodes":[]},"reviewThreads":\#(threads)}"#
+    }
+    func threadsAnswer(_ threads: String) -> String {
+        #"{"data":{"repository":{"pullRequest":{"reviewThreads":\#(threads)}}}}"#
+    }
+    let firstPage = #"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":"e"},"nodes":["#
+        + pr(7, threads(["me"], next: "t1")) + "," + pr(8, threads(["rev"], next: nil)) + "]}}}}"
+    try firstPage.write(to: dir.appendingPathComponent("threads-.json"), atomically: true, encoding: .utf8)
+    try threadsAnswer(threads(["rev"], next: "t2"))
+        .write(to: dir.appendingPathComponent("threads-t1.json"), atomically: true, encoding: .utf8)
+    try threadsAnswer(threads(["rev2"], next: nil))
+        .write(to: dir.appendingPathComponent("threads-t2.json"), atomically: true, encoding: .utf8)
+    let paged = try await API.fetchOpenPRs(PRRef.LocalRepo(owner: "threads", repo: "r", path: ""))
+    let pagedCalls = calls()
+    let authors = paged.map { $0.reviewThreads.map { $0.lastCommentAuthor ?? "-" } }
+    check(authors == [["me", "rev", "rev2"], ["rev"]],
+          "a PR's threads past its first page are read on to the last, in order, got: \(authors)")
+    check(pagedCalls == ["threads-", "threads-t1 #7", "threads-t2 #7"],
+          "…asking pr-threads after each page's cursor, and only for the PR with more, got: \(pagedCalls)")
+    check(paged.first?.unaddressedThreads(me: "me").count == 2,
+          "…so the threads owed a reply past the first page are counted")
     print("open PRs paged ok")
+}
+
+// ---- ReviewThreadPages: a read with no PR past its first page is handed back untouched ----
+do {
+    // Spaced as no re-encoding would be.
+    let search = #"{ "data": { "search": { "nodes": [ {}, { "number": 3, "reviewThreads": { "pageInfo": { "hasNextPage": false, "endCursor": "x" }, "nodes": [] } } ] } } }"#
+    let data = Data(search.utf8)
+    var asked = 0
+    let same = try await ReviewThreadPages.complete(data, path: ["data", "search", "nodes"],
+                                                    page: { _, _ in asked += 1; return Data() })
+    check(same == data && asked == 0, "no PR with more threads: the read is returned byte for byte, nothing asked")
+    let more = Data(#"{"data":{"search":{"nodes":[{},{"number":3,"reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"x"},"nodes":[]}}]}}}"#.utf8)
+    var threw: Error?
+    do {
+        _ = try await ReviewThreadPages.complete(more, path: ["data", "search", "nodes"],
+                                                 page: { _, _ in Data(#"{"data":{"repository":{"pullRequest":null}}}"#.utf8) })
+    } catch { threw = error }
+    check(threw?.localizedDescription == "pr-threads answered no threads for #3",
+          "an answer with no threads fails the read, got: \(String(describing: threw))")
+    print("review thread pages ok")
 }
 
 // ---- GH: the login shell's answer is read without waiting on what it left behind ----
@@ -4261,6 +4353,21 @@ do {
 #else
 print("corelibs: a job the login shell backgrounds holds its exit socket, so the read's shape is not observable here")
 #endif
+
+// ---- GH: a path the profile prints, where `command -v gh` finds nothing, is not gh ----
+do {
+    // Prints its own path: an executable named my-gh.
+    let stub = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-noghshell-\(getpid())-my-gh")
+    try "#!/bin/sh\necho \"$0\"\nexit 1\n".write(to: stub, atomically: true, encoding: .utf8)
+    chmod(stub.path, 0o755)
+    defer { try? FileManager.default.removeItem(at: stub) }
+    let shell = ProcessInfo.processInfo.environment["SHELL"]
+    setenv("SHELL", stub.path, 1)
+    defer { if let shell { setenv("SHELL", shell, 1) } else { unsetenv("SHELL") } }
+    var found = "nil"
+    do { found = try GH.loginShellWhichGH() ?? "nil" } catch { found = "\(error)" }
+    check(found == "nil", "another executable's path, which a profile printed, is not gh, got: \(found)")
+}
 
 // ---- GH: a login shell that never answers is given up on, then killed ----
 // SHELL names a stub that ignores the terminate and sleeps on under its own pid, so
@@ -4333,9 +4440,11 @@ if !ghAtCandidatePath {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-ghcache-\(getpid())")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
-    let first = dir.appendingPathComponent("first"), second = dir.appendingPathComponent("second")
+    let first = dir.appendingPathComponent("first/gh"), second = dir.appendingPathComponent("second/gh")
     func install(_ url: URL) throws {
-        try "#!/bin/sh\necho \(url.lastPathComponent)\n".write(to: url, atomically: true, encoding: .utf8)
+        let parent = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        try "#!/bin/sh\necho \(parent.lastPathComponent)\n".write(to: url, atomically: true, encoding: .utf8)
         chmod(url.path, 0o755)
     }
     let stub = dir.appendingPathComponent("shell.sh")
