@@ -3,12 +3,12 @@ import Foundation
 import Darwin
 #endif
 
-/// The memory automatic agent work holds to. Below `minFreeMemoryPct` available, or while
-/// macOS reports memory pressure, no automatic agent starts; below `memoryStopPct`, or at
-/// critical pressure, the automatic agent whose processes hold the most is stopped. Both
-/// are in `assets/config.json`, shared with the Python twin `memfloor.py`;
-/// `DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT` override them. A floor
-/// of 0, or none, holds nothing, pressure included.
+/// The memory floors automatic agent work holds to. Below `minFreeMemoryPct` available,
+/// or while macOS reports memory pressure, no automatic agent starts; below
+/// `memoryStopPct`, or at critical pressure, the automatic agent whose processes hold the
+/// most is stopped. Both are in `assets/config.json`, shared with the Python twin
+/// `memfloor.py`; `DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT` override
+/// them. A floor of 0, or none, holds nothing, pressure included.
 ///
 /// Available is `kern.memorystatus_level` on macOS, the percentage its own memory-pressure
 /// machinery acts on, and `MemAvailable` of `MemTotal` on Linux, which reports no pressure.

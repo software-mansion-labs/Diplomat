@@ -43,10 +43,9 @@ final class MemoryGuard: @unchecked Sendable {
         }
         guard !runs.isEmpty else { return nil }
         let procs = TerminalFocus.processes()
-        let own = getpid()
         // Only while the pid is still on the run's tty, so a recycled pid is never killed.
         let candidates = runs.compactMap { r -> (id: String, pid: Int32)? in
-            guard let pid = r.pid, pid > 1, pid != Int(own), !r.tty.isEmpty,
+            guard let pid = r.pid, !r.tty.isEmpty,
                   procs[pid]?.tty == AgentProbes.shortTTY(r.tty) else { return nil }
             return (r.runID, Int32(pid))
         }
@@ -55,7 +54,8 @@ final class MemoryGuard: @unchecked Sendable {
         guard let pick = MemoryFloor.heaviest(runs: candidates, table: table,
                                               minBytes: MemoryFloor.minStopBytes),
               let record = runs.first(where: { $0.runID == pick.id }) else { return nil }
-        for pid in pick.pids where pid > 1 && pid != own { kill(pid, SIGKILL) }
+        // Not this app, should an agent's terminal have started it.
+        for pid in pick.pids where pid != getpid() { kill(pid, SIGKILL) }
         lastStop = now
         let who = record.label.isEmpty ? record.runID : record.label
         AuditLog.log("auto", "low-memory-stop",

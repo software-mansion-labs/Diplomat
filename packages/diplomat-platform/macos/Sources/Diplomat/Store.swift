@@ -3752,9 +3752,9 @@ final class Store: ObservableObject {
 
     /// Whether the "deferring auto work" note has been logged for the current
     /// at-capacity episode, the current out-of-budget one, the current low-disk one and
-    /// the current low-memory one. A flag each: a machine can saturate and drain several times over inside a
-    /// single spell of having nothing left to spend, and each episode is worth one line
-    /// of its own.
+    /// the current low-memory one. A flag each: a machine can saturate and drain several
+    /// times over inside a single spell of having nothing left to spend, and each episode
+    /// is worth one line of its own.
     private var capacityLogged = false
     /// Per currency (`AutoBudget.inClaude`).
     private var budgetLogged = Set<Bool>()
@@ -4044,11 +4044,11 @@ final class Store: ObservableObject {
             switch await runQueuedTask(entry, forced: false) {
             case .failed where entry.job.promptFailure == nil: return
             // Every remaining entry run in the same place would be priced against the
-            // same windows (one in the same currency), or the same disk or memory, or offered to
-            // the same silent daemon, and get the same answer, and the dispatch has
-            // already re-staged this one for the commit at the end of the cycle. Draining
-            // on would cost a round of refusals to no end. A refusal for the job's own
-            // reason moves on to the next.
+            // same windows (one in the same currency), or the same disk or memory, or
+            // offered to the same silent daemon, and get the same answer, and the
+            // dispatch has already re-staged this one for the commit at the end of the
+            // cycle. Draining on would cost a round of refusals to no end. A refusal for
+            // the job's own reason moves on to the next.
             case .unaffordable: broke.insert(claude)
             case .lowDisk, .lowMemory, .networkDown: stopped.insert(here)
             default: break
@@ -5013,8 +5013,8 @@ final class Store: ObservableObject {
     /// `forced` is only the second of those, and it also overrides the budget and the
     /// disk and memory floors. The drain runs the machine's own automatic work, and work
     /// that could not be afforded when it was found, or had no room on disk or in memory,
-    /// gains neither by having waited in a list; only the operator pressing "execute now" overrides
-    /// them, exactly as only they override the cap.
+    /// gains neither by having waited in a list; only the operator pressing "execute now"
+    /// overrides them, exactly as only they override the cap.
     ///
     /// A rating (`AgentJob.rating`) passes the same gates, never through the network,
     /// and in place of a spawn starts its job headless (`startPipelineRate`): no

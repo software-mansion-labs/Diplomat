@@ -7,7 +7,7 @@ import DiplomatCore
 /// with real processes holding real memory. A floor is set to 101%, which every machine
 /// is under, or to 0, which turns it off; feed, book and config are scratch as in
 /// `LowDiskTest`. The fake agents are shells on a pty of their own (`script`) whose
-/// `python3` children hold about 3.5 GiB between them for some seconds.
+/// `python3` children hold up to 2.2 GiB between them, and map a 1.25 GiB sparse file.
 ///
 ///   DIPLOMAT_LOWMEMORY_TEST=1 swift run Diplomat
 enum LowMemoryTest {
@@ -222,38 +222,46 @@ enum LowMemoryTest {
         let mib: UInt64 = 1 << 20
         let mapped = scratch.appendingPathComponent("mapped")
         FileManager.default.createFile(atPath: mapped.path, contents: nil)
-        try? FileHandle(forWritingTo: mapped).truncate(atOffset: 1400 * mib)
+        try? FileHandle(forWritingTo: mapped).truncate(atOffset: 1250 * mib)
         func hold(_ mb: Int) -> String {
             "python3 -c \"b = b'x' * (\(mb) << 20); import time; time.sleep(600)\""
         }
-        // A: the heaviest automatic run. B: one more over the stop's minimum, which only
-        // the cooldown spares. P: the operator's, heavier than both. L: an automatic run
-        // whose resident size is a mapped file's, over A's and over the minimum, while
-        // its footprint is a few MiB.
-        let runs = [FakeRun(2, source: .auto, child: hold(1150)),
-                    FakeRun(3, source: .auto, child: hold(1100)),
-                    FakeRun(4, source: .panel, child: hold(1200)),
+        func ready(_ run: FakeRun, footprint: UInt64 = 0, rss: UInt64 = 0) -> Bool {
+            let deadline = Date().addingTimeInterval(30)
+            func up() -> Bool {
+                run.adopt() && usage(run.child).footprint >= footprint && usage(run.child).rss >= rss
+            }
+            while !up(), Date() < deadline { usleep(100_000) }
+            return up()
+        }
+        // A: the heaviest automatic run. P: the operator's, over the stop's minimum. L: an
+        // automatic run whose resident size is a mapped file's, over A's, while its
+        // footprint is a few MiB. B, started once A is stopped: one more automatic run over
+        // the minimum, which only the cooldown spares.
+        var runs = [FakeRun(2, source: .auto, child: hold(1100)),
+                    FakeRun(4, source: .panel, child: hold(1050)),
                     FakeRun(5, source: .auto, child: "python3 -c \"import mmap, time; "
                         + "f = open('\(mapped.path)', 'rb'); "
                         + "m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ); "
                         + "sum(m[i] for i in range(0, len(m), 16384)); time.sleep(600)\"")]
         defer { for run in runs { run?.end() } }
-        guard let a = runs[0], let b = runs[1], let p = runs[2], let l = runs[3] else {
+        guard let a = runs[0], let p = runs[1], let l = runs[2] else {
             check("the fake runs start", false)
             return
         }
-        func up() -> Bool {
-            [a, b, p, l].allSatisfy { $0.adopt() }
-                && usage(a.child).footprint >= 1140 * mib && usage(b.child).footprint >= 1090 * mib
-                && usage(p.child).footprint >= 1190 * mib && usage(l.child).rss >= 1390 * mib
-        }
-        let deadline = Date().addingTimeInterval(30)
-        while !up(), Date() < deadline { usleep(100_000) }
-        check("the fake runs hold their memory", up(),
-              "\([a, b, p, l].map { ($0.pids, usage($0.child)) })")
+        check("the fake runs hold their memory",
+              ready(a, footprint: 1090 * mib) && ready(p, footprint: 1040 * mib)
+                  && ready(l, rss: 1240 * mib),
+              "\([a, p, l].map { ($0.pids, usage($0.child)) })")
         check("…the mapped one resident past the heaviest's footprint, with a footprint of a few MiB",
               usage(l.child).rss > usage(a.child).footprint + 100 * mib
                   && usage(l.child).footprint < 64 * mib, "\(usage(l.child))")
+        // An automatic run whose agent is gone, its pid now P's shell, on another tty.
+        let now = Date().timeIntervalSince1970
+        AgentRegistry.createRun(AgentState.RunRecord(
+            runID: AgentRegistry.newRunID(now: now), dispatchedAt: now, prNumber: 6, kind: "review",
+            label: "Auto · Review · #6", pid: Int(p.pid),
+            tty: AgentRegistry.load().first { $0.runID == l.record.runID }?.tty ?? ""), prompt: "")
 
         var tidied: [String] = []
         let guardian = MemoryGuard()
@@ -268,14 +276,14 @@ enum LowMemoryTest {
 
         setenv(MemoryFloor.stopEnvOverride, "0", 1)
         check("above the stop floor nothing is stopped",
-              guardian.tick(now: 1000) == nil && stops().isEmpty && standing([a, b, p, l]))
+              guardian.tick(now: 1000) == nil && stops().isEmpty && standing([a, p, l]))
 
         setenv(MemoryFloor.stopEnvOverride, "101", 1)
         let first = guardian.tick(now: 1000)
         check("under it the heaviest automatic run is stopped", first?.runID == a.record.runID,
               first?.label ?? "none")
         check("…every process of it", gone(a), "\(a.pids.filter(alive))")
-        check("…while the lighter, the mapped and the operator's runs stand", standing([b, p, l]))
+        check("…while the mapped and the operator's runs stand", standing([p, l]))
         let lines = stops()
         let head = "Stopped \(a.record.label): its processes held "
         let line = lines.first?.detail ?? ""
@@ -283,18 +291,24 @@ enum LowMemoryTest {
         let gb = Double(rest.prefix { $0 != " " }) ?? 0
         let tail = rest.drop { $0 != " " }
         check("one stop line, naming the run, its size and why",
-              lines.count == 1 && line.hasPrefix(head) && (1.2...1.3).contains(gb)
+              lines.count == 1 && line.hasPrefix(head) && (1.1...1.3).contains(gb)
                   && tail.hasPrefix(" GB while ")
                   && isReason(tail.dropFirst(" GB while ".count), floor: 101), line)
         check("…and its window is closed after", tidied == [a.record.runID], "\(tidied)")
 
+        runs.append(FakeRun(3, source: .auto, child: hold(1060)))
+        guard let b = runs[3], ready(b, footprint: 1050 * mib) else {
+            check("one more fake run holds its memory", false)
+            return
+        }
         check("no second stop inside the cooldown",
               guardian.tick(now: 1059) == nil && stops().count == 1 && standing([b, p, l]))
         let second = guardian.tick(now: 1060)
         check("past it the next heaviest automatic run is stopped",
               second?.runID == b.record.runID && gone(b) && standing([p, l]) && stops().count == 2,
               second?.label ?? "none")
-        check("a run whose footprint is under the minimum is never stopped, nor the operator's",
+        check("a run whose footprint is under the minimum is never stopped, nor the operator's, "
+                  + "nor a pid another tty holds now",
               guardian.tick(now: 1200) == nil && standing([p, l]) && stops().count == 2
                   && tidied == [a.record.runID, b.record.runID], "\(tidied)")
         setenv(MemoryFloor.stopEnvOverride, "0", 1)

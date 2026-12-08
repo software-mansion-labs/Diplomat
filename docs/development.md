@@ -211,7 +211,7 @@ DIPLOMAT_LOWDISK_TEST=1 swift run Diplomat    # self-test: the free-disk floor a
                                                      #   Spawns nothing; skips where no volume can mount
                                                      #   unless DIPLOMAT_FULL_VOLUME_REQUIRED=1.
 DIPLOMAT_LOWMEMORY_TEST=1 swift run Diplomat  # self-test: the memory floors, through the dispatcher
-                                                     #   and the stop, against fake agents holding ~3.5 GiB.
+                                                     #   and the stop, against fake agents holding up to 2.2 GiB.
 DIPLOMAT_LOST_ASSET_TEST=1 swift run Diplomat # self-test: spawn, sweep and drain on prompts whose
                                                      #   asset does not load, with DIPLOMAT_CORE naming a
                                                      #   copy of the assets whose conflicts.json,
