@@ -107,6 +107,25 @@ def test_a_full_disk_is_named_before_short_memory(store, monkeypatch, repo, avai
     assert (calls, len(_lines("low-disk")), _lines("low-memory")) == ([], 1, [])
 
 
+def test_memory_recovering_behind_a_full_disk_ends_its_episode(
+        store, monkeypatch, repo, available):
+    """Memory is read whatever the disk says, so the short spell that starts while the
+    disk holds everything gets a line of its own once the disk frees."""
+    calls = _spawn_recorder(monkeypatch)
+    disk = [None]
+    monkeypatch.setattr(store, "_lowest_disk", lambda: disk[0])
+    available(19)
+    assert store.dispatch_agent(_job(1), autofix.SOURCE_AUTO) == _LOW_MEMORY
+    disk[0] = diskfloor.Reading("/v", 1, 2)
+    available(100)
+    assert store.dispatch_agent(_job(2), autofix.SOURCE_AUTO) == autofix.VERDICT_LOW_DISK
+    available(19)
+    assert store.dispatch_agent(_job(3), autofix.SOURCE_AUTO) == autofix.VERDICT_LOW_DISK
+    disk[0] = None
+    assert store.dispatch_agent(_job(4), autofix.SOURCE_AUTO) == _LOW_MEMORY
+    assert (calls, len(_lines("low-memory"))) == ([], 2)
+
+
 def test_short_memory_is_named_before_a_full_cap(store, monkeypatch, repo, available):
     calls = _spawn_recorder(monkeypatch)
     available(1)

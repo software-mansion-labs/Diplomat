@@ -64,6 +64,14 @@ def test_an_asset_value_is_rounded_up_to_a_whole_percent_or_is_no_floor(monkeypa
     assert memfloor.floor({}) == want
 
 
+def test_a_config_that_is_not_utf8_is_no_floor(monkeypatch, tmp_path):
+    (tmp_path / "config.json").write_bytes(b'{"minFreeMemoryPct": 20, "x": "\xff"}')
+    monkeypatch.setattr(memfloor.core, "assets_dir", lambda: tmp_path)
+    monkeypatch.setattr(memfloor.core, "config",
+                        lambda: memfloor.core._read_json("config.json"))
+    assert memfloor.floor({}) is None
+
+
 def test_no_assets_is_no_floor(monkeypatch):
     def missing():
         raise memfloor.core.CoreError("no assets")
@@ -126,10 +134,10 @@ def test_no_floor_is_a_floor_of_zero_which_holds_nothing(monkeypatch, tmp_path):
 
 def test_a_floor_only_one_side_names_reads_the_other_as_off(monkeypatch, tmp_path):
     monkeypatch.setattr(memfloor.core, "config", lambda: {})
-    r = _reading_from(monkeypatch, tmp_path, _meminfo(1000, 10),
+    r = _reading_from(monkeypatch, tmp_path, _meminfo(1000, 100),
                       {memfloor.STOP_OVERRIDE: "5"})
-    assert r == memfloor.Reading(1, None, 0, 5)
-    assert (r.low, r.critical) == (False, True)
+    assert r == memfloor.Reading(10, None, 0, 5)
+    assert (r.low, r.critical) == (False, False)
 
 
 # MARK: - Low, critical and the reason line
@@ -150,9 +158,16 @@ def test_macos_pressure_holds_and_stops_whatever_the_share(pressure, low, critic
 
 
 def test_a_floor_of_zero_holds_nothing_pressure_included():
-    assert not memfloor.Reading(0, "critical", 0, 5).low
+    assert not memfloor.Reading(0, "critical", 0, 0).low
     assert not memfloor.Reading(0, "critical", 20, 0).critical
     assert memfloor.Reading(0, "critical", 20, 0).low
+
+
+@pytest.mark.parametrize("reading", [
+    memfloor.Reading(3, None, 0, 5), memfloor.Reading(3, None, 2, 5),
+    memfloor.Reading(40, "critical", 0, 5)])
+def test_under_the_stop_floor_work_waits_too(reading):
+    assert reading.critical and reading.low
 
 
 def test_the_reason_line():
@@ -168,37 +183,63 @@ def test_the_reason_line():
 
 # MARK: - The run to stop
 
+_OWN = 999  # the applet's own session
 
-def test_the_heaviest_tree_is_picked_with_its_pids_deepest_first():
+
+def test_the_heaviest_tree_is_picked_with_its_pids_ascending():
     table = {
-        10: (1, 100 << 20), 11: (10, 400 << 20), 12: (11, 900 << 20), 13: (10, 50 << 20),
-        20: (1, 200 << 20), 21: (20, 1 << 30),
-        30: (1, 5 * _GIB),  # no run's: the biggest process on the box
+        10: (1, 10, 100 << 20), 13: (10, 10, 50 << 20), 11: (10, 10, 400 << 20),
+        12: (11, 10, 900 << 20),
+        20: (1, 20, 200 << 20), 21: (20, 20, 1 << 30),
+        30: (1, 30, 5 * _GIB),  # no run's: the biggest process on the box
     }
-    assert memfloor.heaviest([("a", 10), ("b", 20)], table) == (
-        "a", (100 + 400 + 900 + 50) << 20, [12, 11, 13, 10])
+    assert memfloor.heaviest([("a", 10), ("b", 20)], table, _OWN) == (
+        "a", (100 + 400 + 900 + 50) << 20, [10, 11, 12, 13])
+
+
+def test_an_orphan_left_in_the_runs_session_is_counted_and_returned():
+    """The agent's shell exited; the build it started was reparented to init."""
+    table = {10: (1, 10, 1), 11: (10, 10, 1), 50: (1, 10, _GIB), 60: (1, 60, 9 * _GIB)}
+    assert memfloor.heaviest([("a", 10)], table, _OWN) == ("a", _GIB + 2, [10, 11, 50])
+
+
+def test_a_session_member_counts_once_however_it_is_reached():
+    table = {10: (1, 10, _GIB), 11: (10, 10, _GIB)}
+    assert memfloor.heaviest([("a", 10)], table, _OWN) == ("a", 2 * _GIB, [10, 11])
+
+
+def test_the_applets_own_session_adds_nothing_even_when_the_root_is_in_it():
+    table = {10: (1, _OWN, 1), 11: (10, _OWN, 1), 50: (1, _OWN, 9 * _GIB)}
+    assert memfloor.heaviest([("a", 10)], table, _OWN, min_bytes=1) == ("a", 2, [10, 11])
+
+
+@pytest.mark.parametrize("sid", [0, 1])
+def test_a_session_of_one_or_less_adds_nothing(sid):
+    table = {10: (1, sid, 1), 50: (1, sid, 9 * _GIB)}
+    assert memfloor.heaviest([("a", 10)], table, _OWN, min_bytes=1) == ("a", 1, [10])
 
 
 def test_a_tree_under_the_minimum_is_not_picked():
-    table = {10: (1, _GIB - 1), 20: (1, 1), 21: (20, _GIB - 1)}
-    assert memfloor.heaviest([("a", 10)], table) is None
-    assert memfloor.heaviest([("b", 20)], table) == ("b", _GIB, [21, 20])
-    assert memfloor.heaviest([("a", 10)], table, min_bytes=1) == ("a", _GIB - 1, [10])
+    table = {10: (1, 10, _GIB - 1), 20: (1, 20, 1), 21: (20, 20, _GIB - 1)}
+    assert memfloor.heaviest([("a", 10)], table, _OWN) is None
+    assert memfloor.heaviest([("b", 20)], table, _OWN) == ("b", _GIB, [20, 21])
+    assert memfloor.heaviest([("a", 10)], table, _OWN, min_bytes=1) == ("a", _GIB - 1, [10])
 
 
 def test_the_first_run_listed_wins_a_tie():
-    table = {10: (1, _GIB), 20: (1, _GIB)}
-    assert memfloor.heaviest([("b", 20), ("a", 10)], table)[0] == "b"
-    assert memfloor.heaviest([("a", 10), ("b", 20)], table)[0] == "a"
+    table = {10: (1, 10, _GIB), 20: (1, 20, _GIB)}
+    assert memfloor.heaviest([("b", 20), ("a", 10)], table, _OWN)[0] == "b"
+    assert memfloor.heaviest([("a", 10), ("b", 20)], table, _OWN)[0] == "a"
 
 
 def test_a_run_whose_pid_is_gone_is_passed_over():
-    table = {11: (10, 2 * _GIB), 20: (1, _GIB)}
-    assert memfloor.heaviest([("a", 10), ("b", 20)], table) == ("b", _GIB, [20])
-    assert memfloor.heaviest([], table) is None
+    table = {11: (10, 10, 2 * _GIB), 20: (1, 20, _GIB)}
+    assert memfloor.heaviest([("a", 10), ("b", 20)], table, _OWN) == ("b", _GIB, [20])
+    assert memfloor.heaviest([], table, _OWN) is None
 
 
 def test_a_cycle_in_the_table_is_walked_once():
-    table = {10: (12, _GIB), 11: (10, _GIB), 12: (11, _GIB), 13: (13, _GIB)}
-    assert memfloor.heaviest([("a", 10)], table) == ("a", 3 * _GIB, [12, 11, 10])
-    assert memfloor.heaviest([("b", 13)], table) == ("b", _GIB, [13])
+    table = {10: (12, 10, _GIB), 11: (10, 11, _GIB), 12: (11, 12, _GIB),
+             13: (13, 13, _GIB)}
+    assert memfloor.heaviest([("a", 10)], table, _OWN) == ("a", 3 * _GIB, [10, 11, 12])
+    assert memfloor.heaviest([("b", 13)], table, _OWN) == ("b", _GIB, [13])

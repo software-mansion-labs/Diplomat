@@ -656,6 +656,12 @@ class Store(QObject):
         # Pruned on every start — a Store outlives thousands of polls.
         self._workers: list[threading.Thread] = []
         self._workers_lock = threading.Lock()
+        # The window close goes to a worker of its own: tmux can take its time, and the
+        # guard's next look must not wait on it.
+        self.memory_guard = memoryguard.MemoryGuard(
+            lambda record: self.start_background(lambda: self._end_window(record),
+                                                 "memory-guard-close"),
+            self.refresh_activity)
         self._memory_guard_stop = threading.Event()
 
         self._settings = app_settings()
@@ -717,10 +723,9 @@ class Store(QObject):
         return [t.name for t in pending if t.is_alive()]
 
     def start_memory_guard(self) -> None:
-        """Run :class:`memoryguard.MemoryGuard` on a worker until
-        :meth:`stop_memory_guard`."""
-        guard = memoryguard.MemoryGuard(self._end_window, self.refresh_activity)
-        self.start_background(lambda: guard.run(self._memory_guard_stop), "memory-guard")
+        """Run :attr:`memory_guard` on a worker until :meth:`stop_memory_guard`."""
+        self.start_background(lambda: self.memory_guard.run(self._memory_guard_stop),
+                              "memory-guard")
 
     def stop_memory_guard(self) -> None:
         self._memory_guard_stop.set()
@@ -2414,7 +2419,8 @@ class Store(QObject):
             networked = diplomacynetwork.enabled() and not rating
             # The disk first: it outranks every other hold on auto work. Measured on
             # the fullest of the volumes an agent fills: the repo roots (its
-            # worktree) and ~/.diplomat (the tool caches). Memory second.
+            # worktree) and ~/.diplomat (the tool caches). Memory second, read whatever
+            # the disk says, so its episode ends when memory recovers behind a low disk.
             disk = None
             low_disk = False
             memory = None
@@ -2425,10 +2431,10 @@ class Store(QObject):
                 low_disk = disk is not None and disk.low
                 if not low_disk:
                     self._disk_logged = False
-                    memory = memfloor.read()
-                    low_memory = memory is not None and memory.low
-                    if not low_memory:
-                        self._memory_logged = False
+                memory = memfloor.read()
+                low_memory = memory is not None and memory.low
+                if not low_memory:
+                    self._memory_logged = False
             # Measured only for an auto job that would otherwise run: the count
             # costs a `ps` scan, a panel click is never capped, and an in-flight
             # PR spawns nothing either way — so in both of those the answer would
