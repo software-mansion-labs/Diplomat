@@ -1084,7 +1084,7 @@ def test_one_roots_unreadable_prs_hold_no_other_roots_work(quiet, monkeypatch):
     assert sorted(t.id for t in quiet.queued_tasks) == [
         "conflicts:o/other#6", "conflicts:o/r#5"]
     quiet._save_attempts("myConflictAttempts", {"o/other#6": autofix.ReviewAttempt(
-        autofix.STAMP_CONFLICTING, time.time(), 1)})
+        "other-sha", time.time(), 1)})
     quiet._save_attempts("myReviewAttempts", {"o/other#6": autofix.ReviewAttempt(
         autofix.STAMP_UNRESOLVED_REVIEW, time.time(), 1)})
     fingerprints = quiet._load_fingerprints()

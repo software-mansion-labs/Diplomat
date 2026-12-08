@@ -34,6 +34,9 @@ rather than write over it.
   gets an agent - deduped by in-flight sessions plus an exponential retry backoff
   (5m → 10m → … → 3h) that survives applet restarts. Conflicts and CI are *only*
   level-triggered (the conflict edge event is a deliberate no-op).
+  - **Conflicts** - a head is asked at most three times, and not again once a run its
+    CLI reported over leaves it conflicting. A new head waits an hour after the last
+    dispatch, then starts over.
   - **Failing CI** - a check failed or cancelled at the PR's head counts only where
     its base branch does not fail it too, judged by the newest pass or failure the
     check has across the base's five newest commits (the newest often has none yet):

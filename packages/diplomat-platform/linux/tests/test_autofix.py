@@ -2623,6 +2623,18 @@ def test_ci_decide_pushes_a_head_after_repeated_fixes_out_to_the_ladder_up_to_it
     assert autofix.ci_decide(_ci_rec("g", 9), "h", False, 179 * 60.0) == ("cooling", 60.0)
 
 
+def test_conflict_decide_asks_a_head_three_times_and_not_after_a_run_concluded_it():
+    assert autofix.conflict_decide(_ci_rec("a", 2), "a", False, 10 * 60.0) == ("dispatch", 3)
+    assert autofix.conflict_decide(_ci_rec("a", 3), "a", False, 600 * 60.0) == ("exhausted", 0.0)
+    assert autofix.conflict_decide(_ci_rec("a", 1, concluded=True), "a", False,
+                                   600 * 60.0)[0] == "concluded"
+
+
+def test_conflict_decide_holds_a_new_head_an_hour_then_starts_over():
+    assert autofix.conflict_decide(_ci_rec("a", 3), "b", False, 59 * 60.0) == ("cooling", 60.0)
+    assert autofix.conflict_decide(_ci_rec("a", 3), "b", False, 60 * 60.0) == ("dispatch", 1)
+
+
 def _failing(number=1, checks=("CI / build",), head="h1", state="FAILURE", shared=()):
     """One PR of mine whose head fails ``checks`` where its base passes them, and
     ``shared`` where its base fails them too."""
@@ -4473,6 +4485,101 @@ def test_a_conclusion_landing_mid_pass_outlives_the_passs_own_records(store, mon
 
     book = _ci_attempts(store)
     assert (book[item(7)].concluded_at, book[item(8)].requested_at) == (5.0, "h8")
+
+
+# MARK: - The conflict reconciler: one head's runs
+
+
+def _conflict_attempts(store) -> dict:
+    return store._load_attempts("myConflictAttempts")
+
+
+def _conflicting(number=7, head="h1"):
+    return dataclasses.replace(_snap(number, mergeable="CONFLICTING"), head_sha=head)
+
+
+@pytest.mark.parametrize("ending,runs", [("reported", 1), ("exited", 3)])
+def test_a_conflicting_head_gets_three_runs_at_most_and_none_after_one_reported_over(
+        store, monkeypatch, ending, runs):
+    """Polls past the whole ladder, the head never changing: a run whose agent said its
+    turn was over answered it, and runs that merely exited stop at the third."""
+    from diplomat_runtime import activity, agentregistry
+
+    calls = _spawn_recorder(monkeypatch)
+    snaps = [_conflicting(7, head="h1")]
+    for _ in range(6):
+        store._poll_my_prs(snaps)
+        for run in agentregistry.load():
+            if ending == "reported":
+                fake_probes(monkeypatch, activity={run.run_id: ("idle", time.time() - 5)})
+            else:
+                with open(calls[-1]["done"], "w") as fh:
+                    fh.write("0")
+                fake_probes(monkeypatch)
+            store._settle_agents()
+        assert agentregistry.load() == [], "each run must retire, or this pins nothing"
+        book = _conflict_attempts(store)
+        book[item(7)] = dataclasses.replace(
+            book[item(7)], last_dispatched_at=book[item(7)].last_dispatched_at - 4 * 3600)
+        store._save_attempts("myConflictAttempts", book)
+
+    assert [e.detail for e in reversed(activity.read()) if e.action == "conflicts"] == [
+        "Auto · Resolve · #7"] + [f"Auto · Resolve · #7 · retry {n}" for n in range(2, runs + 1)]
+    record = _conflict_attempts(store)[item(7)]
+    assert (record.requested_at, record.attempts, record.concluded_at is not None) == (
+        "h1", runs, ending == "reported")
+
+
+def test_a_new_conflicting_head_waits_out_the_cooldown_then_starts_over(store, monkeypatch):
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    store._save_attempts("myConflictAttempts",
+                         {item(7): ReviewAttempt("h1", time.time() - 59 * 60, 3)})
+    store._poll_my_prs([_conflicting(7, head="h2")])
+    assert calls == []
+
+    store._save_attempts("myConflictAttempts",
+                         {item(7): ReviewAttempt("h1", time.time() - 61 * 60, 3)})
+    store._poll_my_prs([_conflicting(7, head="h2")])
+
+    assert [c["prompt"] for c in calls] == ["PROMPT:conflicts:7"]
+    record = _conflict_attempts(store)[item(7)]
+    assert (record.requested_at, record.attempts) == ("h2", 1)
+
+
+def test_a_conflict_conclusion_landing_mid_pass_outlives_the_passs_own_records(
+        store, monkeypatch):
+    store._save_attempts("myConflictAttempts", {item(7): ReviewAttempt("h7", time.time(), 1)})
+
+    def dispatch(number, url, attempt, source, head_sha=""):
+        store._save_attempts("myConflictAttempts",
+                             autofix.conclude(_conflict_attempts(store), {item(7)}, 5.0))
+        return True
+
+    monkeypatch.setattr(store, "_dispatch_conflict_fix", dispatch)
+    store._reconcile_my_conflicts([_conflicting(7, head="h7"), _conflicting(8, head="h8")],
+                                  time.time())
+
+    book = _conflict_attempts(store)
+    assert (book[item(7)].concluded_at, book[item(8)].requested_at) == (5.0, "h8")
+
+
+def test_a_conflict_fix_the_queue_starts_is_filed_under_its_head(store, monkeypatch):
+    calls = _spawn_recorder(monkeypatch, finish=False)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests", lambda *a, **k: [])
+    store.auto_task_limit = 1
+    both = [_conflicting(7, head="h7"), _conflicting(8, head="h8")]
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots", lambda *a, **k: both)
+
+    store._autofix_poll_once()
+    assert [t.id for t in store.queued_tasks] == ["conflicts:o/r#8"]
+    with open(calls[0]["done"], "w") as fh:
+        fh.write("0")
+    store._autofix_poll_once()
+
+    assert [c["prompt"] for c in calls] == ["PROMPT:conflicts:7", "PROMPT:conflicts:8"]
+    assert {k: (r.requested_at, r.attempts) for k, r in _conflict_attempts(store).items()} == {
+        item(7): ("h7", 1), item(8): ("h8", 1)}
 
 
 def test_a_ci_fix_over_the_cap_waits_with_the_conflict_fixes(store, monkeypatch):

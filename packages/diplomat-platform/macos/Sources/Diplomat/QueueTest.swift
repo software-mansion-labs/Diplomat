@@ -1810,7 +1810,7 @@ private extension QueueTestRun {
               Set(store.queuedTasks.map(\.id)).isSuperset(of: [
                   AgentTaskQueue.key(auditAction: "conflicts", item: "o1/alpha#90007"), heldRow])
                   && heldPrint != nil)
-        let record = ReviewAttempt(requestedAt: Store.AttemptStamp.conflicting,
+        let record = ReviewAttempt(requestedAt: "b7",
                                    lastDispatchedAt: Date(), attempts: 1)
         store.headlessJSON?["myConflictAttempts"] = try? JSONEncoder().encode(["o2/beta#90007": record])
         store.headlessJSON?["myReviewAttempts"] = try? JSONEncoder().encode(["o2/beta#90007": record])
@@ -2459,6 +2459,58 @@ private extension QueueTestRun {
         await store.reconcileMyCIFailures(snaps: [ciSnap("c3", state: "SUCCESS", failing: [])], now: Date())
         check("a CI record is kept while its PR's head is pending or failing, and dropped once it passes",
               keptPending && keptFailure && ciRecords()[ciItem] == nil)
+
+        func conflictRecords() -> [String: ReviewAttempt] { heldRecords("myConflictAttempts", as: ReviewAttempt.self) }
+        let conflictRow = key("conflicts", 95001)
+        /// The conflict fix one cycle at `now` offers for PR 95001 conflicting at `head`.
+        func conflictOffered(_ head: String, at now: Date) async -> Store.QueuedAgentTask? {
+            store.queuedTasks = []
+            await store.reconcileMyConflicts(
+                snaps: [PRSnapshot(number: 95001, title: "t", url: argentPR(95001), isDraft: false,
+                                   mergeable: "CONFLICTING", reviewDecision: "", threadsUnresolved: 0,
+                                   headSha: head)], now: now)
+            store.commitQueue()
+            return store.queuedTasks.first { $0.id == conflictRow }
+        }
+        let conflictTask = await conflictOffered("k1", at: Date())
+        if let conflictTask { store.recordQueuedAttempt(conflictTask) }
+        check("a queued conflict fix that starts records its head: "
+              + "\(conflictRecords()[ciItem].map { "\($0.requestedAt) \($0.attempts)" } ?? "none")",
+              conflictTask?.job.attemptStamp == "k1" && conflictRecords()[ciItem]?.requestedAt == "k1"
+                  && conflictRecords()[ciItem]?.attempts == 1)
+        let third = Date()
+        store.headlessJSON?["myConflictAttempts"] = try? JSONEncoder().encode(
+            [ciItem: ReviewAttempt(requestedAt: "k1", lastDispatchedAt: third, attempts: 3)])
+        let fourth = await conflictOffered("k1", at: third.addingTimeInterval(ReviewReconcile.retryMaxBackoff + 60))
+        let newHeadSoon = await conflictOffered("k2", at: third.addingTimeInterval(59 * 60))
+        let newHead = await conflictOffered("k2", at: third.addingTimeInterval(61 * 60))
+        check("a head three runs left conflicting is not offered again; a new head is, an hour after the "
+              + "last dispatch, as a first attempt: \(fourth.map { "\($0.attemptNumber)" } ?? "none") "
+              + "\(newHead.map { "\($0.attemptNumber) \($0.job.attemptStamp)" } ?? "none")",
+              fourth == nil && newHeadSoon == nil && newHead?.attemptNumber == 1
+                  && newHead?.job.attemptStamp == "k2")
+        store.headlessJSON?["myConflictAttempts"] = try? JSONEncoder().encode(
+            [ciItem: ReviewAttempt(requestedAt: "k1", lastDispatchedAt: Date(), attempts: 1)])
+        setenv("DIPLOMAT_CLAUDE_DIR", claude.path, 1)
+        let conflictRun = AgentState.RunRecord(
+            runID: AgentRegistry.newRunID(now: Date().timeIntervalSince1970),
+            dispatchedAt: Date().timeIntervalSince1970 - 600, prNumber: 95001, prURL: argentPR(95001),
+            kind: "conflicts", label: "Auto · Resolve · #95001",
+            ledgerKey: AutofixWork.ledgerKey(kind: AutofixWork.kindConflicts, prURL: argentPR(95001),
+                                             headSha: "k1"),
+            pid: 4243)
+        AgentRegistry.createRun(conflictRun, prompt: "resolve")
+        try? "idle \(Date().timeIntervalSince1970)\n"
+            .write(to: AgentRegistry.activityPath(conflictRun.runID), atomically: true, encoding: .utf8)
+        _ = await store.settleAgents()
+        unsetenv("DIPLOMAT_CLAUDE_DIR")
+        let conflictRetired = !AgentRegistry.load().contains { $0.runID == conflictRun.runID }
+        let afterConflictConclusion = await conflictOffered(
+            "k1", at: Date().addingTimeInterval(ReviewReconcile.retryMaxBackoff + 60))
+        check("a conflict fix that reported its turn over concludes its head, which is not offered again",
+              conflictRetired && conflictRecords()[ciItem]?.concludedAt != nil && afterConflictConclusion == nil)
+        store.headlessJSON?["myConflictAttempts"] = nil
+        store.queuedTasks = []
 
         // A whole poll, over two roots one of which cannot be read.
         store.pinRoots([rootA, rootB])
