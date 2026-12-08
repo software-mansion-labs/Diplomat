@@ -1,6 +1,7 @@
 # Open PRs, newest first, 25 a page ($after: the previous page's endCursor); the callers
 # read 4 pages, the 100 newest. One page of 100 with these files and threads runs past
-# GitHub's ~10s GraphQL limit and fails with a 504.
+# GitHub's ~10s GraphQL limit and fails with a 504. A PR with more than 50 threads has
+# the rest read through `pr-threads`.
 query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, first: 25, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) {
@@ -13,6 +14,7 @@ query($owner: String!, $name: String!, $after: String) {
           nodes { __typename ... on ReadyForReviewEvent { createdAt } }
         }
         reviewThreads(first: 50) {
+          pageInfo { hasNextPage endCursor }
           nodes {
             isResolved viewerCanResolve
             comments(last: 1) { totalCount nodes { author { login } body } }

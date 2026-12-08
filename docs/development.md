@@ -211,6 +211,11 @@ DIPLOMAT_LOWDISK_TEST=1 swift run Diplomat    # self-test: the free-disk floor a
                                                      #   through the dispatcher and the 06:00 updater.
                                                      #   Spawns nothing; skips where no volume can mount
                                                      #   unless DIPLOMAT_FULL_VOLUME_REQUIRED=1.
+DIPLOMAT_LOST_ASSET_TEST=1 swift run Diplomat # self-test: spawn, sweep and drain on prompts whose
+                                                     #   asset does not load, with DIPLOMAT_CORE naming a
+                                                     #   copy of the assets whose conflicts.json,
+                                                     #   review.json and issues.json do not decode.
+                                                     #   Spawns nothing.
 DIPLOMAT_RENDER=panel    ./Diplomat.app/Contents/MacOS/Diplomat  # snapshot a screen to PNG (out
                                                      #   path: DIPLOMAT_RENDER_OUT). States: panel|panel-procs
                                                      #   natural|settings[-explain]|settings-live|approved
@@ -505,6 +510,7 @@ packages/
         TrackTest.swift            E2E self-test of the run book + this platform's probes (DIPLOMAT_TRACK_TEST)
         QueueTest.swift            self-test of the deferred-task queue (DIPLOMAT_QUEUE_TEST)
         LowDiskTest.swift          self-test of the free-disk floor on a real volume (DIPLOMAT_LOWDISK_TEST)
+        LostAssetTest.swift        self-test of prompts whose asset does not load (DIPLOMAT_LOST_ASSET_TEST)
         SweepTest.swift            self-test of asking each runner's own store (DIPLOMAT_SWEEP_TEST)
         ApiWatchTest.swift         self-test of who the API-error watcher may type into (DIPLOMAT_APIWATCH_TEST)
         PublishTest.swift          self-test of what a resolved tick hands the panel (DIPLOMAT_PUBLISH_TEST)

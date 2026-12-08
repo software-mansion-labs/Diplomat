@@ -592,7 +592,7 @@ struct ContentView: View {
             QueuedTaskRow(
                 task: task,
                 tint: agentTaskTint(task.job.kind),
-                paused: store.isHeld(task),
+                paused: store.heldByMonitor(task),
                 banHeld: store.heldByBanList(task),
                 refusal: store.networkJobRefusals[task.job.label],
                 onRun: { Task { await store.executeQueuedTask(task.id) } },
@@ -877,6 +877,7 @@ enum DiplomatUI {
         case "ci":        return "hammer.fill"
         case "audit":     return "ladybug.fill"
         case "issues":    return "wrench.and.screwdriver.fill"
+        case CommandConfig.prKind, CommandConfig.issueKind: return "exclamationmark.bubble.fill"
         default:          return "checklist"
         }
     }
@@ -887,6 +888,7 @@ enum DiplomatUI {
         case "ci":        return .brown
         case "audit":     return .indigo
         case "issues":    return .mint
+        case CommandConfig.prKind, CommandConfig.issueKind: return .purple
         default:          return .pink
         }
     }
@@ -1176,7 +1178,7 @@ private struct QueuedTaskRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     Text(label).font(.caption).lineLimit(1)
-                    if paused {
+                    if paused || banHeld {
                         HStack(spacing: 2) {
                             Image(systemName: "pause.fill").font(.system(size: 7))
                             Text(banHeld ? "ban list unreadable" : "monitor off")
@@ -1570,6 +1572,7 @@ struct AuditRow: View {
         case "conflicts":            return "arrow.triangle.merge"
         case "ci":                   return "hammer.fill"
         case "audit":                return "ladybug.fill"
+        case CommandConfig.prKind, CommandConfig.issueKind: return "exclamationmark.bubble.fill"
         case "nudge":                return "bolt.fill"
         case "quota-stall":          return "hourglass"
         case "merge":                return "checkmark.seal.fill"

@@ -34,6 +34,7 @@ const LOCAL = [
 
 function sandbox({ remote = REMOTE, mode = 'ok', config = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'da-remote-'));
+  boxes.push(dir);
   fs.mkdirSync(path.join(dir, 'pool'));
   fs.writeFileSync(path.join(dir, 'pool', 'devices.json'), JSON.stringify(remote));
   fs.writeFileSync(path.join(dir, 'pool', 'mode'), mode);
@@ -51,10 +52,19 @@ function sandbox({ remote = REMOTE, mode = 'ok', config = {} } = {}) {
   };
 }
 
-// Every daemon still running when this test ends, however it ends: a failed assertion
-// or a SIGTERM from a runner's timeout would otherwise leave them up for good.
+// Every daemon still running and every sandbox when this test ends, however it ends: a
+// failed assertion or a SIGTERM from a runner's timeout would otherwise leave them for
+// good. A daemon writes into its sandbox until it stops, so the sandboxes go once none
+// runs. SIGKILL, as one stopping on SIGTERM first spends up to 3 s giving back its leases.
 const live = new Set();
-process.on('exit', () => { for (const c of live) c.kill('SIGTERM'); });
+const boxes = [];
+// Not kill(pid, 0): a killed child is a zombie (Z) until the event loop, blocked here, reaps it.
+const running = (pid) => /^\s*[^\sZ]/.test(spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout);
+process.on('exit', () => {
+  for (const c of live) c.kill('SIGKILL');
+  for (const end = Date.now() + 5000; Date.now() < end && [...live].some((c) => running(c.pid)););
+  for (const dir of boxes) fs.rmSync(dir, { recursive: true, force: true });
+});
 onInterrupt(() => {}); // its exit(1) runs the hook above
 
 function startDaemon(box, extraEnv = {}, provider = PROVIDER) {

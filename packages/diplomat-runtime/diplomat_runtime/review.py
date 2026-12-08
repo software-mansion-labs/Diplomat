@@ -129,7 +129,8 @@ class ReviewConfig(PRSweepConfig):
     soft_approve: bool = True
 
     # For a specific PR: whether it's mine, someone else's, or not yet determined.
-    # The wizard polls the PR's author and sets this. Ignored unless single-PR.
+    # The wizard polls the PR's author and sets this; ``for_pr`` and the monitors set it
+    # directly. Ignored unless single-PR.
     specific_author: SpecificAuthor = SpecificAuthor.UNKNOWN
 
     # Submit an automatic verdict at the selected review depth.
@@ -531,8 +532,10 @@ SECRET_ENVS = (comms.TOKEN_ENV, pipeline.TOKEN_ENV)
 def user_shell() -> str:
     """The user's interactive login shell — so the spawned command sees the aliases
     and env exported from their rc (e.g. a `claude` alias in ~/.zshrc). Override with
-    DIPLOMAT_SHELL; falls back to $SHELL, then bash."""
-    return os.environ.get("DIPLOMAT_SHELL") or os.environ.get("SHELL") or "/bin/bash"
+    DIPLOMAT_SHELL; falls back to $SHELL, then the bash on PATH (NixOS has no
+    /bin/bash), then sh."""
+    return (os.environ.get("DIPLOMAT_SHELL") or os.environ.get("SHELL")
+            or shutil.which("bash") or "/bin/sh")
 
 
 def shell_command(prompt_file: str, done_path: str | None = None,
@@ -817,13 +820,17 @@ def terminal_argv(command: str, session: str | None = None,
     end what no client is on, so both are off on its server, which is the run's alone.
     """
     shell = user_shell()
+    # Handed to itself as $SHELL, for the agent and a trailing `exec "$SHELL"`: tmux
+    # sets its panes' $SHELL to its default-shell, and DIPLOMAT_SHELL overrides the
+    # environment's.
+    run = ["env", f"SHELL={shell}", shell, "-i", "-c", command]
     if shutil.which("tmux") is None:
-        return [shell, "-i", "-c", command]
+        return run
     name = session or tmuxwatch.SESSION_PREFIX + uuid.uuid4().hex[:8]
     # One string, which tmux hands to its default-shell's `-c`; that shell splits it
     # back into the argv above.
     argv = ["tmux", "-L", name, "new-session", *(["-d"] if detached else []), "-s", name,
-            f"{shlex.quote(shell)} -i -c {shlex.quote(command)}"]
+            shlex.join(run)]
     if detached:
         argv += [";", "set-option", "-t", f"={name}:", "destroy-unattached", "off",
                  ";", "set-option", "-s", "exit-unattached", "off"]

@@ -938,10 +938,11 @@ def dispatch_bumps_counter(source: str, attempt: int) -> bool:
 # poll cannot reconstruct.
 #
 # The exception is the work asked for (QUEUE_REQUESTED_ACTIONS) — reviews, issue
-# fixes, investigations and ratings. GitHub has nothing to re-offer them from — a PR
-# does not record that someone wanted it reviewed, nor an issue that someone swept it
-# — so that ask is the front-end's own list (``Store.requested_work``), and it is the
-# front-end that offers one task per item on each poll until each is dispatched.
+# fixes, investigations, ratings and ``!Diplomat`` asks. GitHub has nothing to re-offer
+# them from — a PR does not record that someone wanted it reviewed, nor an issue that
+# someone swept it — so that ask is the front-end's own list (``Store.requested_work``),
+# and it is the front-end that offers one task per item on each poll until each is
+# dispatched.
 
 
 def queue_key(audit_action: str, item: str) -> str:
@@ -997,13 +998,18 @@ def queued_root(key: str) -> str | None:
 # ones the Review-PRs and Fix-issues spawns write to the activity feed, because each ask
 # is that spawn, split into one task per PR / per issue. The third is a Comms
 # investigation: numbered by the Slack message's ts, and about no PR. The fourth is a
-# Pipeline rating, run headless rather than by an agent.
+# Pipeline rating, run headless rather than by an agent. The last two are the operator's
+# ``!Diplomat`` comments on a PR / merge request and on an issue (``commands.PR_KIND``,
+# ``commands.ISSUE_KIND``).
 QUEUE_REVIEW_ACTION = "review"
 QUEUE_ISSUES_ACTION = "issues"
 QUEUE_INVESTIGATE_ACTION = "investigate"
 QUEUE_RATE_ACTION = "rate"
+QUEUE_COMMAND_ACTION = "command"
+QUEUE_COMMAND_ISSUE_ACTION = "command-issue"
 QUEUE_REQUESTED_ACTIONS = frozenset(
-    {QUEUE_REVIEW_ACTION, QUEUE_ISSUES_ACTION, QUEUE_INVESTIGATE_ACTION, QUEUE_RATE_ACTION})
+    {QUEUE_REVIEW_ACTION, QUEUE_ISSUES_ACTION, QUEUE_INVESTIGATE_ACTION, QUEUE_RATE_ACTION,
+     QUEUE_COMMAND_ACTION, QUEUE_COMMAND_ISSUE_ACTION})
 
 # The bands whose work waits behind the rest, nearest-first — a requested review, then
 # a rating, then a conflict or CI fix, then a requested issue fix, then an investigation,
@@ -1045,7 +1051,10 @@ def queue_band(key: str) -> int:
     where they start new work.
 
     An investigation comes last, being a triage's reading of a Slack message, not an ask
-    of a known PR or issue."""
+    of a known PR or issue.
+
+    The operator's ``!Diplomat`` comments band 0 with the monitors' finds, on either
+    verb: each is their explicit ask of one item, made right now."""
     verb, _, _ = key.partition(":")
     return next((i + 1 for i, band in enumerate(QUEUE_LAST_BANDS) if verb in band), 0)
 
@@ -1173,7 +1182,9 @@ class AgentJob:
     everything that HAPPENS - ban check, in-flight dedup, spawn, registration,
     counters. Twin of Store.AgentJob on macOS."""
 
-    kind: str  # "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate"
+    # "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate" | "command"
+    # | "command-issue"
+    kind: str
     audit_action: str  # activity-feed verb
     label: str  # label core (source prefix / retry suffix added by dispatch_label)
     prompt: str
@@ -1182,7 +1193,7 @@ class AgentJob:
     # Set for a PR-scoped job only, never an issue's, and None for a PR in another
     # listed checkout; with ``pr_url`` it makes :attr:`item`, the dedup key.
     pr_number: int | None = None
-    author_login: str | None = None  # whose PR we'd review - the ban dimension
+    author_login: str | None = None  # whose PR, issue or Slack ask - the ban dimension
     # Telemetry ledger identity (see ledger_key). Set for auto jobs only: the screen
     # measures the MONITORS, and a wizard click is the operator's own doing.
     ledger_key: str = ""
@@ -1218,18 +1229,19 @@ class AgentJob:
     def requested(self) -> bool:
         """Whether this exact unit of work is an ask, as opposed to a find the monitors
         re-derive every poll. Read off the verb, which already distinguishes them:
-        ``review``, ``issues``, ``investigate`` and ``rate`` are asks — a Review or
-        Fix-issues wizard click, or one of ``Store.requested_work`` — while the monitors
-        dispatch under ``review-req``, ``review-reply``, ``conflicts`` and ``ci``. It
-        decides the label (:func:`dispatch_label`) and, in the front-end, which queued
-        rows can be cancelled."""
+        ``review``, ``issues``, ``investigate``, ``rate``, ``command`` and
+        ``command-issue`` are asks — a Review or Fix-issues wizard click, or one of
+        ``Store.requested_work`` — while the monitors dispatch under ``review-req``,
+        ``review-reply``, ``conflicts`` and ``ci``. It decides the label
+        (:func:`dispatch_label`) and, in the front-end, which queued rows can be
+        cancelled."""
         return self.audit_action in QUEUE_REQUESTED_ACTIONS
 
 
 @dataclass(frozen=True)
 class RequestedWork:
     """One PR to review, issue to fix, investigation to run or item to rate that was
-    asked for, waiting for a free slot.
+    asked for, or one ``!Diplomat`` ask, waiting for a free slot.
 
     A sweep is expanded into one of these per item it covers instead of one agent told
     to work through all fifty, so each gets a bay of the task cap to itself and the
@@ -1317,7 +1329,7 @@ class RequestedWork:
         """The row this task wears while ``roots`` repo roots are loaded, its item named
         by :func:`item_label`. Carries the depth because that is the choice a sweep is
         worth re-reading later: the same PR queued from a `max` sweep and from a `quick`
-        one are different jobs. A rating has none.
+        one are different jobs. A rating and a ``!Diplomat`` ask have none.
 
         An investigation's label comes from its config (``InvestigateConfig.label``):
         its number is a Slack ts, which reads as nothing on a row."""
@@ -1329,6 +1341,8 @@ class RequestedWork:
                  else self.linear or f"#{self.number}")
         if self.action == QUEUE_RATE_ACTION:
             return f"Rating · {named}"
+        if self.action in (QUEUE_COMMAND_ACTION, QUEUE_COMMAND_ISSUE_ACTION):
+            return f"!Diplomat · {named}"
         noun = "Issues" if self.action == QUEUE_ISSUES_ACTION else "Review"
         return f"{noun} · {named} · {self.config.get('depth', '')}"
 

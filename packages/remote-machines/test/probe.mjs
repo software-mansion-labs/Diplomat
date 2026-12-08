@@ -133,6 +133,33 @@ try {
     }
   });
 
+  await check('tools are looked up on the PATH the login shell prints, else on the probe\'s own', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rm-login-'));
+    const exe = (p, body) => fs.writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    const own = path.join(dir, 'own');
+    const login = path.join(dir, 'login');
+    for (const bin of [own, login]) { fs.mkdirSync(bin); exe(path.join(bin, 'git'), ':'); }
+    // Login shells whose profile prints a banner, then runs `-lc`'s command...
+    exe(path.join(dir, 'runs'), `echo "Welcome to devbox"; PATH=${login}:$PATH exec /bin/sh -c "$2"`);
+    // ...or execs what fails without a terminal (`exec tmux`), so the command never runs.
+    exe(path.join(dir, 'execs'), 'echo "Welcome to devbox"; exit 1');
+    const saved = { PATH: process.env.PATH, SHELL: process.env.SHELL };
+    process.env.PATH = `${own}:${saved.PATH}`;
+    try {
+      const git = async (shell) => {
+        process.env.SHELL = path.join(dir, shell);
+        return describe((await probe(null, 'full')).fields).tools.git;
+      };
+      assert.equal(await git('runs'), path.join(login, 'git'));
+      assert.equal(await git('execs'), path.join(own, 'git'));
+    } finally {
+      process.env.PATH = saved.PATH;
+      if (saved.SHELL === undefined) delete process.env.SHELL;
+      else process.env.SHELL = saved.SHELL;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   await check('ssh failures are told apart', () => {
     assert.equal(classify('me@box: Permission denied (publickey).\n', false).status, 'auth-failed');
     assert.equal(classify('Host key verification failed.\n', false).status, 'untrusted');

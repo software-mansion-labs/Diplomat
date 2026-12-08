@@ -94,10 +94,10 @@ public enum AgentTaskStatus: Int, Comparable, CaseIterable {
 /// thing a poll cannot reconstruct.
 ///
 /// The exception is the work asked for (`requestedActions`) — reviews, issue fixes,
-/// investigations and ratings. GitHub has nothing to re-offer them from — a PR does
-/// not record that someone wanted it reviewed, nor an issue that someone swept it — so
-/// that ask is the front-end's own list, and it is the front-end that offers one task
-/// per item on each poll until each is dispatched.
+/// investigations, ratings and `!Diplomat` asks. GitHub has nothing to re-offer them
+/// from — a PR does not record that someone wanted it reviewed, nor an issue that
+/// someone swept it — so that ask is the front-end's own list, and it is the front-end
+/// that offers one task per item on each poll until each is dispatched.
 public enum AgentTaskQueue {
     /// A queued task's identity, stable across polls and applet restarts: the
     /// verb plus the item it is about. Not the ledger key - that one is
@@ -134,8 +134,12 @@ public enum AgentTaskQueue {
     public static let investigateAction = InvestigateConfig.kind
     /// A Pipeline rating, run headless (`PipelineRateJob`).
     public static let rateAction = "rate"
+    /// The operator's `!Diplomat` comments on a PR / merge request, and on an issue.
+    public static let commandAction = CommandConfig.prKind
+    public static let commandIssueAction = CommandConfig.issueKind
     public static let requestedActions: Set<String> = [reviewAction, issuesAction,
-                                                       investigateAction, rateAction]
+                                                       investigateAction, rateAction,
+                                                       commandAction, commandIssueAction]
 
     /// The bands whose work waits behind the monitors' finds, nearest-first. Matched off
     /// the queue key, not the job: the operator's saved arrangement is a list of keys and
@@ -169,6 +173,9 @@ public enum AgentTaskQueue {
     ///
     /// An investigation comes last, being a triage's guess at a Slack message, not an ask
     /// of a known PR or issue.
+    ///
+    /// The operator's `!Diplomat` comments band 0 with the monitors' finds, on either
+    /// verb: each is their explicit ask of one item, made right now.
     public static func band(_ key: String) -> Int {
         let verb = String(key.prefix(while: { $0 != ":" }))
         return (lastBands.firstIndex { $0.contains(verb) }.map { $0 + 1 }) ?? 0

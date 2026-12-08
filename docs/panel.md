@@ -102,8 +102,8 @@ bays.
   finding work and queueing it either way. It stays on screen while it is off even
   with the list empty - otherwise the state that empties the list would be the one
   you cannot leave.
-- **Queued** rows are auto-fixes, auto-reviews and the reviews, issue fixes, ratings
-  and investigations asked for that nothing has started yet. Each
+- **Queued** rows are auto-fixes, auto-reviews, `!Diplomat` asks and the reviews,
+  issue fixes, ratings and investigations asked for that nothing has started yet. Each
   carries **execute now** (▶) - start it immediately, past whatever is holding it but an
   unreadable ban list, on a row naming an author -
   and a drag grip: drop a row on another in its band to set the order the queue runs
@@ -119,6 +119,10 @@ bays.
   carries **cancel** (✕): nothing GitHub does takes one off the list while its PR is open,
   and nothing does at all for a fix. A fix is keyed by its ISSUE number, so it is a row of its
   own beside a review of the PR that happens to share it.
+- **`!Diplomat` asks** - one row per PR or issue with a [`!Diplomat`
+  comment](automation.md#autonomous-monitors) of yours, labelled `!Diplomat · #N` - wait in
+  the first band, with the review requests and review replies the monitors find, ahead of every sweep: each is an
+  ask of the moment, not a backlog. Each carries **cancel** (✕).
 - **Ratings** - the [Pipeline's](pipeline.md#ratings), one row per item - wait in a band of
   their own between the requested reviews and the conflict and CI fixes: a rating takes
   minutes and decides whether a fix is owed at all. One runs headless, with no window to

@@ -21,7 +21,7 @@
 // A machine that cannot mount a volume skips (exit 77 from the fixture), unless
 // DIPLOMAT_FULL_VOLUME_REQUIRED=1. Run: node test/full-disk.mjs
 
-import { spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -66,6 +66,8 @@ for (const t of ['osascript', 'xterm']) {
   fs.writeFileSync(path.join(BIN, t),
     `#!/bin/sh\necho "$@" > '${TERMINAL_RECORDS}/.'$$ && mv '${TERMINAL_RECORDS}/.'$$ '${TERMINAL_RECORDS}/'$$\n`, { mode: 0o755 });
 }
+// Their `mv`, from wherever the host keeps it (not /usr/bin on NixOS).
+fs.symlinkSync(execFileSync('/bin/sh', ['-c', 'command -v mv'], { encoding: 'utf8' }).trim(), path.join(BIN, 'mv'));
 fs.writeFileSync(CONFIG, JSON.stringify({ spawnTerminal: 'xterm' }));
 
 const ME = process.pid; // an alive owner the reaper must never free

@@ -34,6 +34,7 @@ from diplomat_runtime import (
     autobudget,
     autofix,
     claudeaccounts,
+    commands,
     comms,
     core,
     diskfloor,
@@ -52,7 +53,7 @@ from diplomat_runtime.gh import GHError
 from diplomat_runtime.models import API, Filters, Fmt, OpenIssue, OpenPR
 from diplomat_runtime.prref import (GITHUB, LocalRepo, item_key, item_key_from_url,
                                     item_label, migrate_item_key, migrate_queue_key,
-                                    repo_of_key, root_named, split_item_key)
+                                    parse_pr_ref, repo_of_key, root_named, split_item_key)
 from diplomat_runtime.prtarget import PRTarget
 from . import (
     autofixmonitor,
@@ -545,8 +546,9 @@ class Store(QObject):
         self.polls_early = False
         # The least time from one poll's start to a poll brought forward. A poll is 18
         # GraphQL points per root (monitor-prs 13, issues 3, closed-prs 1, review-requests
-        # 1), plus base-checks' 1 per base branch a failing PR targets, so one a minute
-        # with one root is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
+        # 1), plus base-checks' 1 per base branch a failing PR targets and pr-threads' 1
+        # per page of a PR's review threads past the first, so one a minute with one root
+        # is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
         self.early_poll_floor = 60.0
         # The poll brought forward and not yet started, and its guard.
         self._early_poll: threading.Timer | None = None
@@ -1002,6 +1004,20 @@ class Store(QObject):
             self._settings.remove("communityIssuesSince")
 
     @property
+    def diplomat_comments_enabled(self) -> bool:
+        """Queue what each comment of mine starting with ``!Diplomat`` asks for. On by
+        default (matches macOS). Off, no comment is read and every root's mark is dropped,
+        so switching it back on never runs what was left meanwhile
+        (:meth:`_poll_diplomat_comments`)."""
+        return self._settings.value("diplomatCommentsEnabled", True, bool)
+
+    @diplomat_comments_enabled.setter
+    def diplomat_comments_enabled(self, value: bool) -> None:
+        self._settings.setValue("diplomatCommentsEnabled", bool(value))
+        if not value:
+            self._settings.remove("diplomatCommentMarks")
+
+    @property
     def review_allowlist_raw(self) -> str:
         """The logins the auto-review monitor is limited to, as the operator typed
         them. Blank ⇒ every author, which is what an applet that was never told
@@ -1141,8 +1157,9 @@ class Store(QObject):
 
     @property
     def requested_work(self) -> list[autofix.RequestedWork]:
-        """The reviews, issue fixes, investigations and ratings asked for that nothing
-        has started yet, in the order they were asked for.
+        """The reviews, issue fixes, investigations and ratings asked for, and the
+        ``!Diplomat`` asks, that nothing has started yet, in the order they were asked
+        for.
 
         Persisted, alone among the things the queue is built from, because it is the
         only one GitHub cannot answer for: a poll can always re-derive that a PR
@@ -1920,8 +1937,7 @@ class Store(QObject):
                 # Start this cycle's staging empty — the one place it is reset, so a
                 # cycle that failed part-way and never committed does not carry its
                 # offers into this one. They are re-offered by the cycle that
-                # succeeds, since the refusal that staged them wrote no attempt
-                # record.
+                # succeeds.
                 self._staged_queue = []
                 # Both PR monitors run whatever their toggles say; a switched-off one
                 # queues what it finds instead of dispatching it (see is_paused).
@@ -1929,10 +1945,11 @@ class Store(QObject):
                     self._poll_my_prs(snaps)
                 self._poll_review_requests(read, complete)
                 self._poll_community_issues(read, complete)
+                self._poll_diplomat_comments(read, complete)
                 # Last, so the monitors' finds keep the places they were found in:
-                # asked-for work has bands of its own anyway, and a fifty-item ask
-                # offered first would otherwise decide the arrangement of a queue it is
-                # meant to wait in.
+                # every ask but a ``!Diplomat`` one bands behind them anyway, and a
+                # fifty-item ask offered first would otherwise decide the arrangement of
+                # a queue it is meant to wait in.
                 self._offer_requested_work()
                 # A cycle that failed part-way knows what it fetched, not what is
                 # owed — committing then would drop every task the failing half would
@@ -2209,6 +2226,151 @@ class Store(QObject):
             marks = {k: v for k, v in marks.items() if k in current}
         self._settings.setValue("communityIssuesSince", json.dumps(marks))
 
+    def _signed_in(self, root: LocalRepo) -> str:
+        """The forge's signed-in login in ``root``: gh's on GitHub, never the username
+        override, which can name anyone; glab's on GitLab (:meth:`me_for`). Raises while it
+        is unknown."""
+        if root.is_gitlab:
+            return self.me_for(root)
+        if not self.me:
+            raise GHError(GITHUB_LOGIN_UNKNOWN)
+        return self.me
+
+    def _command_marks(self) -> dict[str, commands.CommandMark]:
+        """The ``!Diplomat`` comment monitor's mark per root key. One that does not read
+        is left out, so its root is baselined rather than failing every poll."""
+        try:
+            stored = json.loads(str(self._settings.value("diplomatCommentMarks", "", str)
+                                    or "{}"))
+        except ValueError:
+            stored = {}
+        if not isinstance(stored, dict):
+            return {}
+        return {str(k): m for k, v in stored.items()
+                if (m := commands.CommandMark.from_json(v)) is not None}
+
+    def _poll_diplomat_comments(self, roots: list[LocalRepo], complete: bool = True) -> None:
+        """Queue what each comment of mine starting with ``!Diplomat`` in a root since its
+        mark asks for (:mod:`commands`).
+
+        Mine is the forge's signed-in account (:meth:`_signed_in`); a root where it is
+        unknown fails its read. The poll reads gh's login only when no override stands in
+        for it, so it is read here while one does.
+
+        Each root keeps its own mark, and one with none is baselined without a read, so
+        switching this on or adding a root never runs the backlog. A root whose read failed
+        keeps its mark (logged by :meth:`_note_roots_read`); a removed root's mark is dropped
+        while every root resolves (``complete``), as :meth:`_poll_community_issues` does."""
+        if not self.diplomat_comments_enabled:
+            return
+        if not self.me and self.effective_me:
+            self.fetch_me()
+        marks = self._command_marks()
+        read: list[LocalRepo] = []
+        failed: list[tuple[LocalRepo, Exception]] = []
+        picked: list[tuple[LocalRepo, commands.ForgeComment, str]] = []
+        for root in roots:
+            now = datetime.now(timezone.utc)
+            try:
+                me = self._signed_in(root)
+                mark = marks.get(root.key)
+                if mark is not None:
+                    page = autofixmonitor.fetch_diplomat_comments(
+                        root, me, commands.window_start(mark, now))
+            except Exception as exc:  # noqa: BLE001 - any failure leaves the root unread
+                failed.append((root, exc))
+                continue
+            read.append(root)
+            if mark is None:
+                marks[root.key] = commands.baseline(now)
+                continue
+            taken, deferred, asked = self._queue_diplomat_comments(
+                root, commands.scan(page.comments, me, mark, now))
+            picked += [(root, c, said) for c, said in asked]
+            marks[root.key] = commands.advance(mark, taken, now, page.held_at, deferred)
+        self._note_roots_read("!Diplomat comments", read, failed)
+        if complete:
+            current = {r.key for r in roots}
+            marks = {k: v for k, v in marks.items() if k in current}
+        self._settings.setValue("diplomatCommentMarks",
+                                json.dumps({k: m.to_json() for k, m in marks.items()}))
+        # Last, so a slow or failing reaction costs no ask and no mark.
+        for root, c, said in picked:
+            self._react_to_command(root, c, said)
+
+    @staticmethod
+    def _react_to_command(root: LocalRepo, c: commands.ForgeComment, said: str) -> None:
+        """👀 on a comment that went into an ask (:func:`autofixmonitor.react_to_command`).
+        Best effort: a failure is a feed line after ``said``, the line that queued it, and
+        is not tried again."""
+        try:
+            autofixmonitor.react_to_command(root, c)
+        except Exception as exc:  # noqa: BLE001 - the ask stands either way
+            activity.log("auto", commands.PR_KIND if c.on_pr else commands.ISSUE_KIND,
+                         f"{said}, but 👀 could not be added to {c.url}: {str(exc)[:120]}")
+
+    def _queue_diplomat_comments(
+            self, root: LocalRepo, found: list[commands.ForgeComment]
+    ) -> tuple[list[commands.ForgeComment], list[commands.ForgeComment],
+               list[tuple[commands.ForgeComment, str]]]:
+        """Queue each of ``found`` as the ask of its item, or onto that ask while it waits,
+        so one agent takes every comment waiting on an item, in order. Return the ones
+        taken; the ones left for a later read, which hold the mark for them
+        (:func:`commands.advance`); and each that went into an ask, with the head of the
+        feed line saying so. One on an item whose ask is starting, or carried by the
+        Diplomacy Network, is left: that agent's prompt is built."""
+        roots = len(review.repo_roots())
+        taken: list[commands.ForgeComment] = []
+        deferred: list[commands.ForgeComment] = []
+        asked: list[tuple[commands.ForgeComment, str]] = []
+        for c in found:
+            cfg = commands.CommandConfig.from_comment(c)
+            ask = autofix.RequestedWork(number=c.number, url=c.item_url, author="",
+                                        config=cfg.to_json(), repo=root.key)
+            if any(e.id == ask.key for e in self.starting_tasks):
+                deferred.append(c)
+                continue
+            if self._request([ask])[0]:
+                how = "queued"
+            else:
+                added = self._add_to_ask(ask.key, c)
+                if added is None:
+                    deferred.append(c)
+                    continue
+                how = "added to the queued ask" if added else ""
+            taken.append(c)
+            if how:
+                said = f"!Diplomat comment on {item_label(ask.item or '', roots)} - {how}"
+                activity.log("auto", cfg.verb, f"{said}: {c.url}")
+                asked.append((c, said))
+        return taken, deferred, asked
+
+    def _add_to_ask(self, key: str, c: commands.ForgeComment) -> bool | None:
+        """Add ``c`` to the ``!Diplomat`` ask ``key`` and redraw its row, so the prompt it
+        runs with carries it: True, or False when the ask holds it already. ``None`` when
+        no such ask waits to take it: none does, the Diplomacy Network carries it, or it
+        started or went meanwhile. Not :meth:`_request`, which keeps a waiting ask as it
+        is."""
+        with self._requested_lock:
+            ask = next((r for r in self.requested_work if r.key == key), None)
+        if ask is None or ask.offered:
+            return None
+        cfg = commands.CommandConfig.from_json(ask.config)
+        more = cfg.adding(c)
+        if more == cfg:
+            return False
+        grown = dataclasses.replace(ask, config=more.to_json())
+        # Assembled before it is stored, as :meth:`_request` does.
+        task = self._requested_task(grown)
+        with self._requested_lock:
+            if (any(e.id == key for e in self.starting_tasks)
+                    or ask not in self.requested_work):
+                return None
+            self.requested_work = [grown if r.key == key else r for r in self.requested_work]
+            self.queued_tasks = [task if t.id == key else t for t in self.queued_tasks]
+        self.tasks_changed.emit()
+        return True
+
     def _poll_review_requests(self, roots: list[LocalRepo], complete: bool = True) -> None:
         """Dispatch the reviews requested of me in every root. A concluded record is
         kept only while the pass sees its request owed (:func:`autofix.retained`), so
@@ -2299,6 +2461,18 @@ class Store(QObject):
     # MARK: - the one dispatch pipeline (buttons and monitors are triggers, not paths)
 
     @staticmethod
+    def refused_who(job: autofix.AgentJob) -> str:
+        """Who a dispatch refused for a ban is about: the Slack sender, or the author of
+        the issue or PR the job works on (macOS ``BanList.refusedWho``)."""
+        if (job.author_login or "").startswith(bans.SLACK_PREFIX):
+            return "the sender"
+        # A rating's link is a PR's or an issue's, any repo's.
+        issue = job.kind == autofix.QUEUE_ISSUES_ACTION or (
+            job.kind == autofix.QUEUE_RATE_ACTION
+            and parse_pr_ref(job.pr_url or "", "", "").number is None)
+        return "the issue's author" if issue else "the PR's author"
+
+    @staticmethod
     def ban_refusal(job: autofix.AgentJob) -> str:
         """Who a dispatch refused for a ban is about, and what follows (macOS
         ``refusedWho`` and ``banRemedy``). A monitor's find comes back on its own once the
@@ -2310,7 +2484,7 @@ class Store(QObject):
         remedy = ("un-ban to review" if not job.requested
                   else "the ask is dropped" if job.counter == PIPELINE_COUNTER
                   else "the ask is dropped, sweep again to re-queue it")
-        return f"the PR's author is banned ({remedy})"
+        return f"{Store.refused_who(job)} is banned ({remedy})"
 
     def dispatch_agent(self, job: autofix.AgentJob, source: str, attempt: int = 1,
                        bypass_capacity: bool = False,
@@ -3334,22 +3508,28 @@ class Store(QObject):
         # A fix carries its issue's link but no PR number: the dispatch dedup keys on a
         # PR number, which an issue's would collide with. The assignee claim, which
         # every machine sees, keeps two agents off one issue.
-        is_pr = entry.action == autofix.QUEUE_REVIEW_ACTION
+        is_pr = entry.action in (autofix.QUEUE_REVIEW_ACTION, autofix.QUEUE_COMMAND_ACTION)
+        command = entry.action in (autofix.QUEUE_COMMAND_ACTION,
+                                   autofix.QUEUE_COMMAND_ISSUE_ACTION)
+        home = self._root_named(entry.repo) or repo_of_key(entry.repo)
         # A Pipeline ask carries its effect's url, which a fix's attempt record and a
-        # rating's job are found by.
+        # rating's job are found by; a ``!Diplomat`` ask its item's.
         # Any other is built from the ask's root key, not its url (which may be empty), so
         # the run stays that root's even once the root is gone.
-        link = entry.url if is_pr or entry.pipeline else (
-            (self._root_named(entry.repo) or repo_of_key(entry.repo)).link(
-                "issues", entry.number) if entry.item else None)
+        link = entry.url if is_pr or entry.pipeline or command else (
+            home.link("issues", entry.number) if entry.item else None)
         where = (entry.config.get("home") or {}).get("path") or entry.config.get("checkout")
+        # A ``!Diplomat`` ask's config names no root: its prompt is built in its own.
+        prompt = ("" if rating
+                  else commands.CommandConfig.from_json(entry.config, home=home).build_prompt()
+                  if command else promptcore.build_prompt(entry.config))
         task = autofix.QueuedTask(
             id=entry.key,
             job=autofix.AgentJob(
                 kind=entry.action,
                 audit_action=entry.action,
                 label=label,
-                prompt="" if rating else promptcore.build_prompt(entry.config),
+                prompt=prompt,
                 pr_url=link,
                 pr_number=entry.number if is_pr else None,
                 author_login=entry.author or None,
@@ -3594,10 +3774,10 @@ class Store(QObject):
         # from spawning. Paused work is swept too — a switched-off monitor's row is
         # still a claim about what the PR owes.
         for entry in list(self.queued_tasks):
-            # A task with no PR number stands, which is every ask but a review. A fix
-            # is numbered in the issue space, and pricing issue #421 against the PRs
-            # closed this cycle would retire it for something that happened to the PR
-            # of the same number.
+            # A task with no PR number stands, which is every ask but a review or a
+            # PR's ``!Diplomat`` ask. A fix is numbered in the issue space, and pricing
+            # issue #421 against the PRs closed this cycle would retire it for something
+            # that happened to the PR of the same number.
             if entry.job.item is None or outside(entry):
                 continue
             if autofix.still_owed(entry.job.audit_action, entry.job.item,
@@ -3724,6 +3904,12 @@ class Store(QObject):
 
     def held_by_ban_list(self, task: autofix.QueuedTask) -> bool:
         return self.ban_list_unreadable and bool(task.job.author_login)
+
+    def held_by_monitor(self, task: autofix.QueuedTask) -> bool:
+        """Held by its switched-off monitor: of :meth:`is_held`'s holds, the one nothing
+        automatic releases, and the one the queued row reads as *monitor off*. Twin of
+        ``Store.heldByMonitor``."""
+        return self.is_paused(task.job.counter) and task.id not in self._comms_owned
 
     def _begin_starting(self, entry: autofix.QueuedTask) -> None:
         """Move one task out of the queue and into the starting band, where it stays
@@ -5377,8 +5563,7 @@ class Store(QObject):
     def _note_comms_banned(self, entry: autofix.QueuedTask) -> None:
         """An ask the dispatch refused for a ban is retired with it
         (:meth:`_settle_requested`): each ping that owned it says so, and why."""
-        who = ("the sender" if (entry.job.author_login or "").startswith(bans.SLACK_PREFIX)
-               else "the PR's author")
+        who = self.refused_who(entry.job)
         with self._comms_feed_lock:
             owners = self._comms_owned.get(entry.id)
             if not owners:

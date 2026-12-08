@@ -2602,7 +2602,8 @@ def test_an_investigation_is_asked_for_work_with_the_label_the_core_gave_it():
     assert work.action == autofix.QUEUE_INVESTIGATE_ACTION == "investigate"
     assert work.key == "investigate:1508284197000015"
     assert work.label == "Investigate · Slack · alice · login page crashes"
-    assert autofix.QUEUE_REQUESTED_ACTIONS == {"review", "issues", "investigate", "rate"}
+    assert autofix.QUEUE_REQUESTED_ACTIONS == {"review", "issues", "investigate", "rate", "command",
+                                               "command-issue"}
     job = autofix.AgentJob(kind="investigate", audit_action="investigate", label=work.label,
                            prompt="p")
     assert job.requested
