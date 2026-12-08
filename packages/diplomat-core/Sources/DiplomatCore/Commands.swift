@@ -70,8 +70,7 @@ public enum Commands {
     /// How far before `since` a read starts again: clock skew, and a comment written while
     /// the read before ran.
     public static let overlap: TimeInterval = 10 * 60
-    /// The oldest a comment can be and still run: how far back a root's first read goes, and
-    /// a read after the machine was off.
+    /// The oldest a comment can be and still run, so how far back a root's first read goes.
     public static let lookback: TimeInterval = 30 * 24 * 60 * 60
 
     /// `yyyy-MM-dd'T'HH:mm:ss'Z'` in UTC, the format GitHub gives and `GitLab` converts
@@ -161,6 +160,8 @@ public enum CommandRead {
     /// The most pages one read of a root follows on, each from the last one's `heldAt`; a
     /// read still held after them resumes there on the next poll.
     public static let maxPages = 25
+    /// The most ids one `commands-verify` asks for: GraphQL's `nodes(ids:)` limit.
+    public static let verifyBatch = 100
 
     /// The two REST pages of a GitHub root (`issues/comments` and `pulls/comments`, each
     /// sorted by update, oldest first) as candidates: `me`'s commands, their editor not yet

@@ -1364,10 +1364,10 @@ def test_the_diplomat_comments_switch_sits_under_community_issues_and_writes_thr
     assert rows.index(row) == rows.index(_row_of(view._sw_community)) + 1
     assert switch.accessibleName() == "Act on my !Diplomat comments"
     assert row._detail.text() == (
-        "A comment of yours starting with !Diplomat on a PR or issue in a repo root gets 👀 "
-        "and an agent that does what it asks. Only your own account's comments count, and "
-        "only ones nobody else edited. Off, comments are not read; back on, those of the last "
-        "30 days without your 👀 run.")
+        "A comment of yours from the last 30 days starting with !Diplomat, on a PR or issue in "
+        "a repo root and without your 👀, gets 👀 and an agent that does what it asks. Only "
+        "your own account's comments count, and only ones nobody else edited. Off, comments "
+        "are not read.")
     assert switch.isChecked() is True
 
     marks = '{"o/r": {"since": "2026-12-01T10:00:00Z", "seen": {}}}'

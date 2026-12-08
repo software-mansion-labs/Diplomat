@@ -129,10 +129,6 @@ def fetch_closed_prs(root: LocalRepo) -> set[str]:
             for n in nodes if n and n.get("number") is not None}
 
 
-#: The most ids one ``commands-verify`` asks for: GitHub's cap on ``nodes(ids:)``.
-_VERIFY_BATCH = 100
-
-
 def fetch_diplomat_comments(root: LocalRepo, me: str, since: str) -> commands.CommandPage:
     """The comments in ``root`` updated since ``since`` that may be ``me``'s ``!Diplomat``
     commands, for :meth:`Store._poll_diplomat_comments` to scan. Page after page, each read
@@ -164,8 +160,8 @@ def fetch_diplomat_comments(root: LocalRepo, me: str, since: str) -> commands.Co
     if root.is_gitlab:
         return commands.CommandPage(candidates, held)
     verified: list[commands.ForgeComment] = []
-    for i in range(0, len(candidates), _VERIFY_BATCH):
-        batch = candidates[i:i + _VERIFY_BATCH]
+    for i in range(0, len(candidates), commands.VERIFY_BATCH):
+        batch = candidates[i:i + commands.VERIFY_BATCH]
         env = gh.graphql("commands-verify", variables=[("ids[]", c.id) for c in batch])
         verified += commands.read_verified(batch, env)
     return commands.CommandPage(verified, held)

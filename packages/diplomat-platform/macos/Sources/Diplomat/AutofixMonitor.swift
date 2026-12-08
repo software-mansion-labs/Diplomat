@@ -223,16 +223,13 @@ enum AutofixMonitor {
             return (rows, mine.count, CommandRead.Page(comments: comments, heldAt: heldAt))
         }
         var verified: [ForgeComment] = []
-        for start in stride(from: 0, to: comments.count, by: verifyBatch) {
-            let batch = Array(comments[start..<min(start + verifyBatch, comments.count)])
+        for start in stride(from: 0, to: comments.count, by: CommandRead.verifyBatch) {
+            let batch = Array(comments[start..<min(start + CommandRead.verifyBatch, comments.count)])
             let nodes = try await GH.graphql("commands-verify", repo: nil, variables: batch.map { ("ids[]", $0.id) })
             verified += try CommandRead.verified(batch, nodes: nodes)
         }
         return (rows, comments.count, CommandRead.Page(comments: verified, heldAt: heldAt))
     }
-
-    /// The most ids one `commands-verify` asks for: GraphQL's `nodes(ids:)` limit.
-    private static let verifyBatch = 100
 
     /// `readDiplomatComments`' page: what a poll scans.
     static func fetchDiplomatComments(root: PRRef.LocalRepo, me: String, since: String) async throws

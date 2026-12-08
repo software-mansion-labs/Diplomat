@@ -24,14 +24,15 @@ from .prref import LocalRepo
 #: How far before ``since`` a read starts again: clock skew, and a comment written while
 #: the read before ran.
 OVERLAP = timedelta(minutes=10)
-#: The oldest a comment can be and still run: how far back a root's first read goes, and a
-#: read after the machine was off.
+#: The oldest a comment can be and still run, so how far back a root's first read goes.
 LOOKBACK = timedelta(days=30)
 #: GitHub's REST page size, which the reads ask for: a page this long may have more.
 GITHUB_PAGE = 100
 #: The most pages one read of a root follows on, each from the last one's ``held_at``; a
 #: read still held after them resumes there on the next poll.
 MAX_PAGES = 25
+#: The most ids one ``commands-verify`` asks for: GraphQL's ``nodes(ids:)`` limit.
+VERIFY_BATCH = 100
 
 #: The queue verbs, two so that a GitLab merge request and an issue of one number, which
 #: share an item key, are two asks.
