@@ -5139,9 +5139,11 @@ final class Store: ObservableObject {
     /// a pid and a window.
     ///
     /// A job the network does not take starts no agent here either. Automatic work is
-    /// staged back and offered again next cycle; a refusal of the job's own is said once
-    /// for the job, in the feed and on its row (`networkJobRefusals`), a daemon that takes
-    /// no job once per spell. A job the operator started is answered with the sentence.
+    /// queued again: a monitor's find by `stageQueued`, an ask by staying on the ask list,
+    /// which `offerRequestedWork` re-offers every poll. A refusal of the job's own is said
+    /// once for the job, in the feed and on its row (`networkJobRefusals`), a daemon that
+    /// takes no job once per spell. A job the operator started is answered with the
+    /// sentence.
     ///
     /// An offer with no definite answer may be in the pool. Automatic work is offered
     /// again from the queue, which the daemon answers with the task it holds; the
