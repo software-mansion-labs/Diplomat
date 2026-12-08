@@ -2096,28 +2096,25 @@ class Store(QObject):
 
     def _reconcile_my_conflicts(self, snaps: list, now: float) -> None:
         """Level-triggered: any CONFLICTING PR of mine with no agent on it gets a
-        (re)dispatch. Records are kept while the PR is CONFLICTING/UNKNOWN and pruned
-        once it goes MERGEABLE."""
+        (re)dispatch, filed under its head sha (:func:`autofix.conflict_decide`): a head
+        gets at most :data:`autofix.CONFLICT_MAX_ATTEMPTS` runs on the backoff ladder,
+        and none after one that ended on its own word. Records are kept while the PR is
+        CONFLICTING/UNKNOWN and pruned once it goes MERGEABLE."""
         key = "myConflictAttempts"
         attempts = self._load_attempts(key)
+        dispatched: dict[str, autofix.ReviewAttempt] = {}
         conflicted = [s for s in snaps if s.mergeable == "CONFLICTING"]
         for s in conflicted:
-            k = s.item
-            action, val = autofix.decide(
-                attempts.get(k),
-                autofix.STAMP_CONFLICTING,
-                self._in_flight(s.url),
-                False,
-                now,
-            )
+            action, val = autofix.conflict_decide(
+                attempts.get(s.item), s.head_sha, self._in_flight(s.url), now)
             if action == "dispatch" and self._dispatch_conflict_fix(
                 s.number, s.url, int(val), "auto", head_sha=s.head_sha
             ):
-                attempts[k] = autofix.ReviewAttempt(
-                    autofix.STAMP_CONFLICTING, now, int(val)
-                )
+                dispatched[s.item] = autofix.ReviewAttempt(s.head_sha, now, int(val))
+        # Onto the records as they stand now: a retirement can conclude one meanwhile.
+        records = {**self._load_attempts(key), **dispatched}
         keep = {s.item for s in snaps if s.mergeable != "MERGEABLE"}
-        self._save_attempts(key, {k: v for k, v in attempts.items()
+        self._save_attempts(key, {k: v for k, v in records.items()
                                   if k in keep or self._held(k)})
         # Re-staged unchanged, so this cycle's commit keeps it; nothing new starts on an
         # undecided status.
@@ -2748,7 +2745,7 @@ class Store(QObject):
             pr_number=number,
             ledger_key=autofix.ledger_key(autofix.WORK_CONFLICTS, url, head_sha),
             counter="conflicts",
-            attempt_stamp=autofix.STAMP_CONFLICTING,
+            attempt_stamp=head_sha,
             checkout=root.path,
         )
         return self.dispatch_agent(job, source, attempt) == "spawned"
@@ -4506,7 +4503,8 @@ class Store(QObject):
                     verdict.state == agentstate.FINISHED or verdict.spent):
                 self._forget_offered(r.network)
         for kind, key in ((autofix.WORK_REVIEW_REQ, "reviewReqAttempts"),
-                          (autofix.WORK_CI, "myCIAttempts")):
+                          (autofix.WORK_CI, "myCIAttempts"),
+                          (autofix.WORK_CONFLICTS, "myConflictAttempts")):
             concluded = autofix.concluded(gone, t.states, kind)
             if concluded:
                 self._save_attempts(key, autofix.conclude(self._load_attempts(key),
