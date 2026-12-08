@@ -532,8 +532,10 @@ SECRET_ENVS = (comms.TOKEN_ENV, pipeline.TOKEN_ENV)
 def user_shell() -> str:
     """The user's interactive login shell — so the spawned command sees the aliases
     and env exported from their rc (e.g. a `claude` alias in ~/.zshrc). Override with
-    DIPLOMAT_SHELL; falls back to $SHELL, then bash."""
-    return os.environ.get("DIPLOMAT_SHELL") or os.environ.get("SHELL") or "/bin/bash"
+    DIPLOMAT_SHELL; falls back to $SHELL, then the bash on PATH (NixOS has no
+    /bin/bash), then sh."""
+    return (os.environ.get("DIPLOMAT_SHELL") or os.environ.get("SHELL")
+            or shutil.which("bash") or "/bin/sh")
 
 
 def shell_command(prompt_file: str, done_path: str | None = None,
