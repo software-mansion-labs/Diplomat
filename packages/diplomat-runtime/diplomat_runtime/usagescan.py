@@ -746,7 +746,7 @@ def opencode_task_tokens(session_id: str) -> float | None:
         out = subprocess.run(  # noqa: S603 - resolved absolute path, no shell
             [binary, *(("session", "export") if _major(binary) >= 2 else ("export",)),
              session_id],
-            capture_output=True, text=True, timeout=_EXPORT_TIMEOUT)
+            capture_output=True, encoding="utf-8", timeout=_EXPORT_TIMEOUT)
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None
     if out.returncode != 0:

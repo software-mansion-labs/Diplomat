@@ -19,7 +19,7 @@ const BASE = fs.mkdtempSync(path.join(os.tmpdir(), 'da-wipe-nolock-'));
 const STATE = path.join(BASE, 'state');
 fs.mkdirSync(STATE, { recursive: true });
 
-// `emu kill` is a NO-OP here: the wedged instance never exits, so the AVD lock is never freed.
+// `emu kill` only records its target: the wedged instance never exits, so the AVD lock is never freed.
 const FAKE_ADB = `#!/bin/sh
 S="${STATE}"; SERIAL="emulator-5554"
 if [ "$1" = "devices" ]; then
@@ -28,19 +28,20 @@ if [ "$1" = "devices" ]; then
   exit 0
 fi
 if [ "$1" = "-s" ]; then
-  shift 2
+  serial="$2"; shift 2
   if [ "$1" = "emu" ] && [ "$2" = "avd" ] && [ "$3" = "name" ]; then
     [ -f "$S/running" ] && printf '%s\\nOK\\n' "$(cat "$S/running")"; exit 0
   fi
   if [ "$1" = "shell" ] && [ "$2" = "getprop" ] && [ "$3" = "sys.boot_completed" ]; then
     [ -f "$S/running" ] && echo "1"; exit 0
   fi
-  if [ "$1" = "emu" ] && [ "$2" = "kill" ]; then echo "OK"; exit 0; fi
+  if [ "$1" = "emu" ] && [ "$2" = "kill" ]; then echo "$serial" >> "$S/kills"; echo "OK"; exit 0; fi
 fi
 exit 0
 `;
 const FAKE_EMULATOR = `#!/bin/sh
 S="${STATE}"; avd=""; wipe=0
+echo "$*" >> "$S/launches"
 while [ $# -gt 0 ]; do
   case "$1" in
     -avd) avd="$2"; shift 2;;
@@ -70,6 +71,9 @@ fs.writeFileSync(path.join(STATE, 'data_marker'), 'DIRTY');
 const dev = await import('../src/devices.js');
 const r = await dev.wipeAndroid('testavd');
 const marker = fs.readFileSync(path.join(STATE, 'data_marker'), 'utf8').trim();
+const record = (f) => (fs.existsSync(path.join(STATE, f)) ? fs.readFileSync(path.join(STATE, f), 'utf8') : '');
+const kills = record('kills');
+const launches = record('launches');
 
 fs.rmSync(BASE, { recursive: true, force: true });
 
@@ -78,5 +82,8 @@ assert.equal(r.ok, false,
   'wipeAndroid falsely reported ok:true: the lock never released, the wipe aborted, and the ' +
   'still-running UN-WIPED original was read as booted — a false repair success returns a ' +
   'broken device to the pool (bootAndroid must fail when waitForAndroidGone times out)');
+assert.equal(kills.split('\n')[0], 'emulator-5554',
+  'the running original was never sent `emu kill`, so the wipe failed before the lock timeout');
+assert.equal(launches, '', 'bootAndroid launched an emulator although the AVD lock never released');
 
 console.log('ok - android wipe fails honestly when the AVD lock never releases');
