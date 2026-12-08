@@ -475,7 +475,7 @@ func gitlabSmoke() async throws {
         .filter { $0 != "glab-config" && $0 != "keys" }
     check(Set(["prs", "issues", "monitor-prs", "closed-prs", "review-requests",
                "review-requests-nofiles", "review-requests-window", "mr", "member-paths",
-               "issues-paged", "review-requests-paged"]).isSubset(of: Set(names)),
+               "issues-paged", "review-requests-paged", "commands"]).isSubset(of: Set(names)),
           "a fixture for every adapter in \(fixtures.path): \(names)")
     for name in names {
         let input = try Data(contentsOf: fixtures.appendingPathComponent("\(name).input.json"))
@@ -724,6 +724,18 @@ func gitlabSmoke() async throws {
     let denied = await failure { _ = try await API.fetchGitLabViewer(host: "gitlab.example.com") }
     check(denied == "glab exited 1: 401 Unauthorized", "a failed glab says so: \(denied)")
     check(!argv().contains { $0.hasPrefix("path=") }, "the viewer names no project")
+    try answer("", code: 1, err: """
+        Warning: Multiple config files found. Only the first one will be used.
+          Using: /h/.config/glab-cli/config.yml
+          Ignoring: /h/Library/Application Support/glab-cli/config.yml
+          Ignoring: /etc/xdg/glab-cli/config.yml
+        Consider consolidating to one location to avoid confusion.
+        glab: 401 Unauthorized
+
+        """)
+    let warned = await failure { _ = try await API.fetchGitLabViewer(host: "gitlab.example.com") }
+    check(warned == "glab exited 1: glab: 401 Unauthorized",
+          "glab's warning about its other config files is no part of its error: \(warned)")
 
     try answer(String(decoding: try Data(contentsOf: fixtures.appendingPathComponent("mr.input.json")),
                       as: UTF8.self))

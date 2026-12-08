@@ -4,7 +4,8 @@ The header **⚙︎** button (next to ↻, the Network, Comms, Pipeline and Tele
 swaps the panel to a settings screen:
 
 - **GitHub username** - override the handle used by the "My …" tools, the wizards
-  and the monitors, but not the [Pipeline](pipeline.md). Blank = the `gh`-authenticated
+  and the monitors, but not the [Pipeline](pipeline.md) or whose `!Diplomat` comments
+  count. Blank = the `gh`-authenticated
   user (`viewer.login`), resolved eagerly at launch so it's the default everywhere. On a
   GitLab repo root "me" is `glab`'s user on that host, which the override does not change.
 - <a id="agent-runner"></a>**Agent runner** - which agent CLI a spawn runs:
@@ -203,6 +204,9 @@ swaps the panel to a settings screen:
   monitor](automation.md#autonomous-monitors) (**default on**). Unlike the two toggles above,
   switched off it queues nothing, and issues filed while it is off are left for a
   [Fix-issues](actions.md#fix-issues) sweep.
+- **Act on my !Diplomat comments** - the [`!Diplomat` comment
+  monitor](automation.md#autonomous-monitors) (**default on**). Like the toggle above,
+  switched off it reads nothing, and comments left while it is off are never run.
 - **Run at most N automatic tasks at a time** - this machine's hard cap on
   concurrent automatic agents (**default 2**, range 1-16), across every monitor
   and the work a sweep, the Pipeline or Comms queues. The agent a
@@ -310,7 +314,8 @@ settings (its switch, the two hours limits and the devices switch), which live i
 - **"unaddressed"** (issues) - no comment from a `MEMBER`/`OWNER`/`COLLABORATOR` **and** no assignee.
 - **"mine"** - authored by the *effective* handle: the Settings **GitHub username**
   override when set, otherwise the authenticated `gh` user (`viewer.login`); in a GitLab
-  repo root, `glab`'s user on its host.
+  repo root, `glab`'s user on its host. A `!Diplomat` comment is mine only when that signed-in
+  account wrote it: the override can name anyone.
 - **"approved"** - GitHub's aggregate `reviewDecision == APPROVED`.
 - **"unaddressed review"** - a `reviewThread` where `viewerCanResolve` (so it *can* be
   marked resolved) is true, `isResolved` is false, and the **last** comment isn't yours -
@@ -321,10 +326,11 @@ retune them there and every front-end picks them up. (The Swift `Filters` shim l
 in `packages/diplomat-core/Sources/DiplomatCore/Models.swift`.)
 
 Every definition above is also bounded by the queries' page caps in
-[`assets/graphql/`](../packages/diplomat-core/assets/graphql): the tools see the 100 newest open PRs (100 files /
-50 threads each); the monitors see 30 PRs (40 threads) and 30 review requests, with
+[`assets/graphql/`](../packages/diplomat-core/assets/graphql): the tools see the 100 newest open PRs (100 files
+each); the monitors see 30 PRs and 30 review requests, with
 only the first 60 changed files - so a PR touching more than 60 files can slip a
-SKILL or installer path past the verdict suppressors below.
+SKILL or installer path past the verdict suppressors below. On GitLab, both see a merge
+request's first 100 discussions.
 
 ## Auto-refresh
 

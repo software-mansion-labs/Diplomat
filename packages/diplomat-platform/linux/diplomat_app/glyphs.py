@@ -82,6 +82,7 @@ G_REVIEW = "☑"   # Review-PRs action
 G_ISSUES = "⊙"   # Fix-issues action (GitHub's own open-issue mark)
 G_CONFLICT = "⋔" # Resolve-conflicts action
 G_CI = "⚒"       # Fix-CI task (the monitor's alone; no card)
+G_COMMAND = "!"  # a !Diplomat comment's task (no card)
 G_AUDIT = "◉"    # Full-E2E action
 G_FINAL = "✦"    # escalation toggles (final pass, feature requests)
 

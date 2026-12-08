@@ -28,10 +28,11 @@ import Foundation
 //   diplomat-core opencode-session-model             # what an unpinned 2.x spawn names
 //
 // build-prompt: the JSON config's "kind" field ("review" | "conflicts" | "ci" | "audit" |
-// "issues" | "investigate") selects the builder; remaining fields mirror the Swift
-// *Config structs (defaults applied when a field is absent), "investigate" as
-// `comms-effect` writes it; "issues" takes `linear` ({"identifier", "url", "text"}) and
-// `pipeline`, "review" `fastTrack`, "ci" `checks`. "comms-classifier" (CommsSettings
+// "issues" | "investigate" | "command" | "command-issue") selects the builder; remaining
+// fields mirror the Swift *Config structs (defaults applied when a field is absent),
+// "investigate" as `comms-effect` writes it and "command" / "command-issue" as
+// `CommandConfig` encodes itself; "issues" takes `linear` ({"identifier", "url", "text"})
+// and `pipeline`, "review" `fastTrack`, "ci" `checks`. "comms-classifier" (CommsSettings
 // fields) prints the Comms triage instructions.
 //
 // tool-data: runs `ToolData.items` over a fixture of PRs/issues and prints one row
@@ -273,11 +274,18 @@ case "issues":
     prompt = cfg.buildPrompt()
 case InvestigateConfig.kind:
     prompt = CommsCommand.investigatePrompt(input)
+case CommandConfig.prKind, CommandConfig.issueKind:
+    var cfg: CommandConfig
+    do { cfg = try JSONDecoder().decode(CommandConfig.self, from: input) } catch {
+        die("stdin is not a CommandConfig: \(error)", 1)
+    }
+    cfg.home = homeRepo
+    prompt = cfg.buildPrompt()
 case "comms-classifier":
     prompt = CommsCommand.classifierPrompt(input)
 default:
     die("unknown kind \"\(kind)\" (expected review | conflicts | ci | audit | issues | investigate"
-        + " | comms-classifier)", 1)
+        + " | command | command-issue | comms-classifier)", 1)
 }
 
 if let failure = CoreAssets.firstFailure { die(failure, 1) }

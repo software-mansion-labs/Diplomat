@@ -91,22 +91,25 @@ function learnId(rec) {
   try { atomicWrite(IDS_PATH, Object.fromEntries(knownIds), 0o644); } catch (e) { log('ids write failed', String(e)); }
 }
 
-let exclusionRun = 0;
+let exclusions = Promise.resolve(); // the last applyExclusions() call
 let nextExpiry = Infinity;
 
-/// Marks each record with the operator's exclusion, read from the settings now:
-/// rec.excluded is {until: null} for good or {until: iso} for a while, with `by` the
-/// settings entries that name the machine, or null. A record excluded for good is not
-/// probed; one let back in is probed by the next scan.
-async function applyExclusions() {
-  const run = ++exclusionRun;
+/// Marks each record with the operator's exclusion, read from the settings once the calls
+/// before it are done: rec.excluded is {until: null} for good or {until: iso} for a while,
+/// with `by` the settings entries that name the machine, or null. A record excluded for
+/// good is not probed; one let back in is probed by the next scan.
+function applyExclusions() {
+  exclusions = exclusions.catch(() => {}).then(markExclusions);
+  return exclusions;
+}
+
+async function markExclusions() {
   const s = settings();
   const matcher = async (name) => ({ name, match: await nameMatcher([name]) });
   const [forGood, paused] = await Promise.all([
     Promise.all(s.exclude.map(matcher)),
     Promise.all(s.paused.map(async ([name, at]) => ({ ...(await matcher(name)), at }))),
   ]);
-  if (run !== exclusionRun) return; // a later call read newer settings
   nextExpiry = Math.min(...paused.map((p) => p.at));
   const named = (list, rec) => list.filter((e) => e.match(rec));
   // Entries that exclude a machine under one name hold all its other names too.
@@ -173,15 +176,16 @@ function sinceLastScan(rec, info, at) {
 // ---- probing ----------------------------------------------------------------
 
 async function probeInto(rec, mode) {
+  if (rec.status === 'excluded') return; // excluded for good since the scan picked it
   const at = Date.now();
   let r = await probe(rec.target, mode);
   // A failure that comes back at once (a .local name that did not resolve for a moment)
   // gets one retry before a machine that answered is marked lost.
   if (!r.ok && rec.status === 'ok' && r.status === 'unreachable' && !r.timedOut) {
     await delay(RETRY_DELAY_MS);
-    r = await probe(rec.target, mode);
+    if (rec.status !== 'excluded') r = await probe(rec.target, mode);
   }
-  // Excluded for good while the probe was out.
+  // Excluded for good since the probe went out.
   if (rec.status === 'excluded') return;
   rec.probedAt = new Date(at).toISOString();
   if (!r.ok) {

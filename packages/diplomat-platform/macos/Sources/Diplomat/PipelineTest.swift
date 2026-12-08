@@ -1758,12 +1758,18 @@ private extension PipelineTestRun {
         relaunched.pipelineFastTrack = true
         relaunched.offerRequestedWork()
         relaunched.commitQueue()
+        check("…held, though not by their monitor: the Pipeline is on",
+              relaunched.queuedTasks.count == 4
+                  && relaunched.queuedTasks.allSatisfy { relaunched.isHeld($0) && !relaunched.heldByMonitor($0) })
         await relaunched.applyPipeline(unread([fix, review, earlier, fresh], read: []), now: now)
         let heldThen = relaunched.drainableTasks.map(\.id)
         await relaunched.applyPipeline(result([fix, review, earlier, fresh]), now: now)
         check("…a sync that read none of o/r starts none of them, one that read it whole all",
               relaunched.queuedTasks.count == 4 && heldThen.isEmpty
                   && relaunched.drainableTasks.map(\.id).sorted() == stored.map(\.key).sorted())
+        relaunched.pipelineEnabled = false
+        check("…and by their monitor once the Pipeline is off",
+              relaunched.queuedTasks.count == 4 && relaunched.queuedTasks.allSatisfy(relaunched.heldByMonitor))
         store.pipelineEnabled = false
         store.pipelineEnabled = true
         store.pipelineFix = false
@@ -2045,6 +2051,12 @@ private extension PipelineTestRun {
                       == Array(repeating: "(the ask is dropped)", count: 3)
                   && store.error?.components(separatedBy: " is banned ").last == "(the ask is dropped)."
                   && store.requestedWork.isEmpty)
+        check("…and names the issue's author, a rating of an issue's too",
+              banRefusals.map { $0.components(separatedBy: " — ").last?
+                  .components(separatedBy: " is banned ").first ?? "" }
+                  == Array(repeating: "the issue's author", count: 3)
+                  && store.error?.components(separatedBy: " is banned ").first?
+                      .components(separatedBy: ": ").last == "the issue's author")
         try? FileManager.default.removeItem(at: banDir.appendingPathComponent("banned.json"))
         store.error = nil
         clearQueue()
