@@ -32,7 +32,7 @@ public enum LoginShell {
                                         within: timeout, environment: environment) else {
             return nil
         }
-        return OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self),
+        return OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self), name: name,
                                            isExecutable: isExecutable).path
     }
 

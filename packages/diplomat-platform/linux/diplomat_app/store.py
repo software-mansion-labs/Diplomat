@@ -545,8 +545,9 @@ class Store(QObject):
         self.polls_early = False
         # The least time from one poll's start to a poll brought forward. A poll is 18
         # GraphQL points per root (monitor-prs 13, issues 3, closed-prs 1, review-requests
-        # 1), plus base-checks' 1 per base branch a failing PR targets, so one a minute
-        # with one root is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
+        # 1), plus base-checks' 1 per base branch a failing PR targets and pr-threads' 1
+        # per page of a PR's review threads past the first, so one a minute with one root
+        # is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
         self.early_poll_floor = 60.0
         # The poll brought forward and not yet started, and its guard.
         self._early_poll: threading.Timer | None = None
@@ -1920,8 +1921,7 @@ class Store(QObject):
                 # Start this cycle's staging empty — the one place it is reset, so a
                 # cycle that failed part-way and never committed does not carry its
                 # offers into this one. They are re-offered by the cycle that
-                # succeeds, since the refusal that staged them wrote no attempt
-                # record.
+                # succeeds.
                 self._staged_queue = []
                 # Both PR monitors run whatever their toggles say; a switched-off one
                 # queues what it finds instead of dispatching it (see is_paused).
@@ -3736,6 +3736,12 @@ class Store(QObject):
 
     def held_by_ban_list(self, task: autofix.QueuedTask) -> bool:
         return self.ban_list_unreadable and bool(task.job.author_login)
+
+    def held_by_monitor(self, task: autofix.QueuedTask) -> bool:
+        """Held by its switched-off monitor: of :meth:`is_held`'s holds, the one nothing
+        automatic releases, and the one the queued row reads as *monitor off*. Twin of
+        ``Store.heldByMonitor``."""
+        return self.is_paused(task.job.counter) and task.id not in self._comms_owned
 
     def _begin_starting(self, entry: autofix.QueuedTask) -> None:
         """Move one task out of the queue and into the starting band, where it stays

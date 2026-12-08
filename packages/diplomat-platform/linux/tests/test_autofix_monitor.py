@@ -164,14 +164,19 @@ MAIN = json.dumps({"data": {"repository": {"ref": {"target": {"history": {"nodes
 
 def _gh_by_query(monkeypatch, answers: dict):
     """Stub gh with an answer per shared query (bytes, or an exception to raise), and
-    record each call as ``(query name, its other -f fields)``."""
+    record each call as ``(query name, its other fields)``, a ``-F`` one typed as gh
+    types it."""
     from diplomat_runtime import core
 
     names = {core.read_graphql(n): n for n in answers}
     calls = []
 
     def fake_run(args, timeout=60.0):
-        fields = dict(args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "-f")
+        fields = {}
+        for i, a in enumerate(args):
+            if a in ("-f", "-F"):
+                k, v = args[i + 1].split("=", 1)
+                fields[k] = v if a == "-f" else json.loads(v)
         name = names[fields.pop("query")]
         calls.append((name, fields))
         if isinstance(answers[name], Exception):
@@ -233,3 +238,44 @@ def test_a_base_read_that_fails_fails_the_roots_read(monkeypatch):
     with pytest.raises(gh.GHError, match="Something went wrong"):
         autofixmonitor.fetch_snapshots(ROOT, "alice")
     assert [n for n, _ in calls] == ["monitor-prs", "base-checks", "base-checks"]
+
+
+# MARK: - What a snapshot reads of review threads
+
+
+def _thread(login):
+    """An unresolved thread whose last comment is ``login``'s."""
+    return {"isResolved": False, "viewerCanResolve": True,
+            "comments": {"totalCount": 1, "nodes": [{"author": {"login": login}, "body": "b"}]}}
+
+
+# The first page holds only a thread I answered last.
+FIRST_PAGE = _answer(_pr(7, "main", "SUCCESS") | {"reviewThreads": {
+    "pageInfo": {"hasNextPage": True, "endCursor": "t1"}, "nodes": [_thread("alice")]}})
+
+
+def test_a_thread_owed_past_a_prs_first_page_is_counted(monkeypatch):
+    calls = _gh_by_query(monkeypatch, {
+        "monitor-prs": FIRST_PAGE,
+        "pr-threads": json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
+            "pageInfo": {"hasNextPage": False, "endCursor": "t2"},
+            "nodes": [_thread("bob")]}}}}}).encode(),
+    })
+
+    snaps = autofixmonitor.fetch_snapshots(ROOT, "alice")
+
+    assert calls[1:] == [
+        ("pr-threads", {"owner": "o", "name": "r", "after": "t1", "number": 7})]
+    assert [(s.number, s.threads_unresolved, s.threads_i_owe) for s in snaps] == [(7, 2, 1)]
+
+
+def test_a_thread_page_read_that_fails_fails_the_roots_read(monkeypatch):
+    """Not read as a PR with no more threads, which would owe nothing on them."""
+    calls = _gh_by_query(monkeypatch, {
+        "monitor-prs": FIRST_PAGE,
+        "pr-threads": gh.GHError("GraphQL: Something went wrong"),
+    })
+
+    with pytest.raises(gh.GHError, match="Something went wrong"):
+        autofixmonitor.fetch_snapshots(ROOT, "alice")
+    assert [n for n, _ in calls] == ["monitor-prs", "pr-threads", "pr-threads"]

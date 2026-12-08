@@ -6,7 +6,7 @@ one, so it has to cover all four wizards and keep the section markers a reader
 `selftest._print_prompt_dump`; these pin the routing into it and what it emits.
 
 Skipped without DIPLOMAT_CORE_BIN: building a prompt shells out to the
-diplomat-core CLI, same as the golden-prompt tests.
+diplomat-core CLI.
 """
 
 from __future__ import annotations
