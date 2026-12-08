@@ -314,6 +314,9 @@ jobs:
           DIPLOMAT_PUBLISH_TEST=1 swift run Diplomat
           DIPLOMAT_SPAWN_SCRIPT_TEST=1 swift run Diplomat
           DIPLOMAT_FULL_VOLUME_REQUIRED=1 DIPLOMAT_LOWDISK_TEST=1 swift run Diplomat
+          cp -R ../../diplomat-core/assets "$RUNNER_TEMP/lost-assets"
+          perl -0777 -pi -e 's/\{/{,/' "$RUNNER_TEMP/lost-assets/"{conflicts,review,issues}.json
+          DIPLOMAT_CORE="$RUNNER_TEMP/lost-assets" DIPLOMAT_LOST_ASSET_TEST=1 swift run Diplomat
           # Twice, for the two arms of the terminal ladder. The first takes whichever
           # one the runner's own tmux decides; the second forces the machine without
           # tmux, where Ghostty must be refused rather than offered — a spawn there
@@ -338,6 +341,20 @@ jobs:
           code=0
           DIPLOMAT_LOOKUP=abc perl -e 'alarm 60; exec @ARGV' .build/debug/Diplomat || code=$?
           test "$code" -eq 2
+      # The app builds its prompts in-process, so diplomat-core's build-prompt refusal
+      # never reaches it.
+      - name: A prompt that lost an asset is not dumped
+        working-directory: packages/diplomat-platform/macos
+        run: |
+          cp -R ../../diplomat-core/assets "$RUNNER_TEMP/broken-assets"
+          perl -0777 -pi -e 's/\{/{,/' "$RUNNER_TEMP/broken-assets/conflicts.json"
+          code=0
+          DIPLOMAT_CORE="$RUNNER_TEMP/broken-assets" DIPLOMAT_PRINT_PROMPT=conflicts \
+            perl -e 'alarm 60; exec @ARGV' .build/debug/Diplomat > dump.txt 2> refused.txt || code=$?
+          cat refused.txt
+          test "$code" -eq 1
+          test ! -s dump.txt
+          grep -F "couldn't build the prompt: failed to read $RUNNER_TEMP/broken-assets/conflicts.json: " refused.txt
       # What the two installers write, against stubs and a scratch HOME - the Linux
       # job's test_install_autoupdate.py, for launchd.
       - name: Installer self-test
@@ -567,6 +584,15 @@ jobs:
         env:
           DIPLOMAT_FULL_VOLUME_REQUIRED: '1'
         run: npm test
+      # NixOS has only /usr/bin/env and /bin/sh (one stub here: /bin links to /usr/bin).
+      # The real /usr/bin stays under /usr so its ../lib symlinks resolve. As root: sudo's
+      # secure_path would search the stub for full-volume.sh's commands.
+      - name: The same tests on a NixOS-shaped host
+        run: |
+          stub=$(mktemp -d)
+          cp /usr/bin/env "$stub"; cp "$(readlink -f /bin/sh)" "$stub/sh"
+          sudo unshare -m sh -c 'mkdir -p /usr/nixos-sw && mount --bind /usr/bin /usr/nixos-sw && mount --bind "$0" /usr/bin && exec "$@"' \
+            "$stub" /usr/nixos-sw/env PATH="/usr/nixos-sw:$(dirname "$(command -v node)")" DIPLOMAT_FULL_VOLUME_REQUIRED=1 npm test
       # The example provider, loaded by this daemon against a fake farm, so it keeps to
       # the contract it demonstrates.
       - name: Example provider (docs/examples/agfleet)

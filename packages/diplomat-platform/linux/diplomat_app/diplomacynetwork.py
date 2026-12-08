@@ -251,6 +251,9 @@ def terms(payload: Mapping[str, Any]) -> dict[str, bool]:
                 "mark_ready": payload.get("markReady") is True and whose != "theirs"}
     if kind in ("issues", "audit"):
         return {"opens_prs": payload.get("openPRs") is True}
+    # Its prompt opens a draft PR unless a comment asks for something else.
+    if kind == "command-issue":
+        return {"opens_prs": True}
     return {}
 
 

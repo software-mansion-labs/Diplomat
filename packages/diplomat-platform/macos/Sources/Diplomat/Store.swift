@@ -492,6 +492,24 @@ final class Store: ObservableObject {
         return stored as? [String: Date] ?? [:]
     }
 
+    /// Whether the operator's `!Diplomat` comments queue agents (`pollDiplomatComments`).
+    /// Persisted; kicks a poll on enable. Off, nothing is read and every mark is dropped, so
+    /// switching it back on never runs the comments left meanwhile.
+    @Published var diplomatCommentsEnabled: Bool {
+        didSet {
+            persist(diplomatCommentsEnabled, forKey: Keys.diplomatCommentsEnabled)
+            if !diplomatCommentsEnabled { diplomatCommentMarks = [:] }
+            if diplomatCommentsEnabled && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
+        }
+    }
+
+    /// How far each root's `!Diplomat` comments have been read, by root key. A root with no
+    /// mark is baselined by its first read, so adding a root never runs its backlog; dropped
+    /// as `communityIssuesSince`'s are.
+    private(set) var diplomatCommentMarks: [String: CommandMark] {
+        didSet { persistJSON(diplomatCommentMarks, forKey: Keys.diplomatCommentMarks) }
+    }
+
     /// The logins the auto-review monitor is limited to, as the operator typed them.
     /// Blank ⇒ every author, which is what an applet that was never told otherwise
     /// does. Stored raw because this is a text field: parsing on the way in would
@@ -1290,6 +1308,8 @@ final class Store: ObservableObject {
         static let reviewAllowlistRaw = "reviewAllowlistRaw"
         static let communityIssuesEnabled = "communityIssuesEnabled"
         static let communityIssuesSince = "communityIssuesSince"
+        static let diplomatCommentsEnabled = "diplomatCommentsEnabled"
+        static let diplomatCommentMarks = "diplomatCommentMarks"
         static let reviewReqAttempts = "reviewReqAttempts"
         static let myReviewAttempts = "myReviewAttempts"
         static let reviewRequestsHandled = "reviewRequestsHandled"
@@ -1526,6 +1546,9 @@ final class Store: ObservableObject {
         communityIssuesEnabled = defaults.object(forKey: Keys.communityIssuesEnabled) as? Bool ?? true
         communityIssuesSince = Store.communityMarks(defaults.object(forKey: Keys.communityIssuesSince),
                                                     primary: primary)
+        diplomatCommentsEnabled = defaults.object(forKey: Keys.diplomatCommentsEnabled) as? Bool ?? true
+        diplomatCommentMarks = defaults.data(forKey: Keys.diplomatCommentMarks)
+            .flatMap { try? JSONDecoder().decode([String: CommandMark].self, from: $0) } ?? [:]
         queueAutoRun = defaults.object(forKey: Keys.queueAutoRun) as? Bool ?? true
         // Auto-approvals OFF by default — an auto-review never submits a verdict on my
         // behalf until I explicitly opt in.
@@ -3124,8 +3147,9 @@ final class Store: ObservableObject {
 
     /// The least time from one poll's start to a poll brought forward. A poll is 18
     /// GraphQL points per root (monitor-prs 13, issues 3, closed-prs 1, review-requests
-    /// 1), plus base-checks' 1 per base branch a PR failing a check targets, so one a
-    /// minute with one root is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
+    /// 1), plus base-checks' 1 per base branch a PR failing a check targets and pr-threads'
+    /// 1 per page of a PR's review threads past the first, so one a minute with one root
+    /// is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
     var earlyPollFloor: TimeInterval = 60
 
     /// The poll brought forward and not yet started.
@@ -3253,6 +3277,7 @@ final class Store: ObservableObject {
             if let snaps { await pollMyPRs(snaps: snaps) }
             await pollReviewRequests(read, complete: complete)
             await pollCommunityIssues(read)
+            await pollDiplomatComments(read)
             // Last, so the monitors' finds keep the places they were found in: the
             // operator's own sweep bands behind them anyway, and a fifty-item ask
             // offered first would otherwise decide the arrangement of a queue it is
@@ -3606,6 +3631,133 @@ final class Store: ObservableObject {
         if !scan.fresh.isEmpty { refreshAudit() }
     }
 
+    /// The `what` the `!Diplomat` comment reads are logged under (`noteRootsRead`).
+    private static let diplomatCommentsRead = "!Diplomat comments"
+
+    /// Each root on its own `CommandMark`, read as the community issues are: a root whose
+    /// read fails keeps its mark and is logged, never failed as a poll. A root with no mark
+    /// only takes one (`Commands.baseline`). A command found but not taken holds the mark
+    /// at it (`Commands.advance`'s `deferred`), so a later read still returns it. Each
+    /// command queued gets 👀 (`reactToCommands`).
+    ///
+    /// Not private: the queue self-test drives it with a stubbed gh, and `clock` in place of
+    /// each root's read time.
+    func pollDiplomatComments(_ polled: [PRRef.LocalRepo], clock: Date? = nil) async {
+        guard diplomatCommentsEnabled else { return }
+        if rootsResolved {
+            let current: Set<String> = Set(roots.map(\.key))
+            let kept: [String: CommandMark] = diplomatCommentMarks.filter { current.contains($0.key) }
+            if kept.count != diplomatCommentMarks.count { diplomatCommentMarks = kept }
+        }
+        var read: [PRRef.LocalRepo] = []
+        var failed: [(root: PRRef.LocalRepo, error: Error)] = []
+        for root in polled {
+            let now = clock ?? Date()
+            let held: CommandMark? = diplomatCommentMarks[root.key]
+            let me: String
+            var answer: CommandRead.Page?
+            do {
+                me = try await signedInLogin(root)
+                if let mark = held {
+                    answer = try await AutofixMonitor.fetchDiplomatComments(
+                        root: root, me: me, since: Commands.windowStart(mark, now: now))
+                }
+            } catch {
+                failed.append((root, error))
+                continue
+            }
+            // Switched off while that ran: a mark written now would run, once it is back on,
+            // what was left meanwhile.
+            guard diplomatCommentsEnabled else { return }
+            read.append(root)
+            guard let mark = held, let page = answer else {
+                diplomatCommentMarks[root.key] = Commands.baseline(now: now)
+                continue
+            }
+            let found: [ForgeComment] = Commands.scan(page.comments, me: me, mark: mark, now: now)
+            let put = queueDiplomatComments(found, root: root)
+            let takenIDs: Set<String> = Set(put.taken.map(\.id))
+            let deferred: [ForgeComment] = found.filter { !takenIDs.contains($0.id) }
+            diplomatCommentMarks[root.key] = Commands.advance(mark, taken: put.taken, now: now,
+                                                              heldAt: page.heldAt, deferred: deferred)
+            // After the mark, so a slow or failing reaction costs no ask and no mark.
+            await reactToCommands(put.queued, root: root)
+        }
+        noteRootsRead(Store.diplomatCommentsRead, read: read, failed: failed)
+    }
+
+    /// Who may command the agents in `root`: the forge's signed-in account, never
+    /// `usernameOverride`, which can name anyone. Throws while unknown.
+    private func signedInLogin(_ root: PRRef.LocalRepo) async throws -> String {
+        guard !root.isGitLab else { return try await me(for: root) }
+        guard !me.isEmpty else { throw GHError.unanswered(Store.githubLoginUnknown) }
+        return me
+    }
+
+    /// `c`'s ask in `root`. No author: the operator's own ask has no one to ban.
+    private func commandAsk(_ c: ForgeComment, root: PRRef.LocalRepo) -> RequestedWork {
+        RequestedWork(number: c.number, url: c.itemURL, author: "",
+                      config: .command(CommandConfig(comment: c)), repo: root.key)
+    }
+
+    /// Queue `found`, `root`'s commands (`Commands.scan`). One ask per item: a comment on an
+    /// item whose ask waits is added to it, so one agent handles them all, in order. One
+    /// whose ask is starting, or carried by the network, would miss the prompt already sent:
+    /// it is not taken, and a later poll offers it again. `taken` is what is in an ask now,
+    /// `queued` what this call put there.
+    ///
+    /// Not private: the queue self-test drives it.
+    @discardableResult
+    func queueDiplomatComments(_ found: [ForgeComment], root: PRRef.LocalRepo)
+        -> (taken: [ForgeComment], queued: [ForgeComment]) {
+        let starting: Set<String> = Set(startingTasks.map(\.id))
+        var taken: [ForgeComment] = []
+        var queued: [ForgeComment] = []
+        for c in found {
+            let ask: RequestedWork = commandAsk(c, root: root)
+            let key: String = ask.key
+            guard !starting.contains(key) else { continue }
+            let what = "!Diplomat comment on \(itemLabel(ask.item))"
+            guard let at = requestedWork.firstIndex(where: { $0.key == key }) else {
+                requestOne(ask)
+                AuditLog.log("auto", ask.config.action, "\(what) - queued: \(c.url)")
+                taken.append(c)
+                queued.append(c)
+                continue
+            }
+            let held: RequestedWork = requestedWork[at]
+            guard held.offered.isEmpty, case .command(let cfg) = held.config else { continue }
+            taken.append(c)
+            let next: CommandConfig = cfg.adding(c)
+            guard next != cfg else { continue }
+            let added = RequestedWork(number: held.number, url: held.url, author: held.author,
+                                      config: .command(next), repo: held.repo)
+            requestedWork[at] = added
+            publishRequested([added])
+            AuditLog.log("auto", ask.config.action, "\(what) - added to the queued ask: \(c.url)")
+            queued.append(c)
+        }
+        if !queued.isEmpty { refreshAudit() }
+        return (taken, queued)
+    }
+
+    /// Put 👀 on each of `queued`, so the operator sees an agent took it. Best effort: a
+    /// failure is said in the feed and never retried, its ask and mark standing.
+    private func reactToCommands(_ queued: [ForgeComment], root: PRRef.LocalRepo) async {
+        var said = false
+        for c in queued {
+            do {
+                try await AutofixMonitor.reactToCommand(root: root, comment: c)
+            } catch {
+                let ask: RequestedWork = commandAsk(c, root: root)
+                let why = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                AuditLog.log("auto", ask.config.action, "!Diplomat comment on \(itemLabel(ask.item)) - "
+                             + "queued, but 👀 could not be added: \(why.prefix(120))")
+                said = true
+            }
+        }
+        if said { refreshAudit() }
+    }
     /// PRs that request MY review: dispatch a review whenever I OWE
     /// one — i.e. the latest "review requested from me" is newer than my last review of
     /// that PR. Robust to re-requests (a fresh request re-qualifies even after I reviewed
@@ -4054,7 +4206,8 @@ final class Store: ObservableObject {
     ///
     /// Capacity is re-counted per task because each spawn fills a slot. A spawn
     /// failure stops the drain: it means terminal automation is broken, not that this
-    /// one task was unlucky, and each entry is taken off the list before it is tried —
+    /// one task was unlucky (bar a prompt that lost an asset, which is that task's own),
+    /// and each entry is taken off the list before it is tried —
     /// so walking the whole queue into the same failure would clear the panel of every
     /// queued row at once, for a reason none of them caused. With the network on, a
     /// rating still runs here (`offersToNetwork`), so the cap, the budget or the disk
@@ -4137,7 +4290,7 @@ final class Store: ObservableObject {
             // saturate-and-drain episodes instead of one apiece.
             capacityLogged = false
             switch await runQueuedTask(entry, forced: false) {
-            case .failed: return
+            case .failed where entry.job.promptFailure == nil: return
             // Every remaining entry run in the same place would be priced against the
             // same windows (one in the same currency), or the same disk, or offered to
             // the same silent daemon, and get the same answer, and the dispatch has
@@ -4162,8 +4315,8 @@ final class Store: ObservableObject {
     // has room — behind the monitors' finds, a review ahead of the conflict fixes and an
     // issue fix behind them (`AgentTaskQueue.band`).
 
-    /// The config behind one ask: a review, an issue fix, a Comms investigation, or a
-    /// Pipeline rating.
+    /// The config behind one ask: a review, an issue fix, a Comms investigation, a
+    /// Pipeline rating, or the operator's `!Diplomat` comments on one item.
     ///
     /// Everything downstream reads an ask through `action` / `noun` / `depth` /
     /// `buildPrompt`, so the queue, the panel and the drain never branch on which kind
@@ -4174,6 +4327,7 @@ final class Store: ObservableObject {
         case issues(IssueConfig)
         case investigate(InvestigateConfig)
         case rate(RateConfig)
+        case command(CommandConfig)
 
         /// The queue verb this ask waits under, which is also its `AgentJob.kind`
         /// and the verb its dispatch writes to the activity feed.
@@ -4183,6 +4337,7 @@ final class Store: ObservableObject {
             case .issues: return AgentTaskQueue.issuesAction
             case .investigate: return AgentTaskQueue.investigateAction
             case .rate: return AgentTaskQueue.rateAction
+            case .command(let cfg): return cfg.verb
             }
         }
 
@@ -4193,6 +4348,7 @@ final class Store: ObservableObject {
             case .issues: return "Issues"
             case .investigate: return "Investigate"
             case .rate: return "Rating"
+            case .command: return "!Diplomat"
             }
         }
 
@@ -4201,7 +4357,7 @@ final class Store: ObservableObject {
             case .review(let cfg): return cfg.depth
             case .issues(let cfg): return cfg.depth
             case .investigate: return "slack"
-            case .rate: return ""
+            case .rate, .command: return ""
             }
         }
 
@@ -4211,6 +4367,7 @@ final class Store: ObservableObject {
             case .issues(let cfg): return cfg.buildPrompt()
             case .investigate(let cfg): return cfg.buildPrompt()
             case .rate: return ""
+            case .command(let cfg): return cfg.buildPrompt()
             }
         }
 
@@ -4219,7 +4376,7 @@ final class Store: ObservableObject {
             switch self {
             case .review(let cfg): return .init(review: cfg)
             case .issues(let cfg): return .init(issues: cfg)
-            case .investigate, .rate: return .init()
+            case .investigate, .rate, .command: return .init()
             }
         }
 
@@ -4228,14 +4385,15 @@ final class Store: ObservableObject {
             switch self {
             case .review(let cfg): return cfg.fastTrack == true
             case .issues(let cfg): return cfg.pipeline == true || cfg.linear != nil
-            case .investigate: return false
+            case .investigate, .command: return false
             case .rate: return true
             }
         }
     }
 
-    /// One PR to review, issue to fix or investigation to run that a sweep or a Slack
-    /// message asked for, or a Pipeline sync's ask, waiting for a free slot.
+    /// One PR to review, issue to fix or investigation to run that a sweep, a Slack
+    /// message or a `!Diplomat` comment asked for, or a Pipeline sync's ask, waiting for a
+    /// free slot.
     ///
     /// This is the only work in the queue the applet has to REMEMBER. Everything else
     /// there is a monitor's find, re-derived from GitHub on every poll — but a PR
@@ -4283,8 +4441,8 @@ final class Store: ObservableObject {
         /// many repo roots are loaded (`PRRef.itemLabel`). Carries the depth because that
         /// is the choice a sweep is worth re-reading later: the same PR queued from a
         /// `max` sweep and from a `quick` one are different jobs. An investigation's
-        /// number is a meaningless Slack ts, so it wears its own label; a rating has no
-        /// depth.
+        /// number is a meaningless Slack ts, so it wears its own label; a rating and a
+        /// `!Diplomat` ask have no depth.
         func label(roots: Int) -> String {
             if case .investigate(let cfg) = config { return cfg.label }
             if case .rate = config {
@@ -4297,6 +4455,7 @@ final class Store: ObservableObject {
             if case .issues(let cfg) = config, let linear = cfg.linear {
                 return "\(config.noun) · \(linear.identifier) · \(config.depth)"
             }
+            if case .command = config { return "\(config.noun) · \(PRRef.itemLabel(item: item, roots: roots))" }
             return "\(config.noun) · \(PRRef.itemLabel(item: item, roots: roots)) · \(config.depth)"
         }
 
@@ -4344,6 +4503,8 @@ final class Store: ObservableObject {
                 config = .investigate(try c.decode(InvestigateConfig.self, forKey: .config))
             } else if action == AgentTaskQueue.rateAction {
                 config = .rate(try c.decode(RateConfig.self, forKey: .config))
+            } else if action == CommandConfig.prKind || action == CommandConfig.issueKind {
+                config = .command(try c.decode(CommandConfig.self, forKey: .config))
             } else {
                 config = .review(try c.decode(ReviewConfig.self, forKey: .config))
             }
@@ -4363,6 +4524,7 @@ final class Store: ObservableObject {
             case .issues(let cfg): try c.encode(cfg, forKey: .config)
             case .investigate(let cfg): try c.encode(cfg, forKey: .config)
             case .rate(let cfg): try c.encode(cfg, forKey: .config)
+            case .command(let cfg): try c.encode(cfg, forKey: .config)
             }
         }
     }
@@ -4398,7 +4560,7 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Queue one review per PR `cfg` sweeps. Returns `(queued, already)`.
+    /// Queue one review per PR `cfg` sweeps (`requestSweep`).
     ///
     /// The PRs come from the panel's own last fetch rather than a fresh one: it is the
     /// list the operator was looking at when they pressed the button, which is the list
@@ -4406,11 +4568,11 @@ final class Store: ObservableObject {
     /// drain (`AgentTaskQueue.stillOwed`); one the sweep should not have caught in the
     /// first place is what **cancel** is for.
     @discardableResult
-    func requestReviewSweep(_ cfg: ReviewConfig) -> (queued: Int, already: Int) {
+    func requestReviewSweep(_ cfg: ReviewConfig) -> (queued: Int, already: Int, lost: String?) {
         let targets = Filters.sweptPRs(prs, author: cfg.sweepAuthor,
                                        includeDrafts: cfg.includeDrafts,
                                        includeReady: cfg.includeReady)
-        return request(targets.map { pr in
+        return requestSweep(targets.map { pr in
             RequestedWork(number: pr.number, url: pr.url,
                           // The ban dimension, and only someone else's PR has one.
                           author: cfg.disposition == .theirs ? pr.author : "",
@@ -4418,7 +4580,7 @@ final class Store: ObservableObject {
         })
     }
 
-    /// Queue one fix per issue `cfg` sweeps. Returns `(queued, already)`.
+    /// Queue one fix per issue `cfg` sweeps (`requestSweep`).
     ///
     /// The issues come from the panel's own last fetch, for the same reason the PRs
     /// above do. What the drain cannot do for these is retire them: the monitor poll
@@ -4427,17 +4589,28 @@ final class Store: ObservableObject {
     /// has been dealt with since — and **cancel** is the way out of an ask the sweep
     /// should not have caught.
     @discardableResult
-    func requestIssueSweep(_ cfg: IssueConfig) -> (queued: Int, already: Int) {
+    func requestIssueSweep(_ cfg: IssueConfig) -> (queued: Int, already: Int, lost: String?) {
         let targets = Filters.sweptIssues(issues, target: cfg.target,
                                           author: cfg.sweepAuthor,
                                           unassignedOnly: cfg.unassignedOnly)
-        return request(targets.map { issue in
+        return requestSweep(targets.map { issue in
             RequestedWork(number: issue.number, url: issue.url,
                           // The ban dimension. Only a scope that names one person has
                           // one, matching the login the wizard would ban-check.
                           author: cfg.target == .someone ? issue.author : "",
                           config: .issues(cfg.forIssue(issue.number)))
         })
+    }
+
+    /// `request` for a sweep: `(queued, already)`, or nothing queued and the first asset
+    /// load its prompts lost. They are built before any ask is stored, so a press that
+    /// cannot build them gets the error rather than asks that fail on every poll.
+    private func requestSweep(_ asks: [RequestedWork]) -> (queued: Int, already: Int, lost: String?) {
+        if let lost = asks.lazy.compactMap({ self.requestedTask($0)?.job.promptFailure }).first {
+            return (0, 0, lost)
+        }
+        let (queued, already) = request(asks)
+        return (queued, already, nil)
     }
 
     /// Store and publish whichever of `asks` is not already queued, and say how many
@@ -4502,13 +4675,18 @@ final class Store: ObservableObject {
             break
         case .rate(let cfg):
             rating = cfg
+        case .command(var cfg):
+            guard let root else { return nil }
+            cfg.home = root
+            config = .command(cfg)
         }
         // A fix is deliberately NOT PR-scoped (an issue link, no PR number): the dispatch
         // dedup keys on a PR number, so an issue number would collide with the PR sharing
         // it. The assignee claim, visible to every machine, keeps two agents off one issue.
-        // Nor is a rating, which runs no agent.
-        let isPR = action == AgentTaskQueue.reviewAction
-        let link: String? = isPR || rating != nil ? entry.url
+        // Nor is a rating, which runs no agent, nor a `!Diplomat` ask on an issue.
+        let isPR: Bool = action == AgentTaskQueue.reviewAction || action == CommandConfig.prKind
+        let linked: Bool = isPR || rating != nil || action == CommandConfig.issueKind
+        let link: String? = linked ? entry.url
             : action == AgentTaskQueue.issuesAction ? entry.issueLink(in: roots) : nil
         return QueuedAgentTask(
             id: entry.key,
@@ -4695,6 +4873,12 @@ final class Store: ObservableObject {
         banListUnreadable && !(task.job.authorLogin ?? "").isEmpty
     }
 
+    /// Held by its switched-off monitor: of `isHeld`'s holds, the one nothing automatic
+    /// releases, and the one the queued row reads as *monitor off*.
+    func heldByMonitor(_ task: QueuedAgentTask) -> Bool {
+        isPaused(task.job.counter) && !commsOwnedKeys.contains(task.id)
+    }
+
     /// Dispatch one queued task past the capacity check its caller already made, and
     /// record the attempt its monitor would have recorded.
     ///
@@ -4846,7 +5030,7 @@ final class Store: ObservableObject {
         case .inFlight:
             error = "\(entry.job.label): an agent is already on this PR."
         case .banned:
-            let who = BanList.refusedWho(entry.job.authorLogin ?? "")
+            let who = BanList.refusedWho(entry.job)
             error = "\(entry.job.label): \(who) is banned (\(Store.banRemedy(entry.job)))."
         case .banListUnreadable:
             error = "\(entry.job.label): \(BanList.unreadReason)."
@@ -4910,7 +5094,9 @@ final class Store: ObservableObject {
     /// the ban check, in-flight dedup, spawn, tracking, counters - so
     /// a button click and a monitor tick cannot behave differently by accident.
     struct AgentJob: Equatable {
-        var kind: String            // "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate"
+        /// "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate" |
+        /// "command" | "command-issue"
+        var kind: String
         var auditAction: String     // activity-feed verb
         var label: String           // label core (source prefix / retry suffix added by the gate)
         var prompt: String
@@ -4918,9 +5104,9 @@ final class Store: ObservableObject {
         /// audits). Deduped as PR-scoped only with `prNumber`.
         var prURL: String?
         var prNumber: Int?
-        var authorLogin: String?    // whose PR we'd be reviewing — the ban dimension (nil = none)
+        var authorLogin: String?    // whose PR, issue or Slack ask — the ban dimension (nil = none)
         /// Telemetry ledger identity ("" = not tracked).
-        var ledgerKey: String = ""
+        var ledgerKey: String
         var counter: AutoCounter?   // which monitor, or the Pipeline, owns this job
         /// The stamp the monitor that owns this job records against the PR when an
         /// agent launches (`ReviewAttempt.requestedAt`) — the request timestamp for a
@@ -4930,16 +5116,40 @@ final class Store: ObservableObject {
         /// retry backoff the reconciler's own dispatch would have. Read only on that
         /// path: a panel spawn keeps no attempt record, and a job with no monitor
         /// behind it (the sweeps) has no stamp to carry.
-        var attemptStamp: String = ""
+        var attemptStamp: String
         /// The checkout the agent works in: its repo root, or the checkout of a repo
         /// listed under Settings → OTHER REPOS. nil is the primary root.
         var directory: String?
         /// What `prompt` was built to let the agent do. An offer to the network states it
         /// beside the prompt (`NetworkOffer.from`).
-        var allows = Allows()
+        var allows: Allows
         /// A Pipeline rating's, whose dispatch runs its job headless here
         /// (`startPipelineRate`) rather than an agent.
         var rating: RateConfig?
+        /// The first asset load that failed while `prompt` was built, which then lacks
+        /// that asset's text: `dispatchAgent` starts nothing on it.
+        let promptFailure: String?
+
+        init(kind: String, auditAction: String, label: String, prompt: @autoclosure () -> String,
+             prURL: String? = nil, prNumber: Int? = nil, authorLogin: String? = nil,
+             ledgerKey: String = "", counter: AutoCounter? = nil, attemptStamp: String = "",
+             directory: String? = nil, allows: Allows = Allows(), rating: RateConfig? = nil) {
+            let built = CoreAssets.firstFailure(during: prompt)
+            self.kind = kind
+            self.auditAction = auditAction
+            self.label = label
+            self.prompt = built.value
+            self.prURL = prURL
+            self.prNumber = prNumber
+            self.authorLogin = authorLogin
+            self.ledgerKey = ledgerKey
+            self.counter = counter
+            self.attemptStamp = attemptStamp
+            self.directory = directory
+            self.allows = allows
+            self.rating = rating
+            promptFailure = built.failure
+        }
 
         struct Allows: Equatable {
             /// A review of the operator's own PR: fixes go on its branch.
@@ -5072,6 +5282,9 @@ final class Store: ObservableObject {
     /// A rating (`AgentJob.rating`) passes the same gates, never through the network,
     /// and in place of a spawn starts its job headless (`startPipelineRate`): no
     /// terminal, run book record or telemetry.
+    ///
+    /// A job whose prompt lost an asset (`AgentJob.promptFailure`) passes the gates and
+    /// then fails, starting and offering nothing.
     @discardableResult
     func dispatchAgent(_ job: AgentJob, source: AgentDispatchGate.Source,
                        attemptNumber: Int = 1,
@@ -5167,7 +5380,7 @@ final class Store: ObservableObject {
                 stageQueued(job, attemptNumber: attemptNumber)
                 return .banListUnreadable
             }
-            let who = BanList.refusedWho(job.authorLogin ?? "")
+            let who = BanList.refusedWho(job)
             AuditLog.log(source.rawValue, "ban-skip",
                          "\(job.label) — \(who) is banned (\(Store.banRemedy(job)))")
             refreshAudit()
@@ -5199,6 +5412,10 @@ final class Store: ObservableObject {
         let rowLabel = AgentDispatchGate.label(source: source, core: job.label,
                                                attemptNumber: attemptNumber,
                                                requested: job.requested)
+        if let failure = job.promptFailure {
+            return spawnFailed(job, source: source, rowLabel: rowLabel,
+                               "couldn't build the prompt: \(failure)")
+        }
         if let rating = job.rating {
             startPipelineRate(rating, label: rowLabel)
             dropStarted(job)
@@ -5225,13 +5442,17 @@ final class Store: ObservableObject {
             await settleAgents()
             return .spawned(terminal: opened?.rawValue ?? AgentWindows.detached)
         } catch {
-            let msg = (error as? LocalizedError)?.errorDescription ?? "\(error)"
-            AuditLog.log(source.rawValue, "spawn-failed",
-                         "\(job.label) failed to spawn: \(msg)")
-            refreshAudit()
-            commsSpawnFailed(label: rowLabel, why: msg)
-            return .failed(msg)
+            return spawnFailed(job, source: source, rowLabel: rowLabel,
+                               (error as? LocalizedError)?.errorDescription ?? "\(error)")
         }
+    }
+
+    private func spawnFailed(_ job: AgentJob, source: AgentDispatchGate.Source,
+                             rowLabel: String, _ msg: String) -> DispatchOutcome {
+        AuditLog.log(source.rawValue, "spawn-failed", "\(job.label) failed to spawn: \(msg)")
+        refreshAudit()
+        commsSpawnFailed(label: rowLabel, why: msg)
+        return .failed(msg)
     }
 
     /// Offer one job the gate passed to its repository's pool, and book the run the pool
@@ -5239,9 +5460,11 @@ final class Store: ObservableObject {
     /// a pid and a window.
     ///
     /// A job the network does not take starts no agent here either. Automatic work is
-    /// staged back and offered again next cycle; a refusal of the job's own is said once
-    /// for the job, in the feed and on its row (`networkJobRefusals`), a daemon that takes
-    /// no job once per spell. A job the operator started is answered with the sentence.
+    /// queued again: a monitor's find by `stageQueued`, an ask by staying on the ask list,
+    /// which `offerRequestedWork` re-offers every poll. A refusal of the job's own is said
+    /// once for the job, in the feed and on its row (`networkJobRefusals`), a daemon that
+    /// takes no job once per spell. A job the operator started is answered with the
+    /// sentence.
     ///
     /// An offer with no definite answer may be in the pool. Automatic work is offered
     /// again from the queue, which the daemon answers with the task it holds; the

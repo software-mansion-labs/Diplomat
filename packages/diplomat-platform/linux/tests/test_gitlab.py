@@ -18,6 +18,7 @@ from test_comms_store import needs_core
 from diplomat_runtime import (
     autofix, configbase, core, gh, gitlab, glab, localrepos, prref, review,
 )
+from diplomat_runtime.glab import run as real_glab_run  # bound before conftest swaps glab.run out
 from diplomat_runtime.models import API, OPEN_PR_PAGES
 from diplomat_runtime.prref import LocalRepo, item_key_from_url, parse_pr_ref
 
@@ -47,6 +48,7 @@ ADAPTERS = {
                     "review-requests-left-review", "review-requests-dst",
                     "review-requests-reviewed")},
     "issues": lambda env: gitlab.issues(env, _unasked), "mr": gitlab.mr,
+    "commands": gitlab.commands,
 }
 #: Fixtures with a full member page: in ``{answer, members}``, ``members`` the
 #: ``members/all`` answer to any lookup; out ``{asked, result}``, ``asked`` the id lists
@@ -196,6 +198,24 @@ def test_a_blip_costs_an_attempt_not_the_read(monkeypatch):
 
     monkeypatch.setattr(glab, "run", flaky)
     assert [i.number for i in API.fetch_open_issues(LAB)] == [5, 4, 3]
+
+
+def test_glabs_warning_about_its_other_config_files_is_no_part_of_its_error(tmp_path,
+                                                                             monkeypatch):
+    stub = tmp_path / "glab-stub"
+    stub.write_text(
+        "#!/bin/sh\ncat >&2 <<'EOF'\n"
+        "Warning: Multiple config files found. Only the first one will be used.\n"
+        "  Using: /h/.config/glab-cli/config.yml\n"
+        "  Ignoring: /h/Library/Application Support/glab-cli/config.yml\n"
+        "  Ignoring: /etc/xdg/glab-cli/config.yml\n"
+        "Consider consolidating to one location to avoid confusion.\n"
+        "glab: 401 Unauthorized\nEOF\nexit 1\n")
+    stub.chmod(0o755)
+    monkeypatch.setattr(glab, "_cached_path", str(stub))
+    with pytest.raises(gh.GHError) as raised:
+        real_glab_run(["api", "user"])
+    assert str(raised.value) == "glab exited 1: glab: 401 Unauthorized"
 
 
 def test_no_signed_in_user_and_no_merge_request_raise():

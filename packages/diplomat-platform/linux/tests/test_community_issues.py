@@ -151,6 +151,20 @@ def test_a_banned_authors_issue_is_not_queued(watched, monkeypatch):
     assert _feed("ban-skip") == ["Issue #7 by @mallory - author is banned, not queued"]
 
 
+def test_a_queued_fix_refused_for_a_ban_names_the_issues_author(watched, monkeypatch):
+    _spawn_recorder(monkeypatch)
+    watched._autofix_poll_once()
+    watched.found.append(_filed(7, author="mallory"))
+    watched._autofix_poll_once()
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [bans.BannedAuthor("mallory")])
+
+    watched._execute_queued_task(watched.queued_tasks[0])
+
+    [skip] = _feed("ban-skip")
+    assert skip.partition(" - ")[2].partition(" is banned ")[0] == "the issue's author"
+    assert watched.error.partition(": ")[2].partition(" is banned ")[0] == "the issue's author"
+
+
 def test_an_unreadable_ban_list_queues_no_issue_and_keeps_the_mark(watched, monkeypatch):
     """Each issue filed meanwhile is judged once the list reads."""
     monkeypatch.setattr(bans, "read", _REAL_READ)

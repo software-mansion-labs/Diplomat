@@ -19,6 +19,7 @@ import contextlib
 import dataclasses
 import inspect
 import json
+import locale
 import os
 import re
 import shlex
@@ -652,6 +653,18 @@ def test_a_2x_run_is_priced_from_session_export(tmp_path, monkeypatch):
 def test_a_1x_run_is_priced_from_export(tmp_path, monkeypatch):
     fake_opencode(tmp_path, monkeypatch, _exporter(V1, "export"))
     assert usagescan.opencode_task_tokens(SID) == 12510 + 2 + 7
+
+
+@pytest.mark.skipif(not hasattr(locale, "getencoding"),
+                    reason="3.10's subprocess asks C for the locale's encoding")
+def test_an_export_is_read_as_utf8_under_any_locale(tmp_path, monkeypatch):
+    """OpenCode prints UTF-8 whatever the locale; this text does not decode as EUC-JP."""
+    export = {"info": {}, "messages": [
+        {"text": "zażółć — ready", "tokens": {"input": 10, "output": 5}}]}
+    fake_opencode(tmp_path, monkeypatch, V2 + "cat <<'JSON'\n"
+                  + json.dumps(export, ensure_ascii=False) + "\nJSON\n")
+    monkeypatch.setattr(locale, "getencoding", lambda: "euc_jp")
+    assert usagescan.opencode_task_tokens(SID) == 15
 
 
 def test_the_budgets_the_resolve_timeouts_comment_names_bound_the_pricing_path(
@@ -1315,11 +1328,24 @@ def test_a_shell_with_no_state_home_means_the_default(tmp_path, monkeypatch):
 
 
 def test_an_rc_that_prints_paths_does_not_name_the_binary(tmp_path, monkeypatch):
-    """The answer is the last executable path before the marker, so a banner — even
-    one naming an executable — ahead of it is not mistaken for the CLI."""
+    """The answer is the last executable ``opencode`` path before the marker, so a
+    banner — even one naming an executable — ahead of it is not mistaken for the CLI."""
     exe = fake_opencode(tmp_path, monkeypatch, V2)
     monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(tmp_path, "echo /bin/ls\necho hi\n"))
     assert usagescan.opencode_binary() == str(exe)
+
+
+def test_an_rc_that_prints_a_path_names_no_binary_when_none_is_installed(tmp_path,
+                                                                        monkeypatch):
+    """``command -v opencode`` prints nothing then, which leaves the rc's lines."""
+    wrapper = tmp_path / "my-opencode"
+    wrapper.write_text("#!/bin/sh\n", encoding="utf-8")
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setenv("DIPLOMAT_SHELL",
+                       quiet_shell(tmp_path, f"echo {wrapper}\necho /bin/ls\n"))
+    assert usagescan._shell_probe() == (None, os.environ["XDG_STATE_HOME"])
+    assert usagescan.opencode_binary() is None
 
 
 def test_a_shell_integrations_escapes_do_not_hide_the_binary(tmp_path, monkeypatch):

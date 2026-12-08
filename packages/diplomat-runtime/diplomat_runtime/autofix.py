@@ -997,13 +997,18 @@ def queued_root(key: str) -> str | None:
 # ones the Review-PRs and Fix-issues spawns write to the activity feed, because each ask
 # is that spawn, split into one task per PR / per issue. The third is a Comms
 # investigation: numbered by the Slack message's ts, and about no PR. The fourth is a
-# Pipeline rating, run headless rather than by an agent.
+# Pipeline rating, run headless rather than by an agent. The last two are the operator's
+# ``!Diplomat`` comments on a PR / merge request and on an issue (``commands.PR_KIND``,
+# ``commands.ISSUE_KIND``).
 QUEUE_REVIEW_ACTION = "review"
 QUEUE_ISSUES_ACTION = "issues"
 QUEUE_INVESTIGATE_ACTION = "investigate"
 QUEUE_RATE_ACTION = "rate"
+QUEUE_COMMAND_ACTION = "command"
+QUEUE_COMMAND_ISSUE_ACTION = "command-issue"
 QUEUE_REQUESTED_ACTIONS = frozenset(
-    {QUEUE_REVIEW_ACTION, QUEUE_ISSUES_ACTION, QUEUE_INVESTIGATE_ACTION, QUEUE_RATE_ACTION})
+    {QUEUE_REVIEW_ACTION, QUEUE_ISSUES_ACTION, QUEUE_INVESTIGATE_ACTION, QUEUE_RATE_ACTION,
+     QUEUE_COMMAND_ACTION, QUEUE_COMMAND_ISSUE_ACTION})
 
 # The bands whose work waits behind the rest, nearest-first — a requested review, then
 # a rating, then a conflict or CI fix, then a requested issue fix, then an investigation,
@@ -1045,7 +1050,10 @@ def queue_band(key: str) -> int:
     where they start new work.
 
     An investigation comes last, being a triage's reading of a Slack message, not the
-    operator's ask of a known PR or issue."""
+    operator's ask of a known PR or issue.
+
+    The operator's ``!Diplomat`` comments band 0 with the monitors' finds, on either
+    verb: each is their explicit ask of one item, made right now."""
     verb, _, _ = key.partition(":")
     return next((i + 1 for i, band in enumerate(QUEUE_LAST_BANDS) if verb in band), 0)
 
@@ -1173,7 +1181,9 @@ class AgentJob:
     everything that HAPPENS - ban check, in-flight dedup, spawn, registration,
     counters. Twin of Store.AgentJob on macOS."""
 
-    kind: str  # "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate"
+    # "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate" | "command"
+    # | "command-issue"
+    kind: str
     audit_action: str  # activity-feed verb
     label: str  # label core (source prefix / retry suffix added by dispatch_label)
     prompt: str
@@ -1182,7 +1192,7 @@ class AgentJob:
     # Set for a PR-scoped job only, never an issue's, and None for a PR in another
     # listed checkout; with ``pr_url`` it makes :attr:`item`, the dedup key.
     pr_number: int | None = None
-    author_login: str | None = None  # whose PR we'd review - the ban dimension
+    author_login: str | None = None  # whose PR, issue or Slack ask - the ban dimension
     # Telemetry ledger identity (see ledger_key). Set for auto jobs only: the screen
     # measures the MONITORS, and a wizard click is the operator's own doing.
     ledger_key: str = ""
@@ -1315,7 +1325,7 @@ class RequestedWork:
         """The row this task wears while ``roots`` repo roots are loaded, its item named
         by :func:`item_label`. Carries the depth because that is the choice a sweep is
         worth re-reading later: the same PR queued from a `max` sweep and from a `quick`
-        one are different jobs. A rating has none.
+        one are different jobs. A rating and a ``!Diplomat`` ask have none.
 
         An investigation's label comes from its config (``InvestigateConfig.label``):
         its number is a Slack ts, which reads as nothing on a row."""
@@ -1327,6 +1337,8 @@ class RequestedWork:
                  else self.linear or f"#{self.number}")
         if self.action == QUEUE_RATE_ACTION:
             return f"Rating · {named}"
+        if self.action in (QUEUE_COMMAND_ACTION, QUEUE_COMMAND_ISSUE_ACTION):
+            return f"!Diplomat · {named}"
         noun = "Issues" if self.action == QUEUE_ISSUES_ACTION else "Review"
         return f"{noun} · {named} · {self.config.get('depth', '')}"
 

@@ -10,11 +10,13 @@ the Python builder is wrong.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -26,6 +28,7 @@ from diplomat_app.cifix import CIFixConfig  # noqa: E402
 from diplomat_app.conflicts import ConflictConfig  # noqa: E402
 from diplomat_app.issues import IssueConfig  # noqa: E402
 from diplomat_runtime import appconfig  # noqa: E402
+from diplomat_runtime.commands import CommandComment, CommandConfig  # noqa: E402
 from diplomat_runtime.issuetarget import IssueTarget  # noqa: E402
 from diplomat_runtime.prref import LocalRepo  # noqa: E402
 from diplomat_runtime.prtarget import PRTarget  # noqa: E402
@@ -118,6 +121,23 @@ GOLDEN_MODES: dict[str, object] = {
     "review-fast-track": lambda: ReviewConfig(
         depth="max", target=PRTarget.SPECIFIC, me=ME, specific_pr="337",
         specific_author=SpecificAuthor.MINE, fast_track=True),
+    # !Diplomat comments: an inline one on a line and a multi-line CRLF one on a GitHub PR,
+    # and one on a GitLab issue.
+    "command-pr": lambda: CommandConfig(
+        337, True, "https://github.com/acme/widget/pull/337", (
+            CommandComment("https://github.com/acme/widget/pull/337#discussion_r101",
+                           "!Diplomat this should return early when the list is empty",
+                           "2026-12-01T10:00:00Z", "src/list.ts", 42),
+            CommandComment("https://github.com/acme/widget/pull/337#issuecomment-202",
+                           "!Diplomat\r\nTwo more things:\r\n- rename `fetchAll` to `fetchPage`\r\n"
+                           "- add a test for the empty page", "2026-12-01T10:05:00Z"),
+        ), LocalRepo("acme", "widget", "/w/widget")),
+    "command-issue-gitlab": lambda: CommandConfig(
+        421, False, "https://gitlab.example.com/group/sub/proj/-/work_items/421", (
+            CommandComment("https://gitlab.example.com/group/sub/proj/-/work_items/421#note_9001",
+                           "!Diplomat find out why this only happens on Android 14",
+                           "2026-12-01T11:00:00Z"),
+        ), GITLAB_HOME),
 }
 
 
@@ -189,6 +209,8 @@ def _without_schema(section: str):
     ("investigate", "comms.json", _without_schema("classifier"),
      "comms.json has no classifier.schema object"),
     ("comms-classifier", "comms.json", _invalid, "failed to read {path}: "),
+    ("command-pr", "command.json", _invalid, "failed to read {path}: "),
+    ("command-issue-gitlab", "gitlab.json", _invalid, "failed to read {path}: "),
 ])
 def test_a_prompt_whose_asset_does_not_load_is_not_built(name, asset, spoil, error, tmp_path,
                                                          monkeypatch):
@@ -210,6 +232,7 @@ def test_a_prompt_whose_asset_does_not_load_is_not_built(name, asset, spoil, err
     ("investigate", "config.json"),
     ("comms-classifier", "config.json"),
     ("comms-classifier-multi", "config.json"),
+    ("command-pr", "config.json"),
 ])
 def test_a_prompt_builds_past_a_broken_asset_it_has_no_use_for(name, asset, tmp_path, monkeypatch):
     golden = (GOLDEN_DIR / f"{name}.expected.txt").read_bytes()
@@ -241,10 +264,14 @@ def test_the_assets_readme_describes_the_issues_scope_issues_json_has():
     assert "enumeration" not in row
 
 
-def test_the_assets_readme_names_the_goldens_the_known_author_tier_reaches():
+def _known_author_tier_bullet() -> str:
     readme = (core.assets_dir() / "README.md").read_text(encoding="utf-8")
     bullet = re.search(r"^- \*\*The known-author single-PR tier\*\*.*(?:\n  .*)*", readme, re.M)
-    keys, prose = re.search(r"\((.+?)\)(.+)", " ".join(bullet.group(0).split())).groups()
+    return " ".join(bullet.group(0).split())
+
+
+def test_the_assets_readme_names_the_goldens_the_known_author_tier_reaches():
+    keys, prose = re.search(r"\((.+?)\)(.+)", _known_author_tier_bullet()).groups()
     keys = re.findall(r"`([\w.]+)`", keys)
     review = core.review()
 
@@ -260,6 +287,45 @@ def test_the_assets_readme_names_the_goldens_the_known_author_tier_reaches():
         k: set() if k in named else named & set(GOLDEN_MODES) for k in keys}
 
 
+def test_the_assets_readme_leaves_case_a_b_to_an_unresolved_author_poll():
+    assert ("goes into every single-PR review whose author is known; only a wizard whose "
+            "author poll is unresolved spawns the CASE A/B prompt.") in _known_author_tier_bullet()
+    wizard = ReviewConfig(depth="max", target=PRTarget.SPECIFIC, me=ME, specific_pr="337")
+    reviews = {
+        "my sweep's PR": ReviewConfig(depth="max", me=ME).for_pr(337),
+        "someone's sweep's PR": ReviewConfig(
+            depth="max", target=PRTarget.SOMEONE, username="someuser", me=ME).for_pr(337),
+        "wizard, polled mine": replace(wizard, specific_author=SpecificAuthor.MINE),
+        "wizard, polled theirs": replace(wizard, specific_author=SpecificAuthor.THEIRS),
+        "wizard, poll unresolved": wizard,
+    }
+    assert {name: "WHO AUTHORED IT" in cfg.build_prompt() for name, cfg in reviews.items()} == {
+        "my sweep's PR": False, "someone's sweep's PR": False, "wizard, polled mine": False,
+        "wizard, polled theirs": False, "wizard, poll unresolved": True}
+
+
+# MARK: - The Linux README
+
+
+def test_a_file_the_linux_readme_says_needs_core_bin_skips_without_it(monkeypatch):
+    linux = Path(__file__).resolve().parents[1]
+    readme = (linux / "README.md").read_text(encoding="utf-8")
+    needing = [b.split("`")[1] for b in re.split(r"\n(?=- )|\n\n", readme)
+               if b.startswith("- `tests/") and "Needs `DIPLOMAT_CORE_BIN`" in " ".join(b.split())]
+    assert needing
+    monkeypatch.delenv("DIPLOMAT_CORE_BIN", raising=False)
+
+    def skips(name: str) -> bool:
+        spec = importlib.util.spec_from_file_location(f"readme_{Path(name).stem}", linux / name)
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, spec.name, module)
+        spec.loader.exec_module(module)
+        mark = getattr(module, "pytestmark", None)
+        return mark is not None and (mark.name, mark.args) == ("skipif", (True,))
+
+    assert {n: skips(n) for n in needing} == dict.fromkeys(needing, True)
+
+
 # MARK: - The assets each builder's docs name
 
 
@@ -272,6 +338,7 @@ BUILDERS = {
     "conflicts": (ConflictConfig, "Conflict.swift"),
     "ci": (CIFixConfig, "CIFix.swift"),
     "audit": (AuditConfig, "Audit.swift"),
+    "command": (CommandConfig, "Commands.swift"),
 }
 
 # The GitLab roots no golden covers.

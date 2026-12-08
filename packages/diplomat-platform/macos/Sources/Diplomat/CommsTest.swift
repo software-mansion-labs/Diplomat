@@ -646,7 +646,7 @@ private extension CommsTestRun {
         store.reviewRequestsEnabled = false
         held = monitorFind("review-req", 90043, "Review-req · #90043 (@dave)")
         store.queuedTasks = [held] + store.queuedTasks
-        check("a switched-off monitor's find is held", store.isHeld(held)
+        check("a switched-off monitor's find is held", store.isHeld(held) && store.heldByMonitor(held)
                 && !store.drainableTasks.map(\.id).contains("review-req:o/r#90043"))
         let askHeld = item(.review, 90043)
         await apply([askHeld])
@@ -656,7 +656,8 @@ private extension CommsTestRun {
                 && folded(askHeld)?.queueKey == "review-req:o/r#90043"
                 && outcome(askHeld) == "already queued, at the front of its band")
         check("…and drains though its monitor is off: the ping asked for it",
-              !store.isHeld(held) && store.drainableTasks.map(\.id).contains("review-req:o/r#90043"))
+              !store.isHeld(held) && !store.heldByMonitor(held)
+                && store.drainableTasks.map(\.id).contains("review-req:o/r#90043"))
 
         // A commit whose monitor no longer offers the find (the request was withdrawn).
         store.offerRequestedWork()
@@ -1209,10 +1210,24 @@ private extension CommsTestRun {
               store.commsPlace(of: BannedAuthor(login: "slack:U0ZED1",
                                                 pr: hijack.message.permalink)) == "#general"
                 && store.commsPlace(of: BannedAuthor(login: "mallory", place: "#ops")) == nil)
-        check("a dispatch refused for a ban names a GitHub author as the PR's, a Slack one "
-              + "as the sender",
-              BanList.refusedWho("Mallory") == "the PR's author"
-                && BanList.refusedWho("slack:U0MAL123") == "the sender")
+        func refused(_ kind: String, _ url: String, by login: String = "Mallory") -> String {
+            BanList.refusedWho(Store.AgentJob(kind: kind, auditAction: kind, label: "", prompt: "",
+                                              prURL: url, authorLogin: login))
+        }
+        let pr = "https://github.com/o/r/pull/7", issue = "https://github.com/o/r/issues/7"
+        let mr = "https://gitlab.example.com/g/r/-/merge_requests/5"
+        let workItem = "https://gitlab.example.com/g/r/-/work_items/5"
+        let linear = "https://linear.app/acme/issue/ENG-12/a-thing"
+        let q = AgentTaskQueue.self
+        check("a dispatch refused for a ban names the author of the PR or issue the job works "
+              + "on, a rating's by its link, and a Slack one as the sender",
+              [refused(q.reviewAction, pr), refused(q.rateAction, pr), refused(q.rateAction, mr)]
+                  == Array(repeating: "the PR's author", count: 3)
+                && [refused(q.issuesAction, issue), refused(q.issuesAction, linear),
+                    refused(q.rateAction, issue), refused(q.rateAction, workItem),
+                    refused(q.rateAction, linear)]
+                    == Array(repeating: "the issue's author", count: 5)
+                && refused(q.investigateAction, "", by: "slack:U0MAL123") == "the sender")
         store.commsNotify = false
     }
 

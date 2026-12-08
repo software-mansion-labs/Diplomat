@@ -43,8 +43,13 @@ public enum GLab {
         let out = try await GH.execute(path, args, timeout: timeout,
                                        timedOut: GHError.glabTimeout(seconds: timeout),
                                        failedToLaunch: { forget(path) })
-        return (out.status, out.stdout, out.stderr)
+        let stderr = out.stderr.replacingOccurrences(of: configWarning, with: "", options: .regularExpression)
+        return (out.status, out.stdout, stderr)
     }
+
+    /// What glab writes ahead of everything else while it finds more than one config file.
+    static let configWarning = #"^Warning: Multiple config files found\..*\n"#
+        + #"(?:  (?:Using|Ignoring): .*\n)*Consider consolidating to one location to avoid confusion\.\n"#
 
     public static func run(_ args: [String], timeout: TimeInterval = GH.timeout) async throws -> Data {
         let out = try await output(args, timeout: timeout)

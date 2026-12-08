@@ -626,6 +626,7 @@ struct SettingsView: View {
             reviewRequestsRow
             reviewPolicyBlock
             communityIssuesRow
+            diplomatCommentsRow
         }
     }
 
@@ -646,7 +647,7 @@ struct SettingsView: View {
     /// stale, and nothing dispatched.
     private var autofixPill: StatusPill {
         let on = store.prAutofixEnabled || store.reviewRequestsEnabled
-            || store.communityIssuesEnabled
+            || store.communityIssuesEnabled || store.diplomatCommentsEnabled
         if !on { return StatusPill(text: "manual", tint: .secondary, symbol: "hand.raised") }
         if store.autofixPollError != nil {
             return StatusPill(text: "polls failing", tint: .red,
@@ -711,6 +712,19 @@ struct SettingsView: View {
         Issues filed from the moment it is on; the backlog is a Fix-issues sweep's. \
         Each is a cancellable fix under Agent tasks. Off, nothing is queued, and issues \
         filed meanwhile are left for a sweep.
+        """
+
+    private var diplomatCommentsRow: some View {
+        SettingRow(title: "Act on my !Diplomat comments",
+                   detail: SettingsView.diplomatCommentsDetail) {
+            switchControl("Act on my !Diplomat comments", $store.diplomatCommentsEnabled)
+        }
+    }
+
+    private static let diplomatCommentsDetail = """
+        A comment of yours starting with !Diplomat on a PR or issue in a repo root gets 👀 and \
+        an agent that does what it asks. Only your own account's comments count, and only ones \
+        nobody else edited. Off, comments are not read, and ones left meanwhile are never run.
         """
 
     private static let reviewRequestsDetail = """

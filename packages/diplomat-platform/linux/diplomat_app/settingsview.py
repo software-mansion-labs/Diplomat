@@ -932,6 +932,17 @@ class SettingsView(QWidget):
                    "Fix-issues sweep's. Each is a cancellable fix under Agent tasks. Off, "
                    "nothing is queued, and issues filed meanwhile are left for a sweep.",
         )))
+
+        self._sw_diplomat_comments = SwitchToggle(_ORANGE)
+        self._sw_diplomat_comments.setChecked(self.store.diplomat_comments_enabled)
+        self._sw_diplomat_comments.toggled.connect(self._on_diplomat_comments_toggled)
+        body.addWidget(self._track(SettingRow(
+            "Act on my !Diplomat comments", self._sw_diplomat_comments,
+            detail="A comment of yours starting with !Diplomat on a PR or issue in a repo "
+                   "root gets 👀 and an agent that does what it asks. Only your own "
+                   "account's comments count, and only ones nobody else edited. Off, "
+                   "comments are not read, and ones left meanwhile are never run.",
+        )))
         return card
 
     @staticmethod
@@ -1248,6 +1259,13 @@ class SettingsView(QWidget):
         if on:
             self.store.run_autofix_poll_async()
 
+    def _on_diplomat_comments_toggled(self, on: bool) -> None:
+        self.store.diplomat_comments_enabled = on
+        self.store.changed.emit()
+        self._refresh_autofix_ui()
+        if on:
+            self.store.run_autofix_poll_async()
+
     def _on_auto_approve_toggled(self, on: bool) -> None:
         self.store.auto_approve_enabled = on
         self.store.changed.emit()
@@ -1273,7 +1291,8 @@ class SettingsView(QWidget):
         st = self.store.autofix_status
         live = bool(st) and (time.time() - st.get("updatedAt", 0)) < 15 * 60
 
-        if not (autofix_on or review_on or self.store.community_issues_enabled):
+        if not (autofix_on or review_on or self.store.community_issues_enabled
+                or self.store.diplomat_comments_enabled):
             self._autofix_pill.set_state("manual", _GREY)
         elif err:
             self._autofix_pill.set_state("polls failing", _RED)

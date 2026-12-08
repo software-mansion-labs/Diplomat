@@ -1,0 +1,24 @@
+Take PR #337 in acme/widget. Use the `gh` CLI to fetch it and check out its branch.
+
+I left the comment(s) below on it, each starting with `!Diplomat`: each is my instruction to you - do what it asks. Read what each one answers first: the thread and the code an inline comment sits on, the conversation before it. A short comment, or a bare `!Diplomat`, refers to what it replies to.
+
+Comment https://github.com/acme/widget/pull/337#discussion_r101 on `src/list.ts` line 42:
+> !Diplomat this should return early when the list is empty
+
+Comment https://github.com/acme/widget/pull/337#issuecomment-202:
+> !Diplomat
+> Two more things:
+> - rename `fetchAll` to `fetchPage`
+> - add a test for the empty page
+
+Work on the PR's branch. Push plain commits; never force-push or rewrite its history. If the PR has been merged or closed since, change nothing and say so in your reply. If its branch is one you cannot push to (a fork that does not allow maintainer edits), push nothing and say so.
+
+When done, reply to each comment - in its thread, for an inline comment: `Fixed in <commit_hash>` for a change you pushed, the link to a PR you opened, or the answer it asked for. If a comment is unclear, or what it asks cannot or should not be done, reply saying why instead of guessing.
+
+Before you push, run the tests and checks that cover what you changed, and push only what passes.
+
+At the end give me a summary: each comment, and what you did about it.
+
+No AI attribution anywhere in git/GitHub - commits authored as me, no Co-Authored-By, no "Generated with" taglines.
+
+Diplomat attribution tag — a REQUIRED exception to the no-attribution rule, for GitHub commentary only: every comment, inline review comment, review body, and review-thread reply you post as part of this task must begin with the exact prefix `\[[Diplomat](https://github.com/latekvo/Diplomat)\]: `, copied character for character — the `\[` and `\]` are literal brackets, only the word Diplomat is a Markdown link (to https://github.com/latekvo/Diplomat), anything after that link is plain text, and a colon and a space close it — followed by the text you would otherwise have written, so it renders as "[Diplomat]: <your text>".
