@@ -2077,8 +2077,8 @@ check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1"]
 check(AgentTaskQueue.reorder(["issues:5", "investigate:6"], moving: "investigate:6",
                              onto: "issues:5") == ["issues:5", "investigate:6"],
       "an investigation cannot be dragged out of its band")
-check(AgentTaskQueue.requestedActions == ["review", "issues", "investigate", "rate"],
-      "an investigation and a rating are asked-for work, cancellable like the sweeps'")
+check(AgentTaskQueue.requestedActions == ["review", "issues", "investigate", "rate", "command", "command-issue"],
+      "an investigation, a rating and a !Diplomat comment are asked-for work, cancellable like the sweeps'")
 check(AgentTaskQueue.order(offered: ["review:1", "issues:2"], saved: ["issues:2"])
       == ["review:1", "issues:2"],
       "a requested review is its own band ahead of issues, so it drains first however "
@@ -2888,6 +2888,8 @@ do {
           "fixes that keep failing push the next head out to the ladder's delay, up to its 3h ceiling")
 }
 print("CI regression assertions passed")
+
+try commandsSmoke()
 
 // ---- telemetry ----
 section("telemetry")
@@ -4138,6 +4140,22 @@ let goldenModes: [(String, String)] = [
                                     pipeline: true).buildPrompt()),
     ("review-fast-track", ReviewConfig(depth: "max", target: .specific, me: goldenMe, specificPR: "337",
                                        specificAuthor: .mine, fastTrack: true).buildPrompt()),
+    // An inline comment on a line, and a multi-line one written with CRLFs, as GitHub keeps them.
+    ("command-pr", CommandConfig(number: 337, onPR: true, url: "https://github.com/acme/widget/pull/337", comments: [
+        CommandComment(url: "https://github.com/acme/widget/pull/337#discussion_r101",
+                       body: "!Diplomat this should return early when the list is empty",
+                       path: "src/list.ts", line: 42, createdAt: "2026-12-01T10:00:00Z"),
+        CommandComment(url: "https://github.com/acme/widget/pull/337#issuecomment-202",
+                       body: "!Diplomat\r\nTwo more things:\r\n- rename `fetchAll` to `fetchPage`\r\n"
+                           + "- add a test for the empty page",
+                       createdAt: "2026-12-01T10:05:00Z"),
+    ], home: PRRef.LocalRepo(owner: "acme", repo: "widget", path: "/w/widget")).buildPrompt()),
+    ("command-issue-gitlab", CommandConfig(
+        number: 421, onPR: false, url: "https://gitlab.example.com/group/sub/proj/-/work_items/421", comments: [
+            CommandComment(url: "https://gitlab.example.com/group/sub/proj/-/work_items/421#note_9001",
+                           body: "!Diplomat find out why this only happens on Android 14",
+                           createdAt: "2026-12-01T11:00:00Z"),
+        ], home: goldenGitLab).buildPrompt()),
 ]
 let goldenDir = try CoreAssets.assetsDir().deletingLastPathComponent().appendingPathComponent("Tests/fixtures/prompts")
 if ProcessInfo.processInfo.environment["DIPLOMAT_GOLDEN_WRITE"] == "1" {

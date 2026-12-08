@@ -48,6 +48,7 @@ ADAPTERS = {
                     "review-requests-left-review", "review-requests-dst",
                     "review-requests-reviewed")},
     "issues": lambda env: gitlab.issues(env, _unasked), "mr": gitlab.mr,
+    "commands": gitlab.commands,
 }
 #: Fixtures with a full member page: in ``{answer, members}``, ``members`` the
 #: ``members/all`` answer to any lookup; out ``{asked, result}``, ``asked`` the id lists

@@ -1,0 +1,20 @@
+{
+  "_comment": "The !Diplomat comment prompt model: the text of the agent queued for the operator's own comments starting with `!Diplomat` on one PR or issue, every waiting comment on the item in one prompt. Single source for both front-ends; the assembly lives in Commands.swift (CommandConfig), which the Linux front-end reaches through the diplomat-core CLI. `where` follows a comment's link when it is an inline one, `whereLine` after it when the line is known.",
+  "scope": {
+    "pr": "Take PR #{number} in {owner}/{repo}. Use the `gh` CLI to fetch it and check out its branch.",
+    "issue": "Take issue #{number} in {owner}/{repo}. Use the `gh` CLI to fetch it."
+  },
+  "blocks": {
+    "asked": "I left the comment(s) below on it, each starting with `!Diplomat`: each is my instruction to you - do what it asks. Read what each one answers first: the thread and the code an inline comment sits on, the conversation before it. A short comment, or a bare `!Diplomat`, refers to what it replies to.",
+    "comment": "Comment {url}{where}:\n{quote}",
+    "where": " on `{path}`",
+    "whereLine": " line {line}",
+    "pr": "Work on the PR's branch. Push plain commits; never force-push or rewrite its history. If the PR has been merged or closed since, change nothing and say so in your reply. If its branch is one you cannot push to (a fork that does not allow maintainer edits), push nothing and say so.",
+    "issue": "Unless a comment asks for something else (an answer, a label, closing it), make the change on a new branch from the default branch and open a draft PR that references the issue. If the issue has been closed since, change nothing and say so in your reply.",
+    "reply": "When done, reply to each comment - in its thread, for an inline comment: `Fixed in <commit_hash>` for a change you pushed, the link to a PR you opened, or the answer it asked for. If a comment is unclear, or what it asks cannot or should not be done, reply saying why instead of guessing.",
+    "bar": "Before you push, run the tests and checks that cover what you changed, and push only what passes.",
+    "summary": "At the end give me a summary: each comment, and what you did about it.",
+    "trailer": "No AI attribution anywhere in git/GitHub - commits authored as me, no Co-Authored-By, no \"Generated with\" taglines.",
+    "diplomatTag": "Diplomat attribution tag — a REQUIRED exception to the no-attribution rule, for GitHub commentary only: every comment, inline review comment, review body, and review-thread reply you post as part of this task must begin with the exact prefix `\\[[Diplomat](https://github.com/latekvo/Diplomat){model}\\]: `, copied character for character — the `\\[` and `\\]` are literal brackets, only the word Diplomat is a Markdown link (to https://github.com/latekvo/Diplomat), anything after that link is plain text, and a colon and a space close it — followed by the text you would otherwise have written, so it renders as \"[Diplomat{model}]: <your text>\"."
+  }
+}
