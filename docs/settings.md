@@ -326,10 +326,11 @@ retune them there and every front-end picks them up. (The Swift `Filters` shim l
 in `packages/diplomat-core/Sources/DiplomatCore/Models.swift`.)
 
 Every definition above is also bounded by the queries' page caps in
-[`assets/graphql/`](../packages/diplomat-core/assets/graphql): the tools see the 100 newest open PRs (100 files /
-50 threads each); the monitors see 30 PRs (40 threads) and 30 review requests, with
+[`assets/graphql/`](../packages/diplomat-core/assets/graphql): the tools see the 100 newest open PRs (100 files
+each); the monitors see 30 PRs and 30 review requests, with
 only the first 60 changed files - so a PR touching more than 60 files can slip a
-SKILL or installer path past the verdict suppressors below.
+SKILL or installer path past the verdict suppressors below. On GitLab, both see a merge
+request's first 100 discussions.
 
 ## Auto-refresh
 

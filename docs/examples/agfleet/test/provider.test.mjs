@@ -83,6 +83,8 @@ function startDaemon(box, farmUrl, extraEnv = {}, provider = PROVIDER) {
       DA_ALLOC_GRACE_MS: '150', DA_REAP_INTERVAL_MS: '250', DA_POOL_INTERVAL_MS: '400',
       DA_IDLE_INTERVAL_MS: '999999', DA_IDLE_LIMIT_MS: '999999',
       DA_FLEET_PING_MS: '200', DA_FLEET_RECONNECT_MS: '2000', DA_FLEET_LOGIN_TIMEOUT_MS: '1500',
+      // The browser's curl would otherwise send its requests for 127.0.0.1 to the environment's proxy.
+      no_proxy: '127.0.0.1',
       ...extraEnv,
     },
   });
@@ -317,7 +319,8 @@ const pass = (m) => { ok++; console.log(`  PASS ${m}`); };
   const farm = await startFarm(PHONES);
   let d;
   const lapsed = sandbox({ token: 'b'.repeat(64) });
-  d = startDaemon(lapsed, farm.url);
+  // A proxy in the environment does not come between the browser and the farm.
+  d = startDaemon(lapsed, farm.url, { http_proxy: 'http://127.0.0.1:9' });
   await healthy(d);
   const [x, y] = await Promise.all([
     d.call('POST', '/request', { ownerPid: ME, platform: 'android' }),

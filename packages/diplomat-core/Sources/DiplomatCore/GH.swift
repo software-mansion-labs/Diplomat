@@ -122,7 +122,7 @@ public enum GH {
         let path = (try? Data(contentsOf: outURL))
             .flatMap { String(data: $0, encoding: .utf8) }?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+        return path.hasSuffix("/gh") && FileManager.default.isExecutableFile(atPath: path) ? path : nil
     }
 
     static func stop(_ proc: Process) {

@@ -2,7 +2,8 @@ import Foundation
 import DiplomatCore
 
 // macOS side of the PR auto-fix monitor: fetch a snapshot of my open PRs (one GraphQL
-// call via `gh`, plus one per base branch a PR failing a check targets; one via `glab` on
+// call via `gh`, plus one per base branch a PR failing a check targets and one per page of
+// a PR's review threads past the first; one via `glab` on
 // a GitLab root) so the shared AutofixDiff can decide what changed. The diffing lives in
 // DiplomatCore; the spawn/track happens in Store. The queries live in `assets/graphql/`,
 // shared with the Linux monitor. A GitLab answer is put in its GitHub twin's shape
@@ -12,13 +13,17 @@ enum AutofixMonitor {
     /// mergeability, review verdict, review-thread resolution and, on GitHub only, checks
     /// (`assets/graphql/monitor-prs`, `gitlab-monitor-prs` on GitLab). A PR failing a check
     /// is judged against its base branch's, read once per branch (`base-checks`), and left
-    /// unjudged with no base branch read; that read failing fails the root's. GraphQL never
+    /// unjudged with no base branch read; that read failing fails the root's, as does a
+    /// failed read of a PR's review threads past the first page (`pr-threads`). GraphQL never
     /// makes GitLab check mergeability, so an unchecked merge request is re-read through
     /// `API.recheckedMergeable`, staying `UNKNOWN` if that has no definite answer.
     static func fetchSnapshots(root: PRRef.LocalRepo, me: String) async throws -> [PRSnapshot] {
         guard root.isGitLab else {
             let q = "repo:\(root.owner)/\(root.repo) author:\(me) is:pr is:open"
-            let snaps = try parse(try await GH.graphql("monitor-prs", repo: nil, variables: [("q", q)]), me: me)
+            let snaps = try parse(try await ReviewThreadPages.complete(
+                try await GH.graphql("monitor-prs", repo: nil, variables: [("q", q)]),
+                path: ["data", "search", "nodes"],
+                page: { try await API.reviewThreadsPage(root, number: $0, after: $1) }), me: me)
             var bases: [String: [[CICheck]]] = [:]
             for base in CIRead.basesNeeded(snaps) {
                 bases[base] = try CIRead.baseCommits(try await GH.graphql(

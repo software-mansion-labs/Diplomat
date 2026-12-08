@@ -114,7 +114,7 @@ enum QueueTest {
         store.prAutofixEnabled = true       // headless-guarded: persists nothing, polls nothing
         store.reviewRequestsEnabled = true
         store.reviewAllowlistRaw = ""       // every review-req offered below carries no author
-        store.diplomatCommentsEnabled = false   // its reads have their own section (36)
+        store.diplomatCommentsEnabled = false   // its reads have their own section (37)
 
         // The budget's own knobs come from the shared config file, so an operator who
         // raised their floor would otherwise change what this suite asserts. Left ON
@@ -1601,6 +1601,14 @@ enum QueueTest {
               else echo '{"data":{"repository":{"ref":null}}}'; fi
               exit 0 ;;
             esac
+            case "$*" in *"reviewThreads(first: 100, after:"*)
+              name=$(echo "$*" | grep -o ' name=[A-Za-z]*' | sed 's/^ name=//')
+              after=$(echo "$*" | grep -o ' after=[^ ]*' | sed 's/^ after=//')
+              echo "threads-$name $(echo "$*" | grep -o 'owner=[^ ]*') $(echo "$*" | grep -o 'number=[0-9]*') after=$after" >> '\(heldLog.path)'
+              if [ -f '\(heldDir.path)'/fail-threads-$name ]; then echo 'HTTP 502: Bad Gateway' >&2; exit 1; fi
+              cat '\(heldDir.path)'/threads-$name-$after.json
+              exit 0 ;;
+            esac
             for slug in o1/alpha o2/beta O2/Beta software-mansion/argent; do
               for what in author review-requested; do
                 case "$*" in *"q=repo:$slug $what:"*)
@@ -2035,6 +2043,44 @@ enum QueueTest {
               freeBay == .failed(AgentSpawner.SpawnError.headless.localizedDescription)
                   && AgentSpawner.refusedTerminals == refusedBefore + 1 && spawned == 0
                   && AgentRegistry.load().isEmpty)
+        // A prompt whose build lost an asset never reaches it. This process has read its
+        // assets already, so queries that do not exist stand in for a broken one.
+        var lostLoad = ""
+        func lostPrompt() -> String {
+            for query in ["qt-no-such-query", "qt-no-such-query-either"] {
+                do { _ = try CoreAssets.graphql(query) } catch where lostLoad.isEmpty {
+                    lostLoad = (error as? CoreAssets.CoreError)?.message ?? ""
+                } catch {}
+            }
+            return "partial"
+        }
+        let (terminalsLost, failedLost) = (AgentSpawner.refusedTerminals, feedDetails("spawn-failed").count)
+        let lost = await store.dispatchAgent(
+            Store.AgentJob(kind: "conflicts", auditAction: "conflicts", label: "Resolve · #92",
+                           prompt: lostPrompt(),
+                           prURL: "https://github.com/software-mansion/argent/pull/92", prNumber: 92),
+            source: .panel)
+        let lostWhy = "couldn't build the prompt: \(lostLoad)"
+        check("a prompt that lost an asset fails with its first failed load, asks for no terminal and books no run",
+              !lostLoad.isEmpty && lost == .failed(lostWhy)
+                  && AgentSpawner.refusedTerminals == terminalsLost && AgentRegistry.load().isEmpty
+                  && feedDetails("spawn-failed").dropFirst(failedLost) == ["Resolve · #92 failed to spawn: \(lostWhy)"])
+        var whole = ConflictConfig(target: .specific, me: "qt", specificPR: "93")
+        whole.home = argent
+        func wholeAmidLoss() -> String {
+            let elsewhere = DispatchSemaphore(value: 0)
+            Task.detached { _ = try? CoreAssets.graphql("qt-no-such-query-elsewhere"); elsewhere.signal() }
+            elsewhere.wait()
+            return whole.buildPrompt()
+        }
+        let wholeOutcome = await store.dispatchAgent(
+            Store.AgentJob(kind: "conflicts", auditAction: "conflicts", label: "Resolve · #93",
+                           prompt: wholeAmidLoss(),
+                           prURL: "https://github.com/software-mansion/argent/pull/93", prNumber: 93),
+            source: .panel)
+        check("…while a whole prompt built after it, as another task lost an asset, goes on to the terminal",
+              wholeOutcome == .failed(AgentSpawner.SpawnError.headless.localizedDescription)
+                  && AgentSpawner.refusedTerminals == terminalsLost + 1 && AgentRegistry.load().isEmpty)
         store.queueAutoRun = autoRun
         store.prAutofixEnabled = heldAsk.prAutofix
         store.reviewRequestsEnabled = heldAsk.reviewReqs
@@ -2300,10 +2346,36 @@ enum QueueTest {
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
         store.pinRoots([argent])
 
+        // 36. A PR of mine with more review threads than monitor-prs reads on its first
+        //     page has the rest read, so a thread owed past that page is owed.
+        func threadNode(_ by: String) -> String {
+            #"{"isResolved":false,"viewerCanResolve":true,"comments":{"totalCount":1,"nodes":[{"author":{"login":"\#(by)"},"body":"b"}]}}"#
+        }
+        setenv("DIPLOMAT_GH", heldStub.path, 1)
+        try? FileManager.default.removeItem(at: heldLog)
+        heldAnswer("author", "argent", search([
+            #"{"number":95021,"title":"t","url":"\#(argentPR(95021))","isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"APPROVED","headRefOid":"m1","reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"t1"},"nodes":[\#(threadNode("alice"))]}}"#,
+        ]))
+        heldAnswer("threads", "argent-t1", #"{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":"t2"},"nodes":[\#(threadNode("rev"))]}}}}}"#)
+        let paged = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice"))?.first
+        let threadCalls = ((try? String(contentsOf: heldLog, encoding: .utf8)) ?? "").split(separator: "\n")
+            .map(String.init).filter { $0.hasPrefix("threads-") }
+        check("a read of my PRs reads a PR's threads past the first page, so the one owed there is owed: "
+              + "\(paged.map { "unresolved=\($0.threadsUnresolved) iOwe=\($0.threadsIOwe)" } ?? "none") \(threadCalls)",
+              paged?.threadsUnresolved == 2 && paged?.threadsIOwe == 1
+                  && threadCalls == ["threads-argent owner=software-mansion number=95021 after=t1"])
+        heldFail("threads", "argent", true)
+        let threadsReadFailed = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) == nil
+        check("…while a read of those threads that fails fails the read of the root's PRs", threadsReadFailed)
+        heldFail("threads", "argent", false)
+        heldAnswer("author", "argent", nil)
+        heldAnswer("threads", "argent-t1", nil)
+        if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
+
         // A function of its own: every await added to `run` grows what compiling it takes
         // (LLVM's coroutine split), past the memory of a CI runner.
         func diplomatComments() async {
-            // 36. The operator's `!Diplomat` comments: gh's two REST lists, read again through
+            // 37. The operator's `!Diplomat` comments: gh's two REST lists, read again through
             //     `commands-verify` for their editor (glab's `gitlab-commands` on GitLab), queue an
             //     ask per item, authorized against the signed-in login alone. At capacity, so
             //     asks queue.

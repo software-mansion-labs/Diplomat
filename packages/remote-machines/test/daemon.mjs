@@ -215,6 +215,7 @@ try {
     assert.deepEqual(st.machines.map((m) => m.target), ['busy', 'full']);
     // Its other name reaches the same machine id: it is not listed in its place.
     assert.ok(!st.unavailable.some((m) => m.target === 'idle-ip'));
+    await callDaemon('POST', '/scan', {}); // after any scan that read the settings before the exclusion
     const probes = sb.probed().filter((t) => t === 'idle' || t === 'idle-ip').length;
     await callDaemon('POST', '/scan', { full: true });
     await callDaemon('POST', '/scan', { full: true });
