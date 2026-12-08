@@ -1,0 +1,3 @@
+# 👀 on a !Diplomat command once it is queued, so its author sees an agent took it. A
+# refusal comes back in `errors`, not as a GraphQL error.
+mutation($id: AwardableID!) { awardEmojiAdd(input: { awardableId: $id, name: "eyes" }) { errors } }

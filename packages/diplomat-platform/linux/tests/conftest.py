@@ -213,6 +213,28 @@ def no_open_issues(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_diplomat_comments(monkeypatch):
+    """:func:`no_open_issues` for the ``!Diplomat`` comment read."""
+    from diplomat_app import autofixmonitor
+    from diplomat_runtime import commands
+
+    real = autofixmonitor.fetch_diplomat_comments
+    monkeypatch.setattr(autofixmonitor, "fetch_diplomat_comments",
+                        lambda *a, **k: commands.CommandPage([]))
+    yield real
+
+
+@pytest.fixture(autouse=True)
+def no_command_reactions(monkeypatch):
+    """The 👀 a queued ``!Diplomat`` comment gets, answered as added; yields the real call."""
+    from diplomat_app import autofixmonitor
+
+    real = autofixmonitor.react_to_command
+    monkeypatch.setattr(autofixmonitor, "react_to_command", lambda *a, **k: None)
+    yield real
+
+
+@pytest.fixture(autouse=True)
 def no_free_disk_floor(monkeypatch):
     """Turn the free-disk floor off, so no dispatch or self-update test passes or
     fails by how full the disk running the suite is. The tests about the floor set
