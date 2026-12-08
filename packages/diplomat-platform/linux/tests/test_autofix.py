@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from diplomat_app import bans, diplomacynetwork
 from diplomat_runtime import autofix, review, telemetry, tmuxwatch
 from diplomat_runtime.autofix import (
     PRFingerprint,
@@ -1174,6 +1175,67 @@ def test_a_wizard_click_an_unreadable_ban_list_refuses_reaches_the_staging_and_i
         assert re.search(r"A wizard click[^.]*\.", prose)[0] == (
             "A wizard click owns no monitor; when an unreadable ban list refuses one, its "
             "panel says so."), guard
+
+
+#: The holds the staging header names, each with the gate's verdict under it.
+STAGING_HOLDS = {
+    "the device's cap": autofix.VERDICT_AT_CAPACITY,
+    "a switched-off monitor": autofix.VERDICT_AT_CAPACITY,
+    "a switched-off queue": autofix.VERDICT_AT_CAPACITY,
+    "low disk": autofix.VERDICT_LOW_DISK,
+    "the budget": autofix.VERDICT_UNAFFORDABLE,
+    "an unreadable ban list": bans.VERDICT_UNREADABLE,
+    "a network that does not take automatic work": diplomacynetwork.VERDICT_REFUSED,
+}
+
+
+@pytest.mark.parametrize("hold", STAGING_HOLDS)
+def test_a_find_each_staging_hold_refuses_is_queued(store, monkeypatch, hold):
+    from diplomat_runtime import appconfig, diskfloor, network
+
+    calls = _spawn_recorder(monkeypatch)
+    if hold != "an unreadable ban list":
+        monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    if hold == "the device's cap":
+        monkeypatch.setattr(store, "_auto_tasks_running", lambda: store.auto_task_limit)
+    elif hold == "a switched-off monitor":
+        monkeypatch.setattr(store, "is_paused", lambda counter: counter == "review_requests")
+    elif hold == "a switched-off queue":
+        store.queue_auto_run = False
+    elif hold == "low disk":
+        monkeypatch.setattr(store, "_lowest_disk", lambda: diskfloor.Reading("/x", 1, 2))
+    elif hold == "the budget":
+        monkeypatch.setattr("diplomat_app.store.autobudget.enabled", lambda: True)
+        monkeypatch.setattr("diplomat_app.store.autobudget.decide",
+                            lambda claude=None: autofix.Budget(affordable=False))
+    elif hold == "an unreadable ban list":
+        bans.banned_path().parent.mkdir(parents=True)
+        bans.banned_path().write_text("{")
+    else:
+        appconfig.set_bool(network.ENABLED_KEY, True)
+        store.network_answered = False
+    find = _job(number=7, author="alice", counter="review_requests", action="review-req")
+    assert store.dispatch_agent(find, autofix.SOURCE_AUTO) == STAGING_HOLDS[hold]
+    assert [e.job for e in store._staged_queue] == [find]
+    assert calls == []
+
+
+def test_the_staging_names_every_hold_it_takes(store):
+    import diplomat_app.store as module
+
+    *rest, last = STAGING_HOLDS
+    holds = f"The dispatch gate's holds put work here: {', '.join(rest)}, and {last}."
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "Store.swift").read_text(encoding="utf-8")
+    for source, end in ((inspect.getsource(module), "def _stage_queued("),
+                        (swift, "func stageQueued(")):
+        head = source[:source.index(end)]
+        head = head[head.lower().rindex("mark: - the queue behind the cap"):]
+        prose = " ".join(re.findall(r"(?m)^\s*(?:#|//+) ?(.*)$", head))
+        assert re.search(r"[^.]* put work here[^.]*\.", prose)[0].strip() == holds, end
+        doc = (inspect.getdoc(type(store)._stage_queued) if source is not swift
+               else " ".join(re.findall(r"(?m)^\s*/// ?(.*)$", head)))
+        assert re.match(r"[^.]*\.", doc)[0] == "Remember one held job as a queued task.", end
 
 
 def test_allowlist_holds_a_review_monitor_find_whoever_asks(store, monkeypatch):
