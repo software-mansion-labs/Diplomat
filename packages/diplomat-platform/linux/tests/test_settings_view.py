@@ -1349,3 +1349,43 @@ def test_the_pipeline_pill_follows_its_sync(make_view, monkeypatch):
     st.pipeline_changed.emit()
     assert view._pipeline_pill.text() == "gh: rate limited"
     assert view._pipeline_row.summary() == "gh: rate limited"
+
+
+def test_the_diplomat_comments_switch_sits_under_community_issues_and_writes_through(
+        make_view, monkeypatch):
+    """Off forgets every root's mark; on starts a poll, which baselines them."""
+    polls: list[bool] = []
+    monkeypatch.setattr(Store, "run_autofix_poll_async",
+                        lambda self: polls.append(self.diplomat_comments_enabled))
+    view = make_view()
+    switch = view._sw_diplomat_comments
+    row = _row_of(switch)
+    rows = view._rows
+    assert rows.index(row) == rows.index(_row_of(view._sw_community)) + 1
+    assert switch.accessibleName() == "Act on my !Diplomat comments"
+    assert row._detail.text() == (
+        "A comment of yours starting with !Diplomat on a PR or issue in a repo root gets 👀 "
+        "and an agent that does what it asks. Only your own account's comments count, and "
+        "only ones nobody else edited. Off, comments are not read, and ones left meanwhile "
+        "are never run.")
+    assert switch.isChecked() is True
+
+    view.store._settings.setValue("diplomatCommentMarks",
+                                  '{"o/r": {"since": "2026-12-01T10:00:00Z", "seen": {}}}')
+    switch.setChecked(False)
+    assert view.store.diplomat_comments_enabled is False
+    assert view.store._settings.value("diplomatCommentMarks", "", str) == ""
+    assert polls == []
+    switch.setChecked(True)
+    assert view.store.diplomat_comments_enabled is True
+    assert polls == [True]
+    assert make_view()._sw_diplomat_comments.isChecked() is True
+
+
+def test_the_automatic_work_card_is_manual_only_with_every_monitor_off(make_view, monkeypatch):
+    monkeypatch.setattr(Store, "run_autofix_poll_async", lambda self: None)
+    view = make_view(pr_autofix_enabled=False, review_requests_enabled=False,
+                     community_issues_enabled=False)
+    assert view._autofix_pill.text() != "manual"
+    view._sw_diplomat_comments.setChecked(False)
+    assert view._autofix_pill.text() == "manual"

@@ -178,9 +178,15 @@ enum BanList {
         list.compactMap(\.slackUserID)
     }
 
-    /// Who a dispatch refused for a ban is about, for the feed and the panel.
-    static func refusedWho(_ login: String) -> String {
-        CommsBan.userID(fromLogin: login) == nil ? "the PR's author" : "the sender"
+    /// Who a dispatch refused for a ban is about, for the feed and the panel: the Slack
+    /// sender, or the author of the issue or PR the job works on.
+    static func refusedWho(_ job: Store.AgentJob) -> String {
+        if CommsBan.userID(fromLogin: job.authorLogin ?? "") != nil { return "the sender" }
+        // A rating's link is a PR's or an issue's, any repo's.
+        let issue = job.kind == AgentTaskQueue.issuesAction
+            || (job.kind == AgentTaskQueue.rateAction
+                && PRRef.parse(job.prURL ?? "", owner: "", repo: "").number == nil)
+        return issue ? "the issue's author" : "the PR's author"
     }
 
     enum Unban: Equatable {

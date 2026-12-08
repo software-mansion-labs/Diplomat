@@ -991,3 +991,17 @@ def test_a_run_too_short_to_part_its_dots_shows_its_finish(app):
         telemetry.TaskSpan(started=start, done=start + 600,
                            started_pct=90.0, done_pct=90.0)])
     assert _band_has(short, _red, 13, 23), "a finished task's red dot is hidden"
+
+
+def test_both_split_bars_name_the_token_split_for_the_repo_not_diplomat():
+    """The split is by each turn's cwd (tokenShare's ``_comment``), so it cannot be
+    credited to Diplomat."""
+    from diplomat_app.telemetryview import SplitBar
+
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "Components.swift").read_text(encoding="utf-8")
+    swift_doc = re.search(r"((?:^///.*\n)+)struct SplitBar\b", swift, re.M)[1]
+    for doc in (swift_doc.replace("///", ""), SplitBar.__doc__):
+        named = re.search(r"Telemetry(?: screen)?'s (.+?) share of (?:the|this) "
+                          r"machine's tokens", " ".join(doc.split()))
+        assert named and named[1] == "repo", doc

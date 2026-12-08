@@ -93,6 +93,53 @@ public struct ReviewThread {
     }
 }
 
+/// The review threads a `prs` or `monitor-prs` read holds only the first page of.
+public enum ReviewThreadPages {
+    /// `data` with each PR node at `path` whose threads run past that page given the rest,
+    /// read by `page(number, after)`, a `pr-threads` answer (`API.reviewThreadsPage`).
+    public static func complete(_ data: Data, path: [String],
+                                page: (Int, String) async throws -> Data) async throws -> Data {
+        guard let env = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let nodes = value(env, path) as? [Any],
+              nodes.contains(where: { next(value($0, ["reviewThreads"])) != nil }) else { return data }
+        var full: [Any] = []
+        for node in nodes {
+            guard var n = node as? [String: Any], var threads = n["reviewThreads"] as? [String: Any],
+                  let number = n["number"] as? Int else { full.append(node); continue }
+            var all = threads["nodes"] as? [Any] ?? []
+            while let after = next(threads) {
+                let answer = try JSONSerialization.jsonObject(with: try await page(number, after))
+                guard let more = value(answer, ["data", "repository", "pullRequest", "reviewThreads"])
+                    as? [String: Any] else {
+                    throw GHError.unanswered("pr-threads answered no threads for #\(number)")
+                }
+                all += more["nodes"] as? [Any] ?? []
+                threads["pageInfo"] = more["pageInfo"]
+            }
+            threads["nodes"] = all
+            n["reviewThreads"] = threads
+            full.append(n)
+        }
+        return try JSONSerialization.data(withJSONObject: setting(env, path[...], to: full))
+    }
+
+    /// The cursor after a `reviewThreads` page, nil on its last.
+    private static func next(_ threads: Any?) -> String? {
+        let info = value(threads, ["pageInfo"]) as? [String: Any]
+        return info?["hasNextPage"] as? Bool == true ? info?["endCursor"] as? String : nil
+    }
+
+    private static func value(_ object: Any?, _ path: [String]) -> Any? {
+        path.reduce(object) { ($0 as? [String: Any])?[$1] }
+    }
+
+    private static func setting(_ object: Any, _ path: ArraySlice<String>, to new: Any) -> Any {
+        guard let key = path.first, var dict = object as? [String: Any] else { return new }
+        dict[key] = setting(dict[key] as Any, path.dropFirst(), to: new)
+        return dict
+    }
+}
+
 public struct OpenIssue: Identifiable {
     public let number: Int
     public let title: String
@@ -334,14 +381,24 @@ public enum API {
         var nodes: [PRResponse.Node] = []
         var after: String?
         for _ in 0..<openPRPages {
-            let page = try await graphqlDecoded("prs", repo: (root.owner, root.repo),
-                                                variables: after.map { [("after", $0)] } ?? [],
-                                                as: PRResponse.self).data.repository.pullRequests
+            let data = try await ReviewThreadPages.complete(
+                try await GH.graphql("prs", repo: (root.owner, root.repo),
+                                     variables: after.map { [("after", $0)] } ?? []),
+                path: ["data", "repository", "pullRequests", "nodes"],
+                page: { try await reviewThreadsPage(root, number: $0, after: $1) })
+            let page = try decoded(data, as: PRResponse.self).data.repository.pullRequests
             nodes += page.nodes
             guard let info = page.pageInfo, info.hasNextPage, let next = info.endCursor else { break }
             after = next
         }
         return openPRs(nodes)
+    }
+
+    /// One `pr-threads` page: PR `number`'s review threads after `after`.
+    public static func reviewThreadsPage(_ root: PRRef.LocalRepo, number: Int,
+                                         after: String) async throws -> Data {
+        try await GH.graphql("pr-threads", repo: (root.owner, root.repo),
+                             variables: [("after", after)], typedVariables: [("number", "\(number)")])
     }
 
     /// The panel's PR list from `prs.graphql`-shaped nodes.

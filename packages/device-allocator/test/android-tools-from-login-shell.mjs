@@ -92,7 +92,7 @@ function launchd(extra, body = LIST, { fdLimit } = {}) {
 const gone = (pid) => {
   for (let i = 0; i < 40; i++) {
     try { process.kill(pid, 0); } catch { return true; }
-    execFileSync('/bin/sleep', ['0.05']);
+    execFileSync(path.join(BIN, 'sleep'), ['0.05']);
   }
   return false;
 };

@@ -580,6 +580,24 @@ enum NetworkTest {
         }
         let refusedBefore = AgentSpawner.refusedTerminals
 
+        // This process has read its assets already, so a query that does not exist stands
+        // in for a broken one.
+        var lostLoad = ""
+        func lostPrompt() -> String {
+            do { _ = try CoreAssets.graphql("nt-no-such-query") } catch {
+                lostLoad = (error as? CoreAssets.CoreError)?.message ?? ""
+            }
+            return "review 90209"
+        }
+        let lost = await store.dispatchAgent(
+            Store.AgentJob(kind: "review", auditAction: "review-req", label: "Review-req · #90209",
+                           prompt: lostPrompt(), prURL: url(90209), prNumber: 90209,
+                           counter: .reviewRequests, directory: root.path),
+            source: .auto)
+        check("a job whose prompt lost an asset is not offered",
+              !lostLoad.isEmpty && lost == .failed("couldn't build the prompt: \(lostLoad)")
+                && requests(NetworkRoute.offer).isEmpty && AgentSpawner.refusedTerminals == refusedBefore)
+
         let offered = await store.dispatchAgent(job(90210), source: .auto)
         let body = requests(NetworkRoute.offer).last ?? [:]
         check("an automatic job with the switch on is offered", isOffered(offered))
