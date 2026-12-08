@@ -151,14 +151,7 @@ enum Render {
     /// every *execute now* here resolves `.inFlight`: the click can be driven for
     /// real without any chance of opening a terminal.
     private static func runLiveWindow(store: Store) {
-        let _ = seedProcessesIfNeeded("procs", store: store)
-        let _ = seedAutofix(store)
-        store.queuedTasks = [
-            queuedFixture(number: 337, kind: "review", auditAction: "review-req",
-                          label: "Review-req · #337 (@octocat)", counter: .reviewRequests),
-            queuedFixture(number: 462, kind: "conflicts", auditAction: "conflicts",
-                          label: "Resolve · #462", counter: .conflicts, attemptNumber: 2),
-        ]
+        seedLive(store)
         let hosting = NSHostingController(rootView: MainRoot().environmentObject(store))
         hosting.sizingOptions = []
         let window = NSWindow(contentViewController: hosting)
@@ -175,6 +168,21 @@ enum Render {
             print("live window at x=\(Int(f.minX)) y=\(Int(screenHeight - f.maxY)) "
                   + "w=\(Int(f.width)) h=\(Int(f.height))")
         }
+    }
+
+    static func seedLive(_ store: Store) {
+        let _ = seedProcessesIfNeeded("procs", store: store)
+        let _ = seedAutofix(store)
+        // Read from the real defaults, an auto-review list would refuse the authorless
+        // review ask ahead of the dedup.
+        store.reviewAllowlistRaw = ""
+        store.pinInFlight(Set(store.agentRows.compactMap(\.record.item)))
+        store.queuedTasks = [
+            queuedFixture(number: 337, kind: "review", auditAction: "review-req",
+                          label: "Review-req · #337 (@octocat)", counter: .reviewRequests),
+            queuedFixture(number: 462, kind: "conflicts", auditAction: "conflicts",
+                          label: "Resolve · #462", counter: .conflicts, attemptNumber: 2),
+        ]
     }
 
     @ViewBuilder
@@ -1071,7 +1079,8 @@ enum Render {
                  untracked: Bool = false) -> Store.AgentRow {
             var record = AgentState.RunRecord(
                 runID: "r-\(number ?? 0)-\(kind)", dispatchedAt: now - 900,
-                prNumber: number, prURL: number.map { "https://github.com/x/pull/\($0)" } ?? "",
+                prNumber: number,
+                prURL: number.map { "https://github.com/software-mansion/argent/pull/\($0)" } ?? "",
                 kind: kind, label: label, source: source.rawValue)
             record.untracked = untracked
             // Every agent can be clicked - by the handle its spawn kept, or, for one

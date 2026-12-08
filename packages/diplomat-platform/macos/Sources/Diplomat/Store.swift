@@ -3844,7 +3844,8 @@ final class Store: ObservableObject {
     /// missing evidence is how two agents end up on it. A released agent does not: its
     /// run ended.
     func inFlight(_ item: String) async -> Bool {
-        await agentTick().tick.inFlight(item: item)
+        if pinnedInFlight.contains(item) { return true }
+        return await agentTick().tick.inFlight(item: item)
     }
 
     /// How many bays of this device's cap the last tick found held, published so the panel
@@ -3878,6 +3879,14 @@ final class Store: ObservableObject {
         guard Headless.active else { return }
         agentRows = rows
     }
+
+    /// Items `inFlight` answers taken, for headless runs only: a pinned row is drawn,
+    /// not booked, so the tick the dedup reads has no run on its PR.
+    func pinInFlight(_ items: Set<String>) {
+        guard Headless.active else { return }
+        pinnedInFlight = items
+    }
+    private var pinnedInFlight: Set<String> = []
 
     /// Drive `publish` over a tick a self-test composed itself.
     ///
