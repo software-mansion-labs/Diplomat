@@ -554,6 +554,32 @@ def test_a_banned_author_retires_the_ask(swept_store, monkeypatch):
         " - the PR's author is banned (the ask is dropped, sweep again to re-queue it)")
 
 
+def test_a_swept_ask_refused_for_a_ban_after_a_restart_says_to_sweep_again(swept_store,
+                                                                          monkeypatch):
+    """Sweeping again re-asks for a sweep's ask, so its refusal says so, and still does
+    once the ask has been read back after a restart."""
+    _spawn_recorder(monkeypatch)
+    swept_store.request_review_sweep(
+        _sweep(swept_store, target=PRTarget.SOMEONE, username="bob", include_ready=True))
+    swept_store.request_issue_sweep(
+        _issue_sweep(swept_store, target=issues.Target.SOMEONE, username="dana"))
+    monkeypatch.setattr("diplomat_app.bans.read",
+                        lambda: [bans.BannedAuthor("bob"), bans.BannedAuthor("dana")])
+
+    reopened = Store()
+    tasks = [reopened._requested_task(a) for a in reopened.requested_work]
+
+    assert [reopened._run_queued_task(t, forced=False) for t in tasks] == [
+        autofix.VERDICT_BANNED] * 2
+    from diplomat_runtime import activity
+
+    assert [e.detail for e in activity.read() if e.action == "ban-skip"] == [
+        "Issues · #41 · deep - the issue's author is banned "
+        "(the ask is dropped, sweep again to re-queue it)",
+        "Review · #4 · deep - the PR's author is banned "
+        "(the ask is dropped, sweep again to re-queue it)"]
+
+
 def test_an_ask_whose_pr_landed_is_dropped_and_forgotten(swept_store, monkeypatch):
     """A sweep asks for the PRs as they were when the button was pressed, and fifty of
     them take a day to work through at two bays. One that merges while it waits is a

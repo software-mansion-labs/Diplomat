@@ -475,6 +475,12 @@ enum QueueTest {
                                           attemptNumber: $0.attemptNumber,
                                           requested: $0.job.requested)
               } == "Review · #31 · deep")
+        check("…whose ban refusal says sweeping again re-asks for it, also once read back "
+              + "after a restart",
+              store.queuedTasks.map { Store.banRemedy($0.job) }
+                  == Array(repeating: "the ask is dropped, sweep again to re-queue it", count: 2)
+                  && Store.decodeRequestedWork(try? JSONEncoder().encode(store.requestedWork),
+                                               configured: "").map(\.swept) == [true, true])
 
         // Sweeping again over an overlapping scope adds only what is new: the queue is
         // keyed by PR, so a second ask would be one row that dispatches twice.
@@ -571,6 +577,9 @@ enum QueueTest {
               store.queuedTasks.map(\.job.label) == ["Issues · #31 · deep",
                                                      "Issues · #41 · deep"]
                   && store.queuedTasks.allSatisfy(\.job.requested))
+        check("…whose ban refusal says sweeping again re-asks for it",
+              store.queuedTasks.map { Store.banRemedy($0.job) }
+                  == Array(repeating: "the ask is dropped, sweep again to re-queue it", count: 2))
         check("…and none of them PR-scoped, so issue #31 cannot dedup against PR #31, each "
               + "carrying its issue's link: \(store.queuedTasks.map(\.job.prURL))",
               store.queuedTasks.allSatisfy { $0.job.prNumber == nil && $0.job.item == nil }
@@ -619,6 +628,8 @@ enum QueueTest {
                   && store.queuedTasks.first?.job.prompt.contains("issue #71") == true)
         check("…which re-checks its issue when its turn comes, as a swept fix does",
               store.queuedTasks.first?.job.prompt.contains("CAME OUT OF A SWEEP") == true)
+        check("…but whose ban refusal names no sweep, none having queued it",
+              store.queuedTasks.map { Store.banRemedy($0.job) } == ["the ask is dropped"])
         store.cancelRequestedWork(key("issues", 71))
         store.queueCommunityIssues([filed(70, "MEMBER", minutes: 0), filed(71)], root: argent, me: store.effectiveMe)
         check("…and only once, even after its ask is gone", store.requestedWork.isEmpty)

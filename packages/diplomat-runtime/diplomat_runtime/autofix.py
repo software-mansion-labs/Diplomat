@@ -1209,6 +1209,8 @@ class AgentJob:
     verdict: bool = False
     mark_ready: bool = False
     opens_prs: bool = False
+    # Queued by a sweep (:attr:`RequestedWork.swept`).
+    swept: bool = False
 
     @property
     def item(self) -> str | None:
@@ -1264,6 +1266,8 @@ class RequestedWork:
     #: Queued by the Pipeline screen's Start fix, not by a sync; for a rating, forced by
     #: its Rate now (``pipeline.withdrawn``).
     by_hand: bool = False
+    #: Queued by a Review-PRs or Fix-issues sweep, which sweeping again asks for anew.
+    swept: bool = False
 
     @property
     def linear(self) -> str:
@@ -1337,6 +1341,8 @@ class RequestedWork:
             row["offered"] = self.offered
         if self.by_hand:
             row["byHand"] = True
+        if self.swept:
+            row["swept"] = True
         return row
 
     @staticmethod
@@ -1358,7 +1364,8 @@ class RequestedWork:
                              author=str(obj.get("author", "")), config=config,
                              repo=str(obj.get("repo", "")),
                              offered=str(obj.get("offered", "")),
-                             by_hand=obj.get("byHand") is True)
+                             by_hand=obj.get("byHand") is True,
+                             swept=obj.get("swept") is True)
 
 
 @dataclass(frozen=True)

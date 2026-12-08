@@ -4157,6 +4157,8 @@ final class Store: ObservableObject {
         /// Asked for by the operator, not by a sync: a fix by the Pipeline screen's Start
         /// fix, a rating by Rate now (`pipelineWithdrawn`).
         var byHand = false
+        /// Queued by a Review-PRs or Fix-issues sweep, which sweeping again asks for anew.
+        var swept = false
 
         /// This ask's identity everywhere it has one: the queued task's id, the row
         /// the panel draws it as, and what `forgetRequested` drops it by.
@@ -4205,16 +4207,17 @@ final class Store: ObservableObject {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case number, url, author, action, config, repo, offered, byHand
+            case number, url, author, action, config, repo, offered, byHand, swept
         }
 
         /// `repo` nil reads it off `url`.
         init(number: Int, url: String, author: String, config: RequestedConfig,
-             repo: String? = nil) {
+             repo: String? = nil, swept: Bool = false) {
             self.number = number
             self.url = url
             self.author = author
             self.config = config
+            self.swept = swept
             let named = config.action == AgentTaskQueue.investigateAction ? nil
                 : PRRef.itemKey(url: url).flatMap(PRRef.splitItemKey)?.root
             self.repo = repo ?? named ?? ""
@@ -4229,6 +4232,7 @@ final class Store: ObservableObject {
             repo = try c.decodeIfPresent(String.self, forKey: .repo) ?? ""
             offered = try c.decodeIfPresent(String.self, forKey: .offered) ?? ""
             byHand = try c.decodeIfPresent(Bool.self, forKey: .byHand) ?? false
+            swept = try c.decodeIfPresent(Bool.self, forKey: .swept) ?? false
             // No verb means a row written while this list held reviews alone, whose
             // `config` is the bare `ReviewConfig` it was stored as.
             let action = try c.decodeIfPresent(String.self, forKey: .action)
@@ -4252,6 +4256,7 @@ final class Store: ObservableObject {
             try c.encode(repo, forKey: .repo)
             if !offered.isEmpty { try c.encode(offered, forKey: .offered) }
             if byHand { try c.encode(byHand, forKey: .byHand) }
+            if swept { try c.encode(swept, forKey: .swept) }
             switch config {
             case .review(let cfg): try c.encode(cfg, forKey: .config)
             case .issues(let cfg): try c.encode(cfg, forKey: .config)
@@ -4308,7 +4313,7 @@ final class Store: ObservableObject {
             RequestedWork(number: pr.number, url: pr.url,
                           // The ban dimension, and only someone else's PR has one.
                           author: cfg.disposition == .theirs ? pr.author : "",
-                          config: .review(cfg.forPR(pr.number)))
+                          config: .review(cfg.forPR(pr.number)), swept: true)
         })
     }
 
@@ -4330,7 +4335,7 @@ final class Store: ObservableObject {
                           // The ban dimension. Only a scope that names one person has
                           // one, matching the login the wizard would ban-check.
                           author: cfg.target == .someone ? issue.author : "",
-                          config: .issues(cfg.forIssue(issue.number)))
+                          config: .issues(cfg.forIssue(issue.number)), swept: true)
         })
     }
 
@@ -4412,6 +4417,7 @@ final class Store: ObservableObject {
                           prNumber: isPR ? entry.number : nil,
                           authorLogin: entry.author.isEmpty ? nil : entry.author,
                           counter: entry.config.isPipeline ? .pipeline : nil,
+                          swept: entry.swept,
                           directory: root?.path ?? entry.config.checkout,
                           allows: config.allows, rating: rating),
             attemptNumber: 1)
@@ -4816,6 +4822,8 @@ final class Store: ObservableObject {
         /// Telemetry ledger identity ("" = not tracked).
         var ledgerKey: String = ""
         var counter: AutoCounter?   // which monitor, or the Pipeline, owns this job
+        /// Queued by a sweep (`RequestedWork.swept`).
+        var swept = false
         /// The stamp the monitor that owns this job records against the PR when an
         /// agent launches (`ReviewAttempt.requestedAt`) — the request timestamp for a
         /// review request, the head sha for failing CI, a constant for the other
@@ -4870,12 +4878,10 @@ final class Store: ObservableObject {
 
     /// What to do about a dispatch the ban gate refused. A monitor's find comes back by
     /// itself once the ban lifts; an ask is retired by the refusal (`settleRequested`), and
-    /// sweeping again re-queues it, but not an investigation, which no sweep makes, nor a
-    /// Pipeline ask, which the Pipeline makes.
+    /// only a sweep's is re-queued by sweeping again.
     static func banRemedy(_ job: AgentJob) -> String {
         guard job.requested else { return "un-ban to review" }
-        return job.auditAction == AgentTaskQueue.investigateAction || job.counter == .pipeline
-            ? "the ask is dropped" : "the ask is dropped, sweep again to re-queue it"
+        return job.swept ? "the ask is dropped, sweep again to re-queue it" : "the ask is dropped"
     }
 
     /// One unit of automatic work nothing has started yet: the whole job, held by the

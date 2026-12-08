@@ -1938,6 +1938,7 @@ enum PipelineTest {
         let banSkips = feed("ban-skip").count
         var sweptFix = job(fixKey)
         sweptFix?.counter = nil
+        sweptFix?.swept = true
         if let first = ids().first { await store.executeQueuedTask(first) }
         await store.drainQueuedTasks(snaps: [], closed: [])
         let banRefusals = feed("ban-skip").dropFirst(banSkips)
