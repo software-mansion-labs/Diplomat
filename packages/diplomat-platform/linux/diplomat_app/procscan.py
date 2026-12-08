@@ -4,7 +4,8 @@
 find every *other* live GUI instance of this uid and terminate it. Reading a pid's argv,
 walking ``/proc`` restricted to this uid, and the SIGTERM/grace/SIGKILL escalation
 are that guarantee's machinery, and the half that decides which process receives a
-signal.
+signal. It also reads the memory each process holds (:func:`memory_table`), which
+the memory guard picks the agent to stop by.
 
 Linux-only, by way of ``/proc``: on a host without it the scan finds nobody and
 the caller starts without reaping, which is the intended best-effort degradation.
@@ -69,6 +70,35 @@ def start_time(pid: int) -> int:
         return int(raw[raw.rindex(b")") + 1:].split()[19])  # field 22
     except (OSError, ValueError, IndexError):
         return 0
+
+
+def memory_entry(stat: bytes, status: str) -> tuple[int, int]:
+    """``(ppid, bytes)`` from a pid's ``stat`` and ``status``: its parent, and what it
+    holds in RAM and swap (``VmRSS`` + ``VmSwap``, 0 for a kernel thread, which has
+    neither). Fields of ``stat`` are counted from the last ``)``, as in
+    :func:`start_time`."""
+    ppid = int(stat[stat.rindex(b")") + 1:].split()[1])  # field 4
+    kib = sum(int(line.split()[1]) for line in status.splitlines()
+              if line.startswith(("VmRSS:", "VmSwap:")))
+    return ppid, kib << 10
+
+
+def memory_table() -> dict[int, tuple[int, int]]:
+    """pid → :func:`memory_entry` for every process ``/proc`` lists, any uid's;
+    empty without ``/proc``. A process that exits mid-scan is left out."""
+    table: dict[int, tuple[int, int]] = {}
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return table
+    for name in filter(str.isdigit, names):
+        try:
+            table[int(name)] = memory_entry(
+                Path(f"/proc/{name}/stat").read_bytes(),
+                Path(f"/proc/{name}/status").read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError, IndexError):
+            continue
+    return table
 
 
 # A container's cgroup as docker, containerd and podman name it, under either cgroup

@@ -350,6 +350,7 @@ def pools_body(pools: list[dict]) -> dict:
 # MARK: - Admit
 
 ADMIT_DISK = "disk"
+ADMIT_MEMORY = "memory"
 ADMIT_BUDGET = "budget"
 ADMIT_PAUSED = "paused"
 
@@ -371,10 +372,12 @@ class Admit:
                 else {"slots": self.slots})
 
 
-def admit(limit: int, running: int, low_disk: bool, affordable: bool,
+def admit(limit: int, running: int, low_disk: bool, low_memory: bool, affordable: bool,
           auto_run: bool) -> Admit:
     if low_disk:
         return Admit(0, ADMIT_DISK)
+    if low_memory:
+        return Admit(0, ADMIT_MEMORY)
     if not affordable:
         return Admit(0, ADMIT_BUDGET)
     if not auto_run:

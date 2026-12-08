@@ -31,6 +31,7 @@ from diplomat_runtime import (
     atomicjson,
     autofix,
     localrepos,
+    memfloor,
     network,
     review,
     telemetry,
@@ -534,11 +535,15 @@ def test_the_admit_is_said_when_it_changes_and_once_a_minute(store, on, daemon, 
     store._network_cycle_once(1063.0)
     assert d.sent("admit")[-1] == {"slots": 0, "reason": "budget"}
 
+    monkeypatch.setattr("diplomat_app.store.memfloor.read", lambda: SimpleNamespace(low=True))
+    store._network_cycle_once(1064.0)
+    assert d.sent("admit")[-1] == {"slots": 0, "reason": "memory"}
+
     monkeypatch.setattr("diplomat_app.store.diskfloor.lowest",
                         lambda paths: SimpleNamespace(low=True))
-    store._network_cycle_once(1064.0)
+    store._network_cycle_once(1065.0)
     assert d.sent("admit")[-1] == {"slots": 0, "reason": "disk"}
-    assert len(d.sent("admit")) == 6 and len(d.sent("pools")) == 1
+    assert len(d.sent("admit")) == 7 and len(d.sent("pools")) == 1
 
 
 def test_the_admit_leaves_out_the_bays_ratings_hold(store, on, daemon):
@@ -1705,10 +1710,12 @@ def test_a_paused_item_is_held_and_a_full_cap_a_low_disk_and_a_spent_budget_are_
     d = daemon({"/offer": lambda body: (200, {"taskId": body["item"]})})
     calls = _spawn_recorder(monkeypatch)
 
-    # Each of the three holds a local dispatch, never a job another machine may take.
+    # Each of the four holds a local dispatch, never a job another machine may take.
     read = []
     monkeypatch.setattr("diplomat_app.store.diskfloor.lowest", lambda paths: (
         read.append("disk"), SimpleNamespace(low=True, path="/", free=0, floor=1))[1])
+    monkeypatch.setattr("diplomat_app.store.memfloor.read", lambda: (
+        read.append("memory"), memfloor.Reading(1, None, 20, 5))[1])
     monkeypatch.setattr("diplomat_app.store.autobudget.enabled", lambda: True)
     monkeypatch.setattr("diplomat_app.store.autobudget.decide", lambda: (
         read.append("budget"), autofix.Budget(affordable=False))[1])
@@ -1718,7 +1725,7 @@ def test_a_paused_item_is_held_and_a_full_cap_a_low_disk_and_a_spent_budget_are_
     bays[0] = 0
     assert store.dispatch_agent(job(4), autofix.SOURCE_AUTO) == "spawned"
     assert len(d.sent("offer")) == 2
-    assert read == [], "the disk and the budget are read for the admit, not for an offer"
+    assert read == [], "the disk, memory and budget are read for the admit, not for an offer"
 
     store.review_requests_enabled = False
     assert store.dispatch_agent(job(2), autofix.SOURCE_AUTO) == autofix.VERDICT_AT_CAPACITY
