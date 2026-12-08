@@ -1,4 +1,4 @@
-"""Where the token half of the telemetry comes from: the agents' own transcripts.
+"""Where the token half of the telemetry comes from: the runners' own transcripts.
 
 Claude Code's are read off disk and are most of this module; an OpenCode run keeps
 its own elsewhere, and "The other runner's transcript" below is where it is priced.
@@ -649,8 +649,9 @@ def _shell_probe() -> tuple[str | None, str | None]:
     """``(where opencode is, the shell's $XDG_STATE_HOME)`` as the user's shell
     answers :data:`_SHELL_PROBE` — each ``None`` when it did not say.
 
-    The path is the last executable one before the marker, because an rc is free to
-    print above the answer; an alias or a shell function fails the test — ``command
+    The path is the last one before the marker naming an executable ``opencode``,
+    because an rc is free to print above the answer, another executable's path
+    included (``which ls``); an alias or a shell function fails the test — ``command
     -v`` describes those rather than locating them — and reads the same as not
     installed. stdin is ``/dev/null``: an interactive shell that inherited a terminal
     would try to drive it.
@@ -682,7 +683,8 @@ def _shell_probe() -> tuple[str | None, str | None]:
     state_home = lines[marks[-1]][len(_STATE_MARKER):].strip()
     for line in reversed(lines[:marks[-1]]):
         path = line.strip()
-        if os.path.isfile(path) and os.access(path, os.X_OK):
+        if (path.endswith("/opencode") and os.path.isfile(path)
+                and os.access(path, os.X_OK)):
             return path, state_home
     return None, state_home
 
@@ -746,7 +748,7 @@ def opencode_task_tokens(session_id: str) -> float | None:
         out = subprocess.run(  # noqa: S603 - resolved absolute path, no shell
             [binary, *(("session", "export") if _major(binary) >= 2 else ("export",)),
              session_id],
-            capture_output=True, text=True, timeout=_EXPORT_TIMEOUT)
+            capture_output=True, encoding="utf-8", timeout=_EXPORT_TIMEOUT)
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None
     if out.returncode != 0:

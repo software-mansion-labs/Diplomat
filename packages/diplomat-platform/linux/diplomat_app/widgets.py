@@ -594,7 +594,7 @@ class QueuedTaskRow(QFrame):
         # elides first when the row runs short.
         title.setMaximumWidth(title.fontMetrics().horizontalAdvance(label) + 1)
         line.addWidget(title, 1)
-        if paused:
+        if paused or ban_held:
             hold = QLabel(f"{glyphs.G_HELD} "
                           + ("ban list unreadable" if ban_held else "monitor off"))
             hold.setStyleSheet(muted(9))

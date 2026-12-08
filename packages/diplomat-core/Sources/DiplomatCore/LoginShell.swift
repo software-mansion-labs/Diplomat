@@ -36,13 +36,10 @@ public enum LoginShell {
         return answer(out, name: name)
     }
 
-    /// The `name` executable a `locateProbe` run named, out of all the shell printed. Only a
-    /// path to a file called `name` counts: with none installed, the last executable line is
-    /// whatever the profile or rc printed (`which ls`), or the bare name `command -v` gives
-    /// a function.
+    /// The `name` executable a `locateProbe` run named, out of all the shell printed.
     public static func answer(_ out: Data, name: String) -> String? {
-        OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self)) {
-            $0.hasSuffix("/\(name)") && FileManager.default.isExecutableFile(atPath: $0)
+        OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self), name: name) {
+            FileManager.default.isExecutableFile(atPath: $0)
         }.path
     }
 

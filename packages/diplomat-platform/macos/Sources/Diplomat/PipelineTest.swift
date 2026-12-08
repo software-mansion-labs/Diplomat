@@ -1671,12 +1671,18 @@ enum PipelineTest {
         relaunched.pipelineFastTrack = true
         relaunched.offerRequestedWork()
         relaunched.commitQueue()
+        check("…held, though not by their monitor: the Pipeline is on",
+              relaunched.queuedTasks.count == 4
+                  && relaunched.queuedTasks.allSatisfy { relaunched.isHeld($0) && !relaunched.heldByMonitor($0) })
         await relaunched.applyPipeline(unread([fix, review, earlier, fresh], read: []), now: now)
         let heldThen = relaunched.drainableTasks.map(\.id)
         await relaunched.applyPipeline(result([fix, review, earlier, fresh]), now: now)
         check("…a sync that read none of o/r starts none of them, one that read it whole all",
               relaunched.queuedTasks.count == 4 && heldThen.isEmpty
                   && relaunched.drainableTasks.map(\.id).sorted() == stored.map(\.key).sorted())
+        relaunched.pipelineEnabled = false
+        check("…and by their monitor once the Pipeline is off",
+              relaunched.queuedTasks.count == 4 && relaunched.queuedTasks.allSatisfy(relaunched.heldByMonitor))
         store.pipelineEnabled = false
         store.pipelineEnabled = true
         store.pipelineFix = false

@@ -20,7 +20,7 @@ fs.mkdirSync(BIN);
 
 for (const name of ['xcrun', 'open']) {
   fs.writeFileSync(path.join(BIN, name),
-    `#!/bin/bash\necho "${name} $*" >> "${LOG}"\nexit 0\n`, { mode: 0o755 });
+    `#!/bin/sh\necho "${name} $*" >> "${LOG}"\nexit 0\n`, { mode: 0o755 });
 }
 
 process.env.PATH = `${BIN}${path.delimiter}${process.env.PATH}`;
