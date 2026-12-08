@@ -1261,7 +1261,8 @@ def test_a_review_the_switched_off_monitor_holds_is_taken_and_drains(comms_store
     comms_store.queue_auto_run = True
     held = _review_req(12)
     comms_store.queued_tasks = [held]
-    assert comms_store.is_held(held) and comms_store.drainable_tasks == []
+    assert comms_store.is_held(held) and comms_store.held_by_monitor(held)
+    assert comms_store.drainable_tasks == []
     m, d = _ask(1, "review", 12)
     _tick(comms_store, monkeypatch, (m, d))
 
@@ -1269,7 +1270,7 @@ def test_a_review_the_switched_off_monitor_holds_is_taken_and_drains(comms_store
     [action] = _events()
     assert (action["outcome"], action["queueKey"]) == (
         "already queued, at the front of its band", qkey("review-req", 12))
-    assert not comms_store.is_held(held)
+    assert not comms_store.is_held(held) and not comms_store.held_by_monitor(held)
     assert [t.id for t in comms_store.drainable_tasks] == [qkey("review-req", 12)]
 
 

@@ -120,8 +120,8 @@ public struct ReviewConfig: Codable, Equatable {
     public var softApprove: Bool
 
     /// For a specific PR: whether it's mine, someone else's, or not yet determined. The
-    /// wizard polls the PR's author and sets this; the monitors set it directly (they
-    /// always know). Ignored unless single-PR.
+    /// wizard polls the PR's author and sets this; `forPR` and the monitors set it
+    /// directly. Ignored unless single-PR.
     public var specificAuthor: SpecificAuthor
 
     /// A single PR of mine on the pipeline's fast track (read only with `specificAuthor`
@@ -325,9 +325,9 @@ public struct ReviewConfig: Codable, Equatable {
         let (owner, repo) = targetRepo
 
         // A specific PR may be mine OR someone else's — which decides whether the agent
-        // may touch the branch. When we know the author (the wizard polled it, or a
-        // monitor set it) emit the mine-only / review-only prompt directly; otherwise
-        // (author still pending) fall back to the author-gated CASE A/B prompt.
+        // may touch the branch. When we know the author emit the mine-only / review-only
+        // prompt directly; otherwise (author still pending) fall back to the author-gated
+        // CASE A/B prompt.
         if isSinglePR {
             switch specificAuthor {
             case .mine:
@@ -377,7 +377,7 @@ public struct ReviewConfig: Codable, Equatable {
 
     /// The single-PR prompt for a PR we ALREADY know is mine: no author poll, no
     /// CASE A/B — just the mine-only disposition (review approach + bar + fix-on-branch,
-    /// with reply/mark-ready gated by their toggles). Used by the auto-fix monitor.
+    /// with reply/mark-ready gated by their toggles).
     private func buildKnownMinePrompt(review: CoreAssets.Review?, scope: [String: String],
                                       blocks: [String: String]) -> String {
         let specific = review?.specific ?? [:]
@@ -410,10 +410,9 @@ public struct ReviewConfig: Codable, Equatable {
         return out.filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
-    /// The single-PR prompt for a PR we ALREADY know is someone else's (a review
-    /// requested from me): no author poll, no CASE A/B — the review-only, hands-off
-    /// disposition directly (a formal review whenever one is to be posted, never touching
-    /// the branch). Used by the review-request monitor.
+    /// The single-PR prompt for a PR we ALREADY know is someone else's: no author poll,
+    /// no CASE A/B — the review-only, hands-off disposition directly (a formal review
+    /// whenever one is to be posted, never touching the branch).
     private func buildKnownTheirsPrompt(review: CoreAssets.Review?, scope: [String: String],
                                         blocks: [String: String]) -> String {
         let specific = review?.specific ?? [:]
