@@ -876,7 +876,7 @@ enum Dump {
     /// Auto-fix monitor self-test: fetch my open PRs in the target repo (real gh),
     /// print the snapshot table, confirm a first-run diff seeds without dispatching,
     /// prove a synthetic transition would fire, and print the exact conflict, review and
-    /// Fix-CI prompts the monitor would spawn. Opens no terminal.
+    /// Fix-CI prompts the monitor would spawn, then `diplomatComments`. Opens no terminal.
     static func autofixPoll() async {
         do {
             let (root, me) = try await Dump.primary()
@@ -1019,7 +1019,9 @@ enum Dump {
         } catch {
             print("AUTOFIX POLL ERROR: \((error as? LocalizedError)?.errorDescription ?? "\(error)")")
         }
+        await diplomatComments()
     }
+
 
     /// Exercises the device-allocator bridge the live panel relies on: the installer
     /// `--check` (node resolution + Process + JSON decode of `AllocatorInstall`) and a

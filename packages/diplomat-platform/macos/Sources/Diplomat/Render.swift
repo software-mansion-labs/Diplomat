@@ -1111,6 +1111,9 @@ enum Render {
             queuedFixture(number: 512, kind: "review", auditAction: "review-req",
                           label: "Review-req · #512 (@octocat) −verdict (auto-approvals off)",
                           counter: .reviewRequests),
+            // A `!Diplomat` comment's ask: the operator's, as the sweep's below is.
+            queuedFixture(number: 515, kind: CommandConfig.prKind, auditAction: CommandConfig.prKind,
+                          label: "!Diplomat · #515", counter: nil),
             // One PR of a sweep the operator asked for: no "Auto · " on its label, and
             // the one kind of row that can be cancelled.
             queuedFixture(number: 503, kind: "review",
@@ -1200,6 +1203,7 @@ enum Render {
         store.autoApproveEnabled = true   // show the master toggle ON + its nested suppressors
         store.autoReviewOverrides = AutoReviewDepth.seed + [AutoReviewOverride(login: "t0tl", depth: "deep")]
         store.communityIssuesEnabled = true
+        store.diplomatCommentsEnabled = true
         store.pipelineEnabled = true   // the pipeline's switches and Linear rows, merge's warning
         store.pipelineMirrorGitHub = true   // and Mirror onto
         store.pipelineMirrorLinear = false

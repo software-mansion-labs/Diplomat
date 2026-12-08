@@ -21,6 +21,8 @@ def test_category_of_matches_swift_taxonomy() -> None:
         "review": "review",
         "review-req": "review",
         "review-reply": "reply",
+        "command": "reply",
+        "command-issue": "issues",
         "conflicts": "conflicts",
         "ci": "ci",
         "audit": "audit",

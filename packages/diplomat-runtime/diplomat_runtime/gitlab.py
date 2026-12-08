@@ -7,7 +7,8 @@ GitLab has no author association: a project member reads as ``MEMBER``, anyone e
 requests, approvals, requested changes and ready-for-review exist only as system notes,
 so they are read off note bodies; "left review comments" is GitHub's COMMENTED review.
 GitLab gives times in the instance's offset; they are converted to UTC ``Z`` form, as
-GitHub's, so they compare as strings.
+GitHub's, so they compare as strings. ``gitlab-commands`` becomes the neutral JSON
+:func:`commands.read_decode` reads.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ _ANSWERED = {"REVIEWED", "APPROVED", "REQUESTED_CHANGES"}
 _MENTION = re.compile(r"@([\w.-]+)")
 _MR_STATES = {"opened": "OPEN", "locked": "OPEN", "closed": "CLOSED", "merged": "MERGED"}
 _USER_GID = re.compile(r"gid://gitlab/User/([0-9]+)")
+_NOTE_GID = re.compile(r"gid://gitlab/\w*Note/([0-9]+)")
 #: User ids per ``members/all`` read: under its page of 100, so one page answers them
 #: all, and few enough for the ``Link`` header, which repeats each id twice: a
 #: self-hosted GitLab's proxy answered 502 past about 80 ids.
@@ -283,6 +285,45 @@ def issues(env: dict, lookup: Lookup) -> dict:
         },
     } for i in _nodes(project.get("issues"))]
     return {"data": {"repository": {"issues": {"nodes": nodes}}}}
+
+
+def _note_id(gid: str) -> str:
+    found = _NOTE_GID.fullmatch(gid)
+    return f"gid://gitlab/Note/{found.group(1)}" if found else gid
+
+
+def commands(env: dict) -> dict:
+    """``gitlab-commands`` as ``CommandRead.decode`` reads it: every user note on the merge
+    requests and issues read, and ``heldAt``, the earliest last-item update of a list
+    whose page was full. A note's gid is spelled as a plain ``Note``'s whatever its
+    class: a reply in its thread turns a note into a ``DiscussionNote``, which would read
+    as a new comment."""
+    project = _project(env)
+    comments: list[dict] = []
+    held: list[str] = []
+    for name, on_pr in (("mergeRequests", True), ("issues", False)):
+        conn = project.get(name) or {}
+        items = _nodes(conn)
+        if (conn.get("pageInfo") or {}).get("hasNextPage") is True and items:
+            at = _utc(items[-1].get("updatedAt"))
+            if at is not None:
+                held.append(at)
+        for item in items:
+            for n in _nodes(item.get("notes")):
+                if n.get("system") is True:
+                    continue
+                pos = n.get("position") or {}
+                line = next((v for v in (pos.get("newLine"), pos.get("oldLine"))
+                             if isinstance(v, int)), 0)
+                comments.append({
+                    "id": _note_id(n.get("id") or ""), "url": n.get("url") or "",
+                    "itemURL": item.get("webUrl") or "", "number": int(item["iid"]),
+                    "onPR": on_pr, "author": (n.get("author") or {}).get("username") or "",
+                    "editor": (n.get("lastEditedBy") or {}).get("username") or "",
+                    "body": n.get("body") or "", "createdAt": _utc(n.get("createdAt")),
+                    "path": pos.get("filePath") or "", "line": line,
+                })
+    return {"comments": comments, "heldAt": min(held) if held else None}
 
 
 def mr(env: dict) -> dict:

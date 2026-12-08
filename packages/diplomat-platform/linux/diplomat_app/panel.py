@@ -75,6 +75,7 @@ _ISSUES_TINT = "#00C7BE"
 _CONFLICT_TINT = "#32ADE6"
 _CI_TINT = "#A2845E"
 _AUDIT_TINT = "#5856D6"
+_COMMAND_TINT = "#AF52DE"
 
 # The window's minimum and default width: what the two-pane body needs.
 _BASE_WIDTH = 1080
@@ -152,7 +153,8 @@ def _queued_label(task: autofix.QueuedTask) -> str:
 def _task_look(kind: str) -> tuple[str, str]:
     """The glyph and tint one agent task wears, from ``AgentJob.kind``. The same pair
     its action card carries in the grid, so a queued conflict fix reads as the
-    Resolve-conflicts action it is; a CI fix, with no card, its activity category's."""
+    Resolve-conflicts action it is; a CI fix, with no card, its activity category's; a
+    ``!Diplomat`` ask, on either verb, one of its own."""
     if kind == "conflicts":
         return glyphs.G_CONFLICT, _CONFLICT_TINT
     if kind == "ci":
@@ -161,6 +163,8 @@ def _task_look(kind: str) -> tuple[str, str]:
         return glyphs.G_AUDIT, _AUDIT_TINT
     if kind == "issues":
         return glyphs.G_ISSUES, _ISSUES_TINT
+    if kind in (autofix.QUEUE_COMMAND_ACTION, autofix.QUEUE_COMMAND_ISSUE_ACTION):
+        return glyphs.G_COMMAND, _COMMAND_TINT
     return glyphs.G_REVIEW, _REVIEW_TINT
 
 
