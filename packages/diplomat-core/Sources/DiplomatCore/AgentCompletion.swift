@@ -40,15 +40,17 @@ public enum AgentCompletion {
     /// backstop already covers.
     public static let pending = #""background_tasks":\[{"#
 
-    /// The `--settings` payload, as the bytes that go in the file.
+    /// The `--settings` payload, as the bytes that go in the file. It also turns off the
+    /// bypass-permissions warning, which the operator's `claude` alias would otherwise
+    /// show on an account that never accepted it.
     public static func settingsJSON(activityPath: String) -> String? {
         var hooks: [String: Any] = [:]
         for (event, verb) in events {
             let cmd = append(verb, activityPath, guarded.contains(event))
             hooks[event] = [["hooks": [["type": "command", "command": cmd]]]]
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: ["hooks": hooks])
-        else { return nil }
+        let settings: [String: Any] = ["hooks": hooks, "skipDangerousModePermissionPrompt": true]
+        guard let data = try? JSONSerialization.data(withJSONObject: settings) else { return nil }
         return String(decoding: data, as: UTF8.self)
     }
 

@@ -3133,6 +3133,18 @@ do {
             && CIReconcile.decide(prior: rec("g", attempts: 9), head: "h", inFlight: false, now: at(179))
             == .skipCoolingDown(60),
           "fixes that keep failing push the next head out to the ladder's delay, up to its 3h ceiling")
+    check(ConflictReconcile.decide(prior: rec("a", attempts: 2), head: "a", inFlight: false, now: at(10))
+            == .dispatch(attemptNumber: 3)
+            && ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "a", inFlight: false, now: at(600))
+            == .skipExhausted
+            && ConflictReconcile.decide(prior: rec("a", attempts: 1, concluded: true), head: "a",
+                                        inFlight: false, now: at(600)) == .skipConcluded,
+          "a conflicting head is asked three times at most, and not after a run that reported over")
+    check(ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "b", inFlight: false, now: at(59))
+            == .skipCoolingDown(60)
+            && ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "b", inFlight: false, now: at(60))
+            == .dispatch(attemptNumber: 1),
+          "a new conflicting head waits an hour after the last dispatch, then starts over")
 }
 print("CI regression assertions passed")
 

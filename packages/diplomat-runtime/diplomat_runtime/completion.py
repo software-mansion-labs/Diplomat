@@ -98,11 +98,15 @@ def hook_settings(activity_path: str) -> dict:
     The timestamp is the hook's own ``date``, not the poll's clock — it is when the
     turn actually ended, which is what the ledger prices a run by. A poll can be a
     period late, which would make every run look that much longer.
+
+    It also turns off the bypass-permissions warning, which the operator's ``claude``
+    alias would otherwise show on an account that never accepted it.
     """
     return {"hooks": {event: [{"hooks": [{"type": "command",
                                           "command": _append(verb, activity_path,
                                                              event in GUARDED)}]}]
-                      for event, verb in EVENTS.items()}}
+                      for event, verb in EVENTS.items()},
+            "skipDangerousModePermissionPrompt": True}
 
 
 def _append(verb: str, activity_path: str, guarded: bool = False) -> str:

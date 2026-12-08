@@ -6,10 +6,12 @@ directory (``CLAUDE_CONFIG_DIR``) the operator has logged in under.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
 import os
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,8 +55,8 @@ class Account:
     @property
     def state_file(self) -> Path:
         """Claude Code's state file, holding ``hasCompletedOnboarding`` and each folder's
-        ``projects[<dir>].hasTrustDialogAccepted``. The default account's sits beside its
-        home."""
+        ``projects[<dir>].hasTrustDialogAccepted``. The default account's sits beside
+        its home."""
         return (self.home.parent if self.is_default else self.home) / ".claude.json"
 
     @property
@@ -208,25 +210,22 @@ def current() -> Account | None:
     return next((a for a in listed if a.id == wanted), listed[0])
 
 
-def _state(account: Account) -> dict:
-    try:
-        obj = json.loads(account.state_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return obj if isinstance(obj, dict) else {}
+def _state(account: Account) -> dict | None:
+    from .atomicjson import read_object
+    return read_object(account.state_file)
 
 
 def is_set_up(account: Account) -> bool:
-    """Whether ``account`` finished Claude Code's first-run setup. One that has not
-    stops every agent at its theme picker. An unreadable state file reads as not."""
-    return _state(account).get("hasCompletedOnboarding") is True
+    """Whether ``account`` has a state file :func:`trust` can record first-run setup
+    done in. One without stops every agent at its theme picker."""
+    return _state(account) is not None
 
 
 def trusts(account: Account, directory: str) -> bool:
-    """Whether ``account`` trusts ``directory``: Claude Code asks once per folder and
-    account, and trust in a folder covers everything under it. It keys folders by their
-    physical path, so ``directory`` is read through its symlinks when it exists."""
-    projects = _state(account).get("projects")
+    """Whether ``account`` trusts ``directory`` or a folder above it. Claude Code keys
+    folders by their physical path, so ``directory`` is read through its symlinks when
+    it exists."""
+    projects = (_state(account) or {}).get("projects")
     if not isinstance(projects, dict):
         return False
     trusted = {_normalized(key) for key, value in projects.items()
@@ -242,3 +241,38 @@ def trusts(account: Account, directory: str) -> bool:
             return False
         path = parent
     return True
+
+
+def trust(directory: str, account: Account | None) -> None:
+    """Records ``directory`` trusted and Claude Code's first-run setup done in
+    ``account``'s state file (``None``: the default account's), so an agent started in
+    ``directory`` stops at neither the trust prompt nor the theme picker. Inside a git
+    repo Claude Code ignores trust in any folder above the repo's root, so each folder
+    is trusted itself, by its physical path as Claude Code keys it. A missing or
+    unreadable file is left alone rather than replaced. Twin of ``ClaudeAccounts.trust``."""
+    from .atomicjson import read_object
+    acc = account or Account(id="", name="Claude Code", dir=_default_dir())
+    path = Path(os.path.realpath(acc.state_file))
+    state = read_object(path)
+    if state is None:
+        return
+    key = os.path.realpath(os.path.expanduser(directory))
+    projects = state.get("projects")
+    projects = projects if isinstance(projects, dict) else {}
+    entry = projects.get(key)
+    entry = entry if isinstance(entry, dict) else {}
+    if entry.get("hasTrustDialogAccepted") is True and state.get("hasCompletedOnboarding") is True:
+        return
+    entry["hasTrustDialogAccepted"] = True
+    projects[key] = entry
+    state["projects"] = projects
+    state["hasCompletedOnboarding"] = True
+    tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}-{uuid.uuid4().hex}")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, indent=2, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()

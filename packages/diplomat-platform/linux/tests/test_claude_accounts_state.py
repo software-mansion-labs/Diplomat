@@ -44,14 +44,12 @@ def test_each_account_keeps_its_state_beside_its_home(home, monkeypatch):
 
 @pytest.mark.parametrize("value,set_up", [
     ({"hasCompletedOnboarding": True}, True),
-    ({"hasCompletedOnboarding": False}, False),
-    ({"hasCompletedOnboarding": 1}, False),
-    ({"hasCompletedOnboarding": "true"}, False),
-    ({"theme": "dark"}, False),
+    ({"hasCompletedOnboarding": False}, True),
+    ({"theme": "dark"}, True),
     ([{"hasCompletedOnboarding": True}], False),
     ("{not json", False),
 ])
-def test_an_account_is_set_up_only_on_a_true_onboarding_flag(home, value, set_up):
+def test_an_account_is_set_up_when_its_state_file_holds_an_object(home, value, set_up):
     account = _account(home / ".claude-gmail")
     _state(account, value)
     assert ca.is_set_up(account) is set_up

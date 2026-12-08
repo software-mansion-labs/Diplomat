@@ -413,8 +413,7 @@ final class Store: ObservableObject {
     @Published var claudeAccountReadings: [String: ClaudeAccounts.Reading] = [:]
     /// The configured accounts with no credential stored (`Quota.signedIn`), by id.
     @Published var claudeAccountsSignedOut: Set<String> = []
-    /// The configured accounts that never finished Claude Code's first-run setup
-    /// (`ClaudeAccounts.isSetUp`), by id.
+    /// The configured accounts not set up (`ClaudeAccounts.isSetUp`), by id.
     @Published var claudeAccountsNotSetUp: Set<String> = []
 
     /// Re-read `claudeAccountReadings`, `claudeAccountsSignedOut` and
@@ -2490,6 +2489,12 @@ final class Store: ObservableObject {
         if !ciConcluded.isEmpty {
             saveMyCIAttempts(ReviewReconcile.conclude(loadMyCIAttempts(), prs: ciConcluded, at: Date()))
         }
+        let conflictsConcluded = ReviewReconcile.concluded(gone, verdicts: t.states,
+                                                           kind: AutofixWork.kindConflicts)
+        if !conflictsConcluded.isEmpty {
+            saveMyConflictAttempts(ReviewReconcile.conclude(loadMyConflictAttempts(),
+                                                            prs: conflictsConcluded, at: Date()))
+        }
         concludePipelineRuns(gone, verdicts: t.states)
         // Forgetting deletes every trace a run leaves — record, directory, prompt,
         // handle — so a retirement that was wrong is otherwise just a row that stopped
@@ -3457,11 +3462,12 @@ final class Store: ObservableObject {
     /// any PR of mine that GitHub currently reports CONFLICTING and that has no agent on
     /// it gets a Resolve-conflicts agent. A spawn that failed (e.g. terminal-automation
     /// permission revoked) leaves no attempt record, so it retries on every poll tick
-    /// until an agent launches (and is audit-logged each time); the `ReviewReconcile`
-    /// backoff then paces re-dispatches of a conflict a launched agent didn't clear. A
-    /// conflict that already existed when the monitor first saw the PR (which the
-    /// edge-trigger baselines) still gets an agent. The record is pruned once the PR is
-    /// known mergeable again.
+    /// until an agent launches (and is audit-logged each time). Attempts are stamped with
+    /// the head sha (`ConflictReconcile`): a head gets at most `maxAttempts` runs on the
+    /// `ReviewReconcile` ladder, and none after one that ended on its own word
+    /// (`retireFinished`). A conflict that already existed when the monitor first saw the
+    /// PR (which the edge-trigger baselines) still gets an agent. The record is pruned
+    /// once the PR is known mergeable again.
     ///
     /// An unchecked GitLab merge request (`AgentTaskQueue.conflicting`) is re-offered only
     /// while its fix is queued, since the commit drops what a cycle does not offer: it
@@ -3469,7 +3475,8 @@ final class Store: ObservableObject {
     ///
     /// Not private: the queue self-test drives it.
     func reconcileMyConflicts(snaps: [PRSnapshot], now: Date) async {
-        var attempts = loadMyConflictAttempts()
+        let prior = loadMyConflictAttempts()
+        var dispatched: [String: ReviewAttempt] = [:]
         let queued = Set(queuedTasks.filter { $0.job.auditAction == "conflicts" }.compactMap(\.job.item))
         let owed = AgentTaskQueue.conflicting(snaps, roots: roots)
         let conflicted = snaps.filter { s in
@@ -3477,17 +3484,14 @@ final class Store: ObservableObject {
         }
         for s in conflicted {
             let key = item(url: s.url, number: s.number)
-            let inFlight = await self.inFlight(key)
-            let decision = ReviewReconcile.decide(prior: attempts[key],
-                                                  stamp: AttemptStamp.conflicting,
-                                                  inFlight: inFlight, banned: false, now: now)
-            if case .dispatch(let attemptNumber) = decision {
-                if await dispatchConflictFix(number: s.number, url: s.url,
-                                             attemptNumber: attemptNumber, source: .auto,
-                                             headSha: s.headSha).didSpawn {
-                    attempts[key] = ReviewAttempt(requestedAt: AttemptStamp.conflicting,
-                                                  lastDispatchedAt: now, attempts: attemptNumber)
-                }
+            let decision = ConflictReconcile.decide(prior: prior[key], head: s.headSha,
+                                                    inFlight: await inFlight(key), now: now)
+            if case .dispatch(let attemptNumber) = decision,
+               await dispatchConflictFix(number: s.number, url: s.url,
+                                         attemptNumber: attemptNumber, source: .auto,
+                                         headSha: s.headSha).didSpawn {
+                dispatched[key] = ReviewAttempt(requestedAt: s.headSha, lastDispatchedAt: now,
+                                                attempts: attemptNumber)
             }
         }
         // Prune only when the PR is known NOT conflicting. GitHub transiently reports
@@ -3496,8 +3500,9 @@ final class Store: ObservableObject {
         // comes back as CONFLICTING a poll later.
         let keepKeys = Set(snaps.filter { $0.mergeable != "MERGEABLE" }
             .map { item(url: $0.url, number: $0.number) })
-        attempts = attempts.filter { keepKeys.contains($0.key) || inUnreadRoot($0.key) }
-        saveMyConflictAttempts(attempts)
+        // Onto the records as they stand now: the awaits above let a retirement conclude one.
+        saveMyConflictAttempts(loadMyConflictAttempts().merging(dispatched) { _, new in new }
+            .filter { keepKeys.contains($0.key) || inUnreadRoot($0.key) })
     }
 
     private func loadMyConflictAttempts() -> [String: ReviewAttempt] {
@@ -3834,7 +3839,7 @@ final class Store: ObservableObject {
                 prior: prior[key], stamp: stamp, inFlight: await inFlight(key),
                 banned: BanList.isBanned(r.author, in: banned), now: now)
             switch decision {
-            case .skipBanned, .skipInFlight, .skipCoolingDown:
+            case .skipBanned, .skipInFlight, .skipCoolingDown, .skipExhausted:
                 continue
             case .skipConcluded:
                 concluded.insert(key)
@@ -3950,7 +3955,8 @@ final class Store: ObservableObject {
     /// missing evidence is how two agents end up on it. A released agent does not: its
     /// run ended.
     func inFlight(_ item: String) async -> Bool {
-        await agentTick().tick.inFlight(item: item)
+        if pinnedInFlight.contains(item) { return true }
+        return await agentTick().tick.inFlight(item: item)
     }
 
     /// How many bays of this device's cap the last tick found held, published so the panel
@@ -3984,6 +3990,14 @@ final class Store: ObservableObject {
         guard Headless.active else { return }
         agentRows = rows
     }
+
+    /// Items `inFlight` answers taken, for headless runs only: a pinned row is drawn,
+    /// not booked, so the tick the dedup reads has no run on its PR.
+    func pinInFlight(_ items: Set<String>) {
+        guard Headless.active else { return }
+        pinnedInFlight = items
+    }
+    private var pinnedInFlight: Set<String> = []
 
     /// Drive `publish` over a tick a self-test composed itself.
     ///
@@ -4092,18 +4106,18 @@ final class Store: ObservableObject {
     }
 
     /// The `ReviewAttempt.requestedAt` stamp each monitor files its dispatches
-    /// under. The review-thread and conflict reconcilers have no GitHub timestamp to
-    /// use — the PR simply is or isn't in the state they watch — so a constant stands in.
+    /// under. The review-thread reconciler has no GitHub timestamp to use — the PR
+    /// simply is or isn't in the state it watches — so a constant stands in. A conflict
+    /// fix is filed under the head sha `dispatchConflictFix` is handed.
     ///
     /// Single-sourced because two places write the same stamp: the reconciler when it
     /// dispatches, and the queue when it runs a dispatch the cap deferred
-    /// (`AgentJob.attemptStamp`). Two spellings of "conflicting" would
+    /// (`AgentJob.attemptStamp`). Two spellings of "unresolved" would
     /// not fail anything loudly — `ReviewReconcile` would just read the queue's
     /// record as a *different* request and hold the retry for the 1h re-request
     /// cooldown instead of the 5m→3h ladder.
     enum AttemptStamp {
         static let unresolvedReview = "unresolved"
-        static let conflicting = "conflicting"
         /// A review request has a real timestamp; `"-"` is the unknown-stamp
         /// sentinel `ReviewReconcile` already documents.
         static func reviewRequest(_ r: AutofixMonitor.ReviewRequest) -> String {
@@ -5774,7 +5788,7 @@ final class Store: ObservableObject {
                            authorLogin: nil,
                            ledgerKey: AutofixWork.ledgerKey(kind: AutofixWork.kindConflicts,
                                                             prURL: url, headSha: headSha),
-                           counter: .conflicts, attemptStamp: AttemptStamp.conflicting,
+                           counter: .conflicts, attemptStamp: headSha,
                            directory: root.path)
         return await dispatchAgent(job, source: source, attemptNumber: attemptNumber)
     }

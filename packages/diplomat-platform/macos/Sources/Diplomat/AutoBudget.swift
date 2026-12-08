@@ -145,7 +145,7 @@ enum AutoBudget {
     /// Gated, the first affordable account. Ungated, or gated with none affordable, the
     /// first with anything left or no reading, else the first in order. Only signed-in
     /// accounts are considered, unless none is, and of those only the ones `setUp`
-    /// (Claude Code's first-run setup done), unless none is. `named` puts the account's
+    /// (`ClaudeAccounts.isSetUp`), unless none is. `named` puts the account's
     /// name on a verdict that read it.
     static func choose(_ accounts: [ClaudeAccount], readings: [String: ClaudeAccounts.Reading],
                        strategy: ClaudeAccountStrategy, cost: Double?, floor: Double,

@@ -244,19 +244,18 @@ RETRY_MAX_BACKOFF = 3 * 60 * 60.0  # 3 h ceiling
 RE_REQUEST_COOLDOWN = 60 * 60.0  # 1 h suppression on a changed request stamp
 
 # The ``ReviewAttempt.requested_at`` stamp each monitor files its dispatches under.
-# The conflict and review-thread reconcilers have no GitHub timestamp to use — the PR
-# simply is or isn't in the state they watch — so a constant stands in. (A review
-# request has a real timestamp, and ``"-"`` is :func:`decide`'s unknown-stamp
-# sentinel for one that is missing; a CI fix's is its head sha.)
+# The review-thread reconciler has no GitHub timestamp to use — the PR simply is or
+# isn't in the state it watches — so a constant stands in. (A review request has a
+# real timestamp, and ``"-"`` is :func:`decide`'s unknown-stamp sentinel for one that
+# is missing; a CI or conflict fix's is its head sha.)
 #
 # Single-sourced because two places write the same stamp: the reconciler when it
 # dispatches, and the queue when it runs a dispatch the cap deferred
-# (``AgentJob.attempt_stamp``). Two spellings of "conflicting" would not fail
+# (``AgentJob.attempt_stamp``). Two spellings of "unresolved" would not fail
 # anything loudly — :func:`decide` would just read the queue's record as a
 # *different* request and hold the retry for the 1h re-request cooldown instead of
 # the 5m→3h ladder. Twin of ``Store.AttemptStamp`` on macOS.
 STAMP_UNRESOLVED_REVIEW = "unresolved"
-STAMP_CONFLICTING = "conflicting"
 
 
 def retry_delay(attempts: int) -> float:
@@ -271,7 +270,7 @@ def retry_delay(attempts: int) -> float:
 class ReviewAttempt:
     """A record of the last dispatch for one PR (keyed by its item key)."""
 
-    requested_at: str  # ISO8601 stamp, the sentinel "unresolved"/"conflicting", or a head sha (CI)
+    requested_at: str  # ISO8601 stamp, the sentinel "unresolved", or a head sha (CI, conflicts)
     last_dispatched_at: float  # epoch seconds
     attempts: int
     #: When a run for this request ended on its agent's own word that the turn was over
@@ -329,12 +328,27 @@ def ci_decide(prior: ReviewAttempt | None, head: str, in_flight: bool,
     return ("dispatch", prior.attempts + 1)
 
 
+CONFLICT_MAX_ATTEMPTS = 3
+
+
+def conflict_decide(prior: ReviewAttempt | None, head: str, in_flight: bool,
+                    now_ts: float) -> tuple[str, float]:
+    """:func:`decide` for the conflict reconciler, its stamp being the PR's head. A head
+    :data:`CONFLICT_MAX_ATTEMPTS` runs left conflicting is ``"exhausted"``, however they
+    ended: only a new head, or the PR turning mergeable, starts over. Twin of
+    ``ConflictReconcile.decide``."""
+    action, val = decide(prior, head, in_flight, False, now_ts)
+    if action == "dispatch" and val > CONFLICT_MAX_ATTEMPTS:
+        return ("exhausted", 0.0)
+    return (action, val)
+
+
 def concluded(retired, verdicts: dict, kind: str | None = None) -> set[str]:
     """The items whose run of ``kind`` (a review requested of me, the default, or a CI
-    fix) ended on its agent's own word: retired runs whose ledger key is ``kind``'s and
-    whose verdict is ``reported``. A run that died, failed or was reaped says nothing
-    about whether it meant to post, so its request stays on the retry ladder. Twin of
-    ``ReviewReconcile.concluded``."""
+    or conflict fix) ended on its agent's own word: retired runs whose ledger key is
+    ``kind``'s and whose verdict is ``reported``. A run that died, failed or was reaped
+    says nothing about whether it meant to post, so its request stays on the retry
+    ladder. Twin of ``ReviewReconcile.concluded``."""
     kind = WORK_REVIEW_REQ if kind is None else kind
     return {r.item for r in retired
             if r.ledger_key.startswith(kind + ":")
@@ -1209,8 +1223,8 @@ class AgentJob:
     counter: str | None = None
     # The stamp the monitor that owns this job records against the PR when an agent
     # launches (``ReviewAttempt.requested_at``) — the request timestamp for a review
-    # request, the head sha for a CI fix, one of the STAMP_* constants for the conflict
-    # and review-thread reconcilers.
+    # request, the head sha for a CI or conflict fix, STAMP_UNRESOLVED_REVIEW for the
+    # review-thread reconciler.
     # Carried on the job so a dispatch the *queue* runs later starts the same retry
     # backoff the reconciler's own dispatch would have. Read only on that path: a
     # panel spawn keeps no attempt record, and a job with no monitor behind it (the

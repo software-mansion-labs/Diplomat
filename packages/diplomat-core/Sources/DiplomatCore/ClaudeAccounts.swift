@@ -207,15 +207,14 @@ public enum ClaudeAccounts {
         (try? Data(contentsOf: account.stateFile)).flatMap { JSONInput.parse($0) }
     }
 
-    /// Whether `account` finished Claude Code's first-run setup. One that has not stops
-    /// every agent at its theme picker. An unreadable state file reads as not.
+    /// Whether `account` has a state file `trust` can record first-run setup done in. One
+    /// without stops every agent at its theme picker.
     public static func isSetUp(_ account: ClaudeAccount) -> Bool {
-        JSONInput.flag(state(account)?["hasCompletedOnboarding"])
+        state(account) != nil
     }
 
-    /// Whether `account` trusts `dir`: Claude Code asks once per folder and account, and
-    /// trust in a folder covers everything under it. It keys folders by their physical
-    /// path, so `dir` is read through its symlinks when it exists.
+    /// Whether `account` trusts `dir` or a folder above it. Claude Code keys folders by
+    /// their physical path, so `dir` is read through its symlinks when it exists.
     public static func trusts(_ account: ClaudeAccount, dir: String) -> Bool {
         guard let projects = state(account)?["projects"] as? [String: Any] else { return false }
         let trusted = Set(projects.compactMap { key, value in
@@ -228,5 +227,32 @@ public enum ClaudeAccounts {
             path = parent
         }
         return true
+    }
+
+    /// Records `dir` trusted and Claude Code's first-run setup done in `account`'s
+    /// state file (nil: the default account's), so an agent started in `dir` stops at
+    /// neither the trust prompt nor the theme picker. Inside a git repo Claude Code
+    /// ignores trust in any folder above the repo's root, so each folder is trusted
+    /// itself, by its physical path as Claude Code keys it. A missing or unreadable file
+    /// is left alone rather than replaced.
+    public static func trust(_ dir: String, for account: ClaudeAccount?) {
+        let account = account ?? ClaudeAccount(id: "", name: "Claude Code", dir: defaultDir())
+        let file = URL(fileURLWithPath: OpenCodeCLI.physicalPath(account.stateFile.path))
+        guard let data = try? Data(contentsOf: file),
+              var state = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return }
+        let key = OpenCodeCLI.physicalPath(normalized(PrivateFiles.expandingTilde(dir)))
+        var projects = state["projects"] as? [String: Any] ?? [:]
+        var entry = projects[key] as? [String: Any] ?? [:]
+        guard entry["hasTrustDialogAccepted"] as? Bool != true
+                || state["hasCompletedOnboarding"] as? Bool != true else { return }
+        entry["hasTrustDialogAccepted"] = true
+        projects[key] = entry
+        state["projects"] = projects
+        state["hasCompletedOnboarding"] = true
+        guard let out = try? JSONSerialization.data(withJSONObject: state,
+                                                    options: [.prettyPrinted, .withoutEscapingSlashes])
+        else { return }
+        PrivateFiles.writeWhole(out, to: file)
     }
 }

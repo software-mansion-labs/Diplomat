@@ -1,6 +1,6 @@
 """Claude Code's first-run screens: a run held at one keeps its bay, a trust prompt on
 another account is answered where ``~/.claude`` trusts the folder, the operator is told
-otherwise, and the pick skips an account that never finished its setup."""
+otherwise, and the pick skips an account not set up."""
 
 from __future__ import annotations
 
@@ -112,8 +112,7 @@ def signed_in(monkeypatch) -> set[str]:
 
 def test_an_account_not_set_up_is_skipped(home, signed_in, monkeypatch):
     default, work = _configure(home, "default", "work")
-    _state(home, work, hasCompletedOnboarding=True)
-    _state(home, default, hasCompletedOnboarding=False)
+    _state(home, work)
     _probe(monkeypatch, {})
 
     assert autobudget.pick().account.id == work.id
