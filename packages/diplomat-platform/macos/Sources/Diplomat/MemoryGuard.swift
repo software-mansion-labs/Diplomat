@@ -5,22 +5,29 @@ import DiplomatCore
 /// Stops the automatic agent whose processes hold the most memory while this machine is
 /// under its stop floor (`MemoryFloor`): the dispatch floor keeps more agents from
 /// starting, but not the ones already building from taking the Mac to its out-of-memory
-/// dialog. Ticks on a queue of its own, so a main thread stalled by that same thrash
-/// cannot hold it up.
+/// dialog. Ticks on a queue of its own and closes a stopped run's window on another, so
+/// neither a main thread stalled by that same thrash nor a terminal slow to answer can
+/// hold it up.
 ///
-/// Only automatic runs from the run book are weighed: a panel run is the operator's
-/// session and an untracked agent is nobody's to stop. A stopped run is retired like any
-/// run whose agent exited; this only kills it and closes its window.
+/// Only automatic runs from the run book are weighed, a released one included: its agent
+/// outlived the run and is still Diplomat's. A panel run is the operator's session. A
+/// run's processes are its agent's tree and session (`MemoryFloor.heaviest`); an
+/// OpenCode 2.x run's tool calls run in the shared OpenCode server, not under its agent,
+/// so its builds are not weighed. A stopped run is retired like any run whose agent
+/// exited; this only kills it and closes its window.
 final class MemoryGuard: @unchecked Sendable {
     static let shared = MemoryGuard()
 
     var interval = 2.0
     /// How long after a stop before another is weighed, so what one freed shows first.
     var cooldown = 60.0
-    /// Closes a stopped run's window. Called on the guard's queue.
+    var deliver: (pid_t, Int32) -> Void = { _ = kill($0, $1) }
+    /// Closes a stopped run's window. Called on `tidyQueue`: under the thrash that set off
+    /// the stop, an Apple event to a terminal can wait out its two-minute timeout.
     var tidy: (AgentState.RunRecord) -> Void = { _ = Store.closeWindow(of: $0) }
 
     private let queue = DispatchQueue(label: "com.ignacy.diplomat.memoryguard", qos: .userInitiated)
+    private let tidyQueue = DispatchQueue(label: "com.ignacy.diplomat.memoryguard.tidy", qos: .utility)
     private var timer: DispatchSourceTimer?
     private var lastStop = -Double.infinity
 
@@ -39,7 +46,7 @@ final class MemoryGuard: @unchecked Sendable {
         guard now - lastStop >= cooldown, let reading = MemoryFloor.read(), reading.critical
         else { return nil }
         let runs = AgentRegistry.adoptPids(AgentRegistry.load()).filter {
-            $0.source == AgentDispatchGate.Source.auto.rawValue && !$0.released && !$0.untracked
+            $0.source == AgentDispatchGate.Source.auto.rawValue
         }
         guard !runs.isEmpty else { return nil }
         let procs = TerminalFocus.processes()
@@ -49,20 +56,27 @@ final class MemoryGuard: @unchecked Sendable {
                   procs[pid]?.tty == AgentProbes.shortTTY(r.tty) else { return nil }
             return (r.runID, Int32(pid))
         }
-        var table: [Int32: (ppid: Int32, bytes: UInt64)] = [:]
-        for (pid, p) in procs { table[Int32(pid)] = (Int32(p.ppid), Self.footprint(Int32(pid)) ?? 0) }
-        guard let pick = MemoryFloor.heaviest(runs: candidates, table: table,
+        var table: [Int32: (ppid: Int32, sid: Int32, bytes: UInt64)] = [:]
+        for (pid, p) in procs {
+            let pid = Int32(pid)
+            table[pid] = (Int32(p.ppid), getsid(pid), Self.footprint(pid) ?? 0)
+        }
+        guard let pick = MemoryFloor.heaviest(runs: candidates, table: table, ownSid: getsid(0),
                                               minBytes: MemoryFloor.minStopBytes),
               let record = runs.first(where: { $0.runID == pick.id }) else { return nil }
-        // Not this app, should an agent's terminal have started it.
-        for pid in pick.pids where pid != getpid() { kill(pid, SIGKILL) }
+        // Frozen first, so none can start a process to replace one killed before it. Not
+        // this app, should an agent's terminal have started it.
+        let pids = pick.pids.filter { $0 != getpid() }
+        for pid in pids { deliver(pid, SIGSTOP) }
+        for pid in pids { deliver(pid, SIGKILL) }
         lastStop = now
         let who = record.label.isEmpty ? record.runID : record.label
         AuditLog.log("auto", "low-memory-stop",
                      "Stopped \(who): its processes held "
                          + String(format: "%.1f", Double(pick.bytes) / 1e9) + " GB while "
                          + MemoryFloor.describe(reading))
-        tidy(record)
+        let close = self.tidy
+        tidyQueue.async { close(record) }
         return record
     }
 

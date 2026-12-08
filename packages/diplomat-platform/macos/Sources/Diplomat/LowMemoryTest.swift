@@ -139,32 +139,42 @@ enum LowMemoryTest {
         check("a low disk is named ahead of low memory", await offer(8) == .lowDisk)
         check("…and writes no memory line", lines().count == 2, "\(lines())")
         setenv(DiskFloor.envOverride, "0", 1)
+        setFloor("0")
+        setenv(MemoryFloor.stopEnvOverride, "101", 1)
+        check("under the stop floor alone, a job is held for memory too", await offer(9) == .lowMemory)
+        setenv(MemoryFloor.stopEnvOverride, "0", 1)
         AgentRegistry.forget(Set(AgentRegistry.load().map(\.runID)))
     }
 
     // MARK: the stop
 
-    /// One fake agent: `/bin/sh` on a pty of its own, writing its tty and then its pid
-    /// where a spawn's shell writes the pid, with one child.
+    /// One fake agent: `/bin/sh` leading a session on a pty of its own, writing its tty and
+    /// then its pid where a spawn's shell writes the pid, with one child. With `orphan`, a
+    /// subshell first leaves a `sleep` behind, reparented to launchd and in that session.
     final class FakeRun {
         let record: AgentState.RunRecord
         let script = Process()
         /// Held open: `script` ends its session when its input does.
         let input = Pipe()
+        let orphanPath: String?
         var pid: Int32 = 0
         var child: Int32 = 0
+        var orphan: Int32 = 0
 
-        init?(_ n: Int, source: AgentDispatchGate.Source, child: String) {
+        init?(_ n: Int, source: AgentDispatchGate.Source, child: String, orphan: Bool = false) {
             let now = Date().timeIntervalSince1970
             guard let record = AgentRegistry.createRun(AgentState.RunRecord(
                 runID: AgentRegistry.newRunID(now: now), dispatchedAt: now, prNumber: n,
                 prURL: "https://github.com/software-mansion/argent/pull/\(n)", kind: "review",
                 label: "Auto · Review · #\(n)", source: source.rawValue), prompt: "") else { return nil }
             self.record = record
-            let tty = AgentRegistry.runDir(record.runID).appendingPathComponent("tty.txt").path
+            let dir = AgentRegistry.runDir(record.runID)
+            orphanPath = orphan ? dir.appendingPathComponent("orphan").path : nil
             script.executableURL = URL(fileURLWithPath: "/usr/bin/script")
             script.arguments = ["-q", "/dev/null", "/bin/sh", "-c",
-                                "tty > '\(tty)'; echo $$ > '\(AgentRegistry.pidPath(record.runID).path)'; "
+                                "tty > '\(dir.appendingPathComponent("tty.txt").path)'; "
+                                    + (orphanPath.map { "( sleep 600 & echo $! > '\($0)' ); " } ?? "")
+                                    + "echo $$ > '\(AgentRegistry.pidPath(record.runID).path)'; "
                                     + "\(child) & wait"]
             script.standardInput = input
             script.standardOutput = FileHandle.nullDevice
@@ -172,9 +182,10 @@ enum LowMemoryTest {
             guard (try? script.run()) != nil else { return nil }
         }
 
-        var pids: [Int32] { [child, pid].filter { $0 > 0 } }
+        var pids: [Int32] { [orphan, child, pid].filter { $0 > 0 } }
 
-        /// Fill in the shell's pid and its child, and put the shell's tty on the record.
+        /// Fill in the shell's pid, its child and its orphan, and put the shell's tty on the
+        /// record.
         func adopt() -> Bool {
             if pid == 0,
                let raw = try? String(contentsOf: AgentRegistry.pidPath(record.runID), encoding: .utf8),
@@ -195,7 +206,11 @@ enum LowMemoryTest {
             if pid > 0, child == 0 {
                 child = TerminalFocus.processes().first { $0.value.ppid == Int(pid) }.map { Int32($0.key) } ?? 0
             }
-            return child > 0
+            if pid > 0, let orphanPath, orphan == 0,
+               let raw = try? String(contentsOfFile: orphanPath, encoding: .utf8) {
+                orphan = Int32(raw.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+            }
+            return child > 0 && (orphanPath == nil || orphan > 0)
         }
 
         func end() {
@@ -218,6 +233,29 @@ enum LowMemoryTest {
 
     static func alive(_ pid: Int32) -> Bool { pid > 0 && kill(pid, 0) == 0 }
 
+    /// The runs whose window the guard closed, from its tidy queue. Each close waits for
+    /// `release`, five seconds at most.
+    final class Tidied: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: [String] = []
+        let release = DispatchSemaphore(value: 0)
+
+        func close(_ record: AgentState.RunRecord) {
+            _ = release.wait(timeout: .now() + 5)
+            lock.lock()
+            ids.append(record.runID)
+            lock.unlock()
+        }
+
+        var all: [String] { lock.lock(); defer { lock.unlock() }; return ids }
+
+        func reached(_ want: [String]) -> Bool {
+            let deadline = Date().addingTimeInterval(5)
+            while all != want, Date() < deadline { usleep(50_000) }
+            return all == want
+        }
+    }
+
     private static func stop(_ check: Checks, scratch: URL) {
         let mib: UInt64 = 1 << 20
         let mapped = scratch.appendingPathComponent("mapped")
@@ -234,11 +272,12 @@ enum LowMemoryTest {
             while !up(), Date() < deadline { usleep(100_000) }
             return up()
         }
-        // A: the heaviest automatic run. P: the operator's, over the stop's minimum. L: an
-        // automatic run whose resident size is a mapped file's, over A's, while its
-        // footprint is a few MiB. B, started once A is stopped: one more automatic run over
-        // the minimum, which only the cooldown spares.
-        var runs = [FakeRun(2, source: .auto, child: hold(1100)),
+        // A: the heaviest automatic run, with an orphan in its session. P: the operator's,
+        // over the stop's minimum. L: an automatic run whose resident size is a mapped
+        // file's, over A's, while its footprint is a few MiB. B, started once A is stopped
+        // and then released: one more automatic run over the minimum, which only the
+        // cooldown spares.
+        var runs = [FakeRun(2, source: .auto, child: hold(1100), orphan: true),
                     FakeRun(4, source: .panel, child: hold(1050)),
                     FakeRun(5, source: .auto, child: "python3 -c \"import mmap, time; "
                         + "f = open('\(mapped.path)', 'rb'); "
@@ -256,6 +295,9 @@ enum LowMemoryTest {
         check("…the mapped one resident past the heaviest's footprint, with a footprint of a few MiB",
               usage(l.child).rss > usage(a.child).footprint + 100 * mib
                   && usage(l.child).footprint < 64 * mib, "\(usage(l.child))")
+        check("…and the heaviest's orphan out of its tree, in its session",
+              TerminalFocus.processes()[Int(a.orphan)]?.ppid == 1 && getsid(a.pid) == a.pid
+                  && getsid(a.orphan) == a.pid, "orphan \(a.orphan), shell \(a.pid)")
         // An automatic run whose agent is gone, its pid now P's shell, on another tty.
         let now = Date().timeIntervalSince1970
         AgentRegistry.createRun(AgentState.RunRecord(
@@ -263,9 +305,11 @@ enum LowMemoryTest {
             label: "Auto · Review · #6", pid: Int(p.pid),
             tty: AgentRegistry.load().first { $0.runID == l.record.runID }?.tty ?? ""), prompt: "")
 
-        var tidied: [String] = []
+        let tidied = Tidied()
+        var signals: [(pid: pid_t, signal: Int32)] = []
         let guardian = MemoryGuard()
-        guardian.tidy = { tidied.append($0.runID) }
+        guardian.tidy = tidied.close
+        guardian.deliver = { signals.append(($0, $1)); _ = kill($0, $1) }
         func stops() -> [AuditEntry] { AuditLog.read().filter { $0.action == "low-memory-stop" } }
         func gone(_ run: FakeRun) -> Bool {
             let deadline = Date().addingTimeInterval(5)
@@ -279,10 +323,18 @@ enum LowMemoryTest {
               guardian.tick(now: 1000) == nil && stops().isEmpty && standing([a, p, l]))
 
         setenv(MemoryFloor.stopEnvOverride, "101", 1)
+        let started = Date()
         let first = guardian.tick(now: 1000)
+        let took = Date().timeIntervalSince(started)
         check("under it the heaviest automatic run is stopped", first?.runID == a.record.runID,
               first?.label ?? "none")
-        check("…every process of it", gone(a), "\(a.pids.filter(alive))")
+        check("…every process of it, its orphan included", gone(a), "\(a.pids.filter(alive))")
+        let frozen = signals.filter { $0.signal == SIGSTOP }.map(\.pid)
+        let killed = signals.filter { $0.signal == SIGKILL }.map(\.pid)
+        check("…each frozen before any is killed",
+              frozen.count == 3 && Set(frozen) == Set(a.pids) && killed.count == 3
+                  && Set(killed) == Set(a.pids) && signals.count == 6
+                  && signals.prefix(3).allSatisfy { $0.signal == SIGSTOP }, "\(signals)")
         check("…while the mapped and the operator's runs stand", standing([p, l]))
         let lines = stops()
         let head = "Stopped \(a.record.label): its processes held "
@@ -294,23 +346,40 @@ enum LowMemoryTest {
               lines.count == 1 && line.hasPrefix(head) && (1.1...1.3).contains(gb)
                   && tail.hasPrefix(" GB while ")
                   && isReason(tail.dropFirst(" GB while ".count), floor: 101), line)
-        check("…and its window is closed after", tidied == [a.record.runID], "\(tidied)")
+        check("…without the tick waiting on its window", took < 3, "the tick took \(took) s")
+        tidied.release.signal()
+        check("…which is closed after", tidied.reached([a.record.runID]), "\(tidied.all)")
 
         runs.append(FakeRun(3, source: .auto, child: hold(1060)))
         guard let b = runs[3], ready(b, footprint: 1050 * mib) else {
             check("one more fake run holds its memory", false)
             return
         }
+        // Released as a run whose PR merged mid-build is: its agent kept on working.
+        let (bID, bPid) = (b.record.runID, b.pid)
+        AgentRegistry.update { book in
+            book.map { r in
+                guard r.runID == bID else { return r }
+                var released = r
+                released.untracked = true
+                released.released = true
+                released.pid = Int(bPid)
+                released.label = ""
+                return released
+            }
+        }
         check("no second stop inside the cooldown",
               guardian.tick(now: 1059) == nil && stops().count == 1 && standing([b, p, l]))
         let second = guardian.tick(now: 1060)
-        check("past it the next heaviest automatic run is stopped",
-              second?.runID == b.record.runID && gone(b) && standing([p, l]) && stops().count == 2,
-              second?.label ?? "none")
+        tidied.release.signal()
+        check("past it the next heaviest automatic run is stopped, released as it is",
+              second?.runID == bID && gone(b) && standing([p, l]) && stops().count == 2
+                  && stops().first?.detail.hasPrefix("Stopped \(bID): ") == true,
+              second?.runID ?? "none")
         check("a run whose footprint is under the minimum is never stopped, nor the operator's, "
                   + "nor a pid another tty holds now",
               guardian.tick(now: 1200) == nil && standing([p, l]) && stops().count == 2
-                  && tidied == [a.record.runID, b.record.runID], "\(tidied)")
+                  && tidied.reached([a.record.runID, bID]), "\(tidied.all)")
         setenv(MemoryFloor.stopEnvOverride, "0", 1)
     }
 }

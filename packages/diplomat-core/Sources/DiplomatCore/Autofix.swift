@@ -209,7 +209,8 @@ public enum AgentDispatchGate {
     ///
     /// The disk leads both: an agent on a nearly full disk cannot finish whatever
     /// its bay or budget, and a freed bay frees no space, so it is the hold the feed
-    /// should name. Memory follows it on the same grounds.
+    /// should name. Memory follows it, ahead of the cap: it costs a read where the cap
+    /// costs a `ps` scan, which a machine short of memory is better spared.
     ///
     /// `paused` is the operator holding the work (a paused item, or auto-run off), and
     /// reads as `.atCapacity`.

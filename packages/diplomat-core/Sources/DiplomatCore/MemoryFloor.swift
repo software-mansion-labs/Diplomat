@@ -5,10 +5,11 @@ import Darwin
 
 /// The memory floors automatic agent work holds to. Below `minFreeMemoryPct` available,
 /// or while macOS reports memory pressure, no automatic agent starts; below
-/// `memoryStopPct`, or at critical pressure, the automatic agent whose processes hold the
-/// most is stopped. Both are in `assets/config.json`, shared with the Python twin
-/// `memfloor.py`; `DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT` override
-/// them. A floor of 0, or none, holds nothing, pressure included.
+/// `memoryStopPct`, or at critical pressure, none starts and the automatic agent whose
+/// processes hold the most is stopped. Both are in `assets/config.json`, shared with the
+/// Python twin `memfloor.py`; `DIPLOMAT_MIN_FREE_MEMORY_PCT` and
+/// `DIPLOMAT_MEMORY_STOP_PCT` override them. A floor of 0, or none, holds nothing,
+/// pressure included.
 ///
 /// Available is `kern.memorystatus_level` on macOS, the percentage its own memory-pressure
 /// machinery acts on, and `MemAvailable` of `MemTotal` on Linux, which reports no pressure.
@@ -25,9 +26,11 @@ public enum MemoryFloor {
         public let pressure: Pressure?
         public let floorPct: Int
         public let stopPct: Int
-        /// Automatic work waits.
+        /// Automatic work waits: under the stop floor too, wherever the dispatch floor is,
+        /// so dispatch never starts an agent the stop would kill.
         public var low: Bool {
-            floorPct > 0 && (availablePct < floorPct || pressure.map { $0 >= .warning } == true)
+            (floorPct > 0 && (availablePct < floorPct || pressure.map { $0 >= .warning } == true))
+                || critical
         }
         /// The heaviest automatic agent is stopped.
         public var critical: Bool {
@@ -104,31 +107,34 @@ public enum MemoryFloor {
         return "\(r.availablePct)% of memory available, under the \(r.critical ? r.stopPct : r.floorPct)% floor"
     }
 
-    /// The run whose process tree holds the most, if any holds `minBytes` or more: its id,
-    /// the tree's bytes and its pids deepest first, then by pid, which is the order to kill
-    /// them in. A tree is the run's pid and every descendant by `ppid`; a run whose pid is
-    /// not in `table` has none. The first of equally heavy runs wins.
+    /// The run whose processes hold the most, if they hold `minBytes` or more: its id,
+    /// their bytes and their pids, ascending. A run's processes are its pid, every
+    /// descendant of it by `ppid`, and every process in its pid's session unless that
+    /// session id is 1 or less or `ownSid`, this app's: what an agent started and left
+    /// behind when its parent exited is out of the tree, but keeps the session. A run whose
+    /// pid is not in `table` has none. The first of equally heavy runs wins.
     public static func heaviest(runs: [(id: String, pid: Int32)],
-                                table: [Int32: (ppid: Int32, bytes: UInt64)],
+                                table: [Int32: (ppid: Int32, sid: Int32, bytes: UInt64)],
+                                ownSid: Int32,
                                 minBytes: UInt64) -> (id: String, bytes: UInt64, pids: [Int32])? {
-        var children: [Int32: [Int32]] = [:]
-        for (pid, row) in table where pid != row.ppid { children[row.ppid, default: []].append(pid) }
+        var children: [Int32: [Int32]] = [:], sessions: [Int32: [Int32]] = [:]
+        for (pid, row) in table {
+            children[row.ppid, default: []].append(pid)
+            sessions[row.sid, default: []].append(pid)
+        }
         var best: (id: String, bytes: UInt64, pids: [Int32])?
-        for run in runs where table[run.pid] != nil {
-            var depth: [Int32: Int] = [run.pid: 0]
-            var tree = [run.pid], i = 0
-            while i < tree.count {
-                let pid = tree[i]
-                i += 1
-                for child in children[pid] ?? [] where depth[child] == nil {
-                    depth[child] = depth[pid]! + 1
-                    tree.append(child)
+        for run in runs {
+            guard let root = table[run.pid] else { continue }
+            var members: Set<Int32> = [run.pid], pending = [run.pid]
+            while let pid = pending.popLast() {
+                for child in children[pid] ?? [] where members.insert(child).inserted {
+                    pending.append(child)
                 }
             }
-            let bytes = tree.reduce(UInt64(0)) { $0 + table[$1]!.bytes }
+            if root.sid > 1, root.sid != ownSid { members.formUnion(sessions[root.sid] ?? []) }
+            let bytes = members.reduce(UInt64(0)) { $0 + table[$1]!.bytes }
             guard bytes >= minBytes, best.map({ bytes > $0.bytes }) ?? true else { continue }
-            let pids = tree.sorted { a, b in depth[a]! != depth[b]! ? depth[a]! > depth[b]! : a < b }
-            best = (run.id, bytes, pids)
+            best = (run.id, bytes, members.sorted())
         }
         return best
     }

@@ -3962,8 +3962,8 @@ final class Store: ObservableObject {
     /// and each entry is taken off the list before it is tried —
     /// so walking the whole queue into the same failure would clear the panel of every
     /// queued row at once, for a reason none of them caused. With the network on, a
-    /// rating still runs here (`offersToNetwork`), so the cap, the budget or the disk
-    /// holding one holds only the ratings after it, and a silent daemon only the rest.
+    /// rating still runs here (`offersToNetwork`), so the cap, the budget, the disk or
+    /// memory holding one holds only the ratings after it, and a silent daemon only the rest.
     ///
     /// A task in a repo outside `read` (the roots this cycle read, by default every
     /// root) is neither priced nor started: nothing this cycle speaks for it, and a root
@@ -4621,7 +4621,7 @@ final class Store: ObservableObject {
     /// record the attempt its monitor would have recorded.
     ///
     /// `forced` is the operator's "execute now", and is the only thing that also
-    /// overrides the spending budget and the disk floor. The drain does not: it is the
+    /// overrides the spending budget and the disk and memory floors. The drain does not: it is the
     /// machine starting its own automatic work, and a task that could not be afforded
     /// when it was found is not afforded by having waited in a list.
     ///
@@ -4724,16 +4724,16 @@ final class Store: ObservableObject {
         }
     }
 
-    /// The queued row's "execute now": start this task immediately, past the two holds
-    /// that are the machine's own judgement.
+    /// The queued row's "execute now": start this task immediately, past the holds that
+    /// are the machine's own judgement.
     ///
     /// It stays AUTO work - same `Auto · ` label, same auto-handled counter, and once
     /// running it occupies a slot like any other automatic agent, so the rest of the
-    /// queue waits behind it. Of the six
+    /// queue waits behind it. Of the seven
     /// asymmetries the gate draws between a click and a monitor tick (focus, capacity,
-    /// disk, budget, counters, label) this borrows exactly three: the cap, the
-    /// disk floor and the spending budget, which are the three the operator is
-    /// overriding. All three are this machine's judgement of what it should do next,
+    /// disk, memory, budget, counters, label) this borrows exactly four: the cap, the
+    /// disk and memory floors and the spending budget, which are the four the operator
+    /// is overriding. All four are this machine's judgement of what it should do next,
     /// and the operator looking at the row knows something it does not.
     ///
     /// The ROW answers the click at once — `runQueuedTask` moves it into the starting
@@ -4931,9 +4931,9 @@ final class Store: ObservableObject {
     }
 
     /// One unit of automatic work nothing has started yet: the whole job, held by the
-    /// device's task cap, by the spending budget, by the disk floor, or by a switch the
-    /// operator set (its own monitor, or the queue itself), until a slot frees or the
-    /// operator runs it. Rebuilt from live evidence on each poll — see `queuedTasks`.
+    /// device's task cap, by the spending budget, by the disk or memory floor, or by a
+    /// switch the operator set (its own monitor, or the queue itself), until a slot frees
+    /// or the operator runs it. Rebuilt from live evidence on each poll — see `queuedTasks`.
     struct QueuedAgentTask: Identifiable, Equatable {
         /// `AgentTaskQueue.key` — stable across polls and applet restarts, which is
         /// what lets the operator's drag order outlive the list itself.
@@ -5047,8 +5047,8 @@ final class Store: ObservableObject {
         var agentOnPR = false
         if let item = job.item { agentOnPR = await inFlight(item) }
         // With the network on the job runs in a container on whichever machine claims
-        // it, so this device's disk, cap and budget are not measured for it: they shape
-        // what this machine admits from the pool instead (`runNetworkCycleOnce`).
+        // it, so this device's disk, memory, cap and budget are not measured for it: they
+        // shape what this machine admits from the pool instead (`runNetworkCycleOnce`).
         let network = offersToNetwork(job)
         // First: a low disk, then low memory, holds the job whatever the cap or the budget
         // would say. The disk off the main actor, since a volume can be a network mount.

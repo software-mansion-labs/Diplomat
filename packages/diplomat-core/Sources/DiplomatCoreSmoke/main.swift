@@ -150,6 +150,11 @@ do {
           "the stop floor, or critical pressure, stops")
     check(!reading(0, .critical, floor: 0, stop: 0).low && !reading(0, .critical, floor: 0, stop: 0).critical,
           "a floor of 0 holds nothing, pressure included")
+    check(reading(80, nil, floor: 20, stop: 90).low && reading(50, .critical, floor: 0, stop: 5).low
+          && !reading(50, .warning, floor: 0, stop: 5).low,
+          "under the stop floor work waits too, wherever the dispatch floor is")
+    check(MemoryFloor.describe(reading(80, nil, floor: 20, stop: 90))
+          == "80% of memory available, under the 90% floor", "…and is told by the stop floor")
     check(MemoryFloor.Pressure(rawValue: 1) == .normal && MemoryFloor.Pressure(rawValue: 2) == .warning
           && MemoryFloor.Pressure(rawValue: 4) == .critical && MemoryFloor.Pressure(rawValue: 3) == nil,
           "pressure is kern.memorystatus_vm_pressure_level")
@@ -174,26 +179,38 @@ check(liveMemory.map { (0...100).contains($0.availablePct) && $0.low && !$0.crit
       "this machine reads, against the floors asked, got \(String(describing: liveMemory))")
 do {
     let gib = UInt64(1) << 30
-    // A: 10 ─ 11 ─ {12, 13}; B: 20 ─ 21; C: 30; a ppid cycle 40 ⇄ 41; 50's parent unlisted
-    let table: [Int32: (ppid: Int32, bytes: UInt64)] = [
-        1: (0, 9 * gib), 10: (1, 1), 11: (10, gib), 12: (11, 2), 13: (11, 3), 14: (1, 5 * gib),
-        20: (1, gib / 2), 21: (20, gib / 2), 30: (1, gib / 2), 40: (41, gib), 41: (40, gib),
-        50: (99, 2 * gib), 60: (60, 2 * gib)]
-    func pick(_ runs: [(id: String, pid: Int32)], min: UInt64 = gib) -> String {
-        MemoryFloor.heaviest(runs: runs, table: table, minBytes: min)
+    // A: 10 ─ 11 ─ {12, 13}, and 14 orphaned in A's session; B: 20 ─ 21; C: 30; a ppid cycle
+    // 40 ⇄ 41; 50's parent unlisted; O: 70 ─ 71 in session 77, beside 72; Z: 80 in
+    // session 1, beside 81; Z0: 90 in session 0, beside 91.
+    let table: [Int32: (ppid: Int32, sid: Int32, bytes: UInt64)] = [
+        1: (0, 1, 9 * gib), 10: (1, 10, 1), 11: (10, 10, gib), 12: (11, 10, 2), 13: (11, 10, 3),
+        14: (1, 10, 4), 15: (1, 15, 5 * gib),
+        20: (1, 20, gib / 2), 21: (20, 20, gib / 2), 30: (1, 30, gib / 2),
+        40: (41, 40, gib), 41: (40, 40, gib), 50: (99, 50, 2 * gib), 60: (60, 60, 2 * gib),
+        70: (1, 77, gib), 71: (70, 77, 1), 72: (1, 77, 5 * gib),
+        80: (1, 1, gib), 81: (1, 1, 3 * gib), 90: (1, 0, gib), 91: (1, 0, 3 * gib)]
+    func pick(_ runs: [(id: String, pid: Int32)], own: Int32 = 999, min: UInt64 = gib) -> String {
+        MemoryFloor.heaviest(runs: runs, table: table, ownSid: own, minBytes: min)
             .map { "\($0.id) \($0.bytes) \($0.pids)" } ?? "none"
     }
-    check(pick([("A", 10), ("B", 20)]) == "A \(gib + 6) [12, 13, 11, 10]",
-          "a tree is its pid and every descendant, deepest first, then by pid: \(pick([("A", 10), ("B", 20)]))")
+    check(pick([("A", 10), ("B", 20)]) == "A \(gib + 10) [10, 11, 12, 13, 14]",
+          "a run is its pid, every descendant, and an orphan in its session, by pid: "
+          + pick([("A", 10), ("B", 20)]))
     check(pick([("B", 20), ("A", 10)]).hasPrefix("A "), "the heavier wins wherever it is listed")
     check(pick([("C", 30)]) == "none" && pick([("C", 30)], min: gib / 2) == "C \(gib / 2) [30]",
-          "a tree under minBytes is not stopped; at it, it is")
+          "a run under minBytes is not stopped; at it, it is")
     check(pick([("B", 20), ("B2", 20)]).hasPrefix("B ") && pick([("B2", 20), ("B", 20)]).hasPrefix("B2 "),
           "the first of equally heavy runs wins")
-    check(pick([("X", 40)]) == "X \(2 * gib) [41, 40]", "a ppid cycle ends: \(pick([("X", 40)]))")
+    check(pick([("X", 40)]) == "X \(2 * gib) [40, 41]", "a ppid cycle ends: \(pick([("X", 40)]))")
     check(pick([("Y", 50), ("S", 60)]) == "Y \(2 * gib) [50]" && pick([("S", 60)]) == "S \(2 * gib) [60]",
-          "a parent not in the table, or a process its own parent, is a tree of one")
-    check(pick([("gone", 77)]) == "none" && pick([]) == "none", "a pid not in the table has no tree")
+          "a parent not in the table, or a process its own parent, is a run of one")
+    check(pick([("O", 70)], own: 77) == "O \(gib + 1) [70, 71]"
+          && pick([("O", 70)]) == "O \(6 * gib + 1) [70, 71, 72]",
+          "this app's own session adds nothing, even when the run shares it: "
+          + pick([("O", 70)], own: 77))
+    check(pick([("Z", 80)], own: 0) == "Z \(gib) [80]" && pick([("Z0", 90)], own: 1) == "Z0 \(gib) [90]",
+          "a session id of 1 or less adds nothing")
+    check(pick([("gone", 77)]) == "none" && pick([]) == "none", "a pid not in the table has no processes")
 }
 
 section("filters on synthetic fixture")

@@ -132,9 +132,10 @@ bays.
   or CI fix waits for the work most likely to make it unnecessary; it goes ahead of the
   issue fixes because it holds up a PR already written.
 
-Six things hold work. The cap holds what there is no slot for, and releases it as
+Seven things hold work. The cap holds what there is no slot for, and releases it as
 slots free. The [free-disk floor](automation.md#the-free-disk-floor) holds everything
-while the disk agents write to is nearly full. The [spending budget](automation.md#the-spending-budget) holds everything priced in an account
+while the disk agents write to is nearly full, and the
+[memory floor](automation.md#the-memory-floors) while memory is short. The [spending budget](automation.md#the-spending-budget) holds everything priced in an account
 too low to afford another agent, and releases it when a window refills or the
 balance is topped up. A
 **monitor you switched off** holds its own work indefinitely: it keeps polling and
