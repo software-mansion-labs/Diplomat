@@ -304,6 +304,37 @@ def test_a_row_an_unreadable_ban_list_holds_says_so(panel):
     assert "ban list unreadable" not in _row_text(_rows(panel, QueuedTaskRow)[0])
 
 
+def test_a_pipeline_ask_held_while_the_pipeline_is_on_reads_no_monitor_off(panel):
+    """Held stale, or by an unreadable ban list though it names no author: the next sync,
+    or the list read, starts it."""
+    from diplomat_app import bans
+    from diplomat_app.store import PIPELINE_COUNTER
+
+    st = panel.store
+    task = _queued(512, counter=PIPELINE_COUNTER)
+    st.pipeline_enabled = True
+    st.queued_tasks = [task]
+
+    def reading():
+        panel._rebuild_agent_tasks()
+        row = _rows(panel, QueuedTaskRow)[0]
+        return st.is_held(task), _row_text(row).strip(), _run_button(row).toolTip()
+
+    label = "Auto · Review-req · #512 (@octocat)"
+    st._pipeline_stale = {task.id}
+    assert reading() == (True, label, QueuedTaskRow._HELD_HELP)
+    st._pipeline_stale = set()
+    bans.banned_path().parent.mkdir(parents=True, exist_ok=True)
+    bans.banned_path().write_text("{")
+    st.refresh_activity()
+    assert reading() == (True, label, QueuedTaskRow._HELD_HELP)
+    bans.banned_path().unlink()
+    st.refresh_activity()
+    st.pipeline_enabled = False
+    assert reading() == (True, f"{label} {glyphs.G_HELD} monitor off",
+                         QueuedTaskRow._PAUSED_HELP)
+
+
 def test_a_row_the_network_refused_says_why(panel):
     """The daemon's sentence may quote a peer's rules: painted plain."""
     task = _queued(512)

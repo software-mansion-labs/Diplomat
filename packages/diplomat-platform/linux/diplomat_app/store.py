@@ -3736,6 +3736,12 @@ class Store(QObject):
     def held_by_ban_list(self, task: autofix.QueuedTask) -> bool:
         return self.ban_list_unreadable and bool(task.job.author_login)
 
+    def held_by_monitor(self, task: autofix.QueuedTask) -> bool:
+        """Held by its switched-off monitor: of :meth:`is_held`'s holds, the one nothing
+        automatic releases, and the one the queued row reads as *monitor off*. Twin of
+        ``Store.heldByMonitor``."""
+        return self.is_paused(task.job.counter) and task.id not in self._comms_owned
+
     def _begin_starting(self, entry: autofix.QueuedTask) -> None:
         """Move one task out of the queue and into the starting band, where it stays
         for as long as its dispatch runs.
