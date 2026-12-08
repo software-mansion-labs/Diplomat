@@ -970,6 +970,7 @@ enum Dump {
                     case .skipBanned: recon = "reconcile→banned"
                     case .skipCoolingDown(let s): recon = "reconcile→cooldown(\(Int(s))s)"
                     case .skipConcluded: recon = "reconcile→concluded"
+                    case .skipExhausted: recon = "reconcile→exhausted"
                     }
                 } else { recon = "addressed" }
                 print("  #\(r.number)  owe=\(r.oweReview ? "YES" : "no")  \(recon)  "
