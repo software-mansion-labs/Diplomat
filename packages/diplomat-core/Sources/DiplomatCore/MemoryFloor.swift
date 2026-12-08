@@ -1,0 +1,144 @@
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
+
+/// The memory automatic agent work holds to. Below `minFreeMemoryPct` available, or while
+/// macOS reports memory pressure, no automatic agent starts; below `memoryStopPct`, or at
+/// critical pressure, the automatic agent whose processes hold the most is stopped. Both
+/// are in `assets/config.json`, shared with the Python twin `memfloor.py`;
+/// `DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT` override them. A floor
+/// of 0, or none, holds nothing, pressure included.
+///
+/// Available is `kern.memorystatus_level` on macOS, the percentage its own memory-pressure
+/// machinery acts on, and `MemAvailable` of `MemTotal` on Linux, which reports no pressure.
+public enum MemoryFloor {
+    /// `kern.memorystatus_vm_pressure_level`.
+    public enum Pressure: Int, Comparable {
+        case normal = 1, warning = 2, critical = 4
+
+        public static func < (a: Pressure, b: Pressure) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    public struct Reading: Equatable {
+        public let availablePct: Int
+        public let pressure: Pressure?
+        public let floorPct: Int
+        public let stopPct: Int
+        /// Automatic work waits.
+        public var low: Bool {
+            floorPct > 0 && (availablePct < floorPct || pressure.map { $0 >= .warning } == true)
+        }
+        /// The heaviest automatic agent is stopped.
+        public var critical: Bool {
+            stopPct > 0 && (availablePct < stopPct || pressure == .critical)
+        }
+
+        public init(availablePct: Int, pressure: Pressure?, floorPct: Int, stopPct: Int) {
+            self.availablePct = availablePct
+            self.pressure = pressure
+            self.floorPct = floorPct
+            self.stopPct = stopPct
+        }
+    }
+
+    public static let envOverride = "DIPLOMAT_MIN_FREE_MEMORY_PCT"
+    public static let stopEnvOverride = "DIPLOMAT_MEMORY_STOP_PCT"
+    /// The least a run's processes hold for it to be stopped: under it, stopping the run
+    /// would not free what the machine is short of.
+    public static let minStopBytes: UInt64 = 1 << 30
+
+    /// The dispatch floor in percent, or nil when neither the override nor the asset names one.
+    public static func floor(env: [String: String] = ProcessInfo.processInfo.environment,
+                             asset: Double? = (try? CoreAssets.config())?.minFreeMemoryPct) -> Int? {
+        pct(env[envOverride], asset: asset)
+    }
+
+    /// The stop floor in percent, read as `floor` is.
+    public static func stopFloor(env: [String: String] = ProcessInfo.processInfo.environment,
+                                 asset: Double? = (try? CoreAssets.config())?.memoryStopPct) -> Int? {
+        pct(env[stopEnvOverride], asset: asset)
+    }
+
+    private static func pct(_ raw: String?, asset: Double?) -> Int? {
+        if let raw, !raw.isEmpty, raw.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            return Int(raw) ?? .max
+        }
+        guard let pct = asset, pct.isFinite, pct >= 0 else { return nil }
+        // Available is a whole percentage, so a fractional floor holds from the next one up.
+        return Int(exactly: pct.rounded(.up)) ?? .max
+    }
+
+    /// This machine's memory against both floors; nil when it cannot be read.
+    public static func read(env: [String: String] = ProcessInfo.processInfo.environment) -> Reading? {
+        #if canImport(Darwin)
+        guard let level = sysctlInt("kern.memorystatus_level") else { return nil }
+        let pressure = sysctlInt("kern.memorystatus_vm_pressure_level").flatMap(Pressure.init)
+        #else
+        guard let text = try? String(contentsOfFile: "/proc/meminfo", encoding: .utf8),
+              let level = availablePct(meminfo: text) else { return nil }
+        let pressure: Pressure? = nil
+        #endif
+        return Reading(availablePct: level, pressure: pressure,
+                       floorPct: floor(env: env) ?? 0, stopPct: stopFloor(env: env) ?? 0)
+    }
+
+    /// `MemAvailable` as a whole percentage of `MemTotal`, rounded down.
+    public static func availablePct(meminfo: String) -> Int? {
+        var kib: [String: UInt64] = [:]
+        for line in meminfo.split(separator: "\n") {
+            let cols = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard cols.count >= 2, cols[0].hasSuffix(":"), let n = UInt64(cols[1]) else { continue }
+            kib[String(cols[0].dropLast())] = n
+        }
+        guard let avail = kib["MemAvailable"], let total = kib["MemTotal"], total > 0 else { return nil }
+        return Int(avail * 100 / total)
+    }
+
+    /// Why work is held or a run stopped: "macOS reports warning memory pressure (12% of
+    /// memory available)", or "12% of memory available, under the 20% floor".
+    public static func describe(_ r: Reading) -> String {
+        if let p = r.pressure, p >= .warning {
+            return "macOS reports \(p) memory pressure (\(r.availablePct)% of memory available)"
+        }
+        return "\(r.availablePct)% of memory available, under the \(r.critical ? r.stopPct : r.floorPct)% floor"
+    }
+
+    /// The run whose process tree holds the most, if any holds `minBytes` or more: its id,
+    /// the tree's bytes and its pids deepest first, then by pid, which is the order to kill
+    /// them in. A tree is the run's pid and every descendant by `ppid`; a run whose pid is
+    /// not in `table` has none. The first of equally heavy runs wins.
+    public static func heaviest(runs: [(id: String, pid: Int32)],
+                                table: [Int32: (ppid: Int32, bytes: UInt64)],
+                                minBytes: UInt64) -> (id: String, bytes: UInt64, pids: [Int32])? {
+        var children: [Int32: [Int32]] = [:]
+        for (pid, row) in table where pid != row.ppid { children[row.ppid, default: []].append(pid) }
+        var best: (id: String, bytes: UInt64, pids: [Int32])?
+        for run in runs where table[run.pid] != nil {
+            var depth: [Int32: Int] = [run.pid: 0]
+            var tree = [run.pid], i = 0
+            while i < tree.count {
+                let pid = tree[i]
+                i += 1
+                for child in children[pid] ?? [] where depth[child] == nil {
+                    depth[child] = depth[pid]! + 1
+                    tree.append(child)
+                }
+            }
+            let bytes = tree.reduce(UInt64(0)) { $0 + table[$1]!.bytes }
+            guard bytes >= minBytes, best.map({ bytes > $0.bytes }) ?? true else { continue }
+            let pids = tree.sorted { a, b in depth[a]! != depth[b]! ? depth[a]! > depth[b]! : a < b }
+            best = (run.id, bytes, pids)
+        }
+        return best
+    }
+
+    #if canImport(Darwin)
+    private static func sysctlInt(_ name: String) -> Int? {
+        var value: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname(name, &value, &size, nil, 0) == 0 else { return nil }
+        return Int(value)
+    }
+    #endif
+}

@@ -19,14 +19,21 @@ public enum CoreAssets {
         /// See `DiskFloor`. Nil when absent or not a number: a bad floor drops only the
         /// floor, as it does in `diskfloor.floor`, and leaves the repo coordinates read.
         public let minFreeDiskGiB: Double?
+        /// See `MemoryFloor`; read as `minFreeDiskGiB` is.
+        public let minFreeMemoryPct: Double?
+        public let memoryStopPct: Double?
 
-        private enum CodingKeys: String, CodingKey { case owner, repo, minFreeDiskGiB }
+        private enum CodingKeys: String, CodingKey {
+            case owner, repo, minFreeDiskGiB, minFreeMemoryPct, memoryStopPct
+        }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             owner = try c.decode(String.self, forKey: .owner)
             repo = try c.decode(String.self, forKey: .repo)
             minFreeDiskGiB = try? c.decodeIfPresent(Double.self, forKey: .minFreeDiskGiB)
+            minFreeMemoryPct = try? c.decodeIfPresent(Double.self, forKey: .minFreeMemoryPct)
+            memoryStopPct = try? c.decodeIfPresent(Double.self, forKey: .memoryStopPct)
         }
     }
 

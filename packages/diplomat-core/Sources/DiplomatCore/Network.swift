@@ -433,6 +433,7 @@ public enum NetworkPools {
 /// How many more tasks this machine takes now: the body of `POST /admit`.
 public enum NetworkAdmit {
     public static let disk = "disk"
+    public static let memory = "memory"
     public static let budget = "budget"
     public static let paused = "paused"
 
@@ -454,9 +455,10 @@ public enum NetworkAdmit {
         }
     }
 
-    public static func slots(limit: Int, running: Int, lowDisk: Bool, affordable: Bool,
-                             autoRun: Bool) -> Answer {
+    public static func slots(limit: Int, running: Int, lowDisk: Bool, lowMemory: Bool,
+                             affordable: Bool, autoRun: Bool) -> Answer {
         if lowDisk { return Answer(slots: 0, reason: disk) }
+        if lowMemory { return Answer(slots: 0, reason: memory) }
         if !affordable { return Answer(slots: 0, reason: budget) }
         if !autoRun { return Answer(slots: 0, reason: paused) }
         return Answer(slots: max(0, limit - running), reason: "")
