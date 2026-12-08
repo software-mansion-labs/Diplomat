@@ -270,6 +270,13 @@ def test_with_no_signed_in_user_no_gitlab_note_carries_my_eyes():
     env = json.loads((FIXTURES / "commands.input.json").read_text())
     del env["data"]["currentUser"]
     assert [c["reacted"] for c in gitlab.commands(env)["comments"]] == [False] * 5
+    # Nor where the award's user is unknown too.
+    for conn in env["data"]["project"].values():
+        for item in conn["nodes"]:
+            for note in item["notes"]["nodes"]:
+                for award in (note.get("awardEmoji") or {}).get("nodes", []):
+                    award["user"] = None
+    assert [c["reacted"] for c in gitlab.commands(env)["comments"]] == [False] * 5
 
 
 def test_a_gitlab_awards_refusal_is_its_payloads_errors():
