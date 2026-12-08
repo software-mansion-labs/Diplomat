@@ -1,5 +1,5 @@
 """The ``!Diplomat`` comment monitor: each command the operator's own account leaves on a
-PR or issue in a root after the root's mark is queued once, as an ask of its item.
+PR or issue in a root, and has not put 👀 on, is queued once, as an ask of its item.
 
 What counts as a command, the window and the mark are :mod:`commands`'s, pinned in
 ``test_commands.py``; this is the poll around them. The store fixture and the evidence
@@ -41,11 +41,11 @@ def _at(minutes: float = 0) -> str:
 
 def _comment(number: int = 7, cid: str = "IC_1", *, author: str = "alice", editor: str = "",
              body: str = "!Diplomat fix the flake", on_pr: bool = True, minutes: float = 0,
-             root: LocalRepo = ROOT) -> commands.ForgeComment:
+             root: LocalRepo = ROOT, reacted: bool = False) -> commands.ForgeComment:
     item = root.link("pull" if on_pr else "issues", number)
     return commands.ForgeComment(id=cid, url=f"{item}#note-{cid}", item_url=item,
                                  number=number, on_pr=on_pr, author=author, editor=editor,
-                                 body=body, created_at=_at(minutes))
+                                 body=body, created_at=_at(minutes), reacted=reacted)
 
 
 @pytest.fixture
@@ -76,7 +76,7 @@ def watched(store, monkeypatch):  # noqa: F811 - the shared Store fixture
 
 
 def _marks(store) -> dict:
-    raw = store._settings.value("diplomatCommentMarks", "", str)
+    raw = store._settings.value("diplomatCommentReads", "", str)
     return json.loads(raw) if raw else {}
 
 
@@ -103,16 +103,54 @@ def _later(monkeypatch, minutes: float) -> None:
 # ---- the mark ---------------------------------------------------------------
 
 
-def test_a_root_with_no_mark_is_baselined_without_a_read(watched):
-    watched.found[:] = [_comment(minutes=-1)]
-    before = _at(10)
+#: Older than a week, inside the lookback.
+WEEKS_AGO = -20 * 24 * 60
+
+
+def _lookback_start() -> str:
+    return commands.iso(datetime.now(timezone.utc) - commands.LOOKBACK)
+
+
+def _reads_the_lookback(store, poll) -> None:
+    """``poll`` reads ``o/r`` once, from :data:`commands.LOOKBACK` ago."""
+    before = _lookback_start()
+    poll()
+    [(key, me, since)] = store.reads
+    assert (key, me) == ("o/r", "alice")
+    assert before <= since <= _lookback_start()
+
+
+def test_a_first_read_reads_the_lookback_and_queues_a_command_without_my_eyes(watched):
+    c = _comment(minutes=WEEKS_AGO)
+    watched.found[:] = [c]
+    _reads_the_lookback(watched, watched._autofix_poll_once)
+
+    assert [a.key for a in watched.requested_work] == ["command:o/r#7"]
+    assert watched.reacted == [("o/r", c.id)]
+
+
+def test_a_command_with_my_eyes_is_not_queued(watched):
+    """An agent took it, on this machine or another."""
+    watched.found[:] = [_comment(7, "IC_1", reacted=True), _comment(8, "IC_2")]
     watched._autofix_poll_once()
 
-    assert (watched.reads, watched.requested_work) == ([], [])
-    assert list(_marks(watched)) == ["o/r"]
-    assert _marks(watched)["o/r"]["seen"] == {}
-    # Its first window starts at the read.
-    assert before <= _marks(watched)["o/r"]["since"] <= _at(10)
+    assert [a.key for a in watched.requested_work] == ["command:o/r#8"]
+    assert watched.reacted == [("o/r", "IC_2")]
+
+
+def test_a_mark_under_the_old_key_is_ignored_and_the_key_removed(watched):
+    """Its marks may stand past a command never taken: every root reads afresh once."""
+    from diplomat_app.store import Store
+
+    old = {"o/r": commands.CommandMark(_at()).to_json()}
+    watched._settings.setValue("diplomatCommentMarks", json.dumps(old))
+    reopened = Store()
+    reopened.me = "alice"
+
+    assert not reopened._settings.contains("diplomatCommentMarks")
+    _reads_the_lookback(watched, lambda: reopened._poll_diplomat_comments([ROOT]))
+    # Its own key outlives a restart.
+    assert list(_marks(Store())) == ["o/r"]
 
 
 def test_a_read_asks_from_the_mark_less_the_overlap(watched):
@@ -120,8 +158,8 @@ def test_a_read_asks_from_the_mark_less_the_overlap(watched):
     since = _marks(watched)["o/r"]["since"]
     watched._autofix_poll_once()
 
-    assert watched.reads == [("o/r", "alice", commands.window_start(
-        commands.CommandMark(since), datetime.now(timezone.utc)))]
+    assert watched.reads[-1] == ("o/r", "alice", commands.window_start(
+        commands.CommandMark(since), datetime.now(timezone.utc)))
 
 
 def test_a_full_page_holds_the_mark_where_it_ended(watched):
@@ -244,7 +282,7 @@ def test_with_an_override_the_signed_in_login_is_read_for_it(watched, monkeypatc
     watched.found[:] = [_comment(7)]
     watched._autofix_poll_once()
 
-    assert [r[:2] for r in watched.reads] == [("o/r", "alice")]
+    assert [r[:2] for r in watched.reads[1:]] == [("o/r", "alice")]
     assert [a.key for a in watched.requested_work] == ["command:o/r#7"]
 
 
@@ -254,13 +292,13 @@ def test_a_root_whose_login_is_unknown_fails_and_keeps_its_mark(watched, monkeyp
 
     monkeypatch.setattr("diplomat_runtime.models.API.fetch_viewer_login", unknown)
     watched._autofix_poll_once()
-    mark = _marks(watched)
+    mark, reads = _marks(watched), list(watched.reads)
     watched.me, watched.username_override = "", "bob"
     watched.found[:] = [_comment(8, author="bob")]
 
     watched._poll_diplomat_comments([ROOT])
 
-    assert (watched.reads, watched.requested_work, _marks(watched)) == ([], [], mark)
+    assert (watched.reads, watched.requested_work, _marks(watched)) == (reads, [], mark)
     assert _feed("root-read-failed") == [
         f"!Diplomat comments of o/r unreadable, its work waits: {GITHUB_LOGIN_UNKNOWN}"]
 
@@ -452,7 +490,7 @@ def test_a_comment_already_in_its_ask_is_taken_without_a_line(watched):
     watched._autofix_poll_once()
     marks = _marks(watched)
     marks["o/r"]["seen"] = {}
-    watched._settings.setValue("diplomatCommentMarks", json.dumps(marks))
+    watched._settings.setValue("diplomatCommentReads", json.dumps(marks))
     watched._autofix_poll_once()
 
     [ask] = watched.requested_work
@@ -551,8 +589,6 @@ def test_a_failed_read_is_logged_and_keeps_the_mark(watched, monkeypatch):
 
 def test_a_failed_verify_fails_the_roots_read(watched, monkeypatch, no_diplomat_comments):
     """Through the real read: REST lists a command of mine, reading it again fails."""
-    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_diplomat_comments",
-                        no_diplomat_comments)
     monkeypatch.setattr(gh.time, "sleep", lambda _: None)
     row = {"node_id": "IC_1", "html_url": "https://github.com/o/r/pull/7#issuecomment-1",
            "user": {"login": "alice"}, "body": "!Diplomat go", "created_at": _at(),
@@ -565,6 +601,8 @@ def test_a_failed_verify_fails_the_roots_read(watched, monkeypatch, no_diplomat_
 
     watched._autofix_poll_once()
     mark = _marks(watched)
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_diplomat_comments",
+                        no_diplomat_comments)
     monkeypatch.setattr(gh, "run", fake_run)
     watched._autofix_poll_once()
 
@@ -573,32 +611,72 @@ def test_a_failed_verify_fails_the_roots_read(watched, monkeypatch, no_diplomat_
     assert line.startswith("!Diplomat comments of o/r unreadable") and "global id" in line
 
 
-def test_an_unreadable_mark_is_a_baseline(watched):
-    watched._settings.setValue("diplomatCommentMarks", json.dumps({"o/r": {"since": 3}}))
-    watched.found[:] = [_comment(7)]
+def test_an_unreadable_mark_reads_as_a_root_not_read_yet(watched):
+    watched._settings.setValue("diplomatCommentReads", json.dumps({"o/r": {"since": 3}}))
+    watched.found[:] = [_comment(7, minutes=WEEKS_AGO)]
+    _reads_the_lookback(watched, watched._autofix_poll_once)
+    assert watched.autofix_poll_error is None
+    assert [a.key for a in watched.requested_work] == ["command:o/r#7"]
+
+
+def test_a_full_rest_page_makes_the_same_poll_read_on_from_its_last_update(
+        watched, monkeypatch, no_diplomat_comments):
+    """Through the real read: the poll's one read ends unheld, its command queued."""
+    from urllib.parse import parse_qs, urlsplit
+
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_diplomat_comments",
+                        no_diplomat_comments)
+    last = _at(-60)
+    full = [{"node_id": f"IC_{n}", "html_url": f"https://github.com/o/r/pull/9#c-{n}",
+             "user": {"login": "bob"}, "body": "hi", "created_at": _at(-120),
+             "updated_at": last if n == commands.GITHUB_PAGE - 1 else _at(-90)}
+            for n in range(commands.GITHUB_PAGE)]
+    mine = {"node_id": "IC_go", "html_url": "https://github.com/o/r/pull/7#c-go",
+            "user": {"login": "alice"}, "body": "!Diplomat go", "created_at": _at(-30),
+            "updated_at": _at(-30)}
+    since: list[str] = []
+
+    def fake_run(args, timeout=60.0):
+        if args[1] == "graphql":
+            return json.dumps({"data": {"nodes": [
+                {"id": "IC_go", "author": {"login": "alice"}, "editor": None,
+                 "body": "!Diplomat go", "reactionGroups": []}]}}).encode()
+        if "/pulls/" in args[1]:
+            return b"[]"
+        [at] = parse_qs(urlsplit(args[1]).query)["since"]
+        since.append(at)
+        return json.dumps(full if len(since) == 1 else [mine]).encode()
+
+    monkeypatch.setattr(gh, "run", fake_run)
+    before = _at()
     watched._autofix_poll_once()
-    assert (watched.reads, watched.requested_work, watched.autofix_poll_error) == ([], [], None)
-    assert _marks(watched)["o/r"]["seen"] == {}
+
+    assert since[1:] == [last]
+    assert [a.key for a in watched.requested_work] == ["command:o/r#7"]
+    assert _marks(watched)["o/r"]["since"] >= before
 
 
 # ---- the switch and the roots -----------------------------------------------
 
 
-def test_switched_off_it_reads_nothing_and_back_on_it_starts_from_then(watched):
+def test_switched_off_it_reads_nothing_and_back_on_it_reads_from_its_mark(watched,
+                                                                        monkeypatch):
+    """So a command left while it was off runs."""
     watched._autofix_poll_once()
-    assert _marks(watched)
+    marks = _marks(watched)
     watched.diplomat_comments_enabled = False
-    assert _marks(watched) == {}
+    assert _marks(watched) == marks
 
-    watched.found[:] = [_comment(7, minutes=-15)]
+    _later(monkeypatch, 60)
+    watched.found[:] = [_comment(7, minutes=30)]
     watched._autofix_poll_once()
-    assert (watched.reads, watched.requested_work, _marks(watched)) == ([], [], {})
+    assert (len(watched.reads), watched.requested_work, _marks(watched)) == (1, [], marks)
 
     watched.diplomat_comments_enabled = True
     watched._autofix_poll_once()
-    assert (watched.reads, watched.requested_work) == ([], [])
-    watched._autofix_poll_once()
-    assert len(watched.reads) == 1 and watched.requested_work == []
+    assert watched.reads[-1][2] == commands.window_start(
+        commands.CommandMark(marks["o/r"]["since"]), datetime.now(timezone.utc))
+    assert [a.key for a in watched.requested_work] == ["command:o/r#7"]
 
 
 def test_a_removed_roots_mark_is_dropped_once_every_root_resolves(watched, monkeypatch):

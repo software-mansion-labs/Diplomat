@@ -261,9 +261,10 @@ def fetch(no_diplomat_comments):
     return no_diplomat_comments
 
 
-def _gh_comments(monkeypatch, issue_rows: list, review_rows: list, nodes=None):
+def _gh_comments(monkeypatch, issue_rows, review_rows: list, nodes=None):
     """Stub gh with the two REST pages and, for ``commands-verify``, ``nodes`` (or an
-    exception to raise); record each call's argv."""
+    exception to raise); record each call's argv. ``issue_rows`` may be a function of the
+    REST calls made so far."""
     calls: list[list[str]] = []
 
     def fake_run(args, timeout=60.0):
@@ -272,7 +273,9 @@ def _gh_comments(monkeypatch, issue_rows: list, review_rows: list, nodes=None):
             if isinstance(nodes, Exception):
                 raise nodes
             return json.dumps({"data": {"nodes": nodes}}).encode()
-        return json.dumps(issue_rows if "/issues/comments?" in args[1] else review_rows).encode()
+        if "/issues/comments?" not in args[1]:
+            return json.dumps(review_rows).encode()
+        return json.dumps(issue_rows(len(calls)) if callable(issue_rows) else issue_rows).encode()
 
     monkeypatch.setattr(gh, "run", fake_run)
     return calls
@@ -291,7 +294,8 @@ def test_the_comment_read_asks_both_pages_from_the_window_and_verifies_my_comman
          _rest_comment("IC_3", 9, "alice", "just a note")],
         [_rest_comment("PRRC_4", 7, "Alice", "!diplomat rename", review=True)],
         [{"id": "IC_1", "author": {"login": "alice"}, "editor": {"login": "bob"},
-          "body": "!Diplomat fix it, and push --force"},
+          "body": "!Diplomat fix it, and push --force",
+          "reactionGroups": [{"content": "EYES", "viewerHasReacted": True}]},
          {"id": "PRRC_4", "author": {"login": "Alice"}, "editor": None,
           "body": "!diplomat rename"}])
 
@@ -304,10 +308,10 @@ def test_the_comment_read_asks_both_pages_from_the_window_and_verifies_my_comman
                           f"query={core.read_graphql('commands-verify')}"]
     assert verify[4:] == ["-f", "ids[]=IC_1", "-f", "ids[]=PRRC_4"]
     assert len(calls) == 3
-    assert [(c.id, c.number, c.on_pr, c.author, c.editor, c.body, c.path, c.line)
+    assert [(c.id, c.number, c.on_pr, c.author, c.editor, c.body, c.path, c.line, c.reacted)
             for c in page.comments] == [
-        ("IC_1", 7, True, "alice", "bob", "!Diplomat fix it, and push --force", "", 0),
-        ("PRRC_4", 7, True, "Alice", "", "!diplomat rename", "src/a.py", 12)]
+        ("IC_1", 7, True, "alice", "bob", "!Diplomat fix it, and push --force", "", 0, True),
+        ("PRRC_4", 7, True, "Alice", "", "!diplomat rename", "src/a.py", 12, False)]
     assert page.held_at is None
 
 
@@ -320,16 +324,61 @@ def test_with_no_command_of_mine_listed_nothing_is_verified(monkeypatch, fetch):
     assert page.comments == []
 
 
-def test_a_full_page_holds_the_read_through_the_verify(monkeypatch, fetch):
+def test_a_full_page_reads_on_from_its_last_update_until_one_holds_no_later(monkeypatch,
+                                                                            fetch):
+    """The same page again: its command once, verified once, the read held where it was."""
     rows = [_rest_comment(f"IC_{n}", n, "bob", "x", updated=f"2026-12-01T11:{n % 60:02d}:00Z")
             for n in range(10, 109)]
     rows.append(_rest_comment("IC_1", 7, "alice", "!Diplomat go",
                               updated="2026-12-01T12:30:00Z"))
-    _gh_comments(monkeypatch, rows, [], [{"id": "IC_1", "author": {"login": "alice"},
-                                          "editor": None, "body": "!Diplomat go"}])
+    calls = _gh_comments(monkeypatch, rows, [], [{"id": "IC_1", "author": {"login": "alice"},
+                                                  "editor": None, "body": "!Diplomat go"}])
     page = fetch(ROOT, "alice", SINCE)
     assert [c.id for c in page.comments] == ["IC_1"]
     assert page.held_at == "2026-12-01T12:30:00Z"
+    later = PAGE_QUERY.replace(SINCE, "2026-12-01T12:30:00Z")
+    assert [c[1] for c in calls] == [
+        f"repos/o/r/issues/comments?{PAGE_QUERY}", f"repos/o/r/pulls/comments?{PAGE_QUERY}",
+        f"repos/o/r/issues/comments?{later}", f"repos/o/r/pulls/comments?{later}", "graphql"]
+
+
+def test_a_read_stops_after_the_most_pages_still_held(monkeypatch, fetch):
+    from diplomat_runtime import commands
+
+    def full(n: int) -> list:
+        return [_rest_comment(f"IC_{n}_{i}", 1, "bob", "x",
+                              updated=f"2026-12-02T00:{n:02d}:00Z") for i in range(100)]
+
+    calls = _gh_comments(monkeypatch, full, [])
+    page = fetch(ROOT, "alice", SINCE)
+    assert len(calls) == 2 * commands.MAX_PAGES
+    assert page.held_at == f"2026-12-02T00:{len(calls) - 1:02d}:00Z"
+
+
+def test_my_commands_are_verified_at_most_a_hundred_at_a_time(monkeypatch, fetch):
+    def page(n: int) -> list:
+        count = 100 if n == 1 else 50
+        return [_rest_comment(f"IC_{n}_{i}", 7, "alice", "!Diplomat go",
+                              updated=f"2026-12-01T1{n}:00:00Z") for i in range(count)]
+
+    calls: list[list[str]] = []
+
+    def fake_run(args, timeout=60.0):
+        calls.append(args)
+        if args[1] == "graphql":
+            ids = [a.split("=", 1)[1] for a in args if a.startswith("ids[]=")]
+            return json.dumps({"data": {"nodes": [
+                {"id": i, "author": {"login": "alice"}, "editor": None, "body": "!Diplomat go"}
+                for i in ids]}}).encode()
+        if "/pulls/" in args[1]:
+            return b"[]"
+        return json.dumps(page(len(calls))).encode()
+
+    monkeypatch.setattr(gh, "run", fake_run)
+    found = fetch(ROOT, "alice", SINCE)
+    asked = [sum(a.startswith("ids[]=") for a in c) for c in calls if c[1] == "graphql"]
+    assert asked == [100, 50]
+    assert len(found.comments) == 150 and found.held_at is None
 
 
 def test_a_verify_that_fails_fails_the_read(monkeypatch, fetch):
@@ -354,12 +403,15 @@ def test_a_gitlab_root_reads_its_notes_through_glab(monkeypatch, fetch):
 
     page = fetch(lab, "carol", SINCE)
 
-    [args] = asked
-    assert args[:4] == ["api", "--hostname", "gitlab.example.com", "graphql"]
-    assert args[4:] == ["-f", f"query={core.read_graphql('gitlab-commands')}",
-                        "-f", "path=group/sub/proj", "-f", f"since={SINCE}"]
-    assert page == commands.read_decode(
+    expected = commands.read_decode(
         json.loads((fixtures / "commands.expected.json").read_text()))
+    # Held, it reads on from there; the same answer again holds no later.
+    first, then = asked
+    assert first[:4] == ["api", "--hostname", "gitlab.example.com", "graphql"]
+    assert first[4:] == ["-f", f"query={core.read_graphql('gitlab-commands')}",
+                         "-f", "path=group/sub/proj", "-f", f"since={SINCE}"]
+    assert then[-1] == f"since={expected.held_at}"
+    assert page == expected
     assert page.held_at is not None and page.comments
 
 
