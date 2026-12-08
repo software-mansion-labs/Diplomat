@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import locale
 import os
 import signal
 import stat
@@ -211,7 +212,9 @@ def test_a_takeover_and_a_revoke_of_one_item_drop_each_others_ask(pipe, monkeypa
     assert len(syncs) == 7
 
 
-def test_a_revoke_no_sync_answered_before_a_quit_is_asked_again_at_launch(pipe):
+def test_a_revoke_no_sync_answered_before_a_quit_is_asked_again_at_launch(pipe, monkeypatch):
+    # A sync would rewrite control.json after the corruption below.
+    monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
     pipe.pipeline_force_now("revoke", PR)
     assert Store().pipeline_forced("revoke") == {PR}
     (pipeline.pipeline_dir() / "control.json").write_text('{"revoke": "not a list"}')
@@ -1716,6 +1719,21 @@ def test_a_long_answer_reaches_the_line_hook_whole(tmp_path, monkeypatch):
     whole = "".join(f"{n}\n" for n in range(1, 50001))
     assert out == whole
     assert "".join(lines) == whole
+
+
+@pytest.mark.skipif(not hasattr(locale, "getencoding"),
+                    reason="3.10's subprocess asks C for the locale's encoding")
+@pytest.mark.parametrize("ask", [
+    lambda: promptcore.cli(["x"]),
+    lambda: promptcore.cli(["x"], line=lambda text: None),
+    lambda: promptcore.build_prompt({}),
+    promptcore.opencode_session_model,
+])
+def test_the_core_is_read_as_utf8_under_any_locale(tmp_path, monkeypatch, ask):
+    """The core prints UTF-8 whatever the locale; this text does not decode as EUC-JP."""
+    _script_core(tmp_path, monkeypatch, "printf 'zażółć — ready'")
+    monkeypatch.setattr(locale, "getencoding", lambda: "euc_jp")
+    assert ask() == "zażółć — ready"
 
 
 def test_a_core_past_its_deadline_is_killed_while_its_lines_are_read(tmp_path, monkeypatch):

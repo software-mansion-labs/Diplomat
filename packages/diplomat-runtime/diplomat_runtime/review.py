@@ -129,7 +129,8 @@ class ReviewConfig(PRSweepConfig):
     soft_approve: bool = True
 
     # For a specific PR: whether it's mine, someone else's, or not yet determined.
-    # The wizard polls the PR's author and sets this. Ignored unless single-PR.
+    # The wizard polls the PR's author and sets this; ``for_pr`` and the monitors set it
+    # directly. Ignored unless single-PR.
     specific_author: SpecificAuthor = SpecificAuthor.UNKNOWN
 
     # Submit an automatic verdict at the selected review depth.
