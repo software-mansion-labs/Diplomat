@@ -1448,7 +1448,7 @@ def test_a_probe_that_is_not_insisting_takes_the_one_attempt(refusals):
 
 def test_an_insisting_probe_gives_up_after_its_last_attempt(refusals):
     """An endpoint that refuses everything must end the sample, not hold the worker
-    (and, on macOS, the process poll behind it) indefinitely."""
+    (and every later sample behind it) indefinitely."""
     log = refusals(999)
     assert quota.week_left(insist=True) is None
     assert len(log) == quota._INSIST_ATTEMPTS + 1
