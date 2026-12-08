@@ -56,7 +56,10 @@ swaps the panel to a settings screen:
     With two or more, **When an account runs out** picks how work is spread
     ([details](automation.md#claude-code-accounts)). A spawn exports the chosen
     directory, or unsets the variable for `~/.claude`, right before the agent
-    command. Empty = `~/.claude` alone, as before. `claudeAccounts` and
+    command. Before that it marks the agent's folder trusted and Claude Code's
+    first-run setup done in that account's `.claude.json`, and the run's `--settings`
+    skip the bypass-permissions warning, so no agent waits at those screens.
+    Empty = `~/.claude` alone, as before. `claudeAccounts` and
     `claudeAccountStrategy` in `~/.diplomat/config.json`.
   - **Model** (OpenCode, Hermes) - a model id such as
     `openrouter/moonshotai/kimi-k2` or `ollama-cloud/glm-5.2`. Blank leaves the
