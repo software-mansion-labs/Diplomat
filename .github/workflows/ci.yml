@@ -65,6 +65,8 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
+      - name: No async function too big for a debug build
+        run: python3 .github/scripts/async_budget.py packages/diplomat-core/Sources packages/diplomat-platform/macos/Sources
       - run: sudo xcode-select -s /Applications/Xcode_26.0.app
       - run: swift --version
       # A pull request starts from main's last build, so only what changed since is

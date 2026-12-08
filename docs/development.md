@@ -325,6 +325,10 @@ DIPLOMAT_GOLDEN_WRITE=1 swift run DiplomatCoreSmoke  # regenerate Tests/fixtures
 The `SETTINGS_DUMP` / `RENDER` checks read UserDefaults, so run them through the
 `.app` bundle's binary (it shares the GUI's `com.ignacy.diplomat` domain).
 
+Give a long self-test's sections async funcs of their own: a debug build copies an
+async function's body once per `await`, and CI (`.github/scripts/async_budget.py`)
+fails a function whose awaits times lines pass 50,000.
+
 ### GUI checks run in a VM
 
 Anything that shows a window, takes focus or clicks runs in a macOS VM, never on the
