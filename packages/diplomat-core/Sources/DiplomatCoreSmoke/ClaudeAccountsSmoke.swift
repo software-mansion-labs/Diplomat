@@ -8,7 +8,7 @@ func claudeAccountsSmoke() throws {
     let fm = FileManager.default
     let home = fm.temporaryDirectory.appendingPathComponent(
         "diplomat-smoke-accounts-\(UUID().uuidString)", isDirectory: true).standardizedFileURL
-    let names = ["HOME", "DIPLOMAT_CONFIG", ClaudeAccounts.configDirEnv]
+    let names = ["HOME", "DIPLOMAT_CONFIG", "DIPLOMAT_CLAUDE_DIR", ClaudeAccounts.configDirEnv]
     let saved = names.map { ($0, ProcessInfo.processInfo.environment[$0]) }
     defer {
         for (name, value) in saved { if let value { setenv(name, value, 1) } else { unsetenv(name) } }
@@ -122,6 +122,74 @@ func claudeAccountsSmoke() throws {
             == "Claude Code-credentials-0f0bcc9e")
     check(a.home.path == ProcessInfo.processInfo.environment["DIPLOMAT_CLAUDE_DIR"]
             && gmail.home.path == gmail.dir, "the default account's home honours DIPLOMAT_CLAUDE_DIR")
+
+    // trust: written ahead of each Claude Code spawn
+    func physical(_ path: String) -> String {
+        guard let p = realpath(path, nil) else { return path }
+        defer { free(p) }
+        return String(cString: p)
+    }
+    func state(_ url: URL) -> NSDictionary {
+        (try? JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? NSDictionary ?? [:]
+    }
+    let work = ClaudeAccount(id: "\(h)/.claude-work", name: "work", dir: "\(h)/.claude-work")
+    let repo = home.appendingPathComponent("repo")
+    try fm.createDirectory(at: repo, withIntermediateDirectories: true)
+    try fm.createDirectory(atPath: work.dir, withIntermediateDirectories: true)
+    let key = physical(repo.path)
+    ClaudeAccounts.trust(repo.path, for: work)
+    check(!fm.fileExists(atPath: work.stateFile.path), "a state file was made for no sign-in")
+    try Data("not json".utf8).write(to: work.stateFile)
+    ClaudeAccounts.trust(repo.path, for: work)
+    check((try? String(contentsOf: work.stateFile, encoding: .utf8)) == "not json",
+          "an unreadable state file was rewritten")
+    try Data(#"{"oauthAccount": {"emailAddress": "a@b"}, "projects": {"/elsewhere": {"allowedTools": ["x"]}, "\#(key)": {"hasTrustDialogAccepted": false, "allowedTools": ["Bash"]}}}"#.utf8)
+        .write(to: work.stateFile)
+    chmod(work.stateFile.path, 0o600)
+    ClaudeAccounts.trust(repo.path, for: work)
+    let trusted = state(work.stateFile)
+    check(trusted["projects"] as? NSDictionary == [
+        key: ["hasTrustDialogAccepted": true, "allowedTools": ["Bash"]],
+        "/elsewhere": ["allowedTools": ["x"]],
+    ] as NSDictionary, "the folder trusted, its other fields and other folders kept: \(trusted)")
+    check(trusted["hasCompletedOnboarding"] as? Bool == true
+            && trusted["oauthAccount"] as? NSDictionary == ["emailAddress": "a@b"] as NSDictionary)
+    check((try fm.attributesOfItem(atPath: work.stateFile.path)[.posixPermissions] as? Int) == 0o600,
+          "the state file stays owner-only")
+    check((try fm.contentsOfDirectory(atPath: work.dir)) == [".claude.json"], "a tmp file was left")
+    try fm.setAttributes([.modificationDate: old], ofItemAtPath: work.stateFile.path)
+    let inode = try fm.attributesOfItem(atPath: work.stateFile.path)[.systemFileNumber] as? Int
+    ClaudeAccounts.trust(repo.path, for: work)
+    let after = try fm.attributesOfItem(atPath: work.stateFile.path)
+    check(after[.modificationDate] as? Date == old && after[.systemFileNumber] as? Int == inode,
+          "a folder already trusted, setup done, was written again")
+    try Data(#"{"projects": {"\#(key)": {"hasTrustDialogAccepted": true}}}"#.utf8).write(to: work.stateFile)
+    ClaudeAccounts.trust(repo.path, for: work)
+    check(state(work.stateFile)["hasCompletedOnboarding"] as? Bool == true,
+          "setup not done is written where the folder is trusted already")
+
+    let claudeHome = home.appendingPathComponent("default-home/.claude")
+    try fm.createDirectory(at: claudeHome, withIntermediateDirectories: true)
+    setenv("DIPLOMAT_CLAUDE_DIR", claudeHome.path, 1)
+    let defaultState = home.appendingPathComponent("default-home/.claude.json")
+    try Data("{}".utf8).write(to: defaultState)
+    ClaudeAccounts.trust(repo.path, for: nil)
+    let defaultEntry = (state(defaultState)["projects"] as? NSDictionary)?[key] as? NSDictionary
+    check(defaultEntry?["hasTrustDialogAccepted"] as? Bool == true,
+          "no account: the default account's file, beside its home")
+
+    let dotfile = home.appendingPathComponent("dotfiles/claude.json")
+    try fm.createDirectory(at: dotfile.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: dotfile)
+    try fm.removeItem(at: work.stateFile)
+    try fm.createSymbolicLink(at: work.stateFile, withDestinationURL: dotfile)
+    let linkedRepo = home.appendingPathComponent("link-to-repo")
+    try fm.createSymbolicLink(at: linkedRepo, withDestinationURL: repo)
+    ClaudeAccounts.trust(linkedRepo.path, for: work)
+    check((try? fm.destinationOfSymbolicLink(atPath: work.stateFile.path)) == dotfile.path,
+          "the operator's symlinked state file was replaced")
+    check((state(dotfile)["projects"] as? NSDictionary)?.allKeys as? [String] == [key],
+          "a folder is keyed by its physical path: \(state(dotfile))")
     print("claude accounts assertions passed")
 
     try accountTelemetrySmoke()
