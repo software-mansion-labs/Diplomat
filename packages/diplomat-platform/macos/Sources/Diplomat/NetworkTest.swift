@@ -7,7 +7,7 @@ import DiplomatCore
 /// `DiplomatCoreSmoke`). A dispatch that reached a terminal is refused and counted
 /// (`AgentSpawner.refusedTerminals`), which is what the zero-spawn checks read.
 enum NetworkTest {
-    private final class Script: @unchecked Sendable {
+    fileprivate final class Script: @unchecked Sendable {
         private let lock = NSLock()
         private var snapshot: [String: Any] = [:]
         private var refusals: [String: (Int, String)] = [:]
@@ -54,7 +54,7 @@ enum NetworkTest {
         }
     }
 
-    private final class Calls<T>: @unchecked Sendable {
+    fileprivate final class Calls<T>: @unchecked Sendable {
         private let lock = NSLock()
         private var items: [T] = []
         var all: [T] { lock.lock(); defer { lock.unlock() }; return items }
@@ -69,20 +69,106 @@ enum NetworkTest {
     @discardableResult
     @MainActor
     static func run() async -> Bool {
-        var pass = true
-        func check(_ name: String, _ ok: Bool) {
-            print("\(ok ? "PASS" : "FAIL") - \(name)")
-            if !ok { pass = false }
-        }
+        let run = NetworkTestRun()
+        defer { run.finish() }
+        run.setUp()
+        await run.launchSweep()
+        await run.switchAndCycle()
+        await run.admitAndRefusals()
+        await run.gate()
+        await run.offerEndings()
+        await run.poolMembership()
+        await run.switchingOff()
+        await run.offeredAsks()
+        await run.devicesAndRouting()
+        await run.refusalReasons()
+        await run.unreadableConfig()
+        await run.switchOnRecord()
+        return run.pass
+    }
+}
 
+/// One `NetworkTest.run()`: its sections, in the order they run, and the state they share.
+/// Sections, not one function: compiling an async function takes memory that grows with
+/// its length times its awaits.
+private final class NetworkTestRun {
+    var pass = true
+    @Late var scratch: URL
+    @Late var feed: URL
+    @Late var ghLog: URL
+    @Late var ended: NetworkTest.Calls<Int>
+    @Late var store: Store
+    @Late var root: PRRef.LocalRepo
+    @Late var lab: PRRef.LocalRepo
+    let here = "aaaa1111bbbb2222"
+    let away = "cccc3333dddd4444"
+    var daemonPid = 700
+    @Late var script: NetworkTest.Script
+    @Late var socket: String
+    var daemon: FakeDaemon?
+    // A restarted FakeDaemon starts a new request list.
+    var earlier: [(String, [String: Any])] = []
+    @Late var installer: NetworkTest.Calls<String>
+    @Late var withdrawnAtStop: NetworkTest.Calls<Int>
+    @Late var leftInStore: NetworkTest.Calls<(Int, Int)>
+    @Late var installerError: NetworkTest.Calls<String>
+    @Late var bare: String
+    @Late var sent: Int
+    @Late var refusedBefore: Int
+    @Late var unseen: Store.DispatchOutcome
+    var n = 90300
+    @Late var screen: NSView
+    @Late var screenWindow: NSWindow
+    @Late var stopsOutside: Int
+    @Late var startsOutside: Int
+    @Late var realGit: (path: String, timeout: TimeInterval)
+    @Late var configWhole: Data
+    @Late var unknown: String
+    @Late var limit: Int
+    @Late var switchRecord: URL
+    @Late var launchWhole: Data
+    @Late var fresh: Store
+}
+
+@MainActor
+private extension NetworkTestRun {
+    func check(_ name: String, _ ok: Bool) {
+        print("\(ok ? "PASS" : "FAIL") - \(name)")
+        if !ok { pass = false }
+    }
+
+    func ghAsked(_ needle: String) -> Bool {
+        ((try? String(contentsOf: ghLog, encoding: .utf8)) ?? "").contains(needle)
+    }
+
+    func feedDetails(_ action: String) -> [String] {
+        let text = (try? String(contentsOf: feed.appendingPathComponent("audit.jsonl"),
+                                encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").compactMap { line in
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8))
+                    as? [String: Any], obj["action"] as? String == action else { return nil }
+            return obj["detail"] as? String
+        }
+    }
+
+    func ledger(_ event: String, key: String) -> [[String: Any]] {
+        let text = (try? String(contentsOf: TelemetryLog.url, encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").compactMap { line in
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8))
+                    as? [String: Any], obj["ev"] as? String == event,
+                  obj["key"] as? String == key else { return nil }
+            return obj
+        }
+    }
+
+    func setUp() {
         // Short: a unix socket path has about a hundred bytes.
-        let scratch = FileManager.default.temporaryDirectory
+        scratch = FileManager.default.temporaryDirectory
             .appendingPathComponent("dn-\(getpid())")
         try? FileManager.default.removeItem(at: scratch)
-        defer { try? FileManager.default.removeItem(at: scratch) }
         let base = scratch.appendingPathComponent("n")
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        let feed = scratch.appendingPathComponent("audit")
+        feed = scratch.appendingPathComponent("audit")
         setenv("DIPLOMAT_AUDIT_DIR", feed.path, 1)
         setenv("DIPLOMAT_AGENTS_DIR", scratch.appendingPathComponent("agents").path, 1)
         setenv("DIPLOMAT_CONFIG", scratch.appendingPathComponent("config.json").path, 1)
@@ -93,39 +179,17 @@ enum NetworkTest {
         setenv("DIPLOMAT_QUOTA_PROBE", "0", 1)
         setenv(DiskFloor.envOverride, "0", 1)
         AgentProbes.pinDump(.present(""))
-        defer { AgentProbes.pinDump(nil) }
         // A retired review run asks `gh` about its review.
-        let ghLog = scratch.appendingPathComponent("gh.log")
+        ghLog = scratch.appendingPathComponent("gh.log")
         let gh = scratch.appendingPathComponent("gh")
         try? "#!/bin/sh\necho \"$*\" >> '\(ghLog.path)'\nexit 1\n"
             .write(to: gh, atomically: true, encoding: .utf8)
         chmod(gh.path, 0o755)
         setenv("DIPLOMAT_GH", gh.path, 1)
-        func ghAsked(_ needle: String) -> Bool {
-            ((try? String(contentsOf: ghLog, encoding: .utf8)) ?? "").contains(needle)
-        }
+    }
 
-        func feedDetails(_ action: String) -> [String] {
-            let text = (try? String(contentsOf: feed.appendingPathComponent("audit.jsonl"),
-                                    encoding: .utf8)) ?? ""
-            return text.split(separator: "\n").compactMap { line in
-                guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8))
-                        as? [String: Any], obj["action"] as? String == action else { return nil }
-                return obj["detail"] as? String
-            }
-        }
-        func ledger(_ event: String, key: String) -> [[String: Any]] {
-            let text = (try? String(contentsOf: TelemetryLog.url, encoding: .utf8)) ?? ""
-            return text.split(separator: "\n").compactMap { line in
-                guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8))
-                        as? [String: Any], obj["ev"] as? String == event,
-                      obj["key"] as? String == key else { return nil }
-                return obj
-            }
-        }
-
-        // MARK: the launch sweep
-
+    // MARK: the launch sweep
+    func launchSweep() async {
         let own = Int(getpid())
         let argvs: [Int: [String]] = [
             1: ["python3", "-m", "szpontnet"],
@@ -143,7 +207,7 @@ enum NetworkTest {
             2_147_483_648: ["python3", "-m", "szpontnet"],
             4_294_967_296: ["python3", "-m", "szpontnet"],
         ]
-        let ended = Calls<Int>()
+        ended = NetworkTest.Calls<Int>()
         let (realArguments, realTerminate) = (DiplomacyNetwork.argumentsOf, DiplomacyNetwork.terminate)
         let realExitWait = DiplomacyNetwork.legacyExitWait
         check("a headless run has no mesh directory of its own",
@@ -160,11 +224,11 @@ enum NetworkTest {
             }
         }
         func meshThere() -> Bool { FileManager.default.fileExists(atPath: meshDir.path) }
-        let quits: @Sendable (Int) -> [String]? = { ended.all.contains($0) ? nil : argvs[$0] }
+        let quits: @Sendable (Int) -> [String]? = { self.ended.all.contains($0) ? nil : argvs[$0] }
         DiplomacyNetwork.argumentsOf = quits
-        DiplomacyNetwork.terminate = { ended.add($0); return true }
+        DiplomacyNetwork.terminate = { self.ended.add($0); return true }
         DiplomacyNetwork.legacyExitWait = 0.3
-        let store = Store()
+        store = Store()
         meshNames("{\"pid\": 4001}")
         await store.retireLegacyMeshNode()
         check("with no directory named, a launch signals nothing, removes nothing and is silent",
@@ -236,7 +300,7 @@ enum NetworkTest {
               !meshThere() && feedDetails(NetworkAudit.stop).last
                 == "Removed \(meshDir.path), the retired mesh's state and keys")
         let behind = scratch.appendingPathComponent("mesh-elsewhere")
-        DiplomacyNetwork.terminate = { ended.add($0); return true }
+        DiplomacyNetwork.terminate = { self.ended.add($0); return true }
         for (pid, node, signalled) in [
             (4002, "Removed", [4001, 4005]),
             (4007, "Ended the retired mesh node (pid 4007) and removed", [4001, 4005, 4007]),
@@ -262,14 +326,56 @@ enum NetworkTest {
         DiplomacyNetwork.legacyExitWait = realExitWait
         DiplomacyNetwork.argumentsOf = realArguments
         DiplomacyNetwork.terminate = realTerminate
+    }
 
-        // MARK: the switch and the cycle
+    // MARK: the switch and the cycle
+    func snapshot(offers: [[String: Any]] = [], runs: [[String: Any]] = [],
+                  tasks: [[String: Any]] = [],
+                  more: [[String: Any]] = []) -> [String: Any] {
+        ["updatedAt": Date().timeIntervalSince1970,
+         "daemon": ["pid": daemonPid, "startedAt": 1000 + daemonPid],
+         "identity": ["pk": here, "onion": "x.onion"],
+         "transport": ["state": "ready", "detail": ""],
+         "docker": ["state": "ready", "image": "i", "detail": ""],
+         "model": ["state": "ready", "detail": ""],
+         "admit": ["slots": 0, "at": 0, "reason": ""],
+         "pools": [["id": "github.com/o/r", "path": root.path, "identity": "latekvo",
+                    "hash": "h", "members": [[String: Any]](), "tasks": tasks]] + more,
+         "runs": runs, "offers": offers]
+    }
 
-        let root = PRRef.LocalRepo(owner: "o", repo: "r",
-                                   path: scratch.appendingPathComponent("r").path)
-        let lab = PRRef.LocalRepo(owner: "acme", repo: "api",
-                                  path: scratch.appendingPathComponent("api").path,
-                                  host: "gitlab.example.com")
+    func requests(_ route: String) -> [[String: Any]] {
+        (earlier + (daemon?.requests ?? [])).filter { $0.0 == route }.map(\.1)
+    }
+
+    func stopDaemon() {
+        earlier += daemon?.requests ?? []
+        daemon?.stop()
+        daemon = nil
+    }
+
+    func startDaemon() {
+        daemon = FakeDaemon(path: socket, answering: true) { self.script.respond($0, $1) }
+    }
+
+    func poolsPosted() -> Int { requests(NetworkRoute.pools).count }
+
+    func git(_ arguments: String...) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        proc.arguments = arguments
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        try? proc.run()
+        proc.waitUntilExit()
+    }
+
+    func switchAndCycle() async {
+        root = PRRef.LocalRepo(owner: "o", repo: "r",
+                               path: scratch.appendingPathComponent("r").path)
+        lab = PRRef.LocalRepo(owner: "acme", repo: "api",
+                              path: scratch.appendingPathComponent("api").path,
+                              host: "gitlab.example.com")
         store.pinRoots([root, lab])
         store.selectedRepo = ""
         store.writesConfig = true
@@ -281,62 +387,30 @@ enum NetworkTest {
         store.autoTaskLimit = 3
         store.me = ""
 
-        let here = "aaaa1111bbbb2222"
-        let away = "cccc3333dddd4444"
-        var daemonPid = 700
-        func snapshot(offers: [[String: Any]] = [], runs: [[String: Any]] = [],
-                      tasks: [[String: Any]] = [],
-                      more: [[String: Any]] = []) -> [String: Any] {
-            ["updatedAt": Date().timeIntervalSince1970,
-             "daemon": ["pid": daemonPid, "startedAt": 1000 + daemonPid],
-             "identity": ["pk": here, "onion": "x.onion"],
-             "transport": ["state": "ready", "detail": ""],
-             "docker": ["state": "ready", "image": "i", "detail": ""],
-             "model": ["state": "ready", "detail": ""],
-             "admit": ["slots": 0, "at": 0, "reason": ""],
-             "pools": [["id": "github.com/o/r", "path": root.path, "identity": "latekvo",
-                        "hash": "h", "members": [[String: Any]](), "tasks": tasks]] + more,
-             "runs": runs, "offers": offers]
-        }
-        let script = Script()
+        script = NetworkTest.Script()
         script.set(snapshot())
-        let socket = DiplomacyNetwork.package.socketPath
-        var daemon = FakeDaemon(path: socket, answering: true) { script.respond($0, $1) }
+        socket = DiplomacyNetwork.package.socketPath
+        daemon = FakeDaemon(path: socket, answering: true) { self.script.respond($0, $1) }
         check("the stand-in daemon listens on the scratch socket", daemon != nil)
-        // A restarted FakeDaemon starts a new request list.
-        var earlier: [(String, [String: Any])] = []
-        func requests(_ route: String) -> [[String: Any]] {
-            (earlier + (daemon?.requests ?? [])).filter { $0.0 == route }.map(\.1)
-        }
-        func stopDaemon() {
-            earlier += daemon?.requests ?? []
-            daemon?.stop()
-            daemon = nil
-        }
-        func startDaemon() {
-            daemon = FakeDaemon(path: socket, answering: true) { script.respond($0, $1) }
-        }
-        defer { daemon?.stop() }
 
-        let installer = Calls<String>()
-        let withdrawnAtStop = Calls<Int>()
-        let leftInStore = Calls<(Int, Int)>()
-        let installerError = Calls<String>()
+        installer = NetworkTest.Calls<String>()
+        withdrawnAtStop = NetworkTest.Calls<Int>()
+        leftInStore = NetworkTest.Calls<(Int, Int)>()
+        installerError = NetworkTest.Calls<String>()
         DiplomacyNetwork.installerForSelfTest = { verb in
-            installer.add(verb)
+            self.installer.add(verb)
             var result = AllocatorInstall()
             if verb == "--stop-daemon" {
-                withdrawnAtStop.add(script.count(NetworkRoute.withdraw))
-                (result.endedOffers, result.endedRuns) = leftInStore.all.last ?? (0, 0)
+                self.withdrawnAtStop.add(self.script.count(NetworkRoute.withdraw))
+                (result.endedOffers, result.endedRuns) = self.leftInStore.all.last ?? (0, 0)
             }
-            result.daemonRunning = verb != "--stop-daemon" && FileManager.default.fileExists(atPath: socket)
-            if let why = installerError.all.last, !why.isEmpty {
+            result.daemonRunning = verb != "--stop-daemon" && FileManager.default.fileExists(atPath: self.socket)
+            if let why = self.installerError.all.last, !why.isEmpty {
                 result.error = why
                 result.daemonRunning = false
             }
             return result
         }
-        defer { DiplomacyNetwork.installerForSelfTest = nil }
 
         await store.runNetworkCycleOnce()
         await store.settleAgents()
@@ -357,7 +431,6 @@ enum NetworkTest {
             ((requests(NetworkRoute.pools).last?["pools"] as? [[String: String]]) ?? [])
                 .map { $0["id"] ?? "" }
         }
-        func poolsPosted() -> Int { requests(NetworkRoute.pools).count }
         let (noHubLogin, noLabLogin) = (
             NetworkPools.unconfirmed(account: "o/r", host: "github.com"),
             NetworkPools.unconfirmed(account: "acme/api", host: "gitlab.example.com"))
@@ -411,22 +484,12 @@ enum NetworkTest {
                 && feedDetails(NetworkAudit.leave).last?.hasPrefix("Left github.com/o/r: ") == true)
         store.pinRoots([root, lab])
         await store.runNetworkCycleOnce()
-
-        func git(_ arguments: String...) {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-            proc.arguments = arguments
-            proc.standardOutput = Pipe()
-            proc.standardError = Pipe()
-            try? proc.run()
-            proc.waitUntilExit()
-        }
-        let bare = scratch.appendingPathComponent("bare").path
+        bare = scratch.appendingPathComponent("bare").path
         let gone = scratch.appendingPathComponent("unmounted/tool").path
         let whole = ["github.com/o/r", labPool]
         git("init", "-q", bare)
         store.localRepoPaths = [gone, bare]
-        var sent = poolsPosted()
+        sent = poolsPosted()
         await store.runNetworkCycleOnce()
         await store.runNetworkCycleOnce()
         check("a checkout that cannot be read holds nothing else back, and is named",
@@ -479,7 +542,9 @@ enum NetworkTest {
                 && feedDetails(NetworkAudit.leave).contains(
                     "Left github.com/acme/tool: \(gone) is no longer listed in Settings"))
         script.set(snapshot())
+    }
 
+    func admitAndRefusals() async {
         git("-C", bare, "remote", "set-url", "origin", "https://github.com/acme/scratch.git")
         let refusedAt = Date().timeIntervalSince1970
         let unavailableBefore = feedDetails(NetworkAudit.unavailable).count
@@ -553,32 +618,54 @@ enum NetworkTest {
         check("a restarted daemon is told its pools and admit again",
               requests(NetworkRoute.pools).count == poolsBefore + 1
                 && requests(NetworkRoute.admit).count == admitsBefore + 1)
+    }
 
-        // MARK: the gate
+    // MARK: the gate
 
-        func url(_ n: Int) -> String { "https://github.com/o/r/pull/\(n)" }
-        func ledgerKey(_ n: Int) -> String {
-            AutofixWork.ledgerKey(kind: AutofixWork.kindReviewReq, prURL: url(n), headSha: "abc")
-        }
-        func job(_ n: Int, allows: Store.AgentJob.Allows = .init()) -> Store.AgentJob {
-            Store.AgentJob(kind: "review", auditAction: "review-req",
-                           label: "Review-req · #\(n)", prompt: "review \(n)",
-                           prURL: url(n), prNumber: n, authorLogin: nil,
-                           ledgerKey: ledgerKey(n), counter: .reviewRequests,
-                           attemptStamp: Store.AttemptStamp.unresolvedReview,
-                           directory: root.path, allows: allows)
-        }
-        func isOffered(_ outcome: Store.DispatchOutcome) -> Bool {
-            if case .offered = outcome { return true }
-            return false
-        }
-        func row(_ task: String) -> Store.AgentRow? {
-            store.agentRows.first { $0.record.network == task }
-        }
-        func booked(_ task: String) -> AgentState.RunRecord? {
-            AgentRegistry.load().first { $0.network == task }
-        }
-        let refusedBefore = AgentSpawner.refusedTerminals
+    func url(_ n: Int) -> String { "https://github.com/o/r/pull/\(n)" }
+
+    func ledgerKey(_ n: Int) -> String {
+        AutofixWork.ledgerKey(kind: AutofixWork.kindReviewReq, prURL: url(n), headSha: "abc")
+    }
+
+    func job(_ n: Int, allows: Store.AgentJob.Allows = .init()) -> Store.AgentJob {
+        Store.AgentJob(kind: "review", auditAction: "review-req",
+                       label: "Review-req · #\(n)", prompt: "review \(n)",
+                       prURL: url(n), prNumber: n, authorLogin: nil,
+                       ledgerKey: ledgerKey(n), counter: .reviewRequests,
+                       attemptStamp: Store.AttemptStamp.unresolvedReview,
+                       directory: root.path, allows: allows)
+    }
+
+    func isOffered(_ outcome: Store.DispatchOutcome) -> Bool {
+        if case .offered = outcome { return true }
+        return false
+    }
+
+    func row(_ task: String) -> Store.AgentRow? {
+        store.agentRows.first { $0.record.network == task }
+    }
+
+    func booked(_ task: String) -> AgentState.RunRecord? {
+        AgentRegistry.load().first { $0.network == task }
+    }
+
+    // Every member of the daemon's `rows()` (`packages/diplomacy-network/src/node/offers.js`).
+    func offerRow(_ task: String, _ state: String, executor: String = "",
+                  reason: String = "", outcome: [String: Any]? = nil,
+                  kind: String = NetworkOffer.kindReview, item: String = "") -> [String: Any] {
+        let ended = ["done", "failed", "cancelled"].contains(state)
+        return ["taskId": task, "pool": "github.com/o/r", "kind": kind, "item": item,
+                "title": "", "state": state, "executor": executor,
+                "executorHere": executor == here, "attempt": 1, "requests": 0, "refused": 0,
+                "outcome": outcome ?? NSNull(), "reason": reason,
+                "offeredAt": 1_799_990_000, "endedAt": ended ? 1_800_000_000 : 0]
+    }
+
+    func starts() -> Int { installer.all.filter { $0 == "--start-daemon" }.count }
+
+    func gate() async {
+        refusedBefore = AgentSpawner.refusedTerminals
 
         // This process has read its assets already, so a query that does not exist stands
         // in for a broken one.
@@ -624,18 +711,6 @@ enum NetworkTest {
         check("a second dispatch for the same PR is in flight, with no second offer",
               await store.dispatchAgent(job(90210), source: .auto) == .inFlight
                 && requests(NetworkRoute.offer).count == 1)
-
-        // Every member of the daemon's `rows()` (`packages/diplomacy-network/src/node/offers.js`).
-        func offerRow(_ task: String, _ state: String, executor: String = "",
-                      reason: String = "", outcome: [String: Any]? = nil,
-                      kind: String = NetworkOffer.kindReview, item: String = "") -> [String: Any] {
-            let ended = ["done", "failed", "cancelled"].contains(state)
-            return ["taskId": task, "pool": "github.com/o/r", "kind": kind, "item": item,
-                    "title": "", "state": state, "executor": executor,
-                    "executorHere": executor == here, "attempt": 1, "requests": 0, "refused": 0,
-                    "outcome": outcome ?? NSNull(), "reason": reason,
-                    "offeredAt": 1_799_990_000, "endedAt": ended ? 1_800_000_000 : 0]
-        }
         script.set(snapshot(offers: [offerRow("task-1", "pooled")]))
         await store.settleAgents()
         check("pooled, it reads in the pool", row("task-1")?.reason == "in the pool")
@@ -689,7 +764,7 @@ enum NetworkTest {
                 && requests(NetworkRoute.offer).count == offersBefore)
         // Only the cycle finds the daemon back, whatever stands on the socket meanwhile.
         startDaemon()
-        let unseen = await store.dispatchAgent(job(90216), source: .auto)
+        unseen = await store.dispatchAgent(job(90216), source: .auto)
         check("automatic work is not offered while the daemon is known silent",
               unseen == .networkDown(DiplomacyNetwork.notAnswering)
                 && store.networkAnswered == false
@@ -716,7 +791,6 @@ enum NetworkTest {
         store.queuedTasks = []
 
         let t1 = Date().timeIntervalSince1970 + 1000
-        func starts() -> Int { installer.all.filter { $0 == "--start-daemon" }.count }
         let startsBefore = starts()
         let failuresBefore = feedDetails(NetworkAudit.start).count
         await store.runNetworkCycleOnce(now: t1)
@@ -773,7 +847,20 @@ enum NetworkTest {
         }
         check("a review the network finished is checked on GitHub like a local one",
               ghAsked("-f owner=o -f name=r -f me=LatekVO -F number=90210"))
+    }
 
+    func poolTask(_ id: String, here executorHere: Bool) -> NetworkSnapshot.Task? {
+        let doc = snapshot(
+            runs: [["runId": "run-9", "taskId": "t-here", "state": "running"],
+                   ["runId": "run-8", "taskId": "t-ended", "state": "done"]],
+            tasks: [["taskId": id, "kind": "review", "item": "pr-1", "title": "Review · #1",
+                     "state": "claimed", "offeredHere": true, "executor": executorHere ? here : away,
+                     "executorHere": executorHere]])
+        script.set(doc)
+        return NetworkSnapshot.parse(Data(NetworkTest.json(doc).utf8))?.pools.first?.tasks.first
+    }
+
+    func offerEndings() async {
         check("a second job is offered", isOffered(await store.dispatchAgent(job(90220), source: .auto)))
         script.set(snapshot(offers: [offerRow("task-2", "done", executor: here, outcome: [
             "ok": true, "summary": "", "usd": 0.5, "tokens": 9000, "runner": "claude", "model": "m",
@@ -824,16 +911,6 @@ enum NetworkTest {
                 && requests(NetworkRoute.withdraw).last?["reason"] as? String
                     == NetworkRoute.withdrawForgotten
                 && booked("task-5") == nil)
-        func poolTask(_ id: String, here executorHere: Bool) -> NetworkSnapshot.Task? {
-            let doc = snapshot(
-                runs: [["runId": "run-9", "taskId": "t-here", "state": "running"],
-                       ["runId": "run-8", "taskId": "t-ended", "state": "done"]],
-                tasks: [["taskId": id, "kind": "review", "item": "pr-1", "title": "Review · #1",
-                         "state": "claimed", "offeredHere": true, "executor": executorHere ? here : away,
-                         "executorHere": executorHere]])
-            script.set(doc)
-            return NetworkSnapshot.parse(Data(json(doc).utf8))?.pools.first?.tasks.first
-        }
         if let mine = poolTask("t-here", here: true) {
             await store.stopNetworkTask(mine, pool: "github.com/o/r")
         }
@@ -934,7 +1011,6 @@ enum NetworkTest {
                          leaveReviews: theirs, replyToReviews: !theirs, specificPR: "1",
                          finalPass: finalPass, specificAuthor: theirs ? .theirs : .mine)
         }
-        var n = 90300
         func next() -> Int { n += 1; return n }
         let verdictOn = review(theirs: true, finalPass: true)
         let verdictOff = review(theirs: true, finalPass: false)
@@ -979,7 +1055,31 @@ enum NetworkTest {
                 && readyOn.buildPrompt() != readyOff.buildPrompt()
                 && prs.buildPrompt() != noPRs.buildPrompt()
                 && writes.buildPrompt() != reads.buildPrompt())
+    }
 
+    func storeRaw(_ key: String, _ value: Any) {
+        var doc = AppConfig.read()
+        doc[key] = value
+        try? JSONSerialization.data(withJSONObject: doc).write(to: AppConfig.url)
+    }
+
+    func screenFields(_ view: NSView) -> [NSTextField] {
+        ((view as? NSTextField).map { [$0] } ?? []) + view.subviews.flatMap(screenFields)
+    }
+
+    func screenShows(_ text: String) -> Bool {
+        screenFields(screen).contains { $0.stringValue == text }
+    }
+
+    func screenSettles(until done: () -> Bool) async {
+        for _ in 0..<60 {
+            screen.layoutSubtreeIfNeeded()
+            if done() { return }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
+    func poolMembership() async {
         let unkeyed = AgentRegistry.load().filter { $0.network != nil && $0.prNumber == nil }
         check("…each run of those, with no ledger key, booked as no pipeline run",
               !unkeyed.isEmpty && unkeyed.allSatisfy { !$0.pipeline })
@@ -1036,7 +1136,7 @@ enum NetworkTest {
             tasks: [["taskId": "t-open", "state": "claimed"]],
             more: [["id": "github.com/o/gone", "left": true,
                     "tasks": [["taskId": "t-old", "state": "available"]]]])
-        let leftSnap = NetworkSnapshot.parse(Data(json(leftDoc).utf8))
+        let leftSnap = NetworkSnapshot.parse(Data(NetworkTest.json(leftDoc).utf8))
         check("the screen is told which pool this machine left",
               leftSnap?.pools.map(\.left) == [false, true])
         check("…and counts neither it nor its tasks",
@@ -1057,7 +1157,7 @@ enum NetworkTest {
         func held(_ task: String, _ why: String, state: String = "pooled") -> [String: Any] {
             offerRow(task, state).merging(["notTaking": why]) { $1 }
         }
-        let heldSnap = NetworkSnapshot.parse(Data(json(snapshot(
+        let heldSnap = NetworkSnapshot.parse(Data(NetworkTest.json(snapshot(
             offers: [held("t-long", short), held("t-down", noDocker),
                      held("t-taken", short, state: "claimed"), offerRow("t-free", "pooled")],
             more: [["id": "github.com/o/held", "notTaking": noDocker]])).utf8))
@@ -1075,7 +1175,7 @@ enum NetworkTest {
                 && takes.flatMap { NetworkText.taskHeld("t-taken", pool: $0, in: heldSnap) } == nil
                 && takes.flatMap { NetworkText.taskHeld("t-free", pool: $0, in: heldSnap) } == nil
                 && takes.flatMap { NetworkText.taskHeld("t-long", pool: $0, in: nil) } == nil)
-        let joinCards = NetworkSnapshot.parse(Data(json(snapshot(
+        let joinCards = NetworkSnapshot.parse(Data(NetworkTest.json(snapshot(
             more: [["id": "github.com/o/waits", "joining": true],
                    ["id": "github.com/o/refused", "joinFailed": "no-seat"]])).utf8))?.pools ?? []
         let waits = "Joining: the machine that made the invite seats this one once it is reached"
@@ -1084,7 +1184,7 @@ enum NetworkTest {
         check("a pool whose last invite came to nothing says why on its card, and no other does",
               joinCards.map(NetworkText.poolJoinFailed)
                 == [nil, nil, "The last invite came to nothing: no-seat"])
-        let seatCards = NetworkSnapshot.parse(Data(json(snapshot(
+        let seatCards = NetworkSnapshot.parse(Data(NetworkTest.json(snapshot(
             more: [["id": "github.com/o/back", "returning": true],
                    ["id": "github.com/o/refused-back", "returning": true, "unseated": true],
                    ["id": "github.com/o/seatless", "unseated": true]])).utf8))?.pools ?? []
@@ -1096,7 +1196,7 @@ enum NetworkTest {
               seatCards.map(NetworkText.poolReturning) == [nil, backIn, nil, nil])
         check("a pool with no seat for this machine says so on its card, and no other does",
               seatCards.map(NetworkText.poolUnseated) == [nil, nil, noSeat, noSeat])
-        let busy = NetworkSnapshot.parse(Data(json(snapshot(more: [[
+        let busy = NetworkSnapshot.parse(Data(NetworkTest.json(snapshot(more: [[
             "id": "github.com/o/busy", "joining": true, "returning": true,
             "joinFailed": "no-seat", "notTaking": "docker is down"]])).utf8))?.pools.last
         let busyNotes = busy.map(NetworkText.poolNotes) ?? []
@@ -1120,11 +1220,6 @@ enum NetworkTest {
         check("a stored value above the ceiling reads as the ceiling",
               AppConfig.networkHours(NetworkSettings.maximumAcceptedHKey) == 720
                 && DiplomacyNetwork.hoursRange == 12...720)
-        func storeRaw(_ key: String, _ value: Any) {
-            var doc = AppConfig.read()
-            doc[key] = value
-            try? JSONSerialization.data(withJSONObject: doc).write(to: AppConfig.url)
-        }
         storeRaw(NetworkSettings.maximumAcceptedHKey, 15.5)
         let rounded = AppConfig.networkHours(NetworkSettings.maximumAcceptedHKey)
         storeRaw(NetworkSettings.maximumAcceptedHKey, " 48 ")
@@ -1139,28 +1234,14 @@ enum NetworkTest {
         noPools["pools"] = [[String: Any]]()
         script.set(noPools)
         await store.settleAgents()
-        let screen = NSHostingView(rootView: NetworkScreen(isPresented: .constant(true), live: false)
+        screen = NSHostingView(rootView: NetworkScreen(isPresented: .constant(true), live: false)
             .environmentObject(store))
-        let screenWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 1400),
-                                    styleMask: [.borderless], backing: .buffered, defer: false)
+        screenWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 1400),
+                                styleMask: [.borderless], backing: .buffered, defer: false)
         screenWindow.isReleasedWhenClosed = false
         screenWindow.contentView = screen
-        defer { screenWindow.contentView = nil }
-        func screenFields(_ view: NSView) -> [NSTextField] {
-            ((view as? NSTextField).map { [$0] } ?? []) + view.subviews.flatMap(screenFields)
-        }
         func screenField(_ placeholder: String) -> NSTextField? {
             screenFields(screen).first { $0.isEditable && $0.placeholderString == placeholder }
-        }
-        func screenShows(_ text: String) -> Bool {
-            screenFields(screen).contains { $0.stringValue == text }
-        }
-        func screenSettles(until done: () -> Bool) async {
-            for _ in 0..<60 {
-                screen.layoutSubtreeIfNeeded()
-                if done() { return }
-                try? await Task.sleep(nanoseconds: 50_000_000)
-            }
         }
         func enter(_ text: String, in field: NSTextField) {
             screenWindow.makeFirstResponder(field)
@@ -1216,7 +1297,36 @@ enum NetworkTest {
               NetworkText.settingsExplanation == NetworkText.explanation
                 + " While it is on, no agent starts in a terminal on this machine. The pools "
                 + "and the hours a job may take are on the Network screen.")
+    }
 
+    func taskOf(_ n: Int) -> String {
+        AgentRegistry.load().first { $0.prNumber == n }?.network ?? "no run for #\(n)"
+    }
+
+    func ping(_ n: Int, startedBy task: String) -> String {
+        let ts = "17000\(n).000100"
+        let m = CommsMessage(id: "D0ALICE:\(ts)", channelID: "D0ALICE", channelName: "U0ALICE",
+                             isDM: true, userID: "U0ALICE", userName: "alice", teamID: "T0",
+                             text: "review #\(n)", ts: ts, permalink: "", reasons: [.dm])
+        CommsLog.append(CommsEvent(kind: .ping, id: m.id, message: m))
+        CommsLog.append(CommsEvent(kind: .started, id: m.id, label: booked(task)?.label))
+        return m.id
+    }
+
+    func pinged(_ id: String) -> CommsItem? { store.commsItems.first { $0.message.id == id } }
+
+    func bookByHand(_ n: Int, task: String) {
+        let at = Date().timeIntervalSince1970
+        AgentRegistry.createRun(
+            AgentState.RunRecord(runID: AgentRegistry.newRunID(now: at), dispatchedAt: at,
+                                 prNumber: n, prURL: url(n), kind: "review",
+                                 label: "Auto · Review-req · #\(n)",
+                                 source: AgentDispatchGate.Source.auto.rawValue,
+                                 network: task),
+            prompt: "")
+    }
+
+    func switchingOff() async {
         let unbookable = scratch.appendingPathComponent("not-a-directory")
         FileManager.default.createFile(atPath: unbookable.path, contents: nil)
         setenv("DIPLOMAT_AGENTS_DIR", unbookable.appendingPathComponent("agents").path, 1)
@@ -1237,9 +1347,6 @@ enum NetworkTest {
                 && AuditRow.icon(for: "network-unheard-of") == "circle.fill")
 
         _ = AgentRegistry.forget(Set(AgentRegistry.load().map(\.runID)))
-        func taskOf(_ n: Int) -> String {
-            AgentRegistry.load().first { $0.prNumber == n }?.network ?? "no run for #\(n)"
-        }
         for n in [90260, 90261, 90262] {
             check("#\(n) is offered", isOffered(await store.dispatchAgent(job(n), source: .auto)))
         }
@@ -1252,16 +1359,6 @@ enum NetworkTest {
         check("three runs are booked and listed",
               AgentRegistry.load().count == 3 && row(pooledTask) != nil
                 && row(claimedTask) != nil && row(doneTask) != nil)
-        func ping(_ n: Int, startedBy task: String) -> String {
-            let ts = "17000\(n).000100"
-            let m = CommsMessage(id: "D0ALICE:\(ts)", channelID: "D0ALICE", channelName: "U0ALICE",
-                                 isDM: true, userID: "U0ALICE", userName: "alice", teamID: "T0",
-                                 text: "review #\(n)", ts: ts, permalink: "", reasons: [.dm])
-            CommsLog.append(CommsEvent(kind: .ping, id: m.id, message: m))
-            CommsLog.append(CommsEvent(kind: .started, id: m.id, label: booked(task)?.label))
-            return m.id
-        }
-        func pinged(_ id: String) -> CommsItem? { store.commsItems.first { $0.message.id == id } }
         let askPooled = ping(90260, startedBy: pooledTask)
         let askDone = ping(90262, startedBy: doneTask)
         store.refreshComms()
@@ -1349,17 +1446,6 @@ enum NetworkTest {
         AgentSpawner.onHeadlessRefusal = nil
         check("a local spawn books the pipeline's run as the pipeline's, and no other's, ledger key or none",
               spawned == ["#90260 false", "#90263 true", "#90264 false"])
-
-        func bookByHand(_ n: Int, task: String) {
-            let at = Date().timeIntervalSince1970
-            AgentRegistry.createRun(
-                AgentState.RunRecord(runID: AgentRegistry.newRunID(now: at), dispatchedAt: at,
-                                     prNumber: n, prURL: url(n), kind: "review",
-                                     label: "Auto · Review-req · #\(n)",
-                                     source: AgentDispatchGate.Source.auto.rawValue,
-                                     network: task),
-                prompt: "")
-        }
         func asked() -> Int { (earlier + (daemon?.requests ?? [])).count }
         bookByHand(90270, task: "task-stray")
         script.set(snapshot(offers: [offerRow("task-stray", "pooled")]))
@@ -1471,7 +1557,11 @@ enum NetworkTest {
                 && store.networkTrouble == nil
                 && installer.all.filter { $0 == "--stop-daemon" }.count == stopsBeforeLeft + 1)
         installerError.add("")
+    }
 
+    func stops() -> Int { installer.all.filter { $0 == "--stop-daemon" }.count }
+
+    func offeredAsks() async {
         startDaemon()
         script.set(snapshot())
         store.networkEnabled = true
@@ -1654,7 +1744,6 @@ enum NetworkTest {
         store.queuedTasks = []
         store.requestedWork = []
         script.set(snapshot())
-        func stops() -> Int { installer.all.filter { $0 == "--stop-daemon" }.count }
         store.writesConfig = false
         store.networkEnabled = true
         await store.networkLifecycle?.value
@@ -1663,7 +1752,7 @@ enum NetworkTest {
         store.networkEnabled = false
         await store.networkLifecycle?.value
         store.writesConfig = true
-        let (startsOutside, stopsOutside) = (starts(), stops())
+        (startsOutside, stopsOutside) = (starts(), stops())
         storeRaw(NetworkSettings.enabledKey, true)
         storeRaw(NetworkSettings.requiredMinimumHKey, 35.5)
         storeRaw(NetworkSettings.devicesKey, true)
@@ -1676,7 +1765,15 @@ enum NetworkTest {
               store.networkRequiredMinimumH == 36 && store.networkDevices)
         check("…none of them written back",
               AppConfig.read()[NetworkSettings.requiredMinimumHKey] as? Double == 35.5)
+    }
 
+    func item(_ n: Int) -> String {
+        NetworkOffer.item(kind: NetworkOffer.kindReview, number: n, prompt: "review \(n)")
+    }
+
+    func offering() -> [Int] { store.networkOffering.compactMap(\.job.prNumber) }
+
+    func devicesAndRouting() async {
         store.networkDevices = false
         let devicesOff = AppConfig.read()[NetworkSettings.devicesKey] as? Bool
         store.networkDevices = true
@@ -1815,11 +1912,6 @@ enum NetworkTest {
                     .hasSuffix("the network kept its offer: that task is another machine's") == true)
         script.refuse(NetworkRoute.withdraw, nil)
         store.pinMergedPRs([])
-
-        func item(_ n: Int) -> String {
-            NetworkOffer.item(kind: NetworkOffer.kindReview, number: n, prompt: "review \(n)")
-        }
-        func offering() -> [Int] { store.networkOffering.compactMap(\.job.prNumber) }
         script.set(snapshot())
         script.refuse(NetworkRoute.offer, (500, "boom"))
         let unsure = await store.dispatchAgent(job(90301), source: .panel)
@@ -1876,7 +1968,13 @@ enum NetworkTest {
         check("…and one it does not hold is said not to have been offered",
               feedDetails(NetworkAudit.unavailable).last
                 == "Review-req · #90306 was not offered: \(DiplomacyNetwork.switchedOff)")
+    }
 
+    func unreadableNotes() -> Int {
+        feedDetails("warn").filter { $0 == AppConfig.unreadableNote }.count
+    }
+
+    func refusalReasons() async {
         store.networkEnabled = true
         await store.networkLifecycle?.value
         script.set(snapshot())
@@ -2036,7 +2134,7 @@ enum NetworkTest {
                     == "This machine takes none of its own jobs: one may take 72 h, and the "
                         + "longest job it takes is 48 h.")
 
-        let realGit = LocalRepos.gitCall
+        realGit = LocalRepos.gitCall
         let hung = scratch.appendingPathComponent("hung-git")
         try? Data("#!/bin/sh\nexec sleep 30\n".utf8).write(to: hung)
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hung.path)
@@ -2070,11 +2168,8 @@ enum NetworkTest {
         await store.runNetworkCycleOnce()
         await screenSettles { !screenShows(testedNote) }
         check("…and a daemon that lists none is not", !screenShows(testedNote))
-        let configWhole = (try? Data(contentsOf: AppConfig.url)) ?? Data()
+        configWhole = (try? Data(contentsOf: AppConfig.url)) ?? Data()
         let configWithdrawn = requests(NetworkRoute.withdraw).count
-        func unreadableNotes() -> Int {
-            feedDetails("warn").filter { $0 == AppConfig.unreadableNote }.count
-        }
         script.refuse(NetworkRoute.offer, (500, "boom"))
         _ = await store.dispatchAgent(job(90381), source: .panel)
         script.refuse(NetworkRoute.offer, nil)
@@ -2094,7 +2189,7 @@ enum NetworkTest {
                 && requests(NetworkRoute.offer).count == offeredBeforeSpell)
         await store.runNetworkCycleOnce()
         check("…and the feed says so once for the spell", unreadableNotes() == 1)
-        let unknown = NetworkSettings.unknown(path: AppConfig.url.path)
+        unknown = NetworkSettings.unknown(path: AppConfig.url.path)
         let saidInSpell = [NetworkRoute.pools, NetworkRoute.admit].map { requests($0).count }
         await store.runNetworkCycleOnce(now: Date().timeIntervalSince1970 + 120)
         check("…the cap is not said again as a default would have it",
@@ -2103,7 +2198,7 @@ enum NetworkTest {
         check("…and the panel and the Network screen say that the settings cannot be read",
               store.networkTrouble == "Diplomacy Network: \(unknown)"
                 && screenShows(NetworkSettings.unknownNote(unknown)))
-        let limit = store.autoTaskLimit
+        limit = store.autoTaskLimit
         store.networkDevices.toggle()
         check("no setting is saved over a file that cannot be read",
               !AppConfig.setInt(AppConfig.autoTaskLimitKey, limit + 1)
@@ -2143,7 +2238,16 @@ enum NetworkTest {
                 && booked("task-cfg") != nil)
         try? FileManager.default.moveItem(at: aside, to: AppConfig.url)
         await store.runNetworkCycleOnce()
+    }
 
+    func isRecorded(_ on: Bool) -> Bool {
+        let record = (try? Data(contentsOf: switchRecord))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        return record?.count == 2 && record?["config"] as? String == AppConfig.url.path
+            && record?[NetworkSettings.enabledKey] as? Bool == on
+    }
+
+    func unreadableConfig() async {
         check("the grace runs on uptime, which no wall-clock step moves",
               abs(AppConfig.clock() - ProcessInfo.processInfo.systemUptime) < 1)
         var uptime: TimeInterval = 1000
@@ -2209,14 +2313,8 @@ enum NetworkTest {
         check("…and the settings are known again",
               store.networkTrouble == nil && !screenShows(NetworkSettings.unknownNote(unknown)))
 
-        let switchRecord = AppConfig.url.deletingLastPathComponent()
+        switchRecord = AppConfig.url.deletingLastPathComponent()
             .appendingPathComponent("network-switch.json")
-        func isRecorded(_ on: Bool) -> Bool {
-            let record = (try? Data(contentsOf: switchRecord))
-                .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-            return record?.count == 2 && record?["config"] as? String == AppConfig.url.path
-                && record?[NetworkSettings.enabledKey] as? Bool == on
-        }
         check("a switch that went off is on record as off", isRecorded(false))
         let linked = scratch.appendingPathComponent("linked").path
         git("init", "-q", linked)
@@ -2234,10 +2332,10 @@ enum NetworkTest {
         check("the switch a reading of the config had is on record beside it",
               store.networkEnabled && isRecorded(true))
         bookByHand(90400, task: "task-launch")
-        let launchWhole = (try? Data(contentsOf: AppConfig.url)) ?? Data()
+        launchWhole = (try? Data(contentsOf: AppConfig.url)) ?? Data()
         try? launchWhole.dropLast(3).write(to: AppConfig.url)
 
-        let fresh = Store()
+        fresh = Store()
         fresh.writesConfig = true
         fresh.me = "latekvo"
         fresh.reviewRequestsEnabled = true
@@ -2371,7 +2469,9 @@ enum NetworkTest {
         check("…and both once the config reads",
               saidOf()[0] == saidRead[0] + 1 && saidOf()[1] == saidRead[1] + 1
                 && linkedPosted())
+    }
 
+    func switchOnRecord() async {
         fresh.networkEnabled = false
         await fresh.networkLifecycle?.value
         check("switched off, the record says so", isRecorded(false))
@@ -2400,6 +2500,13 @@ enum NetworkTest {
         try? FileManager.default.removeItem(at: AppConfig.url)
 
         print(pass ? "NETWORK TEST OK" : "NETWORK TEST FAILED")
-        return pass
+    }
+
+    func finish() {
+        screenWindow.contentView = nil
+        DiplomacyNetwork.installerForSelfTest = nil
+        daemon?.stop()
+        AgentProbes.pinDump(nil)
+        try? FileManager.default.removeItem(at: scratch)
     }
 }
