@@ -75,6 +75,8 @@ public enum ReviewReconcile {
         /// A run for this very request finished on its own word (`ReviewAttempt
         /// .concludedAt`) and the request is still owed: it chose to post nothing.
         case skipConcluded
+        /// The runs one head allows are used up (`ConflictReconcile.maxAttempts`).
+        case skipExhausted
         /// (Re)dispatch now; `attemptNumber` is 1 for a first dispatch, ≥2 for a retry.
         case dispatch(attemptNumber: Int)
     }
@@ -108,10 +110,10 @@ public enum ReviewReconcile {
         return .dispatch(attemptNumber: 1)
     }
 
-    /// The items whose run of `kind` (a review requested of me, a CI fix) ended on its
-    /// agent's own word: retired runs whose ledger key is `kind`'s and whose verdict is
-    /// `reported`. A run that died, failed or was reaped says nothing about whether it
-    /// meant to post, so its request stays on the retry ladder.
+    /// The items whose run of `kind` (a review requested of me, a CI or conflict fix)
+    /// ended on its agent's own word: retired runs whose ledger key is `kind`'s and whose
+    /// verdict is `reported`. A run that died, failed or was reaped says nothing about
+    /// whether it meant to post, so its request stays on the retry ladder.
     public static func concluded(_ retired: [AgentState.RunRecord],
                                  verdicts: [String: AgentState.Resolution],
                                  kind: String = AutofixWork.kindReviewReq) -> Set<String> {
@@ -142,5 +144,21 @@ public enum ReviewReconcile {
             now.timeIntervalSince(rec.lastDispatchedAt) < retryMaxBackoff
                 || (rec.concludedAt != nil && owed[key] == rec.requestedAt)
         }
+    }
+}
+
+/// When the conflict reconciler asks again, its stamp being the PR's head
+/// (`ReviewReconcile.decide`'s rules). A head `maxAttempts` runs left conflicting is not
+/// asked again, however they ended: only a new head, or the PR turning mergeable, starts
+/// over. Python twin: `autofix.conflict_decide`.
+public enum ConflictReconcile {
+    public static let maxAttempts = 3
+
+    public static func decide(prior: ReviewAttempt?, head: String, inFlight: Bool,
+                              now: Date) -> ReviewReconcile.Decision {
+        let decision = ReviewReconcile.decide(prior: prior, stamp: head, inFlight: inFlight,
+                                              banned: false, now: now)
+        if case .dispatch(let n) = decision, n > maxAttempts { return .skipExhausted }
+        return decision
     }
 }
