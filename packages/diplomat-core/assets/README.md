@@ -12,7 +12,7 @@ threshold in one file and both platforms pick it up; the golden-prompt tests
 
 | File | What it holds |
 |------|---------------|
-| `config.json` | repo coordinates (`owner` / `repo`), and `minFreeDiskGiB`, the free-disk floor automatic work and the scheduled self-update hold to (`../Sources/DiplomatCore/DiskFloor.swift`, `diplomat_runtime/diskfloor.py`) |
+| `config.json` | repo coordinates (`owner` / `repo`); `minFreeDiskGiB`, the free-disk floor automatic work and the scheduled self-update hold to (`../Sources/DiplomatCore/DiskFloor.swift`, `diplomat_runtime/diskfloor.py`); and `minFreeMemoryPct` / `memoryStopPct`, the memory floors under which automatic work waits and the heaviest automatic agent is stopped (`../Sources/DiplomatCore/MemoryFloor.swift`, `diplomat_runtime/memfloor.py`) |
 | `graphql/viewer.graphql` | `{ viewer { login } }` |
 | `graphql/prs.graphql` | open-PR query, 25 a page (uses `$owner`/`$name` variables, `$after` the previous page's cursor); the callers read four pages |
 | `graphql/issues.graphql` | open-issue query (uses `$owner`/`$name` variables) |

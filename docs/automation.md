@@ -1,6 +1,6 @@
 # Automatic work
 
-The monitors that dispatch agents without being asked, the task cap, how a run is known to be over, the free-disk floor that holds work when the disk runs low, and the spending budget that holds work when the account does.
+The monitors that dispatch agents without being asked, the task cap, how a run is known to be over, the free-disk floor that holds work when the disk runs low, the memory floors that hold it and stop the heaviest agent when memory does, and the spending budget that holds work when the account does.
 
 ## Autonomous monitors
 
@@ -275,6 +275,19 @@ a wizard SPAWN go past it. The [06:00 update](development.md#autostart-on-login)
 skips its merge and build below the same floor, since a merge that runs out of space
 halfway leaves a half-updated checkout.
 
+## The memory floors
+
+Automatic work is held the same way, checked right after the disk, while less than
+**20%** of memory is available, macOS reports memory pressure, or memory is under the
+stop floor; the feed carries one `low-memory` line per episode. Under **5%**, or at
+critical pressure, the automatic agent whose processes hold the most memory (1 GiB at
+least) is frozen and killed with every process of its tree and its terminal session, at
+most once a minute, and the feed says which and how much in a `low-memory-stop` line.
+Panel runs are never stopped. An OpenCode 2.x run's tool calls run in the shared
+OpenCode server, not under its agent, so its builds are not weighed. Both floors are in
+`config.json` (`minFreeMemoryPct`, `memoryStopPct`) and overridable with
+`DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT`; 0 turns one off.
+
 ## The spending budget
 
 The cap bounds how many automatic agents run at once. The budget bounds whether any
@@ -411,6 +424,6 @@ remembered the same way, since each comment is queued once, and carries **cancel
 but waits in the first band.
 
 *Execute now* keeps the task automatic in every other respect:
-same label, same auto-handled counter - the cap, the free-disk
-floor and the rate-limit budget are the three holds it overrides. The agent it starts
+same label, same auto-handled counter - the cap, the free-disk and memory
+floors and the rate-limit budget are the four holds it overrides. The agent it starts
 occupies a slot of the cap like any other automatic one.

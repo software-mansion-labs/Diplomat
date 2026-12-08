@@ -133,6 +133,9 @@ def test_a_second_interrupt_during_the_wait_does_not_restart_it(monkeypatch):
         def stop_pipeline_sync(self):
             pass
 
+        def stop_memory_guard(self):
+            pass
+
         def wait_for_background(self, timeout=5.0):
             budgets.append(timeout)
             if len(budgets) == 1:
@@ -150,21 +153,23 @@ def test_a_second_interrupt_during_the_wait_does_not_restart_it(monkeypatch):
     assert budgets == [5.0]
 
 
-def test_a_quit_stops_the_pipeline_sync_before_it_waits(monkeypatch):
-    """The sync's core would otherwise outlive the app, and its wait the join's budget."""
+def test_a_quit_stops_the_pipeline_sync_and_the_memory_guard_before_it_waits(monkeypatch):
+    """The sync's core would otherwise outlive the app, and its wait and the guard's loop
+    the join's budget."""
     from diplomat_app.app import DiplomatApp, SingleInstance
 
     app = DiplomatApp.__new__(DiplomatApp)
     calls = []
     app.store = type("_Store", (), {
         "stop_pipeline_sync": lambda self: calls.append("stop"),
+        "stop_memory_guard": lambda self: calls.append("guard"),
         "wait_for_background": lambda self, timeout=5.0: calls.append("wait") or []})()
     app.tray = type("_Tray", (), {"hide": lambda self: None})()
     app.panel = type("_Panel", (), {"hide": lambda self: None})()
     app.app = type("_Qt", (), {"quit": lambda self: calls.append("quit")})()
     monkeypatch.setattr(SingleInstance, "release", staticmethod(lambda: None))
     app.quit()
-    assert calls == ["stop", "wait", "quit"]
+    assert calls == ["stop", "guard", "wait", "quit"]
 
 
 _ENDED = '''\
