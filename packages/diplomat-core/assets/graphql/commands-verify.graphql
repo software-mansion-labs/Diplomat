@@ -1,0 +1,3 @@
+# The !Diplomat candidates a REST read found, read again by node id: REST has no
+# editor, and a comment someone else edited never counts. A deleted one reads null.
+query($ids: [ID!]!) { nodes(ids: $ids) { id ... on Comment { author { login } editor { login } body } } }

@@ -7,7 +7,8 @@ import DiplomatCore
 
 /// The recurring rounded icon tile: a bold white SF Symbol on a tinted rounded
 /// rectangle. `size` 22 is the row variant (font 11 / radius 5); 26 is the grid-card
-/// variant (font 13 / radius 6). Pass any opacity baked into `tint`.
+/// variant (font 13 / radius 6); 15 is the one-line row variant (font 8 / radius 4).
+/// Pass any opacity baked into `tint`.
 struct IconBadge: View {
     let symbol: String
     let tint: Color
@@ -15,11 +16,11 @@ struct IconBadge: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: size >= 26 ? 13 : 11, weight: .bold))
+            .font(.system(size: size >= 26 ? 13 : size >= 22 ? 11 : 8, weight: .bold))
             .foregroundStyle(.white)
             .frame(width: size, height: size)
             .background(tint)
-            .clipShape(RoundedRectangle(cornerRadius: size >= 26 ? 6 : 5))
+            .clipShape(RoundedRectangle(cornerRadius: size >= 26 ? 6 : size >= 22 ? 5 : 4))
     }
 }
 
@@ -533,7 +534,7 @@ struct SliderSetting: View {
     }
 }
 
-/// A single horizontal bar split between two quantities: Telemetry's Diplomat share of
+/// A single horizontal bar split between two quantities: Telemetry's repo share of
 /// the machine's tokens, a machine's CPU and RAM use against what is left.
 struct SplitBar: View {
     let left: Double

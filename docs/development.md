@@ -210,6 +210,13 @@ DIPLOMAT_LOWDISK_TEST=1 swift run Diplomat    # self-test: the free-disk floor a
                                                      #   through the dispatcher and the 06:00 updater.
                                                      #   Spawns nothing; skips where no volume can mount
                                                      #   unless DIPLOMAT_FULL_VOLUME_REQUIRED=1.
+DIPLOMAT_LOWMEMORY_TEST=1 swift run Diplomat  # self-test: the memory floors, through the dispatcher
+                                                     #   and the stop, against fake agents holding up to 2.2 GiB.
+DIPLOMAT_LOST_ASSET_TEST=1 swift run Diplomat # self-test: spawn, sweep and drain on prompts whose
+                                                     #   asset does not load, with DIPLOMAT_CORE naming a
+                                                     #   copy of the assets whose conflicts.json,
+                                                     #   review.json and issues.json do not decode.
+                                                     #   Spawns nothing.
 DIPLOMAT_RENDER=panel    ./Diplomat.app/Contents/MacOS/Diplomat  # snapshot a screen to PNG (out
                                                      #   path: DIPLOMAT_RENDER_OUT). States: panel|panel-procs
                                                      #   natural|settings[-explain]|settings-live|approved
@@ -419,12 +426,13 @@ packages/
                                  tool catalog, filter constants, prompt fragments
     Sources/
       DiplomatCore/            ← Foundation-only Swift; loads assets/. Builds on macOS AND Linux.
-        CoreAssets.swift           resolves + decodes assets/ (config, catalog, filters, review, conflicts, audit, comms, graphql)
+        CoreAssets.swift           resolves + decodes assets/ (config, catalog, filters, review, conflicts, ci, audit, comms, graphql)
         GH.swift                   gh CLI shell-out (GraphQL via assets/graphql)
         Models.swift               domain models, Filters, Fmt, API
         ToolKind.swift             tool catalog enum + DisplayItem/LookupResult + pure ToolData engine
         Review.swift               ReviewDepth + ReviewConfig prompt builder + VerdictPolicy (assets/review.json)
         Conflict.swift / Audit.swift  ConflictConfig + AuditConfig prompt builders (assets/conflicts.json, assets/audit.json)
+        CIFix.swift                which failing checks a PR owes a fix (CIRead) + the CIFixConfig prompt builder (assets/ci.json)
         PRRef.swift / PRTarget.swift  single-PR reference parsing + the whose-PRs axis shared by the wizards
         Autofix.swift              PRSnapshot + the monitor's edge-trigger diff, AgentDispatchGate
                                    (the task cap and the rate-limit budget), AutofixWork
@@ -461,7 +469,7 @@ packages/
         PipelineLog.swift          ~/.diplomat/pipeline: the log, the last sync, its state, cached ratings and live switches
         Telemetry.swift            folds the telemetry ledger + every figure on the Telemetry screen: window
                                    calibration, the distribution + its confidence interval, the quota readings,
-                                   the pending series
+                                   the pending and finished series, the timings, the token split
       DiplomatCoreSmoke/       ← Linux-buildable core self-test (filters + prompts + golden files + live dump)
       DiplomatCoreCLI/         ← thin `build-prompt` CLI over the core (ships as the `diplomat-core` binary),
                                  so the Linux front-end shells out for Review/Issues/Conflicts/Audit prompts
@@ -503,6 +511,8 @@ packages/
         TrackTest.swift            E2E self-test of the run book + this platform's probes (DIPLOMAT_TRACK_TEST)
         QueueTest.swift            self-test of the deferred-task queue (DIPLOMAT_QUEUE_TEST)
         LowDiskTest.swift          self-test of the free-disk floor on a real volume (DIPLOMAT_LOWDISK_TEST)
+        LowMemoryTest.swift        self-test of the memory floors (DIPLOMAT_LOWMEMORY_TEST)
+        LostAssetTest.swift        self-test of prompts whose asset does not load (DIPLOMAT_LOST_ASSET_TEST)
         SweepTest.swift            self-test of asking each runner's own store (DIPLOMAT_SWEEP_TEST)
         ApiWatchTest.swift         self-test of who the API-error watcher may type into (DIPLOMAT_APIWATCH_TEST)
         PublishTest.swift          self-test of what a resolved tick hands the panel (DIPLOMAT_PUBLISH_TEST)
@@ -533,6 +543,7 @@ packages/
         AppLog.swift               the diagnostic log (~/Library/Logs/diplomat.log), timed polls, the session's system events
         HangWatch.swift            the main-thread hang watch, its samples, the 15-minute heartbeat
         AppLogTest.swift           self-test of both (DIPLOMAT_APPLOG_TEST)
+        MemoryGuard.swift          stops the heaviest automatic agent under the memory stop floor
         RepoPaths.swift            locate this app's own checkout (DIPLOMAT_SELF_REPO → the checkout the bundle sits in → the one it recorded → ~/dev/diplomat),
                                    the sibling packages it reaches for, and the agents' repo roots
         AppConfig.swift            the cross-process settings file (~/.diplomat/config.json), shared with the

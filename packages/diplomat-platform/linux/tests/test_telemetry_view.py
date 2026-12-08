@@ -5,7 +5,7 @@ The maths behind the figures is pinned across platforms by
 left, and what these cover, is the screen's own judgement — the places where it
 decides what a number *means* rather than what it is:
 
-* an empty ledger must not draw four cards of zeroes and dashes as if that were a
+* an empty ledger must not draw cards of zeroes and dashes as if that were a
   measurement;
 * a machine whose quota probe never answered has token counts but no way to turn
   them into a share of the limit, and must say so instead of inventing a
@@ -21,7 +21,9 @@ written through the real recorder into the per-test temp dir.
 
 from __future__ import annotations
 
+import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -134,6 +136,28 @@ def test_a_ledger_with_work_draws_the_cards(store):
     assert not view.empty.isVisibleTo(view)
 
 
+_NUMBERS = "one two three four five six seven eight nine ten".split()
+
+
+def test_a_comment_counting_the_cards_counts_the_ones_both_views_build(store):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QWidget
+
+    from diplomat_app import telemetryview
+
+    view = _view(store)
+    cards = len(view.body.findChildren(
+        QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly))
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "TelemetryView.swift").read_text(encoding="utf-8")
+    assert swift.count(".cardChrome(") == cards
+    prose = (swift + Path(telemetryview.__file__).read_text(encoding="utf-8")
+             + Path(__file__).read_text(encoding="utf-8"))
+    stated = re.findall(rf"\b({'|'.join(_NUMBERS)}|\d+)[\s/#]+cards\b", prose, re.I)
+    assert ([int(w) if w.isdigit() else _NUMBERS.index(w.lower()) + 1 for w in stated]
+            == [cards] * len(stated))
+
+
 def test_the_share_of_the_limit_is_shown_once_the_window_has_a_price(store):
     _seed()
     view = _view(store)
@@ -175,6 +199,31 @@ def test_the_spread_measures_each_window_separately(store):
     assert len(lines) == 2, "a window was drawn without figures of its own"
     assert lines[0].startswith("◼ 5-hour  2.0%"), "50.5k of a 2.5M window"
     assert lines[1].startswith("◼ 7-day  0.20%"), "the same 50.5k of a 25M week"
+
+
+def test_the_spread_entry_is_read_for_the_fields_its_comment_names(store, monkeypatch):
+    from diplomat_app import telemetryview
+
+    read = set()
+
+    class Recording(dict):
+        def get(self, key, default=None):
+            read.add(key)
+            return super().get(key, default)
+
+        def __getitem__(self, key):
+            read.add(key)
+            return super().__getitem__(key)
+
+    entry = telemetryview._METRIC["limitSpread"]
+    monkeypatch.setitem(telemetryview._METRIC, "limitSpread", Recording(entry))
+    _seed()
+    _view(store)
+    named = re.findall(r"Only its (\w+) is read", entry["_comment"])
+    assert read == set(named), "limitSpread's _comment must name what the screens read"
+    swift = (Path(__file__).parents[2] / "macos" / "Sources" / "Diplomat"
+             / "TelemetryView.swift").read_text(encoding="utf-8")
+    assert re.findall(r'(\w*)\(?"limitSpread"', swift) == named
 
 
 def test_a_week_the_samples_never_priced_says_so_instead_of_drawing_zero(store):
@@ -732,6 +781,14 @@ def test_a_reading_alone_between_two_silences_is_still_a_reading():
     assert [len(r) for r in _quota_runs([None] * 8 + [42.0] + [None] * 8)] == [1]
 
 
+def test_the_telemetry_doc_gives_the_silence_the_line_is_drawn_through():
+    doc = Path(__file__).resolve().parents[4] / "docs" / "telemetry.md"
+    prose = " ".join(doc.read_text(encoding="utf-8").split())
+    n = int(telemetry.model()["quotaFreshSamples"])
+    assert re.findall(r"drawn through a silence of up to (\S+) missed samples",
+                      prose) == [str(n)]
+
+
 def _quota_chart(readings: list[float | None]):
     """The quota chart rendered 400x120 over a fortnight of those readings, on a
     transparent ground so every painted pixel is one the chart put there."""
@@ -843,3 +900,17 @@ def test_task_markers_sit_on_the_weekly_line(app):
     assert not _band_has(unfinished, red, *low), (
         "an unfinished task painted a finish dot — done=None must be a lone start"
     )
+
+
+def test_both_split_bars_name_the_token_split_for_the_repo_not_diplomat():
+    """The split is by each turn's cwd (tokenShare's ``_comment``), so it cannot be
+    credited to Diplomat."""
+    from diplomat_app.telemetryview import SplitBar
+
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "Components.swift").read_text(encoding="utf-8")
+    swift_doc = re.search(r"((?:^///.*\n)+)struct SplitBar\b", swift, re.M)[1]
+    for doc in (swift_doc.replace("///", ""), SplitBar.__doc__):
+        named = re.search(r"Telemetry(?: screen)?'s (.+?) share of (?:the|this) "
+                          r"machine's tokens", " ".join(doc.split()))
+        assert named and named[1] == "repo", doc

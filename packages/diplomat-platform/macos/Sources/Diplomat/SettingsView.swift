@@ -60,6 +60,7 @@ struct SettingsView: View {
             await store.refreshAllocatorInstall()
             // Cheap local git fetch/compare — off the UI thread inside the Store.
             store.refreshUpdateStatus()
+            store.refreshClaudeAccountReadings()
         }
     }
 
@@ -159,8 +160,158 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden()
             }
-            if foreign { modelRow(name) }
+            if foreign { modelRow(name) } else { claudeAccountsBlock }
             headlessRow
+        }
+    }
+
+    // MARK: Claude Code accounts
+
+    private var claudeAccountsBlock: some View {
+        let entries = store.claudeAccounts
+        return NestedSettings(tint: .purple) {
+            SettingRow(title: "Claude Code accounts", detail: SettingsView.claudeAccountsDetail,
+                       stacked: true) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(entries.enumerated()), id: \.offset) { i, entry in
+                        claudeAccountRow(i, entry)
+                    }
+                    Button("Add…") { chooseClaudeAccounts() }
+                        .buttonStyle(.bordered).controlSize(.small)
+                        .tooltip("Pick a Claude Code config directory you signed in under")
+                }
+            }
+            if entries.count > 1 {
+                SettingRow(title: "When an account runs out",
+                           detail: SettingsView.claudeStrategyDetail, stacked: true) {
+                    Picker("When an account runs out", selection: $store.claudeAccountStrategy) {
+                        Text("Use the one that resets soonest").tag(ClaudeAccountStrategy.reset)
+                        Text("Use them in order").tag(ClaudeAccountStrategy.ordered)
+                    }
+                    .pickerStyle(.radioGroup).labelsHidden()
+                }
+            }
+        }
+    }
+
+    private static let claudeAccountsDetail = """
+        Claude Code config directories (CLAUDE_CONFIG_DIR), each signed in beforehand: \
+        `CLAUDE_CONFIG_DIR=~/.claude-work claude`, then /login (no trailing slash: Claude \
+        Code keys the sign-in by the path as typed). A spawn exports the chosen one right \
+        before the agent. None listed = ~/.claude alone.
+        """
+
+    private static let claudeStrategyDetail = """
+        Soonest reset spends what an account has left before its 7-day window wipes it. \
+        In order drains the first; the rest take over only while it is empty.
+        """
+
+    private func claudeAccountRow(_ i: Int, _ entry: AppConfig.ClaudeAccountEntry) -> some View {
+        func field(_ path: WritableKeyPath<AppConfig.ClaudeAccountEntry, String>) -> Binding<String> {
+            Binding(get: { i < store.claudeAccounts.count ? store.claudeAccounts[i][keyPath: path] : "" },
+                    set: { if i < store.claudeAccounts.count { store.claudeAccounts[i][keyPath: path] = $0 } })
+        }
+        let account = ClaudeAccounts.parse([["name": entry.name, "dir": entry.dir]]).first
+        var isDir: ObjCBool = false
+        let found = account.map {
+            FileManager.default.fileExists(atPath: $0.dir, isDirectory: &isDir) && isDir.boolValue
+        } ?? false
+        let signedIn = account.map { !store.claudeAccountsSignedOut.contains($0.id) } ?? false
+        let status = !found ? "Folder not found" : account.map {
+            SettingsView.claudeAccountStatus(store.claudeAccountReadings[$0.id], signedIn: signedIn,
+                                             now: Date().timeIntervalSince1970)
+        } ?? ""
+        return HStack(spacing: 6) {
+            Image(systemName: "person.crop.circle").font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                TextField(account?.name ?? "name", text: field(\.name))
+                    .textFieldStyle(.plain).font(.callout).lineLimit(1)
+                TextField("~/.claude", text: field(\.dir))
+                    .textFieldStyle(.plain).font(.caption).lineLimit(1)
+                Text(status).font(.caption2)
+                    .foregroundStyle(found && signedIn ? Color.secondary : Color.orange)
+            }
+            Spacer()
+            Button { store.claudeAccounts.swapAt(i, i - 1) } label: {
+                Image(systemName: "arrow.up")
+            }
+            .buttonStyle(.borderless).foregroundStyle(.secondary)
+            .disabled(i == 0)
+            .tooltip("Move up - the order \"Use them in order\" drains them in")
+            Button("Choose…") { chooseClaudeAccount(replacing: i) }
+                .buttonStyle(.bordered).controlSize(.small)
+                .tooltip("Pick another directory for this account")
+            Button { store.claudeAccounts.remove(at: i) } label: {
+                Image(systemName: "xmark.circle.fill")
+            }
+            .buttonStyle(.borderless).foregroundStyle(.secondary)
+            .tooltip("Stop using this account")
+        }
+        .padding(7)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.gray.opacity(0.12)))
+    }
+
+    /// The line under an account: what the probe last read of it. Twin of
+    /// `settingsview.claude_account_status`.
+    nonisolated static func claudeAccountStatus(_ reading: ClaudeAccounts.Reading?, signedIn: Bool,
+                                                now: TimeInterval) -> String {
+        guard signedIn else { return "not signed in" }
+        guard let reading else { return "no reading" }
+        // %.0f rounds a tie to even, as the Linux twin's format does.
+        let left = String(format: "%.0f%% left", 100 * reading.weekLeft)
+        guard let resetsAt = reading.resetsAt else { return left }
+        let hours = max(1, Int(((resetsAt - now) / 3600).rounded(.up)))
+        return left + " · resets in " + (hours <= 48 ? "\(hours)h" : "\(Int((Double(hours) / 24).rounded(.toNearestOrEven)))d")
+    }
+
+    private func claudeAccountPanel() -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        // Claude Code's config directories are dot-directories.
+        panel.showsHiddenFiles = true
+        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        return panel
+    }
+
+    private func chooseClaudeAccounts() {
+        let panel = claudeAccountPanel()
+        panel.allowsMultipleSelection = true
+        panel.message = "Choose Claude Code config directories you have signed in under"
+        panel.prompt = "Add"
+        guard panel.runModal() == .OK,
+              let entries = SettingsView.addingClaudeAccounts(panel.urls.map(\.path),
+                                                              to: store.claudeAccounts)
+        else { return }
+        store.claudeAccounts = entries
+    }
+
+    /// `entries` with the directories `dirs` not already listed, or nil when that is
+    /// none. None listed stands for the default directory, which the first pick joins.
+    /// Twin of `settingsview._add_account`.
+    nonisolated static func addingClaudeAccounts(_ dirs: [String],
+                                                 to entries: [AppConfig.ClaudeAccountEntry])
+        -> [AppConfig.ClaudeAccountEntry]? {
+        func id(_ dir: String) -> String? { ClaudeAccounts.parse([["dir": dir]]).first?.id }
+        var out = entries.isEmpty ? [AppConfig.ClaudeAccountEntry(name: "", dir: "~/.claude")] : entries
+        var added = false
+        for dir in dirs where !out.map({ id($0.dir) }).contains(id(dir)) {
+            out.append(AppConfig.ClaudeAccountEntry(name: "", dir: dir))
+            added = true
+        }
+        return added ? out : nil
+    }
+
+    private func chooseClaudeAccount(replacing i: Int) {
+        let panel = claudeAccountPanel()
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose the Claude Code config directory this account signs in under"
+        panel.prompt = "Use"
+        if i < store.claudeAccounts.count, !store.claudeAccounts[i].dir.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: RepoRoots.expand(store.claudeAccounts[i].dir))
+        }
+        if panel.runModal() == .OK, let url = panel.url, i < store.claudeAccounts.count {
+            store.claudeAccounts[i].dir = url.path
         }
     }
 
@@ -473,12 +624,13 @@ struct SettingsView: View {
             reviewRequestsRow
             reviewPolicyBlock
             communityIssuesRow
+            diplomatCommentsRow
         }
     }
 
     /// How much automatic work this machine may run, and whether it can afford to. Its
     /// own card, beside the monitors rather than under them: both rows bound *every*
-    /// automatic agent, whichever monitor found its work.
+    /// automatic agent, whatever started it.
     private var limitsSection: some View {
         let n = store.autoTaskLimit
         return SettingsCard(symbol: "speedometer", title: "LIMITS", tint: .orange,
@@ -493,7 +645,7 @@ struct SettingsView: View {
     /// stale, and nothing dispatched.
     private var autofixPill: StatusPill {
         let on = store.prAutofixEnabled || store.reviewRequestsEnabled
-            || store.communityIssuesEnabled
+            || store.communityIssuesEnabled || store.diplomatCommentsEnabled
         if !on { return StatusPill(text: "manual", tint: .secondary, symbol: "hand.raised") }
         if store.autofixPollError != nil {
             return StatusPill(text: "polls failing", tint: .red,
@@ -515,7 +667,7 @@ struct SettingsView: View {
     }
 
     private static let conflictsDetail = """
-        Merge conflicts and new review threads. Off, the monitor still lists what it \
+        Merge conflicts, failing CI and new review threads. Off, the monitor still lists what it \
         finds under Agent tasks — queued, for “execute now” only.
         """
 
@@ -560,11 +712,24 @@ struct SettingsView: View {
         filed meanwhile are left for a sweep.
         """
 
+    private var diplomatCommentsRow: some View {
+        SettingRow(title: "Act on my !Diplomat comments",
+                   detail: SettingsView.diplomatCommentsDetail) {
+            switchControl("Act on my !Diplomat comments", $store.diplomatCommentsEnabled)
+        }
+    }
+
+    private static let diplomatCommentsDetail = """
+        A comment of yours starting with !Diplomat on a PR or issue in a repo root gets 👀 and \
+        an agent that does what it asks. Only your own account's comments count, and only ones \
+        nobody else edited. Off, comments are not read, and ones left meanwhile are never run.
+        """
+
     private static let reviewRequestsDetail = """
         Inline comments — read-only, never their branch. \
         Re-reviews check new commits and open findings. \
         A review that never lands (agent died, window closed) is retried. Off, the \
-        requests still list under Agent tasks, queued for “execute now” only.
+        requests still list under Agent tasks, queued for “execute now” or a Comms ping.
         """
 
     /// Two counts that only exist once the monitor has run: how many reviews it has
@@ -742,9 +907,9 @@ struct SettingsView: View {
         }
     }
 
-    /// The device-wide ceiling on concurrent automatic agents. It governs every
-    /// monitor — a poll of any can find any number of pending units at once, and this
-    /// is what keeps them from all opening at the same moment.
+    /// The device-wide ceiling on concurrent automatic agents. It governs all automatic
+    /// work — a poll of any monitor can find any number of pending units at once, and
+    /// this is what keeps them from all opening at the same moment.
     private var autoTaskLimitRow: some View {
         let n = store.autoTaskLimit
         let lo = AgentDispatchGate.minAutoTaskLimit, hi = AgentDispatchGate.maxAutoTaskLimit
@@ -769,9 +934,9 @@ struct SettingsView: View {
     /// `Text(...)` in a builder is what tips this file over the type-checker's time
     /// limit on a CI runner, while still compiling here.
     private static let autoTaskLimitDetail = """
-        Across every monitor and a PR sweep's reviews. \
-        The agent a wizard press opens on the spot is outside the cap; a review it \
-        queues instead is inside. Work over the cap waits in Agent tasks, in the \
+        Across every monitor and what the Pipeline or Comms queues. \
+        The agent a wizard press opens on the spot is outside the cap; a review or fix \
+        it queues instead is inside. Work over the cap waits in Agent tasks, in the \
         order you put it, and starts when a bay frees — unless you switch off \
         Auto-execute queue there.
         """

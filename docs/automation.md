@@ -1,10 +1,10 @@
 # Automatic work
 
-The monitors that dispatch agents without being asked, the task cap, how a run is known to be over, the free-disk floor that holds work when the disk runs low, and the spending budget that holds work when the account does.
+The monitors that dispatch agents without being asked, the task cap, how a run is known to be over, the free-disk floor that holds work when the disk runs low, the memory floors that hold it and stop the heaviest agent when memory does, and the spending budget that holds work when the account does.
 
 ## Autonomous monitors
 
-The applets don't just render lists - they act on them. Four background
+The applets don't just render lists - they act on them. Five background
 monitors ship **ON by default** (opt out in Settings). Know what that means
 before running it: they **spawn real terminal windows** running agents (tmux
 sessions nothing shows, [headless](settings.md#headless)),
@@ -20,18 +20,32 @@ root its PR or issue belongs to.
 
 A prompt-injection ban list (`~/.diplomat/pr-monitor/banned.json`) that cannot be read
 could be banning anyone: until it reads, no community issue is taken, work naming an
-author waits in the queue, and a ban or un-ban fails rather than write over it.
+author waits in the queue, the [Review wizard](actions.md#review-prs) refuses a
+*Specific PR* its author poll found to be someone else's, and a ban or un-ban fails
+rather than write over it.
 
 - **PR auto-fix** - polls my open PRs every 3 minutes, plus immediately on
   toggle-enable and, on macOS, on wake from sleep. A PR that turns CONFLICTING
   gets a Resolve-conflicts agent; one carrying review threads gets a
-  fix-on-branch review agent. It's a level-triggered reconciler, not just an
-  edge-trigger diff: a conflict or review that already existed when the monitor
-  first looked (landed overnight, spawn failed, window closed) still gets an
-  agent - deduped by in-flight sessions plus an exponential retry backoff
-  (5m → 10m → … → 3h) that survives applet restarts. Conflicts are *only*
-  level-triggered now (the edge event is a deliberate no-op) and retry on the
-  plain 3-minute tick; the backoff ladder is the review path's.
+  fix-on-branch review agent; one whose CI fails a check its base branch does not
+  gets a Fix-CI agent. It's a level-triggered reconciler, not just an
+  edge-trigger diff: a conflict, review or failing check that already existed when
+  the monitor first looked (landed overnight, spawn failed, window closed) still
+  gets an agent - deduped by in-flight sessions plus an exponential retry backoff
+  (5m → 10m → … → 3h) that survives applet restarts. Conflicts and CI are *only*
+  level-triggered (the conflict edge event is a deliberate no-op).
+  - **Failing CI** - a check failed or cancelled at the PR's head counts only where
+    its base branch does not fail it too, judged by the newest pass or failure the
+    check has across the base's five newest commits (the newest often has none yet):
+    a check the base fails as well is the repo's own, and one that runs only on PRs
+    counts. The agent reads the failed job's log, then fixes the change, merges the
+    base in where the base has fixed it since, or re-runs a flaky or cancelled job
+    (which an agent token needs Actions access for - see [the narrow
+    token](settings.md#a-narrow-github-token-for-agents)). It is asked once per head:
+    a run its CLI reported over is not retried at that head, and a new failing head
+    waits an hour after the last dispatch, longer once several heads in a row failed
+    (the backoff above, carried across them). GitHub only - a GitLab merge request's
+    pipeline is not read.
 - **Review requests** - polls PRs requesting *my* review and dispatches a review at
   the Settings **Review depth** (**default standard**, one focused review of the change
   and affected callers) - or the depth a *Per-author depth* row gives the PR's author,
@@ -67,6 +81,24 @@ author waits in the queue, and a ban or un-ban fails rather than write over it.
   fixes wait in the issue-fix band of the queue as cancellable asks, like a sweep's.
   Switched off, it queues nothing and forgets its mark, so issues filed meanwhile are
   left for a sweep. Banned authors are skipped.
+- **`!Diplomat` comments** - on each poll, reads the PR and issue comments left on each
+  root since its last read (merge request and issue notes on GitLab) and queues an agent on each PR or issue where a
+  comment of mine opens with the word `!Diplomat` (any capitalisation). Mine means written by
+  the account `gh` or `glab` is signed in as, never the [username override](settings.md#settings),
+  and edited by nobody else. GitHub's conversation and inline review comments are read, not
+  a review's summary body; on GitLab every note, diff notes included. Only comments left
+  after the monitor's first scan of a root count, so switching it on or adding a root never
+  queues a backlog; one left while the machine was asleep or off is picked up once it is
+  back, if under a week old. Each comment it queues gets a 👀 reaction, so you can see it was
+  taken. A PR or issue gets one ask: a later comment on it while the ask
+  waits joins it, so one agent handles them in order. The ask waits in the queue's first
+  band, with the monitors' finds - an ask of the moment, not a backlog - labelled
+  `!Diplomat · #N` rather than `Auto · `, and cancellable. One on a PR that merges or closes
+  before its turn is dropped. The agent does what each comment asks - on a PR it pushes
+  plain commits to the branch, on an issue it opens a draft PR unless the comment asks for
+  something else - and replies to each comment with what it did, or why it did nothing when
+  the comment is unclear or cannot be done. Switched off, it reads nothing, and comments
+  left meanwhile are never run.
 - **Claude API-error watcher** - Claude Code runs only; the banners it matches are
   Claude Code's, and an OpenCode or Hermes agent that errors reads as a finished
   turn instead - its runner says so, so the run is retired, its bay and its PR are
@@ -108,13 +140,14 @@ Linux; `DIPLOMAT_APIWATCH_SECS`, floor 5s).
 **At most 2 automatic agents run at once** (Settings; 1-16). The two PR monitors above
 are level-triggered over everything GitHub currently owes, so one poll of a busy
 day would otherwise dispatch every pending unit in a single pass - a terminal
-window and an agent session per conflicted PR and per owed review, all at the
+window and an agent session per conflicted or failing PR and per owed review, all at the
 same moment. The cap is the *machine's*, not a monitor's: it spans every monitor,
-the work a sweep queues and the [Pipeline's ratings](pipeline.md#ratings), each a headless
-`claude -p` job holding a bay until it returns, and it counts
+the work a sweep or [Comms](comms.md) queues and the Pipeline's agents and
+[ratings](pipeline.md#ratings), each rating a headless `claude -p` job holding a bay until
+it returns, and it counts
 agents that are really running (`ps`, so it survives an applet restart) rather than
-a tally that can drift. The agent a wizard press opens on the spot is outside it
-and is never refused; what a press leaves in the queue instead - the reviews of a
+a tally that can drift. The agent a wizard press opens on the spot is outside it;
+what a press leaves in the queue instead - the reviews of a
 whose-PRs sweep, the fixes of a Fix-issues one - is on the cap like every other
 queued task.
 
@@ -242,6 +275,19 @@ a wizard SPAWN go past it. The [06:00 update](development.md#autostart-on-login)
 skips its merge and build below the same floor, since a merge that runs out of space
 halfway leaves a half-updated checkout.
 
+## The memory floors
+
+Automatic work is held the same way, checked right after the disk, while less than
+**20%** of memory is available, macOS reports memory pressure, or memory is under the
+stop floor; the feed carries one `low-memory` line per episode. Under **5%**, or at
+critical pressure, the automatic agent whose processes hold the most memory (1 GiB at
+least) is frozen and killed with every process of its tree and its terminal session, at
+most once a minute, and the feed says which and how much in a `low-memory-stop` line.
+Panel runs are never stopped. An OpenCode 2.x run's tool calls run in the shared
+OpenCode server, not under its agent, so its builds are not weighed. Both floors are in
+`config.json` (`minFreeMemoryPct`, `memoryStopPct`) and overridable with
+`DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT`; 0 turns one off.
+
 ## The spending budget
 
 The cap bounds how many automatic agents run at once. The budget bounds whether any
@@ -286,6 +332,21 @@ no gate whatsoever.
 
 What is *left* comes from the live probe rather than the ledger's last sample:
 samples are 15 minutes apart, and several agents' worth of spending fits in that gap.
+
+<a id="claude-code-accounts"></a>**Several Claude Code accounts.** With more than one
+[account](settings.md#claude-code-accounts) listed, each window is probed on its own and
+the next task goes to the first account, in strategy order, that can afford it:
+
+- **Use the one that resets soonest** (`reset`, default) - accounts by how soon their
+  7-day window resets, so what one has left is spent before its reset wipes it.
+  An account the probe cannot read comes after the ones it can.
+- **Use them in order** (`ordered`) - the list's order: the first is drained, the
+  rest take over only while it is empty.
+
+The gate holds work only when no account can afford the task, and its feed line names
+the account closest to affording it. A wizard spawn, *execute now* and a gate switched
+off skip accounts that are empty. An account with no stored sign-in is never picked.
+Comms triage and Pipeline ratings follow the account last picked.
 
 Four knobs, in **Settings → LIMITS** under the task cap (the same titles on both
 platforms), and in `~/.diplomat/config.json` beside the task cap:
@@ -332,8 +393,9 @@ The queue is a view of what the monitors would re-offer, not a second copy of
 their state: it is rebuilt from live GitHub evidence on every 3-minute poll, so a
 task drops out the moment the work is taken by an agent, resolved, or its author
 banned or outside the auto-review list. Every poll also re-checks the rows it is about to run against the fetches it
-has just made - a conflict fix on a PR GitHub no longer calls conflicting, or a
-reply on threads that have been answered, leaves the list instead of opening an
+has just made - a conflict fix on a PR GitHub no longer calls conflicting, a CI fix
+on a head whose checks no longer fail, or a reply on threads that have been answered,
+leaves the list instead of opening an
 agent on work somebody already did. GitLab rechecks a merge request's merge status only
 when asked, so each of mine it reads as undecided is asked once more per poll, and one
 still undecided keeps its conflict fix. **A PR that has merged or closed retires every
@@ -344,7 +406,7 @@ the fix's own prompt re-reads the issue when its turn comes and stops if somebod
 closed it since.) The key order is remembered, so your
 arrangement survives the rebuild and a restart.
 
-The one exception is the work **you** ask for by sweeping - a review per PR, or a
+The exception is the work **you** ask for by sweeping - a review per PR, or a
 fix per issue (see [Review PRs](actions.md#review-prs) and [Fix
 issues](actions.md#fix-issues)): nothing on GitHub records that a PR or an issue was
 swept, so those are remembered instead of re-derived, offered on every poll until
@@ -353,13 +415,15 @@ each is dispatched, wear your own label rather than `Auto · `, and carry a
 would retire one while the PR is open - and nothing at all would retire a fix. They
 wait in two bands of their own, both behind everything GitHub is already owed (a
 review requested of you, a thread waiting on your reply), swept reviews ahead of the
-conflict fixes and swept issue fixes after them - so sweeping fifty drafts
+conflict and CI fixes and swept issue fixes after them - so sweeping fifty drafts
 does not bury a review request behind them for a day, and sweeping fifty issues does
 not bury a swept review. A swept PR that lands before its turn comes is dropped and
 forgotten, with a line in the feed saying so - a row that vanished silently would
-read exactly like one that ran.
+read exactly like one that ran. A [`!Diplomat` comment's](#autonomous-monitors) ask is
+remembered the same way, since each comment is queued once, and carries **cancel** too,
+but waits in the first band.
 
 *Execute now* keeps the task automatic in every other respect:
-same label, same auto-handled counter - the cap, the free-disk
-floor and the rate-limit budget are the three holds it overrides. The agent it starts
+same label, same auto-handled counter - the cap, the free-disk and memory
+floors and the rate-limit budget are the four holds it overrides. The agent it starts
 occupies a slot of the cap like any other automatic one.

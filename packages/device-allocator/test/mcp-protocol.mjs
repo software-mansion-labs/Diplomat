@@ -120,9 +120,11 @@ try {
   assert.ok(/Released/.test(freed.content?.[0]?.text || ''), 'free-device did not release');
   pass('tools/call free-device releases the device');
 
-  // A daemon that cannot start (its socket path is past the sun_path limit, so listen
-  // fails) exits at once: the call says how and why, without waiting out the start budget.
-  const doomed = connect(path.join(BASE, 'x'.repeat(110)));
+  // A daemon that cannot start (its socket path is over 253 bytes, past what macOS or
+  // Linux binds, so listen fails) exits at once: the call says how and why, without
+  // waiting out the start budget.
+  const doomedBase = path.join(BASE, 'x'.repeat(250));
+  const doomed = connect(doomedBase);
   try {
     await doomed.rpc('initialize', INIT);
     doomed.notify('notifications/initialized');
@@ -135,6 +137,7 @@ try {
     pass(`a daemon that cannot start fails the call in ${ms} ms, with its exit code and reason`);
   } finally {
     doomed.child.kill('SIGKILL');
+    killDaemonsUnder(doomedBase);
   }
 
   console.log(`\nMCP PROTOCOL OK — ${ok} assertions passed`);

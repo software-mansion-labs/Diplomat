@@ -12,6 +12,7 @@ ledger nobody wrote to looks the same as a screen drawn from a quiet fortnight.
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import os
@@ -19,11 +20,13 @@ import re
 import shlex
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from diplomat_runtime import core, quota, telemetry, usagescan
 from test_opencode_v2 import quiet_shell
+from test_telemetry_parity import _ledger_lines
 
 
 @pytest.fixture
@@ -333,6 +336,26 @@ def test_sampling_is_paced_by_the_ledger_not_by_the_caller(ledger):
     assert telemetry.sample_due(time.time() + telemetry.SAMPLE_INTERVAL_SECS + 1)
 
 
+def test_the_ledger_docs_tie_samples_to_the_interval_not_the_poll():
+    packages = Path(__file__).resolve().parents[3]
+    swift = (packages / "diplomat-core" / "Sources" / "DiplomatCore"
+             / "Telemetry.swift").read_text(encoding="utf-8")
+    assert swift.partition("/// plus ")[2].partition(" carrying")[0] == (
+        "a `sample` every `sampleIntervalSecs`")
+    assert swift.partition("what you want — ")[2].partition(" interval's")[0] == (
+        f"a {telemetry.SAMPLE_INTERVAL_SECS / 60:g}-minute")
+    assert swift.partition("/// Oldest and newest ")[2].partition(" in ")[0] == "sample"
+    freshness = core.telemetry()["_quotaFreshnessComment"]
+    assert freshness.partition("ride out a few ")[2].partition(",")[0] == "missed samples"
+
+    def how_often(path: Path) -> str:
+        return path.read_text(encoding="utf-8").partition("How often ")[2].partition(".")[0]
+
+    macos = (packages / "diplomat-platform" / "macos" / "Sources" / "Diplomat"
+             / "TelemetryLog.swift")
+    assert how_often(Path(telemetry.__file__)) == how_often(macos) == "a sample is written"
+
+
 def _quota_headline(ledger, readings, *, now):
     """The week left as the card would print it, from ``(age_secs, session, week)``
     triples."""
@@ -626,7 +649,7 @@ def test_a_run_is_priced_before_its_directory_is_deleted(ledger, monkeypatch):
     seen = {}
     monkeypatch.setattr(telemetry, "record_completion",
                         lambda key, prompt, started, at, noticed, session_id="",
-                        agent_runner="": seen.update(
+                        agent_runner="", account=None: seen.update(
                             prompt=prompt, at=at, session_id=session_id,
                             agent_runner=agent_runner))
     tick = agentstate.tick([record], agentstate.Evidence(
@@ -815,6 +838,17 @@ def test_a_deleted_transcript_drops_its_cursor(scanner):
     usagescan.totals()
     state = json.loads(usagescan.cursor_path().read_text(encoding="utf-8"))
     assert state["files"] == {}
+
+
+def test_both_scanners_credit_the_transcripts_to_the_runners_not_the_agents():
+    """Every Claude Code turn is summed, the operator's own included."""
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "UsageScan.swift").read_text(encoding="utf-8")
+    swift_doc = swift.partition("\nenum UsageScan")[0].replace("///", "")
+    for doc in (swift_doc, usagescan.__doc__):
+        source = re.search(r"telemetry comes from: the (\w+)' own transcripts",
+                           " ".join(doc.split()))
+        assert source and source[1] == "runners", doc[:200]
 
 
 # MARK: - Per-task attribution
@@ -1316,6 +1350,20 @@ def test_a_share_too_large_to_square_is_a_spread_of_inf_not_a_raise():
     assert d.curve == (0.0,) * (4 * telemetry.CURVE_RESOLUTION + 1)
 
 
+# MARK: - The Swift twin
+
+
+def test_both_ledger_modules_say_the_same_of_the_screens_figures():
+    def claim(path: Path) -> str:
+        text = path.read_text(encoding="utf-8")
+        return text.partition("**Why a ledger and not counters.** ")[2].partition(
+            " are about")[0]
+
+    swift = (Path(__file__).resolve().parents[3] / "diplomat-core" / "Sources"
+             / "DiplomatCore" / "Telemetry.swift")
+    assert claim(swift) == claim(Path(telemetry.__file__)) != ""
+
+
 # MARK: - The quota probe
 
 
@@ -1420,7 +1468,7 @@ def test_a_probe_that_is_not_insisting_takes_the_one_attempt(refusals):
 
 def test_an_insisting_probe_gives_up_after_its_last_attempt(refusals):
     """An endpoint that refuses everything must end the sample, not hold the worker
-    (and, on macOS, the process poll behind it) indefinitely."""
+    (and every later sample behind it) indefinitely."""
     log = refusals(999)
     assert quota.week_left(insist=True) is None
     assert len(log) == quota._INSIST_ATTEMPTS + 1
@@ -1658,6 +1706,19 @@ def test_a_logged_out_machine_never_rounds(credentials):
     assert quota.probe_stats() == (0, 0)
 
 
+# MARK: - docs/telemetry.md
+
+
+def test_the_telemetry_doc_lists_the_two_gatherers_it_counts():
+    doc = (Path(__file__).resolve().parents[4] / "docs" / "telemetry.md").read_text(encoding="utf-8")
+    head = re.search(r"Two\s+gatherers\s+fill\s+in\s+what\s+GitHub\s+doesn't\s+know:", doc)
+    assert head
+    item = r" ?(?:[-*+]|\d+[.)])[ \t]"
+    # A blank line ends the list only before an unindented line that is not an item.
+    listed = re.split(rf"\n\n+(?!{item}|\s)", doc[head.end():], maxsplit=1)[0]
+    assert re.findall(rf"^{item}(?:\*\*(.+?)\*\*)?", listed, re.M) == ["Quota", "Token attribution"]
+
+
 # MARK: - The assets README
 
 
@@ -1665,3 +1726,28 @@ def test_the_assets_readme_counts_every_metric():
     readme = (core.assets_dir() / "README.md").read_text(encoding="utf-8")
     row = next(r for r in readme.splitlines() if r.startswith("| `telemetry.json` |"))
     assert re.findall(r"the (\w+) metrics", row) == [str(len(core.telemetry()["metrics"]))]
+
+
+# MARK: - The parity ledger
+
+
+def test_the_parity_ledgers_quota_comment_maps_its_samples():
+    def state(a, b, session):
+        left0, left1 = (s.session_left if session else s.week_left for s in (a, b))
+        if None in (left0, left1):
+            return "-"
+        if left1 > left0:
+            return "reset"
+        return "burn" if telemetry.calibrate([a, b], session=session) else "unpriced"
+
+    samples = telemetry.fold(_ledger_lines()).samples
+    kinds = [(state(a, b, True), state(a, b, False)) for a, b in zip(samples, samples[1:])]
+    assert kinds == [("-", "-"), ("burn", "burn"), ("burn", "burn"), ("reset", "burn"),
+                     ("burn", "burn"), ("burn", "burn"), ("-", "burn"), ("-", "-")], (
+        "the quota samples moved: update the comment over them, then this map")
+    block = inspect.getsource(_ledger_lines).split("# --- quota samples")[1]
+    assert " ".join(re.findall(r"# (.+)", block.split("events +=")[0])) == (
+        "Nine samples, so eight intervals. The first and last each touch a sample with no "
+        "quota reading at all, which still carries token counters for the repo/other "
+        "split; the fourth (a 5-hour RESET: session left goes UP) and the seventh price "
+        "only the week; the rest are ordinary burn-downs of both windows.")

@@ -252,6 +252,9 @@ enum AgentSpawner {
         var tokenItem: String = ""
         /// Where the agent starts, or nil for the repo root (`repoPath`).
         var directory: String? = nil
+        /// The Claude Code account a Claude Code run signs in as, or nil with none
+        /// configured (`ClaudeAccounts.shellPrefix`).
+        var account: ClaudeAccount? = nil
     }
 
     /// What a spawn produced: the handle the applet keeps so it can raise the window
@@ -578,12 +581,16 @@ enum AgentSpawner {
     ///
     /// With a `plan.tokenItem`, everything after that `unset` runs behind `tokenExport`,
     /// whose export the agent inherits.
+    ///
+    /// A Claude Code run's `plan.account` is set in the inner shell, after the rc files
+    /// that might set it otherwise, as its own command ahead of the agent's.
     static func shellCommand(_ plan: SpawnPlan) -> String {
         let agent = plan.runner.agentCommand(promptFile: plan.promptFile.path,
                                              model: AppConfig.agentModel, port: plan.port,
                                              serviceSession: plan.serviceSession,
                                              settingsFile: plan.settingsPath)
-        let inner = "printf %s $$ > \(shq(plan.pidPath)); unset \(SlackToken.envVar) \(LinearAPI.envVar); \(agent)"
+        let account = ClaudeAccounts.shellPrefix(plan.runner == .claude ? plan.account : nil)
+        let inner = "printf %s $$ > \(shq(plan.pidPath)); unset \(SlackToken.envVar) \(LinearAPI.envVar); \(account)\(agent)"
         var body = "\"$SHELL\" -i -c \(shq(inner)); " + sentinel(plan.donePath)
         if let token = tokenExport(keychainItem: plan.tokenItem) {
             body = "\(token) && { \(body); }"
@@ -594,6 +601,10 @@ enum AgentSpawner {
     /// Appended to the audit line of a run spawned behind `tokenExport`. Same text on
     /// the Linux side (`review.TOKEN_AUDIT_NOTE`).
     static let tokenAuditNote = " · agent GH token"
+
+    /// Appended to the audit line of a run, naming its Claude Code account, while
+    /// several are configured.
+    static func accountAuditNote(_ account: ClaudeAccount) -> String { " · account \(account.name)" }
 
     /// The shell test that exports the operator's agent token as `GH_TOKEN`, or nil for
     /// a run left on whatever `gh auth login` stored. Twin of `review.token_export`.
@@ -1261,8 +1272,10 @@ struct ReviewWizardView: View {
             status = "PRs haven't loaded yet — refresh, then sweep."
             return
         }
-        let (queued, already) = store.requestReviewSweep(cfg)
-        if queued > 0 {
+        let (queued, already, lost) = store.requestReviewSweep(cfg)
+        if let lost {
+            status = "Couldn't queue the sweep: \(lost)"
+        } else if queued > 0 {
             let waiting = already > 0 ? " (\(already) already queued)" : ""
             status = "Queued \(queued) review\(queued == 1 ? "" : "s")\(waiting)"
                 + " — they start as slots free."
@@ -1286,9 +1299,10 @@ struct ReviewWizardView: View {
 /// so refusals read identically everywhere.
 ///
 /// A wizard SPAWN is a `.panel` dispatch, and none of the automatic-task cap, the
-/// rate-limit budget and the free-disk floor applies to a human's click, so
-/// `.atCapacity`, `.unaffordable` and `.lowDisk` are answers only a monitor gets -
-/// as is `.notAllowed`, which speaks for the review monitor's own finds.
+/// rate-limit budget, the free-disk floor and the memory floor applies to a human's
+/// click, so `.atCapacity`, `.unaffordable`, `.lowDisk` and `.lowMemory` are answers
+/// only a monitor gets - as is `.notAllowed`, which speaks for the review monitor's
+/// own finds.
 /// They are spelled out rather than folded into a `default`, so adding an outcome
 /// keeps failing this switch until someone decides what the wizard should say about it.
 func statusText(for outcome: Store.DispatchOutcome, terminal: String) -> String {
@@ -1301,6 +1315,7 @@ func statusText(for outcome: Store.DispatchOutcome, terminal: String) -> String 
     case .atCapacity: return "This machine is at its cap of concurrent automatic tasks."
     case .unaffordable: return "Too little rate limit left for automatic work."
     case .lowDisk: return "Too little free disk for automatic work."
+    case .lowMemory: return "Too little free memory for automatic work."
     case .failed(let msg): return "Failed: \(msg)"
     case .offered: return "Offered to the pool · \(Fmt.clock(Date()))"
     case .offering: return NetworkText.offering

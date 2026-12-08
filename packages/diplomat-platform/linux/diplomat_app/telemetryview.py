@@ -8,8 +8,8 @@ arithmetic, and draws nine figures:
 * how that share is distributed, as a histogram with a fitted normal and a
   confidence interval on its mean — beside the same for the 5-hour window, for
   tasks the ledger's 5-hour readings covered;
-* what the probe measured to be left of the 7-day window over the lookback, over
-  whatever 5-hour readings the range holds;
+* what the probe measured to be left of the 7-day window over the lookback, one line
+  per Claude Code account, over whatever 5-hour readings the range holds;
 * how many auto-reviews were owed but unstarted, over the lookback;
 * the same for auto-fixes;
 * how many tasks finished in each equal bucket of the lookback;
@@ -30,6 +30,8 @@ only differ in how they look.
 
 from __future__ import annotations
 
+import html
+import os
 import time
 from datetime import datetime
 
@@ -52,7 +54,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from diplomat_runtime import core, telemetry
+from diplomat_runtime import claudeaccounts, core, telemetry
 from . import glyphs
 from .store import Store
 from .widgets import GlyphLabel, card_host, muted, tint_bg
@@ -76,6 +78,27 @@ def _title(metric_id: str) -> str:
 
 def _blurb(metric_id: str) -> str:
     return _METRIC.get(metric_id, {}).get("blurb", "")
+
+
+#: The lines of the Claude Code accounts after the first, which keeps the 7-day
+#: window's own tint.
+_ACCOUNT_COLORS = tuple(core.telemetry()["accountColors"])
+
+
+def account_tint(index: int) -> str:
+    """The colour of the ``index``-th account's line on the rate-limit chart."""
+    if index == 0:
+        return _tint("quotaWeek")
+    return _ACCOUNT_COLORS[(index - 1) % len(_ACCOUNT_COLORS)]
+
+
+def account_name(account_id: str, listed: list[claudeaccounts.Account]) -> str:
+    """What the chart calls an account's line: its configured name, else its
+    directory's (one taken off the list), else "Claude Code" for the default one."""
+    for account in listed:
+        if account.id == account_id:
+            return account.name
+    return os.path.basename(account_id) if account_id else "Claude Code"
 
 
 def qcolor(hex_color: str, alpha: float = 1.0) -> QColor:
@@ -250,14 +273,14 @@ class SpreadChart(QWidget):
 
 
 class PendingChart(QWidget):
-    """Owed-but-unstarted work over the lookback: reviews and conflict fixes stacked
-    into one area on a count axis with day gridlines.
+    """Owed-but-unstarted work over the lookback: reviews and conflict and CI fixes
+    stacked into one area on a count axis with day gridlines.
 
     Stacked rather than overlaid because the two kinds of work queue for the same
     executors — the top edge is the whole backlog those executors owe, which is the
     number that decides whether anything waits. Reviews are the lower band: they
-    outrank conflict fixes for a free slot (:func:`autofix.queue_band`), so the band
-    above is exactly the work waiting behind the band below.
+    outrank conflict and CI fixes for a free slot (:func:`autofix.queue_band`), so the
+    band above is exactly the work waiting behind the band below.
     """
 
     def __init__(self) -> None:
@@ -449,9 +472,9 @@ class QuotaChart(QWidget):
     give, and an auto-scaled one would show that week and a week of exhaustion as
     the same picture.
 
-    The 7-day window is a line; wherever the range holds 5-hour readings, that
-    window is a fill beneath it (it saws — it refilled on its own cycle, so the shape
-    matters more than any one value).
+    The 7-day window is a line, one per Claude Code account where there are several;
+    wherever the range holds 5-hour readings, that window is a fill beneath it (it
+    saws — it refilled on its own cycle, so the shape matters more than any one value).
     """
 
     def __init__(self) -> None:
@@ -459,20 +482,25 @@ class QuotaChart(QWidget):
         self.setFixedHeight(120)
         self._points: tuple[telemetry.QuotaPoint, ...] = ()
         self._spans: tuple[telemetry.TaskSpan, ...] = ()
+        self._lines: tuple[tuple[str, tuple[telemetry.AccountPoint, ...]], ...] = ()
         self._days = 14.0
         self._now = 0.0
 
     def set_series(self, points: tuple[telemetry.QuotaPoint, ...], days: float,
                    now: float,
-                   spans: tuple[telemetry.TaskSpan, ...] = ()) -> None:
+                   spans: tuple[telemetry.TaskSpan, ...] = (),
+                   lines: tuple[tuple[str, tuple[telemetry.AccountPoint, ...]], ...] = ()
+                   ) -> None:
         """``days`` and ``now`` are the axis, not the readings: it spans the whole
         lookback rather than the span of what was sampled, so it lines up with the
         owed-work chart beside it and a probe that stopped answering three days ago
         leaves visible empty axis instead of a line that appears to reach now.
 
-        ``spans`` are the task lifespans overlaid as start/finish markers."""
+        ``spans`` are the task lifespans overlaid as start/finish markers. ``lines``,
+        ``(colour, readings)`` per account, replace ``points``' 7-day line."""
         self._points = points
         self._spans = spans
+        self._lines = lines
         self._days = days
         self._now = now
         self.update()
@@ -521,17 +549,20 @@ class QuotaChart(QWidget):
             painter.setBrush(qcolor(_tint("quotaLeft"), 0.30))
             painter.drawPath(fill)
 
-        for run in telemetry.quota_runs(pts, lambda p: p.week_pct):
-            line = QPainterPath()
-            for i, (at, pct) in enumerate(run):
-                px, py = x_of(at), y_of(pct)
-                line.moveTo(px, py) if i == 0 else line.lineTo(px, py)
-            line.lineTo(x_end(run), y_of(run[-1][1]))
-            pen = QPen(QColor(_tint("quotaWeek")))
-            pen.setWidthF(1.8)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(pen)
-            painter.drawPath(line)
+        lines = ([(color, points, lambda p: p.pct) for color, points in self._lines]
+                 or [(_tint("quotaWeek"), pts, lambda p: p.week_pct)])
+        for color, points, value_of in lines:
+            for run in telemetry.quota_runs(points, value_of):
+                line = QPainterPath()
+                for i, (at, pct) in enumerate(run):
+                    px, py = x_of(at), y_of(pct)
+                    line.moveTo(px, py) if i == 0 else line.lineTo(px, py)
+                line.lineTo(x_end(run), y_of(run[-1][1]))
+                pen = QPen(QColor(color))
+                pen.setWidthF(1.8)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(pen)
+                painter.drawPath(line)
 
         # Task lifespans on the weekly line: a green dot where each began, a red one
         # where it finished, joined by a thin dashed green→red tie. Each dot sits at
@@ -766,7 +797,7 @@ class TelemetryView(QWidget):
     def _card_head(self, layout, metric_id: str, value: str, *,
                    caption: str | None = None, value_tint: str | None = None) -> None:
         """A card's heading row: tinted glyph, title, the headline number on the
-        right — the one shape all four cards share. ``value_tint`` colours the
+        right — the one shape every card shares. ``value_tint`` colours the
         number as the series it quotes when that is not the card's own."""
         row = QHBoxLayout()
         row.setSpacing(6)
@@ -863,7 +894,14 @@ class TelemetryView(QWidget):
         _clear_layout(self.quota_col)
         week = s.week_left_pct
         week_text = telemetry.percent(week) if week is not None else "—"
-        self._card_head(self.quota_col, "quotaLeft", week_text,
+        # Several accounts: a line, a figure and a key entry apiece.
+        accounts = s.accounts if len(s.accounts) > 1 else ()
+        tints = [account_tint(i) for i in range(len(accounts))]
+        lefts = [telemetry.percent(a.left_pct) if a.left_pct is not None else "—"
+                 for a in accounts]
+        headline = " · ".join(f'<span style="color: {t}">{html.escape(left)}</span>'
+                              for t, left in zip(tints, lefts)) or week_text
+        self._card_head(self.quota_col, "quotaLeft", headline,
                         caption=_blurb("quotaLeft"), value_tint=_tint("quotaWeek"))
         if not s.quota:
             hint = QLabel(
@@ -880,9 +918,13 @@ class TelemetryView(QWidget):
         if len(s.quota) > 1:
             chart = QuotaChart()
             self.quota_col.addWidget(chart)
-            chart.set_series(s.quota, self._days, now, s.task_spans)
+            chart.set_series(s.quota, self._days, now, s.task_spans,
+                             tuple((t, a.points) for t, a in zip(tints, accounts)))
 
-        key = [(_tint("quotaWeek"), f"{_title('quotaWeek')} {week_text}")]
+        listed = claudeaccounts.configured()
+        key = ([(t, f"{account_name(a.id, listed)} {left}")
+                for t, a, left in zip(tints, accounts, lefts)]
+               or [(_tint("quotaWeek"), f"{_title('quotaWeek')} {week_text}")])
         if any(q.session_pct is not None for q in s.quota):
             key.append((_tint("quotaLeft"), "5-hour"))
         self.quota_col.addLayout(legend(key))
@@ -1026,7 +1068,7 @@ class TelemetryView(QWidget):
 
 class SplitBar(QWidget):
     """A single horizontal bar split between two quantities: the Telemetry
-    screen's Diplomat share of this machine's tokens against everything else, and the
+    screen's repo share of this machine's tokens against everything else, and the
     Machines screen's CPU or RAM use of one machine against what is left."""
 
     def __init__(self, left: float, right: float,

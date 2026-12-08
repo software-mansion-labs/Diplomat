@@ -43,7 +43,7 @@ carries a **Merge** (squash) button - or **Resolve conflicts** when GitHub
 reports the PR conflicting, which spawns the fix agent for exactly that PR.
 
 **Left:** the monitoring surfaces. The monitor **status pill** shows whenever a
-monitor is enabled (heartbeat: PRs watched, conflicts/reviews handled; "offline"
+monitor is enabled (heartbeat: PRs watched, conflicts/CI/reviews handled; "offline"
 when polling stops for 15 minutes). The rest appear only when non-empty: the
 **banned** list (prompt-injection bans of PR authors and of [Comms](comms.md#bans) Slack
 senders: who, where, when, the quoted evidence and which agent or check reported it, with the
@@ -56,7 +56,7 @@ opens the [Devices screen](devices.md)); and the
 nudges, and bans.
 
 The activity feed is **filterable in place**: it heads a row of per-category chips
-with counts - Reviews · Replies · Conflicts · Audit · Issues · API restart · Out of
+with counts - Reviews · Replies · Conflicts · CI fixes · Audit · Issues · API restart · Out of
 quota · Merges · Bans · Comms · Network · System - and tapping one mutes that category and drops its
 rows. The taxonomy (which raw action verb maps to which category, plus its icon and
 tint) is shared in [`assets/audit-categories.json`](../packages/diplomat-core/assets/audit-categories.json), with
@@ -67,7 +67,7 @@ tint) is shared in [`assets/audit-categories.json`](../packages/diplomat-core/as
 One list for what the machine is doing, what it is about to do, and how much room
 it has left - the agents it has **spawned**, the automatic work it is **holding**,
 and an empty bay per free slot of its [task cap](automation.md#autonomous-monitors). Rows read
-in status order: *awaiting input*, *running*, *starting*, *unknown*, *free slot*,
+in status order: *awaiting input*, *running*, *starting*, *unknown*, *free slots*,
 *queued*, so the sessions asking to be read sit at the top and everything not
 started yet is at the bottom. A run that is over is not on the list at all - the
 pass that resolves one retires it, so its row would be up for a single redraw;
@@ -104,7 +104,7 @@ bays.
   you cannot leave.
 - **Queued** rows are auto-fixes, auto-reviews and the work you asked for by
   sweeping that nothing has started yet. Each
-  carries **execute now** - start it immediately, past whatever is holding it but an
+  carries **execute now** (▶) - start it immediately, past whatever is holding it but an
   unreadable ban list, on a row naming an author -
   and a drag grip: drop a row on another in its band to set the order the queue runs
   in (a drag into another band is refused). That
@@ -113,37 +113,42 @@ bays.
   than to whichever PR GitHub happened to list first.
 - **Requested work** - one row per PR of a Review-PRs sweep, one row per issue of a
   Fix-issues sweep - waits in two bands of its own, swept reviews ahead of swept issue
-  fixes, both after every auto-fix and auto-review, with the conflict fixes between them,
+  fixes, both after every auto-fix and auto-review, with the conflict and CI fixes between them,
   because what the monitors find is a debt other people can see and a
   sweep is work you started when you had the time for it. Each also carries
-  **cancel**: nothing GitHub does takes one off the list while its PR is open - you
+  **cancel** (✕): nothing GitHub does takes one off the list while its PR is open - you
   asked for it - and nothing does at all for a fix, since the monitors read PRs and
   never look at an issue. A fix is keyed by its ISSUE number, so it is a row of its
   own beside a review of the PR that happens to share it.
+- **`!Diplomat` asks** - one row per PR or issue with a [`!Diplomat`
+  comment](automation.md#autonomous-monitors) of yours, labelled `!Diplomat · #N` - wait in
+  the first band, with the review requests and review replies the monitors find, ahead of every sweep: each is an
+  ask of the moment, not a backlog. Each carries **cancel** (✕).
 - **Ratings** - the [Pipeline's](pipeline.md#ratings), one row per item - wait in a band of
-  their own between the swept reviews and the conflict fixes: a rating takes minutes and
+  their own between the swept reviews and the conflict and CI fixes: a rating takes minutes and
   decides whether a fix is owed at all. One runs headless, with no window to focus, its row
   reading *running* until it returns. **cancel** keeps the Pipeline from asking again until
   **Rate now**.
-- **Resolve-conflicts** rows run after the ratings and ahead of the swept issue fixes,
-  whatever order the monitors found them in, and no drag lifts one out of its band (a
-  drag between bands is refused rather than sprung back on the next poll). An agent
-  working the same branch lands its own merge on the way, so a conflict fix waits for
-  the work most likely to make it unnecessary; it goes ahead of the issue fixes because
-  it holds up a PR already written.
+- **Resolve-conflicts** and **Fix CI** rows share a band after the ratings and ahead of
+  the swept issue fixes, whatever order the monitors found them in, and no drag lifts one
+  out of its band (a drag between bands is refused rather than sprung back on the next
+  poll). An agent working the same branch lands its own merge on the way, so a conflict
+  or CI fix waits for the work most likely to make it unnecessary; it goes ahead of the
+  issue fixes because it holds up a PR already written.
 
-Six things hold work. The cap holds what there is no slot for, and releases it as
+Seven things hold work. The cap holds what there is no slot for, and releases it as
 slots free. The [free-disk floor](automation.md#the-free-disk-floor) holds everything
-while the disk agents write to is nearly full. The [spending budget](automation.md#the-spending-budget) holds everything priced in an account
+while the disk agents write to is nearly full, and the
+[memory floor](automation.md#the-memory-floors) while memory is short. The [spending budget](automation.md#the-spending-budget) holds everything priced in an account
 too low to afford another agent, and releases it when a window refills or the
 balance is topped up. A
 **monitor you switched off** holds its own work indefinitely: it keeps polling and
-keeps listing what it finds (reading *queued · monitor off*), but nothing starts by
+keeps listing what it finds (reading *⏸ monitor off*), but nothing starts by
 itself - only *execute now* does, or a [Comms](comms.md) ping that asked for that work. So the toggles decide who starts the work, not
 whether you get to see it, and turning both off does not stop the 3-minute GitHub
 poll. **Auto-execute queue** holds every kind at once, the reviews you asked for
 included - which is the one thing no monitor toggle speaks for. While the ban list cannot be
-read, every task naming an author is held, whoever asked for it (reading *queued · ban list
+read, every task naming an author is held, whoever asked for it (reading *⏸ ban list
 unreadable*). The
 [Pipeline](pipeline.md) also holds its own asks while the ban list cannot be read, and after a
 launch or the Pipeline going on, until a sync since has judged their item.

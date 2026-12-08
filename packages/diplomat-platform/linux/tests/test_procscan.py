@@ -254,3 +254,58 @@ def test_start_time_matches_the_kernel_clock():
     finally:
         child.kill()
         child.wait()
+
+
+# ---- memory_table: what each process holds, for the memory guard -----------
+
+# A node worker: most of what it has resident is the node binary's file pages, which
+# every other worker maps too.
+_STATUS = ("Name:\tnode\nVmPeak:\t 9999999 kB\nVmRSS:\t  204800 kB\nRssAnon:\t   51200 kB\n"
+           "RssFile:\t  153600 kB\nVmSwap:\t    1024 kB\n")
+
+
+def test_memory_entry_is_the_parent_the_session_and_anonymous_memory_held_or_swapped():
+    stat = b"4242 (a) b (c d) S 77 4242 4300 0 -1\n"
+    assert procscan.memory_entry(stat, _STATUS) == (77, 4300, (51200 + 1024) << 10)
+
+
+def test_without_rss_anon_the_resident_size_stands_in():
+    """A kernel before 4.5."""
+    status = "Name:\tnode\nVmRSS:\t  204800 kB\nVmSwap:\t    1024 kB\n"
+    assert procscan.memory_entry(b"10 (node) S 1 10 10 0\n", status) == (
+        1, 10, (204800 + 1024) << 10)
+
+
+def test_a_kernel_thread_holds_nothing():
+    assert procscan.memory_entry(b"2 (kthreadd) S 0 0 0\n", "Name:\tkthreadd\n") == (0, 0, 0)
+
+
+def test_the_table_leaves_out_what_exited_mid_scan_and_what_is_no_pid(monkeypatch, tmp_path):
+    proc = tmp_path / "proc"
+    for pid, stat in ((10, b"10 (sh) S 1 10 10\n"), (11, b"11 (gone) S 10 1 1\n"),
+                      (12, b"12 python3 S 10\n")):
+        (proc / str(pid)).mkdir(parents=True)
+        (proc / str(pid) / "stat").write_bytes(stat)
+        if pid != 11:
+            (proc / str(pid) / "status").write_text(_STATUS)
+    (proc / "self").mkdir()
+    listdir = os.listdir
+    monkeypatch.setattr(procscan.os, "listdir",
+                        lambda p: listdir(tmp_path / str(p).lstrip("/")))
+    monkeypatch.setattr(procscan, "Path", lambda p: tmp_path / str(p).lstrip("/"))
+    assert procscan.memory_table() == {10: (1, 10, (51200 + 1024) << 10)}
+
+
+def test_the_table_is_empty_without_proc(monkeypatch):
+    def missing(path):
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(procscan.os, "listdir", missing)
+    assert procscan.memory_table() == {}
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/status"), reason="reads the real /proc")
+def test_the_table_reads_this_process_from_the_real_proc():
+    ppid, sid, held = procscan.memory_table()[os.getpid()]
+    assert (ppid, sid) == (os.getppid(), os.getsid(0))
+    assert held > 10 << 20  # a Python with Qt loaded

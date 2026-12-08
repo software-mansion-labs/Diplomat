@@ -19,6 +19,7 @@ import contextlib
 import dataclasses
 import inspect
 import json
+import locale
 import os
 import re
 import shlex
@@ -654,6 +655,18 @@ def test_a_1x_run_is_priced_from_export(tmp_path, monkeypatch):
     assert usagescan.opencode_task_tokens(SID) == 12510 + 2 + 7
 
 
+@pytest.mark.skipif(not hasattr(locale, "getencoding"),
+                    reason="3.10's subprocess asks C for the locale's encoding")
+def test_an_export_is_read_as_utf8_under_any_locale(tmp_path, monkeypatch):
+    """OpenCode prints UTF-8 whatever the locale; this text does not decode as EUC-JP."""
+    export = {"info": {}, "messages": [
+        {"text": "zażółć — ready", "tokens": {"input": 10, "output": 5}}]}
+    fake_opencode(tmp_path, monkeypatch, V2 + "cat <<'JSON'\n"
+                  + json.dumps(export, ensure_ascii=False) + "\nJSON\n")
+    monkeypatch.setattr(locale, "getencoding", lambda: "euc_jp")
+    assert usagescan.opencode_task_tokens(SID) == 15
+
+
 def test_the_budgets_the_resolve_timeouts_comment_names_bound_the_pricing_path(
         tmp_path, monkeypatch, rc_jobs):
     """A wedged shell, version check and export each wait out their own timeout."""
@@ -1130,6 +1143,11 @@ def test_the_version_is_asked_once_per_binary_on_disk(tmp_path, monkeypatch):
     assert log.read_text().count("x") == 2
 
 
+def test_a_version_line_with_an_undecodable_byte_is_still_read(tmp_path, monkeypatch):
+    fake_opencode(tmp_path, monkeypatch, r"printf 'opencode v2.0.18 \351\n'" + "\n")
+    assert usagescan.opencode_major() == 2
+
+
 def test_the_shell_is_asked_as_a_login_shell_running_an_interactive_one(monkeypatch):
     """What a terminal window runs: the login shell, and Diplomat's interactive one
     inside it (:func:`review.shell_command`)."""
@@ -1231,6 +1249,23 @@ def test_a_filter_the_rc_puts_on_stdout_does_not_hide_the_answer(tmp_path, monke
     assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
 
 
+@pytest.mark.parametrize("shell, rc", SHELL_RCS)
+@pytest.mark.parametrize("rest", [r"printf 'Bienvenue \351t\351\n'", "trap 'exit 3' EXIT"])
+def test_an_undecodable_banner_or_a_failing_exit_does_not_hide_the_answer(
+        tmp_path, monkeypatch, shell, rc, rest):
+    exe = rc_only_install(tmp_path, monkeypatch, shell, rc, rest)
+    assert usagescan._shell_probe() == (str(exe), os.environ["XDG_STATE_HOME"])
+
+
+@pytest.mark.parametrize("shell, rc", SHELL_RCS)
+@pytest.mark.parametrize("status", [0, 3])
+def test_a_path_an_rc_prints_before_it_exits_is_not_the_answer(tmp_path, monkeypatch,
+                                                              shell, rc, status):
+    """The probe never ran: ``exec tmux`` failing with no terminal is one such exit."""
+    rc_only_install(tmp_path, monkeypatch, shell, rc, f"command -v ls\nexit {status}")
+    assert usagescan._shell_probe() == (None, None)
+
+
 def test_a_shell_that_never_answers_is_given_up_on_at_the_timeout(tmp_path, monkeypatch,
                                                                   rc_jobs):
     """What it printed before it hung is not an answer."""
@@ -1293,11 +1328,24 @@ def test_a_shell_with_no_state_home_means_the_default(tmp_path, monkeypatch):
 
 
 def test_an_rc_that_prints_paths_does_not_name_the_binary(tmp_path, monkeypatch):
-    """The answer is the last executable path before the marker, so a banner — even
-    one naming an executable — ahead of it is not mistaken for the CLI."""
+    """The answer is the last executable ``opencode`` path before the marker, so a
+    banner — even one naming an executable — ahead of it is not mistaken for the CLI."""
     exe = fake_opencode(tmp_path, monkeypatch, V2)
     monkeypatch.setenv("DIPLOMAT_SHELL", quiet_shell(tmp_path, "echo /bin/ls\necho hi\n"))
     assert usagescan.opencode_binary() == str(exe)
+
+
+def test_an_rc_that_prints_a_path_names_no_binary_when_none_is_installed(tmp_path,
+                                                                        monkeypatch):
+    """``command -v opencode`` prints nothing then, which leaves the rc's lines."""
+    wrapper = tmp_path / "my-opencode"
+    wrapper.write_text("#!/bin/sh\n", encoding="utf-8")
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setenv("DIPLOMAT_SHELL",
+                       quiet_shell(tmp_path, f"echo {wrapper}\necho /bin/ls\n"))
+    assert usagescan._shell_probe() == (None, os.environ["XDG_STATE_HOME"])
+    assert usagescan.opencode_binary() is None
 
 
 def test_a_shell_integrations_escapes_do_not_hide_the_binary(tmp_path, monkeypatch):

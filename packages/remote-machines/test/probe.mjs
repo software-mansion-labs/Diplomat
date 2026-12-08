@@ -1,7 +1,8 @@
 // The probe: probe.sh run for real on this machine (the Darwin branch on a Mac, the
 // Linux one in CI), what describe() makes of each OS's fields, how ssh failures are
 // told apart, that a hung probe is cut off at its timeout, what makes a machine a poor
-// pick, and the load-since-last-scan estimate against a simulated kernel.
+// pick, the load-since-last-scan estimate against a simulated kernel, and that a probe
+// still writing its line of the fake ssh's log is no probe yet.
 // Run: node test/probe.mjs
 
 import assert from 'node:assert/strict';
@@ -132,6 +133,33 @@ try {
     }
   });
 
+  await check('tools are looked up on the PATH the login shell prints, else on the probe\'s own', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rm-login-'));
+    const exe = (p, body) => fs.writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    const own = path.join(dir, 'own');
+    const login = path.join(dir, 'login');
+    for (const bin of [own, login]) { fs.mkdirSync(bin); exe(path.join(bin, 'git'), ':'); }
+    // Login shells whose profile prints a banner, then runs `-lc`'s command...
+    exe(path.join(dir, 'runs'), `echo "Welcome to devbox"; PATH=${login}:$PATH exec /bin/sh -c "$2"`);
+    // ...or execs what fails without a terminal (`exec tmux`), so the command never runs.
+    exe(path.join(dir, 'execs'), 'echo "Welcome to devbox"; exit 1');
+    const saved = { PATH: process.env.PATH, SHELL: process.env.SHELL };
+    process.env.PATH = `${own}:${saved.PATH}`;
+    try {
+      const git = async (shell) => {
+        process.env.SHELL = path.join(dir, shell);
+        return describe((await probe(null, 'full')).fields).tools.git;
+      };
+      assert.equal(await git('runs'), path.join(login, 'git'));
+      assert.equal(await git('execs'), path.join(own, 'git'));
+    } finally {
+      process.env.PATH = saved.PATH;
+      if (saved.SHELL === undefined) delete process.env.SHELL;
+      else process.env.SHELL = saved.SHELL;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   await check('ssh failures are told apart', () => {
     assert.equal(classify('me@box: Permission denied (publickey).\n', false).status, 'auth-failed');
     assert.equal(classify('Host key verification failed.\n', false).status, 'untrusted');
@@ -211,6 +239,17 @@ try {
       assert.ok(Math.abs(est - truth) < 0.5, `round ${round}: estimated ${est}, truly ${truth.toFixed(2)}`);
     }
     assert.equal(meanLoadBetween(10, 0, 60), 0, 'never negative');
+  });
+
+  await check('a probe still writing its line of the fake ssh\'s log is no probe yet: the probes before it are read whole', async () => {
+    fs.writeFileSync(sb.env.FAKE_SSH_LOG, '');
+    await probe('odd', 'load');
+    await probe('odd', 'load');
+    const both = sb.probes();
+    assert.deepEqual([both.length, sb.probed()], [2, ['odd', 'odd']]);
+    // What a read sees while the second probe's write is under way.
+    fs.truncateSync(sb.env.FAKE_SSH_LOG, fs.statSync(sb.env.FAKE_SSH_LOG).size - 20);
+    assert.deepEqual([sb.probes(), sb.probed()], [both.slice(0, 1), ['odd']]);
   });
 
   console.log(`PROBE OK — ${checks} checks passed`);

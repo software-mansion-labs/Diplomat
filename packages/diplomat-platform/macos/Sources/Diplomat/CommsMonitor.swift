@@ -9,7 +9,7 @@ import DiplomatCore
 // (`CommsWatch.tick`, `CommsPlan.effect`); this side runs the tick on a timer and turns each
 // effect into the same requested asks a wizard sweep makes. Nothing here starts an agent:
 // every ask waits in the queue for a bay, so the ban list, task cap, spending budget and
-// disk floor all still stand between a Slack message and a terminal.
+// disk and memory floors all still stand between a Slack message and a terminal.
 
 /// What GitHub says about the PR or issue a message named.
 struct CommsTarget: Equatable {
@@ -30,7 +30,7 @@ extension Store.RequestedConfig {
         case .review(let cfg): return cfg.checkout
         case .issues(let cfg): return cfg.checkout
         case .investigate(let cfg): return cfg.checkout
-        case .rate: return nil
+        case .rate, .command: return nil
         }
     }
 }
@@ -686,7 +686,7 @@ extension Store {
         let owners = commsItems.filter { $0.queueKey == entry.id && Store.commsUnstarted($0) }
         guard !owners.isEmpty else { return }
         if outcome == .banned {
-            let who = BanList.refusedWho(entry.job.authorLogin ?? "")
+            let who = BanList.refusedWho(entry.job)
             let why = Store.commsLeftQueueOutcome + " (\(who) \(Store.commsBanRefusal))"
             recordComms(owners.filter { !Store.commsLeftQueue($0) }.map {
                 CommsEvent(kind: .action, id: $0.message.id, outcome: why)

@@ -14,10 +14,11 @@ was last read would otherwise open in the wrong state with nothing to show for i
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
-from diplomat_runtime import autofix, pipeline, review
+from diplomat_runtime import autofix, comms, core, pipeline, review
 from diplomat_runtime.prref import LocalRepo
 from diplomat_app.settingsview import SettingsView
 from diplomat_app.store import Store
@@ -80,6 +81,27 @@ def test_the_slider_cannot_offer_a_cap_the_gate_would_clamp(view):
 def test_the_cap_reads_back_on_the_card(view):
     view._auto_limit._slider.setValue(4)
     assert "4" in view._limits_pill.text()
+
+
+def _swift_literal(name: str) -> str:
+    """SettingsView.swift's multi-line string ``name``, as Swift reads it."""
+    src = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+           / "SettingsView.swift").read_text(encoding="utf-8")
+    body = src.split(f'let {name} = """\n', 1)[1].split('\n        """\n', 1)[0]
+    lines = [line.removeprefix(" " * 8) for line in body.split("\n")]
+    return "".join(line[:-1] if line.endswith("\\") else line + "\n" for line in lines)[:-1]
+
+
+def test_the_cap_names_all_the_work_it_holds_as_its_macos_twin_does(view):
+    """A sweep's, the Pipeline's and Comms' queued work waits for a bay as a monitor's
+    does."""
+    text = ("Across every monitor and what the Pipeline or Comms queues. The agent a "
+            "wizard press opens on the spot is outside the cap; a review or fix it queues "
+            "instead is inside. Work over the cap waits in Agent tasks, in the order you "
+            "put it, and starts when a bay frees — unless you switch off Auto-execute "
+            "queue there.")
+    assert _row_of(view._auto_limit)._detail.text() == text
+    assert _swift_literal("autoTaskLimitDetail") == text
 
 
 def _details(view) -> list:
@@ -221,6 +243,18 @@ def test_the_depth_rows_stay_editable_while_the_monitor_is_off(make_view):
     assert view._depth_setting_row.isVisibleTo(view)
     assert view._overrides_layout.parentWidget().isVisibleTo(view)
     assert not view._verdict_rows.isVisibleTo(view)
+
+
+def test_the_review_requests_detail_names_the_ping_that_starts_its_held_work(view):
+    """A Comms ping that asks for a review the switched-off monitor holds starts it
+    (test_comms_store.py), so "execute now" is not the only way. Word for word as
+    SettingsView.swift's."""
+    detail = _row_of(view._sw_review_req)._detail.text()
+    assert detail == _swift_literal("reviewRequestsDetail") == (
+        "Inline comments — read-only, never their branch. Re-reviews check new commits and "
+        "open findings. A review that never lands (agent died, window closed) is retried. "
+        "Off, the requests still list under Agent tasks, queued for “execute now” or a "
+        "Comms ping.")
 
 
 def test_a_removed_me_row_can_be_added_back(view):
@@ -481,6 +515,13 @@ def test_the_keywords_hint_names_the_wildcard(view):
 
 def test_the_keywords_field_shows_the_format_while_empty(view):
     assert view._comms_keywords.placeholderText() == "deploy, release train, argent*"
+
+
+def test_a_triage_model_never_picked_shows_comms_jsons_as_its_placeholder(
+        make_view, monkeypatch):
+    monkeypatch.setattr(comms, "tunables", lambda: {**core.comms(), "model": "sonnet"})
+    field = make_view()._comms_model
+    assert (field.text(), field.placeholderText()) == ("", "sonnet")
 
 
 def test_a_healthy_screen_draws_no_line_under_any_row(make_view, monkeypatch, tmp_path):
@@ -1308,3 +1349,43 @@ def test_the_pipeline_pill_follows_its_sync(make_view, monkeypatch):
     st.pipeline_changed.emit()
     assert view._pipeline_pill.text() == "gh: rate limited"
     assert view._pipeline_row.summary() == "gh: rate limited"
+
+
+def test_the_diplomat_comments_switch_sits_under_community_issues_and_writes_through(
+        make_view, monkeypatch):
+    """Off forgets every root's mark; on starts a poll, which baselines them."""
+    polls: list[bool] = []
+    monkeypatch.setattr(Store, "run_autofix_poll_async",
+                        lambda self: polls.append(self.diplomat_comments_enabled))
+    view = make_view()
+    switch = view._sw_diplomat_comments
+    row = _row_of(switch)
+    rows = view._rows
+    assert rows.index(row) == rows.index(_row_of(view._sw_community)) + 1
+    assert switch.accessibleName() == "Act on my !Diplomat comments"
+    assert row._detail.text() == (
+        "A comment of yours starting with !Diplomat on a PR or issue in a repo root gets 👀 "
+        "and an agent that does what it asks. Only your own account's comments count, and "
+        "only ones nobody else edited. Off, comments are not read, and ones left meanwhile "
+        "are never run.")
+    assert switch.isChecked() is True
+
+    view.store._settings.setValue("diplomatCommentMarks",
+                                  '{"o/r": {"since": "2026-12-01T10:00:00Z", "seen": {}}}')
+    switch.setChecked(False)
+    assert view.store.diplomat_comments_enabled is False
+    assert view.store._settings.value("diplomatCommentMarks", "", str) == ""
+    assert polls == []
+    switch.setChecked(True)
+    assert view.store.diplomat_comments_enabled is True
+    assert polls == [True]
+    assert make_view()._sw_diplomat_comments.isChecked() is True
+
+
+def test_the_automatic_work_card_is_manual_only_with_every_monitor_off(make_view, monkeypatch):
+    monkeypatch.setattr(Store, "run_autofix_poll_async", lambda self: None)
+    view = make_view(pr_autofix_enabled=False, review_requests_enabled=False,
+                     community_issues_enabled=False)
+    assert view._autofix_pill.text() != "manual"
+    view._sw_diplomat_comments.setChecked(False)
+    assert view._autofix_pill.text() == "manual"

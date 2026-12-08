@@ -9,6 +9,7 @@ window is opened.
 
 from __future__ import annotations
 
+import math
 import os
 import signal
 import sys
@@ -38,25 +39,32 @@ def _app_icon() -> QIcon:
     return glyph_icon(glyphs.G_APP, 64, "#0A84FF")
 
 
-def auto_refresh_secs() -> float:
-    raw = os.environ.get("DIPLOMAT_REFRESH_SECS")
+#: A day, as comms and the Pipeline cap theirs: ``QTimer.setInterval`` takes int32
+#: milliseconds, which end at ~24.8 days.
+MAX_CADENCE_SECS = 86400.0
+
+
+def _cadence_secs(env: str, default: float, floor: float) -> float:
+    """``$env`` when it is a finite number, else ``default``; held between ``floor`` and
+    :data:`MAX_CADENCE_SECS`."""
     try:
-        secs = float(raw) if raw else 5 * 60
+        secs = float(os.environ.get(env) or default)
     except ValueError:
-        secs = 5 * 60
-    return max(5.0, secs)
+        secs = default
+    if not math.isfinite(secs):
+        secs = default
+    return min(MAX_CADENCE_SECS, max(floor, secs))
+
+
+def auto_refresh_secs() -> float:
+    return _cadence_secs("DIPLOMAT_REFRESH_SECS", 5 * 60, 5.0)
 
 
 def autofix_poll_secs() -> float:
     """Cadence of the PR auto-fix monitor poll (matches the macOS 3-min default).
     Overridable with DIPLOMAT_AUTOFIX_SECS; floored at 30s to protect the
     shared GitHub rate-limit budget."""
-    raw = os.environ.get("DIPLOMAT_AUTOFIX_SECS")
-    try:
-        secs = float(raw) if raw else 3 * 60
-    except ValueError:
-        secs = 3 * 60
-    return max(30.0, secs)
+    return _cadence_secs("DIPLOMAT_AUTOFIX_SECS", 3 * 60, 30.0)
 
 
 def telemetry_poll_secs() -> float:
@@ -64,23 +72,13 @@ def telemetry_poll_secs() -> float:
     8s process poll). Each sample lands up to a turn plus its probe past the ledger's
     own interval (assets/telemetry.json). Overridable with DIPLOMAT_TELEMETRY_SECS;
     floored at 2s."""
-    raw = os.environ.get("DIPLOMAT_TELEMETRY_SECS")
-    try:
-        secs = float(raw) if raw else 8.0
-    except ValueError:
-        secs = 8.0
-    return max(2.0, secs)
+    return _cadence_secs("DIPLOMAT_TELEMETRY_SECS", 8.0, 2.0)
 
 
 def apiwatch_poll_secs() -> float:
     """Cadence of the Claude-API-error watcher scan (matches the macOS 20s default).
     Overridable with DIPLOMAT_APIWATCH_SECS; floored at 5s."""
-    raw = os.environ.get("DIPLOMAT_APIWATCH_SECS")
-    try:
-        secs = float(raw) if raw else 20.0
-    except ValueError:
-        secs = 20.0
-    return max(5.0, secs)
+    return _cadence_secs("DIPLOMAT_APIWATCH_SECS", 20.0, 5.0)
 
 
 #: Under two minutes: the daemon takes no task once its last admit is that old.
@@ -184,6 +182,8 @@ class DiplomatApp:
         self.network_timer.timeout.connect(self.store.run_network_cycle_async)
         self.network_timer.start()
 
+        self.store.start_memory_guard()
+
         # Optional prefill (also used for manual UI checks).
         prefill = os.environ.get("DIPLOMAT_PREFILL")
         if prefill:
@@ -277,6 +277,7 @@ class DiplomatApp:
         # Before the widgets a worker is about to signal go away. The window and the
         # tray icon are already hidden, so the pause this can cost goes unseen.
         self.store.stop_pipeline_sync()
+        self.store.stop_memory_guard()
         self.store.wait_for_background()
         self.app.quit()
 

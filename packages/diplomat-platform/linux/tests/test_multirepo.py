@@ -1043,6 +1043,38 @@ def _unreadable(monkeypatch, name: str, table: dict, bad: str = "o/other") -> No
     monkeypatch.setattr(f"diplomat_app.autofixmonitor.{name}", fetch)
 
 
+@pytest.mark.parametrize("unreadable", ["o/other", "every root"])
+def test_work_its_monitor_starts_leaves_the_queue(quiet, monkeypatch, unreadable):
+    """A bay frees between the drain and the reconciler, and review requests are
+    unreadable: in one root, which is then held, or in every root, which fails the
+    cycle. Either way no commit drops the row, which would start the work again once
+    its agent ends, past the backoff."""
+    calls = []
+    monkeypatch.setattr(review, "spawn", lambda prompt, preferred, **kw: (
+        calls.append(kw) or kw.get("prompt_file") or "/tmp/prompt.txt"))
+    _by_repo(monkeypatch, "fetch_snapshots", {"o/other": [_conflicting(SECOND, 6)]})
+    quiet._autofix_poll_once()
+    assert [t.id for t in quiet.queued_tasks] == ["conflicts:o/other#6"]
+    quiet.pr_autofix_enabled = True
+    quiet.auto_task_limit = 1
+    load = iter([1, 0])
+    monkeypatch.setattr(quiet, "_auto_tasks_running", lambda: next(load, 0))
+
+    def requests(root, *a, **k):
+        if unreadable in (root.slug, "every root"):
+            raise RuntimeError("gh down")
+        return []
+
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests", requests)
+    quiet._autofix_poll_once()
+    assert [t.label for t in quiet.running_tasks] == ["Auto · Resolve · other#6"]
+    assert quiet.queued_tasks == []
+
+    with open(calls[0]["done_path"], "w") as fh:   # still conflicting
+        fh.write("0")
+    quiet._autofix_poll_once()
+    assert len(calls) == 1
+
 def test_one_roots_unreadable_prs_hold_no_other_roots_work(quiet, monkeypatch):
     """The unread root's rows, fingerprints and records stand untouched, as one that
     failed to resolve: nothing this cycle speaks for them."""

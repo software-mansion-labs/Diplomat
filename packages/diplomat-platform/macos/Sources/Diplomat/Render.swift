@@ -209,6 +209,11 @@ enum Render {
             let _ = seedSettings(store, explain: false)
             let _ = seedListedRepos(store)
             SettingsView(isPresented: .constant(true))
+        case "settings-accounts":
+            // Three Claude Code accounts under the runner, one signed out.
+            let _ = seedSettings(store, explain: false)
+            let _ = seedClaudeAccounts(store)
+            SettingsView(isPresented: .constant(true))
         case "settings", "settings-explain", "settings-comms-error", "settings-unsaved":
             // Seed an outstanding review count so the "2 owed" pill renders on the
             // review-requests row. No fixed height: the two-column form sizes to its
@@ -229,8 +234,9 @@ enum Render {
             // the Linux render.py `_telemetry_ledger_fixture`). "telemetry-panel"
             // renders it inside the whole panel, proving the header button and the
             // screen swap; plain "telemetry" renders the screen alone at its natural
-            // height so the charts are big enough to eyeball.
-            let _ = seedTelemetry(store)
+            // height so the charts are big enough to eyeball. "-accounts" is a ledger of
+            // three Claude Code accounts.
+            let _ = s.contains("accounts") ? seedTelemetryAccounts(store) : seedTelemetry(store)
             if s.contains("panel") {
                 ContentView(showTelemetry: true)
             } else {
@@ -533,6 +539,118 @@ enum Render {
                 "at": now - Double(n + 1) * 3600, "ev": "queued",
                 "key": "\(pair.0):github.com/software-mansion/argent#\(900 + n)@f\(n)",
                 "duty": pair.1, "pr": 900 + n])
+        }
+        store.refreshTelemetry()
+        return true
+    }
+
+    /// Three Claude Code accounts in a scratch config, their directories in a scratch
+    /// HOME, named for the screens that list them. Returns their ids, in order.
+    @MainActor
+    private static func listClaudeAccounts(_ store: Store, in scratch: URL) -> [String] {
+        let home = scratch.appendingPathComponent("home")
+        let dirs = ["~/.claude", "~/.claude-work", "~/.claude-gmail"]
+        for dir in dirs {
+            try? FileManager.default.createDirectory(
+                at: home.appendingPathComponent(String(dir.dropFirst(2))), withIntermediateDirectories: true)
+        }
+        setenv("HOME", home.path, 1)
+        let entries = zip(["Personal", "Work", "Gmail"], dirs).map { ["name": $0, "dir": $1] }
+        let config = scratch.appendingPathComponent("config.json")
+        try? JSONSerialization.data(withJSONObject: [ClaudeAccounts.accountsKey: entries])
+            .write(to: config)
+        setenv("DIPLOMAT_CONFIG", config.path, 1)
+        store.claudeAccounts = entries.map { AppConfig.ClaudeAccountEntry(name: $0["name"]!, dir: $0["dir"]!) }
+        return ClaudeAccounts.parse(entries).map(\.id)
+    }
+
+    @MainActor
+    @discardableResult
+    private static func seedClaudeAccounts(_ store: Store) -> Bool {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diplomat-render-accounts-\(getpid())")
+        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let ids = listClaudeAccounts(store, in: scratch)
+        let now = Date().timeIntervalSince1970
+        store.claudeAccountReadings = [
+            ids[0]: ClaudeAccounts.Reading(weekLeft: 0, resetsAt: now + 14 * 3600),
+            ids[2]: ClaudeAccounts.Reading(weekLeft: 0.385, resetsAt: now + 4.2 * 86_400),
+        ]
+        store.claudeAccountsSignedOut = [ids[1]]
+        store.claudeAccountStrategy = .reset
+        return true
+    }
+
+    /// The Telemetry ledger of a machine with three Claude Code accounts: three days
+    /// written before any were configured, then Personal and Work, then Gmail from six
+    /// days ago. Each task drains the account whose window resets soonest, as the
+    /// default strategy does, and its start names it.
+    @MainActor
+    @discardableResult
+    private static func seedTelemetryAccounts(_ store: Store) -> Bool {
+        let scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diplomat-render-telemetry-accounts-\(getpid())")
+        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        AuditLog.dirOverride = scratch
+        let ids = listClaudeAccounts(store, in: scratch)
+
+        let now = Date().timeIntervalSince1970
+        let day = 86_400.0
+        var rng = SeededRandom(seed: 20_261_207)
+        let weekPrice = 120_000_000.0
+        let configuredAt = now - 11 * day, gmailAt = now - 6 * day
+        var left = [0.9, 0.75, 1.0]
+        var tokens = [0.0, 0.0, 0.0]
+        var resets = [now - 12 * day, now - 9.5 * day, now - 2.5 * day]
+        var repo = 0.0, other = 0.0
+        var at = now - 14 * day
+        var spentOn: [(at: Double, account: Int)] = []
+        while at < now {
+            for i in 0..<3 where at >= resets[i] {
+                left[i] = 1
+                resets[i] += 7 * day
+            }
+            let open = (0..<3).filter {
+                (at >= configuredAt || $0 == 0) && ($0 < 2 || at >= gmailAt) && left[$0] > 0.02
+            }
+            let hour = at.truncatingRemainder(dividingBy: day) / 3600
+            let busy = hour < 7 ? 0.15 : 1.0
+            if let i = open.min(by: { resets[$0] < resets[$1] }) {
+                let spent = rng.uniform(0, 0.012) * busy * weekPrice
+                tokens[i] += spent
+                left[i] = max(0, left[i] - spent / weekPrice)
+                repo += spent * 0.7
+                other += spent * 0.3
+                spentOn.append((at, i))
+            }
+            func reading(_ i: Int) -> Any {
+                rng.uniform(0, 1) > 0.06 ? (left[i] * 10_000).rounded() / 10_000 : NSNull()
+            }
+            var sample: [String: Any] = ["at": at, "ev": "sample", "weekLeft": reading(0),
+                                         "repoTokens": repo, "otherTokens": other]
+            if at >= configuredAt {
+                let entries = (0..<(at >= gmailAt ? 3 : 2)).map { i -> [String: Any] in
+                    let r = reading(i)
+                    return ["id": ids[i], "weekLeft": r,
+                            "resetsAt": r is NSNull ? NSNull() : resets[i], "tokens": tokens[i]]
+                }
+                sample["accounts"] = entries
+                sample["weekLeft"] = entries[0]["weekLeft"]
+            }
+            TelemetryLog.append(sample)
+            at += 900
+        }
+
+        for n in 0..<36 {
+            let (started, account) = spentOn[Int(rng.uniform(0, Double(spentOn.count - 1)))]
+            let key = "review:github.com/software-mansion/argent#\(500 + n)@\(String(format: "%040x", n))"
+            TelemetryLog.append(["at": started - 120, "ev": "queued", "key": key,
+                                 "duty": "review", "pr": 500 + n])
+            var start: [String: Any] = ["at": started, "ev": "started", "key": key, "attempt": 1]
+            if started >= configuredAt { start["account"] = ids[account] }
+            TelemetryLog.append(start)
+            TelemetryLog.append(["at": started + rng.logNormal(mu: 7.4, sigma: 0.5), "ev": "done",
+                                 "key": key, "tokens": rng.logNormal(mu: 14.2, sigma: 0.5)])
         }
         store.refreshTelemetry()
         return true
@@ -984,6 +1102,9 @@ enum Render {
             queuedFixture(number: 512, kind: "review", auditAction: "review-req",
                           label: "Review-req · #512 (@octocat) −verdict (auto-approvals off)",
                           counter: .reviewRequests),
+            // A `!Diplomat` comment's ask: the operator's, as the sweep's below is.
+            queuedFixture(number: 515, kind: CommandConfig.prKind, auditAction: CommandConfig.prKind,
+                          label: "!Diplomat · #515", counter: nil),
             // One PR of a sweep the operator asked for: no "Auto · " on its label, and
             // the one kind of row that can be cancelled.
             queuedFixture(number: 503, kind: "review",
@@ -1073,6 +1194,7 @@ enum Render {
         store.autoApproveEnabled = true   // show the master toggle ON + its nested suppressors
         store.autoReviewOverrides = AutoReviewDepth.seed + [AutoReviewOverride(login: "t0tl", depth: "deep")]
         store.communityIssuesEnabled = true
+        store.diplomatCommentsEnabled = true
         store.pipelineEnabled = true   // the pipeline's switches and Linear rows, merge's warning
         store.pipelineMirrorGitHub = true   // and Mirror onto
         store.pipelineMirrorLinear = false
@@ -1090,7 +1212,7 @@ enum Render {
     private static func seedAutofix(_ store: Store) {
         store.prAutofixEnabled = true
         store.autofixStatus = AutofixStatus(
-            updatedAt: Date(), watching: 28, conflictsHandled: 3, reviewsHandled: 2)
+            updatedAt: Date(), watching: 28, conflictsHandled: 3, ciHandled: 0, reviewsHandled: 2)
     }
 
     /// OTHER REPOS holding a scratch checkout whose `upstream` is software-mansion/radon,

@@ -212,9 +212,13 @@ def offer_for(verb: str, own_pr: bool, number: int | None, repo_key: str, label:
 def kind_for(verb: str, own_pr: bool) -> str | None:
     if verb in ("review-req", "review", "comms-review"):
         return KIND_REVIEW_OWN if own_pr else KIND_REVIEW
-    return {"review-reply": KIND_REVIEW_OWN, "conflicts": KIND_CONFLICTS,
-            "issues": KIND_ISSUES, "comms-fix": KIND_ISSUES, "audit": KIND_AUDIT,
-            "investigate": KIND_INVESTIGATE,
+    # A CI fix runs on a conflict fix's rules: its PR and its head's CI runs read,
+    # fast-forward pushes to its head branch, but no job re-run.
+    # A ``!Diplomat`` comment on a PR is fixes on its branch and replies, as review-reply's.
+    return {"review-reply": KIND_REVIEW_OWN, "command": KIND_REVIEW_OWN,
+            "conflicts": KIND_CONFLICTS, "ci": KIND_CONFLICTS, "issues": KIND_ISSUES,
+            "comms-fix": KIND_ISSUES, "command-issue": KIND_ISSUES,
+            "audit": KIND_AUDIT, "investigate": KIND_INVESTIGATE,
             "comms-investigate": KIND_INVESTIGATE}.get(verb)
 
 
@@ -348,6 +352,7 @@ def pools_body(pools: list[dict]) -> dict:
 # MARK: - Admit
 
 ADMIT_DISK = "disk"
+ADMIT_MEMORY = "memory"
 ADMIT_BUDGET = "budget"
 ADMIT_PAUSED = "paused"
 
@@ -369,10 +374,12 @@ class Admit:
                 else {"slots": self.slots})
 
 
-def admit(limit: int, running: int, low_disk: bool, affordable: bool,
+def admit(limit: int, running: int, low_disk: bool, low_memory: bool, affordable: bool,
           auto_run: bool) -> Admit:
     if low_disk:
         return Admit(0, ADMIT_DISK)
+    if low_memory:
+        return Admit(0, ADMIT_MEMORY)
     if not affordable:
         return Admit(0, ADMIT_BUDGET)
     if not auto_run:

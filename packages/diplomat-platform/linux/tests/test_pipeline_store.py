@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import locale
 import os
 import signal
 import stat
@@ -211,7 +212,9 @@ def test_a_takeover_and_a_revoke_of_one_item_drop_each_others_ask(pipe, monkeypa
     assert len(syncs) == 7
 
 
-def test_a_revoke_no_sync_answered_before_a_quit_is_asked_again_at_launch(pipe):
+def test_a_revoke_no_sync_answered_before_a_quit_is_asked_again_at_launch(pipe, monkeypatch):
+    # A sync would rewrite control.json after the corruption below.
+    monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
     pipe.pipeline_force_now("revoke", PR)
     assert Store().pipeline_forced("revoke") == {PR}
     (pipeline.pipeline_dir() / "control.json").write_text('{"revoke": "not a list"}')
@@ -730,6 +733,45 @@ def test_start_fix_is_banned_by_who_wrote_the_parts_text_not_who_filed_it(pipe):
     assert pipe.pipeline_ban(_item(author="mallory", splitFrom="alice")) is None
 
 
+def test_a_pipeline_ask_refused_for_a_ban_names_no_sweep(pipe, rater, monkeypatch):
+    """No sweep queues a Pipeline ask, so its refusal names none, in the feed or on
+    "execute now"; a sweep's own fix of that issue still does."""
+    _spawn_recorder(monkeypatch)
+    _sync(pipe, _result(_fix(), _rate(), {**_linear(), "author": "Carol"}))
+    monkeypatch.setattr("diplomat_app.bans.read",
+                        lambda: [bans.BannedAuthor("carol", "prompt injection")])
+    first, *rest = pipe.queued_tasks
+    swept = dataclasses.replace(rest[0].job, counter=None)
+    assert Store.ban_refusal(swept).partition(" is banned ")[2] == (
+        "(the ask is dropped, sweep again to re-queue it)")
+    pipe._execute_queued_task(first)
+    assert [pipe._run_queued_task(t, forced=False) for t in rest] == [autofix.VERDICT_BANNED] * 2
+    assert pipe.error.partition(":")[0] == "Rating · #7"
+    assert pipe.error.partition(" is banned ")[2] == "(the ask is dropped)."
+    assert [line.partition(" - ")[0] for line in _feed("ban-skip")] == [
+        "Rating · #7", "Issues · #12 · deep", "Issues · ENG-12 · deep"]
+    assert [line.partition(" is banned ")[2] for line in _feed("ban-skip")] == [
+        "(the ask is dropped)"] * 3
+    assert pipe.requested_work == []
+
+
+@pytest.mark.parametrize("kind, url, who", [
+    (autofix.QUEUE_ISSUES_ACTION, ISSUE, "the issue's author"),
+    (autofix.QUEUE_ISSUES_ACTION, LINEAR, "the issue's author"),
+    (autofix.QUEUE_RATE_ACTION, ISSUE, "the issue's author"),
+    (autofix.QUEUE_RATE_ACTION, LAB_ISSUE, "the issue's author"),
+    (autofix.QUEUE_RATE_ACTION, LINEAR, "the issue's author"),
+    (autofix.QUEUE_RATE_ACTION, PR, "the PR's author"),
+    (autofix.QUEUE_RATE_ACTION, LAB_MR, "the PR's author"),
+    (autofix.QUEUE_REVIEW_ACTION, PR, "the PR's author"),
+])
+def test_a_ban_refusal_names_the_author_of_the_item_the_job_works_on(kind, url, who):
+    job = autofix.AgentJob(kind=kind, audit_action=kind, label="l", prompt="", pr_url=url,
+                           author_login="carol")
+    assert Store.refused_who(job) == who
+    assert Store.ban_refusal(job).startswith(f"{who} is banned (")
+
+
 def _unreadable_bans() -> None:
     bans.banned_path().parent.mkdir(parents=True, exist_ok=True)
     bans.banned_path().write_text("{", encoding="utf-8")
@@ -1070,13 +1112,13 @@ def test_a_sync_on_roots_not_all_resolved_is_handed_them_by_key(pipe, rater, mon
 
 def test_a_failed_sync_keeps_the_last_result_and_the_forced_items(pipe, monkeypatch):
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
-    answers = [{"error": "gh: rate limited"}, {"error": "gh: rate limited"},
-               _result(_fix())]
+    # Stamped when the sync asks: ran_since reads a result stamped before it began as not run.
+    answers = [lambda: {"error": "gh: rate limited"}] * 2 + [lambda: _result(_fix())]
     handed = []
 
     def tick(settings, started=None):
         handed.append(settings["force"])
-        return answers.pop(0)
+        return answers.pop(0)()
 
     monkeypatch.setattr(pipeline, "tick", tick)
     first = _result()
@@ -1679,6 +1721,21 @@ def test_a_long_answer_reaches_the_line_hook_whole(tmp_path, monkeypatch):
     assert "".join(lines) == whole
 
 
+@pytest.mark.skipif(not hasattr(locale, "getencoding"),
+                    reason="3.10's subprocess asks C for the locale's encoding")
+@pytest.mark.parametrize("ask", [
+    lambda: promptcore.cli(["x"]),
+    lambda: promptcore.cli(["x"], line=lambda text: None),
+    lambda: promptcore.build_prompt({}),
+    promptcore.opencode_session_model,
+])
+def test_the_core_is_read_as_utf8_under_any_locale(tmp_path, monkeypatch, ask):
+    """The core prints UTF-8 whatever the locale; this text does not decode as EUC-JP."""
+    _script_core(tmp_path, monkeypatch, "printf 'zażółć — ready'")
+    monkeypatch.setattr(locale, "getencoding", lambda: "euc_jp")
+    assert ask() == "zażółć — ready"
+
+
 def test_a_core_past_its_deadline_is_killed_while_its_lines_are_read(tmp_path, monkeypatch):
     _script_core(tmp_path, monkeypatch, "echo first\nsleep 30")
     lines, procs = [], []
@@ -2009,7 +2066,7 @@ def _alive(pid: int) -> bool:
             return fh.read().split(") ")[-1][0] not in "ZX"
     except OSError:
         # No /proc: the kill answers.
-        return not os.path.isdir("/proc")
+        return not os.path.exists("/proc/self/stat")
 
 
 @pytest.mark.skipif(not os.path.exists("/proc/self/stat"), reason="reads the real /proc")
@@ -2030,8 +2087,9 @@ def test_a_core_reaped_while_it_is_read_is_dead():
             while _alive(child):
                 assert time.time() < deadline, "its zombie reads alive"
             parent.stdin.close()
-            while os.path.exists(f"/proc/{child}") and time.time() < deadline:
+            while os.path.exists(f"/proc/{child}"):
                 assert not _alive(child)
+                assert time.time() < deadline, "nothing reaped it"
 
 
 def test_stopping_the_sync_ends_its_core_and_what_the_core_started(pipe, tmp_path,
@@ -2228,12 +2286,13 @@ def test_a_sync_that_found_the_lock_held_retires_nothing(pipe, monkeypatch):
 
 def test_a_takeover_and_a_revoke_are_retired_only_by_a_sync_that_ran(pipe, monkeypatch):
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
-    answers = [_result(at="2026-11-20T10:00:00Z"), _result()]
+    # Stamped when the sync asks: ran_since reads a result stamped before it began as not run.
+    answers = [lambda: _result(at="2026-11-20T10:00:00Z"), _result]
     handed = []
 
     def tick(settings, started=None):
         handed.append(settings["force"])
-        return answers.pop(0)
+        return answers.pop(0)()
 
     monkeypatch.setattr(pipeline, "tick", tick)
     pipe.pipeline_force_now("takeover", ISSUE)

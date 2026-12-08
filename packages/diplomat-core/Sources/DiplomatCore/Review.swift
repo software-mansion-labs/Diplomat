@@ -120,8 +120,8 @@ public struct ReviewConfig: Codable, Equatable {
     public var softApprove: Bool
 
     /// For a specific PR: whether it's mine, someone else's, or not yet determined. The
-    /// wizard polls the PR's author and sets this; the monitors set it directly (they
-    /// always know). Ignored unless single-PR.
+    /// wizard polls the PR's author and sets this; `forPR` and the monitors set it
+    /// directly. Ignored unless single-PR.
     public var specificAuthor: SpecificAuthor
 
     /// A single PR of mine on the pipeline's fast track (read only with `specificAuthor`
@@ -268,9 +268,15 @@ public struct ReviewConfig: Codable, Equatable {
         blocks["diplomatTag"].map { AgentModel.fillTag($0, model: AgentModel.detected()) }
     }
 
-    private func reviewOnlyInstructions(_ blocks: [String: String]) -> String {
-        let range = effFinalPass ? "finalVerification" : "incrementalReviewRange"
-        return [blocks["reviewOnly"], blocks[range]].compactMap { $0 }.joined(separator: " ")
+    /// The diff this run reviews - the whole PR for a verdict pass, else what changed
+    /// since an earlier review - and where the next review starts. The ref names the repo,
+    /// as one checkout serves every repo its remotes name, lowercased so every run on a PR
+    /// names the same one.
+    private func reviewRange(_ blocks: [String: String], final: Bool) -> String {
+        let (owner, repo) = targetRepo
+        let ref = "\(owner)/\(repo)/\(isSinglePR ? prRef.numberString : "<number>")".lowercased()
+        return [blocks[final ? "finalVerification" : "incrementalReviewRange"], blocks["recordReview"]]
+            .compactMap { $0?.replacingOccurrences(of: "{ref}", with: ref) }.joined(separator: " ")
     }
 
     /// How a review on someone else's PR is built, whenever this run may submit one, and
@@ -319,9 +325,9 @@ public struct ReviewConfig: Codable, Equatable {
         let (owner, repo) = targetRepo
 
         // A specific PR may be mine OR someone else's — which decides whether the agent
-        // may touch the branch. When we know the author (the wizard polled it, or a
-        // monitor set it) emit the mine-only / review-only prompt directly; otherwise
-        // (author still pending) fall back to the author-gated CASE A/B prompt.
+        // may touch the branch. When we know the author emit the mine-only / review-only
+        // prompt directly; otherwise (author still pending) fall back to the author-gated
+        // CASE A/B prompt.
         if isSinglePR {
             switch specificAuthor {
             case .mine:
@@ -346,7 +352,8 @@ public struct ReviewConfig: Codable, Equatable {
         if let n = PRRef.LocalRepo.gitlabNote(targetLocal) { out.append(n) }
 
         // For someone else's PRs, frame the whole task as look-don't-touch up front.
-        if isReviewOnly { out.append(reviewOnlyInstructions(blocks)) }
+        if isReviewOnly, let b = blocks["reviewOnly"] { out.append(b) }
+        out.append(reviewRange(blocks, final: effFinalPass))
         let chosen = ReviewCatalog.depth(id: depth)
         if let b = blocks["premise"] { out.append(b) }
         out.append(chosen.fragment)
@@ -370,7 +377,7 @@ public struct ReviewConfig: Codable, Equatable {
 
     /// The single-PR prompt for a PR we ALREADY know is mine: no author poll, no
     /// CASE A/B — just the mine-only disposition (review approach + bar + fix-on-branch,
-    /// with reply/mark-ready gated by their toggles). Used by the auto-fix monitor.
+    /// with reply/mark-ready gated by their toggles).
     private func buildKnownMinePrompt(review: CoreAssets.Review?, scope: [String: String],
                                       blocks: [String: String]) -> String {
         let specific = review?.specific ?? [:]
@@ -382,6 +389,7 @@ public struct ReviewConfig: Codable, Equatable {
         // First and foremost: screen + verify + fix/dismiss every reviewer finding
         // already on the PR, BEFORE the agent's own review.
         out.append(fill(specific["reviewerFindingsFirst"] ?? ""))
+        out.append(reviewRange(blocks, final: false))
         if let b = blocks["premise"] { out.append(b) }
         out.append(chosen.fragment)
         if let bar = blocks["bar"] { out.append(bar) }
@@ -402,10 +410,9 @@ public struct ReviewConfig: Codable, Equatable {
         return out.filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
-    /// The single-PR prompt for a PR we ALREADY know is someone else's (a review
-    /// requested from me): no author poll, no CASE A/B — the review-only, hands-off
-    /// disposition directly (a formal review whenever one is to be posted, never touching
-    /// the branch). Used by the review-request monitor.
+    /// The single-PR prompt for a PR we ALREADY know is someone else's: no author poll,
+    /// no CASE A/B — the review-only, hands-off disposition directly (a formal review
+    /// whenever one is to be posted, never touching the branch).
     private func buildKnownTheirsPrompt(review: CoreAssets.Review?, scope: [String: String],
                                         blocks: [String: String]) -> String {
         let specific = review?.specific ?? [:]
@@ -413,7 +420,8 @@ public struct ReviewConfig: Codable, Equatable {
         var out: [String] = []
         out.append(fill(scope["single"] ?? ""))
         if let n = PRRef.LocalRepo.gitlabNote(targetLocal) { out.append(n) }
-        out.append(reviewOnlyInstructions(blocks))
+        out.append(blocks["reviewOnly"] ?? "")
+        out.append(reviewRange(blocks, final: effFinalPass))
         if let b = blocks["premise"] { out.append(b) }
         out.append(chosen.fragment)
         if let bar = blocks["bar"] { out.append(bar) }
@@ -444,6 +452,7 @@ public struct ReviewConfig: Codable, Equatable {
         // The review work itself is the same regardless of author; only the
         // disposition differs, so everything both cases share comes before the split
         // and CASE B is the last section: whatever follows its header is CASE B's alone.
+        out.append(reviewRange(blocks, final: false))
         if let b = blocks["premise"] { out.append(b) }
         out.append(chosen.fragment)
         if let bar = blocks["bar"] { out.append(bar) }
@@ -459,7 +468,9 @@ public struct ReviewConfig: Codable, Equatable {
 
         // CASE B — it's someone else's: review only, hands off the branch.
         out.append(fill(specific["otherHeader"] ?? ""))
-        out.append(reviewOnlyInstructions(blocks))
+        out.append(blocks["reviewOnly"] ?? "")
+        // A verdict pass widens the shared range to the whole PR, which only CASE B takes.
+        if effFinalPass { out.append(blocks["finalVerification"] ?? "") }
         out += reviewBlocks(blocks)
         out.append(fill(specific["otherNoMarkReady"] ?? ""))
         if let b = verdictClose(blocks) { out.append(b) }

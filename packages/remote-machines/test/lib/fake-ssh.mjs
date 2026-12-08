@@ -2,8 +2,8 @@
 // Stands in for `ssh` (RM_SSH), so no test reaches a real host. FAKE_SSH_HOSTS is a
 // JSON file of {target: {hostname, user?, port?, extra?, behavior?, overrides?, inject?}}:
 //   - `ssh -G <target>` prints what that entry resolves to (an unknown target resolves
-//     to itself), with FAKE_KNOWN_HOSTS as the known_hosts file and `extra` lines
-//     ('proxyjump j', 'hostkeyalias a') appended;
+//     to itself), after `resolveDelayMs` if set, with FAKE_KNOWN_HOSTS as the known_hosts
+//     file and `extra` lines ('proxyjump j', 'hostkeyalias a') appended;
 //   - a probe of a target fails to resolve while FAKE_SSH_FAILS/<target> counts down;
 //   - a probe of a target with behavior 'auth' or 'refused' fails the way ssh does, and
 //     'hang' never answers while a grandchild holds its stderr (as a ProxyCommand does);
@@ -24,6 +24,7 @@ if (g !== -1) {
   const target = args[g + 1] === '--' ? args[g + 2] : args[g + 1];
   const h = hosts[target] ?? {};
   const uri = /^ssh:\/\/(.+):(\d+)$/.exec(target); // how real ssh reads an ssh:// target
+  if (h.resolveDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, h.resolveDelayMs);
   process.stdout.write([
     `hostname ${h.hostname ?? uri?.[1] ?? target}`,
     `user ${h.user ?? os.userInfo().username}`,

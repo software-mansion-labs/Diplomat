@@ -12,6 +12,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import stat
 import threading
 import time
@@ -160,7 +161,7 @@ def test_every_setting_round_trips_under_the_contract_key():
     assert (st.comms_enabled, st.comms_keywords_raw, st.comms_sender_allowlist_raw,
             st.comms_act_requests, st.comms_act_bumps, st.comms_act_investigations,
             st.comms_notify, st.comms_model, st.comms_seen_at) == (
-        False, "", "", True, True, True, True, "haiku", "")
+        False, "", "", True, True, True, True, "", "")
     st.comms_enabled = True
     st.comms_keywords_raw = "argent, release train"
     st.comms_sender_allowlist_raw = "@kacper U2"
@@ -249,6 +250,22 @@ def test_the_tick_is_handed_the_settings(comms_store, monkeypatch):
     assert handed["settings"]["login"] == "alice"
     assert comms_store.comms_identity == ME
     assert comms_store.comms_last_poll is not None
+
+
+@needs_core
+def test_a_model_never_picked_triages_on_comms_jsons(
+        tmp_path, slack, comms_store, monkeypatch):  # noqa: F811 — the stub Slack
+    assets = tmp_path / "assets"
+    shutil.copytree(core.assets_dir(), assets)
+    model = json.loads((assets / "comms.json").read_text())
+    (assets / "comms.json").write_text(json.dumps({**model, "model": "sonnet"}))
+    monkeypatch.setenv("DIPLOMAT_CORE", str(assets))
+    monkeypatch.setenv("DIPLOMAT_CLAUDE", str(_stub_claude(tmp_path)))
+    comms_store.comms_flush_after_secs = 0
+    secs = _first_tick(comms_store.comms_settings_payload())
+    _Slack.messages = [_slack_message(f"{secs + 5}.000100", "UALICE", "review PR 12?")]
+    comms_store._comms_poll_once()
+    assert re.findall(r"--model (\S+)", (tmp_path / "args.txt").read_text()) == ["sonnet"]
 
 
 def test_a_plan_is_handed_the_three_act_switches(comms_store, monkeypatch):
@@ -463,7 +480,8 @@ def test_a_comms_asks_cancel_says_what_brings_it_back_naming_no_sweep(comms_stor
     _tick(comms_store, monkeypatch, _ask(1, "review", 12), _ask(2, "fix_issue", 7),
           (_message(3, "the screenshot tool hangs"), _decision("investigate", 0, "hangs")))
     panel = Panel(comms_store)
-    tips = [next(b for b in row.findChildren(QPushButton) if b.text() == "cancel").toolTip()
+    tips = [next(b for b in row.findChildren(QPushButton)
+                 if b.accessibleName() == "cancel").toolTip()
             for row in panel.findChildren(QueuedTaskRow)]
     panel.deleteLater()
 
@@ -1243,7 +1261,8 @@ def test_a_review_the_switched_off_monitor_holds_is_taken_and_drains(comms_store
     comms_store.queue_auto_run = True
     held = _review_req(12)
     comms_store.queued_tasks = [held]
-    assert comms_store.is_held(held) and comms_store.drainable_tasks == []
+    assert comms_store.is_held(held) and comms_store.held_by_monitor(held)
+    assert comms_store.drainable_tasks == []
     m, d = _ask(1, "review", 12)
     _tick(comms_store, monkeypatch, (m, d))
 
@@ -1251,8 +1270,18 @@ def test_a_review_the_switched_off_monitor_holds_is_taken_and_drains(comms_store
     [action] = _events()
     assert (action["outcome"], action["queueKey"]) == (
         "already queued, at the front of its band", qkey("review-req", 12))
-    assert not comms_store.is_held(held)
+    assert not comms_store.is_held(held) and not comms_store.held_by_monitor(held)
     assert [t.id for t in comms_store.drainable_tasks] == [qkey("review-req", 12)]
+
+
+def test_the_readme_names_the_ping_that_starts_a_switched_off_monitors_work():
+    """The drain starts a find a ping took though its monitor is off (above), so the
+    README's hold paragraph names that ping beside "execute now"."""
+    readme = " ".join((Path(__file__).resolve().parents[1] / "README.md")
+                      .read_text(encoding="utf-8").split())
+    held = readme.split("(reading *❚❚ monitor off*), but ", 1)[1].split(" So", 1)[0]
+    assert held == ("nothing starts by itself — only *execute now* does, or a "
+                    "[Comms](../../../docs/comms.md) ping that asked for that work.")
 
 
 @needs_core
@@ -1585,6 +1614,20 @@ def test_a_dry_run_into_a_named_dir_ticks_that_dir(monkeypatch):
     assert ticked == [Path(os.environ["DIPLOMAT_COMMS_DIR"])]
 
 
+@pytest.mark.parametrize("picked", ["", "  "])
+def test_a_dry_run_names_the_model_a_blank_one_triages_on(monkeypatch, capsys, picked):
+    from diplomat_app import selftest
+
+    if picked:
+        Store().comms_model = picked
+    monkeypatch.setattr(Store, "fetch_me", lambda self: None)
+    monkeypatch.setattr(comms, "tunables", lambda: {**core.comms(), "model": "sonnet"})
+    monkeypatch.setattr(comms, "tick", lambda s: {"me": None, "items": [], "error": None})
+    assert selftest.run_comms_poll() == 0
+    assert capsys.readouterr().out.startswith(
+        f"== comms tick · dir {comms.comms_dir()} · model sonnet ==\n")
+
+
 # MARK: - the Settings Test button
 
 
@@ -1719,6 +1762,7 @@ def test_the_docs_name_exactly_the_comms_json_keys_linux_reads(monkeypatch):
     monkeypatch.setattr("diplomat_runtime.promptcore.core_bin", lambda: "/bin/core")
     monkeypatch.setattr("subprocess.Popen", _answering_core([]))
     comms.poll_secs(), comms.tick({}), comms.auth(), comms.batch_defaults()
+    comms.default_model()
     readme = (core.assets_dir() / "README.md").read_text(encoding="utf-8")
     row = next(r for r in readme.splitlines() if r.startswith("| `comms.json` |"))
     assert set(re.findall(r"`(\w+)`", row.split("reads only", 1)[1])) == read

@@ -24,7 +24,7 @@ fs.mkdirSync(STATE, { recursive: true });
 // State the fakes coordinate through:
 //   running     -> exists iff an emulator holds the AVD lock; contains the AVD name
 //   data_marker -> DIRTY (unwiped) or CLEAN (wiped)
-const FAKE_ADB = `#!/bin/bash
+const FAKE_ADB = `#!/bin/sh
 S="${STATE}"; SERIAL="emulator-5554"
 if [ "$1" = "devices" ]; then
   echo "List of devices attached"
@@ -43,7 +43,7 @@ if [ "$1" = "-s" ]; then
 fi
 exit 0
 `;
-const FAKE_EMULATOR = `#!/bin/bash
+const FAKE_EMULATOR = `#!/bin/sh
 S="${STATE}"; avd=""; wipe=0
 while [ $# -gt 0 ]; do
   case "$1" in

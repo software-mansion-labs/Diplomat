@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from diplomat_runtime import activity, appconfig, autobudget, autofix, telemetry
+from diplomat_runtime import activity, appconfig, autobudget, autofix, claudeaccounts, telemetry
 from test_autofix import _fixture_root, _spawn_recorder, store  # noqa: F401 — the shared
 # Store fixture and spawn stub, reused rather than rebuilt: a second copy would
 # be a second set of probe stubs to keep in step with the real one.
@@ -65,7 +65,8 @@ def _finished_tasks(at: float, tokens: list[float]) -> None:
 
 def _probe(monkeypatch, week):
     """What the OAuth usage probe reports is left of the week, as a fraction."""
-    monkeypatch.setattr("diplomat_runtime.quota.week_left", lambda: week)
+    got = None if week is None else claudeaccounts.Reading(week_left=week, resets_at=None)
+    monkeypatch.setattr("diplomat_runtime.quota.reading", lambda _account, **_: got)
 
 
 def _ledger_with_priced_tasks(monkeypatch, tokens: list[float]) -> None:
@@ -239,10 +240,10 @@ def test_a_probe_that_cannot_answer_never_holds_work_back(monkeypatch):
     # A probe that RAISES is the same answer, not an exception into a dispatch.
     autobudget._reset_cache()
 
-    def boom():
+    def boom(_account, **_):
         raise OSError("network unreachable")
 
-    monkeypatch.setattr("diplomat_runtime.quota.week_left", boom)
+    monkeypatch.setattr("diplomat_runtime.quota.reading", boom)
     assert autobudget.decide().affordable
 
 
@@ -296,11 +297,11 @@ def test_one_answer_is_reused_across_a_poll_that_asks_repeatedly(monkeypatch):
     whose spend cannot have moved in between. Only the first costs a fold."""
     calls = []
 
-    def counted():
+    def counted(_account, **_):
         calls.append(1)
-        return 0.9
+        return claudeaccounts.Reading(week_left=0.9, resets_at=None)
 
-    monkeypatch.setattr("diplomat_runtime.quota.week_left", counted)
+    monkeypatch.setattr("diplomat_runtime.quota.reading", counted)
 
     now = time.time()
     for _ in range(8):
@@ -782,10 +783,10 @@ def test_no_reading_at_all_is_an_unknown_not_a_yes(monkeypatch):
 
 
 def test_a_probe_that_raises_is_an_unknown_too(monkeypatch):
-    def boom():
+    def boom(_account, **_):
         raise OSError("no network")
 
-    monkeypatch.setattr("diplomat_runtime.quota.week_left", boom)
+    monkeypatch.setattr("diplomat_runtime.quota.reading", boom)
     assert autobudget.tokens_left() is None
 
 

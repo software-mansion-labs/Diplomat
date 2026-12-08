@@ -4,11 +4,12 @@ Nearly every setting belongs to one front-end and lives in that front-end's own
 store (``QSettings`` here, ``UserDefaults`` on macOS). A few can't: the repo roots
 every spawn ``cd``s into, the cap on how many automatic agents may run here at
 once, the four knobs of the spending budget those agents are started against,
-which agent CLI a spawn runs (with the model it is pinned to, and whether it opens a
-window), and where that agent's GitHub token is read from. They are what the
-spawner, the budget gate and the runner in this package read, and this package
-imports no Qt, so it has no ``QSettings`` to ask; the runner and its model are read
-by the ``diplomat-core`` binary as well, which is a separate process.
+which agent CLI a spawn runs (with the model it is pinned to, whether it opens a
+window, and the Claude Code accounts it signs in as), and where that agent's GitHub
+token is read from. They are what the spawner, the budget gate and the runner in this
+package read, and this package imports no Qt, so it has no ``QSettings`` to ask; the
+runner and its model are read by the ``diplomat-core`` binary as well, which is a
+separate process.
 
 One more sits with them without needing to: how long a run may go on before the
 resolver calls it over, which belongs beside the cap it hands bays back to and is
@@ -36,7 +37,7 @@ import time
 from pathlib import Path
 
 # The gate's own default + range for the task cap, and the shared atomic writer.
-from . import autofix
+from . import autofix, claudeaccounts
 from .atomicjson import read_object, write_atomic
 
 # Keys. Kept in sync with Swift's `AppConfig` (diplomat-platform/macos/Sources/Diplomat/AppConfig.swift).
@@ -304,6 +305,26 @@ def set_repo_roots(paths: list[str]) -> None:
         data.pop(REPO_ROOTS, None)
     data.pop(REPO_ROOT, None)
     write_atomic(path(), data)
+
+
+def claude_accounts() -> list[dict]:
+    """The Claude Code accounts as stored (:data:`claudeaccounts.ACCOUNTS_KEY`): each
+    ``{"name", "dir"}`` as typed, entries with no directory dropped."""
+    out = []
+    for entry in get_list(claudeaccounts.ACCOUNTS_KEY):
+        where = entry.get("dir") if isinstance(entry, dict) else None
+        if not isinstance(where, str) or not where.strip():
+            continue
+        name = entry.get("name")
+        out.append({"name": name if isinstance(name, str) else "", "dir": where})
+    return out
+
+
+def set_claude_accounts(entries: list[dict]) -> None:
+    """Store the Claude Code accounts (none removes the key)."""
+    set_list(claudeaccounts.ACCOUNTS_KEY,
+             [{"name": e["name"].strip(), "dir": e["dir"].strip()}
+              for e in entries if e["dir"].strip()])
 
 
 def get_bool(key: str, default: bool) -> bool:

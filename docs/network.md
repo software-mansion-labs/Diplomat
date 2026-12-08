@@ -118,7 +118,7 @@ stranger owes far more than a member.
 ## Taking a job
 
 A machine takes work while it has room: the task cap in Settings, less what it already runs, and
-nothing while the disk is low, the budget gate holds, or automatic work is paused. A job started
+nothing while the disk or memory is low, the budget gate holds, or automatic work is paused. A job started
 by hand in the panel is not held to that room: this machine takes it at once when it can take
 jobs at all - Tor and docker ready, a Claude credential on the machine - and the job's hours are
 within the longest job it takes. Otherwise the job waits in the pool for another machine, and
@@ -236,7 +236,7 @@ Network screen names it.
 |---|---|
 | Review of someone else's PR | a review with line comments and thread replies on that PR; approve or request changes only where the review policy lets it |
 | Answering reviews on your PR | thread replies, resolving threads, fast-forward pushes to that PR's branch when the branch is in the repository itself or in your own fork of it; marking it ready only where the setting allows |
-| Conflicts | fast-forward pushes to that PR's branch when the branch is in the repository itself or in your own fork of it |
+| Conflicts, and a fix of failing CI | fast-forward pushes to that PR's branch when the branch is in the repository itself or in your own fork of it; a CI fix cannot re-run a job |
 | Issue | add or remove itself as an assignee, comment on that issue, push one new branch - in the repository itself or in your own fork of it - and fast-forward it, open one draft PR from it |
 | Audit | push up to 24 new branches, in the repository itself or in your own fork of it, and fast-forward them, open one draft PR from each; nothing when read-only |
 | Investigate | nothing |

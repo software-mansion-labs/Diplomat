@@ -122,7 +122,7 @@ public enum GH {
         let path = (try? Data(contentsOf: outURL))
             .flatMap { String(data: $0, encoding: .utf8) }?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+        return path.hasSuffix("/gh") && FileManager.default.isExecutableFile(atPath: path) ? path : nil
     }
 
     static func stop(_ proc: Process) {
@@ -231,7 +231,8 @@ public enum GH {
     }
 
     /// Run a shared `assets/graphql` query. A `repo` is passed as `$owner`/`$name`.
-    /// `variables` go through gh's `-f`, which sends the value as a string;
+    /// `variables` go through gh's `-f`, which sends the value as a string, and a key
+    /// repeated as `k[]` as an array of them;
     /// `typedVariables` through `-F`, which lets gh parse it into the JSON type the
     /// query declares — the spelling a `Boolean!` needs.
     ///

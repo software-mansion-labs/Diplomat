@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import shutil
 import socketserver
 import subprocess
@@ -16,6 +17,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -29,6 +31,7 @@ from diplomat_runtime import (
     atomicjson,
     autofix,
     localrepos,
+    memfloor,
     network,
     review,
     telemetry,
@@ -532,11 +535,15 @@ def test_the_admit_is_said_when_it_changes_and_once_a_minute(store, on, daemon, 
     store._network_cycle_once(1063.0)
     assert d.sent("admit")[-1] == {"slots": 0, "reason": "budget"}
 
+    monkeypatch.setattr("diplomat_app.store.memfloor.read", lambda: SimpleNamespace(low=True))
+    store._network_cycle_once(1064.0)
+    assert d.sent("admit")[-1] == {"slots": 0, "reason": "memory"}
+
     monkeypatch.setattr("diplomat_app.store.diskfloor.lowest",
                         lambda paths: SimpleNamespace(low=True))
-    store._network_cycle_once(1064.0)
+    store._network_cycle_once(1065.0)
     assert d.sent("admit")[-1] == {"slots": 0, "reason": "disk"}
-    assert len(d.sent("admit")) == 6 and len(d.sent("pools")) == 1
+    assert len(d.sent("admit")) == 7 and len(d.sent("pools")) == 1
 
 
 def test_the_admit_leaves_out_the_bays_ratings_hold(store, on, daemon):
@@ -1408,6 +1415,35 @@ def test_a_job_refused_for_its_own_reason_does_not_stop_the_queue(
     assert calls == []
 
 
+def test_a_refused_find_is_staged_back_and_a_refused_ask_comes_back_from_the_ask_list(
+        swept_store, on, daemon, monkeypatch):
+    """Each takes the route ``offerToNetwork``'s doc names for it."""
+    d = daemon({"/offer": _refuses("pr-1", "pr-6")})
+    _spawn_recorder(monkeypatch)
+    swept_store.request_review_sweep(_sweep(swept_store))
+    find = autofix.QueuedTask("review-req:o/r#6", job(6), 1)
+    ask = swept_store.queued_tasks[0]
+
+    staged = {}
+    for task in (find, ask):
+        swept_store._staged_queue = []
+        swept_store._run_queued_task(task, forced=False)
+        staged[task.id] = [e.id for e in swept_store._staged_queue]
+    swept_store._staged_queue = []
+    swept_store._offer_requested_work()
+
+    assert [b["item"] for b in d.sent("offer")] == ["pr-6", "pr-1"]
+    assert staged == {find.id: [find.id], ask.id: []}
+    assert [e.id for e in swept_store._staged_queue] == [ask.id, "review:o/r#2"]
+
+    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+             / "Store.swift").read_text(encoding="utf-8")
+    doc = swift[:swift.index("private func offerToNetwork(")]
+    said = re.split(r"\n\s*///\s*\n", doc[doc.rindex("A job the network does not take"):])[0]
+    assert dict(re.findall(r"\b(find|ask)\b[^`]*`(\w+)`", said)) == {
+        "find": "stageQueued", "ask": "offerRequestedWork"}
+
+
 def test_a_refusal_of_a_jobs_own_ends_with_the_offer_that_goes_through(
         store, on, daemon, monkeypatch):
     d = daemon({"/offer": _refuses("pr-6", "pr-8")})
@@ -1714,10 +1750,12 @@ def test_a_paused_item_is_held_and_a_full_cap_a_low_disk_and_a_spent_budget_are_
     d = daemon({"/offer": lambda body: (200, {"taskId": body["item"]})})
     calls = _spawn_recorder(monkeypatch)
 
-    # Each of the three holds a local dispatch, never a job another machine may take.
+    # Each of the four holds a local dispatch, never a job another machine may take.
     read = []
     monkeypatch.setattr("diplomat_app.store.diskfloor.lowest", lambda paths: (
         read.append("disk"), SimpleNamespace(low=True, path="/", free=0, floor=1))[1])
+    monkeypatch.setattr("diplomat_app.store.memfloor.read", lambda: (
+        read.append("memory"), memfloor.Reading(1, None, 20, 5))[1])
     monkeypatch.setattr("diplomat_app.store.autobudget.enabled", lambda: True)
     monkeypatch.setattr("diplomat_app.store.autobudget.decide", lambda: (
         read.append("budget"), autofix.Budget(affordable=False))[1])
@@ -1727,7 +1765,7 @@ def test_a_paused_item_is_held_and_a_full_cap_a_low_disk_and_a_spent_budget_are_
     bays[0] = 0
     assert store.dispatch_agent(job(4), autofix.SOURCE_AUTO) == "spawned"
     assert len(d.sent("offer")) == 2
-    assert read == [], "the disk and the budget are read for the admit, not for an offer"
+    assert read == [], "the disk, memory and budget are read for the admit, not for an offer"
 
     store.review_requests_enabled = False
     assert store.dispatch_agent(job(2), autofix.SOURCE_AUTO) == autofix.VERDICT_AT_CAPACITY
@@ -1791,6 +1829,29 @@ def test_each_option_is_what_the_jobs_own_prompt_allows(store, on, daemon, monke
         kind="audit", audit_action="audit", label="Audit", prompt="A",
         **dn.terms(audit.AuditConfig(open_prs=allowed).prompt_payload()))
     assert _offered_options(store, d, sweep) == {"kind": "audit", "readOnly": not allowed}
+
+
+def test_a_diplomat_comments_issue_ask_may_open_prs_and_its_pr_ask_keeps_its_terms(
+        store, on, daemon, monkeypatch):
+    """An issue's prompt opens a draft PR, as on macOS, whose ``Allows()`` leaves
+    ``noPRs`` false."""
+    from diplomat_runtime import commands
+
+    d = daemon({"/offer": lambda body: (200, {"taskId": body["kind"] + body["item"]})})
+    _spawn_recorder(monkeypatch)
+
+    def ask(number: int, on_pr: bool) -> autofix.AgentJob:
+        item = f"https://github.com/o/r/{'pull' if on_pr else 'issues'}/{number}"
+        c = commands.ForgeComment(id=f"IC_{number}", url=f"{item}#c", item_url=item,
+                                  number=number, on_pr=on_pr, author="alice",
+                                  body="!Diplomat go", created_at="2026-12-07T10:00:00Z")
+        return store._requested_task(autofix.RequestedWork(
+            number=number, url=item, author="",
+            config=commands.CommandConfig.from_comment(c).to_json(), repo="o/r")).job
+
+    assert _offered_options(store, d, ask(7, True)) == {"kind": "review-own",
+                                                        "markReady": False}
+    assert _offered_options(store, d, ask(8, False)) == {"kind": "issues", "noPRs": False}
 
 
 def test_a_review_follows_the_prompt_builders_gates():

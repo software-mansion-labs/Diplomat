@@ -65,7 +65,7 @@ def cli(args: list[str], *, stdin: object = None, timeout: float = 30,
         proc = subprocess.Popen(  # noqa: S603 — argv is a literal list
             [core_bin(), *args],
             stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", env=env,
             start_new_session=started is not None,
         )
     except OSError as exc:
@@ -146,7 +146,7 @@ def opencode_session_model() -> str:
     try:
         proc = subprocess.run(  # noqa: S603 — argv is a literal list, not a shell string
             [core_bin(), "opencode-session-model"], stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=10, check=True)
+            capture_output=True, encoding="utf-8", timeout=10, check=True)
     except (CoreBinaryMissing, OSError, subprocess.SubprocessError):
         return ""
     return proc.stdout.strip()
@@ -154,8 +154,8 @@ def opencode_session_model() -> str:
 
 def build_prompt(config: dict) -> str:
     """Assemble a prompt by shelling out to diplomat-core. ``config`` is the JSON
-    payload whose ``kind`` is ``review`` | ``conflicts`` | ``audit`` | ``issues`` |
-    ``investigate`` | ``comms-classifier``."""
+    payload whose ``kind`` is ``review`` | ``conflicts`` | ``ci`` | ``audit`` |
+    ``issues`` | ``investigate`` | ``command`` | ``command-issue`` | ``comms-classifier``."""
     binary = core_bin()
     env = dict(os.environ)
     env.setdefault("DIPLOMAT_CORE", str(core.assets_dir()))
@@ -164,7 +164,7 @@ def build_prompt(config: dict) -> str:
             [binary, "build-prompt"],
             input=json.dumps(config),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             env=env,
             # Prompt assembly is local string work (milliseconds). A bound is mandatory:
             # this runs synchronously on the Qt UI thread (wizard "Spawn") and inside the

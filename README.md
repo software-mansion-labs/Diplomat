@@ -10,7 +10,7 @@ issues, and act on what people ask you on Slack. You decide; they do the legwork
 
 | | |
 |---|---|
-| **Time** | A review is written before you open the PR. Conflicts and review threads on your own PRs are fixed and pushed. A new issue from outside the team is reproduced and, if it is real, comes back as a draft PR. A Slack "can you look at #412?" is queued before you have read it. |
+| **Time** | A review is written before you open the PR. Conflicts, failing CI and review threads on your own PRs are fixed and pushed. A new issue from outside the team is reproduced and, if it is real, comes back as a draft PR. A Slack "can you look at #412?" is queued before you have read it. |
 | **Money** | Every task is priced from your real usage, and automatic work holds before your rate limit or credit runs dry. Telemetry shows what each task costs. Work spreads over the machines and devices you already have. |
 | **Power** | One maintainer, a swarm: agents in parallel, each with its own simulator; full-repo audits ranked by severity; every open issue and your own PRs rated, and the ones within each repo's limit (low/low by default) fixed, reviewed and merged with nobody in the loop, if you let it. |
 
@@ -21,7 +21,7 @@ tracked.
 
 ```mermaid
 flowchart TB
-  GH["GitHub monitors<br/>review requests · your PRs · new issues"] --> Q
+  GH["GitHub monitors<br/>review requests · your PRs · new issues · !Diplomat comments"] --> Q
   SL["Comms<br/>Slack asks, triaged"] --> Q
   PL["Pipeline<br/>GitHub + Linear, rated · fast-tracked within limits"] --> Q
   YOU["You<br/>panel · wizards"] --> Q
@@ -116,12 +116,13 @@ Everything here can be changed in Settings (⚙︎).
 
 | Behaviour | Default |
 |---|---|
-| Fix my PRs: conflicts and review threads | **on** |
+| Fix my PRs: conflicts, failing CI and review threads | **on** |
 | Review PRs that request me | **on**, from any author (an allowlist narrows it) |
 | Depth of those reviews | **standard**; my own PRs **max** (a per-author table sets others) |
 | Submit approve / request-changes verdicts | **off**, a neutral `COMMENT` review |
 | Thank-you review (body only) on a perfectly clean PR | **on** |
 | Reproduce and fix new community issues | **on**, issues filed from then on |
+| Act on my `!Diplomat` comments on PRs and issues | **on**, comments left from then on |
 | Nudge agents stalled on API errors | **on** |
 | Automatic agents running at once | **2** (1-16) |
 | Hold automatic work when the limit runs low | **on**: 95% confidence; until a task can be priced, keeps 20% of a window (or $1 of credit once Hermes has billed a task) |

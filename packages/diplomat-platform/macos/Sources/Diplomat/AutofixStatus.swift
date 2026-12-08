@@ -8,6 +8,7 @@ struct AutofixStatus: Equatable {
     var updatedAt: Date?
     var watching: Int
     var conflictsHandled: Int
+    var ciHandled: Int
     var reviewsHandled: Int
 
     /// A recent poll ⇒ the monitor is alive. The poll cadence is a few minutes; allow
@@ -17,5 +18,5 @@ struct AutofixStatus: Equatable {
         return Date().timeIntervalSince(updatedAt) < 15 * 60
     }
 
-    var totalHandled: Int { conflictsHandled + reviewsHandled }
+    var totalHandled: Int { conflictsHandled + ciHandled + reviewsHandled }
 }

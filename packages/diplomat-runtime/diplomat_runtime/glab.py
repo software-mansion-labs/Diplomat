@@ -8,6 +8,7 @@ both hosts.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import time
@@ -22,6 +23,10 @@ T = TypeVar("T")
 _CANDIDATES = ["/usr/bin/glab", "/usr/local/bin/glab", "/opt/homebrew/bin/glab"]
 # Set only on success, so a glab installed after launch is picked up by the next call.
 _cached_path: str | None = None
+# What glab writes ahead of everything else while it finds more than one config file.
+_CONFIG_WARNING = re.compile(
+    r"^Warning: Multiple config files found\..*\n(?:  (?:Using|Ignoring): .*\n)*"
+    r"Consider consolidating to one location to avoid confusion\.\n")
 
 
 def glab_path() -> str:
@@ -52,7 +57,7 @@ def run(args: list[str], timeout: float = 60.0) -> bytes:
     except subprocess.TimeoutExpired as exc:
         raise GHError(f"glab timed out after {timeout:.0f}s") from exc
     if proc.returncode != 0:
-        stderr = proc.stderr.decode("utf-8", "replace").strip()
+        stderr = _CONFIG_WARNING.sub("", proc.stderr.decode("utf-8", "replace")).strip()
         raise GHError(f"glab exited {proc.returncode}: {stderr or '(no stderr)'}")
     return proc.stdout
 

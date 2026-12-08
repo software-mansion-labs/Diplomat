@@ -4,7 +4,8 @@ The header **⚙︎** button (next to ↻, the Network, Comms, Pipeline and Tele
 swaps the panel to a settings screen:
 
 - **GitHub username** - override the handle used by the "My …" tools, the wizards
-  and the monitors, but not the [Pipeline](pipeline.md). Blank = the `gh`-authenticated
+  and the monitors, but not the [Pipeline](pipeline.md) or whose `!Diplomat` comments
+  count. Blank = the `gh`-authenticated
   user (`viewer.login`), resolved eagerly at launch so it's the default everywhere. On a
   GitLab repo root "me" is `glab`'s user on that host, which the override does not change.
 - <a id="agent-runner"></a>**Agent runner** - which agent CLI a spawn runs:
@@ -48,6 +49,16 @@ swaps the panel to a settings screen:
     tmux; without it agents open windowed. The provider-login wizard and the device
     allocator's repair agents always open a window. `agentHeadless` in
     `~/.diplomat/config.json`.
+  - <a id="claude-code-accounts"></a>**Claude Code accounts** (Claude Code) - the
+    Claude Code config directories (`CLAUDE_CONFIG_DIR`) agents may run under, each
+    signed in to its own account beforehand (`CLAUDE_CONFIG_DIR=~/.claude-work claude`,
+    then `/login`; Claude Code keys the sign-in by the directory as typed, so no
+    trailing slash). One row each: a name, the directory, and what its probe reads.
+    With two or more, **When an account runs out** picks how work is spread
+    ([details](automation.md#claude-code-accounts)). A spawn exports the chosen
+    directory, or unsets the variable for `~/.claude`, right before the agent
+    command. Empty = `~/.claude` alone, as before. `claudeAccounts` and
+    `claudeAccountStrategy` in `~/.diplomat/config.json`.
   - **Model** (OpenCode, Hermes) - a model id such as
     `openrouter/moonshotai/kimi-k2` or `ollama-cloud/glm-5.2`. Blank leaves the
     choice to that runner rather than overriding it with a guess: its own picker, or
@@ -193,9 +204,12 @@ swaps the panel to a settings screen:
   monitor](automation.md#autonomous-monitors) (**default on**). Unlike the two toggles above,
   switched off it queues nothing, and issues filed while it is off are left for a
   [Fix-issues](actions.md#fix-issues) sweep.
+- **Act on my !Diplomat comments** - the [`!Diplomat` comment
+  monitor](automation.md#autonomous-monitors) (**default on**). Like the toggle above,
+  switched off it reads nothing, and comments left while it is off are never run.
 - **Run at most N automatic tasks at a time** - this machine's hard cap on
   concurrent automatic agents (**default 2**, range 1-16), across every monitor
-  and the work a sweep queues. The agent a
+  and the work a sweep, the Pipeline or Comms queues. The agent a
   wizard press opens on the spot is never capped and doesn't count against it; work
   over the cap is deferred to the next poll, not dropped. Like the repo roots, it
   lives in the shared `~/.diplomat/config.json` rather than UserDefaults.
@@ -300,7 +314,8 @@ settings (its switch, the two hours limits and the devices switch), which live i
 - **"unaddressed"** (issues) - no comment from a `MEMBER`/`OWNER`/`COLLABORATOR` **and** no assignee.
 - **"mine"** - authored by the *effective* handle: the Settings **GitHub username**
   override when set, otherwise the authenticated `gh` user (`viewer.login`); in a GitLab
-  repo root, `glab`'s user on its host.
+  repo root, `glab`'s user on its host. A `!Diplomat` comment is mine only when that signed-in
+  account wrote it: the override can name anyone.
 - **"approved"** - GitHub's aggregate `reviewDecision == APPROVED`.
 - **"unaddressed review"** - a `reviewThread` where `viewerCanResolve` (so it *can* be
   marked resolved) is true, `isResolved` is false, and the **last** comment isn't yours -
@@ -311,10 +326,11 @@ retune them there and every front-end picks them up. (The Swift `Filters` shim l
 in `packages/diplomat-core/Sources/DiplomatCore/Models.swift`.)
 
 Every definition above is also bounded by the queries' page caps in
-[`assets/graphql/`](../packages/diplomat-core/assets/graphql): the tools see the 100 newest open PRs (100 files /
-50 threads each); the monitors see 30 PRs (40 threads) and 30 review requests, with
+[`assets/graphql/`](../packages/diplomat-core/assets/graphql): the tools see the 100 newest open PRs (100 files
+each); the monitors see 30 PRs and 30 review requests, with
 only the first 60 changed files - so a PR touching more than 60 files can slip a
-SKILL or installer path past the verdict suppressors below.
+SKILL or installer path past the verdict suppressors below. On GitLab, both see a merge
+request's first 100 discussions.
 
 ## Auto-refresh
 
@@ -336,13 +352,15 @@ By default a spawned agent uses whatever `gh auth login` stored, which is usuall
 `repo, workflow, gist`: push access to every repository you can push to, and
 `workflow` lets a commit add a GitHub Actions workflow that runs with the
 repository's secrets. Review, fix and conflict runs need only `contents` and
-`pull-requests`. To give agents just that (phase 1 of
+`pull-requests`; a [CI fix](automation.md#autonomous-monitors) also reads a failed
+job's log and re-runs a flaky one, which takes `actions`. To give agents just that (phase 1 of
 [#139](https://github.com/latekvo/Diplomat/issues/139)):
 
 1. **Mint** a fine-grained personal access token at
    <https://github.com/settings/personal-access-tokens/new>: *Only select
    repositories* (the ones Diplomat works on), **Contents: Read and write**,
-   **Pull requests: Read and write**, nothing else. An organization may have to
+   **Pull requests: Read and write**, and for CI fixes **Actions: Read and write**
+   and **Commit statuses: Read**, nothing else. An organization may have to
    approve it before it works on the org's repositories.
 2. **Store** it where only you can read it. On macOS, in the login Keychain
    (`-w` last makes `security` prompt for it, so it stays out of your shell history):

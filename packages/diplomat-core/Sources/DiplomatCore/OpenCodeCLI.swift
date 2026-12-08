@@ -83,13 +83,16 @@ public enum OpenCodeCLI {
     /// agent's own shell would answer. `environment` is the smoke test's; nil inherits.
     public static func resolve(shell: String,
                                environment: [String: String]? = nil) -> Resolution {
+        // The marker is the probe's last output: with it in, a non-zero status is the rc's
+        // (an EXIT trap); without it, the probe never ran.
         guard let out = run(shell, resolverArguments(shell: shell), within: resolveTimeout,
-                            environment: environment) else {
+                            environment: environment, anyStatus: true) else {
             return Resolution(path: nil, stateHome: nil)
         }
-        return parseResolution(String(decoding: out, as: UTF8.self)) {
+        let found = parseResolution(String(decoding: out, as: UTF8.self), name: "opencode") {
             FileManager.default.isExecutableFile(atPath: $0)
         }
+        return found.stateHome == nil ? Resolution(path: nil, stateHome: nil) : found
     }
 
     /// `$XDG_STATE_HOME` goes on a marked line after a newline, so it stands alone
@@ -105,13 +108,14 @@ public enum OpenCodeCLI {
         pattern: "\u{1B}(?:[\\]P_^X][^\u{07}\u{1B}]*(?:\u{07}|\u{1B}\\\\)|\\[[0-?]*[ -/]*[@-~])")
 
     /// The resolver's answer out of what the shell printed. The path is the last line
-    /// before the marker that names an executable file — an rc is free to print above it,
-    /// and an alias or a shell function fails the test, since `command -v` describes those
-    /// rather than locating them — and the state root is the marker line's value.
+    /// before the marker that names an executable file called `name` — an rc is free to
+    /// print above it, another executable's path included (`which ls`), and an alias or a
+    /// shell function fails the test, since `command -v` describes those rather than
+    /// locating them — and the state root is the marker line's value.
     /// Terminal escape sequences are dropped first: a shell integration sourced by the rc
     /// (iTerm2's, with no `TERM` set) prints them unterminated by a newline, on the path's
     /// own line.
-    public static func parseResolution(_ text: String,
+    public static func parseResolution(_ text: String, name: String,
                                        isExecutable: (String) -> Bool) -> Resolution {
         let plain = escapeSequence.stringByReplacingMatches(
             in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
@@ -120,7 +124,7 @@ public enum OpenCodeCLI {
         let above = marker.map { Array(lines[..<$0]) } ?? lines
         let path = above.reversed()
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first(where: isExecutable)
+            .first { $0.hasSuffix("/\(name)") && isExecutable($0) }
         return Resolution(path: path,
                           stateHome: marker.map { String(lines[$0].dropFirst(stateMarker.count)) })
     }
@@ -219,13 +223,14 @@ public enum OpenCodeCLI {
     }
 
     /// Run a command and return its stdout — nil if it could not be started, overran
-    /// `timeout`, or exited non-zero.
+    /// `timeout`, or exited non-zero without `anyStatus`.
     ///
     /// stdout goes to a temp file, as in `GH.run`: a full 64K pipe blocks the child, and
     /// draining it is an unbounded read the deadline could not interrupt.
     public static func run(_ executable: String, _ arguments: [String],
                            within timeout: TimeInterval,
-                           environment: [String: String]? = nil) -> Data? {
+                           environment: [String: String]? = nil,
+                           anyStatus: Bool = false) -> Data? {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-capture-\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: url.path, contents: nil),
@@ -249,6 +254,6 @@ public enum OpenCodeCLI {
             proc.terminate()
             return nil
         }
-        return proc.terminationStatus == 0 ? try? Data(contentsOf: url) : nil
+        return anyStatus || proc.terminationStatus == 0 ? try? Data(contentsOf: url) : nil
     }
 }

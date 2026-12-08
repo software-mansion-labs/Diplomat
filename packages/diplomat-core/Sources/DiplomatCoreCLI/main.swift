@@ -27,12 +27,13 @@ import Foundation
 //   diplomat-core linear-whoami                      # who the saved Linear login is
 //   diplomat-core opencode-session-model             # what an unpinned 2.x spawn names
 //
-// build-prompt: the JSON config's "kind" field ("review" | "conflicts" | "audit" |
-// "issues" | "investigate") selects the builder; remaining fields mirror the Swift
-// *Config structs (defaults applied when a field is absent), "investigate" as
-// `comms-effect` writes it; "issues" takes `linear` ({"identifier", "url", "text"}) and
-// `pipeline`, "review" `fastTrack`. "comms-classifier" (CommsSettings fields) prints the
-// Comms triage instructions.
+// build-prompt: the JSON config's "kind" field ("review" | "conflicts" | "ci" | "audit" |
+// "issues" | "investigate" | "command" | "command-issue") selects the builder; remaining
+// fields mirror the Swift *Config structs (defaults applied when a field is absent),
+// "investigate" as `comms-effect` writes it and "command" / "command-issue" as
+// `CommandConfig` encodes itself; "issues" takes `linear` ({"identifier", "url", "text"})
+// and `pipeline`, "review" `fastTrack`, "ci" `checks`. "comms-classifier" (CommsSettings
+// fields) prints the Comms triage instructions.
 //
 // tool-data: runs `ToolData.items` over a fixture of PRs/issues and prints one row
 // list per tool. The Linux front-end does NOT use this at runtime — it has its own
@@ -241,6 +242,10 @@ case "conflicts":
     cfg.localRepos = localRepos
     cfg.home = homeRepo
     prompt = cfg.buildPrompt()
+case "ci":
+    prompt = CIFixConfig(specificPR: str("specificPR"),
+                         checks: (obj["checks"] as? [Any] ?? []).compactMap { $0 as? String },
+                         home: homeRepo).buildPrompt()
 case "audit":
     var cfg = AuditConfig(fixIssues: flag("fixIssues", false), openPRs: flag("openPRs", false))
     cfg.home = homeRepo
@@ -269,11 +274,18 @@ case "issues":
     prompt = cfg.buildPrompt()
 case InvestigateConfig.kind:
     prompt = CommsCommand.investigatePrompt(input)
+case CommandConfig.prKind, CommandConfig.issueKind:
+    var cfg: CommandConfig
+    do { cfg = try JSONDecoder().decode(CommandConfig.self, from: input) } catch {
+        die("stdin is not a CommandConfig: \(error)", 1)
+    }
+    cfg.home = homeRepo
+    prompt = cfg.buildPrompt()
 case "comms-classifier":
     prompt = CommsCommand.classifierPrompt(input)
 default:
-    die("unknown kind \"\(kind)\" (expected review | conflicts | audit | issues | investigate"
-        + " | comms-classifier)", 1)
+    die("unknown kind \"\(kind)\" (expected review | conflicts | ci | audit | issues | investigate"
+        + " | command | command-issue | comms-classifier)", 1)
 }
 
 if let failure = CoreAssets.firstFailure { die(failure, 1) }

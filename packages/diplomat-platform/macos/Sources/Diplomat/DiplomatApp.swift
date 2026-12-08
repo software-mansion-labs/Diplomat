@@ -97,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.setActivationPolicy(.regular)
             NSApp.applicationIconImage = AppIcon.image()
             let store = Store()
+            MemoryGuard.shared.start()
             let window = MainWindow(store: store)
             self.store = store
             mainWindow = window
@@ -157,6 +158,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["DIPLOMAT_LOWDISK_TEST"] == "1" {
             Task { @MainActor in let ok = await LowDiskTest.run(); exit(ok ? 0 : 1) }
         }
+        // Self-test of the memory floors: the dispatcher, and the stop against fake agents
+        // holding real memory. Spawns no agent.
+        if env["DIPLOMAT_LOWMEMORY_TEST"] == "1" {
+            Task { @MainActor in let ok = await LowMemoryTest.run(); exit(ok ? 0 : 1) }
+        }
+        // Self-test of prompts whose asset does not load (DIPLOMAT_CORE). Spawns nothing.
+        if env["DIPLOMAT_LOST_ASSET_TEST"] == "1" {
+            Task { @MainActor in let ok = await LostAssetTest.run(); exit(ok ? 0 : 1) }
+        }
         // Self-test of what a resolved tick hands the panel: the rows, and the bays
         // measured beside them. The evidence is a literal, so it reads no `ps` and
         // depends on nothing else running on the machine.
@@ -172,7 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // candidate list are fixtures, so it reads nothing off this machine and dials
         // nothing.
         if env["DIPLOMAT_QUOTA_TEST"] == "1" {
-            exit(QuotaTest.run() ? 0 : 1)
+            Task { @MainActor in exit(await QuotaTest.run() ? 0 : 1) }
         }
         // Device-allocator self-test: exercise the exact paths the live panel uses —
         // resolve node, shell the installer's --check, and Codable-decode the daemon's
@@ -562,8 +572,16 @@ enum Dump {
     /// `withBackgroundScript` is the Review dump's extra: it is the one action the
     /// auto-fix monitor also spawns *without* stealing focus, so both AppleScript
     /// variants are worth eyeballing there.
-    private static func printPromptDump(header: String, prompt: String,
+    ///
+    /// A prompt that lost an asset is not dumped: Spawn starts nothing on it, so the dump
+    /// exits 1 and says why on stderr.
+    private static func printPromptDump(header: String, prompt build: @autoclosure () -> String,
                                         withBackgroundScript: Bool = false) {
+        let (prompt, failure) = CoreAssets.firstFailure(during: build)
+        if let failure {
+            FileHandle.standardError.write(Data("couldn't build the prompt: \(failure)\n".utf8))
+            exit(1)
+        }
         print("== \(header) ==\n")
         print("----- PROMPT -----")
         print(prompt)
@@ -582,7 +600,8 @@ enum Dump {
                                    pidPath: AgentRegistry.pidPath(run).path,
                                    runner: runner, port: 0,
                                    serviceSession: service ? OpenCodeAPI.newSessionID() : nil,
-                                   tokenItem: AppConfig.agentTokenKeychainItem))
+                                   tokenItem: AppConfig.agentTokenKeychainItem,
+                                   account: ClaudeAccounts.current()))
         print("\n----- SHELL COMMAND -----")
         print(cmd)
         if AgentSpawner.detaches(AppConfig.agentHeadless) {
@@ -854,10 +873,16 @@ enum Dump {
         return ok
     }
 
+    /// A prompt as Spawn takes it: its text, or why nothing starts on it.
+    private static func spawnable(_ build: @autoclosure () -> String) -> String {
+        let (prompt, failure) = CoreAssets.firstFailure(during: build)
+        return failure.map { "couldn't build the prompt: \($0)" } ?? prompt
+    }
+
     /// Auto-fix monitor self-test: fetch my open PRs in the target repo (real gh),
     /// print the snapshot table, confirm a first-run diff seeds without dispatching,
-    /// prove a synthetic transition would fire, and print the exact conflict + review
-    /// prompts the monitor would spawn. Opens no terminal.
+    /// prove a synthetic transition would fire, and print the exact conflict, review and
+    /// Fix-CI prompts the monitor would spawn, then `diplomatComments`. Opens no terminal.
     static func autofixPoll() async {
         do {
             let (root, me) = try await Dump.primary()
@@ -866,7 +891,9 @@ enum Dump {
             for s in snaps.sorted(by: { $0.number > $1.number }) {
                 print("  #\(s.number)  \(s.mergeable)  "
                     + "decision=\(s.reviewDecision.isEmpty ? "-" : s.reviewDecision)  "
-                    + "unresolved=\(s.threadsUnresolved) iOwe=\(s.threadsIOwe)  \(s.isDraft ? "draft" : "ready")")
+                    + "unresolved=\(s.threadsUnresolved) iOwe=\(s.threadsIOwe)  \(s.isDraft ? "draft" : "ready")  "
+                    + "ci=\(s.ciState.isEmpty ? "-" : s.ciState) base=\(s.baseRef.isEmpty ? "-" : s.baseRef) "
+                    + "failing=\(s.ciFailing) regressions=\(s.ciRegressions)")
             }
             let closed = try await AutofixMonitor.fetchClosedPRs(root: root)
             print("\nrecently closed/merged PRs: \(closed.count)")
@@ -902,13 +929,31 @@ enum Dump {
                 print("\n----- CONFLICT prompt it would spawn (#\(s.number)) -----")
                 var conflict = ConflictConfig(target: .specific, me: me, specificPR: String(s.number))
                 conflict.home = root
-                print(conflict.buildPrompt())
+                print(spawnable(conflict.buildPrompt()))
                 print("\n----- REVIEW prompt it would spawn (#\(s.number), Deep · known-mine · flags off/off/on) -----")
                 var review = ReviewConfig(depth: "deep", target: .specific, me: me,
                                           markReady: false, leaveReviews: false, replyToReviews: true,
                                           specificPR: String(s.number), specificAuthor: .mine)
                 review.home = root
-                print(review.buildPrompt())
+                print(spawnable(review.buildPrompt()))
+            }
+
+            // Failing CI: a PR whose head fails checks its base branch does not.
+            let failing = snaps.filter { !$0.ciRegressions.isEmpty }
+            print("\nmy PRs failing checks their base passes (reconcile → dispatch): \(failing.count)")
+            for s in failing {
+                print("  #\(s.number)  ci=\(s.ciState)  head=\(s.headSha.prefix(10))  base=\(s.baseRef)  "
+                    + "→ \(s.ciRegressions)")
+            }
+            let shared = snaps.filter { !$0.ciFailing.isEmpty && $0.ciRegressions.isEmpty }
+            print("my PRs failing only checks their base fails too (no dispatch): \(shared.count)")
+            for s in shared {
+                print("  #\(s.number)  ci=\(s.ciState)  base=\(s.baseRef)  → \(s.ciFailing)")
+            }
+            if let s = failing.first {
+                print("\n----- FIX CI prompt it would spawn (#\(s.number)) -----")
+                print(spawnable(CIFixConfig(specificPR: String(s.number), checks: s.ciRegressions,
+                                            home: root).buildPrompt()))
             }
 
             // Review-request feed: PRs where someone asked for MY review, with the
@@ -956,7 +1001,7 @@ enum Dump {
                                          specificPR: String(sample), specificAuthor: .theirs)
             requested.home = root
             requested.automaticVerdict = sampleVerdict
-            print(requested.buildPrompt())
+            print(spawnable(requested.buildPrompt()))
 
             // New community issues: the scan the monitor runs, against a mark a week back
             // (a live mark is the newest issue, which would show nothing).
@@ -975,12 +1020,14 @@ enum Dump {
                 print("\n----- COMMUNITY FIX prompt (#\(first.number)) -----")
                 var fix = IssueConfig(target: .contributors, me: me).forIssue(first.number)
                 fix.home = root
-                print(fix.buildPrompt())
+                print(spawnable(fix.buildPrompt()))
             }
         } catch {
             print("AUTOFIX POLL ERROR: \((error as? LocalizedError)?.errorDescription ?? "\(error)")")
         }
+        await diplomatComments()
     }
+
 
     /// Exercises the device-allocator bridge the live panel relies on: the installer
     /// `--check` (node resolution + Process + JSON decode of `AllocatorInstall`) and a

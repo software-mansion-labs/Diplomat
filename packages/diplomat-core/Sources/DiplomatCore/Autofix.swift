@@ -28,10 +28,22 @@ public struct PRSnapshot: Equatable {
     /// Head commit sha (`headRefOid`) - the "which push" part of the ledger key
     /// (`AutofixWork.ledgerKey`).
     public let headSha: String
+    /// The branch it merges into (`baseRefName`), "" unread (GitLab).
+    public let baseRef: String
+    /// The head's `statusCheckRollup.state` ("SUCCESS", "FAILURE", "PENDING", ...), "" with
+    /// no checks or unread (GitLab).
+    public let ciState: String
+    /// The checks failing at the head (`CIRead.failing`).
+    public let ciFailing: [String]
+    /// Of `ciFailing`, the checks the base branch does not fail too (`judgingCI`): what
+    /// the CI-fix reconciler owes a fix.
+    public let ciRegressions: [String]
 
     public init(number: Int, title: String, url: String, isDraft: Bool,
                 mergeable: String, reviewDecision: String,
-                threadsUnresolved: Int, threadsIOwe: Int = 0, headSha: String = "") {
+                threadsUnresolved: Int, threadsIOwe: Int = 0, headSha: String = "",
+                baseRef: String = "", ciState: String = "", ciFailing: [String] = [],
+                ciRegressions: [String] = []) {
         self.number = number
         self.title = title
         self.url = url
@@ -41,9 +53,23 @@ public struct PRSnapshot: Equatable {
         self.threadsUnresolved = threadsUnresolved
         self.threadsIOwe = threadsIOwe
         self.headSha = headSha
+        self.baseRef = baseRef
+        self.ciState = ciState
+        self.ciFailing = ciFailing
+        self.ciRegressions = ciRegressions
     }
 
     public var item: String? { PRRef.itemKey(url: url) }
+
+    /// This snapshot with its failing checks judged against its base branch's newest
+    /// commits (`CIRead.regressions`).
+    public func judgingCI(base: [[CICheck]]) -> PRSnapshot {
+        PRSnapshot(number: number, title: title, url: url, isDraft: isDraft, mergeable: mergeable,
+                   reviewDecision: reviewDecision, threadsUnresolved: threadsUnresolved,
+                   threadsIOwe: threadsIOwe, headSha: headSha, baseRef: baseRef, ciState: ciState,
+                   ciFailing: ciFailing,
+                   ciRegressions: CIRead.regressions(failing: ciFailing, base: base))
+    }
 }
 
 public struct PRFingerprint: Codable, Equatable {
@@ -117,6 +143,7 @@ public enum AutofixDiff {
 ///   (`decide`);
 /// - disk: only auto work is held to the free-space floor (`DiskFloor`) — a human
 ///   starting one agent on a tight disk is their call (`decide`);
+/// - memory: likewise the memory floor (`MemoryFloor`) (`decide`);
 /// - budget: only auto work is held to what is left of the limits it spends
 ///   against — a human spending their own last slice is their call (`decide`);
 /// - counters: only a monitor's FIRST dispatch counts as auto-handled work
@@ -154,18 +181,21 @@ public enum AgentDispatchGate {
         /// The disk agents write to is below its free-space floor (auto only).
         /// Deferred, not dropped — see `decide`.
         case lowDisk
+        /// This machine's memory is below its floor, or under pressure (auto only).
+        /// Deferred, not dropped — see `decide`.
+        case lowMemory
     }
 
     /// The one decision both interfaces obey, in fixed precedence: ban, then the
     /// auto-review allowlist, then in-flight, then (auto only) this device's free
-    /// disk, its concurrency cap and its spending budget.
+    /// disk, its free memory, its concurrency cap and its spending budget.
     ///
     /// The two author verdicts lead together because they are the same kind of fact —
     /// a standing statement about a person, true before this poll and after it — while
     /// everything below them is about this machine at this moment. `outsideAllowlist`
     /// is the caller's business to compute: it is a statement about the review
-    /// monitor's work alone, so a sweep, a wizard press and the two reconcilers over
-    /// my own PRs all pass `false`.
+    /// monitor's work alone, so a sweep, a wizard press and the reconcilers over my
+    /// own PRs all pass `false`.
     ///
     /// A saturated device leaves the work for a later poll, which is safe: the
     /// reconciler retries it here on the next tick (the refusal writes no attempt
@@ -179,19 +209,21 @@ public enum AgentDispatchGate {
     ///
     /// The disk leads both: an agent on a nearly full disk cannot finish whatever
     /// its bay or budget, and a freed bay frees no space, so it is the hold the feed
-    /// should name.
+    /// should name. Memory follows it, ahead of the cap: it costs a read where the cap
+    /// costs a `ps` scan, which a machine short of memory is better spared.
     ///
     /// `paused` is the operator holding the work (a paused item, or auto-run off), and
     /// reads as `.atCapacity`.
     ///
-    /// With `network` another machine may run the job, so this device's disk, cap and
-    /// budget are not asked (they reach the daemon through `NetworkAdmit`); `paused`
+    /// With `network` another machine may run the job, so this device's disk, memory, cap
+    /// and budget are not asked (they reach the daemon through `NetworkAdmit`); `paused`
     /// still holds, being about the work and not the machine.
     public static func decide(source: Source, banned: Bool, agentOnPR: Bool,
                               atCapacity: Bool,
                               unaffordable: Bool = false,
                               outsideAllowlist: Bool = false,
                               lowDisk: Bool = false,
+                              lowMemory: Bool = false,
                               paused: Bool = false,
                               network: Bool = false) -> Verdict {
         if banned { return .banned }
@@ -199,6 +231,7 @@ public enum AgentDispatchGate {
         if agentOnPR { return .inFlight }
         if network { return source == .auto && paused ? .atCapacity : .proceed }
         if source == .auto, lowDisk { return .lowDisk }
+        if source == .auto, lowMemory { return .lowMemory }
         if source == .auto, atCapacity || paused { return .atCapacity }
         if source == .auto, unaffordable { return .unaffordable }
         return .proceed
@@ -409,16 +442,19 @@ public enum AgentDispatchGate {
         public let measured: Bool
         /// Which currency the two figures are in (`unitPct`, `unitUsd`).
         public let unit: String
+        /// The Claude Code account the verdict is about, by name, where several are listed.
+        public var account: String
 
         public init(affordable: Bool, window: String = "", left: Double = 0,
                     needed: Double = 0, measured: Bool = false,
-                    unit: String = AgentDispatchGate.unitPct) {
+                    unit: String = AgentDispatchGate.unitPct, account: String = "") {
             self.affordable = affordable
             self.window = window
             self.left = left
             self.needed = needed
             self.measured = measured
             self.unit = unit
+            self.account = account
         }
     }
 
@@ -498,6 +534,7 @@ public enum AutofixWork {
     public static let kindReviewReq = "review"         // reviews requested of me
     public static let kindReviewReply = "review-reply" // replies to reviews on MY PRs
     public static let kindConflicts = "conflicts"      // conflict fixes on MY PRs
+    public static let kindCI = "ci"                    // CI fixes on MY PRs
 
     /// `<host>/<owner>/<repo>#<n>` for a PR or GitLab merge request URL, or nil when it
     /// isn't one.

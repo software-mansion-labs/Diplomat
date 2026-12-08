@@ -430,6 +430,7 @@ export function createGossip(host) {
   // This host is back, and `pk` leaves `back`. The others stay: one answering host may
   // hold no more of the pool than this one, having come back with it.
   function answered(P, pk) {
+    if (!open(P)) return;
     const back = P.back.filter((e) => e.pk !== pk);
     if (!P.returning && back.length === P.back.length) return;
     [P.returning, P.back] = [false, back];
