@@ -574,6 +574,18 @@ def test_without_the_password_the_service_answers_nothing(service):
     assert service.seen and service.seen[0][2] is None
 
 
+def test_a_proxy_in_the_environment_does_not_come_between_the_applet_and_the_service(
+        service, proxy_in_the_environment):
+    service.routes[("GET", f"/api/session/{SID}")] = _session(idle=5.0)
+    service.routes[("GET", "/api/session/active")] = (200, {"data": {SID: {"type": "running"}}})
+    service.routes[("POST", f"/api/session/{SID}/interrupt")] = (200, {"interrupted": True})
+    assert _ask(SID) == SessionState(busy=True)
+    opencodeapi.interrupt(SID)
+    assert [(method, path) for method, path, _auth in service.seen] == [
+        ("GET", "/api/session/active"), ("GET", f"/api/session/{SID}"),
+        ("POST", f"/api/session/{SID}/interrupt")]
+
+
 def test_no_service_file_is_unreachable():
     assert _ask(SID) is None
 

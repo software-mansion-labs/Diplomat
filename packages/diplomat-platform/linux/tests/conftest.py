@@ -23,6 +23,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.request
 
 import pytest
 
@@ -537,3 +538,16 @@ def clock_in():
 def kolkata(clock_in):
     """That clock five and a half hours ahead of UTC."""
     clock_in("Asia/Kolkata")
+
+
+@pytest.fixture
+def proxy_in_the_environment(monkeypatch):
+    """``http_proxy`` naming a port nothing listens on, and no ``no_proxy`` exempting
+    loopback. ``urlopen``'s default opener reads the proxy once, when first built, so
+    one an earlier test built is dropped."""
+    from diplomat_runtime.opencodeapi import free_port
+
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{free_port()}")
+    monkeypatch.setattr(urllib.request, "_opener", None)
