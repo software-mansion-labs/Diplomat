@@ -933,7 +933,8 @@ class SettingsView(QWidget):
             detail="A comment of yours starting with !Diplomat on a PR or issue in a repo "
                    "root gets 👀 and an agent that does what it asks. Only your own "
                    "account's comments count, and only ones nobody else edited. Off, "
-                   "comments are not read, and ones left meanwhile are never run.",
+                   "comments are not read; back on, those of the last 30 days without your 👀 "
+                   "run.",
         )))
         return card
 

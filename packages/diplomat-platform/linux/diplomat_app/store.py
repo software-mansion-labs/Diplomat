@@ -656,6 +656,8 @@ class Store(QObject):
         self._workers_lock = threading.Lock()
 
         self._settings = app_settings()
+        # Its marks may stand past a command never taken.
+        self._settings.remove("diplomatCommentMarks")
         self._pipeline_stale = {w.key for w in self.requested_work if w.pipeline}
         # The checkouts behind `other_repo_paths`, resolved on first read and again
         # whenever the list is set: each is a `git` call, and the wizards read this on
@@ -1006,16 +1008,14 @@ class Store(QObject):
     @property
     def diplomat_comments_enabled(self) -> bool:
         """Queue what each comment of mine starting with ``!Diplomat`` asks for. On by
-        default (matches macOS). Off, no comment is read and every root's mark is dropped,
-        so switching it back on never runs what was left meanwhile
+        default (matches macOS). Off, no comment is read and every root keeps its mark, so
+        switching it back on reads from there, at most :data:`commands.LOOKBACK` back
         (:meth:`_poll_diplomat_comments`)."""
         return self._settings.value("diplomatCommentsEnabled", True, bool)
 
     @diplomat_comments_enabled.setter
     def diplomat_comments_enabled(self, value: bool) -> None:
         self._settings.setValue("diplomatCommentsEnabled", bool(value))
-        if not value:
-            self._settings.remove("diplomatCommentMarks")
 
     @property
     def review_allowlist_raw(self) -> str:
@@ -2237,9 +2237,10 @@ class Store(QObject):
 
     def _command_marks(self) -> dict[str, commands.CommandMark]:
         """The ``!Diplomat`` comment monitor's mark per root key. One that does not read
-        is left out, so its root is baselined rather than failing every poll."""
+        is left out, so its root reads as :data:`commands.UNREAD` rather than failing every
+        poll."""
         try:
-            stored = json.loads(str(self._settings.value("diplomatCommentMarks", "", str)
+            stored = json.loads(str(self._settings.value("diplomatCommentReads", "", str)
                                     or "{}"))
         except ValueError:
             stored = {}
@@ -2256,8 +2257,9 @@ class Store(QObject):
         unknown fails its read. The poll reads gh's login only when no override stands in
         for it, so it is read here while one does.
 
-        Each root keeps its own mark, and one with none is baselined without a read, so
-        switching this on or adding a root never runs the backlog. A root whose read failed
+        Each root keeps its own mark, and one with none reads :data:`commands.LOOKBACK` back
+        (:data:`commands.UNREAD`): a command is pending until it carries my 👀, so one left
+        before this was switched on or the root added runs too. A root whose read failed
         keeps its mark (logged by :meth:`_note_roots_read`); a removed root's mark is dropped
         while every root resolves (``complete``), as :meth:`_poll_community_issues` does."""
         if not self.diplomat_comments_enabled:
@@ -2270,19 +2272,15 @@ class Store(QObject):
         picked: list[tuple[LocalRepo, commands.ForgeComment, str]] = []
         for root in roots:
             now = datetime.now(timezone.utc)
+            mark = marks.get(root.key, commands.UNREAD)
             try:
                 me = self._signed_in(root)
-                mark = marks.get(root.key)
-                if mark is not None:
-                    page = autofixmonitor.fetch_diplomat_comments(
-                        root, me, commands.window_start(mark, now))
+                page = autofixmonitor.fetch_diplomat_comments(
+                    root, me, commands.window_start(mark, now))
             except Exception as exc:  # noqa: BLE001 - any failure leaves the root unread
                 failed.append((root, exc))
                 continue
             read.append(root)
-            if mark is None:
-                marks[root.key] = commands.baseline(now)
-                continue
             taken, deferred, asked = self._queue_diplomat_comments(
                 root, commands.scan(page.comments, me, mark, now))
             picked += [(root, c, said) for c, said in asked]
@@ -2291,7 +2289,7 @@ class Store(QObject):
         if complete:
             current = {r.key for r in roots}
             marks = {k: v for k, v in marks.items() if k in current}
-        self._settings.setValue("diplomatCommentMarks",
+        self._settings.setValue("diplomatCommentReads",
                                 json.dumps({k: m.to_json() for k, m in marks.items()}))
         # Last, so a slow or failing reaction costs no ask and no mark.
         for root, c, said in picked:
@@ -2299,9 +2297,10 @@ class Store(QObject):
 
     @staticmethod
     def _react_to_command(root: LocalRepo, c: commands.ForgeComment, said: str) -> None:
-        """👀 on a comment that went into an ask (:func:`autofixmonitor.react_to_command`).
-        Best effort: a failure is a feed line after ``said``, the line that queued it, and
-        is not tried again."""
+        """👀 on a comment that went into an ask (:func:`autofixmonitor.react_to_command`),
+        what tells a later read it was taken. Best effort: a failure is a feed line after
+        ``said``, the line that queued it, and is not tried again; only this machine's
+        ``seen`` then keeps the comment from being queued twice."""
         try:
             autofixmonitor.react_to_command(root, c)
         except Exception as exc:  # noqa: BLE001 - the ask stands either way

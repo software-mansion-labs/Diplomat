@@ -1,8 +1,8 @@
-"""The operator's ``!Diplomat`` comments: which of a root's comments are commands not yet
-queued, and the ask they queue. Only the forge's signed-in account commands the agents,
-and only in a comment nobody else edited: a maintainer can edit anyone's comment on both
-forges. Twin of ``Commands.swift``, held to the Swift smoke's verdicts by
-``test_commands.py``.
+"""The operator's ``!Diplomat`` comments: which of a root's comments are commands no agent
+took yet (the ones without the 👀 a queued command gets), and the ask they queue. Only the
+forge's signed-in account commands the agents, and only in a comment nobody else edited: a
+maintainer can edit anyone's comment on both forges. Twin of ``Commands.swift``, held to
+the Swift smoke's verdicts by ``test_commands.py``.
 
 The prompt text comes from ``assets/command.json``, plus ``gitlab.json`` for a GitLab
 root; the assembly lives in Swift (``CommandConfig.buildPrompt``) and is reached through
@@ -24,11 +24,14 @@ from .prref import LocalRepo
 #: How far before ``since`` a read starts again: clock skew, and a comment written while
 #: the read before ran.
 OVERLAP = timedelta(minutes=10)
-#: The oldest a comment can be and still run, so one left while the machine slept is
-#: picked up when it wakes, but a month-old one is not run out of the blue.
-LOOKBACK = timedelta(days=7)
+#: The oldest a comment can be and still run: how far back a root's first read goes, and a
+#: read after the machine was off.
+LOOKBACK = timedelta(days=30)
 #: GitHub's REST page size, which the reads ask for: a page this long may have more.
 GITHUB_PAGE = 100
+#: The most pages one read of a root follows on, each from the last one's ``held_at``; a
+#: read still held after them resumes there on the next poll.
+MAX_PAGES = 25
 
 #: The queue verbs, two so that a GitLab merge request and an issue of one number, which
 #: share an item key, are two asks.
@@ -59,19 +62,23 @@ class ForgeComment:
     #: An inline comment's file and line; "" / 0 otherwise.
     path: str = ""
     line: int = 0
+    #: Whether the signed-in account put 👀 on it, the forge's record that an agent took
+    #: it; False for a REST row not yet verified.
+    reacted: bool = False
 
     def to_json(self) -> dict:
         return {"id": self.id, "url": self.url, "itemURL": self.item_url,
                 "number": self.number, "onPR": self.on_pr, "author": self.author,
                 "editor": self.editor, "body": self.body, "createdAt": self.created_at,
-                "path": self.path, "line": self.line}
+                "path": self.path, "line": self.line, "reacted": self.reacted}
 
     @staticmethod
     def from_json(obj: dict) -> ForgeComment:
         return ForgeComment(id=obj["id"], url=obj["url"], item_url=obj["itemURL"],
                             number=obj["number"], on_pr=obj["onPR"], author=obj["author"],
                             editor=obj["editor"], body=obj["body"],
-                            created_at=obj["createdAt"], path=obj["path"], line=obj["line"])
+                            created_at=obj["createdAt"], path=obj["path"], line=obj["line"],
+                            reacted=obj["reacted"])
 
 
 @dataclass(frozen=True)
@@ -80,8 +87,8 @@ class CommandMark:
 
     #: Where the next read starts, less :data:`OVERLAP`: :func:`iso`'s format.
     since: str
-    #: The comments already queued, id -> ``created_at``, while a window can still
-    #: return them.
+    #: The comments this machine queued, id -> ``created_at``, while a window can still
+    #: return them, so one whose 👀 could not be added is not queued twice.
     seen: dict[str, str] = field(default_factory=dict)
 
     def to_json(self) -> dict:
@@ -90,7 +97,7 @@ class CommandMark:
     @staticmethod
     def from_json(obj: object) -> CommandMark | None:
         """A stored mark, or ``None`` for one that is not, as Swift's decode refuses it:
-        that root reads as a first read."""
+        that root reads as :data:`UNREAD`."""
         if not isinstance(obj, dict):
             return None
         since, seen = obj.get("since"), obj.get("seen")
@@ -98,6 +105,10 @@ class CommandMark:
                 and all(isinstance(v, str) for v in seen.values())):
             return None
         return CommandMark(since, dict(seen))
+
+
+#: The mark of a root not read yet: its first read goes back :data:`LOOKBACK`.
+UNREAD = CommandMark("")
 
 
 def iso(when: datetime) -> str:
@@ -130,16 +141,10 @@ def is_command(body: str) -> bool:
     return not (category[0] == "L" or category == "Nd" or after in "_-")
 
 
-def baseline(now: datetime) -> CommandMark:
-    """The mark of a root read for the first time, or with the switch just turned on:
-    its backlog is never run, so its first window starts at ``now`` rather than
-    :data:`OVERLAP` before it."""
-    return CommandMark(iso(now + OVERLAP))
-
-
 def window_start(mark: CommandMark, now: datetime) -> str:
     """The ``since`` the forge is asked with: :data:`OVERLAP` before the mark, but no
-    further back than :data:`LOOKBACK`. An unreadable mark reads as the lookback."""
+    further back than :data:`LOOKBACK`. An unreadable mark, :data:`UNREAD`'s included,
+    reads as the lookback."""
     floor = now - LOOKBACK
     since = _parse(mark.since)
     return iso(max(since - OVERLAP, floor) if since is not None else floor)
@@ -154,14 +159,15 @@ def scan(comments: list[ForgeComment], me: str, mark: CommandMark,
          now: datetime) -> list[ForgeComment]:
     """The commands among ``comments`` to queue, oldest first (then by id), each once:
     authored by ``me`` and edited by nobody else, both case-insensitively, created in the
-    window (an old comment edited into a command never counts), and not ``seen``."""
+    window (an old comment edited into a command never counts), without 👀, and not
+    ``seen``."""
     start = window_start(mark, now)
     taken: set[str] = set()
     out = []
     for c in comments:
         if (is_command(c.body) and _is_me(c.author, me)
                 and (not c.editor or _is_me(c.editor, me)) and c.created_at >= start
-                and c.id not in mark.seen and c.id not in taken):
+                and not c.reacted and c.id not in mark.seen and c.id not in taken):
             taken.add(c.id)
             out.append(c)
     return sorted(out, key=lambda c: (c.created_at, c.id))
@@ -238,8 +244,8 @@ def read_github(issue_comments: object, review_comments: object, me: str) -> Com
 
 
 def read_verified(candidates: list[ForgeComment], env: object) -> list[ForgeComment]:
-    """``candidates`` with each one's ``author``, ``editor`` and ``body`` as the decoded
-    ``commands-verify`` answer has them; one whose node is null or missing (deleted
+    """``candidates`` with each one's ``author``, ``editor``, ``body`` and 👀 as the
+    decoded ``commands-verify`` answer has them; one whose node is null or missing (deleted
     since) is dropped. Twin of ``CommandRead.verified``."""
     nodes = ((env.get("data") or {}).get("nodes")) if isinstance(env, dict) else None
     if not isinstance(nodes, list):
@@ -249,8 +255,13 @@ def read_verified(candidates: list[ForgeComment], env: object) -> list[ForgeComm
     def login(user: object) -> str:
         return _str(user.get("login")) if isinstance(user, dict) else ""
 
+    def reacted(groups: object) -> bool:
+        return isinstance(groups, list) and any(
+            isinstance(g, dict) and g.get("content") == "EYES"
+            and g.get("viewerHasReacted") is True for g in groups)
+
     return [replace(c, author=login(node.get("author")), editor=login(node.get("editor")),
-                    body=_str(node.get("body")))
+                    body=_str(node.get("body")), reacted=reacted(node.get("reactionGroups")))
             for c in candidates if (node := by_id.get(c.id)) is not None]
 
 
