@@ -1045,6 +1045,16 @@ def test_dispatch_gate_matrix_parity():
     assert decide(PANEL, False, False, False, low_disk=True) == autofix.VERDICT_PROCEED
     assert decide(AUTO, False, False, True, True, low_disk=True) == autofix.VERDICT_LOW_DISK
     assert decide(AUTO, False, True, False, low_disk=True) == autofix.VERDICT_IN_FLIGHT
+    # The free-memory floor: auto only, behind the disk, ahead of capacity (a paused
+    # item too) and the budget, and behind an agent already on the PR.
+    assert decide(AUTO, False, False, False, low_memory=True) == autofix.VERDICT_LOW_MEMORY
+    assert decide(PANEL, False, False, False, low_memory=True) == autofix.VERDICT_PROCEED
+    assert decide(AUTO, False, False, True, True, low_memory=True) == autofix.VERDICT_LOW_MEMORY
+    assert decide(AUTO, False, False, False, low_memory=True,
+                  paused=True) == autofix.VERDICT_LOW_MEMORY
+    assert decide(AUTO, False, False, True, True, low_disk=True,
+                  low_memory=True) == autofix.VERDICT_LOW_DISK
+    assert decide(AUTO, False, True, False, low_memory=True) == autofix.VERDICT_IN_FLIGHT
     # The auto-review allowlist: not a trigger asymmetry - a click is refused for an
     # unlisted author exactly as a poll is - and second only to the ban, so that every
     # other reason to hold reads as "would have run, but". Both are pinned for both

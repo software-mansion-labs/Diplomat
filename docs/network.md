@@ -118,7 +118,7 @@ stranger owes far more than a member.
 ## Taking a job
 
 A machine takes work while it has room: the task cap in Settings, less what it already runs, and
-nothing while the disk is low, the budget gate holds, or automatic work is paused. A job started
+nothing while the disk or memory is low, the budget gate holds, or automatic work is paused. A job started
 by hand in the panel is not held to that room: this machine takes it at once when it can take
 jobs at all - Tor and docker ready, a Claude credential on the machine - and the job's hours are
 within the longest job it takes. Otherwise the job waits in the pool for another machine, and

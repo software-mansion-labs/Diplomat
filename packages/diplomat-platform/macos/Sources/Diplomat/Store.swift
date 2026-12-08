@@ -2720,7 +2720,7 @@ final class Store: ObservableObject {
 
     /// Hang up a run's agent and close its window: by the handle its spawn recorded,
     /// else by walking its process out to the window showing it.
-    private static func closeWindow(of record: AgentState.RunRecord) -> Bool {
+    nonisolated static func closeWindow(of record: AgentState.RunRecord) -> Bool {
         TerminalFocus.hangUp(pid: record.pid, tty: record.tty)
         let byHandle = AgentWindows.handle(record.runID).map(AgentWindows.close) ?? false
         return byHandle || TerminalFocus.close(tty: record.tty, pid: record.pid)
@@ -3902,14 +3902,15 @@ final class Store: ObservableObject {
     }
 
     /// Whether the "deferring auto work" note has been logged for the current
-    /// at-capacity episode, the current out-of-budget one and the current low-disk
-    /// one. A flag each: a machine can saturate and drain several times over inside a
-    /// single spell of having nothing left to spend, and each episode is worth one line
-    /// of its own.
+    /// at-capacity episode, the current out-of-budget one, the current low-disk one and
+    /// the current low-memory one. A flag each: a machine can saturate and drain several
+    /// times over inside a single spell of having nothing left to spend, and each episode
+    /// is worth one line of its own.
     private var capacityLogged = false
     /// Per currency (`AutoBudget.inClaude`).
     private var budgetLogged = Set<Bool>()
     private var diskLogged = false
+    private var memoryLogged = false
 
     /// The free space of whichever volume an agent here runs out of first: a repo root
     /// its worktree goes in, or the `~/.diplomat` tree beside the tool caches.
@@ -3926,6 +3927,14 @@ final class Store: ObservableObject {
         guard !diskLogged, let disk else { return }
         diskLogged = true
         AuditLog.log("auto", "low-disk", "Deferring auto work — " + DiskFloor.describe(disk))
+        refreshAudit()
+    }
+
+    /// The same for memory.
+    private func logLowMemory(_ memory: MemoryFloor.Reading?) {
+        guard !memoryLogged, let memory else { return }
+        memoryLogged = true
+        AuditLog.log("auto", "low-memory", "Deferring auto work — " + MemoryFloor.describe(memory))
         refreshAudit()
     }
 
@@ -4106,8 +4115,8 @@ final class Store: ObservableObject {
     /// and each entry is taken off the list before it is tried —
     /// so walking the whole queue into the same failure would clear the panel of every
     /// queued row at once, for a reason none of them caused. With the network on, a
-    /// rating still runs here (`offersToNetwork`), so the cap, the budget or the disk
-    /// holding one holds only the ratings after it, and a silent daemon only the rest.
+    /// rating still runs here (`offersToNetwork`), so the cap, the budget, the disk or
+    /// memory holding one holds only the ratings after it, and a silent daemon only the rest.
     ///
     /// A task in a repo outside `read` (the roots this cycle read, by default every
     /// root) is neither priced nor started: nothing this cycle speaks for it, and a root
@@ -4188,13 +4197,13 @@ final class Store: ObservableObject {
             switch await runQueuedTask(entry, forced: false) {
             case .failed where entry.job.promptFailure == nil: return
             // Every remaining entry run in the same place would be priced against the
-            // same windows (one in the same currency), or the same disk, or offered to
-            // the same silent daemon, and get the same answer, and the dispatch has
-            // already re-staged this one for the commit at the end of the cycle. Draining
-            // on would cost a round of refusals to no end. A refusal for the job's own
-            // reason moves on to the next.
+            // same windows (one in the same currency), or the same disk or memory, or
+            // offered to the same silent daemon, and get the same answer, and the
+            // dispatch has already re-staged this one for the commit at the end of the
+            // cycle. Draining on would cost a round of refusals to no end. A refusal for
+            // the job's own reason moves on to the next.
             case .unaffordable: broke.insert(claude)
-            case .lowDisk, .networkDown: stopped.insert(here)
+            case .lowDisk, .lowMemory, .networkDown: stopped.insert(here)
             default: break
             }
         }
@@ -4668,7 +4677,7 @@ final class Store: ObservableObject {
         // `.notAllowed` is listed only because the switch is exhaustive: an ask can
         // never draw it, since the allowlist answers for the review monitor's own
         // finds and an ask is not one (`AgentJob.counter`).
-        case .inFlight, .atCapacity, .unaffordable, .lowDisk, .failed, .notAllowed,
+        case .inFlight, .atCapacity, .unaffordable, .lowDisk, .lowMemory, .failed, .notAllowed,
              .offering, .networkRefused, .networkDown, .banListUnreadable: break
         }
     }
@@ -4779,7 +4788,7 @@ final class Store: ObservableObject {
     /// record the attempt its monitor would have recorded.
     ///
     /// `forced` is the operator's "execute now", and is the only thing that also
-    /// overrides the spending budget and the disk floor. The drain does not: it is the
+    /// overrides the spending budget and the disk and memory floors. The drain does not: it is the
     /// machine starting its own automatic work, and a task that could not be afforded
     /// when it was found is not afforded by having waited in a list.
     ///
@@ -4882,16 +4891,16 @@ final class Store: ObservableObject {
         }
     }
 
-    /// The queued row's "execute now": start this task immediately, past the two holds
-    /// that are the machine's own judgement.
+    /// The queued row's "execute now": start this task immediately, past the holds that
+    /// are the machine's own judgement.
     ///
     /// It stays AUTO work - same `Auto · ` label, same auto-handled counter, and once
     /// running it occupies a slot like any other automatic agent, so the rest of the
-    /// queue waits behind it. Of the six
+    /// queue waits behind it. Of the seven
     /// asymmetries the gate draws between a click and a monitor tick (focus, capacity,
-    /// disk, budget, counters, label) this borrows exactly three: the cap, the
-    /// disk floor and the spending budget, which are the three the operator is
-    /// overriding. All three are this machine's judgement of what it should do next,
+    /// disk, memory, budget, counters, label) this borrows exactly four: the cap, the
+    /// disk and memory floors and the spending budget, which are the four the operator
+    /// is overriding. All four are this machine's judgement of what it should do next,
     /// and the operator looking at the row knows something it does not.
     ///
     /// The ROW answers the click at once — `runQueuedTask` moves it into the starting
@@ -4933,7 +4942,7 @@ final class Store: ObservableObject {
         case .notAllowed:
             error = "\(entry.job.label): the PR's author is not on the auto-review list "
                   + "(add them, or review it from the wizard)."
-        case .atCapacity, .unaffordable, .lowDisk, .offering:
+        case .atCapacity, .unaffordable, .lowDisk, .lowMemory, .offering:
             // Unreachable: the run bypasses the holds the operator overrode, and an
             // unanswered offer of queued work is offered again from the queue.
             break
@@ -5091,9 +5100,9 @@ final class Store: ObservableObject {
     }
 
     /// One unit of automatic work nothing has started yet: the whole job, held by the
-    /// device's task cap, by the spending budget, by the disk floor, or by a switch the
-    /// operator set (its own monitor, or the queue itself), until a slot frees or the
-    /// operator runs it. Rebuilt from live evidence on each poll — see `queuedTasks`.
+    /// device's task cap, by the spending budget, by the disk or memory floor, or by a
+    /// switch the operator set (its own monitor, or the queue itself), until a slot frees
+    /// or the operator runs it. Rebuilt from live evidence on each poll — see `queuedTasks`.
     struct QueuedAgentTask: Identifiable, Equatable {
         /// `AgentTaskQueue.key` — stable across polls and applet restarts, which is
         /// what lets the operator's drag order outlive the list itself.
@@ -5117,6 +5126,7 @@ final class Store: ObservableObject {
         case atCapacity
         case unaffordable
         case lowDisk
+        case lowMemory
         case failed(String)
         /// The job went into its repository's pool on the Diplomacy Network as this task.
         case offered(task: String)
@@ -5156,7 +5166,7 @@ final class Store: ObservableObject {
     /// switched off (`isPaused`) or the queue is (`queueAutoRun`), held again
     /// when what is left of the limits it spends against will not cover it
     /// (`AutoBudget`), and held while the disk agents write to is below its floor
-    /// (`DiskFloor`);
+    /// (`DiskFloor`) or this machine's memory is below its own (`MemoryFloor`);
     /// a panel click is subject to none of them. Every one of those refusals queues
     /// the job, which is what the panel's Agent-tasks list shows as *queued*: a
     /// monitor's find by `stageQueued`, an ask by staying on the ask list, which
@@ -5170,10 +5180,10 @@ final class Store: ObservableObject {
     /// run cannot re-queue itself for want of a slot.
     ///
     /// `forced` is only the second of those, and it also overrides the budget and the
-    /// disk floor. The drain runs the machine's own automatic work, and work that could
-    /// not be afforded when it was found, or had no room on disk, gains neither by
-    /// having waited in a list; only the operator pressing "execute now" overrides
-    /// them, exactly as only they override the cap.
+    /// disk and memory floors. The drain runs the machine's own automatic work, and work
+    /// that could not be afforded when it was found, or had no room on disk or in memory,
+    /// gains neither by having waited in a list; only the operator pressing "execute now"
+    /// overrides them, exactly as only they override the cap.
     ///
     /// A rating (`AgentJob.rating`) passes the same gates, never through the network,
     /// and in place of a spawn starts its job headless (`startPipelineRate`): no
@@ -5206,23 +5216,26 @@ final class Store: ObservableObject {
         var agentOnPR = false
         if let item = job.item { agentOnPR = await inFlight(item) }
         // With the network on the job runs in a container on whichever machine claims
-        // it, so this device's disk, cap and budget are not measured for it: they shape
-        // what this machine admits from the pool instead (`runNetworkCycleOnce`).
+        // it, so this device's disk, memory, cap and budget are not measured for it: they
+        // shape what this machine admits from the pool instead (`runNetworkCycleOnce`).
         let network = offersToNetwork(job)
-        // First: a low disk holds the job whatever the cap or the budget would say. Off
-        // the main actor, since a volume can be a network mount.
+        // First: a low disk, then low memory, holds the job whatever the cap or the budget
+        // would say. The disk off the main actor, since a volume can be a network mount.
         var disk: DiskFloor.Reading?
+        var memory: MemoryFloor.Reading?
         if source == .auto, !agentOnPR, !forced, !network {
             disk = await Task.detached(priority: .utility) { Store.agentDisk() }.value
             if disk?.low != true { diskLogged = false }
+            memory = MemoryFloor.read()
+            if memory?.low != true { memoryLogged = false }
         }
-        let lowDisk = disk?.low == true
+        let lowDisk = disk?.low == true, lowMemory = memory?.low == true
         // Measured only for an auto job that would otherwise run: the count costs a
         // `ps` scan, a panel click is never capped, and an in-flight PR spawns
         // nothing either way — so in both of those the answer would be discarded.
         // Finding room is also what re-arms the "deferring" note.
         var atCapacity = false, full = false, paused = false
-        if source == .auto, !agentOnPR, !bypassCapacity, !lowDisk {
+        if source == .auto, !agentOnPR, !bypassCapacity, !lowDisk, !lowMemory {
             if !network {
                 full = await agentTick().tick.capLoad.count + ratingsAndPoolRuns >= autoTaskLimit
                 if !full { capacityLogged = false }
@@ -5245,7 +5258,7 @@ final class Store: ObservableObject {
         // and forcing it.
         var budget = AgentDispatchGate.Budget(affordable: true)
         let claude = AutoBudget.inClaude(job)
-        if source == .auto, !agentOnPR, !forced, !lowDisk, !atCapacity, !network,
+        if source == .auto, !agentOnPR, !forced, !lowDisk, !lowMemory, !atCapacity, !network,
            AutoBudget.enabled {
             // Off the main actor: the probe behind it dials the usage endpoint.
             budget = await Task.detached(priority: .utility) { AutoBudget.decide(claude: claude) }.value
@@ -5255,12 +5268,16 @@ final class Store: ObservableObject {
                                         agentOnPR: agentOnPR, atCapacity: full,
                                         unaffordable: !budget.affordable,
                                         outsideAllowlist: outsideAllowlist,
-                                        lowDisk: lowDisk, paused: paused,
+                                        lowDisk: lowDisk, lowMemory: lowMemory, paused: paused,
                                         network: network) {
         case .lowDisk:
             logLowDisk(disk)
             stageQueued(job, attemptNumber: attemptNumber)
             return .lowDisk
+        case .lowMemory:
+            logLowMemory(memory)
+            stageQueued(job, attemptNumber: attemptNumber)
+            return .lowMemory
         case .atCapacity:
             // A paused monitor is not a saturated device: it queues silently, because
             // the operator switched it off on purpose and the row says the rest.
@@ -5793,10 +5810,10 @@ final class Store: ObservableObject {
         case .networkRefused(let why), .networkDown(let why):
             self.error = "Resolve \(label) was not offered: \(why)."
         case .spawned, .offered, .offering, .banned, .banListUnreadable, .atCapacity,
-             .unaffordable, .lowDisk, .notAllowed:
-            // `.atCapacity`, `.unaffordable` and `.lowDisk` are answers only a monitor
-            // gets - none of the automatic-task cap, the spending budget and the disk
-            // floor applies to a click - and `.notAllowed` speaks for the review
+             .unaffordable, .lowDisk, .lowMemory, .notAllowed:
+            // `.atCapacity`, `.unaffordable`, `.lowDisk` and `.lowMemory` are answers only a
+            // monitor gets - none of the automatic-task cap, the spending budget and the disk
+            // and memory floors applies to a click - and `.notAllowed` speaks for the review
             // monitor's finds, never a conflict.
             break
         }

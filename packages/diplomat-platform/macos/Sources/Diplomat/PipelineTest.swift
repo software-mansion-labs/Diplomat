@@ -65,6 +65,7 @@ private extension PipelineTestRun {
         setenv("DA_BASE_DIR", scratch.appendingPathComponent("allocator").path, 1)
         setenv("DIPLOMAT_QUOTA_PROBE", "0", 1)
         setenv(DiskFloor.envOverride, "0", 1)
+        setenv(MemoryFloor.envOverride, "0", 1)
         // A sync looks up each GitLab root's login: never with the real glab.
         let glab = scratch.appendingPathComponent("glab")
         glabLog = scratch.appendingPathComponent("glab.log")

@@ -9,7 +9,7 @@ import DiplomatCore
 // (`PipelineTick.run`); this side runs it on a timer while the master switch is on and
 // turns each effect into the same requested ask a sweep or a Slack ping makes. Nothing
 // here starts an agent: every ask waits in the queue for a bay, behind the ban list, the
-// task cap, the spending budget, the disk floor and the master switch itself
+// task cap, the spending budget, the disk and memory floors and the master switch itself
 // (`AutoCounter.pipeline`). A rating the queue dispatches runs headless here, in its bay
 // until it returns (`startPipelineRate`), and the next sync applies its answer.
 
