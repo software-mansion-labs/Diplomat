@@ -78,7 +78,7 @@ enum QueueTest {
         await run.homelessAsks()
         await run.headlessDispatch()
         await run.failingCI()
-        await run.pagedReviewThreads()
+        await run.reviewThreadPages()
         await run.diplomatComments()
         run.scratchFeed()
         return run.pass
@@ -167,8 +167,10 @@ private extension QueueTestRun {
         // differently depending on how much of their window was left when they ran the
         // suite. Off, it reports no reading, which the gate treats as no opinion.
         setenv("DIPLOMAT_QUOTA_PROBE", "0", 1)
-        // And the disk floor, or every dispatch here measures the developer's own disk.
+        // And the disk and memory floors, or every dispatch here measures the developer's
+        // own machine.
         setenv(DiskFloor.envOverride, "0", 1)
+        setenv(MemoryFloor.envOverride, "0", 1)
         // And the run book, for the same reason one layer down: every agent this test
         // stands up is a real record, and one written into the operator's book would be
         // an agent their panel draws and their cap holds a bay for.
@@ -2508,7 +2510,7 @@ private extension QueueTestRun {
         store.pinRoots([argent])
     }
 
-    func pagedReviewThreads() async {
+    func reviewThreadPages() async {
         // 36. A PR of mine with more review threads than monitor-prs reads on its first
         //     page has the rest read, so a thread owed past that page is owed.
         func threadNode(_ by: String) -> String {

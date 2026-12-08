@@ -17,6 +17,7 @@ enum Headless {
         "DIPLOMAT_TRACK_TEST": false,
         "DIPLOMAT_QUEUE_TEST": false,
         "DIPLOMAT_LOWDISK_TEST": false,
+        "DIPLOMAT_LOWMEMORY_TEST": false,
         "DIPLOMAT_LOST_ASSET_TEST": false,
         "DIPLOMAT_PUBLISH_TEST": false,
         "DIPLOMAT_SWEEP_TEST": false,
