@@ -11,7 +11,7 @@ side documents.
 The stakes are what makes this worth a file: the tag goes out on public comments and
 reviews, so a wrong answer attributes a review to a model that never ran it.
 
-Skipped without DIPLOMAT_CORE_BIN, same as the golden-prompt tests.
+Skipped without DIPLOMAT_CORE_BIN.
 """
 
 from __future__ import annotations
