@@ -150,7 +150,8 @@ enum LowMemoryTest {
 
     /// One fake agent: `/bin/sh` leading a session on a pty of its own, writing its tty and
     /// then its pid where a spawn's shell writes the pid, with one child. With `orphan`, a
-    /// subshell first leaves a `sleep` behind, reparented to launchd and in that session.
+    /// subshell first leaves a `sleep` behind, reparented to launchd and in that session,
+    /// ignoring the hangup the shell's death sends its group as `nohup` would.
     final class FakeRun {
         let record: AgentState.RunRecord
         let script = Process()
@@ -173,7 +174,7 @@ enum LowMemoryTest {
             script.executableURL = URL(fileURLWithPath: "/usr/bin/script")
             script.arguments = ["-q", "/dev/null", "/bin/sh", "-c",
                                 "tty > '\(dir.appendingPathComponent("tty.txt").path)'; "
-                                    + (orphanPath.map { "( sleep 600 & echo $! > '\($0)' ); " } ?? "")
+                                    + (orphanPath.map { "( trap '' HUP; sleep 600 & echo $! > '\($0)' ); " } ?? "")
                                     + "echo $$ > '\(AgentRegistry.pidPath(record.runID).path)'; "
                                     + "\(child) & wait"]
             script.standardInput = input
