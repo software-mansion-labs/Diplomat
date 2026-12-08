@@ -592,7 +592,7 @@ struct ContentView: View {
             QueuedTaskRow(
                 task: task,
                 tint: agentTaskTint(task.job.kind),
-                paused: store.isHeld(task),
+                paused: store.heldByMonitor(task),
                 banHeld: store.heldByBanList(task),
                 refusal: store.networkJobRefusals[task.job.label],
                 onRun: { Task { await store.executeQueuedTask(task.id) } },
@@ -1178,7 +1178,7 @@ private struct QueuedTaskRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 6) {
                     Text(label).font(.caption).lineLimit(1)
-                    if paused {
+                    if paused || banHeld {
                         HStack(spacing: 2) {
                             Image(systemName: "pause.fill").font(.system(size: 7))
                             Text(banHeld ? "ban list unreadable" : "monitor off")

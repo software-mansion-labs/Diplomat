@@ -11,7 +11,7 @@ side documents.
 The stakes are what makes this worth a file: the tag goes out on public comments and
 reviews, so a wrong answer attributes a review to a model that never ran it.
 
-Skipped without DIPLOMAT_CORE_BIN, same as the golden-prompt tests.
+Skipped without DIPLOMAT_CORE_BIN.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import pytest
 from diplomat_app.audit import AuditConfig
 from diplomat_runtime import appconfig, runner, usagescan
 from diplomat_runtime.review import ReviewConfig
+from test_golden_prompts import GOLDEN_DIR, GOLDEN_MODES
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("DIPLOMAT_CORE_BIN"),
@@ -43,7 +44,7 @@ def no_host_opencode(tmp_path, monkeypatch):
 
 
 #: What the tag renders as with no model behind it — the prefix every Diplomat comment
-#: has always opened with, and the one the golden prompts still hold.
+#: has always opened with, and the one every tagged golden prompt holds.
 PLAIN = "`\\[[Diplomat](https://github.com/latekvo/Diplomat)\\]: `"
 
 
@@ -68,12 +69,24 @@ def review_prompt() -> str:
 
 def test_a_machine_that_says_nothing_tags_exactly_as_it_always_has():
     """The model is an addition to the tag, not a rewrite of it. With no runner state
-    to read, the prefix has to come out byte-identical to the one every golden prompt
-    holds — otherwise every install that cannot be asked gets a broken tag instead of
-    the old one."""
+    to read, the prefix has to come out byte-identical to the one every tagged golden
+    prompt holds — otherwise every install that cannot be asked gets a broken tag
+    instead of the old one."""
     prompt = review_prompt()
     assert PLAIN in prompt
     assert "[Diplomat]: <your text>" in prompt
+
+
+def test_every_tagged_golden_holds_the_plain_tag():
+    goldens = {n: (GOLDEN_DIR / f"{n}.expected.txt").read_text(encoding="utf-8")
+               for n in GOLDEN_MODES}
+    tagged = {n for n, text in goldens.items() if "\\[[Diplomat](" in text}
+    assert {n for n, text in goldens.items() if PLAIN in text} == tagged
+    assert sorted(goldens.keys() - tagged) == [
+        "audit", "audit-issues", "ci-single", "comms-classifier", "comms-classifier-multi",
+        "conflicts-mine", "conflicts-single", "conflicts-user", "investigate",
+        "issues-hands-off",
+    ]
 
 
 def test_the_tag_names_the_model_claude_code_last_ran():

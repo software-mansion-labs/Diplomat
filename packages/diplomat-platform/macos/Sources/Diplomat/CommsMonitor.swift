@@ -686,7 +686,7 @@ extension Store {
         let owners = commsItems.filter { $0.queueKey == entry.id && Store.commsUnstarted($0) }
         guard !owners.isEmpty else { return }
         if outcome == .banned {
-            let who = BanList.refusedWho(entry.job.authorLogin ?? "")
+            let who = BanList.refusedWho(entry.job)
             let why = Store.commsLeftQueueOutcome + " (\(who) \(Store.commsBanRefusal))"
             recordComms(owners.filter { !Store.commsLeftQueue($0) }.map {
                 CommsEvent(kind: .action, id: $0.message.id, outcome: why)

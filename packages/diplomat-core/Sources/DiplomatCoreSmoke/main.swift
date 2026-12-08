@@ -682,7 +682,7 @@ check(AgentModel.displayName("<synthetic>") == "",
 check(AgentModel.displayName("default") == "" && AgentModel.displayName("opusplan") == "",
       "aliases that stand for a policy rather than a model")
 // The two forms the tag takes. An undetected model must leave it byte-identical to
-// what every golden file holds, which is what makes the model an addition, not a rewrite.
+// what every tagged golden holds, which is what makes the model an addition, not a rewrite.
 check(AgentModel.fillTag("\\[[Diplomat](u){model}\\]: ", model: "Opus 5")
         == "\\[[Diplomat](u), Opus 5\\]: ")
 check(AgentModel.fillTag("\\[[Diplomat](u){model}\\]: ", model: "") == "\\[[Diplomat](u)\\]: ")

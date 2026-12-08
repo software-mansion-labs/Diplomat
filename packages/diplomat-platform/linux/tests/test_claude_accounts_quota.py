@@ -5,7 +5,9 @@ answer, and the single-valued callers still answering for the first account."""
 from __future__ import annotations
 
 import json
+import socket
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,6 +17,8 @@ from diplomat_runtime import appconfig, claudeaccounts, quota
 
 RESETS = "2026-12-08T07:00:00.323287+00:00"
 RESETS_AT = datetime(2026, 12, 8, 7, 0, 0, tzinfo=timezone.utc).timestamp()
+#: The real one, which ``home`` stubs out.
+_SLEEP = time.sleep
 
 
 @pytest.fixture
@@ -260,6 +264,28 @@ def test_one_token_that_may_clear_keeps_the_insisting_probe_trying(home, monkeyp
 
     assert quota.week_left(insist=True) is None
     assert len(asked) == 2 * (quota._INSIST_ATTEMPTS + 1)
+
+
+def test_an_insisting_probe_blocks_for_the_waits_and_the_request_timeouts_it_documents(
+        home, monkeypatch):
+    """An endpoint that never answers costs every request its timeout, on top of the
+    waits between attempts."""
+    assert ":data:`_TIMEOUT_SECS`" in quota.reading.__doc__
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [_account(home, ".claude", "oat-a")])
+    monkeypatch.setattr(quota, "_account_tokens", lambda _a: ["oat-a", "oat-b"])
+    monkeypatch.setattr(quota, "_TIMEOUT_SECS", 0.1)
+    monkeypatch.setattr(quota, "_INSIST_WAIT_SECS", 0.1)
+    monkeypatch.setattr(quota.time, "sleep", _SLEEP)
+    monkeypatch.setenv("no_proxy", "*")
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        monkeypatch.setattr(quota, "_USAGE_URL", f"http://127.0.0.1:{silent.getsockname()[1]}/")
+        started = time.monotonic()
+        assert quota.week_left(insist=True) is None
+        elapsed = time.monotonic() - started
+    bound = (quota._INSIST_ATTEMPTS * quota._INSIST_WAIT_SECS
+             + (quota._INSIST_ATTEMPTS + 1) * 2 * quota._TIMEOUT_SECS)
+    assert bound <= elapsed < bound + 0.5
+
 
 @pytest.mark.parametrize("code, expected", [(400, quota.REFUSED), (404, quota.REFUSED),
                                             (499, quota.REFUSED), (302, None)])

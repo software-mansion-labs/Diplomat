@@ -577,6 +577,22 @@ def test_a_banned_sender_is_never_triaged_through_the_real_tick(comms_store, mon
     assert comms_store.requested_work == [] and pinged == []
 
 
+# MARK: - an ask whose author is banned while it waits
+
+
+@needs_core
+def test_a_fix_whose_issues_author_is_banned_while_it_waits_names_the_issues_author(
+        comms_store, monkeypatch):
+    _spawn_recorder(monkeypatch)
+    _tick(comms_store, monkeypatch, (_message(1, "please fix #7"), _decision("fix_issue", 7)))
+    entry = next(t for t in comms_store.queued_tasks if t.id == qkey("issues", 7))
+    monkeypatch.setattr(bans, "read", lambda: [bans.BannedAuthor("carol")])
+
+    assert comms_store._run_queued_task(entry, forced=True) == autofix.VERDICT_BANNED
+    assert _events()[-1]["outcome"] == (
+        f"{comms.LEFT_QUEUE} (the issue's author is banned for prompt injection)")
+
+
 # MARK: - an investigation whose sender is banned while it waits
 
 

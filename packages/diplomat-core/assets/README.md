@@ -74,6 +74,6 @@ threshold in one file and both platforms pick it up; the golden-prompt tests
   bridge): a drift fails a CI job before it ships. Build the binary with `packages/diplomat-platform/linux/install/build-core.sh`.
 - **The known-author single-PR tier** in `review.json`
   (`specific.mineOnly` / `specific.reviewerFindingsFirst`
-  and `blocks.noVerdict`) exists because the monitors always know the PR's author,
-  so they skip the author-poll CASE A/B prompt the wizards use. Its one golden,
+  and `blocks.noVerdict`) goes into every single-PR review whose author is known;
+  only a wizard whose author poll is unresolved spawns the CASE A/B prompt. Its one golden,
   `review-fast-track`, holds all of it but `blocks.noVerdict`.

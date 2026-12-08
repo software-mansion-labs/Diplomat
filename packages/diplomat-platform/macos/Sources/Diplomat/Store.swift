@@ -4754,6 +4754,12 @@ final class Store: ObservableObject {
         banListUnreadable && !(task.job.authorLogin ?? "").isEmpty
     }
 
+    /// Held by its switched-off monitor: of `isHeld`'s holds, the one nothing automatic
+    /// releases, and the one the queued row reads as *monitor off*.
+    func heldByMonitor(_ task: QueuedAgentTask) -> Bool {
+        isPaused(task.job.counter) && !commsOwnedKeys.contains(task.id)
+    }
+
     /// Dispatch one queued task past the capacity check its caller already made, and
     /// record the attempt its monitor would have recorded.
     ///
@@ -4905,7 +4911,7 @@ final class Store: ObservableObject {
         case .inFlight:
             error = "\(entry.job.label): an agent is already on this PR."
         case .banned:
-            let who = BanList.refusedWho(entry.job.authorLogin ?? "")
+            let who = BanList.refusedWho(entry.job)
             error = "\(entry.job.label): \(who) is banned (\(Store.banRemedy(entry.job)))."
         case .banListUnreadable:
             error = "\(entry.job.label): \(BanList.unreadReason)."
@@ -4979,7 +4985,7 @@ final class Store: ObservableObject {
         /// audits). Deduped as PR-scoped only with `prNumber`.
         var prURL: String?
         var prNumber: Int?
-        var authorLogin: String?    // whose PR we'd be reviewing — the ban dimension (nil = none)
+        var authorLogin: String?    // whose PR, issue or Slack ask — the ban dimension (nil = none)
         /// Telemetry ledger identity ("" = not tracked).
         var ledgerKey: String = ""
         var counter: AutoCounter?   // which monitor, or the Pipeline, owns this job
@@ -5228,7 +5234,7 @@ final class Store: ObservableObject {
                 stageQueued(job, attemptNumber: attemptNumber)
                 return .banListUnreadable
             }
-            let who = BanList.refusedWho(job.authorLogin ?? "")
+            let who = BanList.refusedWho(job)
             AuditLog.log(source.rawValue, "ban-skip",
                          "\(job.label) — \(who) is banned (\(Store.banRemedy(job)))")
             refreshAudit()
@@ -5300,9 +5306,11 @@ final class Store: ObservableObject {
     /// a pid and a window.
     ///
     /// A job the network does not take starts no agent here either. Automatic work is
-    /// staged back and offered again next cycle; a refusal of the job's own is said once
-    /// for the job, in the feed and on its row (`networkJobRefusals`), a daemon that takes
-    /// no job once per spell. A job the operator started is answered with the sentence.
+    /// queued again: a monitor's find by `stageQueued`, an ask by staying on the ask list,
+    /// which `offerRequestedWork` re-offers every poll. A refusal of the job's own is said
+    /// once for the job, in the feed and on its row (`networkJobRefusals`), a daemon that
+    /// takes no job once per spell. A job the operator started is answered with the
+    /// sentence.
     ///
     /// An offer with no definite answer may be in the pool. Automatic work is offered
     /// again from the queue, which the daemon answers with the task it holds; the
