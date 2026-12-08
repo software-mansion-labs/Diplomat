@@ -39,6 +39,7 @@ from diplomat_runtime import (
     core,
     diskfloor,
     localrepos,
+    memfloor,
     network,
     opencodeapi,
     pipeline,
@@ -64,6 +65,7 @@ from . import (
     diplomacynetwork,
     headless,
     issues,
+    memoryguard,
     probes,
     remotemachines,
 )
@@ -485,14 +487,15 @@ class Store(QObject):
         # out-of-budget one (see _log_unaffordable). Two flags, not one: a machine
         # can saturate and drain several times over inside a single spell of having
         # nothing left to spend, and each episode is worth one line of its own.
-        # The low-disk one (see _log_low_disk) is a third for the same reason.
+        # The low-disk and low-memory ones (see _log_low_disk) are two more for the
+        # same reason.
         self._capacity_logged = False
         self._budget_logged: set[bool] = set()  # per currency (autobudget.in_claude)
         self._disk_logged = False
+        self._memory_logged = False
         # Automatic work nothing has started yet — held by the task cap, by the
-        # free-disk floor, by the spending budget, or by its own monitor being
-        # switched off — in the order
-        # it will run. The panel's Agent-tasks list.
+        # free-disk or free-memory floor, by the spending budget, or by its own monitor
+        # being switched off — in the order it will run. The panel's Agent-tasks list.
         #
         # Deliberately NOT persisted. A deferral writes no attempt record precisely so
         # that every poll re-offers everything GitHub still owes, which means the queue
@@ -654,6 +657,13 @@ class Store(QObject):
         # Pruned on every start — a Store outlives thousands of polls.
         self._workers: list[threading.Thread] = []
         self._workers_lock = threading.Lock()
+        # The window close goes to a worker of its own: tmux can take its time, and the
+        # guard's next look must not wait on it.
+        self.memory_guard = memoryguard.MemoryGuard(
+            lambda record: self.start_background(lambda: self._end_window(record),
+                                                 "memory-guard-close"),
+            self.refresh_activity)
+        self._memory_guard_stop = threading.Event()
 
         self._settings = app_settings()
         self._pipeline_stale = {w.key for w in self.requested_work if w.pipeline}
@@ -712,6 +722,14 @@ class Store(QObject):
         for thread in pending:
             thread.join(max(0.0, deadline - time.monotonic()))
         return [t.name for t in pending if t.is_alive()]
+
+    def start_memory_guard(self) -> None:
+        """Run :attr:`memory_guard` on a worker until :meth:`stop_memory_guard`."""
+        self.start_background(lambda: self.memory_guard.run(self._memory_guard_stop),
+                              "memory-guard")
+
+    def stop_memory_guard(self) -> None:
+        self._memory_guard_stop.set()
 
     # MARK: persisted settings
 
@@ -2497,7 +2515,7 @@ class Store(QObject):
         (:meth:`_offer_tracked`), booked and counted as a spawn and answered with a
         :class:`diplomacynetwork.Offered` (``"spawned"``) or a
         :class:`diplomacynetwork.Refused`. Only a paused monitor or queue then holds it:
-        the cap, the disk and the budget are the claiming machine's
+        the cap, the disk, the memory and the budget are the claiming machine's
         (:func:`network.admit`). A Pipeline rating is never offered: it starts no agent but
         a headless job here (:meth:`_start_rating`), which this device's gates hold
         whatever the network's switch.
@@ -2512,7 +2530,8 @@ class Store(QObject):
         agents on this device (``_auto_tasks_running``), held outright while its own
         monitor is switched off (:meth:`is_paused`) or the queue is
         (:attr:`queue_auto_run`), held when the disk agents write to is below its
-        free-space floor (:mod:`diskfloor`), and held again when what is left of the
+        free-space floor (:mod:`diskfloor`) or this device's memory below its own
+        (:mod:`memfloor`), and held again when what is left of the
         limits it spends against will not cover it (:mod:`autobudget`); a panel click
         is subject to none of them. Every one of those refusals queues the job, which
         is what the panel's Agent-tasks list shows as *queued*: a monitor's find by
@@ -2526,11 +2545,11 @@ class Store(QObject):
         measurement — not just its verdict — so neither pays for a second ``ps``
         scan, and so a forced run cannot re-queue itself for want of a slot.
 
-        ``forced`` is only the second of those, and lifts the budget and the disk
-        floor. The drain runs the machine's own automatic work, and work that could
-        not be afforded when it was found cannot be afforded by having waited in a
+        ``forced`` is only the second of those, and lifts the budget and the disk and
+        memory floors. The drain runs the machine's own automatic work, and work that
+        could not be afforded when it was found cannot be afforded by having waited in a
         list, nor does a disk drain by being waited on; only the operator pressing
-        "execute now" overrides those two, exactly as only they override the cap."""
+        "execute now" overrides those, exactly as only they override the cap."""
         item = job.item
         if item is not None:
             with self._dispatching_lock:
@@ -2555,21 +2574,28 @@ class Store(QObject):
             # with a link and no number is a PR of another checkout, which the dedup
             # does not cover.
             agent_on_pr = item is not None and self._in_flight(job.pr_url or "")
-            # Networked, the claiming machine answers for its own disk, cap and budget,
-            # so neither disk nor budget is read here. A rating runs here either way.
+            # Networked, the claiming machine answers for its own disk, memory, cap and
+            # budget, so none of those is read here. A rating runs here either way.
             rating = job.kind == autofix.QUEUE_RATE_ACTION
             networked = diplomacynetwork.enabled() and not rating
             # The disk first: it outranks every other hold on auto work. Measured on
             # the fullest of the volumes an agent fills: the repo roots (its
-            # worktree) and ~/.diplomat (the tool caches).
+            # worktree) and ~/.diplomat (the tool caches). Memory second, read whatever
+            # the disk says, so its episode ends when memory recovers behind a low disk.
             disk = None
             low_disk = False
+            memory = None
+            low_memory = False
             if (source == autofix.SOURCE_AUTO and not agent_on_pr and not forced
                     and not networked):
                 disk = self._lowest_disk()
                 low_disk = disk is not None and disk.low
                 if not low_disk:
                     self._disk_logged = False
+                memory = memfloor.read()
+                low_memory = memory is not None and memory.low
+                if not low_memory:
+                    self._memory_logged = False
             # Measured only for an auto job that would otherwise run: the count
             # costs a `ps` scan, a panel click is never capped, and an in-flight
             # PR spawns nothing either way — so in both of those the answer would
@@ -2578,7 +2604,7 @@ class Store(QObject):
             full = False
             paused = False
             if (source == autofix.SOURCE_AUTO and not agent_on_pr and not bypass_capacity
-                    and not low_disk):
+                    and not low_disk and not low_memory):
                 full = self._auto_tasks_running() >= self.auto_task_limit
                 if not full:
                     self._capacity_logged = False
@@ -2601,17 +2627,21 @@ class Store(QObject):
             claude = autobudget.in_claude(job)
             if (source == autofix.SOURCE_AUTO and not agent_on_pr
                     and not forced and not at_capacity and not low_disk
-                    and not networked and autobudget.enabled()):
+                    and not low_memory and not networked and autobudget.enabled()):
                 budget = autobudget.decide(claude=claude)
                 if budget.affordable:
                     self._budget_logged.discard(claude)
             verdict = autofix.dispatch_decide(
                 source, banned, agent_on_pr, full,
-                not budget.affordable, outside_allowlist, low_disk,
+                not budget.affordable, outside_allowlist, low_disk, low_memory,
                 paused=paused, network=networked,
             )
             if verdict == autofix.VERDICT_LOW_DISK:
                 self._log_low_disk(disk)
+                self._stage_queued(job, attempt)
+                return verdict
+            if verdict == autofix.VERDICT_LOW_MEMORY:
+                self._log_low_memory(memory)
                 self._stage_queued(job, attempt)
                 return verdict
             if verdict == autofix.VERDICT_AT_CAPACITY:
@@ -3274,6 +3304,15 @@ class Store(QObject):
                      f"Deferring auto work — {diskfloor.describe(disk)}")
         self.refresh_activity()
 
+    def _log_low_memory(self, memory: memfloor.Reading) -> None:
+        """:meth:`_log_low_disk`, for memory."""
+        if self._memory_logged:
+            return
+        self._memory_logged = True
+        activity.log("auto", "low-memory",
+                     f"Deferring auto work — {memfloor.describe(memory)}")
+        self.refresh_activity()
+
     # MARK: - the queue behind the cap
     #
     # A refusal writes no attempt record, so every poll re-offers whatever GitHub
@@ -3825,14 +3864,14 @@ class Store(QObject):
             if verdict == "failed":
                 return
             # Every remaining entry run in the same place would be priced against the
-            # same windows (one in the same currency), or the same disk, or offered to
-            # the same silent or stopping daemon, and get the same answer, and the
-            # dispatch has already re-staged this one for the commit at the end of the
+            # same windows (one in the same currency), or the same disk or memory, or
+            # offered to the same silent or stopping daemon, and get the same answer, and
+            # the dispatch has already re-staged this one for the commit at the end of the
             # cycle. Draining on would cost a round of refusals to no end. A refusal for
             # the job's own reason moves on to the next.
             if verdict == autofix.VERDICT_UNAFFORDABLE:
                 broke.add(claude)
-            elif verdict == autofix.VERDICT_LOW_DISK or (
+            elif verdict in (autofix.VERDICT_LOW_DISK, autofix.VERDICT_LOW_MEMORY) or (
                     verdict == diplomacynetwork.VERDICT_REFUSED and not verdict.own):
                 stopped.add(here)
 
@@ -3938,9 +3977,9 @@ class Store(QObject):
         and record the attempt its monitor would have recorded.
 
         ``forced`` is the operator's "execute now", and is the only thing that also
-        overrides the spending budget and the disk floor. The drain does not: it is
-        the machine starting its own automatic work, and a task that could not be
-        afforded when it was found is not afforded by having waited in a list.
+        overrides the spending budget and the disk and memory floors. The drain does
+        not: it is the machine starting its own automatic work, and a task that could
+        not be afforded when it was found is not afforded by having waited in a list.
 
         Dispatched as ``SOURCE_AUTO`` whatever put it in the queue, including a review
         the operator asked for. That is not about who wanted the work but about what
@@ -4012,11 +4051,12 @@ class Store(QObject):
 
         It stays AUTO work - same ``Auto · `` label, same auto-handled counter, and once
         running it occupies a slot like any other automatic agent, so the rest of the
-        queue waits behind it. Of the five asymmetries the gate draws between a click
-        and a monitor tick (capacity, disk, budget, counters, label) this borrows
-        exactly three: the cap, the disk floor and the spending budget, which are the
-        three the operator is overriding. All three are judgements of what this machine
-        should do next, and the operator looking at the row knows something they do not.
+        queue waits behind it. Of the six asymmetries the gate draws between a click
+        and a monitor tick (capacity, disk, memory, budget, counters, label) this
+        borrows exactly four: the cap, the disk and memory floors and the spending
+        budget, which are the four the operator is overriding. All four are judgements
+        of what this machine should do next, and the operator looking at the row knows
+        something they do not.
 
         On a worker thread, like every other dispatch path: it assembles nothing but it
         does spawn a terminal. The row is moved into the starting band HERE, on the GUI
@@ -4592,15 +4632,17 @@ class Store(QObject):
         read from. :meth:`_retire_finished` logs the result once the book lets the run
         go; a run it keeps is closed again next tick.
         """
-        out = []
-        for record in t.close_on_retire:
-            session_id = probes.service_session(record)
-            if session_id:
-                opencodeapi.interrupt(session_id)
-            out.append((record,
-                        tmuxwatch.kill_session(tmuxwatch.session_name(record.run_id))
-                        or tmuxwatch.kill_window_for_tty(record.tty)))
-        return out
+        return [(record, self._end_window(record)) for record in t.close_on_retire]
+
+    @staticmethod
+    def _end_window(record: agentstate.RunRecord) -> bool:
+        """Close a run's window, and interrupt its 2.x OpenCode turn, which outlives
+        the window (:func:`opencodeapi.interrupt`). Returns whether the window closed."""
+        session_id = probes.service_session(record)
+        if session_id:
+            opencodeapi.interrupt(session_id)
+        return (tmuxwatch.kill_session(tmuxwatch.session_name(record.run_id))
+                or tmuxwatch.kill_window_for_tty(record.tty))
 
     def _reap_wedged_windows(self, t: agentstate.Tick) -> set[str]:
         """Close the terminal of every run a backstop ended — the quiescence clock, or
@@ -4644,12 +4686,7 @@ class Store(QObject):
         """
         refused: set[str] = set()
         for record in t.reapable:
-            # A 2.x OpenCode turn outlives its window (:func:`opencodeapi.interrupt`).
-            session_id = probes.service_session(record)
-            if session_id:
-                opencodeapi.interrupt(session_id)
-            if not (tmuxwatch.kill_session(tmuxwatch.session_name(record.run_id))
-                    or tmuxwatch.kill_window_for_tty(record.tty)):
+            if not self._end_window(record):
                 refused.add(record.run_id)
                 # Once per episode: the stamp is None only before the first refusal.
                 # A window nothing can close is retried for the life of the applet, and
@@ -6958,13 +6995,15 @@ class Store(QObject):
     def _network_admit(self, snapshot: network.Snapshot) -> network.Admit:
         """How many more tasks this machine takes: what is left of the automatic cap
         after the runs it executes for the network, its own local agents and its ratings, and
-        nothing at all while the disk is low, the budget is spent or automatic work is
-        switched off (:func:`network.admit`)."""
+        nothing at all while the disk or memory is low, the budget is spent or automatic
+        work is switched off (:func:`network.admit`)."""
         disk = self._lowest_disk()
+        memory = memfloor.read()
         local = len(self._tick_with(network.tasks(snapshot)).cap_load) + len(self.running_ratings)
         return network.admit(
             self.auto_task_limit, network.running(snapshot) + local,
             low_disk=disk is not None and disk.low,
+            low_memory=memory is not None and memory.low,
             affordable=not autobudget.enabled() or autobudget.decide().affordable,
             auto_run=self.queue_auto_run)
 

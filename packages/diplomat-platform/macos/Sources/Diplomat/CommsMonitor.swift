@@ -9,7 +9,7 @@ import DiplomatCore
 // (`CommsWatch.tick`, `CommsPlan.effect`); this side runs the tick on a timer and turns each
 // effect into the same requested asks a wizard sweep makes. Nothing here starts an agent:
 // every ask waits in the queue for a bay, so the ban list, task cap, spending budget and
-// disk floor all still stand between a Slack message and a terminal.
+// disk and memory floors all still stand between a Slack message and a terminal.
 
 /// What GitHub says about the PR or issue a message named.
 struct CommsTarget: Equatable {
