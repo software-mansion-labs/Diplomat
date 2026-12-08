@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -242,10 +243,14 @@ def test_the_assets_readme_describes_the_issues_scope_issues_json_has():
     assert "enumeration" not in row
 
 
-def test_the_assets_readme_names_the_goldens_the_known_author_tier_reaches():
+def _known_author_tier_bullet() -> str:
     readme = (core.assets_dir() / "README.md").read_text(encoding="utf-8")
     bullet = re.search(r"^- \*\*The known-author single-PR tier\*\*.*(?:\n  .*)*", readme, re.M)
-    keys, prose = re.search(r"\((.+?)\)(.+)", " ".join(bullet.group(0).split())).groups()
+    return " ".join(bullet.group(0).split())
+
+
+def test_the_assets_readme_names_the_goldens_the_known_author_tier_reaches():
+    keys, prose = re.search(r"\((.+?)\)(.+)", _known_author_tier_bullet()).groups()
     keys = re.findall(r"`([\w.]+)`", keys)
     review = core.review()
 
@@ -259,6 +264,23 @@ def test_the_assets_readme_names_the_goldens_the_known_author_tier_reaches():
     named = set(re.findall(r"`([\w.-]+)`", prose))
     assert {k: holders(k) for k in keys} == {
         k: set() if k in named else named & set(GOLDEN_MODES) for k in keys}
+
+
+def test_the_assets_readme_leaves_case_a_b_to_an_unresolved_author_poll():
+    assert ("goes into every single-PR review whose author is known; only a wizard whose "
+            "author poll is unresolved spawns the CASE A/B prompt.") in _known_author_tier_bullet()
+    wizard = ReviewConfig(depth="max", target=PRTarget.SPECIFIC, me=ME, specific_pr="337")
+    reviews = {
+        "my sweep's PR": ReviewConfig(depth="max", me=ME).for_pr(337),
+        "someone's sweep's PR": ReviewConfig(
+            depth="max", target=PRTarget.SOMEONE, username="someuser", me=ME).for_pr(337),
+        "wizard, polled mine": replace(wizard, specific_author=SpecificAuthor.MINE),
+        "wizard, polled theirs": replace(wizard, specific_author=SpecificAuthor.THEIRS),
+        "wizard, poll unresolved": wizard,
+    }
+    assert {name: "WHO AUTHORED IT" in cfg.build_prompt() for name, cfg in reviews.items()} == {
+        "my sweep's PR": False, "someone's sweep's PR": False, "wizard, polled mine": False,
+        "wizard, polled theirs": False, "wizard, poll unresolved": True}
 
 
 # MARK: - The Linux README
