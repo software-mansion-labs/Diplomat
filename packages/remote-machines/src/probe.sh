@@ -60,8 +60,10 @@ if [ "$mode" = full ]; then
       lspci 2>/dev/null | awk -F': ' '/VGA|3D controller/ {print "gpu=" $2}'
   fi
   # Toolchains on the login shell's PATH, the one agents are told to run work under
-  # (`ssh host '$SHELL -l -s'`); a plain `ssh host cmd` PATH misses Homebrew.
-  lpath=$("${SHELL:-/bin/sh}" -lc 'printf "\n%s" "$PATH"' </dev/null 2>/dev/null | tail -1)
+  # (`ssh host '$SHELL -l -s'`); a plain `ssh host cmd` PATH misses Homebrew. Marked:
+  # a profile may print, then never run the command (a failing `exec tmux`).
+  lpath=$("${SHELL:-/bin/sh}" -lc 'printf "\n__RM_PATH__=%s\n" "$PATH"' </dev/null 2>/dev/null |
+    sed -n 's/^__RM_PATH__=//p')
   [ -n "$lpath" ] && PATH=$lpath
   for t in git gh node npm pnpm yarn bun python3 uv docker podman swift cargo go java ffmpeg tart claude; do
     p=$(command -v "$t" 2>/dev/null) && echo "tool=$t $p"
