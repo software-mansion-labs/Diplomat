@@ -104,7 +104,18 @@ def marker_stats() -> tuple[int, int]:
 
 
 def _ps_dump(now: float) -> Observation:
-    """One ``ps`` pass, briefly cached, as ``pid tty etimes args…`` lines.
+    """:func:`_ps`, reused for :data:`_CACHE_SECS`."""
+    global _ps_cache
+    if _ps_cache is not None and now - _ps_cache[0] < _CACHE_SECS:
+        return Observation.present(_ps_cache[1])
+    dump = _ps()
+    if dump.ok:
+        _ps_cache = (now, dump.value)
+    return dump
+
+
+def _ps() -> Observation:
+    """One ``ps`` pass, as ``pid tty etimes args…`` lines.
 
     ``UnicodeDecodeError`` is caught by name: ``text=True`` decodes strict UTF-8, any
     process on the box with a non-UTF-8 byte in its argv makes the whole dump
@@ -119,9 +130,6 @@ def _ps_dump(now: float) -> Observation:
     failed ``ps`` empties the book under live agents. ``AgentProbes.run`` drops one for
     the same reason.
     """
-    global _ps_cache
-    if _ps_cache is not None and now - _ps_cache[0] < _CACHE_SECS:
-        return Observation.present(_ps_cache[1])
     try:
         proc = subprocess.run(["ps", "-eo", "pid=,tty=,etimes=,args="],
                               capture_output=True, text=True, timeout=10)
@@ -129,7 +137,6 @@ def _ps_dump(now: float) -> Observation:
         return Observation.unavailable(f"could not be read ({type(exc).__name__})")
     if proc.returncode != 0:
         return Observation.unavailable(f"exited {proc.returncode}")
-    _ps_cache = (now, proc.stdout)
     return Observation.present(proc.stdout)
 
 
@@ -172,9 +179,9 @@ def process_table(dump: Observation) -> Observation:
     return Observation.present(table)
 
 
-def processes(now: float) -> Observation:
-    """:func:`process_table` of the cached ``ps`` pass."""
-    return process_table(_ps_dump(now))
+def processes() -> Observation:
+    """:func:`process_table` of a ``ps`` pass run now, past the cache."""
+    return process_table(_ps())
 
 
 def ttys_running_an_agent(now: float) -> Observation:
@@ -192,7 +199,7 @@ def ttys_running_an_agent(now: float) -> Observation:
 
     A process with no controlling tty is left out — it owns no screen to be nudged.
     """
-    table = processes(now)
+    table = process_table(_ps_dump(now))
     if not table.ok:
         return Observation.unavailable(table.reason)
     return Observation.present(

@@ -3,8 +3,12 @@ mark at which it stops one. Each agent builds and tests, and on 2026-12-08 four 
 them at once took a 48 GB Mac to its out-of-memory dialog. The floors are
 ``minFreeMemoryPct`` and ``memoryStopPct`` in ``assets/config.json``, shared with the
 Swift twin ``MemoryFloor``; ``DIPLOMAT_MIN_FREE_MEMORY_PCT`` and
-``DIPLOMAT_MEMORY_STOP_PCT`` override them. A floor of 0, or none, holds nothing,
-pressure included.
+``DIPLOMAT_MEMORY_STOP_PCT`` override them. A floor of 0, or none, is off, pressure
+included. Work waits under the stop floor too.
+
+What the stop weighs is a run's process tree and its terminal session
+(:func:`heaviest`). An OpenCode 2.x run's tool calls run in the shared OpenCode server,
+so its builds are not weighed.
 
 Available memory is ``MemAvailable`` as a share of ``MemTotal`` in ``/proc/meminfo``:
 the kernel's estimate of what a new workload can have without swapping. Linux reports
@@ -38,8 +42,10 @@ class Reading:
 
     @property
     def low(self) -> bool:
-        return self.floor_pct > 0 and (self.available_pct < self.floor_pct
-                                       or self.pressure in ("warning", "critical"))
+        """Automatic work waits; always while :attr:`critical`."""
+        return (self.floor_pct > 0 and (self.available_pct < self.floor_pct
+                                        or self.pressure in ("warning", "critical"))
+                or self.critical)
 
     @property
     def critical(self) -> bool:
@@ -111,33 +117,32 @@ def describe(r: Reading) -> str:
     return f"{r.available_pct}% of memory available, under the {floor_pct}% floor"
 
 
-def heaviest(runs: list[tuple[str, int]], table: dict[int, tuple[int, int]],
-             min_bytes: int = MIN_STOP_BYTES) -> tuple[str, int, list[int]] | None:
-    """The run whose process tree holds the most memory, as ``(run id, bytes, pids)``,
-    or None when none holds ``min_bytes``. ``runs`` is ``(run id, pid)``; ``table`` is
-    pid → ``(ppid, bytes)``. A tree is the run's pid and every descendant of it in
-    ``table``, listed deepest first, then by pid, so that killing in order leaves no
-    child to be reparented out of reach. The first run listed wins a tie."""
+def heaviest(runs: list[tuple[str, int]], table: dict[int, tuple[int, int, int]],
+             own_sid: int, min_bytes: int = MIN_STOP_BYTES
+             ) -> tuple[str, int, list[int]] | None:
+    """The run whose processes hold the most memory, as ``(run id, bytes, pids)`` with
+    the pids ascending, or None when none holds ``min_bytes``. ``runs`` is
+    ``(run id, pid)``; ``table`` is pid → ``(ppid, sid, bytes)``. A run's processes are
+    its pid and every descendant of it by ppid, and every process in its pid's session
+    when that session is above 1 and not ``own_sid``, the applet's: what an agent
+    left behind once its parent shell exited. The first run listed wins a tie."""
     children: dict[int, list[int]] = {}
-    for pid, (ppid, _) in table.items():
+    for pid, (ppid, _, _) in table.items():
         children.setdefault(ppid, []).append(pid)
     best: tuple[str, int, list[int]] | None = None
     for run_id, root in runs:
         if root not in table:
             continue
-        levels, seen = [[root]], {root}
-        while True:
-            below = []
-            for parent in levels[-1]:
-                for child in children.get(parent, ()):
-                    if child not in seen:
-                        seen.add(child)
-                        below.append(child)
-            if not below:
-                break
-            levels.append(sorted(below))
-        pids = [p for level in reversed(levels) for p in level]
-        held = sum(table[p][1] for p in pids)
+        found, queue = {root}, [root]
+        while queue:
+            for child in children.get(queue.pop(), ()):
+                if child not in found:
+                    found.add(child)
+                    queue.append(child)
+        sid = table[root][1]
+        if sid > 1 and sid != own_sid:
+            found.update(pid for pid, row in table.items() if row[1] == sid)
+        held = sum(table[p][2] for p in found)
         if held >= min_bytes and (best is None or held > best[1]):
-            best = (run_id, held, pids)
+            best = (run_id, held, sorted(found))
     return best
