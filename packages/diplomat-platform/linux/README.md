@@ -90,7 +90,7 @@ slots**, then the **queue** that has no bay yet.
 Eight things hold work. The cap holds what there is no slot for, and releases it as
 slots free. The [free-disk floor](../../../docs/automation.md#the-free-disk-floor)
 holds everything while the disk agents write to is nearly full, and the
-[free-memory floor](../../../docs/automation.md#the-free-memory-floor) while this
+[free-memory floor](../../../docs/automation.md#the-memory-floors) while this
 machine's memory is short; under its lower mark, the automatic agent holding the most
 memory is stopped. The [spending budget](../../../docs/automation.md#the-spending-budget) holds
 everything priced in an account too low to afford another agent, and releases it when a

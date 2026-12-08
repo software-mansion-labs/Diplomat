@@ -43,6 +43,11 @@ def test_an_override_that_is_not_a_whole_percent_falls_back(junk):
     assert (memfloor.floor(env), memfloor.stop_floor(env)) == (20, 5)
 
 
+def test_an_override_past_what_int64_holds_is_int64_max_as_in_swift():
+    env = {memfloor.FLOOR_OVERRIDE: "99999999999999999999999"}
+    assert memfloor.floor(env) == (1 << 63) - 1
+
+
 def test_the_overrides_are_read_from_the_environment(monkeypatch):
     monkeypatch.setenv(memfloor.FLOOR_OVERRIDE, "7")
     monkeypatch.setenv(memfloor.STOP_OVERRIDE, "3")
@@ -50,9 +55,11 @@ def test_the_overrides_are_read_from_the_environment(monkeypatch):
 
 
 @pytest.mark.parametrize("value, want", [
-    (12.9, 12), (0, 0), (True, None), (-1, None), (float("inf"), None), ("20", None),
-    (None, None)])
-def test_an_asset_value_is_a_whole_percent_or_no_floor(monkeypatch, value, want):
+    (12.5, 13), (12.01, 13), (12.0, 12), (20, 20), (0, 0), (1e300, (1 << 63) - 1),
+    (True, None), (-1, None), (-0.5, None), (float("inf"), None), (float("nan"), None),
+    ("20", None), (None, None)])
+def test_an_asset_value_is_rounded_up_to_a_whole_percent_or_is_no_floor(monkeypatch, value,
+                                                                       want):
     monkeypatch.setattr(memfloor.core, "config", lambda: {"minFreeMemoryPct": value})
     assert memfloor.floor({}) == want
 
@@ -77,9 +84,15 @@ def test_the_share_available_is_rounded_down():
 
 @pytest.mark.parametrize("text", [
     "", "MemTotal: 1000 kB\n", "MemAvailable: 10 kB\n", _meminfo(0, 0),
-    "MemTotal: lots kB\nMemAvailable: 10 kB\n", "MemTotal:\nMemAvailable: 10 kB\n"])
+    "MemTotal: lots kB\nMemAvailable: 10 kB\n", "MemTotal:\nMemAvailable: 10 kB\n",
+    "MemTotal: 1000 kB\nMemAvailable: -5 kB\n"])
 def test_a_meminfo_without_both_lines_reads_as_nothing(text):
     assert memfloor.available(text) is None
+
+
+def test_a_line_that_does_not_read_is_passed_over():
+    text = "MemTotal: lots kB\nMemTotal: 1000 kB\nMemAvailable: 500 kB\nHugePages_Total:\n"
+    assert memfloor.available(text) == 50
 
 
 def _reading_from(monkeypatch, tmp_path, text: str, env: dict[str, str]):
@@ -95,15 +108,20 @@ def test_a_reading_carries_both_floors_and_no_pressure(monkeypatch, tmp_path):
     assert (r.low, r.critical) == (True, False)
 
 
-def test_no_floor_or_no_meminfo_leaves_work_ungated(monkeypatch, tmp_path):
-    def missing():
-        raise memfloor.core.CoreError("no assets")
-
+def test_no_meminfo_is_no_reading(monkeypatch, tmp_path):
     assert _reading_from(monkeypatch, tmp_path, "", {}) is None
     monkeypatch.setattr(memfloor, "MEMINFO", str(tmp_path / "absent"))
     assert memfloor.read({}) is None
+
+
+def test_no_floor_is_a_floor_of_zero_which_holds_nothing(monkeypatch, tmp_path):
+    def missing():
+        raise memfloor.core.CoreError("no assets")
+
     monkeypatch.setattr(memfloor.core, "config", missing)
-    assert _reading_from(monkeypatch, tmp_path, _meminfo(1000, 10), {}) is None
+    r = _reading_from(monkeypatch, tmp_path, _meminfo(1000, 0), {})
+    assert r == memfloor.Reading(0, None, 0, 0)
+    assert (r.low, r.critical) == (False, False)
 
 
 def test_a_floor_only_one_side_names_reads_the_other_as_off(monkeypatch, tmp_path):
@@ -129,6 +147,12 @@ def test_exactly_a_floor_is_enough_and_a_percent_under_is_not():
 def test_macos_pressure_holds_and_stops_whatever_the_share(pressure, low, critical):
     r = memfloor.Reading(60, pressure, 20, 5)
     assert (r.low, r.critical) == (low, critical)
+
+
+def test_a_floor_of_zero_holds_nothing_pressure_included():
+    assert not memfloor.Reading(0, "critical", 0, 5).low
+    assert not memfloor.Reading(0, "critical", 20, 0).critical
+    assert memfloor.Reading(0, "critical", 20, 0).low
 
 
 def test_the_reason_line():

@@ -172,6 +172,11 @@ def process_table(dump: Observation) -> Observation:
     return Observation.present(table)
 
 
+def processes(now: float) -> Observation:
+    """:func:`process_table` of the cached ``ps`` pass."""
+    return process_table(_ps_dump(now))
+
+
 def ttys_running_an_agent(now: float) -> Observation:
     """The ttys an agent process is on, spelled as ``ps`` spells them (``pts/13``).
 
@@ -187,7 +192,7 @@ def ttys_running_an_agent(now: float) -> Observation:
 
     A process with no controlling tty is left out — it owns no screen to be nudged.
     """
-    table = process_table(_ps_dump(now))
+    table = processes(now)
     if not table.ok:
         return Observation.unavailable(table.reason)
     return Observation.present(

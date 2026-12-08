@@ -2,24 +2,26 @@
 automatic agent whose processes hold the most of it is killed, at most once a minute,
 and nothing else is.
 
-The reading, the process table and the kill are injected except in the last test,
+The reading, the process tables and the kill are injected except in the last test,
 which kills a real process tree.
 """
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shlex
 import signal
 import subprocess
 import sys
+import termios
 import time
 
 import pytest
 
-from diplomat_app import memoryguard, procscan
+from diplomat_app import memoryguard, probes, procscan
 from diplomat_runtime import activity, agentregistry, memfloor
-from diplomat_runtime.agentstate import RunRecord
+from diplomat_runtime.agentstate import Observation, ProcInfo, RunRecord
 
 _CRITICAL = memfloor.Reading(3, None, 20, 5)
 
@@ -34,9 +36,14 @@ _TABLE = {
 }
 
 
-def _run(run_id: str, pid: int | None, **kw) -> RunRecord:
+#: What ``ps`` says: every pid above is on the tty its run booked.
+_PROCS = {pid: ProcInfo(tty=f"pts/{pid}", elapsed=1.0, is_agent=True)
+          for pid in (100, 200, 300, 400)}
+
+
+def _run(run_id: str, pid: int | None, tty: str | None = None, **kw) -> RunRecord:
     return RunRecord(run_id=run_id, dispatched_at=1.0, label=f"Auto · Review · #{run_id}",
-                     pid=pid, **kw)
+                     pid=pid, tty=f"pts/{pid}" if tty is None else tty, **kw)
 
 
 def _book() -> list[RunRecord]:
@@ -48,6 +55,7 @@ def _book() -> list[RunRecord]:
 
 class _Guard:
     def __init__(self, reading=_CRITICAL, table=lambda: _TABLE,
+                 processes=lambda: Observation.present(_PROCS),
                  min_bytes=memfloor.MIN_STOP_BYTES, kill=None):
         self.reading = reading
         self.killed: list[tuple[int, int]] = []
@@ -55,7 +63,7 @@ class _Guard:
         self.refreshed = 0
         self.guard = memoryguard.MemoryGuard(
             lambda r: self.ended.append((r.run_id, len(self.killed))), self._refresh,
-            read=lambda: self.reading, table=table,
+            read=lambda: self.reading, table=table, processes=processes,
             kill=kill or (lambda pid, sig: self.killed.append((pid, sig))),
             min_bytes=min_bytes)
 
@@ -117,6 +125,58 @@ def test_a_panel_run_and_a_released_one_are_never_stopped():
     assert (g.killed, g.ended) == ([], [])
 
 
+def test_an_untracked_agent_is_never_stopped():
+    agentregistry.save([_run("100", 100, untracked=True), _run("200", 200)])
+    g = _Guard()
+    assert g.guard.check(1000.0) == "200"
+    assert [pid for pid, _ in g.killed] == [201, 200]
+
+
+def test_a_recycled_pid_on_another_tty_is_never_killed():
+    """Run 100's pid now belongs to a shell on another terminal; the lighter run 200 is
+    the one stopped."""
+    _book()
+    procs = {**_PROCS, 100: ProcInfo(tty="pts/9", elapsed=1.0, is_agent=False)}
+    g = _Guard(processes=lambda: Observation.present(procs))
+    assert g.guard.check(1000.0) == "200"
+    assert [pid for pid, _ in g.killed] == [201, 200]
+
+
+@pytest.mark.parametrize("procs", [
+    {pid: p for pid, p in _PROCS.items() if pid != 100},  # gone from ps
+    {**_PROCS, 100: ProcInfo(tty="", elapsed=1.0, is_agent=True)},  # no tty now
+])
+def test_a_pid_ps_does_not_place_on_its_tty_is_never_killed(procs):
+    agentregistry.save([_run("100", 100)])
+    g = _Guard(processes=lambda: Observation.present(procs))
+    assert g.guard.check(1000.0) is None
+    assert g.killed == []
+
+
+def test_a_run_with_no_tty_booked_is_never_killed():
+    """Not even when ``ps`` puts its pid on no tty either."""
+    agentregistry.save([_run("100", 100, tty="")])
+    procs = {100: ProcInfo(tty="", elapsed=1.0, is_agent=True)}
+    g = _Guard(processes=lambda: Observation.present(procs))
+    assert g.guard.check(1000.0) is None
+    assert g.killed == []
+
+
+def test_nothing_is_killed_while_ps_cannot_be_read():
+    _book()
+    g = _Guard(processes=lambda: Observation.unavailable("exited 1"))
+    assert g.guard.check(1000.0) is None
+    assert g.killed == []
+
+
+def test_this_applet_is_never_killed_from_a_tree_it_sits_in():
+    agentregistry.save([_run("100", 100)])
+    table = {100: (1, 10), os.getpid(): (100, memfloor.MIN_STOP_BYTES)}
+    g = _Guard(table=lambda: table)
+    assert g.guard.check(1000.0) == "100"
+    assert g.killed == [(100, signal.SIGKILL)]
+
+
 def test_finding_nothing_heavy_enough_leaves_the_next_look_free():
     _book()
     light = {100: (1, memfloor.MIN_STOP_BYTES - 1), 200: (1, 5)}
@@ -127,7 +187,7 @@ def test_finding_nothing_heavy_enough_leaves_the_next_look_free():
 
 
 def test_a_pid_the_book_has_not_adopted_yet_is_read_from_its_file():
-    agentregistry.save([_run("200", 200), _run("100", None)])
+    agentregistry.save([_run("200", 200), _run("100", None, tty="pts/100")])
     agentregistry.pid_path("100").parent.mkdir(parents=True)
     agentregistry.pid_path("100").write_text("100\n")
     g = _Guard()
@@ -183,18 +243,39 @@ def _gone(pid: int) -> bool:
     return state == "" or state.startswith("Z")
 
 
+def _ps_ttys() -> Observation:
+    """pid → tty off ``ps -axo pid=,tty=``, which macOS has where the applet's own
+    ``ps`` line (``etimes``) is Linux's."""
+    out = subprocess.run(["ps", "-axo", "pid=,tty="], capture_output=True, text=True,
+                         check=True).stdout
+    return Observation.present({int(pid): ProcInfo(tty=tty, elapsed=0.0, is_agent=False)
+                                for pid, tty in (line.split() for line in out.splitlines())})
+
+
+def _on_its_own_terminal() -> None:
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
 def test_a_real_tree_is_killed_whole(tmp_path):
-    """A shell, a shell under it and a process under that holding 300 MB, as an
-    agent's shell, the agent and one of its builds. ``/proc`` is read on Linux; macOS
-    has none, and there ``ps`` stands in for it."""
-    table = procscan.memory_table if sys.platform.startswith("linux") else _ps_table
+    """A shell on a terminal of its own, a shell under it and a process under that
+    holding 300 MB, as an agent's shell, the agent and one of its builds. ``/proc`` and
+    the applet's ``ps`` are read on Linux; macOS has neither, and there ``ps`` lines
+    of its own stand in for them."""
+    linux = sys.platform.startswith("linux")
+    table = procscan.memory_table if linux else _ps_table
+    processes = (lambda: probes.processes(time.time())) if linux else _ps_ttys
+    probes.reset_cache()
     script = tmp_path / "hold.py"
     script.write_text("import time\nb = b'x' * (300 << 20)\ntime.sleep(120)\n")
     inner = shlex.quote(f"{shlex.quote(sys.executable)} {shlex.quote(str(script))} & wait")
-    root = subprocess.Popen(["/bin/sh", "-c", f"/bin/sh -c {inner} & wait"])
+    terminal, tty = os.openpty()
+    root = subprocess.Popen(["/bin/sh", "-c", f"/bin/sh -c {inner} & wait"], stdin=tty,
+                            stdout=tty, stderr=tty, preexec_fn=_on_its_own_terminal)
     tree: list[int] = []
     try:
-        agentregistry.save([_run("real", root.pid)])
+        agentregistry.save([_run("real", root.pid,
+                                 tty=os.ttyname(tty).removeprefix("/dev/"))])
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             picked = memfloor.heaviest([("real", root.pid)], table(), 250 << 20)
@@ -211,7 +292,7 @@ def test_a_real_tree_is_killed_whole(tmp_path):
             sent.append(pid)
             os.kill(pid, sig)
 
-        g = _Guard(table=table, min_bytes=250 << 20, kill=kill)
+        g = _Guard(table=table, processes=processes, min_bytes=250 << 20, kill=kill)
         assert g.guard.check(1000.0) == "real"
         assert sent == tree
         assert root.wait(10) == -signal.SIGKILL
@@ -226,3 +307,5 @@ def test_a_real_tree_is_killed_whole(tmp_path):
             except OSError:
                 pass
         root.wait(10)
+        os.close(terminal)
+        os.close(tty)

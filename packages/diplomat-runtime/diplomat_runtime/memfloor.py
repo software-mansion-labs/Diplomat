@@ -3,7 +3,8 @@ mark at which it stops one. Each agent builds and tests, and on 2026-12-08 four 
 them at once took a 48 GB Mac to its out-of-memory dialog. The floors are
 ``minFreeMemoryPct`` and ``memoryStopPct`` in ``assets/config.json``, shared with the
 Swift twin ``MemoryFloor``; ``DIPLOMAT_MIN_FREE_MEMORY_PCT`` and
-``DIPLOMAT_MEMORY_STOP_PCT`` override them.
+``DIPLOMAT_MEMORY_STOP_PCT`` override them. A floor of 0, or none, holds nothing,
+pressure included.
 
 Available memory is ``MemAvailable`` as a share of ``MemTotal`` in ``/proc/meminfo``:
 the kernel's estimate of what a new workload can have without swapping. Linux reports
@@ -12,6 +13,7 @@ no pressure level; macOS does, which is the only reason :attr:`Reading.pressure`
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 
@@ -20,6 +22,7 @@ from . import core
 FLOOR_OVERRIDE = "DIPLOMAT_MIN_FREE_MEMORY_PCT"
 STOP_OVERRIDE = "DIPLOMAT_MEMORY_STOP_PCT"
 MEMINFO = "/proc/meminfo"
+_INT_MAX = (1 << 63) - 1  # Swift's Int.max, which an oversized floor is clamped to
 
 #: The least a run's processes must hold for the stop to end it: under this, ending
 #: it would not free enough to matter.
@@ -35,24 +38,27 @@ class Reading:
 
     @property
     def low(self) -> bool:
-        return self.available_pct < self.floor_pct or self.pressure in ("warning", "critical")
+        return self.floor_pct > 0 and (self.available_pct < self.floor_pct
+                                       or self.pressure in ("warning", "critical"))
 
     @property
     def critical(self) -> bool:
-        return self.available_pct < self.stop_pct or self.pressure == "critical"
+        return self.stop_pct > 0 and (self.available_pct < self.stop_pct
+                                      or self.pressure == "critical")
 
 
 def _pct(override: str, key: str, env: dict[str, str] | None) -> int | None:
     raw = (os.environ if env is None else env).get(override)
     if raw is not None and raw.isascii() and raw.isdigit():
-        return int(raw)
+        return min(int(raw), _INT_MAX)
     try:
         pct = core.config().get(key)
     except core.CoreError:
         return None
     if isinstance(pct, bool) or not isinstance(pct, (int, float)) or not 0 <= pct < float("inf"):
         return None
-    return int(pct)
+    # Available is a whole percentage, so a fractional floor holds from the next one up.
+    return min(math.ceil(pct), _INT_MAX)
 
 
 def floor(env: dict[str, str] | None = None) -> int | None:
@@ -69,15 +75,14 @@ def stop_floor(env: dict[str, str] | None = None) -> int | None:
 
 def available(meminfo: str) -> int | None:
     """Whole percent of memory available, rounded down, from the text of
-    ``/proc/meminfo``. None when either line is missing or the total is zero."""
+    ``/proc/meminfo``. None when either line is missing or unreadable, or the total
+    is zero."""
     kib = {}
     for line in meminfo.splitlines():
         name, _, rest = line.partition(":")
-        if name in ("MemTotal", "MemAvailable"):
-            try:
-                kib[name] = int(rest.split()[0])
-            except (IndexError, ValueError):
-                return None
+        value = rest.split()[:1]
+        if value and value[0].isascii() and value[0].isdigit():
+            kib[name] = int(value[0])
     total, free = kib.get("MemTotal"), kib.get("MemAvailable")
     if not total or free is None:
         return None
@@ -85,12 +90,8 @@ def available(meminfo: str) -> int | None:
 
 
 def read(env: dict[str, str] | None = None) -> Reading | None:
-    """None when no floor is set or :data:`MEMINFO` is unreadable, which leaves work
-    ungated and every agent running. A floor only one of the two names is read as 0,
-    which nothing is under."""
-    low, stop = floor(env), stop_floor(env)
-    if low is None and stop is None:
-        return None
+    """This machine's memory against both floors, a floor none names as 0. None when
+    :data:`MEMINFO` is unreadable, which leaves work ungated and every agent running."""
     try:
         with open(MEMINFO, encoding="utf-8") as f:
             pct = available(f.read())
@@ -98,7 +99,7 @@ def read(env: dict[str, str] | None = None) -> Reading | None:
         return None
     if pct is None:
         return None
-    return Reading(pct, None, low or 0, stop or 0)
+    return Reading(pct, None, floor(env) or 0, stop_floor(env) or 0)
 
 
 def describe(r: Reading) -> str:
