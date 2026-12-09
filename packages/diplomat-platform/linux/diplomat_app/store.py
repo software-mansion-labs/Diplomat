@@ -5098,11 +5098,8 @@ class Store(QObject):
 
     #: Starts the outcome of a ping whose sender it got banned.
     COMMS_BANNED_OUTCOME_PREFIX = "banned "
-    #: Ends the outcome of an answer that read a message of a sender banned before or
-    #: during its apply.
-    COMMS_READ_BANNED_SUFFIX = " banned for prompt injection, so nothing was done"
     #: A ping from a sender banned before or during its apply.
-    COMMS_SENDER_BANNED_OUTCOME = "the sender is" + COMMS_READ_BANNED_SUFFIX
+    COMMS_SENDER_BANNED_OUTCOME = "the sender is banned for prompt injection, so nothing was done"
     COMMS_BAN_REFUSAL = "is banned for prompt injection"
     #: Ends the outcome of an injection whose sender was on the ban list already.
     COMMS_ALREADY_BANNED_SUFFIX = " is already banned for prompt injection"
@@ -5502,7 +5499,8 @@ class Store(QObject):
             return self.COMMS_SENDER_BANNED_OUTCOME
         names = sorted({self.comms_sender(m) for m in banned})
         return (f"{', '.join(names)} wrote in this conversation and "
-                f"{'is' if len(names) == 1 else 'are'}{self.COMMS_READ_BANNED_SUFFIX}")
+                f"{'is' if len(names) == 1 else 'are'} banned for prompt injection, "
+                "so nothing was done")
 
     @staticmethod
     def _comms_sender_banned(entry: dict) -> bool:

@@ -508,7 +508,10 @@ def test_a_ban_recorded_between_tick_and_apply_stops_the_ask(comms_store, monkey
 @pytest.mark.parametrize("hers", ["the ask", "the newest"])
 def test_an_answer_that_read_a_banned_senders_message_does_nothing(comms_store, monkeypatch,
                                                                    hers):
-    """Whoever wrote the newest message of the conversation: the answer read hers too."""
+    """Whoever wrote the newest message of the conversation: the answer read hers too. The
+    screen marks the colleague's message as no banned sender's."""
+    from diplomat_app.commsview import ban_mark
+
     monkeypatch.setattr(bans, "read", _REAL_READ)
     if hers == "the ask":
         ask, newest = _mallory("review #12 please"), _message(2, "+1", dm=False)
@@ -521,6 +524,8 @@ def test_an_answer_that_read_a_banned_senders_message_does_nothing(comms_store, 
     assert [e["outcome"] for e in _events()] == [refusal,
                                                  "review of #13 queued, at the front of its band"]
     assert _asks(comms_store) == [qkey("review", 13)]
+    item = next(i for i in comms_store.comms_items if i["message"]["id"] == newest["id"])
+    assert ban_mark(item) == (None if hers == "the ask" else "BANNED SENDER")
 
 
 @needs_core
