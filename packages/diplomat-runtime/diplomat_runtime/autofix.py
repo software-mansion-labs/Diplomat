@@ -1252,6 +1252,11 @@ class AgentJob:
         return item_key_from_url(self.pr_url or "") if self.pr_number is not None else None
 
     @property
+    def ban_logins(self) -> tuple[str, ...]:
+        """Every login a ban of which refuses this job."""
+        return tuple(login for login in (self.author_login, *self.quoted_logins) if login)
+
+    @property
     def requested(self) -> bool:
         """Whether the operator asked for this exact unit of work, as opposed to a
         monitor having found it. Read off the verb, which already distinguishes them:

@@ -683,8 +683,11 @@ def test_every_sender_an_investigation_quotes_is_its_ban_dimension(comms_store, 
     monkeypatch.setattr(bans, "read", lambda: [bans.BannedAuthor("slack:UMAL123")])
     assert comms_store._run_queued_task(entry, forced=True) == autofix.VERDICT_BANNED
     assert sent == []
+    assert _feed_lines()[-1]["detail"] == (
+        f"{entry.job.label} - a sender it quotes is banned (the ask is dropped)")
     assert _events()[-1]["outcome"] == (
-        f"{comms.LEFT_QUEUE} (the sender is banned for prompt injection)")
+        f"{comms.LEFT_QUEUE} (a sender it quotes is banned for prompt injection)")
+    assert Store.comms_stopped_by_ban(_events()[-1])
 
 
 @needs_core

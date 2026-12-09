@@ -2480,8 +2480,11 @@ class Store(QObject):
 
     @staticmethod
     def refused_who(job: autofix.AgentJob) -> str:
-        """Who a dispatch refused for a ban is about: the Slack sender, or the author of
-        the issue or PR the job works on (macOS ``BanList.refusedWho``)."""
+        """Who a dispatch refused for a ban is about: one of the senders an investigation
+        quotes, the Slack sender, or the author of the issue or PR the job works on (macOS
+        ``BanList.refusedWho``)."""
+        if job.quoted_logins:
+            return "a sender it quotes"
         if (job.author_login or "").startswith(bans.SLACK_PREFIX):
             return "the sender"
         # A rating's link is a PR's or an issue's, any repo's.
@@ -2497,8 +2500,8 @@ class Store(QObject):
         ban lifts; an ask is retired (:meth:`_settle_requested`), and sweeping again re-queues
         it, but not a Comms investigation, which no sweep makes, nor a Pipeline ask, which the
         Pipeline makes."""
-        if (job.author_login or "").startswith(bans.SLACK_PREFIX):
-            return "the sender is banned (the ask is dropped)"
+        if job.quoted_logins or (job.author_login or "").startswith(bans.SLACK_PREFIX):
+            return f"{Store.refused_who(job)} is banned (the ask is dropped)"
         remedy = ("un-ban to review" if not job.requested
                   else "the ask is dropped" if job.counter == PIPELINE_COUNTER
                   else "the ask is dropped, sweep again to re-queue it")
@@ -2561,7 +2564,7 @@ class Store(QObject):
         try:
             # An unreadable list could be banning anyone.
             unreadable = bans.unreadable()
-            logins = [login for login in (job.author_login, *job.quoted_logins) if login]
+            logins = job.ban_logins
             listed = bans.read() if logins and not unreadable else []
             banned = bool(logins) and (
                 unreadable or any(bans.is_banned(login, listed) for login in logins))
@@ -3971,7 +3974,7 @@ class Store(QObject):
             and task.id not in (self._comms_owned if owned is None else owned))
 
     def held_by_ban_list(self, task: autofix.QueuedTask) -> bool:
-        return self.ban_list_unreadable and bool(task.job.author_login)
+        return self.ban_list_unreadable and bool(task.job.ban_logins)
 
     def held_by_monitor(self, task: autofix.QueuedTask) -> bool:
         """Held by its switched-off monitor: of :meth:`is_held`'s holds, the one nothing
