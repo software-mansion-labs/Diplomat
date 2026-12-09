@@ -5500,19 +5500,36 @@ class Store(QObject):
         banned = entry.get("banned") or []
         if not banned:
             return None
-        if any(m.get("userID") == entry["message"].get("userID") for m in banned):
+        if self._comms_sender_banned(entry):
             return self.COMMS_SENDER_BANNED_OUTCOME
         names = sorted({self.comms_sender(m) for m in banned})
         return (f"{', '.join(names)} wrote in this conversation and "
                 f"{'is' if len(names) == 1 else 'are'}{self.COMMS_READ_BANNED_SUFFIX}")
 
+    @staticmethod
+    def _comms_sender_banned(entry: dict) -> bool:
+        """Whether the sender of an answer's newest message is on the ban list."""
+        return any(m.get("userID") == entry["message"].get("userID")
+                   for m in entry.get("banned") or [])
+
+    @staticmethod
+    def comms_unbanned_outcome(decision: dict) -> str:
+        """The outcome of a message the core did not triage for its sender's ban
+        (``comms.from_banned_sender``) when, acted on, the sender is not on the list: the
+        core's reason, less its claim of a ban. A sender caught in a poll is not triaged
+        again in it before their ban is made, which can fail."""
+        return str(decision.get("reason") or "").removeprefix(comms.BANNED_PREFIX)
+
     def _comms_none_outcome(self, entry: dict) -> str:
         """Why a ping moved nothing."""
         if (entry.get("effect") or {}).get("error"):
             return f"not acted on: {entry['effect']['error']}"
-        if comms.from_banned_sender(entry.get("decision")):
+        decision = entry.get("decision") or {}
+        if comms.from_banned_sender(decision):
+            if not self._comms_sender_banned(entry):
+                return self.comms_unbanned_outcome(decision)
             return "not triaged: the sender is banned for prompt injection"
-        action = (entry.get("decision") or {}).get("action", "none")
+        action = decision.get("action", "none")
         switch = {"review": "requests", "fix_issue": "requests", "bump": "bumps",
                   "investigate": "investigations"}.get(action)
         if switch is None:

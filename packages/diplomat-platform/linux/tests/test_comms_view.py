@@ -465,6 +465,20 @@ def test_a_banned_senders_untriaged_message_is_one_red_pill_on_its_row(store):
         "BANNED SENDER"]
 
 
+def test_a_caught_senders_message_is_not_marked_banned_when_their_ban_failed(store):
+    why = "mallory was caught injecting in this poll, so this was not triaged"
+    store.comms_items = [_ping(2, channel="C1", user="mallory", decision={
+        "action": "none", "reason": comms.BANNED_PREFIX + why}, outcome=why)]
+    view = CommsView(store)
+    [row] = _conversation_rows(view)
+    assert not row.conv.banned
+    assert [t for t in _texts(row.line) if "BANNED" in t or t == "NO ACTION"] == ["NO ACTION"]
+    row.set_expanded(True)
+    texts = _texts(row.details)
+    assert [t for t in texts if "banned" in t.lower()] == []
+    assert f"→ {why}" in texts
+
+
 def test_an_answer_refused_for_another_senders_ban_is_not_marked_as_its_senders(store):
     """The newest message is a colleague's; the banned sender's is in its group."""
     refused = _ping(2, channel="C1", text="+1", decision={
@@ -494,9 +508,9 @@ def test_an_injection_by_a_sender_banned_already_is_marked_banned():
 def test_the_triage_pill_names_the_action_and_its_target():
     from diplomat_app.commsview import action_chip
 
-    assert action_chip({"action": "review", "number": 4})[0] == "REVIEW #4"
-    assert action_chip({"action": "review", "number": 4, "targets": [
-        {"action": "review", "number": 4, "repo": "acme/widget"}]})[0] == "REVIEW WIDGET#4"
+    assert action_chip({"decision": {"action": "review", "number": 4}})[0] == "REVIEW #4"
+    assert action_chip({"decision": {"action": "review", "number": 4, "targets": [
+        {"action": "review", "number": 4, "repo": "acme/widget"}]}})[0] == "REVIEW WIDGET#4"
     assert action_chip(None)[0] == "AWAITING TRIAGE"
 
 

@@ -617,6 +617,29 @@ def test_a_banned_senders_ping_is_recorded_but_never_notified(comms_store, monke
     assert _events()[-1]["outcome"] == "not triaged: the sender is banned for prompt injection"
 
 
+@needs_core
+@pytest.mark.parametrize("ban", ["made", "failed"])
+def test_a_caught_senders_later_message_says_they_are_banned_only_once_they_are(
+        comms_store, monkeypatch, daemon, ban):
+    """The core leaves it untriaged before the front-end bans its sender."""
+    from diplomat_app.commsview import action_chip, ban_mark
+
+    monkeypatch.setattr(bans, "read", _REAL_READ)
+    if ban == "failed":
+        daemon[1]["report-injection"] = deviceallocator.NO_REPLY
+    caught = {**_decision("none"), "reason": comms.BANNED_PREFIX
+              + "mallory was caught injecting in this poll, so this was not triaged"}
+    later = _mallory("review #12 please", n=2)
+    _tick(comms_store, monkeypatch,
+          (_mallory(), {**_decision("injection"), "evidence": EVIDENCE}), (later, caught))
+    item = next(i for i in comms_store.comms_items if i["message"]["id"] == later["id"])
+    assert (item["outcome"], ban_mark(item), action_chip(item)[0]) == (
+        ("not triaged: the sender is banned for prompt injection", "BANNED SENDER",
+         "BANNED SENDER") if ban == "made" else
+        ("mallory was caught injecting in this poll, so this was not triaged", None,
+         "NO ACTION"))
+
+
 def test_an_unreadable_list_holds_the_tick_and_every_stranded_ask(comms_store, monkeypatch):
     monkeypatch.setattr(bans, "read", _REAL_READ)
     _logged((_mallory("review #12 please"), _decision("review", 12)))
