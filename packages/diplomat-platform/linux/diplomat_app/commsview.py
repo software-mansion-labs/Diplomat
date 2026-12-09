@@ -219,19 +219,11 @@ def replica(conv: Conversation,
     """The opened row, line by line: ``(kind, item, show_sender)``. Each of the newest
     :data:`MAX_MESSAGES` pings is a ``message``, its sender named when it differs from
     the one before or a ``day`` line comes first: before the first message of a day other
-    than today's, and of each day after it. A ping holding a decision has its ``triage``
-    line, and a ``target`` line per extra target, after the newest message that decision
-    answers (an injection's group can hold messages newer than its own); a run of pings no
+    than today's, and of each day after it. A ping holding a decision is followed by its
+    ``triage`` line and a ``target`` line per extra target, which cover the pings
+    ``triagedWith`` it too, newer ones of an injection's group included; a run of pings no
     triage has answered yet ends in one ``waiting`` line."""
     shown = conv.pings[-MAX_MESSAGES:]
-    holders = {p["message"].get("id"): p for p in conv.pings if p.get("decision")}
-    # By id(): the newest shown ping each holder answers, then the holder after each.
-    newest_read: dict[int, tuple[dict, dict]] = {}
-    for item in shown:
-        holder = item if item.get("decision") else holders.get(item.get("triagedWith"))
-        if holder is not None:
-            newest_read[id(holder)] = (holder, item)
-    triage_after = {id(item): holder for holder, item in newest_read.values()}
     out: list[tuple[str, dict | None, bool]] = []
     before, before_day = None, _today(now)
     for i, item in enumerate(shown):
@@ -244,11 +236,9 @@ def replica(conv: Conversation,
             out.append(("day", item, False))
         out.append(("message", item, new_day or sender != before))
         before, before_day = sender, day
-        holder = triage_after.get(id(item))
-        if holder is not None:
-            out.append(("triage", holder, False))
-            out += [("target", x, False)
-                    for x in conv.extras.get(str(holder["message"].get("id")), [])]
+        if item.get("decision"):
+            out.append(("triage", item, False))
+            out += [("target", x, False) for x in conv.extras.get(str(message.get("id")), [])]
         if awaiting_triage(item) and (i + 1 == len(shown)
                                        or not awaiting_triage(shown[i + 1])):
             out.append(("waiting", None, False))
