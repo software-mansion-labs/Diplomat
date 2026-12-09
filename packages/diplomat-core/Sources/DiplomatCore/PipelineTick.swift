@@ -247,7 +247,10 @@ final class PipelineSync {
         takeSetRatings()
         for i in entries.indices { annotate(&entries[i]) }
         takeOver()
-        if settings.fastTrack { dropStaleClears() }
+        if settings.fastTrack {
+            dropStaleClears()
+            carryRatings()
+        }
         rate()
         mirror()
         // With Fast track off too: a `cleared` not recorded could not be told from one a person put on.
@@ -803,6 +806,19 @@ final class PipelineSync {
                               complexity: max(r.complexity, have.complexity ?? .low))
     }
 
+    /// `r`, which replaces `kept`, raised by the labels a person put on `e`: mirrored, the
+    /// levels above `kept`'s, as the mirror wrote those, and none while `kept` waits to be
+    /// written over them; unmirrored, every label, as Diplomat wrote none.
+    func atLeastOthers(_ r: PipelineRating, replacing kept: PipelineCachedRating, _ e: PipelineEntry,
+                       mirrored: Bool) -> PipelineRating {
+        guard mirrored else { return atLeastLabels(r, e) }
+        guard kept.set != true else { return r }
+        let have = levels(e.labels)
+        func above(_ l: PipelineLevel?, _ k: PipelineLevel) -> PipelineLevel { l.flatMap { $0 > k ? $0 : nil } ?? .low }
+        return r.atLeast(PipelineRating(risk: above(have.risk, kept.rating.risk),
+                                        complexity: above(have.complexity, kept.rating.complexity)))
+    }
+
     func has(_ e: PipelineEntry, _ label: String) -> Bool {
         e.labels.contains { $0.lowercased() == label.lowercased() }
     }
@@ -1239,7 +1255,8 @@ final class PipelineSync {
     }
 
     /// A fast-track PR, not taken over, at a clean head this Diplomat has not rated again:
-    /// each head is rated again once, whatever the answer.
+    /// each head is rated again once, or keeps the rating of the change it carries
+    /// (`carryRatings`), whatever the answer.
     func awaitingRerate(_ e: PipelineEntry) -> Bool {
         guard !takenOver(e), own(e), open(e), e.item.writable, has(e, model.labels.fastTrack),
               let head = reviewed(e), e.item.cleanAt == head, rerates[e.id]?[head] == nil,
@@ -1593,8 +1610,17 @@ final class PipelineSync {
         }
         state.retry[e.id] = nil
         let fresh = cache[e.id] == nil || pushedPast(e)
-        // Never below its labels, nor the rating kept for it before.
-        var rating = atLeastLabels(said.atLeast(cache[e.id]?.rating ?? said), e)
+        let kept = cache[e.id]
+        // A PR's diff at another head or base than its kept rating's is a new one to rate, so its
+        // rating replaces that one. Of the same diff, or with no head kept (an issue, a rating set
+        // or read off the labels), it never lowers the rating kept, nor its labels.
+        let replaced = e.item.kind == .pr
+            ? kept.flatMap { k in k.head != nil && (k.head != head || (k.base ?? a.base) != a.base) ? k : nil } : nil
+        let mirrored = mirrors(e, control())
+        func raised(_ r: PipelineRating, _ e: PipelineEntry) -> PipelineRating {
+            replaced.map { atLeastOthers(r, replacing: $0, e, mirrored: mirrored) } ?? atLeastLabels(r, e)
+        }
+        var rating = raised(replaced == nil ? said.atLeast(kept?.rating ?? said) : said, e)
         var detail = describe(rating) + (why.isEmpty ? "" : ": " + why)
         var floor = e.item.floor ?? PipelineRating(risk: .low, complexity: .low)
         var reasons = floorWhy[e.id] ?? []
@@ -1611,7 +1637,9 @@ final class PipelineSync {
         let allowed = counts && e.item.writable
         let first = counts && fresh && e.item.kind == .pr && e.item.source == .github && may(.fastTrack)
         // Saved before what it leads to: a sync stopped there does not ask again.
-        record(i, rating, why, detail, head: head, base: a.base, again: again, pending: allowed || first, first: first)
+        let overwrite = replaced != nil && mirrored
+        record(i, rating, why, detail, head: head, base: a.base, again: again, pending: allowed || first, first: first,
+               overwrite: overwrite)
         guard allowed else { return }
         guard recheck(i), entries[i].item.headSha == e.item.headSha else {
             // Unwritable at the head rated, only a first rating waits.
@@ -1624,16 +1652,17 @@ final class PipelineSync {
         // Left pending, for `finish` once the stop label is off.
         guard stops(entries[i]).isEmpty else { return }
         // A label put on meanwhile.
-        if atLeastLabels(rating, entries[i]) != rating {
-            rating = atLeastLabels(rating, entries[i])
+        if raised(rating, entries[i]) != rating {
+            rating = raised(rating, entries[i])
             record(i, rating, why, describe(rating) + ", as labelled meanwhile", head: head, base: a.base, again: again,
-                   pending: true, first: first)
+                   pending: true, first: first, overwrite: overwrite)
         }
         apply(i, rating)
     }
 
+    /// `overwrite`: the rating replaced a mirrored one, whose labels it is written over.
     func record(_ i: Int, _ rating: PipelineRating, _ why: String, _ detail: String, head: String?, base: String?,
-                again: Bool, pending: Bool, first: Bool) {
+                again: Bool, pending: Bool, first: Bool, overwrite: Bool = false) {
         let e = entries[i]
         if again, let head {
             state.rerated[e.id, default: [:]][head] = rating
@@ -1641,7 +1670,8 @@ final class PipelineSync {
         }
         log(e.id, again ? .rerated : .rated, detail, head: head, rating: rating)
         cache[e.id] = PipelineCachedRating(rating: rating, why: why, pending: pending ? true : nil,
-                                           first: first ? true : nil, head: head, base: base, set: cache[e.id]?.set)
+                                           first: first ? true : nil, head: head, base: base,
+                                           set: overwrite ? true : cache[e.id]?.set)
         entries[i].item.why = why
         entries[i].item.rating = rating
         entries[i].item.ratedBy = "local"
@@ -1679,13 +1709,12 @@ final class PipelineSync {
         untilTakenOver(e) ?? (settings.fastTrack ? pastLimit(e) : "Fast-track my PRs is off")
     }
 
-    /// A re-rate of my PR past its limit; none counts for a PR taken over, whatever it is rated.
+    /// A re-rate of my PR past its limit at the head it was reviewed at; none counts for a PR
+    /// taken over, whatever it is rated. One at an earlier head is replaced by the rating kept,
+    /// which `fitsTrack` reads.
     func pastLimit(_ e: PipelineEntry) -> String? {
-        guard !takenOver(e) else { return nil }
-        let head = reviewed(e) ?? ""
-        let above = (rerates[e.id] ?? [:]).filter { !$0.value.fits(limit(e)) }
-        guard let h = above[head] != nil ? head : above.keys.sorted().first, let r = above[h] else { return nil }
-        return "re-rated \(describe(r)) at " + (h == head ? "this head" : String(h.prefix(7)))
+        guard !takenOver(e), let head = reviewed(e), let r = rerates[e.id]?[head], !r.fits(limit(e)) else { return nil }
+        return "re-rated \(describe(r)) at this head"
     }
 
     /// Why my PR is off the fast track until taken over, which forgot what came off it before.
@@ -1827,14 +1856,36 @@ final class PipelineSync {
         }
     }
 
+    /// Keeps the rating kept for my fast-track PR as its rating at its clean head, with no
+    /// second rating, when the change there is the one that rating was made at
+    /// (`changeDiffers`): the review left the diff it rated as it was. Any other is rated
+    /// again (`rate`), and that rating replaces it (`rated`).
+    func carryRatings() {
+        guard blocked == nil else { return }
+        for e in entries {
+            guard e.item.source == .github, awaitingRerate(e), eligible(e), let root = e.root, let head = reviewed(e),
+                  let kept = cache[e.id], kept.pending != true, let from = kept.head, (kept.base ?? e.baseRef) == e.baseRef,
+                  let r = e.item.rating, state.rateAsks[e.id].map({ !($0.again && reads($0, e)) }) ?? true,
+                  may(.fastTrack)
+            else { continue }
+            if from != head && changeDiffers(root, e.baseRef, head, from, "rated") != nil { continue }
+            state.rerated[e.id, default: [:]][head] = r
+            rerates[e.id, default: [:]][head] = r
+            log(e.id, .rerated, describe(r) + ", kept: " + (from == head ? "it was rated at this head"
+                : "its change against \(e.baseRef) is the one rated at \(from.prefix(7))"), head: head, rating: r)
+            persist()
+        }
+    }
+
     /// GitHub's compare lists at most this many files.
     static let compareFiles = 300
 
-    /// Why a PR's change at `head` is not the one cleared at `from`, nil when it is: its diff
+    /// Why a PR's change at `head` is not the one `step` at `from`, nil when it is: its diff
     /// against `baseRef` changes the same files to the same blobs at both, which hold each of
     /// those paths in the same mode (a compare lists no modes), and the base changed none of
     /// them since `from`. What cannot be read whole is a difference.
-    func changeDiffers(_ root: PipelineSettings.Root, _ baseRef: String, _ head: String, _ from: String) -> String? {
+    func changeDiffers(_ root: PipelineSettings.Root, _ baseRef: String, _ head: String, _ from: String,
+                       _ step: String = "cleared") -> String? {
         let unread = "its diff against \(baseRef) could not be read whole"
         func json(_ path: String) -> [String: Any]? {
             let out = io.gh(["api", "repos/\(root.name)/" + path])
@@ -1853,7 +1904,7 @@ final class PipelineSync {
         if let path = since.flatMap({ $0[1...2] }).filter(paths.contains).min() {
             return "\(baseRef) changed \(path), which it changes too, since \(from.prefix(7))"
         }
-        let differs = "its change against \(baseRef) is not the one cleared at \(from.prefix(7))"
+        let differs = "its change against \(baseRef) is not the one \(step) at \(from.prefix(7))"
         guard Set(now) == Set(then) else { return differs }
         // Each path's mode and object, nil for a tree GitHub cut short.
         func tree(_ sha: String) -> [String: String]? {

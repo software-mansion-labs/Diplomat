@@ -1563,8 +1563,9 @@ struct SettingsView: View {
     static let pipelineFastTrackDetail = """
         Only your own PRs from the repo itself into its default branch that close only \
         candidate issues: the fixes the pipeline asks for. Reviews of it are queued until one \
-        finds nothing at its head; at that clean head it is rated again: still within its \
-        repo's limit, it is labelled diplomat:cleared, else it holds there until the limit \
+        finds nothing at its head; at that clean head it is rated again if the review changed \
+        it, that rating replacing the one kept: still within its repo's limit, it is labelled \
+        diplomat:cleared, else it holds there until the limit \
         takes it in; one you took over is labelled so with no second rating. Off, no PR on the \
         fast track is reviewed, cleared or merged.
         """

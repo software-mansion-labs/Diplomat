@@ -1870,6 +1870,7 @@ func pipelineSmoke() throws {
     try pipelineMergeSync(base: base, root: root, team: team, t0: t0)
     try pipelineRatingPass1(base: base, root: root, team: team, t0: t0)
     try pipelineRatingPass2(base: base, root: root, t0: t0)
+    try pipelineSecondRating(base: base, root: root, t0: t0)
     try pipelineMirror(base: base, root: root, team: team, t0: t0)
     try pipelineSetRating(base: base, root: root, t0: t0)
     try pipelineRateJobs(base: base, root: root, t0: t0)
@@ -4908,7 +4909,8 @@ private func pipelinePinned(base: URL, root: PipelineSettings.Root, team: Pipeli
     let ps = sync(pushed, PipelineSettings(roots: [root], fastTrack: true), dir("pushed"), t0)
     check(ps.writes == ["-diplomat:cleared #13"] && stageOf(ps.result, prURL(13)) == "fast-track/fast",
           "pushed past its cleared head: \(ps.writes) \(stageOf(ps.result, prURL(13)))")
-    // Off the fast track: re-rated above low/low at an earlier head, or taken off before.
+    // A re-rate at its clean head replaces one past its limit at an earlier head; taken off
+    // before, it stays off.
     let earlier = only([13, 27])
     try seed(dir("rerated-earlier"),
              PipelineEvent(at: later(-90), item: prURL(13), kind: .rerated, detail: "medium risk, low complexity",
@@ -4917,12 +4919,11 @@ private func pipelinePinned(base: URL, root: PipelineSettings.Root, team: Pipeli
                            head: sha("c3"), rating: low))
     let re = sync(earlier, mergeOnly, dir("rerated-earlier"), t0)
     let decided = try cleared("decided") { _ in _ = try? state("decided", #"{"decided":["\#(prURL(13))"]}"#) }
-    check(!merged(re) && !merged(decided) && re.writes.isEmpty
-          && stageOf(re.result, prURL(13))
-            == "human/human (off the fast track: re-rated medium risk, low complexity at b2b2b2b)"
+    check(merged(re) && !merged(decided)
           && decided.writes == ["-diplomat:fast-track #13", "-diplomat:cleared #13"]
           && stageOf(decided.result, prURL(13)) == "human/human",
-          "off the fast track before: \(stageOf(re.result, prURL(13))) \(decided.writes) \(stageOf(decided.result, prURL(13)))")
+          "re-rated past its limit before: \(re.writes) \(stageOf(re.result, prURL(13))) \(decided.writes) "
+            + stageOf(decided.result, prURL(13)))
 
     // A PR of mine on the fast track that fixes no candidate, or whose diff allows more, is a person's.
     let notFix = only([17])
@@ -4971,7 +4972,8 @@ private func pipelinePinned(base: URL, root: PipelineSettings.Root, team: Pipeli
     check(merged(casedCommits), "commits by OP: \(stageOf(casedCommits.result, prURL(13)))")
 
     // Rating: Rate now waits for a whole read; an issue split or being fixed is not rated
-    // though no one may write to it; a PR rated only here is rated again at its clean head;
+    // though no one may write to it; a PR rated only here keeps that rating at its clean head,
+    // the head it was rated at;
     // a success clears the backoff, and a diff that cannot be read starts one.
     let partial = only([1])
     partial.ghPartial = true
@@ -4990,8 +4992,9 @@ private func pipelinePinned(base: URL, root: PipelineSettings.Root, team: Pipeli
     local.refuseLabels = ["14"]
     let rateTrack = PipelineSettings(roots: [root], rate: true, fastTrack: true)
     let l1 = sync(local, rateTrack, dir("rated-here"), t0), l2 = sync(local, rateTrack, dir("rated-here"), later(5))
-    check(l1.claude == ["opus Trim whitespace in names"] && l2.claude == l1.claude
-          && l2.events.contains { $0.kind == .rerated }, "rated here, then at its clean head: \(l2.claude) \(l2.events.map(\.kind))")
+    check(l1.claude == ["opus Trim whitespace in names"] && l2.claude.isEmpty
+          && l2.events.contains { $0.kind == .rerated && $0.detail == "low risk, low complexity, kept: it was rated at this head" },
+          "rated here, then at its clean head: \(l2.claude) \(l2.events.map { "\($0.kind) \($0.detail)" })")
     let flaky = only([6])
     let flakyRating = flaky.ratings.removeValue(forKey: "Flaky retry logic")
     _ = sync(flaky, PipelineSettings(roots: [root], rate: true), dir("flaky"), t0)
@@ -6799,6 +6802,9 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
         fix.body = "Fixes #3."
         t.prs = [fix]
         _ = sync(t, track, dir(name), later(10))
+        // The review pushed a fix, so the clean head is rated again.
+        t.prs[0].heads.append(t.prs[0].head)
+        t.prs[0].head = sha("a2")
         marker(t, 11)
         // The revoke lands after the re-rate's job: the sync applying it would merge.
         let asked = sync(t, track, dir(name), later(20), drain: false)
@@ -7876,6 +7882,98 @@ private func pipelineMirror(base: URL, root: PipelineSettings.Root, team: Pipeli
 
 /// A first rating's fast track as decided when its answer is applied, and a rating kept for
 /// a head the PR has left.
+/// The fast track's rating at a clean head: the rating kept, when the review left the change it
+/// rated as it was; else a new one, which replaces it.
+private func pipelineSecondRating(base: URL, root: PipelineSettings.Root, t0: Date) throws {
+    section("pipeline second rating")
+    func dir(_ name: String) -> URL { base.appendingPathComponent("second-rating-" + name) }
+    func later(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60) }
+    let medium = PipelineSettings.Root(owner: root.owner, repo: root.repo, path: root.path, me: root.me,
+                                       limit: rating(.medium, .medium))
+    let settings = PipelineSettings(roots: [medium], rate: true, fastTrack: true)
+    let (a1, a2) = (sha("a1"), sha("a2"))
+    func answer(_ t: Trackers, _ risk: String, _ complexity: String) {
+        t.ratings["Fix the docs link"] = ["risk": risk, "complexity": complexity, "why": "w"]
+    }
+    /// #11, fixing #4, rated `first` at a1, then clean at a2, its change there the one rated
+    /// (its base merged in) or `changed`, the rating there answering `then`.
+    func clean(_ name: String, first: (String, String), changed: Bool, then: (String, String)? = nil,
+               _ change: (Trackers) -> Void = { _ in }) -> (Trackers, Synced) {
+        let t = only([4, 11])
+        t.prs[0].body = "Fixes #4."
+        answer(t, first.0, first.1)
+        _ = sync(t, settings, dir(name), t0)
+        t.prs[0].heads.append(a1)
+        t.prs[0].head = a2
+        if !changed { t.prs[0].sameAs[a2] = a1 }
+        t.prs[0].reviews.append(.init(login: opLogin, body: "\(tag)Clean at \(a2)", oid: a2))
+        if let then { answer(t, then.0, then.1) }
+        change(t)
+        return (t, sync(t, settings, dir(name), later(5)))
+    }
+    func rerated(_ s: Synced) -> [String] {
+        s.events.filter { $0.kind == .rerated }.map { "\($0.head == a2) \($0.rating.map { "\($0.risk) \($0.complexity)" } ?? "") \($0.detail)" }
+    }
+
+    let clear = ["label diplomat:cleared exists", "+diplomat:cleared #11"]
+    let (_, kept) = clean("unchanged", first: ("medium", "low"), changed: false, then: ("high", "high"))
+    check(kept.claude.isEmpty && kept.writes == clear
+          && rerated(kept) == ["true medium low medium risk, low complexity, kept: its change against main is the one "
+                               + "rated at \(a1.prefix(7))"]
+          && stageOf(kept.result, prURL(11)) == "cleared/fast",
+          "the change rated, its base merged in: \(kept.claude) \(kept.writes) \(rerated(kept)) "
+            + stageOf(kept.result, prURL(11)))
+
+    let (lt, lower) = clean("lower", first: ("medium", "low"), changed: true, then: ("low", "low"))
+    let after = sync(lt, settings, dir("lower"), later(10))
+    check(lower.claude == ["opus Fix the docs link"]
+          && lower.writes == ["+risk:low #11", "-risk:medium #11"] + clear
+          && rerated(lower) == ["true low low low risk, low complexity: w"]
+          && item(lower.result, prURL(11))?.rating == rating(.low, .low) && stageOf(lower.result, prURL(11)) == "cleared/fast"
+          && after.claude.isEmpty && after.writes.isEmpty && item(after.result, prURL(11))?.rating == rating(.low, .low),
+          "changed, rated lower: \(lower.claude) \(lower.writes) \(rerated(lower)) \(stageOf(lower.result, prURL(11))) "
+            + "then \(after.writes) \(String(describing: item(after.result, prURL(11))?.rating))")
+
+    let (_, higher) = clean("higher", first: ("low", "low"), changed: true, then: ("high", "low"))
+    check(higher.claude == ["opus Fix the docs link"] && higher.writes == ["label risk:high exists", "+risk:high #11", "-risk:low #11"]
+          && stageOf(higher.result, prURL(11))
+            == "human/human (off the fast track: re-rated high risk, low complexity at this head)",
+          "changed, rated past its limit: \(higher.writes) \(stageOf(higher.result, prURL(11)))")
+
+    // Rated while it targeted another branch, then retargeted at that head: the diff rated is not
+    // the one there, so its clean head is rated again.
+    let moved = only([4, 11])
+    moved.prs[0].body = "Fixes #4."
+    moved.prs[0].base = "feat-a"
+    answer(moved, "medium", "low")
+    _ = sync(moved, PipelineSettings(roots: [medium], rate: true), dir("retargeted"), t0)
+    moved.prs[0].base = "main"
+    _ = sync(moved, settings, dir("retargeted"), later(5))
+    moved.prs[0].reviews.append(.init(login: opLogin, body: "\(tag)Clean at \(a1)", oid: a1))
+    let rg = sync(moved, settings, dir("retargeted"), later(10))
+    check(rg.claude == ["opus Fix the docs link"] && stageOf(rg.result, prURL(11)) == "cleared/fast",
+          "rated against another base, then retargeted: \(rg.claude) \(rg.writes) \(stageOf(rg.result, prURL(11)))")
+
+    // A level a person labelled above the rating kept still raises the one replacing it.
+    let (_, person) = clean("person", first: ("medium", "low"), changed: true, then: ("low", "low")) {
+        $0.prs[0].labels.append("complexity:medium")
+    }
+    check(item(person.result, prURL(11))?.rating == rating(.low, .medium)
+          && person.writes == ["-complexity:low #11", "+risk:low #11", "-risk:medium #11"] + clear,
+          "changed, a person's label above it: \(String(describing: item(person.result, prURL(11))?.rating)) \(person.writes)")
+
+    // Its labels refused: the stale ones do not raise it back, and are written over later.
+    let (rt, refused) = clean("refused", first: ("medium", "low"), changed: true, then: ("low", "low")) {
+        $0.refuseLabels = ["11"]
+    }
+    rt.refuseLabels = []
+    let retried = sync(rt, settings, dir("refused"), later(10))
+    check(refused.writes == ["label diplomat:cleared exists"] && item(refused.result, prURL(11))?.rating == rating(.low, .low)
+          && retried.writes == ["+risk:low #11", "-risk:medium #11", "+diplomat:cleared #11"]
+          && item(retried.result, prURL(11))?.rating == rating(.low, .low),
+          "changed, its labels refused: \(refused.writes) then \(retried.writes) "
+            + String(describing: item(retried.result, prURL(11))?.rating))
+}
 private func pipelineRatingPass2(base: URL, root: PipelineSettings.Root, t0: Date) throws {
     section("pipeline rating pass 2")
     func dir(_ name: String) -> URL { base.appendingPathComponent("rating2-" + name) }
@@ -8014,8 +8112,8 @@ private func pipelineRatingPass2(base: URL, root: PipelineSettings.Root, t0: Dat
           && ph.writes == ["label risk:medium exists", "+risk:medium #11", "+complexity:low #11"]
           && ph.result.effects.isEmpty && stageOf(ph.result, prURL(11)) == "human/human",
           "pushed to as it was applied, rated higher there: \(ph.writes) \(stageOf(ph.result, prURL(11)))")
-    // Rated medium/low, pushed to as that was applied: finished at the new head, rated again there
-    // only when asked, never lower.
+    // Rated medium/low, pushed to as that was applied: finished at the new head, and rated again
+    // there only when asked, which rates the new diff: that rating replaces the one kept.
     for forced in [false, true] {
         let t = fix()
         t.ratings["Fix the docs link"] = ["risk": "medium", "complexity": "low", "why": "w"]
@@ -8025,10 +8123,13 @@ private func pipelineRatingPass2(base: URL, root: PipelineSettings.Root, t0: Dat
         var s = rateTrack
         if forced { s.force = .init(rate: [prURL(11)]) }
         let mp = sync(t, s, dir("medium-pushed-\(forced)"), later(5))
-        check(mp.claude == (forced ? ["opus Fix the docs link"] : [])
-              && mp.writes == ["label risk:medium exists", "+risk:medium #11", "+complexity:low #11"]
-              && mp.result.effects.isEmpty && stageOf(mp.result, prURL(11)) == "human/human",
-              "rated medium/low, pushed to, Rate now \(forced): \(mp.claude) \(mp.writes) \(stageOf(mp.result, prURL(11)))")
+        let kept = ["label risk:medium exists", "+risk:medium #11", "+complexity:low #11"]
+        let replaced = ["+risk:low #11", "+complexity:low #11", "label diplomat:fast-track exists", "+diplomat:fast-track #11"]
+        check(mp.claude == (forced ? ["opus Fix the docs link"] : []) && mp.writes == (forced ? replaced : kept)
+              && mp.result.effects == (forced ? [reviewFX(11, sha("a2"))] : [])
+              && stageOf(mp.result, prURL(11)) == (forced ? "fast-track/fast" : "human/human"),
+              "rated medium/low, pushed to, Rate now \(forced): \(mp.claude) \(mp.writes) \(mp.result.effects) "
+                + stageOf(mp.result, prURL(11)))
     }
     // Pushed to and given to someone else as its first rating is applied: rated again at the
     // new head once it is yours again.
