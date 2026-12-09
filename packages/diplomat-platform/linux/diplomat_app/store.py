@@ -5201,17 +5201,26 @@ class Store(QObject):
         toggles = self.comms_toggles()
         fresh = list(result.get("items") or [])
         # Re-checked: the list may have stopped reading during the tick.
-        stranded = [] if bans.unreadable() else self._comms_stranded(fresh)
+        stranded, logged = ([], []) if bans.unreadable() else self._comms_stranded(fresh)
+        # A row past an answer's first carries no group; its first row, this tick's or a
+        # logged one, does.
+        groups: dict[str, list] = {}
+        for row in logged + fresh:
+            first = row.get("message") or {}
+            if not comms.is_extra_target(first):
+                groups[str(first.get("id", ""))] = row.get("group") or []
         items = []
         for it in stranded + fresh:
             message, decision = it.get("message") or {}, it.get("decision") or {}
             group = [m for m in it.get("group") or [] if isinstance(m, dict)]
+            read = groups.get(comms.message_id(message.get("id", "")), group)
             try:
                 effect = comms.effect(decision, message, toggles, settings, group)
             except (RuntimeError, promptcore.CoreBinaryMissing, ValueError) as exc:
                 effect = {"kind": "none", "error": str(exc)}
             entry = {"message": message, "decision": decision, "effect": effect,
-                     "group": group}
+                     "group": group,
+                     "read": [message, *(m for m in read if isinstance(m, dict))]}
             if effect.get("kind") in ("review", "fix_issue"):
                 entry["root"] = root = self._comms_root(str(effect.get("repo") or ""))
                 if root is not None:
@@ -5226,22 +5235,23 @@ class Store(QObject):
         return {"at": at, "error": result.get("error"), "me": result.get("me"),
                 "pings": result["pings"], "items": items, "notices": result["notices"]}
 
-    def _comms_stranded(self, fresh: list[dict]) -> list[dict]:
-        """Twin of ``applyComms``' first pass: a logged ping with no action, oldest first.
-        An earlier tick delivered it and its apply never ran (the applet quit or handed
-        over during the lookups), and the watermark is past it."""
+    def _comms_stranded(self, fresh: list[dict]) -> tuple[list[dict], list[dict]]:
+        """Twin of ``applyComms``' first pass: each logged ping with no action, oldest
+        first, and the log as folded; neither when the log cannot be read. An earlier tick
+        delivered such a ping and its apply never ran (the applet quit or handed over during
+        the lookups), and the watermark is past it."""
         skip = {str((it.get("message") or {}).get("id", "")) for it in fresh}
         with self._comms_feed_lock:
             skip |= self._comms_in_flight
         try:
             logged = comms.feed()
         except (RuntimeError, promptcore.CoreBinaryMissing, ValueError):
-            return []
+            return [], []
         return [{"message": i["message"], "decision": i["decision"],
                  "group": i.get("group") or []}
                 for i in reversed(logged)
                 if not i.get("outcome") and i.get("decision")
-                and str(i["message"].get("id", "")) not in skip]
+                and str(i["message"].get("id", "")) not in skip], logged
 
     @staticmethod
     def _comms_root(repo: str) -> LocalRepo | None:
@@ -5325,10 +5335,12 @@ class Store(QObject):
             for notice in notices:
                 activity.log("auto", "comms-notice", notice)
             banned_now = set(bans.slack_ids(bans.read()))
-            for entry in items:
-                entry["sender_banned"] = any(
-                    str(m.get("userID") or "") in banned_now
-                    for m in [entry["message"], *entry["group"]])
+            # In order, but a message the core left untriaged for its sender's ban comes
+            # after every ban of this apply has landed or failed: a stranded replay can list
+            # it before the injection banning its sender.
+            for entry in sorted(items, key=lambda e: comms.from_banned_sender(e["decision"])):
+                entry["banned"] = [m for m in entry["read"]
+                                   if str(m.get("userID") or "") in banned_now]
                 self.apply_comms_item(entry)
                 reported = entry.get("reported") or {}
                 if (entry.get("effect") or {}).get("kind") == "ban" and not reported.get("error"):
@@ -5387,10 +5399,10 @@ class Store(QObject):
     def apply_comms_item(self, entry: dict) -> str:
         """Act on one triaged ping; returns the outcome its `action` line records.
 
-        ``entry`` is ``{message, decision, effect, group}``, plus ``root``
-        (:meth:`_comms_root`) and ``target`` (:meth:`_comms_lookup`) for a review or a
-        fix, and ``sender_banned`` when a sender of ``message`` or ``group`` is on the ban
-        list (:meth:`_apply_comms_tick`).
+        ``entry`` is ``{message, decision, effect, group, read}``, ``read`` being ``message``
+        and the group of its answer's first row, plus ``root`` (:meth:`_comms_root`) and
+        ``target`` (:meth:`_comms_lookup`) for a review or a fix, and ``banned``, the
+        messages of ``read`` whose senders are on the ban list (:meth:`_apply_comms_tick`).
         Every decision ends in exactly one `action` line, even from a tick landing after
         Comms was switched off: the core has already logged its pings. Each ping it answers
         is a line of the activity feed, ``group`` first."""
@@ -5398,16 +5410,22 @@ class Store(QObject):
         msg_id = str(message.get("id", ""))
         where, sender = self.comms_place(message), self.comms_sender(message)
         kind = effect.get("kind")
-        refused = (self.comms_enabled and entry.get("sender_banned")
-                   and kind not in ("none", "ban"))
+        refusal = self._comms_refusal(entry)
+        refused = self.comms_enabled and refusal is not None and kind not in ("none", "ban")
         if not comms.is_extra_target(message):
             for m in entry.get("group") or []:
                 activity.log("auto", "comms-ping", self._comms_ping_line(m))
             activity.log("auto", "comms-ping", self._comms_ping_line(message) + (
-                f" ({self.COMMS_SENDER_BANNED_OUTCOME})" if refused else ""))
+                f" ({refusal})" if refused else ""))
         if kind == "ban":
             # Reported in the tick's worker half, so it stands whatever the switch says.
             outcome = self._comms_ban_outcome(effect["ban"], entry["reported"])
+            comms.append_event("action", msg_id, outcome=outcome)
+            return outcome
+        decision = entry.get("decision") or {}
+        if comms.from_banned_sender(decision) and not self._comms_sender_banned(entry):
+            # Whatever the switch says: any other outcome draws the sender banned.
+            outcome = self.comms_unbanned_outcome(decision)
             comms.append_event("action", msg_id, outcome=outcome)
             return outcome
         if not self.comms_enabled:
@@ -5415,8 +5433,8 @@ class Store(QObject):
             comms.append_event("action", msg_id, outcome=outcome)
             return outcome
         if refused:
-            comms.append_event("action", msg_id, outcome=self.COMMS_SENDER_BANNED_OUTCOME)
-            return self.COMMS_SENDER_BANNED_OUTCOME
+            comms.append_event("action", msg_id, outcome=refusal)
+            return refusal
         number = int(effect.get("number") or 0)
         repo = str(effect.get("repo") or "")
         verb, work, front = None, None, True
@@ -5479,6 +5497,33 @@ class Store(QObject):
             activity.log("auto", verb, f"{label + ' — ' if label else ''}{outcome}; "
                                        f"asked by {sender} in {where}")
         return outcome
+
+    def _comms_refusal(self, entry: dict) -> str | None:
+        """Why an answer that read a banned sender's message does nothing; ``None`` for one
+        that read none. The banned are named when its newest message's sender is not."""
+        banned = entry.get("banned") or []
+        if not banned:
+            return None
+        if self._comms_sender_banned(entry):
+            return self.COMMS_SENDER_BANNED_OUTCOME
+        names = sorted({self.comms_sender(m) for m in banned})
+        return (f"{', '.join(names)} wrote in this conversation and "
+                f"{'is' if len(names) == 1 else 'are'} banned for prompt injection, "
+                "so nothing was done")
+
+    @staticmethod
+    def _comms_sender_banned(entry: dict) -> bool:
+        """Whether the sender of an answer's newest message is on the ban list."""
+        return any(m.get("userID") == entry["message"].get("userID")
+                   for m in entry.get("banned") or [])
+
+    @staticmethod
+    def comms_unbanned_outcome(decision: dict) -> str:
+        """The outcome of a message the core did not triage for its sender's ban
+        (``comms.from_banned_sender``) when, acted on, the sender is not on the list: the
+        core's reason, less its claim of a ban. A sender caught in a poll is not triaged
+        again in it before their ban is made, which can fail."""
+        return str(decision.get("reason") or "").removeprefix(comms.BANNED_PREFIX)
 
     def _comms_none_outcome(self, entry: dict) -> str:
         """Why a ping moved nothing."""

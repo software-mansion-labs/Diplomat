@@ -76,6 +76,14 @@ WAITING = "waiting for the next poll's triage"
 NOT_ACTED = "not acted on yet"
 
 
+def banned_sender(item: dict | None) -> bool:
+    """A message the core did not triage for its sender's ban, unless its outcome says the
+    sender was not on the list when it was acted on (``Store.comms_unbanned_outcome``)."""
+    decision = (item or {}).get("decision")
+    return (comms.from_banned_sender(decision)
+            and (item or {}).get("outcome") != Store.comms_unbanned_outcome(decision))
+
+
 def ban_mark(item: dict) -> str | None:
     """The red chip on a ping: ``INJECTION · BANNED`` for the one that got its sender
     banned or found them banned already, ``BANNED SENDER`` for one a banned sender sent,
@@ -86,7 +94,7 @@ def ban_mark(item: dict) -> str | None:
             outcome.startswith(Store.COMMS_BANNED_OUTCOME_PREFIX)
             or outcome.endswith(Store.COMMS_ALREADY_BANNED_SUFFIX)):
         return "INJECTION · BANNED"
-    if comms.from_banned_sender(decision) or outcome == Store.COMMS_SENDER_BANNED_OUTCOME:
+    if banned_sender(item) or outcome == Store.COMMS_SENDER_BANNED_OUTCOME:
         return "BANNED SENDER"
     if Store.comms_stopped_by_ban(item):
         return "BANNED"
@@ -205,7 +213,7 @@ def conversations(items: list[dict]) -> list[Conversation]:
         message = item.get("message") or {}
         channel = str(message.get("channelID") or "")
         if comms.is_extra_target(message):
-            base = str(message.get("id", "")).split("#", 1)[0]
+            base = comms.message_id(message.get("id", ""))
             extras.setdefault(channel, {}).setdefault(base, []).append(item)
         else:
             pings.setdefault(channel, []).append(item)
@@ -247,12 +255,13 @@ def replica(conv: Conversation,
 
 def triage_text(item: dict) -> str:
     """What a triage line says beside its pill: the quoted words of an injection, why a
-    banned sender's message was not triaged, or the summary."""
+    banned sender's message was not triaged (left to its outcome when the sender was not
+    on the list), or the summary."""
     d = item.get("decision") or {}
     if d.get("action") == "injection":
         return f"“{d.get('evidence', '')}” - {d.get('reason', '')}"
     if comms.from_banned_sender(d):
-        return str(d.get("reason") or "")
+        return str(d.get("reason") or "") if banned_sender(item) else ""
     return str(d.get("summary") or d.get("reason") or "")
 
 
@@ -330,12 +339,13 @@ def job_status(item: dict, waiting: set[str]) -> str:
     return "queued" if item.get("queueKey") in waiting else "not queued"
 
 
-def action_chip(decision: dict | None) -> tuple[str, str]:
-    """The triage's pill on a ping: its word (and number, as ``CommsSettings.ref``
+def action_chip(item: dict | None) -> tuple[str, str]:
+    """The pill of a ping's triage: its word (and number, as ``CommsSettings.ref``
     writes it) and tint."""
+    decision = (item or {}).get("decision")
     if not decision:
         return "AWAITING TRIAGE", _GREY
-    if comms.from_banned_sender(decision):
+    if banned_sender(item):
         return "BANNED SENDER", _RED
     action = str(decision.get("action", "none"))
     word = _ACTION_WORD.get(action, action)
@@ -438,13 +448,12 @@ class ConversationRow(QFrame):
         if self.unread:
             line.addWidget(_chip(str(self.unread), TINT))
         triage = conv.triage
-        decision = (triage or {}).get("decision")
         if triage is not None:
-            line.addWidget(_chip(*action_chip(decision)))
+            line.addWidget(_chip(*action_chip(triage)))
         elif awaiting_triage(newest):
             line.addWidget(_chip(*action_chip(None)))
         # A banned sender's untriaged message says it in its pill already.
-        if conv.banned and not comms.from_banned_sender(decision):
+        if conv.banned and not banned_sender(triage):
             line.addWidget(_chip(f"{glyphs.G_BAN} BANNED", _RED))
         text = _flat(readable(str(message.get("text", "")), self.me))
         if conv.names_sender:
@@ -508,8 +517,7 @@ class ConversationRow(QFrame):
         host, line = self._triage_host()
         mark = ban_mark(item)
         if mark in (None, "BANNED"):
-            line.addWidget(_chip(*action_chip(item.get("decision"))), 0,
-                           Qt.AlignmentFlag.AlignTop)
+            line.addWidget(_chip(*action_chip(item)), 0, Qt.AlignmentFlag.AlignTop)
         if mark:
             line.addWidget(_chip(f"{glyphs.G_BAN} {mark}", _RED), 0, Qt.AlignmentFlag.AlignTop)
         words = QVBoxLayout()
@@ -528,7 +536,7 @@ class ConversationRow(QFrame):
 
     def _target(self, item: dict, _show_sender: bool) -> QWidget:
         host, line = self._triage_host()
-        line.addWidget(_chip(*action_chip(item.get("decision"))), 0, Qt.AlignmentFlag.AlignTop)
+        line.addWidget(_chip(*action_chip(item)), 0, Qt.AlignmentFlag.AlignTop)
         line.addWidget(_wrapped(f"→ {item.get('outcome') or NOT_ACTED}", _secondary(9)), 1)
         return host
 
