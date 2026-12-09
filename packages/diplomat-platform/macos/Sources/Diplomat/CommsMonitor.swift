@@ -262,7 +262,9 @@ extension Store {
     /// conversation as the triage groups them; answers are not, their pings having been. A
     /// sender banned before or during this apply has no ping of theirs notified, the ban's
     /// own notification saying it, and no answer that read one of their pings (`message` or
-    /// `group`, the first row's for a row past it) acted on, any of its rows.
+    /// `group`, the first row's for a row past it) acted on, any of its rows. A ping the
+    /// tick left untriaged as a banned sender's (`CommsWatch.bannedPrefix`) is settled last,
+    /// once every ban of this apply has landed or failed (`commsUnbannedOutcome`).
     ///
     /// Each ping an answer covers is one line of the activity feed: `group`'s, then the act's
     /// for `message`.
@@ -292,7 +294,8 @@ extension Store {
         var groups = Dictionary(commsItems.map { ($0.message.id, $0.group) },
                                 uniquingKeysWith: { first, _ in first })
         for item in items where !item.message.isExtraTarget { groups[item.message.id] = item.group }
-        for item in items {
+        let untriaged = items.filter { Store.commsUnbannedOutcome($0.decision) != nil }
+        for item in items.filter({ Store.commsUnbannedOutcome($0.decision) == nil }) + untriaged {
             let act: CommsActResult
             let effect = CommsPlan.effect(for: item.decision, message: item.message,
                                           group: item.group, toggles: toggles,
@@ -302,6 +305,10 @@ extension Store {
             if Store.isBan(effect) {
                 act = await commsAct(effect, item)
                 if act.banned { bannedNow.insert(item.message.userID) }
+            } else if let unbanned = Store.commsUnbannedOutcome(item.decision),
+                      !bannedNow.contains(item.message.userID) {
+                act = CommsActResult(verb: "comms-ping", outcome: unbanned,
+                                     feedLine: Store.pingLine(item.message))
             } else if !commsEnabled {
                 act = CommsActResult(verb: "comms-ping",
                                      outcome: "Comms was switched off, so ping only",
@@ -362,6 +369,15 @@ extension Store {
         let names = Set(senders.map(\.sender)).sorted()
         return names.joined(separator: ", ") + " wrote in this conversation and "
             + (names.count == 1 ? "is" : "are") + " banned for prompt injection, so nothing was done"
+    }
+
+    /// The outcome of a ping the tick left untriaged as a banned sender's
+    /// (`CommsWatch.bannedPrefix`) whose sender is not on the ban list after the apply, a ban
+    /// of theirs having failed: the tick's reason without its mark. Nil for any other
+    /// decision.
+    nonisolated static func commsUnbannedOutcome(_ d: CommsDecision) -> String? {
+        guard d.reason.hasPrefix(CommsWatch.bannedPrefix) else { return nil }
+        return String(d.reason.dropFirst(CommsWatch.bannedPrefix.count))
     }
 
     /// Starts the outcome of a ping whose sender it got banned.

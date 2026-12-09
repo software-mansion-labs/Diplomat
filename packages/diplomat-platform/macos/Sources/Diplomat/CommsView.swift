@@ -362,8 +362,10 @@ struct CommsConversation: Identifiable {
 /// What the screen says about one ping's triage: its pill, its words, whether it is
 /// marked banned.
 enum CommsTriage {
+    /// Unless its apply found the sender not on the ban list (`Store.commsUnbannedOutcome`).
     static func fromBannedSender(_ item: CommsItem) -> Bool {
-        item.decision?.reason.hasPrefix(CommsWatch.bannedPrefix) == true
+        guard let unbanned = item.decision.flatMap(Store.commsUnbannedOutcome) else { return false }
+        return item.outcome != unbanned
     }
 
     /// The ping that got its sender banned, one a banned sender sent, or an ask whose
@@ -398,11 +400,13 @@ enum CommsTriage {
                                          bannedSender: item.map(fromBannedSender) ?? false))
     }
 
-    /// A `none` usually has only a reason; an injection shows the words it quoted.
+    /// A `none` usually has only a reason; an injection shows the words it quoted. A ping
+    /// left untriaged for a sender not on the ban list has none: its outcome says why.
     static func detail(_ item: CommsItem) -> String {
         guard let d = item.decision else { return "" }
         if d.action == .injection { return "\"\(d.evidence)\" - \(d.reason)" }
         if fromBannedSender(item) { return d.reason }
+        if Store.commsUnbannedOutcome(d) != nil { return "" }
         return d.summary.isEmpty ? d.reason : d.summary
     }
 
