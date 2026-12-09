@@ -5422,12 +5422,11 @@ class Store(QObject):
             outcome = self._comms_ban_outcome(effect["ban"], entry["reported"])
             comms.append_event("action", msg_id, outcome=outcome)
             return outcome
-        decision = entry.get("decision") or {}
-        if comms.from_banned_sender(decision) and not self._comms_sender_banned(entry):
+        unbanned = self.comms_unbanned_outcome(entry.get("decision") or {})
+        if unbanned is not None and not self._comms_sender_banned(entry):
             # Whatever the switch says: any other outcome draws the sender banned.
-            outcome = self.comms_unbanned_outcome(decision)
-            comms.append_event("action", msg_id, outcome=outcome)
-            return outcome
+            comms.append_event("action", msg_id, outcome=unbanned)
+            return unbanned
         if not self.comms_enabled:
             outcome = "Comms was switched off, so ping only"
             comms.append_event("action", msg_id, outcome=outcome)
@@ -5518,12 +5517,16 @@ class Store(QObject):
                    for m in entry.get("banned") or [])
 
     @staticmethod
-    def comms_unbanned_outcome(decision: dict) -> str:
-        """The outcome of a message the core did not triage for its sender's ban
-        (``comms.from_banned_sender``) when, acted on, the sender is not on the list: the
-        core's reason, less its claim of a ban. A sender caught in a poll is not triaged
-        again in it before their ban is made, which can fail."""
-        return str(decision.get("reason") or "").removeprefix(comms.BANNED_PREFIX)
+    def comms_unbanned_outcome(decision: dict) -> str | None:
+        """The outcome of a message the core left untriaged for a sender it caught injecting
+        (``comms.CAUGHT_SUFFIX``) when, acted on, the sender is not on the list, their ban
+        having failed: the core's reason, less its claim of a ban. ``None`` for any other
+        decision, one for a sender on the list at the tick included: lifted since, they keep
+        the mark."""
+        reason = str(decision.get("reason") or "")
+        if not (reason.startswith(comms.BANNED_PREFIX) and reason.endswith(comms.CAUGHT_SUFFIX)):
+            return None
+        return reason.removeprefix(comms.BANNED_PREFIX)
 
     def _comms_none_outcome(self, entry: dict) -> str:
         """Why a ping moved nothing."""

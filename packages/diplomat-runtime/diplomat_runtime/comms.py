@@ -55,6 +55,9 @@ def left_queue(item: dict) -> bool:
 #: Starts the reason of the ``none`` a banned sender's message gets in place of a triage
 #: (``CommsWatch.bannedPrefix``).
 BANNED_PREFIX = "sender banned: "
+#: Ends that reason when the sender was caught in the same tick, not on the list
+#: (``CommsWatch.caughtSuffix``).
+CAUGHT_SUFFIX = " was caught injecting in this poll, so this was not triaged"
 
 
 def from_banned_sender(decision: dict | None) -> bool:
