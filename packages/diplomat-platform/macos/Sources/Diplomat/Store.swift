@@ -4682,6 +4682,7 @@ final class Store: ObservableObject {
         let action = entry.config.action
         var config = entry.config
         var rating: RateConfig?
+        var quoted: [String] = []
         let root = roots.first { $0.key == entry.repo }
         switch config {
         case .review(var cfg):
@@ -4690,8 +4691,8 @@ final class Store: ObservableObject {
         case .issues(var cfg):
             if let root { cfg.home = root } else if cfg.home != nil { return nil }
             config = .issues(cfg)
-        case .investigate:
-            break
+        case .investigate(let cfg):
+            quoted = cfg.banLogins.filter { $0 != entry.author }
         case .rate(let cfg):
             rating = cfg
         case .command(var cfg):
@@ -4714,6 +4715,7 @@ final class Store: ObservableObject {
                           prURL: link,
                           prNumber: isPR ? entry.number : nil,
                           authorLogin: entry.author.isEmpty ? nil : entry.author,
+                          quotedLogins: quoted,
                           counter: entry.config.isPipeline ? .pipeline : nil,
                           directory: root?.path ?? entry.config.checkout,
                           allows: config.allows, rating: rating),
@@ -4889,7 +4891,7 @@ final class Store: ObservableObject {
     }
 
     func heldByBanList(_ task: QueuedAgentTask) -> Bool {
-        banListUnreadable && !(task.job.authorLogin ?? "").isEmpty
+        banListUnreadable && !task.job.banLogins.isEmpty
     }
 
     /// Held by its switched-off monitor: of `isHeld`'s holds, the one nothing automatic
@@ -5142,6 +5144,9 @@ final class Store: ObservableObject {
         var prURL: String?
         var prNumber: Int?
         var authorLogin: String?    // whose PR, issue or Slack ask — the ban dimension (nil = none)
+        /// The other senders a Comms investigation's prompt quotes
+        /// (`InvestigateConfig.banLogins`): ban dimensions too.
+        var quotedLogins: [String]
         /// Telemetry ledger identity ("" = not tracked).
         var ledgerKey: String
         var counter: AutoCounter?   // which monitor, or the Pipeline, owns this job
@@ -5169,6 +5174,7 @@ final class Store: ObservableObject {
 
         init(kind: String, auditAction: String, label: String, prompt: @autoclosure () -> String,
              prURL: String? = nil, prNumber: Int? = nil, authorLogin: String? = nil,
+             quotedLogins: [String] = [],
              ledgerKey: String = "", counter: AutoCounter? = nil, attemptStamp: String = "",
              directory: String? = nil, allows: Allows = Allows(), rating: RateConfig? = nil) {
             let built = CoreAssets.firstFailure(during: prompt)
@@ -5179,6 +5185,7 @@ final class Store: ObservableObject {
             self.prURL = prURL
             self.prNumber = prNumber
             self.authorLogin = authorLogin
+            self.quotedLogins = quotedLogins
             self.ledgerKey = ledgerKey
             self.counter = counter
             self.attemptStamp = attemptStamp
@@ -5216,6 +5223,9 @@ final class Store: ObservableObject {
 
         /// The PR this job is about, as `RunRecord.item` reads the run it becomes.
         var item: String? { prNumber == nil ? nil : prURL.flatMap(PRRef.itemKey(url:)) }
+
+        /// Every login a ban of which refuses this job.
+        var banLogins: [String] { ([authorLogin ?? ""] + quotedLogins).filter { !$0.isEmpty } }
     }
 
     /// `pipeline`: owned by its master switch rather than by a monitor, and tallied nowhere.
@@ -5336,9 +5346,9 @@ final class Store: ObservableObject {
         defer { if let item = job.item { resolvingPRs.remove(item) } }
         // An unreadable list could be banning anyone.
         let bans = BanList.readFile()
-        let banned = job.authorLogin.map {
-            !$0.isEmpty && (bans.isUnreadable || BanList.isBanned($0, in: BanList.read(bans)))
-        } ?? false
+        let listed = BanList.read(bans)
+        let banned = !job.banLogins.isEmpty
+            && (bans.isUnreadable || job.banLogins.contains { BanList.isBanned($0, in: listed) })
         // The allowlist speaks for the review monitor's work and nothing else, so the
         // counter — which is what makes a job that monitor's — is the whole test. A
         // sweep, a wizard press and the reconcilers over my own PRs carry no counter or

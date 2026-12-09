@@ -284,10 +284,11 @@ struct CommsConversation: Identifiable {
     /// Whether the collapsed row names who wrote its newest message.
     var namesSender: Bool { isChannel || senders.count > 1 }
 
-    /// The ping whose triage the row's pill shows: the newest holding a decision. Nil
-    /// while the newest ping waits for triage.
+    /// The ping whose triage the row's pill shows: the newest ping, or the one it was
+    /// triaged with. Nil while the newest ping waits for triage.
     var triage: CommsItem? {
-        Self.waiting(newest) ? nil : pings.last { $0.decision != nil }
+        if newest.decision != nil { return newest }
+        return newest.triagedWith.flatMap { held in pings.first { $0.message.id == held } }
     }
 
     var banned: Bool {
@@ -306,15 +307,15 @@ struct CommsConversation: Identifiable {
         case message(CommsItem, showsSender: Bool)
         /// After a message holding a decision: it, and its targets past the first.
         case triage(CommsItem, extras: [CommsItem])
-        /// After a trailing run of pings no triage has answered yet.
-        case waiting
+        /// After each run of pings no triage has answered yet: the id of its last.
+        case waiting(String)
 
         var id: String {
             switch self {
             case .day(let d):            return "day:\(Int(d.timeIntervalSince1970))"
             case .message(let i, _):     return "message:" + i.message.id
             case .triage(let i, _):      return "triage:" + i.message.id
-            case .waiting:               return "waiting"
+            case .waiting(let id):       return "waiting:" + id
             }
         }
     }
@@ -326,7 +327,8 @@ struct CommsConversation: Identifiable {
         let cal = Calendar.current
         var lines: [Line] = []
         var previous: CommsItem?
-        for item in pings.suffix(Self.maxMessages) {
+        let shown = Array(pings.suffix(Self.maxMessages))
+        for (i, item) in shown.enumerated() {
             let day = cal.startOfDay(for: Self.sentDate(item))
             let newDay = previous.map { cal.startOfDay(for: Self.sentDate($0)) != day }
                 ?? !cal.isDate(day, inSameDayAs: now)
@@ -336,9 +338,11 @@ struct CommsConversation: Identifiable {
             if item.decision != nil {
                 lines.append(.triage(item, extras: extraTargets[item.message.id] ?? []))
             }
+            if Self.waiting(item), i + 1 == shown.count || !Self.waiting(shown[i + 1]) {
+                lines.append(.waiting(item.message.id))
+            }
             previous = item
         }
-        if Self.waiting(newest) { lines.append(.waiting) }
         return lines
     }
 

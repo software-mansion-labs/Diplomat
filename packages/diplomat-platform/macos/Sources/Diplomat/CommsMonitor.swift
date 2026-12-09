@@ -259,9 +259,13 @@ extension Store {
     /// watermark is past it.
     ///
     /// The tick's new pings are notified once its answers are acted on, one notification per
-    /// conversation; answers are not, their pings having been. A sender banned before or
-    /// during this apply has nothing else acted on, and no ping of theirs is notified: the
-    /// ban's own notification says it.
+    /// conversation as the triage groups them; answers are not, their pings having been. A
+    /// sender banned before or during this apply has no ping of theirs notified, the ban's
+    /// own notification saying it, and no answer that read one of their pings (`message` or
+    /// `group`) acted on.
+    ///
+    /// Each ping an answer covers is one line of the activity feed: `group`'s, then the act's
+    /// for `message`.
     func applyComms(_ result: CommsTickResult) async {
         if let me = result.me, me != commsIdentity { commsIdentity = me }
         noteCommsHealth(result.error)
@@ -287,7 +291,7 @@ extension Store {
             let effect = CommsPlan.effect(for: item.decision, message: item.message,
                                           group: item.group, toggles: toggles,
                                           settings: settings, reportDir: reports)
-            let senderBanned = bannedNow.contains(item.message.userID)
+            let senderBanned = (item.group + [item.message]).contains { bannedNow.contains($0.userID) }
             if Store.isBan(effect) {
                 act = await commsAct(effect, item)
                 if act.banned { bannedNow.insert(item.message.userID) }
@@ -311,13 +315,14 @@ extension Store {
             // Folded before the next item's lookup suspends: a dispatch of this ask in
             // that gap finds its owner here (`commsSettled`).
             recordComms(lines)
+            for m in item.group { AuditLog.log("auto", "comms-ping", Store.pingLine(m)) }
             if let line = act.feedLine, act.verb != "comms-ping" || !item.message.isExtraTarget {
                 AuditLog.log("auto", act.verb, line)
             }
         }
         if commsNotify && commsEnabled {
             let shown = result.pings.filter { !bannedNow.contains($0.userID) }
-            for conversation in Store.byConversation(shown) { Notifier.post(conversation) }
+            for conversation in CommsWatch.conversations(shown) { Notifier.post(conversation) }
         }
         if !result.items.isEmpty || !stranded.isEmpty { refreshAudit() }
         refreshComms()
@@ -334,17 +339,6 @@ extension Store {
         var running: AgentState.RunRecord?
         /// The sender is on the ban list now, by this ping's ban or an earlier one.
         var banned = false
-    }
-
-    /// `pings` by `CommsMessage.conversation`, in the order each first appears.
-    private static func byConversation(_ pings: [CommsMessage]) -> [[CommsMessage]] {
-        var order: [String] = []
-        var by: [String: [CommsMessage]] = [:]
-        for m in pings {
-            if by[m.conversation] == nil { order.append(m.conversation) }
-            by[m.conversation, default: []].append(m)
-        }
-        return order.compactMap { by[$0] }
     }
 
     private static func pingLine(_ m: CommsMessage) -> String {
