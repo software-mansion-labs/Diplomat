@@ -517,6 +517,8 @@ class Store(QObject):
         # queue it comes from. Replaced, never mutated: the worker thread writes it
         # while the GUI thread draws from it.
         self.starting_tasks: list[autofix.QueuedTask] = []
+        # Starting keys the last commit no longer offered (:meth:`_requeue`).
+        self._unoffered_starting: set[str] = set()
         # This poll's deferrals, published as `queued_tasks` only once the whole cycle
         # has succeeded: a failed fetch means "we no longer know what is owed", which
         # is not the same as "nothing is owed", and must not empty the list.
@@ -2532,7 +2534,8 @@ class Store(QObject):
         is subject to none of them. Every one of those refusals queues the job, which
         is what the panel's Agent-tasks list shows as *queued*: a monitor's find by
         :meth:`_stage_queued`, an ask by staying on the ask list, which
-        :meth:`_offer_requested_work` re-offers every poll.
+        :meth:`_offer_requested_work` re-offers every poll, and one the queue
+        dispatched also by :meth:`_requeue`.
 
         ``bypass_capacity`` is for the two callers that have already answered the
         capacity question themselves: the queue drain (which counted the free slot
@@ -3367,12 +3370,13 @@ class Store(QObject):
         staged = self._staged_queue + self._comms_kept_adopted(self._staged_queue)
         # A root whose read failed offered nothing this cycle; its rows stand.
         offered = {e.id for e in staged}
-        staged += [e for e in self.queued_tasks if e.id not in offered
+        staged += [e for e in self.queued_tasks + self.starting_tasks if e.id not in offered
                    and e.job.item is not None and self._held(e.job.item)]
         by_id = {e.id: e for e in staged}
         ordered = autofix.queue_order([e.id for e in staged], self.queued_task_order)
         self.queued_task_order = ordered
         starting = {e.id for e in self.starting_tasks}
+        self._unoffered_starting = starting - set(ordered)
         before = self.queued_tasks
         self.queued_tasks = [by_id[k] for k in ordered if k not in starting]
         waiting = {e.job.label for e in staged}
@@ -3862,9 +3866,8 @@ class Store(QObject):
             # Every remaining entry run in the same place would be priced against the
             # same windows (one in the same currency), or the same disk or memory, or
             # offered to the same silent or stopping daemon, and get the same answer, and
-            # the dispatch has already re-staged this one for the commit at the end of the
-            # cycle. Draining on would cost a round of refusals to no end. A refusal for
-            # the job's own reason moves on to the next.
+            # this one is back in its place on the list. Draining on would cost a round of
+            # refusals to no end. A refusal for the job's own reason moves on to the next.
             if verdict == autofix.VERDICT_UNAFFORDABLE:
                 broke.add(claude)
             elif verdict in (autofix.VERDICT_LOW_DISK, autofix.VERDICT_LOW_MEMORY) or (
@@ -3890,6 +3893,19 @@ class Store(QObject):
         if len(remaining) != len(self.queued_tasks):
             self.queued_tasks = remaining
             self.tasks_changed.emit()
+
+    def _requeue(self, entry: autofix.QueuedTask) -> None:
+        """Put a task back where the operator's arrangement places it, unless a poll
+        that no longer offered it committed while it was starting. The arrangement is
+        only read: rewriting it here would prune the keys of rows starting or just
+        dropped."""
+        if entry.id in self._unoffered_starting:
+            return
+        tasks = [entry] + self.queued_tasks
+        by_id = {e.id: e for e in tasks}
+        self.queued_tasks = [by_id[k] for k in autofix.queue_order(
+            [e.id for e in tasks], self.queued_task_order)]
+        self.tasks_changed.emit()
 
     def is_paused(self, counter: str | None) -> bool:
         """Whether the monitor, or the Pipeline, that owns this work is switched off.
@@ -3956,13 +3972,14 @@ class Store(QObject):
         starts goes through here again."""
         if any(e.id == entry.id for e in self.starting_tasks):
             return
+        self._unoffered_starting.discard(entry.id)
         self.queued_tasks = [e for e in self.queued_tasks if e.id != entry.id]
         self.starting_tasks = self.starting_tasks + [entry]
         self.tasks_changed.emit()
 
     def _end_starting(self, task_id: str) -> None:
-        """The spawn answered: the task is a running agent, or it is nothing. Either
-        way the panel has its own row for what happened next."""
+        """The spawn answered: the task is a running agent, back in the queue, or
+        nothing. Whichever, the panel has its own row for what happened next."""
         remaining = [e for e in self.starting_tasks if e.id != task_id]
         if len(remaining) != len(self.starting_tasks):
             self.starting_tasks = remaining
@@ -3992,7 +4009,8 @@ class Store(QObject):
 
         This is also the one place a task crosses from the queue into the starting
         band, whether the drain reached it or the operator clicked: it is a row on the
-        panel the whole way across, never drawn twice and never missing."""
+        panel the whole way across, never drawn twice and never missing. One the gate
+        defers crosses back (:meth:`_requeue`)."""
         self._begin_starting(entry)
         try:
             verdict = self.dispatch_agent(
@@ -4011,6 +4029,10 @@ class Store(QObject):
             self._note_comms_started(entry)
         elif verdict == autofix.VERDICT_BANNED:
             self._note_comms_banned(entry)
+        elif verdict in (autofix.VERDICT_LOW_DISK, autofix.VERDICT_LOW_MEMORY,
+                         autofix.VERDICT_UNAFFORDABLE, bans.VERDICT_UNREADABLE,
+                         diplomacynetwork.VERDICT_REFUSED):
+            self._requeue(entry)
         self._settle_requested(entry, verdict)
         return verdict
 
@@ -4061,7 +4083,7 @@ class Store(QObject):
         entry = next((e for e in self.queued_tasks if e.id == task_id), None)
         if entry is None:
             return
-        # Refused before it leaves the queue, where it would be missing until the next poll.
+        # Refused in place, rather than sent through the starting band to be refused there.
         self.refresh_activity()
         if self.held_by_ban_list(entry):
             self.error = f"{entry.job.label}: {bans.UNREADABLE}."
@@ -4089,8 +4111,8 @@ class Store(QObject):
                          and entry.job.kind != autofix.QUEUE_RATE_ACTION
                          else f"{label} — started ahead of the task cap")
         # The rest are all logged by the step that decided them, but a feed line is
-        # not an answer to a click: the row vanished and nothing opened, so say why in
-        # the panel, as the wizards do for their own refusals.
+        # not an answer to a click: nothing opened, so say why in the panel, as the
+        # wizards do for their own refusals.
         elif verdict == diplomacynetwork.VERDICT_REFUSED:
             self.error = f"{label} was not offered: {verdict.sentence}."
         elif verdict == "failed":

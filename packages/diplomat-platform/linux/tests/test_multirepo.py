@@ -1243,6 +1243,44 @@ def test_a_review_request_waits_while_its_roots_requests_stay_unreadable(quiet, 
     assert len(started) == 1
 
 
+def test_a_review_request_the_drain_is_refused_is_held_by_a_read_failing_after_it(
+        quiet, monkeypatch):
+    from diplomat_runtime import diskfloor
+
+    quiet.queue_auto_run = False
+    quiet.review_requests_enabled = True
+    _by_repo(monkeypatch, "fetch_review_requests", {"o/other": [_requested(SECOND, 7)]})
+    quiet._autofix_poll_once()
+    quiet.queue_auto_run = True
+    monkeypatch.setattr(quiet, "_lowest_disk", lambda: diskfloor.Reading("/x", 1, 2))
+    _unreadable(monkeypatch, "fetch_review_requests", {})
+
+    quiet._autofix_poll_once()
+
+    assert quiet._held_keys == {"o/other"}
+    assert [t.id for t in quiet.queued_tasks] == ["review-req:o/other#7"]
+
+
+def test_a_review_request_executed_now_is_held_by_a_read_failing_while_it_starts(
+        quiet, monkeypatch):
+    unreadable = []
+    monkeypatch.setattr("diplomat_app.bans.unreadable", lambda: bool(unreadable))
+    quiet.queue_auto_run = False
+    quiet.review_requests_enabled = True
+    _by_repo(monkeypatch, "fetch_review_requests", {"o/other": [_requested(SECOND, 7)]})
+    quiet._autofix_poll_once()
+    (entry,) = quiet.queued_tasks
+    quiet._begin_starting(entry)  # pressed, its worker not yet running
+    _unreadable(monkeypatch, "fetch_review_requests", {})
+    quiet._autofix_poll_once()
+    unreadable.append(True)  # and its dispatch meets a ban list it cannot read
+
+    quiet._execute_queued_task(entry)
+
+    assert quiet._held_keys == {"o/other"}
+    assert quiet.queued_tasks == [entry]
+
+
 def test_a_mixed_case_roots_failed_review_request_read_holds_it(quiet, monkeypatch):
     monkeypatch.setattr(review, "repo_roots", lambda: [PRIMARY, LocalRepo("O", "Other", "/src/other")])
     _unreadable(monkeypatch, "fetch_review_requests", {}, bad="O/Other")

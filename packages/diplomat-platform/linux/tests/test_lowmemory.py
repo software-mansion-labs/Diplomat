@@ -69,15 +69,15 @@ def test_auto_work_holds_while_memory_is_short_and_resumes_once_it_frees(
     store.commit_queue()
     assert [e.id for e in store.queued_tasks] == ["review:o/r#1", "review:o/r#2", "review:o/r#3"]
 
-    # The drain stops at memory: the one it tried is re-staged, the rest wait on the
-    # list.
+    # The drain stops at memory: only the one it tried is staged, and it waits on the
+    # list in its place with the rest.
     store.queued_tasks = [autofix.QueuedTask("review:o/r#6", _job(6), 1),
                           autofix.QueuedTask("review:o/r#7", _job(7), 1)]
     store._drain_queued_tasks([], closed=set())
     assert calls == []
     assert [e.id for e in store._staged_queue if e.id in ("review:o/r#6", "review:o/r#7")] \
         == ["review:o/r#6"]
-    assert [e.id for e in store.queued_tasks] == ["review:o/r#7"]
+    assert [e.id for e in store.queued_tasks] == ["review:o/r#6", "review:o/r#7"]
 
     # The operator's own starts are not held: a click, and "execute now".
     assert store.dispatch_agent(_job(4), autofix.SOURCE_PANEL) == "spawned"

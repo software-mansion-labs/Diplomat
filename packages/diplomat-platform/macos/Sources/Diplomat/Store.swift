@@ -1270,6 +1270,9 @@ final class Store: ObservableObject {
     /// poll either way.
     @Published private(set) var startingTasks: [QueuedAgentTask] = []
 
+    /// Starting keys the last commit no longer offered (`requeue`).
+    private var unofferedStarting: Set<String> = []
+
     /// This poll's deferrals, published as `queuedTasks` only once the whole cycle
     /// has succeeded: a failed fetch means "we no longer know what is owed", which
     /// is not the same as "nothing is owed", and must not empty the list.
@@ -4074,7 +4077,7 @@ final class Store: ObservableObject {
         var staged = stagedQueue + commsKeptAdopted(offered: stagedQueue)
         // A root whose read failed offered nothing this cycle; its rows stand.
         let offered = Set(staged.map(\.id))
-        staged += queuedTasks.filter { entry in
+        staged += (queuedTasks + startingTasks).filter { entry in
             !offered.contains(entry.id) && entry.job.item.map(inUnreadRoot) == true
         }
         stagedQueue = []
@@ -4086,6 +4089,7 @@ final class Store: ObservableObject {
         // keeps its place in the saved ARRANGEMENT, because a start that fails is
         // re-offered, and dropping the key here would send it to the back.
         let starting = Set(startingTasks.map(\.id))
+        unofferedStarting = starting.subtracting(ordered)
         queuedTasks = ordered.compactMap { id in
             starting.contains(id) ? nil : staged.first { $0.id == id }
         }
@@ -4207,10 +4211,9 @@ final class Store: ObservableObject {
             case .failed where entry.job.promptFailure == nil: return
             // Every remaining entry run in the same place would be priced against the
             // same windows (one in the same currency), or the same disk or memory, or
-            // offered to the same silent daemon, and get the same answer, and the
-            // dispatch has already re-staged this one for the commit at the end of the
-            // cycle. Draining on would cost a round of refusals to no end. A refusal for
-            // the job's own reason moves on to the next.
+            // offered to the same silent daemon, and get the same answer, and this one is
+            // back in its place on the list. Draining on would cost a round of refusals to
+            // no end. A refusal for the job's own reason moves on to the next.
             case .unaffordable: broke.insert(claude)
             case .lowDisk, .lowMemory, .networkDown: stopped.insert(here)
             default: break
@@ -4822,7 +4825,7 @@ final class Store: ObservableObject {
     /// (`dispatchAgent` books the run - `spawnTracked` - and awaits
     /// `settleAgents` before it returns, and `endStarting` resumes on that continuation
     /// without suspending again). Between them the task is a row the whole way: never
-    /// drawn twice, and never missing.
+    /// drawn twice, and never missing. One the gate defers crosses back (`requeue`).
     @discardableResult
     private func runQueuedTask(_ entry: QueuedAgentTask,
                                forced: Bool) async -> DispatchOutcome {
@@ -4832,6 +4835,12 @@ final class Store: ObservableObject {
                                           bypassCapacity: true, forced: forced)
         endStarting(entry.id)
         if outcome.didSpawn { recordQueuedAttempt(entry) }
+        switch outcome {
+        case .unaffordable, .lowDisk, .lowMemory, .banListUnreadable, .networkRefused,
+             .networkDown:
+            requeue(entry)
+        default: break
+        }
         commsSettled(entry, outcome)
         settleRequested(entry, outcome)
         return outcome
@@ -4849,6 +4858,7 @@ final class Store: ObservableObject {
     func beginStarting(_ entry: QueuedAgentTask) {
         queuedTasks.removeAll { $0.id == entry.id }
         guard !startingTasks.contains(where: { $0.id == entry.id }) else { return }
+        unofferedStarting.remove(entry.id)
         startingTasks.append(entry)
     }
 
@@ -4874,6 +4884,16 @@ final class Store: ObservableObject {
     /// end.
     func dropQueuedTask(_ id: String) {
         queuedTasks.removeAll { $0.id == id }
+    }
+
+    /// Put a task back where the operator's arrangement places it, unless a poll that
+    /// no longer offered it committed while it was starting. The arrangement is only
+    /// read: rewriting it here would prune the keys of rows starting or just dropped.
+    private func requeue(_ entry: QueuedAgentTask) {
+        guard !unofferedStarting.contains(entry.id) else { return }
+        let tasks = [entry] + queuedTasks
+        queuedTasks = AgentTaskQueue.order(offered: tasks.map(\.id), saved: queuedTaskOrder)
+            .compactMap { id in tasks.last { $0.id == id } }
     }
 
     /// Write the retry-backoff record for a task the queue dispatched, into the same
@@ -4921,7 +4941,7 @@ final class Store: ObservableObject {
     /// in both.
     func executeQueuedTask(_ id: String) async {
         guard let entry = queuedTasks.first(where: { $0.id == id }) else { return }
-        // Refused before it leaves the queue, where it would be missing until the next poll.
+        // Refused in place, rather than sent through the starting band to be refused there.
         refreshBanList()
         if heldByBanList(entry) {
             error = "\(entry.job.label): \(BanList.unreadReason)."
@@ -4937,8 +4957,8 @@ final class Store: ObservableObject {
         case .networkRefused(let why), .networkDown(let why):
             error = "\(entry.job.label) was not offered: \(why)."
         // The rest are all logged by the step that decided them, but a feed line is
-        // not an answer to a click: the row vanished and nothing opened, so say why
-        // in the panel, as the per-row Resolve button does (`resolveConflicts`).
+        // not an answer to a click: nothing opened, so say why in the panel, as the
+        // per-row Resolve button does (`resolveConflicts`).
         case .failed:
             error = "\(entry.job.label) failed to spawn — see the activity log."
         case .inFlight:
@@ -5179,7 +5199,8 @@ final class Store: ObservableObject {
     /// a panel click is subject to none of them. Every one of those refusals queues
     /// the job, which is what the panel's Agent-tasks list shows as *queued*: a
     /// monitor's find by `stageQueued`, an ask by staying on the ask list, which
-    /// `offerRequestedWork` re-offers every poll.
+    /// `offerRequestedWork` re-offers every poll, and one the queue dispatched also
+    /// by `requeue`.
     ///
     /// `bypassCapacity` is for the two callers that have already answered the
     /// capacity question themselves: the queue drain (which counted the free slot it
@@ -5383,10 +5404,10 @@ final class Store: ObservableObject {
     ///
     /// A job the network does not take starts no agent here either. Automatic work is
     /// queued again: a monitor's find by `stageQueued`, an ask by staying on the ask list,
-    /// which `offerRequestedWork` re-offers every poll. A refusal of the job's own is said
-    /// once for the job, in the feed and on its row (`networkJobRefusals`), a daemon that
-    /// takes no job once per spell. A job the operator started is answered with the
-    /// sentence.
+    /// which `offerRequestedWork` re-offers every poll, and one the queue dispatched also
+    /// by `requeue`. A refusal of the job's own is said once for the job, in the feed and
+    /// on its row (`networkJobRefusals`), a daemon that takes no job once per spell. A job
+    /// the operator started is answered with the sentence.
     ///
     /// An offer with no definite answer may be in the pool. Automatic work is offered
     /// again from the queue, which the daemon answers with the task it holds; the
