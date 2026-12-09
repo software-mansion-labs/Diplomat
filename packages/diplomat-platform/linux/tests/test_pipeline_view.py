@@ -595,7 +595,7 @@ def test_a_click_selects_the_card_and_its_detail_shows_its_traversal_newest_firs
     assert view.event_rows == []
     _select(view, P2)
     assert view.selected == P2
-    assert view.canvas.selected == P2
+    assert view.canvas.selection == {P2}
     assert [(r.step["kind"], r.step["at"]) for r in view.event_rows] == [
         ("held", "2026-11-20T10:05:00Z"), ("fast-track", "2026-11-20T10:02:00Z"),
         ("rated", "2026-11-20T10:00:00Z")]
@@ -769,7 +769,7 @@ def test_selection_and_lane_survive_a_rebuild_and_an_opening_resets_them(store):
     store.pipeline_result = _result()
     store.pipeline_changed.emit()
     store.tasks_changed.emit()
-    assert (view.lane, view.selected, view.canvas.selected) == ("fast", P2, P2)
+    assert (view.lane, view.selected, view.canvas.selection) == ("fast", P2, {P2})
     assert len(view.event_rows) == 3
     view.open()
     assert (view.lane, view.selected) == ("all", None)
@@ -856,7 +856,7 @@ def test_the_arrow_keys_select_wherever_the_screen_has_focus_and_nowhere_else(st
             _press(panel, key)
             walked.append(view.selected)
         assert walked == [want for _, want in _WALK]
-        assert view.canvas.selected == I7 and "Item 7" in _labels(view.detail)
+        assert view.canvas.selection == {I7} and "Item 7" in _labels(view.detail)
         # A lane chip's own arrow keys would pick the next chip.
         view.lane_chips["fast"].setFocus()
         _press(panel, Qt.Key.Key_Right)
@@ -993,7 +993,7 @@ def _offered(view) -> list[str]:
 def _recorder(store, monkeypatch) -> list:
     calls = []
     monkeypatch.setattr(store, "pipeline_force_now",
-                        lambda kind, item_id: calls.append((kind, item_id)))
+                        lambda kind, item_ids: calls.append((kind, *item_ids)))
     monkeypatch.setattr(store, "pipeline_start_fix",
                         lambda item: calls.append(("fix", item["id"])))
     return calls
@@ -1492,8 +1492,8 @@ def test_a_takeover_asked_is_withdrawn_by_revoke(store, monkeypatch):
     asked = []
     force = store.pipeline_force_now
     monkeypatch.setattr(store, "pipeline_force_now",
-                        lambda kind, item_id: (asked.append((kind, item_id)),
-                                               force(kind, item_id)))
+                        lambda kind, item_ids: (asked.append((kind, *item_ids)),
+                                                force(kind, item_ids)))
     view = PipelineView(store)
     view.select(I6)
     revoke = view.buttons["revoke"]
@@ -1565,7 +1565,7 @@ def test_the_actions_are_two_equal_columns_each_text_whole(store, app, monkeypat
             "Open", "Rate asked", "Fracture asked", "Start fix", "Authorize takeover",
             "Revoke asked"]
         check()
-        store.pipeline_force_now("takeover", I6)
+        store.pipeline_force_now("takeover", [I6])
         assert view.buttons["takeover"].text() == "Takeover asked"
         check()
     finally:
