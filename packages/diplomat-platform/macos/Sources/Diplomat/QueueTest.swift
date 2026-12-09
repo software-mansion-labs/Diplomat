@@ -76,6 +76,7 @@ enum QueueTest {
         await run.unreadMarkers()
         await run.investigationRoots()
         await run.homelessAsks()
+        await run.quotedSenderBans()
         await run.headlessDispatch()
         await run.failingCI()
         await run.reviewThreadPages()
@@ -2210,6 +2211,51 @@ private extension QueueTestRun {
               store.requestedWork.map(\.key) == [legacyInvKey]
                   && store.queuedTasks.map(\.id) == [legacyInvKey]
                   && feedDetails("queue-drop").count == dropsBefore + 2)
+    }
+
+    func quotedSenderBans() async {
+        // 33b. A Comms investigation's prompt quotes each message of its conversation, so a
+        //      ban of any sender it quotes refuses it at dispatch, not only of the newest's.
+        store.requestedWork = []
+        store.queuedTasks = []
+        func ask(_ number: Int, quoting older: String) -> String {
+            func part(_ id: String, _ n: Int) -> InvestigateConfig.Part {
+                InvestigateConfig.Part(sender: id, senderID: id, ts: CommsTS.string(n), permalink: "",
+                                       text: "t")
+            }
+            let cfg = InvestigateConfig(
+                number: number, messageID: "qt-inv-\(number)", sender: "U0QTANNA", senderID: "U0QTANNA",
+                channel: "qt", permalink: "", text: "t",
+                parts: [part(older, number - 1), part("U0QTANNA", number)], summary: "s",
+                reportPath: feed.appendingPathComponent("\(number).md").path,
+                owner: rootA.owner, repo: rootA.repo)
+            store.requestOne(Store.RequestedWork(number: number, url: "", author: cfg.banLogin,
+                                                 config: .investigate(cfg), repo: rootA.key))
+            return AgentTaskQueue.key(auditAction: InvestigateConfig.kind, item: String(number))
+        }
+        let quotesBanned = ask(9_100_004, quoting: "U0QTMAL")
+        let quotesNoBan = ask(9_100_005, quoting: "U0QTCAROL")
+        try? Data(#"{"banned":[{"login":"slack:U0QTMAL"}]}"#.utf8).write(to: BanList.fileURL)
+        let skipsBefore = feedDetails("ban-skip").count
+        // Held by the queue's switch, one the ban gate passes queues rather than spawns.
+        let wasAutoRun = store.queueAutoRun
+        store.queueAutoRun = false
+        var outcomes: [Store.DispatchOutcome] = []
+        for key in [quotesBanned, quotesNoBan] {
+            guard let task = store.queuedTasks.first(where: { $0.id == key }) else { continue }
+            outcomes.append(await store.dispatchAgent(task.job, source: .auto))
+        }
+        store.queueAutoRun = wasAutoRun
+        let skips = feedDetails("ban-skip").dropFirst(skipsBefore)
+        check("a queued investigation quoting a since-banned sender who did not write its newest "
+              + "message is refused at dispatch, one quoting no banned sender is not: \(outcomes)",
+              outcomes == [.banned, .atCapacity])
+        check("…saying a sender it quotes is banned: \(Array(skips))",
+              skips.count == 1
+                  && skips.first?.hasSuffix("a sender it quotes is banned (the ask is dropped)") == true)
+        try? FileManager.default.removeItem(at: BanList.fileURL)
+        store.requestedWork = []
+        store.queuedTasks = []
     }
 
     func headlessDispatch() async {
