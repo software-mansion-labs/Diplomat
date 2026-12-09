@@ -1096,11 +1096,12 @@ private extension QueueTestRun {
               forLimit.map { $0.timeIntervalSince(raised) < floor + 2 } == true)
 
         // ↻ waits for no floor: the sixth poll started under one ago, and is still running.
+        store.earlyPollFloor = 10
         let pressed = Date()
         store.pollByHand()
-        let byHand = await pollNumber(7, within: floor + 1)
+        let byHand = await pollNumber(7, within: 6)
         check("↻ brings the next poll forward to the end of the one running, not to the floor",
-              byHand.map { $0.timeIntervalSince(pressed) < floor - 1 } == true)
+              byHand.map { $0.timeIntervalSince(pressed) < 5 } == true)
         // It waits that one out rather than bouncing off it: it may have read the forge
         // before the ask ↻ is for.
         while store.secondsUntilPoll(gap: 0) > 0 { try? await Task.sleep(nanoseconds: 50_000_000) }
