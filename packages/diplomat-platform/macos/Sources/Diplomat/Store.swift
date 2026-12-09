@@ -951,7 +951,7 @@ final class Store: ObservableObject {
     // MARK: Comms (the Slack watcher) settings — same key strings as the Linux store
 
     /// Off by default: it reads the operator's messages and spends a `claude` call on
-    /// each one addressed to them.
+    /// each conversation addressed to them.
     @Published var commsEnabled: Bool {
         didSet {
             persist(commsEnabled, forKey: Keys.commsEnabled)
@@ -978,14 +978,6 @@ final class Store: ObservableObject {
     }
     @Published var commsActInvestigations: Bool {
         didSet { persist(commsActInvestigations, forKey: Keys.commsActInvestigations) }
-    }
-    /// How many pings one triage call reads (`CommsSettings.batchSize`).
-    @Published var commsBatchSize: Int {
-        didSet { persist(commsBatchSize, forKey: Keys.commsBatchSize) }
-    }
-    /// How old a shorter queue's newest ping gets before it is triaged anyway.
-    @Published var commsFlushAfterSecs: Int {
-        didSet { persist(commsFlushAfterSecs, forKey: Keys.commsFlushAfterSecs) }
     }
     @Published var commsNotify: Bool {
         didSet {
@@ -1335,8 +1327,6 @@ final class Store: ObservableObject {
         static let commsActRequests = "commsActRequests"
         static let commsActBumps = "commsActBumps"
         static let commsActInvestigations = "commsActInvestigations"
-        static let commsBatchSize = "commsBatchSize"
-        static let commsFlushAfterSecs = "commsFlushAfterSecs"
         static let commsNotify = "commsNotify"
         static let commsModel = "commsModel"
         static let commsSeenAt = "commsSeenAt"
@@ -1574,10 +1564,6 @@ final class Store: ObservableObject {
         commsActRequests = defaults.object(forKey: Keys.commsActRequests) as? Bool ?? true
         commsActBumps = defaults.object(forKey: Keys.commsActBumps) as? Bool ?? true
         commsActInvestigations = defaults.object(forKey: Keys.commsActInvestigations) as? Bool ?? true
-        commsBatchSize = defaults.object(forKey: Keys.commsBatchSize) as? Int
-            ?? (try? CoreAssets.comms())?.batchSize ?? 8
-        commsFlushAfterSecs = defaults.object(forKey: Keys.commsFlushAfterSecs) as? Int
-            ?? (try? CoreAssets.comms())?.flushAfterSecs ?? 1800
         commsNotify = defaults.object(forKey: Keys.commsNotify) as? Bool ?? true
         commsModel = defaults.string(forKey: Keys.commsModel) ?? ""
         // Absent, everything already logged reads as seen: an upgrade must not open on a

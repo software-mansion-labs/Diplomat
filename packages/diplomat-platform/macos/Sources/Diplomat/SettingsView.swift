@@ -1121,7 +1121,6 @@ struct SettingsView: View {
                            symbol: "person.2.fill")
             }
             commsActionsBlock
-            commsBatchRows
             SettingRow(title: "Notify on new pings") {
                 switchControl("Notify on new pings", $store.commsNotify)
             }
@@ -1149,41 +1148,6 @@ struct SettingsView: View {
                 ToggleChip(label: "investigations", isOn: $store.commsActInvestigations, tint: .blue,
                            help: "Queue an agent that reproduces a reported problem and writes a report")
             }
-        }
-    }
-
-    private static let commsBatchSizes = (try? CoreAssets.comms())?.batchSizes ?? [8]
-    private static let commsFlushChoices = (try? CoreAssets.comms())?.flushAfterChoices ?? [1800]
-
-    /// Each slider's position is an index into the stops `comms.json` gives it.
-    private func commsStopsRow(title: String, detail: String, stops: [Int], value: Binding<Int>,
-                               format: @escaping (Int) -> String) -> some View {
-        let at = CommsSliderStops.index(of: value.wrappedValue, in: stops)
-        return SettingRow(title: title, detail: detail, stacked: true) {
-            SliderSetting(label: title,
-                          value: Binding(
-                              get: { Double(CommsSliderStops.index(of: value.wrappedValue, in: stops)) },
-                              set: { value.wrappedValue = stops[min(Int($0.rounded()), stops.count - 1)] }
-                          ),
-                          range: 0...Double(max(1, stops.count - 1)),
-                          step: 1,
-                          badge: format(stops[at]),
-                          minLabel: format(stops.first ?? 0),
-                          maxLabel: format(stops.last ?? 0),
-                          tint: .blue)
-        }
-    }
-
-    private var commsBatchRows: some View {
-        Group {
-            commsStopsRow(title: "Batch size",
-                          detail: "How many pings one triage call reads. A full batch is triaged at once.",
-                          stops: SettingsView.commsBatchSizes, value: $store.commsBatchSize,
-                          format: { String($0) })
-            commsStopsRow(title: "Batch interval",
-                          detail: "How old the newest ping of a shorter batch gets before it is triaged anyway.",
-                          stops: SettingsView.commsFlushChoices, value: $store.commsFlushAfterSecs,
-                          format: { Fmt.duration(TimeInterval($0)) })
         }
     }
 
@@ -1230,11 +1194,12 @@ struct SettingsView: View {
     static func commsErrorPill(_ error: String) -> String { Store.snippet(error, max: 48) }
 
     private static let commsDetail = """
-        DMs, @-mentions and keywords become pings; an ask in one is queued. Searches \
-        Slack through Slack's MCP server, signed in as you: messages in your \
-        DMs, messages that @-mention you, and messages carrying a keyword, skipping your \
-        own, bots' and other workspaces'. Each new one is a ping on the Comms screen, \
-        and is triaged by one claude call that has no tools, no MCP servers and no \
+        DMs, @-mentions, thread replies and keywords become pings; an ask in one is queued. \
+        Searches Slack through Slack's MCP server, signed in as you: messages in your \
+        DMs, messages that @-mention you, replies in threads you posted in, and messages \
+        carrying a keyword, skipping your own, bots' and other workspaces'. Each new one is \
+        a ping on the Comms screen; each poll, a conversation's new pings are triaged \
+        together by one claude call that has no tools, no MCP servers and no \
         settings, so a message cannot make it do anything but answer. An ask for a review of an open \
         PR or a fix of an open issue is queued at the front of its band; a bump moves \
         what is already queued; a reported problem queues an investigation agent that \
