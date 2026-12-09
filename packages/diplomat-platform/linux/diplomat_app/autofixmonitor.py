@@ -25,7 +25,7 @@ import urllib.parse
 from diplomat_runtime import commands, core, gh, gitlab, glab
 from diplomat_runtime.autofix import (PRSnapshot, ReviewRequest, bases_needed,
                                       ci_base_commits, ci_base_ref, ci_read)
-from diplomat_runtime.models import (API, OpenIssue, complete_review_threads,
+from diplomat_runtime.models import (API, complete_review_threads,
                                      is_unanswered_run_finding, thread_owed)
 from diplomat_runtime.prref import LocalRepo, item_key
 
@@ -178,12 +178,6 @@ def react_to_command(root: LocalRepo, comment: commands.ForgeComment) -> None:
         glab.graphql("gitlab-commands-react", root.host, {"id": comment.id}))
     if why:
         raise gh.GHError(why)
-
-
-def fetch_open_issues(root: LocalRepo) -> list[OpenIssue]:
-    """The repo's newest open issues, the same read the panel lists them from, for
-    the new-community-issue monitor (:meth:`Store._poll_community_issues`)."""
-    return API.fetch_open_issues(root)
 
 
 def _parse_review_requests(env: dict, me: str) -> list[ReviewRequest]:

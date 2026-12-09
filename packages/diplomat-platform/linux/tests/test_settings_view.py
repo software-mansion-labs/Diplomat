@@ -1351,7 +1351,7 @@ def test_the_pipeline_pill_follows_its_sync(make_view, monkeypatch):
     assert view._pipeline_row.summary() == "gh: rate limited"
 
 
-def test_the_diplomat_comments_switch_sits_under_community_issues_and_writes_through(
+def test_the_diplomat_comments_switch_sits_under_soft_approve_and_writes_through(
         make_view, monkeypatch):
     """Off keeps every root's mark; on starts a poll, which reads from them."""
     polls: list[bool] = []
@@ -1361,7 +1361,7 @@ def test_the_diplomat_comments_switch_sits_under_community_issues_and_writes_thr
     switch = view._sw_diplomat_comments
     row = _row_of(switch)
     rows = view._rows
-    assert rows.index(row) == rows.index(_row_of(view._sw_community)) + 1
+    assert rows.index(row) == rows.index(_row_of(view._sw_soft_approve)) + 1
     assert switch.accessibleName() == "Act on my !Diplomat comments"
     assert row._detail.text() == (
         "A comment of yours from the last 30 days starting with !Diplomat, on a PR or issue in "
@@ -1384,8 +1384,7 @@ def test_the_diplomat_comments_switch_sits_under_community_issues_and_writes_thr
 
 def test_the_automatic_work_card_is_manual_only_with_every_monitor_off(make_view, monkeypatch):
     monkeypatch.setattr(Store, "run_autofix_poll_async", lambda self: None)
-    view = make_view(pr_autofix_enabled=False, review_requests_enabled=False,
-                     community_issues_enabled=False)
+    view = make_view(pr_autofix_enabled=False, review_requests_enabled=False)
     assert view._autofix_pill.text() != "manual"
     view._sw_diplomat_comments.setChecked(False)
     assert view._autofix_pill.text() == "manual"
