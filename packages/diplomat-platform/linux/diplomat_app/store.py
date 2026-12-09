@@ -3378,7 +3378,7 @@ class Store(QObject):
         ordered = self._arrangement([e.id for e in staged])
         self.queued_task_order = ordered
         starting = {e.id for e in self.starting_tasks}
-        self._unoffered_starting = starting - set(ordered)
+        self._unoffered_starting = starting - set(by_id)
         before = self.queued_tasks
         self.queued_tasks = [by_id[k] for k in ordered if k not in starting]
         waiting = {e.job.label for e in staged}
