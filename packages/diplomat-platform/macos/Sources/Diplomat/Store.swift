@@ -1974,6 +1974,13 @@ final class Store: ObservableObject {
 
     func refresh() async { await AppLog.timed("refresh") { await load() } }
 
+    /// ↻: the lists, and a quota reading the Telemetry screen would otherwise wait up
+    /// to a sample interval for.
+    func refreshByHand() async {
+        runTelemetrySampleOnce(force: true)
+        await refresh()
+    }
+
     private func load() async {
         isLoading = true
         error = nil
@@ -6061,7 +6068,7 @@ final class Store: ObservableObject {
     /// machine's tokens that goes on the monitored repo is worth knowing whether or
     /// not the monitors are enabled, and pricing the rate-limit window needs an
     /// unbroken sample series regardless. `TelemetryLog.sampleDue` does the pacing, so calling
-    /// this more often than the sample interval is free.
+    /// this more often than the sample interval is free. `force` skips it, for ↻.
     ///
     /// The worker is launched rather than awaited: its probe insists
     /// (`Quota.readings`), and the poll loop this rides has agent rows and device
@@ -6069,8 +6076,8 @@ final class Store: ObservableObject {
     /// than as a `Task`, because insisting means waiting out the endpoint's bucket —
     /// minutes of blocking, which must not sit on one of the cooperative pool's few
     /// threads.
-    func runTelemetrySampleOnce() {
-        guard !takingTelemetrySample, TelemetryLog.sampleDue() else { return }
+    func runTelemetrySampleOnce(force: Bool = false) {
+        guard !takingTelemetrySample, force || TelemetryLog.sampleDue() else { return }
         takingTelemetrySample = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
             TelemetryLog.takeSample()
