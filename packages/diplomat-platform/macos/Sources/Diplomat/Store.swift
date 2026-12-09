@@ -1471,7 +1471,7 @@ final class Store: ObservableObject {
             Store.migrateTerminalChoiceIfNeeded()
             // The `!Diplomat` marks' old key: they may stand past a command never taken.
             UserDefaults.standard.removeObject(forKey: "diplomatCommentMarks")
-            // A retired monitor's switch and marks.
+            // Left by older builds; nothing reads them.
             UserDefaults.standard.removeObject(forKey: "communityIssuesEnabled")
             UserDefaults.standard.removeObject(forKey: "communityIssuesSince")
         }
