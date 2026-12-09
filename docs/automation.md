@@ -86,22 +86,22 @@ rather than write over it.
   left for a sweep. Banned authors are skipped.
 - **`!Diplomat` comments** - on each poll, reads the PR and issue comments left on each
   root since its last read (merge request and issue notes on GitLab) and queues an agent on each PR or issue where a
-  comment of mine opens with the word `!Diplomat` (any capitalisation). Mine means written by
+  comment of mine opens with the word `!Diplomat` (any capitalisation) and carries no 👀 of
+  mine. Mine means written by
   the account `gh` or `glab` is signed in as, never the [username override](settings.md#settings),
   and edited by nobody else. GitHub's conversation and inline review comments are read, not
-  a review's summary body; on GitLab every note, diff notes included. Only comments left
-  after the monitor's first scan of a root count, so switching it on or adding a root never
-  queues a backlog; one left while the machine was asleep or off is picked up once it is
-  back, if under a week old. Each comment it queues gets a 👀 reaction, so you can see it was
-  taken. A PR or issue gets one ask: a later comment on it while the ask
+  a review's summary body; on GitLab every note, diff notes included. Each comment it queues
+  gets my 👀, which is what marks it taken: you see it, and no later read, on any machine,
+  runs it again (put 👀 on one yourself and it never runs). Any such comment of the last 30
+  days runs: a root's first read goes back that far, and one after the machine or the
+  switch was off goes back to the read before. A PR or issue gets one ask: a later comment on it while the ask
   waits joins it, so one agent handles them in order. The ask waits in the queue's first
   band, with the monitors' finds - an ask of the moment, not a backlog - labelled
   `!Diplomat · #N` rather than `Auto · `, and cancellable. One on a PR that merges or closes
   before its turn is dropped. The agent does what each comment asks - on a PR it pushes
   plain commits to the branch, on an issue it opens a draft PR unless the comment asks for
   something else - and replies to each comment with what it did, or why it did nothing when
-  the comment is unclear or cannot be done. Switched off, it reads nothing, and comments
-  left meanwhile are never run.
+  the comment is unclear or cannot be done. Switched off, it reads nothing.
 - **Claude API-error watcher** - Claude Code runs only; the banners it matches are
   Claude Code's, and an OpenCode or Hermes agent that errors reads as a finished
   turn instead - its runner says so, so the run is retired, its bay and its PR are

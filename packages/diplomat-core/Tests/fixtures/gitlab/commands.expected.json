@@ -11,7 +11,8 @@
       "body": "!Diplomat rename this",
       "createdAt": "2026-12-02T18:00:00Z",
       "path": "src/app.ts",
-      "line": 42
+      "line": 42,
+      "reacted": false
     },
     {
       "id": "gid://gitlab/Note/301931",
@@ -24,7 +25,8 @@
       "body": "!diplomat drop this line",
       "createdAt": "2026-12-02T18:05:00Z",
       "path": "src/old.ts",
-      "line": 7
+      "line": 7,
+      "reacted": false
     },
     {
       "id": "gid://gitlab/Note/301940",
@@ -37,7 +39,8 @@
       "body": "!Diplomat also bump the version",
       "createdAt": "2026-12-02T19:10:00Z",
       "path": "",
-      "line": 0
+      "line": 0,
+      "reacted": false
     },
     {
       "id": "gid://gitlab/Note/302000",
@@ -50,7 +53,8 @@
       "body": "Looks like a regression.\n\n!Diplomat nope",
       "createdAt": "2026-12-02T19:59:00Z",
       "path": "",
-      "line": 0
+      "line": 0,
+      "reacted": false
     },
     {
       "id": "gid://gitlab/Note/302001",
@@ -63,7 +67,8 @@
       "body": "!Diplomat find the cause",
       "createdAt": "2026-12-02T20:00:00Z",
       "path": "",
-      "line": 0
+      "line": 0,
+      "reacted": true
     }
   ],
   "heldAt": "2026-12-03T08:00:00Z"

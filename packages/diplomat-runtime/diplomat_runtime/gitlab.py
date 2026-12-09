@@ -294,11 +294,19 @@ def _note_id(gid: str) -> str:
 
 def commands(env: dict) -> dict:
     """``gitlab-commands`` as ``CommandRead.decode`` reads it: every user note on the merge
-    requests and issues read, and ``heldAt``, the earliest last-item update of a list
-    whose page was full. A note's gid is spelled as a plain ``Note``'s whatever its
-    class: a reply in its thread turns a note into a ``DiscussionNote``, which would read
-    as a new comment."""
+    requests and issues read, ``reacted`` where the signed-in user (``currentUser``) put
+    ``eyes`` on it, and ``heldAt``, the earliest last-item update of a list whose page
+    was full. A note's gid is spelled as a plain ``Note``'s whatever its class: a reply in
+    its thread turns a note into a ``DiscussionNote``, which would read as a new comment."""
     project = _project(env)
+    viewer = (((env.get("data") or {}).get("currentUser") or {}).get("username") or "").lower()
+
+    def reacted(note: dict) -> bool:
+        return bool(viewer) and any(
+            e.get("name") == "eyes"
+            and ((e.get("user") or {}).get("username") or "").lower() == viewer
+            for e in _nodes(note.get("awardEmoji")))
+
     comments: list[dict] = []
     held: list[str] = []
     for name, on_pr in (("mergeRequests", True), ("issues", False)):
@@ -321,7 +329,7 @@ def commands(env: dict) -> dict:
                     "onPR": on_pr, "author": (n.get("author") or {}).get("username") or "",
                     "editor": (n.get("lastEditedBy") or {}).get("username") or "",
                     "body": n.get("body") or "", "createdAt": _utc(n.get("createdAt")),
-                    "path": pos.get("filePath") or "", "line": line,
+                    "path": pos.get("filePath") or "", "line": line, "reacted": reacted(n),
                 })
     return {"comments": comments, "heldAt": min(held) if held else None}
 
