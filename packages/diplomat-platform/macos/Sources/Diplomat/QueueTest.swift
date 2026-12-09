@@ -457,18 +457,18 @@ private extension QueueTestRun {
         // poll whose offer of the starting work was answered in flight.
         let four = key("review-req", 4), five = key("review-req", 5), eight = key("review-req", 8)
         let writers: [(String, () async -> Void)] = [
-            ("a drag", { store.moveQueuedTask(eight, onto: five) }),
+            ("a drag", { self.store.moveQueuedTask(eight, onto: five) }),
             ("an ask", {
-                store.requestOne(Store.RequestedWork(
+                self.store.requestOne(Store.RequestedWork(
                     number: 9, url: "https://github.com/software-mansion/argent/pull/9",
                     author: "", config: .review(ReviewConfig(
                         depth: "deep", target: .mine, me: "alice",
                         includeDrafts: true, includeReady: false).forPR(9))))
             }),
             ("a poll that did not offer it", {
-                _ = await offer(job(5))
-                _ = await offer(job(8))
-                store.commitQueue()
+                _ = await self.offer(self.job(5))
+                _ = await self.offer(self.job(8))
+                self.store.commitQueue()
             }),
         ]
         for (what, write) in writers {

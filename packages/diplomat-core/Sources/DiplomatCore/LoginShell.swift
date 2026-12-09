@@ -16,13 +16,21 @@ public enum LoginShell {
         ["-l", "-c", "\(AgentRunner.shq(shell)) -i -c \(AgentRunner.shq(probe))"]
     }
 
+    /// Opens the line `locateProbe` answers on.
+    public static let locateMarker = "@@LOCATED="
+
     /// Skips aliases and functions. `command -v`, which prints an alias's text, comes last,
     /// for a shell with neither `whence -p` nor `type -P` (dash): an operator's
     /// `alias claude='claude --dangerously-skip-permissions'` is exactly what a sandboxed
-    /// call must not pick up.
+    /// call must not pick up. The answer is on the marker line (empty for a miss), so
+    /// neither a path an rc prints nor its EXIT trap's status passes for one.
+    /// `type -P` goes first: bash has no `whence`, and an rc's `command_not_found_handle`
+    /// (Homebrew's) says so on stdout, onto the marker line. It is asked silently first, as
+    /// dash's prints on stdout as it fails.
     public static func locateProbe(_ name: String) -> String {
         let q = AgentRunner.shq(name)
-        return "whence -p \(q) 2>/dev/null || type -P \(q) 2>/dev/null || command -v \(q) 2>/dev/null"
+        return "printf '\\n\(locateMarker)%s\\n' \"$(type -P \(q) >/dev/null 2>&1 && type -P \(q) "
+            + "|| whence -p \(q) 2>/dev/null || command -v \(q) 2>/dev/null)\""
     }
 
     /// Nil when `shell` names no executable in time. `environment`, when given, replaces
@@ -30,7 +38,8 @@ public enum LoginShell {
     public static func locate(_ name: String, shell: String,
                               environment: [String: String]? = nil) -> String? {
         guard let out = OpenCodeCLI.run(shell, arguments(shell: shell, probe: locateProbe(name)),
-                                        within: timeout, environment: environment) else {
+                                        within: timeout, environment: environment,
+                                        anyStatus: true) else {
             return nil
         }
         return answer(out, name: name)
@@ -38,9 +47,18 @@ public enum LoginShell {
 
     /// The `name` executable a `locateProbe` run named, out of all the shell printed.
     public static func answer(_ out: Data, name: String) -> String? {
-        OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self), name: name) {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }.path
+        guard let line = String(decoding: out, as: UTF8.self)
+            .split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix(locateMarker) })
+        else { return nil }
+        let path = String(line.dropFirst(locateMarker.count))
+        return path.hasSuffix("/\(name)") && isExecutable(path) ? path : nil
+    }
+
+    /// An executable file: macOS's `isExecutableFile` passes any searchable directory too.
+    public static func isExecutable(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+            && !isDirectory.boolValue && FileManager.default.isExecutableFile(atPath: path)
     }
 
     /// `name` on this process's own `PATH`.
@@ -48,7 +66,7 @@ public enum LoginShell {
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
         for dir in path.split(separator: ":") where !dir.isEmpty {
             let candidate = "\(dir)/\(name)"
-            if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
+            if isExecutable(candidate) { return candidate }
         }
         return nil
     }
