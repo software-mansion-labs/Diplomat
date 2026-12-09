@@ -502,6 +502,51 @@ def test_a_ban_recorded_between_tick_and_apply_stops_the_ask(comms_store, monkey
     assert pinged == ["Slack · DM from kacper"]
 
 
+@needs_core
+@pytest.mark.parametrize("hers", ["the ask", "the newest"])
+def test_an_answer_that_read_a_banned_senders_message_does_nothing(comms_store, monkeypatch,
+                                                                   hers):
+    """Whoever wrote the newest message of the conversation: the answer read hers too."""
+    monkeypatch.setattr(bans, "read", _REAL_READ)
+    if hers == "the ask":
+        ask, newest = _mallory("review #12 please"), _message(2, "+1", dm=False)
+    else:
+        ask, newest = _message(1, "review #12 please", dm=False), _mallory("+1", n=2)
+    _tick(comms_store, monkeypatch, (newest, _decision("review", 12), [ask]),
+          (_message(3, "review #13 please"), _decision("review", 13)),
+          between=lambda: _seed({"login": "slack:UMAL123", "source": "slack"}))
+    assert [e["outcome"] for e in _events()] == [Store.COMMS_SENDER_BANNED_OUTCOME,
+                                                 "review of #13 queued, at the front of its band"]
+    assert _asks(comms_store) == [qkey("review", 13)]
+
+
+@needs_core
+def test_an_injection_stops_an_answer_that_read_the_senders_message_in_the_same_tick(
+        comms_store, monkeypatch, audit, daemon):
+    """Her ask sits in the group of a colleague's "+1" in another conversation."""
+    ask = {**_mallory("review #12 please", n=2), "id": "G9:1761580002.000100",
+           "channelID": "G9", "channelName": "", "isDM": True}
+    _tick(comms_store, monkeypatch,
+          (_mallory(), {**_decision("injection"), "evidence": EVIDENCE}),
+          (_message(3, "+1", channel="G9"), _decision("review", 12), [ask]))
+    outcomes = [e["outcome"] for e in _events() if e["kind"] == "action"]
+    assert outcomes[0].startswith("banned @mallory for prompt injection")
+    assert outcomes[1:] == [Store.COMMS_SENDER_BANNED_OUTCOME]
+    assert _asks(comms_store) == [] and "comms-review" not in [a for _, a, _ in audit]
+
+
+@needs_core
+def test_a_stranded_answer_that_read_a_sender_banned_since_does_nothing(comms_store,
+                                                                       monkeypatch):
+    monkeypatch.setattr(bans, "read", _REAL_READ)
+    _logged((_message(2, "+1", dm=False), _decision("review", 12),
+             [_mallory("review #12 please")]))
+    _seed({"login": "slack:UMAL123", "source": "slack"})
+    _tick(comms_store, monkeypatch)
+    assert [e["outcome"] for e in _events()] == [Store.COMMS_SENDER_BANNED_OUTCOME]
+    assert _asks(comms_store) == []
+
+
 def test_a_banned_senders_ping_is_recorded_but_never_notified(comms_store, monkeypatch):
     """The core hands a banned sender's message over as a ping and, in the same tick,
     as an untriaged item; a colleague's pings beside it, still queued for triage, are

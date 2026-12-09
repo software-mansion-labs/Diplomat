@@ -5301,7 +5301,8 @@ class Store(QObject):
         A ping is notified once, in the tick that takes it, once that tick's answers are
         acted on; its triage, in that tick or a later one, notifies nothing. A sender on
         the list now, or banned by an earlier ping of this apply, has nothing else acted
-        on, and no ping of theirs is notified: the ban's own notification says it."""
+        on, nor has any answer that read one of their messages, and no ping of theirs is
+        notified: the ban's own notification says it."""
         items = plan.get("items") or []
         try:
             self.comms_last_poll = plan.get("at")
@@ -5313,8 +5314,9 @@ class Store(QObject):
                 activity.log("auto", "comms-notice", notice)
             banned_now = set(bans.slack_ids(bans.read()))
             for entry in items:
-                entry["sender_banned"] = (
-                    str(entry["message"].get("userID") or "") in banned_now)
+                entry["sender_banned"] = any(
+                    str(m.get("userID") or "") in banned_now
+                    for m in [entry["message"], *entry["group"]])
                 self.apply_comms_item(entry)
                 reported = entry.get("reported") or {}
                 if (entry.get("effect") or {}).get("kind") == "ban" and not reported.get("error"):
@@ -5378,7 +5380,8 @@ class Store(QObject):
 
         ``entry`` is ``{message, decision, effect, group}``, plus ``root``
         (:meth:`_comms_root`) and ``target`` (:meth:`_comms_lookup`) for a review or a
-        fix, and ``sender_banned`` for a sender on the ban list (:meth:`_apply_comms_tick`).
+        fix, and ``sender_banned`` when a sender of ``message`` or ``group`` is on the ban
+        list (:meth:`_apply_comms_tick`).
         Every decision ends in exactly one `action` line, even from a tick landing after
         Comms was switched off: the core has already logged its pings. Each ping it answers
         is a line of the activity feed, ``group`` first."""
