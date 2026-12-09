@@ -1512,31 +1512,31 @@ private extension PipelineTestRun {
         let order = ids()
         var contributors = IssueConfig(target: .contributors, me: "latekvo")
         contributors.home = store.roots[0]
-        let community = Store.RequestedWork(number: 90010, url: issue, author: "bob",
-                                            config: .issues(contributors.forIssue(90010)), repo: "o/r")
+        let sweptFix = Store.RequestedWork(number: 90010, url: issue, author: "bob",
+                                           config: .issues(contributors.forIssue(90010)), repo: "o/r")
         let sweptReview = Store.RequestedWork(number: 90011, url: pr, author: "",
                                               config: .review(ReviewConfig(target: .specific, me: "latekvo",
                                                                            specificPR: "90011")), repo: "o/r")
-        check("the community monitor's fix and a sweep's review take the place of the pipeline's asks",
-              store.requestOne(community) && store.requestOne(sweptReview) && ids() == order
-                  && store.requestedWork == [community, sweptReview]
+        check("a sweep's fix and a sweep's review take the place of the pipeline's asks",
+              store.requestOne(sweptFix) && store.requestOne(sweptReview) && ids() == order
+                  && store.requestedWork == [sweptFix, sweptReview]
                   && store.queuedTasks.map(\.job.counter) == [nil, nil])
         await store.applyPipeline(result([fix, review]), now: now)
-        check("…the pipeline, finding them queued, asks for no other", store.requestedWork == [community, sweptReview])
+        check("…the pipeline, finding them queued, asks for no other", store.requestedWork == [sweptFix, sweptReview])
         store.pipelineEnabled = false
         check("…its master switch off pauses neither", Set(store.drainableTasks.map(\.id)) == Set(order))
         store.pipelineEnabled = true
         await store.applyPipeline(result([]), now: now)
         store.pipelineFix = false
         store.pipelineFastTrack = false
-        check("…nor do a sync owing neither or its switches withdraw them", store.requestedWork == [community, sweptReview])
+        check("…nor do a sync owing neither or its switches withdraw them", store.requestedWork == [sweptFix, sweptReview])
         store.pipelineFix = true
         store.pipelineFastTrack = true
         clearQueue()
         store.savePipelineAttempts([:])
         await store.applyPipeline(result([fix]), now: now)
         if let task = store.queuedTasks.first { store.beginStarting(task) }
-        check("one starting stays the pipeline's", !store.requestOne(community) && store.queuedTasks.isEmpty)
+        check("one starting stays the pipeline's", !store.requestOne(sweptFix) && store.queuedTasks.isEmpty)
         store.endStarting(fixKey)
         clearQueue()
         store.savePipelineAttempts([:])
@@ -1552,7 +1552,7 @@ private extension PipelineTestRun {
                                            kind: task.job.kind, pipeline: task.job.counter == .pipeline)
             store.savePipelineAttempts(Store.pipelineConcluded(store.loadPipelineAttempts(), runs: [run], at: now))
         }
-        for (effect, other) in [(review, sweptReview), (fix, community)] {
+        for (effect, other) in [(review, sweptReview), (fix, sweptFix)] {
             await store.applyPipeline(result([effect]), now: now)
             store.requestOne(other)
             report(store.queuedTasks.first)
@@ -1576,7 +1576,7 @@ private extension PipelineTestRun {
               waited && store.queuedTasks.map(\.job.counter) == [.pipeline])
         clearQueue()
         store.savePipelineAttempts([:])
-        for (effect, other) in [(review, sweptReview), (fix, community)] {
+        for (effect, other) in [(review, sweptReview), (fix, sweptFix)] {
             await store.applyPipeline(result([effect]), now: now)
             store.requestOne(other)
             store.cancelRequestedWork(other.key)
@@ -1598,7 +1598,7 @@ private extension PipelineTestRun {
         zeroed[review.key]?.attempts = 0
         let marked = Store.pipelinePreempted(spread, by: store.pipelineAsk(review).map { [$0] } ?? [])
         check("a takeover sets only its item's open record to no attempts", marked == zeroed)
-        for (effect, other, off) in [(review, sweptReview, \Store.pipelineFastTrack), (fix, community, \Store.pipelineFix)] {
+        for (effect, other, off) in [(review, sweptReview, \Store.pipelineFastTrack), (fix, sweptFix, \Store.pipelineFix)] {
             await store.applyPipeline(result([effect]), now: now)
             if !store.requestedWork.isEmpty { store.requestedWork[0].offered = "task-1" }
             let taken = store.requestOne(other)
@@ -1611,7 +1611,7 @@ private extension PipelineTestRun {
             clearQueue()
             store.savePipelineAttempts([:])
         }
-        for (effect, other, off) in [(review, sweptReview, \Store.pipelineFastTrack), (fix, community, \Store.pipelineFix)] {
+        for (effect, other, off) in [(review, sweptReview, \Store.pipelineFastTrack), (fix, sweptFix, \Store.pipelineFix)] {
             for gone in ["died", "switched off", "died, then a wizard's"] {
                 await store.applyPipeline(result([effect]), now: now)
                 if gone == "switched off" {
@@ -1643,7 +1643,7 @@ private extension PipelineTestRun {
             store.recordQueuedAttempt(own)
             store.forgetRequested(own.id)
             store.dropQueuedTask(own.id)
-            store.requestOne(community)
+            store.requestOne(sweptFix)
             report(store.queuedTasks.first)
             report(own)
         }

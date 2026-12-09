@@ -56,14 +56,12 @@ enum QueueTest {
         await run.drainRefresh()
         await run.operatorSweeps()
         run.fixIssuesScope()
-        run.communityIssueMonitor()
         await run.settleOverlap()
         await run.bookWriteBack()
         await run.autoReviewAllowlist()
         await run.unansweredRuns()
         await run.pollForwarding()
         await run.multipleRoots()
-        run.rootCommunityMarks()
         run.askRehoming()
         await run.gitLabRoots()
         run.reviewRequestRecords()
@@ -97,13 +95,11 @@ private final class QueueTestRun {
     @Late var store: Store
     @Late var argent: PRRef.LocalRepo
     @Late var sweep: ReviewConfig
-    @Late var filedBase: Date
     @Late var claude: URL
     var realGH: String?
     @Late var rootA: PRRef.LocalRepo
     @Late var rootB: PRRef.LocalRepo
     @Late var none: String
-    @Late var noIssues: String
     @Late var heldDir: URL
     @Late var heldLog: URL
     @Late var heldStub: URL
@@ -738,72 +734,6 @@ private extension QueueTestRun {
         store.prs = []
     }
 
-    func communityIssueMonitor() {
-        // 15b. The new-community-issue monitor queues each outsider's issue filed after
-        //      its mark once, as the same ask a sweep of the community leaves.
-        filedBase = Date()
-        func filed(_ number: Int, _ assoc: String = "NONE", minutes: Double = 1,
-                   author: String = "") -> OpenIssue {
-            let at = filedBase.addingTimeInterval(minutes * 60)
-            return OpenIssue(number: number, title: "issue \(number)",
-                             url: "https://github.com/software-mansion/argent/issues/\(number)",
-                             author: author.isEmpty ? "outsider\(number)" : author,
-                             authorAssociation: assoc, createdAt: at, updatedAt: at,
-                             commentCount: 0, assignees: [], labels: [],
-                             memberResponded: false)
-        }
-        store.communityIssuesEnabled = true
-        store.queueCommunityIssues([filed(70, "MEMBER", minutes: 0)], root: argent, me: store.effectiveMe)
-        check("the first community scan queues none of the backlog",
-              store.requestedWork.isEmpty)
-        store.queueCommunityIssues([filed(70, "MEMBER", minutes: 0), filed(71)], root: argent, me: store.effectiveMe)
-        check("an outsider's issue filed after it is queued as a fix of that one issue",
-              store.requestedWork.map(\.key) == [key("issues", 71)]
-                  && store.requestedWork.first?.author == "outsider71"
-                  && store.queuedTasks.map(\.job.label) == ["Issues · #71 · deep"]
-                  && store.queuedTasks.first?.job.prompt.contains("issue #71") == true)
-        check("…which re-checks its issue when its turn comes, as a swept fix does",
-              store.queuedTasks.first?.job.prompt.contains("CAME OUT OF A SWEEP") == true)
-        store.cancelRequestedWork(key("issues", 71))
-        store.queueCommunityIssues([filed(70, "MEMBER", minutes: 0), filed(71)], root: argent, me: store.effectiveMe)
-        check("…and only once, even after its ask is gone", store.requestedWork.isEmpty)
-        store.communityIssuesEnabled = false
-        store.communityIssuesEnabled = true
-        store.queueCommunityIssues([filed(72, minutes: 2)], root: argent, me: store.effectiveMe)
-        check("switched off and on, the next scan queues what was filed meanwhile not at all",
-              store.requestedWork.isEmpty)
-        store.queueCommunityIssues([filed(72, minutes: 2), filed(73, minutes: 3)], root: argent, me: store.effectiveMe)
-        check("…and what is filed after it as before",
-              store.requestedWork.map(\.key) == [key("issues", 73)])
-        store.requestedWork = []
-        store.queuedTasks = []
-        let listedBan = Data(#"{"banned":[{"login":"mallory"}]}"#.utf8)
-        let laterIssues = [filed(74, minutes: 4, author: "mallory"), filed(75, minutes: 5)]
-        try? Data("{".utf8).write(to: BanList.fileURL)
-        store.queueCommunityIssues(laterIssues, root: argent, me: store.effectiveMe)
-        check("an unreadable ban list queues no issue", store.requestedWork.isEmpty)
-        try? listedBan.write(to: BanList.fileURL)
-        store.queueCommunityIssues(laterIssues, root: argent, me: store.effectiveMe)
-        let banSkip = AuditLog.read().first { $0.action == "ban-skip" }?.detail ?? "<none>"
-        check("…and keeps the mark, so each is judged once it reads: \(banSkip)",
-              store.requestedWork.map(\.key) == [key("issues", 75)]
-                  && banSkip == "Issue #74 by @mallory — author is banned, not queued")
-        try? Data("{".utf8).write(to: BanList.fileURL)
-        store.requestedWork = []
-        store.queuedTasks = []
-        store.communityIssuesEnabled = false
-        store.communityIssuesEnabled = true
-        store.queueCommunityIssues([filed(76, minutes: 6)], root: argent, me: store.effectiveMe)
-        let spell = [filed(76, minutes: 6), filed(77, minutes: 7)]
-        store.queueCommunityIssues(spell, root: argent, me: store.effectiveMe)
-        try? FileManager.default.removeItem(at: BanList.fileURL)
-        store.queueCommunityIssues(spell, root: argent, me: store.effectiveMe)
-        check("…as is each filed after a root with no mark is first read in it",
-              store.requestedWork.map(\.key) == [key("issues", 77)])
-        store.requestedWork = []
-        store.queuedTasks = []
-    }
-
     func settleOverlap() async {
         // 16. Settles do not overlap: the tick is a suspension point, and a settle
         //     arriving across it would retire the same finished run again. The display
@@ -1141,7 +1071,6 @@ private extension QueueTestRun {
         store.requestedWork = []
         store.queuedTasks = []
         store.usernameOverride = "alice"
-        store.communityIssuesEnabled = false
         store.autoTaskLimit = 1
         bookAgent(90, ahead: 86_400)
         _ = await store.settleAgents()
@@ -1186,67 +1115,6 @@ private extension QueueTestRun {
         store.queuedTasks = []
         emptyBook()
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
-    }
-
-    // 22. Each root keeps its own community-issue mark: a root's first scan starts
-    //     from then, whatever another root's mark says.
-    func filedIn(_ root: PRRef.LocalRepo, _ number: Int, minutes: Double) -> OpenIssue {
-        let at = filedBase.addingTimeInterval(minutes * 60)
-        return OpenIssue(number: number, title: "issue \(number)",
-                         url: "https://github.com/\(root.slug)/issues/\(number)",
-                         author: "outsider\(number)", authorAssociation: "NONE",
-                         createdAt: at, updatedAt: at, commentCount: 0, assignees: [],
-                         labels: [], memberResponded: false)
-    }
-
-    func rootCommunityMarks() {
-        store.requestedWork = []
-        store.communityIssuesEnabled = true
-        store.queueCommunityIssues([filedIn(rootA, 80, minutes: 10)], root: rootA, me: store.effectiveMe)
-        store.queueCommunityIssues([filedIn(rootB, 80, minutes: 11)], root: rootB, me: store.effectiveMe)
-        check("a root's first community scan queues none of its backlog, though filed after "
-              + "another root's mark", store.requestedWork.isEmpty)
-        store.queueCommunityIssues([filedIn(rootA, 80, minutes: 10), filedIn(rootA, 81, minutes: 12)],
-                                   root: rootA, me: store.effectiveMe)
-        store.queueCommunityIssues([filedIn(rootB, 80, minutes: 11), filedIn(rootB, 82, minutes: 13)],
-                                   root: rootB, me: store.effectiveMe)
-        let fixA = AgentTaskQueue.key(auditAction: "issues", item: "o1/alpha#81")
-        let fixB = AgentTaskQueue.key(auditAction: "issues", item: "o2/beta#82")
-        check("…and each root's later issue is queued as a fix in that root",
-              store.requestedWork.map(\.key) == [fixA, fixB]
-                  && store.requestedWork.map(\.repo) == ["o1/alpha", "o2/beta"]
-                  && store.queuedTasks.first { $0.id == fixB }?.job.directory == rootB.path)
-        store.requestedWork = []
-        store.queuedTasks = []
-        store.pinRoots([rootA])
-        store.queueCommunityIssues([filedIn(rootA, 81, minutes: 12)], root: rootA, me: store.effectiveMe)
-        store.pinRoots([rootA, rootB])
-        store.queueCommunityIssues([filedIn(rootB, 83, minutes: 14), filedIn(rootB, 84, minutes: 15),
-                                    filedIn(rootB, 85, minutes: 16)], root: rootB, me: store.effectiveMe)
-        check("a root removed and added back queues none of what was filed meanwhile",
-              store.requestedWork.isEmpty)
-        store.pinRoots([rootA], complete: false)
-        store.queueCommunityIssues([filedIn(rootA, 81, minutes: 12)], root: rootA, me: store.effectiveMe)
-        store.pinRoots([rootA, rootB])
-        store.queueCommunityIssues([filedIn(rootB, 85, minutes: 16), filedIn(rootB, 86, minutes: 17)],
-                                   root: rootB, me: store.effectiveMe)
-        check("a root whose path failed to resolve for a poll keeps its mark: what it filed meanwhile is queued",
-              store.requestedWork.map(\.key) == [AgentTaskQueue.key(auditAction: "issues", item: "o2/beta#86")])
-        store.requestedWork = []
-        store.queuedTasks = []
-        try? Data("{".utf8).write(to: BanList.fileURL)
-        store.pinRoots([rootA])
-        store.queueCommunityIssues([filedIn(rootA, 81, minutes: 12)], root: rootA, me: store.effectiveMe)
-        store.pinRoots([rootA, rootB])
-        let spellIssues = [filedIn(rootB, 87, minutes: 18), filedIn(rootB, 88, minutes: 19)]
-        store.queueCommunityIssues(spellIssues, root: rootB, me: store.effectiveMe)
-        try? FileManager.default.removeItem(at: BanList.fileURL)
-        store.queueCommunityIssues(spellIssues, root: rootB, me: store.effectiveMe)
-        check("…and one removed and added back while the ban list cannot be read queues none of it",
-              store.requestedWork.isEmpty)
-        store.communityIssuesEnabled = false
-        store.requestedWork = []
-        store.queuedTasks = []
     }
 
     func askRehoming() {
@@ -1477,46 +1345,8 @@ private extension QueueTestRun {
               + "gets none: \(store.queuedTasks.map(\.id))",
               fixes() == [mrFix] && !store.queuedTasks.contains { $0.id == otherFix })
         emptyBook()
-        store.queuedTasks = []
-
-        // 24a'''. A GitLab root whose glab user is unknown is held, not run as nobody; its
-        //         mark waits for the next read.
-        let signedOutRoot = PRRef.LocalRepo(owner: "g", repo: "lab", path: "/w/lab",
-                                            host: "gitlab.signedout.example")
-        store.pinRoots([signedOutRoot])
-        store.requestedWork = []
-        store.communityIssuesEnabled = true
-        store.queueCommunityIssues([filedIn(signedOutRoot, 1, minutes: -60 * 24 * 60)], root: signedOutRoot,
-                                   me: "")
-        // One answer for every query: the issues read succeeds, the viewer read finds no user.
-        glabAnswers(fixture("issues.input.json"))
-        await store.pollCommunityIssues([signedOutRoot])
-        let heldAsks = store.requestedWork.map(\.key)
-        store.pinGitLabMe("lab-me", host: signedOutRoot.host)
-        await store.pollCommunityIssues([signedOutRoot])
-        let fixes = store.requestedWork.compactMap { w -> String? in
-            if case .issues(let cfg) = w.config { return "\(w.key) \(cfg.me)" }
-            return nil
-        }
-        // A later section counts the feed's root-read lines from the start: drop these.
-        let auditFeed = feed.appendingPathComponent("audit.jsonl")
-        let auditLines = ((try? String(contentsOf: auditFeed, encoding: .utf8)) ?? "").split(separator: "\n")
-        func isLab(_ line: Substring) -> Bool {
-            let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
-            return (obj?["detail"] as? String)?.hasPrefix("Issues of g/lab ") == true
-        }
-        let labLines = auditLines.filter(isLab).map { line in
-            ((try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any])?["detail"] as? String ?? ""
-        }
-        check("a GitLab root whose glab user is unknown queues no community fix, logged as unread, "
-              + "and keeps its mark: \(heldAsks) then \(fixes)",
-              heldAsks.isEmpty && !fixes.isEmpty && fixes.allSatisfy { $0.hasSuffix(" lab-me") }
-                && labLines.first?.contains("not signed in to gitlab.signedout.example") == true)
-        try? (auditLines.filter { !isLab($0) }.joined(separator: "\n") + "\n")
-            .write(to: auditFeed, atomically: true, encoding: .utf8)
         store.requestedWork = []
         store.queuedTasks = []
-        store.communityIssuesEnabled = false
         store.pinRoots([rootA, rootB])
         unsetenv("DIPLOMAT_GLAB")
     }
@@ -1619,11 +1449,6 @@ private extension QueueTestRun {
                   == ["o1/alpha#5": 1, "o2/beta#6": 2])
         check("…and an already-keyed entry wins over its legacy twin",
               Store.migrated(["5": 1, "o1/alpha#5": 9], primary: "o1/alpha") == ["o1/alpha#5": 9])
-        let legacyMark = Date(timeIntervalSince1970: 1_700_000_000)
-        check("a legacy single community mark is the primary root's",
-              Store.communityMarks(legacyMark, primary: "o1/alpha") == ["o1/alpha": legacyMark]
-                  && Store.communityMarks(["o2/beta": legacyMark], primary: "o1/alpha")
-                      == ["o2/beta": legacyMark])
         let legacyAsks = [
             Store.RequestedWork(number: 4, url: "https://github.com/o1/alpha/pull/4",
                                 author: "", config: .review(sweep.forPR(4))),
@@ -1655,21 +1480,12 @@ private extension QueueTestRun {
     func unresolvedRoots() async {
         // 27. Several root paths none of which resolved: the one root is a guess, so the
         //     monitor poll stands down before any fetch.
-        //     Then one root's unreadable issues: logged once per streak, failing no poll.
         let rootsLog = feed.appendingPathComponent("gh-roots.log")
-        let issuesFail = feed.appendingPathComponent("gh-roots.fail")
         let rootsStub = feed.appendingPathComponent("gh-roots")
-        noIssues = #"{"data":{"repository":{"issues":{"nodes":[]}}}}"#
         try? """
             #!/bin/sh
             echo "$*" >> '\(rootsLog.path)'
             case "$*" in
-              *"issues(states: OPEN"*"name=alpha"*)
-                if [ -f '\(issuesFail.path)' ]; then echo 'HTTP 404: Could not resolve to a Repository' >&2; exit 1; fi
-                echo '\(noIssues)' ;;
-              *"issues(states: OPEN"*)
-                if [ -f '\(issuesFail.path)-all' ]; then echo 'HTTP 404: Could not resolve to a Repository' >&2; exit 1; fi
-                echo '\(noIssues)' ;;
               *"q=repo:"*) echo '\(none)' ;;
               *) echo '{"data":{"viewer":{"login":"alice"}}}' ;;
             esac
@@ -1688,37 +1504,7 @@ private extension QueueTestRun {
         let guessedAsked = (try? String(contentsOf: rootsLog, encoding: .utf8)) ?? ""
         check("no root path resolving stands the monitor poll down, fetching nothing",
               store.autofixPollError == guessedMessage && !guessedAsked.contains("q=repo:")
-                  && !guessedAsked.contains("issues(states: OPEN") && store.queuedTasks.isEmpty)
-        store.pinRoots([configuredRoot])
-        store.pinRoots([rootA, rootB])
-        store.communityIssuesEnabled = true
-        store.autofixPollError = nil
-        FileManager.default.createFile(atPath: issuesFail.path, contents: Data())
-        await store.runAutofixPollOnce()
-        await store.runAutofixPollOnce()
-        let failing = unreadLines()
-        check("one root's unreadable issues fail no poll, so the other roots' drain and commit go on",
-              store.autofixPollError == nil)
-        check("…and are logged once for the streak, naming the root and why",
-              failing.map(\.action) == ["root-read-failed"]
-                  && failing.first?.detail.hasPrefix("Issues of o1/alpha unreadable, its work waits: ")
-                      == true
-                  && failing.first?.detail.contains("Could not resolve") == true)
-        try? FileManager.default.removeItem(at: issuesFail)
-        await store.runAutofixPollOnce()
-        await store.runAutofixPollOnce()
-        check("…and their recovery once",
-              unreadLines().map(\.action) == ["root-read-failed", "root-read-recovered"]
-                  && unreadLines().last?.detail == "Issues of o1/alpha readable again")
-        FileManager.default.createFile(atPath: issuesFail.path, contents: Data())
-        FileManager.default.createFile(atPath: issuesFail.path + "-all", contents: Data())
-        await store.runAutofixPollOnce()
-        check("…nor do they in every root", store.autofixPollError == nil
-                  && unreadLines().map(\.action).filter { $0 == "root-read-failed" }.count == 3)
-        try? FileManager.default.removeItem(at: issuesFail)
-        try? FileManager.default.removeItem(atPath: issuesFail.path + "-all")
-        await store.runAutofixPollOnce()
-        store.communityIssuesEnabled = false
+                  && store.queuedTasks.isEmpty)
         store.autofixPollError = nil
         store.requestedWork = []
         store.queuedTasks = []
@@ -1781,15 +1567,6 @@ private extension QueueTestRun {
               if [ -f '\(heldDir.path)'/fail-react ]; then echo 'HTTP 502: Bad Gateway' >&2; exit 1; fi
               echo '{"data":{"addReaction":{"reaction":{"content":"EYES"}}}}'; exit 0 ;;
             esac
-            case "$*" in *"issues(states: OPEN"*)
-              echo "$*" | grep -o 'name=[a-z]*' | sed 's/^/issues-/' >> '\(heldLog.path)'
-              case "$*" in *"name=Beta"*)
-                if [ -f '\(heldDir.path)'/fail-issues-Beta ]; then
-                  echo 'HTTP 404: Could not resolve to a Repository' >&2; exit 1
-                fi ;;
-              esac
-              echo '\(noIssues)'; exit 0 ;;
-            esac
             case "$*" in *"ref=refs/heads/"*)
               name=$(echo "$*" | grep -o ' name=[A-Za-z]*' | sed 's/^ name=//')
               echo "base-$name $(echo "$*" | grep -o 'owner=[^ ]*') $(echo "$*" | grep -o 'ref=refs/heads/[^ ]*')" >> '\(heldLog.path)'
@@ -1828,7 +1605,6 @@ private extension QueueTestRun {
         heldAsk = (prAutofix: store.prAutofixEnabled, reviewReqs: store.reviewRequestsEnabled)
         store.prAutofixEnabled = true
         store.reviewRequestsEnabled = true
-        store.communityIssuesEnabled = false
         store.headlessJSON = [:]
         store.pinRoots([rootA, rootB])
         store.requestedWork = []
@@ -1862,10 +1638,8 @@ private extension QueueTestRun {
         heldAnswer("author", "alpha", conflictingPR("o1/alpha", 90008, "a8"))
         let heldLinesBefore = unreadLines().count
         try? FileManager.default.removeItem(at: heldLog)
-        store.communityIssuesEnabled = true
         await store.runAutofixPollOnce()
         await store.runAutofixPollOnce()
-        store.communityIssuesEnabled = false
         let heldAsked = (try? String(contentsOf: heldLog, encoding: .utf8)) ?? ""
         check("one root's unreadable PRs fail no poll", store.autofixPollError == nil)
         check("…its queued row stands, and the other root's new conflict queues",
@@ -1876,10 +1650,9 @@ private extension QueueTestRun {
               heldRecords("autofixFingerprints", as: PRFingerprint.self)["o2/beta#90007"] == heldPrint
                   && heldRecords("myConflictAttempts", as: ReviewAttempt.self)["o2/beta#90007"] == record
                   && heldRecords("myReviewAttempts", as: ReviewAttempt.self)["o2/beta#90007"] == record)
-        check("…its review requests and issues are not asked, the other root's are",
+        check("…its review requests are not asked, the other root's are",
               heldAsked.contains("q=repo:o1/alpha review-requested:")
-                  && !heldAsked.contains("q=repo:o2/beta review-requested:")
-                  && heldAsked.contains("issues-name=alpha") && !heldAsked.contains("issues-name=beta"))
+                  && !heldAsked.contains("q=repo:o2/beta review-requested:"))
         check("…and its review-request records are kept",
               heldRecords("reviewReqAttempts", as: ReviewAttempt.self)["o2/beta#90006"] == concludedLongAgo)
         let heldFailed = unreadLines().dropFirst(heldLinesBefore)
@@ -2119,25 +1892,23 @@ private extension QueueTestRun {
     func unreadMarkers() async {
         // 31. A root taken out of Settings loses its unread markers, so added back it
         //     logs its next failed read.
-        func issuesUnread() -> Int {
-            feedDetails("root-read-failed").filter { $0.hasPrefix("Issues of O2/Beta unreadable") }.count
+        func requestsUnread() -> Int {
+            feedDetails("root-read-failed").filter { $0.hasPrefix("Review requests of O2/Beta unreadable") }.count
         }
-        let unreadBefore = issuesUnread()
-        store.communityIssuesEnabled = true
-        heldFail("issues", "Beta", true)
+        let unreadBefore = requestsUnread()
+        heldFail("review-requested", "Beta", true)
         await store.runAutofixPollOnce()
         await store.runAutofixPollOnce()
         check("a mixed-case root's failed read is logged once while it stays a root",
-              issuesUnread() == unreadBefore + 1)
+              requestsUnread() == unreadBefore + 1)
         store.pinRoots([rootA])
         await store.runAutofixPollOnce()
         store.pinRoots([rootA, mixed])
         await store.runAutofixPollOnce()
         check("a root's failed read is logged again once it is taken out and added back",
-              issuesUnread() == unreadBefore + 2)
-        heldFail("issues", "Beta", false)
+              requestsUnread() == unreadBefore + 2)
+        heldFail("review-requested", "Beta", false)
         await store.runAutofixPollOnce()
-        store.communityIssuesEnabled = false
     }
 
     func investigationRoots() async {
