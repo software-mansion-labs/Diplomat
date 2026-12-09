@@ -129,14 +129,15 @@ def _sign_in_secs(t: dict) -> float:
 
 def tick_timeout() -> float:
     """The sum of the bounds the ``comms-tick`` child holds itself to, so it is never
-    killed inside them: signing in, the deadline every later Slack call shares, finding
-    ``claude``, and the triage: no conversation starts past ``triageBudgetSecs``, and
-    the last one started makes at most ``2 + injectionSuspects`` calls."""
+    killed inside them: signing in, the deadline every later Slack call shares, and the
+    triage: no conversation, nor a later part of one, starts past ``triageBudgetSecs``,
+    and the last part started makes at most ``2 + injectionSuspects`` calls, each of
+    which may find ``claude`` again (``CommsClassifier.binary`` keeps a find 60 s)."""
     t = tunables()
     slack = float(t.get("slackBudgetSecs", 120)) + _HTTP_GRACE_SECS
     calls = 2 + int(t.get("injectionSuspects", 3))
-    triage = (_LOGIN_SHELL_SECS + float(t.get("triageBudgetSecs", 180))
-              + calls * float(t.get("classifierTimeoutSecs", 90)))
+    triage = (float(t.get("triageBudgetSecs", 180))
+              + calls * (_LOGIN_SHELL_SECS + float(t.get("classifierTimeoutSecs", 90))))
     return _sign_in_secs(t) + slack + triage + _MARGIN_SECS
 
 
@@ -188,8 +189,9 @@ def tick(settings: dict) -> dict:
     """``{"me", "pings": [message], "items": [{"message", "decision", "group"}], "error",
     "notices"}``: ``pings`` the messages this tick took, oldest first, ``items`` triage
     answers, each for a conversation's pings of this tick or an earlier one: ``message``
-    the newest of them, ``group`` the others, oldest first. Never raises: a CLI failure
-    is the tick's ``error``."""
+    the newest of them, ``group`` the others, oldest first. An injection's ``message`` is
+    the one that bore it out alone, and its ``group`` the sender's other messages there,
+    newer ones too. Never raises: a CLI failure is the tick's ``error``."""
     try:
         out = promptcore.cli(["comms-tick"], stdin=settings, timeout=tick_timeout())
         result = json.loads(out)
