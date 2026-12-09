@@ -212,6 +212,22 @@ def test_a_takeover_and_a_revoke_of_one_item_drop_each_others_ask(pipe, monkeypa
     assert len(syncs) == 7
 
 
+def test_a_groups_ask_is_one_sync_and_one_control_write(pipe, monkeypatch):
+    """Of any iterable of ids."""
+    syncs, writes = [], []
+    monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: syncs.append(1))
+    write = Store._write_pipeline_control
+    monkeypatch.setattr(Store, "_write_pipeline_control",
+                        lambda self: (writes.append(1), write(self)))
+    pipe.pipeline_force_now("takeover", [ISSUE, PR])
+    assert (len(syncs), len(writes), pipe.pipeline_forced("takeover")) == (1, 1, {ISSUE, PR})
+    pipe.pipeline_force_now("revoke", (i for i in (ISSUE, PR, LINEAR)))
+    assert (pipe.pipeline_forced("takeover"), pipe.pipeline_forced("revoke")) == (
+        frozenset(), {ISSUE, PR, LINEAR})
+    assert _control()["revoke"] == sorted([ISSUE, PR, LINEAR])
+    assert (len(syncs), len(writes)) == (2, 2)
+
+
 def test_a_revoke_no_sync_answered_before_a_quit_is_asked_again_at_launch(pipe, monkeypatch):
     # A sync would rewrite control.json after the corruption below.
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
