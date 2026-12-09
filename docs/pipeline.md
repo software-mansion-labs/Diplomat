@@ -602,7 +602,7 @@ trackers' labels, this is what a sync needs:
 - `log.jsonl` - every step a sync took or saw, which the traversals are drawn from and whose
   re-rates and clears back `state.json`'s; trimmed to its newest half past 2 MB.
 - `last.json` - the last sync's result, which the screen shows until the next one.
-- `ratings.json` - the ratings Diplomat made, each with the rater's sentence, and those you set.
+- `ratings.json` - the ratings Diplomat made, each with the rater's sentence and a PR's diff floor, and those you set.
 - `set/` - the ratings you [set](#setting-a-rating) that no sync has taken yet.
 - `state.json` - the labels made per repo, the items taken over, and the guards against repeating a step: each PR's
   re-rates by head, which prove a `cleared` label this Diplomat's own, and the head it was cleared
