@@ -298,7 +298,7 @@ extension Store {
                                           group: item.group, toggles: toggles,
                                           settings: settings, reportDir: reports)
             let read = [item.message] + (groups[CommsMessage.messageID(of: item.message.id)] ?? item.group)
-            let senderBanned = read.contains { bannedNow.contains($0.userID) }
+            let banned = read.filter { bannedNow.contains($0.userID) }
             if Store.isBan(effect) {
                 act = await commsAct(effect, item)
                 if act.banned { bannedNow.insert(item.message.userID) }
@@ -306,10 +306,11 @@ extension Store {
                 act = CommsActResult(verb: "comms-ping",
                                      outcome: "Comms was switched off, so ping only",
                                      feedLine: Store.pingLine(item.message))
-            } else if senderBanned, effect != .none {
-                act = CommsActResult(verb: "comms-ping", outcome: Store.commsSenderBannedOutcome,
-                                     feedLine: Store.pingLine(item.message)
-                                        + " (\(Store.commsSenderBannedOutcome))")
+            } else if !banned.isEmpty, effect != .none {
+                let outcome = bannedNow.contains(item.message.userID)
+                    ? Store.commsSenderBannedOutcome : Store.commsWroteBannedOutcome(banned)
+                act = CommsActResult(verb: "comms-ping", outcome: outcome,
+                                     feedLine: Store.pingLine(item.message) + " (\(outcome))")
             } else {
                 act = await commsAct(effect, item)
             }
@@ -354,6 +355,14 @@ extension Store {
 
     nonisolated static let commsSenderBannedOutcome =
         "the sender is banned for prompt injection, so nothing was done"
+
+    /// The outcome of an answer refused for the banned `senders` it read, its newest sender
+    /// not one of them.
+    nonisolated static func commsWroteBannedOutcome(_ senders: [CommsMessage]) -> String {
+        let names = Set(senders.map(\.sender)).sorted()
+        return names.joined(separator: ", ") + " wrote in this conversation and "
+            + (names.count == 1 ? "is" : "are") + " banned for prompt injection, so nothing was done"
+    }
 
     /// Starts the outcome of a ping whose sender it got banned.
     nonisolated static let commsBannedOutcomePrefix = "banned "

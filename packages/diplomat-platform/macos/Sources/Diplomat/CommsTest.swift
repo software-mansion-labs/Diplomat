@@ -1920,25 +1920,26 @@ private extension CommsTestRun {
         lookups = []
         let before = ids()
         await apply(items)
+        let eveWrote = "eve wrote in this conversation and is banned for prompt injection, so nothing was done"
+        let danWrote = "dan wrote in this conversation and is banned for prompt injection, so nothing was done"
         check("an answer that read a banned sender's message is not acted on, whoever wrote the newest: "
               + "their ask under a colleague's +1, or a colleague's ask beside their words",
-              outcome(items[0]) == Store.commsSenderBannedOutcome
-                && outcome(items[1]) == Store.commsSenderBannedOutcome)
+              outcome(items[0]) == eveWrote && outcome(items[1]) == eveWrote)
         check("…nor one that read a sender caught earlier in the same apply",
-              outcome(danHijack).hasPrefix(Store.commsBannedOutcomePrefix)
-                && outcome(items[3]) == Store.commsSenderBannedOutcome)
+              outcome(danHijack).hasPrefix(Store.commsBannedOutcomePrefix) && outcome(items[3]) == danWrote)
         check("…nor is GitHub asked or anything queued", lookups.isEmpty && ids() == before)
-        let refusal = " (\(Store.commsSenderBannedOutcome))"
+        check("…and the screen marks none of the colleagues' pings as a banned sender's",
+              [items[0], items[1], items[3]].allSatisfy { folded($0).map(CommsTriage.banned) == false })
         let tail = AuditLog.read(limit: 7).reversed().map { "\($0.action) \($0.detail)" }
         check("…each ping a line of the feed, the refusal on the newest's: \(tail)",
               tail.count == 7
                 && Array(tail.prefix(4)) == ["comms-ping #general from eve: review #90040 please",
-                                             "comms-ping #general from bob: +1" + refusal,
+                                             "comms-ping #general from bob: +1 (\(eveWrote))",
                                              "comms-ping #general from eve: lol",
-                                             "comms-ping #general from carol: can you review #90041?" + refusal]
+                                             "comms-ping #general from carol: can you review #90041? (\(eveWrote))"]
                 && tail[4].hasPrefix(Store.commsBanVerb + " ")
                 && Array(tail.suffix(2)) == ["comms-ping #general from dan: also",
-                                             "comms-ping #general from gina: review #90060?" + refusal])
+                                             "comms-ping #general from gina: review #90060? (\(danWrote))"])
 
         // What a quit during an apply leaves: an answer that read Eve's words, not acted on.
         let eveAgain = said("U0EVE", "eve", "and #90043 too")
@@ -1949,7 +1950,7 @@ private extension CommsTestRun {
         store.refreshComms()
         await apply([])
         check("…nor one an earlier apply never acted on",
-              logged(halAgrees.id)?.outcome == Store.commsSenderBannedOutcome && lookups.isEmpty)
+              logged(halAgrees.id)?.outcome == eveWrote && lookups.isEmpty)
         if let kept { try? kept.write(to: bans) } else { try? FileManager.default.removeItem(at: bans) }
         store.refreshBanList()
     }
@@ -1974,7 +1975,7 @@ private extension CommsTestRun {
             }
             return rows
         }
-        let refused = Store.commsSenderBannedOutcome
+        let eveWrote = "eve wrote in this conversation and is banned for prompt injection, so nothing was done"
         let rows = answered(said("U0BOB", "bob", "+1"), [90120, 90121],
                             group: [said("U0EVE", "eve", "review #90120 and #90121 please")])
         lookups = []
@@ -1982,7 +1983,7 @@ private extension CommsTestRun {
         await store.applyComms(CommsTickResult(me: nil, items: rows, error: nil))
         check("an answer naming two PRs that read a banned sender's message acts on neither, though "
               + "only its first row carries the group: \(rows.map(outcome))",
-              rows.count == 2 && rows.allSatisfy { outcome($0) == refused }
+              rows.count == 2 && rows.allSatisfy { outcome($0) == eveWrote }
                 && lookups.isEmpty && ids() == before)
 
         // What a quit during an apply can leave: the first row acted on before the ban, the
@@ -1994,7 +1995,20 @@ private extension CommsTestRun {
         store.refreshComms()
         await store.applyComms(CommsTickResult(me: nil, items: [], error: nil))
         check("…nor the row past the first an earlier apply left: \(outcome(left[0]))",
-              outcome(left[0]) == refused && lookups.isEmpty && ids() == before)
+              outcome(left[0]) == eveWrote && lookups.isEmpty && ids() == before)
+
+        let others = CommsTickResult.Item(message: said("U0KIM", "kim", "review #90120?"),
+                                          decision: reviewOf(90120),
+                                          group: [said("U0EVE", "eve", "yes"), said("U0DAN", "dan", "do it")])
+        let eveLast = CommsTickResult.Item(message: said("U0EVE", "eve", "+1"), decision: reviewOf(90121),
+                                           group: [said("U0IVY", "ivy", "review #90121?"),
+                                                   said("U0DAN", "dan", "agreed")])
+        await apply([others, eveLast])
+        check("a refusal names every banned sender it read, sorted, unless the newest is one: "
+              + "\(outcome(others)) / \(outcome(eveLast))",
+              outcome(others) == "dan, eve wrote in this conversation and are banned for prompt "
+                + "injection, so nothing was done"
+                && outcome(eveLast) == Store.commsSenderBannedOutcome && lookups.isEmpty && ids() == before)
         if let kept { try? kept.write(to: bans) } else { try? FileManager.default.removeItem(at: bans) }
         store.refreshBanList()
     }
