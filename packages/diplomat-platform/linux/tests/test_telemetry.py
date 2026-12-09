@@ -1554,7 +1554,7 @@ def test_an_insisting_probe_is_not_answered_from_the_keep_window(refusals, monke
     up to half an hour after it was. Nor may holding one cut the sample's retries
     short. The dispatch gate still gets the kept one."""
     clock = [1000.0]
-    monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(quota.time, "time", lambda: clock[0])
     refusals(0)
     assert quota.week_left(insist=True) == 0.9
     refused: list[str] = []
@@ -1565,13 +1565,28 @@ def test_an_insisting_probe_is_not_answered_from_the_keep_window(refusals, monke
     assert quota.week_left() == 0.9
 
 
+@pytest.mark.parametrize("insist", [False, True])
+def test_a_reading_from_before_a_suspend_is_not_answered_after_it(
+        refusals, monkeypatch, insist):
+    """The window is spent elsewhere while the machine sleeps, and only wall time
+    moves through a suspend."""
+    wall = [1000.0]
+    monkeypatch.setattr(quota.time, "time", lambda: wall[0])
+    refusals(0)
+    assert quota.week_left() == 0.9
+    wall[0] += 2 * 3600
+    monkeypatch.setattr(quota, "_fetch",
+                        lambda _token: {"five_hour": None, "seven_day": {"utilization": 80}})
+    assert quota.week_left(insist=insist) == 0.2
+
+
 def test_an_insisting_probe_asks_however_recently_another_caller_was_refused(
         refusals, monkeypatch):
     """The gate probes on every poll, from launch on. Its refusal seconds before the
     sample must not cost the sample its own attempts, or the ledger gets a hole where
     the endpoint would have answered."""
-    clock = [10.0]   # monotonic seconds: just after boot
-    monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
+    clock = [10.0]   # within a TTL of the never-read stamp, 0.0
+    monkeypatch.setattr(quota.time, "time", lambda: clock[0])
     refusals(0)
     monkeypatch.setattr(quota.time, "sleep", lambda secs: clock.__setitem__(0, clock[0] + secs))
     answers = iter([None, None, None, {"five_hour": None, "seven_day": {"utilization": 10}},
@@ -1594,7 +1609,7 @@ def test_an_insisting_probe_takes_a_reading_another_caller_got_while_it_waited(
     past it would spend the shared bucket, and once those attempts were refused,
     leave a hole where a reading seconds old was to hand."""
     clock = [1000.0]
-    monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(quota.time, "time", lambda: clock[0])
     refusals(0)
     asked: list[bool] = []
     gate = [False]
