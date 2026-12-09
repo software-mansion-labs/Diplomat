@@ -254,17 +254,18 @@ extension Store {
     /// A tick that Comms was switched off during still lands its pings (the tick has
     /// already logged them), and acts on and notifies none but a ban, which has no switch.
     ///
-    /// A logged ping with a decision and no action is acted on first: an earlier apply
-    /// that never finished (a quit or handover during a lookup) delivered it, and the
-    /// watermark is past it.
+    /// A logged ping with a decision and no action is acted on too, ahead of the tick's own
+    /// answers: an earlier apply that never finished (a quit or handover during a lookup)
+    /// delivered it, and the watermark is past it.
     ///
     /// The tick's new pings are notified once its answers are acted on, one notification per
     /// conversation as the triage groups them; answers are not, their pings having been. A
     /// sender banned before or during this apply has no ping of theirs notified, the ban's
     /// own notification saying it, and no answer that read one of their pings (`message` or
-    /// `group`, the first row's for a row past it) acted on, any of its rows. A ping the
-    /// tick left untriaged for a sender it caught is settled last, once every ban of this
-    /// apply has landed or failed (`commsUnbannedOutcome`).
+    /// `group`, the first row's for a row past it) acted on, any of its rows, wherever it is
+    /// listed: every ban of this apply, a logged one's too, is acted on before anything else.
+    /// So a ping the tick left untriaged for a sender it caught is settled once their ban has
+    /// landed or failed (`commsUnbannedOutcome`).
     ///
     /// Each ping an answer covers is one line of the activity feed: `group`'s, then the act's
     /// for `message`.
@@ -294,12 +295,13 @@ extension Store {
         var groups = Dictionary(commsItems.map { ($0.message.id, $0.group) },
                                 uniquingKeysWith: { first, _ in first })
         for item in items where !item.message.isExtraTarget { groups[item.message.id] = item.group }
-        let untriaged = items.filter { Store.commsUnbannedOutcome($0.decision) != nil }
-        for item in items.filter({ Store.commsUnbannedOutcome($0.decision) == nil }) + untriaged {
+        let planned = items.map {
+            (item: $0, effect: CommsPlan.effect(for: $0.decision, message: $0.message, group: $0.group,
+                                                toggles: toggles, settings: settings, reportDir: reports))
+        }
+        let bans = planned.filter { Store.isBan($0.effect) }
+        for (item, effect) in bans + planned.filter({ !Store.isBan($0.effect) }) {
             let act: CommsActResult
-            let effect = CommsPlan.effect(for: item.decision, message: item.message,
-                                          group: item.group, toggles: toggles,
-                                          settings: settings, reportDir: reports)
             let read = [item.message] + (groups[CommsMessage.messageID(of: item.message.id)] ?? item.group)
             let banned = read.filter { bannedNow.contains($0.userID) }
             if Store.isBan(effect) {
