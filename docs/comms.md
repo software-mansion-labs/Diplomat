@@ -119,18 +119,21 @@ way round. A sender is banned when either of the two places their text reaches a
 injection:
 
 - **Triage** answers `injection` for a message on its own, quoting the injected words. Comms bans
-  its sender (*flagged by Comms triage*); nothing that sender asked for in the conversation is queued.
+  its sender (*flagged by Comms triage*); nothing that sender asked for in the conversation is queued,
+  their later messages in that poll are not triaged, and nothing is done for any other answer of
+  that poll that read a message of theirs, whoever asked.
 - **An Investigate agent** decides a message it was handed is an injection and calls the allocator's
   `report-prompt-injection` with `source: "slack"` and that message's sender id, exactly as a review
   agent reports a PR's author. The allocator terminates that agent. Only a Claude Code agent has that tool;
   any other runner is told to write the finding to its report and stop.
 
 Once banned, a sender's messages are still listed as pings, marked as from a banned sender, but are
-never triaged: their text reaches no model, nothing is queued and no notification is shown. That holds
-from the moment of the ban, for their other messages in the same poll and those still waiting for
-triage too, and also while Comms is switched off mid-poll: a ban has no switch. An
-investigation of theirs still waiting in the queue is dropped when its turn comes, and its ping says
-why. Reviews or fixes they asked for earlier stay queued: those agents read GitHub, not the message.
+never triaged: their text reaches no model, nothing is queued and no notification is shown. Nor is
+anything done for a triage answer that read one of their messages, even one a colleague's message
+in the same conversation asks for. That holds from the moment of the ban, for their other messages
+in the same poll and those still waiting for triage too, and also while Comms is switched off
+mid-poll: a ban has no switch. An investigation quoting any of their messages, still waiting in the
+queue, is dropped when its turn comes, and its ping says why. Reviews or fixes they asked for earlier stay queued: those agents read GitHub, not the message.
 While the list cannot be read, it could be banning any sender, so Comms reads no Slack until it does.
 
 Every ban is announced:
