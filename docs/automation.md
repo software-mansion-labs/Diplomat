@@ -34,6 +34,9 @@ rather than write over it.
   gets an agent - deduped by in-flight sessions plus an exponential retry backoff
   (5m → 10m → … → 3h) that survives applet restarts. Conflicts and CI are *only*
   level-triggered (the conflict edge event is a deliberate no-op).
+  - **Conflicts** - a head is asked at most three times, and not again once a run its
+    CLI reported over leaves it conflicting. A new head waits an hour after the last
+    dispatch, then starts over.
   - **Failing CI** - a check failed or cancelled at the PR's head counts only where
     its base branch does not fail it too, judged by the newest pass or failure the
     check has across the base's five newest commits (the newest often has none yet):
@@ -83,22 +86,24 @@ rather than write over it.
   left for a sweep. Banned authors are skipped.
 - **`!Diplomat` comments** - on each poll, reads the PR and issue comments left on each
   root since its last read (merge request and issue notes on GitLab) and queues an agent on each PR or issue where a
-  comment of mine opens with the word `!Diplomat` (any capitalisation). Mine means written by
+  comment of mine opens with the word `!Diplomat` (any capitalisation) and carries no 👀 of
+  mine. Mine means written by
   the account `gh` or `glab` is signed in as, never the [username override](settings.md#settings),
   and edited by nobody else. GitHub's conversation and inline review comments are read, not
-  a review's summary body; on GitLab every note, diff notes included. Only comments left
-  after the monitor's first scan of a root count, so switching it on or adding a root never
-  queues a backlog; one left while the machine was asleep or off is picked up once it is
-  back, if under a week old. Each comment it queues gets a 👀 reaction, so you can see it was
-  taken. A PR or issue gets one ask: a later comment on it while the ask
+  a review's summary body; on GitLab every note, diff notes included. Each comment it queues
+  gets my 👀, which is what marks it taken: you see it, and no later read, on any machine,
+  runs it again (put 👀 on one yourself and it never runs). Any such comment of the last 30
+  days runs: a root's first read goes back that far, and one after the machine or the
+  switch was off goes back to the read before. A PR or issue gets one ask: a later comment on it while the ask
   waits joins it, so one agent handles them in order. The ask waits in the queue's first
   band, with the monitors' finds - an ask of the moment, not a backlog - labelled
   `!Diplomat · #N` rather than `Auto · `, and cancellable. One on a PR that merges or closes
   before its turn is dropped. The agent does what each comment asks - on a PR it pushes
   plain commits to the branch, on an issue it opens a draft PR unless the comment asks for
-  something else - and replies to each comment with what it did, or why it did nothing when
-  the comment is unclear or cannot be done. Switched off, it reads nothing, and comments
-  left meanwhile are never run.
+  something else, and asked for other `risk:*` or `complexity:*` labels it
+  [sets that rating](pipeline.md#setting-a-rating) - and replies to each comment with what
+  it did, or why it did nothing when the comment is unclear or cannot be done. Switched
+  off, it reads nothing.
 - **Claude API-error watcher** - Claude Code runs only; the banners it matches are
   Claude Code's, and an OpenCode or Hermes agent that errors reads as a finished
   turn instead - its runner says so, so the run is retired, its bay and its PR are
@@ -345,8 +350,18 @@ the next task goes to the first account, in strategy order, that can afford it:
 
 The gate holds work only when no account can afford the task, and its feed line names
 the account closest to affording it. A wizard spawn, *execute now* and a gate switched
-off skip accounts that are empty. An account with no stored sign-in is never picked.
-Comms triage and Pipeline ratings follow the account last picked.
+off skip accounts that are empty. An account with no stored sign-in, or no
+`.claude.json` for a spawn to mark its setup done in, is never picked. Comms triage
+and Pipeline ratings follow the account last picked.
+
+Each account trusts folders on its own, so a spawn marks its folder trusted there first
+([details](settings.md#claude-code-accounts)). An agent on another account that still
+stops at Claude Code's trust prompt ("Quick safety check: Is this a project you
+created or one you trust?"), in a folder `~/.claude` already trusts, is answered "Yes,
+I trust this folder" (tmux-hosted runs: headless and Ghostty) and the feed says so. The
+trust prompt elsewhere, the first-run theme picker and the bypass-permissions warning
+are left to you with one feed line; the run keeps its slot of the cap meanwhile, for up
+to 4 hours, so no further agent piles up behind it.
 
 Four knobs, in **Settings → LIMITS** under the task cap (the same titles on both
 platforms), and in `~/.diplomat/config.json` beside the task cap:

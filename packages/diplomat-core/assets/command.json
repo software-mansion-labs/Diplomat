@@ -1,5 +1,5 @@
 {
-  "_comment": "The !Diplomat comment prompt model: the text of the agent queued for the operator's own comments starting with `!Diplomat` on one PR or issue, every waiting comment on the item in one prompt. Single source for both front-ends; the assembly lives in Commands.swift (CommandConfig), which the Linux front-end reaches through the diplomat-core CLI. `where` follows a comment's link when it is an inline one, `whereLine` after it when the line is known.",
+  "_comment": "The !Diplomat comment prompt model: the text of the agent queued for the operator's own comments starting with `!Diplomat` on one PR or issue, every waiting comment on the item in one prompt. Single source for both front-ends; the assembly lives in Commands.swift (CommandConfig), which the Linux front-end reaches through the diplomat-core CLI. `rating` takes the item's `url` and `PipelineSetRating`'s `folder`; `where` follows a comment's link when it is an inline one, `whereLine` after it when the line is known.",
   "scope": {
     "pr": "Take PR #{number} in {owner}/{repo}. Use the `gh` CLI to fetch it and check out its branch.",
     "issue": "Take issue #{number} in {owner}/{repo}. Use the `gh` CLI to fetch it."
@@ -11,6 +11,7 @@
     "whereLine": " line {line}",
     "pr": "Work on the PR's branch. Push plain commits; never force-push or rewrite its history. If the PR has been merged or closed since, change nothing and say so in your reply. If its branch is one you cannot push to (a fork that does not allow maintainer edits), push nothing and say so.",
     "issue": "Unless a comment asks for something else (an answer, a label, closing it), make the change on a new branch from the default branch and open a draft PR that references the issue. If the issue has been closed since, change nothing and say so in your reply.",
+    "rating": "Diplomat keeps the rating behind the `risk:*` and `complexity:*` labels on this machine, and puts back a label that lowers it. To change this one's rating, change those labels and write `{\"item\": \"{url}\", \"risk\": \"<level>\", \"complexity\": \"<level>\"}`, each level `low`, `medium` or `high`, to a new `.json` file in `{folder}`: Diplomat's next sync keeps that as its rating.",
     "reply": "When done, reply to each comment - in its thread, for an inline comment: `Fixed in <commit_hash>` for a change you pushed, the link to a PR you opened, or the answer it asked for. If a comment is unclear, or what it asks cannot or should not be done, reply saying why instead of guessing.",
     "bar": "Before you push, run the tests and checks that cover what you changed, and push only what passes.",
     "summary": "At the end give me a summary: each comment, and what you did about it.",

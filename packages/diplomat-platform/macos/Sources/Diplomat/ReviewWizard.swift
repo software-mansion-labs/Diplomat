@@ -280,12 +280,18 @@ enum AgentSpawner {
     /// so the terminal comes forward as before.
     ///
     /// `detached` (`detaches`) opens no window at all: see `runDetachedSpawn`.
+    ///
+    /// A Claude Code run's folder is first trusted in its account (`ClaudeAccounts.trust`).
     @discardableResult
     static func spawn(_ plan: SpawnPlan, terminal preferred: SpawnTerminal,
                       detached: Bool = false,
                       restoreFocusTo restoreBID: String? = nil) throws -> SpawnResult {
         if !plan.tokenItem.isEmpty, !tokenReadable(keychainItem: plan.tokenItem) {
             throw SpawnError.noToken(item: plan.tokenItem)
+        }
+        // Not from a self-test, which would write the operator's own Claude Code state.
+        if plan.runner == .claude, !Headless.active {
+            ClaudeAccounts.trust(plan.directory ?? repoPath, for: plan.account)
         }
         let term = detached ? nil : resolved(preferred)
         // Stamped before the window is asked for, so this deadline and the tick's

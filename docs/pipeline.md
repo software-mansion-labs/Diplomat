@@ -46,8 +46,9 @@ What it does not do:
 
 - write to anything that is not [yours to write to](#who-diplomat-may-write-to) - that is shown, read only;
 - rate someone else's PR: it shows the labels a person put on it;
-- lower a rating: a label already on an item is its rating or can only raise the one kept for it,
-  and a new rating is the higher of those, the model's answer and a PR's [diff floor](#the-diff-floor);
+- lower a rating but [one you set](#setting-a-rating): a label already on an item is its rating or can
+  only raise the one kept for it, and a new rating is the higher of those, the model's answer and a
+  PR's [diff floor](#the-diff-floor);
 - approve a PR: GitHub does not let you approve your own, so the clean review is a COMMENT and the
   merge uses your [admin rights](#the-merge);
 - fast-track a PR of yours that closes no issue or one that is not a `candidate`, or that a person
@@ -211,6 +212,16 @@ up to 10 more kept ratings an item does not wear yet (`pipeline.json` `labels.mi
 PRs first, then the newest; a write the tracker refuses is a notice, tried again 1, 2, 4 ... syncs
 later. Higher labels a person put on stay, and raise the rating; a mirror switched off leaves the
 labels it wrote.
+
+### Setting a rating
+
+A [`!Diplomat` comment](automation.md#autonomous-monitors) asking for other rating labels has its
+agent set that rating: a file in `set/` holding `{"item": <its URL>, "risk": <level>,
+"complexity": <level>}`. The next sync that reads the item keeps it as the item's rating, lower
+too, withdraws any rating asked for it, and deletes the file; one a sync reading everything did not
+find is dropped with a notice. Until the item wears it, its labels do not raise it and, where
+mirrored, are written over; then they raise it as any rating's. The diff floor still holds a PR off
+the fast track, and a fast-track PR is still rated again at its clean head, never below it.
 
 ### The diff floor
 
@@ -587,7 +598,8 @@ trackers' labels, this is what a sync needs:
 - `log.jsonl` - every step a sync took or saw, which the traversals are drawn from and whose
   re-rates and clears back `state.json`'s; trimmed to its newest half past 2 MB.
 - `last.json` - the last sync's result, which the screen shows until the next one.
-- `ratings.json` - the ratings Diplomat made, each with the rater's sentence.
+- `ratings.json` - the ratings Diplomat made, each with the rater's sentence, and those you set.
+- `set/` - the ratings you [set](#setting-a-rating) that no sync has taken yet.
 - `state.json` - the labels made per repo, the items taken over, and the guards against repeating a step: each PR's
   re-rates by head, which prove a `cleared` label this Diplomat's own, and the head it was cleared
   at, which alone does for a PR taken over; the later heads that carry

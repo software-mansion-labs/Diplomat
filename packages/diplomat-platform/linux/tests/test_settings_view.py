@@ -1353,7 +1353,7 @@ def test_the_pipeline_pill_follows_its_sync(make_view, monkeypatch):
 
 def test_the_diplomat_comments_switch_sits_under_community_issues_and_writes_through(
         make_view, monkeypatch):
-    """Off forgets every root's mark; on starts a poll, which baselines them."""
+    """Off keeps every root's mark; on starts a poll, which reads from them."""
     polls: list[bool] = []
     monkeypatch.setattr(Store, "run_autofix_poll_async",
                         lambda self: polls.append(self.diplomat_comments_enabled))
@@ -1364,17 +1364,17 @@ def test_the_diplomat_comments_switch_sits_under_community_issues_and_writes_thr
     assert rows.index(row) == rows.index(_row_of(view._sw_community)) + 1
     assert switch.accessibleName() == "Act on my !Diplomat comments"
     assert row._detail.text() == (
-        "A comment of yours starting with !Diplomat on a PR or issue in a repo root gets 👀 "
-        "and an agent that does what it asks. Only your own account's comments count, and "
-        "only ones nobody else edited. Off, comments are not read, and ones left meanwhile "
-        "are never run.")
+        "A comment of yours from the last 30 days starting with !Diplomat, on a PR or issue in "
+        "a repo root and without your 👀, gets 👀 and an agent that does what it asks. Only "
+        "your own account's comments count, and only ones nobody else edited. Off, comments "
+        "are not read.")
     assert switch.isChecked() is True
 
-    view.store._settings.setValue("diplomatCommentMarks",
-                                  '{"o/r": {"since": "2026-12-01T10:00:00Z", "seen": {}}}')
+    marks = '{"o/r": {"since": "2026-12-01T10:00:00Z", "seen": {}}}'
+    view.store._settings.setValue("diplomatCommentReads", marks)
     switch.setChecked(False)
     assert view.store.diplomat_comments_enabled is False
-    assert view.store._settings.value("diplomatCommentMarks", "", str) == ""
+    assert view.store._settings.value("diplomatCommentReads", "", str) == marks
     assert polls == []
     switch.setChecked(True)
     assert view.store.diplomat_comments_enabled is True

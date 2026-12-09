@@ -2623,6 +2623,18 @@ def test_ci_decide_pushes_a_head_after_repeated_fixes_out_to_the_ladder_up_to_it
     assert autofix.ci_decide(_ci_rec("g", 9), "h", False, 179 * 60.0) == ("cooling", 60.0)
 
 
+def test_conflict_decide_asks_a_head_three_times_and_not_after_a_run_concluded_it():
+    assert autofix.conflict_decide(_ci_rec("a", 2), "a", False, 10 * 60.0) == ("dispatch", 3)
+    assert autofix.conflict_decide(_ci_rec("a", 3), "a", False, 600 * 60.0) == ("exhausted", 0.0)
+    assert autofix.conflict_decide(_ci_rec("a", 1, concluded=True), "a", False,
+                                   600 * 60.0)[0] == "concluded"
+
+
+def test_conflict_decide_holds_a_new_head_an_hour_then_starts_over():
+    assert autofix.conflict_decide(_ci_rec("a", 3), "b", False, 59 * 60.0) == ("cooling", 60.0)
+    assert autofix.conflict_decide(_ci_rec("a", 3), "b", False, 60 * 60.0) == ("dispatch", 1)
+
+
 def _failing(number=1, checks=("CI / build",), head="h1", state="FAILURE", shared=()):
     """One PR of mine whose head fails ``checks`` where its base passes them, and
     ``shared`` where its base fails them too."""
@@ -2984,6 +2996,56 @@ def test_a_review_request_on_a_landed_pr_is_dropped_before_the_drain_can_spawn_i
 
     assert [c["prompt"] for c in calls] == ["PROMPT:review:3"]  # #4 never opened
     assert store.queued_tasks == []
+
+
+@pytest.mark.parametrize("refusal", ["disk", "memory", "budget", "bans", "network"])
+def test_a_row_the_drain_is_refused_is_kept_as_one_never_tried(store, monkeypatch, refusal):
+    """Back on the list in its place, it outlives a cycle that fails before its commit,
+    and leaves once nothing offers it."""
+    from diplomat_app import diplomacynetwork
+    from diplomat_app.store import Store
+    from diplomat_runtime import diskfloor, memfloor
+
+    def down(*a, **k):
+        raise RuntimeError("gh down")
+
+    calls = _spawn_recorder(monkeypatch, finish=False)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots", lambda *a, **k: [])
+    reqs = [_req(number=n, requested_at="2026-01-02") for n in (3, 4, 5)]
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
+                        lambda *a, **k: reqs)
+    store.auto_task_limit = 1
+    store._autofix_poll_once()
+    with open(calls[0]["done"], "w") as fh:
+        fh.write("0")  # a bay for #4
+    if refusal == "disk":
+        monkeypatch.setattr(store, "_lowest_disk", lambda: diskfloor.Reading("/x", 1, 2))
+    elif refusal == "memory":
+        monkeypatch.setattr(memfloor, "read", lambda: memfloor.Reading(19, None, 20, 0))
+    elif refusal == "budget":
+        monkeypatch.setattr("diplomat_app.store.autobudget.enabled", lambda: True)
+        monkeypatch.setattr("diplomat_app.store.autobudget.decide", lambda claude=None: (
+            autofix.Budget(affordable=False, window="week", left=0.5, needed=5.0)))
+    elif refusal == "bans":
+        # Broken after the cycle's own read of it, which holds every row naming an author.
+        monkeypatch.setattr("diplomat_app.bans.unreadable", lambda: bool(store.starting_tasks))
+    else:
+        monkeypatch.setattr(diplomacynetwork, "enabled", lambda: True)
+        monkeypatch.setattr(Store, "_offer_tracked", lambda *a: (
+            diplomacynetwork.Refused(diplomacynetwork.NOT_ANSWERING)))
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests", down)
+
+    store._autofix_poll_once()
+    assert (store.autofix_poll_error, [t.id for t in store.queued_tasks]) == (
+        "gh down", ["review-req:o/r#4", "review-req:o/r#5"])
+
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
+                        lambda *a, **k: reqs)
+    store._autofix_poll_once()  # the drain held by that failure
+    reqs[:] = [_req(number=4, requested_at="2026-01-02", my_last_review_at="2026-01-03")]
+    store._autofix_poll_once()
+    assert (store.autofix_poll_error, store.queued_tasks) == (None, [])
 
 
 def test_a_failed_closed_pr_read_holds_the_drain(store, monkeypatch):
@@ -3354,6 +3416,43 @@ def test_a_task_being_started_stays_on_the_panel(store, monkeypatch):
     store._end_starting(starting.id)
     store._autofix_poll_once()
     assert [t.id for t in store.queued_tasks] == ["review-req:o/r#3", "review-req:o/r#4"]
+
+
+def test_a_start_that_fails_comes_back_where_it_was_whatever_moved_meanwhile(
+        store, monkeypatch):
+    """A drag, an ask and a poll all rewrite the arrangement while a start is under way,
+    the poll's offer of the starting work answered in flight. Each keeps that key."""
+    store.queue_auto_run = False
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots", lambda *a, **k: [])
+    reqs = [_req(number=n, requested_at="2026-01-02") for n in (3, 4, 5, 6)]
+    monkeypatch.setattr(
+        "diplomat_app.autofixmonitor.fetch_review_requests", lambda *a, **k: reqs
+    )
+    store._autofix_poll_once()
+    first, _, fifth, sixth = store.queued_tasks
+    arrangements = []
+
+    def spawn(*_a, **_k):
+        store.move_queued_task(sixth.id, fifth.id)
+        arrangements.append(store.queued_task_order)
+        store.request_one(autofix.RequestedWork(
+            number=1, url=f"https://github.com/{SLUG}/pull/1", author="", repo=SLUG,
+            config={"kind": "review"}))
+        arrangements.append(store.queued_task_order)
+        store._autofix_poll_once()
+        arrangements.append(store.queued_task_order)
+        raise review.SpawnError("no terminal")
+
+    monkeypatch.setattr(review, "spawn", spawn)
+    store._execute_queued_task(first)
+
+    dragged = ["review-req:o/r#3", "review-req:o/r#4", "review-req:o/r#6",
+               "review-req:o/r#5"]
+    assert arrangements == [dragged, dragged + ["review:o/r#1"],
+                            dragged + ["review:o/r#1"]]
+    store._autofix_poll_once()
+    assert [t.id for t in store.queued_tasks] == dragged + ["review:o/r#1"]
 
 
 def test_the_drain_skips_a_task_the_operator_started_under_it(store, monkeypatch):
@@ -4210,6 +4309,18 @@ def test_a_spawn_during_a_tick_is_not_dropped_by_the_write_back(store, monkeypat
     assert slow.run_id in {r.run_id for r in agentregistry.load()}
 
 
+def test_the_write_back_keeps_what_the_screen_said_about_a_first_run_screen(store, monkeypatch):
+    """A tick that cannot read the screen goes by the book's memory of the last one."""
+    from diplomat_runtime import agentregistry
+    from test_first_run_screens import TRUST_SCREEN
+
+    register_run(101, pid=1, tty="pts/1", dispatched_at=time.time() - 60)
+    fake_probes(monkeypatch, processes=agent_alive(1, tty="pts/1", elapsed=60.0),
+                tails={"pts/1": TRUST_SCREEN})
+    store._persist_run_changes(store._agent_tick())
+    assert [r.at_first_run for r in agentregistry.load()] == [True]
+
+
 def _register_inside_the_next_read(monkeypatch, number):
     """Fire a registration of PR ``number`` from inside the registry's next read, the
     way `test_a_run_registered_during_a_forget_survives` pins `forget()`: a read under
@@ -4491,6 +4602,101 @@ def test_a_conclusion_landing_mid_pass_outlives_the_passs_own_records(store, mon
 
     book = _ci_attempts(store)
     assert (book[item(7)].concluded_at, book[item(8)].requested_at) == (5.0, "h8")
+
+
+# MARK: - The conflict reconciler: one head's runs
+
+
+def _conflict_attempts(store) -> dict:
+    return store._load_attempts("myConflictAttempts")
+
+
+def _conflicting(number=7, head="h1"):
+    return dataclasses.replace(_snap(number, mergeable="CONFLICTING"), head_sha=head)
+
+
+@pytest.mark.parametrize("ending,runs", [("reported", 1), ("exited", 3)])
+def test_a_conflicting_head_gets_three_runs_at_most_and_none_after_one_reported_over(
+        store, monkeypatch, ending, runs):
+    """Polls past the whole ladder, the head never changing: a run whose agent said its
+    turn was over answered it, and runs that merely exited stop at the third."""
+    from diplomat_runtime import activity, agentregistry
+
+    calls = _spawn_recorder(monkeypatch)
+    snaps = [_conflicting(7, head="h1")]
+    for _ in range(6):
+        store._poll_my_prs(snaps)
+        for run in agentregistry.load():
+            if ending == "reported":
+                fake_probes(monkeypatch, activity={run.run_id: ("idle", time.time() - 5)})
+            else:
+                with open(calls[-1]["done"], "w") as fh:
+                    fh.write("0")
+                fake_probes(monkeypatch)
+            store._settle_agents()
+        assert agentregistry.load() == [], "each run must retire, or this pins nothing"
+        book = _conflict_attempts(store)
+        book[item(7)] = dataclasses.replace(
+            book[item(7)], last_dispatched_at=book[item(7)].last_dispatched_at - 4 * 3600)
+        store._save_attempts("myConflictAttempts", book)
+
+    assert [e.detail for e in reversed(activity.read()) if e.action == "conflicts"] == [
+        "Auto · Resolve · #7"] + [f"Auto · Resolve · #7 · retry {n}" for n in range(2, runs + 1)]
+    record = _conflict_attempts(store)[item(7)]
+    assert (record.requested_at, record.attempts, record.concluded_at is not None) == (
+        "h1", runs, ending == "reported")
+
+
+def test_a_new_conflicting_head_waits_out_the_cooldown_then_starts_over(store, monkeypatch):
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    store._save_attempts("myConflictAttempts",
+                         {item(7): ReviewAttempt("h1", time.time() - 59 * 60, 3)})
+    store._poll_my_prs([_conflicting(7, head="h2")])
+    assert calls == []
+
+    store._save_attempts("myConflictAttempts",
+                         {item(7): ReviewAttempt("h1", time.time() - 61 * 60, 3)})
+    store._poll_my_prs([_conflicting(7, head="h2")])
+
+    assert [c["prompt"] for c in calls] == ["PROMPT:conflicts:7"]
+    record = _conflict_attempts(store)[item(7)]
+    assert (record.requested_at, record.attempts) == ("h2", 1)
+
+
+def test_a_conflict_conclusion_landing_mid_pass_outlives_the_passs_own_records(
+        store, monkeypatch):
+    store._save_attempts("myConflictAttempts", {item(7): ReviewAttempt("h7", time.time(), 1)})
+
+    def dispatch(number, url, attempt, source, head_sha=""):
+        store._save_attempts("myConflictAttempts",
+                             autofix.conclude(_conflict_attempts(store), {item(7)}, 5.0))
+        return True
+
+    monkeypatch.setattr(store, "_dispatch_conflict_fix", dispatch)
+    store._reconcile_my_conflicts([_conflicting(7, head="h7"), _conflicting(8, head="h8")],
+                                  time.time())
+
+    book = _conflict_attempts(store)
+    assert (book[item(7)].concluded_at, book[item(8)].requested_at) == (5.0, "h8")
+
+
+def test_a_conflict_fix_the_queue_starts_is_filed_under_its_head(store, monkeypatch):
+    calls = _spawn_recorder(monkeypatch, finish=False)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests", lambda *a, **k: [])
+    store.auto_task_limit = 1
+    both = [_conflicting(7, head="h7"), _conflicting(8, head="h8")]
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots", lambda *a, **k: both)
+
+    store._autofix_poll_once()
+    assert [t.id for t in store.queued_tasks] == ["conflicts:o/r#8"]
+    with open(calls[0]["done"], "w") as fh:
+        fh.write("0")
+    store._autofix_poll_once()
+
+    assert [c["prompt"] for c in calls] == ["PROMPT:conflicts:7", "PROMPT:conflicts:8"]
+    assert {k: (r.requested_at, r.attempts) for k, r in _conflict_attempts(store).items()} == {
+        item(7): ("h7", 1), item(8): ("h8", 1)}
 
 
 def test_a_ci_fix_over_the_cap_waits_with_the_conflict_fixes(store, monkeypatch):

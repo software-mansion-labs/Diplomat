@@ -325,6 +325,61 @@ def test_a_turn_while_the_probe_is_out_takes_no_second_sample(ledger, monkeypatc
     assert (probes, len(telemetry.load().samples)) == ([True], 1)
 
 
+def test_refresh_takes_a_sample_the_pacing_would_not(ledger, monkeypatch):
+    """The quota headline is the ledger's last sample, so a Refresh that took none
+    would keep showing a window the probe stopped reporting as exhausted minutes ago."""
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtGui import QShortcut
+    from PySide6.QtWidgets import QApplication, QLabel, QToolButton
+
+    from diplomat_app.app import DiplomatApp
+    from diplomat_app.panel import Panel
+    from diplomat_app.store import Store
+    from diplomat_app.telemetryview import TelemetryView
+
+    QApplication.instance() or QApplication([])
+    monkeypatch.setattr(Store, "refresh_allocator_install_async", lambda self: None)
+    monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
+    monkeypatch.setattr(quota, "week_left", lambda *, insist=False: 0.63)
+    monkeypatch.setattr(usagescan, "totals", lambda: usagescan.Totals(repo=0.0, other=0.0))
+    telemetry.record_sample(0.0, 0.0, 0.0)
+    store = Store()
+    panel = Panel(store)
+    view = TelemetryView(store)
+    tray = SimpleNamespace(store=store, panel=panel, **{name: lambda *a: None for name in (
+        "show_window", "trigger_refresh", "confirm_quit", "_on_tray_activated",
+        "_notify_comms", "_notify_ban")})
+
+    def readings() -> list:
+        assert store.wait_for_background() == []
+        QCoreApplication.processEvents()
+        return [s.week_left for s in telemetry.load().samples]
+
+    try:
+        store.run_telemetry_sample_async()
+        assert readings() == [0.0], "the timer's turn sampled inside the interval"
+        assert "0.0%" in [w.text() for w in view.findChildren(QLabel)]
+
+        next(b for b in panel.findChildren(QToolButton) if b.toolTip() == "Refresh").click()
+        assert readings() == [0.0, 0.63]
+        assert "63.0%" in [w.text() for w in view.findChildren(QLabel)]
+
+        next(s for s in panel.findChildren(QShortcut)
+             if s.key().toString() == "Ctrl+R").activated.emit()
+        assert readings() == [0.0, 0.63, 0.63]
+
+        DiplomatApp._build_tray(tray)
+        next(a for a in tray.tray.contextMenu().actions() if a.text() == "Refresh").trigger()
+        assert readings() == [0.0, 0.63, 0.63, 0.63]
+    finally:
+        if hasattr(tray, "tray"):
+            tray.tray.hide()
+        panel.deleteLater()
+        view.deleteLater()
+
+
 def test_sampling_is_paced_by_the_ledger_not_by_the_caller(ledger):
     """An applet that restarts every few minutes must not sample every launch — the
     pacing is the last sample's own timestamp."""
@@ -1499,7 +1554,7 @@ def test_an_insisting_probe_is_not_answered_from_the_keep_window(refusals, monke
     up to half an hour after it was. Nor may holding one cut the sample's retries
     short. The dispatch gate still gets the kept one."""
     clock = [1000.0]
-    monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(quota.time, "time", lambda: clock[0])
     refusals(0)
     assert quota.week_left(insist=True) == 0.9
     refused: list[str] = []
@@ -1510,13 +1565,28 @@ def test_an_insisting_probe_is_not_answered_from_the_keep_window(refusals, monke
     assert quota.week_left() == 0.9
 
 
+@pytest.mark.parametrize("insist", [False, True])
+def test_a_reading_from_before_a_suspend_is_not_answered_after_it(
+        refusals, monkeypatch, insist):
+    """The window is spent elsewhere while the machine sleeps, and only wall time
+    moves through a suspend."""
+    wall = [1000.0]
+    monkeypatch.setattr(quota.time, "time", lambda: wall[0])
+    refusals(0)
+    assert quota.week_left() == 0.9
+    wall[0] += 2 * 3600
+    monkeypatch.setattr(quota, "_fetch",
+                        lambda _token: {"five_hour": None, "seven_day": {"utilization": 80}})
+    assert quota.week_left(insist=insist) == 0.2
+
+
 def test_an_insisting_probe_asks_however_recently_another_caller_was_refused(
         refusals, monkeypatch):
     """The gate probes on every poll, from launch on. Its refusal seconds before the
     sample must not cost the sample its own attempts, or the ledger gets a hole where
     the endpoint would have answered."""
-    clock = [10.0]   # monotonic seconds: just after boot
-    monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
+    clock = [10.0]   # within a TTL of the never-read stamp, 0.0
+    monkeypatch.setattr(quota.time, "time", lambda: clock[0])
     refusals(0)
     monkeypatch.setattr(quota.time, "sleep", lambda secs: clock.__setitem__(0, clock[0] + secs))
     answers = iter([None, None, None, {"five_hour": None, "seven_day": {"utilization": 10}},
@@ -1539,7 +1609,7 @@ def test_an_insisting_probe_takes_a_reading_another_caller_got_while_it_waited(
     past it would spend the shared bucket, and once those attempts were refused,
     leave a hole where a reading seconds old was to hand."""
     clock = [1000.0]
-    monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(quota.time, "time", lambda: clock[0])
     refusals(0)
     asked: list[bool] = []
     gate = [False]

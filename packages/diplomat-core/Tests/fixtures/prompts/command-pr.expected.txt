@@ -13,6 +13,8 @@ Comment https://github.com/acme/widget/pull/337#issuecomment-202:
 
 Work on the PR's branch. Push plain commits; never force-push or rewrite its history. If the PR has been merged or closed since, change nothing and say so in your reply. If its branch is one you cannot push to (a fork that does not allow maintainer edits), push nothing and say so.
 
+Diplomat keeps the rating behind the `risk:*` and `complexity:*` labels on this machine, and puts back a label that lowers it. To change this one's rating, change those labels and write `{"item": "https://github.com/acme/widget/pull/337", "risk": "<level>", "complexity": "<level>"}`, each level `low`, `medium` or `high`, to a new `.json` file in `/home/op/.diplomat/pipeline/set`: Diplomat's next sync keeps that as its rating.
+
 When done, reply to each comment - in its thread, for an inline comment: `Fixed in <commit_hash>` for a change you pushed, the link to a PR you opened, or the answer it asked for. If a comment is unclear, or what it asks cannot or should not be done, reply saying why instead of guessing.
 
 Before you push, run the tests and checks that cover what you changed, and push only what passes.

@@ -217,9 +217,10 @@ struct SettingsView: View {
             FileManager.default.fileExists(atPath: $0.dir, isDirectory: &isDir) && isDir.boolValue
         } ?? false
         let signedIn = account.map { !store.claudeAccountsSignedOut.contains($0.id) } ?? false
+        let setUp = account.map { !store.claudeAccountsNotSetUp.contains($0.id) } ?? false
         let status = !found ? "Folder not found" : account.map {
             SettingsView.claudeAccountStatus(store.claudeAccountReadings[$0.id], signedIn: signedIn,
-                                             now: Date().timeIntervalSince1970)
+                                             setUp: setUp, now: Date().timeIntervalSince1970)
         } ?? ""
         return HStack(spacing: 6) {
             Image(systemName: "person.crop.circle").font(.caption).foregroundStyle(.secondary)
@@ -229,7 +230,7 @@ struct SettingsView: View {
                 TextField("~/.claude", text: field(\.dir))
                     .textFieldStyle(.plain).font(.caption).lineLimit(1)
                 Text(status).font(.caption2)
-                    .foregroundStyle(found && signedIn ? Color.secondary : Color.orange)
+                    .foregroundStyle(found && signedIn && setUp ? Color.secondary : Color.orange)
             }
             Spacer()
             Button { store.claudeAccounts.swapAt(i, i - 1) } label: {
@@ -254,8 +255,9 @@ struct SettingsView: View {
     /// The line under an account: what the probe last read of it. Twin of
     /// `settingsview.claude_account_status`.
     nonisolated static func claudeAccountStatus(_ reading: ClaudeAccounts.Reading?, signedIn: Bool,
-                                                now: TimeInterval) -> String {
+                                                setUp: Bool, now: TimeInterval) -> String {
         guard signedIn else { return "not signed in" }
+        guard setUp else { return "not set up - run claude with it once" }
         guard let reading else { return "no reading" }
         // %.0f rounds a tie to even, as the Linux twin's format does.
         let left = String(format: "%.0f%% left", 100 * reading.weekLeft)
@@ -720,9 +722,9 @@ struct SettingsView: View {
     }
 
     private static let diplomatCommentsDetail = """
-        A comment of yours starting with !Diplomat on a PR or issue in a repo root gets 👀 and \
-        an agent that does what it asks. Only your own account's comments count, and only ones \
-        nobody else edited. Off, comments are not read, and ones left meanwhile are never run.
+        A comment of yours from the last 30 days starting with !Diplomat, on a PR or issue in a \
+        repo root and without your 👀, gets 👀 and an agent that does what it asks. Only your \
+        own account's comments count, and only ones nobody else edited. Off, comments are not read.
         """
 
     private static let reviewRequestsDetail = """

@@ -133,11 +133,19 @@ public enum GitLab {
     private static let answeredStates: Set<String> = ["REVIEWED", "APPROVED", "REQUESTED_CHANGES"]
 
     /// `gitlab-commands` as `CommandRead.decode` reads it: every user note on the merge
-    /// requests and issues read, and `heldAt`, the earliest last-item update of a list whose
-    /// page was full. A note's gid is spelled as a plain `Note`'s whatever its class: a reply
-    /// in its thread turns a note into a `DiscussionNote`, which would read as a new comment.
+    /// requests and issues read, `reacted` where the signed-in user (`currentUser`) put
+    /// `eyes` on it, and `heldAt`, the earliest last-item update of a list whose page was
+    /// full. A note's gid is spelled as a plain `Note`'s whatever its class: a reply in its
+    /// thread turns a note into a `DiscussionNote`, which would read as a new comment.
     public static func commands(_ data: Data) throws -> Data {
         let project = try self.project(data)
+        let obj = try? JSONSerialization.jsonObject(with: data) as? JSON
+        let viewer = username((obj?["data"] as? JSON)?["currentUser"])?.lowercased()
+        func reacted(_ note: JSON) -> Bool {
+            list(note["awardEmoji"]).contains {
+                $0["name"] as? String == "eyes" && viewer != nil && username($0["user"])?.lowercased() == viewer
+            }
+        }
         var comments: [JSON] = []
         var held: [String] = []
         for (name, onPR) in [("mergeRequests", true), ("issues", false)] {
@@ -157,6 +165,7 @@ public enum GitLab {
                         "body": note["body"] as? String ?? "", "createdAt": try utc(note["createdAt"]),
                         "path": position?["filePath"] as? String ?? "",
                         "line": position?["newLine"] as? Int ?? position?["oldLine"] as? Int ?? 0,
+                        "reacted": reacted(note),
                     ])
                 }
             }

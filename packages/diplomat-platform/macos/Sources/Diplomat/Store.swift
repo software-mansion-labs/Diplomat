@@ -413,18 +413,24 @@ final class Store: ObservableObject {
     @Published var claudeAccountReadings: [String: ClaudeAccounts.Reading] = [:]
     /// The configured accounts with no credential stored (`Quota.signedIn`), by id.
     @Published var claudeAccountsSignedOut: Set<String> = []
+    /// The configured accounts not set up (`ClaudeAccounts.isSetUp`), by id.
+    @Published var claudeAccountsNotSetUp: Set<String> = []
 
-    /// Re-read `claudeAccountReadings` and `claudeAccountsSignedOut`, off the main
-    /// actor: the probe dials the usage endpoint once its cache is older than a minute.
+    /// Re-read `claudeAccountReadings`, `claudeAccountsSignedOut` and
+    /// `claudeAccountsNotSetUp`, off the main actor: the probe dials the usage endpoint
+    /// once its cache is older than a minute.
     func refreshClaudeAccountReadings() {
         guard !Headless.active else { return }
         Task {
-            let (read, out) = await Task.detached(priority: .utility) {
-                (Quota.readings(),
-                 Set(ClaudeAccounts.configured().filter { !Quota.signedIn($0) }.map(\.id)))
+            let (read, out, fresh) = await Task.detached(priority: .utility) {
+                let listed = ClaudeAccounts.configured()
+                return (Quota.readings(),
+                        Set(listed.filter { !Quota.signedIn($0) }.map(\.id)),
+                        Set(listed.filter { !ClaudeAccounts.isSetUp($0) }.map(\.id)))
             }.value
             if read != claudeAccountReadings { claudeAccountReadings = read }
             if out != claudeAccountsSignedOut { claudeAccountsSignedOut = out }
+            if fresh != claudeAccountsNotSetUp { claudeAccountsNotSetUp = fresh }
         }
     }
 
@@ -486,21 +492,19 @@ final class Store: ObservableObject {
     }
 
     /// Whether the operator's `!Diplomat` comments queue agents (`pollDiplomatComments`).
-    /// Persisted; kicks a poll on enable. Off, nothing is read and every mark is dropped, so
-    /// switching it back on never runs the comments left meanwhile.
+    /// Persisted; kicks a poll on enable. Off, nothing is read and the marks stand, so
+    /// switching it back on runs the commands left meanwhile, `Commands.lookback` back at most.
     @Published var diplomatCommentsEnabled: Bool {
         didSet {
             persist(diplomatCommentsEnabled, forKey: Keys.diplomatCommentsEnabled)
-            if !diplomatCommentsEnabled { diplomatCommentMarks = [:] }
             if diplomatCommentsEnabled && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
         }
     }
 
     /// How far each root's `!Diplomat` comments have been read, by root key. A root with no
-    /// mark is baselined by its first read, so adding a root never runs its backlog; dropped
-    /// as `communityIssuesSince`'s are.
+    /// mark reads back `Commands.lookback`; dropped as `communityIssuesSince`'s are.
     private(set) var diplomatCommentMarks: [String: CommandMark] {
-        didSet { persistJSON(diplomatCommentMarks, forKey: Keys.diplomatCommentMarks) }
+        didSet { persistJSON(diplomatCommentMarks, forKey: Keys.diplomatCommentReads) }
     }
 
     /// The logins the auto-review monitor is limited to, as the operator typed them.
@@ -1272,16 +1276,19 @@ final class Store: ObservableObject {
     /// poll either way.
     @Published private(set) var startingTasks: [QueuedAgentTask] = []
 
+    /// Starting keys the last commit no longer offered (`requeue`).
+    private var unofferedStarting: Set<String> = []
+
     /// This poll's deferrals, published as `queuedTasks` only once the whole cycle
     /// has succeeded: a failed fetch means "we no longer know what is owed", which
     /// is not the same as "nothing is owed", and must not empty the list.
     private var stagedQueue: [QueuedAgentTask] = []
 
-    /// The operator's drag order, by queue key. Pruned to what is still offered on
-    /// every commit, so it can't grow past the work it describes. Held in memory and
-    /// mirrored to disk, like every other persisted setting — a read-through property
-    /// would lose the arrangement for a whole session in the modes where writes are
-    /// suppressed.
+    /// The operator's drag order, by queue key. Pruned to what is still offered or
+    /// starting on every commit, so it can't grow past the work it describes. Held in
+    /// memory and mirrored to disk, like every other persisted setting — a read-through
+    /// property would lose the arrangement for a whole session in the modes where writes
+    /// are suppressed.
     private var queuedTaskOrder: [String] {
         didSet { persist(queuedTaskOrder, forKey: Keys.queuedTaskOrder) }
     }
@@ -1302,7 +1309,7 @@ final class Store: ObservableObject {
         static let communityIssuesEnabled = "communityIssuesEnabled"
         static let communityIssuesSince = "communityIssuesSince"
         static let diplomatCommentsEnabled = "diplomatCommentsEnabled"
-        static let diplomatCommentMarks = "diplomatCommentMarks"
+        static let diplomatCommentReads = "diplomatCommentReads"
         static let reviewReqAttempts = "reviewReqAttempts"
         static let myReviewAttempts = "myReviewAttempts"
         static let reviewRequestsHandled = "reviewRequestsHandled"
@@ -1492,6 +1499,8 @@ final class Store: ObservableObject {
         if !Headless.active {
             Store.migrateLegacyDefaultsIfNeeded()
             Store.migrateTerminalChoiceIfNeeded()
+            // The `!Diplomat` marks' old key: they may stand past a command never taken.
+            UserDefaults.standard.removeObject(forKey: "diplomatCommentMarks")
         }
         let defaults = UserDefaults.standard
         usernameOverride = defaults.string(forKey: Keys.usernameOverride) ?? ""
@@ -1540,7 +1549,7 @@ final class Store: ObservableObject {
         communityIssuesSince = Store.communityMarks(defaults.object(forKey: Keys.communityIssuesSince),
                                                     primary: primary)
         diplomatCommentsEnabled = defaults.object(forKey: Keys.diplomatCommentsEnabled) as? Bool ?? true
-        diplomatCommentMarks = defaults.data(forKey: Keys.diplomatCommentMarks)
+        diplomatCommentMarks = defaults.data(forKey: Keys.diplomatCommentReads)
             .flatMap { try? JSONDecoder().decode([String: CommandMark].self, from: $0) } ?? [:]
         queueAutoRun = defaults.object(forKey: Keys.queueAutoRun) as? Bool ?? true
         // Auto-approvals OFF by default — an auto-review never submits a verdict on my
@@ -1971,6 +1980,13 @@ final class Store: ObservableObject {
 
     func refresh() async { await AppLog.timed("refresh") { await load() } }
 
+    /// ↻: the lists, and a quota reading the Telemetry screen would otherwise wait up
+    /// to a sample interval for.
+    func refreshByHand() async {
+        runTelemetrySampleOnce(force: true)
+        await refresh()
+    }
+
     private func load() async {
         isLoading = true
         error = nil
@@ -2126,7 +2142,9 @@ final class Store: ObservableObject {
             if let account { claudeAccount = account } else { claudeAccount = await Store.spawnAccount() }
             if let claudeAccount { AgentRegistry.stageAccount(record.runID, claudeAccount.id) }
         }
-        if let directory { AgentRegistry.stageDirectory(record.runID, directory) }
+        // Recorded whatever it is: the repo root can change while the run is up.
+        let folder = directory ?? AgentSpawner.repoPath
+        AgentRegistry.stageDirectory(record.runID, folder)
         var service = false
         if runner == .opencode {
             // Off this actor: it runs the binary, which takes most of a second on 1.x.
@@ -2139,7 +2157,7 @@ final class Store: ObservableObject {
         if service {
             guard let minted = OpenCodeCLI.stageSession(
                 promptFile: AgentRegistry.promptPath(record.runID),
-                directory: directory ?? AgentSpawner.repoPath, model: AppConfig.agentModel) else {
+                directory: folder, model: AppConfig.agentModel) else {
                 bookWritten(AgentRegistry.forget([record.runID]))
                 throw AgentSpawner.SpawnError.write("could not stage the OpenCode session")
             }
@@ -2155,7 +2173,7 @@ final class Store: ObservableObject {
             pidPath: AgentRegistry.pidPath(record.runID).path,
             runner: runner, port: port, serviceSession: session,
             settingsPath: AgentRegistry.stageHooks(record.runID),
-            tokenItem: AppConfig.agentTokenKeychainItem, directory: directory,
+            tokenItem: AppConfig.agentTokenKeychainItem, directory: folder,
             account: claudeAccount)
         let detached = AgentSpawner.detaches(AppConfig.agentHeadless)
         do {
@@ -2318,6 +2336,7 @@ final class Store: ObservableObject {
             if Headless.active, let gate = Store.settleGate { await gate() }
             bookWritten(Store.persistRunChanges(pass.tick.records))
             publish(pass)
+            await answerFirstRuns(pass.tick)
             await retireFinished(pass)
             if !networkEnabled { await retireNetworkRuns(pass) }
             noteSilentProbes()
@@ -2384,6 +2403,8 @@ final class Store: ObservableObject {
                 // wedged.
                 merged.quietDigest = f.quietDigest
                 merged.quietSince = f.quietSince
+                // What a tick that cannot read the screen goes by.
+                merged.atFirstRun = f.atFirstRun
                 return merged
             }
             // The rows with no line on disk to merge into, in `learned`'s order.
@@ -2478,6 +2499,12 @@ final class Store: ObservableObject {
         if !ciConcluded.isEmpty {
             saveMyCIAttempts(ReviewReconcile.conclude(loadMyCIAttempts(), prs: ciConcluded, at: Date()))
         }
+        let conflictsConcluded = ReviewReconcile.concluded(gone, verdicts: t.states,
+                                                           kind: AutofixWork.kindConflicts)
+        if !conflictsConcluded.isEmpty {
+            saveMyConflictAttempts(ReviewReconcile.conclude(loadMyConflictAttempts(),
+                                                            prs: conflictsConcluded, at: Date()))
+        }
         concludePipelineRuns(gone, verdicts: t.states)
         // Forgetting deletes every trace a run leaves — record, directory, prompt,
         // handle — so a retirement that was wrong is otherwise just a row that stopped
@@ -2498,6 +2525,100 @@ final class Store: ObservableObject {
         if !audited.isEmpty { Store.auditReviews(audited, me: me) }
         OpenCodeProbe.forgetAdopted(Set(gone.map(\.runID)))
         await settleLedger(priced)
+    }
+
+    /// The first-run screens each run in the book has been answered or reported at.
+    private var firstRunsSeen: [String: Set<AgentActivity.FirstRunScreen>] = [:]
+
+    /// Answer or report, once per screen, each tracked run held at a Claude Code first-run
+    /// screen (`Resolution.firstRun`).
+    private func answerFirstRuns(_ t: AgentState.Tick) async {
+        let booked = Set(t.records.map(\.runID))
+        firstRunsSeen = firstRunsSeen.filter { booked.contains($0.key) }
+        let waiting = t.rows.compactMap {
+            r, verdict -> (AgentState.RunRecord, AgentActivity.FirstRunScreen)? in
+            guard !r.untracked, let screen = verdict.firstRun,
+                  firstRunsSeen[r.runID, default: []].insert(screen).inserted else { return nil }
+            return (r, screen)
+        }
+        guard !waiting.isEmpty else { return }
+        let root = AgentSpawner.repoPath
+        let lines = await Task.detached(priority: .userInitiated) {
+            waiting.map { Store.answerFirstRun($0.0, $0.1, root: root) }
+        }.value
+        for line in lines { AuditLog.log("auto", "first-run", line) }
+        refreshAudit()
+    }
+
+    /// Answer a trust prompt on an account other than the default with "Yes, I trust this
+    /// folder" (Down, Enter) when it asks about the folder the run was spawned in and
+    /// ~/.claude trusts that, in a tmux pane, where keys reach the agent without a window;
+    /// else tell the operator what to run. The feed's line.
+    nonisolated static func answerFirstRun(_ r: AgentState.RunRecord,
+                                           _ screen: AgentActivity.FirstRunScreen,
+                                           root: String) -> String {
+        let id = AgentRegistry.runAccount(r.runID) ?? ""
+        let home = ClaudeAccounts.parse([["dir": "~/.claude"]])[0]
+        // A run outlives its account's removal from Settings; its id is its dir.
+        let account = ClaudeAccounts.all().first { $0.id == id }
+            ?? (id.isEmpty ? home : ClaudeAccounts.parse([["dir": id]])[0])
+        // "" for a run booked before spawns recorded the repo root.
+        let own = AgentRegistry.runDirectory(r.runID)
+        let folder = own.isEmpty ? root : own
+        // Read off the screen again just before the keys: the menu wraps, so Down from
+        // "Yes" lands on "No, exit", and a spawn whose `cd` failed asks about another folder.
+        func answerable(_ now: String) -> Bool {
+            let seen: AgentActivity.FirstRunScreen? = AgentActivity.firstRunScreen(in: now)
+            guard seen == .trust, let named: String = trustPromptFolder(now) else { return false }
+            let asked: String = physical(named)
+            let ours: String = physical(folder)
+            return asked == ours
+        }
+        if screen == .trust, !account.isDefault, ClaudeAccounts.trusts(home, dir: folder),
+           TerminalFocus.pressKeys(tty: r.tty, ["Down", "Enter"], showing: answerable) {
+            return "Trusted \(folder) for account \(account.name), as ~/.claude does"
+        }
+        var what: String = screen.phrase
+        if screen == .trust { what += " for " + folder }
+        // Plain `claude` never shows the bypass warning.
+        let claude: String = screen == .bypass ? "claude --dangerously-skip-permissions" : "claude"
+        var run: String = claude
+        if !account.isDefault {
+            run = ClaudeAccounts.configDirEnv + "=" + account.dir + " " + claude
+        }
+        let who: String = r.label.isEmpty ? r.runID : r.label
+        return who + " waits at Claude Code's " + what + " on account " + account.name
+            + ": run " + run + " there once"
+    }
+
+    /// The folder Claude Code's trust prompt on `screen` names, while its cursor is on
+    /// "No, exit"; nil otherwise. The path is the rows after "Accessing workspace:" up to a
+    /// blank one, as the prompt wraps it at the pane's width. Twin of
+    /// `store._trust_prompt_folder`.
+    nonisolated static func trustPromptFolder(_ screen: String) -> String? {
+        let lines: [String] = screen.components(separatedBy: .newlines)
+        let rows: [String] = lines.map { (row: String) -> String in
+            row.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        }
+        guard rows.contains("❯ No, exit"),
+              let head: Int = rows.firstIndex(of: "Accessing workspace:") else { return nil }
+        var path: [String] = []
+        for row in rows[(head + 1)...] {
+            if !row.isEmpty {
+                path.append(row)
+            } else if !path.isEmpty {
+                break
+            }
+        }
+        return path.isEmpty ? nil : path.joined()
+    }
+
+    /// `path` through its symlinks, as Claude Code names a folder; lexically cleaned when
+    /// it does not exist.
+    nonisolated static func physical(_ path: String) -> String {
+        guard let real = realpath(path, nil) else { return (path as NSString).standardizingPath }
+        defer { free(real) }
+        return String(cString: real)
     }
 
     /// The feed's verb for a run leaving the book. A merged PR's run is "retire" wherever
@@ -3351,11 +3472,12 @@ final class Store: ObservableObject {
     /// any PR of mine that GitHub currently reports CONFLICTING and that has no agent on
     /// it gets a Resolve-conflicts agent. A spawn that failed (e.g. terminal-automation
     /// permission revoked) leaves no attempt record, so it retries on every poll tick
-    /// until an agent launches (and is audit-logged each time); the `ReviewReconcile`
-    /// backoff then paces re-dispatches of a conflict a launched agent didn't clear. A
-    /// conflict that already existed when the monitor first saw the PR (which the
-    /// edge-trigger baselines) still gets an agent. The record is pruned once the PR is
-    /// known mergeable again.
+    /// until an agent launches (and is audit-logged each time). Attempts are stamped with
+    /// the head sha (`ConflictReconcile`): a head gets at most `maxAttempts` runs on the
+    /// `ReviewReconcile` ladder, and none after one that ended on its own word
+    /// (`retireFinished`). A conflict that already existed when the monitor first saw the
+    /// PR (which the edge-trigger baselines) still gets an agent. The record is pruned
+    /// once the PR is known mergeable again.
     ///
     /// An unchecked GitLab merge request (`AgentTaskQueue.conflicting`) is re-offered only
     /// while its fix is queued, since the commit drops what a cycle does not offer: it
@@ -3363,7 +3485,8 @@ final class Store: ObservableObject {
     ///
     /// Not private: the queue self-test drives it.
     func reconcileMyConflicts(snaps: [PRSnapshot], now: Date) async {
-        var attempts = loadMyConflictAttempts()
+        let prior = loadMyConflictAttempts()
+        var dispatched: [String: ReviewAttempt] = [:]
         let queued = Set(queuedTasks.filter { $0.job.auditAction == "conflicts" }.compactMap(\.job.item))
         let owed = AgentTaskQueue.conflicting(snaps, roots: roots)
         let conflicted = snaps.filter { s in
@@ -3371,17 +3494,14 @@ final class Store: ObservableObject {
         }
         for s in conflicted {
             let key = item(url: s.url, number: s.number)
-            let inFlight = await self.inFlight(key)
-            let decision = ReviewReconcile.decide(prior: attempts[key],
-                                                  stamp: AttemptStamp.conflicting,
-                                                  inFlight: inFlight, banned: false, now: now)
-            if case .dispatch(let attemptNumber) = decision {
-                if await dispatchConflictFix(number: s.number, url: s.url,
-                                             attemptNumber: attemptNumber, source: .auto,
-                                             headSha: s.headSha).didSpawn {
-                    attempts[key] = ReviewAttempt(requestedAt: AttemptStamp.conflicting,
-                                                  lastDispatchedAt: now, attempts: attemptNumber)
-                }
+            let decision = ConflictReconcile.decide(prior: prior[key], head: s.headSha,
+                                                    inFlight: await inFlight(key), now: now)
+            if case .dispatch(let attemptNumber) = decision,
+               await dispatchConflictFix(number: s.number, url: s.url,
+                                         attemptNumber: attemptNumber, source: .auto,
+                                         headSha: s.headSha).didSpawn {
+                dispatched[key] = ReviewAttempt(requestedAt: s.headSha, lastDispatchedAt: now,
+                                                attempts: attemptNumber)
             }
         }
         // Prune only when the PR is known NOT conflicting. GitHub transiently reports
@@ -3390,8 +3510,9 @@ final class Store: ObservableObject {
         // comes back as CONFLICTING a poll later.
         let keepKeys = Set(snaps.filter { $0.mergeable != "MERGEABLE" }
             .map { item(url: $0.url, number: $0.number) })
-        attempts = attempts.filter { keepKeys.contains($0.key) || inUnreadRoot($0.key) }
-        saveMyConflictAttempts(attempts)
+        // Onto the records as they stand now: the awaits above let a retirement conclude one.
+        saveMyConflictAttempts(loadMyConflictAttempts().merging(dispatched) { _, new in new }
+            .filter { keepKeys.contains($0.key) || inUnreadRoot($0.key) })
     }
 
     private func loadMyConflictAttempts() -> [String: ReviewAttempt] {
@@ -3530,9 +3651,9 @@ final class Store: ObservableObject {
 
     /// Each root on its own `CommandMark`, read as the community issues are: a root whose
     /// read fails keeps its mark and is logged, never failed as a poll. A root with no mark
-    /// only takes one (`Commands.baseline`). A command found but not taken holds the mark
-    /// at it (`Commands.advance`'s `deferred`), so a later read still returns it. Each
-    /// command queued gets 👀 (`reactToCommands`).
+    /// reads back `Commands.lookback` (`CommandMark.unread`). A command found but not taken
+    /// holds the mark at it (`Commands.advance`'s `deferred`), so a later read still returns
+    /// it. Each command queued gets 👀 (`reactToCommands`), which later reads skip.
     ///
     /// Not private: the queue self-test drives it with a stubbed gh, and `clock` in place of
     /// each root's read time.
@@ -3547,27 +3668,20 @@ final class Store: ObservableObject {
         var failed: [(root: PRRef.LocalRepo, error: Error)] = []
         for root in polled {
             let now = clock ?? Date()
-            let held: CommandMark? = diplomatCommentMarks[root.key]
+            let mark: CommandMark = diplomatCommentMarks[root.key] ?? .unread
             let me: String
-            var answer: CommandRead.Page?
+            let page: CommandRead.Page
             do {
                 me = try await signedInLogin(root)
-                if let mark = held {
-                    answer = try await AutofixMonitor.fetchDiplomatComments(
-                        root: root, me: me, since: Commands.windowStart(mark, now: now))
-                }
+                page = try await AutofixMonitor.fetchDiplomatComments(
+                    root: root, me: me, since: Commands.windowStart(mark, now: now))
             } catch {
                 failed.append((root, error))
                 continue
             }
-            // Switched off while that ran: a mark written now would run, once it is back on,
-            // what was left meanwhile.
+            // Switched off while that ran: nothing more is queued.
             guard diplomatCommentsEnabled else { return }
             read.append(root)
-            guard let mark = held, let page = answer else {
-                diplomatCommentMarks[root.key] = Commands.baseline(now: now)
-                continue
-            }
             let found: [ForgeComment] = Commands.scan(page.comments, me: me, mark: mark, now: now)
             let put = queueDiplomatComments(found, root: root)
             let takenIDs: Set<String> = Set(put.taken.map(\.id))
@@ -3635,8 +3749,9 @@ final class Store: ObservableObject {
         return (taken, queued)
     }
 
-    /// Put 👀 on each of `queued`, so the operator sees an agent took it. Best effort: a
-    /// failure is said in the feed and never retried, its ask and mark standing.
+    /// Put 👀 on each of `queued`: what tells the operator, and every later read, that an
+    /// agent took it. Best effort: a failure is said in the feed and never retried, its ask
+    /// and mark standing; only this machine's `seen` then keeps it from being queued again.
     private func reactToCommands(_ queued: [ForgeComment], root: PRRef.LocalRepo) async {
         var said = false
         for c in queued {
@@ -3728,7 +3843,7 @@ final class Store: ObservableObject {
                 prior: prior[key], stamp: stamp, inFlight: await inFlight(key),
                 banned: BanList.isBanned(r.author, in: banned), now: now)
             switch decision {
-            case .skipBanned, .skipInFlight, .skipCoolingDown:
+            case .skipBanned, .skipInFlight, .skipCoolingDown, .skipExhausted:
                 continue
             case .skipConcluded:
                 concluded.insert(key)
@@ -3844,7 +3959,8 @@ final class Store: ObservableObject {
     /// missing evidence is how two agents end up on it. A released agent does not: its
     /// run ended.
     func inFlight(_ item: String) async -> Bool {
-        await agentTick().tick.inFlight(item: item)
+        if pinnedInFlight.contains(item) { return true }
+        return await agentTick().tick.inFlight(item: item)
     }
 
     /// How many bays of this device's cap the last tick found held, published so the panel
@@ -3878,6 +3994,14 @@ final class Store: ObservableObject {
         guard Headless.active else { return }
         agentRows = rows
     }
+
+    /// Items `inFlight` answers taken, for headless runs only: a pinned row is drawn,
+    /// not booked, so the tick the dedup reads has no run on its PR.
+    func pinInFlight(_ items: Set<String>) {
+        guard Headless.active else { return }
+        pinnedInFlight = items
+    }
+    private var pinnedInFlight: Set<String> = []
 
     /// Drive `publish` over a tick a self-test composed itself.
     ///
@@ -3986,18 +4110,18 @@ final class Store: ObservableObject {
     }
 
     /// The `ReviewAttempt.requestedAt` stamp each monitor files its dispatches
-    /// under. The review-thread and conflict reconcilers have no GitHub timestamp to
-    /// use — the PR simply is or isn't in the state they watch — so a constant stands in.
+    /// under. The review-thread reconciler has no GitHub timestamp to use — the PR
+    /// simply is or isn't in the state it watches — so a constant stands in. A conflict
+    /// fix is filed under the head sha `dispatchConflictFix` is handed.
     ///
     /// Single-sourced because two places write the same stamp: the reconciler when it
     /// dispatches, and the queue when it runs a dispatch the cap deferred
-    /// (`AgentJob.attemptStamp`). Two spellings of "conflicting" would
+    /// (`AgentJob.attemptStamp`). Two spellings of "unresolved" would
     /// not fail anything loudly — `ReviewReconcile` would just read the queue's
     /// record as a *different* request and hold the retry for the 1h re-request
     /// cooldown instead of the 5m→3h ladder.
     enum AttemptStamp {
         static let unresolvedReview = "unresolved"
-        static let conflicting = "conflicting"
         /// A review request has a real timestamp; `"-"` is the unknown-stamp
         /// sentinel `ReviewReconcile` already documents.
         static func reviewRequest(_ r: AutofixMonitor.ReviewRequest) -> String {
@@ -4065,23 +4189,28 @@ final class Store: ObservableObject {
         var staged = stagedQueue + commsKeptAdopted(offered: stagedQueue)
         // A root whose read failed offered nothing this cycle; its rows stand.
         let offered = Set(staged.map(\.id))
-        staged += queuedTasks.filter { entry in
+        staged += (queuedTasks + startingTasks).filter { entry in
             !offered.contains(entry.id) && entry.job.item.map(inUnreadRoot) == true
         }
         stagedQueue = []
-        let ordered = AgentTaskQueue.order(offered: staged.map(\.id), saved: queuedTaskOrder)
+        let ordered = arrangement(staged.map(\.id))
         queuedTaskOrder = ordered
-        // Work already starting is still offered — the attempt record that stops it
+        // Work already starting can still be offered — the attempt record that stops it
         // being offered is written when its spawn answers — so a poll landing mid-
-        // dispatch would draw it a second time, back in the queue it just left. It
-        // keeps its place in the saved ARRANGEMENT, because a start that fails is
-        // re-offered, and dropping the key here would send it to the back.
+        // dispatch would draw it a second time, back in the queue it just left.
         let starting = Set(startingTasks.map(\.id))
+        unofferedStarting = starting.subtracting(ordered)
         queuedTasks = ordered.compactMap { id in
             starting.contains(id) ? nil : staged.first { $0.id == id }
         }
         let waiting = Set(staged.map(\.job.label))
         forgetJobRefusals { waiting.contains($0) }
+    }
+
+    /// `keys` in the operator's saved order, with the work starting kept in its place: a
+    /// start that fails is re-offered, and dropping its key would send it to the back.
+    private func arrangement(_ keys: [String]) -> [String] {
+        AgentTaskQueue.order(offered: keys + startingTasks.map(\.id), saved: queuedTaskOrder)
     }
 
     func forgetJobRefusals(keeping keep: (String) -> Bool) {
@@ -4199,10 +4328,9 @@ final class Store: ObservableObject {
             case .failed where entry.job.promptFailure == nil: return
             // Every remaining entry run in the same place would be priced against the
             // same windows (one in the same currency), or the same disk or memory, or
-            // offered to the same silent daemon, and get the same answer, and the
-            // dispatch has already re-staged this one for the commit at the end of the
-            // cycle. Draining on would cost a round of refusals to no end. A refusal for
-            // the job's own reason moves on to the next.
+            // offered to the same silent daemon, and get the same answer, and this one is
+            // back in its place on the list. Draining on would cost a round of refusals to
+            // no end. A refusal for the job's own reason moves on to the next.
             case .unaffordable: broke.insert(claude)
             case .lowDisk, .lowMemory, .networkDown: stopped.insert(here)
             default: break
@@ -4610,12 +4738,12 @@ final class Store: ObservableObject {
     ///
     /// Without this it would appear on the next poll, up to a poll period after the
     /// press — and a press that leaves the panel exactly as it was reads as a press
-    /// that did nothing. Re-arranged through the same `AgentTaskQueue.order` the commit
-    /// uses, so the rows land in their band and in the operator's arrangement, not
-    /// merely at the end.
+    /// that did nothing. Re-arranged through the same `arrangement` the commit uses, so
+    /// the rows land in their band and in the operator's arrangement, not merely at the
+    /// end.
     private func publishRequested(_ entries: [RequestedWork]) {
         let tasks = queuedTasks + entries.compactMap(requestedTask)
-        let ordered = AgentTaskQueue.order(offered: tasks.map(\.id), saved: queuedTaskOrder)
+        let ordered = arrangement(tasks.map(\.id))
         queuedTaskOrder = ordered
         queuedTasks = ordered.compactMap { id in tasks.last { $0.id == id } }
     }
@@ -4812,7 +4940,7 @@ final class Store: ObservableObject {
     /// (`dispatchAgent` books the run - `spawnTracked` - and awaits
     /// `settleAgents` before it returns, and `endStarting` resumes on that continuation
     /// without suspending again). Between them the task is a row the whole way: never
-    /// drawn twice, and never missing.
+    /// drawn twice, and never missing. One the gate defers crosses back (`requeue`).
     @discardableResult
     private func runQueuedTask(_ entry: QueuedAgentTask,
                                forced: Bool) async -> DispatchOutcome {
@@ -4822,6 +4950,12 @@ final class Store: ObservableObject {
                                           bypassCapacity: true, forced: forced)
         endStarting(entry.id)
         if outcome.didSpawn { recordQueuedAttempt(entry) }
+        switch outcome {
+        case .unaffordable, .lowDisk, .lowMemory, .banListUnreadable, .networkRefused,
+             .networkDown:
+            requeue(entry)
+        default: break
+        }
         commsSettled(entry, outcome)
         settleRequested(entry, outcome)
         return outcome
@@ -4839,6 +4973,7 @@ final class Store: ObservableObject {
     func beginStarting(_ entry: QueuedAgentTask) {
         queuedTasks.removeAll { $0.id == entry.id }
         guard !startingTasks.contains(where: { $0.id == entry.id }) else { return }
+        unofferedStarting.remove(entry.id)
         startingTasks.append(entry)
     }
 
@@ -4864,6 +4999,16 @@ final class Store: ObservableObject {
     /// end.
     func dropQueuedTask(_ id: String) {
         queuedTasks.removeAll { $0.id == id }
+    }
+
+    /// Put a task back where the operator's arrangement places it, unless a poll that
+    /// no longer offered it committed while it was starting. The arrangement is only
+    /// read: rewriting it here would prune the keys of rows starting or just dropped.
+    private func requeue(_ entry: QueuedAgentTask) {
+        guard !unofferedStarting.contains(entry.id) else { return }
+        let tasks = [entry] + queuedTasks
+        queuedTasks = AgentTaskQueue.order(offered: tasks.map(\.id), saved: queuedTaskOrder)
+            .compactMap { id in tasks.last { $0.id == id } }
     }
 
     /// Write the retry-backoff record for a task the queue dispatched, into the same
@@ -4911,7 +5056,7 @@ final class Store: ObservableObject {
     /// in both.
     func executeQueuedTask(_ id: String) async {
         guard let entry = queuedTasks.first(where: { $0.id == id }) else { return }
-        // Refused before it leaves the queue, where it would be missing until the next poll.
+        // Refused in place, rather than sent through the starting band to be refused there.
         refreshBanList()
         if heldByBanList(entry) {
             error = "\(entry.job.label): \(BanList.unreadReason)."
@@ -4927,8 +5072,8 @@ final class Store: ObservableObject {
         case .networkRefused(let why), .networkDown(let why):
             error = "\(entry.job.label) was not offered: \(why)."
         // The rest are all logged by the step that decided them, but a feed line is
-        // not an answer to a click: the row vanished and nothing opened, so say why
-        // in the panel, as the per-row Resolve button does (`resolveConflicts`).
+        // not an answer to a click: nothing opened, so say why in the panel, as the
+        // per-row Resolve button does (`resolveConflicts`).
         case .failed:
             error = "\(entry.job.label) failed to spawn — see the activity log."
         case .inFlight:
@@ -4954,7 +5099,8 @@ final class Store: ObservableObject {
     /// rebuilds the list and the restart that empties it.
     func moveQueuedTask(_ id: String, onto target: String) {
         let current = queuedTasks
-        let ordered = AgentTaskQueue.reorder(current.map(\.id), moving: id, onto: target)
+        let ordered = AgentTaskQueue.reorder(arrangement(current.map(\.id)),
+                                             moving: id, onto: target)
         queuedTaskOrder = ordered
         queuedTasks = ordered.compactMap { key in current.first { $0.id == key } }
     }
@@ -5170,7 +5316,8 @@ final class Store: ObservableObject {
     /// a panel click is subject to none of them. Every one of those refusals queues
     /// the job, which is what the panel's Agent-tasks list shows as *queued*: a
     /// monitor's find by `stageQueued`, an ask by staying on the ask list, which
-    /// `offerRequestedWork` re-offers every poll.
+    /// `offerRequestedWork` re-offers every poll, and one the queue dispatched also
+    /// by `requeue`.
     ///
     /// `bypassCapacity` is for the two callers that have already answered the
     /// capacity question themselves: the queue drain (which counted the free slot it
@@ -5374,10 +5521,10 @@ final class Store: ObservableObject {
     ///
     /// A job the network does not take starts no agent here either. Automatic work is
     /// queued again: a monitor's find by `stageQueued`, an ask by staying on the ask list,
-    /// which `offerRequestedWork` re-offers every poll. A refusal of the job's own is said
-    /// once for the job, in the feed and on its row (`networkJobRefusals`), a daemon that
-    /// takes no job once per spell. A job the operator started is answered with the
-    /// sentence.
+    /// which `offerRequestedWork` re-offers every poll, and one the queue dispatched also
+    /// by `requeue`. A refusal of the job's own is said once for the job, in the feed and
+    /// on its row (`networkJobRefusals`), a daemon that takes no job once per spell. A job
+    /// the operator started is answered with the sentence.
     ///
     /// An offer with no definite answer may be in the pool. Automatic work is offered
     /// again from the queue, which the daemon answers with the task it holds; the
@@ -5668,7 +5815,7 @@ final class Store: ObservableObject {
                            authorLogin: nil,
                            ledgerKey: AutofixWork.ledgerKey(kind: AutofixWork.kindConflicts,
                                                             prURL: url, headSha: headSha),
-                           counter: .conflicts, attemptStamp: AttemptStamp.conflicting,
+                           counter: .conflicts, attemptStamp: headSha,
                            directory: root.path)
         return await dispatchAgent(job, source: source, attemptNumber: attemptNumber)
     }
@@ -6031,7 +6178,7 @@ final class Store: ObservableObject {
     /// machine's tokens that goes on the monitored repo is worth knowing whether or
     /// not the monitors are enabled, and pricing the rate-limit window needs an
     /// unbroken sample series regardless. `TelemetryLog.sampleDue` does the pacing, so calling
-    /// this more often than the sample interval is free.
+    /// this more often than the sample interval is free. `force` skips it, for ↻.
     ///
     /// The worker is launched rather than awaited: its probe insists
     /// (`Quota.readings`), and the poll loop this rides has agent rows and device
@@ -6039,8 +6186,8 @@ final class Store: ObservableObject {
     /// than as a `Task`, because insisting means waiting out the endpoint's bucket —
     /// minutes of blocking, which must not sit on one of the cooperative pool's few
     /// threads.
-    func runTelemetrySampleOnce() {
-        guard !takingTelemetrySample, TelemetryLog.sampleDue() else { return }
+    func runTelemetrySampleOnce(force: Bool = false) {
+        guard !takingTelemetrySample, force || TelemetryLog.sampleDue() else { return }
         takingTelemetrySample = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
             TelemetryLog.takeSample()

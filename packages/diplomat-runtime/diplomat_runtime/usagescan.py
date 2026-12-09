@@ -653,27 +653,29 @@ def _shell_probe() -> tuple[str | None, str | None]:
     because an rc is free to print above the answer, another executable's path
     included (``which ls``); an alias or a shell function fails the test — ``command
     -v`` describes those rather than locating them — and reads the same as not
-    installed. stdin is ``/dev/null``: an interactive shell that inherited a terminal
-    would try to drive it.
+    installed. stdin is ``/dev/null`` and the session a new one, with no terminal: an
+    interactive shell that inherited one would try to drive it.
     """
-    from . import review
+    from . import promptcore, review
 
     shell = review.user_shell()
     inner = f"{shlex.quote(shell)} -i -c {shlex.quote(_SHELL_PROBE)}"
     try:
         proc = subprocess.Popen(  # noqa: S603 - the user's own shell, quoted argument
             [shell, "-l", "-c", inner], stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         return None, None
+    text = None
     try:
         text = _answer(proc).decode(locale.getpreferredencoding(False), errors="replace")
     except (OSError, subprocess.SubprocessError):
         return None, None
     finally:
         proc.stdout.close()
-        if proc.poll() is None:
-            proc.kill()
+        if text is None or proc.poll() is None:
+            # The whole session: what an rc started outlives its shell.
+            promptcore.stop(proc)
         proc.wait()
     lines = _ESCAPE_SEQUENCE.sub("", text).splitlines()
     marks = [i for i, line in enumerate(lines) if line.startswith(_STATE_MARKER)]

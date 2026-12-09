@@ -17,7 +17,8 @@ The first two ship **hidden** on both platforms - they're the niche ones; unhide
 them under Settings → *Tools - color & visibility*.
 
 Every row is clickable → opens the PR/issue in your browser. Counts show on each
-card; hit ↻ to refresh, ⏻ to quit (with a confirmation prompt). The data also
+card; hit ↻ to refresh (the [Telemetry](telemetry.md) screen's rate-limit reading
+too), ⏻ to quit (with a confirmation prompt). The data also
 **auto-refreshes every 5 minutes** in the background, so the counts are fresh the
 moment you open the window - even if it was never open before.
 
