@@ -315,13 +315,14 @@ public enum AgentRegistry {
         return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Record the checkout a run works in, when that is not the repo root. Its session is
-    /// found by the directory the agent ran in (`AgentSessionProbe.states`).
+    /// Record the folder a run's agent is spawned in. Its session is found by the
+    /// directory the agent ran in (`AgentSessionProbe.states`).
     public static func stageDirectory(_ runID: String, _ path: String) {
         try? path.write(to: directoryPath(runID), atomically: true, encoding: .utf8)
     }
 
-    /// The checkout this run works in, or "" for the repo root.
+    /// The folder this run's agent was spawned in, or "" when none was recorded: the
+    /// repo root.
     public static func runDirectory(_ runID: String) -> String {
         read(directoryPath(runID))
     }
@@ -449,6 +450,7 @@ public enum AgentRegistry {
             "tty": r.tty,
             "quietDigest": r.quietDigest,
             "quietSince": r.quietSince.map { $0 as Any } ?? NSNull(),
+            "atFirstRun": r.atFirstRun,
             "reapRefusedAt": r.reapRefusedAt.map { $0 as Any } ?? NSNull(),
             "untracked": r.untracked,
             "released": r.released,
@@ -473,6 +475,7 @@ public enum AgentRegistry {
             tty: d["tty"] as? String ?? "",
             quietDigest: d["quietDigest"] as? String ?? "",
             quietSince: number(d["quietSince"]),
+            atFirstRun: JSONInput.flag(d["atFirstRun"]),
             reapRefusedAt: number(d["reapRefusedAt"]),
             untracked: JSONInput.flag(d["untracked"]),
             released: JSONInput.flag(d["released"]),

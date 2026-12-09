@@ -147,13 +147,13 @@ func claudeAccountsSmoke() throws {
         .write(to: work.stateFile)
     chmod(work.stateFile.path, 0o600)
     ClaudeAccounts.trust(repo.path, for: work)
-    let trusted = state(work.stateFile)
-    check(trusted["projects"] as? NSDictionary == [
+    let written = state(work.stateFile)
+    check(written["projects"] as? NSDictionary == [
         key: ["hasTrustDialogAccepted": true, "allowedTools": ["Bash"]],
         "/elsewhere": ["allowedTools": ["x"]],
-    ] as NSDictionary, "the folder trusted, its other fields and other folders kept: \(trusted)")
-    check(trusted["hasCompletedOnboarding"] as? Bool == true
-            && trusted["oauthAccount"] as? NSDictionary == ["emailAddress": "a@b"] as NSDictionary)
+    ] as NSDictionary, "the folder trusted, its other fields and other folders kept: \(written)")
+    check(written["hasCompletedOnboarding"] as? Bool == true
+            && written["oauthAccount"] as? NSDictionary == ["emailAddress": "a@b"] as NSDictionary)
     check((try fm.attributesOfItem(atPath: work.stateFile.path)[.posixPermissions] as? Int) == 0o600,
           "the state file stays owner-only")
     check((try fm.contentsOfDirectory(atPath: work.dir)) == [".claude.json"], "a tmp file was left")
@@ -190,8 +190,61 @@ func claudeAccountsSmoke() throws {
           "the operator's symlinked state file was replaced")
     check((state(dotfile)["projects"] as? NSDictionary)?.allKeys as? [String] == [key],
           "a folder is keyed by its physical path: \(state(dotfile))")
-    print("claude accounts assertions passed")
 
+    // Claude Code's own state (twin of test_claude_accounts_state.py)
+    let other = ClaudeAccount(id: "\(h)/.claude-gmail", name: "other", dir: "\(h)/.claude-gmail")
+    unsetenv("DIPLOMAT_CLAUDE_DIR")
+    check(a.stateFile.path == "\(h)/.claude.json", a.stateFile.path)
+    check(other.stateFile.path == "\(h)/.claude-gmail/.claude.json", other.stateFile.path)
+    setenv("DIPLOMAT_CLAUDE_DIR", "\(h)/fence/claude", 1)
+    check(a.stateFile.path == "\(h)/fence/.claude.json", "the default account's honours DIPLOMAT_CLAUDE_DIR")
+    func writeState(_ account: ClaudeAccount, _ text: String) throws {
+        try fm.createDirectory(at: account.stateFile.deletingLastPathComponent(),
+                               withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: account.stateFile)
+    }
+    check(!ClaudeAccounts.isSetUp(other) && !ClaudeAccounts.trusts(other, dir: "/"),
+          "no state file: not set up, trusts nothing")
+    let stateFiles: [(String, Bool)] = [
+        (#"{"hasCompletedOnboarding": true}"#, true),
+        (#"{"hasCompletedOnboarding": false}"#, true),
+        (#"{"theme": "dark"}"#, true),
+        (#"[{"hasCompletedOnboarding": true}]"#, false),
+        ("{not json", false),
+    ]
+    for (text, setUp) in stateFiles {
+        try writeState(other, text)
+        check(ClaudeAccounts.isSetUp(other) == setUp, "set up from \(text)")
+    }
+    try writeState(other, #"""
+        {"projects": {"/w/repo": {"hasTrustDialogAccepted": true},
+                      "/w/no": {"hasTrustDialogAccepted": false},
+                      "/w/number": {"hasTrustDialogAccepted": 1},
+                      "/w/slash/": {"hasTrustDialogAccepted": true},
+                      "/w/dots/./x/..": {"hasTrustDialogAccepted": true},
+                      "/w/other": {"allowedTools": []},
+                      "/w/junk": "yes"}}
+        """#)
+    let trusted = ["/w/repo", "/w/repo/", "/w/repo/sub/deeper", "/w/slash/x", "/w/dots/y",
+                   "/w/x/../repo/a"]
+    let untrusted = ["/w", "/", "/w/repository", "/w/no", "/w/no/sub", "/w/number",
+                     "/w/other", "/w/junk", "/w/repo/../no"]
+    check(trusted.filter { !ClaudeAccounts.trusts(other, dir: $0) }.isEmpty
+            && untrusted.filter { ClaudeAccounts.trusts(other, dir: $0) }.isEmpty,
+          "trust covers a folder and everything under it: "
+            + "\(trusted.filter { !ClaudeAccounts.trusts(other, dir: $0) }) "
+            + "\(untrusted.filter { ClaudeAccounts.trusts(other, dir: $0) })")
+    let real = home.appendingPathComponent("real/repo")
+    try fm.createDirectory(at: real, withIntermediateDirectories: true)
+    let link = home.appendingPathComponent("link")
+    try fm.createSymbolicLink(at: link, withDestinationURL: home.appendingPathComponent("real"))
+    try writeState(other, #"{"projects": {"\#(physical(real.path))": {"hasTrustDialogAccepted": true}}}"#)
+    check(ClaudeAccounts.trusts(other, dir: link.path + "/repo") && !ClaudeAccounts.trusts(other, dir: link.path),
+          "trust is read through the folder's symlinks, as Claude Code keys it")
+    try writeState(a, #"{"hasCompletedOnboarding": true, "projects": {"/w": {"hasTrustDialogAccepted": true}}}"#)
+    check(ClaudeAccounts.isSetUp(a) && ClaudeAccounts.trusts(a, dir: "/w/repo"),
+          "the default account's own state file")
+    print("claude accounts assertions passed")
     try accountTelemetrySmoke()
 }
 

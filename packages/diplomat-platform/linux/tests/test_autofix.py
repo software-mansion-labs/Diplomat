@@ -4254,6 +4254,18 @@ def test_a_spawn_during_a_tick_is_not_dropped_by_the_write_back(store, monkeypat
     assert slow.run_id in {r.run_id for r in agentregistry.load()}
 
 
+def test_the_write_back_keeps_what_the_screen_said_about_a_first_run_screen(store, monkeypatch):
+    """A tick that cannot read the screen goes by the book's memory of the last one."""
+    from diplomat_runtime import agentregistry
+    from test_first_run_screens import TRUST_SCREEN
+
+    register_run(101, pid=1, tty="pts/1", dispatched_at=time.time() - 60)
+    fake_probes(monkeypatch, processes=agent_alive(1, tty="pts/1", elapsed=60.0),
+                tails={"pts/1": TRUST_SCREEN})
+    store._persist_run_changes(store._agent_tick())
+    assert [r.at_first_run for r in agentregistry.load()] == [True]
+
+
 def _register_inside_the_next_read(monkeypatch, number):
     """Fire a registration of PR ``number`` from inside the registry's next read, the
     way `test_a_run_registered_during_a_forget_survives` pins `forget()`: a read under

@@ -2445,6 +2445,130 @@ do {
       "…but still blocks a second agent: it holds the PR's context, waiting to be typed at")
     check(AgentState.occupying.contains(.unknown) && AgentState.blocking.contains(.unknown),
       "a run nothing is known about keeps both its bay and its dedup")
+    // A first-run screen keeps its bay (twin of test_first_run_screens.py): read as at
+    // the prompt, every poll started another agent that stopped at the same screen.
+    func firstRun(_ r: AgentState.RunRecord, _ screen: String,
+                  elapsed: TimeInterval = 60) -> AgentState.Resolution {
+        AgentState.resolveOne(r, evidence: AgentState.Evidence(
+            processes: .present([4242: AgentState.ProcInfo(tty: "pts/3", elapsed: elapsed,
+                                                           isAgent: true)]),
+            sentinels: .present([]), tails: .present(["pts/3": screen]),
+            mergedPRs: .present([]), liveAgents: .present([:]), tokensLeft: .present(true)),
+            now: now, deadline: AgentState.runDeadline)
+    }
+    let trusting = firstRun(rec("r1"), " ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm")
+    check(trusting.state == .awaitingInput && trusting.firstRun == .trust && trusting.occupying
+            && trusting.reason == "pid 4242 alive; at Claude Code's trust prompt",
+          "a run at the trust prompt holds its bay: \(trusting)")
+    let settingUp = firstRun(rec("r1", age: 6),
+                             " Choose the text style that looks best with your terminal")
+    check(settingUp.state == .awaitingInput && settingUp.firstRun == .setup && settingUp.occupying,
+          "…and at the setup screen, seconds after dispatch too: \(settingUp)")
+    let idle = firstRun(rec("r1"), atPrompt)
+    check(idle.state == .awaitingInput && idle.firstRun == nil && !idle.occupying,
+          "the same run at its prompt gives its bay back: \(idle)")
+    let parked = firstRun(rec("r1", age: AgentState.runDeadline + 3600),
+                          " Yes, I trust this folder", elapsed: AgentState.runDeadline + 3600)
+    check(parked.state == .finished && parked.expired && !parked.occupying,
+          "the run deadline still ends one: \(parked)")
+    // Still by nature: ended by the stillness backstop, its bay went to the next poll,
+    // whose agent stopped at the same screen.
+    let trustTail = " ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm"
+    func stillFor21m(_ screen: String) -> AgentState.Resolution {
+        let seen = AgentState.observeQuiescence([rec("r1", age: 1500)], tails: .present(["pts/3": screen]),
+                                                now: now - AgentState.quietTimeout - 60)
+        return firstRun(seen[0], screen, elapsed: 1500)
+    }
+    let stillTrusting = stillFor21m(trustTail)
+    check(stillTrusting.state == .awaitingInput && !stillTrusting.wedged
+            && stillTrusting.firstRun == .trust && stillTrusting.occupying,
+          "a trust prompt unchanged for 21 minutes still holds its bay: \(stillTrusting)")
+    check(stillFor21m(atPrompt).wedged, "…while the same stillness at its prompt is wedged")
+    // The exemption's memory and its bounds (twin of test_first_run_screens.py).
+    func stillSince(_ r: AgentState.RunRecord, _ screen: String,
+                    _ quiet: TimeInterval) -> AgentState.RunRecord {
+        AgentState.observeQuiescence([r], tails: .present([r.tty: screen]), now: now - quiet)[0]
+    }
+    func evidence(_ tails: Observation<[String: String]>, elapsed: TimeInterval = 1500,
+                  live: [String: String] = [:],
+                  tokens: Observation<Bool> = .present(true)) -> AgentState.Evidence {
+        AgentState.Evidence(
+            processes: .present([4242: AgentState.ProcInfo(tty: "pts/3", elapsed: elapsed,
+                                                           isAgent: true)]),
+            sentinels: .present([]), tails: tails, mergedPRs: .present([]),
+            liveAgents: .present(live), tokensLeft: tokens)
+    }
+    let watched = stillSince(rec("r1", age: 1500), trustTail, AgentState.quietTimeout + 60)
+    check(watched.atFirstRun
+            && AgentState.observeQuiescence([watched], tails: .unavailable("x"), now: now)[0].atFirstRun
+            && !AgentState.observeQuiescence([watched], tails: .present(["pts/3": atPrompt]),
+                                             now: now)[0].atFirstRun,
+          "the record remembers the last screen it could read")
+    for blindTails: Observation<[String: String]> in [.unavailable("are unreadable"),
+                                                      .present(["pts/9": atPrompt])] {
+        let blind = AgentState.resolveOne(watched, evidence: evidence(blindTails), now: now,
+                                          deadline: AgentState.runDeadline)
+        check(blind.state == .running && !blind.wedged && blind.occupying,
+              "a tick that cannot read the screen keeps the exemption: \(blind)")
+        var forgot = watched
+        forgot.atFirstRun = false
+        check(AgentState.resolveOne(forgot, evidence: evidence(blindTails), now: now,
+                                    deadline: AgentState.runDeadline).wedged,
+              "…which a record without the memory has not")
+    }
+    var drifted = rec("untracked:o/r#337", pid: nil)
+    drifted.untracked = true
+    drifted.atFirstRun = true
+    let adopted = AgentState.synthesizeUntracked([drifted], liveAgents: .present(["o/r#337": "pts/5"]),
+                                                 roots: [], now: now)
+    check(adopted.map(\.tty) == ["pts/5"] && !adopted[0].atFirstRun,
+          "a run that moves to another window forgets the old screen")
+    var heir = stillSince(rec("untracked:o/r#337", age: 1500), trustTail, AgentState.quietTimeout + 60)
+    heir.untracked = true
+    heir.released = true
+    check(firstRun(heir, trustTail, elapsed: 1500).wedged,
+          "a released run at a first-run screen is not exempt")
+    let setupTail = " Choose the text style that looks best with your terminal\n ❯ Dark mode"
+    func untrackedStill(_ quiet: TimeInterval) -> AgentState.Resolution {
+        var u = rec("untracked:o/r#337", pid: nil)
+        u.untracked = true
+        return AgentState.resolveOne(stillSince(u, setupTail, quiet),
+                                     evidence: evidence(.present(["pts/3": setupTail]),
+                                                        live: ["o/r#337": "pts/3"]),
+                                     now: now, deadline: AgentState.runDeadline)
+    }
+    func unreadTokensStill(_ quiet: TimeInterval) -> AgentState.Resolution {
+        let age = AgentState.runDeadline + 3600
+        return AgentState.resolveOne(stillSince(rec("r1", age: age), setupTail, quiet),
+                                     evidence: evidence(.present(["pts/3": setupTail]),
+                                                        elapsed: age,
+                                                        tokens: .unavailable("no limit")),
+                                     now: now, deadline: AgentState.runDeadline)
+    }
+    for still in [untrackedStill, unreadTokensStill] {
+        let held = still(AgentState.runDeadline - 60), over = still(AgentState.runDeadline)
+        check(held.state == .awaitingInput && held.firstRun == .setup && !held.wedged
+                && over.state == .finished && over.wedged,
+              "the exemption lasts one run deadline of stillness: \(held) \(over)")
+    }
+    do {
+        let saved = ProcessInfo.processInfo.environment["DIPLOMAT_AGENTS_DIR"]
+        let book = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diplomat-smoke-firstrun-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: book, withIntermediateDirectories: true)
+        setenv("DIPLOMAT_AGENTS_DIR", book.path, 1)
+        defer {
+            if let saved { setenv("DIPLOMAT_AGENTS_DIR", saved, 1) } else { unsetenv("DIPLOMAT_AGENTS_DIR") }
+            try? FileManager.default.removeItem(at: book)
+        }
+        let kept = [AgentState.RunRecord(runID: "a", dispatchedAt: 1, tty: "pts/3", atFirstRun: true)]
+        AgentRegistry.save(kept)
+        check(AgentRegistry.load() == kept, "atFirstRun survives the book")
+        try "{\"version\": \(AgentRegistry.schemaVersion), \"runs\": [{\"runId\": \"b\"}, {\"runId\": \"c\", \"atFirstRun\": 1}]}"
+            .write(to: AgentRegistry.runsPath(), atomically: true, encoding: .utf8)
+        check(AgentRegistry.load().map(\.atFirstRun) == [false, false],
+              "a book from before it, or with a number for it, reads false")
+    }
     // The projections, on one mixed tick.
     let mixed = [rec("auto"), rec("clicked", pid: 7, tty: "pts/9",
                                   source: AgentDispatchGate.Source.panel.rawValue)]
@@ -4004,6 +4128,134 @@ let staleTail = """
 """
 check(!AgentActivity.looksBusy(staleTail), "stale hint in scrollback must not read busy")
 check(!AgentActivity.looksBusy(""), "empty buffer ⇒ not busy")
+// Claude Code's first-run screens (twin of test_first_run_screens.py): tmux captures
+// of 2.1.326 in a folder its account never trusted (path shortened), and on a config
+// directory that never finished its first run (welcome banner cut).
+let trustScreen = """
+
+────────────────────────────────────────────────────────────────────────────────
+ Accessing workspace:
+
+ /Users/me/dev/repo
+
+ Quick safety check: Is this a project you created or one you trust? (Like your own code, a
+ well-known open source project, or work from your team). If not, take a moment to review what's in
+ this folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ Security guide
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ Enter to confirm · Esc to cancel
+
+
+
+"""
+let setupScreen = """
+
+ Let's get started.
+
+ Choose the text style that looks best with your terminal
+ To change this later, run /theme
+
+ ❯ ✔ Auto (match terminal)
+     Dark mode
+     Light mode
+     Dark mode (colorblind-friendly)
+     Light mode (colorblind-friendly)
+     Dark mode (ANSI colors only)
+     Light mode (ANSI colors only)
+
+ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  1  function greet() {
+  2 -  console.log("Hello, World!");
+  2 +  console.log("Hello, Claude!");
+  3  }
+ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  Syntax theme: Monokai Extended (ctrl+t to disable)
+
+
+
+"""
+check(AgentActivity.firstRunScreen(in: trustScreen) == .trust, "the trust prompt")
+check(AgentActivity.firstRunScreen(in: setupScreen) == .setup, "the first-run theme picker")
+check([idleTail, busyTail, ""].allSatisfy { AgentActivity.firstRunScreen(in: $0) == nil },
+      "an agent's own screen is no first-run screen")
+check(AgentActivity.firstRunScreen(in: trustScreen.replacingOccurrences(
+        of: "Yes, I trust this folder", with: "Yes, I tru\n st this  folder")) == .trust,
+      "a marker a narrow pane wrapped")
+check(AgentActivity.firstRunScreen(in: setupScreen.replacingOccurrences(
+        of: "Choose the text", with: "\u{1B}[1mCHOOSE\u{1B}[22m the \u{1B}[38;5;2mtext")) == .setup,
+      "a coloured marker")
+func trustScreenThen(_ n: Int) -> String {
+    trustScreen + (0..<n).map { "line \($0)" }.joined(separator: "\n")
+}
+check(AgentActivity.firstRunScreen(in: trustScreenThen(28)) == .trust
+        && AgentActivity.firstRunScreen(in: trustScreenThen(29)) == nil,
+      "the marker counts on the last 30 non-empty lines and no further up")
+check(AgentActivity.firstRunScreen(in: trustScreen + busyTail) == nil,
+      "a marker above a working status bar is scrollback")
+// The bypass warning, captured from the same build started with
+// --dangerously-skip-permissions past the trust prompt.
+let bypassScreen = """
+
+────────────────────────────────────────────────────────────────────────────────
+  WARNING: Claude Code running in Bypass Permissions mode
+
+  In Bypass Permissions mode, Claude Code will not ask for your approval before running
+  potentially dangerous commands.
+  This mode should only be used in a sandboxed container/VM that has restricted internet access
+  and can easily be restored if damaged.
+
+  By proceeding, you accept all responsibility for actions taken while running in Bypass
+  Permissions mode.
+
+  https://code.claude.com/docs/en/security
+
+  ❯ No, exit
+    Yes, I accept
+
+  Enter to confirm · Esc to cancel
+
+
+
+"""
+check(AgentActivity.firstRunScreen(in: bypassScreen) == .bypass
+        && AgentActivity.FirstRunScreen.bypass.phrase == "bypass-permissions warning",
+      "the bypass warning is its own screen")
+// The same build's REPL footer in each permission mode, with the notices under it. An
+// agent reviewing this code prints the markers; keys sent to its screen would land at
+// its prompt.
+let replFooters = [
+    "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents",
+    "  ⏸ manual mode on · ? for shortcuts",
+    "  ⏵⏵ accept edits on (shift+tab to cycle)",
+    "  ⏸ plan mode on (shift+tab to cycle)",
+    "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
+]
+let replNotices = """
+                                                       Not logged in · Run /login
+                                         Update available · run brew upgrade claude-code
+                                                                    ◐ medium · /effort
+"""
+func repl(_ transcript: String, _ footer: String) -> String {
+    let rule = String(repeating: "─", count: 80)
+    return "\(transcript)\n\(rule)\n❯ \n\(rule)\n\(footer)\n\(replNotices)\n"
+}
+check(replFooters.allSatisfy { footer in
+        [trustScreen, setupScreen, bypassScreen].allSatisfy {
+            AgentActivity.firstRunScreen(in: repl($0, footer)) == nil } },
+      "a REPL quoting a first-run screen is the agent's own")
+check(["? for shortcuts", "shift+tab to cycle", "bypass permissions on", "accept edits on",
+       "plan mode on", "auto mode on", "manual mode on"].allSatisfy {
+        AgentActivity.firstRunScreen(in: repl(trustScreen, "  \($0)")) == nil },
+      "each REPL marker alone marks a footer")
+check(AgentActivity.firstRunScreen(in: repl("● Done.", replFooters[0]) + trustScreen) == .trust
+        && AgentActivity.firstRunScreen(in: repl("● Done.", replFooters[0]) + bypassScreen) == .bypass,
+      "a REPL footer left above a dialog does not hide it")
 print("agent activity assertions passed")
 
 // ---- Claude API-error detection (terminal auto-continue) ----

@@ -413,18 +413,24 @@ final class Store: ObservableObject {
     @Published var claudeAccountReadings: [String: ClaudeAccounts.Reading] = [:]
     /// The configured accounts with no credential stored (`Quota.signedIn`), by id.
     @Published var claudeAccountsSignedOut: Set<String> = []
+    /// The configured accounts not set up (`ClaudeAccounts.isSetUp`), by id.
+    @Published var claudeAccountsNotSetUp: Set<String> = []
 
-    /// Re-read `claudeAccountReadings` and `claudeAccountsSignedOut`, off the main
-    /// actor: the probe dials the usage endpoint once its cache is older than a minute.
+    /// Re-read `claudeAccountReadings`, `claudeAccountsSignedOut` and
+    /// `claudeAccountsNotSetUp`, off the main actor: the probe dials the usage endpoint
+    /// once its cache is older than a minute.
     func refreshClaudeAccountReadings() {
         guard !Headless.active else { return }
         Task {
-            let (read, out) = await Task.detached(priority: .utility) {
-                (Quota.readings(),
-                 Set(ClaudeAccounts.configured().filter { !Quota.signedIn($0) }.map(\.id)))
+            let (read, out, fresh) = await Task.detached(priority: .utility) {
+                let listed = ClaudeAccounts.configured()
+                return (Quota.readings(),
+                        Set(listed.filter { !Quota.signedIn($0) }.map(\.id)),
+                        Set(listed.filter { !ClaudeAccounts.isSetUp($0) }.map(\.id)))
             }.value
             if read != claudeAccountReadings { claudeAccountReadings = read }
             if out != claudeAccountsSignedOut { claudeAccountsSignedOut = out }
+            if fresh != claudeAccountsNotSetUp { claudeAccountsNotSetUp = fresh }
         }
     }
 
@@ -2136,7 +2142,9 @@ final class Store: ObservableObject {
             if let account { claudeAccount = account } else { claudeAccount = await Store.spawnAccount() }
             if let claudeAccount { AgentRegistry.stageAccount(record.runID, claudeAccount.id) }
         }
-        if let directory { AgentRegistry.stageDirectory(record.runID, directory) }
+        // Recorded whatever it is: the repo root can change while the run is up.
+        let folder = directory ?? AgentSpawner.repoPath
+        AgentRegistry.stageDirectory(record.runID, folder)
         var service = false
         if runner == .opencode {
             // Off this actor: it runs the binary, which takes most of a second on 1.x.
@@ -2149,7 +2157,7 @@ final class Store: ObservableObject {
         if service {
             guard let minted = OpenCodeCLI.stageSession(
                 promptFile: AgentRegistry.promptPath(record.runID),
-                directory: directory ?? AgentSpawner.repoPath, model: AppConfig.agentModel) else {
+                directory: folder, model: AppConfig.agentModel) else {
                 bookWritten(AgentRegistry.forget([record.runID]))
                 throw AgentSpawner.SpawnError.write("could not stage the OpenCode session")
             }
@@ -2165,7 +2173,7 @@ final class Store: ObservableObject {
             pidPath: AgentRegistry.pidPath(record.runID).path,
             runner: runner, port: port, serviceSession: session,
             settingsPath: AgentRegistry.stageHooks(record.runID),
-            tokenItem: AppConfig.agentTokenKeychainItem, directory: directory,
+            tokenItem: AppConfig.agentTokenKeychainItem, directory: folder,
             account: claudeAccount)
         let detached = AgentSpawner.detaches(AppConfig.agentHeadless)
         do {
@@ -2328,6 +2336,7 @@ final class Store: ObservableObject {
             if Headless.active, let gate = Store.settleGate { await gate() }
             bookWritten(Store.persistRunChanges(pass.tick.records))
             publish(pass)
+            await answerFirstRuns(pass.tick)
             await retireFinished(pass)
             if !networkEnabled { await retireNetworkRuns(pass) }
             noteSilentProbes()
@@ -2394,6 +2403,8 @@ final class Store: ObservableObject {
                 // wedged.
                 merged.quietDigest = f.quietDigest
                 merged.quietSince = f.quietSince
+                // What a tick that cannot read the screen goes by.
+                merged.atFirstRun = f.atFirstRun
                 return merged
             }
             // The rows with no line on disk to merge into, in `learned`'s order.
@@ -2514,6 +2525,100 @@ final class Store: ObservableObject {
         if !audited.isEmpty { Store.auditReviews(audited, me: me) }
         OpenCodeProbe.forgetAdopted(Set(gone.map(\.runID)))
         await settleLedger(priced)
+    }
+
+    /// The first-run screens each run in the book has been answered or reported at.
+    private var firstRunsSeen: [String: Set<AgentActivity.FirstRunScreen>] = [:]
+
+    /// Answer or report, once per screen, each tracked run held at a Claude Code first-run
+    /// screen (`Resolution.firstRun`).
+    private func answerFirstRuns(_ t: AgentState.Tick) async {
+        let booked = Set(t.records.map(\.runID))
+        firstRunsSeen = firstRunsSeen.filter { booked.contains($0.key) }
+        let waiting = t.rows.compactMap {
+            r, verdict -> (AgentState.RunRecord, AgentActivity.FirstRunScreen)? in
+            guard !r.untracked, let screen = verdict.firstRun,
+                  firstRunsSeen[r.runID, default: []].insert(screen).inserted else { return nil }
+            return (r, screen)
+        }
+        guard !waiting.isEmpty else { return }
+        let root = AgentSpawner.repoPath
+        let lines = await Task.detached(priority: .userInitiated) {
+            waiting.map { Store.answerFirstRun($0.0, $0.1, root: root) }
+        }.value
+        for line in lines { AuditLog.log("auto", "first-run", line) }
+        refreshAudit()
+    }
+
+    /// Answer a trust prompt on an account other than the default with "Yes, I trust this
+    /// folder" (Down, Enter) when it asks about the folder the run was spawned in and
+    /// ~/.claude trusts that, in a tmux pane, where keys reach the agent without a window;
+    /// else tell the operator what to run. The feed's line.
+    nonisolated static func answerFirstRun(_ r: AgentState.RunRecord,
+                                           _ screen: AgentActivity.FirstRunScreen,
+                                           root: String) -> String {
+        let id = AgentRegistry.runAccount(r.runID) ?? ""
+        let home = ClaudeAccounts.parse([["dir": "~/.claude"]])[0]
+        // A run outlives its account's removal from Settings; its id is its dir.
+        let account = ClaudeAccounts.all().first { $0.id == id }
+            ?? (id.isEmpty ? home : ClaudeAccounts.parse([["dir": id]])[0])
+        // "" for a run booked before spawns recorded the repo root.
+        let own = AgentRegistry.runDirectory(r.runID)
+        let folder = own.isEmpty ? root : own
+        // Read off the screen again just before the keys: the menu wraps, so Down from
+        // "Yes" lands on "No, exit", and a spawn whose `cd` failed asks about another folder.
+        func answerable(_ now: String) -> Bool {
+            let seen: AgentActivity.FirstRunScreen? = AgentActivity.firstRunScreen(in: now)
+            guard seen == .trust, let named: String = trustPromptFolder(now) else { return false }
+            let asked: String = physical(named)
+            let ours: String = physical(folder)
+            return asked == ours
+        }
+        if screen == .trust, !account.isDefault, ClaudeAccounts.trusts(home, dir: folder),
+           TerminalFocus.pressKeys(tty: r.tty, ["Down", "Enter"], showing: answerable) {
+            return "Trusted \(folder) for account \(account.name), as ~/.claude does"
+        }
+        var what: String = screen.phrase
+        if screen == .trust { what += " for " + folder }
+        // Plain `claude` never shows the bypass warning.
+        let claude: String = screen == .bypass ? "claude --dangerously-skip-permissions" : "claude"
+        var run: String = claude
+        if !account.isDefault {
+            run = ClaudeAccounts.configDirEnv + "=" + account.dir + " " + claude
+        }
+        let who: String = r.label.isEmpty ? r.runID : r.label
+        return who + " waits at Claude Code's " + what + " on account " + account.name
+            + ": run " + run + " there once"
+    }
+
+    /// The folder Claude Code's trust prompt on `screen` names, while its cursor is on
+    /// "No, exit"; nil otherwise. The path is the rows after "Accessing workspace:" up to a
+    /// blank one, as the prompt wraps it at the pane's width. Twin of
+    /// `store._trust_prompt_folder`.
+    nonisolated static func trustPromptFolder(_ screen: String) -> String? {
+        let lines: [String] = screen.components(separatedBy: .newlines)
+        let rows: [String] = lines.map { (row: String) -> String in
+            row.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        }
+        guard rows.contains("❯ No, exit"),
+              let head: Int = rows.firstIndex(of: "Accessing workspace:") else { return nil }
+        var path: [String] = []
+        for row in rows[(head + 1)...] {
+            if !row.isEmpty {
+                path.append(row)
+            } else if !path.isEmpty {
+                break
+            }
+        }
+        return path.isEmpty ? nil : path.joined()
+    }
+
+    /// `path` through its symlinks, as Claude Code names a folder; lexically cleaned when
+    /// it does not exist.
+    nonisolated static func physical(_ path: String) -> String {
+        guard let real = realpath(path, nil) else { return (path as NSString).standardizingPath }
+        defer { free(real) }
+        return String(cString: real)
     }
 
     /// The feed's verb for a run leaving the book. A merged PR's run is "retire" wherever

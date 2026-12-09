@@ -127,7 +127,7 @@ def _python(records, evidence, now=T0, limit=LIMIT,
     def verdict(s: A.Resolution) -> dict:
         return {"state": s.state, "reason": s.reason, "wedged": s.wedged,
                 "expired": s.expired, "lapsed": s.lapsed, "reported": s.reported,
-                "spent": s.spent}
+                "spent": s.spent, "firstRun": s.first_run}
 
     return {
         "rows": [{"runId": r.run_id, **verdict(s)} for r, s in t.rows],
@@ -165,6 +165,7 @@ def _python(records, evidence, now=T0, limit=LIMIT,
                      "source": r.source,
                      "pid": r.pid, "tty": r.tty, "dispatchedAt": r.dispatched_at,
                      "quietDigest": r.quiet_digest, "quietSince": r.quiet_since,
+                     "atFirstRun": r.at_first_run,
                      "reapRefusedAt": r.reap_refused_at}
                     for r in t.records],
     }

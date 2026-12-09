@@ -201,7 +201,33 @@ public enum ClaudeAccounts {
         return listed.first { $0.id == id } ?? first
     }
 
-    // MARK: - First-run screens
+    // MARK: - Claude Code's own state
+
+    private static func state(_ account: ClaudeAccount) -> [String: Any]? {
+        (try? Data(contentsOf: account.stateFile)).flatMap { JSONInput.parse($0) }
+    }
+
+    /// Whether `account` has a state file `trust` can record first-run setup done in. One
+    /// without stops every agent at its theme picker.
+    public static func isSetUp(_ account: ClaudeAccount) -> Bool {
+        state(account) != nil
+    }
+
+    /// Whether `account` trusts `dir` or a folder above it. Claude Code keys folders by
+    /// their physical path, so `dir` is read through its symlinks when it exists.
+    public static func trusts(_ account: ClaudeAccount, dir: String) -> Bool {
+        guard let projects = state(account)?["projects"] as? [String: Any] else { return false }
+        let trusted = Set(projects.compactMap { key, value in
+            JSONInput.flag((value as? [String: Any])?["hasTrustDialogAccepted"]) ? normalized(key) : nil
+        })
+        var path = OpenCodeCLI.physicalPath(normalized(dir))
+        while !trusted.contains(path) {
+            let parent = (path as NSString).deletingLastPathComponent
+            if parent == path { return false }
+            path = parent
+        }
+        return true
+    }
 
     /// Records `dir` trusted and Claude Code's first-run setup done in `account`'s
     /// state file (nil: the default account's), so an agent started in `dir` stops at

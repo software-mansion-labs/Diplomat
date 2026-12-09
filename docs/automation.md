@@ -350,8 +350,18 @@ the next task goes to the first account, in strategy order, that can afford it:
 
 The gate holds work only when no account can afford the task, and its feed line names
 the account closest to affording it. A wizard spawn, *execute now* and a gate switched
-off skip accounts that are empty. An account with no stored sign-in is never picked.
-Comms triage and Pipeline ratings follow the account last picked.
+off skip accounts that are empty. An account with no stored sign-in, or no
+`.claude.json` for a spawn to mark its setup done in, is never picked. Comms triage
+and Pipeline ratings follow the account last picked.
+
+Each account trusts folders on its own, so a spawn marks its folder trusted there first
+([details](settings.md#claude-code-accounts)). An agent on another account that still
+stops at Claude Code's trust prompt ("Quick safety check: Is this a project you
+created or one you trust?"), in a folder `~/.claude` already trusts, is answered "Yes,
+I trust this folder" (tmux-hosted runs: headless and Ghostty) and the feed says so. The
+trust prompt elsewhere, the first-run theme picker and the bypass-permissions warning
+are left to you with one feed line; the run keeps its slot of the cap meanwhile, for up
+to 4 hours, so no further agent piles up behind it.
 
 Four knobs, in **Settings → LIMITS** under the task cap (the same titles on both
 platforms), and in `~/.diplomat/config.json` beside the task cap:

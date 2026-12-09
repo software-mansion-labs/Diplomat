@@ -68,6 +68,7 @@ enum AgentRegistryCommand {
             "ledgerKey": r.ledgerKey, "pid": r.pid.map { $0 as Any } ?? NSNull(),
             "tty": r.tty, "quietDigest": r.quietDigest,
             "quietSince": r.quietSince.map { $0 as Any } ?? NSNull(),
+            "atFirstRun": r.atFirstRun,
             "reapRefusedAt": r.reapRefusedAt.map { $0 as Any } ?? NSNull(),
             "untracked": r.untracked, "released": r.released, "pipeline": r.pipeline,
         ]
@@ -89,6 +90,7 @@ enum AgentRegistryCommand {
             tty: d["tty"] as? String ?? "",
             quietDigest: d["quietDigest"] as? String ?? "",
             quietSince: AgentRegistry.number(d["quietSince"]),
+            atFirstRun: JSONInput.flag(d["atFirstRun"]),
             reapRefusedAt: AgentRegistry.number(d["reapRefusedAt"]),
             untracked: JSONInput.flag(d["untracked"]),
             released: JSONInput.flag(d["released"]),

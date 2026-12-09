@@ -70,6 +70,23 @@ from . import (
     remotemachines,
 )
 
+def _trust_prompt_folder(screen: str) -> str | None:
+    """The folder Claude Code's trust prompt on ``screen`` names, while its cursor is on
+    "No, exit"; None otherwise. The menu wraps, so Down then Enter answers yes from there
+    alone. The path is the rows after "Accessing workspace:" up to a blank one, as the
+    prompt wraps it at the pane's width."""
+    rows = [" ".join(row.split()) for row in screen.splitlines()]
+    if "❯ No, exit" not in rows or "Accessing workspace:" not in rows:
+        return None
+    path: list[str] = []
+    for row in rows[rows.index("Accessing workspace:") + 1:]:
+        if row:
+            path.append(row)
+        elif path:
+            break
+    return "".join(path) or None
+
+
 #: The review-request monitor's verb.
 REVIEW_REQ_ACTION = "review-req"
 #: The ``AgentJob.counter`` of the Pipeline's asks, which its master switch pauses.
@@ -477,6 +494,8 @@ class Store(QObject):
         self._probe_warned: dict[str, bool] = {}
         self._marker_warned = False
         self._quota_warned = False
+        # (run id, first-run screen) already answered or reported (_note_first_run).
+        self._first_run_noted: set[tuple[str, str]] = set()
         # Why the run book stopped taking writes, for one line per episode; "" while
         # it takes them (see _write_book).
         self._book_error = ""
@@ -4218,6 +4237,7 @@ class Store(QObject):
             self._note_network_state(snapshot)
             self._note_network_claims(t)
         self._persist_run_changes(t)
+        self._note_first_run(t)
         self._retire_finished(t, snapshot, self._withdraw_merged(t) if networked else set())
         self._note_unreadable_config()
         self._note_silent_probes()
@@ -4225,6 +4245,64 @@ class Store(QObject):
                                if s.state == agentstate.FAILED and not s.spent},
                               {r.label: s.reason for r, s in t.rows if s.spent})
         return t
+
+    def _note_first_run(self, t: agentstate.Tick) -> None:
+        """Act once per run on each Claude Code first-run screen it is held at
+        (:attr:`agentstate.Resolution.first_run`): answer a trust prompt
+        (:meth:`_answer_trust`), else tell the operator what to run."""
+        live = {r.run_id for r in t.records}
+        self._first_run_noted = {k for k in self._first_run_noted if k[0] in live}
+        for record in t.records:
+            screen = t.states[record.run_id].first_run
+            if (screen is None or record.untracked
+                    or (record.run_id, screen) in self._first_run_noted):
+                continue
+            self._first_run_noted.add((record.run_id, screen))
+            account = self._run_account(record)
+            folder = agentregistry.run_directory(record.run_id) or review.repo_path()
+            if screen == apiwatch.FIRST_RUN_TRUST and self._answer_trust(record, account,
+                                                                         folder):
+                line = f"Trusted {folder} for account {account.name}, as ~/.claude does"
+            else:
+                where = apiwatch.FIRST_RUN_PHRASES[screen] + (
+                    f" for {folder}" if screen == apiwatch.FIRST_RUN_TRUST else "")
+                claude = ("claude --dangerously-skip-permissions"
+                          if screen == apiwatch.FIRST_RUN_BYPASS else "claude")
+                run = (f"run {claude} there once" if account.is_default
+                       else f"run {claudeaccounts.CONFIG_DIR_ENV}={account.dir} {claude} "
+                            "there once")
+                line = (f"{record.label or record.run_id} waits at Claude Code's {where} "
+                        f"on account {account.name}: {run}")
+            activity.log("auto", "first-run", line)
+            self.refresh_activity()
+
+    @staticmethod
+    def _run_account(record: agentstate.RunRecord) -> claudeaccounts.Account:
+        """The account ``record`` was spawned on, the default one for a run with none
+        recorded."""
+        wanted = agentregistry.run_account(record.run_id) or ""
+        return (next((a for a in claudeaccounts.all_accounts() if a.id == wanted), None)
+                or claudeaccounts.parse([{"dir": wanted or "~/.claude"}])[0])
+
+    @staticmethod
+    def _answer_trust(record: agentstate.RunRecord, account: claudeaccounts.Account,
+                      folder: str) -> bool:
+        """Answer "Yes, I trust this folder" in the run's tmux pane when it is on
+        another account than ``~/.claude`` and that one trusts ``folder``. Whether it
+        was answered."""
+        if account.is_default:
+            return False
+        default = claudeaccounts.parse([{"dir": "~/.claude"}])[0]
+        if not claudeaccounts.trusts(default, folder):
+            return False
+        pane = tmuxwatch.pane_on_tty(record.tty)
+        # Looked at again: the tick's screen may be seconds old, and an Enter at the
+        # agent's own prompt would send whatever the operator has typed there. The folder
+        # is the prompt's own: a spawn whose `cd` failed asks about wherever it stayed.
+        named = _trust_prompt_folder(pane.screen) if pane is not None else None
+        return (named is not None and os.path.realpath(named) == os.path.realpath(folder)
+                and apiwatch.first_run_screen(pane.screen) == apiwatch.FIRST_RUN_TRUST
+                and tmuxwatch.send_keys(pane, "Down", "Enter"))
 
     def _note_unreadable_config(self) -> None:
         """Say once per spell that the shared config exists and cannot be read (every
@@ -4364,6 +4442,8 @@ class Store(QObject):
                     tty=fresh.tty or r.tty,
                     quiet_digest=fresh.quiet_digest,
                     quiet_since=fresh.quiet_since,
+                    # What a tick that cannot read the screen goes by.
+                    at_first_run=fresh.at_first_run,
                 ))
             booked = {r.run_id for r in book}
             out.extend(r for r in t.records if r.untracked and r.run_id not in booked)

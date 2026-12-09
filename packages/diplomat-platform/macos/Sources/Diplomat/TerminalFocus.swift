@@ -503,6 +503,17 @@ enum TerminalFocus {
         return tmux(on: server, ["send-keys", "-t", pane.id, "Enter"]) != nil
     }
 
+    /// Press `keys` (tmux key names) in the tmux pane on `tty` if its screen, read again
+    /// now, still satisfies `showing`: the tick that decided is seconds old, and keys meant
+    /// for a menu do something else in whatever replaced it. Whether every key was sent.
+    static func pressKeys(tty: String, _ keys: [String], showing: (String) -> Bool) -> Bool {
+        guard let pane = panes()[AgentProbes.shortTTY(tty)] else { return false }
+        let server = pane.session.server
+        guard let screen = tmux(on: server, ["capture-pane", "-p", "-t", pane.id]),
+              showing(screen) else { return false }
+        return keys.allSatisfy { tmux(on: server, ["send-keys", "-t", pane.id, $0]) != nil }
+    }
+
     /// End the tmux session by name, taking the agent running in it with it.
     ///
     /// The half of a Ghostty or headless run's reap that ends the agent. A Ghostty run
