@@ -104,8 +104,8 @@ a Linear team was not read whole, no issue in the repo it maps to is fixed, spli
    again right before asking, and holds it if it is no longer a candidate or its links changed; the
    run gets its text as that read found it, checks only for an open PR naming it, works in the root
    its team names and puts `Fixes ENG-12` in its PR's description.
-2. The PR is rated on its own (**Rate issues and PRs**), from its text and diff, never below its
-   [diff floor](#the-diff-floor). Every open PR of yours is rated, not only the ones Diplomat opened.
+2. The PR is rated on its own (**Rate issues and PRs**), from its text and diff; its
+   [diff floor](#the-diff-floor) is kept beside the rating. Every open PR of yours is rated, not only the ones Diplomat opened.
 3. Rated within its limit, its diff floor too, and closing only `candidate` issues (the fast track is
    for the fixes the pipeline asks for), it is labelled `diplomat:fast-track` (**Fast-track my PRs**)
    at the first sync that finds it so, up to 10 PRs a sync (`pipeline.json`
@@ -167,12 +167,13 @@ closed, and a PR's when a person takes a fast-track label off it.
 ## Ratings
 
 Two dimensions, each `low`, `medium` or `high`, by these definitions (`pipeline.json` `levels`). The
-rater gets them word for word and is told to pick the higher level when unsure between two:
+rater gets them word for word and is told to rate what the change can break, not what the code around it
+is about, going to a higher level only when it can name how the change causes that level's damage:
 
 | | low | medium | high |
 |---|---|---|---|
-| **Complexity** - the surface of the change | a fix restoring clearly intended behaviour; at most 2 source files and 30 source lines; no new abstraction; no interface change | any feature or refactor, or a change a maintainer could reasonably disagree with; or one internal interface changed | more than one feature, a public interface, a data format, persistence, or internals other features rely on |
-| **Risk** - the cost of that change being wrong | a mistake reaches only the bug's own inputs, shows at once and reverts cleanly; nothing sensitive | a mistake can reach other inputs or ship unnoticed | sensitive ground (security, auth, secrets, data, money, concurrency, build, release, CI) or untested paths |
+| **Complexity** - the surface of the change | a fix restoring clearly intended behaviour; at most 2 source files and 30 source lines; no new abstraction; no interface change | any feature or refactor, or a change a maintainer could reasonably disagree with; or one internal interface changed | several features at once, a redesign of internals other features rely on, or a change that breaks a public interface or data already stored |
+| **Risk** - the cost of that change being wrong | a mistake stays within what the change fixes or adds, shows in normal use, and a revert undoes it | a mistake can quietly break behaviour beyond what the change fixes or adds | a mistake can leak a secret, lose or corrupt stored data, let code run or merge unreviewed, harm the machine or other programs, or break a path every user goes through |
 
 A rating is one `claude -p` call: `sonnet` for an issue, `opus` for a PR, whose rating decides a
 merge (`rater.model`, `rater.prModel`). It runs in the root's checkout (for a Linear issue, its
@@ -197,9 +198,10 @@ Each answer is kept on this machine as it arrives, so it is not paid for again, 
 raise it; on an item with none kept, labels for both dimensions are its rating (two of one dimension:
 the higher). A rated item is not rated again but for the fast track's second rating, a first rating
 pushed past (below) or when you ask, and a new rating is the higher of the labels already there, the
-model's answer, the rating kept and the diff floor, a dimension at a time. One a sync could not
+model's answer and the rating kept, a dimension at a time. One a sync could not
 apply holds a PR off the fast track, and an issue from its fix, until a later sync does, tried again
-1, 2, 4 ... syncs later, unless a PR's diff at its head allows less: then it is dropped, and the PR
+1, 2, 4 ... syncs later, unless a PR's diff at its head floors it past that rating and the floor it was
+rated with: then it is dropped, and the PR
 is rated by its labels again, or rated anew without them. A first rating waits while Diplomat may not
 write to the PR. A PR pushed to or retargeted meanwhile has it finished there, unless it is a first
 rating made while **Fast-track my PRs** was on, within its limit as is the floor of the PR's files,
@@ -226,7 +228,7 @@ the fast track, and a fast-track PR is still rated again at its clean head, neve
 ### The diff floor
 
 An open PR's files, as GitHub lists them (a GitLab merge request's, as GitLab's compare at the head
-being rated lists them), put a floor under its rating in code (`pipeline.json` `floor`):
+being rated lists them), put a floor beside its rating in code (`pipeline.json` `floor`):
 
 | The diff | Floor |
 |---|---|
@@ -242,9 +244,11 @@ being rated lists them), put a floor under its rating in code (`pipeline.json` `
 A test file is one under a `test`, `tests`, `__tests__` or `testdata` directory, or named like
 `test_*`, `*_test.*`, `*.test.*`, `*_spec.*` or `*.spec.*`. Rating a PR also floors it by its diff:
 a moved submodule, a binary file's change, a denied path renamed away, or a diff longer than the
-20,000 characters the rater reads, makes risk high. The model can rate above the floor, never below
-it, and Diplomat neither puts a PR whose floor is past its limit on the fast track nor merges it,
-whatever its labels say, unless you [take it over](#takeover).
+20,000 characters the rater reads, makes risk high. The floor is not part of the rating: the labels
+carry the model's rating, the PR's card its floor, and Diplomat neither puts a PR whose floor is past
+its limit on the fast track nor merges it, whatever its labels say, unless you [take it over](#takeover).
+The fast track's second rating is kept with the floor at that head folded in, as it is what clears
+and merges the PR.
 
 ### The fast-track limit
 
@@ -587,7 +591,7 @@ root's limit is a `candidate` held `on GitLab, Diplomat only rates and labels`, 
 a person's, whatever labels it carries. A merge request is linked to the merge request stacked on it
 and to the [Linear](#linear) issues it closes, not to the GitLab issues it closes, nor a GitLab issue
 to its parent or children, so a GitLab issue being fixed is rated as any other. A merge request's
-card shows no diff floor: the rating's log line names it where it raised the rating. A Linear team maps to a GitHub root
+card shows the diff floor its last rating read. A Linear team maps to a GitHub root
 only.
 
 ## Where it keeps things

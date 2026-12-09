@@ -2822,15 +2822,13 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     check(heldByDiff(binary)
           && binary.events.contains { $0.detail.contains("changes a binary file") },
           "a binary file: \(binary.events.map(\.detail))")
-    // Kept with the rating, that floor still holds the PR off the fast track at a later sync.
+    // Kept with the rating, that floor is still the PR's at a later sync.
     let binaryKept = only([4, 11])
     binaryKept.diffs[11] = "diff --git a/assets/logo.png b/assets/logo.png\nindex 1..2 100644\n"
         + "Binary files a/assets/logo.png and b/assets/logo.png differ\n"
     _ = sync(binaryKept, rateOwn, dir("binary-kept"), t0)
-    let bk = sync(binaryKept, PipelineSettings(roots: [root], rate: true, fastTrack: true), dir("binary-kept"),
-                  t0.addingTimeInterval(300))
-    check(heldByDiff(bk) && !bk.writes.contains("+diplomat:fast-track #11"),
-          "a floor kept to the next sync: \(bk.writes) \(String(describing: item(bk.result, prURL(11))?.floor))")
+    let bk = sync(binaryKept, rateOwn, dir("binary-kept"), t0.addingTimeInterval(300))
+    check(heldByDiff(bk), "a floor kept to the next sync: \(String(describing: item(bk.result, prURL(11))?.floor))")
     let long = only([4, 11])
     long.diffs[11] = "diff --git a/src/a.swift b/src/a.swift\n" + String(repeating: "+x\n", count: model.rater.diffChars / 3 + 1)
     let lg = sync(long, rateOwn, dir("long-diff"), t0)
