@@ -337,7 +337,7 @@ extension Store {
     }
 
     /// `pings` by `CommsMessage.conversation`, in the order each first appears.
-    static func byConversation(_ pings: [CommsMessage]) -> [[CommsMessage]] {
+    private static func byConversation(_ pings: [CommsMessage]) -> [[CommsMessage]] {
         var order: [String] = []
         var by: [String: [CommsMessage]] = [:]
         for m in pings {

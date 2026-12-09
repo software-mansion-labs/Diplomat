@@ -320,7 +320,8 @@ struct CommsConversation: Identifiable {
     }
 
     /// The newest `maxMessages` pings as a chat. A ping triaged with another
-    /// (`triagedWith`) has no line of its own: the one after that ping's covers it.
+    /// (`triagedWith`) has no triage line of its own: the one after the ping holding its
+    /// decision covers it.
     func chat(now: Date = Date()) -> [Line] {
         let cal = Calendar.current
         var lines: [Line] = []
