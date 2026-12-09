@@ -977,10 +977,10 @@ private extension QueueTestRun {
     func pollForwarding() async {
         // 20. A freed bay, or an ask, brings the next poll forward: the queue drains only
         //     at the top of one. Never sooner than the floor after the last poll started,
-        //     and one poll for every bay that frees while it waits. `gh` is a stand-in
-        //     that logs each call and names no login, so a poll stops at its viewer
-        //     read and every line it logs is one poll. The last poll, the sixth, it
-        //     answers half a second late, as a loaded runner's `gh` does, so that poll
+        //     and one poll for every bay that frees while it waits. ↻ too, floor or not.
+        //     `gh` is a stand-in that logs each call and names no login, so a poll stops
+        //     at its viewer read and every line it logs is one poll. From the sixth poll
+        //     on it answers half a second late, as a loaded runner's `gh` does, so a poll
         //     outlives the check that saw it start.
         let ghLog = feed.appendingPathComponent("gh.log")
         let ghStub = feed.appendingPathComponent("gh")
@@ -1094,6 +1094,29 @@ private extension QueueTestRun {
         let forLimit = await pollNumber(6, within: floor + 2)
         check("a raised cap brings the next poll forward",
               forLimit.map { $0.timeIntervalSince(raised) < floor + 2 } == true)
+
+        // ↻ waits for no floor: the sixth poll started under one ago, and is still running.
+        store.earlyPollFloor = 10
+        let pressed = Date()
+        store.pollByHand()
+        let byHand = await pollNumber(7, within: 6)
+        check("↻ brings the next poll forward to the end of the one running, not to the floor",
+              byHand.map { $0.timeIntervalSince(pressed) < 5 } == true)
+        // It waits that one out rather than bouncing off it: it may have read the forge
+        // before the ask ↻ is for.
+        while store.secondsUntilPoll(gap: 0) > 0 { try? await Task.sleep(nanoseconds: 50_000_000) }
+        FileManager.default.createFile(atPath: ghHold.path, contents: nil)
+        let heldAtPress = Task { await store.runAutofixPollOnce() }
+        _ = await pollNumber(8, within: floor)
+        // Apart, or two waiters would wake together and one bounce off the other's poll.
+        store.pollByHand()
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        store.pollByHand()
+        try? FileManager.default.removeItem(at: ghHold)
+        await heldAtPress.value
+        check("↻ during a poll polls again after it",
+              await pollNumber(9, within: 3) != nil)
+        check("…once for two presses", await pollNumber(10, within: 3) == nil)
 
         store.pollsEarly = false
         // Its last poll would otherwise run on into the next section's roots and `gh`.

@@ -138,8 +138,18 @@ enum QuotaTest {
         store.runTelemetrySampleOnce()
         check("the poll's turn takes no sample inside the interval",
               await samples(awaiting: taken + 1, secs: 1) == taken)
+        // A monitor poll ↻ starts stops at its viewer read, which `gh` fails.
+        store.pinRoots([PRRef.LocalRepo(owner: "software-mansion", repo: "argent",
+                                        path: AgentSpawner.repoPath)])
+        store.usernameOverride = ""
+        store.pollsEarly = true
         await store.refreshByHand()
         check("↻ takes one anyway", await samples(awaiting: taken + 1, secs: 10) == taken + 1)
+        let pollDeadline = Date().addingTimeInterval(10)
+        while store.secondsUntilPoll(gap: 3600) <= 0, Date() < pollDeadline {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        check("↻ starts a monitor poll", store.secondsUntilPoll(gap: 3600) > 0)
 
         print("\nQUOTA TEST \(pass ? "OK" : "FAILED")")
         return pass

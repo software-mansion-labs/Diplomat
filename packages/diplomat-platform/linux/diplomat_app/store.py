@@ -565,8 +565,9 @@ class Store(QObject):
         self._poll_lock = threading.Lock()
         # When the last poll started (time.monotonic()), whatever started it.
         self._autofix_poll_started: float | None = None
-        # Whether a freed bay or a fresh ask brings the next poll forward
-        # (:meth:`_bring_poll_forward`). Off unless the app's poll timer is running.
+        # Whether a freed bay, a fresh ask or Refresh brings the next poll forward
+        # (:meth:`_bring_poll_forward`, :meth:`poll_by_hand`). Off unless the app's poll
+        # timer is running.
         self.polls_early = False
         # The least time from one poll's start to a poll brought forward. A poll is 18
         # GraphQL points per root (monitor-prs 13, issues 3, closed-prs 1, review-requests
@@ -574,8 +575,9 @@ class Store(QObject):
         # per page of a PR's review threads past the first, so one a minute with one root
         # is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
         self.early_poll_floor = 60.0
-        # The poll brought forward and not yet started, and its guard.
+        # The poll brought forward and Refresh's, not yet started, and their guard.
         self._early_poll: threading.Timer | None = None
+        self._hand_poll: threading.Timer | None = None
         self._early_poll_lock = threading.Lock()
         # The bays held as of the last settle: a settle that finds fewer freed one.
         self._settled_load = 0
@@ -1896,6 +1898,31 @@ class Store(QObject):
         # That poll may have drained already.
         if self._drain_has_room(len(self._agent_tick().cap_load)):
             self.run_autofix_poll_async()
+
+    def poll_by_hand(self) -> None:
+        """Refresh's poll, waiting for none of :meth:`_bring_poll_forward`'s conditions:
+        the operator is refreshing for something asked on the forge since the last poll
+        read it, a ``!Diplomat`` comment or a review request. After a poll still running,
+        which may have read before the ask; one waiting covers every Refresh until it
+        starts."""
+        with self._early_poll_lock:
+            if self.polls_early and self._hand_poll is None:
+                self._arm_hand_poll()
+
+    def _arm_hand_poll(self) -> None:
+        """Under ``_early_poll_lock``."""
+        self._hand_poll = threading.Timer(
+            1.0 if self._poll_lock.locked() else 0.0, self._hand_poll_due)
+        self._hand_poll.daemon = True
+        self._hand_poll.start()
+
+    def _hand_poll_due(self) -> None:
+        with self._early_poll_lock:
+            if self._poll_lock.locked():
+                self._arm_hand_poll()
+                return
+            self._hand_poll = None
+        self.run_autofix_poll_async()
 
     def _drain_has_room(self, load: int) -> bool:
         """``load`` is the agents' share of this device's cap; the rest is

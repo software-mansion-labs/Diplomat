@@ -512,9 +512,10 @@ class Panel(QWidget):
         self.refresh_requested.emit()
 
     def refresh_by_hand(self) -> None:
-        """Refresh: the lists, and a quota reading the Telemetry screen would otherwise
-        wait up to a sample interval for."""
+        """Refresh: the lists, a poll (:meth:`Store.poll_by_hand`), and a quota reading
+        the Telemetry screen would otherwise wait up to a sample interval for."""
         self.store.run_telemetry_sample_async(force=True)
+        self.store.poll_by_hand()
         self.refresh_requested.emit()
 
     # MARK: main page
