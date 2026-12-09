@@ -659,6 +659,16 @@ def test_review_request_verdict_gating(store, monkeypatch):
     assert not configs[1]["finalPass"]
 
 
+def test_a_store_drops_the_community_issue_monitors_settings(store):
+    from diplomat_app.store import Store
+
+    keys = ("communityIssuesEnabled", "communityIssuesSince")
+    for key in keys:
+        store._settings.setValue(key, "1")
+    reopened = Store()
+    assert [k for k in keys if reopened._settings.contains(k)] == []
+
+
 def test_auto_review_depth_settings_start_at_standard_with_me_at_max(store):
     assert store.auto_review_default_depth == "standard"
     assert store.auto_review_overrides == [autofix.AutoReviewOverride(None, "max")]

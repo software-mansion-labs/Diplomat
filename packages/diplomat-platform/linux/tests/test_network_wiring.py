@@ -950,7 +950,7 @@ def _pipeline_sync(st, *effects, now: float | None = None) -> None:
 
 
 def _asked_too(effect: dict) -> autofix.RequestedWork:
-    """A Review-PRs sweep's review of the effect's PR, or the community monitor's fix of its
+    """A Review-PRs sweep's review of the effect's PR, or a Fix-issues sweep's fix of its
     issue."""
     root = review.repo_roots()[0]
     if effect["kind"] == "review":
@@ -958,7 +958,7 @@ def _asked_too(effect: dict) -> autofix.RequestedWork:
         return autofix.RequestedWork(number=7, url=effect["url"], author="", config=cfg,
                                      repo="o/r")
     cfg = issues.IssueConfig(target=issues.Target.CONTRIBUTORS, me="alice", home=root)
-    return autofix.RequestedWork(number=12, url=effect["url"], author="carol",
+    return autofix.RequestedWork(number=12, url=effect["url"], author="",
                                  config=cfg.for_issue(12).prompt_payload(), repo="o/r")
 
 
