@@ -208,6 +208,12 @@ jobs:
               swift run Diplomat
             test -s "$RUNNER_TEMP/$mode.png"
           done
+      # No render above may leave a fixture's scratch directory in the temp dir
+      # (`FileManager.temporaryDirectory`, which ignores TMPDIR).
+      - name: Renders leave no scratch behind
+        run: |
+          left=$(ls "$(getconf DARWIN_USER_TEMP_DIR)" | grep '^diplomat-render-' || true)
+          test -z "$left" || { echo "$left"; exit 1; }
       # The shared-helper self-tests that a runner can host. All pure logic, and none
       # of them touches the runner's real state: OSA_TEST runs bare AppleScript
       # expressions (no `tell application`, so no Automation permission), and
