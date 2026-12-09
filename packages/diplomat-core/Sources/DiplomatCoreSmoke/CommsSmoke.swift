@@ -2199,7 +2199,7 @@ private func classifierSmoke() throws {
     check(LoginShell.locate("claude", shell: fakeShell.path) == stub.path,
           "the path is the marker line's, whatever else the shell prints or exits with")
     check(LoginShell.arguments(shell: "/bin/zsh", probe: LoginShell.locateProbe("claude"))
-          == ["-l", "-c", "'/bin/zsh' -i -c 'printf '\\''\\n@@LOCATED=%s\\n'\\'' \"$(type -P '\\''claude'\\'' 2>/dev/null || whence -p '\\''claude'\\'' 2>/dev/null)\"'"],
+          == ["-l", "-c", "'/bin/zsh' -i -c 'printf '\\''\\n@@LOCATED=%s\\n'\\'' \"$(type -P '\\''claude'\\'' >/dev/null 2>&1 && type -P '\\''claude'\\'' || whence -p '\\''claude'\\'' 2>/dev/null || command -v '\\''claude'\\'' 2>/dev/null)\"'"],
           "the probe asks for the file, not the alias: \(LoginShell.arguments(shell: "/bin/zsh", probe: LoginShell.locateProbe("claude")))")
     let bin = dir.appendingPathComponent("bin", isDirectory: true)
     let profileBin = dir.appendingPathComponent("profile-bin", isDirectory: true)

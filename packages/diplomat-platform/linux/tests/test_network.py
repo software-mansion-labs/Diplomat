@@ -192,31 +192,37 @@ def test_a_run_row_carries_no_log_whatever_the_daemon_sends():
 
 def test_the_network_gate_over_every_combination():
     for source in (PANEL, AUTO):
-        for banned, on_pr, outside, full, paused, disk, broke in itertools.product(
-                (False, True), repeat=7):
+        for banned, on_pr, outside, full, paused, disk, memory, broke in itertools.product(
+                (False, True), repeat=8):
             got = autofix.dispatch_decide(source, banned, on_pr, full, broke, outside,
-                                          disk, paused=paused, network=True)
+                                          disk, memory, paused=paused, network=True)
             want = (autofix.VERDICT_BANNED if banned
                     else autofix.VERDICT_NOT_ALLOWED if outside
                     else autofix.VERDICT_IN_FLIGHT if on_pr
                     else autofix.VERDICT_AT_CAPACITY if source == AUTO and paused
                     else autofix.VERDICT_PROCEED)
-            assert got == want, (source, banned, on_pr, outside, full, paused, disk, broke)
+            assert got == want, (source, banned, on_pr, outside, full, paused, disk, memory,
+                                 broke)
             # Off the network the two halves of capacity are one hold.
             split = autofix.dispatch_decide(source, banned, on_pr, full, broke, outside,
-                                            disk, paused=paused, network=False)
+                                            disk, memory, paused=paused, network=False)
             folded = autofix.dispatch_decide(source, banned, on_pr, full or paused, broke,
-                                             outside, disk)
+                                             outside, disk, memory)
             assert split == folded, "a local job is held by either half of capacity"
 
 
-def _auto(low_disk=False, full=False, paused=False, broke=False, network=True) -> str:
+def _auto(low_disk=False, low_memory=False, full=False, paused=False, broke=False,
+          network=True) -> str:
     return autofix.dispatch_decide(AUTO, False, False, full, broke, False, low_disk,
-                                   paused=paused, network=network)
+                                   low_memory, paused=paused, network=network)
 
 
 def test_a_low_disk_holds_no_network_job():
     assert _auto(low_disk=True) == autofix.VERDICT_PROCEED
+
+
+def test_low_memory_holds_no_network_job():
+    assert _auto(low_memory=True) == autofix.VERDICT_PROCEED
 
 
 def test_a_full_cap_holds_no_network_job():
@@ -229,12 +235,13 @@ def test_a_spent_budget_holds_no_network_job():
 
 def test_a_paused_item_still_holds_a_network_job():
     assert _auto(paused=True) == autofix.VERDICT_AT_CAPACITY
-    assert _auto(low_disk=True, full=True, paused=True,
+    assert _auto(low_disk=True, low_memory=True, full=True, paused=True,
                  broke=True) == autofix.VERDICT_AT_CAPACITY
 
 
 def test_off_the_network_every_hold_still_holds():
     assert _auto(low_disk=True, network=False) == autofix.VERDICT_LOW_DISK
+    assert _auto(low_memory=True, network=False) == autofix.VERDICT_LOW_MEMORY
     assert _auto(full=True, network=False) == autofix.VERDICT_AT_CAPACITY
     assert _auto(paused=True, network=False) == autofix.VERDICT_AT_CAPACITY
     assert _auto(broke=True, network=False) == autofix.VERDICT_UNAFFORDABLE
@@ -514,8 +521,9 @@ def test_the_pools_body():
 # MARK: - network: admit
 
 
-def _admit(limit=3, running=1, low_disk=False, affordable=True, auto_run=True) -> N.Admit:
-    return N.admit(limit, running, low_disk, affordable, auto_run)
+def _admit(limit=3, running=1, low_disk=False, low_memory=False, affordable=True,
+           auto_run=True) -> N.Admit:
+    return N.admit(limit, running, low_disk, low_memory, affordable, auto_run)
 
 
 def test_the_free_bays_of_the_cap():
@@ -529,12 +537,15 @@ def test_never_below_zero():
 
 def test_each_hold_admits_nothing_and_says_why():
     assert _admit(low_disk=True) == N.Admit(0, "disk")
+    assert _admit(low_memory=True) == N.Admit(0, "memory")
     assert _admit(affordable=False) == N.Admit(0, "budget")
     assert _admit(auto_run=False) == N.Admit(0, "paused")
 
 
-def test_the_disk_is_named_first_then_the_budget_then_the_pause():
-    assert _admit(low_disk=True, affordable=False, auto_run=False).reason == "disk"
+def test_the_disk_is_named_first_then_memory_then_the_budget_then_the_pause():
+    assert _admit(low_disk=True, low_memory=True, affordable=False,
+                  auto_run=False).reason == "disk"
+    assert _admit(low_memory=True, affordable=False, auto_run=False).reason == "memory"
     assert _admit(affordable=False, auto_run=False).reason == "budget"
 
 

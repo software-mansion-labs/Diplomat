@@ -31,6 +31,7 @@ from diplomat_runtime import (
     atomicjson,
     autofix,
     localrepos,
+    memfloor,
     network,
     review,
     telemetry,
@@ -534,11 +535,15 @@ def test_the_admit_is_said_when_it_changes_and_once_a_minute(store, on, daemon, 
     store._network_cycle_once(1063.0)
     assert d.sent("admit")[-1] == {"slots": 0, "reason": "budget"}
 
+    monkeypatch.setattr("diplomat_app.store.memfloor.read", lambda: SimpleNamespace(low=True))
+    store._network_cycle_once(1064.0)
+    assert d.sent("admit")[-1] == {"slots": 0, "reason": "memory"}
+
     monkeypatch.setattr("diplomat_app.store.diskfloor.lowest",
                         lambda paths: SimpleNamespace(low=True))
-    store._network_cycle_once(1064.0)
+    store._network_cycle_once(1065.0)
     assert d.sent("admit")[-1] == {"slots": 0, "reason": "disk"}
-    assert len(d.sent("admit")) == 6 and len(d.sent("pools")) == 1
+    assert len(d.sent("admit")) == 7 and len(d.sent("pools")) == 1
 
 
 def test_the_admit_leaves_out_the_bays_ratings_hold(store, on, daemon):
@@ -1274,7 +1279,8 @@ def test_the_queue_retries_next_cycle_and_stops_at_a_daemon_that_is_down(
                           autofix.QueuedTask("review-req:o/r#7", job(7), 1)]
     store._drain_queued_tasks([], closed=set())
     assert [e.id for e in store._staged_queue] == ["review-req:o/r#6"], "the one it tried"
-    assert [e.id for e in store.queued_tasks] == ["review-req:o/r#7"], "the rest were not asked"
+    assert [e.id for e in store.queued_tasks] == ["review-req:o/r#6", "review-req:o/r#7"], \
+        "it waits in its place, and the rest were not asked"
 
     # A task offered holds no bay of this machine's, so a full cap keeps none queued.
     d = daemon(takes_offers())
@@ -1389,6 +1395,7 @@ def test_a_job_refused_for_its_own_reason_does_not_stop_the_queue(
     assert [b["item"] for b in d.sent("offer")] == ["pr-6", "pr-7"], "the next is asked about"
     assert [r.network for r in agentregistry.load()] == ["t-pr-7"]
     assert [e.id for e in store._staged_queue] == ["review-req:o/r#6"], "and it waits"
+    assert [e.id for e in store.queued_tasks] == ["review-req:o/r#6"], "in its place"
     assert store.network_job_refusals == {"Review · #6": NO_RULES}
     store.commit_queue()
     assert [e.id for e in store.queued_tasks] == ["review-req:o/r#6"]
@@ -1657,6 +1664,44 @@ def test_execute_now_with_the_daemon_down_shows_the_sentence(store, on, monkeypa
     assert store.error == (
         "Review · #5 was not offered: the Diplomacy Network daemon is not answering.")
     assert calls == [] and lines("queue-run") == []
+    assert store.queued_tasks == [entry], "it waits in its place"
+
+
+def test_execute_now_refused_under_a_poll_that_stopped_offering_it_is_not_put_back(
+        store, on, monkeypatch):
+    from test_autofix import _req
+
+    calls = _spawn_recorder(monkeypatch)
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots", lambda *a, **k: [])
+    reqs = [_req(number=n, requested_at="2026-01-02") for n in (5, 6, 7)]
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
+                        lambda *a, **k: list(reqs))
+    store.queue_auto_run = False
+    store._autofix_poll_once()
+    five, six, seven = store.queued_tasks
+    store._begin_starting(five)  # pressed, their workers not yet running
+    store._begin_starting(six)
+    del reqs[0]  # #5 withdrawn, read by a poll committing meanwhile
+    store._autofix_poll_once()
+    store._begin_starting(seven)
+    for entry in (five, six, seven):
+        store._execute_queued_task(entry)  # the daemon does not answer
+    assert store.error.endswith("not offered: the Diplomacy Network daemon is not answering.")
+    assert store.queued_tasks == [six, seven] and calls == []
+    store.queued_tasks = [five]  # asked again, and refused with no poll between
+    store._execute_queued_task(five)
+    assert store.queued_tasks == [five]
+
+
+def test_a_row_put_back_leaves_the_place_of_one_still_starting(store, on, monkeypatch):
+    calls = _spawn_recorder(monkeypatch)
+    entries = [autofix.QueuedTask(f"review-req:o/r#{n}", job(n), 1) for n in (1, 2, 3, 4)]
+    store.queued_tasks = list(entries)
+    store.queued_task_order = [e.id for e in entries]
+    store._begin_starting(entries[2])  # pressed, its offer still waiting
+    store._run_queued_task(entries[0], forced=False)
+    store._execute_queued_task(entries[2])
+    assert store.queued_tasks == entries and calls == []
 
 
 def test_execute_now_offers_the_job_for_this_machine_to_run(store, on, daemon, monkeypatch):
@@ -1705,10 +1750,12 @@ def test_a_paused_item_is_held_and_a_full_cap_a_low_disk_and_a_spent_budget_are_
     d = daemon({"/offer": lambda body: (200, {"taskId": body["item"]})})
     calls = _spawn_recorder(monkeypatch)
 
-    # Each of the three holds a local dispatch, never a job another machine may take.
+    # Each of the four holds a local dispatch, never a job another machine may take.
     read = []
     monkeypatch.setattr("diplomat_app.store.diskfloor.lowest", lambda paths: (
         read.append("disk"), SimpleNamespace(low=True, path="/", free=0, floor=1))[1])
+    monkeypatch.setattr("diplomat_app.store.memfloor.read", lambda: (
+        read.append("memory"), memfloor.Reading(1, None, 20, 5))[1])
     monkeypatch.setattr("diplomat_app.store.autobudget.enabled", lambda: True)
     monkeypatch.setattr("diplomat_app.store.autobudget.decide", lambda: (
         read.append("budget"), autofix.Budget(affordable=False))[1])
@@ -1718,7 +1765,7 @@ def test_a_paused_item_is_held_and_a_full_cap_a_low_disk_and_a_spent_budget_are_
     bays[0] = 0
     assert store.dispatch_agent(job(4), autofix.SOURCE_AUTO) == "spawned"
     assert len(d.sent("offer")) == 2
-    assert read == [], "the disk and the budget are read for the admit, not for an offer"
+    assert read == [], "the disk, memory and budget are read for the admit, not for an offer"
 
     store.review_requests_enabled = False
     assert store.dispatch_agent(job(2), autofix.SOURCE_AUTO) == autofix.VERDICT_AT_CAPACITY
@@ -1782,6 +1829,29 @@ def test_each_option_is_what_the_jobs_own_prompt_allows(store, on, daemon, monke
         kind="audit", audit_action="audit", label="Audit", prompt="A",
         **dn.terms(audit.AuditConfig(open_prs=allowed).prompt_payload()))
     assert _offered_options(store, d, sweep) == {"kind": "audit", "readOnly": not allowed}
+
+
+def test_a_diplomat_comments_issue_ask_may_open_prs_and_its_pr_ask_keeps_its_terms(
+        store, on, daemon, monkeypatch):
+    """An issue's prompt opens a draft PR, as on macOS, whose ``Allows()`` leaves
+    ``noPRs`` false."""
+    from diplomat_runtime import commands
+
+    d = daemon({"/offer": lambda body: (200, {"taskId": body["kind"] + body["item"]})})
+    _spawn_recorder(monkeypatch)
+
+    def ask(number: int, on_pr: bool) -> autofix.AgentJob:
+        item = f"https://github.com/o/r/{'pull' if on_pr else 'issues'}/{number}"
+        c = commands.ForgeComment(id=f"IC_{number}", url=f"{item}#c", item_url=item,
+                                  number=number, on_pr=on_pr, author="alice",
+                                  body="!Diplomat go", created_at="2026-12-07T10:00:00Z")
+        return store._requested_task(autofix.RequestedWork(
+            number=number, url=item, author="",
+            config=commands.CommandConfig.from_comment(c).to_json(), repo="o/r")).job
+
+    assert _offered_options(store, d, ask(7, True)) == {"kind": "review-own",
+                                                        "markReady": False}
+    assert _offered_options(store, d, ask(8, False)) == {"kind": "issues", "noPRs": False}
 
 
 def test_a_review_follows_the_prompt_builders_gates():

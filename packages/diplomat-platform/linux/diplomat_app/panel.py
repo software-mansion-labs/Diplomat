@@ -75,6 +75,7 @@ _ISSUES_TINT = "#00C7BE"
 _CONFLICT_TINT = "#32ADE6"
 _CI_TINT = "#A2845E"
 _AUDIT_TINT = "#5856D6"
+_COMMAND_TINT = "#AF52DE"
 
 # The window's minimum and default width: what the two-pane body needs.
 _BASE_WIDTH = 1080
@@ -152,7 +153,8 @@ def _queued_label(task: autofix.QueuedTask) -> str:
 def _task_look(kind: str) -> tuple[str, str]:
     """The glyph and tint one agent task wears, from ``AgentJob.kind``. The same pair
     its action card carries in the grid, so a queued conflict fix reads as the
-    Resolve-conflicts action it is; a CI fix, with no card, its activity category's."""
+    Resolve-conflicts action it is; a CI fix, with no card, its activity category's; a
+    ``!Diplomat`` ask, on either verb, one of its own."""
     if kind == "conflicts":
         return glyphs.G_CONFLICT, _CONFLICT_TINT
     if kind == "ci":
@@ -161,6 +163,8 @@ def _task_look(kind: str) -> tuple[str, str]:
         return glyphs.G_AUDIT, _AUDIT_TINT
     if kind == "issues":
         return glyphs.G_ISSUES, _ISSUES_TINT
+    if kind in (autofix.QUEUE_COMMAND_ACTION, autofix.QUEUE_COMMAND_ISSUE_ACTION):
+        return glyphs.G_COMMAND, _COMMAND_TINT
     return glyphs.G_REVIEW, _REVIEW_TINT
 
 
@@ -356,7 +360,7 @@ class Panel(QWidget):
 
         # Shortcuts
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
-        QShortcut(QKeySequence("Ctrl+R"), self, activated=self.refresh_requested.emit)
+        QShortcut(QKeySequence("Ctrl+R"), self, activated=self.refresh_by_hand)
 
         store.changed.connect(self._on_data_changed)
         store.loading_changed.connect(self._on_loading)
@@ -447,7 +451,7 @@ class Panel(QWidget):
         row.addWidget(self.updated)
 
         refresh = _icon_button("⟲", "Refresh")
-        refresh.clicked.connect(self.refresh_requested.emit)
+        refresh.clicked.connect(self.refresh_by_hand)
         row.addWidget(refresh)
 
         self.devices_btn = _BadgedButton(glyphs.G_DEVICES)
@@ -505,6 +509,12 @@ class Panel(QWidget):
 
     def _on_repo_selected(self) -> None:
         self._refresh_repo_picker()
+        self.refresh_requested.emit()
+
+    def refresh_by_hand(self) -> None:
+        """Refresh: the lists, and a quota reading the Telemetry screen would otherwise
+        wait up to a sample interval for."""
+        self.store.run_telemetry_sample_async(force=True)
         self.refresh_requested.emit()
 
     # MARK: main page

@@ -87,7 +87,7 @@ def test_one_accounts_refusal_leaves_the_others_reading_alone(home, monkeypatch)
         _account(home, ".claude", "oat-default"),
         _account(home, ".claude-gmail", "oat-gmail")])
     clock = [1000.0]
-    monkeypatch.setattr(quota.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(quota.time, "time", lambda: clock[0])
     _answers(monkeypatch, {"oat-default": _week(10.0), "oat-gmail": _week(20.0)})
     assert len(quota.readings()) == 2
 

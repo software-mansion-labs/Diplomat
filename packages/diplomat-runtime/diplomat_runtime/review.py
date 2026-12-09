@@ -899,8 +899,11 @@ def spawn(prompt: str, preferred: SpawnTerminal | None, done_path: str | None = 
     terminal fails to launch. ``session`` names the run's tmux session, so a
     backstop can close its window without a tty — see :func:`terminal_argv`.
     ``checkout`` is where the agent works when that is not :func:`repo_path`, and
-    ``account`` the Claude Code account it signs in as."""
+    ``account`` the Claude Code account it signs in as. A Claude Code run's folder is
+    first trusted in that account (:func:`claudeaccounts.trust`)."""
     check_token()
+    if runner.selected() == runner.CLAUDE:
+        claudeaccounts.trust(checkout or repo_path(), account)
     detached = detaches()
     term = None if detached else resolved(preferred)
     file = prompt_file or write_prompt(prompt)

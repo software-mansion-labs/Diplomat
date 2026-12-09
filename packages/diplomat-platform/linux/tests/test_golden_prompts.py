@@ -28,6 +28,7 @@ from diplomat_app.cifix import CIFixConfig  # noqa: E402
 from diplomat_app.conflicts import ConflictConfig  # noqa: E402
 from diplomat_app.issues import IssueConfig  # noqa: E402
 from diplomat_runtime import appconfig  # noqa: E402
+from diplomat_runtime.commands import CommandComment, CommandConfig  # noqa: E402
 from diplomat_runtime.issuetarget import IssueTarget  # noqa: E402
 from diplomat_runtime.prref import LocalRepo  # noqa: E402
 from diplomat_runtime.prtarget import PRTarget  # noqa: E402
@@ -60,6 +61,10 @@ GOLDEN_MODES: dict[str, object] = {
     "review-single-unknown": lambda: ReviewConfig(
         depth="max", target=PRTarget.SPECIFIC, me=ME, specific_pr="337"
     ),
+    "review-single-theirs": lambda: ReviewConfig(
+        depth="max", target=PRTarget.SPECIFIC, me=ME, specific_pr="337", soft_approve=False,
+        specific_author=SpecificAuthor.THEIRS
+    ),
     "review-single-gitlab": lambda: ReviewConfig(
         depth="max", target=PRTarget.SPECIFIC, me=ME, specific_pr="337", home=GITLAB_HOME
     ),
@@ -70,11 +75,15 @@ GOLDEN_MODES: dict[str, object] = {
     "conflicts-single": lambda: ConflictConfig(
         target=PRTarget.SPECIFIC, me=ME, specific_pr="337"
     ),
+    "conflicts-single-gitlab": lambda: ConflictConfig(
+        target=PRTarget.SPECIFIC, me=ME, specific_pr="337", home=GITLAB_HOME
+    ),
     "ci-single": lambda: CIFixConfig(specific_pr="337", checks=("CI / build", "ci/jenkins")),
     "audit": lambda: AuditConfig(),
     "audit-issues": lambda: AuditConfig(fix_issues=True),
     "audit-prs": lambda: AuditConfig(open_prs=True),
     "audit-all": lambda: AuditConfig(fix_issues=True, open_prs=True),
+    "audit-gitlab": lambda: AuditConfig(home=GITLAB_HOME),
     # The two shapes a Fix-issues run comes in. A scope never reaches the agent — it
     # is enumerated into one queued fix per issue — so the six scopes are one golden
     # between them, taken through `for_issue` as the sweep queues them.
@@ -120,7 +129,30 @@ GOLDEN_MODES: dict[str, object] = {
     "review-fast-track": lambda: ReviewConfig(
         depth="max", target=PRTarget.SPECIFIC, me=ME, specific_pr="337",
         specific_author=SpecificAuthor.MINE, fast_track=True),
+    # !Diplomat comments: an inline one on a line and a multi-line CRLF one on a GitHub PR,
+    # and one on a GitLab issue.
+    "command-pr": lambda: CommandConfig(
+        337, True, "https://github.com/acme/widget/pull/337", (
+            CommandComment("https://github.com/acme/widget/pull/337#discussion_r101",
+                           "!Diplomat this should return early when the list is empty",
+                           "2026-12-01T10:00:00Z", "src/list.ts", 42),
+            CommandComment("https://github.com/acme/widget/pull/337#issuecomment-202",
+                           "!Diplomat\r\nTwo more things:\r\n- rename `fetchAll` to `fetchPage`\r\n"
+                           "- add a test for the empty page", "2026-12-01T10:05:00Z"),
+        ), LocalRepo("acme", "widget", "/w/widget")),
+    "command-issue-gitlab": lambda: CommandConfig(
+        421, False, "https://gitlab.example.com/group/sub/proj/-/work_items/421", (
+            CommandComment("https://gitlab.example.com/group/sub/proj/-/work_items/421#note_9001",
+                           "!Diplomat find out why this only happens on Android 14",
+                           "2026-12-01T11:00:00Z"),
+        ), GITLAB_HOME),
 }
+
+
+@pytest.fixture(autouse=True)
+def golden_pipeline_dir(monkeypatch):
+    """The folder a !Diplomat prompt names for a rating set, as the Swift goldens pin it."""
+    monkeypatch.setenv("DIPLOMAT_PIPELINE_DIR", "/home/op/.diplomat/pipeline")
 
 
 def test_every_golden_file_is_covered():
@@ -129,6 +161,22 @@ def test_every_golden_file_is_covered():
     assert on_disk == set(GOLDEN_MODES), (
         f"golden files {sorted(on_disk)} != modes under test {sorted(GOLDEN_MODES)}"
     )
+
+
+def test_every_single_pr_review_root_has_a_golden():
+    configs = [m() for m in GOLDEN_MODES.values()]
+    assert {c.disposition for c in configs
+            if isinstance(c, ReviewConfig) and c.target is PRTarget.SPECIFIC} == set(SpecificAuthor)
+
+
+def test_every_kind_that_takes_the_gitlab_note_has_a_gitlab_golden():
+    gitlab = json.loads((core.assets_dir() / "gitlab.json").read_text(encoding="utf-8"))
+    note = gitlab["promptNote"].split("{")[0]
+    configs = {n: m() for n, m in GOLDEN_MODES.items()}
+    noting = {n.split("-")[0] for n, c in configs.items() if not isinstance(c, _CorePayload)
+              and note in replace(c, home=GITLAB_HOME).build_prompt()}
+    assert {n.split("-")[0] for n in GOLDEN_MODES
+            if note in (GOLDEN_DIR / f"{n}.expected.txt").read_text(encoding="utf-8")} == noting
 
 
 def test_core_payloads_are_only_the_kinds_no_python_config_writes():
@@ -191,6 +239,8 @@ def _without_schema(section: str):
     ("investigate", "comms.json", _without_schema("classifier"),
      "comms.json has no classifier.schema object"),
     ("comms-classifier", "comms.json", _invalid, "failed to read {path}: "),
+    ("command-pr", "command.json", _invalid, "failed to read {path}: "),
+    ("command-issue-gitlab", "gitlab.json", _invalid, "failed to read {path}: "),
 ])
 def test_a_prompt_whose_asset_does_not_load_is_not_built(name, asset, spoil, error, tmp_path,
                                                          monkeypatch):
@@ -212,6 +262,7 @@ def test_a_prompt_whose_asset_does_not_load_is_not_built(name, asset, spoil, err
     ("investigate", "config.json"),
     ("comms-classifier", "config.json"),
     ("comms-classifier-multi", "config.json"),
+    ("command-pr", "config.json"),
 ])
 def test_a_prompt_builds_past_a_broken_asset_it_has_no_use_for(name, asset, tmp_path, monkeypatch):
     golden = (GOLDEN_DIR / f"{name}.expected.txt").read_bytes()
@@ -260,10 +311,10 @@ def test_the_assets_readme_names_the_goldens_the_known_author_tier_reaches():
         return {n for n in GOLDEN_MODES
                 if run in (GOLDEN_DIR / f"{n}.expected.txt").read_text(encoding="utf-8")}
 
-    # The prose names the goldens; a key it names again is in none of them.
-    named = set(re.findall(r"`([\w.-]+)`", prose))
-    assert {k: holders(k) for k in keys} == {
-        k: set() if k in named else named & set(GOLDEN_MODES) for k in keys}
+    # The prose names the goldens that hold every key between them.
+    held = {k: holders(k) for k in keys}
+    assert (set().union(*held.values()), {k for k, h in held.items() if not h}) == (
+        set(re.findall(r"`([\w.-]+)`", prose)), set())
 
 
 def test_the_assets_readme_leaves_case_a_b_to_an_unresolved_author_poll():
@@ -317,13 +368,7 @@ BUILDERS = {
     "conflicts": (ConflictConfig, "Conflict.swift"),
     "ci": (CIFixConfig, "CIFix.swift"),
     "audit": (AuditConfig, "Audit.swift"),
-}
-
-# The GitLab roots no golden covers.
-GITLAB_EXTRAS = {
-    "conflicts": ConflictConfig(target=PRTarget.SPECIFIC, me=ME, specific_pr="337",
-                                home=GITLAB_HOME),
-    "audit": AuditConfig(home=GITLAB_HOME),
+    "command": (CommandConfig, "Commands.swift"),
 }
 
 
@@ -352,8 +397,6 @@ def _asset_marks() -> dict[str, set[str]]:
 def test_a_builders_docs_name_every_asset_its_prompts_take_text_from(kind: str):
     config, swift = BUILDERS[kind]
     prompts = [m().build_prompt() for n, m in GOLDEN_MODES.items() if n.split("-")[0] == kind]
-    if kind in GITLAB_EXTRAS:
-        prompts.append(GITLAB_EXTRAS[kind].build_prompt())
     used = {name for name, marks in _asset_marks().items()
             if any(m in p for m in marks for p in prompts)}
     swift_doc = re.search(rf"((?:^///.*\n)+)public struct {config.__name__}\b",

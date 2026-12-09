@@ -48,6 +48,7 @@ ADAPTERS = {
                     "review-requests-left-review", "review-requests-dst",
                     "review-requests-reviewed")},
     "issues": lambda env: gitlab.issues(env, _unasked), "mr": gitlab.mr,
+    "commands": gitlab.commands,
 }
 #: Fixtures with a full member page: in ``{answer, members}``, ``members`` the
 #: ``members/all`` answer to any lookup; out ``{asked, result}``, ``asked`` the id lists
@@ -354,9 +355,12 @@ def test_the_commit_keeps_a_conflict_fix_on_an_undecided_merge_request(lab_only,
     assert [t.id for t in lab_only.queued_tasks] == [f"conflicts:{KEY}#6"]
 
 
+@pytest.mark.parametrize("drained", [False, True])
 def test_a_queued_conflict_fix_outlives_a_poll_that_reads_its_merge_request_unchecked(
-        lab_only, monkeypatch):
+        lab_only, monkeypatch, drained):
     import copy
+
+    from diplomat_runtime import diskfloor
 
     conflicting = _fixture("monitor-prs", "input")
     fake = FakeGlab(monkeypatch, viewer={"data": {"currentUser": {"username": "carol"}}},
@@ -375,6 +379,10 @@ def test_a_queued_conflict_fix_outlives_a_poll_that_reads_its_merge_request_unch
     fake.answers["monitor-prs"] = unchecked
     fake.rest = {"projects/group%2Fsub%2Fproj/merge_requests/12?with_merge_status_recheck=true":
                  {"has_conflicts": False, "detailed_merge_status": "unchecked"}}
+    if drained:  # the drain tries it first, refused at the disk
+        lab_only.pr_autofix_enabled = True
+        lab_only.queued_tasks = [t for t in lab_only.queued_tasks if t.id.startswith("conflicts:")]
+        monkeypatch.setattr(lab_only, "_lowest_disk", lambda: diskfloor.Reading("/x", 1, 2))
     lab_only._autofix_poll_once()
     assert lab_only.autofix_poll_error is None
     assert f"conflicts:{KEY}#12" in {t.id for t in lab_only.queued_tasks}

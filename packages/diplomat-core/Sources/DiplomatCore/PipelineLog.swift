@@ -1,7 +1,7 @@
 import Foundation
 
 /// `dir` holds `log.jsonl` (a `rerated` event also proves a `cleared` label is this
-/// Diplomat's own), `last.json`, `ratings.json`, `state.json`, `control.json` and the locks
+/// Diplomat's own), `last.json`, `ratings.json`, `state.json`, `control.json`, `set/` and the locks
 /// `log.lock` and `tick.lock`: directories 0700, files 0600.
 public enum PipelineLog {
     public static var dir: URL {
@@ -246,8 +246,8 @@ struct PipelineUpdate: Codable, Equatable {
     var at: Date
 }
 
-/// The rating Diplomat made of an item, by its id: the item's rating, which labels can only
-/// raise. Forgotten with the item's `PipelineState.seen`.
+/// The rating Diplomat made of an item, or the operator set, by its id: the item's rating,
+/// which labels can only raise. Forgotten with the item's `PipelineState.seen`.
 struct PipelineCachedRating: Codable, Equatable {
     var rating: PipelineRating
     var why: String
@@ -264,6 +264,9 @@ struct PipelineCachedRating: Codable, Equatable {
     /// The head a PR was rated at, and the branch its diff was against.
     var head: String?
     var base: String?
+    /// Set by the operator (`PipelineSetRating`) and not yet worn as labels: until it is, the
+    /// labels do not raise it, and the mirror writes it in place of them.
+    var set: Bool?
 
     static func url(in dir: URL) -> URL { dir.appendingPathComponent("ratings.json") }
 
@@ -283,6 +286,39 @@ struct PipelineCachedRating: Codable, Equatable {
         guard let data = try? CommsLog.encoder.encode(cache) else { return }
         PrivateFiles.prepare(dir)
         PrivateFiles.writeWhole(data, to: url(in: dir))
+    }
+}
+
+/// A rating the operator set, as a `!Diplomat` agent leaves it: a file in `set/` holding
+/// `{"item": <its URL>, "risk": <level>, "complexity": <level>}`.
+struct PipelineSetRating {
+    let file: URL
+    /// Nil when the file holds no item or a level that is none.
+    let request: (item: String, rating: PipelineRating)?
+
+    static func folder(_ dir: URL) -> URL { dir.appendingPathComponent("set", isDirectory: true) }
+
+    /// Oldest first; an empty file, maybe still being written, is left for later.
+    static func all(in dir: URL) -> [PipelineSetRating] {
+        let fm = FileManager.default
+        let folder = folder(dir)
+        guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return [] }
+        func modified(_ name: String) -> Date {
+            (try? fm.attributesOfItem(atPath: folder.appendingPathComponent(name).path))?[.modificationDate] as? Date
+                ?? .distantPast
+        }
+        return names.sorted { (modified($0), $0) < (modified($1), $1) }
+            .compactMap { name in
+                let file = folder.appendingPathComponent(name)
+                guard let data = try? Data(contentsOf: file), !data.isEmpty else { return nil }
+                let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                func level(_ key: String) -> PipelineLevel? {
+                    (o?[key] as? String).flatMap { PipelineLevel(rawValue: $0.lowercased()) }
+                }
+                guard let item = o?["item"] as? String, !item.isEmpty, let risk = level("risk"),
+                      let complexity = level("complexity") else { return PipelineSetRating(file: file, request: nil) }
+                return PipelineSetRating(file: file, request: (item, PipelineRating(risk: risk, complexity: complexity)))
+            }
     }
 }
 

@@ -21,7 +21,7 @@ tracked.
 
 ```mermaid
 flowchart TB
-  GH["GitHub monitors<br/>review requests · your PRs · new issues"] --> Q
+  GH["GitHub monitors<br/>review requests · your PRs · new issues · !Diplomat comments"] --> Q
   SL["Comms<br/>Slack asks, triaged"] --> Q
   PL["Pipeline<br/>GitHub + Linear, rated · fast-tracked within limits"] --> Q
   YOU["You<br/>panel · wizards"] --> Q
@@ -122,6 +122,7 @@ Everything here can be changed in Settings (⚙︎).
 | Submit approve / request-changes verdicts | **off**, a neutral `COMMENT` review |
 | Thank-you review (body only) on a perfectly clean PR | **on** |
 | Reproduce and fix new community issues | **on**, issues filed from then on |
+| Act on my `!Diplomat` comments on PRs and issues | **on**, any of the last 30 days without your 👀 |
 | Nudge agents stalled on API errors | **on** |
 | Automatic agents running at once | **2** (1-16) |
 | Hold automatic work when the limit runs low | **on**: 95% confidence; until a task can be priced, keeps 20% of a window (or $1 of credit once Hermes has billed a task) |

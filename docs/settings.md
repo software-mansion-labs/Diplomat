@@ -4,7 +4,8 @@ The header **⚙︎** button (next to ↻, the Network, Comms, Pipeline and Tele
 swaps the panel to a settings screen:
 
 - **GitHub username** - override the handle used by the "My …" tools, the wizards
-  and the monitors, but not the [Pipeline](pipeline.md). Blank = the `gh`-authenticated
+  and the monitors, but not the [Pipeline](pipeline.md) or whose `!Diplomat` comments
+  count. Blank = the `gh`-authenticated
   user (`viewer.login`), resolved eagerly at launch so it's the default everywhere. On a
   GitLab repo root "me" is `glab`'s user on that host, which the override does not change.
 - <a id="agent-runner"></a>**Agent runner** - which agent CLI a spawn runs:
@@ -56,7 +57,10 @@ swaps the panel to a settings screen:
     With two or more, **When an account runs out** picks how work is spread
     ([details](automation.md#claude-code-accounts)). A spawn exports the chosen
     directory, or unsets the variable for `~/.claude`, right before the agent
-    command. Empty = `~/.claude` alone, as before. `claudeAccounts` and
+    command. Before that it marks the agent's folder trusted and Claude Code's
+    first-run setup done in that account's `.claude.json`, and the run's `--settings`
+    skip the bypass-permissions warning, so no agent waits at those screens.
+    Empty = `~/.claude` alone, as before. `claudeAccounts` and
     `claudeAccountStrategy` in `~/.diplomat/config.json`.
   - **Model** (OpenCode, Hermes) - a model id such as
     `openrouter/moonshotai/kimi-k2` or `ollama-cloud/glm-5.2`. Blank leaves the
@@ -203,6 +207,10 @@ swaps the panel to a settings screen:
   monitor](automation.md#autonomous-monitors) (**default on**). Unlike the two toggles above,
   switched off it queues nothing, and issues filed while it is off are left for a
   [Fix-issues](actions.md#fix-issues) sweep.
+- **Act on my !Diplomat comments** - the [`!Diplomat` comment
+  monitor](automation.md#autonomous-monitors) (**default on**). Switched off it reads
+  nothing; back on, it runs every command of the last 30 days without your 👀, those left
+  while it was off included.
 - **Run at most N automatic tasks at a time** - this machine's hard cap on
   concurrent automatic agents (**default 2**, range 1-16), across every monitor
   and the work a sweep, the Pipeline or Comms queues. The agent a
@@ -310,7 +318,8 @@ settings (its switch, the two hours limits and the devices switch), which live i
 - **"unaddressed"** (issues) - no comment from a `MEMBER`/`OWNER`/`COLLABORATOR` **and** no assignee.
 - **"mine"** - authored by the *effective* handle: the Settings **GitHub username**
   override when set, otherwise the authenticated `gh` user (`viewer.login`); in a GitLab
-  repo root, `glab`'s user on its host.
+  repo root, `glab`'s user on its host. A `!Diplomat` comment is mine only when that signed-in
+  account wrote it: the override can name anyone.
 - **"approved"** - GitHub's aggregate `reviewDecision == APPROVED`.
 - **"unaddressed review"** - a `reviewThread` where `viewerCanResolve` (so it *can* be
   marked resolved) is true, `isResolved` is false, and the **last** comment isn't yours -

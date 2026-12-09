@@ -104,6 +104,115 @@ check((try? JSONDecoder().decode(CoreAssets.Config.self,
                                  from: Data(#"{"owner": "o", "repo": "r"}"#.utf8)))
           .map { $0.minFreeDiskGiB == nil } == true, "no minFreeDiskGiB is no floor")
 
+section("memory floors")
+// Python twin: test_memfloor.py asserts the same numbers and wording.
+check(MemoryFloor.floor(env: [:]) == 20 && MemoryFloor.stopFloor(env: [:]) == 5,
+      "the floors are config.json's 20% and 5%, got \(String(describing: MemoryFloor.floor(env: [:]))) "
+      + "and \(String(describing: MemoryFloor.stopFloor(env: [:])))")
+check(MemoryFloor.floor(env: [MemoryFloor.envOverride: "35"]) == 35
+      && MemoryFloor.stopFloor(env: [MemoryFloor.stopEnvOverride: "7"]) == 7
+      && MemoryFloor.floor(env: [MemoryFloor.stopEnvOverride: "7"]) == 20
+      && MemoryFloor.stopFloor(env: [MemoryFloor.envOverride: "35"]) == 5,
+      "each override sets its own floor alone")
+check(MemoryFloor.floor(env: [MemoryFloor.envOverride: "0"]) == 0, "an override of 0 turns it off")
+for junk in ["", "-1", "+20", " 20", "20%", "1.5"] {
+    check(MemoryFloor.floor(env: [MemoryFloor.envOverride: junk]) == 20
+          && MemoryFloor.stopFloor(env: [MemoryFloor.stopEnvOverride: junk]) == 5,
+          "an override that is not a whole percentage falls back to the asset: \(junk)")
+}
+check(MemoryFloor.floor(env: [MemoryFloor.envOverride: "99999999999999999999999"]) == .max,
+      "an override past what Int holds is a floor no machine passes")
+check(MemoryFloor.floor(env: [:], asset: 12.5) == 13 && MemoryFloor.stopFloor(env: [:], asset: 3) == 3,
+      "a fractional asset floor holds from the next whole percentage")
+check(MemoryFloor.floor(env: [:], asset: 1e300) == .max, "a huge asset floor is no trap")
+for junk in [-1, .nan, .infinity] as [Double] {
+    check(MemoryFloor.floor(env: [:], asset: junk) == nil
+          && MemoryFloor.stopFloor(env: [:], asset: junk) == nil, "an asset floor of \(junk) is none")
+}
+for value in ["\"20\"", "true", "null", "[20]"] {
+    let raw = #"{"owner": "o", "repo": "r", "minFreeDiskGiB": 5, "minFreeMemoryPct": "# + value
+        + #", "memoryStopPct": "# + value + "}"
+    let cfg = try? JSONDecoder().decode(CoreAssets.Config.self, from: Data(raw.utf8))
+    check(cfg?.owner == "o" && cfg?.minFreeDiskGiB == 5 && cfg?.minFreeMemoryPct == nil
+          && cfg?.memoryStopPct == nil,
+          "a memory floor of \(value) drops only that floor, got \(String(describing: cfg))")
+}
+do {
+    func reading(_ pct: Int, _ p: MemoryFloor.Pressure?, floor: Int = 20, stop: Int = 5) -> MemoryFloor.Reading {
+        .init(availablePct: pct, pressure: p, floorPct: floor, stopPct: stop)
+    }
+    check(!reading(20, .normal).low && reading(19, .normal).low && reading(19, nil).low,
+          "exactly the floor is enough, a point under is not")
+    check(reading(80, .warning).low && reading(80, .critical).low && !reading(80, nil).low,
+          "pressure holds work whatever is available")
+    check(!reading(5, .warning).critical && reading(4, .normal).critical && reading(4, nil).critical
+          && reading(80, .critical).critical && !reading(80, .warning).critical,
+          "the stop floor, or critical pressure, stops")
+    check(!reading(0, .critical, floor: 0, stop: 0).low && !reading(0, .critical, floor: 0, stop: 0).critical,
+          "a floor of 0 holds nothing, pressure included")
+    check(reading(80, nil, floor: 20, stop: 90).low && reading(50, .critical, floor: 0, stop: 5).low
+          && !reading(50, .warning, floor: 0, stop: 5).low,
+          "under the stop floor work waits too, wherever the dispatch floor is")
+    check(MemoryFloor.describe(reading(80, nil, floor: 20, stop: 90))
+          == "80% of memory available, under the 90% floor", "…and is told by the stop floor")
+    check(MemoryFloor.Pressure(rawValue: 1) == .normal && MemoryFloor.Pressure(rawValue: 2) == .warning
+          && MemoryFloor.Pressure(rawValue: 4) == .critical && MemoryFloor.Pressure(rawValue: 3) == nil,
+          "pressure is kern.memorystatus_vm_pressure_level")
+    check(MemoryFloor.describe(reading(12, .normal)) == "12% of memory available, under the 20% floor",
+          "the dispatch reason line")
+    check(MemoryFloor.describe(reading(3, nil)) == "3% of memory available, under the 5% floor",
+          "the stop reason names the stop floor")
+    check(MemoryFloor.describe(reading(40, .warning))
+          == "macOS reports warning memory pressure (40% of memory available)"
+          && MemoryFloor.describe(reading(3, .critical))
+          == "macOS reports critical memory pressure (3% of memory available)",
+          "the pressure reason lines")
+}
+let meminfo = "MemTotal:       16000000 kB\nMemFree:          400000 kB\nMemAvailable:    3199999 kB\n"
+check(MemoryFloor.availablePct(meminfo: meminfo) == 19, "MemAvailable of MemTotal, rounded down")
+check(MemoryFloor.availablePct(meminfo: "MemTotal: 0 kB\nMemAvailable: 0 kB\n") == nil
+      && MemoryFloor.availablePct(meminfo: "MemTotal: 100 kB\n") == nil,
+      "no total or no MemAvailable is no reading")
+let liveMemory = MemoryFloor.read(env: [MemoryFloor.envOverride: "101", MemoryFloor.stopEnvOverride: "0"])
+check(liveMemory.map { (0...100).contains($0.availablePct) && $0.low && !$0.critical
+                       && $0.floorPct == 101 && $0.stopPct == 0 } == true,
+      "this machine reads, against the floors asked, got \(String(describing: liveMemory))")
+do {
+    let gib = UInt64(1) << 30
+    // A: 10 ─ 11 ─ {12, 13}, and 14 orphaned in A's session; B: 20 ─ 21; C: 30; a ppid cycle
+    // 40 ⇄ 41; 50's parent unlisted; O: 70 ─ 71 in session 77, beside 72; Z: 80 in
+    // session 1, beside 81; Z0: 90 in session 0, beside 91.
+    let table: [Int32: (ppid: Int32, sid: Int32, bytes: UInt64)] = [
+        1: (0, 1, 9 * gib), 10: (1, 10, 1), 11: (10, 10, gib), 12: (11, 10, 2), 13: (11, 10, 3),
+        14: (1, 10, 4), 15: (1, 15, 5 * gib),
+        20: (1, 20, gib / 2), 21: (20, 20, gib / 2), 30: (1, 30, gib / 2),
+        40: (41, 40, gib), 41: (40, 40, gib), 50: (99, 50, 2 * gib), 60: (60, 60, 2 * gib),
+        70: (1, 77, gib), 71: (70, 77, 1), 72: (1, 77, 5 * gib),
+        80: (1, 1, gib), 81: (1, 1, 3 * gib), 90: (1, 0, gib), 91: (1, 0, 3 * gib)]
+    func pick(_ runs: [(id: String, pid: Int32)], own: Int32 = 999, min: UInt64 = gib) -> String {
+        MemoryFloor.heaviest(runs: runs, table: table, ownSid: own, minBytes: min)
+            .map { "\($0.id) \($0.bytes) \($0.pids)" } ?? "none"
+    }
+    check(pick([("A", 10), ("B", 20)]) == "A \(gib + 10) [10, 11, 12, 13, 14]",
+          "a run is its pid, every descendant, and an orphan in its session, by pid: "
+          + pick([("A", 10), ("B", 20)]))
+    check(pick([("B", 20), ("A", 10)]).hasPrefix("A "), "the heavier wins wherever it is listed")
+    check(pick([("C", 30)]) == "none" && pick([("C", 30)], min: gib / 2) == "C \(gib / 2) [30]",
+          "a run under minBytes is not stopped; at it, it is")
+    check(pick([("B", 20), ("B2", 20)]).hasPrefix("B ") && pick([("B2", 20), ("B", 20)]).hasPrefix("B2 "),
+          "the first of equally heavy runs wins")
+    check(pick([("X", 40)]) == "X \(2 * gib) [40, 41]", "a ppid cycle ends: \(pick([("X", 40)]))")
+    check(pick([("Y", 50), ("S", 60)]) == "Y \(2 * gib) [50]" && pick([("S", 60)]) == "S \(2 * gib) [60]",
+          "a parent not in the table, or a process its own parent, is a run of one")
+    check(pick([("O", 70)], own: 77) == "O \(gib + 1) [70, 71]"
+          && pick([("O", 70)]) == "O \(6 * gib + 1) [70, 71, 72]",
+          "this app's own session adds nothing, even when the run shares it: "
+          + pick([("O", 70)], own: 77))
+    check(pick([("Z", 80)], own: 0) == "Z \(gib) [80]" && pick([("Z0", 90)], own: 1) == "Z0 \(gib) [90]",
+          "a session id of 1 or less adds nothing")
+    check(pick([("gone", 77)]) == "none" && pick([]) == "none", "a pid not in the table has no processes")
+}
+
 section("filters on synthetic fixture")
 let now = Date()
 let old = now.addingTimeInterval(-15 * 86400)
@@ -1242,6 +1351,24 @@ check(OpenCodeCLI.parseResolution("/opt/a/my-opencode\n/bin/ls\n@@XDG_STATE_HOME
         .fields == [nil, "/s"],
       "another executable's path, which an rc printed, is not opencode")
 
+/// Whether `pid` has ended: a zombie no init reaps (a container's) has too.
+func gone(_ pid: Int32) -> Bool {
+    guard kill(pid, 0) == 0 else { return true }
+    #if os(Linux)
+    let stat = (try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8)) ?? ""
+    return stat.components(separatedBy: ") ").last?.first.map { "ZX".contains($0) } ?? true
+    #else
+    return false
+    #endif
+}
+
+/// Whether every one of `pids` is gone within five seconds.
+func allGone(_ pids: [Int32]) -> Bool {
+    let deadline = Date().addingTimeInterval(5)
+    while !pids.allSatisfy(gone), Date() < deadline { usleep(50_000) }
+    return pids.allSatisfy(gone)
+}
+
 // …against real shells, over a throwaway HOME.
 do {
     let fx = FileManager.default.temporaryDirectory
@@ -1310,6 +1437,18 @@ do {
         check(zsh.fields == ["\(fx.path)/brew/opencode", ""],
               "an install only ~/.zprofile puts on PATH resolves: \(zsh)")
     }
+    // A miss is not cached, so what a hung rc left running would be left again by every ask.
+    let jobs = fx.appendingPathComponent("jobs")
+    executable("hung/.bashrc", "trap '' TERM; sleep 60 & echo $$ $! >> '\(jobs.path)'; wait\n")
+    check(OpenCodeCLI.run("/bin/bash", OpenCodeCLI.resolverArguments(shell: "/bin/bash"), within: 1,
+                          environment: ["HOME": "\(fx.path)/hung", "PATH": "/usr/bin:/bin"]) == nil,
+          "a shell that never answers is given up on")
+    let hung = ((try? String(contentsOf: jobs, encoding: .utf8)) ?? "")
+        .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
+    let hungGone = allGone(hung)
+    hung.forEach { kill($0, SIGKILL) }
+    check(hung.count == 2 && hungGone,
+          "…and killed with the job its rc started, though both ignore a terminate: \(hung)")
 
     // The process-wide resolution, through a shell whose PATH head a check can move.
     let pick = fx.appendingPathComponent("pick")
@@ -1769,6 +1908,20 @@ check(AgentDispatchGate.decide(source: .auto, banned: false, agentOnPR: true,
                                atCapacity: false,
                                lowDisk: true) == .inFlight,
       "an agent already on the PR outranks the disk — nothing would start either way")
+check(AgentDispatchGate.decide(source: .auto, banned: false, agentOnPR: false,
+                               atCapacity: false, lowMemory: true) == .lowMemory
+      && AgentDispatchGate.decide(source: .panel, banned: false, agentOnPR: false,
+                                  atCapacity: false, lowMemory: true) == .proceed,
+      "the memory floor gates auto dispatch, never a click")
+check(AgentDispatchGate.decide(source: .auto, banned: false, agentOnPR: false,
+                               atCapacity: true, unaffordable: true,
+                               lowDisk: true, lowMemory: true) == .lowDisk
+      && AgentDispatchGate.decide(source: .auto, banned: false, agentOnPR: false,
+                                  atCapacity: true, unaffordable: true,
+                                  lowMemory: true) == .lowMemory
+      && AgentDispatchGate.decide(source: .auto, banned: false, agentOnPR: true,
+                                  atCapacity: false, lowMemory: true) == .inFlight,
+      "the disk, then memory, then capacity and the budget; an agent on the PR outranks them all")
 // The auto-review allowlist: an author verdict like the ban, so it holds whoever
 // asks, and it ranks below the ban because a ban's remedy is the only one that would
 // work on an author carrying both.
@@ -2077,8 +2230,8 @@ check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1"]
 check(AgentTaskQueue.reorder(["issues:5", "investigate:6"], moving: "investigate:6",
                              onto: "issues:5") == ["issues:5", "investigate:6"],
       "an investigation cannot be dragged out of its band")
-check(AgentTaskQueue.requestedActions == ["review", "issues", "investigate", "rate"],
-      "an investigation and a rating are asked-for work, cancellable like the sweeps'")
+check(AgentTaskQueue.requestedActions == ["review", "issues", "investigate", "rate", "command", "command-issue"],
+      "an investigation, a rating and a !Diplomat comment are asked-for work, cancellable like the sweeps'")
 check(AgentTaskQueue.order(offered: ["review:1", "issues:2"], saved: ["issues:2"])
       == ["review:1", "issues:2"],
       "a requested review is its own band ahead of issues, so it drains first however "
@@ -2292,6 +2445,130 @@ do {
       "…but still blocks a second agent: it holds the PR's context, waiting to be typed at")
     check(AgentState.occupying.contains(.unknown) && AgentState.blocking.contains(.unknown),
       "a run nothing is known about keeps both its bay and its dedup")
+    // A first-run screen keeps its bay (twin of test_first_run_screens.py): read as at
+    // the prompt, every poll started another agent that stopped at the same screen.
+    func firstRun(_ r: AgentState.RunRecord, _ screen: String,
+                  elapsed: TimeInterval = 60) -> AgentState.Resolution {
+        AgentState.resolveOne(r, evidence: AgentState.Evidence(
+            processes: .present([4242: AgentState.ProcInfo(tty: "pts/3", elapsed: elapsed,
+                                                           isAgent: true)]),
+            sentinels: .present([]), tails: .present(["pts/3": screen]),
+            mergedPRs: .present([]), liveAgents: .present([:]), tokensLeft: .present(true)),
+            now: now, deadline: AgentState.runDeadline)
+    }
+    let trusting = firstRun(rec("r1"), " ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm")
+    check(trusting.state == .awaitingInput && trusting.firstRun == .trust && trusting.occupying
+            && trusting.reason == "pid 4242 alive; at Claude Code's trust prompt",
+          "a run at the trust prompt holds its bay: \(trusting)")
+    let settingUp = firstRun(rec("r1", age: 6),
+                             " Choose the text style that looks best with your terminal")
+    check(settingUp.state == .awaitingInput && settingUp.firstRun == .setup && settingUp.occupying,
+          "…and at the setup screen, seconds after dispatch too: \(settingUp)")
+    let idle = firstRun(rec("r1"), atPrompt)
+    check(idle.state == .awaitingInput && idle.firstRun == nil && !idle.occupying,
+          "the same run at its prompt gives its bay back: \(idle)")
+    let parked = firstRun(rec("r1", age: AgentState.runDeadline + 3600),
+                          " Yes, I trust this folder", elapsed: AgentState.runDeadline + 3600)
+    check(parked.state == .finished && parked.expired && !parked.occupying,
+          "the run deadline still ends one: \(parked)")
+    // Still by nature: ended by the stillness backstop, its bay went to the next poll,
+    // whose agent stopped at the same screen.
+    let trustTail = " ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm"
+    func stillFor21m(_ screen: String) -> AgentState.Resolution {
+        let seen = AgentState.observeQuiescence([rec("r1", age: 1500)], tails: .present(["pts/3": screen]),
+                                                now: now - AgentState.quietTimeout - 60)
+        return firstRun(seen[0], screen, elapsed: 1500)
+    }
+    let stillTrusting = stillFor21m(trustTail)
+    check(stillTrusting.state == .awaitingInput && !stillTrusting.wedged
+            && stillTrusting.firstRun == .trust && stillTrusting.occupying,
+          "a trust prompt unchanged for 21 minutes still holds its bay: \(stillTrusting)")
+    check(stillFor21m(atPrompt).wedged, "…while the same stillness at its prompt is wedged")
+    // The exemption's memory and its bounds (twin of test_first_run_screens.py).
+    func stillSince(_ r: AgentState.RunRecord, _ screen: String,
+                    _ quiet: TimeInterval) -> AgentState.RunRecord {
+        AgentState.observeQuiescence([r], tails: .present([r.tty: screen]), now: now - quiet)[0]
+    }
+    func evidence(_ tails: Observation<[String: String]>, elapsed: TimeInterval = 1500,
+                  live: [String: String] = [:],
+                  tokens: Observation<Bool> = .present(true)) -> AgentState.Evidence {
+        AgentState.Evidence(
+            processes: .present([4242: AgentState.ProcInfo(tty: "pts/3", elapsed: elapsed,
+                                                           isAgent: true)]),
+            sentinels: .present([]), tails: tails, mergedPRs: .present([]),
+            liveAgents: .present(live), tokensLeft: tokens)
+    }
+    let watched = stillSince(rec("r1", age: 1500), trustTail, AgentState.quietTimeout + 60)
+    check(watched.atFirstRun
+            && AgentState.observeQuiescence([watched], tails: .unavailable("x"), now: now)[0].atFirstRun
+            && !AgentState.observeQuiescence([watched], tails: .present(["pts/3": atPrompt]),
+                                             now: now)[0].atFirstRun,
+          "the record remembers the last screen it could read")
+    for blindTails: Observation<[String: String]> in [.unavailable("are unreadable"),
+                                                      .present(["pts/9": atPrompt])] {
+        let blind = AgentState.resolveOne(watched, evidence: evidence(blindTails), now: now,
+                                          deadline: AgentState.runDeadline)
+        check(blind.state == .running && !blind.wedged && blind.occupying,
+              "a tick that cannot read the screen keeps the exemption: \(blind)")
+        var forgot = watched
+        forgot.atFirstRun = false
+        check(AgentState.resolveOne(forgot, evidence: evidence(blindTails), now: now,
+                                    deadline: AgentState.runDeadline).wedged,
+              "…which a record without the memory has not")
+    }
+    var drifted = rec("untracked:o/r#337", pid: nil)
+    drifted.untracked = true
+    drifted.atFirstRun = true
+    let adopted = AgentState.synthesizeUntracked([drifted], liveAgents: .present(["o/r#337": "pts/5"]),
+                                                 roots: [], now: now)
+    check(adopted.map(\.tty) == ["pts/5"] && !adopted[0].atFirstRun,
+          "a run that moves to another window forgets the old screen")
+    var heir = stillSince(rec("untracked:o/r#337", age: 1500), trustTail, AgentState.quietTimeout + 60)
+    heir.untracked = true
+    heir.released = true
+    check(firstRun(heir, trustTail, elapsed: 1500).wedged,
+          "a released run at a first-run screen is not exempt")
+    let setupTail = " Choose the text style that looks best with your terminal\n ❯ Dark mode"
+    func untrackedStill(_ quiet: TimeInterval) -> AgentState.Resolution {
+        var u = rec("untracked:o/r#337", pid: nil)
+        u.untracked = true
+        return AgentState.resolveOne(stillSince(u, setupTail, quiet),
+                                     evidence: evidence(.present(["pts/3": setupTail]),
+                                                        live: ["o/r#337": "pts/3"]),
+                                     now: now, deadline: AgentState.runDeadline)
+    }
+    func unreadTokensStill(_ quiet: TimeInterval) -> AgentState.Resolution {
+        let age = AgentState.runDeadline + 3600
+        return AgentState.resolveOne(stillSince(rec("r1", age: age), setupTail, quiet),
+                                     evidence: evidence(.present(["pts/3": setupTail]),
+                                                        elapsed: age,
+                                                        tokens: .unavailable("no limit")),
+                                     now: now, deadline: AgentState.runDeadline)
+    }
+    for still in [untrackedStill, unreadTokensStill] {
+        let held = still(AgentState.runDeadline - 60), over = still(AgentState.runDeadline)
+        check(held.state == .awaitingInput && held.firstRun == .setup && !held.wedged
+                && over.state == .finished && over.wedged,
+              "the exemption lasts one run deadline of stillness: \(held) \(over)")
+    }
+    do {
+        let saved = ProcessInfo.processInfo.environment["DIPLOMAT_AGENTS_DIR"]
+        let book = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diplomat-smoke-firstrun-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: book, withIntermediateDirectories: true)
+        setenv("DIPLOMAT_AGENTS_DIR", book.path, 1)
+        defer {
+            if let saved { setenv("DIPLOMAT_AGENTS_DIR", saved, 1) } else { unsetenv("DIPLOMAT_AGENTS_DIR") }
+            try? FileManager.default.removeItem(at: book)
+        }
+        let kept = [AgentState.RunRecord(runID: "a", dispatchedAt: 1, tty: "pts/3", atFirstRun: true)]
+        AgentRegistry.save(kept)
+        check(AgentRegistry.load() == kept, "atFirstRun survives the book")
+        try "{\"version\": \(AgentRegistry.schemaVersion), \"runs\": [{\"runId\": \"b\"}, {\"runId\": \"c\", \"atFirstRun\": 1}]}"
+            .write(to: AgentRegistry.runsPath(), atomically: true, encoding: .utf8)
+        check(AgentRegistry.load().map(\.atFirstRun) == [false, false],
+              "a book from before it, or with a number for it, reads false")
+    }
     // The projections, on one mixed tick.
     let mixed = [rec("auto"), rec("clicked", pid: 7, tty: "pts/9",
                                   source: AgentDispatchGate.Source.panel.rawValue)]
@@ -2886,8 +3163,22 @@ do {
             && CIReconcile.decide(prior: rec("g", attempts: 9), head: "h", inFlight: false, now: at(179))
             == .skipCoolingDown(60),
           "fixes that keep failing push the next head out to the ladder's delay, up to its 3h ceiling")
+    check(ConflictReconcile.decide(prior: rec("a", attempts: 2), head: "a", inFlight: false, now: at(10))
+            == .dispatch(attemptNumber: 3)
+            && ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "a", inFlight: false, now: at(600))
+            == .skipExhausted
+            && ConflictReconcile.decide(prior: rec("a", attempts: 1, concluded: true), head: "a",
+                                        inFlight: false, now: at(600)) == .skipConcluded,
+          "a conflicting head is asked three times at most, and not after a run that reported over")
+    check(ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "b", inFlight: false, now: at(59))
+            == .skipCoolingDown(60)
+            && ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "b", inFlight: false, now: at(60))
+            == .dispatch(attemptNumber: 1),
+          "a new conflicting head waits an hour after the last dispatch, then starts over")
 }
 print("CI regression assertions passed")
+
+try commandsSmoke()
 
 // ---- telemetry ----
 section("telemetry")
@@ -3837,6 +4128,134 @@ let staleTail = """
 """
 check(!AgentActivity.looksBusy(staleTail), "stale hint in scrollback must not read busy")
 check(!AgentActivity.looksBusy(""), "empty buffer ⇒ not busy")
+// Claude Code's first-run screens (twin of test_first_run_screens.py): tmux captures
+// of 2.1.326 in a folder its account never trusted (path shortened), and on a config
+// directory that never finished its first run (welcome banner cut).
+let trustScreen = """
+
+────────────────────────────────────────────────────────────────────────────────
+ Accessing workspace:
+
+ /Users/me/dev/repo
+
+ Quick safety check: Is this a project you created or one you trust? (Like your own code, a
+ well-known open source project, or work from your team). If not, take a moment to review what's in
+ this folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ Security guide
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ Enter to confirm · Esc to cancel
+
+
+
+"""
+let setupScreen = """
+
+ Let's get started.
+
+ Choose the text style that looks best with your terminal
+ To change this later, run /theme
+
+ ❯ ✔ Auto (match terminal)
+     Dark mode
+     Light mode
+     Dark mode (colorblind-friendly)
+     Light mode (colorblind-friendly)
+     Dark mode (ANSI colors only)
+     Light mode (ANSI colors only)
+
+ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  1  function greet() {
+  2 -  console.log("Hello, World!");
+  2 +  console.log("Hello, Claude!");
+  3  }
+ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  Syntax theme: Monokai Extended (ctrl+t to disable)
+
+
+
+"""
+check(AgentActivity.firstRunScreen(in: trustScreen) == .trust, "the trust prompt")
+check(AgentActivity.firstRunScreen(in: setupScreen) == .setup, "the first-run theme picker")
+check([idleTail, busyTail, ""].allSatisfy { AgentActivity.firstRunScreen(in: $0) == nil },
+      "an agent's own screen is no first-run screen")
+check(AgentActivity.firstRunScreen(in: trustScreen.replacingOccurrences(
+        of: "Yes, I trust this folder", with: "Yes, I tru\n st this  folder")) == .trust,
+      "a marker a narrow pane wrapped")
+check(AgentActivity.firstRunScreen(in: setupScreen.replacingOccurrences(
+        of: "Choose the text", with: "\u{1B}[1mCHOOSE\u{1B}[22m the \u{1B}[38;5;2mtext")) == .setup,
+      "a coloured marker")
+func trustScreenThen(_ n: Int) -> String {
+    trustScreen + (0..<n).map { "line \($0)" }.joined(separator: "\n")
+}
+check(AgentActivity.firstRunScreen(in: trustScreenThen(28)) == .trust
+        && AgentActivity.firstRunScreen(in: trustScreenThen(29)) == nil,
+      "the marker counts on the last 30 non-empty lines and no further up")
+check(AgentActivity.firstRunScreen(in: trustScreen + busyTail) == nil,
+      "a marker above a working status bar is scrollback")
+// The bypass warning, captured from the same build started with
+// --dangerously-skip-permissions past the trust prompt.
+let bypassScreen = """
+
+────────────────────────────────────────────────────────────────────────────────
+  WARNING: Claude Code running in Bypass Permissions mode
+
+  In Bypass Permissions mode, Claude Code will not ask for your approval before running
+  potentially dangerous commands.
+  This mode should only be used in a sandboxed container/VM that has restricted internet access
+  and can easily be restored if damaged.
+
+  By proceeding, you accept all responsibility for actions taken while running in Bypass
+  Permissions mode.
+
+  https://code.claude.com/docs/en/security
+
+  ❯ No, exit
+    Yes, I accept
+
+  Enter to confirm · Esc to cancel
+
+
+
+"""
+check(AgentActivity.firstRunScreen(in: bypassScreen) == .bypass
+        && AgentActivity.FirstRunScreen.bypass.phrase == "bypass-permissions warning",
+      "the bypass warning is its own screen")
+// The same build's REPL footer in each permission mode, with the notices under it. An
+// agent reviewing this code prints the markers; keys sent to its screen would land at
+// its prompt.
+let replFooters = [
+    "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents",
+    "  ⏸ manual mode on · ? for shortcuts",
+    "  ⏵⏵ accept edits on (shift+tab to cycle)",
+    "  ⏸ plan mode on (shift+tab to cycle)",
+    "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
+]
+let replNotices = """
+                                                       Not logged in · Run /login
+                                         Update available · run brew upgrade claude-code
+                                                                    ◐ medium · /effort
+"""
+func repl(_ transcript: String, _ footer: String) -> String {
+    let rule = String(repeating: "─", count: 80)
+    return "\(transcript)\n\(rule)\n❯ \n\(rule)\n\(footer)\n\(replNotices)\n"
+}
+check(replFooters.allSatisfy { footer in
+        [trustScreen, setupScreen, bypassScreen].allSatisfy {
+            AgentActivity.firstRunScreen(in: repl($0, footer)) == nil } },
+      "a REPL quoting a first-run screen is the agent's own")
+check(["? for shortcuts", "shift+tab to cycle", "bypass permissions on", "accept edits on",
+       "plan mode on", "auto mode on", "manual mode on"].allSatisfy {
+        AgentActivity.firstRunScreen(in: repl(trustScreen, "  \($0)")) == nil },
+      "each REPL marker alone marks a footer")
+check(AgentActivity.firstRunScreen(in: repl("● Done.", replFooters[0]) + trustScreen) == .trust
+        && AgentActivity.firstRunScreen(in: repl("● Done.", replFooters[0]) + bypassScreen) == .bypass,
+      "a REPL footer left above a dialog does not hide it")
 print("agent activity assertions passed")
 
 // ---- Claude API-error detection (terminal auto-continue) ----
@@ -4091,12 +4510,19 @@ let goldenLinear = LinearIssue(identifier: "ENG-42", url: "https://linear.app/ac
 // A GitLab home: the one input the GitLab goldens add to their GitHub twins.
 let goldenGitLab = PRRef.LocalRepo(owner: "group/sub", repo: "proj", path: "/w/proj",
                                    host: "gitlab.example.com")
+// The folder a !Diplomat prompt names for a rating set, pinned as the Linux goldens pin it.
+let pipelineDirBefore = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_DIR"]
+setenv("DIPLOMAT_PIPELINE_DIR", "/home/op/.diplomat/pipeline", 1)
 let goldenModes: [(String, String)] = [
     ("review-mine-max", ReviewConfig(depth: "max", me: goldenMe).buildPrompt()),
     ("review-user-max", ReviewConfig(depth: "max", target: .someone, username: "someuser",
                                      me: goldenMe).buildPrompt()),
     ("review-single-unknown", ReviewConfig(depth: "max", target: .specific, me: goldenMe,
                                            specificPR: "337").buildPrompt()),
+    // Soft approval off, so it closes on `blocks.noVerdict`, which only this root emits.
+    ("review-single-theirs", ReviewConfig(depth: "max", target: .specific, me: goldenMe,
+                                          specificPR: "337", softApprove: false,
+                                          specificAuthor: .theirs).buildPrompt()),
     ("conflicts-mine", ConflictConfig(me: goldenMe).buildPrompt()),
     ("conflicts-user", ConflictConfig(target: .someone, username: "someuser",
                                       me: goldenMe).buildPrompt()),
@@ -4132,13 +4558,36 @@ let goldenModes: [(String, String)] = [
     ("issues-single-gitlab", { var c = IssueConfig(target: .specific, me: goldenMe, specificIssue: "421")
                                c.home = goldenGitLab
                                return c.buildPrompt() }()),
+    ("conflicts-single-gitlab", { var c = ConflictConfig(target: .specific, me: goldenMe, specificPR: "337")
+                                  c.home = goldenGitLab
+                                  return c.buildPrompt() }()),
+    ("audit-gitlab", { var c = AuditConfig()
+                       c.home = goldenGitLab
+                       return c.buildPrompt() }()),
     // goldenLinear's text carries a fence line, which its golden pins defanged.
     ("issues-linear", IssueConfig(me: goldenMe, linear: goldenLinear, pipeline: true).buildPrompt()),
     ("issues-pipeline", IssueConfig(target: .specific, me: goldenMe, specificIssue: "421",
                                     pipeline: true).buildPrompt()),
     ("review-fast-track", ReviewConfig(depth: "max", target: .specific, me: goldenMe, specificPR: "337",
                                        specificAuthor: .mine, fastTrack: true).buildPrompt()),
+    // An inline comment on a line, and a multi-line one written with CRLFs, as GitHub keeps them.
+    ("command-pr", CommandConfig(number: 337, onPR: true, url: "https://github.com/acme/widget/pull/337", comments: [
+        CommandComment(url: "https://github.com/acme/widget/pull/337#discussion_r101",
+                       body: "!Diplomat this should return early when the list is empty",
+                       path: "src/list.ts", line: 42, createdAt: "2026-12-01T10:00:00Z"),
+        CommandComment(url: "https://github.com/acme/widget/pull/337#issuecomment-202",
+                       body: "!Diplomat\r\nTwo more things:\r\n- rename `fetchAll` to `fetchPage`\r\n"
+                           + "- add a test for the empty page",
+                       createdAt: "2026-12-01T10:05:00Z"),
+    ], home: PRRef.LocalRepo(owner: "acme", repo: "widget", path: "/w/widget")).buildPrompt()),
+    ("command-issue-gitlab", CommandConfig(
+        number: 421, onPR: false, url: "https://gitlab.example.com/group/sub/proj/-/work_items/421", comments: [
+            CommandComment(url: "https://gitlab.example.com/group/sub/proj/-/work_items/421#note_9001",
+                           body: "!Diplomat find out why this only happens on Android 14",
+                           createdAt: "2026-12-01T11:00:00Z"),
+        ], home: goldenGitLab).buildPrompt()),
 ]
+if let pipelineDirBefore { setenv("DIPLOMAT_PIPELINE_DIR", pipelineDirBefore, 1) } else { unsetenv("DIPLOMAT_PIPELINE_DIR") }
 let goldenDir = try CoreAssets.assetsDir().deletingLastPathComponent().appendingPathComponent("Tests/fixtures/prompts")
 if ProcessInfo.processInfo.environment["DIPLOMAT_GOLDEN_WRITE"] == "1" {
     try FileManager.default.createDirectory(at: goldenDir, withIntermediateDirectories: true)
@@ -4163,8 +4612,9 @@ if ProcessInfo.processInfo.environment["DIPLOMAT_GOLDEN_WRITE"] == "1" {
 // it.
 do {
     let stub = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-gh-\(getpid()).sh")
-    // exec, so the process the deadline signals is the one that sleeps.
-    try "#!/bin/sh\nexec sleep 30\n".write(to: stub, atomically: true, encoding: .utf8)
+    // exec, so the process the deadline signals is the one that sleeps; it ignores the
+    // terminate, so only the kill armed five seconds behind it ends the wait.
+    try "#!/bin/sh\ntrap '' TERM\nexec sleep 30\n".write(to: stub, atomically: true, encoding: .utf8)
     chmod(stub.path, 0o755)
     defer { try? FileManager.default.removeItem(at: stub) }
     setenv("DIPLOMAT_GH", stub.path, 1)
@@ -4309,7 +4759,7 @@ do {
     try "#!/bin/sh\necho stub\n".write(to: gh, atomically: true, encoding: .utf8)
     chmod(gh.path, 0o755)
     let stub = dir.appendingPathComponent("shell.sh")
-    try "#!/bin/sh\nsleep 8 &\necho \(gh.path)\n".write(to: stub, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\nsleep 8 &\necho '\(LoginShell.locateMarker)\(gh.path)'\n".write(to: stub, atomically: true, encoding: .utf8)
     chmod(stub.path, 0o755)
     let shell = ProcessInfo.processInfo.environment["SHELL"]
     setenv("SHELL", stub.path, 1)
@@ -4326,7 +4776,77 @@ do {
 print("corelibs: a job the login shell backgrounds holds its exit socket, so the read's shape is not observable here")
 #endif
 
-// ---- GH: a path the profile prints, where `command -v gh` finds nothing, is not gh ----
+// ---- GH: the login shell names gh past what the profile prints, and the rc's PATH counts ----
+// SHELL is a wrapper that gives the real shell a throwaway HOME, so each case is that
+// shell reading only the startup files written for it.
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-ghrc-\(getpid())")
+    let bin = dir.appendingPathComponent("bin")
+    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let gh = bin.appendingPathComponent("gh")
+    try "#!/bin/sh\necho stub\n".write(to: gh, atomically: true, encoding: .utf8)
+    chmod(gh.path, 0o755)
+    let shell = ProcessInfo.processInfo.environment["SHELL"]
+    defer { if let shell { setenv("SHELL", shell, 1) } else { unsetenv("SHELL") } }
+    let addBin = "export PATH=\(bin.path):$PATH\n"
+    // A login PATH that holds no gh, whatever the host has installed, so only the rc puts
+    // one on it.
+    let noGh = "PATH=/nonexistent\n"
+    var tried = 0
+    for (real, files) in [
+        ("/bin/zsh", [".zprofile": addBin + "echo Welcome\n"]),
+        ("/bin/zsh", [".zprofile": addBin + "printf 'Bienvenue \\351t\\351\\n'\n"]),
+        ("/bin/zsh", [".zprofile": noGh, ".zshrc": addBin]),
+        // The profile answers before an rc that needs the terminal it lacks here, as tmux's
+        // autostart does, or takes long.
+        ("/bin/zsh", [".zprofile": addBin, ".zshrc": "exec /usr/bin/false\n"]),
+        ("/bin/zsh", [".zprofile": addBin, ".zshrc": "sleep 30\n"]),
+        ("/bin/bash", [".bash_profile": addBin, ".bashrc": "sleep 30\n"]),
+        ("/bin/bash", [".bash_profile": addBin + "echo Welcome\n"]),
+        ("/bin/bash", [".bash_profile": noGh, ".bashrc": addBin]),
+        ("/bin/dash", [".profile": addBin + "echo Welcome\n"]),
+    ] where FileManager.default.isExecutableFile(atPath: real) {
+        tried += 1
+        let home = dir.appendingPathComponent("home-\(tried)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        for (file, rc) in files {
+            try rc.write(to: home.appendingPathComponent(file), atomically: true, encoding: .utf8)
+        }
+        let wrapper = dir.appendingPathComponent("shell-\(tried)")
+        try "#!/bin/sh\nexport HOME=\(home.path) ZDOTDIR=\(home.path)\nexec \(real) \"$@\"\n"
+            .write(to: wrapper, atomically: true, encoding: .utf8)
+        chmod(wrapper.path, 0o755)
+        setenv("SHELL", wrapper.path, 1)
+        var found = "nil"
+        do { found = try GH.loginShellWhichGH() ?? "nil" } catch { found = "\(error)" }
+        check(found == gh.path, "\(real) with \(files) names \(gh.path), got: \(found)")
+    }
+    check(tried > 0, "at least one real shell was asked")
+    print("gh located past a profile banner and on an rc's PATH, \(tried) shells")
+}
+
+// ---- LoginShell: only a path to the CLI asked for is its answer ----
+// The working directory holds a gh, so a bare `gh` line is executable from here.
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-ghanswer-\(getpid())")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let gh = dir.appendingPathComponent("gh")
+    try "#!/bin/sh\necho stub\n".write(to: gh, atomically: true, encoding: .utf8)
+    chmod(gh.path, 0o755)
+    let cwd = FileManager.default.currentDirectoryPath
+    FileManager.default.changeCurrentDirectoryPath(dir.path)
+    defer { FileManager.default.changeCurrentDirectoryPath(cwd) }
+    func answer(_ out: String) -> String { LoginShell.answer(Data(out.utf8), name: "gh") ?? "nil" }
+    let m = LoginShell.locateMarker
+    check(answer("Welcome\n/bin/ls\n\(m)\(gh.path)\n") == gh.path, "gh past the rc's lines, got: \(answer("Welcome\n/bin/ls\n\(m)\(gh.path)\n"))")
+    check(answer("/bin/ls\n\(m)\n") == "nil", "another executable the rc printed is not gh, got: \(answer("/bin/ls\n\(m)\n"))")
+    check(answer("\(m)gh\n") == "nil", "nor is a function's bare name, got: \(answer("\(m)gh\n"))")
+    print("only a path to gh is gh")
+}
+
+// ---- GH: a path the profile prints, where the shell finds no gh, is not gh ----
 do {
     // Prints its own path: an executable named my-gh.
     let stub = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-noghshell-\(getpid())-my-gh")
@@ -4342,21 +4862,18 @@ do {
 }
 
 // ---- GH: a login shell that never answers is given up on, then killed ----
-// SHELL names a stub that ignores the terminate and sleeps on under its own pid, so
-// only the lookup's five-second deadline can end the wait, and only the kill armed
-// five seconds behind the terminate can remove the stub.
+// SHELL names a stub that ignores a terminate, backgrounds a job and sleeps on under its
+// own pid, so only the lookup's ten-second deadline can end the wait, and only a kill of
+// its whole group removes both.
 let stalledShell = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-shell-\(getpid()).sh")
 let stalledPidFile = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-shell-\(getpid()).pid")
-try "#!/bin/sh\ntrap '' TERM\necho $$ > \(stalledPidFile.path)\nexec sleep 30\n"
+try "#!/bin/sh\ntrap '' TERM\nsleep 30 &\necho $$ $! > \(stalledPidFile.path)\nexec sleep 30\n"
     .write(to: stalledShell, atomically: true, encoding: .utf8)
 chmod(stalledShell.path, 0o755)
 defer {
     try? FileManager.default.removeItem(at: stalledShell)
     try? FileManager.default.removeItem(at: stalledPidFile)
 }
-func alive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 }
-let stalledPid: Int32
-let stalledAt: Date
 do {
     let shell = ProcessInfo.processInfo.environment["SHELL"]
     setenv("SHELL", stalledShell.path, 1)
@@ -4370,17 +4887,18 @@ do {
     }
     catch { outcome = "other: \(error)" }
     let elapsed = Date().timeIntervalSince(started)
-    check(outcome == "stalled by this shell after 5s",
+    check(outcome == "stalled by this shell after 10s",
           "a login shell that never answers is reported as stalled, got: \(outcome)")
     check(advice.contains(stalledShell.path) && advice.contains("DIPLOMAT_GH"),
           "what the operator reads names the shell and the way out, got: \(advice)")
-    check(elapsed >= 4.5 && elapsed < 9,
+    check(elapsed >= 9.5 && elapsed < 14,
           "the lookup's own deadline ends the wait, not the stub's death (\(Int(elapsed))s)")
-    stalledPid = Int32((try? String(contentsOf: stalledPidFile, encoding: .utf8))?
-        .trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0
-    check(stalledPid > 0, "the stub recorded its pid")
-    check(alive(stalledPid), "the stub ignores the terminate the deadline sends")
-    stalledAt = started
+    let stalled = ((try? String(contentsOf: stalledPidFile, encoding: .utf8)) ?? "")
+        .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
+    let stalledGone = allGone(stalled)
+    stalled.forEach { kill($0, SIGKILL) }
+    check(stalled.count == 2 && stalledGone,
+          "the stalled login shell is killed with the job it started: \(stalled)")
     print("stalled login shell given up on after \(Int(elapsed))s")
 }
 
@@ -4441,16 +4959,6 @@ if !ghAtCandidatePath {
     check(await answer() == "launch failed", "and one that vanishes with no replacement is forgotten too")
     check(await answer() == "not found", "so the next call asks the login shell again")
     print("a vanished gh is looked for again")
-}
-
-// ---- GH: the stalled login shell is killed ----
-// The kill is armed five seconds behind the terminate the stub ignored: wait it out.
-do {
-    let deadline = stalledAt.addingTimeInterval(13)
-    while alive(stalledPid) && Date() < deadline { usleep(100_000) }
-    check(!alive(stalledPid),
-          "the stalled login shell is killed once the terminate it ignored has had five seconds")
-    print("stalled login shell killed \(Int(Date().timeIntervalSince(stalledAt)))s after it was asked")
 }
 
 section("remote machines")
