@@ -1980,10 +1980,11 @@ final class Store: ObservableObject {
 
     func refresh() async { await AppLog.timed("refresh") { await load() } }
 
-    /// ↻: the lists, and a quota reading the Telemetry screen would otherwise wait up
-    /// to a sample interval for.
+    /// ↻: the lists, a poll (`pollByHand`), and a quota reading the Telemetry screen
+    /// would otherwise wait up to a sample interval for.
     func refreshByHand() async {
         runTelemetrySampleOnce(force: true)
+        pollByHand()
         await refresh()
     }
 
@@ -3156,7 +3157,7 @@ final class Store: ObservableObject {
         return autofixPollInFlight ? max(due, 1) : due
     }
 
-    /// Whether a freed bay or a fresh ask brings the next poll forward. Off in a headless
+    /// Whether a freed bay, a fresh ask or ↻ brings the next poll forward. Off in a headless
     /// run, which polls nothing; the queue self-test turns it on over a stand-in `gh`.
     var pollsEarly = !Headless.active
 
@@ -3191,6 +3192,25 @@ final class Store: ObservableObject {
             await AppLog.timed("autofixPollEarly") { await self.runAutofixPollOnce() }
         }
     }
+
+    /// ↻'s poll, waiting for none of `bringPollForward`'s conditions: the operator is
+    /// refreshing for something asked on the forge since the last poll read it, a
+    /// `!Diplomat` comment or a review request. After a poll still running, which may have
+    /// read before the ask; one waiting covers every ↻ until it starts.
+    func pollByHand() {
+        guard pollsEarly, handPoll == nil else { return }
+        handPoll = Task { [weak self] in
+            while let wait = self?.secondsUntilPoll(gap: 0), wait > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            }
+            guard let self else { return }
+            handPoll = nil
+            await AppLog.timed("autofixPollByHand") { await self.runAutofixPollOnce() }
+        }
+    }
+
+    /// The poll ↻ asked for and not yet started.
+    private var handPoll: Task<Void, Never>?
 
     /// With the network on the room is the pool's, which has it whenever its daemon
     /// answers and the settings can be read; a rating's is this device's either way.

@@ -1,4 +1,4 @@
-"""A freed bay, an ask, or a raised cap brings the next monitor poll forward.
+"""A freed bay, an ask, a raised cap or Refresh brings the next monitor poll forward.
 
 The queue drains only at the top of a poll, and the poll runs every three minutes, so
 without this a bay that frees sits empty for the rest of the interval with work
@@ -12,6 +12,7 @@ import time
 from types import SimpleNamespace
 
 from diplomat_runtime import autofix
+from diplomat_app.panel import Panel
 from diplomat_app.store import Store
 
 FLOOR = 0.5
@@ -119,6 +120,35 @@ def test_a_poll_still_running_at_the_floor_is_waited_out(monkeypatch):
     time.sleep(FLOOR + 1.5)
     release.set()
     assert _poll_count(polls, 2, 2), "the poll brought forward was dropped"
+
+
+def test_refresh_polls_inside_the_floor_with_no_bay_free(monkeypatch):
+    store, polls, machine = _store(monkeypatch, limit=1)
+    store.early_poll_floor = 10
+    _settle_at(store, machine, 1)
+    store.run_autofix_poll_async()
+    assert _poll_count(polls, 1, 2)
+    started = polls[0]
+    Panel.refresh_by_hand(SimpleNamespace(
+        store=store, refresh_requested=SimpleNamespace(emit=lambda: None)))
+    assert _poll_count(polls, 2, 3), "Refresh started no poll"
+    assert polls[1] - started < 3
+
+
+def test_refresh_during_a_poll_polls_once_after_it(monkeypatch):
+    """Not bounced off: the running poll may have read the forge before the ask."""
+    store, polls, machine = _store(monkeypatch)
+    release = threading.Event()
+    monkeypatch.setattr(store, "_autofix_poll_once",
+                        lambda: (polls.append(time.monotonic()), release.wait(5)))
+    store.run_autofix_poll_async()
+    assert _poll_count(polls, 1, 2)
+    store.poll_by_hand()
+    store.poll_by_hand()
+    time.sleep(1.5)
+    release.set()
+    assert _poll_count(polls, 2, 3), "the poll Refresh asked for was dropped"
+    assert not _poll_count(polls, 3, 3), "two presses were two polls"
 
 
 def test_the_poll_timer_restarts_on_every_poll(monkeypatch):
