@@ -260,8 +260,8 @@ extension Store {
     ///
     /// The tick's new pings are notified once its answers are acted on, one notification per
     /// conversation; answers are not, their pings having been. A sender banned before or
-    /// during this apply has nothing else acted on, and no ping of theirs is notified: the
-    /// ban's own notification says it.
+    /// during this apply has no ping of theirs notified, the ban's own notification saying
+    /// it, and no answer that read one of their pings (`message` or `group`) acted on.
     ///
     /// Each ping an answer covers is one line of the activity feed: `group`'s, then the act's
     /// for `message`.
@@ -290,7 +290,7 @@ extension Store {
             let effect = CommsPlan.effect(for: item.decision, message: item.message,
                                           group: item.group, toggles: toggles,
                                           settings: settings, reportDir: reports)
-            let senderBanned = bannedNow.contains(item.message.userID)
+            let senderBanned = (item.group + [item.message]).contains { bannedNow.contains($0.userID) }
             if Store.isBan(effect) {
                 act = await commsAct(effect, item)
                 if act.banned { bannedNow.insert(item.message.userID) }
