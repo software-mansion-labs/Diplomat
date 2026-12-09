@@ -1493,24 +1493,16 @@ class SettingsView(QWidget):
             "A reported bug with no PR or issue number queues an agent that reproduces "
             "and researches it and writes a report, which the ✉ screen opens. It never "
             "pushes, opens PRs or issues, comments, or posts to Slack.")
-        _, sizes, _, intervals = comms.batch_defaults()
-        self._comms_batch = self._comms_stops(
-            inner, "Batch size", sizes, st.comms_batch_size, "comms_batch_size", str,
-            "How many pings one triage call reads. A full batch is triaged at once.")
-        self._comms_interval = self._comms_stops(
-            inner, "Batch interval", intervals, st.comms_flush_after_secs,
-            "comms_flush_after_secs", Fmt.duration,
-            "How old the newest ping of a shorter batch gets before it is triaged anyway.")
         self._sw_comms_notify = self._comms_switch(
             inner, "Notify on new pings", st.comms_notify, "comms_notify",
-            "A tray notification per new ping.")
+            "A tray notification per conversation with new pings.")
         options.addWidget(nest)
 
         self._comms_model = text_row(
             "Triage model", st.comms_model, comms.default_model(),
             lambda t: setattr(self.store, "comms_model", t),
-            "The model each ping is triaged with. Cheap is right: the answer is one "
-            "word and a number.")
+            "The model each conversation's new pings are triaged with. Cheap is right: "
+            "the answer is one word and a number.")
 
         self._comms_test = QPushButton("Test")
         self._comms_test.setToolTip("Ask Slack who Claude Code's Slack login is")
@@ -1539,19 +1531,6 @@ class SettingsView(QWidget):
         sw.toggled.connect(lambda v: setattr(self.store, attr, v))
         layout.addWidget(self._track(SettingRow(title, sw, detail=detail)))
         return sw
-
-    def _comms_stops(self, layout, title: str, stops: list[int], value: int, attr: str,
-                     fmt, detail: str) -> SliderSetting:
-        """A slider whose position is an index into ``stops``."""
-        slider = SliderSetting(
-            label=title, minimum=0, maximum=len(stops) - 1, step=1,
-            min_label=fmt(stops[0]), max_label=fmt(stops[-1]), tint=_BLUE,
-        )
-        slider.set_badge_text(lambda i: fmt(stops[i]))
-        slider.set_value(comms.slider_stop(value, stops))
-        slider.changed.connect(lambda i: setattr(self.store, attr, stops[i]))
-        layout.addWidget(self._track(SettingRow(title, slider, stacked=True, detail=detail)))
-        return slider
 
     def _on_comms_toggled(self, on: bool) -> None:
         self.store.comms_enabled = on

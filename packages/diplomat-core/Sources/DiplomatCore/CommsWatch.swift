@@ -756,7 +756,8 @@ public enum CommsWatch {
                   next == 0 || Date().timeIntervalSince(start) < assets.triageBudgetSecs {
                 let earlier = context(for: pieces[next], in: dir, settings: settings,
                                       assets: assets, folded: log, adding: done)
-                switch triage(pieces[next], earlier, settings: settings, assets: assets, classify) {
+                switch triage(pieces[next], earlier, settings: settings, assets: assets,
+                              notice: notice, classify) {
                 case .failed(let reason):
                     failure = reason
                 case .answered(let answered):
@@ -778,11 +779,6 @@ public enum CommsWatch {
                     reason: failure))
             } else {
                 state.queue += untriaged
-            }
-            for item in items where item.decision.numbers.count > assets.maxTargets {
-                let left = item.decision.targets.dropFirst(assets.maxTargets).map(\.ref)
-                notice("A Slack conversation named more than the \(assets.maxTargets) a triage "
-                       + "can act on, so nothing was done for \(left.joined(separator: ", ")).")
             }
             state.save(in: dir)
         }
@@ -838,6 +834,7 @@ public enum CommsWatch {
     /// is asked, on the strength of words their own message does not bear out.
     private static func triage(_ part: [CommsMessage], _ context: CommsBatch,
                                settings: CommsSettings, assets: CoreAssets.CommsModel,
+                               notice: (String) -> Void,
                                _ classify: (CommsBatch) -> CommsDecision) -> Triaged {
         func ts(_ m: CommsMessage) -> Int { CommsTS.number(m.ts) ?? 0 }
         func call(_ messages: [CommsMessage], _ earlier: [CommsMessage]) -> CommsDecision {
@@ -845,9 +842,14 @@ public enum CommsWatch {
                    settings: settings, classify)
         }
         func items(_ messages: [CommsMessage], _ d: CommsDecision) -> [CommsTickResult.Item] {
-            CommsTickResult.Item.targets(messages[messages.count - 1], d,
-                                         maxTargets: assets.maxTargets,
-                                         group: Array(messages.dropLast()))
+            if d.numbers.count > assets.maxTargets {
+                let left = d.targets.dropFirst(assets.maxTargets).map(\.ref)
+                notice("A Slack conversation named more than the \(assets.maxTargets) a triage "
+                       + "can act on, so nothing was done for \(left.joined(separator: ", ")).")
+            }
+            return CommsTickResult.Item.targets(messages[messages.count - 1], d,
+                                                maxTargets: assets.maxTargets,
+                                                group: Array(messages.dropLast()))
         }
         func failed(_ d: CommsDecision) -> Bool { d.reason.hasPrefix(CommsClassifier.failurePrefix) }
 

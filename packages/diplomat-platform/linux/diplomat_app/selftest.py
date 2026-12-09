@@ -239,8 +239,7 @@ def _comms_poll(comms) -> int:
 
     store = Store()
     store.fetch_me()
-    # A dry run has no later tick to triage what it takes.
-    settings = {**store.comms_settings_payload(), "flushAfterSecs": 0}
+    settings = store.comms_settings_payload()
     model = settings["model"].strip() or comms.default_model()
     print(f"== comms tick · dir {comms.comms_dir()} · model {model} ==")
     result = comms.tick(settings)
@@ -254,11 +253,13 @@ def _comms_poll(comms) -> int:
         print(f"\n- {m['id']}  {Store.comms_place(m)} from {Store.comms_sender(m)}"
               f" [{', '.join(m.get('reasons') or [])}]")
         print(f"  text:     {Store.comms_snippet(m.get('text', ''), 200)}")
+        for g in it.get("group") or []:
+            print(f"  with:     {Store.comms_snippet(g.get('text', ''), 200)}")
         number = f" #{d['number']}" if d.get("number") else ""
         print(f"  decision: {d.get('action')}{number} — {d.get('summary', '')}")
         print(f"  reason:   {d.get('reason', '')}")
         try:
-            effect = comms.effect(d, m, store.comms_toggles(), settings)
+            effect = comms.effect(d, m, store.comms_toggles(), settings, it.get("group") or [])
         except Exception as exc:  # noqa: BLE001 — say what the core said and go on
             print(f"  effect:   (could not plan: {exc})")
             continue

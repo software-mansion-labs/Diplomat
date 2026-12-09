@@ -55,14 +55,17 @@ def _issue(number: int, author: str = "carol") -> OpenIssue:
                      author, "CONTRIBUTOR", NOW, NOW, 0, [], [], False)
 
 
-def _message(n: int, text: str = "hello", *, user: str = "kacper", dm: bool = True) -> dict:
+def _message(n: int, text: str = "hello", *, user: str = "kacper", dm: bool = True,
+             channel: str | None = None, thread: str = "") -> dict:
+    """As the core writes one: ``thread`` the ts of the thread a reply is in."""
     ts = f"1761580{n:03d}.000100"
-    channel = "D1" if dm else "C1"
+    channel = channel or ("D1" if dm else "C1")
     return {"id": f"{channel}:{ts}", "channelID": channel,
-            "channelName": "UK" if dm else "general", "isDM": dm, "userID": "UK",
+            "channelName": "" if dm else "general", "isDM": dm, "userID": "UK",
             "userName": user, "teamID": "TOURS", "text": text, "ts": ts,
             "permalink": f"https://ours.slack.com/archives/{channel}/p{ts.replace('.', '')}",
-            "reasons": ["dm"] if dm else ["mention"]}
+            "reasons": ["dm"] if dm else ["thread"] if thread else ["mention"],
+            "threadTS": thread}
 
 
 def _decision(action: str, number: int = 0, summary: str = "asks something") -> dict:
@@ -111,19 +114,20 @@ def comms_store(store, monkeypatch):  # noqa: F811 — the shared Store fixture
 
 def _tick(store, monkeypatch, *items, pings=None, error=None, notices=(),
           between=None) -> dict:
-    """One poll whose ``comms-tick`` answers ``items`` (``(message, decision)`` pairs),
-    ``pings`` (by default the items' messages, as a tick that triages what it takes
-    answers) and ``notices``, applied as the Qt thread applies it, with ``between`` run
-    after the worker's half and before the Qt thread's. Returns what the tick was
-    handed."""
+    """One poll whose ``comms-tick`` answers ``items`` (``(message, decision)``, or
+    ``(message, decision, group)``), ``pings`` (by default the items' messages and groups,
+    as a tick that triages what it takes answers) and ``notices``, applied as the Qt
+    thread applies it, with ``between`` run after the worker's half and before the Qt
+    thread's. Returns what the tick was handed."""
     handed: dict = {}
-    pings = [m for m, _ in items] if pings is None else list(pings)
+    pings = _pinged(items) if pings is None else list(pings)
 
     def fake_tick(settings):
         handed.update(settings=settings)
         _logged(*items, pings=pings)
         return {"me": ME, "pings": pings,
-                "items": [{"message": m, "decision": d} for m, d in items],
+                "items": [{"message": it[0], "decision": it[1], "group": _group(it)}
+                          for it in items],
                 "error": error, "notices": list(notices)}
 
     monkeypatch.setattr(comms, "tick", fake_tick)
@@ -134,13 +138,26 @@ def _tick(store, monkeypatch, *items, pings=None, error=None, notices=(),
     return handed
 
 
+def _group(item: tuple) -> list[dict]:
+    return list(item[2]) if len(item) > 2 else []
+
+
+def _pinged(items) -> list[dict]:
+    """Each item's group, then its message: the pings a tick that triages what it takes
+    hands over with them."""
+    return [m for it in items for m in _group(it) + [it[0]]]
+
+
 def _logged(*items, pings=None) -> None:
     """The lines the core's tick logs as it hands over: a ``ping`` for each of
-    ``pings`` (by default the items' messages), then a ``decision`` for each item."""
+    ``pings`` (by default the items' messages and groups), then a ``decision`` for each
+    item, naming its group."""
     comms.comms_dir().mkdir(parents=True, exist_ok=True)
-    pings = [m for m, _ in items] if pings is None else pings
+    pings = _pinged(items) if pings is None else pings
     lines = ([("ping", m["id"], {"message": m}) for m in pings]
-             + [("decision", m["id"], {"decision": d}) for m, d in items])
+             + [("decision", it[0]["id"], {"decision": it[1], **(
+                 {"group": [m["id"] for m in _group(it)]} if _group(it) else {})})
+                for it in items])
     with open(comms.events_path(), "a") as f:
         for kind, msg_id, extra in lines:
             f.write(json.dumps({"at": comms.iso(), "kind": kind, "id": msg_id, **extra}) + "\n")
@@ -185,12 +202,11 @@ def test_every_setting_round_trips_under_the_contract_key():
         True, "sonnet", False)
 
 
-def test_the_tick_is_handed_the_batch_settings(comms_store, monkeypatch):
-    comms_store.comms_batch_size = 32
-    comms_store.comms_flush_after_secs = 300
-    handed = _tick(comms_store, monkeypatch)
-    assert handed["settings"]["batchSize"] == 32
-    assert handed["settings"]["flushAfterSecs"] == 300
+def test_the_tick_is_handed_every_setting_and_no_other(comms_store, monkeypatch):
+    """No batch size or interval: a conversation's pings of one poll are one triage."""
+    assert set(_tick(comms_store, monkeypatch)["settings"]) == {
+        "keywordsRaw", "senderAllowlistRaw", "model", "repos", "gitlabHosts", "login",
+        "bannedSenders"}
 
 
 def test_a_message_asking_for_several_is_one_unread_ping(comms_store):
@@ -261,7 +277,6 @@ def test_a_model_never_picked_triages_on_comms_jsons(
     (assets / "comms.json").write_text(json.dumps({**model, "model": "sonnet"}))
     monkeypatch.setenv("DIPLOMAT_CORE", str(assets))
     monkeypatch.setenv("DIPLOMAT_CLAUDE", str(_stub_claude(tmp_path)))
-    comms_store.comms_flush_after_secs = 0
     secs = _first_tick(comms_store.comms_settings_payload())
     _Slack.messages = [_slack_message(f"{secs + 5}.000100", "UALICE", "review PR 12?")]
     comms_store._comms_poll_once()
@@ -271,7 +286,7 @@ def test_a_model_never_picked_triages_on_comms_jsons(
 def test_a_plan_is_handed_the_three_act_switches(comms_store, monkeypatch):
     comms_store.comms_act_bumps = False
     handed = []
-    monkeypatch.setattr(comms, "effect", lambda decision, message, toggles, settings: (
+    monkeypatch.setattr(comms, "effect", lambda decision, message, toggles, settings, group: (
         handed.append(toggles) or {"kind": "none"}))
     _tick(comms_store, monkeypatch, (_message(1), _decision("none")))
     assert handed == [{"requests": True, "bumps": False, "investigations": True}]
@@ -467,6 +482,44 @@ def test_an_investigation_is_band_5_and_outlives_a_restart(comms_store, monkeypa
     assert _events()[-1]["outcome"] == "investigation queued"
 
 
+def _burst() -> list[dict]:
+    """Three DMs one sender split one report over."""
+    return [_message(1, "hey"), _message(2, "the installer"),
+            _message(3, "dies on Node 22 for me")]
+
+
+@needs_core
+def test_an_investigation_quotes_the_whole_conversation_its_triage_read(comms_store,
+                                                                        monkeypatch):
+    burst = _burst()
+    _tick(comms_store, monkeypatch,
+          (burst[2], _decision("investigate", 0, "installer dies"), burst[:2]))
+    [ask] = comms_store.requested_work
+    assert ask.key == f"investigate:{int(burst[2]['ts'].replace('.', ''))}"
+    assert [(p["text"], p["permalink"]) for p in ask.config["parts"]] == [
+        (m["text"], m["permalink"]) for m in burst]
+    assert [(e["kind"], e["id"]) for e in _events()] == [("action", burst[2]["id"])]
+
+
+@needs_core
+def test_a_stranded_investigation_quotes_the_conversation_the_feed_holds(comms_store,
+                                                                         monkeypatch):
+    """Replayed from the feed (an apply that never ran), the decision's group is the
+    fold's, so the ask is the one the tick's own apply would have queued."""
+    burst = _burst()
+    _logged((burst[2], _decision("investigate", 0, "installer dies"), burst[:2]))
+    _tick(comms_store, monkeypatch)
+    [ask] = comms_store.requested_work
+    assert [p["text"] for p in ask.config["parts"]] == [m["text"] for m in burst]
+
+
+@needs_core
+def test_each_ping_a_triage_answers_is_a_line_of_the_activity_feed(comms_store, monkeypatch):
+    burst = _burst()
+    _tick(comms_store, monkeypatch, (burst[2], _decision("none"), burst[:2]))
+    assert [(e["action"], e["detail"]) for e in _feed_lines()] == [
+        ("comms-ping", f"DM from kacper: {m['text']}") for m in burst]
+
 @needs_core
 def test_a_comms_asks_cancel_says_what_brings_it_back_naming_no_sweep(comms_store, monkeypatch):
     from PySide6.QtWidgets import QApplication, QPushButton
@@ -661,7 +714,6 @@ def test_a_merge_request_and_an_issue_of_one_number_on_a_gitlab_root_are_two_ask
         "action": "review", "summary": "Review !12, fix #12", "reason": "two asks",
         "targets": [{"action": "review", "number": 12, "repo": THIRD.key},
                     {"action": "fix_issue", "number": 12, "repo": THIRD.key}]})))
-    comms_store.comms_flush_after_secs = 0
     settings = comms_store.comms_settings_payload()
     assert settings["repos"][1:] == ["gitlab.example.com/group/sub/third"]
     assert settings["gitlabHosts"] == {"gitlab.example.com/group/sub/third": "gitlab.example.com"}
@@ -828,20 +880,25 @@ def test_an_error_is_audited_once_on_the_way_in_and_once_out(comms_store, monkey
 
 
 @needs_core
-def test_new_pings_notify_only_while_notify_is_on(comms_store, monkeypatch):
+def test_each_conversation_with_new_pings_is_one_notification(comms_store, monkeypatch):
+    """Per tick, one per conversation (a DM, a channel, or one thread of it): its newest
+    ping, and how many more it held. None while notify is off."""
     shown = []
     comms_store.comms_pinged.connect(lambda t, b: shown.append((t, b)))
-    _tick(comms_store, monkeypatch, (_message(1, "can you review #12?"), _decision("none")))
-    _tick(comms_store, monkeypatch)
-    # One notification per ping, as CommsNotifier.post does, however many a tick found.
-    _tick(comms_store, monkeypatch, (_message(3, "any news?", user="ola"), _decision("none")),
-          (_message(4, "@me look\nat this", dm=False), _decision("none")))
+    burst = _burst()
+    burst[2]["text"] = "dies on\nNode 22"
+    root = _message(4, "who owns the installer?", dm=False)["ts"]
+    channel = _message(5, "@me look", dm=False)
+    replies = [_message(6, "I do", user="ola", dm=False, thread=root),
+               _message(7, "since May", user="ola", dm=False, thread=root)]
+    _tick(comms_store, monkeypatch, (burst[2], _decision("none"), burst[:2]),
+          (channel, _decision("none")), (replies[1], _decision("none"), replies[:1]))
+    assert shown == [("Slack · DM from kacper", "dies on Node 22 (+2 more)"),
+                     ("Slack · #general from kacper", "@me look"),
+                     ("Slack · #general from ola", "since May (+1 more)")]
     comms_store.comms_notify = False
-    _tick(comms_store, monkeypatch, (_message(2), _decision("none")))
-    assert shown == [("Slack · DM from kacper", "can you review #12?"),
-                     ("Slack · DM from ola", "any news?"),
-                     ("Slack · #general from kacper", "@me look at this")]
-
+    _tick(comms_store, monkeypatch, (_message(8), _decision("none")))
+    assert len(shown) == 3
 
 @needs_core
 def test_a_ping_is_notified_when_taken_and_not_again_at_its_triage(comms_store,
@@ -1709,13 +1766,14 @@ def test_the_tick_is_given_every_bound_the_child_holds_itself_to(monkeypatch):
     """Killed inside its own bounds, the child loses the messages it already marked
     seen, so the front-end's limit is the sum of them: two sign-ins of three calls with a
     login refresh between, the deadline every later Slack call shares, the triage (the
-    lookup of ``claude``, a batch call, and one call per message of a batch triaged
-    again), and a margin. Keywords add nothing: the deadline covers every search."""
+    lookup of ``claude``, the budget past which no conversation starts, and the calls of
+    the last one started: one, then one per suspect of an injection and one more for the
+    rest), and a margin. Keywords add nothing: the deadline covers every search."""
     t = comms.tunables()
     call = t["httpTimeoutSecs"] + 5
     sign_in = 6 * call + 10 + t["loginRefreshTimeoutSecs"]
     deadline = t["slackBudgetSecs"] + 5
-    triage = 10 + (1 + t["batchSize"]) * t["classifierTimeoutSecs"]
+    triage = 10 + t["triageBudgetSecs"] + (2 + t["injectionSuspects"]) * t["classifierTimeoutSecs"]
     assert comms.tick_timeout() == sign_in + deadline + triage + 30
     seen = []
     monkeypatch.setattr("diplomat_runtime.promptcore.core_bin", lambda: "/bin/core")
@@ -1726,28 +1784,16 @@ def test_the_tick_is_given_every_bound_the_child_holds_itself_to(monkeypatch):
                     ("comms-auth", sign_in + 30)]
 
 
-def test_the_triage_bound_is_a_batch_call_and_one_call_per_message(monkeypatch):
-    """A batch whose answers hold an injection is triaged again one message per call, and
-    the batch call itself lasts longer past ``classifierTimeoutSecs / SecsPerMessage``
-    messages, so the bound follows the operator's batch size, not the default."""
+def test_the_triage_bound_follows_the_budget_and_the_suspects(monkeypatch):
+    """A conversation's new pings are one call however many there are, so only the budget
+    and the most calls one conversation makes bound the triage."""
     fixed = {"httpTimeoutSecs": 15, "loginRefreshTimeoutSecs": 60, "slackBudgetSecs": 120,
-             "classifierTimeoutSecs": 90, "classifierSecsPerMessage": 5, "batchSize": 8}
+             "classifierTimeoutSecs": 90, "triageBudgetSecs": 180, "injectionSuspects": 3}
     sign_in_and_slack = 6 * 20 + 10 + 60 + 125
     monkeypatch.setattr(comms, "tunables", lambda: fixed)
-
-    assert comms.tick_timeout(1) == sign_in_and_slack + 10 + 90 + 1 * 90 + 30
-    assert comms.tick_timeout(8) == sign_in_and_slack + 10 + 90 + 8 * 90 + 30
-    assert comms.tick_timeout() == comms.tick_timeout(8)
-    assert comms.tick_timeout(64) == sign_in_and_slack + 10 + 320 + 64 * 90 + 30
-
-
-def test_the_tick_child_is_given_the_bound_of_the_operators_batch(monkeypatch):
-    seen = []
-    monkeypatch.setattr("diplomat_runtime.promptcore.core_bin", lambda: "/bin/core")
-    monkeypatch.setattr("subprocess.Popen", _answering_core(seen))
-    comms.tick({"batchSize": 64})
-    assert seen == [("comms-tick", comms.tick_timeout(64))]
-    assert seen[0][1] > comms.tick_timeout()
+    assert comms.tick_timeout() == sign_in_and_slack + 10 + 180 + 5 * 90 + 30
+    fixed.update(triageBudgetSecs=600, injectionSuspects=1)
+    assert comms.tick_timeout() == sign_in_and_slack + 10 + 600 + 3 * 90 + 30
 
 
 def test_the_docs_name_exactly_the_comms_json_keys_linux_reads(monkeypatch):
@@ -1761,14 +1807,13 @@ def test_the_docs_name_exactly_the_comms_json_keys_linux_reads(monkeypatch):
     monkeypatch.setattr(comms, "tunables", lambda: Recording(core.comms()))
     monkeypatch.setattr("diplomat_runtime.promptcore.core_bin", lambda: "/bin/core")
     monkeypatch.setattr("subprocess.Popen", _answering_core([]))
-    comms.poll_secs(), comms.tick({}), comms.auth(), comms.batch_defaults()
+    comms.poll_secs(), comms.tick({}), comms.auth()
     comms.default_model()
     readme = (core.assets_dir() / "README.md").read_text(encoding="utf-8")
     row = next(r for r in readme.splitlines() if r.startswith("| `comms.json` |"))
     assert set(re.findall(r"`(\w+)`", row.split("reads only", 1)[1])) == read
-    comment = core.comms()["_comment"].split("Settings stops: ", 1)[1].split(" (", 1)[0]
+    comment = core.comms()["_comment"].split("model it shows: ", 1)[1].split(" (", 1)[0]
     assert set(re.split(r", | and ", comment)) == read
-
 
 @pytest.mark.parametrize("raw", ["inf", "1e12", "-inf", "nan"])
 def test_an_extreme_period_is_held_to_one_a_timer_can_take(monkeypatch, raw):
