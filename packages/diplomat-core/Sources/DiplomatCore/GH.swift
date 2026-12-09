@@ -21,7 +21,7 @@ public enum GHError: LocalizedError {
             return "`gh` CLI not found. Install GitHub CLI and run `gh auth login`."
         case .loginShellStalled(let shell, let seconds):
             return "`gh` is not at \(GH.candidatePaths.joined(separator: ", ")), and "
-                + "`\(shell) -lc 'command -v gh'` did not answer within \(Int(seconds))s. "
+                + "`\(shell)` did not say where it is within \(Int(seconds))s. "
                 + "Set `DIPLOMAT_GH` to where `gh` is."
         case .process(let code, let stderr):
             let s = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -82,23 +82,34 @@ public enum GH {
         throw GHError.ghNotFound
     }
 
-    /// How long the login shell may take to say where gh lives. It sources the
-    /// user's profile, which is free to hang, under `pathLock`, so every `run`
-    /// would wait behind it; `timeout` bounds the gh call, not this.
-    private static let lookupTimeout: TimeInterval = 5
+    /// How long the shell may take to say where gh lives: as long as `LoginShell.locate`
+    /// gives the same profile and rc. They are free to hang, and this holds `pathLock`, so
+    /// every `run` would wait behind it; `timeout` bounds the gh call, not this.
+    private static let lookupTimeout = LoginShell.timeout
 
-    /// Last resort: ask a login shell where gh lives (covers exotic installs). The
-    /// path it names; nil when it names none; `GHError.loginShellStalled` when it
-    /// has not exited by `lookupTimeout`.
-    ///
+    /// Last resort: ask the user's shell where gh lives (covers exotic installs). The login
+    /// shell alone first, since the rc an interactive one reads may take long, wait on a
+    /// terminal, or exit for want of one (`exec tmux`); then, for a gh only an rc puts on
+    /// `PATH`, as `LoginShell.locate` asks. The path it names; nil when it names none;
+    /// `GHError.loginShellStalled` when the two have not exited by `lookupTimeout`.
+    public static func loginShellWhichGH() throws -> String? {
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/sh"
+        let probe = LoginShell.locateProbe("gh")
+        let deadline = DispatchTime.now() + lookupTimeout
+        for arguments in [["-l", "-c", probe], LoginShell.arguments(shell: shell, probe: probe)] {
+            if let found = try ask(shell, arguments, until: deadline) { return found }
+        }
+        return nil
+    }
+
     /// stdout is a file rather than a pipe: a job the profile leaves in the
     /// background keeps a pipe open after the shell exits, and reading it to the
     /// end would wait for that job. The wait is on the deadline rather than
     /// `waitUntilExit`: corelibs sees a process exit only once every descendant
     /// holding its end of the launch socketpair has, so that job would hold the
     /// wait.
-    public static func loginShellWhichGH() throws -> String? {
-        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/sh"
+    private static func ask(_ shell: String, _ arguments: [String],
+                            until deadline: DispatchTime) throws -> String? {
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-\(UUID().uuidString).which")
         guard FileManager.default.createFile(atPath: outURL.path, contents: nil),
@@ -109,22 +120,21 @@ public enum GH {
         }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: shell)
-        proc.arguments = ["-lc", "command -v gh"]
+        proc.arguments = arguments
         proc.standardOutput = outHandle
         proc.standardError = FileHandle.nullDevice
+        // A profile or rc that reads stdin would otherwise wait on an inherited terminal.
+        proc.standardInput = FileHandle.nullDevice
         let exited = DispatchSemaphore(value: 0)
         proc.terminationHandler = { _ in exited.signal() }
         do { try proc.run() } catch { proc.terminationHandler = nil; return nil }
-        if exited.wait(timeout: .now() + lookupTimeout) == .timedOut {
-            // The whole group, as `OpenCodeCLI.run` kills it: what a hung profile
+        if exited.wait(timeout: deadline) == .timedOut {
+            // The whole group, as `OpenCodeCLI.run` kills it: what a hung profile or rc
             // started outlives the shell.
             kill(-proc.processIdentifier, SIGKILL)
             throw GHError.loginShellStalled(shell: shell, seconds: lookupTimeout)
         }
-        let path = (try? Data(contentsOf: outURL))
-            .flatMap { String(data: $0, encoding: .utf8) }?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return path.hasSuffix("/gh") && FileManager.default.isExecutableFile(atPath: path) ? path : nil
+        return LoginShell.answer((try? Data(contentsOf: outURL)) ?? Data(), name: "gh")
     }
 
     static func stop(_ proc: Process) {

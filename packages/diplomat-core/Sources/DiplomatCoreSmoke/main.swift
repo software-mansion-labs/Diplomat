@@ -4776,7 +4776,76 @@ do {
 print("corelibs: a job the login shell backgrounds holds its exit socket, so the read's shape is not observable here")
 #endif
 
-// ---- GH: a path the profile prints, where `command -v gh` finds nothing, is not gh ----
+// ---- GH: the login shell names gh past what the profile prints, and the rc's PATH counts ----
+// SHELL is a wrapper that gives the real shell a throwaway HOME, so each case is that
+// shell reading only the startup files written for it.
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-ghrc-\(getpid())")
+    let bin = dir.appendingPathComponent("bin")
+    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let gh = bin.appendingPathComponent("gh")
+    try "#!/bin/sh\necho stub\n".write(to: gh, atomically: true, encoding: .utf8)
+    chmod(gh.path, 0o755)
+    let shell = ProcessInfo.processInfo.environment["SHELL"]
+    defer { if let shell { setenv("SHELL", shell, 1) } else { unsetenv("SHELL") } }
+    let addBin = "export PATH=\(bin.path):$PATH\n"
+    // A login PATH that holds no gh, whatever the host has installed, so only the rc puts
+    // one on it.
+    let noGh = "PATH=/nonexistent\n"
+    var tried = 0
+    for (real, files) in [
+        ("/bin/zsh", [".zprofile": addBin + "echo Welcome\n"]),
+        ("/bin/zsh", [".zprofile": addBin + "printf 'Bienvenue \\351t\\351\\n'\n"]),
+        ("/bin/zsh", [".zprofile": noGh, ".zshrc": addBin]),
+        // The profile answers before an rc that needs the terminal it lacks here, as tmux's
+        // autostart does, or takes long.
+        ("/bin/zsh", [".zprofile": addBin, ".zshrc": "exec /usr/bin/false\n"]),
+        ("/bin/zsh", [".zprofile": addBin, ".zshrc": "sleep 30\n"]),
+        ("/bin/bash", [".bash_profile": addBin, ".bashrc": "sleep 30\n"]),
+        ("/bin/bash", [".bash_profile": addBin + "echo Welcome\n"]),
+        ("/bin/bash", [".bash_profile": noGh, ".bashrc": addBin]),
+        ("/bin/dash", [".profile": addBin + "echo Welcome\n"]),
+    ] where FileManager.default.isExecutableFile(atPath: real) {
+        tried += 1
+        let home = dir.appendingPathComponent("home-\(tried)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        for (file, rc) in files {
+            try rc.write(to: home.appendingPathComponent(file), atomically: true, encoding: .utf8)
+        }
+        let wrapper = dir.appendingPathComponent("shell-\(tried)")
+        try "#!/bin/sh\nexport HOME=\(home.path) ZDOTDIR=\(home.path)\nexec \(real) \"$@\"\n"
+            .write(to: wrapper, atomically: true, encoding: .utf8)
+        chmod(wrapper.path, 0o755)
+        setenv("SHELL", wrapper.path, 1)
+        var found = "nil"
+        do { found = try GH.loginShellWhichGH() ?? "nil" } catch { found = "\(error)" }
+        check(found == gh.path, "\(real) with \(files) names \(gh.path), got: \(found)")
+    }
+    check(tried > 0, "at least one real shell was asked")
+    print("gh located past a profile banner and on an rc's PATH, \(tried) shells")
+}
+
+// ---- LoginShell: only a path to the CLI asked for is its answer ----
+// The working directory holds a gh, so a bare `gh` line is executable from here.
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-ghanswer-\(getpid())")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let gh = dir.appendingPathComponent("gh")
+    try "#!/bin/sh\necho stub\n".write(to: gh, atomically: true, encoding: .utf8)
+    chmod(gh.path, 0o755)
+    let cwd = FileManager.default.currentDirectoryPath
+    FileManager.default.changeCurrentDirectoryPath(dir.path)
+    defer { FileManager.default.changeCurrentDirectoryPath(cwd) }
+    func answer(_ out: String) -> String { LoginShell.answer(Data(out.utf8), name: "gh") ?? "nil" }
+    check(answer("Welcome\n/bin/ls\n\(gh.path)\n") == gh.path, "gh past the rc's lines, got: \(answer("Welcome\n/bin/ls\n\(gh.path)\n"))")
+    check(answer("/bin/ls\n") == "nil", "another executable the rc printed is not gh, got: \(answer("/bin/ls\n"))")
+    check(answer("gh\n") == "nil", "nor is a function's bare name, got: \(answer("gh\n"))")
+    print("only a path to gh is gh")
+}
+
+// ---- GH: a path the profile prints, where the shell finds no gh, is not gh ----
 do {
     // Prints its own path: an executable named my-gh.
     let stub = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-noghshell-\(getpid())-my-gh")
@@ -4793,7 +4862,7 @@ do {
 
 // ---- GH: a login shell that never answers is given up on, then killed ----
 // SHELL names a stub that ignores a terminate, backgrounds a job and sleeps on under its
-// own pid, so only the lookup's five-second deadline can end the wait, and only a kill of
+// own pid, so only the lookup's ten-second deadline can end the wait, and only a kill of
 // its whole group removes both.
 let stalledShell = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-shell-\(getpid()).sh")
 let stalledPidFile = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-shell-\(getpid()).pid")
@@ -4817,11 +4886,11 @@ do {
     }
     catch { outcome = "other: \(error)" }
     let elapsed = Date().timeIntervalSince(started)
-    check(outcome == "stalled by this shell after 5s",
+    check(outcome == "stalled by this shell after 10s",
           "a login shell that never answers is reported as stalled, got: \(outcome)")
     check(advice.contains(stalledShell.path) && advice.contains("DIPLOMAT_GH"),
           "what the operator reads names the shell and the way out, got: \(advice)")
-    check(elapsed >= 4.5 && elapsed < 9,
+    check(elapsed >= 9.5 && elapsed < 14,
           "the lookup's own deadline ends the wait, not the stub's death (\(Int(elapsed))s)")
     let stalled = ((try? String(contentsOf: stalledPidFile, encoding: .utf8)) ?? "")
         .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }

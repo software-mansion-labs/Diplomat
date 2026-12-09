@@ -246,7 +246,7 @@ public enum OpenCodeCLI {
         if let environment { proc.environment = environment }
         proc.standardOutput = sink
         proc.standardError = FileHandle.nullDevice
-        // An interactive shell that inherited a terminal would try to drive it.
+        // A profile or rc that reads stdin would otherwise wait on an inherited terminal.
         proc.standardInput = FileHandle.nullDevice
         guard (try? proc.run()) != nil else { return nil }
         let deadline = Date().addingTimeInterval(timeout)
