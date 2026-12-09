@@ -437,7 +437,7 @@ private struct ConversationRow: View {
             Text(c.title).font(CommsStyle.name).lineLimit(1).fixedSize()
             if c.unread > 0 { UnreadBadge(count: c.unread) }
             CommsTriage.pill(c.triage).fixedSize()
-            if c.banned {
+            if c.banned, !(c.triage.map(CommsTriage.fromBannedSender) ?? false) {
                 StatusPill(text: "BANNED", tint: .red, symbol: "hand.raised.fill").fixedSize()
             }
             Text(c.namesSender ? "\(m.sender): \(text)" : text)
