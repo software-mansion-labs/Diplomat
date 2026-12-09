@@ -5366,8 +5366,8 @@ class Store(QObject):
                 f"{self.comms_snippet(message.get('text', ''))}")
 
     def _comms_notification(self, pings: list[dict]) -> tuple[str, str]:
-        """One conversation's new pings, oldest first, worded as ``Notifier.post`` words
-        them: the newest, and how many more."""
+        """One conversation's new pings, oldest first, as one notification: the newest,
+        and how many more."""
         newest = pings[-1]
         more = f" (+{len(pings) - 1} more)" if len(pings) > 1 else ""
         return (f"Slack · {self.comms_place(newest)} from {self.comms_sender(newest)}",

@@ -152,7 +152,7 @@ def _one_line(widget) -> bool:
 def _ping(n: int, *, channel: str = "D1", user: str = "kacper", text: str | None = None,
           at: str = "2026-10-27T10:00:00Z", decision: dict | None = None,
           outcome: str | None = None, thread: str = "", **extra) -> dict:
-    """A fold row as \`\`comms-feed\`\` answers it; a \`\`D\`\` channel is a DM. \`\`n\`\` orders
+    """A fold row as ``comms-feed`` answers it; a ``D`` channel is a DM. ``n`` orders
     the pings by their Slack ts."""
     dm = channel.startswith("D")
     ts = f"17615{n:05d}.000100"
@@ -224,8 +224,8 @@ def test_conversations_jobs_and_what_is_new(store):
 
 
 def test_a_row_is_a_channel_the_newest_ping_first(store):
-    """A DM is its person, a channel \`\`#name\`\` with its threads; each says its newest
-    message, a channel's as \`\`sender: text\`\`, and counts its unread pings."""
+    """A DM is its person, a channel ``#name`` with its threads; each says its newest
+    message, a channel's as ``sender: text``, and counts its unread pings."""
     store.comms_items = [
         _ping(9, channel="D2", user="ola", text="one more thing", at="2026-10-27T10:40:00Z"),
         _ping(8, channel="C1", user="ola", text="I do", thread=_ping(5)["message"]["ts"],
@@ -317,7 +317,7 @@ def _sent_clock(item: dict) -> str:
 
 
 def _replica(item_rows: list) -> list[tuple]:
-    """\`\`replica\`\` with each item named by its message's text (an extra target's by its
+    """``replica`` with each item named by its message's text (an extra target's by its
     outcome)."""
     [conv] = conversations(item_rows)
     out = []
@@ -404,7 +404,7 @@ def test_the_triage_pill_names_the_action_and_its_target():
 
 def test_a_ping_waiting_for_triage_says_so_and_one_triaged_with_another_does_not(store):
     """A ping has no decision until the next poll triages its conversation; one the fold
-    marks \`\`triagedWith\`\` the ping holding the decision is answered by it."""
+    marks ``triagedWith`` the ping holding the decision is answered by it."""
     holder = _ping(2, text="dies on Node 22", outcome="investigation queued",
                    decision={"action": "investigate", "summary": "installer dies"})
     member = _ping(3, text="the installer", triagedWith=holder["message"]["id"])

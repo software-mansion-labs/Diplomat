@@ -188,13 +188,13 @@ def feed(limit: int = 200) -> list[dict]:
 
 
 def effect(decision: dict, message: dict, toggles: dict, settings: dict,
-           group: list[dict] = ()) -> dict:
+           group: list[dict] | None = None) -> dict:
     """What a triaged ping makes the front-end do (``CommsPlan.effect``): ``{"kind":
     "none"}``, ``{"kind": "review" | "fix_issue" | "bump", "number": N}``,
     ``{"kind": "investigate", "config": InvestigateConfig}``, or ``{"kind": "ban",
     "ban": CommsBan}``. ``group`` is the item's: an investigation quotes it too."""
     out = json.loads(promptcore.cli(["comms-effect"], stdin={
-        "decision": decision, "message": message, "group": list(group),
+        "decision": decision, "message": message, "group": group or [],
         "toggles": toggles, "settings": settings}))
     return out if isinstance(out, dict) else {"kind": "none"}
 

@@ -50,6 +50,7 @@ def _secondary(size: int) -> str:
     """Quieter than the text, yet readable on a row's tint, which ``muted`` is not."""
     return f"color: {tint_bg(_text_color(), 0.6)}; font-size: {size}px;"
 
+
 def _card() -> tuple[QFrame, QVBoxLayout]:
     """Not ``widgets.card_host``: its unscoped stylesheet paints the fill behind every
     label inside too, and these cards hold rows with fills of their own."""
@@ -347,8 +348,8 @@ class _Line(QWidget):
 
 class ConversationRow(QFrame):
     """One line: unread dot, who or where, the unread count, the newest triage's pill,
-    the newest message cut to fit and its time. A click on that line, not in the chat
-    under it, where it selects text, opens or closes the chat (:func:`replica`)."""
+    the newest message cut to fit and its time. A click on that line opens or closes the
+    chat under it (:func:`replica`); a click in the chat only selects its text."""
 
     #: (channel id, now expanded)
     toggled = Signal(str, bool)
@@ -509,6 +510,7 @@ class ConversationRow(QFrame):
 
     BUILDERS = {"message": _message, "triage": _triage, "target": _target,
                 "waiting": _waiting}
+
 
 class JobRow(QFrame):
     """One line: the job, its latest time (every time in the tooltip), the report of an
