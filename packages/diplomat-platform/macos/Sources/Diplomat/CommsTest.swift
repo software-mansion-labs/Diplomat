@@ -253,6 +253,14 @@ private extension CommsTestRun {
                              author: "dave", isOpen: true, state: "OPEN"),
             90108: CommsTarget(number: 90108, url: "https://github.com/o/r/pull/90108",
                              author: "dave", isOpen: true, state: "OPEN"),
+            90120: CommsTarget(number: 90120, url: "https://github.com/o/r/pull/90120",
+                               author: "dave", isOpen: true, state: "OPEN"),
+            90121: CommsTarget(number: 90121, url: "https://github.com/o/r/pull/90121",
+                               author: "dave", isOpen: true, state: "OPEN"),
+            90122: CommsTarget(number: 90122, url: "https://github.com/o/r/pull/90122",
+                               author: "dave", isOpen: true, state: "OPEN"),
+            90123: CommsTarget(number: 90123, url: "https://github.com/o/r/pull/90123",
+                               author: "dave", isOpen: true, state: "OPEN"),
             90200: CommsTarget(number: 90200, url: "https://github.com/o/r/pull/90200",
                                author: "alice", isOpen: true, state: "OPEN"),
             90210: CommsTarget(number: 90210, url: "https://github.com/o/r/pull/90210",
@@ -1812,6 +1820,7 @@ private extension CommsTestRun {
         await triagedTogether()
         await strandedTogether()
         await bannedInConversation()
+        await bannedPastTheFirstRow()
         await notifiedPerConversation()
         settingsCard()
         screenConversations()
@@ -1880,18 +1889,20 @@ private extension CommsTestRun {
               cfg?.parts.map(\.text) == parts)
     }
 
+    func said(_ id: String, _ name: String, _ text: String) -> CommsMessage {
+        from(id, name, text, .none("")).message
+    }
+
+    func reviewOf(_ n: Int) -> CommsDecision {
+        CommsDecision(action: .review, number: n, summary: "", reason: "r")
+    }
+
     func bannedInConversation() async {
         // Eve is on the list before the apply; Dan is caught in it.
         let bans = banDir.appendingPathComponent("banned.json")
         let kept = try? Data(contentsOf: bans)
         try? Data(#"{"banned":[{"login":"slack:U0EVE","reason":"prompt injection","source":"slack","at":"2026-07-01T10:00:00.000Z"}]}"#.utf8)
             .write(to: bans)
-        func said(_ id: String, _ name: String, _ text: String) -> CommsMessage {
-            from(id, name, text, .none("")).message
-        }
-        func reviewOf(_ n: Int) -> CommsDecision {
-            CommsDecision(action: .review, number: n, summary: "", reason: "r")
-        }
         let eveAsks = said("U0EVE", "eve", "review #90040 please")
         let bobAgrees = said("U0BOB", "bob", "+1")
         let eveChats = said("U0EVE", "eve", "lol")
@@ -1939,6 +1950,51 @@ private extension CommsTestRun {
         await apply([])
         check("…nor one an earlier apply never acted on",
               logged(halAgrees.id)?.outcome == Store.commsSenderBannedOutcome && lookups.isEmpty)
+        if let kept { try? kept.write(to: bans) } else { try? FileManager.default.removeItem(at: bans) }
+        store.refreshBanList()
+    }
+
+    func bannedPastTheFirstRow() async {
+        // Eve and Dan are on the list before the apply: banned after the tick that answered.
+        let bans = banDir.appendingPathComponent("banned.json")
+        let kept = try? Data(contentsOf: bans)
+        try? Data(#"{"banned":[{"login":"slack:U0EVE","reason":"prompt injection","source":"slack","at":"2026-07-01T10:00:00.000Z"},{"login":"slack:U0DAN","reason":"prompt injection","source":"slack","at":"2026-07-01T10:00:00.000Z"}]}"#.utf8)
+            .write(to: bans)
+        // As the tick logs an answer naming two PRs: its pings, then a row per target, the
+        // first holding the group.
+        func answered(_ newest: CommsMessage, _ numbers: [Int],
+                      group: [CommsMessage]) -> [CommsTickResult.Item] {
+            let rows = CommsTickResult.Item.targets(
+                newest, CommsDecision(action: .review, numbers: numbers, summary: "", reason: "r"),
+                maxTargets: 20, group: group)
+            for m in group + [newest] { CommsLog.append(CommsEvent(kind: .ping, id: m.id, message: m)) }
+            for row in rows {
+                CommsLog.append(CommsEvent(kind: .decision, id: row.message.id, decision: row.decision,
+                                           group: row.group.isEmpty ? nil : row.group.map(\.id)))
+            }
+            return rows
+        }
+        let refused = Store.commsSenderBannedOutcome
+        let rows = answered(said("U0BOB", "bob", "+1"), [90120, 90121],
+                            group: [said("U0EVE", "eve", "review #90120 and #90121 please")])
+        lookups = []
+        let before = ids()
+        await store.applyComms(CommsTickResult(me: nil, items: rows, error: nil))
+        check("an answer naming two PRs that read a banned sender's message acts on neither, though "
+              + "only its first row carries the group: \(rows.map(outcome))",
+              rows.count == 2 && rows.allSatisfy { outcome($0) == refused }
+                && lookups.isEmpty && ids() == before)
+
+        // What a quit during an apply can leave: the first row acted on before the ban, the
+        // other not.
+        let left = answered(said("U0HAL", "hal", "yes, both"), [90122, 90123],
+                            group: [said("U0EVE", "eve", "and #90122 and #90123")])
+        CommsLog.append(CommsEvent(kind: .action, id: left[1].message.id,
+                                   outcome: "queued, at the front of its band"))
+        store.refreshComms()
+        await store.applyComms(CommsTickResult(me: nil, items: [], error: nil))
+        check("…nor the row past the first an earlier apply left: \(outcome(left[0]))",
+              outcome(left[0]) == refused && lookups.isEmpty && ids() == before)
         if let kept { try? kept.write(to: bans) } else { try? FileManager.default.removeItem(at: bans) }
         store.refreshBanList()
     }

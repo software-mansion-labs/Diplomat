@@ -262,7 +262,7 @@ extension Store {
     /// conversation as the triage groups them; answers are not, their pings having been. A
     /// sender banned before or during this apply has no ping of theirs notified, the ban's
     /// own notification saying it, and no answer that read one of their pings (`message` or
-    /// `group`) acted on.
+    /// `group`, the first row's for a row past it) acted on, any of its rows.
     ///
     /// Each ping an answer covers is one line of the activity feed: `group`'s, then the act's
     /// for `message`.
@@ -286,12 +286,19 @@ extension Store {
             }
             return CommsTickResult.Item(message: i.message, decision: d, group: i.group)
         }
-        for item in stranded + result.items {
+        let items = stranded + result.items
+        // A row past an answer's first carries no group; its first row, this apply's or one
+        // acted on before, does.
+        var groups = Dictionary(commsItems.map { ($0.message.id, $0.group) },
+                                uniquingKeysWith: { first, _ in first })
+        for item in items where !item.message.isExtraTarget { groups[item.message.id] = item.group }
+        for item in items {
             let act: CommsActResult
             let effect = CommsPlan.effect(for: item.decision, message: item.message,
                                           group: item.group, toggles: toggles,
                                           settings: settings, reportDir: reports)
-            let senderBanned = (item.group + [item.message]).contains { bannedNow.contains($0.userID) }
+            let read = [item.message] + (groups[CommsMessage.messageID(of: item.message.id)] ?? item.group)
+            let senderBanned = read.contains { bannedNow.contains($0.userID) }
             if Store.isBan(effect) {
                 act = await commsAct(effect, item)
                 if act.banned { bannedNow.insert(item.message.userID) }
@@ -324,7 +331,7 @@ extension Store {
             let shown = result.pings.filter { !bannedNow.contains($0.userID) }
             for conversation in CommsWatch.conversations(shown) { Notifier.post(conversation) }
         }
-        if !result.items.isEmpty || !stranded.isEmpty { refreshAudit() }
+        if !items.isEmpty { refreshAudit() }
         refreshComms()
     }
 
