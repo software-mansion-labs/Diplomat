@@ -4,9 +4,12 @@ import Foundation
 /// `kind` and `id` (`<channelID>:<ts>`; `""` for an `error`):
 ///
 /// - `ping`     + `message`                         — the tick, per new message, as it hands it over
-/// - `decision` + `decision`                        — the tick, right after that ping; one per
-///                                                    target, each extra target's id `<id>#<number>`
-///                                                    (`<id>#<owner/repo>#<number>` outside the primary)
+/// - `decision` + `decision`, `group`?              — the tick, once the ping's conversation is
+///                                                    triaged: one per target, each extra target's id
+///                                                    `<id>#<number>` (`<id>#<owner/repo>#<number>`
+///                                                    outside the primary); `group` the ids of the
+///                                                    conversation's other pings it answers, which get
+///                                                    no decision of their own
 /// - `action`   + `outcome`, `queueKey`?, `label`?  — the front-end, once it has acted
 /// - `started`  + `label`                           — the front-end, when the ask's agent spawned
 /// - `finished` + `label`                           — the front-end, when that run left the agent list
@@ -29,10 +32,12 @@ public struct CommsEvent: Codable, Equatable, Sendable {
     public var queueKey: String?
     public var label: String?
     public var detail: String?
+    public var group: [String]?
 
     public init(at: Date = Date(), kind: Kind, id: String, message: CommsMessage? = nil,
                 decision: CommsDecision? = nil, outcome: String? = nil,
-                queueKey: String? = nil, label: String? = nil, detail: String? = nil) {
+                queueKey: String? = nil, label: String? = nil, detail: String? = nil,
+                group: [String]? = nil) {
         self.at = at
         self.kind = kind
         self.id = id
@@ -42,6 +47,7 @@ public struct CommsEvent: Codable, Equatable, Sendable {
         self.queueKey = queueKey
         self.label = label
         self.detail = detail
+        self.group = group
     }
 }
 
@@ -49,6 +55,10 @@ public struct CommsEvent: Codable, Equatable, Sendable {
 public struct CommsItem: Codable, Equatable, Sendable {
     public var message: CommsMessage
     public var decision: CommsDecision?
+    /// The conversation's other pings `decision` answers too, oldest first.
+    public var group: [CommsMessage] = []
+    /// For one of those, the id of the ping holding the decision.
+    public var triagedWith: String?
     public var outcome: String?
     public var queueKey: String?
     public var label: String?
@@ -119,7 +129,8 @@ public enum CommsLog {
     /// draw (Linux via `diplomat-core comms-feed`). An event with no ping before it is
     /// dropped, having no message to draw on; a later `action` overwrites an earlier one.
     /// A `decision` for an extra target (`CommsMessage.isExtraTarget`) starts its row, a
-    /// copy of its message's beside it.
+    /// copy of its message's beside it; one with a `group` marks each of those pings
+    /// `triagedWith` its own.
     public static func fold(_ events: [CommsEvent]) -> [CommsItem] {
         var items: [String: (index: Int, item: CommsItem)] = [:]
         for (i, e) in events.enumerated() {
@@ -135,6 +146,10 @@ public enum CommsLog {
                     items[e.id] = (first.index, CommsItem(message: message, at: first.item.at))
                 }
                 items[e.id]?.item.decision = d
+                guard items[e.id] != nil, let group = e.group, !group.isEmpty else { break }
+                let members = group.compactMap { items[$0]?.item.message }
+                items[e.id]?.item.group = members
+                for member in group { items[member]?.item.triagedWith = e.id }
             case .action:
                 items[e.id]?.item.outcome = e.outcome
                 if let k = e.queueKey { items[e.id]?.item.queueKey = k }
