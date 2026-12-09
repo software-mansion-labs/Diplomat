@@ -1871,6 +1871,7 @@ func pipelineSmoke() throws {
     try pipelineRatingPass1(base: base, root: root, team: team, t0: t0)
     try pipelineRatingPass2(base: base, root: root, t0: t0)
     try pipelineMirror(base: base, root: root, team: team, t0: t0)
+    try pipelineSetRating(base: base, root: root, t0: t0)
     try pipelineRateJobs(base: base, root: root, t0: t0)
     try pipelineMCP(base: base, root: root, team: team, t0: t0)
 
@@ -7464,6 +7465,149 @@ private func pipelineRules(base: URL, root: PipelineSettings.Root, t0: Date) thr
 }
 
 /// Ratings kept here, and labels written only where a tracker's mirror and its scope say.
+/// A rating the operator set through `set/`: kept in place of the one before, lower too, and
+/// written as labels in place of theirs.
+private func pipelineSetRating(base: URL, root: PipelineSettings.Root, t0: Date) throws {
+    section("pipeline set rating")
+    let fm = FileManager.default
+    func dir(_ name: String) -> URL { base.appendingPathComponent("set-" + name) }
+    func later(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60) }
+    let high = rating(.high, .high), medium = rating(.medium, .medium)
+    /// #12 rated and labelled high/high, as #352 was.
+    func rated(_ name: String) throws -> Trackers {
+        let t = only([12])
+        t.prs[0].labels = ["risk:high", "complexity:high"]
+        try fm.createDirectory(at: dir(name), withIntermediateDirectories: true)
+        try json([prURL(12): ["rating": ["risk": "high", "complexity": "high"], "why": "a data format"]])
+            .write(to: dir(name).appendingPathComponent("ratings.json"))
+        return t
+    }
+    func request(_ name: String, _ file: String, _ body: String) throws {
+        let folder = dir(name).appendingPathComponent("set")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(body.utf8).write(to: folder.appendingPathComponent(file))
+    }
+    func left(_ name: String) -> [String] {
+        ((try? fm.contentsOfDirectory(atPath: dir(name).appendingPathComponent("set").path)) ?? []).sorted()
+    }
+    /// #12's entry in `ratings.json`: its levels, its other fields, and `why`.
+    func kept(_ name: String) -> String {
+        let url = dir(name).appendingPathComponent("ratings.json")
+        let all = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        guard let c = all?[prURL(12)] as? [String: Any], let r = c["rating"] as? [String: String] else { return "none" }
+        let more = c.keys.filter { !["rating", "why"].contains($0) }.sorted()
+        return ([r["risk"] ?? "?", r["complexity"] ?? "?"] + more).joined(separator: " ") + ": \(c["why"] as? String ?? "")"
+    }
+    let mirrored = PipelineSettings(roots: [root], mirrorGitHub: true, mirrorScope: .all)
+    /// The labels put on and taken off, past any label made in the repo.
+    func labelled(_ s: Synced) -> [String] { s.writes.filter { $0.hasPrefix("+") || $0.hasPrefix("-") } }
+
+    // Lowered on GitHub alone, its labels are put back.
+    let byHand = try rated("by-hand")
+    byHand.prs[0].labels = ["risk:medium", "complexity:medium"]
+    let putBack = sync(byHand, mirrored, dir("by-hand"), t0, mirror: nil)
+    check(labelled(putBack) == ["+risk:high #12", "-risk:medium #12", "+complexity:high #12", "-complexity:medium #12"],
+          "a label lowered by hand: \(labelled(putBack))")
+
+    // Set lower, under the item's URL in another case: kept, and written over the labels.
+    let set = try rated("set")
+    try request("set", "a.json", #"{"item": "https://github.com/ACME/app/pull/12/", "risk": "Medium", "complexity": "medium"}"#)
+    let s1 = sync(set, mirrored, dir("set"), t0, mirror: nil)
+    check(labelled(s1) == ["+risk:medium #12", "-risk:high #12", "+complexity:medium #12", "-complexity:high #12"]
+          && item(s1.result, prURL(12))?.rating == medium && item(s1.result, prURL(12))?.why == "set by you"
+          && s1.events.map { "\($0.kind.rawValue) \($0.detail)" }
+              == ["rated medium risk, medium complexity, set by you",
+                  "labelled +risk:medium -risk:high +complexity:medium -complexity:high"]
+          && left("set").isEmpty && kept("set") == "medium medium: set by you",
+          "set lower: \(labelled(s1)) \(s1.events.map(\.detail)) \(left("set")) \(kept("set"))")
+    let s2 = sync(set, mirrored, dir("set"), later(5), mirror: nil)
+    check(labelled(s2).isEmpty && item(s2.result, prURL(12))?.rating == medium, "set, then a sync: \(labelled(s2))")
+    // Worn, a label put on raises it again.
+    set.prs[0].labels = ["risk:high", "complexity:medium"]
+    let s3 = sync(set, mirrored, dir("set"), later(10), mirror: nil)
+    check(labelled(s3).isEmpty && item(s3.result, prURL(12))?.rating == rating(.high, .medium),
+          "a label put on after: \(labelled(s3)) \(String(describing: item(s3.result, prURL(12))?.rating))")
+
+    // Two for it: the newer wins, whatever the files' names.
+    let twice = try rated("twice")
+    try request("twice", "z.json", #"{"item": "https://github.com/acme/app/pull/12", "risk": "low", "complexity": "low"}"#)
+    try request("twice", "a.json", #"{"item": "https://github.com/acme/app/pull/12", "risk": "medium", "complexity": "medium"}"#)
+    try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)],
+                         ofItemAtPath: dir("twice").appendingPathComponent("set/z.json").path)
+    let t1 = sync(twice, mirrored, dir("twice"), t0, mirror: nil)
+    check(item(t1.result, prURL(12))?.rating == medium && left("twice").isEmpty,
+          "two set: \(String(describing: item(t1.result, prURL(12))?.rating))")
+
+    // Mirrored nowhere: kept, its labels left, which do not raise it until they say it.
+    let quiet = try rated("quiet")
+    try request("quiet", "a.json", #"{"item": "https://github.com/acme/app/pull/12", "risk": "medium", "complexity": "medium"}"#)
+    let unmirrored = PipelineSettings(roots: [root])
+    let q1 = sync(quiet, unmirrored, dir("quiet"), t0, mirror: nil)
+    check(labelled(q1).isEmpty && item(q1.result, prURL(12))?.rating == medium && kept("quiet") == "medium medium set: set by you",
+          "set, mirrored nowhere: \(labelled(q1)) \(String(describing: item(q1.result, prURL(12))?.rating))")
+    quiet.prs[0].labels = ["risk:medium", "complexity:medium"]
+    _ = sync(quiet, unmirrored, dir("quiet"), later(5), mirror: nil)
+    check(kept("quiet") == "medium medium: set by you", "set, then labelled so: \(kept("quiet"))")
+
+    // Its labels refused, it stays set: a rating asked for after is not raised by them either, but
+    // for its diff floor (package.json: high risk).
+    let refused = try rated("refused")
+    refused.refuseLabels = ["12"]
+    refused.ratings["Bump deps (not ENG-30)"] = ["risk": "medium", "complexity": "medium", "why": "a parser"]
+    try request("refused", "a.json", #"{"item": "https://github.com/acme/app/pull/12", "risk": "low", "complexity": "low"}"#)
+    var rateNow = mirrored
+    rateNow.force = .init(rate: [prURL(12)])
+    let f1 = sync(refused, rateNow, dir("refused"), t0, mirror: nil)
+    check(refused.claudeCalls.count == 1 && refused.prs[0].labels == ["risk:high", "complexity:high"]
+          && item(f1.result, prURL(12))?.rating == rating(.high, .medium)
+          && kept("refused") == "high medium base head set: a parser",
+          "set, its labels refused, then rated: \(refused.claudeCalls.count) "
+          + "\(String(describing: item(f1.result, prURL(12))?.rating)) \(kept("refused"))")
+    // Set again once they are taken, past the wait two refusals left.
+    _ = sync(refused, mirrored, dir("refused"), later(3), mirror: nil)
+    refused.refuseLabels = []
+    try request("refused", "b.json", #"{"item": "https://github.com/acme/app/pull/12", "risk": "low", "complexity": "low"}"#)
+    let f2 = sync(refused, mirrored, dir("refused"), later(5), mirror: nil)
+    check(labelled(f2) == ["+risk:low #12", "-risk:high #12", "+complexity:low #12", "-complexity:high #12"],
+          "set again: \(labelled(f2))")
+
+    // A Rate now asked meanwhile is withdrawn: its answer, higher, is never applied.
+    let asked = only([12])
+    asked.ratings["Bump deps (not ENG-30)"] = ["risk": "high", "complexity": "high", "why": "a data format"]
+    let rate = PipelineSettings(roots: [root])
+    var forced = rate
+    forced.force = .init(rate: [prURL(12)])
+    let a1 = sync(asked, forced, dir("asked"), t0, drain: false, mirror: nil)
+    let stamps = a1.result.effects.compactMap { e -> String? in
+        if case .rate(_, _, prURL(12), let stamp, _, _) = e { return stamp }
+        return nil
+    }
+    for stamp in stamps { _ = PipelineRateJob.run(item: prURL(12), stamp: stamp, dir: dir("asked"), io: asked.io()) }
+    try request("asked", "a.json", #"{"item": "https://github.com/acme/app/pull/12", "risk": "medium", "complexity": "medium"}"#)
+    let a2 = sync(asked, rate, dir("asked"), later(5), drain: false, mirror: nil)
+    check(stamps.count == 1 && asked.claudeCalls.count == 1 && item(a2.result, prURL(12))?.rating == medium
+          && !a2.result.effects.contains { if case .rate = $0 { return true } else { return false } },
+          "a Rate now asked meanwhile: \(stamps) \(String(describing: item(a2.result, prURL(12))?.rating))")
+
+    // Not a request, dropped; one still being written, left; one for an item not read, left until
+    // a whole read does not find it either.
+    let odd = try rated("odd")
+    try request("odd", "bad.json", #"{"item": "https://github.com/acme/app/pull/12", "risk": "huge", "complexity": "low"}"#)
+    try request("odd", "empty.json", "")
+    try request("odd", "gone.json", #"{"item": "https://github.com/acme/app/pull/99", "risk": "low", "complexity": "low"}"#)
+    odd.ghFails = true
+    let o0 = sync(odd, mirrored, dir("odd"), t0, mirror: nil)
+    let folder = dir("odd").appendingPathComponent("set").path
+    check(left("odd") == ["empty.json", "gone.json"]
+          && o0.result.notices.contains("\(folder)/bad.json names no item and levels, so it was dropped"),
+          "requests past a failed read: \(left("odd")) \(o0.result.notices)")
+    odd.ghFails = false
+    let o1 = sync(odd, mirrored, dir("odd"), later(5), mirror: nil)
+    check(left("odd") == ["empty.json"] && labelled(o1).isEmpty && item(o1.result, prURL(12))?.rating == high
+          && o1.result.notices.contains("https://github.com/acme/app/pull/99 was not read, so the rating set for it was dropped"),
+          "odd requests: \(left("odd")) \(o1.result.notices)")
+}
+
 private func pipelineMirror(base: URL, root: PipelineSettings.Root, team: PipelineSettings.LinearTeam,
                             t0: Date) throws {
     section("pipeline mirror")

@@ -141,6 +141,12 @@ GOLDEN_MODES: dict[str, object] = {
 }
 
 
+@pytest.fixture(autouse=True)
+def golden_pipeline_dir(monkeypatch):
+    """The folder a !Diplomat prompt names for a rating set, as the Swift goldens pin it."""
+    monkeypatch.setenv("DIPLOMAT_PIPELINE_DIR", "/home/op/.diplomat/pipeline")
+
+
 def test_every_golden_file_is_covered():
     """A new golden mode on the Swift side must gain a Python twin here."""
     on_disk = {p.name.removesuffix(".expected.txt") for p in GOLDEN_DIR.iterdir()}

@@ -362,8 +362,9 @@ public struct CommandConfig: Codable, Equatable {
                 return CommsText.fill(b, ["url": c.url, "where": whereText, "quote": Self.quote(c.body)])
             }
         }
-        for name in [onPR ? "pr" : "issue", "reply", "bar", "summary", "trailer"] {
-            if let b = blocks[name] { out.append(b) }
+        let rating = ["url": url, "folder": PipelineSetRating.folder(PipelineLog.dir).path]
+        for name in [onPR ? "pr" : "issue", "rating", "reply", "bar", "summary", "trailer"] {
+            if let b = blocks[name] { out.append(name == "rating" ? CommsText.fill(b, rating) : b) }
         }
         if let b = blocks["diplomatTag"] { out.append(AgentModel.fillTag(b, model: AgentModel.detected())) }
         return out.joined(separator: "\n\n")
