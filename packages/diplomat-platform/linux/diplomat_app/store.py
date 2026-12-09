@@ -5322,9 +5322,9 @@ class Store(QObject):
 
         A ping is notified once, in the tick that takes it, once that tick's answers are
         acted on; its triage, in that tick or a later one, notifies nothing. A sender on
-        the list now, or banned by an earlier ping of this apply, has nothing else acted
-        on, nor has any answer that read one of their messages, and no ping of theirs is
-        notified: the ban's own notification says it."""
+        the list now, or banned by any ping of this apply, has nothing else acted on, nor
+        has any answer that read one of their messages, wherever it is listed, and no ping
+        of theirs is notified: the ban's own notification says it."""
         items = plan.get("items") or []
         try:
             self.comms_last_poll = plan.get("at")
@@ -5335,10 +5335,10 @@ class Store(QObject):
             for notice in notices:
                 activity.log("auto", "comms-notice", notice)
             banned_now = set(bans.slack_ids(bans.read()))
-            # In order, but a message the core left untriaged for its sender's ban comes
-            # after every ban of this apply has landed or failed: a stranded replay can list
-            # it before the injection banning its sender.
-            for entry in sorted(items, key=lambda e: comms.from_banned_sender(e["decision"])):
+            # In order, but every ban first, a stranded one's too: a stranded replay can list
+            # an answer that read a sender's message, or a message the core left untriaged
+            # for a sender it caught, before the injection banning them.
+            for entry in sorted(items, key=lambda e: (e.get("effect") or {}).get("kind") != "ban"):
                 entry["banned"] = [m for m in entry["read"]
                                    if str(m.get("userID") or "") in banned_now]
                 self.apply_comms_item(entry)
