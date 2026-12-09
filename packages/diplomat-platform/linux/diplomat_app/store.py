@@ -2561,8 +2561,10 @@ class Store(QObject):
         try:
             # An unreadable list could be banning anyone.
             unreadable = bans.unreadable()
-            banned = bool(job.author_login) and (
-                unreadable or bans.is_banned(job.author_login, bans.read()))
+            logins = [login for login in (job.author_login, *job.quoted_logins) if login]
+            listed = bans.read() if logins and not unreadable else []
+            banned = bool(logins) and (
+                unreadable or any(bans.is_banned(login, listed) for login in logins))
             # The allowlist speaks for the review monitor's work and nothing else, so
             # the counter - which is what makes a job that monitor's - is the whole
             # test. A sweep, a wizard press and the reconcilers over my own PRs carry
@@ -3572,6 +3574,10 @@ class Store(QObject):
         prompt = ("" if rating
                   else commands.CommandConfig.from_json(entry.config, home=home).build_prompt()
                   if command else promptcore.build_prompt(entry.config))
+        parts = (entry.config.get("parts") or []
+                 if entry.action == autofix.QUEUE_INVESTIGATE_ACTION else [])
+        quoted = dict.fromkeys(bans.slack_login(str(p["senderID"]))
+                               for p in reversed(parts) if p.get("senderID"))
         task = autofix.QueuedTask(
             id=entry.key,
             job=autofix.AgentJob(
@@ -3582,6 +3588,7 @@ class Store(QObject):
                 pr_url=link,
                 pr_number=entry.number if is_pr else None,
                 author_login=entry.author or None,
+                quoted_logins=tuple(login for login in quoted if login != entry.author),
                 counter=PIPELINE_COUNTER if entry.pipeline else None,
                 attempt_stamp=str(entry.config.get("stamp") or "") if rating else "",
                 # A root's checkout is wherever that root is now, not where it was asked.
@@ -5590,8 +5597,9 @@ class Store(QObject):
             return f"investigation of {slug} not queued: it is not a repo root", None
         if root != self._primary():
             cfg = {**cfg, "checkout": root.path}
-        # The sender is its ban dimension (``InvestigateConfig.banLogin``), so a ban
-        # landing while the ask waits stops it at dispatch.
+        # The newest sender is its ban dimension (``InvestigateConfig.banLogin``), and
+        # the others its parts quote too (:meth:`_requested_task`), so a ban landing while
+        # the ask waits stops it at dispatch.
         sender_id = str(cfg.get("senderID") or "")
         return "investigation", autofix.RequestedWork(
             number=int(cfg["number"]), url=str(cfg.get("permalink", "")),

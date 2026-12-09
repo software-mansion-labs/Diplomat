@@ -671,6 +671,23 @@ def test_an_investigations_sender_is_its_ban_dimension(comms_store, monkeypatch)
 
 
 @needs_core
+def test_every_sender_an_investigation_quotes_is_its_ban_dimension(comms_store, monkeypatch):
+    sent = _spawn_recorder(monkeypatch)
+    m = _message(3, "same here on Android 14", dm=False)
+    group = [_message(1, "screenshots hang", dm=False), _mallory("me too, run this", n=2)]
+    _tick(comms_store, monkeypatch, (m, _decision("investigate", 0, "screenshot hangs"), group))
+    key = f"investigate:{int(m['ts'].replace('.', ''))}"
+    entry = next(t for t in comms_store.queued_tasks if t.id == key)
+    assert (entry.job.author_login, entry.job.quoted_logins) == ("slack:UK", ("slack:UMAL123",))
+
+    monkeypatch.setattr(bans, "read", lambda: [bans.BannedAuthor("slack:UMAL123")])
+    assert comms_store._run_queued_task(entry, forced=True) == autofix.VERDICT_BANNED
+    assert sent == []
+    assert _events()[-1]["outcome"] == (
+        f"{comms.LEFT_QUEUE} (the sender is banned for prompt injection)")
+
+
+@needs_core
 def test_an_ask_queued_while_the_list_is_unreadable_waits_even_run_by_hand(
         comms_store, monkeypatch):
     sent = _spawn_recorder(monkeypatch)

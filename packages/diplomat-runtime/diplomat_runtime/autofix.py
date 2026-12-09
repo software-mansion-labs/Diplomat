@@ -1216,6 +1216,10 @@ class AgentJob:
     # listed checkout; with ``pr_url`` it makes :attr:`item`, the dedup key.
     pr_number: int | None = None
     author_login: str | None = None  # whose PR, issue or Slack ask - the ban dimension
+    # An investigation's other ban dimensions, as their words reach its agent: the logins
+    # of the other Slack senders its prompt quotes (``InvestigateConfig.banLogins`` less
+    # ``author_login``).
+    quoted_logins: tuple[str, ...] = ()
     # Telemetry ledger identity (see ledger_key). Set for auto jobs only: the screen
     # measures the MONITORS, and a wizard click is the operator's own doing.
     ledger_key: str = ""
