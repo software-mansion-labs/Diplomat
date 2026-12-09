@@ -362,10 +362,10 @@ struct CommsConversation: Identifiable {
 /// What the screen says about one ping's triage: its pill, its words, whether it is
 /// marked banned.
 enum CommsTriage {
-    /// Unless its apply found the sender not on the ban list (`Store.commsUnbannedOutcome`).
+    /// Unless the tick caught the sender and their ban failed (`Store.commsUnbannedOutcome`).
     static func fromBannedSender(_ item: CommsItem) -> Bool {
-        guard let unbanned = item.decision.flatMap(Store.commsUnbannedOutcome) else { return false }
-        return item.outcome != unbanned
+        guard let d = item.decision, d.reason.hasPrefix(CommsWatch.bannedPrefix) else { return false }
+        return Store.commsUnbannedOutcome(d).map { item.outcome != $0 } ?? true
     }
 
     /// The ping that got its sender banned, one a banned sender sent, or an ask whose

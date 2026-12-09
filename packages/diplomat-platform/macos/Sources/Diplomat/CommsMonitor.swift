@@ -263,8 +263,8 @@ extension Store {
     /// sender banned before or during this apply has no ping of theirs notified, the ban's
     /// own notification saying it, and no answer that read one of their pings (`message` or
     /// `group`, the first row's for a row past it) acted on, any of its rows. A ping the
-    /// tick left untriaged as a banned sender's (`CommsWatch.bannedPrefix`) is settled last,
-    /// once every ban of this apply has landed or failed (`commsUnbannedOutcome`).
+    /// tick left untriaged for a sender it caught is settled last, once every ban of this
+    /// apply has landed or failed (`commsUnbannedOutcome`).
     ///
     /// Each ping an answer covers is one line of the activity feed: `group`'s, then the act's
     /// for `message`.
@@ -371,12 +371,14 @@ extension Store {
             + (names.count == 1 ? "is" : "are") + " banned for prompt injection, so nothing was done"
     }
 
-    /// The outcome of a ping the tick left untriaged as a banned sender's
-    /// (`CommsWatch.bannedPrefix`) whose sender is not on the ban list after the apply, a ban
-    /// of theirs having failed: the tick's reason without its mark. Nil for any other
-    /// decision.
+    /// The outcome of a ping the tick left untriaged for a sender it caught injecting
+    /// (`CommsWatch.caughtSuffix`) who is not on the ban list after the apply, their ban
+    /// having failed: the tick's reason without its mark. Nil for any other decision, one for
+    /// a sender on the list at the tick included: lifted since, they keep the mark.
     nonisolated static func commsUnbannedOutcome(_ d: CommsDecision) -> String? {
-        guard d.reason.hasPrefix(CommsWatch.bannedPrefix) else { return nil }
+        guard d.reason.hasPrefix(CommsWatch.bannedPrefix), d.reason.hasSuffix(CommsWatch.caughtSuffix) else {
+            return nil
+        }
         return String(d.reason.dropFirst(CommsWatch.bannedPrefix.count))
     }
 
