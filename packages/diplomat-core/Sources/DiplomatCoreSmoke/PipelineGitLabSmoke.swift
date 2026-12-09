@@ -295,6 +295,7 @@ func pipelineGitLabSmoke() throws {
     let again = sync(g, all, dir("mirror"), t0.addingTimeInterval(600))
     check(g.writes.count == before && again.items.first { $0.id == issueURL(5) }?.ratedBy == "local",
           "labels already worn are not written again: \(g.writes.dropFirst(before))")
+    check(again.items.first { $0.id == mrURL(8) }?.floor == mediumRisk, "a merge request's floor, kept to the next sync")
 
     // ---- A patch GitLab leaves out, and a lower label a person put on ----
     let big = project()

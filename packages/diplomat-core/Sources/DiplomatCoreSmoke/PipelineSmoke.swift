@@ -2822,6 +2822,15 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     check(heldByDiff(binary)
           && binary.events.contains { $0.detail.contains("changes a binary file") },
           "a binary file: \(binary.events.map(\.detail))")
+    // Kept with the rating, that floor still holds the PR off the fast track at a later sync.
+    let binaryKept = only([4, 11])
+    binaryKept.diffs[11] = "diff --git a/assets/logo.png b/assets/logo.png\nindex 1..2 100644\n"
+        + "Binary files a/assets/logo.png and b/assets/logo.png differ\n"
+    _ = sync(binaryKept, rateOwn, dir("binary-kept"), t0)
+    let bk = sync(binaryKept, PipelineSettings(roots: [root], rate: true, fastTrack: true), dir("binary-kept"),
+                  t0.addingTimeInterval(300))
+    check(heldByDiff(bk) && !bk.writes.contains("+diplomat:fast-track #11"),
+          "a floor kept to the next sync: \(bk.writes) \(String(describing: item(bk.result, prURL(11))?.floor))")
     let long = only([4, 11])
     long.diffs[11] = "diff --git a/src/a.swift b/src/a.swift\n" + String(repeating: "+x\n", count: model.rater.diffChars / 3 + 1)
     let lg = sync(long, rateOwn, dir("long-diff"), t0)
@@ -7557,6 +7566,18 @@ private func pipelineSetRating(base: URL, root: PipelineSettings.Root, t0: Date)
     quiet.prs[0].labels = ["risk:medium", "complexity:medium"]
     _ = sync(quiet, unmirrored, dir("quiet"), later(5), mirror: nil)
     check(kept("quiet") == "medium medium: set by you", "set, then labelled so: \(kept("quiet"))")
+
+    // A rating set keeps the diff floor its PR was last rated with.
+    let floorKept = only([12])
+    try fm.createDirectory(at: dir("floor-kept"), withIntermediateDirectories: true)
+    try json([prURL(12): ["rating": ["risk": "high", "complexity": "high"], "why": "x",
+                          "floor": ["risk": "high", "complexity": "medium"], "floorReasons": ["changes 400 test lines"]]])
+        .write(to: dir("floor-kept").appendingPathComponent("ratings.json"))
+    try request("floor-kept", "a.json", #"{"item": "https://github.com/acme/app/pull/12", "risk": "low", "complexity": "low"}"#)
+    _ = sync(floorKept, mirrored, dir("floor-kept"), t0, mirror: nil)
+    let fk = sync(floorKept, mirrored, dir("floor-kept"), later(5), mirror: nil)
+    check(item(fk.result, prURL(12)).map { $0.rating == .low && $0.floor == rating(.high, .medium) } == true,
+          "a set rating keeps its diff floor: \(String(describing: item(fk.result, prURL(12))?.floor))")
 
     // Its labels refused, it stays set: a rating asked for after is not raised by them either, and
     // its diff floor (package.json: high risk) is kept beside it.
