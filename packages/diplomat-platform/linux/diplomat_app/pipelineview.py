@@ -351,9 +351,10 @@ def zoomed(zoom: float, notches: float) -> float:
 
 #: The levels of detail, most first: the least zoom each is drawn at; what a card shows at
 #: it, of ``head`` (its glyph, label, lock and queue badge), ``title``, ``pills`` (its
-#: rating and stage chips) and ``stage`` (its stage chip alone, centred, as wide as the card
-#: lets it be); and which of those keep their size on screen as the graph zooms out
-#: (:func:`pill_scale`). The badge is a pill wherever it is drawn.
+#: rating and stage chips) and ``stage`` (its stage chip alone, centred, at its size on
+#: screen or as wide as the card lets it be); and which of ``head`` and ``pills`` keep
+#: their size on screen as the graph zooms out (:func:`pill_scale`). The badge is a pill
+#: wherever it is drawn.
 DETAIL = {"full": (0.7, {"head", "title", "pills"}, {"pills"}),
           "compact": (0.45, {"head", "pills"}, {"head", "pills"}),
           "glance": (0.0, {"stage"}, set())}
@@ -591,7 +592,8 @@ def _paint_hold(p: QPainter, box: QRectF, color: QColor) -> None:
 
 class GraphCanvas(QWidget):
     """Painted at :attr:`zoom` from the cards' unscaled rects. A press and release within
-    :data:`DRAG_SLOP` is a click; a drag further pans, or with Shift draws a band."""
+    :data:`DRAG_SLOP` is a click; a drag further pans with no modifier held, and draws a
+    band with Shift."""
 
     #: The id of the card clicked, or "" for none, and how: "plain", "toggle" (Ctrl) or
     #: "range" (Shift).
@@ -785,11 +787,11 @@ class GraphCanvas(QWidget):
         # at their narrowest padding, 4px; the head with room for a short label, or for a
         # long one cut in the middle to keep its number.
         width, grow = rect.width() - 18, pill_scale(self.zoom)
-        foot = min(grow, max(1.0, width / (texts + 20 + mark)))
-        head = min(grow, max(1.0, width / self._head_width(p, face)))
+        foot_scale = min(grow, max(1.0, width / (texts + 20 + mark)))
+        head_scale = min(grow, max(1.0, width / self._head_width(p, face)))
         if "head" in parts:
-            self._paint_head(p, rect, face, head if "head" in scaled else 1.0,
-                             head if "pills" in scaled else 1.0)
+            self._paint_head(p, rect, face, head_scale if "head" in scaled else 1.0,
+                             head_scale if "pills" in scaled else 1.0)
         if "title" in parts:
             font = QFont(p.font())
             font.setPixelSize(10)
@@ -800,8 +802,8 @@ class GraphCanvas(QWidget):
                 p.drawText(QRectF(left, top + 18 + i * 13, right - left, 13),
                            int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), line)
         if "pills" in parts:
-            # Drawn scaled about the canvas's origin, so unscaled they land where they are.
-            s = foot if "pills" in scaled else 1.0
+            # Scaled about the canvas's origin: positions divided by the scale stay put.
+            s = foot_scale if "pills" in scaled else 1.0
             p.save()
             p.scale(s, s)
             left, right, foot = (rect.left() + 10) / s, (rect.right() - 8) / s, (
@@ -871,6 +873,7 @@ class GraphCanvas(QWidget):
                    QFontMetricsF(font).elidedText(face.label, Qt.TextElideMode.ElideMiddle,
                                                   label_box.width()))
         p.restore()
+
 
 class _EdgeKey(QWidget):
     def __init__(self, kind: str) -> None:
@@ -1290,10 +1293,6 @@ class PipelineView(QWidget):
     def _set_zoom(self, zoom: float) -> None:
         self.canvas.set_zoom(zoom)
         self.zoom_chip.setText(f"{round(zoom * 100)}%")
-        # Now rather than at the layout request the new minimum posts, so the scroll bars'
-        # ranges fit the new size before they are set.
-        self.canvas.resize(self.graph_scroll.viewport().size().expandedTo(
-            self.canvas.minimumSize()))
 
     def _zoom_by(self, notches: float, at: QPointF) -> None:
         """About ``at``, a point on the canvas: what is under it stays under it."""
@@ -1383,9 +1382,9 @@ class PipelineView(QWidget):
         self.canvas.set_graph(nodes, edges, faces, self.selection, placeholder)
         # Those the lane hides after those it draws.
         order = dict.fromkeys([*list_order(self.canvas.cards), *by_id])
-        picked = [by_id[i] for i in order if i in self.selection]
-        self._update_actions(picked, badges, edges)
-        self._rebuild_detail(picked, badges, result)
+        chosen = [by_id[i] for i in order if i in self.selection]
+        self._update_actions(chosen, badges, edges)
+        self._rebuild_detail(chosen, badges, result)
 
     def _line(self, text: str, style: str) -> QLabel:
         label = _Wrapped(text)
