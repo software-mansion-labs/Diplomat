@@ -38,9 +38,15 @@ public enum LoginShell {
 
     /// The `name` executable a `locateProbe` run named, out of all the shell printed.
     public static func answer(_ out: Data, name: String) -> String? {
-        OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self), name: name) {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }.path
+        OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self), name: name,
+                                    isExecutable: isExecutable).path
+    }
+
+    /// An executable file: macOS's `isExecutableFile` passes any searchable directory too.
+    public static func isExecutable(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+            && !isDirectory.boolValue && FileManager.default.isExecutableFile(atPath: path)
     }
 
     /// `name` on this process's own `PATH`.
@@ -48,7 +54,7 @@ public enum LoginShell {
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
         for dir in path.split(separator: ":") where !dir.isEmpty {
             let candidate = "\(dir)/\(name)"
-            if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
+            if isExecutable(candidate) { return candidate }
         }
         return nil
     }

@@ -71,7 +71,7 @@ public enum GH {
         pathLock.lock()
         defer { pathLock.unlock() }
         if let p = cachedPath { return p }
-        for c in candidatePaths where FileManager.default.isExecutableFile(atPath: c) {
+        for c in candidatePaths where LoginShell.isExecutable(c) {
             cachedPath = c
             return c
         }
