@@ -466,7 +466,8 @@ def test_a_banned_senders_untriaged_message_is_one_red_pill_on_its_row(store):
 
 
 def test_an_injection_by_a_sender_banned_already_is_marked_banned():
-    """Caught in two conversations of one poll: the second's ban finds the first's."""
+    """Its sender was on the list when its ban was reported: a stranded injection replayed
+    after its ban went through, or one whose sender a ban of elsewhere listed mid-tick."""
     item = _ping(1, channel="C1", user="mallory", outcome=(
         f"@mallory{Store.COMMS_ALREADY_BANNED_SUFFIX}"), decision={
         "action": "injection", "evidence": "e", "reason": "r"})

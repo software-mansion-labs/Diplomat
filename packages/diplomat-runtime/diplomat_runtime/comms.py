@@ -190,8 +190,9 @@ def tick(settings: dict) -> dict:
     "notices"}``: ``pings`` the messages this tick took, oldest first, ``items`` triage
     answers, each for a conversation's pings of this tick or an earlier one: ``message``
     the newest of them, ``group`` the others, oldest first. An injection's ``message`` is
-    the one that bore it out alone, and its ``group`` the sender's other messages there,
-    newer ones too. Never raises: a CLI failure is the tick's ``error``."""
+    the one that bore it out alone, and its ``group`` the sender's other messages its
+    triage call read (one part of a long conversation), newer ones too. Never raises: a
+    CLI failure is the tick's ``error``."""
     try:
         out = promptcore.cli(["comms-tick"], stdin=settings, timeout=tick_timeout())
         result = json.loads(out)
