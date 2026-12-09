@@ -14,7 +14,7 @@ own builder (``ConversationRow.BUILDERS``).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl, Signal
@@ -78,12 +78,13 @@ NOT_ACTED = "not acted on yet"
 
 def ban_mark(item: dict) -> str | None:
     """The red chip on a ping: ``INJECTION · BANNED`` for the one that got its sender
-    banned, ``BANNED SENDER`` for one a banned sender sent, and ``BANNED`` for an ask
-    whose run a ban stopped."""
+    banned or found them banned already, ``BANNED SENDER`` for one a banned sender sent,
+    and ``BANNED`` for an ask whose run a ban stopped."""
     decision = item.get("decision") or {}
     outcome = str(item.get("outcome") or "")
-    if (decision.get("action") == "injection"
-            and outcome.startswith(Store.COMMS_BANNED_OUTCOME_PREFIX)):
+    if decision.get("action") == "injection" and (
+            outcome.startswith(Store.COMMS_BANNED_OUTCOME_PREFIX)
+            or outcome.endswith(Store.COMMS_ALREADY_BANNED_SUFFIX)):
         return "INJECTION · BANNED"
     if comms.from_banned_sender(decision) or outcome == Store.COMMS_SENDER_BANNED_OUTCOME:
         return "BANNED SENDER"
@@ -96,14 +97,9 @@ def ban_mark(item: dict) -> str | None:
 
 
 def _sent(item: dict) -> tuple[int, str]:
-    """Where a ping sits in its chat: its Slack ts (``CommsTS.number``), then its id."""
+    """Where a ping sits in its chat: its Slack ts, then its id."""
     message = item.get("message") or {}
-    secs, _, frac = str(message.get("ts") or "").partition(".")
-    try:
-        n = int(secs) * 1_000_000 + int(frac[:6].ljust(6, "0"))
-    except ValueError:
-        n = 0
-    return n, str(message.get("id", ""))
+    return comms.ts_number(message.get("ts")), str(message.get("id", ""))
 
 
 def sent_at(item: dict) -> datetime | None:
@@ -113,6 +109,27 @@ def sent_at(item: dict) -> datetime | None:
     if n:
         return datetime.fromtimestamp(n // 1_000_000, timezone.utc)
     return comms.parse_iso(str(item.get("at") or ""))
+
+
+def _today(now: datetime | None) -> date:
+    return (now or datetime.now(timezone.utc)).astimezone().date()
+
+
+def day_text(day: date, now: datetime | None = None) -> str:
+    """Twin of ``CommsClock.day``: "Today", "Yesterday", "Mon 7 Dec"."""
+    today = _today(now)
+    if day == today:
+        return "Today"
+    if day == today - timedelta(days=1):
+        return "Yesterday"
+    return f"{day:%a} {day.day} {day:%b}"
+
+
+def short_time(when: datetime | None, now: datetime | None = None) -> str:
+    """Twin of ``CommsClock.short``: a clock today, the day before."""
+    if when is None or when.astimezone().date() == _today(now):
+        return Fmt.clock(when)
+    return day_text(when.astimezone().date(), now)
 
 
 def awaiting_triage(item: dict) -> bool:
@@ -146,11 +163,23 @@ class Conversation:
         return bool((self.newest.get("message") or {}).get("isDM"))
 
     @property
+    def senders(self) -> list[str]:
+        """Who wrote its pings, in the order they first did."""
+        return list(dict.fromkeys(Store.comms_sender(p["message"]) for p in self.pings))
+
+    @property
     def title(self) -> str:
-        """A DM's people (a group DM's, as far as its pings show them), or ``#channel``."""
+        """A DM's person, a group DM's people (as far as its pings show them, past three
+        counted), or ``#channel``."""
         if not self.is_dm:
             return Store.comms_place(self.newest["message"])
-        return ", ".join(dict.fromkeys(Store.comms_sender(p["message"]) for p in self.pings))
+        people = self.senders
+        return ", ".join(people[:3]) + (f" +{len(people) - 3}" if len(people) > 3 else "")
+
+    @property
+    def names_sender(self) -> bool:
+        """Whether the row names who wrote its newest message."""
+        return not self.is_dm or len(self.senders) > 1
 
     @property
     def triage(self) -> dict | None:
@@ -185,20 +214,28 @@ def conversations(items: list[dict]) -> list[Conversation]:
     return sorted(out, key=lambda c: _sent(c.newest), reverse=True)
 
 
-def replica(conv: Conversation) -> list[tuple[str, dict | None, bool]]:
+def replica(conv: Conversation,
+            now: datetime | None = None) -> list[tuple[str, dict | None, bool]]:
     """The opened row, line by line: ``(kind, item, show_sender)``. Each of the newest
     :data:`MAX_MESSAGES` pings is a ``message``, its sender named when it differs from
-    the one before; a ping holding a decision is followed by its ``triage`` line and a
-    ``target`` line per extra target; a run of pings no triage has answered yet ends in
-    one ``waiting`` line."""
+    the one before or a ``day`` line comes first: before the first message of a day other
+    than today's, and of each day after it. A ping holding a decision is followed by its
+    ``triage`` line and a ``target`` line per extra target, which cover the pings
+    ``triagedWith`` it too, newer ones of an injection's group included; a run of pings no
+    triage has answered yet ends in one ``waiting`` line."""
     shown = conv.pings[-MAX_MESSAGES:]
     out: list[tuple[str, dict | None, bool]] = []
-    before = None
+    before, before_day = None, _today(now)
     for i, item in enumerate(shown):
         message = item["message"]
         sender = Store.comms_sender(message)
-        out.append(("message", item, sender != before))
-        before = sender
+        when = sent_at(item)
+        day = when.astimezone().date() if when else before_day
+        new_day = day != before_day
+        if new_day:
+            out.append(("day", item, False))
+        out.append(("message", item, new_day or sender != before))
+        before, before_day = sender, day
         if item.get("decision"):
             out.append(("triage", item, False))
             out += [("target", x, False) for x in conv.extras.get(str(message.get("id")), [])]
@@ -298,6 +335,8 @@ def action_chip(decision: dict | None) -> tuple[str, str]:
     writes it) and tint."""
     if not decision:
         return "AWAITING TRIAGE", _GREY
+    if comms.from_banned_sender(decision):
+        return "BANNED SENDER", _RED
     action = str(decision.get("action", "none"))
     word = _ACTION_WORD.get(action, action)
     if decision.get("number"):
@@ -324,9 +363,8 @@ def _small_button(text: str, on_click) -> QPushButton:
     return btn
 
 
-def _clock_label(item: dict) -> QLabel:
-    when = sent_at(item)
-    label = QLabel(Fmt.clock(when) if when else "—")
+def _clock_label(text: str) -> QLabel:
+    label = QLabel(text)
     label.setStyleSheet(muted(9, mono=True))
     return label
 
@@ -400,18 +438,20 @@ class ConversationRow(QFrame):
         if self.unread:
             line.addWidget(_chip(str(self.unread), TINT))
         triage = conv.triage
+        decision = (triage or {}).get("decision")
         if triage is not None:
-            line.addWidget(_chip(*action_chip(triage.get("decision"))))
+            line.addWidget(_chip(*action_chip(decision)))
         elif awaiting_triage(newest):
             line.addWidget(_chip(*action_chip(None)))
-        if conv.banned:
+        # A banned sender's untriaged message says it in its pill already.
+        if conv.banned and not comms.from_banned_sender(decision):
             line.addWidget(_chip(f"{glyphs.G_BAN} BANNED", _RED))
         text = _flat(readable(str(message.get("text", "")), self.me))
-        if not conv.is_dm:
+        if conv.names_sender:
             text = f"{Store.comms_sender(message)}: {text}"
         self.text = ElidedLabel(text, 10, _text_color())
         line.addWidget(self.text, 1)
-        line.addWidget(_clock_label(newest))
+        line.addWidget(_clock_label(short_time(sent_at(newest))))
         return host
 
     @property
@@ -458,7 +498,7 @@ class ConversationRow(QFrame):
             chips.insert(0, _REASON_WORD["thread"])
         for chip in chips:
             line.addWidget(_chip(chip, TINT), 0, Qt.AlignmentFlag.AlignTop)
-        line.addWidget(_clock_label(item), 0, Qt.AlignmentFlag.AlignTop)
+        line.addWidget(_clock_label(Fmt.clock(sent_at(item))), 0, Qt.AlignmentFlag.AlignTop)
         col.addLayout(line)
         return host
 
@@ -492,6 +532,20 @@ class ConversationRow(QFrame):
         line.addWidget(_wrapped(f"→ {item.get('outcome') or NOT_ACTED}", _secondary(9)), 1)
         return host
 
+    def _day(self, item: dict, _show_sender: bool) -> QWidget:
+        host = QWidget()
+        line = QHBoxLayout(host)
+        line.setContentsMargins(0, 4, 0, 0)
+        line.setSpacing(6)
+        label = _plain(day_text(sent_at(item).astimezone().date()))
+        label.setStyleSheet(_secondary(9) + " font-weight: 700;")
+        line.addWidget(label)
+        rule = QFrame()
+        rule.setFrameShape(QFrame.Shape.HLine)
+        rule.setStyleSheet("color: rgba(128,128,128,0.25);")
+        line.addWidget(rule, 1)
+        return host
+
     def _waiting(self, _item: None, _show_sender: bool) -> QWidget:
         label = _plain(WAITING)
         label.setStyleSheet(_secondary(9) + " font-style: italic;")
@@ -508,7 +562,7 @@ class ConversationRow(QFrame):
         line.setSpacing(6)
         return host, line
 
-    BUILDERS = {"message": _message, "triage": _triage, "target": _target,
+    BUILDERS = {"day": _day, "message": _message, "triage": _triage, "target": _target,
                 "waiting": _waiting}
 
 

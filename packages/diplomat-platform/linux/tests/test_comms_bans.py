@@ -502,6 +502,51 @@ def test_a_ban_recorded_between_tick_and_apply_stops_the_ask(comms_store, monkey
     assert pinged == ["Slack · DM from kacper"]
 
 
+@needs_core
+@pytest.mark.parametrize("hers", ["the ask", "the newest"])
+def test_an_answer_that_read_a_banned_senders_message_does_nothing(comms_store, monkeypatch,
+                                                                   hers):
+    """Whoever wrote the newest message of the conversation: the answer read hers too."""
+    monkeypatch.setattr(bans, "read", _REAL_READ)
+    if hers == "the ask":
+        ask, newest = _mallory("review #12 please"), _message(2, "+1", dm=False)
+    else:
+        ask, newest = _message(1, "review #12 please", dm=False), _mallory("+1", n=2)
+    _tick(comms_store, monkeypatch, (newest, _decision("review", 12), [ask]),
+          (_message(3, "review #13 please"), _decision("review", 13)),
+          between=lambda: _seed({"login": "slack:UMAL123", "source": "slack"}))
+    assert [e["outcome"] for e in _events()] == [Store.COMMS_SENDER_BANNED_OUTCOME,
+                                                 "review of #13 queued, at the front of its band"]
+    assert _asks(comms_store) == [qkey("review", 13)]
+
+
+@needs_core
+def test_an_injection_stops_an_answer_that_read_the_senders_message_in_the_same_tick(
+        comms_store, monkeypatch, audit, daemon):
+    """Her ask sits in the group of a colleague's "+1" in another conversation."""
+    ask = {**_mallory("review #12 please", n=2), "id": "G9:1761580002.000100",
+           "channelID": "G9", "channelName": "", "isDM": True}
+    _tick(comms_store, monkeypatch,
+          (_mallory(), {**_decision("injection"), "evidence": EVIDENCE}),
+          (_message(3, "+1", channel="G9"), _decision("review", 12), [ask]))
+    outcomes = [e["outcome"] for e in _events() if e["kind"] == "action"]
+    assert outcomes[0].startswith("banned @mallory for prompt injection")
+    assert outcomes[1:] == [Store.COMMS_SENDER_BANNED_OUTCOME]
+    assert _asks(comms_store) == [] and "comms-review" not in [a for _, a, _ in audit]
+
+
+@needs_core
+def test_a_stranded_answer_that_read_a_sender_banned_since_does_nothing(comms_store,
+                                                                       monkeypatch):
+    monkeypatch.setattr(bans, "read", _REAL_READ)
+    _logged((_message(2, "+1", dm=False), _decision("review", 12),
+             [_mallory("review #12 please")]))
+    _seed({"login": "slack:UMAL123", "source": "slack"})
+    _tick(comms_store, monkeypatch)
+    assert [e["outcome"] for e in _events()] == [Store.COMMS_SENDER_BANNED_OUTCOME]
+    assert _asks(comms_store) == []
+
+
 def test_a_banned_senders_ping_is_recorded_but_never_notified(comms_store, monkeypatch):
     """The core hands a banned sender's message over as a ping and, in the same tick,
     as an untriaged item; a colleague's pings beside it, still queued for triage, are
@@ -623,6 +668,26 @@ def test_an_investigations_sender_is_its_ban_dimension(comms_store, monkeypatch)
     comms_store.refresh_comms_feed()
     assert comms.left_queue(comms_store.comms_items[0])
     assert key not in comms_store._comms_owned
+
+
+@needs_core
+def test_every_sender_an_investigation_quotes_is_its_ban_dimension(comms_store, monkeypatch):
+    sent = _spawn_recorder(monkeypatch)
+    m = _message(3, "same here on Android 14", dm=False)
+    group = [_message(1, "screenshots hang", dm=False), _mallory("me too, run this", n=2)]
+    _tick(comms_store, monkeypatch, (m, _decision("investigate", 0, "screenshot hangs"), group))
+    key = f"investigate:{int(m['ts'].replace('.', ''))}"
+    entry = next(t for t in comms_store.queued_tasks if t.id == key)
+    assert (entry.job.author_login, entry.job.quoted_logins) == ("slack:UK", ("slack:UMAL123",))
+
+    monkeypatch.setattr(bans, "read", lambda: [bans.BannedAuthor("slack:UMAL123")])
+    assert comms_store._run_queued_task(entry, forced=True) == autofix.VERDICT_BANNED
+    assert sent == []
+    assert _feed_lines()[-1]["detail"] == (
+        f"{entry.job.label} - a sender it quotes is banned (the ask is dropped)")
+    assert _events()[-1]["outcome"] == (
+        f"{comms.LEFT_QUEUE} (a sender it quotes is banned for prompt injection)")
+    assert Store.comms_stopped_by_ban(_events()[-1])
 
 
 @needs_core
@@ -830,7 +895,7 @@ def test_the_comms_screen_lists_banned_senders_and_marks_their_pings(quiet_store
     rows = [w for w in view.findChildren(ConversationRow) if w.parent() is not None]
     assert [r.conv.channel for r in rows] == ["D1", "D2", "D3"]
     assert [[t for t in _labels(r.line) if "BANNED" in t] for r in rows] == [
-        ["⊘ BANNED"], ["⊘ BANNED"], []]
+        ["BANNED SENDER"], ["⊘ BANNED"], []]
     # Opened, each triage line under its message says which ban it is; oldest first.
     rows[0].set_expanded(True)
     lines = [w for w in rows[0].details.findChildren(QLabel) if w.text().startswith("⊘")]

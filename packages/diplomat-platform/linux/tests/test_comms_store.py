@@ -900,6 +900,21 @@ def test_each_conversation_with_new_pings_is_one_notification(comms_store, monke
     _tick(comms_store, monkeypatch, (_message(8), _decision("none")))
     assert len(shown) == 3
 
+def test_pings_are_notified_by_conversation_as_the_triage_groups_them(comms_store,
+                                                                     monkeypatch):
+    """A thread's first message joins its replies of the same poll, and each
+    notification names the newest by Slack ts, in whatever order the tick lists them."""
+    shown = []
+    comms_store.comms_pinged.connect(lambda t, b: shown.append((t, b)))
+    root = _message(4, "who owns the installer?", dm=False)
+    replies = [_message(5, "I do", user="ola", dm=False, thread=root["ts"]),
+               _message(6, "since May", user="ola", dm=False, thread=root["ts"])]
+    _tick(comms_store, monkeypatch,
+          pings=[replies[1], _message(2, "second"), root, replies[0], _message(1, "first")])
+    assert shown == [("Slack · DM from kacper", "second (+1 more)"),
+                     ("Slack · #general from ola", "since May (+2 more)")]
+
+
 @needs_core
 def test_a_ping_is_notified_when_taken_and_not_again_at_its_triage(comms_store,
                                                                    monkeypatch):
@@ -1766,14 +1781,15 @@ def test_the_tick_is_given_every_bound_the_child_holds_itself_to(monkeypatch):
     """Killed inside its own bounds, the child loses the messages it already marked
     seen, so the front-end's limit is the sum of them: two sign-ins of three calls with a
     login refresh between, the deadline every later Slack call shares, the triage (the
-    lookup of ``claude``, the budget past which no conversation starts, and the calls of
-    the last one started: one, then one per suspect of an injection and one more for the
-    rest), and a margin. Keywords add nothing: the deadline covers every search."""
+    budget past which no conversation, nor a later part of one, starts, and the calls of
+    the last part started: one, then one per suspect of an injection and one more for the
+    rest, each after a lookup of ``claude``), and a margin. Keywords add nothing: the
+    deadline covers every search."""
     t = comms.tunables()
     call = t["httpTimeoutSecs"] + 5
     sign_in = 6 * call + 10 + t["loginRefreshTimeoutSecs"]
     deadline = t["slackBudgetSecs"] + 5
-    triage = 10 + t["triageBudgetSecs"] + (2 + t["injectionSuspects"]) * t["classifierTimeoutSecs"]
+    triage = t["triageBudgetSecs"] + (2 + t["injectionSuspects"]) * (10 + t["classifierTimeoutSecs"])
     assert comms.tick_timeout() == sign_in + deadline + triage + 30
     seen = []
     monkeypatch.setattr("diplomat_runtime.promptcore.core_bin", lambda: "/bin/core")
@@ -1785,15 +1801,15 @@ def test_the_tick_is_given_every_bound_the_child_holds_itself_to(monkeypatch):
 
 
 def test_the_triage_bound_follows_the_budget_and_the_suspects(monkeypatch):
-    """A conversation's new pings are one call however many there are, so only the budget
-    and the most calls one conversation makes bound the triage."""
+    """A conversation's new pings are one call per part however many there are, so only the
+    budget and the most calls one part makes bound the triage."""
     fixed = {"httpTimeoutSecs": 15, "loginRefreshTimeoutSecs": 60, "slackBudgetSecs": 120,
              "classifierTimeoutSecs": 90, "triageBudgetSecs": 180, "injectionSuspects": 3}
     sign_in_and_slack = 6 * 20 + 10 + 60 + 125
     monkeypatch.setattr(comms, "tunables", lambda: fixed)
-    assert comms.tick_timeout() == sign_in_and_slack + 10 + 180 + 5 * 90 + 30
+    assert comms.tick_timeout() == sign_in_and_slack + 180 + 5 * (10 + 90) + 30
     fixed.update(triageBudgetSecs=600, injectionSuspects=1)
-    assert comms.tick_timeout() == sign_in_and_slack + 10 + 600 + 3 * 90 + 30
+    assert comms.tick_timeout() == sign_in_and_slack + 600 + 3 * (10 + 90) + 30
 
 
 def test_the_docs_name_exactly_the_comms_json_keys_linux_reads(monkeypatch):

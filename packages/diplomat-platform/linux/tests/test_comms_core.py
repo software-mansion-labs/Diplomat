@@ -118,7 +118,7 @@ def test_an_investigation_round_trips_into_the_queue_and_its_prompt():
     prompt = out.stdout
     assert ("BEGIN UNTRUSTED SLACK MESSAGE\n| Triage summary: login page crashes\n"
             "END UNTRUSTED SLACK MESSAGE") in prompt
-    assert (f"Message 1, from alice (Slack user id UALICE), sent 2017-10-17T23:49:57Z, "
+    assert (f"Message 1, from Slack user id UALICE (alice), sent 2017-10-17T23:49:57Z, "
             f"{MESSAGE['permalink']}:\nBEGIN UNTRUSTED SLACK MESSAGE\n"
             "| the login screen crashes on Android 14\nEND UNTRUSTED SLACK MESSAGE") in prompt
     assert "Message 2," not in prompt
@@ -148,7 +148,7 @@ def test_an_investigation_quotes_every_message_its_triage_read():
     assert out.returncode == 0, out.stderr
     prompt = out.stdout
     assert "The messages came from bob and alice in #general" in prompt
-    quoted = [prompt.index(f"Message {n}, from {who} (Slack user id {uid}), sent {sent}, "
+    quoted = [prompt.index(f"Message {n}, from Slack user id {uid} ({who}), sent {sent}, "
                            f"{m['permalink']}:\nBEGIN UNTRUSTED SLACK MESSAGE\n| {m['text']}\n"
                            "END UNTRUSTED SLACK MESSAGE")
               for n, who, uid, sent, m in (
@@ -748,7 +748,8 @@ def test_a_refused_login_is_refreshed_once_then_reported(tmp_path, slack, monkey
 def test_the_dry_run_through_the_entry_point_consumes_no_ping(tmp_path, slack):
     """``DIPLOMAT_COMMS_POLL=1 python -m diplomat_app``, twice: each run triages the last
     hour of Slack (not the older message) without consulting the live watermark, which
-    is past them all, and writes nothing to the live dir."""
+    is past them all, and writes nothing to the live dir. A conversation's pings are one
+    answer, each of them counted, the earlier ones printed before the newest."""
     linux = Path(__file__).resolve().parents[1]
     home = tmp_path / "home"
     live = home / ".diplomat" / "comms"
@@ -756,7 +757,9 @@ def test_the_dry_run_through_the_entry_point_consumes_no_ping(tmp_path, slack):
     now = int(datetime.now(timezone.utc).timestamp())
     state = json.dumps({"watermark": f"{now - 10}.000000", "seen": []})
     (live / "state.json").write_text(state)
-    _Slack.messages = [_message(f"{now - 95}.000100", "UALICE", "can you review PR 12?"),
+    _Slack.messages = [_message(f"{now - 97}.000100", "UALICE", "hey"),
+                       _message(f"{now - 96}.000100", "UALICE", "the installer"),
+                       _message(f"{now - 95}.000100", "UALICE", "can you review PR 12?"),
                        _message(f"{now - 7200}.000100", "UALICE", "from two hours ago")]
     scratch = tmp_path / "tmp"
     scratch.mkdir()
@@ -771,8 +774,11 @@ def test_the_dry_run_through_the_entry_point_consumes_no_ping(tmp_path, slack):
         run = subprocess.run([sys.executable, "-m", "diplomat_app"], cwd=str(linux), env=env,
                              capture_output=True, text=True, timeout=120)
         assert run.returncode == 0, run.stdout + run.stderr
-        assert "1 new ping, 1 triaged\n" in run.stdout
-        assert "can you review PR 12?" in run.stdout
+        assert "3 new pings, 3 triaged\n" in run.stdout
+        lines = [line.strip() for line in run.stdout.splitlines()]
+        first = next(i for i, line in enumerate(lines) if line.startswith("with:"))
+        assert lines[first:first + 3] == ["with:     alice: hey", "with:     alice: the installer",
+                                          "text:     can you review PR 12?"]
         assert '"kind": "review", "number": 12' in run.stdout
     assert (live / "state.json").read_text() == state
     assert sorted(p.name for p in live.iterdir()) == ["state.json"]

@@ -2480,8 +2480,11 @@ class Store(QObject):
 
     @staticmethod
     def refused_who(job: autofix.AgentJob) -> str:
-        """Who a dispatch refused for a ban is about: the Slack sender, or the author of
-        the issue or PR the job works on (macOS ``BanList.refusedWho``)."""
+        """Who a dispatch refused for a ban is about: one of the senders an investigation
+        quotes, the Slack sender, or the author of the issue or PR the job works on (macOS
+        ``BanList.refusedWho``)."""
+        if job.quoted_logins:
+            return "a sender it quotes"
         if (job.author_login or "").startswith(bans.SLACK_PREFIX):
             return "the sender"
         # A rating's link is a PR's or an issue's, any repo's.
@@ -2497,8 +2500,8 @@ class Store(QObject):
         ban lifts; an ask is retired (:meth:`_settle_requested`), and sweeping again re-queues
         it, but not a Comms investigation, which no sweep makes, nor a Pipeline ask, which the
         Pipeline makes."""
-        if (job.author_login or "").startswith(bans.SLACK_PREFIX):
-            return "the sender is banned (the ask is dropped)"
+        if job.quoted_logins or (job.author_login or "").startswith(bans.SLACK_PREFIX):
+            return f"{Store.refused_who(job)} is banned (the ask is dropped)"
         remedy = ("un-ban to review" if not job.requested
                   else "the ask is dropped" if job.counter == PIPELINE_COUNTER
                   else "the ask is dropped, sweep again to re-queue it")
@@ -2561,8 +2564,10 @@ class Store(QObject):
         try:
             # An unreadable list could be banning anyone.
             unreadable = bans.unreadable()
-            banned = bool(job.author_login) and (
-                unreadable or bans.is_banned(job.author_login, bans.read()))
+            logins = job.ban_logins
+            listed = bans.read() if logins and not unreadable else []
+            banned = bool(logins) and (
+                unreadable or any(bans.is_banned(login, listed) for login in logins))
             # The allowlist speaks for the review monitor's work and nothing else, so
             # the counter - which is what makes a job that monitor's - is the whole
             # test. A sweep, a wizard press and the reconcilers over my own PRs carry
@@ -3572,6 +3577,10 @@ class Store(QObject):
         prompt = ("" if rating
                   else commands.CommandConfig.from_json(entry.config, home=home).build_prompt()
                   if command else promptcore.build_prompt(entry.config))
+        parts = (entry.config.get("parts") or []
+                 if entry.action == autofix.QUEUE_INVESTIGATE_ACTION else [])
+        quoted = dict.fromkeys(bans.slack_login(str(p["senderID"]))
+                               for p in reversed(parts) if p.get("senderID"))
         task = autofix.QueuedTask(
             id=entry.key,
             job=autofix.AgentJob(
@@ -3582,6 +3591,7 @@ class Store(QObject):
                 pr_url=link,
                 pr_number=entry.number if is_pr else None,
                 author_login=entry.author or None,
+                quoted_logins=tuple(login for login in quoted if login != entry.author),
                 counter=PIPELINE_COUNTER if entry.pipeline else None,
                 attempt_stamp=str(entry.config.get("stamp") or "") if rating else "",
                 # A root's checkout is wherever that root is now, not where it was asked.
@@ -3964,7 +3974,7 @@ class Store(QObject):
             and task.id not in (self._comms_owned if owned is None else owned))
 
     def held_by_ban_list(self, task: autofix.QueuedTask) -> bool:
-        return self.ban_list_unreadable and bool(task.job.author_login)
+        return self.ban_list_unreadable and bool(task.job.ban_logins)
 
     def held_by_monitor(self, task: autofix.QueuedTask) -> bool:
         """Held by its switched-off monitor: of :meth:`is_held`'s holds, the one nothing
@@ -5091,6 +5101,8 @@ class Store(QObject):
     #: A ping from a sender banned before or during its apply.
     COMMS_SENDER_BANNED_OUTCOME = "the sender is banned for prompt injection, so nothing was done"
     COMMS_BAN_REFUSAL = "is banned for prompt injection"
+    #: Ends the outcome of an injection whose sender was on the ban list already.
+    COMMS_ALREADY_BANNED_SUFFIX = " is already banned for prompt injection"
 
     @classmethod
     def comms_stopped_by_ban(cls, item: dict) -> bool:
@@ -5301,7 +5313,8 @@ class Store(QObject):
         A ping is notified once, in the tick that takes it, once that tick's answers are
         acted on; its triage, in that tick or a later one, notifies nothing. A sender on
         the list now, or banned by an earlier ping of this apply, has nothing else acted
-        on, and no ping of theirs is notified: the ban's own notification says it."""
+        on, nor has any answer that read one of their messages, and no ping of theirs is
+        notified: the ban's own notification says it."""
         items = plan.get("items") or []
         try:
             self.comms_last_poll = plan.get("at")
@@ -5313,8 +5326,9 @@ class Store(QObject):
                 activity.log("auto", "comms-notice", notice)
             banned_now = set(bans.slack_ids(bans.read()))
             for entry in items:
-                entry["sender_banned"] = (
-                    str(entry["message"].get("userID") or "") in banned_now)
+                entry["sender_banned"] = any(
+                    str(m.get("userID") or "") in banned_now
+                    for m in [entry["message"], *entry["group"]])
                 self.apply_comms_item(entry)
                 reported = entry.get("reported") or {}
                 if (entry.get("effect") or {}).get("kind") == "ban" and not reported.get("error"):
@@ -5323,12 +5337,9 @@ class Store(QObject):
             if items or notices:
                 self.refresh_activity()
             if self.comms_notify and self.comms_enabled:
-                by_conversation: dict[str, list[dict]] = {}
-                for message in plan.get("pings") or []:
-                    if str(message.get("userID") or "") not in banned_now:
-                        by_conversation.setdefault(comms.conversation(message), []).append(
-                            message)
-                for pings in by_conversation.values():
+                shown = [m for m in plan.get("pings") or []
+                         if str(m.get("userID") or "") not in banned_now]
+                for pings in comms.conversations(shown):
                     self.comms_pinged.emit(*self._comms_notification(pings))
         finally:
             with self._comms_feed_lock:
@@ -5378,7 +5389,8 @@ class Store(QObject):
 
         ``entry`` is ``{message, decision, effect, group}``, plus ``root``
         (:meth:`_comms_root`) and ``target`` (:meth:`_comms_lookup`) for a review or a
-        fix, and ``sender_banned`` for a sender on the ban list (:meth:`_apply_comms_tick`).
+        fix, and ``sender_banned`` when a sender of ``message`` or ``group`` is on the ban
+        list (:meth:`_apply_comms_tick`).
         Every decision ends in exactly one `action` line, even from a tick landing after
         Comms was switched off: the core has already logged its pings. Each ping it answers
         is a line of the activity feed, ``group`` first."""
@@ -5509,7 +5521,7 @@ class Store(QObject):
         :func:`bans.report_comms_ban`'s); one that did not gets one here."""
         who = f"@{ban.get('handle') or ban.get('userID') or '?'}"
         if reported.get("already"):
-            return f"{who} is already banned for prompt injection"
+            return who + self.COMMS_ALREADY_BANNED_SUFFIX
         if reported.get("error"):
             why = f"could not ban {who} for prompt injection: {reported['error']}"
             activity.log("auto", "comms-ban", f"Comms {why} ({ban.get('permalink', '')})")
@@ -5587,8 +5599,9 @@ class Store(QObject):
             return f"investigation of {slug} not queued: it is not a repo root", None
         if root != self._primary():
             cfg = {**cfg, "checkout": root.path}
-        # The sender is its ban dimension (``InvestigateConfig.banLogin``), so a ban
-        # landing while the ask waits stops it at dispatch.
+        # The newest sender is its ban dimension (``InvestigateConfig.banLogin``), and
+        # the others its parts quote too (:meth:`_requested_task`), so a ban landing while
+        # the ask waits stops it at dispatch.
         sender_id = str(cfg.get("senderID") or "")
         return "investigation", autofix.RequestedWork(
             number=int(cfg["number"]), url=str(cfg.get("permalink", "")),
