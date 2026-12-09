@@ -386,7 +386,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: swift --version
-      # Comms reaches Slack through curl off Darwin; without it the smoke skips those checks.
+      # Linear goes through curl everywhere and Comms off Darwin; the smoke's checks of them need it.
       - run: apt-get update && apt-get install -y --no-install-recommends curl
       - name: Build + run shared-core smoke test
         run: swift run DiplomatCoreSmoke

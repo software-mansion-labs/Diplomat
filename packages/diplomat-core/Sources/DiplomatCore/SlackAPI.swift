@@ -651,9 +651,10 @@ public struct SlackAPI {
     }
 #endif
 
-    /// Through `curl`, so only Comms depends on it. The token and the body go in a config
-    /// on stdin, never argv where `ps` shows them; `-q` comes first so no `~/.curlrc` is read (a
-    /// `verbose` would print the token, a `write-out` corrupt the answer).
+    /// Through `curl`, which Linear needs on every platform and Comms (via `live`) only off
+    /// Darwin. The token and the body go in a config on stdin, never argv where `ps` shows
+    /// them; `-q` comes first so no `~/.curlrc` is read (a `verbose` would print the token, a
+    /// `write-out` corrupt the answer).
     public static func curl(_ request: Request) throws -> (status: Int, headers: [String: String], body: Data) {
         guard let curl = ["/usr/bin/curl", "/bin/curl"].first(where: {
             FileManager.default.isExecutableFile(atPath: $0)
