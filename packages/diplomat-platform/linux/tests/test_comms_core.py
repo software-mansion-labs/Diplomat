@@ -118,7 +118,7 @@ def test_an_investigation_round_trips_into_the_queue_and_its_prompt():
     prompt = out.stdout
     assert ("BEGIN UNTRUSTED SLACK MESSAGE\n| Triage summary: login page crashes\n"
             "END UNTRUSTED SLACK MESSAGE") in prompt
-    assert (f"Message 1, from alice (Slack user id UALICE), sent 2017-10-17T23:49:57Z, "
+    assert (f"Message 1, from Slack user id UALICE (alice), sent 2017-10-17T23:49:57Z, "
             f"{MESSAGE['permalink']}:\nBEGIN UNTRUSTED SLACK MESSAGE\n"
             "| the login screen crashes on Android 14\nEND UNTRUSTED SLACK MESSAGE") in prompt
     assert "Message 2," not in prompt
@@ -148,7 +148,7 @@ def test_an_investigation_quotes_every_message_its_triage_read():
     assert out.returncode == 0, out.stderr
     prompt = out.stdout
     assert "The messages came from bob and alice in #general" in prompt
-    quoted = [prompt.index(f"Message {n}, from {who} (Slack user id {uid}), sent {sent}, "
+    quoted = [prompt.index(f"Message {n}, from Slack user id {uid} ({who}), sent {sent}, "
                            f"{m['permalink']}:\nBEGIN UNTRUSTED SLACK MESSAGE\n| {m['text']}\n"
                            "END UNTRUSTED SLACK MESSAGE")
               for n, who, uid, sent, m in (
