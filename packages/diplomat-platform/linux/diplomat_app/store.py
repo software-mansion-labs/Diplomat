@@ -5335,9 +5335,9 @@ class Store(QObject):
             for notice in notices:
                 activity.log("auto", "comms-notice", notice)
             banned_now = set(bans.slack_ids(bans.read()))
-            # Stable: a message the core left untriaged for its sender's ban comes last,
-            # once every ban of this apply has landed or failed (a stranded replay can list
-            # it before the injection banning its sender).
+            # In order, but a message the core left untriaged for its sender's ban comes
+            # after every ban of this apply has landed or failed: a stranded replay can list
+            # it before the injection banning its sender.
             for entry in sorted(items, key=lambda e: comms.from_banned_sender(e["decision"])):
                 entry["banned"] = [m for m in entry["read"]
                                    if str(m.get("userID") or "") in banned_now]
