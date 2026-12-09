@@ -1171,8 +1171,8 @@ class Store(QObject):
         """The operator's drag order for the deferred-work queue, by queue key.
 
         In QSettings, unlike the cap above it: the arrangement is this front-end's view
-        of its own list. Pruned to what is still offered on every commit, so it can't
-        grow past the work it describes."""
+        of its own list. Pruned to what is still offered or starting on every commit,
+        so it can't grow past the work it describes."""
         primary = self._primary().key
         return [migrate_queue_key(str(k), primary)
                 for k in (self._settings.value("queuedTaskOrder", [], list) or [])]
@@ -3380,19 +3380,18 @@ class Store(QObject):
         carry the backoff-aware attempt number, so theirs is the job that should run,
         while the position is the same task's either way.
 
-        Work already starting is left out of the published list. It is still offered —
-        the attempt record that stops it being offered is written when its spawn
-        answers — so a poll landing mid-dispatch would draw it a second time, back in
-        the queue it just left. It keeps its place in the saved ARRANGEMENT, because a
-        start that fails is re-offered, and dropping the key would send it to the
-        back."""
+        Work already starting is left out of the published list, though not out of the
+        saved arrangement (:meth:`_arrangement`). It can still be offered — the
+        attempt record that stops it being offered is written when its spawn answers —
+        so a poll landing mid-dispatch would draw it a second time, back in the queue
+        it just left."""
         staged = self._staged_queue + self._comms_kept_adopted(self._staged_queue)
         # A root whose read failed offered nothing this cycle; its rows stand.
         offered = {e.id for e in staged}
         staged += [e for e in self.queued_tasks + self.starting_tasks if e.id not in offered
                    and e.job.item is not None and self._held(e.job.item)]
         by_id = {e.id: e for e in staged}
-        ordered = autofix.queue_order([e.id for e in staged], self.queued_task_order)
+        ordered = self._arrangement([e.id for e in staged])
         self.queued_task_order = ordered
         starting = {e.id for e in self.starting_tasks}
         self._unoffered_starting = starting - set(ordered)
@@ -3402,6 +3401,13 @@ class Store(QObject):
         self._forget_job_refusals(waiting.__contains__)
         if self.queued_tasks != before:
             self.tasks_changed.emit()
+
+    def _arrangement(self, keys: list[str]) -> list[str]:
+        """``keys`` in the operator's saved order, with the work starting kept in its
+        place: a start that fails is re-offered, and dropping its key would send it to
+        the back."""
+        return autofix.queue_order(keys + [e.id for e in self.starting_tasks],
+                                   self.queued_task_order)
 
     # MARK: - the work the operator asks for
     #
@@ -3608,14 +3614,14 @@ class Store(QObject):
 
         Without this they would appear on the next poll, up to a poll period after the
         press — and a press that leaves the panel exactly as it was reads as a press
-        that did nothing. Re-arranged through the same :func:`autofix.queue_order` the
-        commit uses, so the rows land in their band and in the operator's arrangement,
-        not merely at the end."""
+        that did nothing. Re-arranged through the same :meth:`_arrangement` the commit
+        uses, so the rows land in their band and in the operator's arrangement, not
+        merely at the end."""
         tasks = self.queued_tasks + entries
         by_id = {t.id: t for t in tasks}
-        ordered = autofix.queue_order([t.id for t in tasks], self.queued_task_order)
+        ordered = self._arrangement([t.id for t in tasks])
         self.queued_task_order = ordered
-        self.queued_tasks = [by_id[k] for k in ordered]
+        self.queued_tasks = [by_id[k] for k in ordered if k in by_id]
         self.tasks_changed.emit()
 
     def _offer_requested_work(self) -> None:
@@ -4154,10 +4160,11 @@ class Store(QObject):
         to ``onto``. The arrangement is persisted, so it survives both the poll that
         rebuilds the list and the restart that empties it."""
         current = self.queued_tasks
-        ordered = autofix.queue_reorder([e.id for e in current], task_id, onto)
+        ordered = autofix.queue_reorder(self._arrangement([e.id for e in current]),
+                                        task_id, onto)
         by_id = {e.id: e for e in current}
         self.queued_task_order = ordered
-        self.queued_tasks = [by_id[k] for k in ordered]
+        self.queued_tasks = [by_id[k] for k in ordered if k in by_id]
         self.tasks_changed.emit()
 
     # MARK: - the one tick every agent question is a projection of
