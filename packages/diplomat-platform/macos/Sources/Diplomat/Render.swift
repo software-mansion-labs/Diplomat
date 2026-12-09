@@ -1202,7 +1202,6 @@ enum Render {
         store.unaddressedReviews = 2
         store.autoApproveEnabled = true   // show the master toggle ON + its nested suppressors
         store.autoReviewOverrides = AutoReviewDepth.seed + [AutoReviewOverride(login: "t0tl", depth: "deep")]
-        store.communityIssuesEnabled = true
         store.diplomatCommentsEnabled = true
         store.pipelineEnabled = true   // the pipeline's switches and Linear rows, merge's warning
         store.pipelineMirrorGitHub = true   // and Mirror onto

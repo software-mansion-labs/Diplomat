@@ -1009,26 +1009,6 @@ enum Dump {
             requested.home = root
             requested.automaticVerdict = sampleVerdict
             print(spawnable(requested.buildPrompt()))
-
-            // New community issues: the scan the monitor runs, against a mark a week back
-            // (a live mark is the newest issue, which would show nothing).
-            let open = try await API.fetchOpenIssues(root)
-            let weekAgo = Date().addingTimeInterval(-7 * 86400)
-            let scan = Filters.newCommunityIssues(open, since: weekAgo, now: Date())
-            print("\n== new community issues: \(scan.fresh.count) of \(open.count) open issue(s) "
-                + "filed since \(weekAgo) would be queued ==")
-            for i in open where i.createdAt > weekAgo {
-                let queued = scan.fresh.contains { $0.number == i.number }
-                print("  #\(i.number)  \(queued ? "QUEUE" : "skip ")  @\(i.author)[\(i.authorAssociation)]  "
-                    + "assignees=\(i.assignees.count) teamReplied=\(i.memberResponded)  \(i.title.prefix(40))")
-            }
-            print("→ next mark: \(scan.since)")
-            if let first = scan.fresh.first {
-                print("\n----- COMMUNITY FIX prompt (#\(first.number)) -----")
-                var fix = IssueConfig(target: .contributors, me: me).forIssue(first.number)
-                fix.home = root
-                print(spawnable(fix.buildPrompt()))
-            }
         } catch {
             print("AUTOFIX POLL ERROR: \((error as? LocalizedError)?.errorDescription ?? "\(error)")")
         }
