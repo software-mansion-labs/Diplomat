@@ -706,8 +706,9 @@ public enum CommsWatch {
     }
 
     /// Triages the conversations waiting (`conversations`): see `tick`. Each is one call
-    /// per part (`parts`), oldest conversation first, none started past `triageBudgetSecs`
-    /// into the flush; a conversation left over, or one with a retry not yet due, waits.
+    /// per part (`parts`), oldest conversation first, none but a conversation's first part
+    /// started past `triageBudgetSecs` into the flush; what is left over, and a conversation
+    /// with a retry not yet due, waits.
     private static func flush(_ state: inout CommsState, settings: CommsSettings, now: Date,
                               dir: URL, assets: CoreAssets.CommsModel, notice: (String) -> Void,
                               classify: (CommsBatch) -> CommsDecision) {
@@ -746,10 +747,13 @@ public enum CommsWatch {
             var items: [CommsTickResult.Item] = []
             var done: [(message: CommsMessage, action: CommsAction)] = []
             var failure: String?
-            for part in parts(group, maxChars: assets.triageMaxChars) {
-                let earlier = context(for: part, in: dir, settings: settings, assets: assets,
-                                      adding: done)
-                switch triage(part, earlier, settings: settings, assets: assets, classify) {
+            let pieces = parts(group, maxChars: assets.triageMaxChars)
+            var next = 0
+            while next < pieces.count, failure == nil,
+                  next == 0 || Date().timeIntervalSince(start) < assets.triageBudgetSecs {
+                let earlier = context(for: pieces[next], in: dir, settings: settings,
+                                      assets: assets, adding: done)
+                switch triage(pieces[next], earlier, settings: settings, assets: assets, classify) {
                 case .failed(let reason):
                     failure = reason
                 case .answered(let answered):
@@ -757,18 +761,20 @@ public enum CommsWatch {
                     for item in answered where !item.message.isExtraTarget {
                         done += ([item.message] + item.group).map { ($0, item.decision.action) }
                     }
+                    next += 1
                 }
-                if failure != nil { break }
             }
+            let untriaged = Array(pieces[next...].joined())
             state.undelivered.replaceSubrange(at..<at + 1, with: items)
             if let failure {
-                let triaged = Set(done.map(\.message.id))
                 let failures = (prior.map(\.failures).max() ?? 0) + 1
                 state.retries.append(CommsRetry(
-                    messages: group.filter { !triaged.contains($0.id) }, failures: failures,
+                    messages: untriaged, failures: failures,
                     since: prior.map(\.since).min() ?? clock,
                     nextAt: clock + CommsRetry.delay(failures: failures, assets: assets),
                     reason: failure))
+            } else {
+                state.queue += untriaged
             }
             for item in items where item.decision.numbers.count > assets.maxTargets {
                 let left = item.decision.targets.dropFirst(assets.maxTargets).map(\.ref)
