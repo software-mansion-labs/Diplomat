@@ -259,9 +259,10 @@ extension Store {
     /// watermark is past it.
     ///
     /// The tick's new pings are notified once its answers are acted on, one notification per
-    /// conversation; answers are not, their pings having been. A sender banned before or
-    /// during this apply has no ping of theirs notified, the ban's own notification saying
-    /// it, and no answer that read one of their pings (`message` or `group`) acted on.
+    /// conversation as the triage groups them; answers are not, their pings having been. A
+    /// sender banned before or during this apply has no ping of theirs notified, the ban's
+    /// own notification saying it, and no answer that read one of their pings (`message` or
+    /// `group`) acted on.
     ///
     /// Each ping an answer covers is one line of the activity feed: `group`'s, then the act's
     /// for `message`.
@@ -321,7 +322,7 @@ extension Store {
         }
         if commsNotify && commsEnabled {
             let shown = result.pings.filter { !bannedNow.contains($0.userID) }
-            for conversation in Store.byConversation(shown) { Notifier.post(conversation) }
+            for conversation in CommsWatch.conversations(shown) { Notifier.post(conversation) }
         }
         if !result.items.isEmpty || !stranded.isEmpty { refreshAudit() }
         refreshComms()
@@ -338,17 +339,6 @@ extension Store {
         var running: AgentState.RunRecord?
         /// The sender is on the ban list now, by this ping's ban or an earlier one.
         var banned = false
-    }
-
-    /// `pings` by `CommsMessage.conversation`, in the order each first appears.
-    private static func byConversation(_ pings: [CommsMessage]) -> [[CommsMessage]] {
-        var order: [String] = []
-        var by: [String: [CommsMessage]] = [:]
-        for m in pings {
-            if by[m.conversation] == nil { order.append(m.conversation) }
-            by[m.conversation, default: []].append(m)
-        }
-        return order.compactMap { by[$0] }
     }
 
     private static func pingLine(_ m: CommsMessage) -> String {

@@ -1971,11 +1971,11 @@ private extension CommsTestRun {
         let before = notified.count
         await store.applyComms(CommsTickResult(me: nil, pings: pings, items: [], error: nil))
         let shown = notified.dropFirst(before).map { "\($0.id) | \($0.title) | \($0.body)" }
-        check("one notification per conversation, the newest ping's, counting the rest, none of a "
-              + "banned sender's: \(shown)",
+        check("one notification per conversation as the triage groups them, a thread with its first "
+              + "message, the newest ping's, counting the rest, none of a banned sender's: \(shown)",
               shown == ["comms-\(a3.id) | Slack · DM from alice | three (+2 more)",
-                        "comms-\(b2.id) | Slack · #general from bob | on main too (+1 more)",
-                        "comms-\(c1.id) | Slack · #general from carol | same on my machine"])
+                        "comms-\(c1.id) | Slack · #general from carol | same on my machine (+1 more)",
+                        "comms-\(b2.id) | Slack · #general from bob | on main too"])
         store.commsNotify = false
         let quiet = notified.count
         await store.applyComms(CommsTickResult(
