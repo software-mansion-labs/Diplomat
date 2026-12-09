@@ -60,7 +60,7 @@ enum AgentStateCommand {
         func verdict(_ s: AgentState.Resolution) -> [String: Any] {
             ["state": s.state.rawValue, "reason": s.reason, "wedged": s.wedged,
              "expired": s.expired, "lapsed": s.lapsed, "reported": s.reported,
-             "spent": s.spent]
+             "spent": s.spent, "firstRun": s.firstRun?.rawValue ?? NSNull()]
         }
         let out: [String: Any] = [
             "rows": t.rows.map { r, s in verdict(s).merging(["runId": r.runID]) { $1 } },
@@ -97,6 +97,7 @@ enum AgentStateCommand {
                  "dispatchedAt": r.dispatchedAt,
                  "quietDigest": r.quietDigest,
                  "quietSince": r.quietSince.map { $0 as Any } ?? NSNull(),
+                 "atFirstRun": r.atFirstRun,
                  "reapRefusedAt": r.reapRefusedAt.map { $0 as Any } ?? NSNull()]
             },
         ]
@@ -266,6 +267,7 @@ enum AgentStateCommand {
             tty: d["tty"] as? String ?? "",
             quietDigest: d["quietDigest"] as? String ?? "",
             quietSince: AgentRegistry.number(d["quietSince"]),
+            atFirstRun: JSONInput.flag(d["atFirstRun"]),
             reapRefusedAt: AgentRegistry.number(d["reapRefusedAt"]),
             untracked: JSONInput.flag(d["untracked"]),
             released: JSONInput.flag(d["released"]),

@@ -1,0 +1,159 @@
+{
+  "data": {
+    "currentUser": {
+      "username": "Carol"
+    },
+    "project": {
+      "mergeRequests": {
+        "pageInfo": {
+          "hasNextPage": true
+        },
+        "nodes": [
+          {
+            "iid": "12",
+            "webUrl": "https://gitlab.example.com/group/sub/proj/-/merge_requests/12",
+            "updatedAt": "2026-12-02T20:10:59+01:00",
+            "notes": {
+              "nodes": [
+                {
+                  "id": "gid://gitlab/Note/301924",
+                  "body": "requested review from @alice",
+                  "system": true,
+                  "createdAt": "2026-12-02T11:29:42+01:00",
+                  "url": "https://gitlab.example.com/group/sub/proj/-/merge_requests/12#note_301924",
+                  "author": {
+                    "username": "carol"
+                  },
+                  "lastEditedBy": null,
+                  "position": null
+                },
+                {
+                  "id": "gid://gitlab/DiffNote/301930",
+                  "body": "!Diplomat rename this",
+                  "system": false,
+                  "createdAt": "2026-12-02T19:00:00+01:00",
+                  "url": "https://gitlab.example.com/group/sub/proj/-/merge_requests/12#note_301930",
+                  "author": {
+                    "username": "Carol"
+                  },
+                  "lastEditedBy": null,
+                  "position": {
+                    "filePath": "src/app.ts",
+                    "newLine": 42,
+                    "oldLine": 40
+                  },
+                  "awardEmoji": {
+                    "nodes": [
+                      {
+                        "name": "eyes",
+                        "user": {
+                          "username": "dave"
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "id": "gid://gitlab/DiffNote/301931",
+                  "body": "!diplomat drop this line",
+                  "system": false,
+                  "createdAt": "2026-12-02T19:05:00+01:00",
+                  "url": "https://gitlab.example.com/group/sub/proj/-/merge_requests/12#note_301931",
+                  "author": {
+                    "username": "carol"
+                  },
+                  "lastEditedBy": null,
+                  "position": {
+                    "filePath": "src/old.ts",
+                    "newLine": null,
+                    "oldLine": 7
+                  },
+                  "awardEmoji": {
+                    "nodes": [
+                      {
+                        "name": "thumbsup",
+                        "user": {
+                          "username": "carol"
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "id": "gid://gitlab/DiscussionNote/301940",
+                  "body": "!Diplomat also bump the version",
+                  "system": false,
+                  "createdAt": "2026-12-02T20:10:00+01:00",
+                  "url": "https://gitlab.example.com/group/sub/proj/-/merge_requests/12#note_301940",
+                  "author": {
+                    "username": "carol"
+                  },
+                  "lastEditedBy": {
+                    "username": "dave"
+                  },
+                  "position": null
+                }
+              ]
+            }
+          },
+          {
+            "iid": "13",
+            "webUrl": "https://gitlab.example.com/group/sub/proj/-/merge_requests/13",
+            "updatedAt": "2026-12-03T09:00:00+01:00",
+            "notes": {
+              "nodes": []
+            }
+          }
+        ]
+      },
+      "issues": {
+        "pageInfo": {
+          "hasNextPage": false
+        },
+        "nodes": [
+          {
+            "iid": "12",
+            "webUrl": "https://gitlab.example.com/group/sub/proj/-/work_items/12",
+            "updatedAt": "2026-12-02T21:00:00+01:00",
+            "notes": {
+              "nodes": [
+                {
+                  "id": "gid://gitlab/Note/302000",
+                  "body": "Looks like a regression.\n\n!Diplomat nope",
+                  "system": false,
+                  "createdAt": "2026-12-02T20:59:00+01:00",
+                  "url": "https://gitlab.example.com/group/sub/proj/-/work_items/12#note_302000",
+                  "author": {
+                    "username": "dave"
+                  },
+                  "lastEditedBy": null
+                },
+                {
+                  "id": "gid://gitlab/Note/302001",
+                  "body": "!Diplomat find the cause",
+                  "system": false,
+                  "createdAt": "2026-12-02T21:00:00+01:00",
+                  "url": "https://gitlab.example.com/group/sub/proj/-/work_items/12#note_302001",
+                  "author": {
+                    "username": "carol"
+                  },
+                  "lastEditedBy": null,
+                  "awardEmoji": {
+                    "nodes": [
+                      {
+                        "name": "eyes",
+                        "user": {
+                          "username": "carol"
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

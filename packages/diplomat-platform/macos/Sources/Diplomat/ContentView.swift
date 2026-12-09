@@ -140,7 +140,7 @@ struct ContentView: View {
                 ProgressView().controlSize(.small)
             }
             Text("upd \(Fmt.clock(store.lastUpdated))").font(.caption2).foregroundStyle(.secondary)
-            Button { Task { await store.refresh() } } label: {
+            Button { Task { await store.refreshByHand() } } label: {
                 Image(systemName: "arrow.clockwise")
             }.buttonStyle(.borderless).tooltip("Refresh")
             devicesButton
@@ -877,6 +877,7 @@ enum DiplomatUI {
         case "ci":        return "hammer.fill"
         case "audit":     return "ladybug.fill"
         case "issues":    return "wrench.and.screwdriver.fill"
+        case CommandConfig.prKind, CommandConfig.issueKind: return "exclamationmark.bubble.fill"
         default:          return "checklist"
         }
     }
@@ -887,6 +888,7 @@ enum DiplomatUI {
         case "ci":        return .brown
         case "audit":     return .indigo
         case "issues":    return .mint
+        case CommandConfig.prKind, CommandConfig.issueKind: return .purple
         default:          return .pink
         }
     }
@@ -1570,6 +1572,7 @@ struct AuditRow: View {
         case "conflicts":            return "arrow.triangle.merge"
         case "ci":                   return "hammer.fill"
         case "audit":                return "ladybug.fill"
+        case CommandConfig.prKind, CommandConfig.issueKind: return "exclamationmark.bubble.fill"
         case "nudge":                return "bolt.fill"
         case "quota-stall":          return "hourglass"
         case "merge":                return "checkmark.seal.fill"

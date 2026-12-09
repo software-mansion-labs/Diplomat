@@ -308,8 +308,8 @@ def run_account(run_id: str) -> str | None:
 
 
 def stage_directory(run_id: str, path: str) -> None:
-    """Record the checkout a run works in, when that is not the repo root. Its session
-    is found by the directory the agent ran in (:func:`probes.agent_sessions`)."""
+    """Record the folder a run's agent is spawned in. Its session is found by the
+    directory the agent ran in (:func:`probes.agent_sessions`)."""
     try:
         directory_path(run_id).write_text(path, encoding="utf-8")
     except OSError:
@@ -317,7 +317,8 @@ def stage_directory(run_id: str, path: str) -> None:
 
 
 def run_directory(run_id: str) -> str:
-    """The checkout this run works in, or "" for the repo root."""
+    """The folder this run's agent was spawned in, or "" when none was recorded: the
+    repo root."""
     try:
         return directory_path(run_id).read_text(encoding="utf-8").strip()
     except OSError:

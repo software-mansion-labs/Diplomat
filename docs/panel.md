@@ -17,7 +17,8 @@ The first two ship **hidden** on both platforms - they're the niche ones; unhide
 them under Settings → *Tools - color & visibility*.
 
 Every row is clickable → opens the PR/issue in your browser. Counts show on each
-card; hit ↻ to refresh, ⏻ to quit (with a confirmation prompt). The data also
+card; hit ↻ to refresh (the [Telemetry](telemetry.md) screen's rate-limit reading
+too), ⏻ to quit (with a confirmation prompt). The data also
 **auto-refreshes every 5 minutes** in the background, so the counts are fresh the
 moment you open the window - even if it was never open before.
 
@@ -120,6 +121,10 @@ bays.
   asked for it - and nothing does at all for a fix, since the monitors read PRs and
   never look at an issue. A fix is keyed by its ISSUE number, so it is a row of its
   own beside a review of the PR that happens to share it.
+- **`!Diplomat` asks** - one row per PR or issue with a [`!Diplomat`
+  comment](automation.md#autonomous-monitors) of yours, labelled `!Diplomat · #N` - wait in
+  the first band, with the review requests and review replies the monitors find, ahead of every sweep: each is an
+  ask of the moment, not a backlog. Each carries **cancel** (✕).
 - **Ratings** - the [Pipeline's](pipeline.md#ratings), one row per item - wait in a band of
   their own between the swept reviews and the conflict and CI fixes: a rating takes minutes and
   decides whether a fix is owed at all. One runs headless, with no window to focus, its row
@@ -132,9 +137,10 @@ bays.
   or CI fix waits for the work most likely to make it unnecessary; it goes ahead of the
   issue fixes because it holds up a PR already written.
 
-Six things hold work. The cap holds what there is no slot for, and releases it as
+Seven things hold work. The cap holds what there is no slot for, and releases it as
 slots free. The [free-disk floor](automation.md#the-free-disk-floor) holds everything
-while the disk agents write to is nearly full. The [spending budget](automation.md#the-spending-budget) holds everything priced in an account
+while the disk agents write to is nearly full, and the
+[memory floor](automation.md#the-memory-floors) while memory is short. The [spending budget](automation.md#the-spending-budget) holds everything priced in an account
 too low to afford another agent, and releases it when a window refills or the
 balance is topped up. A
 **monitor you switched off** holds its own work indefinitely: it keeps polling and

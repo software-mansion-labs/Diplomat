@@ -250,11 +250,12 @@ public enum NetworkOffer {
     public static func kind(verb: String, ownPR: Bool) -> String? {
         switch verb {
         case "review-req", "review", "comms-review": return ownPR ? kindReviewOwn : kindReview
-        case "review-reply": return kindReviewOwn
+        // A `!Diplomat` comment on a PR is fixes on its branch and replies, as review-reply's.
+        case "review-reply", CommandConfig.prKind: return kindReviewOwn
         // A CI fix runs on a conflict fix's rules: its PR and its head's CI runs read,
         // fast-forward pushes to its head branch, but no job re-run.
         case "conflicts", "ci": return kindConflicts
-        case "issues", "comms-fix": return kindIssues
+        case "issues", "comms-fix", CommandConfig.issueKind: return kindIssues
         case "audit": return kindAudit
         case "investigate", "comms-investigate": return kindInvestigate
         default: return nil
@@ -433,6 +434,7 @@ public enum NetworkPools {
 /// How many more tasks this machine takes now: the body of `POST /admit`.
 public enum NetworkAdmit {
     public static let disk = "disk"
+    public static let memory = "memory"
     public static let budget = "budget"
     public static let paused = "paused"
 
@@ -454,9 +456,10 @@ public enum NetworkAdmit {
         }
     }
 
-    public static func slots(limit: Int, running: Int, lowDisk: Bool, affordable: Bool,
-                             autoRun: Bool) -> Answer {
+    public static func slots(limit: Int, running: Int, lowDisk: Bool, lowMemory: Bool,
+                             affordable: Bool, autoRun: Bool) -> Answer {
         if lowDisk { return Answer(slots: 0, reason: disk) }
+        if lowMemory { return Answer(slots: 0, reason: memory) }
         if !affordable { return Answer(slots: 0, reason: budget) }
         if !autoRun { return Answer(slots: 0, reason: paused) }
         return Answer(slots: max(0, limit - running), reason: "")

@@ -16,12 +16,13 @@ public enum LoginShell {
         ["-l", "-c", "\(AgentRunner.shq(shell)) -i -c \(AgentRunner.shq(probe))"]
     }
 
-    /// Skips aliases and functions. Not `command -v`, which prints an alias's text: an
-    /// operator's `alias claude='claude --dangerously-skip-permissions'` is exactly what a
-    /// sandboxed call must not pick up.
+    /// Skips aliases and functions. `command -v`, which prints an alias's text, comes last,
+    /// for a shell with neither `whence -p` nor `type -P` (dash): an operator's
+    /// `alias claude='claude --dangerously-skip-permissions'` is exactly what a sandboxed
+    /// call must not pick up.
     public static func locateProbe(_ name: String) -> String {
         let q = AgentRunner.shq(name)
-        return "whence -p \(q) 2>/dev/null || type -P \(q) 2>/dev/null"
+        return "whence -p \(q) 2>/dev/null || type -P \(q) 2>/dev/null || command -v \(q) 2>/dev/null"
     }
 
     /// Nil when `shell` names no executable in time. `environment`, when given, replaces
@@ -32,8 +33,13 @@ public enum LoginShell {
                                         within: timeout, environment: environment) else {
             return nil
         }
-        return OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self), name: name,
-                                           isExecutable: isExecutable).path
+        return answer(out, name: name)
+    }
+
+    /// The `name` executable a `locateProbe` run named, out of all the shell printed.
+    public static func answer(_ out: Data, name: String) -> String? {
+        OpenCodeCLI.parseResolution(String(decoding: out, as: UTF8.self), name: name,
+                                    isExecutable: isExecutable).path
     }
 
     /// An executable file: macOS's `isExecutableFile` passes any searchable directory too.

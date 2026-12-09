@@ -1,0 +1,17 @@
+# The notes of the merge requests and issues updated since $since, oldest update first,
+# for the !Diplomat read, with their award emoji and the signed-in user, whose eyes mark a
+# command an agent took. A user's note bumps its item's updatedAt; a full page resumes at
+# the last item's (hasNextPage).
+query($path: ID!, $since: Time!) {
+  currentUser { username }
+  project(fullPath: $path) {
+    mergeRequests(updatedAfter: $since, sort: UPDATED_ASC, first: 50) {
+      pageInfo { hasNextPage }
+      nodes { iid webUrl updatedAt notes(last: 50) { nodes { id body system createdAt url author { username } lastEditedBy { username } position { filePath newLine oldLine } awardEmoji { nodes { name user { username } } } } } }
+    }
+    issues(updatedAfter: $since, sort: UPDATED_ASC, first: 50) {
+      pageInfo { hasNextPage }
+      nodes { iid webUrl updatedAt notes(last: 50) { nodes { id body system createdAt url author { username } lastEditedBy { username } awardEmoji { nodes { name user { username } } } } } }
+    }
+  }
+}

@@ -1,0 +1,3 @@
+# 👀 on a !Diplomat command once it is queued, so its author sees an agent took it. By node
+# id, for a conversation and an inline comment alike; adding it again is a no-op.
+mutation($id: ID!) { addReaction(input: { subjectId: $id, content: EYES }) { reaction { content } } }

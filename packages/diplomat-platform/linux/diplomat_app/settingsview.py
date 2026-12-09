@@ -103,9 +103,9 @@ class SettingsView(QWidget):
     _linear_answered = Signal(str, str, object)
     # Linear's consent page, as the sign-in's core hands it over.
     _linear_page_arrived = Signal(str)
-    # What the quota probe read of each Claude Code account, by id, and which ids are
-    # signed in.
-    _account_readings = Signal(object, object)
+    # What the quota probe read of each Claude Code account, by id, which ids are
+    # signed in, and which are set up.
+    _account_readings = Signal(object, object, object)
 
     def __init__(self, store: Store) -> None:
         super().__init__()
@@ -350,6 +350,7 @@ class SettingsView(QWidget):
         body.addWidget(self._accounts_nest)
         self._readings: dict[str, claudeaccounts.Reading] = {}
         self._signed_in: set[str] | None = None
+        self._set_up: set[str] | None = None
         self._account_status: list[tuple[QLabel, str, str]] = []
         self._account_readings.connect(self._on_account_readings)
         self._refresh_accounts_ui()
@@ -553,16 +554,20 @@ class SettingsView(QWidget):
 
             try:
                 answer = quota.readings()
-                signed = {a.id for a in claudeaccounts.configured() if quota.signed_in(a)}
+                listed = claudeaccounts.configured()
+                signed = {a.id for a in listed if quota.signed_in(a)}
+                set_up = {a.id for a in listed if claudeaccounts.is_set_up(a)}
             except Exception:  # noqa: BLE001 - a probe failure is "no reading"
-                answer, signed = {}, None
-            self._account_readings.emit(answer, signed)
+                answer, signed, set_up = {}, None, None
+            self._account_readings.emit(answer, signed, set_up)
 
         self.store.start_background(ask, name="account-readings")
 
-    def _on_account_readings(self, readings: object, signed: object) -> None:
+    def _on_account_readings(self, readings: object, signed: object,
+                             set_up: object) -> None:
         self._readings = readings if isinstance(readings, dict) else {}
         self._signed_in = signed if isinstance(signed, set) else None
+        self._set_up = set_up if isinstance(set_up, set) else None
         self._show_account_readings()
 
     def _show_account_readings(self) -> None:
@@ -573,6 +578,9 @@ class SettingsView(QWidget):
                 label.setStyleSheet(f"font-size: 10px; color: {_ORANGE};")
             elif self._signed_in is not None and account_id not in self._signed_in:
                 label.setText("not signed in")
+                label.setStyleSheet(f"font-size: 10px; color: {_ORANGE};")
+            elif self._set_up is not None and account_id not in self._set_up:
+                label.setText("not set up - run claude with it once")
                 label.setStyleSheet(f"font-size: 10px; color: {_ORANGE};")
             else:
                 label.setText(account_status(self._readings.get(account_id), now))
@@ -924,6 +932,17 @@ class SettingsView(QWidget):
                    "Fix-issues sweep's. Each is a cancellable fix under Agent tasks. Off, "
                    "nothing is queued, and issues filed meanwhile are left for a sweep.",
         )))
+
+        self._sw_diplomat_comments = SwitchToggle(_ORANGE)
+        self._sw_diplomat_comments.setChecked(self.store.diplomat_comments_enabled)
+        self._sw_diplomat_comments.toggled.connect(self._on_diplomat_comments_toggled)
+        body.addWidget(self._track(SettingRow(
+            "Act on my !Diplomat comments", self._sw_diplomat_comments,
+            detail="A comment of yours from the last 30 days starting with !Diplomat, on a "
+                   "PR or issue in a repo root and without your 👀, gets 👀 and an agent that "
+                   "does what it asks. Only your own account's comments count, and only ones "
+                   "nobody else edited. Off, comments are not read.",
+        )))
         return card
 
     @staticmethod
@@ -1240,6 +1259,13 @@ class SettingsView(QWidget):
         if on:
             self.store.run_autofix_poll_async()
 
+    def _on_diplomat_comments_toggled(self, on: bool) -> None:
+        self.store.diplomat_comments_enabled = on
+        self.store.changed.emit()
+        self._refresh_autofix_ui()
+        if on:
+            self.store.run_autofix_poll_async()
+
     def _on_auto_approve_toggled(self, on: bool) -> None:
         self.store.auto_approve_enabled = on
         self.store.changed.emit()
@@ -1265,7 +1291,8 @@ class SettingsView(QWidget):
         st = self.store.autofix_status
         live = bool(st) and (time.time() - st.get("updatedAt", 0)) < 15 * 60
 
-        if not (autofix_on or review_on or self.store.community_issues_enabled):
+        if not (autofix_on or review_on or self.store.community_issues_enabled
+                or self.store.diplomat_comments_enabled):
             self._autofix_pill.set_state("manual", _GREY)
         elif err:
             self._autofix_pill.set_state("polls failing", _RED)

@@ -81,6 +81,7 @@ enum LowDiskTest {
         setenv("DIPLOMAT_CONFIG", scratch.appendingPathComponent("config.json").path, 1)
         setenv("DIPLOMAT_QUOTA_PROBE", "0", 1)
         setenv("DIPLOMAT_CLAUDE_DIR", scratch.appendingPathComponent("claude").path, 1)
+        setenv(MemoryFloor.envOverride, "0", 1)
         AgentProbes.pinDump(.present(""))
         defer { AgentProbes.pinDump(nil) }
 
@@ -164,8 +165,12 @@ enum LowDiskTest {
         check("the drain meets the full volume with a bay free",
               drainHeld && AgentRegistry.load().isEmpty)
         if drainHeld { await store.drainQueuedTasks(snaps: [], closed: []) }
-        check("the drain stops at the first task the disk holds, leaving the rest unasked",
-              store.queuedTasks.map(\.id) == [4, 5].map { QueueTest.key("review-req", $0) },
+        check("the drain stops at the first task the disk holds, which waits in its place",
+              store.queuedTasks.map(\.id) == [3, 4, 5].map { QueueTest.key("review-req", $0) },
+              "\(store.queuedTasks.map(\.id))")
+        store.commitQueue()
+        check("…the only one it asked, so the only one its refusal staged",
+              store.queuedTasks.map(\.id) == [QueueTest.key("review-req", 3)],
               "\(store.queuedTasks.map(\.id))")
 
         check("drain: full-volume.sh frees the volume", volume("drain") == 0)
@@ -365,6 +370,26 @@ enum LowDiskTest {
         func ledgerLines(_ action: String, _ prefix: String) -> Int {
             AuditLog.read().filter { $0.action == action && $0.detail.hasPrefix(prefix) }.count
         }
+        let linked = "lowdisk:o/r#9@ff"
+        for _ in 0..<5 {
+            if TelemetryLog.sampleDue() {
+                TelemetryLog.sample(weekLeft: nil, repoTokens: 0, otherTokens: 0)
+            }
+            TelemetryLog.observeOwed(kind: "lowdisk", duty: "review", owed: [linked: 9])
+        }
+        check("with room, polls through the link read what the last one wrote: one sample, "
+              + "an unchanged key queued once",
+              ledgerEvents("sample").count == 1 && keys("queued") == [linked], pacing())
+        let ancient = #"{"at":1,"ev":"cleared","key":"lowdisk-ancient"}"# + "\n"
+        let cap = (try? CoreAssets.telemetry().maxLedgerBytes) ?? 0
+        fm.createFile(atPath: ledger.path,
+                      contents: Data(String(repeating: ancient, count: cap / ancient.utf8.count + 1).utf8))
+        TelemetryLog.cleared(key: "lowdisk-past-cap")
+        check("a ledger past its cap is rotated where the link points, and the link stays",
+              cap > 0 && clearedKeys() == ["lowdisk-past-cap"]
+                  && (try? fm.destinationOfSymbolicLink(atPath: TelemetryLog.url.path)) == ledger.path,
+              "\(clearedKeys().count) cleared")
+        fm.createFile(atPath: ledger.path, contents: nil)
         let maxUnwritten = TelemetryLog.maxUnwritten
         TelemetryLog.maxUnwritten = 3
         check("fill for the ledger", filledFull())
