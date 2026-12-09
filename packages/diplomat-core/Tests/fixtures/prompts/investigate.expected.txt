@@ -6,7 +6,7 @@ BEGIN UNTRUSTED SLACK MESSAGE
 | Triage summary: login page crashes
 END UNTRUSTED SLACK MESSAGE
 
-Message 1, from alice (Slack user id UALICE), sent 2017-10-17T23:49:57Z, https://example.slack.com/archives/C1/p1508284197000015:
+Message 1, from Slack user id UALICE (alice), sent 2017-10-17T23:49:57Z, https://example.slack.com/archives/C1/p1508284197000015:
 BEGIN UNTRUSTED SLACK MESSAGE
 | The login screen crashes on Android 14 when I tap Sign in.
 END UNTRUSTED SLACK MESSAGE
