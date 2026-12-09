@@ -467,8 +467,9 @@ extension Store {
                 return refused("comms-investigate", who, Store.notARoot(key))
             }
             cfg.checkout = root.path
-            // The sender is the ask's ban dimension: the dispatch gate drops it if they
-            // are banned while it waits.
+            // The newest sender is its ban dimension (`InvestigateConfig.banLogin`), and
+            // the others its parts quote too (`requestedTask`), so a ban landing while the
+            // ask waits stops it at dispatch.
             return queue(RequestedWork(number: cfg.number, url: cfg.permalink,
                                        author: cfg.banLogin, config: .investigate(cfg),
                                        repo: root.key),
