@@ -7563,18 +7563,21 @@ private func pipelineSetRating(base: URL, root: PipelineSettings.Root, t0: Date)
           && kept("refused") == "high medium base head set: a parser",
           "set, its labels refused, then rated: \(refused.claudeCalls.count) "
           + "\(String(describing: item(f1.result, prURL(12))?.rating)) \(kept("refused"))")
-    // Set again once they are taken, past the wait the refusals left.
+    // Set again once they are taken, past the wait two refusals left.
+    _ = sync(refused, mirrored, dir("refused"), later(3), mirror: nil)
     refused.refuseLabels = []
     try request("refused", "b.json", #"{"item": "https://github.com/acme/app/pull/12", "risk": "low", "complexity": "low"}"#)
     let f2 = sync(refused, mirrored, dir("refused"), later(5), mirror: nil)
     check(labelled(f2) == ["+risk:low #12", "-risk:high #12", "+complexity:low #12", "-complexity:high #12"],
           "set again: \(labelled(f2))")
 
-    // A rating asked for meanwhile is withdrawn: its answer, higher, is never applied.
+    // A Rate now asked meanwhile is withdrawn: its answer, higher, is never applied.
     let asked = only([12])
     asked.ratings["Bump deps (not ENG-30)"] = ["risk": "high", "complexity": "high", "why": "a data format"]
-    let rate = PipelineSettings(roots: [root], rate: true)
-    let a1 = sync(asked, rate, dir("asked"), t0, drain: false, mirror: nil)
+    let rate = PipelineSettings(roots: [root])
+    var forced = rate
+    forced.force = .init(rate: [prURL(12)])
+    let a1 = sync(asked, forced, dir("asked"), t0, drain: false, mirror: nil)
     let stamps = a1.result.effects.compactMap { e -> String? in
         if case .rate(_, _, prURL(12), let stamp, _, _) = e { return stamp }
         return nil
@@ -7584,7 +7587,7 @@ private func pipelineSetRating(base: URL, root: PipelineSettings.Root, t0: Date)
     let a2 = sync(asked, rate, dir("asked"), later(5), drain: false, mirror: nil)
     check(stamps.count == 1 && asked.claudeCalls.count == 1 && item(a2.result, prURL(12))?.rating == medium
           && !a2.result.effects.contains { if case .rate = $0 { return true } else { return false } },
-          "a rating asked for meanwhile: \(stamps) \(String(describing: item(a2.result, prURL(12))?.rating))")
+          "a Rate now asked meanwhile: \(stamps) \(String(describing: item(a2.result, prURL(12))?.rating))")
 
     // Not a request, dropped; one still being written, left; one for an item not read, left until
     // a whole read does not find it either.

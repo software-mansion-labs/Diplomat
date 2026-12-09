@@ -100,8 +100,10 @@ rather than write over it.
   `!Diplomat · #N` rather than `Auto · `, and cancellable. One on a PR that merges or closes
   before its turn is dropped. The agent does what each comment asks - on a PR it pushes
   plain commits to the branch, on an issue it opens a draft PR unless the comment asks for
-  something else - and replies to each comment with what it did, or why it did nothing when
-  the comment is unclear or cannot be done. Switched off, it reads nothing.
+  something else, and asked for other `risk:*` or `complexity:*` labels it
+  [sets that rating](pipeline.md#setting-a-rating) - and replies to each comment with what
+  it did, or why it did nothing when the comment is unclear or cannot be done. Switched
+  off, it reads nothing.
 - **Claude API-error watcher** - Claude Code runs only; the banners it matches are
   Claude Code's, and an OpenCode or Hermes agent that errors reads as a finished
   turn instead - its runner says so, so the run is retired, its bay and its PR are

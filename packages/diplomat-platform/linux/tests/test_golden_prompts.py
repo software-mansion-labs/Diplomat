@@ -141,6 +141,12 @@ GOLDEN_MODES: dict[str, object] = {
 }
 
 
+@pytest.fixture(autouse=True)
+def golden_pipeline_dir(monkeypatch):
+    """The folder a !Diplomat prompt names for a rating set, as the Swift goldens pin it."""
+    monkeypatch.setenv("DIPLOMAT_PIPELINE_DIR", "/home/op/.diplomat/pipeline")
+
+
 def test_every_golden_file_is_covered():
     """A new golden mode on the Swift side must gain a Python twin here."""
     on_disk = {p.name.removesuffix(".expected.txt") for p in GOLDEN_DIR.iterdir()}
@@ -158,9 +164,7 @@ def test_core_payloads_are_only_the_kinds_no_python_config_writes():
 
 
 @pytest.mark.parametrize("name", sorted(GOLDEN_MODES))
-def test_prompt_matches_golden(name: str, monkeypatch):
-    # The folder a !Diplomat prompt names for a rating set, as the Swift goldens pin it.
-    monkeypatch.setenv("DIPLOMAT_PIPELINE_DIR", "/home/op/.diplomat/pipeline")
+def test_prompt_matches_golden(name: str):
     golden_path = GOLDEN_DIR / f"{name}.expected.txt"
     assert golden_path.is_file(), (
         f"missing golden {name}.expected.txt — run DIPLOMAT_GOLDEN_WRITE=1 swift run "
