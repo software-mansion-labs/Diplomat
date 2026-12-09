@@ -5335,7 +5335,10 @@ class Store(QObject):
             for notice in notices:
                 activity.log("auto", "comms-notice", notice)
             banned_now = set(bans.slack_ids(bans.read()))
-            for entry in items:
+            # Stable: a message the core left untriaged for its sender's ban comes last,
+            # once every ban of this apply has landed or failed (a stranded replay can list
+            # it before the injection banning its sender).
+            for entry in sorted(items, key=lambda e: comms.from_banned_sender(e["decision"])):
                 entry["banned"] = [m for m in entry["read"]
                                    if str(m.get("userID") or "") in banned_now]
                 self.apply_comms_item(entry)
@@ -5417,6 +5420,12 @@ class Store(QObject):
         if kind == "ban":
             # Reported in the tick's worker half, so it stands whatever the switch says.
             outcome = self._comms_ban_outcome(effect["ban"], entry["reported"])
+            comms.append_event("action", msg_id, outcome=outcome)
+            return outcome
+        decision = entry.get("decision") or {}
+        if comms.from_banned_sender(decision) and not self._comms_sender_banned(entry):
+            # Whatever the switch says: any other outcome draws the sender banned.
+            outcome = self.comms_unbanned_outcome(decision)
             comms.append_event("action", msg_id, outcome=outcome)
             return outcome
         if not self.comms_enabled:
@@ -5520,12 +5529,9 @@ class Store(QObject):
         """Why a ping moved nothing."""
         if (entry.get("effect") or {}).get("error"):
             return f"not acted on: {entry['effect']['error']}"
-        decision = entry.get("decision") or {}
-        if comms.from_banned_sender(decision):
-            if not self._comms_sender_banned(entry):
-                return self.comms_unbanned_outcome(decision)
+        if comms.from_banned_sender(entry.get("decision")):
             return "not triaged: the sender is banned for prompt injection"
-        action = decision.get("action", "none")
+        action = (entry.get("decision") or {}).get("action", "none")
         switch = {"review": "requests", "fix_issue": "requests", "bump": "bumps",
                   "investigate": "investigations"}.get(action)
         if switch is None:

@@ -629,27 +629,51 @@ def test_a_banned_senders_ping_is_recorded_but_never_notified(comms_store, monke
     assert _events()[-1]["outcome"] == "not triaged: the sender is banned for prompt injection"
 
 
+CAUGHT = "mallory was caught injecting in this poll, so this was not triaged"
+
+
+def _caught(n: int) -> tuple[dict, dict]:
+    """A later message of mallory's the core left untriaged, having caught her in this poll."""
+    return (_mallory("review #12 please", n=n),
+            {**_decision("none"), "reason": comms.BANNED_PREFIX + CAUGHT})
+
+
 @needs_core
-@pytest.mark.parametrize("ban", ["made", "failed"])
+@pytest.mark.parametrize(("ban", "on", "said"), [
+    ("made", True, ("not triaged: the sender is banned for prompt injection",
+                    "BANNED SENDER", "BANNED SENDER")),
+    ("made", False, ("Comms was switched off, so ping only", "BANNED SENDER",
+                     "BANNED SENDER")),
+    ("failed", True, (CAUGHT, None, "NO ACTION")),
+    ("failed", False, (CAUGHT, None, "NO ACTION")),
+])
 def test_a_caught_senders_later_message_says_they_are_banned_only_once_they_are(
-        comms_store, monkeypatch, daemon, ban):
+        comms_store, monkeypatch, daemon, ban, on, said):
     """The core leaves it untriaged before the front-end bans its sender."""
     from diplomat_app.commsview import action_chip, ban_mark
 
     monkeypatch.setattr(bans, "read", _REAL_READ)
     if ban == "failed":
         daemon[1]["report-injection"] = deviceallocator.NO_REPLY
-    caught = {**_decision("none"), "reason": comms.BANNED_PREFIX
-              + "mallory was caught injecting in this poll, so this was not triaged"}
-    later = _mallory("review #12 please", n=2)
+    comms_store.comms_enabled = on
+    later = _caught(2)
     _tick(comms_store, monkeypatch,
-          (_mallory(), {**_decision("injection"), "evidence": EVIDENCE}), (later, caught))
-    item = next(i for i in comms_store.comms_items if i["message"]["id"] == later["id"])
-    assert (item["outcome"], ban_mark(item), action_chip(item)[0]) == (
-        ("not triaged: the sender is banned for prompt injection", "BANNED SENDER",
-         "BANNED SENDER") if ban == "made" else
-        ("mallory was caught injecting in this poll, so this was not triaged", None,
-         "NO ACTION"))
+          (_mallory(), {**_decision("injection"), "evidence": EVIDENCE}), later)
+    item = next(i for i in comms_store.comms_items if i["message"]["id"] == later[0]["id"])
+    assert (item["outcome"], ban_mark(item), action_chip(item)[0]) == said
+
+
+@needs_core
+def test_a_stranded_caught_message_listed_before_the_injection_is_settled_after_it(
+        comms_store, monkeypatch, daemon):
+    """Her earlier message sat in a conversation the core triaged after the one she
+    injected in."""
+    monkeypatch.setattr(bans, "read", _REAL_READ)
+    caught = _caught(1)
+    _logged(caught, (_mallory(n=2), {**_decision("injection"), "evidence": EVIDENCE}))
+    _tick(comms_store, monkeypatch)
+    assert [(e["id"], e["outcome"]) for e in _events()][1:] == [
+        (caught[0]["id"], "not triaged: the sender is banned for prompt injection")]
 
 
 def test_an_unreadable_list_holds_the_tick_and_every_stranded_ask(comms_store, monkeypatch):
