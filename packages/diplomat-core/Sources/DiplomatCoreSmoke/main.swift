@@ -4969,7 +4969,7 @@ if !ghAtCandidatePath {
         chmod(url.path, 0o755)
     }
     let stub = dir.appendingPathComponent("shell.sh")
-    try "#!/bin/sh\nfor p in \(first.path) \(second.path); do [ -x \"$p\" ] && { echo \"$p\"; exit 0; }; done\nexit 1\n"
+    try "#!/bin/sh\nfor p in \(first.path) \(second.path); do [ -x \"$p\" ] && { echo \"\(LoginShell.locateMarker)$p\"; exit 0; }; done\nexit 1\n"
         .write(to: stub, atomically: true, encoding: .utf8)
     chmod(stub.path, 0o755)
     let shell = ProcessInfo.processInfo.environment["SHELL"]
