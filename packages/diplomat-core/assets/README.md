@@ -76,5 +76,5 @@ threshold in one file and both platforms pick it up; the golden-prompt tests
 - **The known-author single-PR tier** in `review.json`
   (`specific.mineOnly` / `specific.reviewerFindingsFirst`
   and `blocks.noVerdict`) goes into every single-PR review whose author is known;
-  only a wizard whose author poll is unresolved spawns the CASE A/B prompt. Its one golden,
-  `review-fast-track`, holds all of it but `blocks.noVerdict`.
+  only a wizard whose author poll is unresolved spawns the CASE A/B prompt. Its goldens,
+  `review-fast-track` and `review-single-theirs`, hold all of it between them.
