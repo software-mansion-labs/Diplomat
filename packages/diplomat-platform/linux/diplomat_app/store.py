@@ -5332,12 +5332,9 @@ class Store(QObject):
             if items or notices:
                 self.refresh_activity()
             if self.comms_notify and self.comms_enabled:
-                by_conversation: dict[str, list[dict]] = {}
-                for message in plan.get("pings") or []:
-                    if str(message.get("userID") or "") not in banned_now:
-                        by_conversation.setdefault(comms.conversation(message), []).append(
-                            message)
-                for pings in by_conversation.values():
+                shown = [m for m in plan.get("pings") or []
+                         if str(m.get("userID") or "") not in banned_now]
+                for pings in comms.conversations(shown):
                     self.comms_pinged.emit(*self._comms_notification(pings))
         finally:
             with self._comms_feed_lock:

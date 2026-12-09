@@ -156,6 +156,31 @@ def conversation(message: dict) -> str:
     return f"{channel}/{thread}" if thread else channel
 
 
+def ts_number(ts: str) -> int:
+    """``CommsTS.number``: a Slack ts in microseconds, 0 for one it cannot read."""
+    secs, _, frac = str(ts or "").partition(".")
+    try:
+        return int(secs) * 1_000_000 + int(frac[:6].ljust(6, "0"))
+    except ValueError:
+        return 0
+
+
+def conversations(messages: list[dict]) -> list[list[dict]]:
+    """Twin of ``CommsWatch.conversations``: ``messages`` grouped as the triage groups
+    them, each oldest first, the conversations by their oldest message. A thread's first
+    message joins its replies."""
+    threads = {conversation(m) for m in messages if m.get("threadTS")}
+
+    def key(m: dict) -> str:
+        opened = f"{m.get('channelID') or ''}/{m.get('ts') or ''}"
+        return opened if not m.get("threadTS") and opened in threads else conversation(m)
+
+    by: dict[str, list[dict]] = {}
+    for m in sorted(messages, key=lambda m: (ts_number(m.get("ts")), str(m.get("id", "")))):
+        by.setdefault(key(m), []).append(m)
+    return list(by.values())
+
+
 # MARK: - the CLI
 
 

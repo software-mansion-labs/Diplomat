@@ -900,6 +900,21 @@ def test_each_conversation_with_new_pings_is_one_notification(comms_store, monke
     _tick(comms_store, monkeypatch, (_message(8), _decision("none")))
     assert len(shown) == 3
 
+def test_pings_are_notified_by_conversation_as_the_triage_groups_them(comms_store,
+                                                                     monkeypatch):
+    """A thread's first message joins its replies of the same poll, and each
+    notification names the newest by Slack ts, in whatever order the tick lists them."""
+    shown = []
+    comms_store.comms_pinged.connect(lambda t, b: shown.append((t, b)))
+    root = _message(4, "who owns the installer?", dm=False)
+    replies = [_message(5, "I do", user="ola", dm=False, thread=root["ts"]),
+               _message(6, "since May", user="ola", dm=False, thread=root["ts"])]
+    _tick(comms_store, monkeypatch,
+          pings=[replies[1], _message(2, "second"), root, replies[0], _message(1, "first")])
+    assert shown == [("Slack · DM from kacper", "second (+1 more)"),
+                     ("Slack · #general from ola", "since May (+2 more)")]
+
+
 @needs_core
 def test_a_ping_is_notified_when_taken_and_not_again_at_its_triage(comms_store,
                                                                    monkeypatch):

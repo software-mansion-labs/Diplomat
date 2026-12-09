@@ -96,14 +96,9 @@ def ban_mark(item: dict) -> str | None:
 
 
 def _sent(item: dict) -> tuple[int, str]:
-    """Where a ping sits in its chat: its Slack ts (``CommsTS.number``), then its id."""
+    """Where a ping sits in its chat: its Slack ts, then its id."""
     message = item.get("message") or {}
-    secs, _, frac = str(message.get("ts") or "").partition(".")
-    try:
-        n = int(secs) * 1_000_000 + int(frac[:6].ljust(6, "0"))
-    except ValueError:
-        n = 0
-    return n, str(message.get("id", ""))
+    return comms.ts_number(message.get("ts")), str(message.get("id", ""))
 
 
 def sent_at(item: dict) -> datetime | None:
