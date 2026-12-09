@@ -244,6 +244,7 @@ final class PipelineSync {
         }
         edges = PipelineRead.edges(entries)
         carrySyncs()
+        takeSetRatings()
         for i in entries.indices { annotate(&entries[i]) }
         takeOver()
         if settings.fastTrack { dropStaleClears() }
@@ -728,6 +729,7 @@ final class PipelineSync {
     }
 
     func annotate(_ e: inout PipelineEntry) {
+        if let c = cache[e.id], c.set == true, wears(e.labels, c.rating) { cache[e.id]?.set = nil }
         if let r = rating(e) {
             let kept = cache[e.id]
             e.item.rating = r
@@ -763,7 +765,7 @@ final class PipelineSync {
 
     /// The rating kept for `e`, raised by its labels; else theirs, when they rate both.
     func rating(_ e: PipelineEntry) -> PipelineRating? {
-        cache[e.id].map { atLeastLabels($0.rating, e.labels) } ?? labelRating(e.labels)
+        cache[e.id].map { atLeastLabels($0.rating, e) } ?? labelRating(e.labels)
     }
 
     /// `e`'s first rating was pushed or retargeted past, so a rating of it now is its first.
@@ -793,8 +795,10 @@ final class PipelineSync {
         }
     }
 
-    func atLeastLabels(_ r: PipelineRating, _ labels: [String]) -> PipelineRating {
-        let have = levels(labels)
+    /// `r` raised by `e`'s labels; by none while a rating set for it waits to be written over them.
+    func atLeastLabels(_ r: PipelineRating, _ e: PipelineEntry) -> PipelineRating {
+        guard cache[e.id]?.set != true else { return r }
+        let have = levels(e.labels)
         return PipelineRating(risk: max(r.risk, have.risk ?? .low),
                               complexity: max(r.complexity, have.complexity ?? .low))
     }
@@ -1407,7 +1411,7 @@ final class PipelineSync {
         let head = entries[i].item.headSha
         guard recheck(i), entries[i].item.headSha == head else { return failed(id) }
         guard stops(entries[i]).isEmpty else { return }
-        let rating = atLeastLabels(kept, entries[i].labels)
+        let rating = atLeastLabels(kept, entries[i])
         if entries[i].item.kind == .pr {
             guard let head, !head.isEmpty, case .success(let read) = diff(entries[i], at: head) else { return failed(id) }
             let floor = (entries[i].item.source == .gitlab ? PipelineRating.low
@@ -1432,6 +1436,36 @@ final class PipelineSync {
         if mirrors(entries[i], control()), !writeRating(i, rating, .mirror) { failed(entries[i].id) }
     }
 
+    /// Keeps each rating the operator set (`PipelineSetRating`) as its item's, oldest first,
+    /// withdrawing any rating asked for it, and deletes its file. One whose item this sync did
+    /// not read waits for one that does, unless every source was read whole.
+    func takeSetRatings() {
+        guard blocked == nil else { return }
+        let fm = FileManager.default
+        PrivateFiles.prepare(PipelineSetRating.folder(dir))
+        for s in PipelineSetRating.all(in: dir) {
+            guard let request = s.request else {
+                notice("\(s.file.path) names no item and levels, so it was dropped")
+                try? fm.removeItem(at: s.file)
+                continue
+            }
+            guard let i = byURL[PipelineRead.norm(request.item)] else {
+                if readAll {
+                    notice("\(request.item) was not read, so the rating set for it was dropped")
+                    try? fm.removeItem(at: s.file)
+                }
+                continue
+            }
+            let id = entries[i].id
+            cache[id] = PipelineCachedRating(rating: request.rating, why: "set by you", set: true)
+            state.rateAsks[id] = nil
+            state.retry[id] = nil
+            log(id, .rated, describe(request.rating) + ", set by you", rating: request.rating)
+            persist()
+            try? fm.removeItem(at: s.file)
+        }
+    }
+
     /// Writes the kept ratings as labels where they are mirrored and the labels do not say so
     /// yet, the PRs first, then the newest: `labels.mirrorPerSync` a sync.
     func mirror() {
@@ -1442,7 +1476,7 @@ final class PipelineSync {
             guard let kept = cache[e.id], kept.pending != true, mirrors(e, c), banHold(e) == nil,
                   stops(e).isEmpty, !backingOff(e.id), e.root.map({ partial[$0.slug] == nil }) ?? true
             else { return false }
-            return !wears(e.labels, atLeastLabels(kept.rating, e.labels))
+            return !wears(e.labels, atLeastLabels(kept.rating, e))
         }.sorted { a, b in
             entries[a].item.kind == entries[b].item.kind ? newer(a, b) : entries[a].item.kind == .pr
         }
@@ -1453,7 +1487,12 @@ final class PipelineSync {
                 continue
             }
             guard let kept = cache[id]?.rating, mirrors(entries[i], control()), stops(entries[i]).isEmpty else { continue }
-            if writeRating(i, atLeastLabels(kept, entries[i].labels), .mirror) { state.retry[id] = nil } else { failed(id) }
+            if writeRating(i, atLeastLabels(kept, entries[i]), .mirror) {
+                state.retry[id] = nil
+                cache[id]?.set = nil
+            } else {
+                failed(id)
+            }
             persist()
         }
     }
@@ -1555,7 +1594,7 @@ final class PipelineSync {
         state.retry[e.id] = nil
         let fresh = cache[e.id] == nil || pushedPast(e)
         // Never below its labels, nor the rating kept for it before.
-        var rating = atLeastLabels(said.atLeast(cache[e.id]?.rating ?? said), e.labels)
+        var rating = atLeastLabels(said.atLeast(cache[e.id]?.rating ?? said), e)
         var detail = describe(rating) + (why.isEmpty ? "" : ": " + why)
         var floor = e.item.floor ?? PipelineRating(risk: .low, complexity: .low)
         var reasons = floorWhy[e.id] ?? []
@@ -1585,8 +1624,8 @@ final class PipelineSync {
         // Left pending, for `finish` once the stop label is off.
         guard stops(entries[i]).isEmpty else { return }
         // A label put on meanwhile.
-        if atLeastLabels(rating, entries[i].labels) != rating {
-            rating = atLeastLabels(rating, entries[i].labels)
+        if atLeastLabels(rating, entries[i]) != rating {
+            rating = atLeastLabels(rating, entries[i])
             record(i, rating, why, describe(rating) + ", as labelled meanwhile", head: head, base: a.base, again: again,
                    pending: true, first: first)
         }
@@ -1602,7 +1641,7 @@ final class PipelineSync {
         }
         log(e.id, again ? .rerated : .rated, detail, head: head, rating: rating)
         cache[e.id] = PipelineCachedRating(rating: rating, why: why, pending: pending ? true : nil,
-                                           first: first ? true : nil, head: head, base: base)
+                                           first: first ? true : nil, head: head, base: base, set: cache[e.id]?.set)
         entries[i].item.why = why
         entries[i].item.rating = rating
         entries[i].item.ratedBy = "local"

@@ -97,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.setActivationPolicy(.regular)
             NSApp.applicationIconImage = AppIcon.image()
             let store = Store()
+            MemoryGuard.shared.start()
             let window = MainWindow(store: store)
             self.store = store
             mainWindow = window
@@ -157,6 +158,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["DIPLOMAT_LOWDISK_TEST"] == "1" {
             Task { @MainActor in let ok = await LowDiskTest.run(); exit(ok ? 0 : 1) }
         }
+        // Self-test of the memory floors: the dispatcher, and the stop against fake agents
+        // holding real memory. Spawns no agent.
+        if env["DIPLOMAT_LOWMEMORY_TEST"] == "1" {
+            Task { @MainActor in let ok = await LowMemoryTest.run(); exit(ok ? 0 : 1) }
+        }
         // Self-test of prompts whose asset does not load (DIPLOMAT_CORE). Spawns nothing.
         if env["DIPLOMAT_LOST_ASSET_TEST"] == "1" {
             Task { @MainActor in let ok = await LostAssetTest.run(); exit(ok ? 0 : 1) }
@@ -172,9 +178,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["DIPLOMAT_SWEEP_TEST"] == "1" {
             exit(SweepTest.run() ? 0 : 1)
         }
-        // Self-test of WHICH credential the quota probe spends. Both halves of the
-        // candidate list are fixtures, so it reads nothing off this machine and dials
-        // nothing.
+        // Self-test of WHICH credential the quota probe spends, and of ↻ asking it. Both
+        // halves of the candidate list are fixtures, so it reads no credential off this
+        // machine and dials nothing.
         if env["DIPLOMAT_QUOTA_TEST"] == "1" {
             Task { @MainActor in exit(await QuotaTest.run() ? 0 : 1) }
         }
@@ -876,7 +882,7 @@ enum Dump {
     /// Auto-fix monitor self-test: fetch my open PRs in the target repo (real gh),
     /// print the snapshot table, confirm a first-run diff seeds without dispatching,
     /// prove a synthetic transition would fire, and print the exact conflict, review and
-    /// Fix-CI prompts the monitor would spawn. Opens no terminal.
+    /// Fix-CI prompts the monitor would spawn, then `diplomatComments`. Opens no terminal.
     static func autofixPoll() async {
         do {
             let (root, me) = try await Dump.primary()
@@ -970,6 +976,7 @@ enum Dump {
                     case .skipBanned: recon = "reconcile→banned"
                     case .skipCoolingDown(let s): recon = "reconcile→cooldown(\(Int(s))s)"
                     case .skipConcluded: recon = "reconcile→concluded"
+                    case .skipExhausted: recon = "reconcile→exhausted"
                     }
                 } else { recon = "addressed" }
                 print("  #\(r.number)  owe=\(r.oweReview ? "YES" : "no")  \(recon)  "
@@ -1019,7 +1026,9 @@ enum Dump {
         } catch {
             print("AUTOFIX POLL ERROR: \((error as? LocalizedError)?.errorDescription ?? "\(error)")")
         }
+        await diplomatComments()
     }
+
 
     /// Exercises the device-allocator bridge the live panel relies on: the installer
     /// `--check` (node resolution + Process + JSON decode of `AllocatorInstall`) and a

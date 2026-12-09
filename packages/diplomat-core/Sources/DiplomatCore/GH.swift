@@ -107,7 +107,7 @@ public enum GH {
     /// end would wait for that job. The wait is on the deadline rather than
     /// `waitUntilExit`: corelibs sees a process exit only once every descendant
     /// holding its end of the launch socketpair has, so that job would hold the
-    /// wait past the kill.
+    /// wait.
     private static func ask(_ shell: String, _ arguments: [String],
                             until deadline: DispatchTime) throws -> String? {
         let outURL = FileManager.default.temporaryDirectory
@@ -129,7 +129,9 @@ public enum GH {
         proc.terminationHandler = { _ in exited.signal() }
         do { try proc.run() } catch { proc.terminationHandler = nil; return nil }
         if exited.wait(timeout: deadline) == .timedOut {
-            stop(proc)
+            // The whole group, as `OpenCodeCLI.run` kills it: what a hung profile or rc
+            // started outlives the shell.
+            kill(-proc.processIdentifier, SIGKILL)
             throw GHError.loginShellStalled(shell: shell, seconds: lookupTimeout)
         }
         return LoginShell.answer((try? Data(contentsOf: outURL)) ?? Data(), name: "gh")
@@ -241,7 +243,8 @@ public enum GH {
     }
 
     /// Run a shared `assets/graphql` query. A `repo` is passed as `$owner`/`$name`.
-    /// `variables` go through gh's `-f`, which sends the value as a string;
+    /// `variables` go through gh's `-f`, which sends the value as a string, and a key
+    /// repeated as `k[]` as an array of them;
     /// `typedVariables` through `-F`, which lets gh parse it into the JSON type the
     /// query declares — the spelling a `Boolean!` needs.
     ///

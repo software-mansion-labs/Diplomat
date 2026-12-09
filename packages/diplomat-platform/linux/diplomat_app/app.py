@@ -182,6 +182,8 @@ class DiplomatApp:
         self.network_timer.timeout.connect(self.store.run_network_cycle_async)
         self.network_timer.start()
 
+        self.store.start_memory_guard()
+
         # Optional prefill (also used for manual UI checks).
         prefill = os.environ.get("DIPLOMAT_PREFILL")
         if prefill:
@@ -196,7 +198,7 @@ class DiplomatApp:
         act_open = QAction("Open", menu)
         act_open.triggered.connect(self.show_window)
         act_refresh = QAction("Refresh", menu)
-        act_refresh.triggered.connect(self.trigger_refresh)
+        act_refresh.triggered.connect(self.panel.refresh_by_hand)
         act_quit = QAction("Quit", menu)
         act_quit.triggered.connect(self.confirm_quit)
         menu.addAction(act_open)
@@ -275,6 +277,7 @@ class DiplomatApp:
         # Before the widgets a worker is about to signal go away. The window and the
         # tray icon are already hidden, so the pause this can cost goes unseen.
         self.store.stop_pipeline_sync()
+        self.store.stop_memory_guard()
         self.store.wait_for_background()
         self.app.quit()
 

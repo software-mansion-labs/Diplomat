@@ -1,0 +1,75 @@
+{
+  "comments": [
+    {
+      "id": "gid://gitlab/Note/301930",
+      "url": "https://gitlab.example.com/group/sub/proj/-/merge_requests/12#note_301930",
+      "itemURL": "https://gitlab.example.com/group/sub/proj/-/merge_requests/12",
+      "number": 12,
+      "onPR": true,
+      "author": "Carol",
+      "editor": "",
+      "body": "!Diplomat rename this",
+      "createdAt": "2026-12-02T18:00:00Z",
+      "path": "src/app.ts",
+      "line": 42,
+      "reacted": false
+    },
+    {
+      "id": "gid://gitlab/Note/301931",
+      "url": "https://gitlab.example.com/group/sub/proj/-/merge_requests/12#note_301931",
+      "itemURL": "https://gitlab.example.com/group/sub/proj/-/merge_requests/12",
+      "number": 12,
+      "onPR": true,
+      "author": "carol",
+      "editor": "",
+      "body": "!diplomat drop this line",
+      "createdAt": "2026-12-02T18:05:00Z",
+      "path": "src/old.ts",
+      "line": 7,
+      "reacted": false
+    },
+    {
+      "id": "gid://gitlab/Note/301940",
+      "url": "https://gitlab.example.com/group/sub/proj/-/merge_requests/12#note_301940",
+      "itemURL": "https://gitlab.example.com/group/sub/proj/-/merge_requests/12",
+      "number": 12,
+      "onPR": true,
+      "author": "carol",
+      "editor": "dave",
+      "body": "!Diplomat also bump the version",
+      "createdAt": "2026-12-02T19:10:00Z",
+      "path": "",
+      "line": 0,
+      "reacted": false
+    },
+    {
+      "id": "gid://gitlab/Note/302000",
+      "url": "https://gitlab.example.com/group/sub/proj/-/work_items/12#note_302000",
+      "itemURL": "https://gitlab.example.com/group/sub/proj/-/work_items/12",
+      "number": 12,
+      "onPR": false,
+      "author": "dave",
+      "editor": "",
+      "body": "Looks like a regression.\n\n!Diplomat nope",
+      "createdAt": "2026-12-02T19:59:00Z",
+      "path": "",
+      "line": 0,
+      "reacted": false
+    },
+    {
+      "id": "gid://gitlab/Note/302001",
+      "url": "https://gitlab.example.com/group/sub/proj/-/work_items/12#note_302001",
+      "itemURL": "https://gitlab.example.com/group/sub/proj/-/work_items/12",
+      "number": 12,
+      "onPR": false,
+      "author": "carol",
+      "editor": "",
+      "body": "!Diplomat find the cause",
+      "createdAt": "2026-12-02T20:00:00Z",
+      "path": "",
+      "line": 0,
+      "reacted": true
+    }
+  ],
+  "heldAt": "2026-12-03T08:00:00Z"
+}

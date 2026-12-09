@@ -34,10 +34,12 @@ from diplomat_runtime import (
     autobudget,
     autofix,
     claudeaccounts,
+    commands,
     comms,
     core,
     diskfloor,
     localrepos,
+    memfloor,
     network,
     opencodeapi,
     pipeline,
@@ -63,6 +65,7 @@ from . import (
     diplomacynetwork,
     headless,
     issues,
+    memoryguard,
     probes,
     remotemachines,
 )
@@ -484,14 +487,15 @@ class Store(QObject):
         # out-of-budget one (see _log_unaffordable). Two flags, not one: a machine
         # can saturate and drain several times over inside a single spell of having
         # nothing left to spend, and each episode is worth one line of its own.
-        # The low-disk one (see _log_low_disk) is a third for the same reason.
+        # The low-disk and low-memory ones (see _log_low_disk) are two more for the
+        # same reason.
         self._capacity_logged = False
         self._budget_logged: set[bool] = set()  # per currency (autobudget.in_claude)
         self._disk_logged = False
+        self._memory_logged = False
         # Automatic work nothing has started yet — held by the task cap, by the
-        # free-disk floor, by the spending budget, or by its own monitor being
-        # switched off — in the order
-        # it will run. The panel's Agent-tasks list.
+        # free-disk or free-memory floor, by the spending budget, or by its own monitor
+        # being switched off — in the order it will run. The panel's Agent-tasks list.
         #
         # Deliberately NOT persisted. A deferral writes no attempt record precisely so
         # that every poll re-offers everything GitHub still owes, which means the queue
@@ -513,6 +517,8 @@ class Store(QObject):
         # queue it comes from. Replaced, never mutated: the worker thread writes it
         # while the GUI thread draws from it.
         self.starting_tasks: list[autofix.QueuedTask] = []
+        # Starting keys the last commit no longer offered (:meth:`_requeue`).
+        self._unoffered_starting: set[str] = set()
         # This poll's deferrals, published as `queued_tasks` only once the whole cycle
         # has succeeded: a failed fetch means "we no longer know what is owed", which
         # is not the same as "nothing is owed", and must not empty the list.
@@ -653,8 +659,17 @@ class Store(QObject):
         # Pruned on every start — a Store outlives thousands of polls.
         self._workers: list[threading.Thread] = []
         self._workers_lock = threading.Lock()
+        # The window close goes to a worker of its own: tmux can take its time, and the
+        # guard's next look must not wait on it.
+        self.memory_guard = memoryguard.MemoryGuard(
+            lambda record: self.start_background(lambda: self._end_window(record),
+                                                 "memory-guard-close"),
+            self.refresh_activity)
+        self._memory_guard_stop = threading.Event()
 
         self._settings = app_settings()
+        # Its marks may stand past a command never taken.
+        self._settings.remove("diplomatCommentMarks")
         self._pipeline_stale = {w.key for w in self.requested_work if w.pipeline}
         # The checkouts behind `other_repo_paths`, resolved on first read and again
         # whenever the list is set: each is a `git` call, and the wizards read this on
@@ -711,6 +726,14 @@ class Store(QObject):
         for thread in pending:
             thread.join(max(0.0, deadline - time.monotonic()))
         return [t.name for t in pending if t.is_alive()]
+
+    def start_memory_guard(self) -> None:
+        """Run :attr:`memory_guard` on a worker until :meth:`stop_memory_guard`."""
+        self.start_background(lambda: self.memory_guard.run(self._memory_guard_stop),
+                              "memory-guard")
+
+    def stop_memory_guard(self) -> None:
+        self._memory_guard_stop.set()
 
     # MARK: persisted settings
 
@@ -1001,6 +1024,18 @@ class Store(QObject):
         self._settings.setValue("communityIssuesEnabled", bool(value))
         if not value:
             self._settings.remove("communityIssuesSince")
+
+    @property
+    def diplomat_comments_enabled(self) -> bool:
+        """Queue what each comment of mine starting with ``!Diplomat`` asks for. On by
+        default (matches macOS). Off, no comment is read and every root keeps its mark, so
+        switching it back on reads from there, at most :data:`commands.LOOKBACK` back
+        (:meth:`_poll_diplomat_comments`)."""
+        return self._settings.value("diplomatCommentsEnabled", True, bool)
+
+    @diplomat_comments_enabled.setter
+    def diplomat_comments_enabled(self, value: bool) -> None:
+        self._settings.setValue("diplomatCommentsEnabled", bool(value))
 
     @property
     def review_allowlist_raw(self) -> str:
@@ -1929,6 +1964,7 @@ class Store(QObject):
                     self._poll_my_prs(snaps)
                 self._poll_review_requests(read, complete)
                 self._poll_community_issues(read, complete)
+                self._poll_diplomat_comments(read, complete)
                 # Last, so the monitors' finds keep the places they were found in:
                 # the operator's own sweep bands behind them anyway, and a fifty-item
                 # ask offered first would otherwise decide the arrangement of a queue
@@ -2080,28 +2116,25 @@ class Store(QObject):
 
     def _reconcile_my_conflicts(self, snaps: list, now: float) -> None:
         """Level-triggered: any CONFLICTING PR of mine with no agent on it gets a
-        (re)dispatch. Records are kept while the PR is CONFLICTING/UNKNOWN and pruned
-        once it goes MERGEABLE."""
+        (re)dispatch, filed under its head sha (:func:`autofix.conflict_decide`): a head
+        gets at most :data:`autofix.CONFLICT_MAX_ATTEMPTS` runs on the backoff ladder,
+        and none after one that ended on its own word. Records are kept while the PR is
+        CONFLICTING/UNKNOWN and pruned once it goes MERGEABLE."""
         key = "myConflictAttempts"
         attempts = self._load_attempts(key)
+        dispatched: dict[str, autofix.ReviewAttempt] = {}
         conflicted = [s for s in snaps if s.mergeable == "CONFLICTING"]
         for s in conflicted:
-            k = s.item
-            action, val = autofix.decide(
-                attempts.get(k),
-                autofix.STAMP_CONFLICTING,
-                self._in_flight(s.url),
-                False,
-                now,
-            )
+            action, val = autofix.conflict_decide(
+                attempts.get(s.item), s.head_sha, self._in_flight(s.url), now)
             if action == "dispatch" and self._dispatch_conflict_fix(
                 s.number, s.url, int(val), "auto", head_sha=s.head_sha
             ):
-                attempts[k] = autofix.ReviewAttempt(
-                    autofix.STAMP_CONFLICTING, now, int(val)
-                )
+                dispatched[s.item] = autofix.ReviewAttempt(s.head_sha, now, int(val))
+        # Onto the records as they stand now: a retirement can conclude one meanwhile.
+        records = {**self._load_attempts(key), **dispatched}
         keep = {s.item for s in snaps if s.mergeable != "MERGEABLE"}
-        self._save_attempts(key, {k: v for k, v in attempts.items()
+        self._save_attempts(key, {k: v for k, v in records.items()
                                   if k in keep or self._held(k)})
         # Re-staged unchanged, so this cycle's commit keeps it; nothing new starts on an
         # undecided status.
@@ -2208,6 +2241,150 @@ class Store(QObject):
             current = {r.key for r in roots}
             marks = {k: v for k, v in marks.items() if k in current}
         self._settings.setValue("communityIssuesSince", json.dumps(marks))
+
+    def _signed_in(self, root: LocalRepo) -> str:
+        """The forge's signed-in login in ``root``: gh's on GitHub, never the username
+        override, which can name anyone; glab's on GitLab (:meth:`me_for`). Raises while it
+        is unknown."""
+        if root.is_gitlab:
+            return self.me_for(root)
+        if not self.me:
+            raise GHError(GITHUB_LOGIN_UNKNOWN)
+        return self.me
+
+    def _command_marks(self) -> dict[str, commands.CommandMark]:
+        """The ``!Diplomat`` comment monitor's mark per root key. One that does not read
+        is left out, so its root reads as :data:`commands.UNREAD` rather than failing every
+        poll."""
+        try:
+            stored = json.loads(str(self._settings.value("diplomatCommentReads", "", str)
+                                    or "{}"))
+        except ValueError:
+            stored = {}
+        if not isinstance(stored, dict):
+            return {}
+        return {str(k): m for k, v in stored.items()
+                if (m := commands.CommandMark.from_json(v)) is not None}
+
+    def _poll_diplomat_comments(self, roots: list[LocalRepo], complete: bool = True) -> None:
+        """Queue what each comment of mine starting with ``!Diplomat`` in a root since its
+        mark asks for (:mod:`commands`).
+
+        Mine is the forge's signed-in account (:meth:`_signed_in`); a root where it is
+        unknown fails its read. The poll reads gh's login only when no override stands in
+        for it, so it is read here while one does.
+
+        Each root keeps its own mark, and one with none reads :data:`commands.LOOKBACK` back
+        (:data:`commands.UNREAD`): a command is pending until it carries my 👀, so one left
+        before this was switched on or the root added runs too. A root whose read failed
+        keeps its mark (logged by :meth:`_note_roots_read`); a removed root's mark is dropped
+        while every root resolves (``complete``), as :meth:`_poll_community_issues` does."""
+        if not self.diplomat_comments_enabled:
+            return
+        if not self.me and self.effective_me:
+            self.fetch_me()
+        marks = self._command_marks()
+        read: list[LocalRepo] = []
+        failed: list[tuple[LocalRepo, Exception]] = []
+        picked: list[tuple[LocalRepo, commands.ForgeComment, str]] = []
+        for root in roots:
+            now = datetime.now(timezone.utc)
+            mark = marks.get(root.key, commands.UNREAD)
+            try:
+                me = self._signed_in(root)
+                page = autofixmonitor.fetch_diplomat_comments(
+                    root, me, commands.window_start(mark, now))
+            except Exception as exc:  # noqa: BLE001 - any failure leaves the root unread
+                failed.append((root, exc))
+                continue
+            read.append(root)
+            taken, deferred, asked = self._queue_diplomat_comments(
+                root, commands.scan(page.comments, me, mark, now))
+            picked += [(root, c, said) for c, said in asked]
+            marks[root.key] = commands.advance(mark, taken, now, page.held_at, deferred)
+        self._note_roots_read("!Diplomat comments", read, failed)
+        if complete:
+            current = {r.key for r in roots}
+            marks = {k: v for k, v in marks.items() if k in current}
+        self._settings.setValue("diplomatCommentReads",
+                                json.dumps({k: m.to_json() for k, m in marks.items()}))
+        # Last, so a slow or failing reaction costs no ask and no mark.
+        for root, c, said in picked:
+            self._react_to_command(root, c, said)
+
+    @staticmethod
+    def _react_to_command(root: LocalRepo, c: commands.ForgeComment, said: str) -> None:
+        """👀 on a comment that went into an ask (:func:`autofixmonitor.react_to_command`),
+        what tells a later read it was taken. Best effort: a failure is a feed line after
+        ``said``, the line that queued it, and is not tried again; only this machine's
+        ``seen`` then keeps the comment from being queued twice."""
+        try:
+            autofixmonitor.react_to_command(root, c)
+        except Exception as exc:  # noqa: BLE001 - the ask stands either way
+            activity.log("auto", commands.PR_KIND if c.on_pr else commands.ISSUE_KIND,
+                         f"{said}, but 👀 could not be added to {c.url}: {str(exc)[:120]}")
+
+    def _queue_diplomat_comments(
+            self, root: LocalRepo, found: list[commands.ForgeComment]
+    ) -> tuple[list[commands.ForgeComment], list[commands.ForgeComment],
+               list[tuple[commands.ForgeComment, str]]]:
+        """Queue each of ``found`` as the ask of its item, or onto that ask while it waits,
+        so one agent takes every comment waiting on an item, in order. Return the ones
+        taken; the ones left for a later read, which hold the mark for them
+        (:func:`commands.advance`); and each that went into an ask, with the head of the
+        feed line saying so. One on an item whose ask is starting, or carried by the
+        Diplomacy Network, is left: that agent's prompt is built."""
+        roots = len(review.repo_roots())
+        taken: list[commands.ForgeComment] = []
+        deferred: list[commands.ForgeComment] = []
+        asked: list[tuple[commands.ForgeComment, str]] = []
+        for c in found:
+            cfg = commands.CommandConfig.from_comment(c)
+            ask = autofix.RequestedWork(number=c.number, url=c.item_url, author="",
+                                        config=cfg.to_json(), repo=root.key)
+            if any(e.id == ask.key for e in self.starting_tasks):
+                deferred.append(c)
+                continue
+            if self._request([ask])[0]:
+                how = "queued"
+            else:
+                added = self._add_to_ask(ask.key, c)
+                if added is None:
+                    deferred.append(c)
+                    continue
+                how = "added to the queued ask" if added else ""
+            taken.append(c)
+            if how:
+                said = f"!Diplomat comment on {item_label(ask.item or '', roots)} - {how}"
+                activity.log("auto", cfg.verb, f"{said}: {c.url}")
+                asked.append((c, said))
+        return taken, deferred, asked
+
+    def _add_to_ask(self, key: str, c: commands.ForgeComment) -> bool | None:
+        """Add ``c`` to the ``!Diplomat`` ask ``key`` and redraw its row, so the prompt it
+        runs with carries it: True, or False when the ask holds it already. ``None`` when
+        no such ask waits to take it: none does, the Diplomacy Network carries it, or it
+        started or went meanwhile. Not :meth:`_request`, which keeps a waiting ask as it
+        is."""
+        with self._requested_lock:
+            ask = next((r for r in self.requested_work if r.key == key), None)
+        if ask is None or ask.offered:
+            return None
+        cfg = commands.CommandConfig.from_json(ask.config)
+        more = cfg.adding(c)
+        if more == cfg:
+            return False
+        grown = dataclasses.replace(ask, config=more.to_json())
+        # Assembled before it is stored, as :meth:`_request` does.
+        task = self._requested_task(grown)
+        with self._requested_lock:
+            if (any(e.id == key for e in self.starting_tasks)
+                    or ask not in self.requested_work):
+                return None
+            self.requested_work = [grown if r.key == key else r for r in self.requested_work]
+            self.queued_tasks = [task if t.id == key else t for t in self.queued_tasks]
+        self.tasks_changed.emit()
+        return True
 
     def _poll_review_requests(self, roots: list[LocalRepo], complete: bool = True) -> None:
         """Dispatch the reviews requested of me in every root. A concluded record is
@@ -2336,7 +2513,7 @@ class Store(QObject):
         (:meth:`_offer_tracked`), booked and counted as a spawn and answered with a
         :class:`diplomacynetwork.Offered` (``"spawned"``) or a
         :class:`diplomacynetwork.Refused`. Only a paused monitor or queue then holds it:
-        the cap, the disk and the budget are the claiming machine's
+        the cap, the disk, the memory and the budget are the claiming machine's
         (:func:`network.admit`). A Pipeline rating is never offered: it starts no agent but
         a headless job here (:meth:`_start_rating`), which this device's gates hold
         whatever the network's switch.
@@ -2351,12 +2528,14 @@ class Store(QObject):
         agents on this device (``_auto_tasks_running``), held outright while its own
         monitor is switched off (:meth:`is_paused`) or the queue is
         (:attr:`queue_auto_run`), held when the disk agents write to is below its
-        free-space floor (:mod:`diskfloor`), and held again when what is left of the
+        free-space floor (:mod:`diskfloor`) or this device's memory below its own
+        (:mod:`memfloor`), and held again when what is left of the
         limits it spends against will not cover it (:mod:`autobudget`); a panel click
         is subject to none of them. Every one of those refusals queues the job, which
         is what the panel's Agent-tasks list shows as *queued*: a monitor's find by
         :meth:`_stage_queued`, an ask by staying on the ask list, which
-        :meth:`_offer_requested_work` re-offers every poll.
+        :meth:`_offer_requested_work` re-offers every poll, and one the queue
+        dispatched also by :meth:`_requeue`.
 
         ``bypass_capacity`` is for the two callers that have already answered the
         capacity question themselves: the queue drain (which counted the free slot
@@ -2365,11 +2544,11 @@ class Store(QObject):
         measurement — not just its verdict — so neither pays for a second ``ps``
         scan, and so a forced run cannot re-queue itself for want of a slot.
 
-        ``forced`` is only the second of those, and lifts the budget and the disk
-        floor. The drain runs the machine's own automatic work, and work that could
-        not be afforded when it was found cannot be afforded by having waited in a
+        ``forced`` is only the second of those, and lifts the budget and the disk and
+        memory floors. The drain runs the machine's own automatic work, and work that
+        could not be afforded when it was found cannot be afforded by having waited in a
         list, nor does a disk drain by being waited on; only the operator pressing
-        "execute now" overrides those two, exactly as only they override the cap."""
+        "execute now" overrides those, exactly as only they override the cap."""
         item = job.item
         if item is not None:
             with self._dispatching_lock:
@@ -2394,21 +2573,28 @@ class Store(QObject):
             # with a link and no number is a PR of another checkout, which the dedup
             # does not cover.
             agent_on_pr = item is not None and self._in_flight(job.pr_url or "")
-            # Networked, the claiming machine answers for its own disk, cap and budget,
-            # so neither disk nor budget is read here. A rating runs here either way.
+            # Networked, the claiming machine answers for its own disk, memory, cap and
+            # budget, so none of those is read here. A rating runs here either way.
             rating = job.kind == autofix.QUEUE_RATE_ACTION
             networked = diplomacynetwork.enabled() and not rating
             # The disk first: it outranks every other hold on auto work. Measured on
             # the fullest of the volumes an agent fills: the repo roots (its
-            # worktree) and ~/.diplomat (the tool caches).
+            # worktree) and ~/.diplomat (the tool caches). Memory second, read whatever
+            # the disk says, so its episode ends when memory recovers behind a low disk.
             disk = None
             low_disk = False
+            memory = None
+            low_memory = False
             if (source == autofix.SOURCE_AUTO and not agent_on_pr and not forced
                     and not networked):
                 disk = self._lowest_disk()
                 low_disk = disk is not None and disk.low
                 if not low_disk:
                     self._disk_logged = False
+                memory = memfloor.read()
+                low_memory = memory is not None and memory.low
+                if not low_memory:
+                    self._memory_logged = False
             # Measured only for an auto job that would otherwise run: the count
             # costs a `ps` scan, a panel click is never capped, and an in-flight
             # PR spawns nothing either way — so in both of those the answer would
@@ -2417,7 +2603,7 @@ class Store(QObject):
             full = False
             paused = False
             if (source == autofix.SOURCE_AUTO and not agent_on_pr and not bypass_capacity
-                    and not low_disk):
+                    and not low_disk and not low_memory):
                 full = self._auto_tasks_running() >= self.auto_task_limit
                 if not full:
                     self._capacity_logged = False
@@ -2440,17 +2626,21 @@ class Store(QObject):
             claude = autobudget.in_claude(job)
             if (source == autofix.SOURCE_AUTO and not agent_on_pr
                     and not forced and not at_capacity and not low_disk
-                    and not networked and autobudget.enabled()):
+                    and not low_memory and not networked and autobudget.enabled()):
                 budget = autobudget.decide(claude=claude)
                 if budget.affordable:
                     self._budget_logged.discard(claude)
             verdict = autofix.dispatch_decide(
                 source, banned, agent_on_pr, full,
-                not budget.affordable, outside_allowlist, low_disk,
+                not budget.affordable, outside_allowlist, low_disk, low_memory,
                 paused=paused, network=networked,
             )
             if verdict == autofix.VERDICT_LOW_DISK:
                 self._log_low_disk(disk)
+                self._stage_queued(job, attempt)
+                return verdict
+            if verdict == autofix.VERDICT_LOW_MEMORY:
+                self._log_low_memory(memory)
                 self._stage_queued(job, attempt)
                 return verdict
             if verdict == autofix.VERDICT_AT_CAPACITY:
@@ -2587,7 +2777,7 @@ class Store(QObject):
             pr_number=number,
             ledger_key=autofix.ledger_key(autofix.WORK_CONFLICTS, url, head_sha),
             counter="conflicts",
-            attempt_stamp=autofix.STAMP_CONFLICTING,
+            attempt_stamp=head_sha,
             checkout=root.path,
         )
         return self.dispatch_agent(job, source, attempt) == "spawned"
@@ -3113,6 +3303,15 @@ class Store(QObject):
                      f"Deferring auto work — {diskfloor.describe(disk)}")
         self.refresh_activity()
 
+    def _log_low_memory(self, memory: memfloor.Reading) -> None:
+        """:meth:`_log_low_disk`, for memory."""
+        if self._memory_logged:
+            return
+        self._memory_logged = True
+        activity.log("auto", "low-memory",
+                     f"Deferring auto work — {memfloor.describe(memory)}")
+        self.refresh_activity()
+
     # MARK: - the queue behind the cap
     #
     # A refusal writes no attempt record, so every poll re-offers whatever GitHub
@@ -3121,14 +3320,16 @@ class Store(QObject):
     # show and the operator can arrange, drained in THEIR order at the top of a cycle,
     # before the monitors go looking for more.
     #
-    # Two holds put work here. The device's cap holds work it has no slot for, and the
+    # The dispatch gate's holds put work here: the device's cap, a switched-off monitor,
+    # a switched-off queue, low disk, the budget, an unreadable ban list, and a network
+    # that does not take automatic work. The cap holds work it has no slot for, and the
     # drain releases it as slots free. A switched-off monitor holds its own work
     # indefinitely: it is queued so the panel can show what the PRs owe, and only a
     # click ("execute now"), a Comms ping that asks for it, or the toggle coming back
     # on starts it.
 
     def _stage_queued(self, job: autofix.AgentJob, attempt: int) -> None:
-        """Remember one at-capacity refusal as a queued task. Called from the single
+        """Remember one held job as a queued task. Called from the single
         dispatch gate, so every deferral is queued however it was triggered — the my-PR
         reconcilers, the review-request monitor, or the review edge-trigger. One poll
         can offer the same key twice; which of the two runs is decided in
@@ -3169,12 +3370,13 @@ class Store(QObject):
         staged = self._staged_queue + self._comms_kept_adopted(self._staged_queue)
         # A root whose read failed offered nothing this cycle; its rows stand.
         offered = {e.id for e in staged}
-        staged += [e for e in self.queued_tasks if e.id not in offered
+        staged += [e for e in self.queued_tasks + self.starting_tasks if e.id not in offered
                    and e.job.item is not None and self._held(e.job.item)]
         by_id = {e.id: e for e in staged}
         ordered = autofix.queue_order([e.id for e in staged], self.queued_task_order)
         self.queued_task_order = ordered
         starting = {e.id for e in self.starting_tasks}
+        self._unoffered_starting = starting - set(ordered)
         before = self.queued_tasks
         self.queued_tasks = [by_id[k] for k in ordered if k not in starting]
         waiting = {e.job.label for e in staged}
@@ -3346,22 +3548,28 @@ class Store(QObject):
         # A fix carries its issue's link but no PR number: the dispatch dedup keys on a
         # PR number, which an issue's would collide with. The assignee claim, which
         # every machine sees, keeps two agents off one issue.
-        is_pr = entry.action == autofix.QUEUE_REVIEW_ACTION
+        is_pr = entry.action in (autofix.QUEUE_REVIEW_ACTION, autofix.QUEUE_COMMAND_ACTION)
+        command = entry.action in (autofix.QUEUE_COMMAND_ACTION,
+                                   autofix.QUEUE_COMMAND_ISSUE_ACTION)
+        home = self._root_named(entry.repo) or repo_of_key(entry.repo)
         # A Pipeline ask carries its effect's url, which a fix's attempt record and a
-        # rating's job are found by.
+        # rating's job are found by; a ``!Diplomat`` ask its item's.
         # Any other is built from the ask's root key, not its url (which may be empty), so
         # the run stays that root's even once the root is gone.
-        link = entry.url if is_pr or entry.pipeline else (
-            (self._root_named(entry.repo) or repo_of_key(entry.repo)).link(
-                "issues", entry.number) if entry.item else None)
+        link = entry.url if is_pr or entry.pipeline or command else (
+            home.link("issues", entry.number) if entry.item else None)
         where = (entry.config.get("home") or {}).get("path") or entry.config.get("checkout")
+        # A ``!Diplomat`` ask's config names no root: its prompt is built in its own.
+        prompt = ("" if rating
+                  else commands.CommandConfig.from_json(entry.config, home=home).build_prompt()
+                  if command else promptcore.build_prompt(entry.config))
         task = autofix.QueuedTask(
             id=entry.key,
             job=autofix.AgentJob(
                 kind=entry.action,
                 audit_action=entry.action,
                 label=label,
-                prompt="" if rating else promptcore.build_prompt(entry.config),
+                prompt=prompt,
                 pr_url=link,
                 pr_number=entry.number if is_pr else None,
                 author_login=entry.author or None,
@@ -3656,14 +3864,13 @@ class Store(QObject):
             if verdict == "failed":
                 return
             # Every remaining entry run in the same place would be priced against the
-            # same windows (one in the same currency), or the same disk, or offered to
-            # the same silent or stopping daemon, and get the same answer, and the
-            # dispatch has already re-staged this one for the commit at the end of the
-            # cycle. Draining on would cost a round of refusals to no end. A refusal for
-            # the job's own reason moves on to the next.
+            # same windows (one in the same currency), or the same disk or memory, or
+            # offered to the same silent or stopping daemon, and get the same answer, and
+            # this one is back in its place on the list. Draining on would cost a round of
+            # refusals to no end. A refusal for the job's own reason moves on to the next.
             if verdict == autofix.VERDICT_UNAFFORDABLE:
                 broke.add(claude)
-            elif verdict == autofix.VERDICT_LOW_DISK or (
+            elif verdict in (autofix.VERDICT_LOW_DISK, autofix.VERDICT_LOW_MEMORY) or (
                     verdict == diplomacynetwork.VERDICT_REFUSED and not verdict.own):
                 stopped.add(here)
 
@@ -3686,6 +3893,19 @@ class Store(QObject):
         if len(remaining) != len(self.queued_tasks):
             self.queued_tasks = remaining
             self.tasks_changed.emit()
+
+    def _requeue(self, entry: autofix.QueuedTask) -> None:
+        """Put a task back where the operator's arrangement places it, unless a poll
+        that no longer offered it committed while it was starting. The arrangement is
+        only read: rewriting it here would prune the keys of rows starting or just
+        dropped."""
+        if entry.id in self._unoffered_starting:
+            return
+        tasks = [entry] + self.queued_tasks
+        by_id = {e.id: e for e in tasks}
+        self.queued_tasks = [by_id[k] for k in autofix.queue_order(
+            [e.id for e in tasks], self.queued_task_order)]
+        self.tasks_changed.emit()
 
     def is_paused(self, counter: str | None) -> bool:
         """Whether the monitor, or the Pipeline, that owns this work is switched off.
@@ -3752,13 +3972,14 @@ class Store(QObject):
         starts goes through here again."""
         if any(e.id == entry.id for e in self.starting_tasks):
             return
+        self._unoffered_starting.discard(entry.id)
         self.queued_tasks = [e for e in self.queued_tasks if e.id != entry.id]
         self.starting_tasks = self.starting_tasks + [entry]
         self.tasks_changed.emit()
 
     def _end_starting(self, task_id: str) -> None:
-        """The spawn answered: the task is a running agent, or it is nothing. Either
-        way the panel has its own row for what happened next."""
+        """The spawn answered: the task is a running agent, back in the queue, or
+        nothing. Whichever, the panel has its own row for what happened next."""
         remaining = [e for e in self.starting_tasks if e.id != task_id]
         if len(remaining) != len(self.starting_tasks):
             self.starting_tasks = remaining
@@ -3769,9 +3990,9 @@ class Store(QObject):
         and record the attempt its monitor would have recorded.
 
         ``forced`` is the operator's "execute now", and is the only thing that also
-        overrides the spending budget and the disk floor. The drain does not: it is
-        the machine starting its own automatic work, and a task that could not be
-        afforded when it was found is not afforded by having waited in a list.
+        overrides the spending budget and the disk and memory floors. The drain does
+        not: it is the machine starting its own automatic work, and a task that could
+        not be afforded when it was found is not afforded by having waited in a list.
 
         Dispatched as ``SOURCE_AUTO`` whatever put it in the queue, including a review
         the operator asked for. That is not about who wanted the work but about what
@@ -3788,7 +4009,8 @@ class Store(QObject):
 
         This is also the one place a task crosses from the queue into the starting
         band, whether the drain reached it or the operator clicked: it is a row on the
-        panel the whole way across, never drawn twice and never missing."""
+        panel the whole way across, never drawn twice and never missing. One the gate
+        defers crosses back (:meth:`_requeue`)."""
         self._begin_starting(entry)
         try:
             verdict = self.dispatch_agent(
@@ -3807,6 +4029,10 @@ class Store(QObject):
             self._note_comms_started(entry)
         elif verdict == autofix.VERDICT_BANNED:
             self._note_comms_banned(entry)
+        elif verdict in (autofix.VERDICT_LOW_DISK, autofix.VERDICT_LOW_MEMORY,
+                         autofix.VERDICT_UNAFFORDABLE, bans.VERDICT_UNREADABLE,
+                         diplomacynetwork.VERDICT_REFUSED):
+            self._requeue(entry)
         self._settle_requested(entry, verdict)
         return verdict
 
@@ -3843,11 +4069,12 @@ class Store(QObject):
 
         It stays AUTO work - same ``Auto · `` label, same auto-handled counter, and once
         running it occupies a slot like any other automatic agent, so the rest of the
-        queue waits behind it. Of the five asymmetries the gate draws between a click
-        and a monitor tick (capacity, disk, budget, counters, label) this borrows
-        exactly three: the cap, the disk floor and the spending budget, which are the
-        three the operator is overriding. All three are judgements of what this machine
-        should do next, and the operator looking at the row knows something they do not.
+        queue waits behind it. Of the six asymmetries the gate draws between a click
+        and a monitor tick (capacity, disk, memory, budget, counters, label) this
+        borrows exactly four: the cap, the disk and memory floors and the spending
+        budget, which are the four the operator is overriding. All four are judgements
+        of what this machine should do next, and the operator looking at the row knows
+        something they do not.
 
         On a worker thread, like every other dispatch path: it assembles nothing but it
         does spawn a terminal. The row is moved into the starting band HERE, on the GUI
@@ -3856,7 +4083,7 @@ class Store(QObject):
         entry = next((e for e in self.queued_tasks if e.id == task_id), None)
         if entry is None:
             return
-        # Refused before it leaves the queue, where it would be missing until the next poll.
+        # Refused in place, rather than sent through the starting band to be refused there.
         self.refresh_activity()
         if self.held_by_ban_list(entry):
             self.error = f"{entry.job.label}: {bans.UNREADABLE}."
@@ -3884,8 +4111,8 @@ class Store(QObject):
                          and entry.job.kind != autofix.QUEUE_RATE_ACTION
                          else f"{label} — started ahead of the task cap")
         # The rest are all logged by the step that decided them, but a feed line is
-        # not an answer to a click: the row vanished and nothing opened, so say why in
-        # the panel, as the wizards do for their own refusals.
+        # not an answer to a click: nothing opened, so say why in the panel, as the
+        # wizards do for their own refusals.
         elif verdict == diplomacynetwork.VERDICT_REFUSED:
             self.error = f"{label} was not offered: {verdict.sentence}."
         elif verdict == "failed":
@@ -4339,7 +4566,8 @@ class Store(QObject):
                     verdict.state == agentstate.FINISHED or verdict.spent):
                 self._forget_offered(r.network)
         for kind, key in ((autofix.WORK_REVIEW_REQ, "reviewReqAttempts"),
-                          (autofix.WORK_CI, "myCIAttempts")):
+                          (autofix.WORK_CI, "myCIAttempts"),
+                          (autofix.WORK_CONFLICTS, "myConflictAttempts")):
             concluded = autofix.concluded(gone, t.states, kind)
             if concluded:
                 self._save_attempts(key, autofix.conclude(self._load_attempts(key),
@@ -4423,15 +4651,17 @@ class Store(QObject):
         read from. :meth:`_retire_finished` logs the result once the book lets the run
         go; a run it keeps is closed again next tick.
         """
-        out = []
-        for record in t.close_on_retire:
-            session_id = probes.service_session(record)
-            if session_id:
-                opencodeapi.interrupt(session_id)
-            out.append((record,
-                        tmuxwatch.kill_session(tmuxwatch.session_name(record.run_id))
-                        or tmuxwatch.kill_window_for_tty(record.tty)))
-        return out
+        return [(record, self._end_window(record)) for record in t.close_on_retire]
+
+    @staticmethod
+    def _end_window(record: agentstate.RunRecord) -> bool:
+        """Close a run's window, and interrupt its 2.x OpenCode turn, which outlives
+        the window (:func:`opencodeapi.interrupt`). Returns whether the window closed."""
+        session_id = probes.service_session(record)
+        if session_id:
+            opencodeapi.interrupt(session_id)
+        return (tmuxwatch.kill_session(tmuxwatch.session_name(record.run_id))
+                or tmuxwatch.kill_window_for_tty(record.tty))
 
     def _reap_wedged_windows(self, t: agentstate.Tick) -> set[str]:
         """Close the terminal of every run a backstop ended — the quiescence clock, or
@@ -4475,12 +4705,7 @@ class Store(QObject):
         """
         refused: set[str] = set()
         for record in t.reapable:
-            # A 2.x OpenCode turn outlives its window (:func:`opencodeapi.interrupt`).
-            session_id = probes.service_session(record)
-            if session_id:
-                opencodeapi.interrupt(session_id)
-            if not (tmuxwatch.kill_session(tmuxwatch.session_name(record.run_id))
-                    or tmuxwatch.kill_window_for_tty(record.tty)):
+            if not self._end_window(record):
                 refused.add(record.run_id)
                 # Once per episode: the stamp is None only before the first refusal.
                 # A window nothing can close is retried for the life of the applet, and
@@ -4635,7 +4860,7 @@ class Store(QObject):
 
     # MARK: telemetry samples
 
-    def run_telemetry_sample_async(self) -> None:
+    def run_telemetry_sample_async(self, *, force: bool = False) -> None:
         """Take one quota/token reading for the telemetry ledger, off the UI thread.
 
         Driven by its own timer rather than off the back of the auto-fix poll,
@@ -4643,13 +4868,13 @@ class Store(QObject):
         tokens that goes on the monitored repo is worth knowing whether or not
         the monitors are enabled, and pricing the rate-limit window needs an
         unbroken sample series regardless. :func:`telemetry.sample_due` does the pacing, so calling
-        this more often than the sample interval is free.
+        this more often than the sample interval is free. ``force`` skips it, for Refresh.
 
         The quota probe insists (:func:`quota.reading`), so a worker can outlive
         the gap between turns — and until it writes, :func:`telemetry.sample_due` still
         says a sample is owed. The lock is what keeps that from becoming several.
         """
-        if not telemetry.sample_due():
+        if not force and not telemetry.sample_due():
             return
         if not self._telemetry_sample_lock.acquire(blocking=False):
             return  # a sample is already being taken
@@ -6789,13 +7014,15 @@ class Store(QObject):
     def _network_admit(self, snapshot: network.Snapshot) -> network.Admit:
         """How many more tasks this machine takes: what is left of the automatic cap
         after the runs it executes for the network, its own local agents and its ratings, and
-        nothing at all while the disk is low, the budget is spent or automatic work is
-        switched off (:func:`network.admit`)."""
+        nothing at all while the disk or memory is low, the budget is spent or automatic
+        work is switched off (:func:`network.admit`)."""
         disk = self._lowest_disk()
+        memory = memfloor.read()
         local = len(self._tick_with(network.tasks(snapshot)).cap_load) + len(self.running_ratings)
         return network.admit(
             self.auto_task_limit, network.running(snapshot) + local,
             low_disk=disk is not None and disk.low,
+            low_memory=memory is not None and memory.low,
             affordable=not autobudget.enabled() or autobudget.decide().affordable,
             auto_run=self.queue_auto_run)
 

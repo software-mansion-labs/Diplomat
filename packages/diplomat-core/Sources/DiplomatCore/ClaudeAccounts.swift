@@ -25,6 +25,12 @@ public struct ClaudeAccount: Equatable, Sendable {
         isDefault ? AgentModel.claudeHomeURL() : URL(fileURLWithPath: dir, isDirectory: true)
     }
 
+    /// Claude Code's state file, holding `hasCompletedOnboarding` and each folder's
+    /// `projects[<dir>].hasTrustDialogAccepted`. The default account's sits beside its home.
+    public var stateFile: URL {
+        (isDefault ? home.deletingLastPathComponent() : home).appendingPathComponent(".claude.json")
+    }
+
     /// The login-Keychain item Claude Code keeps this account's OAuth token in on macOS:
     /// suffixed with the first 8 hex digits of SHA-256 of `CLAUDE_CONFIG_DIR` when that
     /// is set.
@@ -193,5 +199,34 @@ public enum ClaudeAccounts {
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let id = obj["id"] as? String else { return first }
         return listed.first { $0.id == id } ?? first
+    }
+
+    // MARK: - First-run screens
+
+    /// Records `dir` trusted and Claude Code's first-run setup done in `account`'s
+    /// state file (nil: the default account's), so an agent started in `dir` stops at
+    /// neither the trust prompt nor the theme picker. Inside a git repo Claude Code
+    /// ignores trust in any folder above the repo's root, so each folder is trusted
+    /// itself, by its physical path as Claude Code keys it. A missing or unreadable file
+    /// is left alone rather than replaced.
+    public static func trust(_ dir: String, for account: ClaudeAccount?) {
+        let account = account ?? ClaudeAccount(id: "", name: "Claude Code", dir: defaultDir())
+        let file = URL(fileURLWithPath: OpenCodeCLI.physicalPath(account.stateFile.path))
+        guard let data = try? Data(contentsOf: file),
+              var state = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return }
+        let key = OpenCodeCLI.physicalPath(normalized(PrivateFiles.expandingTilde(dir)))
+        var projects = state["projects"] as? [String: Any] ?? [:]
+        var entry = projects[key] as? [String: Any] ?? [:]
+        guard entry["hasTrustDialogAccepted"] as? Bool != true
+                || state["hasCompletedOnboarding"] as? Bool != true else { return }
+        entry["hasTrustDialogAccepted"] = true
+        projects[key] = entry
+        state["projects"] = projects
+        state["hasCompletedOnboarding"] = true
+        guard let out = try? JSONSerialization.data(withJSONObject: state,
+                                                    options: [.prettyPrinted, .withoutEscapingSlashes])
+        else { return }
+        PrivateFiles.writeWhole(out, to: file)
     }
 }

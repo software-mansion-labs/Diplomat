@@ -183,6 +183,71 @@ enum AutofixMonitor {
         }
     }
 
+    /// `root`'s comments since `since` (`Commands.windowStart`), as `Commands.scan` reads
+    /// them, each once: page after page, each from the last one's `heldAt`, until a short
+    /// page, one held no later than its `since`, or `CommandRead.maxPages`; held at the
+    /// last `heldAt`, nil after a short page. On GitHub, `me`'s commands among the
+    /// conversation and inline comments (`CommandRead.github`), each read again for who
+    /// last edited it, which REST does not say, and for my 👀 (`commands-verify`); on
+    /// GitLab every user note, editor and 👀 included (`gitlab-commands`). Also counts the
+    /// rows read and the candidates among them, for the live dump.
+    static func readDiplomatComments(root: PRRef.LocalRepo, me: String, since: String) async throws
+        -> (rows: Int, candidates: Int, page: CommandRead.Page) {
+        let repo = "repos/\(root.owner)/\(root.repo)"
+        func count(_ data: Data) -> Int { ((try? JSONSerialization.jsonObject(with: data)) as? [Any])?.count ?? 0 }
+        var rows = 0
+        var comments: [ForgeComment] = []
+        var ids = Set<String>()
+        var from = since
+        var heldAt: String?
+        for _ in 0..<CommandRead.maxPages {
+            let page: CommandRead.Page
+            if root.isGitLab {
+                page = try CommandRead.decode(try GitLab.commands(try await GLab.graphql(
+                    "gitlab-commands", host: root.host, variables: [("path", root.slug), ("since", from)])))
+                rows += page.comments.count
+            } else {
+                let list = "?since=\(from)&sort=updated&direction=asc&per_page=\(CommandRead.githubPage)"
+                let issues = try await GH.run(["api", "\(repo)/issues/comments\(list)"])
+                let reviews = try await GH.run(["api", "\(repo)/pulls/comments\(list)"])
+                page = try CommandRead.github(issueComments: issues, reviewComments: reviews, me: me)
+                rows += count(issues) + count(reviews)
+            }
+            for c in page.comments where ids.insert(c.id).inserted { comments.append(c) }
+            heldAt = page.heldAt
+            guard let next = page.heldAt, next > from else { break }
+            from = next
+        }
+        guard !root.isGitLab else {
+            let mine = comments.filter { $0.author.lowercased() == me.lowercased() && Commands.isCommand($0.body) }
+            return (rows, mine.count, CommandRead.Page(comments: comments, heldAt: heldAt))
+        }
+        var verified: [ForgeComment] = []
+        for start in stride(from: 0, to: comments.count, by: CommandRead.verifyBatch) {
+            let batch = Array(comments[start..<min(start + CommandRead.verifyBatch, comments.count)])
+            let nodes = try await GH.graphql("commands-verify", repo: nil, variables: batch.map { ("ids[]", $0.id) })
+            verified += try CommandRead.verified(batch, nodes: nodes)
+        }
+        return (rows, comments.count, CommandRead.Page(comments: verified, heldAt: heldAt))
+    }
+
+    /// `readDiplomatComments`' page: what a poll scans.
+    static func fetchDiplomatComments(root: PRRef.LocalRepo, me: String, since: String) async throws
+        -> CommandRead.Page {
+        try await readDiplomatComments(root: root, me: me, since: since).page
+    }
+
+    /// Put 👀 on `c`, a command just queued (`commands-react`, `gitlab-commands-react` on
+    /// GitLab). GitLab answers a refusal in its payload, which throws here.
+    static func reactToCommand(root: PRRef.LocalRepo, comment c: ForgeComment) async throws {
+        guard root.isGitLab else {
+            _ = try await GH.graphql("commands-react", repo: nil, variables: [("id", c.id)])
+            return
+        }
+        let answer = try await GLab.graphql("gitlab-commands-react", host: root.host, variables: [("id", c.id)])
+        let refusal = CommandRead.refusal(answer)
+        guard refusal.isEmpty else { throw GHError.unanswered(refusal) }
+    }
     /// Decode the GraphQL search response into snapshots. Non-PR search nodes (no
     /// `number`) are skipped. `me` distinguishes threads I still owe a reply on from ones
     /// waiting on the reviewer — via the shared `ThreadTriage.owed` rule (same one the
@@ -242,6 +307,47 @@ enum AutofixMonitor {
                 baseRef: n.baseRefName ?? "",
                 ciState: rollup?.state ?? "",
                 ciFailing: CIRead.failing(rollup?.checks ?? []))
+        }
+    }
+}
+
+// Out of DiplomatApp.swift: CI reads every `DIPLOMAT_` variable read there as a launch mode.
+extension Dump {
+    /// The `!Diplomat` comment read of every repo root (real gh / glab) from a mark at
+    /// `DIPLOMAT_COMMANDS_SINCE` (ISO-8601 UTC), by default the lookback's start: rows
+    /// read, candidates, the commands a poll would queue and those my 👀 says were taken,
+    /// where a full page holds the next read, and the prompt of the first command's ask.
+    /// Queues nothing and writes no mark.
+    static func diplomatComments() async {
+        let now = Date()
+        let mark = CommandMark(since: ProcessInfo.processInfo.environment["DIPLOMAT_COMMANDS_SINCE"]
+            ?? Commands.iso(now.addingTimeInterval(-Commands.lookback)))
+        let start = Commands.windowStart(mark, now: now)
+        print("\n== !Diplomat comments since \(start) ==")
+        for root in RepoPaths.roots {
+            do {
+                let me = root.isGitLab ? try await API.fetchGitLabViewer(host: root.host)
+                                       : try await API.fetchViewerLogin()
+                let read = try await AutofixMonitor.readDiplomatComments(root: root, me: me, since: start)
+                let found = Commands.scan(read.page.comments, me: me, mark: mark, now: now)
+                let reacted = Commands.scan(read.page.comments.filter(\.reacted)
+                    .map { var c = $0; c.reacted = false; return c }, me: me, mark: mark, now: now)
+                print("\(root.host)/\(root.slug) as @\(me): \(read.rows) rows, \(read.candidates) candidates, "
+                    + "\(found.count) commands, \(reacted.count) already 👀'd, heldAt \(read.page.heldAt ?? "-")")
+                for c in found {
+                    let editor = c.editor.isEmpty ? "unedited" : "edited by @\(c.editor)"
+                    print("  \(c.createdAt)  \(c.onPR ? CommandConfig.prKind : CommandConfig.issueKind) "
+                        + "#\(c.number)  \(editor)  \(c.url)")
+                }
+                guard let first = found.first else { continue }
+                var ask = CommandConfig(comment: first)
+                for c in found.dropFirst() where c.itemURL == first.itemURL { ask = ask.adding(c) }
+                ask.home = root
+                print("\n----- !DIPLOMAT prompt (\(first.itemURL)) -----")
+                print(ask.buildPrompt())
+            } catch {
+                print("\(root.host)/\(root.slug): READ ERROR \((error as? LocalizedError)?.errorDescription ?? "\(error)")")
+            }
         }
     }
 }

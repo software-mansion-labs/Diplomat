@@ -24,6 +24,9 @@ import DiplomatCore
 /// transcripts of every account counted to it, and what the ledger and a spawn record.
 /// HOME, the config, the feed and the run book are all scratch.
 ///
+/// Last, ↻: the Telemetry screen's headline is the ledger's last sample, so a refresh
+/// that took none would show a reading up to an interval old.
+///
 ///     DIPLOMAT_QUOTA_TEST=1 swift run Diplomat
 enum QuotaTest {
     /// Returns overall pass/fail so the launcher can exit non-zero — a FAIL that still
@@ -115,6 +118,28 @@ enum QuotaTest {
                                   "seven_day": NSNull()]) == nil)
 
         await severalAccounts(dir, config: config, check: check)
+
+        // The ledger, the book and the roots are scratch, and gh fails at once, so the
+        // refresh reaches nothing of the operator's. The probe is off: what is counted is
+        // whether a sample is taken, not what it reads.
+        setenv("DIPLOMAT_GH", "/usr/bin/false", 1)
+        setenv("DIPLOMAT_QUOTA_PROBE", "0", 1)
+        TelemetryLog.sample(weekLeft: 0, repoTokens: 0, otherTokens: 0)
+        let taken = TelemetryLog.load().samples.count
+        let store = Store()
+        /// The samples on disk once `count` have landed, or after `secs` without.
+        func samples(awaiting count: Int, secs: Double) async -> Int {
+            let deadline = Date().addingTimeInterval(secs)
+            while TelemetryLog.load().samples.count < count, Date() < deadline {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            return TelemetryLog.load().samples.count
+        }
+        store.runTelemetrySampleOnce()
+        check("the poll's turn takes no sample inside the interval",
+              await samples(awaiting: taken + 1, secs: 1) == taken)
+        await store.refreshByHand()
+        check("↻ takes one anyway", await samples(awaiting: taken + 1, secs: 10) == taken + 1)
 
         print("\nQUOTA TEST \(pass ? "OK" : "FAILED")")
         return pass

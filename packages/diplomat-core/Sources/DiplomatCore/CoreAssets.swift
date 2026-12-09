@@ -19,14 +19,21 @@ public enum CoreAssets {
         /// See `DiskFloor`. Nil when absent or not a number: a bad floor drops only the
         /// floor, as it does in `diskfloor.floor`, and leaves the repo coordinates read.
         public let minFreeDiskGiB: Double?
+        /// See `MemoryFloor`; read as `minFreeDiskGiB` is.
+        public let minFreeMemoryPct: Double?
+        public let memoryStopPct: Double?
 
-        private enum CodingKeys: String, CodingKey { case owner, repo, minFreeDiskGiB }
+        private enum CodingKeys: String, CodingKey {
+            case owner, repo, minFreeDiskGiB, minFreeMemoryPct, memoryStopPct
+        }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             owner = try c.decode(String.self, forKey: .owner)
             repo = try c.decode(String.self, forKey: .repo)
             minFreeDiskGiB = try? c.decodeIfPresent(Double.self, forKey: .minFreeDiskGiB)
+            minFreeMemoryPct = try? c.decodeIfPresent(Double.self, forKey: .minFreeMemoryPct)
+            memoryStopPct = try? c.decodeIfPresent(Double.self, forKey: .memoryStopPct)
         }
     }
 
@@ -88,6 +95,12 @@ public enum CoreAssets {
 
     /// `ci.json`: the Fix-CI prompt.
     public struct CI: Decodable {
+        public let scope: [String: String]
+        public let blocks: [String: String]
+    }
+
+    /// `command.json`: the prompt of the agent the operator's `!Diplomat` comments queue.
+    public struct Command: Decodable {
         public let scope: [String: String]
         public let blocks: [String: String]
     }
@@ -510,6 +523,7 @@ public enum CoreAssets {
     private static let _review = try? loadJSON("review.json", as: Review.self)
     private static let _conflicts = try? loadJSON("conflicts.json", as: Conflicts.self)
     private static let _ci = try? loadJSON("ci.json", as: CI.self)
+    private static let _command = try? loadJSON("command.json", as: Command.self)
     private static let _audit = try? loadJSON("audit.json", as: Audit.self)
     private static let _gitlab = try? loadJSON("gitlab.json", as: GitLabModel.self)
     private static let _issues = try? loadJSON("issues.json", as: Issues.self)
@@ -583,6 +597,11 @@ public enum CoreAssets {
 
     public static func ci() throws -> CI {
         guard let c = _ci else { return try loadJSON("ci.json", as: CI.self) }
+        return c
+    }
+
+    public static func command() throws -> Command {
+        guard let c = _command else { return try loadJSON("command.json", as: Command.self) }
         return c
     }
 

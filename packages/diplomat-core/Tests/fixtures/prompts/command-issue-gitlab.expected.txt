@@ -1,0 +1,22 @@
+Take issue #421 in group/sub/proj. Use the `gh` CLI to fetch it.
+
+This repository is hosted on GitLab at gitlab.example.com (project group/sub/proj), not on GitHub. Wherever these instructions say GitHub, `gh`, pull request or PR, read GitLab, `glab`, merge request and MR: `glab` is installed and signed in to gitlab.example.com; run it inside the checkout or pass `--repo https://gitlab.example.com/group/sub/proj`. The equivalents: `glab mr view <n> --comments`, `glab mr diff <n>`, `glab mr create --draft`, `glab mr note <n>`, `glab mr update <n> --ready`, `glab issue view <n> --comments`, `glab issue note <n>`, `glab issue update <n> --assignee @me`, and `glab api` (REST `projects/:id/...` or `graphql`) for anything without a subcommand. PR #N here is merge request !N; an issue keeps #N. A formal review is a set of draft notes (`projects/:id/merge_requests/<n>/draft_notes`) published at once with `.../draft_notes/bulk_publish`, and resolving a thread is resolving its discussion. An MR closes an issue with `Closes #N` in its description.
+
+I left the comment(s) below on it, each starting with `!Diplomat`: each is my instruction to you - do what it asks. Read what each one answers first: the thread and the code an inline comment sits on, the conversation before it. A short comment, or a bare `!Diplomat`, refers to what it replies to.
+
+Comment https://gitlab.example.com/group/sub/proj/-/work_items/421#note_9001:
+> !Diplomat find out why this only happens on Android 14
+
+Unless a comment asks for something else (an answer, a label, closing it), make the change on a new branch from the default branch and open a draft PR that references the issue. If the issue has been closed since, change nothing and say so in your reply.
+
+Diplomat keeps the rating behind the `risk:*` and `complexity:*` labels on this machine, and puts back a label that lowers it. To change this one's rating, change those labels and write `{"item": "https://gitlab.example.com/group/sub/proj/-/work_items/421", "risk": "<level>", "complexity": "<level>"}`, each level `low`, `medium` or `high`, to a new `.json` file in `/home/op/.diplomat/pipeline/set`: Diplomat's next sync keeps that as its rating.
+
+When done, reply to each comment - in its thread, for an inline comment: `Fixed in <commit_hash>` for a change you pushed, the link to a PR you opened, or the answer it asked for. If a comment is unclear, or what it asks cannot or should not be done, reply saying why instead of guessing.
+
+Before you push, run the tests and checks that cover what you changed, and push only what passes.
+
+At the end give me a summary: each comment, and what you did about it.
+
+No AI attribution anywhere in git/GitHub - commits authored as me, no Co-Authored-By, no "Generated with" taglines.
+
+Diplomat attribution tag — a REQUIRED exception to the no-attribution rule, for GitHub commentary only: every comment, inline review comment, review body, and review-thread reply you post as part of this task must begin with the exact prefix `\[[Diplomat](https://github.com/latekvo/Diplomat)\]: `, copied character for character — the `\[` and `\]` are literal brackets, only the word Diplomat is a Markdown link (to https://github.com/latekvo/Diplomat), anything after that link is plain text, and a colon and a space close it — followed by the text you would otherwise have written, so it renders as "[Diplomat]: <your text>".
