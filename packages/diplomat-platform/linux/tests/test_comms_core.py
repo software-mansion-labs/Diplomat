@@ -116,12 +116,46 @@ def test_an_investigation_round_trips_into_the_queue_and_its_prompt():
     out = _core("build-prompt", stdin=work.config)
     assert out.returncode == 0, out.stderr
     prompt = out.stdout
-    assert "BEGIN UNTRUSTED SLACK MESSAGE\n| Triage summary: login page crashes\n| Text:\n" \
-           "| the login screen crashes on Android 14\nEND UNTRUSTED SLACK MESSAGE" in prompt
+    assert ("BEGIN UNTRUSTED SLACK MESSAGE\n| Triage summary: login page crashes\n"
+            "END UNTRUSTED SLACK MESSAGE") in prompt
+    assert (f"Message 1, from alice (Slack user id UALICE), sent 2017-10-17T23:49:57Z, "
+            f"{MESSAGE['permalink']}:\nBEGIN UNTRUSTED SLACK MESSAGE\n"
+            "| the login screen crashes on Android 14\nEND UNTRUSTED SLACK MESSAGE") in prompt
+    assert "Message 2," not in prompt
     assert "you write nothing to any code host or issue tracker" in prompt
     assert "Never post, reply or react in Slack" in prompt
     assert f"Write the report to {config['reportPath']}" in prompt
     assert "Diplomat attribution tag" not in prompt
+
+
+def test_an_investigation_quotes_every_message_its_triage_read():
+    """``comms.effect`` hands the item's group to the core: the config's parts are the
+    group and then the message, each its own fenced block of the prompt, in that order."""
+    def earlier(ts: str, user: str, name: str, text: str) -> dict:
+        return dict(MESSAGE, id=f"C1:{ts}", ts=ts, userID=user, userName=name, text=text,
+                    permalink=f"https://ours.slack.com/archives/C1/p{ts.replace('.', '')}")
+
+    group = [earlier("1508284100.000001", "UBOB", "bob", "hey all"),
+             earlier("1508284150.000001", "UALICE", "alice", "after the update")]
+    decision = {"action": "investigate", "summary": "login page crashes", "reason": "r"}
+    config = comms.effect(decision, MESSAGE, {}, {}, group)["config"]
+    assert config["parts"] == [
+        {"sender": m["userName"], "senderID": m["userID"], "ts": m["ts"],
+         "permalink": m["permalink"], "text": m["text"]} for m in group + [MESSAGE]]
+    assert (config["messageID"], config["text"]) == (MESSAGE["id"], MESSAGE["text"])
+
+    out = _core("build-prompt", stdin=config)
+    assert out.returncode == 0, out.stderr
+    prompt = out.stdout
+    assert "The messages came from bob and alice in #general" in prompt
+    quoted = [prompt.index(f"Message {n}, from {who} (Slack user id {uid}), sent {sent}, "
+                           f"{m['permalink']}:\nBEGIN UNTRUSTED SLACK MESSAGE\n| {m['text']}\n"
+                           "END UNTRUSTED SLACK MESSAGE")
+              for n, who, uid, sent, m in (
+                  (1, "bob", "UBOB", "2017-10-17T23:48:20Z", group[0]),
+                  (2, "alice", "UALICE", "2017-10-17T23:49:10Z", group[1]),
+                  (3, "alice", "UALICE", "2017-10-17T23:49:57Z", MESSAGE))]
+    assert quoted == sorted(quoted)
 
 
 def _write_events(lines: list) -> None:
@@ -205,17 +239,34 @@ def _profile_text(user: str) -> str:
 
 
 def _message(ts: str, user: str, text: str, *, channel: str = "D1",
-             where: str = "DM") -> dict:
-    """``where`` is the result's ``Channel:`` label: ``DM``, ``Group DM`` or ``#name``."""
-    return {"ts": ts, "user": user, "text": text, "channel": channel, "where": where}
+             where: str = "DM", thread: str = "") -> dict:
+    """``where`` is the result's ``Channel:`` label: ``DM``, ``Group DM`` or ``#name``;
+    ``thread`` the ts of the thread a reply is in."""
+    return {"ts": ts, "user": user, "text": text, "channel": channel, "where": where,
+            "thread": thread}
+
+
+def _permalink(m: dict) -> str:
+    link = f"https://ours.slack.test/archives/{m['channel']}/p{m['ts'].replace('.', '')}"
+    return link + (f"?thread_ts={m['thread']}&cid={m['channel']}" if m["thread"] else "")
 
 
 def _cursor(page: int) -> str:
     return base64.b64encode(f"CURRENT_PAGE:{page}".encode()).decode()
 
 
+def _in_my_thread(m: dict) -> bool:
+    """A reply in a thread the operator posted in, as ``is:thread with:<@UME>`` finds."""
+    return bool(m["thread"]) and any(
+        o["user"] == "UME" and o["channel"] == m["channel"]
+        and m["thread"] in (o["ts"], o["thread"]) for o in _Slack.messages)
+
+
 def _matches(m: dict, args: dict) -> bool:
-    if args.get("filters", "") == "is:dm" and m["where"] not in ("DM", "Group DM"):
+    filters = args.get("filters", "")
+    if filters == "is:dm" and m["where"] not in ("DM", "Group DM"):
+        return False
+    if filters == "is:thread with:<@UME>" and not _in_my_thread(m):
         return False
     for keyword in args.get("keywords") or []:
         k = keyword.strip('"')
@@ -229,7 +280,8 @@ def _matches(m: dict, args: dict) -> bool:
 
 def _search(args: dict) -> dict:
     """One page of ``messages`` newer than ``after``, in the detailed markdown: the
-    headings count the page's own results."""
+    headings count the page's own results, a reply's permalink names its thread, and the
+    text is quoted, each line led by ``> ``."""
     found = sorted((m for m in _Slack.messages
                     if float(m["ts"]) > int(args.get("after") or 0) and _matches(m, args)),
                    key=lambda m: float(m["ts"]), reverse=args.get("sort_dir") != "asc")
@@ -245,9 +297,9 @@ def _search(args: dict) -> dict:
                 f"From: {p['Real Name']} <{p['Email']}> (ID: {m['user']}) \n"
                 "Time: 2026-10-28 19:36:32 CET\n"
                 f"Message_ts: {m['ts']}\n"
-                f"Permalink: [link](https://ours.slack.test/archives/{m['channel']}/"
-                f"p{m['ts'].replace('.', '')})\n"
-                f"Text: \n{m['text']}\n\n---\n\n")
+                f"Permalink: [link]({_permalink(m)})\n"
+                "Text: \n" + "\n".join(f"> {line}" for line in m["text"].split("\n"))
+                + "\n\n---\n\n")
     answer = {"results": out}
     if page * limit < len(found):
         answer["pagination_info"] = (f"For the next page of results use cursor "
@@ -298,7 +350,7 @@ class _Slack(BaseHTTPRequestHandler):
             result = {"content": [{"type": "text", "text": json.dumps(
                 {"result": _profile_text(args.get("user_id") or "UME")})}]}
         elif (method == "tools/call" and name == "slack_search_public_and_private"
-              and args.get("filters", "") in ("", "is:dm")):
+              and args.get("filters", "") in ("", "is:dm", "is:thread with:<@UME>")):
             result = {"content": [{"type": "text", "text": json.dumps(_search(args))}]}
         else:
             result = {"isError": True, "content": [{
@@ -360,22 +412,25 @@ def slack(monkeypatch):
 
 
 def _stub_claude(tmp_path: Path, decision: dict | None = None) -> Path:
-    """A ``claude`` that answers like ``-p --output-format json``, recording its stdin in
-    ``stdin.txt`` and its arguments, one call a line, in ``args.txt``. It answers a
-    batch's first message only, with ``decision`` (a review of #12 by default)."""
+    """A ``claude`` that answers like ``-p --output-format json``, recording each call's
+    stdin in ``stdin.txt`` (the last) and ``stdins.txt`` (all, a ``====`` line after each),
+    and its arguments, one call a line, in ``args.txt``. It answers every call with
+    ``decision`` (a review of #12 by default)."""
     answer = json.dumps([
         {"type": "system", "subtype": "init", "tools": ["StructuredOutput"]},
         {"type": "result", "is_error": False, "result": "",
-         "structured_output": {"decisions": [
-             {"message": 1, **(decision or {"action": "review", "number": 12,
-                                            "summary": "Review PR 12",
-                                            "reason": "a direct ask"})}]}},
+         "structured_output": decision or {"action": "review", "number": 12,
+                                           "summary": "Review PR 12",
+                                           "reason": "a direct ask"}},
     ])
     # Not tmp_path/claude: that is conftest's DIPLOMAT_CLAUDE_DIR.
     stub = tmp_path / "bin" / "claude"
     stub.parent.mkdir(exist_ok=True)
     stub.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {tmp_path / 'args.txt'}\n"
-                    f"cat > {tmp_path / 'stdin.txt'}\nprintf '%s' '{answer}'\n")
+                    f"cat > {tmp_path / 'stdin.txt'}\n"
+                    f"cat {tmp_path / 'stdin.txt'} >> {tmp_path / 'stdins.txt'}\n"
+                    f"echo ==== >> {tmp_path / 'stdins.txt'}\n"
+                    f"printf '%s' '{answer}'\n")
     stub.chmod(0o755)
     return stub
 
@@ -388,7 +443,7 @@ def _tools(name: str) -> list[dict]:
 def _first_tick(settings: dict) -> int:
     """The tick that only learns who the login is; the watermark's whole seconds, set a
     minute back so a message a test posts a few seconds above it was sent before now,
-    as a real one was, and is due once ``flushAfterSecs`` is 0."""
+    as a real one was."""
     first = _core("comms-tick", stdin=settings)
     assert first.returncode == 0, first.stderr
     assert json.loads(first.stdout) == {
@@ -404,7 +459,7 @@ def _first_tick(settings: dict) -> int:
 
 def test_comms_tick_runs_end_to_end_through_the_binary(tmp_path, slack, monkeypatch):
     monkeypatch.setenv("DIPLOMAT_CLAUDE", str(_stub_claude(tmp_path)))
-    settings = {"keywordsRaw": "argent", "login": "testuser", "flushAfterSecs": 0}
+    settings = {"keywordsRaw": "argent", "login": "testuser"}
 
     secs = _first_tick(settings)
     assert [m for m, _ in _Slack.calls] == ["initialize", "notifications/initialized",
@@ -436,14 +491,15 @@ def test_comms_tick_runs_end_to_end_through_the_binary(tmp_path, slack, monkeypa
     assert result["items"][0]["decision"] == {
         "action": "review", "number": 12, "targets": [{"action": "review", "number": 12}],
         "summary": "Review PR 12", "reason": "a direct ask", "evidence": ""}
+    assert result["items"][0]["group"] == []
     searches = _tools("slack_search_public_and_private")
     assert [(s.get("filters"), s.get("keywords"), s["after"]) for s in searches] == [
         ("is:dm", None, str(secs)), (None, ["<@UME>"], str(secs)),
-        (None, ['"argent"'], str(secs))]
+        ("is:thread with:<@UME>", None, str(secs)), (None, ['"argent"'], str(secs))]
     # The operator's own message and the one under the watermark cost no profile read.
     assert [p.get("user_id") for p in _tools("slack_read_user_profile")] == [None, "UALICE"]
     stdin = (tmp_path / "stdin.txt").read_text()
-    assert stdin.startswith("Message 1: triage this one.\nBEGIN UNTRUSTED SLACK MESSAGE\n"
+    assert stdin.startswith("New message 1.\nBEGIN UNTRUSTED SLACK MESSAGE\n"
                             "| From: alice\n| Where: DM D1\n")
     assert "can you review PR 12?" in stdin
 
@@ -462,29 +518,70 @@ def _triage_calls(tmp_path: Path) -> int:
     return sum(line.startswith("-p ") for line in lines)
 
 
-def test_a_ping_is_triaged_in_a_later_tick_once_its_queue_is_stale(tmp_path, slack,
-                                                                   monkeypatch):
-    """Found, a message is a ping at once and waits in the queue: the default
-    ``flushAfterSecs`` holds it past the tick that took it, and a tick that finds it
-    stale hands over its triage alone."""
-    monkeypatch.setenv("DIPLOMAT_CLAUDE", str(_stub_claude(tmp_path)))
+def test_a_dms_pings_of_one_tick_are_one_triage_answering_for_all_of_them(
+        tmp_path, slack, monkeypatch):
+    """Three DMs 17 s apart are one call and one item: the newest is its ``message``, the
+    other two its ``group``, oldest first, and the fold marks those two ``triagedWith``
+    it. Another conversation of the same tick is a call of its own."""
+    monkeypatch.setenv("DIPLOMAT_CLAUDE", str(_stub_claude(tmp_path, {
+        "action": "investigate", "summary": "installer dies on Node 22",
+        "reason": "a reported crash"})))
     secs = _first_tick({})
-    _Slack.messages = [_message(f"{secs + 5}.000100", "UALICE", "can you review PR 12?")]
+    _Slack.messages = [
+        _message(f"{secs + 5}.000100", "UALICE", "hey"),
+        _message(f"{secs + 22}.000100", "UALICE", "the installer"),
+        _message(f"{secs + 39}.000100", "UALICE", "dies on Node 22 for me"),
+        _message(f"{secs + 30}.000100", "UALICE", "<@UME> argent is down",
+                 channel="C0TEAM", where="#team"),
+    ]
+    result = json.loads(_core("comms-tick", stdin={}).stdout)
+    assert result["error"] is None
+    assert [m["text"] for m in result["pings"]] == [
+        "hey", "the installer", "<@UME> argent is down", "dies on Node 22 for me"]
+    by_text = {m["text"]: m for m in result["pings"]}
+    items = {i["message"]["channelID"]: i for i in result["items"]}
+    assert len(items) == len(result["items"]) == 2
+    dm, channel = items["D1"], items["C0TEAM"]
+    assert dm["message"] == by_text["dies on Node 22 for me"]
+    assert dm["group"] == [by_text["hey"], by_text["the installer"]]
+    assert dm["decision"]["action"] == "investigate"
+    assert (channel["message"], channel["group"]) == (by_text["<@UME> argent is down"], [])
+    assert _triage_calls(tmp_path) == 2
+    calls = (tmp_path / "stdins.txt").read_text().split("====\n")
+    [dm_call] = [c for c in calls if "dies on Node 22" in c]
+    assert [line for line in dm_call.splitlines() if line.startswith("New message")] == [
+        "New message 1.", "New message 2.", "New message 3."]
+    assert "argent is down" not in dm_call
 
-    taken = json.loads(_core("comms-tick", stdin={}).stdout)
-    assert taken["error"] is None
-    assert [m["text"] for m in taken["pings"]] == ["can you review PR 12?"]
-    assert taken["items"] == [] and _triage_calls(tmp_path) == 0
-    [row] = json.loads(_core("comms-feed").stdout)
-    assert row["message"] == taken["pings"][0] and "decision" not in row
+    rows = {r["message"]["text"]: r for r in json.loads(_core("comms-feed").stdout)}
+    newest = rows["dies on Node 22 for me"]
+    assert newest["group"] == dm["group"] and "triagedWith" not in newest
+    for text in ("hey", "the installer"):
+        assert "decision" not in rows[text]
+        assert rows[text]["triagedWith"] == newest["message"]["id"]
+    assert "triagedWith" not in rows["<@UME> argent is down"]
 
-    triaged = json.loads(_core("comms-tick", stdin={"flushAfterSecs": 0}).stdout)
-    assert triaged["pings"] == []
-    assert [(i["message"], i["decision"]["action"]) for i in triaged["items"]] == [
-        (taken["pings"][0], "review")]
-    assert _triage_calls(tmp_path) == 1
-    [row] = json.loads(_core("comms-feed").stdout)
-    assert row["decision"]["number"] == 12
+
+def test_a_reply_in_a_thread_i_posted_in_is_a_ping_of_its_own_conversation(
+        tmp_path, slack, monkeypatch):
+    """Found by the thread search, with the thread's ts; Slack's quoting of the text is
+    not part of it."""
+    monkeypatch.setenv("DIPLOMAT_CLAUDE", str(_stub_claude(tmp_path, {
+        "action": "none", "summary": "an answer", "reason": "chat"})))
+    secs = _first_tick({})
+    root = f"{secs + 5}.000100"
+    _Slack.messages = [
+        _message(root, "UME", "who owns the installer?", channel="C0TEAM", where="#team"),
+        _message(f"{secs + 9}.000100", "UALICE", "I do\nsince May", channel="C0TEAM",
+                 where="#team", thread=root),
+    ]
+    result = json.loads(_core("comms-tick", stdin={}).stdout)
+    assert result["error"] is None
+    [ping] = result["pings"]
+    assert (ping["text"], ping["reasons"], ping["threadTS"]) == (
+        "I do\nsince May", ["thread"], root)
+    [item] = result["items"]
+    assert (item["message"], item["group"]) == (ping, [])
 
 
 def test_a_triage_call_that_fails_is_made_again(tmp_path, slack, monkeypatch):
@@ -497,7 +594,7 @@ def test_a_triage_call_that_fails_is_made_again(tmp_path, slack, monkeypatch):
     limited.write_text(f"#!/bin/sh\ncat > /dev/null\nprintf '%s' '{answer}'\n")
     limited.chmod(0o755)
     monkeypatch.setenv("DIPLOMAT_CLAUDE", str(limited))
-    settings = {"flushAfterSecs": 0}
+    settings = {}
     secs = _first_tick(settings)
     _Slack.messages = [_message(f"{secs + 5}.000100", "UALICE", "can you review PR 12?")]
     why = "classifier failed: claude reported an error: Usage limit reached"
@@ -538,7 +635,7 @@ def test_one_message_asking_for_two_kinds_is_a_row_and_an_effect_for_each(tmp_pa
         "action": "review", "targets": [{"action": "review", "number": 12},
                                         {"action": "fix_issue", "number": 34}],
         "summary": "Review 12, fix 34", "reason": "two asks", "evidence": ""})))
-    settings = {"flushAfterSecs": 0}
+    settings = {}
     secs = _first_tick(settings)
     _Slack.messages = [_message(f"{secs + 5}.000100", "UALICE",
                                 "please review #12 and fix issue #34")]
@@ -556,25 +653,6 @@ def test_one_message_asking_for_two_kinds_is_a_row_and_an_effect_for_each(tmp_pa
         (base, "review"), (base + "#34", "fix_issue")]
 
 
-def test_a_full_queue_is_triaged_in_one_call(tmp_path, slack, monkeypatch):
-    """``batchSize`` pings are one batch, whatever ``flushAfterSecs`` says; a message
-    the classifier left unanswered is a ``none``."""
-    monkeypatch.setenv("DIPLOMAT_CLAUDE", str(_stub_claude(tmp_path)))
-    settings = {"batchSize": 2}
-    secs = _first_tick(settings)
-    _Slack.messages = [_message(f"{secs + 5}.000100", "UALICE", "can you review PR 12?"),
-                       _message(f"{secs + 6}.000100", "UALICE", "thanks!")]
-    result = json.loads(_core("comms-tick", stdin=settings).stdout)
-    assert [m["text"] for m in result["pings"]] == ["can you review PR 12?", "thanks!"]
-    assert [(i["message"]["text"], i["decision"]["action"]) for i in result["items"]] == [
-        ("can you review PR 12?", "review"), ("thanks!", "none")]
-    assert result["items"][1]["decision"]["reason"] == (
-        "the classifier gave this message no answer")
-    assert _triage_calls(tmp_path) == 1
-    stdin = (tmp_path / "stdin.txt").read_text()
-    assert "Message 1: triage this one." in stdin and "Message 2: triage this one." in stdin
-
-
 def test_a_sender_from_another_workspace_is_never_a_ping(tmp_path, slack, monkeypatch):
     """A Slack Connect guest's DM and @-mention are found and their profile read, which
     names no organization, so neither is triaged; a colleague's ping in the same tick
@@ -588,7 +666,7 @@ def test_a_sender_from_another_workspace_is_never_a_ping(tmp_path, slack, monkey
         _message(f"{secs + 7}.000100", "UALICE", "<@UME> review #4 please",
                  channel="C0TEAM", where="#team"),
     ]
-    result = json.loads(_core("comms-tick", stdin={"flushAfterSecs": 0}).stdout)
+    result = json.loads(_core("comms-tick", stdin={}).stdout)
     assert result["error"] is None
     assert [m["text"] for m in result["pings"]] == ["<@UME> review #4 please"]
     assert [i["message"]["text"] for i in result["items"]] == ["<@UME> review #4 please"]

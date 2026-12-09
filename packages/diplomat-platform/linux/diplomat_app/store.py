@@ -1438,22 +1438,6 @@ class Store(QObject):
         self._settings.setValue("commsActInvestigations", bool(value))
 
     @property
-    def comms_batch_size(self) -> int:
-        return self._settings.value("commsBatchSize", comms.batch_defaults()[0], int)
-
-    @comms_batch_size.setter
-    def comms_batch_size(self, value: int) -> None:
-        self._settings.setValue("commsBatchSize", int(value))
-
-    @property
-    def comms_flush_after_secs(self) -> int:
-        return self._settings.value("commsFlushAfterSecs", comms.batch_defaults()[2], int)
-
-    @comms_flush_after_secs.setter
-    def comms_flush_after_secs(self, value: int) -> None:
-        self._settings.setValue("commsFlushAfterSecs", int(value))
-
-    @property
     def comms_notify(self) -> bool:
         return self._settings.value("commsNotify", True, bool)
 
@@ -5122,8 +5106,6 @@ class Store(QObject):
             "keywordsRaw": self.comms_keywords_raw,
             "senderAllowlistRaw": self.comms_sender_allowlist_raw,
             "model": self.comms_model,
-            "batchSize": self.comms_batch_size,
-            "flushAfterSecs": self.comms_flush_after_secs,
             "repos": [r.key for r in roots],
             "gitlabHosts": {r.key: r.host for r in roots if r.is_gitlab},
             "login": self.effective_me,
@@ -5211,11 +5193,13 @@ class Store(QObject):
         items = []
         for it in stranded + fresh:
             message, decision = it.get("message") or {}, it.get("decision") or {}
+            group = [m for m in it.get("group") or [] if isinstance(m, dict)]
             try:
-                effect = comms.effect(decision, message, toggles, settings)
+                effect = comms.effect(decision, message, toggles, settings, group)
             except (RuntimeError, promptcore.CoreBinaryMissing, ValueError) as exc:
                 effect = {"kind": "none", "error": str(exc)}
-            entry = {"message": message, "decision": decision, "effect": effect}
+            entry = {"message": message, "decision": decision, "effect": effect,
+                     "group": group}
             if effect.get("kind") in ("review", "fix_issue"):
                 entry["root"] = root = self._comms_root(str(effect.get("repo") or ""))
                 if root is not None:
@@ -5241,7 +5225,8 @@ class Store(QObject):
             logged = comms.feed()
         except (RuntimeError, promptcore.CoreBinaryMissing, ValueError):
             return []
-        return [{"message": i["message"], "decision": i["decision"]}
+        return [{"message": i["message"], "decision": i["decision"],
+                 "group": i.get("group") or []}
                 for i in reversed(logged)
                 if not i.get("outcome") and i.get("decision")
                 and str(i["message"].get("id", "")) not in skip]
@@ -5310,8 +5295,8 @@ class Store(QObject):
                 "state": str(obj.get("state") or "")}
 
     def _apply_comms_tick(self, plan: dict) -> None:
-        """The Qt-thread half of a tick: publish what it found, notify each new ping, and
-        act on each triaged one.
+        """The Qt-thread half of a tick: publish what it found, notify each conversation
+        with new pings, and act on each triaged one.
 
         A ping is notified once, in the tick that takes it, once that tick's answers are
         acted on; its triage, in that tick or a later one, notifies nothing. A sender on
@@ -5338,9 +5323,13 @@ class Store(QObject):
             if items or notices:
                 self.refresh_activity()
             if self.comms_notify and self.comms_enabled:
+                by_conversation: dict[str, list[dict]] = {}
                 for message in plan.get("pings") or []:
                     if str(message.get("userID") or "") not in banned_now:
-                        self.comms_pinged.emit(*self._comms_notification(message))
+                        by_conversation.setdefault(comms.conversation(message), []).append(
+                            message)
+                for pings in by_conversation.values():
+                    self.comms_pinged.emit(*self._comms_notification(pings))
         finally:
             with self._comms_feed_lock:
                 self._comms_in_flight -= {str(e["message"].get("id", "")) for e in items}
@@ -5372,29 +5361,38 @@ class Store(QObject):
         """Twin of ``CommsMessage.sender``."""
         return str(message.get("userName") or message.get("userID") or "")
 
-    def _comms_notification(self, message: dict) -> tuple[str, str]:
-        """Worded as ``CommsNotifier.post`` words it."""
-        return (f"Slack · {self.comms_place(message)} from {self.comms_sender(message)}",
-                self.comms_snippet(message.get("text", ""), 160))
+    def _comms_ping_line(self, message: dict) -> str:
+        return (f"{self.comms_place(message)} from {self.comms_sender(message)}: "
+                f"{self.comms_snippet(message.get('text', ''))}")
+
+    def _comms_notification(self, pings: list[dict]) -> tuple[str, str]:
+        """One conversation's new pings, oldest first, worded as ``Notifier.post`` words
+        them: the newest, and how many more."""
+        newest = pings[-1]
+        more = f" (+{len(pings) - 1} more)" if len(pings) > 1 else ""
+        return (f"Slack · {self.comms_place(newest)} from {self.comms_sender(newest)}",
+                self.comms_snippet(newest.get("text", ""), 160) + more)
 
     def apply_comms_item(self, entry: dict) -> str:
         """Act on one triaged ping; returns the outcome its `action` line records.
 
-        ``entry`` is ``{message, decision, effect}``, plus ``root`` (:meth:`_comms_root`)
-        and ``target`` (:meth:`_comms_lookup`) for a review or a fix, and ``sender_banned``
-        for a sender on the ban list (:meth:`_apply_comms_tick`). Every ping ends in
-        exactly one `action` line, even from a tick landing after Comms was switched off:
-        the core has already logged its pings."""
+        ``entry`` is ``{message, decision, effect, group}``, plus ``root``
+        (:meth:`_comms_root`) and ``target`` (:meth:`_comms_lookup`) for a review or a
+        fix, and ``sender_banned`` for a sender on the ban list (:meth:`_apply_comms_tick`).
+        Every decision ends in exactly one `action` line, even from a tick landing after
+        Comms was switched off: the core has already logged its pings. Each ping it answers
+        is a line of the activity feed, ``group`` first."""
         message, effect = entry["message"], entry.get("effect") or {"kind": "none"}
         msg_id = str(message.get("id", ""))
         where, sender = self.comms_place(message), self.comms_sender(message)
         kind = effect.get("kind")
         refused = (self.comms_enabled and entry.get("sender_banned")
                    and kind not in ("none", "ban"))
-        line = f"{where} from {sender}: {self.comms_snippet(message.get('text', ''))}"
         if not comms.is_extra_target(message):
-            activity.log("auto", "comms-ping",
-                         line + (f" ({self.COMMS_SENDER_BANNED_OUTCOME})" if refused else ""))
+            for m in entry.get("group") or []:
+                activity.log("auto", "comms-ping", self._comms_ping_line(m))
+            activity.log("auto", "comms-ping", self._comms_ping_line(message) + (
+                f" ({self.COMMS_SENDER_BANNED_OUTCOME})" if refused else ""))
         if kind == "ban":
             # Reported in the tick's worker half, so it stands whatever the switch says.
             outcome = self._comms_ban_outcome(effect["ban"], entry["reported"])

@@ -1,17 +1,24 @@
 """The Comms screen — what the Slack watcher has seen, and what came of it.
 
 Draws the folded Comms log (``Store.comms_items``, from ``diplomat-core comms-feed``)
-as **Pings** (every message that reached the operator, newest first, one line each,
-the read ones under a closed "Earlier" disclosure) and **Jobs** (every ping that queued
-work, and how far it has got). The macOS twin ``CommsView.swift`` draws the same fold.
+as **Conversations** (one row per Slack channel, the newest ping's first, each opening
+into a replica of its chat with every triage under the messages it read) and **Jobs**
+(every ping that queued work, and how far it has got). The macOS twin ``CommsView.swift``
+draws the same fold.
+
+What a row and its replica show is worked out apart from the widgets
+(:func:`conversations`, :func:`replica`), and each kind of replica line is drawn by its
+own builder (``ConversationRow.BUILDERS``).
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QPalette
+from PySide6.QtGui import QDesktopServices, QFont, QFontMetrics, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -51,9 +58,16 @@ def _card() -> tuple[QFrame, QVBoxLayout]:
     return host, col
 
 
-_REASON_WORD = {"dm": "DM", "mention": "@mention"}
+_REASON_WORD = {"dm": "DM", "mention": "@mention", "thread": "thread reply"}
 _ACTION_WORD = {"review": "review", "fix_issue": "fix issue", "bump": "bump",
                 "investigate": "investigate", "injection": "injection", "none": "no action"}
+
+#: The newest conversations listed, and the newest pings an opened one replays.
+MAX_CONVERSATIONS = 30
+MAX_MESSAGES = 50
+
+WAITING = "waiting for the next poll's triage"
+NOT_ACTED = "not acted on yet"
 
 
 def ban_mark(item: dict) -> str | None:
@@ -70,6 +84,146 @@ def ban_mark(item: dict) -> str | None:
     if Store.comms_stopped_by_ban(item):
         return "BANNED"
     return None
+
+
+# MARK: - what a row and its replica show
+
+
+def _sent(item: dict) -> tuple[int, str]:
+    """Where a ping sits in its chat: its Slack ts (``CommsTS.number``), then its id."""
+    message = item.get("message") or {}
+    secs, _, frac = str(message.get("ts") or "").partition(".")
+    try:
+        n = int(secs) * 1_000_000 + int(frac[:6].ljust(6, "0"))
+    except ValueError:
+        n = 0
+    return n, str(message.get("id", ""))
+
+
+def sent_at(item: dict) -> datetime | None:
+    """When Slack says the message was sent; when the tick took it, for a ts it cannot
+    read."""
+    n = _sent(item)[0]
+    if n:
+        return datetime.fromtimestamp(n // 1_000_000, timezone.utc)
+    return comms.parse_iso(str(item.get("at") or ""))
+
+
+def awaiting_triage(item: dict) -> bool:
+    """No triage has answered it yet: a ping the fold marks ``triagedWith`` another is
+    answered by that one's decision."""
+    return not item.get("decision") and not item.get("triagedWith")
+
+
+def readable(text: str, me: dict | None) -> str:
+    """``<@me>`` as ``@handle``."""
+    uid, handle = str((me or {}).get("userID") or ""), str((me or {}).get("handle") or "")
+    return text.replace(f"<@{uid}>", f"@{handle}") if uid else text
+
+
+@dataclass
+class Conversation:
+    """One Slack channel's pings, a DM's or a channel's with its threads, oldest first.
+    The rows an ask for several targets adds (``comms.is_extra_target``) are not pings of
+    their own: ``extras`` holds them by the id of their message."""
+
+    channel: str
+    pings: list[dict]
+    extras: dict[str, list[dict]]
+
+    @property
+    def newest(self) -> dict:
+        return self.pings[-1]
+
+    @property
+    def is_dm(self) -> bool:
+        return bool((self.newest.get("message") or {}).get("isDM"))
+
+    @property
+    def title(self) -> str:
+        """A DM's people (a group DM's, as far as its pings show them), or ``#channel``."""
+        if not self.is_dm:
+            return Store.comms_place(self.newest["message"])
+        return ", ".join(dict.fromkeys(Store.comms_sender(p["message"]) for p in self.pings))
+
+    @property
+    def triage(self) -> dict | None:
+        """The ping holding its newest triage: its newest ping, or the one that ping was
+        triaged with."""
+        newest = self.newest
+        if newest.get("decision"):
+            return newest
+        held = newest.get("triagedWith")
+        return next((p for p in self.pings if p["message"].get("id") == held), None)
+
+    @property
+    def banned(self) -> bool:
+        rows = self.pings + [x for xs in self.extras.values() for x in xs]
+        return any(ban_mark(i) for i in rows)
+
+
+def conversations(items: list[dict]) -> list[Conversation]:
+    """Every channel of ``items`` (the feed), the one with the newest ping first."""
+    pings: dict[str, list[dict]] = {}
+    extras: dict[str, dict[str, list[dict]]] = {}
+    for item in items:
+        message = item.get("message") or {}
+        channel = str(message.get("channelID") or "")
+        if comms.is_extra_target(message):
+            base = str(message.get("id", "")).split("#", 1)[0]
+            extras.setdefault(channel, {}).setdefault(base, []).append(item)
+        else:
+            pings.setdefault(channel, []).append(item)
+    out = [Conversation(c, sorted(ps, key=_sent), extras.get(c, {}))
+           for c, ps in pings.items()]
+    return sorted(out, key=lambda c: _sent(c.newest), reverse=True)
+
+
+def replica(conv: Conversation) -> list[tuple[str, dict | None, bool]]:
+    """The opened row, line by line: ``(kind, item, show_sender)``. Each of the newest
+    :data:`MAX_MESSAGES` pings is a ``message``, its sender named when it differs from
+    the one before; a ping holding a decision is followed by its ``triage`` line and a
+    ``target`` line per extra target; a run of pings no triage has answered yet ends in
+    one ``waiting`` line."""
+    shown = conv.pings[-MAX_MESSAGES:]
+    out: list[tuple[str, dict | None, bool]] = []
+    before = None
+    for i, item in enumerate(shown):
+        message = item["message"]
+        sender = Store.comms_sender(message)
+        out.append(("message", item, sender != before))
+        before = sender
+        if item.get("decision"):
+            out.append(("triage", item, False))
+            out += [("target", x, False) for x in conv.extras.get(str(message.get("id")), [])]
+        if awaiting_triage(item) and (i + 1 == len(shown)
+                                       or not awaiting_triage(shown[i + 1])):
+            out.append(("waiting", None, False))
+    return out
+
+
+def triage_text(item: dict) -> str:
+    """What a triage line says beside its pill: the quoted words of an injection, why a
+    banned sender's message was not triaged, or the summary."""
+    d = item.get("decision") or {}
+    if d.get("action") == "injection":
+        return f"“{d.get('evidence', '')}” - {d.get('reason', '')}"
+    if comms.from_banned_sender(d):
+        return str(d.get("reason") or "")
+    return str(d.get("summary") or d.get("reason") or "")
+
+
+def reason_chips(message: dict) -> list[str]:
+    out = []
+    for r in message.get("reasons") or []:
+        if r == "keyword":
+            out.append(f"keyword:{message.get('keyword') or ''}")
+        else:
+            out.append(_REASON_WORD.get(r, r))
+    return out
+
+
+# MARK: - widgets
 
 
 def _clear(layout) -> None:
@@ -92,6 +246,15 @@ def _plain(text: str) -> QLabel:
     return label
 
 
+def _wrapped(text: str, style: str, *, selectable: bool = False) -> QLabel:
+    label = _plain(text)
+    label.setWordWrap(True)
+    label.setStyleSheet(style)
+    if selectable:
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    return label
+
+
 def _chip(text: str, tint: str) -> QLabel:
     chip = _plain(text)
     chip.setStyleSheet(
@@ -104,16 +267,6 @@ def _chip(text: str, tint: str) -> QLabel:
 def _clock(iso: str | None) -> str:
     when = comms.parse_iso(iso or "")
     return Fmt.clock(when) if when else "—"
-
-
-def reason_chips(message: dict) -> list[str]:
-    out = []
-    for r in message.get("reasons") or []:
-        if r == "keyword":
-            out.append(f"keyword:{message.get('keyword') or ''}")
-        else:
-            out.append(_REASON_WORD.get(r, r))
-    return out
 
 
 def report_path(item: dict) -> Path | None:
@@ -147,6 +300,12 @@ def action_chip(decision: dict | None) -> tuple[str, str]:
     return word.upper(), {"none": _GREY, "injection": _RED}.get(action, _GREEN)
 
 
+def every(secs: float) -> str:
+    """The poll period as the status line says it: ``5m``, ``1h``, ``90s``."""
+    s = int(secs)
+    return Fmt.duration(s) if s >= 60 and s % 60 == 0 else f"{s}s"
+
+
 def _flat(text: str) -> str:
     return " ".join(str(text).split())
 
@@ -159,110 +318,188 @@ def _small_button(text: str, on_click) -> QPushButton:
     return btn
 
 
-class PingRow(QFrame):
-    """One line: unread dot, sender, place, the triage's pill, the text cut to fit and
-    the time. A click opens the rest under it."""
+def _clock_label(item: dict) -> QLabel:
+    when = sent_at(item)
+    label = QLabel(Fmt.clock(when) if when else "—")
+    label.setStyleSheet(muted(9, mono=True))
+    return label
 
-    #: (message id, now expanded)
+
+#: The title's widest, past which it is elided (whole in the tooltip).
+_TITLE_PX = 180
+_INDENT = 14
+_TRIAGE_FILL = "rgba(128,128,128,0.09)"
+
+
+class _Line(QWidget):
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
+class ConversationRow(QFrame):
+    """One line: unread dot, who or where, the unread count, the newest triage's pill,
+    the newest message cut to fit and its time. A click on that line, not in the chat
+    under it, where it selects text, opens or closes the chat (:func:`replica`)."""
+
+    #: (channel id, now expanded)
     toggled = Signal(str, bool)
 
-    def __init__(self, item: dict, *, unread: bool, mark: str | None = None,
+    def __init__(self, conv: Conversation, *, unread: int, me: dict | None = None,
                  expanded: bool = False) -> None:
         super().__init__()
-        self.item = item
+        self.conv = conv
         self.unread = unread
-        self.mark = mark
+        self.me = me
         self.details: QWidget | None = None
-        self.setObjectName("pingRow")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setObjectName("conversationRow")
         fill = tint_bg(TINT, 0.12) if unread else "rgba(128,128,128,0.05)"
-        edge = _RED if mark else TINT if unread else "transparent"
+        edge = _RED if conv.banned else TINT if unread else "transparent"
         self.setStyleSheet(
-            f"#pingRow {{ background-color: {fill}; border-radius: 6px;"
+            f"#conversationRow {{ background-color: {fill}; border-radius: 6px;"
             f" border-left: 3px solid {edge}; }}"
         )
-        message = item.get("message") or {}
         self._col = QVBoxLayout(self)
         self._col.setContentsMargins(6, 3, 6, 3)
         self._col.setSpacing(4)
+        self.line = self._build_line()
+        self.line.clicked.connect(self._toggle)
+        self._col.addWidget(self.line)
+        if expanded:
+            self.set_expanded(True)
 
-        line = QHBoxLayout()
+    def _build_line(self) -> _Line:
+        conv, newest = self.conv, self.conv.newest
+        message = newest["message"]
+        host = _Line()
+        host.setCursor(Qt.CursorShape.PointingHandCursor)
+        line = QHBoxLayout(host)
+        line.setContentsMargins(0, 0, 0, 0)
         line.setSpacing(6)
-        self.dot = QLabel("●" if unread else "")
+        self.dot = QLabel("●" if self.unread else "")
         self.dot.setFixedWidth(8)
         self.dot.setStyleSheet(f"color: {TINT}; font-size: 8px;")
         line.addWidget(self.dot)
-        who = _plain(Store.comms_sender(message))
-        who.setStyleSheet("font-weight: 700; font-size: 10px;")
-        line.addWidget(who)
-        where = _plain(Store.comms_place(message))
-        where.setStyleSheet(muted(9))
-        line.addWidget(where)
-        line.addWidget(_chip(*action_chip(item.get("decision"))))
-        if mark:
-            line.addWidget(_chip(f"{glyphs.G_BAN} {mark}", _RED))
-        self.text = ElidedLabel(_flat(message.get("text", "")), 10, _text_color())
+        font = QFont()
+        font.setPixelSize(10)
+        font.setBold(True)
+        self.title = _plain(QFontMetrics(font).elidedText(
+            conv.title, Qt.TextElideMode.ElideRight, _TITLE_PX))
+        self.title.setFont(font)
+        self.title.setToolTip(plain_tooltip(conv.title))
+        line.addWidget(self.title)
+        if self.unread:
+            line.addWidget(_chip(str(self.unread), TINT))
+        triage = conv.triage
+        if triage is not None:
+            line.addWidget(_chip(*action_chip(triage.get("decision"))))
+        elif awaiting_triage(newest):
+            line.addWidget(_chip(*action_chip(None)))
+        if conv.banned:
+            line.addWidget(_chip(f"{glyphs.G_BAN} BANNED", _RED))
+        text = _flat(readable(str(message.get("text", "")), self.me))
+        if not conv.is_dm:
+            text = f"{Store.comms_sender(message)}: {text}"
+        self.text = ElidedLabel(text, 10, _text_color())
         line.addWidget(self.text, 1)
-        clock = QLabel(_clock(item.get("at")))
-        clock.setStyleSheet(muted(9, mono=True))
-        line.addWidget(clock)
-        self._col.addLayout(line)
-        if expanded:
-            self.set_expanded(True)
+        line.addWidget(_clock_label(newest))
+        return host
 
     @property
     def expanded(self) -> bool:
         return self.details is not None and not self.details.isHidden()
 
     def set_expanded(self, on: bool) -> None:
-        """Built on the first open: a feed holds up to 200 pings."""
+        """Built on the first open: a conversation replays up to :data:`MAX_MESSAGES`."""
         if on and self.details is None:
             self.details = self._build_details()
             self._col.addWidget(self.details)
         if self.details is not None:
             self.details.setVisible(on)
 
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.set_expanded(not self.expanded)
-            self.toggled.emit(str((self.item.get("message") or {}).get("id", "")),
-                              self.expanded)
-        super().mouseReleaseEvent(event)
+    def _toggle(self) -> None:
+        self.set_expanded(not self.expanded)
+        self.toggled.emit(self.conv.channel, self.expanded)
 
     def _build_details(self) -> QWidget:
-        item, message = self.item, self.item.get("message") or {}
         host = QWidget()
         col = QVBoxLayout(host)
-        col.setContentsMargins(14, 0, 0, 2)
+        col.setContentsMargins(_INDENT, 2, 0, 2)
         col.setSpacing(3)
-
-        def line(text: str, style: str) -> None:
-            label = _plain(text)
-            label.setWordWrap(True)
-            label.setStyleSheet(style)
-            col.addWidget(label)
-
-        head = QHBoxLayout()
-        head.setSpacing(6)
-        for chip in reason_chips(message):
-            head.addWidget(_chip(chip, TINT))
-        head.addStretch(1)
-        permalink = str(message.get("permalink") or "")
-        if permalink:
-            head.addWidget(_small_button(
-                "Open in Slack", lambda url=permalink: QDesktopServices.openUrl(QUrl(url))))
-        col.addLayout(head)
-        line(str(message.get("text", "")), "font-size: 10px;")
-        decision = item.get("decision")
-        if decision:
-            why = " — ".join(t for t in (str(decision.get("summary") or ""),
-                                         str(decision.get("reason") or "")) if t)
-            if why:
-                line(why, muted(9))
-        if item.get("outcome"):
-            line(f"→ {item['outcome']}", muted(9))
+        for kind, item, show_sender in replica(self.conv):
+            col.addWidget(self.BUILDERS[kind](self, item, show_sender))
         return host
 
+    def _message(self, item: dict, show_sender: bool) -> QWidget:
+        message = item["message"]
+        host = QWidget()
+        col = QVBoxLayout(host)
+        col.setContentsMargins(0, 4 if show_sender else 0, 0, 0)
+        col.setSpacing(1)
+        if show_sender:
+            who = _plain(Store.comms_sender(message))
+            who.setStyleSheet("font-weight: 700; font-size: 10px;")
+            col.addWidget(who)
+        line = QHBoxLayout()
+        line.setSpacing(6)
+        line.addWidget(_wrapped(readable(str(message.get("text", "")), self.me),
+                                "font-size: 10px;", selectable=True), 1)
+        chips = [c for c in reason_chips(message) if c not in ("DM", _REASON_WORD["thread"])]
+        if message.get("threadTS"):
+            chips.insert(0, _REASON_WORD["thread"])
+        for chip in chips:
+            line.addWidget(_chip(chip, TINT), 0, Qt.AlignmentFlag.AlignTop)
+        line.addWidget(_clock_label(item), 0, Qt.AlignmentFlag.AlignTop)
+        col.addLayout(line)
+        return host
+
+    def _triage(self, item: dict, _show_sender: bool) -> QWidget:
+        host, line = self._triage_host()
+        line.addWidget(_chip(*action_chip(item.get("decision"))), 0, Qt.AlignmentFlag.AlignTop)
+        mark = ban_mark(item)
+        if mark:
+            line.addWidget(_chip(f"{glyphs.G_BAN} {mark}", _RED), 0, Qt.AlignmentFlag.AlignTop)
+        words = QVBoxLayout()
+        words.setSpacing(1)
+        said = triage_text(item)
+        if said:
+            words.addWidget(_wrapped(said, "font-size: 9px;", selectable=True))
+        words.addWidget(_wrapped(f"→ {item.get('outcome') or NOT_ACTED}", muted(9)))
+        line.addLayout(words, 1)
+        url = str(item["message"].get("permalink") or "")
+        if url:
+            line.addWidget(_small_button(
+                "Open in Slack", lambda: QDesktopServices.openUrl(QUrl(url))),
+                0, Qt.AlignmentFlag.AlignTop)
+        return host
+
+    def _target(self, item: dict, _show_sender: bool) -> QWidget:
+        host, line = self._triage_host()
+        line.addWidget(_chip(*action_chip(item.get("decision"))), 0, Qt.AlignmentFlag.AlignTop)
+        line.addWidget(_wrapped(f"→ {item.get('outcome') or NOT_ACTED}", muted(9)), 1)
+        return host
+
+    def _waiting(self, _item: None, _show_sender: bool) -> QWidget:
+        label = _plain(WAITING)
+        label.setStyleSheet(muted(9) + " font-style: italic;")
+        return label
+
+    @staticmethod
+    def _triage_host() -> tuple[QFrame, QHBoxLayout]:
+        host = QFrame()
+        host.setObjectName("triageLine")
+        host.setStyleSheet(f"#triageLine {{ background-color: {_TRIAGE_FILL};"
+                           " border-radius: 4px; }")
+        line = QHBoxLayout(host)
+        line.setContentsMargins(6, 2, 4, 2)
+        line.setSpacing(6)
+        return host, line
+
+    BUILDERS = {"message": _message, "triage": _triage, "target": _target,
+                "waiting": _waiting}
 
 class JobRow(QFrame):
     """One line: the job, its latest time (every time in the tooltip), the report of an
@@ -343,10 +580,9 @@ class CommsView(QWidget):
         #: `commsSeenAt` as of opening, which decides the rows drawn as new: opening
         #: moves the setting itself.
         self._seen_before = store.comms_seen_at
-        #: Survive the rebuild every store signal causes; each opening starts closed.
+        #: Channel ids; survive the rebuild every store signal causes, and each opening
+        #: starts closed.
         self._expanded: set[str] = set()
-        self._earlier_open = False
-        self.earlier_btn: QPushButton | None = None
 
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
@@ -378,12 +614,12 @@ class CommsView(QWidget):
         body = QHBoxLayout(self.body)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(12)
-        self.pings_host, self.pings_col = _card()
+        self.conversations_host, self.conversations_col = _card()
         self.jobs_host, self.jobs_col = _card()
-        for host in (self.pings_host, self.jobs_host):
+        for host in (self.conversations_host, self.jobs_host):
             host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         left = QVBoxLayout()
-        left.addWidget(self.pings_host)
+        left.addWidget(self.conversations_host)
         left.addStretch(1)
         right = QVBoxLayout()
         right.addWidget(self.jobs_host)
@@ -437,7 +673,6 @@ class CommsView(QWidget):
     def open(self) -> None:
         self._seen_before = self.store.comms_seen_at
         self._expanded.clear()
-        self._earlier_open = False
         self.store.mark_comms_seen()
         self.rebuild()
 
@@ -453,8 +688,8 @@ class CommsView(QWidget):
         else:
             text = "Watching Slack"
         when = st.comms_last_poll
-        return text + (f" · last poll {Fmt.clock(when)}" if when
-                       else " · waiting for the first poll")
+        text += f" · last poll {Fmt.clock(when)}" if when else " · waiting for the first poll"
+        return text + f" · every {every(comms.poll_secs())}"
 
     def rebuild(self) -> None:
         known = self.store.comms_identity is not None
@@ -484,37 +719,29 @@ class CommsView(QWidget):
             for b in senders:
                 self.bans_col.addWidget(BannedSenderRow(b))
 
-        _clear(self.pings_col)
-        self.pings_col.addLayout(self._section_head("PINGS", len(items)))
-        if not items:
-            none = QLabel("No pings yet. A DM, an @-mention or a keyword lands here.")
-            none.setStyleSheet(muted(10))
-            none.setWordWrap(True)
-            self.pings_col.addWidget(none)
+        _clear(self.conversations_col)
+        convs = conversations(items)
+
         def is_unread(item: dict) -> bool:
             at = comms.parse_iso(str(item.get("at", "")))
             return seen is None or (at is not None and at > seen)
 
-        unread = [i for i in items if is_unread(i)]
-        read = [i for i in items if not is_unread(i)]
-        for item in unread:
-            self.pings_col.addWidget(self._ping_row(item, unread=True))
-        self.earlier_btn = None
-        if read:
-            if not unread:
-                none = QLabel("Nothing new.")
-                none.setStyleSheet(muted(10))
-                self.pings_col.addWidget(none)
-            self.earlier_btn = QPushButton(
-                f"{'▾' if self._earlier_open else '▸'} Earlier · {len(read)}")
-            self.earlier_btn.setFlat(True)
-            self.earlier_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.earlier_btn.setStyleSheet(muted(10, bold=True) + " text-align: left;")
-            self.earlier_btn.clicked.connect(self._toggle_earlier)
-            self.pings_col.addWidget(self.earlier_btn)
-            if self._earlier_open:
-                for item in read:
-                    self.pings_col.addWidget(self._ping_row(item, unread=False))
+        unread = {c.channel: sum(map(is_unread, c.pings)) for c in convs}
+        new = sum(unread.values())
+        self.conversations_col.addLayout(self._section_head(
+            "CONVERSATIONS", len(convs), f"{new} new" if new else None))
+        if not convs:
+            none = QLabel("No pings yet. A DM, an @-mention, a keyword or a reply in a "
+                          "thread you posted in lands here.")
+            none.setStyleSheet(muted(10))
+            none.setWordWrap(True)
+            self.conversations_col.addWidget(none)
+        for conv in convs[:MAX_CONVERSATIONS]:
+            row = ConversationRow(conv, unread=unread[conv.channel],
+                                  me=self.store.comms_identity,
+                                  expanded=conv.channel in self._expanded)
+            row.toggled.connect(self._note_expanded)
+            self.conversations_col.addWidget(row)
 
         jobs = [i for i in items if i.get("queueKey")]
         waiting = ({t.id for t in self.store.queued_tasks}
@@ -528,22 +755,11 @@ class CommsView(QWidget):
         for item in jobs:
             self.jobs_col.addWidget(JobRow(item, job_status(item, waiting)))
 
-    def _ping_row(self, item: dict, *, unread: bool) -> PingRow:
-        msg_id = str((item.get("message") or {}).get("id", ""))
-        row = PingRow(item, unread=unread, mark=ban_mark(item),
-                      expanded=msg_id in self._expanded)
-        row.toggled.connect(self._note_expanded)
-        return row
-
-    def _note_expanded(self, msg_id: str, on: bool) -> None:
-        (self._expanded.add if on else self._expanded.discard)(msg_id)
-
-    def _toggle_earlier(self) -> None:
-        self._earlier_open = not self._earlier_open
-        self.rebuild()
+    def _note_expanded(self, channel: str, on: bool) -> None:
+        (self._expanded.add if on else self._expanded.discard)(channel)
 
     @staticmethod
-    def _section_head(title: str, count: int) -> QHBoxLayout:
+    def _section_head(title: str, count: int, caption: str | None = None) -> QHBoxLayout:
         row = QHBoxLayout()
         t = QLabel(title)
         t.setStyleSheet(muted(10, bold=True))
@@ -551,5 +767,9 @@ class CommsView(QWidget):
         c = QLabel(str(count))
         c.setStyleSheet(muted(10, mono=True))
         row.addWidget(c)
+        if caption:
+            new = QLabel(caption)
+            new.setStyleSheet(f"color: {TINT}; font-size: 10px; font-weight: 700;")
+            row.addWidget(new)
         row.addStretch(1)
         return row

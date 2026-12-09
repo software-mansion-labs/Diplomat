@@ -127,27 +127,17 @@ def _sign_in_secs(t: dict) -> float:
             + float(t.get("loginRefreshTimeoutSecs", 60)))
 
 
-def tick_timeout(batch_size: int | None = None) -> float:
+def tick_timeout() -> float:
     """The sum of the bounds the ``comms-tick`` child holds itself to, so it is never
-    killed inside them: signing in, the deadline every later Slack call shares, and the
-    triage of ``batch_size`` messages (``batchSize`` unless given): one batch call, then
-    one call per message of it when its answers hold an ``injection``."""
+    killed inside them: signing in, the deadline every later Slack call shares, finding
+    ``claude``, and the triage: no conversation starts past ``triageBudgetSecs``, and
+    the last one started makes at most ``2 + injectionSuspects`` calls."""
     t = tunables()
     slack = float(t.get("slackBudgetSecs", 120)) + _HTTP_GRACE_SECS
-    batch = float(max(1, t.get("batchSize", 8) if batch_size is None else batch_size))
-    call = float(t.get("classifierTimeoutSecs", 90))
-    triage = (_LOGIN_SHELL_SECS
-              + max(call, float(t.get("classifierSecsPerMessage", 5)) * batch)
-              + batch * call)
+    calls = 2 + int(t.get("injectionSuspects", 3))
+    triage = (_LOGIN_SHELL_SECS + float(t.get("triageBudgetSecs", 180))
+              + calls * float(t.get("classifierTimeoutSecs", 90)))
     return _sign_in_secs(t) + slack + triage + _MARGIN_SECS
-
-
-def batch_defaults() -> tuple[int, list[int], int, list[int]]:
-    """``batchSize``, its Settings stops, ``flushAfterSecs``, and its Settings stops."""
-    t = tunables()
-    return (int(t.get("batchSize", 8)), [int(n) for n in t.get("batchSizes", [8])],
-            int(t.get("flushAfterSecs", 1800)),
-            [int(n) for n in t.get("flushAfterChoices", [1800])])
 
 
 def default_model() -> str:
@@ -155,28 +145,28 @@ def default_model() -> str:
     return str(tunables().get("model", "haiku"))
 
 
-def slider_stop(value: int, stops: list[int]) -> int:
-    """Twin of ``CommsSliderStops.index``."""
-    at = math.log(max(1, int(value)))
-    return min(range(len(stops)), key=lambda i: abs(math.log(stops[i]) - at))
-
-
 def is_extra_target(message: dict) -> bool:
     """Twin of ``CommsMessage.isExtraTarget``."""
     return "#" in str(message.get("id", ""))
+
+
+def conversation(message: dict) -> str:
+    """Twin of ``CommsMessage.conversation``."""
+    channel, thread = str(message.get("channelID") or ""), str(message.get("threadTS") or "")
+    return f"{channel}/{thread}" if thread else channel
 
 
 # MARK: - the CLI
 
 
 def tick(settings: dict) -> dict:
-    """``{"me", "pings": [message], "items": [{"message", "decision"}], "error",
-    "notices"}``: ``pings`` the messages this tick took, ``items`` triage answers, each
-    for a ping of this tick or an earlier one. Never raises: a CLI failure is the
-    tick's ``error``."""
+    """``{"me", "pings": [message], "items": [{"message", "decision", "group"}], "error",
+    "notices"}``: ``pings`` the messages this tick took, oldest first, ``items`` triage
+    answers, each for a conversation's pings of this tick or an earlier one: ``message``
+    the newest of them, ``group`` the others, oldest first. Never raises: a CLI failure
+    is the tick's ``error``."""
     try:
-        out = promptcore.cli(["comms-tick"], stdin=settings,
-                    timeout=tick_timeout(settings.get("batchSize")))
+        out = promptcore.cli(["comms-tick"], stdin=settings, timeout=tick_timeout())
         result = json.loads(out)
     except (RuntimeError, promptcore.CoreBinaryMissing, ValueError) as exc:
         return {"me": None, "pings": [], "items": [], "error": str(exc), "notices": []}
@@ -197,14 +187,15 @@ def feed(limit: int = 200) -> list[dict]:
     return rows if isinstance(rows, list) else []
 
 
-def effect(decision: dict, message: dict, toggles: dict, settings: dict) -> dict:
+def effect(decision: dict, message: dict, toggles: dict, settings: dict,
+           group: list[dict] = ()) -> dict:
     """What a triaged ping makes the front-end do (``CommsPlan.effect``): ``{"kind":
     "none"}``, ``{"kind": "review" | "fix_issue" | "bump", "number": N}``,
     ``{"kind": "investigate", "config": InvestigateConfig}``, or ``{"kind": "ban",
-    "ban": CommsBan}``."""
+    "ban": CommsBan}``. ``group`` is the item's: an investigation quotes it too."""
     out = json.loads(promptcore.cli(["comms-effect"], stdin={
-        "decision": decision, "message": message, "toggles": toggles,
-        "settings": settings}))
+        "decision": decision, "message": message, "group": list(group),
+        "toggles": toggles, "settings": settings}))
     return out if isinstance(out, dict) else {"kind": "none"}
 
 
