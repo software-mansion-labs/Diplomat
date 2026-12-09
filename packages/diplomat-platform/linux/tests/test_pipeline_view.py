@@ -25,8 +25,8 @@ from diplomat_runtime.models import Fmt
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt  # noqa: E402
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QFontMetricsF, QImage, QPalette,  # noqa: E402
-                           QTextDocument)
+from PySide6.QtGui import (  # noqa: E402
+    QColor, QFont, QFontMetrics, QFontMetricsF, QImage, QPalette, QTextDocument)
 from PySide6.QtGui import Qt as GuiQt  # noqa: E402
 from PySide6.QtWidgets import QLabel  # noqa: E402
 
@@ -776,7 +776,8 @@ def test_selection_and_lane_survive_a_rebuild_and_an_opening_resets_them(store):
     _select(view, I5, Qt.KeyboardModifier.ControlModifier)
     _wheel(view.canvas, QPointF(100, 100), 4 * 120)
     store.pipeline_changed.emit()
-    assert (view.selection, view.anchor, view.canvas.zoom) == ({P2, I5}, I5, pytest.approx(1.1 ** 4))
+    assert (view.selection, view.anchor, view.canvas.zoom) == (
+        {P2, I5}, I5, pytest.approx(1.1 ** 4))
     view.open()
     assert (view.lane, view.selection, view.anchor) == ("all", frozenset(), None)
     assert (view.canvas.zoom, view.zoom_chip.text()) == (1.0, "100%")
@@ -1178,6 +1179,11 @@ def test_each_level_of_detail_draws_its_parts_and_counter_scales_its_pills(store
     assert on_screen["#5"] == on_screen["⊙"] == (pytest.approx(1.0) if level == "compact"
                                                  else pytest.approx(zoom, abs=1e-3))
     assert on_screen.get("Item 5", zoom) == pytest.approx(zoom, abs=1e-3)
+
+
+def test_a_short_stage_at_a_glance_keeps_its_size_at_100_percent(store, monkeypatch):
+    drawn = _ink(PipelineView(store), I7, "glance", monkeypatch)
+    assert drawn == {"HUMAN": [pytest.approx(1.0, abs=1e-3)]}
 
 
 def test_a_long_label_grows_with_the_head_as_far_as_it_keeps_its_number(store, monkeypatch):
@@ -2040,12 +2046,13 @@ def test_a_group_ask_is_asked_once_every_card_it_applies_to_has_it(store, monkey
     assert _buttons(view)["rate"] == ("Rate asked", False, "2 skipped: already asked")
     # Not while one it applies to is not asked.
     refused = "it carries the label wip"
-    store.pipeline_result["items"][3] = {**store.pipeline_result["items"][3],
+    store.pipeline_result["items"][6] = {**store.pipeline_result["items"][6],
                                          "rateRefused": refused}
     store.pipeline_changed.emit()
-    _group(view, I5, I4)
-    assert _buttons(view)["rate"] == ("Rate now", False, f"1 skipped: {refused}\n"
-                                      "1 skipped: already asked")    # Applying to none of them, it is not asked, whatever was.
+    _group(view, I5, I7)
+    assert _buttons(view)["rate"] == ("Rate now", False, "1 skipped: already asked\n"
+                                      f"1 skipped: {refused}")
+    # Applying to none of them, it is not asked, whatever was.
     _group(view, I8, P9)
     store.pipeline_force_now("rate", [I8])
     assert _buttons(view)["rate"] == ("Rate now", False, "1 skipped: already asked\n"
