@@ -5098,6 +5098,8 @@ class Store(QObject):
     #: A ping from a sender banned before or during its apply.
     COMMS_SENDER_BANNED_OUTCOME = "the sender is banned for prompt injection, so nothing was done"
     COMMS_BAN_REFUSAL = "is banned for prompt injection"
+    #: Ends the outcome of an injection whose sender was on the ban list already.
+    COMMS_ALREADY_BANNED_SUFFIX = " is already banned for prompt injection"
 
     @classmethod
     def comms_stopped_by_ban(cls, item: dict) -> bool:
@@ -5516,7 +5518,7 @@ class Store(QObject):
         :func:`bans.report_comms_ban`'s); one that did not gets one here."""
         who = f"@{ban.get('handle') or ban.get('userID') or '?'}"
         if reported.get("already"):
-            return f"{who} is already banned for prompt injection"
+            return who + self.COMMS_ALREADY_BANNED_SUFFIX
         if reported.get("error"):
             why = f"could not ban {who} for prompt injection: {reported['error']}"
             activity.log("auto", "comms-ban", f"Comms {why} ({ban.get('permalink', '')})")

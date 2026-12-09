@@ -892,7 +892,7 @@ def test_the_comms_screen_lists_banned_senders_and_marks_their_pings(quiet_store
     rows = [w for w in view.findChildren(ConversationRow) if w.parent() is not None]
     assert [r.conv.channel for r in rows] == ["D1", "D2", "D3"]
     assert [[t for t in _labels(r.line) if "BANNED" in t] for r in rows] == [
-        ["⊘ BANNED"], ["⊘ BANNED"], []]
+        ["BANNED SENDER"], ["⊘ BANNED"], []]
     # Opened, each triage line under its message says which ban it is; oldest first.
     rows[0].set_expanded(True)
     lines = [w for w in rows[0].details.findChildren(QLabel) if w.text().startswith("⊘")]
