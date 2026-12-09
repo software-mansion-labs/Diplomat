@@ -4228,6 +4228,9 @@ let goldenLinear = LinearIssue(identifier: "ENG-42", url: "https://linear.app/ac
 // A GitLab home: the one input the GitLab goldens add to their GitHub twins.
 let goldenGitLab = PRRef.LocalRepo(owner: "group/sub", repo: "proj", path: "/w/proj",
                                    host: "gitlab.example.com")
+// The folder a !Diplomat prompt names for a rating set, pinned as the Linux goldens pin it.
+let pipelineDirBefore = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_DIR"]
+setenv("DIPLOMAT_PIPELINE_DIR", "/home/op/.diplomat/pipeline", 1)
 let goldenModes: [(String, String)] = [
     ("review-mine-max", ReviewConfig(depth: "max", me: goldenMe).buildPrompt()),
     ("review-user-max", ReviewConfig(depth: "max", target: .someone, username: "someuser",
@@ -4292,6 +4295,7 @@ let goldenModes: [(String, String)] = [
                            createdAt: "2026-12-01T11:00:00Z"),
         ], home: goldenGitLab).buildPrompt()),
 ]
+if let pipelineDirBefore { setenv("DIPLOMAT_PIPELINE_DIR", pipelineDirBefore, 1) } else { unsetenv("DIPLOMAT_PIPELINE_DIR") }
 let goldenDir = try CoreAssets.assetsDir().deletingLastPathComponent().appendingPathComponent("Tests/fixtures/prompts")
 if ProcessInfo.processInfo.environment["DIPLOMAT_GOLDEN_WRITE"] == "1" {
     try FileManager.default.createDirectory(at: goldenDir, withIntermediateDirectories: true)
