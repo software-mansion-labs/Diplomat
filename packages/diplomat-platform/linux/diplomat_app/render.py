@@ -802,7 +802,7 @@ def _comms_fixture(store: Store, *, signed_in: bool) -> None:
     def message(n: int, *, dm: bool, user: str, text: str, reasons: list,
                 keyword: str | None = None) -> dict:
         ts = f"{int(at(0).timestamp()) - n * 600}.00{n:04d}"
-        channel = "D0RENDER" if dm else "C0GENERAL"
+        channel = f"D0{user.upper()}" if dm else "C0GENERAL"
         m = {"id": f"{channel}:{ts}", "channelID": channel,
              "channelName": "U0" + user.upper() if dm else "argent-dev", "isDM": dm,
              "userID": "U0" + user.upper(), "userName": user,
