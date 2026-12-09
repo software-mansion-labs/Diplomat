@@ -997,8 +997,8 @@ private extension CommsTestRun {
               notified.count == pingsNotified + 2
                 && notified.last?.title.contains("bob") == true)
 
-        // A ping whose batch is triaged ticks later: notified when it lands, acted on when
-        // its answer does, and notified once.
+        // A ping a later tick triages (its conversation past a tick's triage budget):
+        // notified when it lands, acted on when its answer does, and notified once.
         let carolAsk = from("U0CAROL", "carol", "can you check #90050?",
                            CommsDecision(action: .bump, number: 90050, summary: "", reason: "r"))
         CommsLog.append(CommsEvent(kind: .ping, id: carolAsk.message.id, message: carolAsk.message))
