@@ -5204,17 +5204,26 @@ class Store(QObject):
         toggles = self.comms_toggles()
         fresh = list(result.get("items") or [])
         # Re-checked: the list may have stopped reading during the tick.
-        stranded = [] if bans.unreadable() else self._comms_stranded(fresh)
+        stranded, logged = ([], []) if bans.unreadable() else self._comms_stranded(fresh)
+        # A row past an answer's first carries no group; its first row, this tick's or a
+        # logged one, does.
+        groups: dict[str, list] = {}
+        for row in logged + fresh:
+            first = row.get("message") or {}
+            if not comms.is_extra_target(first):
+                groups[str(first.get("id", ""))] = row.get("group") or []
         items = []
         for it in stranded + fresh:
             message, decision = it.get("message") or {}, it.get("decision") or {}
             group = [m for m in it.get("group") or [] if isinstance(m, dict)]
+            read = groups.get(comms.message_id(message.get("id", "")), group)
             try:
                 effect = comms.effect(decision, message, toggles, settings, group)
             except (RuntimeError, promptcore.CoreBinaryMissing, ValueError) as exc:
                 effect = {"kind": "none", "error": str(exc)}
             entry = {"message": message, "decision": decision, "effect": effect,
-                     "group": group, "read": it.get("read") or self._comms_read(it, fresh)}
+                     "group": group,
+                     "read": [message, *(m for m in read if isinstance(m, dict))]}
             if effect.get("kind") in ("review", "fix_issue"):
                 entry["root"] = root = self._comms_root(str(effect.get("repo") or ""))
                 if root is not None:
@@ -5229,34 +5238,23 @@ class Store(QObject):
         return {"at": at, "error": result.get("error"), "me": result.get("me"),
                 "pings": result["pings"], "items": items, "notices": result["notices"]}
 
-    def _comms_stranded(self, fresh: list[dict]) -> list[dict]:
-        """Twin of ``applyComms``' first pass: a logged ping with no action, oldest first,
-        with what its answer ``read`` (:meth:`_comms_read`). An earlier tick delivered it
-        and its apply never ran (the applet quit or handed over during the lookups), and
-        the watermark is past it."""
+    def _comms_stranded(self, fresh: list[dict]) -> tuple[list[dict], list[dict]]:
+        """Twin of ``applyComms``' first pass: each logged ping with no action, oldest
+        first, and the log as folded; neither when the log cannot be read. An earlier tick
+        delivered such a ping and its apply never ran (the applet quit or handed over during
+        the lookups), and the watermark is past it."""
         skip = {str((it.get("message") or {}).get("id", "")) for it in fresh}
         with self._comms_feed_lock:
             skip |= self._comms_in_flight
         try:
             logged = comms.feed()
         except (RuntimeError, promptcore.CoreBinaryMissing, ValueError):
-            return []
+            return [], []
         return [{"message": i["message"], "decision": i["decision"],
-                 "group": i.get("group") or [], "read": self._comms_read(i, logged)}
+                 "group": i.get("group") or []}
                 for i in reversed(logged)
                 if not i.get("outcome") and i.get("decision")
-                and str(i["message"].get("id", "")) not in skip]
-
-    @staticmethod
-    def _comms_read(row: dict, rows: list[dict]) -> list[dict]:
-        """The messages ``row``'s answer read, its own and its group's: an extra target's
-        group is on its message's first row, found in ``rows``."""
-        message = row.get("message") or {}
-        if comms.is_extra_target(message):
-            first = comms.message_id(message.get("id", ""))
-            row = next((r for r in rows if (r.get("message") or {}).get("id") == first), row)
-        return [row.get("message") or {},
-                *(m for m in row.get("group") or [] if isinstance(m, dict))]
+                and str(i["message"].get("id", "")) not in skip], logged
 
     @staticmethod
     def _comms_root(repo: str) -> LocalRepo | None:
@@ -5401,10 +5399,10 @@ class Store(QObject):
     def apply_comms_item(self, entry: dict) -> str:
         """Act on one triaged ping; returns the outcome its `action` line records.
 
-        ``entry`` is ``{message, decision, effect, group, read}`` (:meth:`_comms_read`),
-        plus ``root`` (:meth:`_comms_root`) and ``target`` (:meth:`_comms_lookup`) for a
-        review or a fix, and ``banned``, the messages of ``read`` whose senders are on the
-        ban list (:meth:`_apply_comms_tick`).
+        ``entry`` is ``{message, decision, effect, group, read}``, ``read`` being ``message``
+        and the group of its answer's first row, plus ``root`` (:meth:`_comms_root`) and
+        ``target`` (:meth:`_comms_lookup`) for a review or a fix, and ``banned``, the
+        messages of ``read`` whose senders are on the ban list (:meth:`_apply_comms_tick`).
         Every decision ends in exactly one `action` line, even from a tick landing after
         Comms was switched off: the core has already logged its pings. Each ping it answers
         is a line of the activity feed, ``group`` first."""

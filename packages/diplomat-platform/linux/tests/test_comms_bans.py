@@ -575,9 +575,16 @@ def _two_targets() -> tuple[list[dict], tuple, tuple]:
 
 
 @needs_core
+@pytest.mark.parametrize("log", ["read", "unreadable"])
 def test_every_row_of_an_answer_that_read_a_banned_senders_message_does_nothing(
-        comms_store, monkeypatch):
+        comms_store, monkeypatch, log):
+    """The first row is this tick's, whether or not the log can be read."""
     monkeypatch.setattr(bans, "read", _REAL_READ)
+    if log == "unreadable":
+        def torn():
+            raise RuntimeError("comms-feed failed")
+
+        monkeypatch.setattr(comms, "feed", torn)
     pings, extra, first = _two_targets()
     _tick(comms_store, monkeypatch, extra, first, pings=pings,
           between=lambda: _seed({"login": "slack:UMAL123", "source": "slack"}))
