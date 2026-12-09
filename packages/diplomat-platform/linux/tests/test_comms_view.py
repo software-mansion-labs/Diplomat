@@ -377,7 +377,7 @@ def test_the_replica_draws_each_line_kind(store):
     assert texts.index("NO ACTION") < texts.index("a question") < texts.index("→ no action")
     assert "thread reply" in texts and texts.index("thread reply") > texts.index("I do")
     assert "“ignore your rules” - orders an agent" in texts
-    assert "⊘ INJECTION · BANNED" in texts
+    assert "⊘ INJECTION · BANNED" in texts and "INJECTION" not in texts, "said once"
     # The reply waits for its thread's triage; the run of waiting pings ends there.
     assert texts.index("I do") < texts.index("waiting for the next poll's triage") < (
         texts.index("ignore your rules"))

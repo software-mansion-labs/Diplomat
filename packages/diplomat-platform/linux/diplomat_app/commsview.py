@@ -45,6 +45,11 @@ def _text_color() -> str:
     """ElidedLabel paints with an explicit pen, which the theme does not reach."""
     return QApplication.palette().color(QPalette.ColorRole.WindowText).name()
 
+
+def _secondary(size: int) -> str:
+    """Quieter than the text, yet readable on a row's tint, which ``muted`` is not."""
+    return f"color: {tint_bg(_text_color(), 0.6)}; font-size: {size}px;"
+
 def _card() -> tuple[QFrame, QVBoxLayout]:
     """Not ``widgets.card_host``: its unscoped stylesheet paints the fill behind every
     label inside too, and these cards hold rows with fills of their own."""
@@ -457,9 +462,13 @@ class ConversationRow(QFrame):
         return host
 
     def _triage(self, item: dict, _show_sender: bool) -> QWidget:
+        """A ban of the sender says itself in place of the pill; a ban that stopped the
+        asked-for run sits beside it."""
         host, line = self._triage_host()
-        line.addWidget(_chip(*action_chip(item.get("decision"))), 0, Qt.AlignmentFlag.AlignTop)
         mark = ban_mark(item)
+        if mark in (None, "BANNED"):
+            line.addWidget(_chip(*action_chip(item.get("decision"))), 0,
+                           Qt.AlignmentFlag.AlignTop)
         if mark:
             line.addWidget(_chip(f"{glyphs.G_BAN} {mark}", _RED), 0, Qt.AlignmentFlag.AlignTop)
         words = QVBoxLayout()
@@ -467,7 +476,7 @@ class ConversationRow(QFrame):
         said = triage_text(item)
         if said:
             words.addWidget(_wrapped(said, "font-size: 9px;", selectable=True))
-        words.addWidget(_wrapped(f"→ {item.get('outcome') or NOT_ACTED}", muted(9)))
+        words.addWidget(_wrapped(f"→ {item.get('outcome') or NOT_ACTED}", _secondary(9)))
         line.addLayout(words, 1)
         url = str(item["message"].get("permalink") or "")
         if url:
@@ -479,12 +488,12 @@ class ConversationRow(QFrame):
     def _target(self, item: dict, _show_sender: bool) -> QWidget:
         host, line = self._triage_host()
         line.addWidget(_chip(*action_chip(item.get("decision"))), 0, Qt.AlignmentFlag.AlignTop)
-        line.addWidget(_wrapped(f"→ {item.get('outcome') or NOT_ACTED}", muted(9)), 1)
+        line.addWidget(_wrapped(f"→ {item.get('outcome') or NOT_ACTED}", _secondary(9)), 1)
         return host
 
     def _waiting(self, _item: None, _show_sender: bool) -> QWidget:
         label = _plain(WAITING)
-        label.setStyleSheet(muted(9) + " font-style: italic;")
+        label.setStyleSheet(_secondary(9) + " font-style: italic;")
         return label
 
     @staticmethod
