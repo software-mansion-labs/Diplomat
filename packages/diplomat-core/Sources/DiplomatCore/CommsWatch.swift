@@ -6,7 +6,8 @@ import Foundation
 public struct CommsBatch: Equatable, Sendable {
     public var messages: [CommsMessage]
     public var context: [CommsMessage]
-    /// By message id; one missing reads as `none`.
+    /// By message id; one missing is a message of the conversation being checked for an
+    /// injection, not triaged yet.
     public var triaged: [String: CommsAction]
 
     public init(messages: [CommsMessage], context: [CommsMessage] = [],
@@ -72,8 +73,8 @@ public enum CommsClassifier {
     public static func input(for batch: CommsBatch, settings: CommsSettings) -> String {
         guard let c = (try? CoreAssets.comms())?.classifier else { return "" }
         let blocks = batch.context.map { m in
-            block(c, CommsText.fill(c.contextLabel,
-                                    ["action": (batch.triaged[m.id] ?? .none).rawValue]), m, settings)
+            block(c, batch.triaged[m.id].map { CommsText.fill(c.contextLabel, ["action": $0.rawValue]) }
+                ?? c.untriagedLabel, m, settings)
         }
             + batch.messages.enumerated().map { i, m in
                 block(c, CommsText.fill(c.messageLabel, ["n": String(i + 1)]), m, settings)
@@ -730,6 +731,7 @@ public enum CommsWatch {
         state.save(in: dir)
 
         let waiting = Set(state.retries.filter { $0.nextAt > clock }.flatMap(\.messages).map(\.id))
+        let log = CommsLog.fold(CommsLog.read(in: dir))
         let start = Date()
         for group in conversations(state.queue + state.retries.flatMap(\.messages)) {
             guard !group.contains(where: { waiting.contains($0.id) }),
@@ -737,7 +739,8 @@ public enum CommsWatch {
             let ids = Set(group.map(\.id))
             let prior = state.retries.filter { $0.messages.contains { ids.contains($0.id) } }
             state.queue.removeAll { ids.contains($0.id) }
-            state.retries.removeAll { prior.contains($0) }
+            for i in state.retries.indices { state.retries[i].messages.removeAll { ids.contains($0.id) } }
+            state.retries.removeAll { $0.messages.isEmpty }
             let at = state.undelivered.count
             state.undelivered.append(CommsTickResult.Item(message: group[group.count - 1],
                                                           decision: .none(interrupted),
@@ -752,7 +755,7 @@ public enum CommsWatch {
             while next < pieces.count, failure == nil,
                   next == 0 || Date().timeIntervalSince(start) < assets.triageBudgetSecs {
                 let earlier = context(for: pieces[next], in: dir, settings: settings,
-                                      assets: assets, adding: done)
+                                      assets: assets, folded: log, adding: done)
                 switch triage(pieces[next], earlier, settings: settings, assets: assets, classify) {
                 case .failed(let reason):
                     failure = reason
@@ -826,9 +829,9 @@ public enum CommsWatch {
 
     /// One conversation's `part`, answered as one, the item holding its newest message.
     ///
-    /// An `injection` answer is checked message by message: each of the first
-    /// `injectionSuspects` quoting its evidence is triaged alone, with only what came before
-    /// it, less the messages of a sender already caught. A sender whose own message alone
+    /// An `injection` answer for several messages is checked message by message: each of the
+    /// first `injectionSuspects` quoting its evidence is triaged alone, with only what came
+    /// before it, less the messages of a sender already caught. A sender whose own message alone
     /// answers `injection` gets that item, their other messages in its group; the rest of
     /// the part is triaged again without them, and a second `injection` there is a
     /// `none`. With no sender caught, the part is a `none`: nobody is banned, and nothing
@@ -850,7 +853,7 @@ public enum CommsWatch {
 
         let d = call(part, context.context)
         if failed(d) { return .failed(d.reason) }
-        guard d.action == .injection else { return .answered(items(part, d)) }
+        guard d.action == .injection, part.count > 1 else { return .answered(items(part, d)) }
         var caught: [String: CommsTickResult.Item] = [:]
         for suspect in part.filter({ CommsDecision.quotes($0.text, d.evidence) })
             .prefix(assets.injectionSuspects) where caught[suspect.userID] == nil {
@@ -901,8 +904,9 @@ public enum CommsWatch {
     /// them: the newest `contextMessages`, oldest first, each with what its triage
     /// answered, for one triaged with others that conversation's answer. A banned sender's,
     /// or one an injection answer covered, is left out: its text reaches no model again.
+    /// `folded` is the log's fold when the caller has it already.
     public static func context(for messages: [CommsMessage], in dir: URL, settings: CommsSettings,
-                               assets: CoreAssets.CommsModel,
+                               assets: CoreAssets.CommsModel, folded: [CommsItem]? = nil,
                                adding: [(message: CommsMessage, action: CommsAction)] = []) -> CommsBatch {
         guard assets.contextMessages > 0, let last = messages.last,
               let oldest = messages.compactMap({ CommsTS.number($0.ts) }).min(),
@@ -911,7 +915,7 @@ public enum CommsWatch {
         }
         let ids = Set(messages.map(\.id))
         let since = oldest - assets.contextHours * 3_600 * 1_000_000
-        let folded = CommsLog.fold(CommsLog.read(in: dir))
+        let folded = folded ?? CommsLog.fold(CommsLog.read(in: dir))
         var byID: [String: CommsItem] = [:]
         for item in folded where byID[item.message.id] == nil { byID[item.message.id] = item }
         let logged = folded.compactMap { item -> (message: CommsMessage, action: CommsAction)? in

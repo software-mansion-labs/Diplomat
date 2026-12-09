@@ -245,6 +245,7 @@ public enum CoreAssets {
             public let instructions: String
             public let input: String
             public let contextLabel: String
+            public let untriagedLabel: String
             public let messageLabel: String
             public let repos: Repos
         }
