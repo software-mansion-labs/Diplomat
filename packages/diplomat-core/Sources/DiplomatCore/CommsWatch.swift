@@ -395,8 +395,9 @@ public struct CommsState: Codable, Equatable, Sendable {
 }
 
 public struct CommsTickResult: Codable, Equatable, Sendable {
-    /// `message` is the newest of the messages `decision` answers; `group` the others,
-    /// oldest first.
+    /// `message` is the newest of the messages `decision` answers, `group` the others,
+    /// oldest first; an `injection`'s `message` is the one caught, `group` its sender's
+    /// others of that conversation, newer ones too.
     public struct Item: Codable, Equatable, Sendable {
         public var message: CommsMessage
         public var decision: CommsDecision
@@ -499,6 +500,11 @@ public enum CommsWatch {
             + "not triaged"
     }
 
+    static func caughtReason(_ message: CommsMessage) -> String {
+        bannedPrefix + "\(message.sender) was caught injecting in this poll, so this was not "
+            + "triaged"
+    }
+
     /// The first tick only learns who the login is and sets the watermark to `now`, so
     /// turning Comms on triages no backlog; a watermark older than `catchUpHours` likewise
     /// moves up to `now` less `indexLagSecs`, and one `error` event names the skipped
@@ -521,7 +527,9 @@ public enum CommsWatch {
     ///
     /// A waiting message from one of `settings.bannedSenders` is never triaged: its decision
     /// is a `none` whose reason starts with `bannedPrefix`, on the tick it is taken or the
-    /// first after the ban.
+    /// first after the ban. So is one from a sender an `injection` item of this tick names,
+    /// once that item is answered; an answer of this tick that read one of that sender's
+    /// messages is a `none`.
     ///
     /// Each conversation is saved as taken before its triage runs, so a tick that never returns
     /// hands it over on the next one (triaged, or as an interrupted `none`) and never
@@ -713,6 +721,10 @@ public enum CommsWatch {
     private static func flush(_ state: inout CommsState, settings: CommsSettings, now: Date,
                               dir: URL, assets: CoreAssets.CommsModel, notice: (String) -> Void,
                               classify: (CommsBatch) -> CommsDecision) {
+        // A sender caught here is banned once the front-end applies the result: from then
+        // on, as good as on the list.
+        var settings = settings
+        var caught: Set<String> = []
         func banned(_ m: CommsMessage) -> Bool { settings.bannedSenders.contains(m.userID) }
         let clock = now.timeIntervalSince1970
         for m in state.queue + state.retries.flatMap(\.messages) where banned(m) {
@@ -733,6 +745,7 @@ public enum CommsWatch {
         let waiting = Set(state.retries.filter { $0.nextAt > clock }.flatMap(\.messages).map(\.id))
         let log = CommsLog.fold(CommsLog.read(in: dir))
         let start = Date()
+        let first = state.undelivered.count
         for group in conversations(state.queue + state.retries.flatMap(\.messages)) {
             guard !group.contains(where: { waiting.contains($0.id) }),
                   Date().timeIntervalSince(start) < assets.triageBudgetSecs else { continue }
@@ -754,9 +767,14 @@ public enum CommsWatch {
             var next = 0
             while next < pieces.count, failure == nil,
                   next == 0 || Date().timeIntervalSince(start) < assets.triageBudgetSecs {
-                let earlier = context(for: pieces[next], in: dir, settings: settings,
+                items += pieces[next].filter(banned).map {
+                    CommsTickResult.Item(message: $0, decision: .none(caughtReason($0)))
+                }
+                let piece = pieces[next].filter { !banned($0) }
+                guard !piece.isEmpty else { next += 1; continue }
+                let earlier = context(for: piece, in: dir, settings: settings,
                                       assets: assets, folded: log, adding: done)
-                switch triage(pieces[next], earlier, settings: settings, assets: assets,
+                switch triage(piece, earlier, settings: settings, assets: assets,
                               notice: notice, classify) {
                 case .failed(let reason):
                     failure = reason
@@ -764,12 +782,19 @@ public enum CommsWatch {
                     items += answered
                     for item in answered where !item.message.isExtraTarget {
                         done += ([item.message] + item.group).map { ($0, item.decision.action) }
+                        if item.decision.action == .injection, caught.insert(item.message.userID).inserted {
+                            settings.bannedSenders.append(item.message.userID)
+                        }
                     }
                     next += 1
                 }
             }
             let untriaged = Array(pieces[next...].joined())
             state.undelivered.replaceSubrange(at..<at + 1, with: items)
+            if !caught.isEmpty {
+                state.undelivered.replaceSubrange(first..., with: unheard(Array(state.undelivered[first...]),
+                                                                          caught: caught))
+            }
             if let failure {
                 let failures = (prior.map(\.failures).max() ?? 0) + 1
                 state.retries.append(CommsRetry(
@@ -784,9 +809,29 @@ public enum CommsWatch {
         }
     }
 
+    /// `items`, each answer but an `injection` that read a message of a `caught` sender a
+    /// `none`, its rows for targets past the first dropped: nothing they asked for, or
+    /// that their words steered, is acted on.
+    static func unheard(_ items: [CommsTickResult.Item], caught: Set<String>) -> [CommsTickResult.Item] {
+        func read(_ item: CommsTickResult.Item) -> [CommsMessage] {
+            [.none, .injection].contains(item.decision.action) || item.message.isExtraTarget
+                ? [] : ([item.message] + item.group).filter { caught.contains($0.userID) }
+        }
+        let steered = Set(items.filter { !read($0).isEmpty }.map(\.message.id))
+        return items.compactMap { item in
+            guard steered.contains(CommsMessage.messageID(of: item.message.id)) else { return item }
+            guard !item.message.isExtraTarget else { return nil }
+            let who = Set(read(item).map(\.sender)).sorted().joined(separator: ", ")
+            var out = item
+            out.decision = .none("\(who) wrote in this conversation and was caught injecting in "
+                                 + "this poll, so nothing was done; \(item.decision.reason)")
+            return out
+        }
+    }
+
     /// `messages` by conversation (`CommsMessage.conversation`), each oldest first, the
     /// conversations by their oldest message. A thread's first message joins its replies.
-    static func conversations(_ messages: [CommsMessage]) -> [[CommsMessage]] {
+    public static func conversations(_ messages: [CommsMessage]) -> [[CommsMessage]] {
         let threads = Set(messages.filter { !$0.threadTS.isEmpty }.map(\.conversation))
         func key(_ m: CommsMessage) -> String {
             let opened = m.channelID + "/" + m.ts

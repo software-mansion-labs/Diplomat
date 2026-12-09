@@ -8,8 +8,9 @@ import Foundation
 ///                                                    triaged: one per target, each extra target's id
 ///                                                    `<id>#<number>` (`<id>#<owner/repo>#<number>`
 ///                                                    outside the primary); `group` the ids of the
-///                                                    conversation's other pings it answers, which get
-///                                                    no decision of their own
+///                                                    conversation's other pings it answers (an
+///                                                    `injection`'s: its sender's), which get no
+///                                                    decision of their own
 /// - `action`   + `outcome`, `queueKey`?, `label`?  — the front-end, once it has acted
 /// - `started`  + `label`                           — the front-end, when the ask's agent spawned
 /// - `finished` + `label`                           — the front-end, when that run left the agent list

@@ -1018,6 +1018,14 @@ public struct InvestigateConfig: Codable, Equatable, Sendable {
     /// recorded.
     public var banLogin: String { senderID.isEmpty ? "" : CommsBan.login(senderID) }
 
+    /// The logins of every sender `parts` quotes, `banLogin` first: a ban of any of them
+    /// stops the ask at dispatch, as their words would reach the agent.
+    public var banLogins: [String] {
+        var seen: Set<String> = []
+        return ([senderID] + parts.reversed().map(\.senderID))
+            .filter { !$0.isEmpty && seen.insert($0).inserted }.map(CommsBan.login)
+    }
+
     /// The queue row and activity-feed label. Both front-ends tell runs apart by label, so
     /// it ends in the message's local time: one sender's two asks with the same summary
     /// would otherwise wear one.
