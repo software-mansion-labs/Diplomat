@@ -454,11 +454,13 @@ def test_a_group_dm_names_its_people_and_who_wrote_its_newest_message(store):
     assert (rows["D2"].conv.title, rows["D2"].text._full) == ("ola", "just me")
 
 
-def test_a_banned_senders_untriaged_message_is_one_red_pill_on_its_row(store):
+@pytest.mark.parametrize("outcome", [
+    "not triaged: the sender is banned for prompt injection", None])
+def test_a_banned_senders_untriaged_message_is_one_red_pill_on_its_row(store, outcome):
+    """Acted on or not yet."""
     reason = comms.BANNED_PREFIX + "mallory is on the ban list, so this was not triaged"
     store.comms_items = [_ping(1, channel="C1", user="mallory", decision={
-        "action": "none", "reason": reason},
-        outcome="not triaged: the sender is banned for prompt injection")]
+        "action": "none", "reason": reason}, outcome=outcome)]
     view = CommsView(store)
     [row] = _conversation_rows(view)
     assert [t for t in _texts(row.line) if "BANNED" in t or t == "NO ACTION"] == [

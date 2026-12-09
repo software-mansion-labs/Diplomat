@@ -5322,9 +5322,9 @@ class Store(QObject):
 
         A ping is notified once, in the tick that takes it, once that tick's answers are
         acted on; its triage, in that tick or a later one, notifies nothing. A sender on
-        the list now, or banned by an earlier ping of this apply, has nothing else acted
-        on, nor has any answer that read one of their messages, and no ping of theirs is
-        notified: the ban's own notification says it."""
+        the list now, or banned by any ping of this apply, has nothing else acted on, nor
+        has any answer that read one of their messages, wherever it is listed, and no ping
+        of theirs is notified: the ban's own notification says it."""
         items = plan.get("items") or []
         try:
             self.comms_last_poll = plan.get("at")
@@ -5335,10 +5335,10 @@ class Store(QObject):
             for notice in notices:
                 activity.log("auto", "comms-notice", notice)
             banned_now = set(bans.slack_ids(bans.read()))
-            # In order, but a message the core left untriaged for its sender's ban comes
-            # after every ban of this apply has landed or failed: a stranded replay can list
-            # it before the injection banning its sender.
-            for entry in sorted(items, key=lambda e: comms.from_banned_sender(e["decision"])):
+            # In order, but every ban first, a stranded one's too: a stranded replay can list
+            # an answer that read a sender's message, or a message the core left untriaged
+            # for a sender it caught, before the injection banning them.
+            for entry in sorted(items, key=lambda e: (e.get("effect") or {}).get("kind") != "ban"):
                 entry["banned"] = [m for m in entry["read"]
                                    if str(m.get("userID") or "") in banned_now]
                 self.apply_comms_item(entry)
@@ -5422,12 +5422,11 @@ class Store(QObject):
             outcome = self._comms_ban_outcome(effect["ban"], entry["reported"])
             comms.append_event("action", msg_id, outcome=outcome)
             return outcome
-        decision = entry.get("decision") or {}
-        if comms.from_banned_sender(decision) and not self._comms_sender_banned(entry):
+        unbanned = self.comms_unbanned_outcome(entry.get("decision") or {})
+        if unbanned is not None and not self._comms_sender_banned(entry):
             # Whatever the switch says: any other outcome draws the sender banned.
-            outcome = self.comms_unbanned_outcome(decision)
-            comms.append_event("action", msg_id, outcome=outcome)
-            return outcome
+            comms.append_event("action", msg_id, outcome=unbanned)
+            return unbanned
         if not self.comms_enabled:
             outcome = "Comms was switched off, so ping only"
             comms.append_event("action", msg_id, outcome=outcome)
@@ -5518,12 +5517,16 @@ class Store(QObject):
                    for m in entry.get("banned") or [])
 
     @staticmethod
-    def comms_unbanned_outcome(decision: dict) -> str:
-        """The outcome of a message the core did not triage for its sender's ban
-        (``comms.from_banned_sender``) when, acted on, the sender is not on the list: the
-        core's reason, less its claim of a ban. A sender caught in a poll is not triaged
-        again in it before their ban is made, which can fail."""
-        return str(decision.get("reason") or "").removeprefix(comms.BANNED_PREFIX)
+    def comms_unbanned_outcome(decision: dict) -> str | None:
+        """The outcome of a message the core left untriaged for a sender it caught injecting
+        (``comms.CAUGHT_SUFFIX``) when, acted on, the sender is not on the list, their ban
+        having failed: the core's reason, less its claim of a ban. ``None`` for any other
+        decision, one for a sender on the list at the tick included: lifted since, they keep
+        the mark."""
+        reason = str(decision.get("reason") or "")
+        if not (reason.startswith(comms.BANNED_PREFIX) and reason.endswith(comms.CAUGHT_SUFFIX)):
+            return None
+        return reason.removeprefix(comms.BANNED_PREFIX)
 
     def _comms_none_outcome(self, entry: dict) -> str:
         """Why a ping moved nothing."""

@@ -77,11 +77,13 @@ NOT_ACTED = "not acted on yet"
 
 
 def banned_sender(item: dict | None) -> bool:
-    """A message the core did not triage for its sender's ban, unless its outcome says the
-    sender was not on the list when it was acted on (``Store.comms_unbanned_outcome``)."""
+    """A message the core did not triage for its sender's ban, unless the tick caught the
+    sender and their ban failed (``Store.comms_unbanned_outcome``)."""
     decision = (item or {}).get("decision")
-    return (comms.from_banned_sender(decision)
-            and (item or {}).get("outcome") != Store.comms_unbanned_outcome(decision))
+    if not comms.from_banned_sender(decision):
+        return False
+    unbanned = Store.comms_unbanned_outcome(decision)
+    return unbanned is None or item.get("outcome") != unbanned
 
 
 def ban_mark(item: dict) -> str | None:
@@ -255,8 +257,8 @@ def replica(conv: Conversation,
 
 def triage_text(item: dict) -> str:
     """What a triage line says beside its pill: the quoted words of an injection, why a
-    banned sender's message was not triaged (left to its outcome when the sender was not
-    on the list), or the summary."""
+    banned sender's message was not triaged (left to its outcome when the tick caught the
+    sender and their ban failed), or the summary."""
     d = item.get("decision") or {}
     if d.get("action") == "injection":
         return f"“{d.get('evidence', '')}” - {d.get('reason', '')}"
