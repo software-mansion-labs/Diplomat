@@ -397,7 +397,7 @@ public struct CommsState: Codable, Equatable, Sendable {
 public struct CommsTickResult: Codable, Equatable, Sendable {
     /// `message` is the newest of the messages `decision` answers, `group` the others,
     /// oldest first; an `injection`'s `message` is the one caught, `group` its sender's
-    /// others of that conversation, newer ones too.
+    /// others its triage read, newer ones too.
     public struct Item: Codable, Equatable, Sendable {
         public var message: CommsMessage
         public var decision: CommsDecision
@@ -528,7 +528,7 @@ public enum CommsWatch {
     /// A waiting message from one of `settings.bannedSenders` is never triaged: its decision
     /// is a `none` whose reason starts with `bannedPrefix`, on the tick it is taken or the
     /// first after the ban. So is one from a sender an `injection` item of this tick names,
-    /// once that item is answered; an answer of this tick that read one of that sender's
+    /// once that item is answered; an answer of this tick that covers one of that sender's
     /// messages is a `none`.
     ///
     /// Each conversation is saved as taken before its triage runs, so a tick that never returns
@@ -809,9 +809,9 @@ public enum CommsWatch {
         }
     }
 
-    /// `items`, each answer but an `injection` that read a message of a `caught` sender a
-    /// `none`, its rows for targets past the first dropped: nothing they asked for, or
-    /// that their words steered, is acted on.
+    /// `items`, each answer but an `injection` covering a message of a `caught` sender a
+    /// `none`, its rows for targets past the first dropped: nothing their messages were
+    /// answered with is acted on.
     static func unheard(_ items: [CommsTickResult.Item], caught: Set<String>) -> [CommsTickResult.Item] {
         func read(_ item: CommsTickResult.Item) -> [CommsMessage] {
             [.none, .injection].contains(item.decision.action) || item.message.isExtraTarget
