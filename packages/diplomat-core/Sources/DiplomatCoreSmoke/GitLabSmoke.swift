@@ -626,7 +626,7 @@ func gitlabSmoke() async throws {
         catch { return (error as? LocalizedError)?.errorDescription ?? "\(error)" }
     }
     let loginShell = stubDir.appendingPathComponent("loginshell")
-    try "#!/bin/sh\necho 'welcome!'\necho '\(stub.path)'\n".write(to: loginShell, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\necho 'welcome!'\necho '\(LoginShell.locateMarker)\(stub.path)'\n".write(to: loginShell, atomically: true, encoding: .utf8)
     chmod(loginShell.path, 0o755)
     let bareEnv = ["PATH": "/nonexistent", "SHELL": loginShell.path]
     check(GLab.locate(env: bareEnv, candidates: []) == stub.path,
@@ -634,7 +634,7 @@ func gitlabSmoke() async throws {
     let glabFolder = stubDir.appendingPathComponent("dirs/glab")
     try FileManager.default.createDirectory(at: glabFolder, withIntermediateDirectories: true)
     let dirShell = stubDir.appendingPathComponent("dirshell")
-    try "#!/bin/sh\necho '\(glabFolder.path)'\n".write(to: dirShell, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\necho '\(LoginShell.locateMarker)\(glabFolder.path)'\n".write(to: dirShell, atomically: true, encoding: .utf8)
     chmod(dirShell.path, 0o755)
     let dirFound = GLab.locate(env: ["PATH": glabFolder.deletingLastPathComponent().path,
                                      "SHELL": dirShell.path],
