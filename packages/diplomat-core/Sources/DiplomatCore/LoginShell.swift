@@ -51,8 +51,14 @@ public enum LoginShell {
             .split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix(locateMarker) })
         else { return nil }
         let path = String(line.dropFirst(locateMarker.count))
-        return path.hasSuffix("/\(name)") && FileManager.default.isExecutableFile(atPath: path)
-            ? path : nil
+        return path.hasSuffix("/\(name)") && isExecutable(path) ? path : nil
+    }
+
+    /// An executable file: macOS's `isExecutableFile` passes any searchable directory too.
+    public static func isExecutable(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
+            && !isDirectory.boolValue && FileManager.default.isExecutableFile(atPath: path)
     }
 
     /// `name` on this process's own `PATH`.
@@ -60,7 +66,7 @@ public enum LoginShell {
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
         for dir in path.split(separator: ":") where !dir.isEmpty {
             let candidate = "\(dir)/\(name)"
-            if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
+            if isExecutable(candidate) { return candidate }
         }
         return nil
     }

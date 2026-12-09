@@ -1418,6 +1418,15 @@ do {
             check(dead.fields == [nil, nil] && took < OpenCodeCLI.resolveTimeout / 2,
                   "\(shell) takes no path an rc printed before its exit \(status), in \(took)s: \(dead)")
         }
+        try? FileManager.default.createDirectory(atPath: "\(fx.path)/printing/.config/opencode",
+                                                 withIntermediateDirectories: true)
+        executable("printing/\(rc)", "export PATH=\(fx.path)/none\necho \(fx.path)/printing/.config/opencode\n")
+        let printed = OpenCodeCLI.resolve(shell: shell,
+                                          environment: ["HOME": "\(fx.path)/printing",
+                                                        "ZDOTDIR": "\(fx.path)/printing",
+                                                        "PATH": "/usr/bin:/bin"])
+        check(printed.fields == [nil, ""],
+              "\(shell) with no opencode takes no directory its rc printed: \(printed)")
         // `exec > >(tee log)` passes the answer on after the shell has exited, and may pass
         // a line on in pieces.
         for filter in ["sleep 0.5; exec cat",
@@ -1506,6 +1515,20 @@ do {
     install("c")
     check(OpenCodeCLI.binary(now: t0.addingTimeInterval(62)) == "\(fx.path)/c/opencode",
           "a binary that moved is re-resolved inside the minute")
+    try? FileManager.default.createDirectory(at: fx.appendingPathComponent(".config/opencode"),
+                                             withIntermediateDirectories: true)
+    executable("own/opencode", stub)
+    // Drops -l and -i, so no profile puts a real install back on PATH.
+    executable("dirshell", "#!/bin/sh\necho \(fx.path)/.config/opencode\nexport PATH=\(fx.path)/none\n"
+                           + "shift\nexec /bin/sh \"$@\"\n")
+    setenv("SHELL", fx.appendingPathComponent("dirshell").path, 1)
+    let priorPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
+    setenv("PATH", "\(fx.path)/.config:\(fx.path)/own:\(priorPath)", 1)
+    defer { setenv("PATH", priorPath, 1) }
+    let pastDirectories = OpenCodeCLI.binary(now: t0.addingTimeInterval(200))
+    check(pastDirectories == "\(fx.path)/own/opencode",
+          "a directory the shell prints, or PATH holds, is not opencode; this PATH's install is: "
+            + (pastDirectories ?? "nil"))
 
     let counter = fx.appendingPathComponent("asked")
     func versioned(_ version: String) {
@@ -4892,6 +4915,23 @@ do {
     check(found == "nil", "another executable's path, which a profile printed, is not gh, got: \(found)")
 }
 
+// ---- GH: a directory the login shell names is not gh ----
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-ghdir-\(getpid())")
+    try FileManager.default.createDirectory(at: dir.appendingPathComponent(".config/gh"),
+                                            withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let stub = dir.appendingPathComponent("shell.sh")
+    try "#!/bin/sh\necho \(LoginShell.locateMarker)\(dir.path)/.config/gh\n".write(to: stub, atomically: true, encoding: .utf8)
+    chmod(stub.path, 0o755)
+    let shell = ProcessInfo.processInfo.environment["SHELL"]
+    setenv("SHELL", stub.path, 1)
+    defer { if let shell { setenv("SHELL", shell, 1) } else { unsetenv("SHELL") } }
+    var found = "nil"
+    do { found = try GH.loginShellWhichGH() ?? "nil" } catch { found = "\(error)" }
+    check(found == "nil", "a directory the login shell names is not gh, got: \(found)")
+}
+
 // ---- GH: a login shell that never answers is given up on, then killed ----
 // SHELL names a stub that ignores a terminate, backgrounds a job and sleeps on under its
 // own pid, so only the lookup's ten-second deadline can end the wait, and only a kill of
@@ -4937,7 +4977,7 @@ do {
 // Where no candidate path holds gh (the Linux CI container), a call reaches the
 // lookup, and a stall must not read as gh being absent. Nothing is cached yet: the
 // override is read before the cache, and the lookups above were called directly.
-let ghAtCandidatePath = GH.candidatePaths.contains(where: { FileManager.default.isExecutableFile(atPath: $0) })
+let ghAtCandidatePath = GH.candidatePaths.contains(where: LoginShell.isExecutable)
 if ghAtCandidatePath {
     print("gh at a candidate path: a call never reaches the login shell here, so what it makes of the lookup is untested")
 } else {

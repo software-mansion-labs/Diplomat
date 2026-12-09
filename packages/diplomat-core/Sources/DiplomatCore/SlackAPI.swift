@@ -656,9 +656,8 @@ public struct SlackAPI {
     /// them; `-q` comes first so no `~/.curlrc` is read (a `verbose` would print the token, a
     /// `write-out` corrupt the answer).
     public static func curl(_ request: Request) throws -> (status: Int, headers: [String: String], body: Data) {
-        guard let curl = ["/usr/bin/curl", "/bin/curl"].first(where: {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }) ?? LoginShell.onPath("curl") else {
+        guard let curl = ["/usr/bin/curl", "/bin/curl"].first(where: LoginShell.isExecutable)
+                ?? LoginShell.onPath("curl") else {
             throw SlackError.transport("curl is not installed")
         }
         func quoted(_ s: String) -> String {
