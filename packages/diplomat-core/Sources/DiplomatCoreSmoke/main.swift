@@ -1409,13 +1409,44 @@ do {
               "\(shell) resolves past an rc's Latin-1 banner and its EXIT trap's exit 3: \(trapped)")
         for status in [0, 3] {
             executable("dies/\(rc)", "export PATH=\(fx.path)/nvm:$PATH\ncommand -v ls\nexit \(status)\n")
+            let started = Date()
             let dead = OpenCodeCLI.resolve(shell: shell,
                                            environment: ["HOME": "\(fx.path)/dies",
                                                          "ZDOTDIR": "\(fx.path)/dies",
                                                          "PATH": "/usr/bin:/bin"])
-            check(dead.fields == [nil, nil],
-                  "\(shell) takes no path an rc printed before its exit \(status): \(dead)")
+            let took = Date().timeIntervalSince(started)
+            check(dead.fields == [nil, nil] && took < OpenCodeCLI.resolveTimeout / 2,
+                  "\(shell) takes no path an rc printed before its exit \(status), in \(took)s: \(dead)")
         }
+        // `exec > >(tee log)` passes the answer on after the shell has exited, and may pass
+        // a line on in pieces.
+        for filter in ["sleep 0.5; exec cat",
+                       "perl -e '$| = 1; while (read STDIN, $c, 1) { print $c; select undef, undef, undef, 0.002 }'"] {
+            executable("filter/\(rc)", "export PATH=\(fx.path)/nvm:$PATH\nexec > >(\(filter))\n")
+            let filtered = OpenCodeCLI.resolve(shell: shell,
+                                               environment: ["HOME": "\(fx.path)/filter",
+                                                             "ZDOTDIR": "\(fx.path)/filter",
+                                                             "XDG_STATE_HOME": "\(fx.path)/state",
+                                                             "PATH": "/usr/bin:/bin"])
+            check(filtered.fields == ["\(fx.path)/nvm/opencode", "\(fx.path)/state"],
+                  "\(shell) resolves through an rc's stdout filter `\(filter)`: \(filtered)")
+        }
+        #if canImport(Darwin)
+        // A job the rc leaves running stays in the shell's group past the answer. corelibs
+        // sees the shell exit only once the job has, so this is Darwin's alone.
+        let jobs = fx.appendingPathComponent("jobs")
+        executable("job/\(rc)", "export PATH=\(fx.path)/nvm:$PATH\nsleep 60 & echo $! >> '\(jobs.path)'\n")
+        let started = Date()
+        let held = OpenCodeCLI.resolve(shell: shell,
+                                       environment: ["HOME": "\(fx.path)/job",
+                                                     "ZDOTDIR": "\(fx.path)/job",
+                                                     "PATH": "/usr/bin:/bin"])
+        let took = Date().timeIntervalSince(started)
+        ((try? String(contentsOf: jobs, encoding: .utf8)) ?? "")
+            .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }.forEach { kill($0, SIGKILL) }
+        check(held.fields == ["\(fx.path)/nvm/opencode", ""] && took < OpenCodeCLI.resolveTimeout / 2,
+              "\(shell) answers in \(took)s past a job its rc left running: \(held)")
+        #endif
     }
     for (shell, rc) in [("/bin/bash", ".bashrc"), ("/bin/zsh", ".zshrc")]
         where FileManager.default.isExecutableFile(atPath: shell) {
