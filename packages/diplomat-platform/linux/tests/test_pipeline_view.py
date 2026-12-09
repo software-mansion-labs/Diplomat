@@ -1081,6 +1081,9 @@ def test_a_drag_pans_the_graph_and_a_press_that_barely_moves_is_a_click(small):
     assert (_scroll(view), view.selection) == (QPointF(50, 40), frozenset())
     _drag(canvas, start + QPoint(40, 30), start + QPoint(42, 32))
     assert (_scroll(view), view.selection) == (QPointF(50, 40), {I5})
+    # With Ctrl held it is neither.
+    _drag(canvas, start + QPoint(40, 30), start + QPoint(20, 30), CTRL)
+    assert (_scroll(view), view.selection) == (QPointF(50, 40), {I5})
 
 
 def test_the_zoom_chip_shows_the_zoom_and_puts_back_100_percent_from_the_top_left(small):
@@ -1092,7 +1095,9 @@ def test_the_zoom_chip_shows_the_zoom_and_puts_back_100_percent_from_the_top_lef
     assert lanes.index(chip) > max(i for i, w in enumerate(lanes)
                                    if isinstance(w, pipelineview._EdgeKey))
     assert (chip.text(), _tip(chip)) == ("100%", "Scroll to zoom, drag to pan. Click for 100%")
-    _wheel(canvas, QPointF(200, 200), -6 * 120)
+    _wheel(canvas, QPointF(200, 200), -120)
+    assert chip.text() == "91%"
+    _wheel(canvas, QPointF(200, 200), -5 * 120)
     assert chip.text() == "56%"
     _wheel(canvas, QPointF(200, 200), 12 * 120)
     assert chip.text() == "177%" and _scroll(view) != QPointF(0, 0)
@@ -2033,7 +2038,14 @@ def test_a_group_ask_is_asked_once_every_card_it_applies_to_has_it(store, monkey
     rate.click()
     assert store.pipeline_forced("rate") == {I5, I6}
     assert _buttons(view)["rate"] == ("Rate asked", False, "2 skipped: already asked")
-    # Applying to none of them, it is not asked, whatever was.
+    # Not while one it applies to is not asked.
+    refused = "it carries the label wip"
+    store.pipeline_result["items"][3] = {**store.pipeline_result["items"][3],
+                                         "rateRefused": refused}
+    store.pipeline_changed.emit()
+    _group(view, I5, I4)
+    assert _buttons(view)["rate"] == ("Rate now", False, f"1 skipped: {refused}\n"
+                                      "1 skipped: already asked")    # Applying to none of them, it is not asked, whatever was.
     _group(view, I8, P9)
     store.pipeline_force_now("rate", [I8])
     assert _buttons(view)["rate"] == ("Rate now", False, "1 skipped: already asked\n"

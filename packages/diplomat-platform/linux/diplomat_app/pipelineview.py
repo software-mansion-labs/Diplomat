@@ -782,7 +782,8 @@ class GraphCanvas(QWidget):
         texts = sum(metrics.horizontalAdvance(text) for text, _ in chips + [stage])
         mark = 12 if face.hold else 0
         # Each line grows up to where it would overflow the card: the footer with its chips
-        # at their narrowest padding, 4px; the head with room for a short label.
+        # at their narrowest padding, 4px; the head with room for a short label, or for a
+        # long one cut in the middle to keep its number.
         width, grow = rect.width() - 18, pill_scale(self.zoom)
         foot = min(grow, max(1.0, width / (texts + 20 + mark)))
         head = min(grow, max(1.0, width / self._head_width(p, face)))
@@ -826,14 +827,14 @@ class GraphCanvas(QWidget):
 
     @staticmethod
     def _head_width(p: QPainter, face: CardFace) -> float:
-        """The head line's width unscaled, its label cut to a short one's."""
         font = QFont(p.font())
         font.setPixelSize(10)
         font.setBold(True)
         label = QFontMetricsF(font)
+        room = 2 * label.horizontalAdvance("#00000") + label.horizontalAdvance("…")
         badge = (QFontMetricsF(_chip_font(p)).horizontalAdvance(face.badge.upper()) + 14
                  if face.badge else 0)
-        return (17 + min(label.horizontalAdvance(face.label), label.horizontalAdvance("#00000"))
+        return (17 + min(label.horizontalAdvance(face.label), room)
                 + (13 if face.locked else 0) + badge)
 
     def _paint_head(self, p: QPainter, rect: QRectF, face: CardFace, scale: float,
