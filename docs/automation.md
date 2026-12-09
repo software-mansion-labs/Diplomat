@@ -4,7 +4,7 @@ The monitors that dispatch agents without being asked, the task cap, how a run i
 
 ## Autonomous monitors
 
-The applets don't just render lists - they act on them. Five background
+The applets don't just render lists - they act on them. Four background
 monitors ship **ON by default** (opt out in Settings). Know what that means
 before running it: they **spawn real terminal windows** running agents (tmux
 sessions nothing shows, [headless](settings.md#headless)),
@@ -19,7 +19,7 @@ root's repo in turn and acts on what they found together, and each agent starts 
 root its PR or issue belongs to.
 
 A prompt-injection ban list (`~/.diplomat/pr-monitor/banned.json`) that cannot be read
-could be banning anyone: until it reads, no community issue is taken, work naming an
+could be banning anyone: until it reads, work naming an
 author waits in the queue, the [Review wizard](actions.md#review-prs) refuses a
 *Specific PR* its author poll found to be someone else's, and a ban or un-ban fails
 rather than write over it.
@@ -69,21 +69,6 @@ rather than write over it.
   speaks for this monitor alone - conflicts, my own review threads, a sweep and a
   wizard press are untouched by it, so the Review wizard still reviews anyone. The
   ban wins where both apply.
-- **New community issues** - on each poll, reads each root's newest open issues and
-  queues a [Fix-issues](actions.md#fix-issues) fix (default depth, bugs only, a draft PR
-  and a comment on the issue thanking the reporter) for each one filed from outside the org (author
-  association other than `MEMBER` / `OWNER`) that nobody is assigned to and nobody on the
-  team (`MEMBER` / `OWNER` / `COLLABORATOR`) has commented on. GitLab has no author
-  association: there a project member (direct, inherited from its groups, or through a
-  group shared with the project or one of its groups) reads as `MEMBER`, anyone else as an
-  outsider. The fix claims the issue, reproduces it, and fixes it only if it
-  reproduces. Only issues filed after the monitor's first scan of that repo count: the mark is the
-  newest `createdAt` it has seen there, kept per repo, so switching it on or adding a
-  root never queues a backlog, and each
-  issue is queued once whatever the fix makes of it - one it skips is not retried. The
-  fixes wait in the issue-fix band of the queue as cancellable asks, like a sweep's.
-  Switched off, it queues nothing and forgets its mark, so issues filed meanwhile are
-  left for a sweep. Banned authors are skipped.
 - **`!Diplomat` comments** - on each poll, reads the PR and issue comments left on each
   root since its last read (merge request and issue notes on GitLab) and queues an agent on each PR or issue where a
   comment of mine opens with the word `!Diplomat` (any capitalisation) and carries no 👀 of
