@@ -143,7 +143,9 @@ def test_refresh_during_a_poll_polls_once_after_it(monkeypatch):
                         lambda: (polls.append(time.monotonic()), release.wait(5)))
     store.run_autofix_poll_async()
     assert _poll_count(polls, 1, 2)
+    # Apart, or two timers would fire together and one bounce off the other's poll.
     store.poll_by_hand()
+    time.sleep(0.5)
     store.poll_by_hand()
     time.sleep(1.5)
     release.set()

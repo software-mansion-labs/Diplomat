@@ -25,7 +25,7 @@ author waits in the queue, the [Review wizard](actions.md#review-prs) refuses a
 rather than write over it.
 
 - **PR auto-fix** - polls my open PRs every 3 minutes, plus immediately on
-  toggle-enable and, on macOS, on wake from sleep. A PR that turns CONFLICTING
+  toggle-enable, on ↻ and, on macOS, on wake from sleep. A PR that turns CONFLICTING
   gets a Resolve-conflicts agent; one carrying review threads gets a
   fix-on-branch review agent; one whose CI fails a check its base branch does not
   gets a Fix-CI agent. It's a level-triggered reconciler, not just an
@@ -138,7 +138,7 @@ Poll failures (gh / auth / network) surface in Settings and the activity log
 rather than silently freezing stale counts. Rate-limit note: the GitHub GraphQL
 budget (5000 points/hr) is shared with the agent swarm and these searches aren't
 cheap - the 3-minute cadence is deliberate; responsiveness comes from the
-immediate poll on wake/enable, not from a tight loop. Both cadences are
+immediate poll on wake/enable/↻, not from a tight loop. Both cadences are
 overridable for tuning (`DIPLOMAT_AUTOFIX_SECS`, floor 60s on macOS / 30s on
 Linux; `DIPLOMAT_APIWATCH_SECS`, floor 5s).
 

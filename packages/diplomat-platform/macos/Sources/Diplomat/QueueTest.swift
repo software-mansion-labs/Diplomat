@@ -977,11 +977,11 @@ private extension QueueTestRun {
     func pollForwarding() async {
         // 20. A freed bay, or an ask, brings the next poll forward: the queue drains only
         //     at the top of one. Never sooner than the floor after the last poll started,
-        //     and one poll for every bay that frees while it waits. `gh` is a stand-in
-        //     that logs each call and names no login, so a poll stops at its viewer
-        //     read and every line it logs is one poll. From the sixth poll on it answers
-        //     half a second late, as a loaded runner's `gh` does, so a poll outlives the
-        //     check that saw it start.
+        //     and one poll for every bay that frees while it waits. ↻ too, floor or not.
+        //     `gh` is a stand-in that logs each call and names no login, so a poll stops
+        //     at its viewer read and every line it logs is one poll. From the sixth poll
+        //     on it answers half a second late, as a loaded runner's `gh` does, so a poll
+        //     outlives the check that saw it start.
         let ghLog = feed.appendingPathComponent("gh.log")
         let ghStub = feed.appendingPathComponent("gh")
         let ghHold = feed.appendingPathComponent("gh.hold")
@@ -1108,7 +1108,9 @@ private extension QueueTestRun {
         FileManager.default.createFile(atPath: ghHold.path, contents: nil)
         let heldAtPress = Task { await store.runAutofixPollOnce() }
         _ = await pollNumber(8, within: floor)
+        // Apart, or two waiters would wake together and one bounce off the other's poll.
         store.pollByHand()
+        try? await Task.sleep(nanoseconds: 500_000_000)
         store.pollByHand()
         try? FileManager.default.removeItem(at: ghHold)
         await heldAtPress.value
