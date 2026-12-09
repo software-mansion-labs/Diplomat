@@ -69,8 +69,8 @@ public enum Telemetry {
         /// translate between how two tools write the same model.
         public var usd: Double?
         public var model: String
-        /// The Claude Code account it ran on (`ClaudeAccount.id`), from the first
-        /// `started` or `done` naming one; "" for the default account or none named.
+        /// The Claude Code account (`ClaudeAccount.id`) its first attempt ran on, as its
+        /// first `started` names it; "" for the default account or none named.
         public var account: String
 
         /// Whether the tokens it spent came out of the account the quota probe reads.
@@ -180,7 +180,6 @@ public enum Telemetry {
     public static func fold(lines: [String]) -> Ledger {
         var order: [String] = []
         var byKey: [String: Task] = [:]
-        var named: Set<String> = []
         var samples: [Sample] = []
 
         for line in lines {
@@ -207,12 +206,6 @@ public enum Telemetry {
                                           tokens: nil, runner: "", usd: nil, model: "",
                                           account: "")
             if let duty = obj["duty"] as? String, !duty.isEmpty { task.duty = duty }
-            // "" names the default account, so whether one was named is kept apart.
-            if ev == "started" || ev == "done", !named.contains(key),
-               let account = obj["account"] as? String {
-                task.account = account
-                named.insert(key)
-            }
             if let pr = number(obj["pr"]), pr > 0 { task.pr = clampedInt(pr) }
             let known: Bool
             switch ev {
@@ -221,7 +214,11 @@ public enum Telemetry {
                 if task.queuedAt == nil { task.queuedAt = at }
             case "started":
                 known = true
-                if task.startedAt == nil { task.startedAt = at }
+                // The attempt the span draws; a retry may have gone to another account.
+                if task.startedAt == nil {
+                    task.startedAt = at
+                    task.account = obj["account"] as? String ?? ""
+                }
             case "done":
                 known = true
                 let agentRunner = obj["runner"] as? String ?? ""
@@ -684,8 +681,8 @@ public enum Telemetry {
 
     /// One task's life, for the rate-limit chart's overlay markers. `done` is nil for
     /// a task still running. `startedPct`/`donePct` are the weekly-quota level at each
-    /// instant, read off its account's line so a marker sits on that line — nil only
-    /// when no reading on it carries a week value.
+    /// instant, read off its account's line so a marker sits on that line — nil when
+    /// its account has no line in the range or no reading on it carries a week value.
     public struct TaskSpan: Equatable {
         public let started: Double
         public let done: Double?
@@ -718,18 +715,14 @@ public enum Telemetry {
     /// matches `startedCount` and keeps a marker to the stretch the axis covers — a
     /// task begun before the range would hang its start dot off the left edge.
     ///
-    /// A marker is placed on its account's line, else on the first line (an account
-    /// read nowhere in the range), else on `quota`'s week readings.
-    public static func taskSpanSeries(_ tasks: [Task], now: Double,
-                                      days: Double,
-                                      quota: [QuotaPoint],
-                                      accounts: [AccountLine] = []) -> [TaskSpan] {
+    /// A marker sits on its own account's line or none: any other line also falls with
+    /// spending that is not this task's.
+    public static func taskSpanSeries(_ tasks: [Task], now: Double, days: Double,
+                                      accounts: [AccountLine]) -> [TaskSpan] {
         let start = now - days * 86_400
-        let first = accounts.first.map { quotaPoints($0.points) }
         return tasks.compactMap { t in
             guard let s = t.startedAt, s >= start, s <= now else { return nil }
-            let on = accounts.first { $0.id == t.account }.map { quotaPoints($0.points) }
-                ?? first ?? quota
+            let on = accounts.first { $0.id == t.account }.map { quotaPoints($0.points) } ?? []
             return TaskSpan(started: s, done: t.doneAt,
                             startedPct: weekPctAt(s, on),
                             donePct: t.doneAt.flatMap { weekPctAt($0, on) },
@@ -942,8 +935,7 @@ public enum Telemetry {
             // The last reading that CARRIED a value, not the last sample.
             weekLeftPct: freshWeekPct(quota, now: now),
             accounts: lines,
-            taskSpans: taskSpanSeries(ledger.tasks, now: now, days: days, quota: quota,
-                                      accounts: lines),
+            taskSpans: taskSpanSeries(ledger.tasks, now: now, days: days, accounts: lines),
             pending: series,
             pendingReviewsNow: series.last?.reviews ?? 0,
             pendingConflictsNow: series.last?.conflicts ?? 0,
