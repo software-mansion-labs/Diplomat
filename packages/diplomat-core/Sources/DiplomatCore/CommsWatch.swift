@@ -164,7 +164,7 @@ public enum CommsClassifier {
         lock.lock()
         defer { lock.unlock() }
         if let c = cached, now.timeIntervalSince(c.at) < resolveTTL,
-           FileManager.default.isExecutableFile(atPath: c.path) {
+           LoginShell.isExecutable(c.path) {
             return c.path
         }
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"

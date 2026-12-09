@@ -4199,7 +4199,7 @@ final class Store: ObservableObject {
         // being offered is written when its spawn answers — so a poll landing mid-
         // dispatch would draw it a second time, back in the queue it just left.
         let starting = Set(startingTasks.map(\.id))
-        unofferedStarting = starting.subtracting(ordered)
+        unofferedStarting = starting.subtracting(staged.map(\.id))
         queuedTasks = ordered.compactMap { id in
             starting.contains(id) ? nil : staged.first { $0.id == id }
         }

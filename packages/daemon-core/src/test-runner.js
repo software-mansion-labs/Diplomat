@@ -28,6 +28,10 @@ export async function runTests(testDir, self, jobsVar) {
   const jobs = Math.max(1, Number(process.env[jobsVar]) || Math.min(6, os.availableParallelism()));
   // Largest first (size tracks run time), so the longest never starts last.
   const queue = [...files].sort((a, b) => fs.statSync(path.join(testDir, b)).size - fs.statSync(path.join(testDir, a)).size);
+  // A proxy in the environment would get the requests for the tests' loopback stubs.
+  // node and curl read no_proxy over NO_PROXY.
+  const noProxy = [process.env.no_proxy || process.env.NO_PROXY, 'localhost,127.0.0.1'].filter(Boolean).join(',');
+  const env = { ...process.env, no_proxy: noProxy, NO_PROXY: noProxy };
 
   const failed = [];
   let done = 0;
@@ -38,6 +42,7 @@ export async function runTests(testDir, self, jobsVar) {
       const child = spawn(process.execPath, [path.join(testDir, file)], {
         stdio: ['ignore', 'pipe', 'pipe'],
         cwd: path.join(testDir, '..'),
+        env,
         detached: true, // a process group of its own, which a stop below signals whole
       });
       const out = [];
