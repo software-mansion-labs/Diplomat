@@ -151,6 +151,12 @@ def is_extra_target(message: dict) -> bool:
     return "#" in str(message.get("id", ""))
 
 
+def message_id(row_id: str) -> str:
+    """Twin of ``CommsMessage.messageID(of:)``: the Slack message's own id, whichever of
+    its targets' rows ``row_id`` is."""
+    return str(row_id).split("#", 1)[0]
+
+
 def conversation(message: dict) -> str:
     """Twin of ``CommsMessage.conversation``."""
     channel, thread = str(message.get("channelID") or ""), str(message.get("threadTS") or "")

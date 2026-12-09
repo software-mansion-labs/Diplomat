@@ -547,6 +547,41 @@ def test_a_stranded_answer_that_read_a_sender_banned_since_does_nothing(comms_st
     assert _asks(comms_store) == []
 
 
+def _two_targets() -> tuple[list[dict], tuple, tuple]:
+    """A colleague's "+1" to mallory's ask for #12 and #13, as
+    ``CommsTickResult.Item.targets`` splits its answer: the pings, then the row for #13,
+    which has no group, before the first."""
+    ask, newest = _mallory("review #12 and #13 please"), _message(2, "+1", dm=False)
+    extra = {**newest, "id": newest["id"] + "#13"}
+    return [ask, newest], (extra, _decision("review", 13)), (newest, _decision("review", 12), [ask])
+
+
+@needs_core
+def test_every_row_of_an_answer_that_read_a_banned_senders_message_does_nothing(
+        comms_store, monkeypatch):
+    monkeypatch.setattr(bans, "read", _REAL_READ)
+    pings, extra, first = _two_targets()
+    _tick(comms_store, monkeypatch, extra, first, pings=pings,
+          between=lambda: _seed({"login": "slack:UMAL123", "source": "slack"}))
+    assert [e["outcome"] for e in _events()] == [Store.COMMS_SENDER_BANNED_OUTCOME] * 2
+    assert _asks(comms_store) == []
+
+
+@needs_core
+def test_a_stranded_row_of_an_answer_that_read_a_sender_banned_since_does_nothing(
+        comms_store, monkeypatch):
+    """Its first row was acted on before the applet quit: the group is the log's."""
+    monkeypatch.setattr(bans, "read", _REAL_READ)
+    pings, extra, first = _two_targets()
+    _logged(extra, first, pings=pings)
+    comms.append_event("action", first[0]["id"], outcome="review of #12 queued")
+    _seed({"login": "slack:UMAL123", "source": "slack"})
+    _tick(comms_store, monkeypatch)
+    assert [(e["id"], e["outcome"]) for e in _events()][1:] == [
+        (extra[0]["id"], Store.COMMS_SENDER_BANNED_OUTCOME)]
+    assert _asks(comms_store) == []
+
+
 def test_a_banned_senders_ping_is_recorded_but_never_notified(comms_store, monkeypatch):
     """The core hands a banned sender's message over as a ping and, in the same tick,
     as an untriaged item; a colleague's pings beside it, still queued for triage, are

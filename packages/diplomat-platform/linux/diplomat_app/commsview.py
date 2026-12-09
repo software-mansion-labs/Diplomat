@@ -205,7 +205,7 @@ def conversations(items: list[dict]) -> list[Conversation]:
         message = item.get("message") or {}
         channel = str(message.get("channelID") or "")
         if comms.is_extra_target(message):
-            base = str(message.get("id", "")).split("#", 1)[0]
+            base = comms.message_id(message.get("id", ""))
             extras.setdefault(channel, {}).setdefault(base, []).append(item)
         else:
             pings.setdefault(channel, []).append(item)
