@@ -2044,7 +2044,6 @@ private extension CommsTestRun {
                 && folded(held.later).map(CommsTriage.fromBannedSender) == true)
         BanList.unban("slack:U0MAL7")
         store.refreshBanList()
-        // Lifted between its tick and its apply.
         let lifted = from("U0LOU", "lou", "review #90124",
                           .none(CommsWatch.bannedPrefix + "lou is on the prompt-injection ban list, so this was "
                                 + "not triaged"))
