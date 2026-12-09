@@ -262,6 +262,9 @@ extension Store {
     /// conversation; answers are not, their pings having been. A sender banned before or
     /// during this apply has nothing else acted on, and no ping of theirs is notified: the
     /// ban's own notification says it.
+    ///
+    /// Each ping an answer covers is one line of the activity feed: `group`'s, then the act's
+    /// for `message`.
     func applyComms(_ result: CommsTickResult) async {
         if let me = result.me, me != commsIdentity { commsIdentity = me }
         noteCommsHealth(result.error)
@@ -311,6 +314,7 @@ extension Store {
             // Folded before the next item's lookup suspends: a dispatch of this ask in
             // that gap finds its owner here (`commsSettled`).
             recordComms(lines)
+            for m in item.group { AuditLog.log("auto", "comms-ping", Store.pingLine(m)) }
             if let line = act.feedLine, act.verb != "comms-ping" || !item.message.isExtraTarget {
                 AuditLog.log("auto", act.verb, line)
             }

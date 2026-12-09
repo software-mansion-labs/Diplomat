@@ -1845,6 +1845,21 @@ private extension CommsTestRun {
                 && messages.prefix(2).allSatisfy {
                     logged($0.id)?.triagedWith == messages[2].id && logged($0.id)?.outcome == nil
                 })
+        let tail = AuditLog.read(limit: 3).reversed().map { "\($0.action) \($0.detail)" }
+        check("…each ping it answers a line of the activity feed, oldest first, the ask's last: \(tail)",
+              Array(tail.prefix(2)) == ["comms-ping DM from alice: hey",
+                                        "comms-ping DM from alice: the installer dies on Node 22 for me"]
+                && tail.last?.hasPrefix("comms-investigate ") == true)
+        store.commsEnabled = false
+        let off = ["is it just me", "or is CI slow"].map { item(.none, 0, text: $0).message }
+        await apply([CommsTickResult.Item(
+            message: off[1],
+            decision: CommsDecision(action: .investigate, number: 0, summary: "CI slow", reason: "r"),
+            group: [off[0]])])
+        store.commsEnabled = true
+        let offTail = AuditLog.read(limit: 2).reversed().map { "\($0.action) \($0.detail)" }
+        check("…with Comms switched off too: \(offTail)",
+              offTail == ["comms-ping DM from alice: is it just me", "comms-ping DM from alice: or is CI slow"])
     }
 
     func strandedTogether() async {
