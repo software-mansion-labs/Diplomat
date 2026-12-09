@@ -500,9 +500,11 @@ public enum CommsWatch {
             + "not triaged"
     }
 
+    /// Ends that reason when the sender was caught in the same tick, not on the list.
+    public static let caughtSuffix = " was caught injecting in this poll, so this was not triaged"
+
     static func caughtReason(_ message: CommsMessage) -> String {
-        bannedPrefix + "\(message.sender) was caught injecting in this poll, so this was not "
-            + "triaged"
+        bannedPrefix + message.sender + caughtSuffix
     }
 
     /// The first tick only learns who the login is and sets the watermark to `now`, so
@@ -528,8 +530,8 @@ public enum CommsWatch {
     /// A waiting message from one of `settings.bannedSenders` is never triaged: its decision
     /// is a `none` whose reason starts with `bannedPrefix`, on the tick it is taken or the
     /// first after the ban. So is one from a sender an `injection` item of this tick names,
-    /// once that item is answered; an answer of this tick that covers one of that sender's
-    /// messages is a `none`.
+    /// once that item is answered (its reason ending `caughtSuffix`); an answer handed over
+    /// with that item that covers one of that sender's messages is a `none`.
     ///
     /// Each conversation is saved as taken before its triage runs, so a tick that never returns
     /// hands it over on the next one (triaged, or as an interrupted `none`) and never
@@ -745,7 +747,6 @@ public enum CommsWatch {
         let waiting = Set(state.retries.filter { $0.nextAt > clock }.flatMap(\.messages).map(\.id))
         let log = CommsLog.fold(CommsLog.read(in: dir))
         let start = Date()
-        let first = state.undelivered.count
         for group in conversations(state.queue + state.retries.flatMap(\.messages)) {
             guard !group.contains(where: { waiting.contains($0.id) }),
                   Date().timeIntervalSince(start) < assets.triageBudgetSecs else { continue }
@@ -791,10 +792,7 @@ public enum CommsWatch {
             }
             let untriaged = Array(pieces[next...].joined())
             state.undelivered.replaceSubrange(at..<at + 1, with: items)
-            if !caught.isEmpty {
-                state.undelivered.replaceSubrange(first..., with: unheard(Array(state.undelivered[first...]),
-                                                                          caught: caught))
-            }
+            if !caught.isEmpty { state.undelivered = unheard(state.undelivered, caught: caught) }
             if let failure {
                 let failures = (prior.map(\.failures).max() ?? 0) + 1
                 state.retries.append(CommsRetry(
