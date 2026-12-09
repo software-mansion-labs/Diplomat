@@ -1434,7 +1434,7 @@ do {
         #if canImport(Darwin)
         // A job the rc leaves running stays in the shell's group past the answer. corelibs
         // sees the shell exit only once the job has, so this is Darwin's alone.
-        let jobs = fx.appendingPathComponent("jobs")
+        let jobs = fx.appendingPathComponent("job-pids")
         executable("job/\(rc)", "export PATH=\(fx.path)/nvm:$PATH\nsleep 60 & echo $! >> '\(jobs.path)'\n")
         let started = Date()
         let held = OpenCodeCLI.resolve(shell: shell,
