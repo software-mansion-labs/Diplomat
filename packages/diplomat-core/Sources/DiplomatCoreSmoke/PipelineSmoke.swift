@@ -7606,6 +7606,15 @@ private func pipelineSetRating(base: URL, root: PipelineSettings.Root, t0: Date)
     check(left("odd") == ["empty.json"] && labelled(o1).isEmpty && item(o1.result, prURL(12))?.rating == high
           && o1.result.notices.contains("https://github.com/acme/app/pull/99 was not read, so the rating set for it was dropped"),
           "odd requests: \(left("odd")) \(o1.result.notices)")
+
+    // Set for an item read merged: dropped, not reported kept, its labels left.
+    let gone = try rated("merged")
+    gone.prs[0].state = "MERGED"
+    try request("merged", "a.json", #"{"item": "https://github.com/acme/app/pull/12", "risk": "medium", "complexity": "medium"}"#)
+    let m1 = sync(gone, mirrored, dir("merged"), t0, mirror: nil)
+    check(left("merged").isEmpty && labelled(m1).isEmpty && m1.events.allSatisfy { $0.kind != .rated }
+          && m1.result.notices.contains("https://github.com/acme/app/pull/12 is merged, so the rating set for it was dropped"),
+          "set for a merged item: \(left("merged")) \(labelled(m1)) \(m1.events.map(\.detail)) \(m1.result.notices)")
 }
 
 private func pipelineMirror(base: URL, root: PipelineSettings.Root, team: PipelineSettings.LinearTeam,
