@@ -465,6 +465,21 @@ def test_a_banned_senders_untriaged_message_is_one_red_pill_on_its_row(store):
         "BANNED SENDER"]
 
 
+def test_an_answer_refused_for_another_senders_ban_is_not_marked_as_its_senders(store):
+    """The newest message is a colleague's; the banned sender's is in its group."""
+    refused = _ping(2, channel="C1", text="+1", decision={
+        "action": "review", "number": 12, "summary": "s"}, outcome=(
+        "mallory wrote in this conversation and is banned for prompt injection, "
+        "so nothing was done"))
+    ask = _ping(1, channel="C1", user="mallory", triagedWith=refused["message"]["id"])
+    assert (ban_mark(refused), ban_mark(ask)) == ("BANNED", None)
+    store.comms_items = [refused, ask]
+    view = CommsView(store)
+    [row] = _conversation_rows(view)
+    assert [t for t in _texts(row.line) if "BANNED" in t or "#12" in t] == [
+        "REVIEW #12", "⊘ BANNED"]
+
+
 def test_an_injection_by_a_sender_banned_already_is_marked_banned():
     """Its sender was on the list when its ban was reported: a stranded injection replayed
     after its ban went through, or one whose sender a ban of elsewhere listed mid-tick."""

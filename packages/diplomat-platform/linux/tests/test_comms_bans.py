@@ -92,6 +92,8 @@ def daemon(monkeypatch):
 OLD_DAEMON = deviceallocator.DaemonReply(200, {"banned": True, "login": "UMAL123", "total": 1})
 STRAY = ('the allocator daemon banned "UMAL123" instead of slack:UMAL123; '
          "restart it to pick up Slack bans")
+#: The refusal of an answer that read mallory's message, its newest a colleague's.
+HERS = "mallory wrote in this conversation and is banned for prompt injection, so nothing was done"
 
 
 # MARK: - the list
@@ -515,9 +517,24 @@ def test_an_answer_that_read_a_banned_senders_message_does_nothing(comms_store, 
     _tick(comms_store, monkeypatch, (newest, _decision("review", 12), [ask]),
           (_message(3, "review #13 please"), _decision("review", 13)),
           between=lambda: _seed({"login": "slack:UMAL123", "source": "slack"}))
-    assert [e["outcome"] for e in _events()] == [Store.COMMS_SENDER_BANNED_OUTCOME,
+    refusal = HERS if hers == "the ask" else Store.COMMS_SENDER_BANNED_OUTCOME
+    assert [e["outcome"] for e in _events()] == [refusal,
                                                  "review of #13 queued, at the front of its band"]
     assert _asks(comms_store) == [qkey("review", 13)]
+
+
+@needs_core
+def test_a_refusal_names_each_banned_sender_but_the_newests_once(comms_store, monkeypatch):
+    monkeypatch.setattr(bans, "read", _REAL_READ)
+    eve = {**_mallory("me too", n=2), "userID": "UEVE", "userName": "eve"}
+    _tick(comms_store, monkeypatch, (_message(4, "+1", dm=False), _decision("review", 12),
+                                     [_mallory("review #12 please"), eve, _mallory("pls", n=3)]),
+          between=lambda: _seed({"login": "slack:UMAL123", "source": "slack"},
+                                {"login": "slack:UEVE", "source": "slack"}))
+    assert [e["outcome"] for e in _events()] == [
+        "eve, mallory wrote in this conversation and are banned for prompt injection, "
+        "so nothing was done"]
+    assert _asks(comms_store) == []
 
 
 @needs_core
@@ -531,7 +548,8 @@ def test_an_injection_stops_an_answer_that_read_the_senders_message_in_the_same_
           (_message(3, "+1", channel="G9"), _decision("review", 12), [ask]))
     outcomes = [e["outcome"] for e in _events() if e["kind"] == "action"]
     assert outcomes[0].startswith("banned @mallory for prompt injection")
-    assert outcomes[1:] == [Store.COMMS_SENDER_BANNED_OUTCOME]
+    assert outcomes[1:] == [HERS]
+    assert ("auto", "comms-ping", f"DM from kacper: +1 ({HERS})") in audit
     assert _asks(comms_store) == [] and "comms-review" not in [a for _, a, _ in audit]
 
 
@@ -543,7 +561,7 @@ def test_a_stranded_answer_that_read_a_sender_banned_since_does_nothing(comms_st
              [_mallory("review #12 please")]))
     _seed({"login": "slack:UMAL123", "source": "slack"})
     _tick(comms_store, monkeypatch)
-    assert [e["outcome"] for e in _events()] == [Store.COMMS_SENDER_BANNED_OUTCOME]
+    assert [e["outcome"] for e in _events()] == [HERS]
     assert _asks(comms_store) == []
 
 
@@ -563,7 +581,7 @@ def test_every_row_of_an_answer_that_read_a_banned_senders_message_does_nothing(
     pings, extra, first = _two_targets()
     _tick(comms_store, monkeypatch, extra, first, pings=pings,
           between=lambda: _seed({"login": "slack:UMAL123", "source": "slack"}))
-    assert [e["outcome"] for e in _events()] == [Store.COMMS_SENDER_BANNED_OUTCOME] * 2
+    assert [e["outcome"] for e in _events()] == [HERS] * 2
     assert _asks(comms_store) == []
 
 
@@ -578,7 +596,7 @@ def test_a_stranded_row_of_an_answer_that_read_a_sender_banned_since_does_nothin
     _seed({"login": "slack:UMAL123", "source": "slack"})
     _tick(comms_store, monkeypatch)
     assert [(e["id"], e["outcome"]) for e in _events()][1:] == [
-        (extra[0]["id"], Store.COMMS_SENDER_BANNED_OUTCOME)]
+        (extra[0]["id"], HERS)]
     assert _asks(comms_store) == []
 
 

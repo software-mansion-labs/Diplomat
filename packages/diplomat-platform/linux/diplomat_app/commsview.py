@@ -79,7 +79,8 @@ NOT_ACTED = "not acted on yet"
 def ban_mark(item: dict) -> str | None:
     """The red chip on a ping: ``INJECTION · BANNED`` for the one that got its sender
     banned or found them banned already, ``BANNED SENDER`` for one a banned sender sent,
-    and ``BANNED`` for an ask whose run a ban stopped."""
+    and ``BANNED`` for an ask a ban stopped otherwise: one of a sender whose message its
+    answer read, or one the dispatch gate found."""
     decision = item.get("decision") or {}
     outcome = str(item.get("outcome") or "")
     if decision.get("action") == "injection" and (
@@ -88,7 +89,7 @@ def ban_mark(item: dict) -> str | None:
         return "INJECTION · BANNED"
     if comms.from_banned_sender(decision) or outcome == Store.COMMS_SENDER_BANNED_OUTCOME:
         return "BANNED SENDER"
-    if Store.comms_stopped_by_ban(item):
+    if Store.comms_stopped_by_ban(item) or outcome.endswith(Store.COMMS_READ_BANNED_SUFFIX):
         return "BANNED"
     return None
 

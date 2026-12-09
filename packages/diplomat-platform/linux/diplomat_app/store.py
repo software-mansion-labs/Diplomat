@@ -5098,8 +5098,11 @@ class Store(QObject):
 
     #: Starts the outcome of a ping whose sender it got banned.
     COMMS_BANNED_OUTCOME_PREFIX = "banned "
+    #: Ends the outcome of an answer that read a message of a sender banned before or
+    #: during its apply.
+    COMMS_READ_BANNED_SUFFIX = " banned for prompt injection, so nothing was done"
     #: A ping from a sender banned before or during its apply.
-    COMMS_SENDER_BANNED_OUTCOME = "the sender is banned for prompt injection, so nothing was done"
+    COMMS_SENDER_BANNED_OUTCOME = "the sender is" + COMMS_READ_BANNED_SUFFIX
     COMMS_BAN_REFUSAL = "is banned for prompt injection"
     #: Ends the outcome of an injection whose sender was on the ban list already.
     COMMS_ALREADY_BANNED_SUFFIX = " is already banned for prompt injection"
@@ -5338,8 +5341,8 @@ class Store(QObject):
                 activity.log("auto", "comms-notice", notice)
             banned_now = set(bans.slack_ids(bans.read()))
             for entry in items:
-                entry["sender_banned"] = any(
-                    str(m.get("userID") or "") in banned_now for m in entry["read"])
+                entry["banned"] = [m for m in entry["read"]
+                                   if str(m.get("userID") or "") in banned_now]
                 self.apply_comms_item(entry)
                 reported = entry.get("reported") or {}
                 if (entry.get("effect") or {}).get("kind") == "ban" and not reported.get("error"):
@@ -5400,8 +5403,8 @@ class Store(QObject):
 
         ``entry`` is ``{message, decision, effect, group, read}`` (:meth:`_comms_read`),
         plus ``root`` (:meth:`_comms_root`) and ``target`` (:meth:`_comms_lookup`) for a
-        review or a fix, and ``sender_banned`` when a sender of ``read`` is on the ban list
-        (:meth:`_apply_comms_tick`).
+        review or a fix, and ``banned``, the messages of ``read`` whose senders are on the
+        ban list (:meth:`_apply_comms_tick`).
         Every decision ends in exactly one `action` line, even from a tick landing after
         Comms was switched off: the core has already logged its pings. Each ping it answers
         is a line of the activity feed, ``group`` first."""
@@ -5409,13 +5412,13 @@ class Store(QObject):
         msg_id = str(message.get("id", ""))
         where, sender = self.comms_place(message), self.comms_sender(message)
         kind = effect.get("kind")
-        refused = (self.comms_enabled and entry.get("sender_banned")
-                   and kind not in ("none", "ban"))
+        refusal = self._comms_refusal(entry)
+        refused = self.comms_enabled and refusal is not None and kind not in ("none", "ban")
         if not comms.is_extra_target(message):
             for m in entry.get("group") or []:
                 activity.log("auto", "comms-ping", self._comms_ping_line(m))
             activity.log("auto", "comms-ping", self._comms_ping_line(message) + (
-                f" ({self.COMMS_SENDER_BANNED_OUTCOME})" if refused else ""))
+                f" ({refusal})" if refused else ""))
         if kind == "ban":
             # Reported in the tick's worker half, so it stands whatever the switch says.
             outcome = self._comms_ban_outcome(effect["ban"], entry["reported"])
@@ -5426,8 +5429,8 @@ class Store(QObject):
             comms.append_event("action", msg_id, outcome=outcome)
             return outcome
         if refused:
-            comms.append_event("action", msg_id, outcome=self.COMMS_SENDER_BANNED_OUTCOME)
-            return self.COMMS_SENDER_BANNED_OUTCOME
+            comms.append_event("action", msg_id, outcome=refusal)
+            return refusal
         number = int(effect.get("number") or 0)
         repo = str(effect.get("repo") or "")
         verb, work, front = None, None, True
@@ -5490,6 +5493,18 @@ class Store(QObject):
             activity.log("auto", verb, f"{label + ' — ' if label else ''}{outcome}; "
                                        f"asked by {sender} in {where}")
         return outcome
+
+    def _comms_refusal(self, entry: dict) -> str | None:
+        """Why an answer that read a banned sender's message does nothing; ``None`` for one
+        that read none. The banned are named when its newest message's sender is not."""
+        banned = entry.get("banned") or []
+        if not banned:
+            return None
+        if any(m.get("userID") == entry["message"].get("userID") for m in banned):
+            return self.COMMS_SENDER_BANNED_OUTCOME
+        names = sorted({self.comms_sender(m) for m in banned})
+        return (f"{', '.join(names)} wrote in this conversation and "
+                f"{'is' if len(names) == 1 else 'are'}{self.COMMS_READ_BANNED_SUFFIX}")
 
     def _comms_none_outcome(self, entry: dict) -> str:
         """Why a ping moved nothing."""
