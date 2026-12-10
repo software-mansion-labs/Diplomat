@@ -267,6 +267,9 @@ struct PipelineCachedRating: Codable, Equatable {
     /// Set by the operator (`PipelineSetRating`) and not yet worn as labels: until it is, the
     /// labels do not raise it, and the mirror writes it in place of them.
     var set: Bool?
+    /// A PR's diff floor at `head`, and why: held beside the rating, never folded into it.
+    var floor: PipelineRating?
+    var floorReasons: [String]?
 
     static func url(in dir: URL) -> URL { dir.appendingPathComponent("ratings.json") }
 
