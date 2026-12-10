@@ -4813,7 +4813,7 @@ do {
     try "#!/bin/sh\necho stub\n".write(to: gh, atomically: true, encoding: .utf8)
     chmod(gh.path, 0o755)
     let stub = dir.appendingPathComponent("shell.sh")
-    try "#!/bin/sh\nsleep 8 &\necho \(gh.path)\n".write(to: stub, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\nsleep 8 &\necho '\(LoginShell.locateMarker)\(gh.path)'\n".write(to: stub, atomically: true, encoding: .utf8)
     chmod(stub.path, 0o755)
     let shell = ProcessInfo.processInfo.environment["SHELL"]
     setenv("SHELL", stub.path, 1)
@@ -4893,9 +4893,10 @@ do {
     FileManager.default.changeCurrentDirectoryPath(dir.path)
     defer { FileManager.default.changeCurrentDirectoryPath(cwd) }
     func answer(_ out: String) -> String { LoginShell.answer(Data(out.utf8), name: "gh") ?? "nil" }
-    check(answer("Welcome\n/bin/ls\n\(gh.path)\n") == gh.path, "gh past the rc's lines, got: \(answer("Welcome\n/bin/ls\n\(gh.path)\n"))")
-    check(answer("/bin/ls\n") == "nil", "another executable the rc printed is not gh, got: \(answer("/bin/ls\n"))")
-    check(answer("gh\n") == "nil", "nor is a function's bare name, got: \(answer("gh\n"))")
+    let m = LoginShell.locateMarker
+    check(answer("Welcome\n/bin/ls\n\(m)\(gh.path)\n") == gh.path, "gh past the rc's lines, got: \(answer("Welcome\n/bin/ls\n\(m)\(gh.path)\n"))")
+    check(answer("/bin/ls\n\(m)\n") == "nil", "another executable the rc printed is not gh, got: \(answer("/bin/ls\n\(m)\n"))")
+    check(answer("\(m)gh\n") == "nil", "nor is a function's bare name, got: \(answer("\(m)gh\n"))")
     print("only a path to gh is gh")
 }
 
@@ -4914,14 +4915,14 @@ do {
     check(found == "nil", "another executable's path, which a profile printed, is not gh, got: \(found)")
 }
 
-// ---- GH: a directory the profile prints is not gh ----
+// ---- GH: a directory the login shell names is not gh ----
 do {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-ghdir-\(getpid())")
     try FileManager.default.createDirectory(at: dir.appendingPathComponent(".config/gh"),
                                             withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
     let stub = dir.appendingPathComponent("shell.sh")
-    try "#!/bin/sh\necho \(dir.path)/.config/gh\n".write(to: stub, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\necho \(LoginShell.locateMarker)\(dir.path)/.config/gh\n".write(to: stub, atomically: true, encoding: .utf8)
     chmod(stub.path, 0o755)
     let shell = ProcessInfo.processInfo.environment["SHELL"]
     setenv("SHELL", stub.path, 1)
@@ -5008,7 +5009,7 @@ if !ghAtCandidatePath {
         chmod(url.path, 0o755)
     }
     let stub = dir.appendingPathComponent("shell.sh")
-    try "#!/bin/sh\nfor p in \(first.path) \(second.path); do [ -x \"$p\" ] && { echo \"$p\"; exit 0; }; done\nexit 1\n"
+    try "#!/bin/sh\nfor p in \(first.path) \(second.path); do [ -x \"$p\" ] && { echo \"\(LoginShell.locateMarker)$p\"; exit 0; }; done\nexit 1\n"
         .write(to: stub, atomically: true, encoding: .utf8)
     chmod(stub.path, 0o755)
     let shell = ProcessInfo.processInfo.environment["SHELL"]

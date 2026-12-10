@@ -281,9 +281,8 @@ swaps the panel to a settings screen:
   launch that finds a `config.json` it [cannot read](network.md#the-network-screen).
 - **Comms (Slack)** - the [Slack watcher](comms.md) (**default off**): the switch,
   keywords, a sender allowlist, one switch per thing it may do (queue reviews and
-  fixes, bump queued work, investigate bug reports), the batch size and interval,
-  notifications, the triage model, where the token
-  is read from, and **Test**. Every one is described in
+  fixes, bump queued work, investigate bug reports), notifications, the triage model, where
+  the token is read from, and **Test**. Every one is described in
   [Comms → Settings](comms.md#settings).
 - **Pipeline** - the [Pipeline](pipeline.md) (**default off**): the switch, one per repo root, one per thing it
   may do (rate, mirror the ratings to GitHub, to Linear and to GitLab as labels, open fix PRs,

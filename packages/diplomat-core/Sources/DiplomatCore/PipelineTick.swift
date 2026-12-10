@@ -169,7 +169,8 @@ final class PipelineSync {
     var linearTwins: [String: [Int]] = [:]
     /// Linear labels by lowercased name, each with its team (nil for a workspace label).
     var linearLabels: [String: [(id: String, team: String?)]] = [:]
-    var floorWhy: [String: [String]] = [:]
+    /// Each open GitHub PR's floor from its files as read, and why.
+    var fileFloor: [String: (rating: PipelineRating, reasons: [String])] = [:]
     /// Per PR, each head this Diplomat rated it again at, and that rating: the state's, and
     /// its log's `rerated` events.
     var rerates: [String: [String: PipelineRating]] = [:]
@@ -740,10 +741,13 @@ final class PipelineSync {
             if kept?.rating == r { e.item.why = kept?.why }
         }
         // GitLab's read lists no change types: its floor is its diff's (`diff`).
+        if e.item.kind == .pr, open(e), e.item.source == .gitlab {
+            e.item.floor = cache[e.id]?.floor
+        }
         if e.item.kind == .pr, open(e), e.item.source == .github {
             let floor = PipelineGate.floorWithReasons(files: e.files, changedFiles: e.changedFiles)
-            e.item.floor = floor.rating
-            floorWhy[e.id] = floor.reasons
+            e.item.floor = floor.rating.atLeast(cache[e.id]?.floor ?? .low)
+            fileFloor[e.id] = floor
             let head = reviewed(e) ?? ""
             e.item.cleanAt = e.markers.contains(head) ? head : e.markers.last
         }
@@ -1420,7 +1424,7 @@ final class PipelineSync {
     /// Finishes the rating kept pending for `entries[i]`, never lower than the labels on it
     /// now, with no new rating asked for: with Rate off, only a first rating, and one to be rated
     /// again once nothing will rate it (`rerating`). A PR's is dropped once its diff at the head
-    /// this sync read allows less.
+    /// this sync read floors it past that rating and the floor it was rated with.
     func finish(_ i: Int) {
         let id = entries[i].id
         guard let kept = cache[id]?.rating, !rerating(entries[i]),
@@ -1432,8 +1436,9 @@ final class PipelineSync {
         if entries[i].item.kind == .pr {
             guard let head, !head.isEmpty, case .success(let read) = diff(entries[i], at: head) else { return failed(id) }
             let floor = (entries[i].item.source == .gitlab ? PipelineRating.low
-                : entries[i].item.floor ?? PipelineRating(risk: .high, complexity: .high)).atLeast(read.floor)
-            guard rating.atLeast(floor) == rating else {
+                : fileFloor[id]?.rating ?? PipelineRating(risk: .high, complexity: .high)).atLeast(read.floor)
+            let bound = rating.atLeast(cache[id]?.floor ?? .low)
+            guard bound.atLeast(floor) == bound else {
                 cache[id] = nil
                 notice("\(entries[i].item.label): the rating kept for it is below what its diff allows now, so it was dropped")
                 return persist()
@@ -1474,7 +1479,8 @@ final class PipelineSync {
                 continue
             }
             let id = entries[i].id
-            cache[id] = PipelineCachedRating(rating: request.rating, why: "set by you", set: true)
+            cache[id] = PipelineCachedRating(rating: request.rating, why: "set by you", set: true,
+                                             floor: cache[id]?.floor, floorReasons: cache[id]?.floorReasons)
             state.rateAsks[id] = nil
             state.retry[id] = nil
             log(id, .rated, describe(request.rating) + ", set by you", rating: request.rating)
@@ -1621,25 +1627,16 @@ final class PipelineSync {
             replaced.map { atLeastOthers(r, replacing: $0, e, mirrored: mirrored) } ?? atLeastLabels(r, e)
         }
         var rating = raised(replaced == nil ? said.atLeast(kept?.rating ?? said) : said, e)
-        var detail = describe(rating) + (why.isEmpty ? "" : ": " + why)
-        var floor = e.item.floor ?? PipelineRating(risk: .low, complexity: .low)
-        var reasons = floorWhy[e.id] ?? []
-        if let more = a.floor {
-            floor = floor.atLeast(more)
-            reasons += a.reasons
-        }
-        if rating.atLeast(floor) != rating {
-            rating = rating.atLeast(floor)
-            detail = describe(rating) + ", floored by its diff (" + reasons.joined(separator: "; ") + ")"
-                + (why.isEmpty ? "" : ": " + why)
-        }
+        let floor = fileFloor[e.id].map { (rating: $0.rating.atLeast(a.floor ?? .low), reasons: $0.reasons + a.reasons) }
+            ?? a.floor.map { (rating: $0, reasons: a.reasons) }
+        let detail = describe(rating) + held(rating, floor) + (why.isEmpty ? "" : ": " + why)
         let counts = may(step) && banHold(e) == nil
         let allowed = counts && e.item.writable
         let first = counts && fresh && e.item.kind == .pr && e.item.source == .github && may(.fastTrack)
         // Saved before what it leads to: a sync stopped there does not ask again.
         let overwrite = replaced != nil && mirrored
-        record(i, rating, why, detail, head: head, base: a.base, again: again, pending: allowed || first, first: first,
-               overwrite: overwrite)
+        record(i, rating, why, detail, head: head, base: a.base, floor: floor, again: again, pending: allowed || first,
+               first: first, overwrite: overwrite)
         guard allowed else { return }
         guard recheck(i), entries[i].item.headSha == e.item.headSha else {
             // Unwritable at the head rated, only a first rating waits.
@@ -1654,28 +1651,41 @@ final class PipelineSync {
         // A label put on meanwhile.
         if raised(rating, entries[i]) != rating {
             rating = raised(rating, entries[i])
-            record(i, rating, why, describe(rating) + ", as labelled meanwhile", head: head, base: a.base, again: again,
-                   pending: true, first: first, overwrite: overwrite)
+            record(i, rating, why, describe(rating) + ", as labelled meanwhile" + held(rating, floor), head: head,
+                   base: a.base, floor: floor, again: again, pending: true, first: first, overwrite: overwrite)
         }
         apply(i, rating)
     }
 
-    /// `overwrite`: the rating replaced a mirrored one, whose labels it is written over.
+    /// A re-rate is kept and logged with its floor folded in: what clears and merges a PR at that
+    /// head (`rerates`) goes by it alone. `overwrite`: the rating replaced a mirrored one, whose
+    /// labels it is written over.
     func record(_ i: Int, _ rating: PipelineRating, _ why: String, _ detail: String, head: String?, base: String?,
-                again: Bool, pending: Bool, first: Bool, overwrite: Bool = false) {
+                floor: (rating: PipelineRating, reasons: [String])?, again: Bool, pending: Bool, first: Bool,
+                overwrite: Bool = false) {
         let e = entries[i]
+        let floored = rating.atLeast(floor?.rating ?? .low)
         if again, let head {
-            state.rerated[e.id, default: [:]][head] = rating
-            rerates[e.id, default: [:]][head] = rating
+            state.rerated[e.id, default: [:]][head] = floored
+            rerates[e.id, default: [:]][head] = floored
         }
-        log(e.id, again ? .rerated : .rated, detail, head: head, rating: rating)
+        log(e.id, again ? .rerated : .rated, detail, head: head, rating: again ? floored : rating)
         cache[e.id] = PipelineCachedRating(rating: rating, why: why, pending: pending ? true : nil,
                                            first: first ? true : nil, head: head, base: base,
-                                           set: overwrite ? true : cache[e.id]?.set)
+                                           set: overwrite ? true : cache[e.id]?.set,
+                                           floor: floor?.rating, floorReasons: floor?.reasons)
         entries[i].item.why = why
         entries[i].item.rating = rating
+        if let floor { entries[i].item.floor = floor.rating }
         entries[i].item.ratedBy = "local"
         persist()
+    }
+
+    /// Where `floor` lies past `rating`: how far, and why.
+    func held(_ rating: PipelineRating, _ floor: (rating: PipelineRating, reasons: [String])?) -> String {
+        guard let floor, rating.atLeast(floor.rating) != rating else { return "" }
+        return ", its diff holding it at " + describe(rating.atLeast(floor.rating))
+            + " (" + floor.reasons.joined(separator: "; ") + ")"
     }
 
     /// Whether `labels`, lowercased, hold no rating or fast-track label.
@@ -1869,10 +1879,14 @@ final class PipelineSync {
                   may(.fastTrack)
             else { continue }
             if from != head && changeDiffers(root, e.baseRef, head, from, "rated") != nil { continue }
-            state.rerated[e.id, default: [:]][head] = r
-            rerates[e.id, default: [:]][head] = r
-            log(e.id, .rerated, describe(r) + ", kept: " + (from == head ? "it was rated at this head"
-                : "its change against \(e.baseRef) is the one rated at \(from.prefix(7))"), head: head, rating: r)
+            let files = fileFloor[e.id]?.reasons ?? []
+            let floor = (rating: e.item.floor ?? .low,
+                         reasons: files + (kept.floorReasons ?? []).filter { !files.contains($0) })
+            let floored = r.atLeast(floor.rating)
+            state.rerated[e.id, default: [:]][head] = floored
+            rerates[e.id, default: [:]][head] = floored
+            log(e.id, .rerated, describe(r) + held(r, floor) + ", kept: " + (from == head ? "it was rated at this head"
+                : "its change against \(e.baseRef) is the one rated at \(from.prefix(7))"), head: head, rating: floored)
             persist()
         }
     }
@@ -2334,6 +2348,8 @@ final class PipelineSync {
                             : cache[e.id]?.pending == true ? "off the fast track until a sync reads it again"
                             : backingOff(e.id, \.trackRetry) ? "off the fast track until \(model.labels.fastTrack) can be put on"
                             : closesHold(e).flatMap { $0 == .notAFix ? nil : "off the fast track: it " + $0.message })
+                } else if own(e), let r = e.item.rating, r.fits(limit(e)) {
+                    hold = "off the fast track: " + PipelineGate.Hold.floor(floor).message
                 }
             } else if let why = partial[e.item.repo] {
                 // Missing labels, reviews or comments would read as a person's step, or no one's.

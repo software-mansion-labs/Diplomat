@@ -48,7 +48,8 @@ Off by default, every repo and every step its own switch. [More](docs/pipeline.m
 
 ### Comms - Slack, handled before you read it
 
-A DM, an @-mention or a keyword becomes a ping. Triage turns a request into work: a review or fix is
+A DM, an @-mention, a keyword or a reply in a thread you are in becomes a ping, and each conversation's
+new pings are triaged together. Triage turns a request into work: a review or fix is
 queued, queued work is bumped, a bug report gets an agent reproducing it, and a sender trying to
 hijack an agent is banned. [More](docs/comms.md)
 
