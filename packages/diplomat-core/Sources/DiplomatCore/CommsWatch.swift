@@ -743,6 +743,10 @@ public enum CommsWatch {
         }
         state.retries.removeAll { $0.messages.isEmpty || givenUp.contains($0) }
         state.save(in: dir)
+        // An injection a tick that never returned answered caught its sender for this one too.
+        for item in state.undelivered where item.decision.action == .injection {
+            if caught.insert(item.message.userID).inserted { settings.bannedSenders.append(item.message.userID) }
+        }
 
         let waiting = Set(state.retries.filter { $0.nextAt > clock }.flatMap(\.messages).map(\.id))
         let log = CommsLog.fold(CommsLog.read(in: dir))

@@ -401,7 +401,8 @@ enum CommsTriage {
     }
 
     /// A `none` usually has only a reason; an injection shows the words it quoted. A ping
-    /// left untriaged for a sender not on the ban list has none: its outcome says why.
+    /// left untriaged for a sender the tick caught, whose ban failed, has none: its outcome
+    /// says why.
     static func detail(_ item: CommsItem) -> String {
         guard let d = item.decision else { return "" }
         if d.action == .injection { return "\"\(d.evidence)\" - \(d.reason)" }
