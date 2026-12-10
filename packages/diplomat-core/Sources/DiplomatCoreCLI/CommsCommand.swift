@@ -7,7 +7,7 @@ import Foundation
 ///   comms-tick    stdin = CommsSettings JSON (`repos`: the watched slugs, primary first;
 ///                 or the one repo as `owner`/`repo`). One tick with the
 ///                 real classifier; stdout = {"me": {...}|null, "pings": [message],
-///                 "items": [{"message", "decision"}], "error": "..."|null,
+///                 "items": [{"message", "decision", "group"}], "error": "..."|null,
 ///                 "notices": ["..."]}. Exits 0 when
 ///                 `error` is set (a failed tick is an answer), 1 when stdout cannot be
 ///                 written, leaving the items for the next tick.
@@ -16,8 +16,8 @@ import Foundation
 ///                 "userId", "team", "teamId"} or {"ok": false, "error": "<the tick's
 ///                 wording>"}. Exits 0 either way.
 ///   comms-feed    [--limit N]  stdout = the folded [CommsItem], newest first (default 200).
-///   comms-effect  stdin = {"decision", "message", "toggles", "settings"?}; stdout = the
-///                 CommsEffect.
+///   comms-effect  stdin = {"decision", "message", "group"?, "toggles", "settings"?}; stdout
+///                 = the CommsEffect.
 ///
 /// The tick and the auth reach Slack under Claude Code's own Slack login (`SlackToken`),
 /// which `DIPLOMAT_SLACK_TOKEN` overrides. The tick, the feed and the effect read and write
@@ -80,13 +80,14 @@ enum CommsCommand {
     struct EffectInput: Decodable {
         let decision: CommsDecision
         let message: CommsMessage
+        let group: [CommsMessage]?
         let toggles: CommsToggles?
         let settings: CommsSettings?
     }
 
     static func effect(_ input: Data) {
         let req = decode(EffectInput.self, input, "{decision, message, toggles}")
-        emitJSON(CommsPlan.effect(for: req.decision, message: req.message,
+        emitJSON(CommsPlan.effect(for: req.decision, message: req.message, group: req.group ?? [],
                                   toggles: req.toggles ?? CommsToggles(),
                                   settings: req.settings ?? CommsSettings(),
                                   reportDir: CommsLog.reportsDir()))

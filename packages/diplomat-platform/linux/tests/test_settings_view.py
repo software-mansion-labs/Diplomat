@@ -465,49 +465,19 @@ def _row_of(control):
     return row
 
 
-def test_the_batch_size_slider_stops_at_powers_of_two_and_writes_through(make_view):
+def test_the_comms_settings_have_no_batch_sliders(make_view):
+    """A conversation's pings of one poll are one triage: there is no batch to size or
+    wait out, and what an earlier build saved for one reaches nothing."""
     from diplomat_app.store import app_settings
-
-    view = make_view()
-    slider = view._comms_batch
-    assert _row_of(slider).parent() is _row_of(view._sw_comms_bumps).parent()
-    assert slider._slider.accessibleName() == "Batch size"
-    assert (slider.minimum(), slider.maximum(), slider.badge()) == (0, 6, "8")
-    seen = []
-    for at in range(7):
-        slider._slider.setValue(at)
-        seen.append((slider.badge(), view.store.comms_batch_size))
-    assert seen == [(str(n), n) for n in (1, 2, 4, 8, 16, 32, 64)]
-    assert app_settings().value("commsBatchSize") == 64
-    assert view.store.comms_settings_payload()["batchSize"] == 64
-    assert make_view()._comms_batch.badge() == "64"
-
-
-def test_the_batch_interval_slider_is_logarithmic_and_writes_through(make_view):
-    view = make_view()
-    slider = view._comms_interval
-    assert slider._slider.accessibleName() == "Batch interval"
-    assert slider.badge() == "30m"
-    slider._slider.setValue(slider.minimum())
-    assert (slider.badge(), view.store.comms_flush_after_secs) == ("1m", 60)
-    slider._slider.setValue(slider.maximum())
-    assert (slider.badge(), view.store.comms_flush_after_secs) == ("1d", 86400)
-    assert view.store.comms_settings_payload()["flushAfterSecs"] == 86400
-    # Half the slider's travel is around the geometric middle of a minute and a day
-    # (38m), where a linear one would read 12h.
-    slider._slider.setValue(slider.maximum() // 2)
-    assert 1200 <= view.store.comms_flush_after_secs <= 3600
-    assert make_view()._comms_interval.value() == slider.maximum() // 2
-
-
-def test_a_hand_written_setting_finds_the_nearest_stop_and_stays_until_moved(make_view):
-    from diplomat_app.store import app_settings
+    from diplomat_app.widgets import SliderSetting
 
     app_settings().setValue("commsBatchSize", 5)
+    app_settings().setValue("commsFlushAfterSecs", 60)
     view = make_view()
-    assert view._comms_batch.badge() == "4"
-    assert view.store.comms_batch_size == 5
-
+    assert _row_of(view._sw_comms_bumps).parent().findChildren(SliderSetting) == []
+    assert {"Batch size", "Batch interval"}.isdisjoint(
+        r._control.accessibleName() for r in view._rows)
+    assert {"batchSize", "flushAfterSecs"}.isdisjoint(view.store.comms_settings_payload())
 
 def test_the_keywords_hint_names_the_wildcard(view):
     assert "a * ending a word" in _row_of(view._comms_keywords)._detail.text()

@@ -150,8 +150,7 @@ jobs:
       # real CommsLog into a scratch DIPLOMAT_COMMS_DIR it sets itself (every decision
       # kind, a job in each state, a failing poll), inside the whole panel (the header
       # button and the screen swap), the main panel under the unread badge, with two
-      # pings unfolded and the earlier ones listed, and with no token, which draws the
-      # setup steps instead.
+      # conversations unfolded, and with no token, which draws the setup steps instead.
       - name: Headless comms render
         working-directory: packages/diplomat-platform/macos
         run: |
