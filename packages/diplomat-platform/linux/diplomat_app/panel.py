@@ -360,7 +360,7 @@ class Panel(QWidget):
 
         # Shortcuts
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
-        QShortcut(QKeySequence("Ctrl+R"), self, activated=self.refresh_requested.emit)
+        QShortcut(QKeySequence("Ctrl+R"), self, activated=self.refresh_by_hand)
 
         store.changed.connect(self._on_data_changed)
         store.loading_changed.connect(self._on_loading)
@@ -451,7 +451,7 @@ class Panel(QWidget):
         row.addWidget(self.updated)
 
         refresh = _icon_button("⟲", "Refresh")
-        refresh.clicked.connect(self.refresh_requested.emit)
+        refresh.clicked.connect(self.refresh_by_hand)
         row.addWidget(refresh)
 
         self.devices_btn = _BadgedButton(glyphs.G_DEVICES)
@@ -509,6 +509,12 @@ class Panel(QWidget):
 
     def _on_repo_selected(self) -> None:
         self._refresh_repo_picker()
+        self.refresh_requested.emit()
+
+    def refresh_by_hand(self) -> None:
+        """Refresh: the lists, and a quota reading the Telemetry screen would otherwise
+        wait up to a sample interval for."""
+        self.store.run_telemetry_sample_async(force=True)
         self.refresh_requested.emit()
 
     # MARK: main page

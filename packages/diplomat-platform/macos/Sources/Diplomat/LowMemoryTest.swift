@@ -127,8 +127,11 @@ enum LowMemoryTest {
         let drainHeld = MemoryFloor.read()?.low == true
         check("the drain meets low memory with a bay free", drainHeld && AgentRegistry.load().isEmpty)
         if drainHeld { await store.drainQueuedTasks(snaps: [], closed: []) }
-        check("the drain stops at the first task memory holds, leaving the rest unasked",
-              queued() == keys([4, 5]), "\(queued())")
+        check("the drain stops at the first task memory holds, which waits in its place",
+              queued() == keys([3, 4, 5]), "\(queued())")
+        store.commitQueue()
+        check("…the only one it asked, so the only one its refusal staged",
+              queued() == keys([3]), "\(queued())")
 
         setFloor("0")
         check("with memory back, the job goes through to the cap", await offer(6) == .atCapacity)

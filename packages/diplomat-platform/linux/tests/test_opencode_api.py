@@ -266,6 +266,14 @@ def test_the_last_message_is_asked_for_by_itself(server):
     assert _Canned.seen == ["/session/ses_a/message?limit=1"]
 
 
+def test_a_proxy_in_the_environment_does_not_come_between_the_probe_and_the_server(
+        server, proxy_in_the_environment):
+    port = server.server_address[1]
+    _Canned.routes["/session/ses_a/message?limit=1"] = FINISHED
+    assert opencodeapi.messages(port, "ses_a", limit=1) == FINISHED
+    assert _Canned.seen == ["/session/ses_a/message?limit=1"]
+
+
 def test_a_response_too_large_to_hold_reads_as_unreachable(server):
     """Bounded rather than trusted: one agent that cats a large file would otherwise
     pull it through this probe on every tick forever."""

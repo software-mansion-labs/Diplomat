@@ -452,8 +452,8 @@ packages/
         Comms.swift                Comms (the Slack watcher): its types, the triage answer's validation, what
                                    each answer does, and the investigate prompt (assets/comms.json)
         SlackAPI.swift             Slack's MCP server under Claude Code's login (profiles, search) + who becomes a ping
-        CommsWatch.swift           one watcher tick: search, watermark, the triage queue and its batched
-                                   `claude -p` classifier
+        CommsWatch.swift           one watcher tick: search, watermark, the triage queue and its
+                                   `claude -p` classifier, one call per conversation
         CommsLog.swift             ~/.diplomat/comms/events.jsonl, both applets' log, folded for the screen
         LoginShell.swift           locating a CLI through the operator's login shell, past any alias
         Network.swift              the Diplomacy Network as the applets see it: what an offer carries, the
@@ -524,7 +524,7 @@ packages/
         Render.swift               headless ImageRenderer snapshots for UI checks
         Color+Hex.swift            Color ↔ "#RRGGBB" for persisted tint overrides
         CommsMonitor.swift         the Slack watcher: the poll loop, applying each triage answer to the queue
-        CommsView.swift            the Comms screen: pings, the jobs they queued, the watcher's status
+        CommsView.swift            the Comms screen: conversations, the jobs they queued, the watcher's status
         CommsTest.swift            self-test of what each triage answer does to the queue (DIPLOMAT_COMMS_TEST)
         PipelineMonitor.swift      the pipeline's sync loop, applying each effect to the queue, its attempt records
         PipelineView.swift         the Pipeline screen: the graph of issues and PRs, Only mine, lanes, the selected card's actions and detail

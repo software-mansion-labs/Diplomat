@@ -2,15 +2,16 @@ import Foundation
 
 // MARK: - Comms: the Slack watcher's model
 //
-// Each Slack message addressed to the operator (DM, @-mention, keyword) is a *ping*; one
-// sandboxed `claude` call triages it (`CommsClassifier`) and `CommsPlan` maps the answer
-// onto the queue. Slack reads are `SlackAPI`, the tick is `CommsWatch`. The Linux
+// Each Slack message addressed to the operator (DM, @-mention, keyword, a reply in a thread
+// they posted in) is a *ping*; one sandboxed `claude` call triages a conversation's new
+// pings together (`CommsClassifier`) and `CommsPlan` maps the answer onto the queue. Slack reads are `SlackAPI`, the tick is `CommsWatch`. The Linux
 // front-end reaches these rules through the `diplomat-core` CLI (`comms-tick`,
 // `comms-feed`, `comms-effect`), never by reimplementing them.
 
-/// Why a message reached the operator; a message can carry several.
+/// Why a message reached the operator; a message can carry several. `thread`: a reply in a
+/// thread the operator has posted in.
 public enum CommsReason: String, Codable, CaseIterable, Sendable {
-    case dm, mention, keyword
+    case dm, mention, keyword, thread
 }
 
 /// Who the Slack login belongs to, from their profile (`SlackProfile.identity`).
@@ -42,10 +43,13 @@ public struct CommsMessage: Codable, Equatable, Sendable {
     public var permalink: String
     public var reasons: [CommsReason]
     public var keyword: String?
+    /// The ts of the thread's first message, for a reply in a thread; "" otherwise.
+    public var threadTS: String
 
     public init(id: String, channelID: String, channelName: String, isDM: Bool,
                 userID: String, userName: String, teamID: String, text: String, ts: String,
-                permalink: String, reasons: [CommsReason], keyword: String? = nil) {
+                permalink: String, reasons: [CommsReason], keyword: String? = nil,
+                threadTS: String = "") {
         self.id = id
         self.channelID = channelID
         self.channelName = channelName
@@ -58,11 +62,45 @@ public struct CommsMessage: Codable, Equatable, Sendable {
         self.permalink = permalink
         self.reasons = reasons
         self.keyword = keyword
+        self.threadTS = threadTS
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, channelID, channelName, isDM, userID, userName, teamID, text, ts, permalink,
+             reasons, keyword, threadTS
+    }
+
+    /// A line logged before threads were read has no `threadTS`.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try c.decode(String.self, forKey: .id),
+                  channelID: try c.decode(String.self, forKey: .channelID),
+                  channelName: try c.decode(String.self, forKey: .channelName),
+                  isDM: try c.decode(Bool.self, forKey: .isDM),
+                  userID: try c.decode(String.self, forKey: .userID),
+                  userName: try c.decode(String.self, forKey: .userName),
+                  teamID: try c.decode(String.self, forKey: .teamID),
+                  text: try c.decode(String.self, forKey: .text),
+                  ts: try c.decode(String.self, forKey: .ts),
+                  permalink: try c.decode(String.self, forKey: .permalink),
+                  reasons: try c.decode([CommsReason].self, forKey: .reasons),
+                  keyword: try c.decodeIfPresent(String.self, forKey: .keyword),
+                  threadTS: try c.decodeIfPresent(String.self, forKey: .threadTS) ?? "")
     }
 
     public var sender: String { userName.isEmpty ? userID : userName }
 
     public var place: String { isDM ? "DM" : "#\(channelName)" }
+
+    /// What one triage reads together: the DM or channel, or one thread of it.
+    public var conversation: String { threadTS.isEmpty ? channelID : channelID + "/" + threadTS }
+
+    /// Whether `other` is of this message's conversation, a thread's first message counting
+    /// as one of the thread's.
+    public func shares(conversationWith other: CommsMessage) -> Bool {
+        conversation == other.conversation
+            || (channelID == other.channelID && (threadTS == other.ts || other.threadTS == ts))
+    }
 
     /// A message asking for several PRs or issues is one row per target, so each has its
     /// own queue key, start and finish: the first keeps `id`, the rest are `<id>#<number>`
@@ -201,14 +239,12 @@ public struct CommsDecision: Codable, Equatable, Sendable {
     /// number, or when it is an `injection` whose evidence `message` itself does not
     /// contain, ignoring case and runs of whitespace, as sent or as the classifier read it
     /// (`CommsText.defang`). Repositories come back as `CommsSettings.canonical` writes
-    /// them. `CommsWatch.tick` applies it to every answer, passing the messages before
-    /// this one in its conversation (`CommsBatch.earlier`), so a guessed number never acts
-    /// and nobody is banned for words they did not write.
+    /// them. `CommsWatch.tick` applies it to every answer, passing the earlier messages of
+    /// its conversation, so a guessed number never acts and nobody is banned for words they
+    /// did not write.
     public func checked(against message: CommsMessage, earlier: [CommsMessage] = [],
                         settings: CommsSettings = CommsSettings()) -> CommsDecision {
-        let needle = Self.squashed(evidence)
-        if action == .injection, ![message.text, CommsText.defang(message.text)].contains(where: {
-            Self.squashed($0).localizedCaseInsensitiveContains(needle) }) {
+        if action == .injection, !Self.quotes(message.text, evidence) {
             return CommsDecision(action: .none, number: 0, summary: summary,
                                  reason: "answered injection quoting words the message does "
                                      + "not contain; \(reason)")
@@ -253,6 +289,15 @@ public struct CommsDecision: Codable, Equatable, Sendable {
             + "nor its conversation names \(place); \(reason)"
         return CommsDecision(action: kept.isEmpty ? .none : action, targets: kept,
                              summary: summary, reason: why, settings: settings)
+    }
+
+    /// Whether `text` holds `evidence`, ignoring case and runs of whitespace, as sent or as
+    /// the classifier read it (`CommsText.defang`).
+    static func quotes(_ text: String, _ evidence: String) -> Bool {
+        let needle = squashed(evidence)
+        return [text, CommsText.defang(text)].contains {
+            squashed($0).localizedCaseInsensitiveContains(needle)
+        }
     }
 
     /// Same number and repository, and on GitLab, which numbers merge requests and issues
@@ -434,42 +479,13 @@ public struct CommsDecision: Codable, Equatable, Sendable {
 
     /// Nil for output with no answer at all: `CommsClassifier` counts only that, not a
     /// bad answer, as the classifier failing.
-    static func answer(in output: Data) -> CommsDecision? {
+    static func answer(in output: Data, settings: CommsSettings? = nil) -> CommsDecision? {
         switch answerObject(in: output, key: "action") {
         case nil:                  return nil
         case .failed(let d):       return d
-        case .object(let o):       return decode(o)
+        case .object(let o):       return decode(o, settings: settings)
         }
     }
-
-    /// A batch's answers, `count` of them, the nth answering message n + 1: the first
-    /// entry of `decisions` naming it, or a `none` saying it went unanswered. Nil, as for
-    /// `answer(in:)`, for output with no answer at all.
-    static func answers(in output: Data, count: Int, settings: CommsSettings? = nil) -> [CommsDecision]? {
-        let entries: [Any]
-        switch answerObject(in: output, key: "decisions") {
-        case nil:
-            return nil
-        case .failed(let d):
-            return Array(repeating: d, count: count)
-        case .object(let o):
-            guard let list = o?["decisions"] as? [Any] else {
-                return Array(repeating: .none("the classifier's answer held no decisions list"),
-                             count: count)
-            }
-            entries = list
-        }
-        var out = [CommsDecision?](repeating: nil, count: count)
-        for case let entry as [String: Any] in entries {
-            guard let data = try? JSONSerialization.data(withJSONObject: entry),
-                  let n = (try? JSONDecoder().decode(Slot.self, from: data))?.message,
-                  n >= 1, n <= count, out[n - 1] == nil else { continue }
-            out[n - 1] = decode(entry, settings: settings)
-        }
-        return out.map { $0 ?? .none("the classifier gave this message no answer") }
-    }
-
-    private struct Slot: Decodable { let message: Int }
 
     enum AnswerObject {
         /// Nil for a `result` text that is not a JSON object.
@@ -550,10 +566,6 @@ public struct CommsSettings: Codable, Equatable, Sendable {
     public var model: String
     /// How many new messages one tick takes.
     public var maxPerTick: Int
-    /// How many messages one triage call reads.
-    public var batchSize: Int
-    /// A queue shorter than `batchSize` is triaged once its newest message is this old.
-    public var flushAfterSecs: Int
     /// The watched repositories (the front-end's repo roots) by their lowercased
     /// `LocalRepo.key`, the primary first; never empty. A bare number is the primary's.
     public private(set) var repos: [String]
@@ -567,8 +579,8 @@ public struct CommsSettings: Codable, Equatable, Sendable {
     /// `repos`, any case.
     public init(keywords: [String] = [], senderAllowlist: [String] = [],
                 bannedSenders: [String] = [],
-                model: String? = nil, maxPerTick: Int? = nil, batchSize: Int? = nil,
-                flushAfterSecs: Int? = nil, owner: String? = nil, repo: String? = nil,
+                model: String? = nil, maxPerTick: Int? = nil, owner: String? = nil,
+                repo: String? = nil,
                 repos: [String] = [], login: String = "", gitlabHosts: [String: String] = [:]) {
         let assets = try? CoreAssets.comms()
         self.keywords = keywords
@@ -576,9 +588,7 @@ public struct CommsSettings: Codable, Equatable, Sendable {
         self.bannedSenders = bannedSenders
         let m = (model ?? "").trimmingCharacters(in: .whitespaces)
         self.model = m.isEmpty ? (assets?.model ?? "haiku") : m
-        self.maxPerTick = max(1, maxPerTick ?? assets?.maxPerTick ?? 8)
-        self.batchSize = max(1, batchSize ?? assets?.batchSize ?? 8)
-        self.flushAfterSecs = max(0, flushAfterSecs ?? assets?.flushAfterSecs ?? 1800)
+        self.maxPerTick = max(1, maxPerTick ?? assets?.maxPerTick ?? 100)
         var keys: [String] = []
         for r in repos {
             let s = r.trimmingCharacters(in: .whitespaces).lowercased()
@@ -651,8 +661,8 @@ public struct CommsSettings: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case keywords, senderAllowlist, bannedSenders, model, maxPerTick, batchSize,
-             flushAfterSecs, owner, repo, repos, login, gitlabHosts
+        case keywords, senderAllowlist, bannedSenders, model, maxPerTick, owner, repo, repos,
+             login, gitlabHosts
         case keywordsRaw, senderAllowlistRaw
     }
 
@@ -669,8 +679,6 @@ public struct CommsSettings: Codable, Equatable, Sendable {
                   bannedSenders: try c.decodeIfPresent([String].self, forKey: .bannedSenders) ?? [],
                   model: try c.decodeIfPresent(String.self, forKey: .model),
                   maxPerTick: try c.decodeIfPresent(Int.self, forKey: .maxPerTick),
-                  batchSize: try c.decodeIfPresent(Int.self, forKey: .batchSize),
-                  flushAfterSecs: try c.decodeIfPresent(Int.self, forKey: .flushAfterSecs),
                   owner: try c.decodeIfPresent(String.self, forKey: .owner),
                   repo: try c.decodeIfPresent(String.self, forKey: .repo),
                   repos: try c.decodeIfPresent([String].self, forKey: .repos) ?? [],
@@ -685,8 +693,6 @@ public struct CommsSettings: Codable, Equatable, Sendable {
         try c.encode(bannedSenders, forKey: .bannedSenders)
         try c.encode(model, forKey: .model)
         try c.encode(maxPerTick, forKey: .maxPerTick)
-        try c.encode(batchSize, forKey: .batchSize)
-        try c.encode(flushAfterSecs, forKey: .flushAfterSecs)
         try c.encode(repos, forKey: .repos)
         try c.encode(login, forKey: .login)
         if !gitlabHosts.isEmpty { try c.encode(gitlabHosts, forKey: .gitlabHosts) }
@@ -714,18 +720,6 @@ public struct CommsToggles: Codable, Equatable, Sendable {
         self.init(requests: try c.decodeIfPresent(Bool.self, forKey: .requests) ?? true,
                   bumps: try c.decodeIfPresent(Bool.self, forKey: .bumps) ?? true,
                   investigations: try c.decodeIfPresent(Bool.self, forKey: .investigations) ?? true)
-    }
-}
-
-/// A Settings slider that stops only at `choices`: its position is an index into them.
-public enum CommsSliderStops {
-    /// The stop closest to `value` on a log scale, for a value written by hand; 0 for no
-    /// stops.
-    public static func index(of value: Int, in choices: [Int]) -> Int {
-        let v = log(Double(max(1, value)))
-        return choices.indices.min {
-            abs(log(Double(choices[$0])) - v) < abs(log(Double(choices[$1])) - v)
-        } ?? 0
     }
 }
 
@@ -795,9 +789,11 @@ extension CommsEffect: Codable {
 }
 
 /// The one mapping from a triage answer to an effect. A ban has no switch: no review
-/// injection site has one either.
+/// injection site has one either. `group` is the conversation's other messages the
+/// triage answered with `message` (`CommsTickResult.Item.group`).
 public enum CommsPlan {
     public static func effect(for decision: CommsDecision, message: CommsMessage,
+                              group: [CommsMessage] = [],
                               toggles: CommsToggles, settings: CommsSettings = CommsSettings(),
                               reportDir: URL) -> CommsEffect {
         let repo = decision.targets.first?.repo ?? ""
@@ -808,8 +804,9 @@ public enum CommsPlan {
         case .bump:        return toggles.bumps ? .bump(decision.number, repo: repo) : .none
         case .investigate:
             guard toggles.investigations else { return .none }
-            return .investigate(InvestigateConfig(message: message, decision: decision,
-                                                  settings: settings, reportDir: reportDir))
+            return .investigate(InvestigateConfig(message: message, group: group,
+                                                  decision: decision, settings: settings,
+                                                  reportDir: reportDir))
         case .injection:   return .ban(CommsBan(message: message, decision: decision))
         }
     }
@@ -885,10 +882,36 @@ public enum CommsTS {
 }
 
 /// A queued `investigate` ask and its agent's prompt (`assets/comms.json` → `investigate`).
+/// The message it is named after is the newest of the conversation the triage read;
+/// `parts` quotes all of them.
 ///
 /// JSON carries `"kind": "investigate"`, so the same object is a `build-prompt` payload
 /// and the Linux queue's `RequestedWork.config` as it stands.
 public struct InvestigateConfig: Codable, Equatable, Sendable {
+    /// One message of the conversation.
+    public struct Part: Codable, Equatable, Sendable {
+        public var sender: String
+        /// "" when not recorded.
+        public var senderID: String
+        public var ts: String
+        public var permalink: String
+        public var text: String
+
+        public init(sender: String, senderID: String, ts: String, permalink: String,
+                    text: String) {
+            self.sender = sender
+            self.senderID = senderID
+            self.ts = ts
+            self.permalink = permalink
+            self.text = text
+        }
+
+        public init(_ m: CommsMessage) {
+            self.init(sender: m.sender, senderID: m.userID, ts: m.ts, permalink: m.permalink,
+                      text: m.text)
+        }
+    }
+
     /// `CommsTS.number` of the message's ts: the ask's number in the queue.
     public var number: Int
     public var messageID: String
@@ -899,6 +922,9 @@ public struct InvestigateConfig: Codable, Equatable, Sendable {
     public var channel: String
     public var permalink: String
     public var text: String
+    /// The conversation's messages, oldest first, this one last; one for an ask queued
+    /// before they were recorded, made of the fields above.
+    public var parts: [Part]
     public var summary: String
     public var reportPath: String
     /// The decision's repository (`CommsDecision.repo`) split from its key, so a GitLab
@@ -912,8 +938,9 @@ public struct InvestigateConfig: Codable, Equatable, Sendable {
     public static let kind = "investigate"
 
     public init(number: Int, messageID: String, sender: String, senderID: String = "",
-                channel: String, permalink: String, text: String, summary: String,
-                reportPath: String, owner: String, repo: String, checkout: String? = nil) {
+                channel: String, permalink: String, text: String, parts: [Part] = [],
+                summary: String, reportPath: String, owner: String, repo: String,
+                checkout: String? = nil) {
         self.number = number
         self.messageID = messageID
         self.sender = sender
@@ -921,6 +948,10 @@ public struct InvestigateConfig: Codable, Equatable, Sendable {
         self.channel = channel
         self.permalink = permalink
         self.text = text
+        self.parts = parts.isEmpty
+            ? [Part(sender: sender, senderID: senderID, ts: CommsTS.string(number),
+                    permalink: permalink, text: text)]
+            : parts
         self.summary = summary
         self.reportPath = reportPath
         self.owner = owner
@@ -928,14 +959,16 @@ public struct InvestigateConfig: Codable, Equatable, Sendable {
         self.checkout = checkout
     }
 
-    public init(message: CommsMessage, decision: CommsDecision, settings: CommsSettings,
-                reportDir: URL) {
+    /// `group`: the conversation's other messages the triage read, oldest first.
+    public init(message: CommsMessage, group: [CommsMessage] = [], decision: CommsDecision,
+                settings: CommsSettings, reportDir: URL) {
         let number = CommsTS.number(message.ts) ?? 0
         // One no longer watched stays named, so the front-end refuses it as it does a review.
         let named = settings.canonical(decision.repo) ?? decision.repo.lowercased()
         let (owner, repo) = PRRef.splitSlug(named.isEmpty ? settings.repos[0] : named) ?? ("", "")
         self.init(number: number, messageID: message.id, sender: message.sender,
-                  senderID: message.userID, channel: message.place, permalink: message.permalink, text: message.text,
+                  senderID: message.userID, channel: message.place, permalink: message.permalink,
+                  text: message.text, parts: (group + [message]).map(Part.init),
                   summary: decision.summary,
                   reportPath: reportDir.appendingPathComponent("\(number).md").path,
                   owner: owner, repo: repo)
@@ -943,7 +976,7 @@ public struct InvestigateConfig: Codable, Equatable, Sendable {
 
     /// `kind` and `label` are written for readers and never decoded: both follow from the rest.
     private enum CodingKeys: String, CodingKey {
-        case kind, number, messageID, sender, senderID, channel, permalink, text, summary,
+        case kind, number, messageID, sender, senderID, channel, permalink, text, parts, summary,
              reportPath, owner, repo, checkout, label
     }
 
@@ -953,7 +986,9 @@ public struct InvestigateConfig: Codable, Equatable, Sendable {
         self.init(number: try c.decode(Int.self, forKey: .number),
                   messageID: try s(.messageID), sender: try s(.sender),
                   senderID: try s(.senderID), channel: try s(.channel),
-                  permalink: try s(.permalink), text: try s(.text), summary: try s(.summary),
+                  permalink: try s(.permalink), text: try s(.text),
+                  parts: try c.decodeIfPresent([Part].self, forKey: .parts) ?? [],
+                  summary: try s(.summary),
                   reportPath: try s(.reportPath),
                   owner: try c.decodeIfPresent(String.self, forKey: .owner) ?? CoreAssets.repoCoordinates().owner,
                   repo: try c.decodeIfPresent(String.self, forKey: .repo) ?? CoreAssets.repoCoordinates().repo,
@@ -970,6 +1005,7 @@ public struct InvestigateConfig: Codable, Equatable, Sendable {
         try c.encode(channel, forKey: .channel)
         try c.encode(permalink, forKey: .permalink)
         try c.encode(text, forKey: .text)
+        try c.encode(parts, forKey: .parts)
         try c.encode(summary, forKey: .summary)
         try c.encode(reportPath, forKey: .reportPath)
         try c.encode(owner, forKey: .owner)
@@ -981,6 +1017,14 @@ public struct InvestigateConfig: Codable, Equatable, Sendable {
     /// The queue's ban dimension (`RequestedWork.author`): "" when no sender id was
     /// recorded.
     public var banLogin: String { senderID.isEmpty ? "" : CommsBan.login(senderID) }
+
+    /// The logins of every sender `parts` quotes, `banLogin` first: a ban of any of them
+    /// stops the ask at dispatch, as their words would reach the agent.
+    public var banLogins: [String] {
+        var seen: Set<String> = []
+        return ([senderID] + parts.reversed().map(\.senderID))
+            .filter { !$0.isEmpty && seen.insert($0).inserted }.map(CommsBan.login)
+    }
 
     /// The queue row and activity-feed label. Both front-ends tell runs apart by label, so
     /// it ends in the message's local time: one sender's two asks with the same summary
@@ -1002,18 +1046,29 @@ public struct InvestigateConfig: Codable, Equatable, Sendable {
 
     public func buildPrompt() -> String {
         guard let b = (try? CoreAssets.comms())?.investigate else { return "" }
-        // Sender and channel sit outside the fence, so they must stay on one line.
+        // Everything set outside a fence must stay on one line.
+        func line(_ s: String) -> String { CommsText.oneLine(CommsText.defang(s)) }
+        var senders: [String] = []
+        for p in parts where !senders.contains(line(p.sender)) { senders.append(line(p.sender)) }
         let values = [
-            "owner": owner, "repo": repo, "permalink": permalink, "reportPath": reportPath,
-            "sender": CommsText.oneLine(CommsText.defang(sender)),
-            "senderID": CommsText.oneLine(senderID),
-            "channel": CommsText.oneLine(CommsText.defang(channel)),
-            "summary": CommsText.defang(summary), "text": CommsText.defang(text),
+            "owner": owner, "repo": repo, "permalink": line(permalink), "reportPath": reportPath,
+            "senders": CommsText.list(senders),
+            "channel": line(channel),
+            "summary": CommsText.defang(summary),
         ]
+        let quoted = parts.enumerated().map { i, p in
+            CommsText.fillFenced(b.part, [
+                "n": String(i + 1), "sender": line(p.sender), "senderID": line(p.senderID),
+                "sent": CommsTS.number(p.ts).map {
+                    CommsLog.isoString(Date(timeIntervalSince1970: Double($0 / 1_000_000)))
+                } ?? line(p.ts),
+                "permalink": line(p.permalink), "text": CommsText.defang(p.text),
+            ])
+        }
         // Without an id there is nobody the agent could name in a report.
-        let injection = senderID.isEmpty ? [] : [b.injection]
-        return ([b.intro, b.message, b.work] + injection + [b.rules, b.report])
-            .map { CommsText.fillFenced($0, values) }
+        let injection = parts.contains { $0.senderID.isEmpty } ? [] : [b.injection]
+        return ([b.intro, b.message].map { CommsText.fillFenced($0, values) } + quoted
+            + ([b.work] + injection + [b.rules, b.report]).map { CommsText.fillFenced($0, values) })
             .joined(separator: "\n\n")
     }
 }

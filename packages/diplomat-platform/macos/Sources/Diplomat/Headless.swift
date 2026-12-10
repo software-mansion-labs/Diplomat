@@ -22,6 +22,7 @@ enum Headless {
         "DIPLOMAT_PUBLISH_TEST": false,
         "DIPLOMAT_SWEEP_TEST": false,
         "DIPLOMAT_QUOTA_TEST": false,
+        "DIPLOMAT_FIRSTRUN_TEST": false,
         "DIPLOMAT_DEVICE_DUMP": false,
         "DIPLOMAT_AUTOFIX_POLL": false,
         "DIPLOMAT_APIWATCH_SCAN": false,

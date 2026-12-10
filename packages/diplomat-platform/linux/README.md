@@ -257,9 +257,9 @@ four knobs and the run deadline beside the cap, which live in the shared `~/.dip
   toggles above, switched off it queues nothing, and issues filed while it is off
   are left for a Fix-issues sweep.
 - **Act on my !Diplomat comments** - the [`!Diplomat` comment
-  monitor](../../../docs/automation.md#autonomous-monitors) (default **ON**). Like the
-  toggle above, switched off it reads nothing, and comments left while it is off are
-  never run.
+  monitor](../../../docs/automation.md#autonomous-monitors) (default **ON**). Switched
+  off it reads nothing; back on, it runs every command of the last 30 days without your
+  👀, those left while it was off included.
 - **Run at most N automatic tasks at a time** — this machine's hard cap on
   concurrent automatic agents (default **2**, range 1–16), spanning every monitor
   above and the work a sweep, the Pipeline or Comms queues. The
@@ -375,7 +375,8 @@ python tests/test_logic.py        # the logic tests, dependency-free (no pytest)
   and this applet, diffed field for field (floats included), so the two Telemetry
   screens cannot disagree about what a ledger means. Needs `DIPLOMAT_CORE_BIN`.
 - `tests/test_telemetry.py` - the ledger's IO and the two gatherers: what a poll
-  records, what it clears, incremental transcript scanning, per-task attribution.
+  or Refresh records, what it clears, incremental transcript scanning, per-task
+  attribution.
 - `tests/test_telemetry_view.py` - the screen's own judgement: the empty state, the
   no-quota-readings fallback, the thin-sample warning, what a range flip re-scopes,
   the last reading a silent probe did take, and (by rendering the widget and reading

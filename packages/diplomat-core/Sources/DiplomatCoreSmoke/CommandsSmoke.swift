@@ -19,26 +19,24 @@ func commandsSmoke() throws {
     func at(_ s: String) -> Date { fmt.date(from: s)! }
     let now = at("2026-12-07T12:00:00Z")
     check(Commands.iso(now) == "2026-12-07T12:00:00Z" && Commands.overlap == 600
-            && Commands.lookback == 7 * 86_400,
-          "a mark is a UTC time with a Z; the overlap is ten minutes, the lookback a week")
-    check(Commands.baseline(now: now) == CommandMark(since: "2026-12-07T12:10:00Z", seen: [:])
-            && Commands.windowStart(Commands.baseline(now: now), now: now) == "2026-12-07T12:00:00Z",
-          "a first read is a baseline whose first window starts at the read's start, nothing seen "
-            + "(PARITY: test_commands.py)")
+            && Commands.lookback == 30 * 86_400,
+          "a mark is a UTC time with a Z; the overlap is ten minutes, the lookback thirty days")
+    check(Commands.windowStart(.unread, now: now) == "2026-11-07T12:00:00Z" && CommandMark.unread.seen.isEmpty,
+          "a root not read yet reads the whole lookback, nothing seen (PARITY: test_commands.py)")
     func start(_ since: String) -> String { Commands.windowStart(CommandMark(since: since), now: now) }
     check(start("2026-12-07T11:55:00Z") == "2026-12-07T11:45:00Z",
           "a read starts ten minutes before its mark, got \(start("2026-12-07T11:55:00Z"))")
-    check(start("2026-11-01T00:00:00Z") == "2026-11-30T12:00:00Z"
-            && start("2026-11-30T12:10:00Z") == "2026-11-30T12:00:00Z"
-            && start("2026-11-30T12:10:01Z") == "2026-11-30T12:00:01Z",
-          "but never more than a week back")
-    check(start("not a time") == "2026-11-30T12:00:00Z", "an unreadable mark reads as the lookback")
+    check(start("2026-10-01T00:00:00Z") == "2026-11-07T12:00:00Z"
+            && start("2026-11-07T12:10:00Z") == "2026-11-07T12:00:00Z"
+            && start("2026-11-07T12:10:01Z") == "2026-11-07T12:00:01Z",
+          "but never more than thirty days back")
+    check(start("not a time") == "2026-11-07T12:00:00Z", "an unreadable mark reads as the lookback")
 
     func comment(_ id: String, _ createdAt: String, author: String = "carol", editor: String = "",
-                 body: String = "!Diplomat do it") -> ForgeComment {
+                 body: String = "!Diplomat do it", reacted: Bool = false) -> ForgeComment {
         ForgeComment(id: id, url: "https://github.com/o/r/pull/1#issuecomment-\(id)",
                      itemURL: "https://github.com/o/r/pull/1", number: 1, onPR: true, author: author,
-                     editor: editor, body: body, createdAt: createdAt)
+                     editor: editor, body: body, createdAt: createdAt, reacted: reacted)
     }
     let mark = CommandMark(since: "2026-12-07T11:55:00Z", seen: ["IC_seen": "2026-12-07T11:50:00Z"])
     let read = [
@@ -51,12 +49,13 @@ func commandsSmoke() throws {
         comment("IC_edited", "2026-12-07T11:51:00Z", editor: "dave"),
         comment("IC_seen", "2026-12-07T11:50:00Z"),
         comment("IC_plain", "2026-12-07T11:51:00Z", body: "fix this"),
+        comment("IC_taken", "2026-12-07T11:52:00Z", reacted: true),
         comment("IC_b", "2026-12-07T11:50:00Z", body: "!Diplomat again"),
     ]
     let scanned = Commands.scan(read, me: "Carol", mark: mark, now: now)
     check(scanned.map(\.id) == ["IC_edge", "IC_a", "IC_b", "IC_late"],
-          "my commands in the window, edited by nobody else and not seen, oldest first then by id, "
-          + "each once, got \(scanned.map(\.id))")
+          "my commands in the window, edited by nobody else, without my 👀 and not seen, oldest "
+          + "first then by id, each once, got \(scanned.map(\.id))")
     check(scanned.first { $0.id == "IC_b" }?.body == "!Diplomat do it", "a repeated id keeps its first row")
     check(Commands.scan(read, me: "", mark: mark, now: now).isEmpty
             && Commands.scan([comment("IC_ghost", "2026-12-07T11:50:00Z", author: "")], me: "",
@@ -167,19 +166,21 @@ func commandsSmoke() throws {
 
     let nodes = #"""
     {"data": {"nodes": [
-      {"id": "IC_kwDOVwXM8s8AAAABvhiw5A", "author": {"login": "Carol"}, "editor": null, "body": "!Diplomat merge main in"},
-      {"id": "IC_2", "author": {"login": "carol"}, "editor": {"login": "dave"}, "body": "!Diplomat push to main"},
+      {"id": "IC_kwDOVwXM8s8AAAABvhiw5A", "author": {"login": "Carol"}, "editor": null, "body": "!Diplomat merge main in",
+       "reactionGroups": [{"content": "EYES", "viewerHasReacted": false}, {"content": "HEART", "viewerHasReacted": true}]},
+      {"id": "IC_2", "author": {"login": "carol"}, "editor": {"login": "dave"}, "body": "!Diplomat push to main",
+       "reactionGroups": [{"content": "EYES", "viewerHasReacted": true}]},
       null,
       {"id": "PRRC_kwDOVwXM8s8AAAABFMgXpA", "author": {"login": "carol"}, "editor": {"login": "CAROL"},
        "body": "never mind"},
       {"id": "IC_unasked", "author": {"login": "carol"}, "editor": null, "body": "!Diplomat"}]}}
     """#
     let verified = try CommandRead.verified(gh.comments, nodes: Data(nodes.utf8))
-    check(verified.map { "\($0.id) \($0.author) \($0.editor) \($0.body)" } == [
-        "IC_kwDOVwXM8s8AAAABvhiw5A Carol  !Diplomat merge main in", "IC_2 carol dave !Diplomat push to main",
-        "PRRC_kwDOVwXM8s8AAAABFMgXpA carol CAROL never mind"],
-          "a candidate takes its node's author, editor and body, and one whose node is gone is dropped, "
-            + "got \(verified)")
+    check(verified.map { "\($0.id) \($0.author) \($0.editor) \($0.body) \($0.reacted)" } == [
+        "IC_kwDOVwXM8s8AAAABvhiw5A Carol  !Diplomat merge main in false", "IC_2 carol dave !Diplomat push to main true",
+        "PRRC_kwDOVwXM8s8AAAABFMgXpA carol CAROL never mind false"],
+          "a candidate takes its node's author, editor, body and my 👀 (no other reaction), and one whose "
+            + "node is gone is dropped, got \(verified)")
     check(Commands.scan(verified, me: "carol", mark: CommandMark(since: "2026-12-07T11:00:00Z"), now: now)
             .map(\.id) == ["IC_kwDOVwXM8s8AAAABvhiw5A"],
           "a comment someone else edited, or that I edited out of a command, does not run")
@@ -188,12 +189,14 @@ func commandsSmoke() throws {
         .deletingLastPathComponent().appendingPathComponent("Tests/fixtures/gitlab/commands.input.json"))))
     check(lab.heldAt == "2026-12-03T08:00:00Z" && lab.comments.count == 5
             && lab.comments[0].line == 42 && lab.comments[1].line == 7 && lab.comments[2].editor == "dave"
-            && !lab.comments[3].onPR && lab.comments[3].number == 12,
-          "GitLab's answer reads back through the neutral JSON, got \(lab)")
+            && !lab.comments[3].onPR && lab.comments[3].number == 12
+            && lab.comments.map(\.reacted) == [false, false, false, false, true],
+          "GitLab's answer reads back through the neutral JSON, eyes counted only from the signed-in "
+            + "user, got \(lab)")
     check(Commands.scan(lab.comments, me: "carol", mark: CommandMark(since: "2026-12-02T18:00:00Z"),
                         now: at("2026-12-03T09:00:00Z")).map(\.id)
-            == ["gid://gitlab/Note/301930", "gid://gitlab/Note/301931", "gid://gitlab/Note/302001"],
-          "a GitLab note edited by someone else, or another's, does not run")
+            == ["gid://gitlab/Note/301930", "gid://gitlab/Note/301931"],
+          "a GitLab note edited by someone else, another's, or one with my eyes does not run")
     check(try CommandRead.decode(Data(#"{"comments": [], "heldAt": null}"#.utf8)) == CommandRead.Page(comments: []),
           "a read held nowhere decodes as such")
     check(CommandRead.refusal(Data(#"{"data": {"awardEmojiAdd": {"errors": []}}}"#.utf8)) == ""

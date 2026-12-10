@@ -150,8 +150,7 @@ jobs:
       # real CommsLog into a scratch DIPLOMAT_COMMS_DIR it sets itself (every decision
       # kind, a job in each state, a failing poll), inside the whole panel (the header
       # button and the screen swap), the main panel under the unread badge, with two
-      # pings unfolded and the earlier ones listed, and with no token, which draws the
-      # setup steps instead.
+      # conversations unfolded, and with no token, which draws the setup steps instead.
       - name: Headless comms render
         working-directory: packages/diplomat-platform/macos
         run: |
@@ -311,6 +310,7 @@ jobs:
           DIPLOMAT_NETWORK_TEST=1 swift run Diplomat
           DIPLOMAT_SWEEP_TEST=1 swift run Diplomat
           DIPLOMAT_QUOTA_TEST=1 swift run Diplomat
+          DIPLOMAT_FIRSTRUN_TEST=1 swift run Diplomat
           DIPLOMAT_APIWATCH_TEST=1 swift run Diplomat
           DIPLOMAT_PUBLISH_TEST=1 swift run Diplomat
           DIPLOMAT_SPAWN_SCRIPT_TEST=1 swift run Diplomat
@@ -385,7 +385,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: swift --version
-      # Comms reaches Slack through curl off Darwin; without it the smoke skips those checks.
+      # Linear goes through curl everywhere and Comms off Darwin; the smoke's checks of them need it.
       - run: apt-get update && apt-get install -y --no-install-recommends curl
       - name: Build + run shared-core smoke test
         run: swift run DiplomatCoreSmoke

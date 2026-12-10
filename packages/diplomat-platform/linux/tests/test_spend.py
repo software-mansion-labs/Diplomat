@@ -194,3 +194,15 @@ def test_a_reading_stale_beyond_trust_is_dropped(monkeypatch):
     spend._cache["good"] -= spend._KEEP_SECS + 1
 
     assert spend.balance() == spend.Balance()
+
+
+def test_a_reading_from_before_a_suspend_is_not_answered_after_it(monkeypatch):
+    """The account is spent elsewhere while the machine sleeps, and only wall time
+    moves through a suspend."""
+    wall = [1000.0]
+    monkeypatch.setattr(spend.time, "time", lambda: wall[0])
+    _endpoints(monkeypatch)
+    assert spend.balance().known
+    wall[0] += 2 * 3600
+    _endpoints(monkeypatch, credits={"total_credits": 255, "total_usage": 250})
+    assert spend.balance().credit_left == 5.0

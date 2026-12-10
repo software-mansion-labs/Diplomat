@@ -70,6 +70,23 @@ from . import (
     remotemachines,
 )
 
+def _trust_prompt_folder(screen: str) -> str | None:
+    """The folder Claude Code's trust prompt on ``screen`` names, while its cursor is on
+    "No, exit"; None otherwise. The menu wraps, so Down then Enter answers yes from there
+    alone. The path is the rows after "Accessing workspace:" up to a blank one, as the
+    prompt wraps it at the pane's width."""
+    rows = [" ".join(row.split()) for row in screen.splitlines()]
+    if "❯ No, exit" not in rows or "Accessing workspace:" not in rows:
+        return None
+    path: list[str] = []
+    for row in rows[rows.index("Accessing workspace:") + 1:]:
+        if row:
+            path.append(row)
+        elif path:
+            break
+    return "".join(path) or None
+
+
 #: The review-request monitor's verb.
 REVIEW_REQ_ACTION = "review-req"
 #: The ``AgentJob.counter`` of the Pipeline's asks, which its master switch pauses.
@@ -477,6 +494,8 @@ class Store(QObject):
         self._probe_warned: dict[str, bool] = {}
         self._marker_warned = False
         self._quota_warned = False
+        # (run id, first-run screen) already answered or reported (_note_first_run).
+        self._first_run_noted: set[tuple[str, str]] = set()
         # Why the run book stopped taking writes, for one line per episode; "" while
         # it takes them (see _write_book).
         self._book_error = ""
@@ -517,6 +536,8 @@ class Store(QObject):
         # queue it comes from. Replaced, never mutated: the worker thread writes it
         # while the GUI thread draws from it.
         self.starting_tasks: list[autofix.QueuedTask] = []
+        # Starting keys the last commit no longer offered (:meth:`_requeue`).
+        self._unoffered_starting: set[str] = set()
         # This poll's deferrals, published as `queued_tasks` only once the whole cycle
         # has succeeded: a failed fetch means "we no longer know what is owed", which
         # is not the same as "nothing is owed", and must not empty the list.
@@ -666,6 +687,8 @@ class Store(QObject):
         self._memory_guard_stop = threading.Event()
 
         self._settings = app_settings()
+        # Its marks may stand past a command never taken.
+        self._settings.remove("diplomatCommentMarks")
         self._pipeline_stale = {w.key for w in self.requested_work if w.pipeline}
         # The checkouts behind `other_repo_paths`, resolved on first read and again
         # whenever the list is set: each is a `git` call, and the wizards read this on
@@ -1024,16 +1047,14 @@ class Store(QObject):
     @property
     def diplomat_comments_enabled(self) -> bool:
         """Queue what each comment of mine starting with ``!Diplomat`` asks for. On by
-        default (matches macOS). Off, no comment is read and every root's mark is dropped,
-        so switching it back on never runs what was left meanwhile
+        default (matches macOS). Off, no comment is read and every root keeps its mark, so
+        switching it back on reads from there, at most :data:`commands.LOOKBACK` back
         (:meth:`_poll_diplomat_comments`)."""
         return self._settings.value("diplomatCommentsEnabled", True, bool)
 
     @diplomat_comments_enabled.setter
     def diplomat_comments_enabled(self, value: bool) -> None:
         self._settings.setValue("diplomatCommentsEnabled", bool(value))
-        if not value:
-            self._settings.remove("diplomatCommentMarks")
 
     @property
     def review_allowlist_raw(self) -> str:
@@ -1150,8 +1171,8 @@ class Store(QObject):
         """The operator's drag order for the deferred-work queue, by queue key.
 
         In QSettings, unlike the cap above it: the arrangement is this front-end's view
-        of its own list. Pruned to what is still offered on every commit, so it can't
-        grow past the work it describes."""
+        of its own list. Pruned to what is still offered or starting on every commit,
+        so it can't grow past the work it describes."""
         primary = self._primary().key
         return [migrate_queue_key(str(k), primary)
                 for k in (self._settings.value("queuedTaskOrder", [], list) or [])]
@@ -1415,22 +1436,6 @@ class Store(QObject):
     @comms_act_investigations.setter
     def comms_act_investigations(self, value: bool) -> None:
         self._settings.setValue("commsActInvestigations", bool(value))
-
-    @property
-    def comms_batch_size(self) -> int:
-        return self._settings.value("commsBatchSize", comms.batch_defaults()[0], int)
-
-    @comms_batch_size.setter
-    def comms_batch_size(self, value: int) -> None:
-        self._settings.setValue("commsBatchSize", int(value))
-
-    @property
-    def comms_flush_after_secs(self) -> int:
-        return self._settings.value("commsFlushAfterSecs", comms.batch_defaults()[2], int)
-
-    @comms_flush_after_secs.setter
-    def comms_flush_after_secs(self, value: int) -> None:
-        self._settings.setValue("commsFlushAfterSecs", int(value))
 
     @property
     def comms_notify(self) -> bool:
@@ -2114,28 +2119,25 @@ class Store(QObject):
 
     def _reconcile_my_conflicts(self, snaps: list, now: float) -> None:
         """Level-triggered: any CONFLICTING PR of mine with no agent on it gets a
-        (re)dispatch. Records are kept while the PR is CONFLICTING/UNKNOWN and pruned
-        once it goes MERGEABLE."""
+        (re)dispatch, filed under its head sha (:func:`autofix.conflict_decide`): a head
+        gets at most :data:`autofix.CONFLICT_MAX_ATTEMPTS` runs on the backoff ladder,
+        and none after one that ended on its own word. Records are kept while the PR is
+        CONFLICTING/UNKNOWN and pruned once it goes MERGEABLE."""
         key = "myConflictAttempts"
         attempts = self._load_attempts(key)
+        dispatched: dict[str, autofix.ReviewAttempt] = {}
         conflicted = [s for s in snaps if s.mergeable == "CONFLICTING"]
         for s in conflicted:
-            k = s.item
-            action, val = autofix.decide(
-                attempts.get(k),
-                autofix.STAMP_CONFLICTING,
-                self._in_flight(s.url),
-                False,
-                now,
-            )
+            action, val = autofix.conflict_decide(
+                attempts.get(s.item), s.head_sha, self._in_flight(s.url), now)
             if action == "dispatch" and self._dispatch_conflict_fix(
                 s.number, s.url, int(val), "auto", head_sha=s.head_sha
             ):
-                attempts[k] = autofix.ReviewAttempt(
-                    autofix.STAMP_CONFLICTING, now, int(val)
-                )
+                dispatched[s.item] = autofix.ReviewAttempt(s.head_sha, now, int(val))
+        # Onto the records as they stand now: a retirement can conclude one meanwhile.
+        records = {**self._load_attempts(key), **dispatched}
         keep = {s.item for s in snaps if s.mergeable != "MERGEABLE"}
-        self._save_attempts(key, {k: v for k, v in attempts.items()
+        self._save_attempts(key, {k: v for k, v in records.items()
                                   if k in keep or self._held(k)})
         # Re-staged unchanged, so this cycle's commit keeps it; nothing new starts on an
         # undecided status.
@@ -2255,9 +2257,10 @@ class Store(QObject):
 
     def _command_marks(self) -> dict[str, commands.CommandMark]:
         """The ``!Diplomat`` comment monitor's mark per root key. One that does not read
-        is left out, so its root is baselined rather than failing every poll."""
+        is left out, so its root reads as :data:`commands.UNREAD` rather than failing every
+        poll."""
         try:
-            stored = json.loads(str(self._settings.value("diplomatCommentMarks", "", str)
+            stored = json.loads(str(self._settings.value("diplomatCommentReads", "", str)
                                     or "{}"))
         except ValueError:
             stored = {}
@@ -2274,8 +2277,9 @@ class Store(QObject):
         unknown fails its read. The poll reads gh's login only when no override stands in
         for it, so it is read here while one does.
 
-        Each root keeps its own mark, and one with none is baselined without a read, so
-        switching this on or adding a root never runs the backlog. A root whose read failed
+        Each root keeps its own mark, and one with none reads :data:`commands.LOOKBACK` back
+        (:data:`commands.UNREAD`): a command is pending until it carries my 👀, so one left
+        before this was switched on or the root added runs too. A root whose read failed
         keeps its mark (logged by :meth:`_note_roots_read`); a removed root's mark is dropped
         while every root resolves (``complete``), as :meth:`_poll_community_issues` does."""
         if not self.diplomat_comments_enabled:
@@ -2288,19 +2292,15 @@ class Store(QObject):
         picked: list[tuple[LocalRepo, commands.ForgeComment, str]] = []
         for root in roots:
             now = datetime.now(timezone.utc)
+            mark = marks.get(root.key, commands.UNREAD)
             try:
                 me = self._signed_in(root)
-                mark = marks.get(root.key)
-                if mark is not None:
-                    page = autofixmonitor.fetch_diplomat_comments(
-                        root, me, commands.window_start(mark, now))
+                page = autofixmonitor.fetch_diplomat_comments(
+                    root, me, commands.window_start(mark, now))
             except Exception as exc:  # noqa: BLE001 - any failure leaves the root unread
                 failed.append((root, exc))
                 continue
             read.append(root)
-            if mark is None:
-                marks[root.key] = commands.baseline(now)
-                continue
             taken, deferred, asked = self._queue_diplomat_comments(
                 root, commands.scan(page.comments, me, mark, now))
             picked += [(root, c, said) for c, said in asked]
@@ -2309,7 +2309,7 @@ class Store(QObject):
         if complete:
             current = {r.key for r in roots}
             marks = {k: v for k, v in marks.items() if k in current}
-        self._settings.setValue("diplomatCommentMarks",
+        self._settings.setValue("diplomatCommentReads",
                                 json.dumps({k: m.to_json() for k, m in marks.items()}))
         # Last, so a slow or failing reaction costs no ask and no mark.
         for root, c, said in picked:
@@ -2317,9 +2317,10 @@ class Store(QObject):
 
     @staticmethod
     def _react_to_command(root: LocalRepo, c: commands.ForgeComment, said: str) -> None:
-        """👀 on a comment that went into an ask (:func:`autofixmonitor.react_to_command`).
-        Best effort: a failure is a feed line after ``said``, the line that queued it, and
-        is not tried again."""
+        """👀 on a comment that went into an ask (:func:`autofixmonitor.react_to_command`),
+        what tells a later read it was taken. Best effort: a failure is a feed line after
+        ``said``, the line that queued it, and is not tried again; only this machine's
+        ``seen`` then keeps the comment from being queued twice."""
         try:
             autofixmonitor.react_to_command(root, c)
         except Exception as exc:  # noqa: BLE001 - the ask stands either way
@@ -2479,8 +2480,11 @@ class Store(QObject):
 
     @staticmethod
     def refused_who(job: autofix.AgentJob) -> str:
-        """Who a dispatch refused for a ban is about: the Slack sender, or the author of
-        the issue or PR the job works on (macOS ``BanList.refusedWho``)."""
+        """Who a dispatch refused for a ban is about: one of the senders an investigation
+        quotes, the Slack sender, or the author of the issue or PR the job works on (macOS
+        ``BanList.refusedWho``)."""
+        if job.quoted_logins:
+            return "a sender it quotes"
         if (job.author_login or "").startswith(bans.SLACK_PREFIX):
             return "the sender"
         # A rating's link is a PR's or an issue's, any repo's.
@@ -2533,7 +2537,8 @@ class Store(QObject):
         is subject to none of them. Every one of those refusals queues the job, which
         is what the panel's Agent-tasks list shows as *queued*: a monitor's find by
         :meth:`_stage_queued`, an ask by staying on the ask list, which
-        :meth:`_offer_requested_work` re-offers every poll.
+        :meth:`_offer_requested_work` re-offers every poll, and one the queue
+        dispatched also by :meth:`_requeue`.
 
         ``bypass_capacity`` is for the two callers that have already answered the
         capacity question themselves: the queue drain (which counted the free slot
@@ -2556,8 +2561,10 @@ class Store(QObject):
         try:
             # An unreadable list could be banning anyone.
             unreadable = bans.unreadable()
-            banned = bool(job.author_login) and (
-                unreadable or bans.is_banned(job.author_login, bans.read()))
+            logins = job.ban_logins
+            listed = bans.read() if logins and not unreadable else []
+            banned = bool(logins) and (
+                unreadable or any(bans.is_banned(login, listed) for login in logins))
             # The allowlist speaks for the review monitor's work and nothing else, so
             # the counter - which is what makes a job that monitor's - is the whole
             # test. A sweep, a wizard press and the reconcilers over my own PRs carry
@@ -2775,7 +2782,7 @@ class Store(QObject):
             pr_number=number,
             ledger_key=autofix.ledger_key(autofix.WORK_CONFLICTS, url, head_sha),
             counter="conflicts",
-            attempt_stamp=autofix.STAMP_CONFLICTING,
+            attempt_stamp=head_sha,
             checkout=root.path,
         )
         return self.dispatch_agent(job, source, attempt) == "spawned"
@@ -3359,27 +3366,34 @@ class Store(QObject):
         carry the backoff-aware attempt number, so theirs is the job that should run,
         while the position is the same task's either way.
 
-        Work already starting is left out of the published list. It is still offered —
-        the attempt record that stops it being offered is written when its spawn
-        answers — so a poll landing mid-dispatch would draw it a second time, back in
-        the queue it just left. It keeps its place in the saved ARRANGEMENT, because a
-        start that fails is re-offered, and dropping the key would send it to the
-        back."""
+        Work already starting is left out of the published list, though not out of the
+        saved arrangement (:meth:`_arrangement`). It can still be offered — the
+        attempt record that stops it being offered is written when its spawn answers —
+        so a poll landing mid-dispatch would draw it a second time, back in the queue
+        it just left."""
         staged = self._staged_queue + self._comms_kept_adopted(self._staged_queue)
         # A root whose read failed offered nothing this cycle; its rows stand.
         offered = {e.id for e in staged}
-        staged += [e for e in self.queued_tasks if e.id not in offered
+        staged += [e for e in self.queued_tasks + self.starting_tasks if e.id not in offered
                    and e.job.item is not None and self._held(e.job.item)]
         by_id = {e.id: e for e in staged}
-        ordered = autofix.queue_order([e.id for e in staged], self.queued_task_order)
+        ordered = self._arrangement([e.id for e in staged])
         self.queued_task_order = ordered
         starting = {e.id for e in self.starting_tasks}
+        self._unoffered_starting = starting - set(by_id)
         before = self.queued_tasks
         self.queued_tasks = [by_id[k] for k in ordered if k not in starting]
         waiting = {e.job.label for e in staged}
         self._forget_job_refusals(waiting.__contains__)
         if self.queued_tasks != before:
             self.tasks_changed.emit()
+
+    def _arrangement(self, keys: list[str]) -> list[str]:
+        """``keys`` in the operator's saved order, with the work starting kept in its
+        place: a start that fails is re-offered, and dropping its key would send it to
+        the back."""
+        return autofix.queue_order(keys + [e.id for e in self.starting_tasks],
+                                   self.queued_task_order)
 
     # MARK: - the work the operator asks for
     #
@@ -3562,6 +3576,10 @@ class Store(QObject):
         prompt = ("" if rating
                   else commands.CommandConfig.from_json(entry.config, home=home).build_prompt()
                   if command else promptcore.build_prompt(entry.config))
+        parts = (entry.config.get("parts") or []
+                 if entry.action == autofix.QUEUE_INVESTIGATE_ACTION else [])
+        quoted = dict.fromkeys(bans.slack_login(str(p["senderID"]))
+                               for p in reversed(parts) if p.get("senderID"))
         task = autofix.QueuedTask(
             id=entry.key,
             job=autofix.AgentJob(
@@ -3572,6 +3590,7 @@ class Store(QObject):
                 pr_url=link,
                 pr_number=entry.number if is_pr else None,
                 author_login=entry.author or None,
+                quoted_logins=tuple(login for login in quoted if login != entry.author),
                 counter=PIPELINE_COUNTER if entry.pipeline else None,
                 attempt_stamp=str(entry.config.get("stamp") or "") if rating else "",
                 # A root's checkout is wherever that root is now, not where it was asked.
@@ -3589,14 +3608,14 @@ class Store(QObject):
 
         Without this they would appear on the next poll, up to a poll period after the
         press — and a press that leaves the panel exactly as it was reads as a press
-        that did nothing. Re-arranged through the same :func:`autofix.queue_order` the
-        commit uses, so the rows land in their band and in the operator's arrangement,
-        not merely at the end."""
+        that did nothing. Re-arranged through the same :meth:`_arrangement` the commit
+        uses, so the rows land in their band and in the operator's arrangement, not
+        merely at the end."""
         tasks = self.queued_tasks + entries
         by_id = {t.id: t for t in tasks}
-        ordered = autofix.queue_order([t.id for t in tasks], self.queued_task_order)
+        ordered = self._arrangement([t.id for t in tasks])
         self.queued_task_order = ordered
-        self.queued_tasks = [by_id[k] for k in ordered]
+        self.queued_tasks = [by_id[k] for k in ordered if k in by_id]
         self.tasks_changed.emit()
 
     def _offer_requested_work(self) -> None:
@@ -3866,9 +3885,8 @@ class Store(QObject):
             # Every remaining entry run in the same place would be priced against the
             # same windows (one in the same currency), or the same disk or memory, or
             # offered to the same silent or stopping daemon, and get the same answer, and
-            # the dispatch has already re-staged this one for the commit at the end of the
-            # cycle. Draining on would cost a round of refusals to no end. A refusal for
-            # the job's own reason moves on to the next.
+            # this one is back in its place on the list. Draining on would cost a round of
+            # refusals to no end. A refusal for the job's own reason moves on to the next.
             if verdict == autofix.VERDICT_UNAFFORDABLE:
                 broke.add(claude)
             elif verdict in (autofix.VERDICT_LOW_DISK, autofix.VERDICT_LOW_MEMORY) or (
@@ -3894,6 +3912,19 @@ class Store(QObject):
         if len(remaining) != len(self.queued_tasks):
             self.queued_tasks = remaining
             self.tasks_changed.emit()
+
+    def _requeue(self, entry: autofix.QueuedTask) -> None:
+        """Put a task back where the operator's arrangement places it, unless a poll
+        that no longer offered it committed while it was starting. The arrangement is
+        only read: rewriting it here would prune the keys of rows starting or just
+        dropped."""
+        if entry.id in self._unoffered_starting:
+            return
+        tasks = [entry] + self.queued_tasks
+        by_id = {e.id: e for e in tasks}
+        self.queued_tasks = [by_id[k] for k in autofix.queue_order(
+            [e.id for e in tasks], self.queued_task_order)]
+        self.tasks_changed.emit()
 
     def is_paused(self, counter: str | None) -> bool:
         """Whether the monitor, or the Pipeline, that owns this work is switched off.
@@ -3943,7 +3974,7 @@ class Store(QObject):
             and task.id not in (self._comms_owned if owned is None else owned))
 
     def held_by_ban_list(self, task: autofix.QueuedTask) -> bool:
-        return self.ban_list_unreadable and bool(task.job.author_login)
+        return self.ban_list_unreadable and bool(task.job.ban_logins)
 
     def held_by_monitor(self, task: autofix.QueuedTask) -> bool:
         """Held by its switched-off monitor: of :meth:`is_held`'s holds, the one nothing
@@ -3960,13 +3991,14 @@ class Store(QObject):
         starts goes through here again."""
         if any(e.id == entry.id for e in self.starting_tasks):
             return
+        self._unoffered_starting.discard(entry.id)
         self.queued_tasks = [e for e in self.queued_tasks if e.id != entry.id]
         self.starting_tasks = self.starting_tasks + [entry]
         self.tasks_changed.emit()
 
     def _end_starting(self, task_id: str) -> None:
-        """The spawn answered: the task is a running agent, or it is nothing. Either
-        way the panel has its own row for what happened next."""
+        """The spawn answered: the task is a running agent, back in the queue, or
+        nothing. Whichever, the panel has its own row for what happened next."""
         remaining = [e for e in self.starting_tasks if e.id != task_id]
         if len(remaining) != len(self.starting_tasks):
             self.starting_tasks = remaining
@@ -3996,7 +4028,8 @@ class Store(QObject):
 
         This is also the one place a task crosses from the queue into the starting
         band, whether the drain reached it or the operator clicked: it is a row on the
-        panel the whole way across, never drawn twice and never missing."""
+        panel the whole way across, never drawn twice and never missing. One the gate
+        defers crosses back (:meth:`_requeue`)."""
         self._begin_starting(entry)
         try:
             verdict = self.dispatch_agent(
@@ -4015,6 +4048,10 @@ class Store(QObject):
             self._note_comms_started(entry)
         elif verdict == autofix.VERDICT_BANNED:
             self._note_comms_banned(entry)
+        elif verdict in (autofix.VERDICT_LOW_DISK, autofix.VERDICT_LOW_MEMORY,
+                         autofix.VERDICT_UNAFFORDABLE, bans.VERDICT_UNREADABLE,
+                         diplomacynetwork.VERDICT_REFUSED):
+            self._requeue(entry)
         self._settle_requested(entry, verdict)
         return verdict
 
@@ -4065,7 +4102,7 @@ class Store(QObject):
         entry = next((e for e in self.queued_tasks if e.id == task_id), None)
         if entry is None:
             return
-        # Refused before it leaves the queue, where it would be missing until the next poll.
+        # Refused in place, rather than sent through the starting band to be refused there.
         self.refresh_activity()
         if self.held_by_ban_list(entry):
             self.error = f"{entry.job.label}: {bans.UNREADABLE}."
@@ -4093,8 +4130,8 @@ class Store(QObject):
                          and entry.job.kind != autofix.QUEUE_RATE_ACTION
                          else f"{label} — started ahead of the task cap")
         # The rest are all logged by the step that decided them, but a feed line is
-        # not an answer to a click: the row vanished and nothing opened, so say why in
-        # the panel, as the wizards do for their own refusals.
+        # not an answer to a click: nothing opened, so say why in the panel, as the
+        # wizards do for their own refusals.
         elif verdict == diplomacynetwork.VERDICT_REFUSED:
             self.error = f"{label} was not offered: {verdict.sentence}."
         elif verdict == "failed":
@@ -4117,10 +4154,11 @@ class Store(QObject):
         to ``onto``. The arrangement is persisted, so it survives both the poll that
         rebuilds the list and the restart that empties it."""
         current = self.queued_tasks
-        ordered = autofix.queue_reorder([e.id for e in current], task_id, onto)
+        ordered = autofix.queue_reorder(self._arrangement([e.id for e in current]),
+                                        task_id, onto)
         by_id = {e.id: e for e in current}
         self.queued_task_order = ordered
-        self.queued_tasks = [by_id[k] for k in ordered]
+        self.queued_tasks = [by_id[k] for k in ordered if k in by_id]
         self.tasks_changed.emit()
 
     # MARK: - the one tick every agent question is a projection of
@@ -4200,6 +4238,7 @@ class Store(QObject):
             self._note_network_state(snapshot)
             self._note_network_claims(t)
         self._persist_run_changes(t)
+        self._note_first_run(t)
         self._retire_finished(t, snapshot, self._withdraw_merged(t) if networked else set())
         self._note_unreadable_config()
         self._note_silent_probes()
@@ -4207,6 +4246,64 @@ class Store(QObject):
                                if s.state == agentstate.FAILED and not s.spent},
                               {r.label: s.reason for r, s in t.rows if s.spent})
         return t
+
+    def _note_first_run(self, t: agentstate.Tick) -> None:
+        """Act once per run on each Claude Code first-run screen it is held at
+        (:attr:`agentstate.Resolution.first_run`): answer a trust prompt
+        (:meth:`_answer_trust`), else tell the operator what to run."""
+        live = {r.run_id for r in t.records}
+        self._first_run_noted = {k for k in self._first_run_noted if k[0] in live}
+        for record in t.records:
+            screen = t.states[record.run_id].first_run
+            if (screen is None or record.untracked
+                    or (record.run_id, screen) in self._first_run_noted):
+                continue
+            self._first_run_noted.add((record.run_id, screen))
+            account = self._run_account(record)
+            folder = agentregistry.run_directory(record.run_id) or review.repo_path()
+            if screen == apiwatch.FIRST_RUN_TRUST and self._answer_trust(record, account,
+                                                                         folder):
+                line = f"Trusted {folder} for account {account.name}, as ~/.claude does"
+            else:
+                where = apiwatch.FIRST_RUN_PHRASES[screen] + (
+                    f" for {folder}" if screen == apiwatch.FIRST_RUN_TRUST else "")
+                claude = ("claude --dangerously-skip-permissions"
+                          if screen == apiwatch.FIRST_RUN_BYPASS else "claude")
+                run = (f"run {claude} there once" if account.is_default
+                       else f"run {claudeaccounts.CONFIG_DIR_ENV}={account.dir} {claude} "
+                            "there once")
+                line = (f"{record.label or record.run_id} waits at Claude Code's {where} "
+                        f"on account {account.name}: {run}")
+            activity.log("auto", "first-run", line)
+            self.refresh_activity()
+
+    @staticmethod
+    def _run_account(record: agentstate.RunRecord) -> claudeaccounts.Account:
+        """The account ``record`` was spawned on, the default one for a run with none
+        recorded."""
+        wanted = agentregistry.run_account(record.run_id) or ""
+        return (next((a for a in claudeaccounts.all_accounts() if a.id == wanted), None)
+                or claudeaccounts.parse([{"dir": wanted or "~/.claude"}])[0])
+
+    @staticmethod
+    def _answer_trust(record: agentstate.RunRecord, account: claudeaccounts.Account,
+                      folder: str) -> bool:
+        """Answer "Yes, I trust this folder" in the run's tmux pane when it is on
+        another account than ``~/.claude`` and that one trusts ``folder``. Whether it
+        was answered."""
+        if account.is_default:
+            return False
+        default = claudeaccounts.parse([{"dir": "~/.claude"}])[0]
+        if not claudeaccounts.trusts(default, folder):
+            return False
+        pane = tmuxwatch.pane_on_tty(record.tty)
+        # Looked at again: the tick's screen may be seconds old, and an Enter at the
+        # agent's own prompt would send whatever the operator has typed there. The folder
+        # is the prompt's own: a spawn whose `cd` failed asks about wherever it stayed.
+        named = _trust_prompt_folder(pane.screen) if pane is not None else None
+        return (named is not None and os.path.realpath(named) == os.path.realpath(folder)
+                and apiwatch.first_run_screen(pane.screen) == apiwatch.FIRST_RUN_TRUST
+                and tmuxwatch.send_keys(pane, "Down", "Enter"))
 
     def _note_unreadable_config(self) -> None:
         """Say once per spell that the shared config exists and cannot be read (every
@@ -4346,6 +4443,8 @@ class Store(QObject):
                     tty=fresh.tty or r.tty,
                     quiet_digest=fresh.quiet_digest,
                     quiet_since=fresh.quiet_since,
+                    # What a tick that cannot read the screen goes by.
+                    at_first_run=fresh.at_first_run,
                 ))
             booked = {r.run_id for r in book}
             out.extend(r for r in t.records if r.untracked and r.run_id not in booked)
@@ -4548,7 +4647,8 @@ class Store(QObject):
                     verdict.state == agentstate.FINISHED or verdict.spent):
                 self._forget_offered(r.network)
         for kind, key in ((autofix.WORK_REVIEW_REQ, "reviewReqAttempts"),
-                          (autofix.WORK_CI, "myCIAttempts")):
+                          (autofix.WORK_CI, "myCIAttempts"),
+                          (autofix.WORK_CONFLICTS, "myConflictAttempts")):
             concluded = autofix.concluded(gone, t.states, kind)
             if concluded:
                 self._save_attempts(key, autofix.conclude(self._load_attempts(key),
@@ -4841,7 +4941,7 @@ class Store(QObject):
 
     # MARK: telemetry samples
 
-    def run_telemetry_sample_async(self) -> None:
+    def run_telemetry_sample_async(self, *, force: bool = False) -> None:
         """Take one quota/token reading for the telemetry ledger, off the UI thread.
 
         Driven by its own timer rather than off the back of the auto-fix poll,
@@ -4849,13 +4949,13 @@ class Store(QObject):
         tokens that goes on the monitored repo is worth knowing whether or not
         the monitors are enabled, and pricing the rate-limit window needs an
         unbroken sample series regardless. :func:`telemetry.sample_due` does the pacing, so calling
-        this more often than the sample interval is free.
+        this more often than the sample interval is free. ``force`` skips it, for Refresh.
 
         The quota probe insists (:func:`quota.reading`), so a worker can outlive
         the gap between turns — and until it writes, :func:`telemetry.sample_due` still
         says a sample is owed. The lock is what keeps that from becoming several.
         """
-        if not telemetry.sample_due():
+        if not force and not telemetry.sample_due():
             return
         if not self._telemetry_sample_lock.acquire(blocking=False):
             return  # a sample is already being taken
@@ -5001,6 +5101,8 @@ class Store(QObject):
     #: A ping from a sender banned before or during its apply.
     COMMS_SENDER_BANNED_OUTCOME = "the sender is banned for prompt injection, so nothing was done"
     COMMS_BAN_REFUSAL = "is banned for prompt injection"
+    #: Ends the outcome of an injection whose sender was on the ban list already.
+    COMMS_ALREADY_BANNED_SUFFIX = " is already banned for prompt injection"
 
     @classmethod
     def comms_stopped_by_ban(cls, item: dict) -> bool:
@@ -5016,8 +5118,6 @@ class Store(QObject):
             "keywordsRaw": self.comms_keywords_raw,
             "senderAllowlistRaw": self.comms_sender_allowlist_raw,
             "model": self.comms_model,
-            "batchSize": self.comms_batch_size,
-            "flushAfterSecs": self.comms_flush_after_secs,
             "repos": [r.key for r in roots],
             "gitlabHosts": {r.key: r.host for r in roots if r.is_gitlab},
             "login": self.effective_me,
@@ -5101,15 +5201,26 @@ class Store(QObject):
         toggles = self.comms_toggles()
         fresh = list(result.get("items") or [])
         # Re-checked: the list may have stopped reading during the tick.
-        stranded = [] if bans.unreadable() else self._comms_stranded(fresh)
+        stranded, logged = ([], []) if bans.unreadable() else self._comms_stranded(fresh)
+        # A row past an answer's first carries no group; its first row, this tick's or a
+        # logged one, does.
+        groups: dict[str, list] = {}
+        for row in logged + fresh:
+            first = row.get("message") or {}
+            if not comms.is_extra_target(first):
+                groups[str(first.get("id", ""))] = row.get("group") or []
         items = []
         for it in stranded + fresh:
             message, decision = it.get("message") or {}, it.get("decision") or {}
+            group = [m for m in it.get("group") or [] if isinstance(m, dict)]
+            read = groups.get(comms.message_id(message.get("id", "")), group)
             try:
-                effect = comms.effect(decision, message, toggles, settings)
+                effect = comms.effect(decision, message, toggles, settings, group)
             except (RuntimeError, promptcore.CoreBinaryMissing, ValueError) as exc:
                 effect = {"kind": "none", "error": str(exc)}
-            entry = {"message": message, "decision": decision, "effect": effect}
+            entry = {"message": message, "decision": decision, "effect": effect,
+                     "group": group,
+                     "read": [message, *(m for m in read if isinstance(m, dict))]}
             if effect.get("kind") in ("review", "fix_issue"):
                 entry["root"] = root = self._comms_root(str(effect.get("repo") or ""))
                 if root is not None:
@@ -5124,21 +5235,23 @@ class Store(QObject):
         return {"at": at, "error": result.get("error"), "me": result.get("me"),
                 "pings": result["pings"], "items": items, "notices": result["notices"]}
 
-    def _comms_stranded(self, fresh: list[dict]) -> list[dict]:
-        """Twin of ``applyComms``' first pass: a logged ping with no action, oldest first.
-        An earlier tick delivered it and its apply never ran (the applet quit or handed
-        over during the lookups), and the watermark is past it."""
+    def _comms_stranded(self, fresh: list[dict]) -> tuple[list[dict], list[dict]]:
+        """Twin of ``applyComms``' first pass: each logged ping with no action, oldest
+        first, and the log as folded; neither when the log cannot be read. An earlier tick
+        delivered such a ping and its apply never ran (the applet quit or handed over during
+        the lookups), and the watermark is past it."""
         skip = {str((it.get("message") or {}).get("id", "")) for it in fresh}
         with self._comms_feed_lock:
             skip |= self._comms_in_flight
         try:
             logged = comms.feed()
         except (RuntimeError, promptcore.CoreBinaryMissing, ValueError):
-            return []
-        return [{"message": i["message"], "decision": i["decision"]}
+            return [], []
+        return [{"message": i["message"], "decision": i["decision"],
+                 "group": i.get("group") or []}
                 for i in reversed(logged)
                 if not i.get("outcome") and i.get("decision")
-                and str(i["message"].get("id", "")) not in skip]
+                and str(i["message"].get("id", "")) not in skip], logged
 
     @staticmethod
     def _comms_root(repo: str) -> LocalRepo | None:
@@ -5204,13 +5317,14 @@ class Store(QObject):
                 "state": str(obj.get("state") or "")}
 
     def _apply_comms_tick(self, plan: dict) -> None:
-        """The Qt-thread half of a tick: publish what it found, notify each new ping, and
-        act on each triaged one.
+        """The Qt-thread half of a tick: publish what it found, notify each conversation
+        with new pings, and act on each triaged one.
 
         A ping is notified once, in the tick that takes it, once that tick's answers are
         acted on; its triage, in that tick or a later one, notifies nothing. A sender on
-        the list now, or banned by an earlier ping of this apply, has nothing else acted
-        on, and no ping of theirs is notified: the ban's own notification says it."""
+        the list now, or banned by any ping of this apply, has nothing else acted on, nor
+        has any answer that read one of their messages, wherever it is listed, and no ping
+        of theirs is notified: the ban's own notification says it."""
         items = plan.get("items") or []
         try:
             self.comms_last_poll = plan.get("at")
@@ -5221,9 +5335,12 @@ class Store(QObject):
             for notice in notices:
                 activity.log("auto", "comms-notice", notice)
             banned_now = set(bans.slack_ids(bans.read()))
-            for entry in items:
-                entry["sender_banned"] = (
-                    str(entry["message"].get("userID") or "") in banned_now)
+            # In order, but every ban first, a stranded one's too: a stranded replay can list
+            # an answer that read a sender's message, or a message the core left untriaged
+            # for a sender it caught, before the injection banning them.
+            for entry in sorted(items, key=lambda e: (e.get("effect") or {}).get("kind") != "ban"):
+                entry["banned"] = [m for m in entry["read"]
+                                   if str(m.get("userID") or "") in banned_now]
                 self.apply_comms_item(entry)
                 reported = entry.get("reported") or {}
                 if (entry.get("effect") or {}).get("kind") == "ban" and not reported.get("error"):
@@ -5232,9 +5349,10 @@ class Store(QObject):
             if items or notices:
                 self.refresh_activity()
             if self.comms_notify and self.comms_enabled:
-                for message in plan.get("pings") or []:
-                    if str(message.get("userID") or "") not in banned_now:
-                        self.comms_pinged.emit(*self._comms_notification(message))
+                shown = [m for m in plan.get("pings") or []
+                         if str(m.get("userID") or "") not in banned_now]
+                for pings in comms.conversations(shown):
+                    self.comms_pinged.emit(*self._comms_notification(pings))
         finally:
             with self._comms_feed_lock:
                 self._comms_in_flight -= {str(e["message"].get("id", "")) for e in items}
@@ -5266,41 +5384,56 @@ class Store(QObject):
         """Twin of ``CommsMessage.sender``."""
         return str(message.get("userName") or message.get("userID") or "")
 
-    def _comms_notification(self, message: dict) -> tuple[str, str]:
-        """Worded as ``CommsNotifier.post`` words it."""
-        return (f"Slack · {self.comms_place(message)} from {self.comms_sender(message)}",
-                self.comms_snippet(message.get("text", ""), 160))
+    def _comms_ping_line(self, message: dict) -> str:
+        return (f"{self.comms_place(message)} from {self.comms_sender(message)}: "
+                f"{self.comms_snippet(message.get('text', ''))}")
+
+    def _comms_notification(self, pings: list[dict]) -> tuple[str, str]:
+        """One conversation's new pings, oldest first, as one notification: the newest,
+        and how many more."""
+        newest = pings[-1]
+        more = f" (+{len(pings) - 1} more)" if len(pings) > 1 else ""
+        return (f"Slack · {self.comms_place(newest)} from {self.comms_sender(newest)}",
+                self.comms_snippet(newest.get("text", ""), 160) + more)
 
     def apply_comms_item(self, entry: dict) -> str:
         """Act on one triaged ping; returns the outcome its `action` line records.
 
-        ``entry`` is ``{message, decision, effect}``, plus ``root`` (:meth:`_comms_root`)
-        and ``target`` (:meth:`_comms_lookup`) for a review or a fix, and ``sender_banned``
-        for a sender on the ban list (:meth:`_apply_comms_tick`). Every ping ends in
-        exactly one `action` line, even from a tick landing after Comms was switched off:
-        the core has already logged its pings."""
+        ``entry`` is ``{message, decision, effect, group, read}``, ``read`` being ``message``
+        and the group of its answer's first row, plus ``root`` (:meth:`_comms_root`) and
+        ``target`` (:meth:`_comms_lookup`) for a review or a fix, and ``banned``, the
+        messages of ``read`` whose senders are on the ban list (:meth:`_apply_comms_tick`).
+        Every decision ends in exactly one `action` line, even from a tick landing after
+        Comms was switched off: the core has already logged its pings. Each ping it answers
+        is a line of the activity feed, ``group`` first."""
         message, effect = entry["message"], entry.get("effect") or {"kind": "none"}
         msg_id = str(message.get("id", ""))
         where, sender = self.comms_place(message), self.comms_sender(message)
         kind = effect.get("kind")
-        refused = (self.comms_enabled and entry.get("sender_banned")
-                   and kind not in ("none", "ban"))
-        line = f"{where} from {sender}: {self.comms_snippet(message.get('text', ''))}"
+        refusal = self._comms_refusal(entry)
+        refused = self.comms_enabled and refusal is not None and kind not in ("none", "ban")
         if not comms.is_extra_target(message):
-            activity.log("auto", "comms-ping",
-                         line + (f" ({self.COMMS_SENDER_BANNED_OUTCOME})" if refused else ""))
+            for m in entry.get("group") or []:
+                activity.log("auto", "comms-ping", self._comms_ping_line(m))
+            activity.log("auto", "comms-ping", self._comms_ping_line(message) + (
+                f" ({refusal})" if refused else ""))
         if kind == "ban":
             # Reported in the tick's worker half, so it stands whatever the switch says.
             outcome = self._comms_ban_outcome(effect["ban"], entry["reported"])
             comms.append_event("action", msg_id, outcome=outcome)
             return outcome
+        unbanned = self.comms_unbanned_outcome(entry.get("decision") or {})
+        if unbanned is not None and not self._comms_sender_banned(entry):
+            # Whatever the switch says: any other outcome draws the sender banned.
+            comms.append_event("action", msg_id, outcome=unbanned)
+            return unbanned
         if not self.comms_enabled:
             outcome = "Comms was switched off, so ping only"
             comms.append_event("action", msg_id, outcome=outcome)
             return outcome
         if refused:
-            comms.append_event("action", msg_id, outcome=self.COMMS_SENDER_BANNED_OUTCOME)
-            return self.COMMS_SENDER_BANNED_OUTCOME
+            comms.append_event("action", msg_id, outcome=refusal)
+            return refusal
         number = int(effect.get("number") or 0)
         repo = str(effect.get("repo") or "")
         verb, work, front = None, None, True
@@ -5364,6 +5497,37 @@ class Store(QObject):
                                        f"asked by {sender} in {where}")
         return outcome
 
+    def _comms_refusal(self, entry: dict) -> str | None:
+        """Why an answer that read a banned sender's message does nothing; ``None`` for one
+        that read none. The banned are named when its newest message's sender is not."""
+        banned = entry.get("banned") or []
+        if not banned:
+            return None
+        if self._comms_sender_banned(entry):
+            return self.COMMS_SENDER_BANNED_OUTCOME
+        names = sorted({self.comms_sender(m) for m in banned})
+        return (f"{', '.join(names)} wrote in this conversation and "
+                f"{'is' if len(names) == 1 else 'are'} banned for prompt injection, "
+                "so nothing was done")
+
+    @staticmethod
+    def _comms_sender_banned(entry: dict) -> bool:
+        """Whether the sender of an answer's newest message is on the ban list."""
+        return any(m.get("userID") == entry["message"].get("userID")
+                   for m in entry.get("banned") or [])
+
+    @staticmethod
+    def comms_unbanned_outcome(decision: dict) -> str | None:
+        """The outcome of a message the core left untriaged for a sender it caught injecting
+        (``comms.CAUGHT_SUFFIX``) when, acted on, the sender is not on the list, their ban
+        having failed: the core's reason, less its claim of a ban. ``None`` for any other
+        decision, one for a sender on the list at the tick included: lifted since, they keep
+        the mark."""
+        reason = str(decision.get("reason") or "")
+        if not (reason.startswith(comms.BANNED_PREFIX) and reason.endswith(comms.CAUGHT_SUFFIX)):
+            return None
+        return reason.removeprefix(comms.BANNED_PREFIX)
+
     def _comms_none_outcome(self, entry: dict) -> str:
         """Why a ping moved nothing."""
         if (entry.get("effect") or {}).get("error"):
@@ -5405,7 +5569,7 @@ class Store(QObject):
         :func:`bans.report_comms_ban`'s); one that did not gets one here."""
         who = f"@{ban.get('handle') or ban.get('userID') or '?'}"
         if reported.get("already"):
-            return f"{who} is already banned for prompt injection"
+            return who + self.COMMS_ALREADY_BANNED_SUFFIX
         if reported.get("error"):
             why = f"could not ban {who} for prompt injection: {reported['error']}"
             activity.log("auto", "comms-ban", f"Comms {why} ({ban.get('permalink', '')})")
@@ -5483,8 +5647,9 @@ class Store(QObject):
             return f"investigation of {slug} not queued: it is not a repo root", None
         if root != self._primary():
             cfg = {**cfg, "checkout": root.path}
-        # The sender is its ban dimension (``InvestigateConfig.banLogin``), so a ban
-        # landing while the ask waits stops it at dispatch.
+        # The newest sender is its ban dimension (``InvestigateConfig.banLogin``), and
+        # the others its parts quote too (:meth:`_requested_task`), so a ban landing while
+        # the ask waits stops it at dispatch.
         sender_id = str(cfg.get("senderID") or "")
         return "investigation", autofix.RequestedWork(
             number=int(cfg["number"]), url=str(cfg.get("permalink", "")),
