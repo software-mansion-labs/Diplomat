@@ -20,7 +20,8 @@ from test_autofix import _spawn_recorder, store  # noqa: F401 — fixture
 from test_comms_core import PROFILES, _Slack, _stub_claude, slack  # noqa: F401 — fixture
 from test_comms_core import _message as _posted
 from test_comms_store import (  # noqa: F401 — fixture
-    ME, _decision, _events, _feed_lines, _logged, _message, _tick, comms_store, needs_core, qkey)
+    ME, _ask, _decision, _events, _feed_lines, _logged, _message, _tick, comms_store, needs_core,
+    qkey)
 
 from diplomat_app import bans, deviceallocator
 from diplomat_app.store import Store
@@ -812,6 +813,25 @@ def test_a_fix_whose_issues_author_is_banned_while_it_waits_names_the_issues_aut
     assert comms_store._run_queued_task(entry, forced=True) == autofix.VERDICT_BANNED
     assert _events()[-1]["outcome"] == (
         f"{comms.LEFT_QUEUE} (the issue's author is banned for prompt injection)")
+
+
+@needs_core
+@pytest.mark.parametrize("ask, banned, refusal", [
+    (_ask(1, "review", 12), "bob", "the PR's author is banned (the ask is dropped)"),
+    (_ask(1, "fix_issue", 7), "carol", "the issue's author is banned (the ask is dropped)"),
+])
+def test_a_comms_ask_refused_for_a_ban_names_no_sweep(comms_store, monkeypatch, ask, banned,
+                                                      refusal):
+    _spawn_recorder(monkeypatch)
+    _tick(comms_store, monkeypatch, ask)
+    (entry,) = comms_store.queued_tasks
+    monkeypatch.setattr(bans, "read", lambda: [bans.BannedAuthor(banned)])
+
+    comms_store._execute_queued_task(entry)
+
+    assert [e["detail"] for e in _feed_lines() if e["action"] == "ban-skip"] == [
+        f"{entry.job.label} - {refusal}"]
+    assert comms_store.error == f"{entry.job.label}: {refusal}."
 
 
 # MARK: - an investigation whose sender is banned while it waits

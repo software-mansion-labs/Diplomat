@@ -393,6 +393,10 @@ private extension CommsTestRun {
                 > ids().firstIndex(of: "review:o/r#90002")!)
         check("…carrying the issue's author", store.requestedWork.first {
             $0.key == "issues:o/r#90020" }?.author == "bob")
+        check("a Comms review's or fix's ban refusal names no sweep",
+              ["review:o/r#90010", "issues:o/r#90020"].map { key in
+                  store.queuedTasks.first { $0.id == key }.map { Store.banRemedy($0.job) }
+              } == ["the ask is dropped", "the ask is dropped"])
     }
 
     // MARK: bump

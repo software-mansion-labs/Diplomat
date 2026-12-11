@@ -757,7 +757,7 @@ def test_a_pipeline_ask_refused_for_a_ban_names_no_sweep(pipe, rater, monkeypatc
     monkeypatch.setattr("diplomat_app.bans.read",
                         lambda: [bans.BannedAuthor("carol", "prompt injection")])
     first, *rest = pipe.queued_tasks
-    swept = dataclasses.replace(rest[0].job, counter=None)
+    swept = dataclasses.replace(rest[0].job, counter=None, swept=True)
     assert Store.ban_refusal(swept).partition(" is banned ")[2] == (
         "(the ask is dropped, sweep again to re-queue it)")
     pipe._execute_queued_task(first)

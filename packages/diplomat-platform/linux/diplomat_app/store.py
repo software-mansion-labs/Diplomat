@@ -2411,14 +2411,11 @@ class Store(QObject):
     def ban_refusal(job: autofix.AgentJob) -> str:
         """Who a dispatch refused for a ban is about, and what follows (macOS
         ``refusedWho`` and ``banRemedy``). A monitor's find comes back on its own once the
-        ban lifts; an ask is retired (:meth:`_settle_requested`), and sweeping again re-queues
-        it, but not a Comms investigation, which no sweep makes, nor a Pipeline ask, which the
-        Pipeline makes."""
-        if job.quoted_logins or (job.author_login or "").startswith(bans.SLACK_PREFIX):
-            return f"{Store.refused_who(job)} is banned (the ask is dropped)"
+        ban lifts; an ask is retired (:meth:`_settle_requested`), and only a sweep's is
+        re-queued by sweeping again."""
         remedy = ("un-ban to review" if not job.requested
-                  else "the ask is dropped" if job.counter == PIPELINE_COUNTER
-                  else "the ask is dropped, sweep again to re-queue it")
+                  else "the ask is dropped, sweep again to re-queue it" if job.swept
+                  else "the ask is dropped")
         return f"{Store.refused_who(job)} is banned ({remedy})"
 
     def dispatch_agent(self, job: autofix.AgentJob, source: str, attempt: int = 1,
@@ -3344,6 +3341,7 @@ class Store(QObject):
                 author=pr.author if cfg.disposition == review.SpecificAuthor.THEIRS else "",
                 config=cfg.for_pr(pr.number).prompt_payload(),
                 repo=(cfg.home or self._primary()).key,
+                swept=True,
             )
             for pr in targets
         ])
@@ -3371,6 +3369,7 @@ class Store(QObject):
                 author=issue.author if cfg.target == issues.Target.SOMEONE else "",
                 config=cfg.for_issue(issue.number).prompt_payload(),
                 repo=(cfg.home or self._primary()).key,
+                swept=True,
             )
             for issue in targets
         ])
@@ -3510,6 +3509,7 @@ class Store(QObject):
                 attempt_stamp=str(entry.config.get("stamp") or "") if rating else "",
                 # A root's checkout is wherever that root is now, not where it was asked.
                 checkout=checkout or where,
+                swept=entry.swept,
                 **diplomacynetwork.terms(entry.config),
             ),
             attempt=1,
