@@ -20,7 +20,8 @@ Every five minutes while it is on, a **sync**:
    the next sync keeps on this machine, as labels too where you [mirror](#settings) it and Diplomat
    [may write](#who-diplomat-may-write-to).
 3. **Routes** a `candidate` issue down the [fast track](#the-fast-track): its fix PR, that PR reviewed
-   until clean, rated again at the clean head, brought up to date with its base, and merged.
+   until clean, rated again at the clean head if the review changed it, brought up to date with its base,
+   and merged.
 4. **Splits** one issue more complex than its repo's limit into low-complexity
    [sub-issues](#fracturing).
 
@@ -116,9 +117,12 @@ a Linear team was not read whole, no issue in the repo it maps to is fixed, spli
    [review diff](actions.md#review-prs) at the head finds nothing, LOW findings included, then
    posts one COMMENT review whose body begins `Clean at <head sha>`: the **clean marker**. A marker counts only on your own review, submitted
    at the commit it names.
-4. At the clean head the PR is rated again, once per head: the answer is recorded as it arrives,
-   so a sync stopped before acting on it never asks again for that head. Still within its limit, it is labelled
-   `diplomat:cleared`; past it, it holds there until its limit takes that rating in.
+4. At the clean head the PR keeps its rating when its change there is the one rated, as the
+   [merge](#the-merge) compares a change it carries: the review changed nothing, or only merged its
+   base in. Else it is rated again, once per head, and that rating replaces the one kept (below):
+   the answer is recorded as it arrives, so a sync stopped before acting on it never asks again for
+   that head. Still within its limit, it is labelled `diplomat:cleared`; past it, it holds there
+   until its limit takes that rating in.
 5. A cleared PR is [merged](#the-merge) (**Merge cleared PRs**) once nothing holds it, its base
    merged into it first whenever it is behind, one PR per repo at a time.
 
@@ -197,8 +201,11 @@ of the four slots meanwhile.
 Each answer is kept on this machine as it arrives, so it is not paid for again, and labels can only
 raise it; on an item with none kept, labels for both dimensions are its rating (two of one dimension:
 the higher). A rated item is not rated again but for the fast track's second rating, a first rating
-pushed past (below) or when you ask, and a new rating is the higher of the labels already there, the
-model's answer and the rating kept, a dimension at a time. One a sync could not
+pushed past (below) or when you ask. A PR's new rating at a head or base other than the one its kept
+rating was made at rates another diff, so it replaces that rating, lower too: only levels a person
+labelled above the kept rating raise it, and where mirrored its labels are written over. Any other
+new rating is the higher of the labels already there, the model's answer and the rating kept, a
+dimension at a time. One a sync could not
 apply holds a PR off the fast track, and an issue from its fix, until a later sync does, tried again
 1, 2, 4 ... syncs later, unless a PR's diff at its head floors it past that rating and the floor it was
 rated with: then it is dropped, and the PR
@@ -206,8 +213,8 @@ is rated by its labels again, or rated anew without them. A first rating waits w
 write to the PR. A PR pushed to or retargeted meanwhile has it finished there, unless it is a first
 rating made while **Fast-track my PRs** was on, within its limit as is the floor of the PR's files,
 the switch is on still, and the PR wears no rating or fast-track label and would close only
-`candidate` issues: then the PR is rated again instead, never lower, and that is still its first
-rating, or with **Rate issues and PRs** off and no **Rate now** for it, it is finished there.
+`candidate` issues: then the PR is rated again instead, and that rating is still its first,
+or with **Rate issues and PRs** off and no **Rate now** for it, it is finished there.
 
 Where you [mirror](#settings) ratings, a finished one's labels are written at once, and a sync labels
 up to 10 more kept ratings an item does not wear yet (`pipeline.json` `labels.mirrorPerSync`), your
