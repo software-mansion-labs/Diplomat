@@ -1377,7 +1377,7 @@ class PipelineView(QWidget):
         picked = st.selected_repo
         off = st.pipeline_enabled and not st.pipeline_on(picked.key)
         in_picked = None if st.pipeline_result is None else in_root(
-            st.pipeline_result, picked.key, {r.key for r in roots}, teams)
+            st.pipeline_answered(st.pipeline_result), picked.key, {r.key for r in roots}, teams)
         if off and in_picked is not None:
             in_picked = {**in_picked, "items": [], "graph": {}}
         mine = st.pipeline_mine_only

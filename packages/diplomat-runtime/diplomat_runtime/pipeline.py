@@ -515,6 +515,28 @@ def concluded(attempts: dict, runs, now_ts: float) -> dict:
 
 CONCLUDED_KEEP_SECS = 30 * 86400.0
 
+#: The hold :func:`answered` puts on a candidate issue, which Start fix looks past. Twin of
+#: ``Store.pipelineFixAnswered``.
+FIX_ANSWERED = ("its fix run reported back or was cancelled, so no sync asks for another: "
+                "Start fix does")
+
+
+def answered(result: dict, attempts: dict) -> dict:
+    """``result`` with each item whose fix or review effect ``attempts`` concluded at the
+    stamp the sync owes it (:func:`autofix.decide`'s ``concluded``) held, saying so: no sync
+    asks for that work again. Twin of ``Store.pipelineAnswered``."""
+    holds = {}
+    for e in result.get("effects") or []:
+        a = attempts.get(str(e.get("key") or ""))
+        if a is None or a.concluded_at is None or a.requested_at != str(e.get("stamp") or ""):
+            continue
+        holds[e.get("url")] = (
+            f"its review at {str(e.get('headSha') or '')[:7]} reported back or was cancelled, "
+            f"so no sync asks for another at that head" if e.get("kind") == "review"
+            else FIX_ANSWERED)
+    return {**result, "items": [{**i, "hold": holds[i.get("id")]} if i.get("id") in holds else i
+                                for i in result.get("items") or []]}
+
 
 def _root_of(url: str, teams: list[dict]) -> str:
     """The root, lowercased, an item's fix or review runs in; "" for none."""
