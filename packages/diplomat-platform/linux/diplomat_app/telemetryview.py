@@ -9,7 +9,8 @@ arithmetic, and draws nine figures:
   confidence interval on its mean — beside the same for the 5-hour window, for
   tasks the ledger's 5-hour readings covered;
 * what the probe measured to be left of the 7-day window over the lookback, one line
-  per Claude Code account, over whatever 5-hour readings the range holds;
+  per Claude Code account, over whatever 5-hour readings the range holds, with each
+  task's start and finish marked on it;
 * how many auto-reviews were owed but unstarted, over the lookback;
 * the same for auto-fixes;
 * how many tasks finished in each equal bucket of the lookback;
@@ -79,6 +80,11 @@ def _title(metric_id: str) -> str:
 def _blurb(metric_id: str) -> str:
     return _METRIC.get(metric_id, {}).get("blurb", "")
 
+
+#: The task markers on the rate-limit chart, shared with its key. Hard-coded, like
+#: the half-way rule: a marker's colour is its meaning, not a metric's tint.
+_TASK_STARTED = "#33C759"
+_TASK_FINISHED = "#FF453B"
 
 #: The lines of the Claude Code accounts after the first, which keeps the 7-day
 #: window's own tint.
@@ -569,10 +575,10 @@ class QuotaChart(QWidget):
         # its instant's weekly-quota level (started_pct/done_pct), so it rides its
         # account's line; a None pct — no line of its account's or no week reading on
         # it — drops to a lane near the floor. A None `done` (still running) is a lone
-        # start dot. Hard-coded green/red, like the half-way rule above: a marker's
-        # colour is its meaning, not a metric's tint.
-        started_color = QColor(51, 199, 89)
-        finished_color = QColor(255, 69, 59)
+        # start dot. The finish dot goes on top: a run shorter than a pixel would
+        # otherwise read as still running.
+        started_color = QColor(_TASK_STARTED)
+        finished_color = QColor(_TASK_FINISHED)
         lane_y = pad_t + h - 3.0
         dot_r = 1.6
 
@@ -600,8 +606,9 @@ class QuotaChart(QWidget):
                     painter.setBrush(Qt.BrushStyle.NoBrush)
                     painter.setPen(pen)
                     painter.drawLine(QPointF(sx, sy), QPointF(dx, dy))
-                draw_dot(dx, dy, finished_color)
             draw_dot(sx, sy, started_color)
+            if life.done is not None:
+                draw_dot(dx, dy, finished_color)
 
         painter.setPen(QColor(glyphs.MUTED))
         f = painter.font()
@@ -914,19 +921,22 @@ class TelemetryView(QWidget):
             return
 
         # Two readings are the fewest that make a line; one is drawn as the
-        # headline alone rather than as a 120px empty box.
+        # headline alone rather than as a 120px empty box, keyed by the week alone.
+        listed = claudeaccounts.configured()
+        key = ([(t, f"{account_name(a.id, listed)} {left}")
+                for t, a, left in zip(tints, accounts, lefts)]
+               or [(_tint("quotaWeek"), f"{_title('quotaWeek')} {week_text}")])
         if len(s.quota) > 1:
             chart = QuotaChart()
             self.quota_col.addWidget(chart)
             chart.set_series(s.quota, self._days, now, s.task_spans,
                              tuple((t, a.points) for t, a in zip(tints, accounts)))
-
-        listed = claudeaccounts.configured()
-        key = ([(t, f"{account_name(a.id, listed)} {left}")
-                for t, a, left in zip(tints, accounts, lefts)]
-               or [(_tint("quotaWeek"), f"{_title('quotaWeek')} {week_text}")])
-        if any(q.session_pct is not None for q in s.quota):
-            key.append((_tint("quotaLeft"), "5-hour"))
+            if any(q.session_pct is not None for q in s.quota):
+                key.append((_tint("quotaLeft"), "5-hour"))
+            if s.task_spans:
+                key.append((_TASK_STARTED, "task started"))
+            if any(sp.done is not None for sp in s.task_spans):
+                key.append((_TASK_FINISHED, "task finished"))
         self.quota_col.addLayout(legend(key))
 
         # A gap is the probe failing to answer, not the window emptying. The chart

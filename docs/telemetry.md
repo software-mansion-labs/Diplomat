@@ -25,6 +25,11 @@ default 14):
   same picture. A missing reading is a probe that could not answer, not an empty
   window, so the line never dives to the floor and back: it is drawn through a
   silence of up to 4 missed samples and breaks across a longer one.
+  Each task started in the range is marked on its account's line, or along the chart's
+  floor when that line holds no 7-day reading: a green dot where it started and a red
+  one where it finished, drawn over the green and joined to it by a dashed tie once
+  the two are apart. A task with no finish - still running, or one whose agent never
+  answered - is the green dot alone.
 
   <img alt="Rate limit left with three Claude Code accounts" src="img/telemetry-accounts.png" width="560" />
 - **Owed work** over time - work the monitors had found but nobody had started yet,
