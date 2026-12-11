@@ -14,6 +14,7 @@ import math
 import re
 from dataclasses import dataclass, replace
 
+from . import core
 from .prref import item_key_from_url, item_label, split_item_key
 
 # MARK: - Snapshot + fingerprint
@@ -44,15 +45,20 @@ class PRSnapshot:
     # Of ``ci_failing``, the checks the base branch does not fail too
     # (:meth:`judging_ci`): what the CI-fix reconciler owes a fix.
     ci_regressions: tuple[str, ...] = ()
+    # The base commit the newest of the base's failures of ``ci_failing`` was read at
+    # (:func:`ci_failed_at`), "" when the base fails none of them.
+    ci_shared_at: str = ""
 
     @property
     def item(self) -> str | None:
         return item_key_from_url(self.url)
 
-    def judging_ci(self, base: list[list[CICheck]]) -> PRSnapshot:
+    def judging_ci(self, base: list[CIBaseCommit]) -> PRSnapshot:
         """This snapshot with its failing checks judged against its base branch's newest
         commits (:func:`ci_regressions`). Twin of ``PRSnapshot.judgingCI``."""
-        return replace(self, ci_regressions=tuple(ci_regressions(self.ci_failing, base)))
+        regressions = ci_regressions(self.ci_failing, [b.checks for b in base])
+        return replace(self, ci_regressions=tuple(regressions), ci_shared_at=ci_failed_at(
+            [c for c in self.ci_failing if c not in regressions], base))
 
 
 @dataclass(frozen=True)
@@ -214,21 +220,85 @@ def ci_read(node: dict) -> tuple[str, tuple[str, ...]]:
     return (rollup or {}).get("state") or "", tuple(ci_failing(ci_checks(rollup)))
 
 
-def ci_base_commits(env: dict) -> list[list[CICheck]]:
-    """``base-checks``' answer: each of the branch's newest commits' checks, newest
-    first; none for a branch that is gone. An answer with no ``data`` is a failed read,
-    not a base with no results. Twin of ``CIRead.baseCommits``."""
+@dataclass(frozen=True)
+class CIBaseCommit:
+    """One of a base branch's newest commits. Twin of ``CIRead.BaseCommit``."""
+
+    oid: str
+    checks: list[CICheck]
+
+
+def ci_base_commits(env: dict) -> list[CIBaseCommit]:
+    """``base-checks``' answer: the branch's newest commits, newest first; none for a
+    branch that is gone. An answer with no ``data`` is a failed read, not a base with no
+    results. Twin of ``CIRead.baseCommits``."""
     data = env.get("data")
     if not isinstance(data, dict):
         raise ValueError("base-checks answered no data")
     ref = (data.get("repository") or {}).get("ref") or {}
     history = ((ref.get("target") or {}).get("history") or {}).get("nodes") or []
-    return [ci_checks((c or {}).get("statusCheckRollup")) for c in history]
+    return [CIBaseCommit((c or {}).get("oid") or "", ci_checks((c or {}).get("statusCheckRollup")))
+            for c in history]
 
 
 def ci_base_ref(branch: str) -> str:
     """``base-checks``' ``$ref`` for a base branch. Twin of ``CIRead.baseRef``."""
     return f"refs/heads/{branch}"
+
+
+def ci_failed_at(checks: list[str], commits: list[CIBaseCommit]) -> str:
+    """The newest of the base's ``commits`` (newest first) that decided one of ``checks``
+    as failed, by :func:`ci_regressions`' rule; "" when none did. Twin of
+    ``CIRead.failedAt``."""
+    judged = [ci_latest(c.checks) for c in commits]
+    at = [i for key in checks
+          if (i := next((j for j, b in enumerate(judged)
+                         if b.get(key) in (CI_PASSED, CI_FAILED)), None)) is not None
+          and judged[i][key] == CI_FAILED]
+    return commits[min(at)].oid if at else ""
+
+
+# The most checks :func:`ci_shared_comment` names. Twin of ``CIFixConfig.maxNamed``.
+CI_MAX_NAMED = 10
+# What Swift's ``Character.isNewline`` is true of.
+_NEWLINES = frozenset("\n\v\f\r\x85\u2028\u2029")
+
+
+def ci_shared_comment(s: PRSnapshot) -> str | None:
+    """The comment left on ``s`` when every check failing at its head fails on its base
+    too (``assets/ci.json``'s ``sharedComment``); None when one does not, or the base
+    commit is unknown. Twin of ``CIRead.sharedComment``."""
+    if not (s.ci_failing and not s.ci_regressions and s.ci_shared_at and s.head_sha
+            and s.base_ref):
+        return None
+    try:
+        texts = core.ci()["sharedComment"]
+        template = texts["one"] if len(s.ci_failing) == 1 else texts["many"]
+    except (core.CoreError, KeyError):
+        return None
+    named = ["**" + "".join(ch for ch in c if ch not in "*`" and ch not in _NEWLINES)[:120] + "**"
+             for c in s.ci_failing[:CI_MAX_NAMED]]
+    more = len(s.ci_failing) - len(named)
+    items = named + [f"{more} more"] if more > 0 else named
+    checks = items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+    for key, value in (("{head}", s.head_sha), ("{checks}", checks), ("{base}", s.base_ref),
+                       ("{baseHead}", s.ci_shared_at)):
+        template = template.replace(key, value)
+    return template
+
+
+def ci_shared_posted(head: str, bodies: list[str]) -> bool:
+    """Whether one of ``bodies`` is :func:`ci_shared_comment` at ``head``: its text up
+    to the head. Twin of ``CIRead.sharedPosted``."""
+    try:
+        one = core.ci()["sharedComment"]["one"]
+    except (core.CoreError, KeyError):
+        return False
+    at = one.find("{head}")
+    if not head or at < 0:
+        return False
+    mark = one[:at] + head
+    return any(mark in b for b in bodies)
 
 
 def bases_needed(snaps: list[PRSnapshot]) -> list[str]:
@@ -326,6 +396,13 @@ def ci_decide(prior: ReviewAttempt | None, head: str, in_flight: bool,
     if elapsed < delay:
         return ("cooling", delay - elapsed)
     return ("dispatch", prior.attempts + 1)
+
+
+def ci_rearmed(prior: ReviewAttempt, head: str) -> ReviewAttempt:
+    """``prior`` for a head whose every failing check its base fails too: a run that
+    ended on it no longer concludes it, so once the base passes them the head is asked
+    again, on the ladder. Twin of ``CIReconcile.rearmed``."""
+    return replace(prior, concluded_at=None) if prior.requested_at == head else prior
 
 
 CONFLICT_MAX_ATTEMPTS = 3

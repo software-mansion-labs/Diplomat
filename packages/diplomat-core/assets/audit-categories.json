@@ -23,6 +23,7 @@
     "command-issue": "issues",
     "conflicts": "conflicts",
     "ci": "ci",
+    "ci-shared": "ci",
     "audit": "audit",
     "issues": "issues",
     "community-issue": "issues",

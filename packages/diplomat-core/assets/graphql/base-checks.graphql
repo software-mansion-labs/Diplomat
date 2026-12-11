@@ -8,6 +8,7 @@ query ($owner: String!, $name: String!, $ref: String!) {
         ... on Commit {
           history(first: 5) {
             nodes {
+              oid
               statusCheckRollup {
                 contexts(first: 100) {
                   nodes {

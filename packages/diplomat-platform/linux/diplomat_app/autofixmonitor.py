@@ -180,6 +180,17 @@ def react_to_command(root: LocalRepo, comment: commands.ForgeComment) -> None:
         raise gh.GHError(why)
 
 
+def fetch_my_pr_comments(root: LocalRepo, number: int, me: str) -> list[str]:
+    """The bodies of ``me``'s conversation comments on PR ``number``, every page."""
+    rows = json.loads(gh.run(["api", f"repos/{root.slug}/issues/{number}/comments", "--paginate"]))
+    return [r.get("body") or "" for r in rows
+            if ((r.get("user") or {}).get("login") or "").lower() == me.lower()]
+
+
+def post_pr_comment(root: LocalRepo, number: int, body: str) -> None:
+    gh.run(["pr", "comment", str(number), "-R", root.slug, "--body", body])
+
+
 def _parse_review_requests(env: dict, me: str) -> list[ReviewRequest]:
     nodes = ((env.get("data") or {}).get("search") or {}).get("nodes") or []
     lower = me.lower()

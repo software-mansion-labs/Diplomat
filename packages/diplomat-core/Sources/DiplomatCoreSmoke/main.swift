@@ -3085,12 +3085,13 @@ do {
           "checks read for any commit but the head are none of the head's: a lagging index can serve the last push's")
     let baseJSON = #"""
     {"data": {"repository": {"ref": {"target": {"history": {"nodes": [
-        {"statusCheckRollup": null},
-        {"statusCheckRollup": {"contexts": {"nodes": [{"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}}}
+        {"oid": "m2", "statusCheckRollup": null},
+        {"oid": "m1", "statusCheckRollup": {"contexts": {"nodes": [{"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}}}
     """#
     let baseCommits = try CIRead.baseCommits(Data(baseJSON.utf8))
-    check(baseCommits.count == 2 && baseCommits[0].isEmpty
-            && CIRead.regressions(failing: CIRead.failing(tip.rollup(at: "b2")?.checks ?? []), base: baseCommits)
+    check(baseCommits.map(\.oid) == ["m2", "m1"] && baseCommits[0].checks.isEmpty
+            && CIRead.regressions(failing: CIRead.failing(tip.rollup(at: "b2")?.checks ?? []),
+                                  base: baseCommits.map(\.checks))
             == ["CI / build", "lint"],
           "base-checks' answer decodes newest first, a commit with no checks empty, got \(baseCommits)")
     check(try CIRead.baseCommits(Data(#"{"data": {"repository": {"ref": null}}}"#.utf8)).isEmpty,
@@ -3102,9 +3103,58 @@ do {
                               headSha: "h", baseRef: "main", ciState: "FAILURE",
                               ciFailing: ["CI / build", "ci/ext"])
     let judged = unjudged.judgingCI(base: baseCommits)
-    check(unjudged.ciRegressions.isEmpty && judged.ciRegressions == ["CI / build"]
+    check(unjudged.ciRegressions.isEmpty && judged.ciRegressions == ["CI / build"] && judged.ciSharedAt == "m1"
             && judged.ciFailing == unjudged.ciFailing && judged.headSha == "h" && judged.baseRef == "main",
           "a snapshot is owed a fix only once judged against its base, the rest of it kept")
+
+    // The comment on a PR whose every failing check its base fails too.
+    let fails = { (key: String, oid: String, conclusion: String?) in
+        CIRead.BaseCommit(oid: oid, checks: conclusion.map { [run(key, $0)] } ?? [])
+    }
+    let shared = PRSnapshot(number: 7, title: "t", url: "https://github.com/o/r/pull/7", isDraft: false,
+                            mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                            headSha: "h7", baseRef: "main", ciState: "FAILURE", ciFailing: ["CI / macos"])
+        .judgingCI(base: [fails("macos", "m3", nil), fails("macos", "m2", "FAILURE"), fails("macos", "m1", "SUCCESS")])
+    check(shared.ciRegressions.isEmpty && shared.ciSharedAt == "m2"
+            && CIRead.sharedComment(shared) == "\\[[Diplomat](https://github.com/latekvo/Diplomat)\\]: This PR's CI is red at h7 "
+            + "for reasons that are not its own: **CI / macos** fails on **main** as well, at m2.\n\n"
+            + "Under this repository's standing order, Diplomat leaves such a failure alone and merges **main** in once it passes there.",
+          "one shared failure names its check, the base, and the base commit that decided it: \(String(describing: CIRead.sharedComment(shared)))")
+    let several = PRSnapshot(number: 8, title: "t", url: "https://github.com/o/r/pull/8", isDraft: false,
+                             mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                             headSha: "h8", baseRef: "dev", ciState: "FAILURE", ciFailing: ["a", "b*`c", "d"])
+        .judgingCI(base: [CIRead.BaseCommit(oid: "n2", checks: [CICheck(key: "a", outcome: .failed, at: "")]),
+                          CIRead.BaseCommit(oid: "n1", checks: ["b*`c", "d"].map { CICheck(key: $0, outcome: .failed, at: "") })])
+    check(several.ciSharedAt == "n2"
+            && CIRead.sharedComment(several)?.contains(" **a**, **bc** and **d** fail on **dev** as well, at n2.") == true,
+          "several are listed, markup in a name dropped, the newest deciding commit named: \(String(describing: CIRead.sharedComment(several)))")
+    let many = PRSnapshot(number: 9, title: "t", url: "https://github.com/o/r/pull/9", isDraft: false,
+                          mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0, headSha: "h9",
+                          baseRef: "main", ciState: "FAILURE", ciFailing: (1...12).map { "c\($0)" },
+                          ciSharedAt: "m9")
+    check(CIRead.sharedComment(many)?.contains("**c10** and 2 more fail on") == true,
+          "past \(CIFixConfig.maxNamed) the rest are counted: \(String(describing: CIRead.sharedComment(many)))")
+    check(CIRead.sharedComment(judged) == nil && CIRead.sharedComment(unjudged) == nil
+            && CIRead.sharedComment(PRSnapshot(number: 10, title: "t", url: "https://github.com/o/r/pull/10",
+                                               isDraft: false, mergeable: "MERGEABLE", reviewDecision: "",
+                                               threadsUnresolved: 0, headSha: "h10", baseRef: "main",
+                                               ciState: "SUCCESS", ciSharedAt: "m1")) == nil,
+          "a PR failing a check its base passes, unjudged, or passing gets no comment")
+    let body = CIRead.sharedComment(shared) ?? ""
+    check(CIRead.sharedPosted(head: "h7", bodies: ["hi", body]) && !CIRead.sharedPosted(head: "h6", bodies: [body])
+            && !CIRead.sharedPosted(head: "h7", bodies: []) && !CIRead.sharedPosted(head: "", bodies: [body]),
+          "the comment is posted once per head: one at another head does not count")
+    let concluded = ReviewAttempt(requestedAt: "h7", lastDispatchedAt: Date(timeIntervalSince1970: 0), attempts: 2,
+                                  concludedAt: Date(timeIntervalSince1970: 60))
+    check(CIReconcile.rearmed(concluded, head: "h7").concludedAt == nil
+            && CIReconcile.rearmed(concluded, head: "h7").attempts == 2
+            && CIReconcile.rearmed(concluded, head: "h6") == concluded,
+          "a head whose failures are all its base's is asked again once the base passes, on the ladder; another head's record is kept")
+    check(CIReconcile.decide(prior: CIReconcile.rearmed(concluded, head: "h7"), head: "h7", inFlight: false,
+                             now: Date(timeIntervalSince1970: 4 * 3600)) == .dispatch(attemptNumber: 3)
+            && CIReconcile.decide(prior: concluded, head: "h7", inFlight: false,
+                                  now: Date(timeIntervalSince1970: 4 * 3600)) == .skipConcluded,
+          "re-armed, the head is dispatched again; concluded, it is not")
     let passing = PRSnapshot(number: 5, title: "t", url: "https://github.com/o/r/pull/5", isDraft: false,
                              mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
                              baseRef: "dev", ciState: "SUCCESS")
