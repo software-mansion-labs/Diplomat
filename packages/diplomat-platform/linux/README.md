@@ -427,7 +427,7 @@ diplomat_app/
                   daemon verbs, the switch as last read, the retired mesh node
   networkview.py  the Network screen: the daemon's status, the hours, one card per pool
   telemetryview.py  the Telemetry screen: the bell curves, the rate-limit windows, the backlog and finished-work series, the token split
-  pipelineview.py the Pipeline screen: the picked repo's open issues and PRs as a graph, Only mine and lane filters, an item's actions and detail
+  pipelineview.py the Pipeline screen: the picked repo's open issues and PRs as a graph to zoom and multi-select, Only mine and lane filters, the picked items' actions and detail
   widgets.py      cards, chips, rows
   panel.py        the main window (header, search, grid, results, agent tasks, devices)
   settingsview.py two-pane settings screen

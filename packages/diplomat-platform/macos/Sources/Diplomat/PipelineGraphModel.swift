@@ -4,8 +4,7 @@ import Observation
 // Not in PipelineView.swift: DiplomatCore's `Observation` would shadow the module that
 // `@Observable` expands to.
 
-/// The graph's zoom, pan and picked cards, apart from the view so a self-test can drive and
-/// read them.
+/// Apart from the view so a self-test can drive and read it.
 @MainActor @Observable
 final class PipelineGraphModel {
     var selection: PipelineSelection
@@ -14,7 +13,6 @@ final class PipelineGraphModel {
     var pan: CGPoint = .zero
     /// A ⇧-drag's rectangle while it runs, in the graph's unzoomed points.
     var band: CGRect?
-    /// The room the graph is shown in.
     var room: CGSize = .zero
     @ObservationIgnored private var panFrom: CGPoint?
 
@@ -23,12 +21,10 @@ final class PipelineGraphModel {
         self.zoom = PipelineZoom.clamped(zoom)
     }
 
-    /// The graph's unzoomed point under `point` of the room.
     func graphPoint(_ point: CGPoint) -> CGPoint {
         CGPoint(x: (point.x - pan.x) / zoom, y: (point.y - pan.y) / zoom)
     }
 
-    /// The graph's point under `point` of the room stays there.
     func zoom(to new: CGFloat, at point: CGPoint, _ layout: PipelineLayout) {
         let under = graphPoint(point)
         zoom = PipelineZoom.clamped(new)
@@ -36,7 +32,6 @@ final class PipelineGraphModel {
         fit(layout)
     }
 
-    /// 100%, the graph's top-left in view.
     func reset() {
         zoom = 1
         pan = .zero
@@ -49,8 +44,6 @@ final class PipelineGraphModel {
         pan = CGPoint(x: min(0, max(pan.x, room.width - w)), y: min(0, max(pan.y, room.height - h)))
     }
 
-    /// A press released where it was, at `point` of the room: off the cards, a plain one
-    /// picks none.
     func click(at point: CGPoint, _ how: PipelineSelection.Click, _ layout: PipelineLayout) {
         let at = graphPoint(point)
         if let card = layout.cards.first(where: { $0.frame.contains(at) }) {
@@ -60,8 +53,6 @@ final class PipelineGraphModel {
         }
     }
 
-    /// A drag from `start` to `now`, points of the room: a band adding the cards it touches
-    /// as it ends, or a pan.
     func drag(from start: CGPoint, to now: CGPoint, band banding: Bool, ended: Bool, _ layout: PipelineLayout) {
         if banding {
             let a = graphPoint(start), b = graphPoint(now)

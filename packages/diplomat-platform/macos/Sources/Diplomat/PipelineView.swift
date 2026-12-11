@@ -343,7 +343,7 @@ struct PipelineView: View {
             .map(\.element)
     }
 
-    /// Why each Start fix queued nothing: one item's answer as it is, several a line each by label.
+    /// Why each Start fix queued nothing.
     static func fixErrors(_ answers: [(PipelineItem, String?)]) -> String? {
         if answers.count == 1 { return answers[0].1 }
         let lines = answers.compactMap { item, why in why.map { "\(item.label): \($0)" } }
@@ -355,8 +355,6 @@ struct PipelineView: View {
         if action == .fix { actionError = error }
     }
 
-    /// `action` on each of `items`, a force asked of one sync; Start fix's answers as
-    /// `fixErrors` puts them.
     static func act(_ action: PipelineAction, on items: [PipelineItem], store: Store) -> String? {
         let ids = items.map(\.id)
         switch action {
@@ -606,7 +604,6 @@ struct PipelineLayout {
 
 // MARK: - Zoom, pan and the picked cards
 
-/// How far the graph is zoomed, and what a card shows at each zoom.
 enum PipelineZoom {
     static let range: ClosedRange<CGFloat> = 0.3...2
     /// One wheel notch's factor.
@@ -623,9 +620,8 @@ enum PipelineZoom {
     /// Twin of `pipelineview.zoom_detail`.
     static func detail(_ zoom: CGFloat) -> Detail { zoom >= 0.8 ? .full : zoom >= 0.5 ? .compact : .glance }
 
-    /// How much a card's chips grow inside it, so they keep their size on screen as the graph
-    /// zooms out, as far as the room its detail level leaves them; one size on every card.
-    /// Twin of `pipelineview.pill_scale`.
+    /// How much a card's chips grow to keep their size on screen, as far as its detail level
+    /// allows. Twin of `pipelineview.pill_scale`.
     static func pillScale(_ zoom: CGFloat) -> CGFloat {
         switch detail(zoom) {
         case .full: return 1
@@ -634,15 +630,13 @@ enum PipelineZoom {
         }
     }
 
-    /// The scales a line too wide for its card tries, largest first: `scale`, then ×0.85 a
-    /// step, to `down`. Twin of `pipelineview.fit_scale`.
+    /// The scales a line too wide for its card tries. Twin of `pipelineview.fit_scale`.
     static func steps(_ scale: CGFloat, down: CGFloat) -> [CGFloat] {
         Array(sequence(first: scale) { $0 * 0.85 }.prefix { $0 > down }) + [down]
     }
 }
 
-/// The cards picked on the graph, and the last one clicked, which a Shift-click runs from and
-/// an arrow steps from.
+/// The picked cards, and the anchor a ⇧-click runs from and an arrow steps from.
 struct PipelineSelection: Equatable {
     var ids: Set<String> = []
     var anchor: String?
@@ -673,15 +667,12 @@ struct PipelineSelection: Equatable {
         anchor = id
     }
 
-    /// Drops what is no longer among `shown`.
     mutating func keep(_ shown: Set<String>) {
         ids.formIntersection(shown)
         if let anchor, !shown.contains(anchor) { self.anchor = nil }
     }
 }
 
-/// The graph at `graph.zoom` and `graph.pan`, cut to its room, under the mouse that zooms,
-/// pans and picks on it.
 private struct PipelineViewport: View {
     let layout: PipelineLayout
     let badges: [String: Store.PipelineBadge]
@@ -744,21 +735,17 @@ final class PipelineMouseView: NSView, NSViewToolTipOwner {
     var layout = PipelineLayout()
     var graph: PipelineGraphModel?
     var pressed: () -> Void = {}
-    /// Where the press went down, and whether ⇧ made its drag a band.
     private var down: (point: CGPoint, flags: NSEvent.ModifierFlags)?
     private var dragging = false
-    /// Each card's hover text and where it is drawn.
     private var tips: [(rect: CGRect, text: String)] = []
 
     /// A press that moves no further than this is a click.
     static let slop: CGFloat = 3
-    /// A trackpad's scroll points per wheel notch.
     static let pointsPerNotch: CGFloat = 50
 
     /// Sees the app's scrolls before AppKit routes them: it hands a trackpad's on to the scroll
     /// view around the graph.
     private var wheels: Any?
-    /// The trackpad scroll going on began over the graph, so it and its coasting are the graph's.
     private var gestureOver = false
 
     override var isFlipped: Bool { true }
@@ -792,7 +779,7 @@ final class PipelineMouseView: NSView, NSViewToolTipOwner {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // A trackpad's coasting after the fingers lift would carry the zoom on past where they stopped.
+        // Coasting would carry the zoom on past where the fingers stopped.
         guard let graph, event.momentumPhase.isEmpty else { return }
         let notches = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / PipelineMouseView.pointsPerNotch
             : event.scrollingDeltaY
@@ -839,7 +826,6 @@ final class PipelineMouseView: NSView, NSViewToolTipOwner {
         }
     }
 
-    /// Each card's hover text over where it is drawn.
     func tip(zoom: CGFloat, pan: CGPoint) {
         removeAllToolTips()
         tips = layout.cards.compactMap { card in
@@ -856,7 +842,6 @@ final class PipelineMouseView: NSView, NSViewToolTipOwner {
     }
 }
 
-/// The graph's zoom; a click puts it back to 100% and the graph's top-left in view.
 private struct PipelineZoomChip: View {
     let graph: PipelineGraphModel
 
@@ -1159,7 +1144,6 @@ struct PipelineDetail: View {
 
 // MARK: - Several cards picked
 
-/// A line for each picked card; a click on one picks it alone.
 private struct PipelineSelectedList: View {
     let items: [PipelineItem]
     let pick: (String) -> Void
@@ -1379,8 +1363,6 @@ struct PipelineActions: View {
     }
 }
 
-/// Several cards' actions: each button acts on every picked card it is on for, and says on
-/// how many.
 struct PipelineGroupActions: View {
     let each: [PipelineActions]
     var error: String?
@@ -1394,7 +1376,7 @@ struct PipelineGroupActions: View {
 
     /// The text says on how many; with none, that it is asked already where it is so for every
     /// card it applies to. The tooltip says what it does, then why it skips the rest. Twin of
-    /// `pipelineview`'s group actions.
+    /// `pipelineview._group_action`.
     func pick(_ action: PipelineAction) -> Pick {
         let all = each.compactMap(\.item)
         if action == .open {
@@ -1420,8 +1402,6 @@ struct PipelineGroupActions: View {
     }
 }
 
-/// The actions card: a heading, the buttons two to a row, and why the last Start fix queued
-/// nothing under them.
 private struct PipelineActionCard: View {
     struct Face {
         let action: PipelineAction

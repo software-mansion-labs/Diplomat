@@ -151,8 +151,8 @@ enum Render {
     /// every *execute now* here resolves `.inFlight`: the click can be driven for
     /// real without any chance of opening a terminal.
     ///
-    /// `DIPLOMAT_RENDER=live-pipeline` opens it on the Pipeline screen, on the `pipeline`
-    /// render's sync, for the graph's mouse and the buttons of the cards it picks.
+    /// `DIPLOMAT_RENDER=live-pipeline` opens it on the Pipeline screen over the `pipeline`
+    /// render's sync.
     private static func runLiveWindow(store: Store, pipeline: Bool) {
         if pipeline { _ = seedPipeline(store, empty: false, mine: true) } else { seedLive(store) }
         let hosting = NSHostingController(rootView: MainRoot(screen: pipeline ? .pipeline : .main).environmentObject(store))

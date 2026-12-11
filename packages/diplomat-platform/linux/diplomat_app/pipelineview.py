@@ -606,7 +606,6 @@ def _pills(face: CardFace) -> tuple[list[tuple[str, str]], tuple[str, str]]:
 
 def _paint_chips(p: QPainter, x: float, top: float, scale: float,
                  chips: list[tuple[str, str]]) -> None:
-    """``chips`` left to right from ``x``, on a line from ``top``, at ``scale``."""
     p.save()
     p.scale(scale, scale)
     x, top = x / scale, top / scale
@@ -624,7 +623,6 @@ class GraphCanvas(QWidget):
     clicked = Signal(str, str)
     #: How far a pan drag moved the cursor.
     panned = Signal(QPointF)
-    #: The cards a band touched.
     banded = Signal(list)
     #: Wheel notches, in while positive, and the point to zoom about.
     zoom_by = Signal(float, QPointF)
@@ -637,7 +635,7 @@ class GraphCanvas(QWidget):
         self.selection: frozenset[str] = frozenset()
         self.placeholder = ""
         self.zoom = 1.0
-        #: The band a Shift drag draws, unscaled; None while there is none.
+        #: A Shift drag's band, unscaled.
         self.band: QRectF | None = None
         self._base = QSize()
         self._press: QPointF | None = None
@@ -865,8 +863,7 @@ class GraphCanvas(QWidget):
 
     def _paint_head(self, p: QPainter, rect: QRectF, face: CardFace, scale: float, top: float,
                     *, hold: bool = False) -> None:
-        """The glyph, label, lock and queue badge, with ``hold`` the hold mark too, on a line
-        from ``top`` at ``scale``."""
+        """The glyph, label, lock and queue badge, and with ``hold`` the hold mark."""
         palette = self.palette()
         p.save()
         # Scaled about the canvas's origin: positions divided by the scale stay put.
@@ -1095,7 +1092,8 @@ def can_rate(item: dict, me: str, rooted: bool) -> bool:
 
 def _group_action(key: str, gated: list[tuple[str, str | None, bool, str]]) -> tuple[str, str]:
     """Action ``key``'s text and tooltip for 2 or more items, of each item's text, why it
-    does not apply (None where it does), whether it acts on it and its tooltip."""
+    does not apply (None where it does), whether it acts on it and its tooltip. Twin of
+    ``PipelineGroupActions.pick``."""
     of = len(gated)
     if key == "open":
         return f"Open · {of}", f"Opens all {of} in the browser"
@@ -1122,7 +1120,7 @@ class PipelineView(QWidget):
         self.setStyleSheet("PipelineView { background: transparent; }")
         self.lane = "all"
         self.selection: frozenset[str] = frozenset()
-        #: The card clicked last: a Shift-click's run and the arrow keys start from it.
+        #: Where a Shift-click's run and the arrow keys start from.
         self.anchor: str | None = None
         #: Why each item's last "Start fix" was not queued.
         self._fix_answers: dict[str, str] = {}
@@ -1329,7 +1327,6 @@ class PipelineView(QWidget):
         self.graph_scroll.verticalScrollBar().setValue(round(at.y() * zoom / old - port.y()))
 
     def reset_zoom(self) -> None:
-        """100%, the graph from its top-left."""
         self._set_zoom(1.0)
         self.graph_scroll.horizontalScrollBar().setValue(0)
         self.graph_scroll.verticalScrollBar().setValue(0)
