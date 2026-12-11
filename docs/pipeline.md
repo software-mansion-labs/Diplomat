@@ -480,9 +480,10 @@ team's repo, and each group with no card in any root, whole.
     by a sync started as its job returns.
   - **Fracture** (an issue Diplomat may write to, not split or being fixed, whose code a sync can read) -
     split the same way, whatever its rating.
-  - **Start fix** (a `candidate` issue no hold stops, or held only as its fix run reported back) -
-    its fix queued at once, past its attempt record, to wait for a bay like every ask. A Linear
-    issue's only while **Open fix PRs** is on, since its text reaches the fix run through the sync.
+  - **Start fix** (a `candidate` issue no hold stops, or held only as its fix run reported back
+    or was cancelled) - its fix queued at once, past its attempt record, to wait for a bay like
+    every ask. A Linear issue's only while **Open fix PRs** is on, since its text reaches the fix
+    run through the sync.
   - **Authorize takeover** (an open item Diplomat may write to, unrated or a person's) - a
     [takeover](#takeover) by a sync started at once; **Revoke takeover** once it is taken over or
     asked.

@@ -648,7 +648,8 @@ private extension PipelineTestRun {
         check("held: a fix or a review concluded at the stamp the sync owes, not one open or at another head",
               Store.pipelineAnswered(reviewed, attempts: [fix.key: reviewedAt("fix", t1),
                                                           review.key: reviewedAt("aaa111", t1)]).items.map(\.hold)
-                  == [Store.pipelineFixAnswered, "its review at aaa111 reported back, so no sync asks for another at that head"]
+                  == [Store.pipelineFixAnswered,
+                      "its review at aaa111 reported back or was cancelled, so no sync asks for another at that head"]
                   && Store.pipelineAnswered(reviewed, attempts: [fix.key: reviewedAt("fix", nil),
                                                                  review.key: reviewedAt("old000", t1)]).items.map(\.hold)
                       == [nil, nil])
@@ -726,6 +727,11 @@ private extension PipelineTestRun {
         await store.applyPipeline(result([fix, review]), now: t3)
         await store.applyPipeline(result([fix, review]), now: t3.addingTimeInterval(60))
         check("…so no sync asks for either again, past every backoff", ids().isEmpty)
+        store.pipelineResult = result([fix, review])
+        let holds = store.pipelineShown?.items.reduce(into: [String: String]()) { $0[$1.id] = $1.hold }
+        check("…each card held, a cancel named beside a reported run",
+              holds?[issue] == "its fix run reported back or was cancelled, so no sync asks for another: Start fix does"
+                  && holds?[pr] == "its review at aaa111 reported back or was cancelled, so no sync asks for another at that head")
         let headMoved = PipelineEffect.review(repo: "o/r", number: 90011, url: pr, headSha: "ccc333",
                                               author: "latekvo")
         await store.applyPipeline(result([fix, headMoved]), now: t3)

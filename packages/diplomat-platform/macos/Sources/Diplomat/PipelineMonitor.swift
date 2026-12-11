@@ -956,7 +956,8 @@ extension Store {
 
     /// The hold `pipelineAnswered` puts on a candidate issue, which Start fix looks past. Twin
     /// of `pipeline.FIX_ANSWERED`.
-    nonisolated static let pipelineFixAnswered = "its fix run reported back, so no sync asks for another: Start fix does"
+    nonisolated static let pipelineFixAnswered =
+        "its fix run reported back or was cancelled, so no sync asks for another: Start fix does"
 
     /// `result` with each item whose fix or review effect `attempts` concluded at the stamp the
     /// sync owes it (`ReviewReconcile.Decision.skipConcluded`) held, saying so: no sync asks
@@ -968,7 +969,8 @@ extension Store {
             guard let rec = attempts[effect.key], rec.concludedAt != nil, rec.requestedAt == effect.stamp
             else { continue }
             if case .review(_, _, _, let head, _) = effect {
-                holds[effect.url] = "its review at \(head.prefix(7)) reported back, so no sync asks for another at that head"
+                holds[effect.url] = "its review at \(head.prefix(7)) reported back or was cancelled, "
+                    + "so no sync asks for another at that head"
             } else {
                 holds[effect.url] = pipelineFixAnswered
             }

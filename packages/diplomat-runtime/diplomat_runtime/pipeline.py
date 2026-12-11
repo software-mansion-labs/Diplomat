@@ -517,7 +517,8 @@ CONCLUDED_KEEP_SECS = 30 * 86400.0
 
 #: The hold :func:`answered` puts on a candidate issue, which Start fix looks past. Twin of
 #: ``Store.pipelineFixAnswered``.
-FIX_ANSWERED = "its fix run reported back, so no sync asks for another: Start fix does"
+FIX_ANSWERED = ("its fix run reported back or was cancelled, so no sync asks for another: "
+                "Start fix does")
 
 
 def answered(result: dict, attempts: dict) -> dict:
@@ -530,8 +531,9 @@ def answered(result: dict, attempts: dict) -> dict:
         if a is None or a.concluded_at is None or a.requested_at != str(e.get("stamp") or ""):
             continue
         holds[e.get("url")] = (
-            f"its review at {str(e.get('headSha') or '')[:7]} reported back, so no sync asks "
-            f"for another at that head" if e.get("kind") == "review" else FIX_ANSWERED)
+            f"its review at {str(e.get('headSha') or '')[:7]} reported back or was cancelled, "
+            f"so no sync asks for another at that head" if e.get("kind") == "review"
+            else FIX_ANSWERED)
     return {**result, "items": [{**i, "hold": holds[i.get("id")]} if i.get("id") in holds else i
                                 for i in result.get("items") or []]}
 

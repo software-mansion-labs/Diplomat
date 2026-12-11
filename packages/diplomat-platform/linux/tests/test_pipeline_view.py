@@ -1844,7 +1844,8 @@ def test_a_candidate_whose_fix_run_reported_back_says_so_and_start_fix_asks_agai
         "fix", 100.0, 1, concluded_at=200.0)})
     view = PipelineView(store)
     view.select(I5)
-    answered = "its fix run reported back, so no sync asks for another: Start fix does"
+    answered = ("its fix run reported back or was cancelled, so no sync asks for another: "
+                "Start fix does")
     assert view.canvas.faces[I5].hold == answered
     assert f"Held: {answered}" in _labels(view.detail)
     assert view.buttons["fix"].isEnabled()

@@ -675,6 +675,11 @@ def test_a_cancelled_ask_is_asked_for_again_only_at_another_stamp(pipe):
     for at in (later, later + 60):
         pipe._apply_pipeline_effects(_result(_fix(), _review("abc")), at)
         assert _keys(pipe) == []
+    held = pipe.pipeline_answered(_result(_fix(), _review("abc"), items=(
+        _item(), _item(PR, kind="pr", stage="fast-track"))))
+    assert [i["hold"] for i in held["items"]] == [
+        "its fix run reported back or was cancelled, so no sync asks for another: Start fix does",
+        "its review at abc reported back or was cancelled, so no sync asks for another at that head"]
     pipe._apply_pipeline_effects(_result(_fix(), _review("def")), later)
     assert _keys(pipe) == ["review:o/r#7"]
     records = pipe._load_attempts(PIPELINE_ATTEMPTS)
@@ -2807,7 +2812,8 @@ def test_a_fix_or_review_concluded_at_the_stamp_the_sync_owes_is_held_so():
     assert holds(autofix.ReviewAttempt("fix", 1.0, 1, concluded_at=2.0),
                  autofix.ReviewAttempt("abc123", 1.0, 1, concluded_at=2.0)) == [
         pipeline.FIX_ANSWERED,
-        "its review at abc123 reported back, so no sync asks for another at that head"]
+        "its review at abc123 reported back or was cancelled, so no sync asks for another at "
+        "that head"]
     assert holds(autofix.ReviewAttempt("fix", 1.0, 1),
                  autofix.ReviewAttempt("old000", 1.0, 1, concluded_at=2.0)) == [None, None]
 
