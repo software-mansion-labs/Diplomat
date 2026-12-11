@@ -475,6 +475,8 @@ class Store(QObject):
         self._roots_unread: set[str] = set()
         #: Keys of the roots this cycle's read of my PRs or of review requests failed in.
         self._held_keys: frozenset[str] = frozenset()
+        #: Item key -> the head :meth:`_comment_shared_ci` last found commented.
+        self._ci_shared_commented: dict[str, str] = {}
         # The last resolved tick — what every agent question is answered from (the
         # dedup, the cap, the rows, the retirement). None until the first one.
         # Replaced, never mutated: the poll worker writes it while the GUI thread
@@ -2074,6 +2076,7 @@ class Store(QObject):
         self._reconcile_my_reviews(snaps, now)
         self._reconcile_my_conflicts(snaps, now)
         self._reconcile_my_ci(snaps, now)
+        self._comment_shared_ci(snaps)
         self.autofix_status = {
             "updatedAt": now,
             "watching": len(snaps),
@@ -2139,8 +2142,9 @@ class Store(QObject):
         """Level-triggered: any PR of mine whose head fails checks its base branch does
         not, with no agent on it, gets a (re)dispatch, filed under its head sha: a run
         that died is retried on the backoff ladder, one that ended on its own word
-        concludes that head, and a new failing head waits out the re-request cooldown, or
-        the ladder's delay if longer, counting on from the attempts before it
+        concludes that head until its base fails all its failing checks too
+        (:func:`autofix.ci_rearmed`), and a new failing head waits out the re-request
+        cooldown, or the ladder's delay if longer, counting on from the attempts before it
         (:func:`autofix.ci_decide`). Records are kept until the PR's checks pass."""
         key = "myCIAttempts"
         attempts = self._load_attempts(key)
@@ -2155,8 +2159,45 @@ class Store(QObject):
         # Onto the records as they stand now: a retirement can conclude one meanwhile.
         records = {**self._load_attempts(key), **dispatched}
         keep = {s.item for s in snaps if s.ci_state != "SUCCESS"}
-        self._save_attempts(key, {k: v for k, v in records.items()
-                                  if k in keep or self._held(k)})
+        shared = {s.item: s.head_sha for s in snaps if s.ci_failing and not s.ci_regressions}
+        self._save_attempts(key, {
+            k: autofix.ci_rearmed(v, shared[k]) if k in shared else v
+            for k, v in records.items() if k in keep or self._held(k)})
+
+    def _comment_shared_ci(self, snaps: list) -> None:
+        """Leave :func:`autofix.ci_shared_comment` once per head on each PR of mine whose
+        base fails all its failing checks too, while Fix-CI agents start by themselves
+        (:meth:`is_paused`, :attr:`queue_auto_run`). My comments on the PR are the record
+        of it (:func:`autofix.ci_shared_posted`); :attr:`_ci_shared_commented` only spares
+        re-reading them. A failed read or post is tried again next poll."""
+        if self.is_paused("ci") or not self.queue_auto_run:
+            return
+        owed = [(s, body, root) for s in snaps
+                if (body := autofix.ci_shared_comment(s)) is not None
+                and (root := self._root_named(s.item)) is not None]
+        if owed and not self.me:
+            self.fetch_me()
+        commented: dict[str, str] = {}
+        read: dict[str, LocalRepo] = {}
+        failed: dict[str, tuple[LocalRepo, Exception]] = {}
+        for s, body, root in owed:
+            if self._ci_shared_commented.get(s.item) != s.head_sha:
+                try:
+                    mine = autofixmonitor.fetch_my_pr_comments(
+                        root, s.number, self._signed_in(root))
+                    if not autofix.ci_shared_posted(s.head_sha, mine):
+                        autofixmonitor.post_pr_comment(root, s.number, body)
+                        activity.log(autofix.SOURCE_AUTO, "ci-shared", autofix.dispatch_label(
+                            autofix.SOURCE_AUTO, f"CI fails on {s.base_ref} too · "
+                            f"{self._item_label(s.url, s.number)}"))
+                except Exception as exc:  # noqa: BLE001 - any failure is retried next poll
+                    failed.setdefault(root.key, (root, exc))
+                    continue
+            read[root.key] = root
+            commented[s.item] = s.head_sha
+        self._ci_shared_commented = commented
+        self._note_roots_read("CI comments", [r for k, r in read.items() if k not in failed],
+                              list(failed.values()))
 
     def _signed_in(self, root: LocalRepo) -> str:
         """The forge's signed-in login in ``root``: gh's on GitHub, never the username
