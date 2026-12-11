@@ -252,10 +252,6 @@ four knobs and the run deadline beside the cap, which live in the shared `~/.dip
   stops is the automatic start — which is why the allowlist stays editable while it
   is off, since it is what decides which requests get listed, and so do the depth
   rows, since *execute now* runs the reviews it queues at them.
-- **Fix new community issues** — the [new-community-issue
-  monitor](../../../docs/automation.md#autonomous-monitors) (default **ON**). Unlike the two
-  toggles above, switched off it queues nothing, and issues filed while it is off
-  are left for a Fix-issues sweep.
 - **Act on my !Diplomat comments** - the [`!Diplomat` comment
   monitor](../../../docs/automation.md#autonomous-monitors) (default **ON**). Switched
   off it reads nothing; back on, it runs every command of the last 30 days without your

@@ -568,11 +568,11 @@ class Store(QObject):
         # Whether a freed bay or a fresh ask brings the next poll forward
         # (:meth:`_bring_poll_forward`). Off unless the app's poll timer is running.
         self.polls_early = False
-        # The least time from one poll's start to a poll brought forward. A poll is 18
-        # GraphQL points per root (monitor-prs 13, issues 3, closed-prs 1, review-requests
-        # 1), plus base-checks' 1 per base branch a failing PR targets and pr-threads' 1
-        # per page of a PR's review threads past the first, so one a minute with one root
-        # is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
+        # The least time from one poll's start to a poll brought forward. A poll is 15
+        # GraphQL points per root (monitor-prs 13, closed-prs 1, review-requests 1), plus
+        # base-checks' 1 per base branch a failing PR targets and pr-threads' 1 per page of
+        # a PR's review threads past the first, so one a minute with one root is ~900 of the
+        # 5000 an hour, beside the slow refresh's ~700.
         self.early_poll_floor = 60.0
         # The poll brought forward and not yet started, and its guard.
         self._early_poll: threading.Timer | None = None
@@ -689,6 +689,9 @@ class Store(QObject):
         self._settings = app_settings()
         # Its marks may stand past a command never taken.
         self._settings.remove("diplomatCommentMarks")
+        # Left by older builds; nothing reads them.
+        self._settings.remove("communityIssuesEnabled")
+        self._settings.remove("communityIssuesSince")
         self._pipeline_stale = {w.key for w in self.requested_work if w.pipeline}
         # The checkouts behind `other_repo_paths`, resolved on first read and again
         # whenever the list is set: each is a `git` call, and the wizards read this on
@@ -1029,20 +1032,6 @@ class Store(QObject):
     @review_requests_enabled.setter
     def review_requests_enabled(self, value: bool) -> None:
         self._settings.setValue("reviewRequestsEnabled", bool(value))
-
-    @property
-    def community_issues_enabled(self) -> bool:
-        """Queue a reproduce-and-fix of every issue the community files from here on.
-        On by default (matches macOS). Off, nothing is queued and the mark is
-        dropped, so switching it back on starts from that moment rather than
-        queueing what was filed meanwhile (:meth:`_poll_community_issues`)."""
-        return self._settings.value("communityIssuesEnabled", True, bool)
-
-    @community_issues_enabled.setter
-    def community_issues_enabled(self, value: bool) -> None:
-        self._settings.setValue("communityIssuesEnabled", bool(value))
-        if not value:
-            self._settings.remove("communityIssuesSince")
 
     @property
     def diplomat_comments_enabled(self) -> bool:
@@ -1966,7 +1955,6 @@ class Store(QObject):
                 if snaps is not None:
                     self._poll_my_prs(snaps)
                 self._poll_review_requests(read, complete)
-                self._poll_community_issues(read, complete)
                 self._poll_diplomat_comments(read, complete)
                 # Last, so the monitors' finds keep the places they were found in:
                 # the operator's own sweep bands behind them anyway, and a fifty-item
@@ -2170,81 +2158,6 @@ class Store(QObject):
         self._save_attempts(key, {k: v for k, v in records.items()
                                   if k in keep or self._held(k)})
 
-    def _community_marks(self) -> dict[str, str]:
-        """The new-community-issue monitor's mark per root key, as stored. A single
-        mark single-repo builds stored was the configured repo's."""
-        raw = str(self._settings.value("communityIssuesSince", "", str) or "")
-        try:
-            marks = json.loads(raw)
-        except ValueError:
-            marks = None
-        if isinstance(marks, dict):
-            return {str(k): str(v) for k, v in marks.items()}
-        cfg = core.config()
-        return {f"{cfg['owner']}/{cfg['repo']}".lower(): raw} if raw else {}
-
-    def _poll_community_issues(self, roots: list[LocalRepo], complete: bool = True) -> None:
-        """Queue one fix for each issue the community filed in a root since its last
-        scan.
-
-        Queued as an ask, the same row a Fix-issues sweep of the community leaves,
-        because nothing on GitHub would re-offer it: the mark moves past each issue
-        once (:meth:`Filters.new_community_issues`). So it is offered until it is
-        dispatched, can be cancelled, and re-reads its issue when its turn comes.
-
-        Each root keeps its own mark, and one with none is baselined on its first read,
-        so adding a root never queues its backlog, even while the ban list cannot be
-        read; a marked root's mark holds then. A removed root's mark is dropped, so
-        re-adding it does not either. A root whose read failed keeps its mark (logged by
-        :meth:`_note_roots_read`), as does every root while one fails to resolve
-        (``complete``: :func:`review.roots_complete` of the reading ``roots`` came from)."""
-        if not self.community_issues_enabled:
-            return
-        marks = self._community_marks()
-        banned, unreadable = bans.read(), bans.unreadable()
-        read: list[LocalRepo] = []
-        failed: list[tuple[LocalRepo, Exception]] = []
-        for root in roots:
-            key = root.key
-            try:
-                found = autofixmonitor.fetch_open_issues(root)
-                me = self.me_for(root)
-            except Exception as exc:  # noqa: BLE001
-                # Not a poll failure even in every root: nothing owed is read from it.
-                failed.append((root, exc))
-                continue
-            read.append(root)
-            try:
-                since = datetime.fromisoformat(marks.get(key, ""))
-            except ValueError:
-                # Unset or unreadable: re-baseline rather than fail every poll from
-                # here on.
-                since = None
-            if unreadable and since is not None:
-                continue
-            fresh, mark = Filters.new_community_issues(
-                found, since, datetime.now().astimezone())
-            for issue in fresh:
-                item = item_key(root.owner, root.repo, issue.number, root.host)
-                who = f"Issue {item_label(item, len(review.repo_roots()))} by @{issue.author}"
-                if bans.is_banned(issue.author, banned):
-                    activity.log("auto", "ban-skip",
-                                 f"{who} - author is banned, not queued")
-                    continue
-                cfg = issues.IssueConfig(target=issues.Target.CONTRIBUTORS,
-                                         me=me, home=root)
-                queued, _ = self._request([autofix.RequestedWork(
-                    number=issue.number, url=issue.url, author=issue.author,
-                    config=cfg.for_issue(issue.number).prompt_payload(), repo=key)])
-                if queued:
-                    activity.log("auto", "community-issue", f"{who} - fix queued")
-            marks[key] = mark.isoformat()
-        self._note_roots_read("Issues", read, failed)
-        if complete:
-            current = {r.key for r in roots}
-            marks = {k: v for k, v in marks.items() if k in current}
-        self._settings.setValue("communityIssuesSince", json.dumps(marks))
-
     def _signed_in(self, root: LocalRepo) -> str:
         """The forge's signed-in login in ``root``: gh's on GitHub, never the username
         override, which can name anyone; glab's on GitLab (:meth:`me_for`). Raises while it
@@ -2281,7 +2194,8 @@ class Store(QObject):
         (:data:`commands.UNREAD`): a command is pending until it carries my 👀, so one left
         before this was switched on or the root added runs too. A root whose read failed
         keeps its mark (logged by :meth:`_note_roots_read`); a removed root's mark is dropped
-        while every root resolves (``complete``), as :meth:`_poll_community_issues` does."""
+        while every root resolves (``complete``: :func:`review.roots_complete` of the reading
+        ``roots`` came from)."""
         if not self.diplomat_comments_enabled:
             return
         if not self.me and self.effective_me:
@@ -2393,7 +2307,7 @@ class Store(QObject):
         """Dispatch the reviews requested of me in every root. A concluded record is
         kept only while the pass sees its request owed (:func:`autofix.retained`), so
         while a root fails to resolve or to be read (``complete``, as for
-        :meth:`_poll_community_issues`) the records of repos no root read is a checkout
+        :meth:`_poll_diplomat_comments`) the records of repos no root read is a checkout
         of are all kept. A read that fails in every root is a poll failure."""
         reqs: list = []
         read: list[LocalRepo] = []

@@ -446,6 +446,21 @@ enum Render {
         }
     }
 
+    /// `<temp>/diplomat-render-<name>-<pid>`, created empty and removed when the process exits.
+    private static func scratchDir(_ name: String) -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diplomat-render-\(name)-\(getpid())")
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if scratchDirs.isEmpty {
+            atexit { for dir in Render.scratchDirs { try? FileManager.default.removeItem(at: dir) } }
+        }
+        scratchDirs.append(dir)
+        return dir
+    }
+
+    nonisolated(unsafe) private static var scratchDirs: [URL] = []
+
     /// A synthetic telemetry ledger so the Telemetry screen can be eyeballed: a
     /// fortnight of quota samples, the first eleven days of them also carrying the
     /// 5-hour window burning down and refilling on its cycle, and forty-odd finished
@@ -459,9 +474,7 @@ enum Render {
     @MainActor
     @discardableResult
     private static func seedTelemetry(_ store: Store) -> Bool {
-        let scratch = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diplomat-render-telemetry-\(getpid())")
-        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let scratch = scratchDir("telemetry")
         AuditLog.dirOverride = scratch
 
         let now = Date().timeIntervalSince1970
@@ -574,10 +587,7 @@ enum Render {
     @MainActor
     @discardableResult
     private static func seedClaudeAccounts(_ store: Store) -> Bool {
-        let scratch = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diplomat-render-accounts-\(getpid())")
-        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        let ids = listClaudeAccounts(store, in: scratch)
+        let ids = listClaudeAccounts(store, in: scratchDir("accounts"))
         let now = Date().timeIntervalSince1970
         store.claudeAccountReadings = [
             ids[0]: ClaudeAccounts.Reading(weekLeft: 0, resetsAt: now + 14 * 3600),
@@ -595,9 +605,7 @@ enum Render {
     @MainActor
     @discardableResult
     private static func seedTelemetryAccounts(_ store: Store) -> Bool {
-        let scratch = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diplomat-render-telemetry-accounts-\(getpid())")
-        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let scratch = scratchDir("telemetry-accounts")
         AuditLog.dirOverride = scratch
         let ids = listClaudeAccounts(store, in: scratch)
 
@@ -862,11 +870,7 @@ enum Render {
     @MainActor
     @discardableResult
     private static func seedComms(_ store: Store, empty: Bool) -> Bool {
-        let scratch = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diplomat-render-comms-\(getpid())")
-        try? FileManager.default.removeItem(at: scratch)
-        try? FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        setenv("DIPLOMAT_COMMS_DIR", scratch.path, 1)
+        setenv("DIPLOMAT_COMMS_DIR", scratchDir("comms").path, 1)
         if empty {
             store.commsEnabled = true    // headless-guarded: persists nothing, polls nothing
             store.commsLastPoll = Date().addingTimeInterval(-20)
@@ -1210,7 +1214,6 @@ enum Render {
         store.unaddressedReviews = 2
         store.autoApproveEnabled = true   // show the master toggle ON + its nested suppressors
         store.autoReviewOverrides = AutoReviewDepth.seed + [AutoReviewOverride(login: "t0tl", depth: "deep")]
-        store.communityIssuesEnabled = true
         store.diplomatCommentsEnabled = true
         store.pipelineEnabled = true   // the pipeline's switches and Linear rows, merge's warning
         store.pipelineMirrorGitHub = true   // and Mirror onto
@@ -1237,8 +1240,7 @@ enum Render {
     /// otherwise draw ahead of the store's own background read.
     @MainActor
     private static func seedListedRepos(_ store: Store) -> Bool {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("diplomat-render-repos-\(UUID().uuidString)")
+        let root = scratchDir("repos")
         let radon = root.appendingPathComponent("radon")
         let plain = root.appendingPathComponent("notes")
         for dir in [radon, plain] {

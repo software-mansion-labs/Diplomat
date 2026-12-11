@@ -203,10 +203,6 @@ swaps the panel to a settings screen:
   suppressors (SKILL / installer / community), and
   **Soft-approve clean PRs** (a thank-you COMMENT review, never an APPROVE; independent
   of the verdict switch).
-- **Fix new community issues** - the [new-community-issue
-  monitor](automation.md#autonomous-monitors) (**default on**). Unlike the two toggles above,
-  switched off it queues nothing, and issues filed while it is off are left for a
-  [Fix-issues](actions.md#fix-issues) sweep.
 - **Act on my !Diplomat comments** - the [`!Diplomat` comment
   monitor](automation.md#autonomous-monitors) (**default on**). Switched off it reads
   nothing; back on, it runs every command of the last 30 days without your 👀, those left

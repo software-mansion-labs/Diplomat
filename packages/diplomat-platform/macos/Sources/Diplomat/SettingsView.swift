@@ -625,7 +625,6 @@ struct SettingsView: View {
             pollErrorRow
             reviewRequestsRow
             reviewPolicyBlock
-            communityIssuesRow
             diplomatCommentsRow
         }
     }
@@ -646,8 +645,7 @@ struct SettingsView: View {
     /// A failing poll used to be invisible: the switches said "on", the counts froze
     /// stale, and nothing dispatched.
     private var autofixPill: StatusPill {
-        let on = store.prAutofixEnabled || store.reviewRequestsEnabled
-            || store.communityIssuesEnabled || store.diplomatCommentsEnabled
+        let on = store.prAutofixEnabled || store.reviewRequestsEnabled || store.diplomatCommentsEnabled
         if !on { return StatusPill(text: "manual", tint: .secondary, symbol: "hand.raised") }
         if store.autofixPollError != nil {
             return StatusPill(text: "polls failing", tint: .red,
@@ -699,20 +697,6 @@ struct SettingsView: View {
             }
         }
     }
-
-    private var communityIssuesRow: some View {
-        SettingRow(title: "Fix new community issues",
-                   detail: SettingsView.communityIssuesDetail) {
-            switchControl("Fix new community issues", $store.communityIssuesEnabled)
-        }
-    }
-
-    private static let communityIssuesDetail = """
-        Reproduce each issue filed from outside the org, and fix it if it reproduces. \
-        Issues filed from the moment it is on; the backlog is a Fix-issues sweep's. \
-        Each is a cancellable fix under Agent tasks. Off, nothing is queued, and issues \
-        filed meanwhile are left for a sweep.
-        """
 
     private var diplomatCommentsRow: some View {
         SettingRow(title: "Act on my !Diplomat comments",

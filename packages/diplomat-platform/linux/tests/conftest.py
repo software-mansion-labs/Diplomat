@@ -155,7 +155,7 @@ def no_github_reads():
         raise AssertionError(
             f"a test reached the real `gh` ({' '.join(args[:2])}…) — stub the fetch "
             "it goes through (autofixmonitor.fetch_snapshots / fetch_review_requests "
-            "/ fetch_closed_prs / fetch_open_issues)"
+            "/ fetch_closed_prs)"
         )
 
     gh.run = refuse
@@ -202,20 +202,9 @@ def nothing_closed(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_open_issues(monkeypatch):
-    """Answer the new-community-issue monitor's read with an empty repo, and yield the
-    real function. Unstubbed it would reach ``gh`` on every poll and stand the cycle
-    down as a failed fetch; a test about that monitor stubs the issues itself."""
-    from diplomat_app import autofixmonitor
-
-    real = autofixmonitor.fetch_open_issues
-    monkeypatch.setattr(autofixmonitor, "fetch_open_issues", lambda *a, **k: [])
-    yield real
-
-
-@pytest.fixture(autouse=True)
 def no_diplomat_comments(monkeypatch):
-    """:func:`no_open_issues` for the ``!Diplomat`` comment read."""
+    """Answer the ``!Diplomat`` comment read with no comments, and yield the real
+    function: unstubbed it would reach ``gh`` on every poll."""
     from diplomat_app import autofixmonitor
     from diplomat_runtime import commands
 

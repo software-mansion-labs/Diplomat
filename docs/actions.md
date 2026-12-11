@@ -90,8 +90,7 @@ A **scope** is not one agent for all of them, exactly as a whose-PRs sweep is no
 queues one fix per issue it covers, so the task cap starts them a few at a time and
 each is a row you can reorder, run ahead of the rest, or cancel - forty open issues
 are forty fixes, not one session told to work through forty.
-The [new-community-issue monitor](automation.md#autonomous-monitors) queues the same fix
-for each issue the community files, with the defaults below. Each queued fix carries the
+Each queued fix carries the
 same choices you made, aimed at its own issue, and re-reads that issue when its turn comes - hours can pass first, so a fix whose issue
 has been closed or claimed since stops there and reports it as skipped.
 
@@ -103,7 +102,10 @@ in its own right:
 - **Mine** - issues opened by the resolved handle (see Settings).
 - **Someone else's** - a handle field lights up; that user's issues.
 - **Contributors** - everything filed from *outside* the org (author association
-  anything but `MEMBER` / `OWNER`, per `assets/filters.json`).
+  anything but `MEMBER` / `OWNER`, per `assets/filters.json`). GitLab has no author
+  association: there a project member (direct, inherited from its groups, or through a
+  group shared with the project or one of its groups) reads as `MEMBER`, anyone else as an
+  outsider.
 - **Org members** - everything filed from *inside* it.
 - **Specific issue** - a number/URL field lights up; do just that one, on the spot,
   with no queueing. It takes an issue link, not a PR link: the two differ by one path

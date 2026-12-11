@@ -780,10 +780,10 @@ private struct QuotaChart: View {
             // Task lifespans on the weekly line: a green dot where each began, a red
             // one where it finished, joined by a thin dashed green→red tie. Each dot
             // sits at its instant's weekly-quota level (startedPct/donePct) on its
-            // account's line, so it rides that line; a nil pct — no week reading to place it against — drops
-            // to a lane near the floor. A nil `done` (still running) is a
-            // lone start dot. Hard-coded green/red, like the half-way rule above: a
-            // marker's colour is its meaning, not a metric's tint.
+            // account's line, so it rides that line; a nil pct — no line of its account's
+            // or no week reading on it — drops to a lane near the floor. A nil `done`
+            // (still running) is a lone start dot. Hard-coded green/red, like the half-way
+            // rule above: a marker's colour is its meaning, not a metric's tint.
             let started = Color(red: 0.20, green: 0.78, blue: 0.35)
             let finished = Color(red: 1.0, green: 0.27, blue: 0.23)
             let laneY = padT + h - 3
