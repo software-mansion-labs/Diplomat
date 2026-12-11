@@ -37,10 +37,13 @@ export function startFarm(devices) {
       if (req.headers.authorization !== `Bearer ${farm.token}`) { send(401, { error: 'bad api token' }); return; }
       if (req.method === 'GET' && u.pathname === '/v1/devices') { send(200, { devices: farm.devices }); return; }
       if (req.method === 'POST' && u.pathname === '/v1/leases') {
-        const { device, ttl_s: ttl } = JSON.parse(raw || '{}');
-        const d = farm.devices.find((x) => x.id === device);
-        if (!d) { send(404, { error: 'unknown device' }); return; }
-        if (farm.refuseLease.delete(device) || d.state !== 'ready') { send(409, { error: 'device is leased' }); return; }
+        const { devices: ids, ttl_s: ttl } = JSON.parse(raw || '{}');
+        if (!Array.isArray(ids) || !ids.length) { send(400, { error: '`devices` must be a non-empty list of device ids' }); return; }
+        const unknown = ids.find((id) => !farm.devices.some((x) => x.id === id));
+        if (unknown) { send(404, { error: `unknown device ${unknown}` }); return; }
+        const d = ids.map((id) => farm.devices.find((x) => x.id === id))
+          .find((x) => !farm.refuseLease.delete(x.id) && x.state === 'ready');
+        if (!d) { send(409, { error: 'device is leased' }); return; }
         const id = crypto.randomUUID();
         const token = crypto.randomBytes(16).toString('hex');
         d.state = 'leased';
