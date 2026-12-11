@@ -1388,6 +1388,15 @@ private extension PipelineTestRun {
         check("a line too wide for its card shrinks ×0.85 a step, no further than its least",
               steps.count == 5 && zip(steps, [1.8, 1.53, 1.3005, 1.105425, 1]).allSatisfy { abs($0 - $1) < 1e-9 }
                   && PipelineZoom.steps(1, down: 1) == [1])
+        let step = pow(1.05, -18.0)
+        check("a card's chips and lines grow by 1 / zoom in 5% steps, set again only past one",
+              PipelineZoom.grow(2) == 1 && PipelineZoom.grow(1) == 1
+                  && abs(PipelineZoom.grow(step) - 1 / step) < 1e-9
+                  && PipelineZoom.grow(step * 0.99) == PipelineZoom.grow(step * 1.01)
+                  && PipelineZoom.grow(step * 1.03) < PipelineZoom.grow(step))
+        check("a card's queue badge is looked up by its item's id",
+              PipelineView.badges(grid, [Store.pipelineIdentity(gh(2)): .agent]) == [gh(2): .agent]
+                  && PipelineView.badges(grid, [:]).isEmpty)
 
         let model = PipelineGraphModel()
         model.room = CGSize(width: 300, height: 200)
@@ -1419,6 +1428,14 @@ private extension PipelineTestRun {
         check("…at the graph's far corner, as far as it goes",
               CGRect(origin: .zero, size: model.room).contains(f[gh(5)]!.offsetBy(dx: model.pan.x, dy: model.pan.y))
                   && model.pan == CGPoint(x: model.room.width - grid.size.width, y: model.room.height - grid.size.height))
+        model.reset()
+        check("the graph is drawn as far as its room shows it", model.shown(grid) == CGRect(x: 0, y: 0, width: 300, height: 200))
+        model.zoom(to: 2, at: .zero, grid)
+        model.drag(from: .zero, to: CGPoint(x: -100, y: -50), band: false, ended: true, grid)
+        check("…zoomed and panned, as the graph's unzoomed points", model.shown(grid) == CGRect(x: 50, y: 25, width: 150, height: 100))
+        model.room = .zero
+        check("…whole until the room is known", model.shown(grid) == CGRect(origin: .zero, size: grid.size))
+        model.room = CGSize(width: 300, height: 200)
         model.reset()
         model.selection = PipelineSelection(ids: [gh(5)], anchor: gh(5))
         let a = CGPoint(x: f[gh(1)]!.midX, y: f[gh(1)]!.midY), b = CGPoint(x: f[gh(4)]!.midX, y: f[gh(4)]!.midY)

@@ -337,6 +337,44 @@ enum WindowTest {
         moused.close()
         wide.pipelineEnabled = false
 
+        print("Pipeline: 300 cards zoom without each being laid out again")
+        let crowd = Store()
+        // Shaped as a busy operator's are: most from other repos, labelled at length, read-only and rated.
+        let crowdIds = (0..<300).map { "https://github.com/o/r/issues/\(1000 + $0)" }
+        crowd.pipelineResult = PipelineTickResult(
+            at: Date(),
+            items: crowdIds.indices.map { i in
+                PipelineItem(id: crowdIds[i], source: .github, kind: i % 2 == 0 ? .issue : .pr,
+                             label: i % 5 == 0 ? "#\(1000 + i)" : "an-org/a-long-repository-name#\(1000 + i)",
+                             title: "Issue \(i): a title as long as most are, which the card cuts at its second line",
+                             repo: "o/r", state: "open", writable: i % 3 == 0, rating: PipelineRating(risk: .low, complexity: .medium),
+                             stage: PipelineStage.allCases[i % PipelineStage.allCases.count], lane: .unrated, mine: true)
+            },
+            graph: PipelineGraph(nodes: crowdIds.indices.map { PipelineGraph.Node(id: crowdIds[$0], column: $0 % 3, row: $0 / 3) },
+                                 edges: crowdIds.indices.filter { $0 % 3 > 0 }.map {
+                                     PipelineGraph.Edge(from: crowdIds[$0 - 1], to: crowdIds[$0], kind: .fixes)
+                                 }))
+        crowd.pipelineRoots = nil
+        crowd.pipelineEnabled = true
+        let crowdGraph = PipelineGraphModel()
+        let crowded = hosted(PipelineView(isPresented: .constant(true), graph: crowdGraph), store: crowd,
+                             size: NSSize(width: MainRoot.fullWidth, height: 900))
+        let crowdLayout = views(PipelineMouseView.self, in: crowded.contentView).first?.layout ?? PipelineLayout()
+        let middle = CGPoint(x: crowdGraph.room.width / 2, y: crowdGraph.room.height / 2)
+        // A trackpad's steps, from 100% to 45%, each laid out and drawn before the next.
+        let zoomFrom = ProcessInfo.processInfo.systemUptime
+        for _ in 0..<42 {
+            crowdGraph.zoom(to: PipelineZoom.zoomed(crowdGraph.zoom, notches: -0.2), at: middle, crowdLayout)
+            RunLoop.main.run(until: Date())
+            crowded.contentView?.layoutSubtreeIfNeeded()
+            crowded.contentView?.displayIfNeeded()
+            CATransaction.flush()
+        }
+        let took = ProcessInfo.processInfo.systemUptime - zoomFrom
+        check("a trackpad zooms 300 cards from 100% to 45% within 2 s", crowdLayout.cards.count == 300 && took < 2,
+              String(format: "%d cards, %.2f s at %.0f%%", crowdLayout.cards.count, took, crowdGraph.zoom * 100))
+        crowded.close()
+
         let busy = Store()
         let panel = MainWindow(store: busy).window
         panel.setContentSize(NSSize(width: MainRoot.width - 300, height: 500))

@@ -325,11 +325,20 @@ struct PipelineView: View {
                 .cardChrome(padding: 6)
         } else if isImageRendering {
             // `ImageRenderer` proposes no height: the graph's own, cut at the edge if too wide.
-            PipelineViewport(layout: layout, badges: store.pipelineBadges, graph: graph)
+            PipelineViewport(layout: layout, badges: PipelineView.badges(layout, store.pipelineBadges), graph: graph)
                 .frame(height: layout.size.height * graph.zoom)
         } else {
-            PipelineViewport(layout: layout, badges: store.pipelineBadges, graph: graph) { focused = true }
+            PipelineViewport(layout: layout, badges: PipelineView.badges(layout, store.pipelineBadges), graph: graph) {
+                focused = true
+            }
         }
+    }
+
+    /// Each card's queue badge by its item's id, so a redraw parses no id.
+    static func badges(_ layout: PipelineLayout, _ byIdentity: [String: Store.PipelineBadge]) -> [String: Store.PipelineBadge] {
+        guard !byIdentity.isEmpty else { return [:] }
+        return Dictionary(layout.cards.compactMap { card in byIdentity[Store.pipelineIdentity(card.item.id)].map { (card.item.id, $0) } },
+                          uniquingKeysWith: { first, _ in first })
     }
 
     // MARK: - The picked cards
@@ -622,13 +631,19 @@ enum PipelineZoom {
 
     /// How much a card's chips grow to keep their size on screen, as far as its detail level
     /// allows. Twin of `pipelineview.pill_scale`.
-    static func pillScale(_ zoom: CGFloat) -> CGFloat {
-        switch detail(zoom) {
+    static func pillScale(_ zoom: CGFloat) -> CGFloat { pillScale(detail(zoom), grow: 1 / zoom) }
+
+    static func pillScale(_ detail: Detail, grow: CGFloat) -> CGFloat {
+        switch detail {
         case .full: return 1
-        case .compact: return min(1 / zoom, 1.8)
-        case .glance: return min(1 / zoom, 2.4)
+        case .compact: return min(grow, 1.8)
+        case .glance: return min(grow, 2.4)
         }
     }
+
+    /// `1 / zoom`, at least 1, in 5% steps: what a card's chips and lines grow by to keep their
+    /// size on screen. A zoom between two steps leaves every card as it is.
+    static func grow(_ zoom: CGFloat) -> CGFloat { max(1, pow(1.05, (-log(zoom) / log(1.05)).rounded())) }
 
     /// The scales a line too wide for its card tries. Twin of `pipelineview.fit_scale`.
     static func steps(_ scale: CGFloat, down: CGFloat) -> [CGFloat] {
@@ -685,8 +700,10 @@ private struct PipelineViewport: View {
         let lit = graph.selection.ids.union(graph.band.map { layout.hits($0) } ?? [])
         Color.clear
             .overlay(alignment: .topLeading) {
-                PipelineCanvas(layout: layout, badges: badges, selected: lit, zoom: zoom) { graph.selection.pick($0) }
-                    .offset(x: pan.x, y: pan.y)
+                PipelineCanvas(layout: layout, badges: badges, selected: lit, zoom: zoom, shown: graph.shown(layout)) {
+                    graph.selection.pick($0)
+                }
+                .offset(x: pan.x, y: pan.y)
             }
             .overlay(alignment: .topLeading) {
                 if let band = graph.band {
@@ -767,14 +784,16 @@ final class PipelineMouseView: NSView, NSViewToolTipOwner {
     }
 
     private func owns(_ event: NSEvent) -> Bool {
-        let over = event.window === window && window?.contentView?.hitTest(event.locationInWindow) === self
-        return PipelineMouseView.owns(over: over, phase: event.phase, momentum: event.momentumPhase, gestureOver: &gestureOver)
+        PipelineMouseView.owns(over: event.window === window && window?.contentView?.hitTest(event.locationInWindow) === self,
+                               phase: event.phase, momentum: event.momentumPhase, gestureOver: &gestureOver)
     }
 
     /// Whether a scroll is the graph's: one `over` it, or of a trackpad scroll that began over it.
-    static func owns(over: Bool, phase: NSEvent.Phase, momentum: NSEvent.Phase, gestureOver: inout Bool) -> Bool {
-        guard !phase.isEmpty || !momentum.isEmpty else { return over }
-        if !phase.isDisjoint(with: [.began, .mayBegin]) { gestureOver = over }
+    /// `over`, a hit test of the whole window, is read only for a wheel's notch or a gesture's start.
+    static func owns(over: @autoclosure () -> Bool, phase: NSEvent.Phase, momentum: NSEvent.Phase,
+                     gestureOver: inout Bool) -> Bool {
+        guard !phase.isEmpty || !momentum.isEmpty else { return over() }
+        if !phase.isDisjoint(with: [.began, .mayBegin]) { gestureOver = over() }
         return gestureOver
     }
 
@@ -858,33 +877,42 @@ extension PipelineView {
 
 // MARK: - Canvas
 
+/// Laid out unzoomed and scaled whole, so a zoom moves no card; only what `shown` touches is drawn.
 private struct PipelineCanvas: View {
     let layout: PipelineLayout
     let badges: [String: Store.PipelineBadge]
     let selected: Set<String>
     let zoom: CGFloat
+    let shown: CGRect
     let select: (String) -> Void
 
     var body: some View {
+        let detail = PipelineZoom.detail(zoom), grow = PipelineZoom.grow(zoom)
         ZStack(alignment: .topLeading) {
-            ForEach(Array(layout.bands.enumerated()), id: \.offset) { _, band in
-                RoundedRectangle(cornerRadius: 7 * zoom)
+            ForEach(layout.bands.indices.filter { layout.bands[$0].intersects(shown) }, id: \.self) { i in
+                let band = layout.bands[i]
+                RoundedRectangle(cornerRadius: 7)
                     .fill(Color.gray.opacity(0.07))
-                    .frame(width: band.width * zoom, height: band.height * zoom)
-                    .offset(x: band.minX * zoom, y: band.minY * zoom)
+                    .frame(width: band.width, height: band.height)
+                    .offset(x: band.minX, y: band.minY)
             }
             Canvas { ctx, _ in
-                ctx.scaleBy(x: zoom, y: zoom)
-                for link in layout.links { PipelineCanvas.draw(link, in: &ctx) }
+                ctx.translateBy(x: -shown.minX, y: -shown.minY)
+                for link in layout.links where link.path.boundingRect.union(link.arrow.boundingRect).intersects(shown) {
+                    PipelineCanvas.draw(link, in: &ctx)
+                }
             }
-            .frame(width: layout.size.width * zoom, height: layout.size.height * zoom)
-            ForEach(layout.cards, id: \.item.id) { card in
-                PipelineCard(item: card.item, badge: badges[Store.pipelineIdentity(card.item.id)],
-                             selected: selected.contains(card.item.id), zoom: zoom) { select(card.item.id) }
-                    .offset(x: card.frame.minX * zoom, y: card.frame.minY * zoom)
+            .frame(width: shown.width, height: shown.height)
+            .offset(x: shown.minX, y: shown.minY)
+            ForEach(layout.cards.filter { $0.frame.intersects(shown) }, id: \.item.id) { card in
+                PipelineCard(item: card.item, badge: badges[card.item.id],
+                             selected: selected.contains(card.item.id), detail: detail, grow: grow) { select(card.item.id) }
+                    .equatable()
+                    .offset(x: card.frame.minX, y: card.frame.minY)
             }
         }
-        .frame(width: layout.size.width * zoom, height: layout.size.height * zoom, alignment: .topLeading)
+        .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
+        .scaleEffect(zoom, anchor: .topLeading)
     }
 
     static func draw(_ link: PipelineLayout.Link, in ctx: inout GraphicsContext) {
@@ -896,19 +924,23 @@ private struct PipelineCanvas: View {
 
 // MARK: - A card
 
-/// Drawn at its unzoomed size and scaled, so its text is set once per detail level
-/// (`PipelineZoom.detail`); its lines and chips keep their width on screen as it shrinks.
-private struct PipelineCard: View {
+/// At its unzoomed size, its chips and lines grown by `grow` (`PipelineZoom.grow`).
+private struct PipelineCard: View, Equatable {
     let item: PipelineItem
     let badge: Store.PipelineBadge?
     let selected: Bool
-    let zoom: CGFloat
+    let detail: PipelineZoom.Detail
+    let grow: CGFloat
     let select: () -> Void
+
+    static func == (a: PipelineCard, b: PipelineCard) -> Bool {
+        a.item == b.item && a.badge == b.badge && a.selected == b.selected && a.detail == b.detail && a.grow == b.grow
+    }
 
     var body: some View {
         let laneTint = PipelineTint.lane(item.lane)
         let shape = RoundedRectangle(cornerRadius: 5)
-        let line = 1 / min(zoom, 1)
+        let line = grow
         let size = PipelineLayout.cardSize
         return content
             .padding(.leading, 6 + 3 * line).padding(.trailing, 7).padding(.vertical, 6)
@@ -922,77 +954,95 @@ private struct PipelineCard: View {
             .overlay(shape.strokeBorder(selected ? Color.accentColor : Color.gray.opacity(0.32),
                                         lineWidth: (selected ? 2 : 1) * line))
             .opacity(item.lane == .done ? 0.6 : 1)
-            .scaleEffect(zoom, anchor: .topLeading)
-            .frame(width: size.width * zoom, height: size.height * zoom, alignment: .topLeading)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction(.default, select)
     }
 
     @ViewBuilder
     private var content: some View {
-        let pills = PipelineZoom.pillScale(zoom)
-        switch PipelineZoom.detail(zoom) {
+        let pills = PipelineZoom.pillScale(detail, grow: grow)
+        switch detail {
         case .full:
             VStack(alignment: .leading, spacing: 3) {
-                head(1)
+                head
                 Text(item.title).font(.system(size: 10.5))
                     .lineLimit(2).truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                 Spacer(minLength: 0)
                 HStack(spacing: 3) {
-                    rating(1)
+                    rating
                     Spacer(minLength: 2)
                     PipelineStageChip(stage: item.stage)
                 }
             }
         case .compact:
             VStack(alignment: .leading, spacing: 3) {
-                PipelineCard.fitting(pills) { head($0) }
+                PipelineCard.fitting(pills) { head }
                 Spacer(minLength: 0)
-                PipelineCard.fitting(pills) { PipelineStageChip(stage: item.stage, scale: $0) }
-                PipelineCard.fitting(pills) { rating($0) }
+                PipelineCard.fitting(pills) { PipelineStageChip(stage: item.stage) }
+                PipelineCard.fitting(pills) { rating }
             }
         case .glance:
-            PipelineCard.fitting(pills, down: 0.5) { PipelineStageChip(stage: item.stage, scale: $0) }
+            PipelineCard.fitting(pills, down: 0.5) { PipelineStageChip(stage: item.stage) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-
-    /// `make` at the largest of `PipelineZoom.steps` that fits.
+    /// `make` scaled by the largest of `PipelineZoom.steps` that fits.
     private static func fitting<V: View>(_ scale: CGFloat, down: CGFloat = 1,
-                                         @ViewBuilder _ make: @escaping (CGFloat) -> V) -> some View {
+                                         @ViewBuilder _ make: @escaping () -> V) -> some View {
         let steps = PipelineZoom.steps(scale, down: down)
         return ViewThatFits(in: .horizontal) {
-            ForEach(steps.indices, id: \.self) { make(steps[$0]) }
+            ForEach(steps.indices, id: \.self) { i in
+                PipelineScaled(scale: steps[i]) { make().scaleEffect(steps[i], anchor: .topLeading) }
+            }
         }
     }
 
-    private func head(_ scale: CGFloat) -> some View {
-        HStack(spacing: 4 * scale) {
+    private var head: some View {
+        HStack(spacing: 4) {
             Image(systemName: PipelineTint.glyph(item))
-                .font(.system(size: 9.5 * scale, weight: .semibold))
+                .font(.system(size: 9.5, weight: .semibold))
                 .foregroundStyle(PipelineTint.source(item.source))
-            Text(item.label).font(.system(size: 10 * scale, weight: .semibold, design: .monospaced))
+            Text(item.label).font(.system(size: 10, weight: .semibold, design: .monospaced))
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 2)
             if item.hold != nil {
-                Image(systemName: "hand.raised.fill").font(.system(size: 8.5 * scale))
+                Image(systemName: "hand.raised.fill").font(.system(size: 8.5))
                     .foregroundStyle(.orange)
             }
             if !item.writable {
-                Image(systemName: "lock.fill").font(.system(size: 8 * scale)).foregroundStyle(.secondary)
+                Image(systemName: "lock.fill").font(.system(size: 8)).foregroundStyle(.secondary)
             }
-            if let badge { PipelineQueueBadge(badge: badge, scale: scale) }
+            if let badge { PipelineQueueBadge(badge: badge) }
         }
     }
 
-    private func rating(_ scale: CGFloat) -> some View {
-        HStack(spacing: 3 * scale) {
-            PipelineLevelBadge(letter: "R", level: item.rating?.risk, scale: scale)
-            PipelineLevelBadge(letter: "C", level: item.rating?.complexity, scale: scale)
+    private var rating: some View {
+        HStack(spacing: 3) {
+            PipelineLevelBadge(letter: "R", level: item.rating?.risk)
+            PipelineLevelBadge(letter: "C", level: item.rating?.complexity)
         }
+    }
+}
+
+/// Room `scale` times its view's size, for the view drawn scaled as much: a new scale sets no text again.
+private struct PipelineScaled: Layout {
+    let scale: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews.first?.sizeThatFits(unscaled(proposal)) ?? .zero
+        return CGSize(width: size.width * scale, height: size.height * scale)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                              proposal: ProposedViewSize(width: bounds.width / scale, height: bounds.height / scale))
+    }
+
+    private func unscaled(_ proposal: ProposedViewSize) -> ProposedViewSize {
+        ProposedViewSize(width: proposal.width.map { $0 / scale }, height: proposal.height.map { $0 / scale })
     }
 }
 
@@ -1502,30 +1552,28 @@ private struct PipelineActionButton: View {
 private struct PipelineLevelBadge: View {
     let letter: String
     let level: PipelineLevel?
-    var scale: CGFloat = 1
 
     var body: some View {
         let tint = PipelineTint.level(level)
         return Text("\(letter) \(level.map(PipelineTint.word) ?? "?")")
-            .font(.system(size: 8.5 * scale, weight: .bold))
+            .font(.system(size: 8.5, weight: .bold))
             .foregroundStyle(tint)
             .lineLimit(1)
-            .padding(.horizontal, 4 * scale).padding(.vertical, scale)
-            .background(RoundedRectangle(cornerRadius: 3 * scale).fill(tint.opacity(0.15)))
+            .padding(.horizontal, 4).padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 3).fill(tint.opacity(0.15)))
             .fixedSize()
     }
 }
 
 private struct PipelineStageChip: View {
     let stage: PipelineStage
-    var scale: CGFloat = 1
 
     var body: some View {
         let tint = PipelineTint.stage(stage)
-        return Text(stage.rawValue).font(.system(size: 8.5 * scale, weight: .bold))
+        return Text(stage.rawValue).font(.system(size: 8.5, weight: .bold))
             .foregroundStyle(tint)
             .lineLimit(1)
-            .padding(.horizontal, 5 * scale).padding(.vertical, scale)
+            .padding(.horizontal, 5).padding(.vertical, 1)
             .background(Capsule().fill(tint.opacity(0.15)))
             .fixedSize()
     }
@@ -1533,17 +1581,16 @@ private struct PipelineStageChip: View {
 
 private struct PipelineQueueBadge: View {
     let badge: Store.PipelineBadge
-    var scale: CGFloat = 1
 
     var body: some View {
         let agent = badge == .agent
         let tint: Color = agent ? .blue : .orange
-        return HStack(spacing: 2 * scale) {
-            Image(systemName: agent ? "cpu" : "clock").font(.system(size: 7.5 * scale, weight: .bold))
-            Text(agent ? "agent" : "queued").font(.system(size: 8.5 * scale, weight: .bold))
+        return HStack(spacing: 2) {
+            Image(systemName: agent ? "cpu" : "clock").font(.system(size: 7.5, weight: .bold))
+            Text(agent ? "agent" : "queued").font(.system(size: 8.5, weight: .bold))
         }
         .foregroundStyle(tint)
-        .padding(.horizontal, 4 * scale).padding(.vertical, scale)
+        .padding(.horizontal, 4).padding(.vertical, 1)
         .background(Capsule().fill(tint.opacity(0.16)))
         .fixedSize()
     }
