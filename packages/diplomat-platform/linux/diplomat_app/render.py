@@ -71,7 +71,6 @@ def _settings_fixture(store: Store, *, explain: bool) -> None:
     store.auto_approve_enabled = True
     store.auto_review_overrides = [*autofix.AUTO_REVIEW_SEED,
                                    autofix.AutoReviewOverride("t0tl", "deep")]
-    store.community_issues_enabled = True
     store.review_requests_handled = 7
     store.unaddressed_reviews = 2
     store.pipeline_enabled = True

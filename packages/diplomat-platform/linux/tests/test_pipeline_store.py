@@ -2537,13 +2537,13 @@ def test_only_the_pipelines_asks_are_withdrawn(pipe):
 
 
 def _asked(effect: dict) -> autofix.RequestedWork:
-    """The community monitor's fix of the effect's issue, or a Review-PRs sweep's review of
+    """A Fix-issues sweep's fix of the effect's issue, or a Review-PRs sweep's review of
     its PR."""
     if effect["kind"] == "review":
         cfg = review.ReviewConfig(specific_pr="7", me="alice", home=ROOT).prompt_payload()
         return autofix.RequestedWork(number=7, url=PR, author="", config=cfg, repo="o/r")
     cfg = issues.IssueConfig(target=issues.Target.CONTRIBUTORS, me="alice", home=ROOT)
-    return autofix.RequestedWork(number=12, url=ISSUE, author="carol",
+    return autofix.RequestedWork(number=12, url=ISSUE, author="",
                                  config=cfg.for_issue(12).prompt_payload(), repo="o/r")
 
 

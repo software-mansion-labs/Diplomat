@@ -462,35 +462,6 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Whether to queue a reproduce-and-fix of every issue the community files from
-    /// here on. Persisted; kicks a poll on enable. Off, nothing is queued and the mark
-    /// is dropped, so switching it back on starts from that moment
-    /// (`queueCommunityIssues`).
-    @Published var communityIssuesEnabled: Bool {
-        didSet {
-            persist(communityIssuesEnabled, forKey: Keys.communityIssuesEnabled)
-            if !communityIssuesEnabled { communityIssuesSince = [:] }
-            if communityIssuesEnabled && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
-        }
-    }
-
-    /// Where each root's next community-issue scan starts (`Filters.newCommunityIssues`),
-    /// by root key. A root with no mark starts from its first scan, so adding a
-    /// root never queues the issues it already had. A mark is dropped only for a root
-    /// that is gone while every root path resolved (`rootsResolved`), so re-adding a
-    /// removed root does not queue its backlog either, and a root whose path failed to
-    /// resolve for a poll keeps its mark.
-    private(set) var communityIssuesSince: [String: Date] {
-        didSet { persist(communityIssuesSince, forKey: Keys.communityIssuesSince) }
-    }
-
-    /// The stored marks: a map, or the single date a one-repo build kept, which was the
-    /// primary root's.
-    nonisolated static func communityMarks(_ stored: Any?, primary: String) -> [String: Date] {
-        if let date = stored as? Date { return [primary: date] }
-        return stored as? [String: Date] ?? [:]
-    }
-
     /// Whether the operator's `!Diplomat` comments queue agents (`pollDiplomatComments`).
     /// Persisted; kicks a poll on enable. Off, nothing is read and the marks stand, so
     /// switching it back on runs the commands left meanwhile, `Commands.lookback` back at most.
@@ -502,7 +473,8 @@ final class Store: ObservableObject {
     }
 
     /// How far each root's `!Diplomat` comments have been read, by root key. A root with no
-    /// mark reads back `Commands.lookback`; dropped as `communityIssuesSince`'s are.
+    /// mark reads back `Commands.lookback`. A mark is dropped only for a root that is gone
+    /// while every root path resolved (`rootsResolved`).
     private(set) var diplomatCommentMarks: [String: CommandMark] {
         didSet { persistJSON(diplomatCommentMarks, forKey: Keys.diplomatCommentReads) }
     }
@@ -1298,8 +1270,6 @@ final class Store: ObservableObject {
         static let autofixReviews = "autofixReviewsHandled"
         static let reviewRequestsEnabled = "reviewRequestsEnabled"
         static let reviewAllowlistRaw = "reviewAllowlistRaw"
-        static let communityIssuesEnabled = "communityIssuesEnabled"
-        static let communityIssuesSince = "communityIssuesSince"
         static let diplomatCommentsEnabled = "diplomatCommentsEnabled"
         static let diplomatCommentReads = "diplomatCommentReads"
         static let reviewReqAttempts = "reviewReqAttempts"
@@ -1491,6 +1461,9 @@ final class Store: ObservableObject {
             Store.migrateTerminalChoiceIfNeeded()
             // The `!Diplomat` marks' old key: they may stand past a command never taken.
             UserDefaults.standard.removeObject(forKey: "diplomatCommentMarks")
+            // Left by older builds; nothing reads them.
+            UserDefaults.standard.removeObject(forKey: "communityIssuesEnabled")
+            UserDefaults.standard.removeObject(forKey: "communityIssuesSince")
         }
         let defaults = UserDefaults.standard
         usernameOverride = defaults.string(forKey: Keys.usernameOverride) ?? ""
@@ -1535,9 +1508,6 @@ final class Store: ObservableObject {
         prAutofixEnabled = defaults.object(forKey: Keys.prAutofixEnabled) as? Bool ?? true
         reviewRequestsEnabled = defaults.object(forKey: Keys.reviewRequestsEnabled) as? Bool ?? true
         reviewAllowlistRaw = defaults.string(forKey: Keys.reviewAllowlistRaw) ?? ""
-        communityIssuesEnabled = defaults.object(forKey: Keys.communityIssuesEnabled) as? Bool ?? true
-        communityIssuesSince = Store.communityMarks(defaults.object(forKey: Keys.communityIssuesSince),
-                                                    primary: primary)
         diplomatCommentsEnabled = defaults.object(forKey: Keys.diplomatCommentsEnabled) as? Bool ?? true
         diplomatCommentMarks = defaults.data(forKey: Keys.diplomatCommentReads)
             .flatMap { try? JSONDecoder().decode([String: CommandMark].self, from: $0) } ?? [:]
@@ -3146,11 +3116,11 @@ final class Store: ObservableObject {
     /// run, which polls nothing; the queue self-test turns it on over a stand-in `gh`.
     var pollsEarly = !Headless.active
 
-    /// The least time from one poll's start to a poll brought forward. A poll is 18
-    /// GraphQL points per root (monitor-prs 13, issues 3, closed-prs 1, review-requests
-    /// 1), plus base-checks' 1 per base branch a PR failing a check targets and pr-threads'
-    /// 1 per page of a PR's review threads past the first, so one a minute with one root
-    /// is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
+    /// The least time from one poll's start to a poll brought forward. A poll is 15
+    /// GraphQL points per root (monitor-prs 13, closed-prs 1, review-requests 1), plus
+    /// base-checks' 1 per base branch a PR failing a check targets and pr-threads' 1 per
+    /// page of a PR's review threads past the first, so one a minute with one root is
+    /// ~900 of the 5000 an hour, beside the slow refresh's ~700.
     var earlyPollFloor: TimeInterval = 60
 
     /// The poll brought forward and not yet started.
@@ -3277,7 +3247,6 @@ final class Store: ObservableObject {
             stagedQueue = []
             if let snaps { await pollMyPRs(snaps: snaps) }
             await pollReviewRequests(read, complete: complete)
-            await pollCommunityIssues(read)
             await pollDiplomatComments(read)
             // Last, so the monitors' finds keep the places they were found in: the
             // operator's own sweep bands behind them anyway, and a fifty-item ask
@@ -3556,87 +3525,11 @@ final class Store: ObservableObject {
         persistJSON(map, forKey: Keys.myCIAttempts)
     }
 
-    /// Each root on its own mark, so one root's failed fetch holds back that root alone.
-    /// A failed read keeps its root's mark and is logged (`noteRootsRead`), never failed
-    /// as a poll, even in every root: nothing owed is read from it, so the other roots'
-    /// drain and commit go on (a repo gh cannot see would hold them forever). A root whose
-    /// "me" cannot be read is held the same way: its fixes would run as nobody.
-    ///
-    /// Not private: the queue self-test drives it.
-    func pollCommunityIssues(_ polled: [PRRef.LocalRepo]) async {
-        guard communityIssuesEnabled else { return }
-        var read: [PRRef.LocalRepo] = []
-        var failed: [(root: PRRef.LocalRepo, error: Error)] = []
-        for root in polled {
-            let found: [OpenIssue]
-            let me: String
-            do {
-                found = try await API.fetchOpenIssues(root)
-                me = try await self.me(for: root)
-            } catch {
-                failed.append((root, error))
-                continue
-            }
-            read.append(root)
-            queueCommunityIssues(found, root: root, me: me)
-        }
-        noteRootsRead("Issues", read: read, failed: failed)
-    }
-
-    /// Queue one fix for each issue the community filed since the last scan of
-    /// `found`, `root`'s open issues, each fix run as `me` (`me(for:)` of the root).
-    ///
-    /// Queued as an ask, the same row a Fix-issues sweep of the community leaves,
-    /// because nothing on GitHub would re-offer it: the mark moves past each issue once
-    /// (`Filters.newCommunityIssues`). So it is offered until it is dispatched, can be
-    /// cancelled, and re-reads its issue when its turn comes.
-    ///
-    /// While the ban list cannot be read nothing is queued and only a root with no mark
-    /// takes one, so each issue filed meanwhile is judged once it reads.
-    ///
-    /// Not private: the queue self-test drives it with a fixture fetch.
-    func queueCommunityIssues(_ found: [OpenIssue], root: PRRef.LocalRepo, me: String) {
-        let bans = BanList.readFile()
-        let key = root.key
-        let since = communityIssuesSince[key]
-        var marks = communityIssuesSince
-        if rootsResolved {
-            let current = Set(roots.map(\.key))
-            marks = marks.filter { current.contains($0.key) }
-        }
-        defer { communityIssuesSince = marks }
-        guard !bans.isUnreadable || since == nil else {
-            marks[key] = since
-            return
-        }
-        let scan = Filters.newCommunityIssues(found, since: since, now: Date())
-        let banned = BanList.read(bans)
-        for issue in scan.fresh {
-            let label = itemLabel(PRRef.itemKey(owner: root.owner, repo: root.repo,
-                                                number: issue.number, host: root.host))
-            let who = "Issue \(label) by @\(issue.author)"
-            if BanList.isBanned(issue.author, in: banned) {
-                AuditLog.log("auto", "ban-skip", "\(who) — author is banned, not queued")
-                continue
-            }
-            var cfg = IssueConfig(target: .contributors, me: me)
-            cfg.home = root
-            if requestOne(RequestedWork(number: issue.number, url: issue.url,
-                                        author: issue.author,
-                                        config: .issues(cfg.forIssue(issue.number)),
-                                        repo: key)) {
-                AuditLog.log("auto", "community-issue", "\(who) — fix queued")
-            }
-        }
-        marks[key] = scan.since
-        if !scan.fresh.isEmpty { refreshAudit() }
-    }
-
     /// The `what` the `!Diplomat` comment reads are logged under (`noteRootsRead`).
     private static let diplomatCommentsRead = "!Diplomat comments"
 
-    /// Each root on its own `CommandMark`, read as the community issues are: a root whose
-    /// read fails keeps its mark and is logged, never failed as a poll. A root with no mark
+    /// Each root on its own `CommandMark`, so one root's failed read holds back that root
+    /// alone: it keeps its mark and is logged, never failed as a poll. A root with no mark
     /// reads back `Commands.lookback` (`CommandMark.unread`). A command found but not taken
     /// holds the mark at it (`Commands.advance`'s `deferred`), so a later read still returns
     /// it. Each command queued gets 👀 (`reactToCommands`), which later reads skip.
