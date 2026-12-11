@@ -28,7 +28,7 @@ Object.assign(process.env, sb.env, {
 const { callDaemon, spawnDaemon } = await import('../src/ipc.js');
 const settings = (obj) => fs.writeFileSync(sb.env.DIPLOMAT_CONFIG, JSON.stringify(obj));
 const targets = (list) => list.map((m) => m.target).sort();
-async function until(ok, what, ms = 3000) {
+async function until(ok, what, ms = 20000) {
   const deadline = Date.now() + ms;
   let st;
   while (Date.now() < deadline) {
@@ -56,10 +56,16 @@ try {
   });
 
   await check('a machine let back in is read at once, not at the next scan', async () => {
+    // A probe round on a loaded machine takes seconds.
+    const h = JSON.parse(fs.readFileSync(sb.env.FAKE_SSH_HOSTS, 'utf8'));
+    h.quick.delayMs = 3000;
+    sb.setHosts(h);
     settings({});
     const st = await until((x) => x.machines.some((m) => m.target === 'quick'), 'quick back');
     assert.deepEqual(st.excluded, []);
     assert.ok(st.machines.find((m) => m.target === 'quick').aliases.includes('quick-ip'), 'one machine, two names');
+    delete h.quick.delayMs;
+    sb.setHosts(h);
   });
 
   await check('a pause that runs out ends on time, not at the next scan', async () => {
