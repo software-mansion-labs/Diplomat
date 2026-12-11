@@ -2187,9 +2187,9 @@ class Store(QObject):
                         root, s.number, self._signed_in(root))
                     if not autofix.ci_shared_posted(s.head_sha, mine):
                         autofixmonitor.post_pr_comment(root, s.number, body)
-                        activity.log(autofix.SOURCE_AUTO, "ci-shared", autofix.dispatch_label(
-                            autofix.SOURCE_AUTO, f"CI fails on {s.base_ref} too · "
-                            f"{self._item_label(s.url, s.number)}"))
+                        activity.log(autofix.SOURCE_AUTO, "ci-shared",
+                                     f"Commented on {self._item_label(s.url, s.number)} that the "
+                                     f"checks failing at {s.head_sha[:7]} fail on {s.base_ref} too")
                 except Exception as exc:  # noqa: BLE001 - any failure is retried next poll
                     failed.setdefault(root.key, (root, exc))
                     continue

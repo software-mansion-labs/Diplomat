@@ -4718,7 +4718,7 @@ def test_a_pr_failing_only_what_its_base_fails_gets_one_comment(store, monkeypat
 
     assert calls == [_read(7), _post(7)] and spawns == []
     assert [e.detail for e in activity.read() if e.action == "ci-shared"] == [
-        "Auto · CI fails on main too · #7"]
+        "Commented on #7 that the checks failing at h7 fail on main too"]
 
 
 def test_a_head_is_commented_once_and_a_new_head_again(store, monkeypatch):
@@ -4798,7 +4798,7 @@ def test_a_failed_read_or_post_is_tried_again_next_poll_and_said_once(store, mon
     assert [(e.action, e.detail) for e in reversed(activity.read())
             if e.action in ("root-read-failed", "root-read-recovered", "ci-shared")] == [
         ("root-read-failed", "CI comments of o/r unreadable, its work waits: gh exited 1: HTTP 502"),
-        ("ci-shared", "Auto · CI fails on main too · #7"),
+        ("ci-shared", "Commented on #7 that the checks failing at h7 fail on main too"),
         ("root-read-recovered", "CI comments of o/r readable again")]
 
 
