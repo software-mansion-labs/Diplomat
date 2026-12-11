@@ -109,9 +109,20 @@ public enum CIRead {
         }
     }
 
-    /// `base-checks`' answer: each of the branch's newest commits' checks, newest first;
-    /// none for a branch that is gone.
-    public static func baseCommits(_ data: Data) throws -> [[CICheck]] {
+    /// One of a base branch's newest commits.
+    public struct BaseCommit: Equatable {
+        public let oid: String
+        public let checks: [CICheck]
+
+        public init(oid: String, checks: [CICheck]) {
+            self.oid = oid
+            self.checks = checks
+        }
+    }
+
+    /// `base-checks`' answer: the branch's newest commits, newest first; none for a branch
+    /// that is gone.
+    public static func baseCommits(_ data: Data) throws -> [BaseCommit] {
         struct Resp: Decodable {
             let data: D
             struct D: Decodable { let repository: Repo? }
@@ -119,11 +130,11 @@ public enum CIRead {
             struct Ref: Decodable { let target: Target? }
             struct Target: Decodable { let history: History? }
             struct History: Decodable { let nodes: [Commit?] }
-            struct Commit: Decodable { let statusCheckRollup: Rollup? }
+            struct Commit: Decodable { let oid: String?; let statusCheckRollup: Rollup? }
         }
         let r = try JSONDecoder().decode(Resp.self, from: data)
         return (r.data.repository?.ref?.target?.history?.nodes ?? []).map {
-            $0?.statusCheckRollup?.checks ?? []
+            BaseCommit(oid: $0?.oid ?? "", checks: $0?.statusCheckRollup?.checks ?? [])
         }
     }
 
@@ -156,6 +167,42 @@ public enum CIRead {
         }
     }
 
+    /// The newest of the base's `commits` (newest first) that decided one of `checks` as
+    /// failed, by `regressions`' rule; "" when none did.
+    public static func failedAt(_ checks: [String], base commits: [BaseCommit]) -> String {
+        let judged = commits.map { latest($0.checks) }
+        return checks.compactMap { key in
+            judged.firstIndex { $0[key] == .passed || $0[key] == .failed }
+                .flatMap { judged[$0][key] == .failed ? $0 : nil }
+        }.min().map { commits[$0].oid } ?? ""
+    }
+
+    /// The comment left on `s` when every check failing at its head fails on its base too
+    /// (`assets/ci.json`'s `sharedComment`); nil when one does not, or the base commit is
+    /// unknown.
+    public static func sharedComment(_ s: PRSnapshot) -> String? {
+        guard !s.ciFailing.isEmpty, s.ciRegressions.isEmpty, !s.ciSharedAt.isEmpty,
+              !s.headSha.isEmpty, !s.baseRef.isEmpty, let texts = try? CoreAssets.ci().sharedComment
+        else { return nil }
+        let named = s.ciFailing.prefix(CIFixConfig.maxNamed).map { c -> String in
+            "**\(c.filter { $0 != "*" && $0 != "`" && !$0.isNewline }.prefix(120))**"
+        }
+        let more = s.ciFailing.count - named.count
+        let items = more > 0 ? named + ["\(more) more"] : Array(named)
+        let checks = items.count == 1 ? items[0]
+            : items.dropLast().joined(separator: ", ") + " and " + items[items.count - 1]
+        return [("{head}", s.headSha), ("{checks}", checks), ("{base}", s.baseRef), ("{baseHead}", s.ciSharedAt)]
+            .reduce(s.ciFailing.count == 1 ? texts.one : texts.many) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+    }
+
+    /// Whether one of `bodies` is `sharedComment` at `head`: its text up to the head.
+    public static func sharedPosted(head: String, bodies: [String]) -> Bool {
+        guard !head.isEmpty, let one = try? CoreAssets.ci().sharedComment.one,
+              let at = one.range(of: "{head}") else { return false }
+        let mark = one[..<at.lowerBound] + head
+        return bodies.contains { $0.contains(mark) }
+    }
+
     /// The base branches whose checks `snaps` need judging against: those of PRs failing
     /// a check, sorted.
     public static func basesNeeded(_ snaps: [PRSnapshot]) -> [String] {
@@ -179,6 +226,16 @@ public enum CIReconcile {
                         ReviewReconcile.retryDelay(afterAttempts: rec.attempts))
         let elapsed = now.timeIntervalSince(rec.lastDispatchedAt)
         return elapsed < delay ? .skipCoolingDown(delay - elapsed) : .dispatch(attemptNumber: rec.attempts + 1)
+    }
+
+    /// `prior` for a head whose every failing check its base fails too: a run that ended on
+    /// it no longer concludes it, so once the base passes them the head is asked again, on
+    /// the ladder.
+    public static func rearmed(_ prior: ReviewAttempt, head: String) -> ReviewAttempt {
+        guard prior.requestedAt == head else { return prior }
+        var rec = prior
+        rec.concludedAt = nil
+        return rec
     }
 }
 

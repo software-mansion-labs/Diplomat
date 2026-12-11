@@ -97,6 +97,12 @@ public enum CoreAssets {
     public struct CI: Decodable {
         public let scope: [String: String]
         public let blocks: [String: String]
+        public let sharedComment: SharedComment
+        /// `CIRead.sharedComment`'s text, naming one check or several.
+        public struct SharedComment: Decodable {
+            public let one: String
+            public let many: String
+        }
     }
 
     /// `command.json`: the prompt of the agent the operator's `!Diplomat` comments queue.

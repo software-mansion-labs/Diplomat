@@ -1,5 +1,5 @@
 {
-  "_comment": "The Fix-CI prompt model: the text of the PR auto-fix monitor's job for one of my PRs whose CI fails checks its base branch does not. Single source for both front-ends; the assembly lives in CIFix.swift, which the Linux front-end reaches through the diplomat-core CLI.",
+  "_comment": "The Fix-CI prompt model: the text of the PR auto-fix monitor's job for one of my PRs whose CI fails checks its base branch does not, and the comment left on one whose base fails them all too. Single source for both front-ends; the assembly lives in CIFix.swift, which the Linux front-end reaches through the diplomat-core CLI.",
   "scope": {
     "single": "Take PR #{pr} in {owner}/{repo}. Use the `gh` CLI to fetch it and check out its branch."
   },
@@ -9,5 +9,9 @@
     "bar": "Where the check's command can run here, reproduce the failure before you fix it and run it again after: push only a fix you saw pass. Push plain commits; never force-push or rewrite the branch's history.",
     "summary": "At the end give me a summary: each failing check, its cause, and what you did about it - the fix pushed, the base merged in, the jobs re-run - or why you left it.",
     "trailer": "No AI attribution anywhere in git/GitHub - commits authored as me, no Co-Authored-By, no \"Generated with\" taglines."
+  },
+  "sharedComment": {
+    "one": "\\[[Diplomat](https://github.com/latekvo/Diplomat)\\]: This PR's CI is red at {head} for reasons that are not its own: {checks} fails on **{base}** as well, at {baseHead}.\n\nUnder this repository's standing order, Diplomat leaves such a failure alone and merges **{base}** in once it passes there.",
+    "many": "\\[[Diplomat](https://github.com/latekvo/Diplomat)\\]: This PR's CI is red at {head} for reasons that are not its own: {checks} fail on **{base}** as well, at {baseHead}.\n\nUnder this repository's standing order, Diplomat leaves such a failure alone and merges **{base}** in once it passes there."
   }
 }

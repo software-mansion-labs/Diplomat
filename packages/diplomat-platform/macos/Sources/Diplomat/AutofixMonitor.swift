@@ -24,7 +24,7 @@ enum AutofixMonitor {
                 try await GH.graphql("monitor-prs", repo: nil, variables: [("q", q)]),
                 path: ["data", "search", "nodes"],
                 page: { try await API.reviewThreadsPage(root, number: $0, after: $1) }), me: me)
-            var bases: [String: [[CICheck]]] = [:]
+            var bases: [String: [CIRead.BaseCommit]] = [:]
             for base in CIRead.basesNeeded(snaps) {
                 bases[base] = try CIRead.baseCommits(try await GH.graphql(
                     "base-checks", repo: (root.owner, root.repo), variables: [("ref", CIRead.baseRef(base))]))
@@ -47,7 +47,8 @@ enum AutofixMonitor {
                                     threadsUnresolved: s.threadsUnresolved,
                                     threadsIOwe: s.threadsIOwe, headSha: s.headSha,
                                     baseRef: s.baseRef, ciState: s.ciState,
-                                    ciFailing: s.ciFailing, ciRegressions: s.ciRegressions))
+                                    ciFailing: s.ciFailing, ciRegressions: s.ciRegressions,
+                                    ciSharedAt: s.ciSharedAt))
         }
         return snaps
     }
