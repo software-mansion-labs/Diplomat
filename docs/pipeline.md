@@ -221,7 +221,7 @@ A [`!Diplomat` comment](automation.md#autonomous-monitors) asking for other rati
 agent set that rating: a file in `set/` holding `{"item": <its URL>, "risk": <level>,
 "complexity": <level>}`. The next sync that reads the item keeps it as the item's rating, lower
 too, withdraws any rating asked for it, and deletes the file; one a sync reading everything did not
-find is dropped with a notice. Until the item wears it, its labels do not raise it and, where
+find, or read merged or closed, is dropped with a notice. Until the item wears it, its labels do not raise it and, where
 mirrored, are written over; then they raise it as any rating's. The diff floor still holds a PR off
 the fast track, and a fast-track PR is still rated again at its clean head, never below it.
 

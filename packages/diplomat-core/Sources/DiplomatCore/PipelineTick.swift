@@ -1443,7 +1443,8 @@ final class PipelineSync {
 
     /// Keeps each rating the operator set (`PipelineSetRating`) as its item's, oldest first,
     /// withdrawing any rating asked for it, and deletes its file. One whose item this sync did
-    /// not read waits for one that does, unless every source was read whole.
+    /// not read waits for one that does, unless every source was read whole; one whose item
+    /// is merged or closed is dropped, since its rating is not kept.
     func takeSetRatings() {
         guard blocked == nil else { return }
         let fm = FileManager.default
@@ -1459,6 +1460,11 @@ final class PipelineSync {
                     notice("\(request.item) was not read, so the rating set for it was dropped")
                     try? fm.removeItem(at: s.file)
                 }
+                continue
+            }
+            guard open(entries[i]) else {
+                notice("\(request.item) is \(entries[i].item.state), so the rating set for it was dropped")
+                try? fm.removeItem(at: s.file)
                 continue
             }
             let id = entries[i].id
