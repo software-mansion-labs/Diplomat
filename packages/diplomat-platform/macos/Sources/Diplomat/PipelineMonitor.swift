@@ -884,21 +884,22 @@ extension Store {
         Task { await runPipelineSyncOnce() }
     }
 
-    /// Rate now / Fracture / Authorize or Revoke takeover: asked of the next sync, past its
-    /// own limits. Of a takeover and a revoke asked of one item, the last asked wins.
-    func forcePipeline(rate id: String? = nil, fracture split: String? = nil,
-                       takeover taken: String? = nil, revoke: String? = nil) {
-        if let id, !pipelineForce.rate.contains(id) { pipelineForce.rate.append(id) }
-        if let split, !pipelineForce.fracture.contains(split) { pipelineForce.fracture.append(split) }
-        if let taken {
-            pipelineForce.revoke.removeAll { $0 == taken }
-            if !pipelineForce.takeover.contains(taken) { pipelineForce.takeover.append(taken) }
+    /// Rate now / Fracture / Authorize or Revoke takeover, of each item given: asked of the
+    /// next sync, past its own limits. Of a takeover and a revoke asked of one item, the last
+    /// asked wins.
+    func forcePipeline(rate: [String] = [], fracture: [String] = [],
+                       takeover: [String] = [], revoke: [String] = []) {
+        for id in rate where !pipelineForce.rate.contains(id) { pipelineForce.rate.append(id) }
+        for id in fracture where !pipelineForce.fracture.contains(id) { pipelineForce.fracture.append(id) }
+        for id in takeover {
+            pipelineForce.revoke.removeAll { $0 == id }
+            if !pipelineForce.takeover.contains(id) { pipelineForce.takeover.append(id) }
         }
-        if let revoke {
-            pipelineForce.takeover.removeAll { $0 == revoke }
-            if !pipelineForce.revoke.contains(revoke) { pipelineForce.revoke.append(revoke) }
+        for id in revoke {
+            pipelineForce.takeover.removeAll { $0 == id }
+            if !pipelineForce.revoke.contains(id) { pipelineForce.revoke.append(id) }
         }
-        if taken != nil || revoke != nil { writePipelineControl() }
+        if !takeover.isEmpty || !revoke.isEmpty { writePipelineControl() }
         syncPipelineNow()
     }
 

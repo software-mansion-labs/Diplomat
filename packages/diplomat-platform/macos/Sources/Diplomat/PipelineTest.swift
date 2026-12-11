@@ -939,19 +939,19 @@ private extension PipelineTestRun {
 
     func forces() async {
         print("\npipeline: forces")
-        store.forcePipeline(rate: pr)
-        store.forcePipeline(rate: pr, fracture: issue)
+        store.forcePipeline(rate: [pr])
+        store.forcePipeline(rate: [pr], fracture: [issue])
         // The sync each starts, turned away while the switch is off rather than run with
         // whatever stub a later check sets.
         await Task.yield()
         check("Rate now and Fracture are kept once each",
               store.pipelineForce == PipelineSettings.Force(rate: [pr], fracture: [issue]))
-        store.forcePipeline(takeover: linear)
-        store.forcePipeline(revoke: pr)
-        store.forcePipeline(takeover: issue)
-        store.forcePipeline(takeover: issue)
-        store.forcePipeline(revoke: linear)
-        store.forcePipeline(takeover: pr)
+        store.forcePipeline(takeover: [linear])
+        store.forcePipeline(revoke: [pr])
+        store.forcePipeline(takeover: [issue])
+        store.forcePipeline(takeover: [issue])
+        store.forcePipeline(revoke: [linear])
+        store.forcePipeline(takeover: [pr])
         await Task.yield()
         let forced = PipelineSettings.Force(rate: [pr], fracture: [issue], takeover: [issue, pr], revoke: [linear])
         check("Authorize and Revoke takeover too, each dropping the other asked of the same item",
@@ -985,6 +985,20 @@ private extension PipelineTestRun {
         check("…which it takes, leaving what was forced during it",
               store.pipelineForce == PipelineSettings.Force(rate: [linear], revoke: [issue]))
         check("…and the master switch's settings", ticks.first.map { $0.rate && $0.fix && $0.roots.count == 2 } == true)
+        let left = store.pipelineForce
+        ticks = []
+        store.pipelineForce = PipelineSettings.Force()
+        Store.pipelineTickOverride = { settings in
+            self.ticks.append(settings)
+            return self.result([])
+        }
+        store.forcePipeline(rate: [pr, issue], takeover: [linear, issue])
+        for _ in 0..<250 where ticks.isEmpty || store.pipelineSyncing {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        check("several cards' asks: one sync, with each of them",
+              ticks.map(\.force) == [PipelineSettings.Force(rate: [issue, pr], takeover: [issue, linear])])
+        store.pipelineForce = left
     }
 
     func syncsHeld() async {
@@ -1244,6 +1258,146 @@ private extension PipelineTestRun {
         check("…and one that does, with the pipeline off: off, saying so",
               [off.rateTip, off.fractureTip, off.fixTip, acts(human, enabled: false).takeoverTip,
                acts(taken, enabled: false).revokeTip] == Array(repeating: "The pipeline is off", count: 5))
+        check("Fracture and Start fix off for work on the card, or a split or revoke asked: each saying so",
+              [acts(badge: .agent).fractureTip, acts(badge: .queued).fixTip, acts(forcedFracture: true).fixTip,
+               acts(forcedRevoke: true).fixTip]
+                  == ["An agent is on it", "Its work is queued", "A split is asked for it", "A revoke is asked for it"])
+
+        print("\npipeline: several cards' actions")
+        let asked = acts(human, forcedTakeover: true)
+        let group = PipelineGroupActions(each: [acts(human), asked, shut])
+        let takeover = group.pick(.takeover)
+        check("each acts on every card it is on for, and says on how many",
+              takeover.items == [human] && takeover.text == "Authorize takeover · 1")
+        check("…its tooltip what it does, then why it skips the rest, alike ones counted together",
+              takeover.tip == "1 of 3: Hand it to Diplomat in a sync started now: a fix candidate whatever its rating or triage\n"
+                  + "1 skipped: already asked\n"
+                  + "1 skipped: Only for an open item Diplomat may write to, unrated or left to a person")
+        let nowhere = PipelineGroupActions(each: [shut, shut]).pick(.rate)
+        check("one on for none: off, its tooltip why, counted",
+              nowhere.items.isEmpty && nowhere.text == "Rate now"
+                  && nowhere.tip == "2 skipped: Only for your open PR, or an open issue whose code a sync can read")
+        let allAsked = PipelineGroupActions(each: [acts(human, forcedTakeover: true), asked, shut]).pick(.takeover)
+        check("…asked already for every card it applies to: saying so",
+              allAsked.items.isEmpty && allAsked.text == "Takeover asked")
+        check("…not where it is asked for only some",
+              PipelineGroupActions(each: [acts(human, enabled: false), asked]).pick(.takeover).text == "Authorize takeover")
+        let open = PipelineGroupActions(each: [acts(human), shut]).pick(.open)
+        check("Open: every card", open.items.count == 2 && open.text == "Open · 2"
+                  && open.tip == "Opens all 2 in the browser")
+        var pressed: [(PipelineAction, [PipelineItem])] = []
+        var both = PipelineGroupActions(each: [acts(human), acts(at(.candidate)), shut])
+        both.act = { pressed.append(($0, $1)) }
+        let rate = both.pick(.rate)
+        both.act(.rate, rate.items)
+        check("Rate now: once, with every card it is on for",
+              rate.text == "Rate now · 2" && pressed.count == 1 && pressed[0].1.map(\.id) == [issue, issue])
+        let fixed = at(.candidate)
+        var unfixed = fixed
+        unfixed.label = "#7"
+        check("Start fix: one card's answer as it is, several a line each by label",
+              PipelineView.fixErrors([(fixed, "An agent is already fixing it")]) == "An agent is already fixing it"
+                  && PipelineView.fixErrors([(fixed, nil), (unfixed, "Its fix is already queued")])
+                      == "#7: Its fix is already queued"
+                  && PipelineView.fixErrors([(fixed, nil), (unfixed, nil)]) == nil)
+    }
+
+    func severalCards() {
+        print("\npipeline: picking several cards")
+        let order = (1...5).map(gh)
+        var s = PipelineSelection()
+        s.click(gh(2), .plain, order: order)
+        check("a click picks its card alone, ranges running from it", s == PipelineSelection(ids: [gh(2)], anchor: gh(2)))
+        s.click(gh(4), .toggle, order: order)
+        check("a ⌘-click adds a card, ranges running from it", s.ids == [gh(2), gh(4)] && s.anchor == gh(4))
+        s.click(gh(2), .toggle, order: order)
+        check("…and drops one picked", s.ids == [gh(4)] && s.anchor == gh(2))
+        s.click(gh(5), .range, order: order)
+        check("a ⇧-click adds the run from the last one clicked to it, keeping where runs start",
+              s.ids == Set([2, 3, 4, 5].map(gh)) && s.anchor == gh(2))
+        var up = PipelineSelection(ids: [gh(5)], anchor: gh(4))
+        up.click(gh(1), .range, order: order)
+        check("…upward too, keeping what was picked", up.ids == Set(order) && up.anchor == gh(4))
+        var fresh = PipelineSelection()
+        fresh.click(gh(3), .range, order: order)
+        var gone = PipelineSelection(ids: [gh(1)], anchor: gh(9))
+        gone.click(gh(3), .range, order: order)
+        check("…with no run start shown, it adds its own card and runs from it",
+              fresh == PipelineSelection(ids: [gh(3)], anchor: gh(3)) && gone == PipelineSelection(ids: [gh(1), gh(3)], anchor: gh(3)))
+        up.click(gh(3), .plain, order: order)
+        check("a plain click among several picks its card alone", up == PipelineSelection(ids: [gh(3)], anchor: gh(3)))
+        var kept = PipelineSelection(ids: [gh(1), gh(2)], anchor: gh(2))
+        kept.keep([gh(1)])
+        check("a card gone from the sync leaves the pick, and as the run start", kept == PipelineSelection(ids: [gh(1)]))
+
+        let grid = graph([(gh(1), 0, 0), (gh(2), 1, 0), (gh(3), 0, 1), (gh(4), 1, 1), (gh(5), 2, 3)], [])
+        let f = Dictionary(uniqueKeysWithValues: grid.cards.map { ($0.item.id, $0.frame) })
+        func between(_ a: CGRect, _ b: CGRect) -> CGRect {
+            CGRect(x: a.midX, y: a.midY, width: b.midX - a.midX, height: b.midY - a.midY)
+        }
+        check("a band takes each card it touches, in reading order",
+              grid.hits(between(f[gh(4)]!, f[gh(1)]!).standardized) == [gh(1), gh(2), gh(3), gh(4)]
+                  && grid.hits(CGRect(x: f[gh(1)]!.maxX + 1, y: f[gh(1)]!.minY, width: 5, height: 300)).isEmpty)
+
+        check("a wheel notch zooms by 10%, from 30% to 200%",
+              abs(PipelineZoom.zoomed(1, notches: 1) - 1.1) < 1e-9 && abs(PipelineZoom.zoomed(1.1, notches: -1) - 1) < 1e-9
+                  && PipelineZoom.zoomed(1, notches: 100) == 2 && PipelineZoom.zoomed(1, notches: -100) == 0.3)
+        check("a card whole from 80%, without its title from 50%, its stage alone below",
+              [2, 0.8, 0.79, 0.5, 0.49, 0.3].map(PipelineZoom.detail) == [.full, .full, .compact, .compact, .glance, .glance])
+        check("its chips keep their size on screen zoomed out, as far as its room lets them, and grow with it zoomed in",
+              [2, 0.8, 0.6, 0.5, 0.45, 0.3].map(PipelineZoom.pillScale) == [1, 1, 1 / 0.6, 1.8, 1 / 0.45, 2.4])
+
+        let model = PipelineGraphModel()
+        model.room = CGSize(width: 300, height: 200)
+        let point = CGPoint(x: 120, y: 70)
+        let under = model.graphPoint(point)
+        model.zoom(to: 1.5, at: point, grid)
+        let still = model.graphPoint(point)
+        check("a zoom keeps the graph's point under the pointer where it is",
+              model.zoom == 1.5 && hypot(still.x - under.x, still.y - under.y) < 1e-9)
+        model.zoom(to: 0.3, at: point, grid)
+        check("…and a graph smaller than its room sits at its top-left", model.pan == .zero)
+        model.reset()
+        model.drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 90, y: 80), band: false, ended: false, grid)
+        model.drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 80, y: 60), band: false, ended: true, grid)
+        check("a drag pans with the pointer", model.pan == CGPoint(x: -20, y: -40))
+        model.drag(from: .zero, to: CGPoint(x: 9_999, y: 9_999), band: false, ended: true, grid)
+        check("…never past the graph's top-left", model.pan == .zero)
+        model.drag(from: .zero, to: CGPoint(x: -9_999, y: -9_999), band: false, ended: true, grid)
+        check("…nor its bottom-right",
+              model.pan == CGPoint(x: model.room.width - grid.size.width, y: model.room.height - grid.size.height))
+        model.reset()
+        model.reveal(gh(1), in: grid)
+        check("an arrow's card in view stays put", model.pan == .zero)
+        model.reveal(gh(3), in: grid)
+        let three = f[gh(3)]!.offsetBy(dx: model.pan.x, dy: model.pan.y)
+        check("…one out of view is panned to, with room around it",
+              model.pan.x == 0 && abs(three.maxY + PipelineView.scrollMargin - model.room.height) < 1e-9)
+        model.reveal(gh(5), in: grid)
+        check("…at the graph's far corner, as far as it goes",
+              CGRect(origin: .zero, size: model.room).contains(f[gh(5)]!.offsetBy(dx: model.pan.x, dy: model.pan.y))
+                  && model.pan == CGPoint(x: model.room.width - grid.size.width, y: model.room.height - grid.size.height))
+        model.reset()
+        model.selection = PipelineSelection(ids: [gh(5)], anchor: gh(5))
+        let a = CGPoint(x: f[gh(1)]!.midX, y: f[gh(1)]!.midY), b = CGPoint(x: f[gh(4)]!.midX, y: f[gh(4)]!.midY)
+        model.drag(from: a, to: b, band: true, ended: false, grid)
+        check("a ⇧-drag draws its band, the pick waiting for its end",
+              model.band == between(f[gh(1)]!, f[gh(4)]!) && model.selection.ids == [gh(5)] && model.pan == .zero)
+        model.drag(from: a, to: b, band: true, ended: true, grid)
+        check("…then adds each card it touched", model.band == nil
+                  && model.selection == PipelineSelection(ids: Set([1, 2, 3, 4, 5].map(gh)), anchor: gh(5)))
+        let gap = CGPoint(x: f[gh(1)]!.maxX + 2, y: f[gh(1)]!.midY)
+        model.click(at: gap, .toggle, grid)
+        model.click(at: gap, .range, grid)
+        check("a ⌘- or ⇧-click between cards keeps the pick", model.selection.ids.count == 5)
+        model.click(at: gap, .plain, grid)
+        check("…a plain one picks none", model.selection == PipelineSelection())
+        model.zoom(to: 0.5, at: .zero, grid)
+        model.click(at: CGPoint(x: f[gh(4)]!.midX * 0.5, y: f[gh(4)]!.midY * 0.5), .plain, grid)
+        check("a click picks the card drawn under it, whatever the zoom", model.selection.ids == [gh(4)])
+        model.zoom(to: 1.7, at: CGPoint(x: 200, y: 150), grid)
+        model.reset()
+        check("the zoom chip's reset: 100%, the graph's top-left in view", model.zoom == 1 && model.pan == .zero)
     }
 
     func graph(_ cells: [(String, Int, Int)], _ edges: [(String, String, PipelineGraph.EdgeKind)])
@@ -2731,6 +2885,7 @@ enum PipelineTest {
         await run.syncsHeld()
         run.startFix()
         run.screenActions()
+        run.severalCards()
         run.connectors()
         run.arrowKeys()
         run.identity()
