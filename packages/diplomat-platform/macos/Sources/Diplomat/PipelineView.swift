@@ -351,15 +351,23 @@ struct PipelineView: View {
     }
 
     private func act(_ action: PipelineAction, on items: [PipelineItem]) {
+        let error = PipelineView.act(action, on: items, store: store)
+        if action == .fix { actionError = error }
+    }
+
+    /// `action` on each of `items`, a force asked of one sync; Start fix's answers as
+    /// `fixErrors` puts them.
+    static func act(_ action: PipelineAction, on items: [PipelineItem], store: Store) -> String? {
         let ids = items.map(\.id)
         switch action {
         case .open: items.forEach(PipelineDetail.open)
         case .rate: store.forcePipeline(rate: ids)
         case .fracture: store.forcePipeline(fracture: ids)
-        case .fix: actionError = PipelineView.fixErrors(items.map { ($0, store.startPipelineFix($0)) })
+        case .fix: return fixErrors(items.map { ($0, store.startPipelineFix($0)) })
         case .takeover: store.forcePipeline(takeover: ids)
         case .revoke: store.forcePipeline(revoke: ids)
         }
+        return nil
     }
 
     @ViewBuilder
@@ -625,6 +633,12 @@ enum PipelineZoom {
         case .glance: return min(1 / zoom, 2.4)
         }
     }
+
+    /// The scales a line too wide for its card tries, largest first: `scale`, then ×0.85 a
+    /// step, to `down`. Twin of `pipelineview.fit_scale`.
+    static func steps(_ scale: CGFloat, down: CGFloat) -> [CGFloat] {
+        Array(sequence(first: scale) { $0 * 0.85 }.prefix { $0 > down }) + [down]
+    }
 }
 
 /// The cards picked on the graph, and the last one clicked, which a Shift-click runs from and
@@ -733,16 +747,49 @@ final class PipelineMouseView: NSView, NSViewToolTipOwner {
     /// Where the press went down, and whether ⇧ made its drag a band.
     private var down: (point: CGPoint, flags: NSEvent.ModifierFlags)?
     private var dragging = false
-    private var tips: [NSView.ToolTipTag: String] = [:]
+    /// Each card's hover text and where it is drawn.
+    private var tips: [(rect: CGRect, text: String)] = []
 
-    /// A press that moves less than this is a click.
+    /// A press that moves no further than this is a click.
     static let slop: CGFloat = 3
     /// A trackpad's scroll points per wheel notch.
     static let pointsPerNotch: CGFloat = 50
 
+    /// Sees the app's scrolls before AppKit routes them: it hands a trackpad's on to the scroll
+    /// view around the graph.
+    private var wheels: Any?
+    /// The trackpad scroll going on began over the graph, so it and its coasting are the graph's.
+    private var gestureOver = false
+
     override var isFlipped: Bool { true }
 
     private func point(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let wheels { NSEvent.removeMonitor(wheels) }
+        wheels = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self, self.owns(event) else { return event }
+            self.scrollWheel(with: event)
+            return nil
+        }
+    }
+
+    deinit {
+        if let wheels { NSEvent.removeMonitor(wheels) }
+    }
+
+    private func owns(_ event: NSEvent) -> Bool {
+        let over = event.window === window && window?.contentView?.hitTest(event.locationInWindow) === self
+        return PipelineMouseView.owns(over: over, phase: event.phase, momentum: event.momentumPhase, gestureOver: &gestureOver)
+    }
+
+    /// Whether a scroll is the graph's: one `over` it, or of a trackpad scroll that began over it.
+    static func owns(over: Bool, phase: NSEvent.Phase, momentum: NSEvent.Phase, gestureOver: inout Bool) -> Bool {
+        guard !phase.isEmpty || !momentum.isEmpty else { return over }
+        if !phase.isDisjoint(with: [.began, .mayBegin]) { gestureOver = over }
+        return gestureOver
+    }
 
     override func scrollWheel(with event: NSEvent) {
         // A trackpad's coasting after the fingers lift would carry the zoom on past where they stopped.
@@ -772,7 +819,7 @@ final class PipelineMouseView: NSView, NSViewToolTipOwner {
         guard let graph, let down else { return }
         let now = point(event), drags = PipelineMouseView.drags(down.flags)
         if !dragging {
-            guard hypot(now.x - down.point.x, now.y - down.point.y) >= PipelineMouseView.slop else { return }
+            guard hypot(now.x - down.point.x, now.y - down.point.y) > PipelineMouseView.slop else { return }
             dragging = true
             if drags.pan { NSCursor.closedHand.push() }
         }
@@ -795,18 +842,17 @@ final class PipelineMouseView: NSView, NSViewToolTipOwner {
     /// Each card's hover text over where it is drawn.
     func tip(zoom: CGFloat, pan: CGPoint) {
         removeAllToolTips()
-        tips = [:]
-        for card in layout.cards {
+        tips = layout.cards.compactMap { card in
             let rect = CGRect(x: card.frame.minX * zoom + pan.x, y: card.frame.minY * zoom + pan.y,
                               width: card.frame.width * zoom, height: card.frame.height * zoom)
-            guard rect.intersects(bounds) else { continue }
-            tips[addToolTip(rect.intersection(bounds), owner: self, userData: nil)] = PipelineTint.hover(card.item)
+            return rect.intersects(bounds) ? (rect.intersection(bounds), PipelineTint.hover(card.item)) : nil
         }
+        for tip in tips { addToolTip(tip.rect, owner: self, userData: nil) }
     }
 
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
               userData data: UnsafeMutableRawPointer?) -> String {
-        tips[tag] ?? ""
+        tips.first { $0.rect.contains(point) }?.text ?? ""
     }
 }
 
@@ -929,10 +975,10 @@ private struct PipelineCard: View {
     }
 
 
-    /// `make` at `scale`, or where a long word leaves it no room, the largest step down to `down` that fits.
+    /// `make` at the largest of `PipelineZoom.steps` that fits.
     private static func fitting<V: View>(_ scale: CGFloat, down: CGFloat = 1,
                                          @ViewBuilder _ make: @escaping (CGFloat) -> V) -> some View {
-        let steps = Array(sequence(first: scale) { $0 * 0.85 }.prefix { $0 > down }) + [down]
+        let steps = PipelineZoom.steps(scale, down: down)
         return ViewThatFits(in: .horizontal) {
             ForEach(steps.indices, id: \.self) { make(steps[$0]) }
         }

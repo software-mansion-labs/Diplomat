@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# The macOS app's window, focus and Dock behaviour, end to end, inside a tart VM -
-# never on the machine you are working on. Builds Diplomat.app from this checkout on
-# the host, boots the VM headless, and drives the real bundle there: keys, clicks and
+# The macOS app's window, focus and Dock behaviour, and the Pipeline graph's mouse,
+# end to end, inside a tart VM - never on the machine you are working on. Builds
+# Diplomat.app from this checkout on the host, boots the VM headless, and drives the
+# real bundle there: keys, clicks and
 # screenshots go through the VM's own VNC server (its virtual keyboard and mouse, so
 # no Accessibility grant is needed and nothing reaches the host's screen), commands
 # through `tart exec`.
@@ -127,6 +128,80 @@ quit_marked() { g "test -e ~/.diplomat/operator-quit"; }
 
 echo "== the window self-test, on this VM's narrower screen"
 check "DIPLOMAT_WINDOW_TEST passes" g "DIPLOMAT_WINDOW_TEST=1 $BIN"
+
+echo "== the Pipeline graph: the mouse zooms, pans and picks; a picked group's buttons act on each card"
+# A function, so a check that finds nothing to click goes on to the next (no set -e in it).
+pipeline_graph() {
+  # The render fixture's Pipeline screen in a window left up, synced and saved nowhere.
+  g "open -n --env DIPLOMAT_RENDER=live-pipeline $APP"
+  check "the Pipeline window comes up" within 20 has_window
+  sleep 3
+  # Every line read off a fresh screenshot named $1; the centre of the first containing $2, "x y".
+  lines() { shot "$1" && "$CACHE/ocr" "$OUT/$1.png"; }
+  spot() { shot "$1" && "$CACHE/ocr" "$OUT/$1.png" "$2"; }
+  reads() { lines "$1" | grep -qiE "$2"; }
+  unread() { local seen; seen="$(lines "$1")" && [ -n "$seen" ] && ! grep -qiE "$2" <<<"$seen"; }
+  # Within $3 pixels of where $1 ("x y") was, moved by $2 ("dx dy").
+  near() { local a=($1) d=($2) b=($4); [ ${#b[@]} = 2 ] && (( (b[0] - a[0] - d[0]) ** 2 + (b[1] - a[1] - d[1]) ** 2 <= $3 ** 2 )); }
+  # $3 clicks of wheel button $2 at $1 ("x y"); this VM's wheel takes 5 for a notch.
+  wheel() { vnc move $1 $(for _ in $(seq 1 $3); do echo -n "mousedown $2 mouseup $2 "; done); sleep 1; }
+  # The screen is narrower than the window's panel: its page scrolls sideways, over its
+  # header, to its right edge, where the zoom chip and the actions are.
+  wheel "$(spot 8-start "last sync")" 7 60
+  sleep 2
+  C1831="$(spot 8-graph "#1831")"; C1825="$(spot 8-graph "#1825")"; C1801="$(spot 8-graph "#1801")"
+  C1802="$(spot 8-graph "#1802")"; C1834="$(spot 8-graph "#1834")"
+  check "the graph shows its cards at 100%" reads 8-graph "(^|[^0-9])100%"
+  vnc move $C1825 click 1
+  vnc move $C1801 keydown alt click 1 keyup alt
+  vnc move $C1802 keydown shift click 1 keyup shift
+  check "a click, a ⌘-click and a ⇧-click pick three cards" within 5 reads 8-picked "3 selected"
+  check "…each button saying on how many" reads 8-picked "Rate now.{1,3}3"
+  vnc move $(spot 8-picked "Rate now") click 1
+  check "Rate now asks it of all three" within 5 reads 8-rated "Rate asked"
+  check "…none left to ask" unread 8-rated "Rate now"
+  # A column on from #1825, where its group has no card.
+  read -r X1831 _ <<<"$C1831"; read -r X1834 _ <<<"$C1834"; read -r X1825 Y1825 <<<"$C1825"
+  read -r X1801 Y1801 <<<"$C1801"
+  EMPTY="$((X1825 + X1834 - X1831)) $Y1825"
+  vnc move $EMPTY click 1
+  check "a click between cards picks none" within 5 unread 8-none "[0-9] selected"
+  vnc move $((X1825 - 40)) $Y1825 keydown shift mousedown 1 move $X1825 $((Y1825 + 100)) move $((X1801 + 40)) $Y1801 mouseup 1 keyup shift
+  check "a ⇧-drag picks the cards its band touches" within 5 reads 8-band "2 selected"
+  wheel "$C1831" 5 15
+  ZOOMED="$(lines 8-wheel | grep -oE '[0-9]{2,3}%' | head -1)"
+  echo "        15 clicks of wheel button 5: $ZOOMED"
+  check "the wheel zooms, 10% a notch" [ "$ZOOMED" = 133% -o "$ZOOMED" = 75% ]
+  if [ "$ZOOMED" = 133% ]; then ZIN=5 ZOUT=4; else ZIN=4 ZOUT=5; fi
+  # Sideways the graph's far edge holds it here, a little wider than its room.
+  check "…about the pointer: the card under it stays at its height" \
+    near "0 $(cut -d' ' -f2 <<<"$C1831")" "0 0" 12 "0 $(spot 8-wheel "#1831" | cut -d' ' -f2)"
+  check "…the page scrolled none" near "$(spot 8-graph "stacked")" "0 0" 4 "$(spot 8-wheel "stacked")"
+  wheel "$C1831" $ZOUT 15
+  check "…and back" within 5 reads 8-unwheel "(^|[^0-9])100%"
+  wheel "$C1831" $ZIN 15
+  vnc move $EMPTY move $(spot 8-zoomed "#1831")
+  sleep 3
+  check "a card's tooltip shows over where it is drawn" reads 8-tooltip "fast lane"
+  wheel "$C1831" $ZOUT 100
+  check "zoomed out to 30%, a card shows its stage alone" within 5 reads 8-far "(^|[^0-9])30%"
+  check "…its stage" reads 8-far "fast-track"
+  check "…not its label" unread 8-far "#1834"
+  vnc move $(spot 8-far "30%") click 1
+  check "the zoom chip puts back 100%" within 5 reads 8-reset "(^|[^0-9])100%"
+  check "…the graph's top-left in view" near "$C1831" "0 0" 6 "$(spot 8-reset "#1831")"
+  # Low in the graph, so a pan up and left has room to go.
+  wheel "$C1802" $ZIN 50
+  check "zoomed in to 200%" within 5 reads 8-in "(^|[^0-9])200%"
+  FROM="$(spot 8-in "#1802")"
+  read -r FX FY <<<"$FROM"
+  vnc move $FX $FY mousedown 1 move $((FX - 50)) $((FY - 40)) move $((FX - 150)) $((FY - 120)) mouseup 1
+  check "a drag pans the graph with it" near "$FROM" "-150 -120" 6 "$(spot 8-panned "#1802")"
+  check "…picking nothing" reads 8-panned "2 selected"
+}
+pipeline_graph || true
+g "pkill -x Diplomat"
+check "the window closes with the app" within 10 gone
 
 echo "== an attended launch opens the window and takes focus"
 # A login agent an older installer wrote, without the unattended mark and starting the

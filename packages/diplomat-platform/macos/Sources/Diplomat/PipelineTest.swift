@@ -998,6 +998,13 @@ private extension PipelineTestRun {
         }
         check("several cards' asks: one sync, with each of them",
               ticks.map(\.force) == [PipelineSettings.Force(rate: [issue, pr], takeover: [issue, linear])])
+        ticks = []
+        store.pipelineForce = PipelineSettings.Force()
+        _ = PipelineView.act(.rate, on: [item(pr, .pr, author: "bob"), item(issue, .issue, author: "bob")], store: store)
+        for _ in 0..<250 where ticks.isEmpty || store.pipelineSyncing {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        check("…as a group's button asks them", ticks.map(\.force) == [PipelineSettings.Force(rate: [issue, pr])])
         store.pipelineForce = left
     }
 
@@ -1338,6 +1345,10 @@ private extension PipelineTestRun {
         check("a band takes each card it touches, in reading order",
               grid.hits(between(f[gh(4)]!, f[gh(1)]!).standardized) == [gh(1), gh(2), gh(3), gh(4)]
                   && grid.hits(CGRect(x: f[gh(1)]!.maxX + 1, y: f[gh(1)]!.minY, width: 5, height: 300)).isEmpty)
+        let listed = PipelineTickResult(at: Date(), items: [5, 9, 2, 3, 1].map { item(gh($0), .issue, author: "bob") })
+        check("the cards picked are listed in reading order, any the graph does not show last",
+              PipelineView.chosen(listed, grid, PipelineSelection(ids: Set([1, 3, 5, 9].map(gh)))).map(\.id)
+                  == [1, 3, 5, 9].map(gh))
 
         check("a wheel notch zooms by 10%, from 30% to 200%",
               abs(PipelineZoom.zoomed(1, notches: 1) - 1.1) < 1e-9 && abs(PipelineZoom.zoomed(1.1, notches: -1) - 1) < 1e-9
@@ -1346,6 +1357,10 @@ private extension PipelineTestRun {
               [2, 0.8, 0.79, 0.5, 0.49, 0.3].map(PipelineZoom.detail) == [.full, .full, .compact, .compact, .glance, .glance])
         check("its chips keep their size on screen zoomed out, as far as its room lets them, and grow with it zoomed in",
               [2, 0.8, 0.6, 0.5, 0.45, 0.3].map(PipelineZoom.pillScale) == [1, 1, 1 / 0.6, 1.8, 1 / 0.45, 2.4])
+        let steps = PipelineZoom.steps(1.8, down: 1)
+        check("a line too wide for its card shrinks ×0.85 a step, no further than its least",
+              steps.count == 5 && zip(steps, [1.8, 1.53, 1.3005, 1.105425, 1]).allSatisfy { abs($0 - $1) < 1e-9 }
+                  && PipelineZoom.steps(1, down: 1) == [1])
 
         let model = PipelineGraphModel()
         model.room = CGSize(width: 300, height: 200)
@@ -1398,6 +1413,14 @@ private extension PipelineTestRun {
         model.zoom(to: 1.7, at: CGPoint(x: 200, y: 150), grid)
         model.reset()
         check("the zoom chip's reset: 100%, the graph's top-left in view", model.zoom == 1 && model.pan == .zero)
+        var gesture = false
+        func owns(_ over: Bool, _ phase: NSEvent.Phase = [], _ momentum: NSEvent.Phase = []) -> Bool {
+            PipelineMouseView.owns(over: over, phase: phase, momentum: momentum, gestureOver: &gesture)
+        }
+        check("a wheel's scroll is the graph's over it alone", owns(true) && !owns(false))
+        check("a trackpad scroll begun over the graph is its own to the end, off it, coasting too",
+              owns(true, .began) && owns(false, .changed) && owns(false, .ended) && owns(false, [], .changed))
+        check("…one begun beside it is not, over it", !owns(false, .mayBegin) && !owns(true, .changed) && !owns(true, [], .changed))
     }
 
     func graph(_ cells: [(String, Int, Int)], _ edges: [(String, String, PipelineGraph.EdgeKind)])

@@ -254,12 +254,16 @@ enum WindowTest {
             mouseEvent(.leftMouseUp, to, flags)
             settle(moused)
         }
-        /// The window sits at the screen's origin, so a point of it is the same point on screen.
-        func scroll(_ at: NSPoint, lines: Int32) {
-            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
-                                      wheel1: lines, wheel2: 0, wheel3: 0) else { return }
-            event.location = CGPoint(x: at.x, y: (NSScreen.screens.first?.frame.height ?? 0) - at.y)
-            if let wheel = NSEvent(cgEvent: event) { moused.contentView?.hitTest(at)?.scrollWheel(with: wheel) }
+        /// A wheel's `lines`, or a trackpad's `points`, `coasting` on after the fingers lift, to the
+        /// view under `point`: the scroll the graph takes ahead of AppKit's routing.
+        func scroll(_ point: NSPoint, lines: Int32 = 0, points: Int32 = 0, coasting: Bool = false) {
+            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: lines == 0 ? .pixel : .line, wheelCount: 1,
+                                      wheel1: lines == 0 ? points : lines, wheel2: 0, wheel3: 0) else { return }
+            // Made with no window, the event takes its screen point as its point in the window.
+            event.location = CGPoint(x: point.x, y: (NSScreen.screens.first?.frame.height ?? 0) - point.y)
+            event.setIntegerValueField(.scrollWheelEventIsContinuous, value: lines == 0 ? 1 : 0)
+            if coasting { event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 2) }
+            if let wheel = NSEvent(cgEvent: event) { moused.contentView?.hitTest(point)?.scrollWheel(with: wheel) }
             settle(moused)
         }
         func tipped(_ tip: String) -> Bool { tipViews(in: moused.contentView).contains { $0.toolTip == tip } }
@@ -282,6 +286,9 @@ enum WindowTest {
               "\(toolTips(in: moused.contentView).filter { $0.contains("of 3") })")
         click(NSPoint(x: card(0).x + frames[ids[0]]!.width / 2 + 5, y: card(0).y), .command)
         check("a ⌘-click between cards keeps the pick", mouseGraph.selection.ids.count == 3)
+        drag(card(3), NSPoint(x: card(3).x, y: card(3).y + 2.5))
+        check("a press moved under 3 points is a click", mouseGraph.selection.ids == [ids[3]] && mouseGraph.pan == .zero,
+              "\(mouseGraph.selection), \(mouseGraph.pan)")
         click(NSPoint(x: card(0).x + frames[ids[0]]!.width / 2 + 5, y: card(0).y))
         check("a plain one picks none", mouseGraph.selection.ids.isEmpty)
         drag(NSPoint(x: card(0).x - 20, y: card(0).y + 20), NSPoint(x: card(1).x, y: card(1).y - 20), .shift)
@@ -306,11 +313,27 @@ enum WindowTest {
         let still = mouseGraph.graphPoint(mouse?.convert(pointer, from: nil) ?? .zero)
         check("the wheel zooms in about the pointer", zoomed > 1.2 && hypot(still.x - under.x, still.y - under.y) < 0.5,
               "zoom \(zoomed), \(under) → \(still)")
+        // Just inside two corners of what is shown of it: the tooltip's rect is the card's as drawn.
+        let hovers = ids.indices.compactMap { i -> Bool? in
+            guard let mouse, let item = wide.pipelineResult?.items.first(where: { $0.id == ids[i] }) else { return nil }
+            let middle = mouse.convert(card(i), from: nil), size = frames[ids[i]]!.size
+            let shown = CGRect(x: middle.x - size.width * zoomed / 2, y: middle.y - size.height * zoomed / 2,
+                               width: size.width * zoomed, height: size.height * zoomed).intersection(mouse.bounds)
+            guard shown.width > 2, shown.height > 2 else { return nil }
+            return [CGPoint(x: shown.minX + 1, y: shown.minY + 1), CGPoint(x: shown.maxX - 1, y: shown.maxY - 1)].allSatisfy {
+                mouse.view(mouse, stringForToolTip: 0, point: $0, userData: nil) == PipelineTint.hover(item)
+            }
+        }
+        check("…each card's tooltip over where it is drawn", hovers.count >= 2 && !hovers.contains(false), "\(hovers)")
         check("…the zoom chip saying how far", tipped(PipelineView.zoomTip))
         scroll(pointer, lines: -3)
         check("…and back out", abs(mouseGraph.zoom - 1) < 0.001, "zoom \(mouseGraph.zoom)")
         scroll(pointer, lines: -40)
         check("…no further than 30%", mouseGraph.zoom == PipelineZoom.range.lowerBound, "zoom \(mouseGraph.zoom)")
+        scroll(pointer, points: 50)
+        check("a trackpad's 50 points zoom as a wheel's notch", abs(mouseGraph.zoom - 0.33) < 1e-9, "zoom \(mouseGraph.zoom)")
+        scroll(pointer, points: 50, coasting: true)
+        check("…not its coasting on", abs(mouseGraph.zoom - 0.33) < 1e-9, "zoom \(mouseGraph.zoom)")
         moused.close()
         wide.pipelineEnabled = false
 
