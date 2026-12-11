@@ -74,39 +74,44 @@ func networkSmoke() throws {
     for source in [Gate.Source.panel, .auto] {
         for banned in flags { for onPR in flags { for outside in flags {
             for full in flags { for paused in flags { for disk in flags { for broke in flags {
+            for memory in flags {
                 let got = Gate.decide(source: source, banned: banned, agentOnPR: onPR,
                                       atCapacity: full, unaffordable: broke,
                                       outsideAllowlist: outside, lowDisk: disk,
-                                      paused: paused, network: true)
+                                      lowMemory: memory, paused: paused, network: true)
                 let want: Gate.Verdict = banned ? .banned : outside ? .notAllowed
                     : onPR ? .inFlight : source == .auto && paused ? .atCapacity : .proceed
                 check(got == want, "network gate \(source.rawValue) banned=\(banned) "
                       + "onPR=\(onPR) outside=\(outside) full=\(full) paused=\(paused) "
-                      + "disk=\(disk) broke=\(broke): \(got)")
+                      + "disk=\(disk) memory=\(memory) broke=\(broke): \(got)")
                 // Off the network, `paused` holds like a full cap.
                 let split = Gate.decide(source: source, banned: banned, agentOnPR: onPR,
                                         atCapacity: full, unaffordable: broke,
                                         outsideAllowlist: outside, lowDisk: disk,
-                                        paused: paused, network: false)
+                                        lowMemory: memory, paused: paused, network: false)
                 let folded = Gate.decide(source: source, banned: banned, agentOnPR: onPR,
                                          atCapacity: full || paused, unaffordable: broke,
-                                         outsideAllowlist: outside, lowDisk: disk)
+                                         outsideAllowlist: outside, lowDisk: disk,
+                                         lowMemory: memory)
                 check(split == folded, "a local job is held by either half of capacity")
-            } } } }
+            } } } } }
         } } }
     }
-    func auto(lowDisk: Bool = false, full: Bool = false, paused: Bool = false,
-              broke: Bool = false, network: Bool = true) -> Gate.Verdict {
+    func auto(lowDisk: Bool = false, lowMemory: Bool = false, full: Bool = false,
+              paused: Bool = false, broke: Bool = false, network: Bool = true) -> Gate.Verdict {
         Gate.decide(source: .auto, banned: false, agentOnPR: false, atCapacity: full,
-                    unaffordable: broke, lowDisk: lowDisk, paused: paused, network: network)
+                    unaffordable: broke, lowDisk: lowDisk, lowMemory: lowMemory, paused: paused,
+                    network: network)
     }
     check(auto(lowDisk: true) == .proceed, "a low disk holds no network job")
+    check(auto(lowMemory: true) == .proceed, "low memory holds no network job")
     check(auto(full: true) == .proceed, "a full cap holds no network job")
     check(auto(broke: true) == .proceed, "a spent budget holds no network job")
     check(auto(paused: true) == .atCapacity, "a paused item still holds a network job")
     check(auto(lowDisk: true, full: true, paused: true, broke: true) == .atCapacity,
           "a paused network job is held as paused, whatever else is true of the machine")
     check(auto(lowDisk: true, network: false) == .lowDisk
+          && auto(lowMemory: true, network: false) == .lowMemory
           && auto(full: true, network: false) == .atCapacity
           && auto(paused: true, network: false) == .atCapacity
           && auto(broke: true, network: false) == .unaffordable,
@@ -362,9 +367,9 @@ func networkSmoke() throws {
           "the /pools body")
 
     section("network: admit")
-    func admit(limit: Int = 3, running: Int = 1, lowDisk: Bool = false,
+    func admit(limit: Int = 3, running: Int = 1, lowDisk: Bool = false, lowMemory: Bool = false,
                affordable: Bool = true, autoRun: Bool = true) -> NetworkAdmit.Answer {
-        NetworkAdmit.slots(limit: limit, running: running, lowDisk: lowDisk,
+        NetworkAdmit.slots(limit: limit, running: running, lowDisk: lowDisk, lowMemory: lowMemory,
                            affordable: affordable, autoRun: autoRun)
     }
     check(admit() == NetworkAdmit.Answer(slots: 2, reason: ""), "the free bays of the cap")
@@ -373,8 +378,11 @@ func networkSmoke() throws {
     check(admit(lowDisk: true) == NetworkAdmit.Answer(slots: 0, reason: "disk"))
     check(admit(affordable: false) == NetworkAdmit.Answer(slots: 0, reason: "budget"))
     check(admit(autoRun: false) == NetworkAdmit.Answer(slots: 0, reason: "paused"))
-    check(admit(lowDisk: true, affordable: false, autoRun: false).reason == "disk",
+    check(admit(lowMemory: true) == NetworkAdmit.Answer(slots: 0, reason: "memory"))
+    check(admit(lowDisk: true, lowMemory: true, affordable: false, autoRun: false).reason == "disk",
           "the disk is named first")
+    check(admit(lowMemory: true, affordable: false, autoRun: false).reason == "memory",
+          "then memory")
     check(admit(affordable: false, autoRun: false).reason == "budget",
           "then the budget, then the pause")
     check(sameBody(admit().body, ["slots": 2])

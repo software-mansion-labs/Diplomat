@@ -2,5 +2,9 @@
   "owner": "software-mansion",
   "repo": "argent",
   "minFreeDiskGiB": 5,
-  "_minFreeDiskGiBComment": "The free space automatic agent work and the scheduled self-update hold to (DiskFloor.swift / diskfloor.py). 5 GiB: one more agent's worktree plus its npm ci is ~2 GiB, and macOS needs room for a few more 1 GiB swapfiles before a full disk freezes it. DIPLOMAT_MIN_FREE_DISK_MIB overrides it."
+  "_minFreeDiskGiBComment": "The free space automatic agent work and the scheduled self-update hold to (DiskFloor.swift / diskfloor.py). 5 GiB: one more agent's worktree plus its npm ci is ~2 GiB, and macOS needs room for a few more 1 GiB swapfiles before a full disk freezes it. DIPLOMAT_MIN_FREE_DISK_MIB overrides it.",
+  "minFreeMemoryPct": 20,
+  "_minFreeMemoryPctComment": "Automatic agent work waits while less of the machine's memory than this is available, or while macOS reports memory pressure (MemoryFloor.swift / memfloor.py). DIPLOMAT_MIN_FREE_MEMORY_PCT overrides it.",
+  "memoryStopPct": 5,
+  "_memoryStopPctComment": "Below this much available memory, or at macOS critical pressure, the automatic agent whose processes hold the most memory is stopped: four agents building at once took a 48 GB Mac to its out-of-memory dialog. DIPLOMAT_MEMORY_STOP_PCT overrides it."
 }

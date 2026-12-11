@@ -217,9 +217,10 @@ struct SettingsView: View {
             FileManager.default.fileExists(atPath: $0.dir, isDirectory: &isDir) && isDir.boolValue
         } ?? false
         let signedIn = account.map { !store.claudeAccountsSignedOut.contains($0.id) } ?? false
+        let setUp = account.map { !store.claudeAccountsNotSetUp.contains($0.id) } ?? false
         let status = !found ? "Folder not found" : account.map {
             SettingsView.claudeAccountStatus(store.claudeAccountReadings[$0.id], signedIn: signedIn,
-                                             now: Date().timeIntervalSince1970)
+                                             setUp: setUp, now: Date().timeIntervalSince1970)
         } ?? ""
         return HStack(spacing: 6) {
             Image(systemName: "person.crop.circle").font(.caption).foregroundStyle(.secondary)
@@ -229,7 +230,7 @@ struct SettingsView: View {
                 TextField("~/.claude", text: field(\.dir))
                     .textFieldStyle(.plain).font(.caption).lineLimit(1)
                 Text(status).font(.caption2)
-                    .foregroundStyle(found && signedIn ? Color.secondary : Color.orange)
+                    .foregroundStyle(found && signedIn && setUp ? Color.secondary : Color.orange)
             }
             Spacer()
             Button { store.claudeAccounts.swapAt(i, i - 1) } label: {
@@ -254,8 +255,9 @@ struct SettingsView: View {
     /// The line under an account: what the probe last read of it. Twin of
     /// `settingsview.claude_account_status`.
     nonisolated static func claudeAccountStatus(_ reading: ClaudeAccounts.Reading?, signedIn: Bool,
-                                                now: TimeInterval) -> String {
+                                                setUp: Bool, now: TimeInterval) -> String {
         guard signedIn else { return "not signed in" }
+        guard setUp else { return "not set up - run claude with it once" }
         guard let reading else { return "no reading" }
         // %.0f rounds a tie to even, as the Linux twin's format does.
         let left = String(format: "%.0f%% left", 100 * reading.weekLeft)
@@ -623,7 +625,6 @@ struct SettingsView: View {
             pollErrorRow
             reviewRequestsRow
             reviewPolicyBlock
-            communityIssuesRow
             diplomatCommentsRow
         }
     }
@@ -644,8 +645,7 @@ struct SettingsView: View {
     /// A failing poll used to be invisible: the switches said "on", the counts froze
     /// stale, and nothing dispatched.
     private var autofixPill: StatusPill {
-        let on = store.prAutofixEnabled || store.reviewRequestsEnabled
-            || store.communityIssuesEnabled || store.diplomatCommentsEnabled
+        let on = store.prAutofixEnabled || store.reviewRequestsEnabled || store.diplomatCommentsEnabled
         if !on { return StatusPill(text: "manual", tint: .secondary, symbol: "hand.raised") }
         if store.autofixPollError != nil {
             return StatusPill(text: "polls failing", tint: .red,
@@ -698,20 +698,6 @@ struct SettingsView: View {
         }
     }
 
-    private var communityIssuesRow: some View {
-        SettingRow(title: "Fix new community issues",
-                   detail: SettingsView.communityIssuesDetail) {
-            switchControl("Fix new community issues", $store.communityIssuesEnabled)
-        }
-    }
-
-    private static let communityIssuesDetail = """
-        Reproduce each issue filed from outside the org, and fix it if it reproduces. \
-        Issues filed from the moment it is on; the backlog is a Fix-issues sweep's. \
-        Each is a cancellable fix under Agent tasks. Off, nothing is queued, and issues \
-        filed meanwhile are left for a sweep.
-        """
-
     private var diplomatCommentsRow: some View {
         SettingRow(title: "Act on my !Diplomat comments",
                    detail: SettingsView.diplomatCommentsDetail) {
@@ -720,9 +706,9 @@ struct SettingsView: View {
     }
 
     private static let diplomatCommentsDetail = """
-        A comment of yours starting with !Diplomat on a PR or issue in a repo root gets 👀 and \
-        an agent that does what it asks. Only your own account's comments count, and only ones \
-        nobody else edited. Off, comments are not read, and ones left meanwhile are never run.
+        A comment of yours from the last 30 days starting with !Diplomat, on a PR or issue in a \
+        repo root and without your 👀, gets 👀 and an agent that does what it asks. Only your \
+        own account's comments count, and only ones nobody else edited. Off, comments are not read.
         """
 
     private static let reviewRequestsDetail = """
@@ -1119,7 +1105,6 @@ struct SettingsView: View {
                            symbol: "person.2.fill")
             }
             commsActionsBlock
-            commsBatchRows
             SettingRow(title: "Notify on new pings") {
                 switchControl("Notify on new pings", $store.commsNotify)
             }
@@ -1147,41 +1132,6 @@ struct SettingsView: View {
                 ToggleChip(label: "investigations", isOn: $store.commsActInvestigations, tint: .blue,
                            help: "Queue an agent that reproduces a reported problem and writes a report")
             }
-        }
-    }
-
-    private static let commsBatchSizes = (try? CoreAssets.comms())?.batchSizes ?? [8]
-    private static let commsFlushChoices = (try? CoreAssets.comms())?.flushAfterChoices ?? [1800]
-
-    /// Each slider's position is an index into the stops `comms.json` gives it.
-    private func commsStopsRow(title: String, detail: String, stops: [Int], value: Binding<Int>,
-                               format: @escaping (Int) -> String) -> some View {
-        let at = CommsSliderStops.index(of: value.wrappedValue, in: stops)
-        return SettingRow(title: title, detail: detail, stacked: true) {
-            SliderSetting(label: title,
-                          value: Binding(
-                              get: { Double(CommsSliderStops.index(of: value.wrappedValue, in: stops)) },
-                              set: { value.wrappedValue = stops[min(Int($0.rounded()), stops.count - 1)] }
-                          ),
-                          range: 0...Double(max(1, stops.count - 1)),
-                          step: 1,
-                          badge: format(stops[at]),
-                          minLabel: format(stops.first ?? 0),
-                          maxLabel: format(stops.last ?? 0),
-                          tint: .blue)
-        }
-    }
-
-    private var commsBatchRows: some View {
-        Group {
-            commsStopsRow(title: "Batch size",
-                          detail: "How many pings one triage call reads. A full batch is triaged at once.",
-                          stops: SettingsView.commsBatchSizes, value: $store.commsBatchSize,
-                          format: { String($0) })
-            commsStopsRow(title: "Batch interval",
-                          detail: "How old the newest ping of a shorter batch gets before it is triaged anyway.",
-                          stops: SettingsView.commsFlushChoices, value: $store.commsFlushAfterSecs,
-                          format: { Fmt.duration(TimeInterval($0)) })
         }
     }
 
@@ -1228,11 +1178,12 @@ struct SettingsView: View {
     static func commsErrorPill(_ error: String) -> String { Store.snippet(error, max: 48) }
 
     private static let commsDetail = """
-        DMs, @-mentions and keywords become pings; an ask in one is queued. Searches \
-        Slack through Slack's MCP server, signed in as you: messages in your \
-        DMs, messages that @-mention you, and messages carrying a keyword, skipping your \
-        own, bots' and other workspaces'. Each new one is a ping on the Comms screen, \
-        and is triaged by one claude call that has no tools, no MCP servers and no \
+        DMs, @-mentions, thread replies and keywords become pings; an ask in one is queued. \
+        Searches Slack through Slack's MCP server, signed in as you: messages in your \
+        DMs, messages that @-mention you, replies in threads you posted in, and messages \
+        carrying a keyword, skipping your own, bots' and other workspaces'. Each new one is \
+        a ping on the Comms screen; each poll, a conversation's new pings are triaged \
+        together by one claude call that has no tools, no MCP servers and no \
         settings, so a message cannot make it do anything but answer. An ask for a review of an open \
         PR or a fix of an open issue is queued at the front of its band; a bump moves \
         what is already queued; a reported problem queues an investigation agent that \

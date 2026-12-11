@@ -795,10 +795,10 @@ private struct QuotaChart: View {
             // Task lifespans on the weekly line: a green dot where each began, a red
             // one where it finished, joined by a thin dashed green→red tie. Each dot
             // sits at its instant's weekly-quota level (startedPct/donePct) on its
-            // account's line, so it rides that line; a nil pct — no week reading to place it against — drops
-            // to a lane near the floor. A nil `done` (still running) is a
-            // lone start dot. The finish dot goes on top: a run shorter than a point
-            // would otherwise read as still running.
+            // account's line, so it rides that line; a nil pct — no line of its account's
+            // or no week reading on it — drops to a lane near the floor. A nil `done`
+            // (still running) is a lone start dot. The finish dot goes on top: a run
+            // shorter than a point would otherwise read as still running.
             let laneY = padT + h - 3
             let dotR: CGFloat = 1.6
             func clampX(_ x: CGFloat) -> CGFloat { Swift.min(padL + w, Swift.max(padL, x)) }

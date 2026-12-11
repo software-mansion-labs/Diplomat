@@ -156,7 +156,7 @@ def test_each_row_shows_its_own_accounts_reading(make_view, home):
     view = make_view()
 
     view._on_account_readings({work: claudeaccounts.Reading(0.5, time.time() + 7200)},
-                              {"", work})
+                              {"", work}, None)
 
     assert _statuses(view) == ["no reading", "50% left · resets in 2h", "not signed in",
                                "⚠ Folder not found"]
@@ -165,6 +165,7 @@ def test_each_row_shows_its_own_accounts_reading(make_view, home):
 def test_the_rows_learn_who_is_signed_in_from_the_credentials(make_view, home):
     (home / ".claude-work" / ".credentials.json").write_text(
         '{"claudeAiOauth": {"accessToken": "oat-work"}}')
+    (home / ".claude-work" / ".claude.json").write_text('{"hasCompletedOnboarding": true}')
     appconfig.set_claude_accounts([{"name": "", "dir": "~/.claude"},
                                    {"name": "", "dir": str(home / ".claude-work")}])
     view = make_view()

@@ -97,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.setActivationPolicy(.regular)
             NSApp.applicationIconImage = AppIcon.image()
             let store = Store()
+            MemoryGuard.shared.start()
             let window = MainWindow(store: store)
             self.store = store
             mainWindow = window
@@ -157,6 +158,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["DIPLOMAT_LOWDISK_TEST"] == "1" {
             Task { @MainActor in let ok = await LowDiskTest.run(); exit(ok ? 0 : 1) }
         }
+        // Self-test of the memory floors: the dispatcher, and the stop against fake agents
+        // holding real memory. Spawns no agent.
+        if env["DIPLOMAT_LOWMEMORY_TEST"] == "1" {
+            Task { @MainActor in let ok = await LowMemoryTest.run(); exit(ok ? 0 : 1) }
+        }
         // Self-test of prompts whose asset does not load (DIPLOMAT_CORE). Spawns nothing.
         if env["DIPLOMAT_LOST_ASSET_TEST"] == "1" {
             Task { @MainActor in let ok = await LostAssetTest.run(); exit(ok ? 0 : 1) }
@@ -172,11 +178,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["DIPLOMAT_SWEEP_TEST"] == "1" {
             exit(SweepTest.run() ? 0 : 1)
         }
-        // Self-test of WHICH credential the quota probe spends. Both halves of the
-        // candidate list are fixtures, so it reads nothing off this machine and dials
-        // nothing.
+        // Self-test of WHICH credential the quota probe spends, and of ↻ asking it. Both
+        // halves of the candidate list are fixtures, so it reads no credential off this
+        // machine and dials nothing.
         if env["DIPLOMAT_QUOTA_TEST"] == "1" {
             Task { @MainActor in exit(await QuotaTest.run() ? 0 : 1) }
+        }
+        // Self-test of runs held at Claude Code's first-run screens: the pick, and what a
+        // tick answers or reports, in real panes on a private tmux server. Exit code =
+        // pass/fail.
+        if env["DIPLOMAT_FIRSTRUN_TEST"] == "1" {
+            Task { @MainActor in exit(await FirstRunTest.run() ? 0 : 1) }
         }
         // Device-allocator self-test: exercise the exact paths the live panel uses —
         // resolve node, shell the installer's --check, and Codable-decode the daemon's
@@ -970,6 +982,7 @@ enum Dump {
                     case .skipBanned: recon = "reconcile→banned"
                     case .skipCoolingDown(let s): recon = "reconcile→cooldown(\(Int(s))s)"
                     case .skipConcluded: recon = "reconcile→concluded"
+                    case .skipExhausted: recon = "reconcile→exhausted"
                     }
                 } else { recon = "addressed" }
                 print("  #\(r.number)  owe=\(r.oweReview ? "YES" : "no")  \(recon)  "
@@ -996,26 +1009,6 @@ enum Dump {
             requested.home = root
             requested.automaticVerdict = sampleVerdict
             print(spawnable(requested.buildPrompt()))
-
-            // New community issues: the scan the monitor runs, against a mark a week back
-            // (a live mark is the newest issue, which would show nothing).
-            let open = try await API.fetchOpenIssues(root)
-            let weekAgo = Date().addingTimeInterval(-7 * 86400)
-            let scan = Filters.newCommunityIssues(open, since: weekAgo, now: Date())
-            print("\n== new community issues: \(scan.fresh.count) of \(open.count) open issue(s) "
-                + "filed since \(weekAgo) would be queued ==")
-            for i in open where i.createdAt > weekAgo {
-                let queued = scan.fresh.contains { $0.number == i.number }
-                print("  #\(i.number)  \(queued ? "QUEUE" : "skip ")  @\(i.author)[\(i.authorAssociation)]  "
-                    + "assignees=\(i.assignees.count) teamReplied=\(i.memberResponded)  \(i.title.prefix(40))")
-            }
-            print("→ next mark: \(scan.since)")
-            if let first = scan.fresh.first {
-                print("\n----- COMMUNITY FIX prompt (#\(first.number)) -----")
-                var fix = IssueConfig(target: .contributors, me: me).forIssue(first.number)
-                fix.home = root
-                print(spawnable(fix.buildPrompt()))
-            }
         } catch {
             print("AUTOFIX POLL ERROR: \((error as? LocalizedError)?.errorDescription ?? "\(error)")")
         }

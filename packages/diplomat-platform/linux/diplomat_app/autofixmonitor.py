@@ -25,7 +25,7 @@ import urllib.parse
 from diplomat_runtime import commands, core, gh, gitlab, glab
 from diplomat_runtime.autofix import (PRSnapshot, ReviewRequest, bases_needed,
                                       ci_base_commits, ci_base_ref, ci_read)
-from diplomat_runtime.models import (API, OpenIssue, complete_review_threads,
+from diplomat_runtime.models import (API, complete_review_threads,
                                      is_unanswered_run_finding, thread_owed)
 from diplomat_runtime.prref import LocalRepo, item_key
 
@@ -131,23 +131,40 @@ def fetch_closed_prs(root: LocalRepo) -> set[str]:
 
 def fetch_diplomat_comments(root: LocalRepo, me: str, since: str) -> commands.CommandPage:
     """The comments in ``root`` updated since ``since`` that may be ``me``'s ``!Diplomat``
-    commands, for :meth:`Store._poll_diplomat_comments` to scan. On GitHub, one REST page
-    each of conversation and review comments; ``me``'s commands among them are read
-    again (``commands-verify``) for their editor, which REST does not give, and their
-    current body. On GitLab, every user note on the merge requests and issues updated
+    commands, for :meth:`Store._poll_diplomat_comments` to scan. Page after page, each read
+    from the last one's ``held_at``, until one is short or holds no later, at most
+    :data:`commands.MAX_PAGES`; the answer's ``held_at`` is the last page's. On GitHub, a page
+    is one REST page each of conversation and review comments; ``me``'s commands among them
+    are read again (``commands-verify``) for their editor, which REST does not give, their
+    current body and 👀. On GitLab, every user note on the merge requests and issues updated
     since (``gitlab-commands``). Any of these failing fails the root's read."""
+    found: dict[str, commands.ForgeComment] = {}
+    held: str | None = None
+    for _ in range(commands.MAX_PAGES):
+        if root.is_gitlab:
+            page = commands.read_decode(gitlab.commands(
+                glab.project("gitlab-commands", root, {"since": since})))
+        else:
+            query = f"since={since}&sort=updated&direction=asc&per_page={commands.GITHUB_PAGE}"
+            issue_rows, review_rows = (
+                json.loads(gh.run(["api", f"repos/{root.slug}/{kind}/comments?{query}"]))
+                for kind in ("issues", "pulls"))
+            page = commands.read_github(issue_rows, review_rows, me)
+        for c in page.comments:
+            found.setdefault(c.id, c)
+        held = page.held_at
+        if held is None or held <= since:
+            break
+        since = held
+    candidates = list(found.values())
     if root.is_gitlab:
-        return commands.read_decode(gitlab.commands(
-            glab.project("gitlab-commands", root, {"since": since})))
-    query = f"since={since}&sort=updated&direction=asc&per_page={commands.GITHUB_PAGE}"
-    issue_rows, review_rows = (
-        json.loads(gh.run(["api", f"repos/{root.slug}/{kind}/comments?{query}"]))
-        for kind in ("issues", "pulls"))
-    page = commands.read_github(issue_rows, review_rows, me)
-    if not page.comments:
-        return page
-    env = gh.graphql("commands-verify", variables=[("ids[]", c.id) for c in page.comments])
-    return commands.CommandPage(commands.read_verified(page.comments, env), page.held_at)
+        return commands.CommandPage(candidates, held)
+    verified: list[commands.ForgeComment] = []
+    for i in range(0, len(candidates), commands.VERIFY_BATCH):
+        batch = candidates[i:i + commands.VERIFY_BATCH]
+        env = gh.graphql("commands-verify", variables=[("ids[]", c.id) for c in batch])
+        verified += commands.read_verified(batch, env)
+    return commands.CommandPage(verified, held)
 
 
 def react_to_command(root: LocalRepo, comment: commands.ForgeComment) -> None:
@@ -161,12 +178,6 @@ def react_to_command(root: LocalRepo, comment: commands.ForgeComment) -> None:
         glab.graphql("gitlab-commands-react", root.host, {"id": comment.id}))
     if why:
         raise gh.GHError(why)
-
-
-def fetch_open_issues(root: LocalRepo) -> list[OpenIssue]:
-    """The repo's newest open issues, the same read the panel lists them from, for
-    the new-community-issue monitor (:meth:`Store._poll_community_issues`)."""
-    return API.fetch_open_issues(root)
 
 
 def _parse_review_requests(env: dict, me: str) -> list[ReviewRequest]:

@@ -65,7 +65,7 @@ each other. The monitors write `queued` when they first
 see work owed, `cleared` if it stops being owed before anyone takes it, `started` on
 dispatch, `done` when the agent exited - its completion sentinel's own mtime, or the
 last turn of its transcript for a run that left no sentinel, rather than when a poll
-noticed - and a `sample` every 15 minutes. A
+noticed - and a `sample` every 15 minutes and on ↻. A
 run whose agent never answered (interrupted or refused before its first reply, so its
 transcript holds zero tokens) gets no `done`: it finished nothing. It rewrites itself to the 60-day retention horizon
 once it passes 4 MB.

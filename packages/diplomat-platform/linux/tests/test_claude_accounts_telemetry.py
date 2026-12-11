@@ -60,12 +60,15 @@ def test_a_sample_built_without_readings_carries_the_default_accounts():
         id="", week_left=.4, resets_at=None, tokens=15.0, legacy=True),)
 
 
-def test_markers_with_no_account_lines_sit_on_the_week_readings():
-    task = telemetry.Task(key="k", started_at=100.0, account="/x")
-    quota = [telemetry.QuotaPoint(at=0.0, session_pct=None, week_pct=80.0),
-             telemetry.QuotaPoint(at=200.0, session_pct=None, week_pct=60.0)]
-    [span] = telemetry.task_span_series([task], now=200.0, days=1, quota=quota)
-    assert (span.started_pct, span.account) == (70.0, "/x")
+def test_a_marker_sits_on_its_own_accounts_line_alone():
+    line = telemetry.AccountLine(
+        id="/y", points=(telemetry.AccountPoint(at=0.0, pct=80.0),
+                         telemetry.AccountPoint(at=200.0, pct=60.0)),
+        left_pct=60.0, resets_at=None)
+    tasks = [telemetry.Task(key="a", started_at=100.0, account="/y"),
+             telemetry.Task(key="b", started_at=100.0, account="/x")]
+    spans = telemetry.task_span_series(tasks, now=200.0, days=1, accounts=[line])
+    assert [sp.started_pct for sp in spans] == [70.0, None]
 
 def test_a_legacy_reading_prices_only_against_another():
     """The default account configured, then the list emptied, then configured again. A

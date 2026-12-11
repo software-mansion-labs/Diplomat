@@ -244,19 +244,18 @@ RETRY_MAX_BACKOFF = 3 * 60 * 60.0  # 3 h ceiling
 RE_REQUEST_COOLDOWN = 60 * 60.0  # 1 h suppression on a changed request stamp
 
 # The ``ReviewAttempt.requested_at`` stamp each monitor files its dispatches under.
-# The conflict and review-thread reconcilers have no GitHub timestamp to use — the PR
-# simply is or isn't in the state they watch — so a constant stands in. (A review
-# request has a real timestamp, and ``"-"`` is :func:`decide`'s unknown-stamp
-# sentinel for one that is missing; a CI fix's is its head sha.)
+# The review-thread reconciler has no GitHub timestamp to use — the PR simply is or
+# isn't in the state it watches — so a constant stands in. (A review request has a
+# real timestamp, and ``"-"`` is :func:`decide`'s unknown-stamp sentinel for one that
+# is missing; a CI or conflict fix's is its head sha.)
 #
 # Single-sourced because two places write the same stamp: the reconciler when it
 # dispatches, and the queue when it runs a dispatch the cap deferred
-# (``AgentJob.attempt_stamp``). Two spellings of "conflicting" would not fail
+# (``AgentJob.attempt_stamp``). Two spellings of "unresolved" would not fail
 # anything loudly — :func:`decide` would just read the queue's record as a
 # *different* request and hold the retry for the 1h re-request cooldown instead of
 # the 5m→3h ladder. Twin of ``Store.AttemptStamp`` on macOS.
 STAMP_UNRESOLVED_REVIEW = "unresolved"
-STAMP_CONFLICTING = "conflicting"
 
 
 def retry_delay(attempts: int) -> float:
@@ -271,7 +270,7 @@ def retry_delay(attempts: int) -> float:
 class ReviewAttempt:
     """A record of the last dispatch for one PR (keyed by its item key)."""
 
-    requested_at: str  # ISO8601 stamp, the sentinel "unresolved"/"conflicting", or a head sha (CI)
+    requested_at: str  # ISO8601 stamp, the sentinel "unresolved", or a head sha (CI, conflicts)
     last_dispatched_at: float  # epoch seconds
     attempts: int
     #: When a run for this request ended on its agent's own word that the turn was over
@@ -329,12 +328,27 @@ def ci_decide(prior: ReviewAttempt | None, head: str, in_flight: bool,
     return ("dispatch", prior.attempts + 1)
 
 
+CONFLICT_MAX_ATTEMPTS = 3
+
+
+def conflict_decide(prior: ReviewAttempt | None, head: str, in_flight: bool,
+                    now_ts: float) -> tuple[str, float]:
+    """:func:`decide` for the conflict reconciler, its stamp being the PR's head. A head
+    :data:`CONFLICT_MAX_ATTEMPTS` runs left conflicting is ``"exhausted"``, however they
+    ended: only a new head, or the PR turning mergeable, starts over. Twin of
+    ``ConflictReconcile.decide``."""
+    action, val = decide(prior, head, in_flight, False, now_ts)
+    if action == "dispatch" and val > CONFLICT_MAX_ATTEMPTS:
+        return ("exhausted", 0.0)
+    return (action, val)
+
+
 def concluded(retired, verdicts: dict, kind: str | None = None) -> set[str]:
     """The items whose run of ``kind`` (a review requested of me, the default, or a CI
-    fix) ended on its agent's own word: retired runs whose ledger key is ``kind``'s and
-    whose verdict is ``reported``. A run that died, failed or was reaped says nothing
-    about whether it meant to post, so its request stays on the retry ladder. Twin of
-    ``ReviewReconcile.concluded``."""
+    or conflict fix) ended on its agent's own word: retired runs whose ledger key is
+    ``kind``'s and whose verdict is ``reported``. A run that died, failed or was reaped
+    says nothing about whether it meant to post, so its request stays on the retry
+    ladder. Twin of ``ReviewReconcile.concluded``."""
     kind = WORK_REVIEW_REQ if kind is None else kind
     return {r.item for r in retired
             if r.ledger_key.startswith(kind + ":")
@@ -600,6 +614,8 @@ def ledger_key(kind: str, pr_url: str, head_sha: str) -> str:
 #   (dispatch_decide);
 # - disk: only auto work is held to the free-space floor (:mod:`diskfloor`) - a
 #   human starting one agent on a tight disk is their call (dispatch_decide);
+# - memory: only auto work is held to the free-memory floor (:mod:`memfloor`),
+#   for the same reason (dispatch_decide);
 # - budget: only auto work is held to what is left of the limits it spends
 #   against - a human spending their own last slice is their call (dispatch_decide);
 # - counters: only a monitor's FIRST dispatch counts as auto-handled work
@@ -620,6 +636,7 @@ VERDICT_AT_CAPACITY = "at_capacity"  # this device already runs its cap (auto on
 VERDICT_UNAFFORDABLE = "unaffordable"  # not enough rate limit left (auto only)
 VERDICT_NOT_ALLOWED = "not_allowed"  # author outside the auto-review allowlist
 VERDICT_LOW_DISK = "low_disk"  # the disk agents write to is below its floor (auto only)
+VERDICT_LOW_MEMORY = "low_memory"  # this device's memory is below its floor (auto only)
 
 
 def dispatch_decide(
@@ -630,12 +647,13 @@ def dispatch_decide(
     unaffordable: bool = False,
     outside_allowlist: bool = False,
     low_disk: bool = False,
+    low_memory: bool = False,
     paused: bool = False,
     network: bool = False,
 ) -> str:
     """The one decision both interfaces obey, in fixed precedence: ban, then the
     auto-review allowlist, then in-flight, then (auto only) this device's free
-    disk, its concurrency cap and its rate-limit budget.
+    disk, its free memory, its concurrency cap and its rate-limit budget.
 
     The two author verdicts lead together because they are the same kind of fact -
     a standing statement about a person, true before this poll and after it - while
@@ -659,13 +677,16 @@ def dispatch_decide(
     the one the feed should name while several hold; and one ``statvfs`` is the
     cheapest of the measurements.
 
+    Memory comes next, for the disk's reason: an agent started short of it pushes the
+    machine toward swapping, wherever its bay or its budget stands.
+
     Capacity arrives as its two halves: ``at_capacity`` is this device running its
     cap, ``paused`` is the operator holding the work (a paused item, or the queue's
     auto-run off). Either one is ``at_capacity``.
 
-    With ``network`` on another machine may run the job, so this device's disk, cap
-    and budget are not asked: they reach the daemon through :func:`network.admit`.
-    ``paused`` still holds: it is about the work, not the machine."""
+    With ``network`` on another machine may run the job, so this device's disk,
+    memory, cap and budget are not asked: they reach the daemon through
+    :func:`network.admit`. ``paused`` still holds: it is about the work, not the machine."""
     if banned:
         return VERDICT_BANNED
     if outside_allowlist:
@@ -676,6 +697,8 @@ def dispatch_decide(
         return VERDICT_AT_CAPACITY if source == SOURCE_AUTO and paused else VERDICT_PROCEED
     if source == SOURCE_AUTO and low_disk:
         return VERDICT_LOW_DISK
+    if source == SOURCE_AUTO and low_memory:
+        return VERDICT_LOW_MEMORY
     if source == SOURCE_AUTO and (at_capacity or paused):
         return VERDICT_AT_CAPACITY
     if source == SOURCE_AUTO and unaffordable:
@@ -1193,6 +1216,10 @@ class AgentJob:
     # listed checkout; with ``pr_url`` it makes :attr:`item`, the dedup key.
     pr_number: int | None = None
     author_login: str | None = None  # whose PR, issue or Slack ask - the ban dimension
+    # An investigation's other ban dimensions, as their words reach its agent: the logins
+    # of the other Slack senders its prompt quotes (``InvestigateConfig.banLogins`` less
+    # ``author_login``).
+    quoted_logins: tuple[str, ...] = ()
     # Telemetry ledger identity (see ledger_key). Set for auto jobs only: the screen
     # measures the MONITORS, and a wizard click is the operator's own doing.
     ledger_key: str = ""
@@ -1200,8 +1227,8 @@ class AgentJob:
     counter: str | None = None
     # The stamp the monitor that owns this job records against the PR when an agent
     # launches (``ReviewAttempt.requested_at``) — the request timestamp for a review
-    # request, the head sha for a CI fix, one of the STAMP_* constants for the conflict
-    # and review-thread reconcilers.
+    # request, the head sha for a CI or conflict fix, STAMP_UNRESOLVED_REVIEW for the
+    # review-thread reconciler.
     # Carried on the job so a dispatch the *queue* runs later starts the same retry
     # backoff the reconciler's own dispatch would have. Read only on that path: a
     # panel spawn keeps no attempt record, and a job with no monitor behind it (the
@@ -1223,6 +1250,11 @@ class AgentJob:
     @property
     def item(self) -> str | None:
         return item_key_from_url(self.pr_url or "") if self.pr_number is not None else None
+
+    @property
+    def ban_logins(self) -> tuple[str, ...]:
+        """Every login a ban of which refuses this job."""
+        return tuple(login for login in (self.author_login, *self.quoted_logins) if login)
 
     @property
     def requested(self) -> bool:

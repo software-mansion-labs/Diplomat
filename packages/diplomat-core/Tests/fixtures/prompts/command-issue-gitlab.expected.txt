@@ -9,6 +9,8 @@ Comment https://gitlab.example.com/group/sub/proj/-/work_items/421#note_9001:
 
 Unless a comment asks for something else (an answer, a label, closing it), make the change on a new branch from the default branch and open a draft PR that references the issue. If the issue has been closed since, change nothing and say so in your reply.
 
+Diplomat keeps the rating behind the `risk:*` and `complexity:*` labels on this machine, and puts back a label that lowers it. To change this one's rating, change those labels and write `{"item": "https://gitlab.example.com/group/sub/proj/-/work_items/421", "risk": "<level>", "complexity": "<level>"}`, each level `low`, `medium` or `high`, to a new `.json` file in `/home/op/.diplomat/pipeline/set`: Diplomat's next sync keeps that as its rating.
+
 When done, reply to each comment - in its thread, for an inline comment: `Fixed in <commit_hash>` for a change you pushed, the link to a PR you opened, or the answer it asked for. If a comment is unclear, or what it asks cannot or should not be done, reply saying why instead of guessing.
 
 Before you push, run the tests and checks that cover what you changed, and push only what passes.

@@ -1,5 +1,8 @@
 {
   "data": {
+    "currentUser": {
+      "username": "Carol"
+    },
     "project": {
       "mergeRequests": {
         "pageInfo": {
@@ -38,6 +41,16 @@
                     "filePath": "src/app.ts",
                     "newLine": 42,
                     "oldLine": 40
+                  },
+                  "awardEmoji": {
+                    "nodes": [
+                      {
+                        "name": "eyes",
+                        "user": {
+                          "username": "dave"
+                        }
+                      }
+                    ]
                   }
                 },
                 {
@@ -54,6 +67,16 @@
                     "filePath": "src/old.ts",
                     "newLine": null,
                     "oldLine": 7
+                  },
+                  "awardEmoji": {
+                    "nodes": [
+                      {
+                        "name": "thumbsup",
+                        "user": {
+                          "username": "carol"
+                        }
+                      }
+                    ]
                   }
                 },
                 {
@@ -114,7 +137,17 @@
                   "author": {
                     "username": "carol"
                   },
-                  "lastEditedBy": null
+                  "lastEditedBy": null,
+                  "awardEmoji": {
+                    "nodes": [
+                      {
+                        "name": "eyes",
+                        "user": {
+                          "username": "carol"
+                        }
+                      }
+                    ]
+                  }
                 }
               ]
             }

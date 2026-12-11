@@ -47,7 +47,8 @@ _RETRY_SECS = 10.0
 #: work the account can no longer pay for.
 _KEEP_SECS = 1800.0
 
-#: (last attempt, last good, reading).
+#: (last attempt, last good, reading), in wall-clock time for the reason
+#: :data:`quota._caches` gives.
 _cache: dict = {"attempt": 0.0, "good": 0.0, "reading": None}
 
 
@@ -159,7 +160,7 @@ def balance() -> Balance:
     (probe disabled, no key, or offline past the keep window). Never raises."""
     if not probe_enabled():
         return Balance()
-    now = time.monotonic()
+    now = time.time()
     interval = _TTL_SECS if _cache["reading"] is not None else _RETRY_SECS
     if _cache["attempt"] == 0.0 or now - _cache["attempt"] >= interval:
         _cache["attempt"] = now

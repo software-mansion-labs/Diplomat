@@ -43,6 +43,20 @@ _GITLAB_URL = {
     )
     for kind, segment in (("pull", "merge_requests"), ("issues", "(?:issues|work_items)"))
 }
+# item_key_from_url's: PRRef.itemKey(url:)'s, matched from the input's start so a link in
+# its query is not the one read.
+_GITHUB_ITEM = re.compile(
+    r"(?:https?://)?(?:www\.)?github\.com/([\w.-]+)/([\w.-]+)/(?:pull|issues)/([0-9]+)(?:[/?#]|$)",
+    re.IGNORECASE,
+)
+_GITLAB_ITEM = re.compile(
+    r"(?:https?://)?([A-Za-z0-9.-]+)(?::[0-9]+)?/([\w.-]+(?:/[\w.-]+)*)/([\w.-]+)"
+    r"/-/(?:merge_requests|issues|work_items)/([0-9]+)(?:[/?#]|$)",
+    re.IGNORECASE,
+)
+#: Swift's ``.whitespacesAndNewlines``: ``str.strip()``'s set plus U+200B, less U+001C-U+001F.
+_SWIFT_SPACE = ("\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007"
+                "\u2008\u2009\u200a\u200b\u2028\u2029\u202f\u205f\u3000")
 # OWNER/REPO#N shorthand (whole string); OWNER may be nested, and a merge request may
 # be OWNER/REPO!N.
 _SHORTHAND = {
@@ -152,14 +166,15 @@ def _link(url: str, kind: str) -> tuple[str, str, str, str] | None:
 
 
 def item_key_from_url(url: str) -> str | None:
-    """:func:`item_key` of a GitHub or GitLab PR (merge request) or issue link, or
-    ``None`` for any other."""
-    for kind in ("pull", "issues"):
-        found = _link(url, kind)
-        if found:
-            n = _int64(found[3])
-            return item_key(found[1], found[2], n, found[0]) if n else None
-    return None
+    """:func:`item_key` of a GitHub or GitLab PR (merge request) or issue link, any
+    trailing path or query, or ``None`` for any other."""
+    s = url.strip(_SWIFT_SPACE)
+    m = _GITHUB_ITEM.match(s)
+    if m and (n := _int64(m.group(3))):
+        return item_key(m.group(1), m.group(2), n)
+    m = _GITLAB_ITEM.match(s)
+    n = _int64(m.group(4)) if m else None
+    return item_key(m.group(2), m.group(3), n, m.group(1)) if m and n else None
 
 
 def split_item_key(key: str) -> tuple[str, int] | None:

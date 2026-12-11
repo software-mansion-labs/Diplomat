@@ -355,16 +355,17 @@ def test_the_commit_keeps_a_conflict_fix_on_an_undecided_merge_request(lab_only,
     assert [t.id for t in lab_only.queued_tasks] == [f"conflicts:{KEY}#6"]
 
 
+@pytest.mark.parametrize("drained", [False, True])
 def test_a_queued_conflict_fix_outlives_a_poll_that_reads_its_merge_request_unchecked(
-        lab_only, monkeypatch):
+        lab_only, monkeypatch, drained):
     import copy
+
+    from diplomat_runtime import diskfloor
 
     conflicting = _fixture("monitor-prs", "input")
     fake = FakeGlab(monkeypatch, viewer={"data": {"currentUser": {"username": "carol"}}},
                     monitor_prs=conflicting,
-                    review_requests=_fixture("review-requests-nofiles", "input"),
-                    issues={"data": {"project": {"issues": {"nodes": []},
-                                                 "projectMembers": {"nodes": []}}}})
+                    review_requests=_fixture("review-requests-nofiles", "input"))
     lab_only._autofix_poll_once()
     lab_only._autofix_poll_once()
     assert f"conflicts:{KEY}#12" in {t.id for t in lab_only.queued_tasks}
@@ -376,6 +377,10 @@ def test_a_queued_conflict_fix_outlives_a_poll_that_reads_its_merge_request_unch
     fake.answers["monitor-prs"] = unchecked
     fake.rest = {"projects/group%2Fsub%2Fproj/merge_requests/12?with_merge_status_recheck=true":
                  {"has_conflicts": False, "detailed_merge_status": "unchecked"}}
+    if drained:  # the drain tries it first, refused at the disk
+        lab_only.pr_autofix_enabled = True
+        lab_only.queued_tasks = [t for t in lab_only.queued_tasks if t.id.startswith("conflicts:")]
+        monkeypatch.setattr(lab_only, "_lowest_disk", lambda: diskfloor.Reading("/x", 1, 2))
     lab_only._autofix_poll_once()
     assert lab_only.autofix_poll_error is None
     assert f"conflicts:{KEY}#12" in {t.id for t in lab_only.queued_tasks}
@@ -537,7 +542,6 @@ def lab_only(store, monkeypatch):  # noqa: F811 — the shared Store fixture
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     store.pr_autofix_enabled = False
     store.review_requests_enabled = False
-    store.community_issues_enabled = False
     store.auto_task_limit = 4
     return store
 
@@ -545,9 +549,7 @@ def lab_only(store, monkeypatch):  # noqa: F811 — the shared Store fixture
 def test_a_poll_of_a_gitlab_root_queues_its_work_as_the_glab_login(lab_only, monkeypatch):
     fake = FakeGlab(monkeypatch, viewer={"data": {"currentUser": {"username": "carol"}}},
                     monitor_prs=_fixture("monitor-prs", "input"),
-                    review_requests=_fixture("review-requests-nofiles", "input"),
-                    issues={"data": {"project": {"issues": {"nodes": []},
-                                                 "projectMembers": {"nodes": []}}}})
+                    review_requests=_fixture("review-requests-nofiles", "input"))
 
     lab_only._autofix_poll_once()
     lab_only._autofix_poll_once()
@@ -579,9 +581,7 @@ def test_without_a_github_login_a_gitlab_root_is_polled_and_a_github_one_held(la
     fake = FakeGlab(monkeypatch, viewer={"data": {"currentUser": {"username": "carol"}}},
                     monitor_prs=_fixture("monitor-prs", "input"),
                     closed_prs=_fixture("closed-prs", "input"),
-                    review_requests=_fixture("review-requests-nofiles", "input"),
-                    issues={"data": {"project": {"issues": {"nodes": []},
-                                                 "projectMembers": {"nodes": []}}}})
+                    review_requests=_fixture("review-requests-nofiles", "input"))
     logged: list[str] = []
     monkeypatch.setattr(store_mod.activity, "log", lambda *a: logged.append(" ".join(a)))
 

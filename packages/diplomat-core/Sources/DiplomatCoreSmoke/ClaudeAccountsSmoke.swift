@@ -8,7 +8,7 @@ func claudeAccountsSmoke() throws {
     let fm = FileManager.default
     let home = fm.temporaryDirectory.appendingPathComponent(
         "diplomat-smoke-accounts-\(UUID().uuidString)", isDirectory: true).standardizedFileURL
-    let names = ["HOME", "DIPLOMAT_CONFIG", ClaudeAccounts.configDirEnv]
+    let names = ["HOME", "DIPLOMAT_CONFIG", "DIPLOMAT_CLAUDE_DIR", ClaudeAccounts.configDirEnv]
     let saved = names.map { ($0, ProcessInfo.processInfo.environment[$0]) }
     defer {
         for (name, value) in saved { if let value { setenv(name, value, 1) } else { unsetenv(name) } }
@@ -122,8 +122,129 @@ func claudeAccountsSmoke() throws {
             == "Claude Code-credentials-0f0bcc9e")
     check(a.home.path == ProcessInfo.processInfo.environment["DIPLOMAT_CLAUDE_DIR"]
             && gmail.home.path == gmail.dir, "the default account's home honours DIPLOMAT_CLAUDE_DIR")
-    print("claude accounts assertions passed")
 
+    // trust: written ahead of each Claude Code spawn
+    func physical(_ path: String) -> String {
+        guard let p = realpath(path, nil) else { return path }
+        defer { free(p) }
+        return String(cString: p)
+    }
+    func state(_ url: URL) -> NSDictionary {
+        (try? JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? NSDictionary ?? [:]
+    }
+    let work = ClaudeAccount(id: "\(h)/.claude-work", name: "work", dir: "\(h)/.claude-work")
+    let repo = home.appendingPathComponent("repo")
+    try fm.createDirectory(at: repo, withIntermediateDirectories: true)
+    try fm.createDirectory(atPath: work.dir, withIntermediateDirectories: true)
+    let key = physical(repo.path)
+    ClaudeAccounts.trust(repo.path, for: work)
+    check(!fm.fileExists(atPath: work.stateFile.path), "a state file was made for no sign-in")
+    try Data("not json".utf8).write(to: work.stateFile)
+    ClaudeAccounts.trust(repo.path, for: work)
+    check((try? String(contentsOf: work.stateFile, encoding: .utf8)) == "not json",
+          "an unreadable state file was rewritten")
+    try Data(#"{"oauthAccount": {"emailAddress": "a@b"}, "projects": {"/elsewhere": {"allowedTools": ["x"]}, "\#(key)": {"hasTrustDialogAccepted": false, "allowedTools": ["Bash"]}}}"#.utf8)
+        .write(to: work.stateFile)
+    chmod(work.stateFile.path, 0o600)
+    ClaudeAccounts.trust(repo.path, for: work)
+    let written = state(work.stateFile)
+    check(written["projects"] as? NSDictionary == [
+        key: ["hasTrustDialogAccepted": true, "allowedTools": ["Bash"]],
+        "/elsewhere": ["allowedTools": ["x"]],
+    ] as NSDictionary, "the folder trusted, its other fields and other folders kept: \(written)")
+    check(written["hasCompletedOnboarding"] as? Bool == true
+            && written["oauthAccount"] as? NSDictionary == ["emailAddress": "a@b"] as NSDictionary)
+    check((try fm.attributesOfItem(atPath: work.stateFile.path)[.posixPermissions] as? Int) == 0o600,
+          "the state file stays owner-only")
+    check((try fm.contentsOfDirectory(atPath: work.dir)) == [".claude.json"], "a tmp file was left")
+    try fm.setAttributes([.modificationDate: old], ofItemAtPath: work.stateFile.path)
+    let inode = try fm.attributesOfItem(atPath: work.stateFile.path)[.systemFileNumber] as? Int
+    ClaudeAccounts.trust(repo.path, for: work)
+    let after = try fm.attributesOfItem(atPath: work.stateFile.path)
+    check(after[.modificationDate] as? Date == old && after[.systemFileNumber] as? Int == inode,
+          "a folder already trusted, setup done, was written again")
+    try Data(#"{"projects": {"\#(key)": {"hasTrustDialogAccepted": true}}}"#.utf8).write(to: work.stateFile)
+    ClaudeAccounts.trust(repo.path, for: work)
+    check(state(work.stateFile)["hasCompletedOnboarding"] as? Bool == true,
+          "setup not done is written where the folder is trusted already")
+
+    let claudeHome = home.appendingPathComponent("default-home/.claude")
+    try fm.createDirectory(at: claudeHome, withIntermediateDirectories: true)
+    setenv("DIPLOMAT_CLAUDE_DIR", claudeHome.path, 1)
+    let defaultState = home.appendingPathComponent("default-home/.claude.json")
+    try Data("{}".utf8).write(to: defaultState)
+    ClaudeAccounts.trust(repo.path, for: nil)
+    let defaultEntry = (state(defaultState)["projects"] as? NSDictionary)?[key] as? NSDictionary
+    check(defaultEntry?["hasTrustDialogAccepted"] as? Bool == true,
+          "no account: the default account's file, beside its home")
+
+    let dotfile = home.appendingPathComponent("dotfiles/claude.json")
+    try fm.createDirectory(at: dotfile.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: dotfile)
+    try fm.removeItem(at: work.stateFile)
+    try fm.createSymbolicLink(at: work.stateFile, withDestinationURL: dotfile)
+    let linkedRepo = home.appendingPathComponent("link-to-repo")
+    try fm.createSymbolicLink(at: linkedRepo, withDestinationURL: repo)
+    ClaudeAccounts.trust(linkedRepo.path, for: work)
+    check((try? fm.destinationOfSymbolicLink(atPath: work.stateFile.path)) == dotfile.path,
+          "the operator's symlinked state file was replaced")
+    check((state(dotfile)["projects"] as? NSDictionary)?.allKeys as? [String] == [key],
+          "a folder is keyed by its physical path: \(state(dotfile))")
+
+    // Claude Code's own state (twin of test_claude_accounts_state.py)
+    let other = ClaudeAccount(id: "\(h)/.claude-gmail", name: "other", dir: "\(h)/.claude-gmail")
+    unsetenv("DIPLOMAT_CLAUDE_DIR")
+    check(a.stateFile.path == "\(h)/.claude.json", a.stateFile.path)
+    check(other.stateFile.path == "\(h)/.claude-gmail/.claude.json", other.stateFile.path)
+    setenv("DIPLOMAT_CLAUDE_DIR", "\(h)/fence/claude", 1)
+    check(a.stateFile.path == "\(h)/fence/.claude.json", "the default account's honours DIPLOMAT_CLAUDE_DIR")
+    func writeState(_ account: ClaudeAccount, _ text: String) throws {
+        try fm.createDirectory(at: account.stateFile.deletingLastPathComponent(),
+                               withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: account.stateFile)
+    }
+    check(!ClaudeAccounts.isSetUp(other) && !ClaudeAccounts.trusts(other, dir: "/"),
+          "no state file: not set up, trusts nothing")
+    let stateFiles: [(String, Bool)] = [
+        (#"{"hasCompletedOnboarding": true}"#, true),
+        (#"{"hasCompletedOnboarding": false}"#, true),
+        (#"{"theme": "dark"}"#, true),
+        (#"[{"hasCompletedOnboarding": true}]"#, false),
+        ("{not json", false),
+    ]
+    for (text, setUp) in stateFiles {
+        try writeState(other, text)
+        check(ClaudeAccounts.isSetUp(other) == setUp, "set up from \(text)")
+    }
+    try writeState(other, #"""
+        {"projects": {"/w/repo": {"hasTrustDialogAccepted": true},
+                      "/w/no": {"hasTrustDialogAccepted": false},
+                      "/w/number": {"hasTrustDialogAccepted": 1},
+                      "/w/slash/": {"hasTrustDialogAccepted": true},
+                      "/w/dots/./x/..": {"hasTrustDialogAccepted": true},
+                      "/w/other": {"allowedTools": []},
+                      "/w/junk": "yes"}}
+        """#)
+    let trusted = ["/w/repo", "/w/repo/", "/w/repo/sub/deeper", "/w/slash/x", "/w/dots/y",
+                   "/w/x/../repo/a"]
+    let untrusted = ["/w", "/", "/w/repository", "/w/no", "/w/no/sub", "/w/number",
+                     "/w/other", "/w/junk", "/w/repo/../no"]
+    check(trusted.filter { !ClaudeAccounts.trusts(other, dir: $0) }.isEmpty
+            && untrusted.filter { ClaudeAccounts.trusts(other, dir: $0) }.isEmpty,
+          "trust covers a folder and everything under it: "
+            + "\(trusted.filter { !ClaudeAccounts.trusts(other, dir: $0) }) "
+            + "\(untrusted.filter { ClaudeAccounts.trusts(other, dir: $0) })")
+    let real = home.appendingPathComponent("real/repo")
+    try fm.createDirectory(at: real, withIntermediateDirectories: true)
+    let link = home.appendingPathComponent("link")
+    try fm.createSymbolicLink(at: link, withDestinationURL: home.appendingPathComponent("real"))
+    try writeState(other, #"{"projects": {"\#(physical(real.path))": {"hasTrustDialogAccepted": true}}}"#)
+    check(ClaudeAccounts.trusts(other, dir: link.path + "/repo") && !ClaudeAccounts.trusts(other, dir: link.path),
+          "trust is read through the folder's symlinks, as Claude Code keys it")
+    try writeState(a, #"{"hasCompletedOnboarding": true, "projects": {"/w": {"hasTrustDialogAccepted": true}}}"#)
+    check(ClaudeAccounts.isSetUp(a) && ClaudeAccounts.trusts(a, dir: "/w/repo"),
+          "the default account's own state file")
+    print("claude accounts assertions passed")
     try accountTelemetrySmoke()
 }
 
@@ -187,12 +308,12 @@ private func accountTelemetrySmoke() throws {
         #"{"at": \#(at(6)), "ev": "queued", "key": "review:o/r#2@b", "account": "/g"}"#,
         #"{"at": \#(at(6)), "ev": "started", "key": "review:o/r#2@b"}"#,
         #"{"at": \#(at(5)), "ev": "done", "key": "review:o/r#2@b", "account": "/s"}"#,
-        #"{"at": \#(at(6)), "ev": "started", "key": "review:o/r#3@c", "account": ""}"#,
+        #"{"at": \#(at(6)), "ev": "started", "key": "review:o/r#3@c"}"#,
         #"{"at": \#(at(5)), "ev": "started", "key": "review:o/r#3@c", "account": "/g"}"#,
         #"{"at": \#(at(6)), "ev": "started", "key": "review:o/r#4@d", "account": "/nowhere"}"#,
     ])
-    check(ledger.tasks.map(\.account) == ["/g", "/s", "", "/nowhere"],
-          "a task's account is the first started or done naming one: \(ledger.tasks.map(\.account))")
+    check(ledger.tasks.map(\.account) == ["/g", "", "", "/nowhere"],
+          "a task's account is its first started's: \(ledger.tasks.map(\.account))")
     let s = Telemetry.summarize(ledger, now: now, days: 1, steps: 8, binCount: 4, z: 1.96,
                                 bucketHours: 4)
     check(s.accounts.map(\.id) == ["", "/g", "/s"], "one line per account, in order of first appearance")
@@ -204,11 +325,13 @@ private func accountTelemetrySmoke() throws {
           "each line's left now, nil once its newest reading is stale")
     check(s.accounts.map(\.resetsAt) == [5000, 4100, 3000], "each line's reset, off its newest reading")
     check(s.weekLeftPct == 40 && s.quota.count == 5, "the top-level reading keeps its meaning")
-    check(s.taskSpans.map(\.account) == ["/g", "/s", "", "/nowhere"])
+    check(s.taskSpans.map(\.account) == ["/g", "", "", "/nowhere"])
     check(s.taskSpans[0].startedPct == 85 && s.taskSpans[0].donePct == 70,
           "a marker sits on its account's line: \(s.taskSpans[0])")
-    check(s.taskSpans[1].startedPct == 30 && s.taskSpans[1].donePct == 30)
-    check(s.taskSpans[3].startedPct == 60, "an account read nowhere sits on the first line")
+    check(s.taskSpans[1].startedPct == 60 && s.taskSpans[1].donePct == 50,
+          "a later event's account moved a task's markers: \(s.taskSpans[1])")
+    check(s.taskSpans[3].startedPct == nil,
+          "an account read nowhere sat on another's line: \(s.taskSpans[3])")
     check(Telemetry.quotaRuns(s.accounts[1].points).map(\.count) == [2],
           "a line's nil reading is a silence drawn through, as on the week line")
     print("telemetry account assertions passed")

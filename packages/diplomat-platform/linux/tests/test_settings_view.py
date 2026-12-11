@@ -465,49 +465,19 @@ def _row_of(control):
     return row
 
 
-def test_the_batch_size_slider_stops_at_powers_of_two_and_writes_through(make_view):
+def test_the_comms_settings_have_no_batch_sliders(make_view):
+    """A conversation's pings of one poll are one triage: there is no batch to size or
+    wait out, and what an earlier build saved for one reaches nothing."""
     from diplomat_app.store import app_settings
-
-    view = make_view()
-    slider = view._comms_batch
-    assert _row_of(slider).parent() is _row_of(view._sw_comms_bumps).parent()
-    assert slider._slider.accessibleName() == "Batch size"
-    assert (slider.minimum(), slider.maximum(), slider.badge()) == (0, 6, "8")
-    seen = []
-    for at in range(7):
-        slider._slider.setValue(at)
-        seen.append((slider.badge(), view.store.comms_batch_size))
-    assert seen == [(str(n), n) for n in (1, 2, 4, 8, 16, 32, 64)]
-    assert app_settings().value("commsBatchSize") == 64
-    assert view.store.comms_settings_payload()["batchSize"] == 64
-    assert make_view()._comms_batch.badge() == "64"
-
-
-def test_the_batch_interval_slider_is_logarithmic_and_writes_through(make_view):
-    view = make_view()
-    slider = view._comms_interval
-    assert slider._slider.accessibleName() == "Batch interval"
-    assert slider.badge() == "30m"
-    slider._slider.setValue(slider.minimum())
-    assert (slider.badge(), view.store.comms_flush_after_secs) == ("1m", 60)
-    slider._slider.setValue(slider.maximum())
-    assert (slider.badge(), view.store.comms_flush_after_secs) == ("1d", 86400)
-    assert view.store.comms_settings_payload()["flushAfterSecs"] == 86400
-    # Half the slider's travel is around the geometric middle of a minute and a day
-    # (38m), where a linear one would read 12h.
-    slider._slider.setValue(slider.maximum() // 2)
-    assert 1200 <= view.store.comms_flush_after_secs <= 3600
-    assert make_view()._comms_interval.value() == slider.maximum() // 2
-
-
-def test_a_hand_written_setting_finds_the_nearest_stop_and_stays_until_moved(make_view):
-    from diplomat_app.store import app_settings
+    from diplomat_app.widgets import SliderSetting
 
     app_settings().setValue("commsBatchSize", 5)
+    app_settings().setValue("commsFlushAfterSecs", 60)
     view = make_view()
-    assert view._comms_batch.badge() == "4"
-    assert view.store.comms_batch_size == 5
-
+    assert _row_of(view._sw_comms_bumps).parent().findChildren(SliderSetting) == []
+    assert {"Batch size", "Batch interval"}.isdisjoint(
+        r._control.accessibleName() for r in view._rows)
+    assert {"batchSize", "flushAfterSecs"}.isdisjoint(view.store.comms_settings_payload())
 
 def test_the_keywords_hint_names_the_wildcard(view):
     assert "a * ending a word" in _row_of(view._comms_keywords)._detail.text()
@@ -1351,9 +1321,9 @@ def test_the_pipeline_pill_follows_its_sync(make_view, monkeypatch):
     assert view._pipeline_row.summary() == "gh: rate limited"
 
 
-def test_the_diplomat_comments_switch_sits_under_community_issues_and_writes_through(
+def test_the_diplomat_comments_switch_sits_under_soft_approve_and_writes_through(
         make_view, monkeypatch):
-    """Off forgets every root's mark; on starts a poll, which baselines them."""
+    """Off keeps every root's mark; on starts a poll, which reads from them."""
     polls: list[bool] = []
     monkeypatch.setattr(Store, "run_autofix_poll_async",
                         lambda self: polls.append(self.diplomat_comments_enabled))
@@ -1361,20 +1331,20 @@ def test_the_diplomat_comments_switch_sits_under_community_issues_and_writes_thr
     switch = view._sw_diplomat_comments
     row = _row_of(switch)
     rows = view._rows
-    assert rows.index(row) == rows.index(_row_of(view._sw_community)) + 1
+    assert rows.index(row) == rows.index(_row_of(view._sw_soft_approve)) + 1
     assert switch.accessibleName() == "Act on my !Diplomat comments"
     assert row._detail.text() == (
-        "A comment of yours starting with !Diplomat on a PR or issue in a repo root gets 👀 "
-        "and an agent that does what it asks. Only your own account's comments count, and "
-        "only ones nobody else edited. Off, comments are not read, and ones left meanwhile "
-        "are never run.")
+        "A comment of yours from the last 30 days starting with !Diplomat, on a PR or issue in "
+        "a repo root and without your 👀, gets 👀 and an agent that does what it asks. Only "
+        "your own account's comments count, and only ones nobody else edited. Off, comments "
+        "are not read.")
     assert switch.isChecked() is True
 
-    view.store._settings.setValue("diplomatCommentMarks",
-                                  '{"o/r": {"since": "2026-12-01T10:00:00Z", "seen": {}}}')
+    marks = '{"o/r": {"since": "2026-12-01T10:00:00Z", "seen": {}}}'
+    view.store._settings.setValue("diplomatCommentReads", marks)
     switch.setChecked(False)
     assert view.store.diplomat_comments_enabled is False
-    assert view.store._settings.value("diplomatCommentMarks", "", str) == ""
+    assert view.store._settings.value("diplomatCommentReads", "", str) == marks
     assert polls == []
     switch.setChecked(True)
     assert view.store.diplomat_comments_enabled is True
@@ -1384,8 +1354,7 @@ def test_the_diplomat_comments_switch_sits_under_community_issues_and_writes_thr
 
 def test_the_automatic_work_card_is_manual_only_with_every_monitor_off(make_view, monkeypatch):
     monkeypatch.setattr(Store, "run_autofix_poll_async", lambda self: None)
-    view = make_view(pr_autofix_enabled=False, review_requests_enabled=False,
-                     community_issues_enabled=False)
+    view = make_view(pr_autofix_enabled=False, review_requests_enabled=False)
     assert view._autofix_pill.text() != "manual"
     view._sw_diplomat_comments.setChecked(False)
     assert view._autofix_pill.text() == "manual"

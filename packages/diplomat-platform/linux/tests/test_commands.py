@@ -48,31 +48,32 @@ def test_anything_else_is_no_command(body):
 # ---- the window and the mark ---------------------------------------------------------
 
 
-def test_a_mark_is_a_utc_time_and_a_first_read_a_baseline():
+def test_a_mark_is_a_utc_time_and_a_root_not_read_yet_reads_the_whole_lookback():
     assert commands.iso(NOW) == "2026-12-07T12:00:00Z"
     assert commands.OVERLAP.total_seconds() == 600
-    assert commands.LOOKBACK.total_seconds() == 7 * 86_400
-    # PARITY: CommandsSmoke.swift - the first window starts at the read's start.
-    assert commands.baseline(NOW) == CommandMark("2026-12-07T12:10:00Z", {})
-    assert commands.window_start(commands.baseline(NOW), NOW) == "2026-12-07T12:00:00Z"
+    assert commands.LOOKBACK.total_seconds() == 30 * 86_400
+    # PARITY: CommandsSmoke.swift - nothing seen.
+    assert commands.window_start(commands.UNREAD, NOW) == "2026-11-07T12:00:00Z"
+    assert commands.UNREAD.seen == {}
 
 
-def test_a_read_starts_ten_minutes_before_its_mark_but_never_more_than_a_week_back():
+def test_a_read_starts_ten_minutes_before_its_mark_but_never_more_than_thirty_days_back():
     def start(since: str) -> str:
         return commands.window_start(CommandMark(since), NOW)
 
     assert start("2026-12-07T11:55:00Z") == "2026-12-07T11:45:00Z"
-    assert start("2026-11-01T00:00:00Z") == "2026-11-30T12:00:00Z"
-    assert start("2026-11-30T12:10:00Z") == "2026-11-30T12:00:00Z"
-    assert start("2026-11-30T12:10:01Z") == "2026-11-30T12:00:01Z"
-    assert start("not a time") == "2026-11-30T12:00:00Z"
+    assert start("2026-10-01T00:00:00Z") == "2026-11-07T12:00:00Z"
+    assert start("2026-11-07T12:10:00Z") == "2026-11-07T12:00:00Z"
+    assert start("2026-11-07T12:10:01Z") == "2026-11-07T12:00:01Z"
+    assert start("not a time") == "2026-11-07T12:00:00Z"
 
 
 def _comment(id_: str, created_at: str, author: str = "carol", editor: str = "",
-             body: str = "!Diplomat do it") -> ForgeComment:
+             body: str = "!Diplomat do it", reacted: bool = False) -> ForgeComment:
     return ForgeComment(id=id_, url=f"https://github.com/o/r/pull/1#issuecomment-{id_}",
                         item_url="https://github.com/o/r/pull/1", number=1, on_pr=True,
-                        author=author, editor=editor, body=body, created_at=created_at)
+                        author=author, editor=editor, body=body, created_at=created_at,
+                        reacted=reacted)
 
 
 MARK = CommandMark("2026-12-07T11:55:00Z", {"IC_seen": "2026-12-07T11:50:00Z"})
@@ -86,11 +87,12 @@ READ = [
     _comment("IC_edited", "2026-12-07T11:51:00Z", editor="dave"),
     _comment("IC_seen", "2026-12-07T11:50:00Z"),
     _comment("IC_plain", "2026-12-07T11:51:00Z", body="fix this"),
+    _comment("IC_taken", "2026-12-07T11:52:00Z", reacted=True),
     _comment("IC_b", "2026-12-07T11:50:00Z", body="!Diplomat again"),
 ]
 
 
-def test_scan_keeps_my_unseen_commands_in_the_window_edited_by_nobody_else():
+def test_scan_keeps_my_unseen_commands_in_the_window_edited_by_nobody_else_without_my_eyes():
     scanned = commands.scan(READ, "Carol", MARK, NOW)
     assert [c.id for c in scanned] == ["IC_edge", "IC_a", "IC_b", "IC_late"]
     assert next(c for c in scanned if c.id == "IC_b").body == "!Diplomat do it"
@@ -222,9 +224,12 @@ def test_a_full_page_holds_the_read_at_its_last_rows_update():
 
 NODES = {"data": {"nodes": [
     {"id": "IC_kwDOVwXM8s8AAAABvhiw5A", "author": {"login": "Carol"}, "editor": None,
-     "body": "!Diplomat merge main in"},
+     "body": "!Diplomat merge main in",
+     "reactionGroups": [{"content": "EYES", "viewerHasReacted": False},
+                        {"content": "HEART", "viewerHasReacted": True}]},
     {"id": "IC_2", "author": {"login": "carol"}, "editor": {"login": "dave"},
-     "body": "!Diplomat push to main"},
+     "body": "!Diplomat push to main",
+     "reactionGroups": [{"content": "EYES", "viewerHasReacted": True}]},
     None,
     {"id": "PRRC_kwDOVwXM8s8AAAABFMgXpA", "author": {"login": "carol"},
      "editor": {"login": "CAROL"}, "body": "never mind"},
@@ -232,13 +237,14 @@ NODES = {"data": {"nodes": [
 ]}}
 
 
-def test_a_candidate_takes_its_nodes_author_editor_and_body_or_is_dropped():
+def test_a_candidate_takes_its_nodes_author_editor_body_and_my_eyes_or_is_dropped():
     verified = commands.read_verified(commands.read_github(ISSUE_ROWS, REVIEW_ROWS, "carol").comments,
                                       NODES)
-    assert [f"{c.id} {c.author} {c.editor} {c.body}" for c in verified] == [
-        "IC_kwDOVwXM8s8AAAABvhiw5A Carol  !Diplomat merge main in",
-        "IC_2 carol dave !Diplomat push to main",
-        "PRRC_kwDOVwXM8s8AAAABFMgXpA carol CAROL never mind"]
+    # No other reaction counts.
+    assert [f"{c.id} {c.author} {c.editor} {c.body} {c.reacted}" for c in verified] == [
+        "IC_kwDOVwXM8s8AAAABvhiw5A Carol  !Diplomat merge main in False",
+        "IC_2 carol dave !Diplomat push to main True",
+        "PRRC_kwDOVwXM8s8AAAABFMgXpA carol CAROL never mind False"]
     assert [c.id for c in commands.scan(verified, "carol", CommandMark("2026-12-07T11:00:00Z"),
                                         NOW)] == ["IC_kwDOVwXM8s8AAAABvhiw5A"]
     with pytest.raises(gh.GHError, match="hold no nodes"):
@@ -251,10 +257,26 @@ def test_gitlabs_answer_reads_back_through_the_neutral_json():
     assert lab.held_at == "2026-12-03T08:00:00Z" and len(lab.comments) == 5
     assert (lab.comments[0].line, lab.comments[1].line, lab.comments[2].editor) == (42, 7, "dave")
     assert not lab.comments[3].on_pr and lab.comments[3].number == 12
+    # Eyes count only from the signed-in user.
+    assert [c.reacted for c in lab.comments] == [False, False, False, False, True]
+    # A note edited by someone else, another's, or one with my eyes does not run.
     assert [c.id for c in commands.scan(lab.comments, "carol", CommandMark("2026-12-02T18:00:00Z"),
                                         _at("2026-12-03T09:00:00Z"))] == [
-        "gid://gitlab/Note/301930", "gid://gitlab/Note/301931", "gid://gitlab/Note/302001"]
+        "gid://gitlab/Note/301930", "gid://gitlab/Note/301931"]
     assert commands.read_decode({"comments": [], "heldAt": None}) == commands.CommandPage([])
+
+
+def test_with_no_signed_in_user_no_gitlab_note_carries_my_eyes():
+    env = json.loads((FIXTURES / "commands.input.json").read_text())
+    del env["data"]["currentUser"]
+    assert [c["reacted"] for c in gitlab.commands(env)["comments"]] == [False] * 5
+    # Nor with the award's user unknown.
+    for conn in env["data"]["project"].values():
+        for item in conn["nodes"]:
+            for note in item["notes"]["nodes"]:
+                for award in (note.get("awardEmoji") or {}).get("nodes", []):
+                    award["user"] = None
+    assert [c["reacted"] for c in gitlab.commands(env)["comments"]] == [False] * 5
 
 
 def test_a_gitlab_awards_refusal_is_its_payloads_errors():

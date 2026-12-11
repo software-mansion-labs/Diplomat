@@ -37,7 +37,7 @@ from diplomat_runtime import (
     agentregistry, appconfig, opencodeapi, review, runner, usagescan,
 )
 from diplomat_runtime.agentstate import RunRecord, SessionState
-from diplomat_app import probes
+from diplomat_app import probes, procscan
 
 T0 = 1_000_000.0
 PROMPT = "Review PR #7 in o/r\nwith a second line and a 'quote'"
@@ -573,6 +573,18 @@ def test_without_the_password_the_service_answers_nothing(service):
     _service_json(service.url, password=None)
     assert _ask(SID) is None
     assert service.seen and service.seen[0][2] is None
+
+
+def test_a_proxy_in_the_environment_does_not_come_between_the_applet_and_the_service(
+        service, proxy_in_the_environment):
+    service.routes[("GET", f"/api/session/{SID}")] = _session(idle=5.0)
+    service.routes[("GET", "/api/session/active")] = (200, {"data": {SID: {"type": "running"}}})
+    service.routes[("POST", f"/api/session/{SID}/interrupt")] = (200, {"interrupted": True})
+    assert _ask(SID) == SessionState(busy=True)
+    opencodeapi.interrupt(SID)
+    assert [(method, path) for method, path, _auth in service.seen] == [
+        ("GET", "/api/session/active"), ("GET", f"/api/session/{SID}"),
+        ("POST", f"/api/session/{SID}/interrupt")]
 
 
 def test_no_service_file_is_unreachable():
@@ -1275,6 +1287,43 @@ def test_a_shell_that_never_answers_is_given_up_on_at_the_timeout(tmp_path, monk
     started = time.monotonic()
     assert usagescan._shell_probe() == (None, None)
     assert time.monotonic() - started < 3
+
+
+@pytest.mark.parametrize("shell, rc", SHELL_RCS)
+@pytest.mark.parametrize("profile, hang", [
+    ("", "sleep 60 & echo $$ $! >> JOBS; wait"),
+    # The login shell runs the interactive one as a child rather than exec'ing it.
+    ("trap ':' EXIT", "sleep 60 & echo $$ $! >> JOBS; wait"),
+    # Given up on at the end of stdout, not at the timeout.
+    ("", "sleep 60 >/dev/null & echo $$ $! >> JOBS; exec >/dev/null; wait"),
+    # Gone before the probe, leaving a job that holds stdout to the timeout.
+    ("", "sleep 60 & echo $$ $! >> JOBS; exit"),
+    # The job leads a process group of its own.
+    pytest.param("", "set -m; sleep 60 & echo $$ $! >> JOBS; wait",
+                 marks=pytest.mark.skipif(not os.path.isdir("/proc"),
+                                          reason="a session is walked through /proc")),
+], ids=["exec", "exit-trap", "stdout-gone", "exits-unanswered", "job-control"])
+def test_a_shell_given_up_on_takes_what_its_rc_started_with_it(tmp_path, monkeypatch,
+                                                              rc_jobs, shell, rc,
+                                                              profile, hang):
+    """A miss is not remembered, so what a hung rc left running would be left again by
+    every resolve after it. The rc ignores SIGTERM, so only a kill ends it."""
+    if hang.startswith("set -m") and rc == ".zshrc":
+        pytest.skip("zsh refuses job control without a terminal")
+    rc_only_install(tmp_path, monkeypatch, shell, rc,
+                    "trap '' TERM; " + hang.replace("JOBS", shlex.quote(str(rc_jobs))))
+    login = ".zprofile" if rc == ".zshrc" else ".bash_profile"
+    (tmp_path / "home" / login).write_text(profile + "\n", encoding="utf-8")
+    monkeypatch.setattr(usagescan, "_RESOLVE_TIMEOUT", 1.0)
+    started = time.monotonic()
+    assert usagescan._shell_probe() == (None, None)
+    assert time.monotonic() - started < 10
+    pids = [int(pid) for pid in rc_jobs.read_text().split()]
+    assert len(pids) == 2
+    deadline = time.monotonic() + 5
+    while any(map(procscan.alive, pids)) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [pid for pid in pids if procscan.alive(pid)] == []
 
 
 def test_a_marker_the_rc_prints_does_not_end_the_answer(tmp_path, monkeypatch):

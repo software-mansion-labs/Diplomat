@@ -210,6 +210,8 @@ DIPLOMAT_LOWDISK_TEST=1 swift run Diplomat    # self-test: the free-disk floor a
                                                      #   through the dispatcher and the 06:00 updater.
                                                      #   Spawns nothing; skips where no volume can mount
                                                      #   unless DIPLOMAT_FULL_VOLUME_REQUIRED=1.
+DIPLOMAT_LOWMEMORY_TEST=1 swift run Diplomat  # self-test: the memory floors, through the dispatcher
+                                                     #   and the stop, against fake agents holding up to 2.2 GiB.
 DIPLOMAT_LOST_ASSET_TEST=1 swift run Diplomat # self-test: spawn, sweep and drain on prompts whose
                                                      #   asset does not load, with DIPLOMAT_CORE naming a
                                                      #   copy of the assets whose conflicts.json,
@@ -450,8 +452,8 @@ packages/
         Comms.swift                Comms (the Slack watcher): its types, the triage answer's validation, what
                                    each answer does, and the investigate prompt (assets/comms.json)
         SlackAPI.swift             Slack's MCP server under Claude Code's login (profiles, search) + who becomes a ping
-        CommsWatch.swift           one watcher tick: search, watermark, the triage queue and its batched
-                                   `claude -p` classifier
+        CommsWatch.swift           one watcher tick: search, watermark, the triage queue and its
+                                   `claude -p` classifier, one call per conversation
         CommsLog.swift             ~/.diplomat/comms/events.jsonl, both applets' log, folded for the screen
         LoginShell.swift           locating a CLI through the operator's login shell, past any alias
         Network.swift              the Diplomacy Network as the applets see it: what an offer carries, the
@@ -509,6 +511,7 @@ packages/
         TrackTest.swift            E2E self-test of the run book + this platform's probes (DIPLOMAT_TRACK_TEST)
         QueueTest.swift            self-test of the deferred-task queue (DIPLOMAT_QUEUE_TEST)
         LowDiskTest.swift          self-test of the free-disk floor on a real volume (DIPLOMAT_LOWDISK_TEST)
+        LowMemoryTest.swift        self-test of the memory floors (DIPLOMAT_LOWMEMORY_TEST)
         LostAssetTest.swift        self-test of prompts whose asset does not load (DIPLOMAT_LOST_ASSET_TEST)
         SweepTest.swift            self-test of asking each runner's own store (DIPLOMAT_SWEEP_TEST)
         ApiWatchTest.swift         self-test of who the API-error watcher may type into (DIPLOMAT_APIWATCH_TEST)
@@ -521,7 +524,7 @@ packages/
         Render.swift               headless ImageRenderer snapshots for UI checks
         Color+Hex.swift            Color ↔ "#RRGGBB" for persisted tint overrides
         CommsMonitor.swift         the Slack watcher: the poll loop, applying each triage answer to the queue
-        CommsView.swift            the Comms screen: pings, the jobs they queued, the watcher's status
+        CommsView.swift            the Comms screen: conversations, the jobs they queued, the watcher's status
         CommsTest.swift            self-test of what each triage answer does to the queue (DIPLOMAT_COMMS_TEST)
         PipelineMonitor.swift      the pipeline's sync loop, applying each effect to the queue, its attempt records
         PipelineView.swift         the Pipeline screen: the graph of issues and PRs, Only mine, lanes, the selected card's actions and detail
@@ -540,6 +543,7 @@ packages/
         AppLog.swift               the diagnostic log (~/Library/Logs/diplomat.log), timed polls, the session's system events
         HangWatch.swift            the main-thread hang watch, its samples, the 15-minute heartbeat
         AppLogTest.swift           self-test of both (DIPLOMAT_APPLOG_TEST)
+        MemoryGuard.swift          stops the heaviest automatic agent under the memory stop floor
         RepoPaths.swift            locate this app's own checkout (DIPLOMAT_SELF_REPO → the checkout the bundle sits in → the one it recorded → ~/dev/diplomat),
                                    the sibling packages it reaches for, and the agents' repo roots
         AppConfig.swift            the cross-process settings file (~/.diplomat/config.json), shared with the

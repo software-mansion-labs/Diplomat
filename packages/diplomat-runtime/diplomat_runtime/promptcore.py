@@ -177,6 +177,8 @@ def build_prompt(config: dict) -> str:
         # Surface as RuntimeError, which callers already catch (releasing the poll lock),
         # rather than letting TimeoutExpired escape a Qt slot / wedge the worker.
         raise RuntimeError("diplomat-core timed out assembling the prompt") from exc
+    except OSError as exc:
+        raise RuntimeError(f"diplomat-core could not be run: {exc}") from exc
     if proc.returncode != 0:
         raise RuntimeError(f"diplomat-core failed: {proc.stderr.strip()}")
     return proc.stdout

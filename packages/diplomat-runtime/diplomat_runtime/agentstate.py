@@ -213,7 +213,8 @@ STATE_ORDER = [MERGED, FINISHED, FAILED, AWAITING_INPUT, RUNNING, STARTING, UNKN
 #: session sitting at its prompt is spending none — left counted, a machine whose
 #: finished windows are all still open defers automatic work indefinitely while doing
 #: nothing. UNKNOWN is deliberately present: a bay released on missing evidence is
-#: exactly the burst this cap exists to stop.
+#: exactly the burst this cap exists to stop. A run at a Claude Code first-run screen
+#: holds one in any state but :data:`ENDED` (:attr:`Resolution.first_run`).
 OCCUPYING = frozenset({RUNNING, STARTING, UNKNOWN})
 
 #: States that block a second dispatch onto the same PR — every state that is not
@@ -408,6 +409,9 @@ class RunRecord:
     #: against when there was last some. ``""``/``None`` until its screen is first read.
     quiet_digest: str = ""
     quiet_since: float | None = None
+    #: Whether the last screen of this run that could be read showed a first-run screen,
+    #: so a tick that cannot read it keeps the stillness exemption.
+    at_first_run: bool = False
     #: When a backstop last ended this run and its window would NOT close. ``None``
     #: until one does. Written by the reaper, read by both backstops
     #: (:func:`_reap_cooling`) — a memory of an earlier tick's action, like
@@ -451,6 +455,7 @@ class RunRecord:
             "label": self.label, "source": self.source,
             "ledgerKey": self.ledger_key, "pid": self.pid, "tty": self.tty,
             "quietDigest": self.quiet_digest, "quietSince": self.quiet_since,
+            "atFirstRun": self.at_first_run,
             "reapRefusedAt": self.reap_refused_at, "untracked": self.untracked,
             "released": self.released, "pipeline": self.pipeline,
         }
@@ -473,6 +478,7 @@ class RunRecord:
             tty=_text(obj.get("tty")),
             quiet_digest=_text(obj.get("quietDigest")),
             quiet_since=_number(obj.get("quietSince")),
+            at_first_run=_flag(obj.get("atFirstRun")),
             reap_refused_at=_number(obj.get("reapRefusedAt")),
             untracked=_flag(obj.get("untracked")),
             released=_flag(obj.get("released")),
@@ -662,7 +668,8 @@ class Resolution:
     #: :func:`close_on_retire`'s, which retires it whether or not its window closes.
     expired: bool = False
     #: Whether the deadline took this run's bay without ending it: an untracked run
-    #: still RUNNING a deadline after the scan first saw it (:func:`lapsed_for`). Ending
+    #: still holding one (RUNNING, or at a first-run screen) a deadline after the scan
+    #: first saw it (:func:`lapsed_for`). Ending
     #: it would free nothing, since the next scan re-books the same agent, and a screen
     #: that stays unreadable keeps it RUNNING on every pass.
     lapsed: bool = False
@@ -675,15 +682,22 @@ class Resolution:
     #: Whether the network gave this run's offer up with its attempts used. Every other
     #: failed network run never ran: withdrawn, refused, or unknown to the daemon.
     spent: bool = False
+    #: The Claude Code first-run screen a live agent's own screen shows
+    #: (:func:`apiwatch.first_run_screen`). Its run holds its bay though it reads as at
+    #: its prompt: the agent does nothing until someone answers, and a poll handed the bay
+    #: would start another agent that stops at the same screen.
+    first_run: str | None = None
 
     @property
     def occupying(self) -> bool:
-        return self.state in OCCUPYING and not self.lapsed
+        return ((self.state in OCCUPYING
+                 or self.first_run is not None and self.state not in ENDED)
+                and not self.lapsed)
 
     def to_json(self) -> dict:
         return {"runId": self.run_id, "state": self.state, "reason": self.reason,
                 "wedged": self.wedged, "expired": self.expired,
-                "lapsed": self.lapsed}
+                "lapsed": self.lapsed, "firstRun": self.first_run}
 
 
 # MARK: - Screen stillness (pure, but stateful across ticks)
@@ -753,6 +767,7 @@ def observe_quiescence(records: list[RunRecord], tails: Observation,
         if tail is None:
             out.append(r)
             continue
+        r = replace(r, at_first_run=apiwatch.first_run_screen(tail) is not None)
         digest = pane_digest(tail)
         if digest != r.quiet_digest:
             out.append(replace(r, quiet_digest=digest, quiet_since=now))
@@ -854,8 +869,10 @@ def resolve_one(record: RunRecord, evidence: Evidence, now: float,
        how the run stopped, AWAITING_INPUT is a session at its prompt that gave its bay
        back and still holds a task worth reading, and UNKNOWN is almost always the tick
        where the evidence could not be read at all — ending a run on that would retire
-       it for being old on the one pass that saw nothing. An untracked run is not ended
-       here but lapsed (:attr:`Resolution.lapsed`).
+       it for being old on the one pass that saw nothing. A run at a first-run screen
+       (:attr:`Resolution.first_run`) is at its prompt but kept its bay, so it is
+       overruled as a RUNNING is. An untracked run is not ended here but lapsed
+       (:attr:`Resolution.lapsed`).
 
     The first rung skips an untracked run: a landed PR does not make its agent leave,
     so the next scan would only re-book it.
@@ -887,7 +904,8 @@ def resolve_one(record: RunRecord, evidence: Evidence, now: float,
                        reported=reported[0] == completion.IDLE)
 
     out = _resolve_local(record, evidence, now, done)
-    if out.state != RUNNING:
+    if out.state != RUNNING and not (out.first_run is not None
+                                     and out.state == AWAITING_INPUT):
         return out
     seen = lapsed_for(record, now, deadline)
     if seen is not None:
@@ -995,8 +1013,9 @@ def past_deadline(record: RunRecord, tokens: Observation, now: float,
     Every run this reaches is one :func:`cap_load` is counting — a bay is what there is
     to hand back — but not the reverse, and the gap is deliberate on both sides. An
     untracked run is exempt above. So is a run on a tick whose evidence could not be
-    read, which the caller keeps out by asking this about a RUNNING verdict and no
-    other: a bay held by a run nobody could look at this pass is a bay kept.
+    read, which the caller keeps out by asking this about a RUNNING verdict or a
+    first-run screen's and no other: a bay held by a run nobody could look at this pass
+    is a bay kept.
     """
     if deadline is None or not deadline_applies(record):
         return None
@@ -1131,7 +1150,7 @@ def _resolve_untracked(record: RunRecord, evidence: Evidence, now: float,
     return done(FINISHED, "gone from the process table")
 
 
-def _classify_activity(record: RunRecord, evidence: Evidence, now: float, done,
+def _classify_activity(record: RunRecord, evidence: Evidence, now: float, verdict,
                        alive_reason: str) -> Resolution:
     """Working, or finished its turn and waiting at the prompt?
 
@@ -1166,9 +1185,25 @@ def _classify_activity(record: RunRecord, evidence: Evidence, now: float, done,
     :data:`QUIET_TIMEOUT` is wedged whatever its status bar still claims, and the
     frozen ``esc to interrupt`` of an agent that died mid-turn is the exact case that
     otherwise holds a bay until a human closes the window.
+
+    A first-run screen is exempt while it has been still for less than
+    :data:`RUN_DEADLINE`: it is still by nature, and ending its run hands the bay to the
+    next poll, whose agent stops at the same screen. A tick that cannot read the screen
+    goes by the last one read (:attr:`RunRecord.at_first_run`). Past
+    :data:`RUN_DEADLINE`, and at once for a released run, the backstop ends it after
+    all: the run deadline does not reach every run (an untracked or released one, one
+    started by hand, any while no token reading says there is room).
     """
+    shown = evidence.tails.value.get(record.tty) if evidence.tails.ok and record.tty else None
+    screen = apiwatch.first_run_screen(shown) if shown is not None else None
+    held = ((screen is not None or shown is None and record.at_first_run)
+            and not record.released)
+
+    def done(state: str, reason: str) -> Resolution:
+        return replace(verdict(state, reason), first_run=screen)
+
     quiet = went_quiet(record, now)
-    if quiet is not None:
+    if quiet is not None and not (held and quiet < RUN_DEADLINE):
         # The one rung that stamps `wedged`; see :attr:`Resolution.wedged`.
         return replace(done(FINISHED, f"{alive_reason}; its screen has not changed in "
                                       f"{apiwatch.human_interval(quiet)}"), wedged=True)
@@ -1200,6 +1235,9 @@ def _classify_activity(record: RunRecord, evidence: Evidence, now: float, done,
         return done(RUNNING, f"{alive_reason}; no screen for tty {record.tty or '?'}")
     if apiwatch.looks_busy(tail):
         return done(RUNNING, f"{alive_reason}; working")
+    if screen is not None:
+        return done(AWAITING_INPUT,
+                    f"{alive_reason}; at Claude Code's {apiwatch.FIRST_RUN_PHRASES[screen]}")
     # An agent that has not started its first turn shows the same bare prompt as one
     # that has finished its last, so inside FIRST_TURN_GRACE this joins the "alive, and
     # we cannot yet tell" answers above rather than reading as idle. Only for a run we
@@ -1290,7 +1328,7 @@ def synthesize_untracked(records: list[RunRecord], live_agents: Observation,
         # process instead, whose tty never changes, and no record takes another's tty.
         tty = live.get(r.item) if r.untracked and r.pid is None else None
         if tty and tty != r.tty and tty not in held:
-            r = replace(r, tty=tty, quiet_digest="", quiet_since=None)
+            r = replace(r, tty=tty, quiet_digest="", quiet_since=None, at_first_run=False)
         out.append(r)
     known = {r.item for r in out if r.item is not None}
     by_key = {r.key: r for r in roots}

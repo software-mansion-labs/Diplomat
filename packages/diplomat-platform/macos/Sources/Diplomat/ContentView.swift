@@ -140,7 +140,7 @@ struct ContentView: View {
                 ProgressView().controlSize(.small)
             }
             Text("upd \(Fmt.clock(store.lastUpdated))").font(.caption2).foregroundStyle(.secondary)
-            Button { Task { await store.refresh() } } label: {
+            Button { Task { await store.refreshByHand() } } label: {
                 Image(systemName: "arrow.clockwise")
             }.buttonStyle(.borderless).tooltip("Refresh")
             devicesButton

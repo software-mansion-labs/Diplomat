@@ -572,10 +572,11 @@ class QuotaChart(QWidget):
 
         # Task lifespans on the weekly line: a green dot where each began, a red one
         # where it finished, joined by a thin dashed green→red tie. Each dot sits at
-        # its instant's weekly-quota level (started_pct/done_pct), so it rides the
-        # line; a None pct — no week reading to place it against — drops to a lane near
-        # the floor. A None `done` (still running) is a lone start dot. The finish dot
-        # goes on top: a run shorter than a pixel would otherwise read as still running.
+        # its instant's weekly-quota level (started_pct/done_pct), so it rides its
+        # account's line; a None pct — no line of its account's or no week reading on
+        # it — drops to a lane near the floor. A None `done` (still running) is a lone
+        # start dot. The finish dot goes on top: a run shorter than a pixel would
+        # otherwise read as still running.
         started_color = QColor(_TASK_STARTED)
         finished_color = QColor(_TASK_FINISHED)
         lane_y = pad_t + h - 3.0

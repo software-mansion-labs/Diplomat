@@ -61,6 +61,10 @@ GOLDEN_MODES: dict[str, object] = {
     "review-single-unknown": lambda: ReviewConfig(
         depth="max", target=PRTarget.SPECIFIC, me=ME, specific_pr="337"
     ),
+    "review-single-theirs": lambda: ReviewConfig(
+        depth="max", target=PRTarget.SPECIFIC, me=ME, specific_pr="337", soft_approve=False,
+        specific_author=SpecificAuthor.THEIRS
+    ),
     "review-single-gitlab": lambda: ReviewConfig(
         depth="max", target=PRTarget.SPECIFIC, me=ME, specific_pr="337", home=GITLAB_HOME
     ),
@@ -71,11 +75,15 @@ GOLDEN_MODES: dict[str, object] = {
     "conflicts-single": lambda: ConflictConfig(
         target=PRTarget.SPECIFIC, me=ME, specific_pr="337"
     ),
+    "conflicts-single-gitlab": lambda: ConflictConfig(
+        target=PRTarget.SPECIFIC, me=ME, specific_pr="337", home=GITLAB_HOME
+    ),
     "ci-single": lambda: CIFixConfig(specific_pr="337", checks=("CI / build", "ci/jenkins")),
     "audit": lambda: AuditConfig(),
     "audit-issues": lambda: AuditConfig(fix_issues=True),
     "audit-prs": lambda: AuditConfig(open_prs=True),
     "audit-all": lambda: AuditConfig(fix_issues=True, open_prs=True),
+    "audit-gitlab": lambda: AuditConfig(home=GITLAB_HOME),
     # The two shapes a Fix-issues run comes in. A scope never reaches the agent — it
     # is enumerated into one queued fix per issue — so the six scopes are one golden
     # between them, taken through `for_issue` as the sweep queues them.
@@ -141,12 +149,34 @@ GOLDEN_MODES: dict[str, object] = {
 }
 
 
+@pytest.fixture(autouse=True)
+def golden_pipeline_dir(monkeypatch):
+    """The folder a !Diplomat prompt names for a rating set, as the Swift goldens pin it."""
+    monkeypatch.setenv("DIPLOMAT_PIPELINE_DIR", "/home/op/.diplomat/pipeline")
+
+
 def test_every_golden_file_is_covered():
     """A new golden mode on the Swift side must gain a Python twin here."""
     on_disk = {p.name.removesuffix(".expected.txt") for p in GOLDEN_DIR.iterdir()}
     assert on_disk == set(GOLDEN_MODES), (
         f"golden files {sorted(on_disk)} != modes under test {sorted(GOLDEN_MODES)}"
     )
+
+
+def test_every_single_pr_review_root_has_a_golden():
+    configs = [m() for m in GOLDEN_MODES.values()]
+    assert {c.disposition for c in configs
+            if isinstance(c, ReviewConfig) and c.target is PRTarget.SPECIFIC} == set(SpecificAuthor)
+
+
+def test_every_kind_that_takes_the_gitlab_note_has_a_gitlab_golden():
+    gitlab = json.loads((core.assets_dir() / "gitlab.json").read_text(encoding="utf-8"))
+    note = gitlab["promptNote"].split("{")[0]
+    configs = {n: m() for n, m in GOLDEN_MODES.items()}
+    noting = {n.split("-")[0] for n, c in configs.items() if not isinstance(c, _CorePayload)
+              and note in replace(c, home=GITLAB_HOME).build_prompt()}
+    assert {n.split("-")[0] for n in GOLDEN_MODES
+            if note in (GOLDEN_DIR / f"{n}.expected.txt").read_text(encoding="utf-8")} == noting
 
 
 def test_core_payloads_are_only_the_kinds_no_python_config_writes():
@@ -244,6 +274,22 @@ def test_a_prompt_builds_past_a_broken_asset_it_has_no_use_for(name, asset, tmp_
     monkeypatch.setenv("DIPLOMAT_CORE", str(tmp_path / "assets"))
     assert promptcore.build_prompt(payload).encode("utf-8") == golden
 
+def test_build_prompt_wraps_oserror_when_core_cannot_run(tmp_path, monkeypatch):
+    binary = tmp_path / "diplomat-core"
+    binary.write_text("not executable")
+
+    monkeypatch.setattr(promptcore, "core_bin", lambda: str(binary))
+
+    def cannot_run(*args, **kwargs):
+        raise PermissionError("Permission denied")
+
+    monkeypatch.setattr(promptcore.subprocess, "run", cannot_run)
+
+    with pytest.raises(
+        RuntimeError,
+        match=r"^diplomat-core could not be run: Permission denied$",
+    ):
+        promptcore.build_prompt({"kind": "review"})
 
 def test_build_prompt_names_the_kinds_the_core_expects():
     with pytest.raises(RuntimeError, match="unknown kind") as err:
@@ -281,10 +327,10 @@ def test_the_assets_readme_names_the_goldens_the_known_author_tier_reaches():
         return {n for n in GOLDEN_MODES
                 if run in (GOLDEN_DIR / f"{n}.expected.txt").read_text(encoding="utf-8")}
 
-    # The prose names the goldens; a key it names again is in none of them.
-    named = set(re.findall(r"`([\w.-]+)`", prose))
-    assert {k: holders(k) for k in keys} == {
-        k: set() if k in named else named & set(GOLDEN_MODES) for k in keys}
+    # The prose names the goldens that hold every key between them.
+    held = {k: holders(k) for k in keys}
+    assert (set().union(*held.values()), {k for k, h in held.items() if not h}) == (
+        set(re.findall(r"`([\w.-]+)`", prose)), set())
 
 
 def test_the_assets_readme_leaves_case_a_b_to_an_unresolved_author_poll():
@@ -341,13 +387,6 @@ BUILDERS = {
     "command": (CommandConfig, "Commands.swift"),
 }
 
-# The GitLab roots no golden covers.
-GITLAB_EXTRAS = {
-    "conflicts": ConflictConfig(target=PRTarget.SPECIFIC, me=ME, specific_pr="337",
-                                home=GITLAB_HOME),
-    "audit": AuditConfig(home=GITLAB_HOME),
-}
-
 
 def _leaves(v):
     if isinstance(v, str):
@@ -374,8 +413,6 @@ def _asset_marks() -> dict[str, set[str]]:
 def test_a_builders_docs_name_every_asset_its_prompts_take_text_from(kind: str):
     config, swift = BUILDERS[kind]
     prompts = [m().build_prompt() for n, m in GOLDEN_MODES.items() if n.split("-")[0] == kind]
-    if kind in GITLAB_EXTRAS:
-        prompts.append(GITLAB_EXTRAS[kind].build_prompt())
     used = {name for name, marks in _asset_marks().items()
             if any(m in p for m in marks for p in prompts)}
     swift_doc = re.search(rf"((?:^///.*\n)+)public struct {config.__name__}\b",

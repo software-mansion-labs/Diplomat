@@ -23,10 +23,13 @@ public struct ForgeComment: Codable, Equatable, Sendable {
     /// An inline comment's file and line; "" / 0 otherwise.
     public var path: String
     public var line: Int
+    /// Whether the signed-in account put 👀 on it, the forge's record that an agent took it;
+    /// false for a REST row not yet verified.
+    public var reacted: Bool
 
     public init(id: String, url: String, itemURL: String, number: Int, onPR: Bool,
                 author: String, editor: String = "", body: String, createdAt: String,
-                path: String = "", line: Int = 0) {
+                path: String = "", line: Int = 0, reacted: Bool = false) {
         self.id = id
         self.url = url
         self.itemURL = itemURL
@@ -38,6 +41,7 @@ public struct ForgeComment: Codable, Equatable, Sendable {
         self.createdAt = createdAt
         self.path = path
         self.line = line
+        self.reacted = reacted
     }
 }
 
@@ -45,26 +49,29 @@ public struct ForgeComment: Codable, Equatable, Sendable {
 public struct CommandMark: Codable, Equatable, Sendable {
     /// Where the next read starts, less `Commands.overlap`: `Commands.iso`'s format.
     public var since: String
-    /// The comments already queued, id -> `createdAt`, while a window can still return them.
+    /// The comments this machine queued, id -> `createdAt`, while a window can still return
+    /// them, so one whose 👀 could not be added is not queued twice.
     public var seen: [String: String]
 
     public init(since: String, seen: [String: String] = [:]) {
         self.since = since
         self.seen = seen
     }
+
+    /// The mark of a root not read yet: its first read goes back `Commands.lookback`.
+    public static let unread = CommandMark(since: "")
 }
 
-/// Which of a root's comments are the operator's `!Diplomat` commands not yet queued. Only
-/// the forge's signed-in account commands the agents, and only in a comment nobody else
-/// edited: a maintainer can edit anyone's comment on both forges. Pure; Python twin:
-/// `diplomat_runtime/commands.py`.
+/// Which of a root's comments are the operator's `!Diplomat` commands no agent took yet: the
+/// ones without the 👀 a queued command gets. Only the forge's signed-in account commands the
+/// agents, and only in a comment nobody else edited: a maintainer can edit anyone's comment
+/// on both forges. Pure; Python twin: `diplomat_runtime/commands.py`.
 public enum Commands {
     /// How far before `since` a read starts again: clock skew, and a comment written while
     /// the read before ran.
     public static let overlap: TimeInterval = 10 * 60
-    /// The oldest a comment can be and still run, so one left while the machine slept is
-    /// picked up when it wakes, but a month-old one is not run out of the blue.
-    public static let lookback: TimeInterval = 7 * 24 * 60 * 60
+    /// The oldest a comment can be and still run, so how far back a root's first read goes.
+    public static let lookback: TimeInterval = 30 * 24 * 60 * 60
 
     /// `yyyy-MM-dd'T'HH:mm:ss'Z'` in UTC, the format GitHub gives and `GitLab` converts
     /// to, so times compare as strings.
@@ -91,15 +98,8 @@ public enum Commands {
         }
     }
 
-    /// The mark of a root read for the first time, or with the switch just turned on: its
-    /// backlog is never run, so its first window starts at `now` rather than `overlap`
-    /// before it.
-    public static func baseline(now: Date) -> CommandMark {
-        CommandMark(since: iso(now.addingTimeInterval(overlap)))
-    }
-
     /// The `since` the forge is asked with: `overlap` before the mark, but no further
-    /// back than `lookback`. An unreadable mark reads as the lookback.
+    /// back than `lookback`. An unreadable mark, `unread`'s included, reads as the lookback.
     public static func windowStart(_ mark: CommandMark, now: Date) -> String {
         let floor = now.addingTimeInterval(-lookback)
         let from = CommsLog.parseISO(mark.since).map { $0.addingTimeInterval(-overlap) } ?? floor
@@ -108,14 +108,16 @@ public enum Commands {
 
     /// The commands among `comments` to queue, oldest first (then by id), each once:
     /// authored by `me` and edited by nobody else, both case-insensitively, created in the
-    /// window (an old comment edited into a command never counts), and not `seen`.
+    /// window (an old comment edited into a command never counts), without 👀, and not
+    /// `seen`.
     public static func scan(_ comments: [ForgeComment], me: String, mark: CommandMark,
                             now: Date) -> [ForgeComment] {
         let start = windowStart(mark, now: now)
         var taken = Set<String>()
         return comments.filter { c in
             isCommand(c.body) && isMe(c.author, me) && (c.editor.isEmpty || isMe(c.editor, me))
-                && c.createdAt >= start && mark.seen[c.id] == nil && taken.insert(c.id).inserted
+                && c.createdAt >= start && !c.reacted && mark.seen[c.id] == nil
+                && taken.insert(c.id).inserted
         }.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
     }
 
@@ -155,6 +157,11 @@ public enum CommandRead {
 
     /// GitHub's REST page size, which the reads ask for: a page this long may have more.
     public static let githubPage = 100
+    /// The most pages one read of a root follows on, each from the last one's `heldAt`; a
+    /// read still held after them resumes there on the next poll.
+    public static let maxPages = 25
+    /// The most ids one `commands-verify` asks for: GraphQL's `nodes(ids:)` limit.
+    public static let verifyBatch = 100
 
     /// The two REST pages of a GitHub root (`issues/comments` and `pulls/comments`, each
     /// sorted by update, oldest first) as candidates: `me`'s commands, their editor not yet
@@ -181,7 +188,7 @@ public enum CommandRead {
                     heldAt: held)
     }
 
-    /// `candidates` with each one's `author`, `editor` and `body` as `commands-verify`'s
+    /// `candidates` with each one's `author`, `editor`, `body` and 👀 as `commands-verify`'s
     /// answer has them; one whose node is null or missing (deleted since) is dropped.
     public static func verified(_ candidates: [ForgeComment], nodes data: Data) throws -> [ForgeComment] {
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -199,6 +206,10 @@ public enum CommandRead {
             out.author = login(node["author"])
             out.editor = login(node["editor"])
             out.body = node["body"] as? String ?? ""
+            out.reacted = (node["reactionGroups"] as? [Any] ?? []).contains { group in
+                let g = group as? [String: Any]
+                return g?["content"] as? String == "EYES" && g?["viewerHasReacted"] as? Bool == true
+            }
             return out
         }
     }
@@ -351,8 +362,9 @@ public struct CommandConfig: Codable, Equatable {
                 return CommsText.fill(b, ["url": c.url, "where": whereText, "quote": Self.quote(c.body)])
             }
         }
-        for name in [onPR ? "pr" : "issue", "reply", "bar", "summary", "trailer"] {
-            if let b = blocks[name] { out.append(b) }
+        let rating = ["url": url, "folder": PipelineSetRating.folder(PipelineLog.dir).path]
+        for name in [onPR ? "pr" : "issue", "rating", "reply", "bar", "summary", "trailer"] {
+            if let b = blocks[name] { out.append(name == "rating" ? CommsText.fill(b, rating) : b) }
         }
         if let b = blocks["diplomatTag"] { out.append(AgentModel.fillTag(b, model: AgentModel.detected())) }
         return out.joined(separator: "\n\n")

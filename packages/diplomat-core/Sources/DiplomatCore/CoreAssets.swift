@@ -19,14 +19,21 @@ public enum CoreAssets {
         /// See `DiskFloor`. Nil when absent or not a number: a bad floor drops only the
         /// floor, as it does in `diskfloor.floor`, and leaves the repo coordinates read.
         public let minFreeDiskGiB: Double?
+        /// See `MemoryFloor`; read as `minFreeDiskGiB` is.
+        public let minFreeMemoryPct: Double?
+        public let memoryStopPct: Double?
 
-        private enum CodingKeys: String, CodingKey { case owner, repo, minFreeDiskGiB }
+        private enum CodingKeys: String, CodingKey {
+            case owner, repo, minFreeDiskGiB, minFreeMemoryPct, memoryStopPct
+        }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             owner = try c.decode(String.self, forKey: .owner)
             repo = try c.decode(String.self, forKey: .repo)
             minFreeDiskGiB = try? c.decodeIfPresent(Double.self, forKey: .minFreeDiskGiB)
+            minFreeMemoryPct = try? c.decodeIfPresent(Double.self, forKey: .minFreeMemoryPct)
+            memoryStopPct = try? c.decodeIfPresent(Double.self, forKey: .memoryStopPct)
         }
     }
 
@@ -214,6 +221,7 @@ public enum CoreAssets {
         public struct Queries: Decodable {
             public let dm: Query
             public let mention: Query
+            public let thread: Query
             public let keyword: Query
             public let wildcard: Query
         }
@@ -237,12 +245,15 @@ public enum CoreAssets {
             public let instructions: String
             public let input: String
             public let contextLabel: String
+            public let untriagedLabel: String
             public let messageLabel: String
             public let repos: Repos
         }
         public struct Investigate: Decodable {
             public let intro: String
             public let message: String
+            /// One message of the conversation, after `message`.
+            public let part: String
             public let work: String
             public let injection: String
             public let rules: String
@@ -251,10 +262,8 @@ public enum CoreAssets {
         public let pollSecs: Int
         public let minPollSecs: Int
         public let maxPerTick: Int
-        public let batchSize: Int
-        public let batchSizes: [Int]
-        public let flushAfterSecs: Int
-        public let flushAfterChoices: [Int]
+        public let triageMaxChars: Int
+        public let triageBudgetSecs: Double
         public let maxTargets: Int
         public let contextMessages: Int
         public let contextHours: Int
@@ -270,7 +279,7 @@ public enum CoreAssets {
         public let maxProfileReads: Int
         public let model: String
         public let classifierTimeoutSecs: Double
-        public let classifierSecsPerMessage: Double
+        public let injectionSuspects: Int
         public let classifierRetrySecs: Double
         public let classifierRetryMaxSecs: Double
         public let classifierGiveUpSecs: Double
@@ -284,12 +293,12 @@ public enum CoreAssets {
         public internal(set) var schema: String = ""
 
         private enum CodingKeys: String, CodingKey {
-            case pollSecs, minPollSecs, maxPerTick, batchSize, batchSizes, flushAfterSecs,
-                 flushAfterChoices, maxTargets, contextMessages, contextHours,
+            case pollSecs, minPollSecs, maxPerTick, triageMaxChars, triageBudgetSecs,
+                 maxTargets, contextMessages, contextHours,
                  indexLagSecs, seenLimit, searchCount,
                  maxSearchPages, catchUpHours, httpTimeoutSecs, loginRefreshSecs,
                  loginRefreshTimeoutSecs, slackBudgetSecs, maxProfileReads, model, classifierTimeoutSecs,
-                 classifierSecsPerMessage, classifierRetrySecs, classifierRetryMaxSecs,
+                 injectionSuspects, classifierRetrySecs, classifierRetryMaxSecs,
                  classifierGiveUpSecs, maxLogBytes, labelSummaryMax, queries, classifier, investigate
         }
     }

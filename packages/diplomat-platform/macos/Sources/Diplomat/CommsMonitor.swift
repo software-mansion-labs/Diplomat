@@ -9,7 +9,7 @@ import DiplomatCore
 // (`CommsWatch.tick`, `CommsPlan.effect`); this side runs the tick on a timer and turns each
 // effect into the same requested asks a wizard sweep makes. Nothing here starts an agent:
 // every ask waits in the queue for a bay, so the ban list, task cap, spending budget and
-// disk floor all still stand between a Slack message and a terminal.
+// disk and memory floors all still stand between a Slack message and a terminal.
 
 /// What GitHub says about the PR or issue a message named.
 struct CommsTarget: Equatable {
@@ -37,7 +37,7 @@ extension Store.RequestedConfig {
 
 extension Store {
     /// `DIPLOMAT_COMMS_SECS` (ignored unless finite), else `comms.json`'s `pollSecs`. Never
-    /// under `minPollSecs` (a tick is two searches plus one per keyword, and a profile read
+    /// under `minPollSecs` (a tick is three searches plus one per keyword, and a profile read
     /// per new sender), nor over a day (a huge value would overflow the nanosecond sleep).
     static var commsPollInterval: TimeInterval {
         let model = try? CoreAssets.comms()
@@ -62,8 +62,7 @@ extension Store {
         CommsSettings(keywords: CommsSettings.keywordList(commsKeywordsRaw),
                       senderAllowlist: CommsSettings.allowlist(commsSenderAllowlistRaw),
                       bannedSenders: BanList.slackUserIDs(in: BanList.read()),
-                      model: commsModel, batchSize: commsBatchSize,
-                      flushAfterSecs: commsFlushAfterSecs,
+                      model: commsModel,
                       repos: RepoPaths.roots.map(\.key), login: effectiveMe,
                       gitlabHosts: Dictionary(RepoPaths.roots.filter(\.isGitLab).map { ($0.key, $0.host) },
                                               uniquingKeysWith: { first, _ in first }))
@@ -255,13 +254,21 @@ extension Store {
     /// A tick that Comms was switched off during still lands its pings (the tick has
     /// already logged them), and acts on and notifies none but a ban, which has no switch.
     ///
-    /// A logged ping with a decision and no action is acted on first: an earlier apply
-    /// that never finished (a quit or handover during a lookup) delivered it, and the
-    /// watermark is past it.
+    /// A logged ping with a decision and no action is acted on too, ahead of the tick's own
+    /// answers: an earlier apply that never finished (a quit or handover during a lookup)
+    /// delivered it, and the watermark is past it.
     ///
-    /// The tick's new pings are notified once its answers are acted on; answers are not,
-    /// their pings having been. A sender banned before or during this apply has nothing
-    /// else acted on, and no ping of theirs is notified: the ban's own notification says it.
+    /// The tick's new pings are notified once its answers are acted on, one notification per
+    /// conversation as the triage groups them; answers are not, their pings having been. A
+    /// sender banned before or during this apply has no ping of theirs notified, the ban's
+    /// own notification saying it, and no answer that read one of their pings (`message` or
+    /// `group`, the first row's for a row past it) acted on, any of its rows, wherever it is
+    /// listed: every ban of this apply, a logged one's too, is acted on before anything else.
+    /// So a ping the tick left untriaged for a sender it caught is settled once their ban has
+    /// landed or failed (`commsUnbannedOutcome`).
+    ///
+    /// Each ping an answer covers is one line of the activity feed: `group`'s, then the act's
+    /// for `message`.
     func applyComms(_ result: CommsTickResult) async {
         if let me = result.me, me != commsIdentity { commsIdentity = me }
         noteCommsHealth(result.error)
@@ -280,25 +287,39 @@ extension Store {
                   let d = i.decision else {
                 return nil
             }
-            return CommsTickResult.Item(message: i.message, decision: d)
+            return CommsTickResult.Item(message: i.message, decision: d, group: i.group)
         }
-        for item in stranded + result.items {
+        let items = stranded + result.items
+        // A row past an answer's first carries no group; its first row, this apply's or one
+        // acted on before, does.
+        var groups = Dictionary(commsItems.map { ($0.message.id, $0.group) },
+                                uniquingKeysWith: { first, _ in first })
+        for item in items where !item.message.isExtraTarget { groups[item.message.id] = item.group }
+        let planned = items.map {
+            (item: $0, effect: CommsPlan.effect(for: $0.decision, message: $0.message, group: $0.group,
+                                                toggles: toggles, settings: settings, reportDir: reports))
+        }
+        let bans = planned.filter { Store.isBan($0.effect) }
+        for (item, effect) in bans + planned.filter({ !Store.isBan($0.effect) }) {
             let act: CommsActResult
-            let effect = CommsPlan.effect(for: item.decision, message: item.message,
-                                          toggles: toggles, settings: settings,
-                                          reportDir: reports)
-            let senderBanned = bannedNow.contains(item.message.userID)
+            let read = [item.message] + (groups[CommsMessage.messageID(of: item.message.id)] ?? item.group)
+            let banned = read.filter { bannedNow.contains($0.userID) }
             if Store.isBan(effect) {
                 act = await commsAct(effect, item)
                 if act.banned { bannedNow.insert(item.message.userID) }
+            } else if let unbanned = Store.commsUnbannedOutcome(item.decision),
+                      !bannedNow.contains(item.message.userID) {
+                act = CommsActResult(verb: "comms-ping", outcome: unbanned,
+                                     feedLine: Store.pingLine(item.message))
             } else if !commsEnabled {
                 act = CommsActResult(verb: "comms-ping",
                                      outcome: "Comms was switched off, so ping only",
                                      feedLine: Store.pingLine(item.message))
-            } else if senderBanned, effect != .none {
-                act = CommsActResult(verb: "comms-ping", outcome: Store.commsSenderBannedOutcome,
-                                     feedLine: Store.pingLine(item.message)
-                                        + " (\(Store.commsSenderBannedOutcome))")
+            } else if !banned.isEmpty, effect != .none {
+                let outcome = bannedNow.contains(item.message.userID)
+                    ? Store.commsSenderBannedOutcome : Store.commsWroteBannedOutcome(banned)
+                act = CommsActResult(verb: "comms-ping", outcome: outcome,
+                                     feedLine: Store.pingLine(item.message) + " (\(outcome))")
             } else {
                 act = await commsAct(effect, item)
             }
@@ -311,14 +332,16 @@ extension Store {
             // Folded before the next item's lookup suspends: a dispatch of this ask in
             // that gap finds its owner here (`commsSettled`).
             recordComms(lines)
+            for m in item.group { AuditLog.log("auto", "comms-ping", Store.pingLine(m)) }
             if let line = act.feedLine, act.verb != "comms-ping" || !item.message.isExtraTarget {
                 AuditLog.log("auto", act.verb, line)
             }
         }
-        for m in result.pings where commsNotify && commsEnabled && !bannedNow.contains(m.userID) {
-            Notifier.post(m)
+        if commsNotify && commsEnabled {
+            let shown = result.pings.filter { !bannedNow.contains($0.userID) }
+            for conversation in CommsWatch.conversations(shown) { Notifier.post(conversation) }
         }
-        if !result.items.isEmpty || !stranded.isEmpty { refreshAudit() }
+        if !items.isEmpty { refreshAudit() }
         refreshComms()
     }
 
@@ -341,6 +364,25 @@ extension Store {
 
     nonisolated static let commsSenderBannedOutcome =
         "the sender is banned for prompt injection, so nothing was done"
+
+    /// The outcome of an answer refused for the banned `senders` it read, its newest sender
+    /// not one of them.
+    nonisolated static func commsWroteBannedOutcome(_ senders: [CommsMessage]) -> String {
+        let names = Set(senders.map(\.sender)).sorted()
+        return names.joined(separator: ", ") + " wrote in this conversation and "
+            + (names.count == 1 ? "is" : "are") + " banned for prompt injection, so nothing was done"
+    }
+
+    /// The outcome of a ping the tick left untriaged for a sender it caught injecting
+    /// (`CommsWatch.caughtSuffix`) who is not on the ban list after the apply, their ban
+    /// having failed: the tick's reason without its mark. Nil for any other decision, one for
+    /// a sender on the list at the tick included: lifted since, they keep the mark.
+    nonisolated static func commsUnbannedOutcome(_ d: CommsDecision) -> String? {
+        guard d.reason.hasPrefix(CommsWatch.bannedPrefix), d.reason.hasSuffix(CommsWatch.caughtSuffix) else {
+            return nil
+        }
+        return String(d.reason.dropFirst(CommsWatch.bannedPrefix.count))
+    }
 
     /// Starts the outcome of a ping whose sender it got banned.
     nonisolated static let commsBannedOutcomePrefix = "banned "
@@ -429,8 +471,9 @@ extension Store {
                 return refused("comms-investigate", who, Store.notARoot(key))
             }
             cfg.checkout = root.path
-            // The sender is the ask's ban dimension: the dispatch gate drops it if they
-            // are banned while it waits.
+            // The newest sender is its ban dimension (`InvestigateConfig.banLogin`), and
+            // the others its parts quote too (`requestedTask`), so a ban landing while the
+            // ask waits stops it at dispatch.
             return queue(RequestedWork(number: cfg.number, url: cfg.permalink,
                                        author: cfg.banLogin, config: .investigate(cfg),
                                        repo: root.key),
@@ -899,7 +942,7 @@ enum CommsLogReader {
     }
 }
 
-/// System notifications: a Comms ping, and every new prompt-injection ban.
+/// System notifications: a Comms conversation's new pings, and every new prompt-injection ban.
 ///
 /// Only from a real .app and never headless: `UNUserNotificationCenter` aborts a process
 /// with no bundle, which is what `swift run` is.
@@ -922,9 +965,13 @@ enum Notifier {
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    static func post(_ m: CommsMessage) {
+    /// One conversation's new pings: the newest one's, counting the rest.
+    static func post(_ pings: [CommsMessage]) {
+        guard let m = pings.max(by: { (CommsTS.number($0.ts) ?? 0) < (CommsTS.number($1.ts) ?? 0) })
+        else { return }
+        let more = pings.count > 1 ? " (+\(pings.count - 1) more)" : ""
         add(id: "comms-\(m.id)", title: "Slack · \(m.place) from \(m.sender)",
-            body: Store.snippet(m.text, max: 160))
+            body: Store.snippet(m.text, max: 160) + more)
     }
 
     /// Asks for authorization first, which prompts only the first time: a ban is worth
@@ -979,7 +1026,7 @@ enum Notifier {
 /// Kept out of `DiplomatApp.swift`, whose `env[...]` reads CI takes for the list of
 /// headless modes.
 extension Dump {
-    /// `DIPLOMAT_COMMS_POLL=1`: one real tick, printing each ping's would-be effect. Without
+    /// `DIPLOMAT_COMMS_POLL=1`: one real tick, printing each triage's would-be effect. Without
     /// `DIPLOMAT_COMMS_DIR` it ticks a scratch dir whose watermark is `commsPollLookback`
     /// ago, so it triages that window whether or not Comms is on and leaves the live
     /// watermark alone. False when the tick failed, a missing Slack login included.
@@ -1006,10 +1053,7 @@ extension Dump {
         let store = Store()
         // The login the live app's triage prompt names; a headless Store has not fetched it.
         await store.fetchMe()
-        // Triage what the poll takes, rather than queue it for a later tick.
-        var flushing = store.commsSettings
-        flushing.flushAfterSecs = 0
-        let settings = flushing
+        let settings = store.commsSettings
         let toggles = store.commsToggles
         let model = settings.model.isEmpty ? "(default)" : settings.model
         print("keywords: \(settings.keywords)  senders: \(settings.senderAllowlist)  model: \(model)")
@@ -1019,15 +1063,19 @@ extension Dump {
         }.value
         if let me = result.me { print("as:    \(Store.commsWho(me)) (\(me.userID))") }
         if let error = result.error { print("error: \(error)") }
-        print("\(result.pings.count) new ping(s), \(result.items.count) triaged\n")
+        let triaged = result.items.filter { !$0.message.isExtraTarget }.map { $0.group.count + 1 }
+        print("\(result.pings.count) new ping(s), \(triaged.reduce(0, +)) triaged\n")
         let reports = CommsLog.reportsDir()
         for it in result.items {
             let m = it.message
             let d = it.decision
-            let effect = CommsPlan.effect(for: d, message: m, toggles: toggles,
+            let effect = CommsPlan.effect(for: d, message: m, group: it.group, toggles: toggles,
                                           settings: settings, reportDir: reports)
             let reasons = m.reasons.map(\.rawValue).joined(separator: ",")
             print("- \(m.place) from \(m.sender) [\(reasons)] ts=\(m.ts)")
+            for earlier in it.group {
+                print("    with:     \(earlier.sender): \(Store.snippet(earlier.text, max: 110))")
+            }
             print("    text:     \(Store.snippet(m.text, max: 120))")
             let ref = CommsSettings.ref(d.number, repo: d.targets.first?.repo ?? "")
             print("    decision: \(d.action.rawValue) \(ref)  \"\(d.summary)\"  (\(d.reason))")
