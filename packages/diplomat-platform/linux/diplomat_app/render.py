@@ -615,6 +615,17 @@ def _queue_fixture(store: Store) -> None:
     probes.gather = _fixed_probes
 
 
+def _scratch_dir(prefix: str) -> str:
+    """A fresh directory under the temp dir, removed when the process exits."""
+    import atexit
+    import shutil
+    import tempfile
+
+    path = tempfile.mkdtemp(prefix=prefix)
+    atexit.register(shutil.rmtree, path, ignore_errors=True)
+    return path
+
+
 def _agents_scratch() -> None:
     """Point the run registry at a scratch dir for the rest of this render.
 
@@ -633,10 +644,8 @@ def _agents_scratch() -> None:
     """
     global _agents_scratch_dir
 
-    import tempfile
-
     if _agents_scratch_dir is None:
-        _agents_scratch_dir = tempfile.mkdtemp(prefix="diplomat-render-agents-")
+        _agents_scratch_dir = _scratch_dir("diplomat-render-agents-")
     os.environ["DIPLOMAT_AGENTS_DIR"] = _agents_scratch_dir
 
 
@@ -654,12 +663,11 @@ def _telemetry_scratch() -> None:
     invented events to the operator's actual ledger — and the screen would fold
     their real one, putting real PR numbers and real spend into a PNG.
     """
-    import tempfile
     from pathlib import Path
 
     from diplomat_runtime import activity
 
-    scratch = Path(tempfile.mkdtemp(prefix="diplomat-render-telemetry-"))
+    scratch = Path(_scratch_dir("diplomat-render-telemetry-"))
     activity._dir = lambda: scratch
 
 
@@ -775,12 +783,11 @@ def _comms_fixture(store: Store, *, signed_in: bool) -> None:
     one, so the operator's real Slack login is never read; signed out, the error is the
     real core's answer to that."""
     import json
-    import tempfile
     from pathlib import Path
 
     from diplomat_runtime import comms
 
-    scratch = Path(tempfile.mkdtemp(prefix="diplomat-render-comms-"))
+    scratch = Path(_scratch_dir("diplomat-render-comms-"))
     os.environ["DIPLOMAT_COMMS_DIR"] = str(scratch / "comms")
     # The panel reads the ban list as it is built, and the screen draws its Slack half.
     os.environ["DA_BAN_DIR"] = str(scratch / "pr-monitor")
@@ -1084,13 +1091,12 @@ def _pipeline_fixture(store: Store) -> str:
     candidate's fix is being dispatched and one fast-track PR's review waits in the
     queue, so both badges draw. Returns the id of the card to select."""
     import json
-    import tempfile
     from pathlib import Path
 
     from diplomat_runtime import core
     from diplomat_runtime.prref import item_key
 
-    scratch = Path(tempfile.mkdtemp(prefix="diplomat-render-pipeline-"))
+    scratch = Path(_scratch_dir("diplomat-render-pipeline-"))
     os.environ["DIPLOMAT_PIPELINE_DIR"] = str(scratch / "pipeline")
     # The fixture switches the Pipeline on.
     _scratch_settings(store, scratch)
