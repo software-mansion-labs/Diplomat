@@ -88,7 +88,7 @@ public enum AuditCategory: String, CaseIterable, Sendable {
             return .reply
         case "conflicts":
             return .conflicts
-        case "ci":
+        case "ci", "ci-shared":
             return .ci
         case "audit":
             return .audit
