@@ -249,6 +249,20 @@ enum AutofixMonitor {
         let refusal = CommandRead.refusal(answer)
         guard refusal.isEmpty else { throw GHError.unanswered(refusal) }
     }
+
+    /// The bodies of `me`'s conversation comments on PR `number` of `root`, every page.
+    static func commentBodies(root: PRRef.LocalRepo, number: Int, by me: String) async throws -> [String] {
+        struct Comment: Decodable {
+            let user: User?
+            let body: String?
+            struct User: Decodable { let login: String? }
+        }
+        let data = try await GH.run(["api", "repos/\(root.owner)/\(root.repo)/issues/\(number)/comments",
+                                     "--paginate"])
+        return try JSONDecoder().decode([Comment].self, from: data)
+            .filter { $0.user?.login?.lowercased() == me.lowercased() }.compactMap(\.body)
+    }
+
     /// Decode the GraphQL search response into snapshots. Non-PR search nodes (no
     /// `number`) are skipped. `me` distinguishes threads I still owe a reply on from ones
     /// waiting on the reviewer — via the shared `ThreadTriage.owed` rule (same one the

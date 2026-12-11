@@ -3364,6 +3364,7 @@ final class Store: ObservableObject {
         await reconcileMyReviews(snaps: snaps, now: Date())
         await reconcileMyConflicts(snaps: snaps, now: Date())
         await reconcileMyCIFailures(snaps: snaps, now: Date())
+        await commentSharedCIFailures(snaps: snaps)
         autofixStatus = AutofixStatus(
             updatedAt: Date(), watching: snaps.count,
             conflictsHandled: autofixConflictsHandled, ciHandled: autofixCIHandled,
@@ -3487,7 +3488,8 @@ final class Store: ObservableObject {
     /// not (`PRSnapshot.ciRegressions`): each with no agent on it gets a Fix-CI agent.
     /// Attempts are stamped with the head sha, so a run that died is retried on the
     /// `ReviewReconcile` ladder for the same head, and one that ended on its own word
-    /// concludes that head (`retireFinished`). A new failing head waits an hour after the
+    /// concludes that head (`retireFinished`) until a poll finds its base failing every check
+    /// failing there (`CIReconcile.rearmed`). A new failing head waits an hour after the
     /// last dispatch, or the ladder's delay for the attempts so far if longer, and counts
     /// on from them (`CIReconcile`): fixes that keep failing slow to the 3h ceiling. A
     /// record is dropped once its PR's head passes or the PR is no longer open.
@@ -3511,8 +3513,13 @@ final class Store: ObservableObject {
         // Onto the records as they stand now: the awaits above let a retirement conclude one.
         let notPassing = Set(snaps.filter { $0.ciState != "SUCCESS" }
             .map { item(url: $0.url, number: $0.number) })
-        saveMyCIAttempts(loadMyCIAttempts().merging(dispatched) { _, new in new }
-            .filter { notPassing.contains($0.key) || inUnreadRoot($0.key) })
+        var records = loadMyCIAttempts().merging(dispatched) { _, new in new }
+            .filter { notPassing.contains($0.key) || inUnreadRoot($0.key) }
+        for s in snaps where !s.ciFailing.isEmpty && s.ciRegressions.isEmpty {
+            let key = item(url: s.url, number: s.number)
+            records[key] = records[key].map { CIReconcile.rearmed($0, head: AttemptStamp.failingCI(s)) }
+        }
+        saveMyCIAttempts(records)
     }
 
     private func loadMyCIAttempts() -> [String: ReviewAttempt] {
@@ -3523,6 +3530,48 @@ final class Store: ObservableObject {
     }
     private func saveMyCIAttempts(_ map: [String: ReviewAttempt]) {
         persistJSON(map, forKey: Keys.myCIAttempts)
+    }
+
+    /// Item -> the head its `CIRead.sharedComment` is known to be on.
+    private var ciSharedCommented: [String: String] = [:]
+
+    /// The `what` `commentSharedCIFailures`' failed reads and posts are logged under.
+    private static let ciSharedRead = "CI comments"
+
+    /// Leave `CIRead.sharedComment` on each of MY GitHub PRs whose every failing check its
+    /// base fails too, once per head, while a Fix-CI agent could start (`isPaused`,
+    /// `queueAutoRun`). GitHub is the record: none is posted where one of mine already is
+    /// at that head (`CIRead.sharedPosted`), `ciSharedCommented` only sparing the read. A
+    /// read or post that fails is tried again next poll, logged per root (`noteRootsRead`).
+    ///
+    /// Not private: the queue self-test drives it with a stubbed gh.
+    func commentSharedCIFailures(snaps: [PRSnapshot]) async {
+        let open = Set(snaps.map { item(url: $0.url, number: $0.number) })
+        ciSharedCommented = ciSharedCommented.filter { open.contains($0.key) }
+        guard !isPaused(.ci), queueAutoRun else { return }
+        var failed: [(root: PRRef.LocalRepo, error: Error)] = []
+        for s in snaps {
+            let key = item(url: s.url, number: s.number)
+            guard ciSharedCommented[key] != s.headSha, let body = CIRead.sharedComment(s),
+                  let root = root(ofItem: key), !root.isGitLab else { continue }
+            do {
+                let mine = try await AutofixMonitor.commentBodies(root: root, number: s.number,
+                                                                  by: try await signedInLogin(root))
+                if !CIRead.sharedPosted(head: s.headSha, bodies: mine) {
+                    _ = try await GH.run(["pr", "comment", "\(s.number)", "-R", root.slug, "--body", body])
+                    AuditLog.log("auto", "ci-shared", "Commented on \(itemLabel(key)) that the checks failing "
+                                 + "at \(s.headSha.prefix(7)) fail on \(s.baseRef) too")
+                    refreshAudit()
+                }
+                ciSharedCommented[key] = s.headSha
+            } catch {
+                failed.append((root, error))
+            }
+        }
+        let failedKeys = Set(failed.map(\.root.key))
+        noteRootsRead(Store.ciSharedRead,
+                      read: roots.filter { !failedKeys.contains($0.key) && !heldKeys.contains($0.key) },
+                      failed: failed)
     }
 
     /// The `what` the `!Diplomat` comment reads are logged under (`noteRootsRead`).

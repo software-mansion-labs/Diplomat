@@ -77,6 +77,7 @@ enum QueueTest {
         await run.quotedSenderBans()
         await run.headlessDispatch()
         await run.failingCI()
+        await run.sharedCIComments()
         await run.reviewThreadPages()
         await run.diplomatComments()
         await run.liveExecuteNow()
@@ -1555,6 +1556,19 @@ private extension QueueTestRun {
         try? """
             #!/bin/sh
             echo "$*" | grep -o 'q=repo:[^ ]* [^ ]*' >> '\(heldLog.path)'
+            case "$*" in "api repos/"*"/issues/"*"/comments --paginate")
+              n=$(echo "$*" | cut -d/ -f5)
+              echo "pr-comments-$n" >> '\(heldLog.path)'
+              if [ -f '\(heldDir.path)'/fail-pr-comments ]; then echo 'HTTP 502: Bad Gateway' >&2; exit 1; fi
+              if [ -f '\(heldDir.path)'/pr-comments-$n.json ]; then cat '\(heldDir.path)'/pr-comments-$n.json
+              else echo '[]'; fi
+              exit 0 ;;
+            esac
+            case "$1 $2" in "pr comment")
+              printf '%s\\0' "$@" >> '\(heldDir.path)'/posted; printf '\\0' >> '\(heldDir.path)'/posted
+              if [ -f '\(heldDir.path)'/fail-pr-comment ]; then echo 'HTTP 502: Bad Gateway' >&2; exit 1; fi
+              exit 0 ;;
+            esac
             case "$*" in "api repos/"*"/comments?"*)
               args="$*"; rest=${args#api repos/}
               list="$(echo "$rest" | cut -d/ -f2)-$(echo "$rest" | cut -d/ -f3)"
@@ -2120,6 +2134,23 @@ private extension QueueTestRun {
         #"{"data":{"search":{"nodes":["# + nodes.joined(separator: ",") + "]}}}"
     }
 
+    func checkRun(_ name: String, _ conclusion: String) -> String {
+        #"{"name":"\#(name)","status":"COMPLETED","conclusion":"\#(conclusion)","startedAt":"2026-12-01T00:00:00Z","checkSuite":{"workflowRun":{"workflow":{"name":"CI"}}}}"#
+    }
+
+    /// A PR of mine into `base` as monitor-prs answers it, its head's checks `head`, read
+    /// for commit `tip` (the head unless given).
+    func ciPR(_ slug: String, _ n: Int, _ sha: String, base: String = "main", tip: String? = nil,
+              head: [String]) -> String {
+        let state = head.contains { $0.contains("FAILURE") || $0.contains("CANCELLED") } ? "FAILURE" : "SUCCESS"
+        return #"{"number":\#(n),"title":"t","url":"https://github.com/\#(slug)/pull/\#(n)","isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"","headRefOid":"\#(sha)","baseRefName":"\#(base)","reviewThreads":{"nodes":[]},"tip":{"nodes":[{"commit":{"oid":"\#(tip ?? sha)","statusCheckRollup":{"state":"\#(state)","contexts":{"nodes":[\#(head.joined(separator: ","))]}}}}]}}"#
+    }
+
+    /// base-checks' answer: a newest commit, b2, with no checks yet, then b1 with `checks`.
+    func baseAnswer(_ checks: [String]) -> String {
+        #"{"data":{"repository":{"ref":{"target":{"history":{"nodes":[{"oid":"b2","statusCheckRollup":null},{"oid":"b1","statusCheckRollup":{"contexts":{"nodes":["# + checks.joined(separator: ",") + "]}}}]}}}}}}"
+    }
+
     func failingCI() async {
         // 35. Failing CI on my PRs: a head failing a check its base branch passes is owed a
         //     Fix-CI agent, through the conflict fixes' band, switch and drain re-check, with
@@ -2132,20 +2163,6 @@ private extension QueueTestRun {
         store.queueAutoRun = true
         store.autoTaskLimit = 1
         bookAgent(1, ahead: 86_400)
-        func checkRun(_ name: String, _ conclusion: String) -> String {
-            #"{"name":"\#(name)","status":"COMPLETED","conclusion":"\#(conclusion)","startedAt":"2026-12-01T00:00:00Z","checkSuite":{"workflowRun":{"workflow":{"name":"CI"}}}}"#
-        }
-        /// A PR of mine into `base` as monitor-prs answers it, its head's checks `head`, read
-        /// for commit `tip` (the head unless given).
-        func ciPR(_ slug: String, _ n: Int, _ sha: String, base: String = "main", tip: String? = nil,
-                  head: [String]) -> String {
-            let state = head.contains { $0.contains("FAILURE") || $0.contains("CANCELLED") } ? "FAILURE" : "SUCCESS"
-            return #"{"number":\#(n),"title":"t","url":"https://github.com/\#(slug)/pull/\#(n)","isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"","headRefOid":"\#(sha)","baseRefName":"\#(base)","reviewThreads":{"nodes":[]},"tip":{"nodes":[{"commit":{"oid":"\#(tip ?? sha)","statusCheckRollup":{"state":"\#(state)","contexts":{"nodes":[\#(head.joined(separator: ","))]}}}}]}}"#
-        }
-        /// base-checks' answer: a newest commit with no checks yet, then one with `checks`.
-        func baseAnswer(_ checks: [String]) -> String {
-            #"{"data":{"repository":{"ref":{"target":{"history":{"nodes":[{"statusCheckRollup":null},{"statusCheckRollup":{"contexts":{"nodes":["# + checks.joined(separator: ",") + "]}}}]}}}}}}"
-        }
         func baseCalls() -> [String] {
             ((try? String(contentsOf: heldLog, encoding: .utf8)) ?? "").split(separator: "\n")
                 .map(String.init).filter { $0.hasPrefix("base-") }
@@ -2422,6 +2439,176 @@ private extension QueueTestRun {
         emptyBook()
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
         store.pinRoots([argent])
+    }
+
+    func sharedCIComments() async {
+        // 35b. A PR of mine whose every failing check its base fails too is commented on by
+        //      the poll, once per head and only while a Fix-CI agent could start; once its
+        //      base passes them, a head a run concluded is asked again. At capacity, so finds
+        //      queue.
+        emptyBook()
+        store.requestedWork = []
+        store.queuedTasks = []
+        store.headlessJSON = [:]
+        store.autofixPollError = nil
+        store.prAutofixEnabled = true
+        store.queueAutoRun = true
+        store.autoTaskLimit = 1
+        bookAgent(1, ahead: 86_400)
+        let logins = (me: store.me, override: store.usernameOverride)
+        store.me = "alice"
+        store.usernameOverride = ""
+        store.pinRoots([argent])
+        setenv("DIPLOMAT_GH", heldStub.path, 1)
+        let postedFile = heldDir.appendingPathComponent("posted")
+        try? FileManager.default.removeItem(at: heldLog)
+        try? FileManager.default.removeItem(at: postedFile)
+        /// The argv of each `gh pr comment` so far.
+        func posted() -> [[String]] {
+            ((try? String(contentsOf: postedFile, encoding: .utf8)) ?? "").components(separatedBy: "\0\0")
+                .filter { !$0.isEmpty }.map { $0.components(separatedBy: "\0") }
+        }
+        func commentReads() -> [String] {
+            ((try? String(contentsOf: heldLog, encoding: .utf8)) ?? "").split(separator: "\n")
+                .map(String.init).filter { $0.hasPrefix("pr-comments-") }
+        }
+        func comment(_ n: Int, _ body: String?) -> [String] {
+            ["pr", "comment", "\(n)", "-R", "software-mansion/argent", "--body", body ?? "-"]
+        }
+        func shared(_ n: Int, _ head: String, url: String? = nil, state: String = "FAILURE",
+                    failing: [String] = ["CI / lint"], regressions: [String] = []) -> PRSnapshot {
+            PRSnapshot(number: n, title: "t", url: url ?? argentPR(n), isDraft: false, mergeable: "MERGEABLE",
+                       reviewDecision: "", threadsUnresolved: 0, headSha: head, baseRef: "main",
+                       ciState: state, ciFailing: failing, ciRegressions: regressions, ciSharedAt: "b1")
+        }
+        func listed(_ n: Int, by login: String, _ body: String?) {
+            let rows: [[String: Any]] = [["user": ["login": login], "body": body ?? ""]]
+            try? JSONSerialization.data(withJSONObject: rows)
+                .write(to: heldDir.appendingPathComponent("pr-comments-\(n).json"))
+        }
+
+        heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95031, "s1",
+                                                    head: [checkRun("lint", "FAILURE")])]))
+        heldAnswer("base", "argent", baseAnswer([checkRun("lint", "FAILURE")]))
+        let body = CIRead.sharedComment(shared(95031, "s1"))
+        await store.runAutofixPollOnce()
+        let firstPoll = (posted(), commentReads(), feedDetails("ci-shared"))
+        await store.runAutofixPollOnce()
+        check("a poll comments once on a PR whose every failing check its base fails too, the comment "
+              + "naming its head and the base commit: \(firstPoll.0) \(firstPoll.1) \(firstPoll.2)",
+              store.autofixPollError == nil && body?.contains("at s1 ") == true && body?.contains("at b1.") == true
+                  && firstPoll.0 == [comment(95031, body)] && firstPoll.1 == ["pr-comments-95031"]
+                  && firstPoll.2 == ["Commented on #95031 that the checks failing at s1 fail on main too"]
+                  && AuditRow.icon(for: "ci-shared") == "hammer.fill")
+        check("…and a second poll at that head neither reads its comments again nor posts: \(posted().count)",
+              posted() == [comment(95031, body)] && commentReads() == ["pr-comments-95031"])
+
+        let restarted = Store()
+        restarted.pinRoots([argent])
+        restarted.prAutofixEnabled = true
+        restarted.queueAutoRun = true
+        restarted.me = "alice"
+        listed(95031, by: "Alice", body)
+        let otherBody = CIRead.sharedComment(shared(95032, "s2"))
+        listed(95032, by: "bob", otherBody)
+        await restarted.commentSharedCIFailures(snaps: [shared(95031, "s1"), shared(95032, "s2")])
+        check("a restart reads GitHub for the comment: one of mine there at the head is not posted again, "
+              + "one by another login does not count: \(posted().dropFirst(firstPoll.0.count))",
+              commentReads().dropFirst(firstPoll.1.count) == ["pr-comments-95031", "pr-comments-95032"]
+                  && Array(posted().dropFirst(firstPoll.0.count)) == [comment(95032, otherBody)])
+
+        let glRoot = PRRef.LocalRepo(owner: "g", repo: "p", path: feed.appendingPathComponent("gl-ci").path,
+                                     host: "gitlab.shared.example")
+        store.pinRoots([argent, glRoot])
+        store.pinGitLabMe("alice", host: glRoot.host)
+        try? FileManager.default.removeItem(at: heldLog)
+        try? FileManager.default.removeItem(at: postedFile)
+        let lastBody = CIRead.sharedComment(shared(95036, "s6"))
+        await store.commentSharedCIFailures(snaps: [
+            shared(95033, "s3", failing: ["CI / lint", "CI / build"], regressions: ["CI / build"]),
+            shared(95034, "s4", state: "SUCCESS", failing: []),
+            shared(95035, "s5", url: "https://gitlab.shared.example/g/p/-/merge_requests/95035"),
+            shared(95036, "s6"),
+        ])
+        store.pinRoots([argent])
+        check("none is posted on a PR failing a check its base passes, one passing, or a GitLab merge "
+              + "request: \(posted()) \(commentReads())",
+              posted() == [comment(95036, lastBody)] && commentReads() == ["pr-comments-95036"])
+
+        try? FileManager.default.removeItem(at: heldLog)
+        try? FileManager.default.removeItem(at: postedFile)
+        let gated = [shared(95037, "s7")]
+        store.prAutofixEnabled = false
+        await store.commentSharedCIFailures(snaps: gated)
+        let whileAutofixOff = (posted(), commentReads())
+        store.prAutofixEnabled = true
+        store.queueAutoRun = false
+        await store.commentSharedCIFailures(snaps: gated)
+        let whileQueueOff = (posted(), commentReads())
+        store.queueAutoRun = true
+        await store.commentSharedCIFailures(snaps: gated)
+        check("nothing is read or posted while PR auto-fix or the queue is off, and it is once both are on",
+              whileAutofixOff.0.isEmpty && whileAutofixOff.1.isEmpty && whileQueueOff.0.isEmpty
+                  && whileQueueOff.1.isEmpty
+                  && posted() == [comment(95037, CIRead.sharedComment(gated[0]))])
+
+        try? FileManager.default.removeItem(at: heldLog)
+        try? FileManager.default.removeItem(at: postedFile)
+        let unreadBefore = unreadLines().count
+        let failing = [shared(95038, "s8")]
+        heldFail("pr", "comments", true)
+        await store.commentSharedCIFailures(snaps: failing)
+        await store.commentSharedCIFailures(snaps: failing)
+        heldFail("pr", "comments", false)
+        let readFailed = (posted(), commentReads().count)
+        heldFail("pr", "comment", true)
+        await store.commentSharedCIFailures(snaps: failing)
+        heldFail("pr", "comment", false)
+        await store.commentSharedCIFailures(snaps: failing)
+        await store.commentSharedCIFailures(snaps: failing)
+        let failedBody = CIRead.sharedComment(failing[0])
+        let unread = unreadLines().dropFirst(unreadBefore).map { "\($0.action) \($0.detail)" }
+        check("a failed read or post is tried again next poll until it lands, said once per run of failures: "
+              + "\(unread)",
+              readFailed.0.isEmpty && readFailed.1 == 2 && commentReads().count == 4
+                  && posted() == [comment(95038, failedBody), comment(95038, failedBody)]
+                  && unread == [
+                      "root-read-failed CI comments of software-mansion/argent unreadable, its work waits: "
+                          + "gh exited 1: HTTP 502: Bad Gateway",
+                      "root-read-recovered CI comments of software-mansion/argent readable again",
+                  ])
+
+        let reItem = "software-mansion/argent#95040"
+        let ran = Date()
+        store.headlessJSON?["myCIAttempts"] = try? JSONEncoder().encode(
+            [reItem: ReviewAttempt(requestedAt: "r1", lastDispatchedAt: ran, attempts: 1, concludedAt: ran)])
+        await store.reconcileMyCIFailures(snaps: [shared(95040, "r1")], now: ran)
+        let rearmed = heldRecords("myCIAttempts", as: ReviewAttempt.self)[reItem]
+        store.queuedTasks = []
+        await store.reconcileMyCIFailures(snaps: [shared(95040, "r1", regressions: ["CI / lint"])],
+                                          now: ran.addingTimeInterval(ReviewReconcile.retryBase + 60))
+        store.commitQueue()
+        let asked = store.queuedTasks.first { $0.id == key("ci", 95040) }
+        check("a head a run concluded is asked again, on the ladder, once its base passes the checks it "
+              + "failed there too: \(asked.map { "\($0.attemptNumber) \($0.job.attemptStamp)" } ?? "none")",
+              rearmed?.concludedAt == nil && rearmed?.attempts == 1
+                  && asked?.attemptNumber == 2 && asked?.job.attemptStamp == "r1")
+
+        for n in [95031, 95032] {
+            try? FileManager.default.removeItem(at: heldDir.appendingPathComponent("pr-comments-\(n).json"))
+        }
+        try? FileManager.default.removeItem(at: postedFile)
+        heldAnswer("author", "argent", nil)
+        heldAnswer("base", "argent", nil)
+        store.me = logins.me
+        store.usernameOverride = logins.override
+        store.prAutofixEnabled = heldAsk.prAutofix
+        store.queueAutoRun = autoRun
+        store.headlessJSON = nil
+        store.autofixPollError = nil
+        store.queuedTasks = []
+        emptyBook()
+        if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
     }
 
     func reviewThreadPages() async {
