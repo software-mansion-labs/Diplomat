@@ -1041,7 +1041,7 @@ def test_chips_keep_their_size_on_screen_up_to_what_their_level_of_detail_allows
 
 def test_a_line_too_wide_shrinks_by_steps_no_further_than_its_least():
     fit = pipelineview.fit_scale
-    assert fit(1.8, 50, 152, 1.0) == 1.8
+    assert (fit(1.8, 50, 152, 1.0), fit(2.0, 76, 152, 1.0)) == (1.8, 2.0)
     assert fit(1.8, 100, 152, 1.0) == pytest.approx(1.8 * 0.85 ** 2)
     assert fit(1.8, 400, 152, 1.0) == 1.0
     assert fit(2.4, 65, 150, 0.5) == pytest.approx(2.4 * 0.85)
@@ -1179,7 +1179,8 @@ def test_compact_draws_the_head_then_the_stage_then_the_rating_and_no_title(stor
     _fixing(monkeypatch, 5)
     view = PipelineView(store)
     drawn = _ink(view, 0.6, monkeypatch, I5)
-    assert {t for t, _, _ in drawn} == {"⊙", "#5", "AGENT", "CANDIDATE", "R LOW", "C LOW"}
+    assert sorted(t for t, _, _ in drawn) == sorted(["⊙", "#5", "AGENT", "CANDIDATE", "R LOW",
+                                                     "C LOW"])
     assert {s for _, s, _ in drawn} == {1.0}
     box = {t: b for t, _, b in drawn if b is not None}
     card = _scaled(view.canvas.cards[I5], 0.6)
@@ -1205,6 +1206,35 @@ def test_compact_puts_the_hold_mark_on_the_head_line_and_shrinks_the_line_to_fit
     assert scale["#2"] == scale["hold"] == scale["QUEUED"] < scale["FAST-TRACK"] == (
         pytest.approx(0.55 * 1.8, abs=1e-3))
 
+
+def test_in_a_wide_font_each_compact_line_shrinks_only_as_far_as_it_takes_to_fit(store,
+                                                                                  monkeypatch):
+    font = QFont()
+    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 4)
+    view = PipelineView(store)
+    view.canvas.setFont(font)
+    zoom = 0.55
+    drawn = _ink(view, zoom, monkeypatch, I4)
+    scale = {t: s for t, s, _ in drawn}
+    box = {t: b for t, _, b in drawn if b is not None}
+    card = _scaled(view.canvas.cards[I4], zoom)
+    left, right = card.left() + 10 * zoom, card.right() - 8 * zoom
+    for first, last in (("FRACTURED", "FRACTURED"), ("R MED", "C HIGH")):
+        end = box[last].right()
+        assert (scale[first] < zoom * 1.8, end <= right + 0.01) == (True, True), first
+        # A step larger would not.
+        assert left + (end - left) / 0.85 > right, first
+
+
+def test_a_compact_line_shrinks_no_further_than_100_percent(store, monkeypatch):
+    wide = "waiting-for-a-person-to-decide"
+    result = _result()
+    result["items"][5] = {**result["items"][5], "stage": wide}
+    store.pipeline_result = result
+    drawn = _ink(PipelineView(store), 0.55, monkeypatch, I6)
+    scale = {t: s for t, s, _ in drawn}
+    assert (scale[wide.upper()], scale["R ?"]) == (pytest.approx(0.55, abs=1e-3),
+                                                   pytest.approx(0.55 * 1.8, abs=1e-3))
 
 def test_at_a_zoom_every_cards_chips_are_one_size(store, monkeypatch):
     _fixing(monkeypatch, 5)
