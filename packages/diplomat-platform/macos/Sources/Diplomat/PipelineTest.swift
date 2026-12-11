@@ -694,8 +694,9 @@ private extension PipelineTestRun {
         check("…as a sync saves them", store.loadPipelineAttempts().isEmpty)
         let closedNow = ReviewAttempt(requestedAt: "fix", lastDispatchedAt: t0, attempts: 1, concludedAt: later)
         // Runs while the pass awaits the review's in-flight probe.
-        Task { @MainActor in store.savePipelineAttempts([gone: closedNow]) }
+        Store.pipelineProbeGate = { self.store.savePipelineAttempts([self.gone: closedNow]) }
         await store.applyPipeline(result([review]), now: later)
+        Store.pipelineProbeGate = nil
         check("…onto the records a run concluded while its pass awaited",
               store.loadPipelineAttempts()[gone] == closedNow && store.loadPipelineAttempts()[review.key] != nil)
         clearQueue()
@@ -747,15 +748,17 @@ private extension PipelineTestRun {
         clearQueue()
         store.savePipelineAttempts([:])
         // Each runs while the pass awaits the review's in-flight probe.
-        Task { @MainActor in store.cancelRequestedWork(fixKey) }
+        Store.pipelineProbeGate = { self.store.cancelRequestedWork(self.fixKey) }
         await store.applyPipeline(result([fix, review]), now: t2)
+        Store.pipelineProbeGate = nil
         await store.applyPipeline(result([fix, review]), now: t3)
         check("…a Cancel of an ask its sync's pass queued, while that pass awaits", ids() == [reviewKey])
         clearQueue()
         store.savePipelineAttempts([:])
         await store.applyPipeline(result([fix]), now: t2)
-        Task { @MainActor in store.cancelRequestedWork(fixKey) }
+        Store.pipelineProbeGate = { self.store.cancelRequestedWork(self.fixKey) }
         await store.applyPipeline(result([review, fix]), now: t3)
+        Store.pipelineProbeGate = nil
         check("…or of one queued before, while a later pass awaits", ids() == [reviewKey])
         clearQueue()
         store.savePipelineAttempts([:])
@@ -774,8 +777,9 @@ private extension PipelineTestRun {
               ids().isEmpty && store.loadPipelineAttempts()[movedFix.key]?.concludedAt != nil)
         clearQueue()
         store.savePipelineAttempts([:])
-        Task { @MainActor in store.pipelineFastTrack = false }
+        Store.pipelineProbeGate = { self.store.pipelineFastTrack = false }
         await store.applyPipeline(result([review]), now: t2)
+        Store.pipelineProbeGate = nil
         check("Fast track turned off while a pass awaits queues no review", ids().isEmpty)
         store.pipelineFastTrack = true
         clearQueue()
@@ -3041,9 +3045,9 @@ enum PipelineTest {
             Store.linearLoginOverride = (open: { _ in false }, mcp: mcp(secs: 10),
                                          transport: linear(token: granted, revoke: revoke))
             var busy = false
-            await underWay({ await store.signOutOfLinear() }, busy: { store.linearSigningOut }) {
-                busy = store.linearSigningOut
-            }
+            Store.linearBusyGate = { busy = store.linearSigningOut }
+            await store.signOutOfLinear()
+            Store.linearBusyGate = nil
             return busy
         }
 
@@ -3193,10 +3197,12 @@ enum PipelineTest {
         store.linearKey = "  lin_api_selftest\n"
         sent = []
         var saving = false
-        await underWay({ await store.signInToLinearWithKey() }, busy: { store.linearSavingKey }) {
+        Store.linearBusyGate = {
             saving = store.linearSavingKey && store.linearLoginNote == nil && summary() == "Checking the key with Linear…"
             await store.signInToLinearWithKey()
         }
+        await store.signInToLinearWithKey()
+        Store.linearBusyGate = nil
         for _ in 0..<200 where ticks == 0 { try? await Task.sleep(nanoseconds: 10_000_000) }
         check("…a good one: busy until Linear answers, a second Save meanwhile asking nothing, then saved trimmed",
               saving && !store.linearSavingKey && sent.count == 1 && store.linearLoginNote == nil

@@ -589,6 +589,9 @@ extension Store {
         return nil
     }
 
+    /// Where a headless self-test acts while `applyPipeline` waits on a review's in-flight probe.
+    static var pipelineProbeGate: (@MainActor () async -> Void)?
+
     /// Queued, starting, or an agent on it already: any agent on a PR (the dispatch gate's
     /// own rule), a fix run on an issue.
     private func pipelineInFlight(_ effect: PipelineEffect, ask: RequestedWork) async -> Bool {
@@ -597,7 +600,10 @@ extension Store {
             || startingTasks.contains(where: { $0.id == ask.key }) {
             return true
         }
-        if case .review = effect { return await inFlight(ask.item) }
+        if case .review = effect {
+            if Headless.active, let gate = Store.pipelineProbeGate { await gate() }
+            return await inFlight(ask.item)
+        }
         return pipelineFixRunning(effect.url)
     }
 
@@ -794,6 +800,8 @@ extension Store {
     /// The self-test's stand-ins for the browser, Linear's MCP server and Linear.
     static var linearLoginOverride: (open: (URL) -> Bool, mcp: CoreAssets.PipelineModel.LinearMCP,
                                      transport: SlackAPI.Transport)?
+    /// Where a headless self-test looks at a sign-out or an API key's check under way.
+    static var linearBusyGate: (@MainActor () async -> Void)?
 
     func refreshLinearLogin() {
         linearLogin = LinearLogin.saved()
@@ -831,6 +839,7 @@ extension Store {
         guard !linearSavingKey, let key = linearKey else { return }
         linearSavingKey = true
         linearLoginNote = nil
+        if Headless.active, let gate = Store.linearBusyGate { await gate() }
         let transport = Store.linearLoginOverride?.transport ?? SlackAPI.curl
         let answer = await Task.detached(priority: .userInitiated) {
             Result { try LinearLogin.signIn(key: key, transport: transport) }
@@ -866,6 +875,7 @@ extension Store {
         guard !linearSigningOut else { return }
         linearSigningOut = true
         linearLoginNote = nil
+        if Headless.active, let gate = Store.linearBusyGate { await gate() }
         let transport = Store.linearLoginOverride?.transport ?? SlackAPI.curl
         let answer = await Task.detached(priority: .userInitiated) {
             Result { try LinearLogin.signOut(transport: transport) }
