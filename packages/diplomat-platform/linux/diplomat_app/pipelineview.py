@@ -1,5 +1,5 @@
 """The Pipeline screen: ``Store.pipeline_result`` of the root the header picked as a graph of
-cards, and the selected card's detail. The layout, stages and lanes are the core's, drawn as
+cards, and the selected cards' detail. The layout, stages and lanes are the core's, drawn as
 they come. The macOS twin is ``PipelineView.swift``.
 """
 
@@ -87,10 +87,17 @@ MARGIN_X, MARGIN_Y = 28, 12
 SCROLL_MARGIN = 20
 ARROW = 7
 DETAIL_W = 320
+#: The graph's zoom range, and the factor one wheel notch zooms by. Twin of ``PipelineZoom``.
+ZOOM_MIN, ZOOM_MAX = 0.3, 2.0
+ZOOM_STEP = 1.1
+#: How far a press moves before it is a drag, not a click.
+DRAG_SLOP = 3
 
 #: The actions, two to a row in this order, each by its text while no card is selected.
 ACTIONS = {"open": "Open", "rate": "Rate now", "fracture": "Fracture", "fix": "Start fix",
            "takeover": "Authorize takeover", "revoke": "Revoke takeover"}
+#: Why an item with a queue badge (:meth:`Store.pipeline_badges`) is neither split nor fixed now.
+BUSY = {"agent": "An agent is on it", "queued": "Its work is queued"}
 
 
 def _plain(text: str) -> QLabel:
@@ -309,6 +316,65 @@ def step(cards: dict[str, QRectF], selected: str | None, dx: int, dy: int) -> st
     ahead = [i for i, r in cards.items()
              if ((r.top() - at.top()) * dy if dy else (r.left() - at.left()) * dx) > 0]
     return min(ahead, key=key, default=selected)
+
+
+def list_order(cards: dict[str, QRectF]) -> list[str]:
+    """The cards' ids as a list reads them: by row, then column."""
+    return sorted(cards, key=lambda i: (cards[i].top(), cards[i].left()))
+
+
+def hits(cards: dict[str, QRectF], rect: QRectF) -> list[str]:
+    """The cards ``rect`` touches, in list order. Twin of ``PipelineLayout.hits``."""
+    return [i for i in list_order(cards) if cards[i].intersects(rect)]
+
+
+def click_select(selection: frozenset[str], anchor: str | None, item_id: str, how: str,
+                 order: list[str]) -> tuple[frozenset[str], str | None]:
+    """The selection and anchor after a click on ``item_id``: ``plain`` selects it alone,
+    ``toggle`` adds or drops it, ``range`` adds the run of ``order`` from the anchor to it.
+    Twin of ``PipelineSelection.click``."""
+    if how == "plain":
+        return frozenset({item_id}), item_id
+    if how == "toggle":
+        return selection ^ {item_id}, item_id
+    if anchor in order:
+        a, b = sorted((order.index(anchor), order.index(item_id)))
+        return selection | set(order[a:b + 1]), anchor
+    return selection | {item_id}, item_id
+
+
+def zoomed(zoom: float, notches: float) -> float:
+    """``zoom`` after ``notches`` wheel notches, in while positive. Twin of
+    ``PipelineZoom.zoomed``."""
+    return min(ZOOM_MAX, max(ZOOM_MIN, zoom * ZOOM_STEP ** notches))
+
+
+#: The levels of detail, most first: the least zoom each is drawn at, and the most and the
+#: least a card's chips are scaled by at it (:func:`pill_scale`, :func:`fit_scale`). Full
+#: draws a card as at 100%; compact, its head line, then its stage chip, and its rating chips
+#: under that; glance, its stage chip alone.
+DETAIL = {"full": (0.8, 1.0, 1.0), "compact": (0.5, 1.8, 1.0), "glance": (0.0, 2.4, 0.5)}
+#: What a line's scale shrinks by, a step at a time, while the line does not fit its card.
+FIT_STEP = 0.85
+
+
+def zoom_detail(zoom: float) -> str:
+    """Twin of ``PipelineZoom.detail``."""
+    return next(name for name, (least, _, _) in DETAIL.items() if zoom >= least)
+
+
+def pill_scale(zoom: float) -> float:
+    """What every card's chips are scaled by at ``zoom``: to keep their size on screen, up to
+    the most its level of detail allows. Twin of ``PipelineZoom.pillScale``."""
+    return min(max(1.0, 1 / zoom), DETAIL[zoom_detail(zoom)][1])
+
+
+def fit_scale(scale: float, need: float, room: float, least: float) -> float:
+    """``scale``, shrunk a step at a time, no further than ``least``, until a line ``need``
+    wide unscaled fits ``room``."""
+    while need * scale > room and scale > least:
+        scale = max(least, scale * FIT_STEP)
+    return scale
 
 
 def lane_counts(items: list[dict]) -> dict[str, int]:
@@ -530,46 +596,138 @@ def _paint_hold(p: QPainter, box: QRectF, color: QColor) -> None:
     p.drawRect(QRectF(box.right() - bar, box.top(), bar, box.height()))
 
 
+def _pills(face: CardFace) -> tuple[list[tuple[str, str]], tuple[str, str]]:
+    """The rating chips and the stage chip, each as its text and tint."""
+    rating = [(f"{letter} {LEVEL_SHORT.get(level or '', '?')}",
+               LEVEL_TINT.get(level or "", _GREY))
+              for letter, level in (("R", face.risk), ("C", face.complexity))]
+    return rating, (face.stage.upper(), STAGE_TINT.get(face.stage, _GREY))
+
+
+def _paint_chips(p: QPainter, x: float, top: float, scale: float,
+                 chips: list[tuple[str, str]]) -> None:
+    """``chips`` left to right from ``x``, on a line from ``top``, at ``scale``."""
+    p.save()
+    p.scale(scale, scale)
+    x, top = x / scale, top / scale
+    for text, tint in chips:
+        x += _paint_chip(p, x, top, text, tint) + 4
+    p.restore()
+
 class GraphCanvas(QWidget):
-    #: The id of the card clicked, or "" for none.
-    clicked = Signal(str)
+    """Painted at :attr:`zoom` from the cards' unscaled rects. A press and release within
+    :data:`DRAG_SLOP` is a click; a drag further pans with no modifier held, and draws a
+    band with Shift."""
+
+    #: The id of the card clicked, or "" for none, and how: "plain", "toggle" (Ctrl) or
+    #: "range" (Shift).
+    clicked = Signal(str, str)
+    #: How far a pan drag moved the cursor.
+    panned = Signal(QPointF)
+    #: The cards a band touched.
+    banded = Signal(list)
+    #: Wheel notches, in while positive, and the point to zoom about.
+    zoom_by = Signal(float, QPointF)
 
     def __init__(self) -> None:
         super().__init__()
         self.cards: dict[str, QRectF] = {}
         self.faces: dict[str, CardFace] = {}
         self.connectors: list[Connector] = []
-        self.selected: str | None = None
+        self.selection: frozenset[str] = frozenset()
         self.placeholder = ""
+        self.zoom = 1.0
+        #: The band a Shift drag draws, unscaled; None while there is none.
+        self.band: QRectF | None = None
+        self._base = QSize()
+        self._press: QPointF | None = None
+        self._press_mods = Qt.KeyboardModifier.NoModifier
+        self._last = QPointF()
+        #: None until a press moves past the slop, then "pan", "band" or "" for neither.
+        self._drag: str | None = None
         self.setMouseTracking(True)
 
     def set_graph(self, nodes: list[dict], edges: list[dict], faces: dict[str, CardFace],
-                  selected: str | None, placeholder: str) -> None:
+                  selection: frozenset[str], placeholder: str) -> None:
         self.cards = {str(n["id"]): card_rect(int(n.get("column") or 0), int(n["row"]))
                       for n in nodes}
         self.faces = faces
         self.connectors = connectors(self.cards, edges)
-        self.selected = selected
+        self.selection = selection
         self.placeholder = "" if self.cards else placeholder
         columns = 1 + max((int(n.get("column") or 0) for n in nodes), default=-1)
         rows = 1 + max((int(n["row"]) for n in nodes), default=-1)
-        self.setMinimumSize(
-            2 * MARGIN_X + columns * CARD_W + max(0, columns - 1) * COL_GAP,
-            2 * MARGIN_Y + rows * CARD_H + max(0, rows - 1) * ROW_GAP)
+        self._base = QSize(2 * MARGIN_X + columns * CARD_W + max(0, columns - 1) * COL_GAP,
+                           2 * MARGIN_Y + rows * CARD_H + max(0, rows - 1) * ROW_GAP)
+        self.set_zoom(self.zoom)
+
+    def set_zoom(self, zoom: float) -> None:
+        self.zoom = zoom
+        self.setMinimumSize(math.ceil(self._base.width() * zoom),
+                            math.ceil(self._base.height() * zoom))
         self.update()
 
     def card_at(self, pos: QPointF) -> str | None:
-        return next((i for i, rect in self.cards.items() if rect.contains(pos)), None)
+        at = pos / self.zoom
+        return next((i for i, rect in self.cards.items() if rect.contains(at)), None)
+
+    @property
+    def marked(self) -> frozenset[str]:
+        """The cards drawn selected: the selection and those the band touches."""
+        if self.band is None:
+            return self.selection
+        return self.selection | set(hits(self.cards, self.band))
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.card_at(event.position()) or "")
+            self._press = event.position()
+            self._press_mods = event.modifiers()
+            self._last = event.globalPosition()
+            self._drag = None
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        self.setCursor(Qt.CursorShape.PointingHandCursor if self.card_at(event.position())
+        pos = event.position()
+        if self._press is not None and self._drag is None:
+            moved = pos - self._press
+            if math.hypot(moved.x(), moved.y()) > DRAG_SLOP:
+                mods = self._press_mods
+                self._drag = ("band" if mods & Qt.KeyboardModifier.ShiftModifier
+                              else "pan" if mods == Qt.KeyboardModifier.NoModifier else "")
+        if self._drag == "band":
+            self.band = QRectF(self._press / self.zoom, pos / self.zoom).normalized()
+            self.update()
+        elif self._drag == "pan":
+            # Global: the canvas moves under the cursor as it pans.
+            self.panned.emit(event.globalPosition() - self._last)
+            self._last = event.globalPosition()
+        self.setCursor(Qt.CursorShape.ClosedHandCursor if self._drag == "pan"
+                       else Qt.CursorShape.PointingHandCursor if self.card_at(pos)
                        else Qt.CursorShape.ArrowCursor)
         super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self._press is not None:
+            press, drag, band = self._press, self._drag, self.band
+            self._press, self._drag, self.band = None, None, None
+            mods = self._press_mods
+            if drag is None:
+                self.clicked.emit(self.card_at(press) or "",
+                                  "range" if mods & Qt.KeyboardModifier.ShiftModifier
+                                  else "toggle" if mods & Qt.KeyboardModifier.ControlModifier
+                                  else "plain")
+            elif band is not None:
+                self.update()
+                self.banded.emit(hits(self.cards, band))
+        super().mouseReleaseEvent(event)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        notches = event.angleDelta().y() / 120
+        if not notches:
+            super().wheelEvent(event)
+            return
+        self.zoom_by.emit(notches, event.position())
+        event.accept()
 
     def event(self, event) -> bool:  # noqa: N802
         if event.type() == QEvent.Type.ToolTip:
@@ -580,6 +738,10 @@ class GraphCanvas(QWidget):
                 f = self.faces[hit]
                 tip = f"{f.label} · {f.title}" + (f"\nHeld: {f.hold}" if f.hold else "")
                 QToolTip.showText(event.globalPos(), plain_tooltip(tip), self)
+            return True
+        if (event.type() == QEvent.Type.NativeGesture
+                and event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture):
+            self.zoom_by.emit(math.log(1 + event.value(), ZOOM_STEP), event.position())
             return True
         return super().event(event)
 
@@ -595,8 +757,10 @@ class GraphCanvas(QWidget):
             p.drawText(QRectF(self.rect()),
                        int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
                        self.placeholder)
+        p.scale(self.zoom, self.zoom)
+        marked = self.marked
         for c in self.connectors:
-            on = self.selected in (c.source, c.target)
+            on = c.source in marked or c.target in marked
             color = QColor(TINT if on else _GREY)
             p.strokePath(c.path, QPen(color, 2.0 if on else 1.5, c.style,
                                       Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.RoundJoin))
@@ -604,12 +768,19 @@ class GraphCanvas(QWidget):
             p.setBrush(color)
             p.drawPolygon(c.arrow)
         for item_id, rect in self.cards.items():
-            self._paint_card(p, rect, self.faces[item_id], item_id == self.selected)
+            self._paint_card(p, rect, self.faces[item_id], item_id in marked)
+        if self.band is not None:
+            pen = QPen(QColor(TINT), 1)
+            pen.setCosmetic(True)
+            fill = QColor(TINT)
+            fill.setAlphaF(0.1)
+            p.setPen(pen)
+            p.setBrush(fill)
+            p.drawRect(self.band)
         p.end()
 
     def _paint_card(self, p: QPainter, rect: QRectF, face: CardFace, selected: bool) -> None:
         palette = self.palette()
-        text = palette.color(QPalette.ColorRole.WindowText)
         p.save()
         if face.dimmed:
             p.setOpacity(0.45)
@@ -628,12 +799,84 @@ class GraphCanvas(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(outline)
 
+        {"full": self._paint_full, "compact": self._paint_compact,
+         "glance": self._paint_glance}[zoom_detail(self.zoom)](p, rect, face)
+        p.restore()
+
+    def _paint_full(self, p: QPainter, rect: QRectF, face: CardFace) -> None:
+        palette = self.palette()
         left, right, top = rect.left() + 10, rect.right() - 8, rect.top() + 7
+        self._paint_head(p, rect, face, 1.0, top)
+        font = QFont(p.font())
+        font.setPixelSize(10)
+        p.setFont(font)
+        p.setPen(palette.color(QPalette.ColorRole.WindowText))
+        for i, line in enumerate(two_lines(face.title, font, right - left)):
+            p.drawText(QRectF(left, top + 18 + i * 13, right - left, 13),
+                       int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), line)
+        # In a wide font the chips give up padding, down to 4px, to keep them apart.
+        foot = rect.bottom() - 7 - 14
+        rating, stage = _pills(face)
+        metrics = QFontMetricsF(_chip_font(p))
+        texts = sum(metrics.horizontalAdvance(text) for text, _ in rating + [stage])
+        mark = 12 if face.hold else 0
+        pad = min(10.0, max(4.0, (right - left - 8 - mark - texts) / 3))
+        x = left
+        for text, tint in rating:
+            x += _paint_chip(p, x, foot, text, tint, pad=pad) + 4
+        if face.hold:
+            _paint_hold(p, QRectF(x, foot + 3, 8, 8), QColor(_ORANGE))
+        _paint_chip(p, right, foot, *stage, right=True, pad=pad)
+
+    def _paint_compact(self, p: QPainter, rect: QRectF, face: CardFace) -> None:
+        _, _, least = DETAIL["compact"]
+        scale, room = pill_scale(self.zoom), rect.width() - 18
+        rating, stage = _pills(face)
+        metrics = QFontMetricsF(_chip_font(p))
+        self._paint_head(p, rect, face, fit_scale(scale, self._head_width(p, face), room, least),
+                         rect.top() + 4, hold=True)
+        below = fit_scale(scale, sum(metrics.horizontalAdvance(t) + 14 for t, _ in rating) - 4,
+                          room, least)
+        top = rect.bottom() - 4 - 14 * below
+        _paint_chips(p, rect.left() + 10, top, below, rating)
+        above = fit_scale(scale, metrics.horizontalAdvance(stage[0]) + 10, room, least)
+        _paint_chips(p, rect.left() + 10, top - 2 - 14 * above, above, [stage])
+
+    def _paint_glance(self, p: QPainter, rect: QRectF, face: CardFace) -> None:
+        _, stage = _pills(face)
+        wide = QFontMetricsF(_chip_font(p)).horizontalAdvance(stage[0]) + 10
+        scale = fit_scale(pill_scale(self.zoom), wide, rect.width() - 20, DETAIL["glance"][2])
+        centre = rect.center()
+        _paint_chips(p, centre.x() - wide * scale / 2, centre.y() - 7 * scale, scale, [stage])
+
+    @staticmethod
+    def _head_width(p: QPainter, face: CardFace) -> float:
+        """The compact head line's width unscaled, with room for a short label, or for a long
+        one cut in the middle to keep its number."""
+        font = QFont(p.font())
+        font.setPixelSize(10)
+        font.setBold(True)
+        label = QFontMetricsF(font)
+        room = 2 * label.horizontalAdvance("#00000") + label.horizontalAdvance("…")
+        badge = (QFontMetricsF(_chip_font(p)).horizontalAdvance(face.badge.upper()) + 14
+                 if face.badge else 0)
+        return (17 + min(label.horizontalAdvance(face.label), room) + badge
+                + (13 if face.locked else 0) + (12 if face.hold else 0))
+
+    def _paint_head(self, p: QPainter, rect: QRectF, face: CardFace, scale: float, top: float,
+                    *, hold: bool = False) -> None:
+        """The glyph, label, lock and queue badge, with ``hold`` the hold mark too, on a line
+        from ``top`` at ``scale``."""
+        palette = self.palette()
+        p.save()
+        # Scaled about the canvas's origin: positions divided by the scale stay put.
+        p.scale(scale, scale)
+        left, x, top = (rect.left() + 10) / scale, (rect.right() - 8) / scale, top / scale
         # The glyph goes first: a chip leaves the painter's font bold.
         p.save()
-        _draw_glyph(p, QRectF(left, top, 13, 14), face.glyph, text.name(), 11)
+        _draw_glyph(p, QRectF(left, top, 13, 14), face.glyph,
+                    palette.color(QPalette.ColorRole.WindowText).name(), 11)
         p.restore()
-        x = right
         if face.badge:
             x -= _paint_chip(p, x, top, face.badge.upper(),
                              glyphs.AGENT_LIVE if face.badge == "agent" else _GREY,
@@ -642,38 +885,20 @@ class GraphCanvas(QWidget):
             x -= 9
             _paint_lock(p, QRectF(x, top + 1, 9, 12), palette.color(QPalette.ColorRole.Mid))
             x -= 4
+        if hold and face.hold:
+            x -= 8
+            _paint_hold(p, QRectF(x, top + 3, 8, 8), QColor(_ORANGE))
+            x -= 4
         font = QFont(p.font())
         font.setPixelSize(10)
         font.setBold(True)
         p.setFont(font)
-        p.setPen(text)
+        p.setPen(palette.color(QPalette.ColorRole.WindowText))
         label_box = QRectF(left + 17, top, max(0.0, x - left - 17), 14)
         p.drawText(label_box, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
                    QFontMetricsF(font).elidedText(face.label, Qt.TextElideMode.ElideMiddle,
                                                   label_box.width()))
-        font.setBold(False)
-        p.setFont(font)
-        for i, line in enumerate(two_lines(face.title, font, right - left)):
-            p.drawText(QRectF(left, top + 18 + i * 13, right - left, 13),
-                       int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), line)
-        # In a wide font the chips give up padding, down to 4px, to keep them apart.
-        foot = rect.bottom() - 7 - 14
-        chips = [(f"{letter} {LEVEL_SHORT.get(level or '', '?')}",
-                  LEVEL_TINT.get(level or "", _GREY))
-                 for letter, level in (("R", face.risk), ("C", face.complexity))]
-        stage = (face.stage.upper(), STAGE_TINT.get(face.stage, _GREY))
-        metrics = QFontMetricsF(_chip_font(p))
-        texts = sum(metrics.horizontalAdvance(text) for text, _ in chips + [stage])
-        mark = 12 if face.hold else 0
-        pad = min(10.0, max(4.0, (right - left - 8 - mark - texts) / 3))
-        x = left
-        for text, tint in chips:
-            x += _paint_chip(p, x, foot, text, tint, pad=pad) + 4
-        if face.hold:
-            _paint_hold(p, QRectF(x, foot + 3, 8, 8), QColor(_ORANGE))
-        _paint_chip(p, right, foot, *stage, right=True, pad=pad)
         p.restore()
-
 
 class _EdgeKey(QWidget):
     def __init__(self, kind: str) -> None:
@@ -753,6 +978,33 @@ class _Acting(ElidedLabel):
         p.drawText(self.rect(), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),
                    self.elided())
         p.end()
+
+
+class _Pick(QWidget):
+    """A selected item's row in the detail: a click selects it alone."""
+
+    def __init__(self, item: dict, pick) -> None:
+        super().__init__()
+        self.item_id = str(item.get("id") or "")
+        self._pick = pick
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 2, 0, 2)
+        row.setSpacing(5)
+        row.addWidget(GlyphLabel(source_glyph(item), 12, TINT, font_px=10))
+        row.addWidget(_Head(str(item.get("label") or "")))
+        stage = str(item.get("stage") or "")
+        row.addWidget(_chip(stage.upper(), STAGE_TINT.get(stage, _GREY)))
+        title = " ".join(str(item.get("title") or "").split())
+        shown = ElidedLabel(title, 10,
+                            QApplication.palette().color(QPalette.ColorRole.WindowText).name())
+        shown.setToolTip(plain_tooltip(title))
+        row.addWidget(shown, 1)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pick(self.item_id)
 
 
 class EventRow(QWidget):
@@ -841,6 +1093,26 @@ def can_rate(item: dict, me: str, rooted: bool) -> bool:
     return rooted
 
 
+def _group_action(key: str, gated: list[tuple[str, str | None, bool, str]]) -> tuple[str, str]:
+    """Action ``key``'s text and tooltip for 2 or more items, of each item's text, why it
+    does not apply (None where it does), whether it acts on it and its tooltip."""
+    of = len(gated)
+    if key == "open":
+        return f"Open · {of}", f"Opens all {of} in the browser"
+    base = ACTIONS[key]
+    tips = [tip for _, _, ok, tip in gated if ok]
+    applying = [text for text, why, _, _ in gated if why is None]
+    text = (f"{base} · {len(tips)}" if tips
+            else applying[0] if applying and base not in applying else base)
+    skipped: dict[str, int] = {}
+    for shown, _, ok, tip in gated:
+        if not ok:
+            reason = "already asked" if shown != base else tip
+            skipped[reason] = skipped.get(reason, 0) + 1
+    lines = [f"{len(tips)} of {of}: " + " / ".join(dict.fromkeys(tips))] if tips else []
+    return text, "\n".join(lines + [f"{n} skipped: {reason}" for reason, n in skipped.items()])
+
+
 class PipelineView(QWidget):
     done = Signal()
 
@@ -849,11 +1121,13 @@ class PipelineView(QWidget):
         self.store = store
         self.setStyleSheet("PipelineView { background: transparent; }")
         self.lane = "all"
-        self.selected: str | None = None
+        self.selection: frozenset[str] = frozenset()
+        #: The card clicked last: a Shift-click's run and the arrow keys start from it.
+        self.anchor: str | None = None
         #: Why each item's last "Start fix" was not queued.
         self._fix_answers: dict[str, str] = {}
-        #: The item the action buttons act on.
-        self._acting: dict | None = None
+        #: The items each action acts on.
+        self._eligible: dict[str, list[dict]] = {}
         self.fix_answer: QLabel | None = None
         self.event_rows: list[EventRow] = []
 
@@ -877,7 +1151,10 @@ class PipelineView(QWidget):
         body.setSpacing(12)
         self.canvas = GraphCanvas()
         self.canvas.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.canvas.clicked.connect(self.select)
+        self.canvas.clicked.connect(self._click)
+        self.canvas.banded.connect(self._band)
+        self.canvas.panned.connect(self._pan)
+        self.canvas.zoom_by.connect(self._zoom_by)
         for key, (dx, dy) in ARROWS.items():
             QShortcut(QKeySequence(key), self, activated=lambda dx=dx, dy=dy: self._step(dx, dy),
                       context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -974,13 +1251,20 @@ class PipelineView(QWidget):
             word.setStyleSheet(muted(9))
             row.addWidget(word)
             row.addSpacing(6)
+        self.zoom_chip = ToggleChip("100%", tint=TINT)
+        self.zoom_chip.setCheckable(False)
+        self.zoom_chip.setMinimumWidth(self.zoom_chip.sizeHint().width())
+        self.zoom_chip.setToolTip("Scroll to zoom, drag to pan. Click for 100%")
+        self.zoom_chip.clicked.connect(self.reset_zoom)
+        row.addWidget(self.zoom_chip)
         return row
 
     def open(self) -> None:
         self.lane = "all"
-        self.selected = None
+        self.selection, self.anchor = frozenset(), None
         self._fix_answers.clear()
         self.rebuild()
+        self.reset_zoom()
         self.canvas.setFocus()
 
     def set_lane(self, lane: str) -> None:
@@ -990,29 +1274,74 @@ class PipelineView(QWidget):
     def _set_mine_only(self, on: bool) -> None:
         self.store.pipeline_mine_only = on
 
+    @property
+    def selected(self) -> str | None:
+        """The card selected, while it is the only one."""
+        return next(iter(self.selection)) if len(self.selection) == 1 else None
+
     def select(self, item_id: str) -> None:
-        self.selected = item_id or None
+        """``item_id`` alone, or nothing for ""."""
+        self._set_selection(frozenset({item_id}) if item_id else frozenset(), item_id or None)
+
+    def _set_selection(self, selection: frozenset[str], anchor: str | None) -> None:
+        self.selection, self.anchor = selection, anchor
         self.rebuild()
         self.detail_scroll.verticalScrollBar().setValue(0)
 
+    def _click(self, item_id: str, how: str) -> None:
+        if item_id:
+            self._set_selection(*click_select(self.selection, self.anchor, item_id, how,
+                                              list_order(self.canvas.cards)))
+        elif how == "plain":
+            self.select("")
+
+    def _band(self, item_ids: list[str]) -> None:
+        self._set_selection(self.selection | set(item_ids), self.anchor)
+
     def _step(self, dx: int, dy: int) -> None:
-        item_id = step(self.canvas.cards, self.selected, dx, dy)
+        item_id = step(self.canvas.cards, self.anchor, dx, dy)
         if item_id is None:
             return
-        if item_id != self.selected:
+        if self.selection != {item_id}:
             self.select(item_id)
+        z = self.canvas.zoom
         rect = self.canvas.cards[item_id]
-        self.graph_scroll.ensureVisible(round(rect.center().x()), round(rect.center().y()),
-                                        round(rect.width() / 2) + SCROLL_MARGIN,
-                                        round(rect.height() / 2) + SCROLL_MARGIN)
+        self.graph_scroll.ensureVisible(round(rect.center().x() * z), round(rect.center().y() * z),
+                                        round(rect.width() * z / 2) + SCROLL_MARGIN,
+                                        round(rect.height() * z / 2) + SCROLL_MARGIN)
 
-    def _start_fix(self, item: dict) -> None:
-        item_id = str(item.get("id") or "")
-        error = self.store.pipeline_start_fix(item)
-        if error is None:
-            self._fix_answers.pop(item_id, None)
-        else:
-            self._fix_answers[item_id] = error
+    def _pan(self, moved: QPointF) -> None:
+        h, v = self.graph_scroll.horizontalScrollBar(), self.graph_scroll.verticalScrollBar()
+        h.setValue(h.value() - round(moved.x()))
+        v.setValue(v.value() - round(moved.y()))
+
+    def _set_zoom(self, zoom: float) -> None:
+        self.canvas.set_zoom(zoom)
+        self.zoom_chip.setText(f"{round(zoom * 100)}%")
+
+    def _zoom_by(self, notches: float, at: QPointF) -> None:
+        """About ``at``, a point on the canvas: what is under it stays under it."""
+        old = self.canvas.zoom
+        zoom = zoomed(old, notches)
+        port = at + QPointF(self.canvas.pos())
+        self._set_zoom(zoom)
+        self.graph_scroll.horizontalScrollBar().setValue(round(at.x() * zoom / old - port.x()))
+        self.graph_scroll.verticalScrollBar().setValue(round(at.y() * zoom / old - port.y()))
+
+    def reset_zoom(self) -> None:
+        """100%, the graph from its top-left."""
+        self._set_zoom(1.0)
+        self.graph_scroll.horizontalScrollBar().setValue(0)
+        self.graph_scroll.verticalScrollBar().setValue(0)
+
+    def _start_fix(self, items: list[dict]) -> None:
+        for item in items:
+            item_id = str(item.get("id") or "")
+            error = self.store.pipeline_start_fix(item)
+            if error is None:
+                self._fix_answers.pop(item_id, None)
+            else:
+                self._fix_answers[item_id] = error
         self.rebuild()
 
     # MARK: rebuild
@@ -1061,8 +1390,9 @@ class PipelineView(QWidget):
             self.lane_chips[lane].setText(f"{word} {counts[lane]}")
             self.lane_chips[lane].setChecked(lane == self.lane)
 
-        if self.selected not in by_id:
-            self.selected = None
+        self.selection = self.selection.intersection(by_id)
+        if self.anchor not in by_id:
+            self.anchor = None
         badges = st.pipeline_badges()
         nodes = shown_nodes(result, self.lane)
         edges = (result.get("graph") or {}).get("edges") or []
@@ -1074,11 +1404,12 @@ class PipelineView(QWidget):
                        else empty_text(root_label(picked, roots), unread, not_mine=not_mine,
                                        off=off)
                        if not items else "Nothing in this lane.")
-        self.canvas.set_graph(nodes, edges, faces, self.selected, placeholder)
-        item = by_id.get(self.selected or "")
-        badge = badges.get(self.selected or "")
-        self._update_actions(item, badge, edges)
-        self._rebuild_detail(item, badge, result)
+        self.canvas.set_graph(nodes, edges, faces, self.selection, placeholder)
+        # Those the lane hides after those it draws.
+        order = dict.fromkeys([*list_order(self.canvas.cards), *by_id])
+        chosen = [by_id[i] for i in order if i in self.selection]
+        self._update_actions(chosen, badges, edges)
+        self._rebuild_detail(chosen, badges, result)
 
     def _line(self, text: str, style: str) -> QLabel:
         label = _Wrapped(text)
@@ -1099,15 +1430,25 @@ class PipelineView(QWidget):
         self.detail_col.addSpacing(4)
         self.detail_col.addLayout(row)
 
-    def _rebuild_detail(self, item: dict | None, badge: str | None, result: dict) -> None:
+    def _rebuild_detail(self, items: list[dict], badges: dict[str, str], result: dict) -> None:
         _clear(self.detail_col)
         self.event_rows = []
-        if item is None:
+        if not items:
             self._line("Select a card for its rating, who may act on it and its traversal.",
                        muted(10))
+            self._line("Ctrl-click adds or drops a card, Shift-click a run of them, Shift-drag "
+                       "an area.", muted(9))
             self.detail_col.addStretch(1)
             return
+        if len(items) > 1:
+            self._section(f"{len(items)} SELECTED")
+            for item in items:
+                self.detail_col.addWidget(_Pick(item, self.select))
+            self.detail_col.addStretch(1)
+            return
+        [item] = items
         item_id = str(item.get("id") or "")
+        badge = badges.get(item_id)
 
         head = QHBoxLayout()
         head.setSpacing(6)
@@ -1221,37 +1562,54 @@ class PipelineView(QWidget):
         return card
 
     def _act(self, key: str) -> None:
-        item = self._acting
-        item_id = str(item.get("id") or "")
+        items = self._eligible[key]
         if key == "open":
-            open_url(item_id)
+            for item in items:
+                open_url(str(item.get("id") or ""))
         elif key == "fix":
-            self._start_fix(item)
+            self._start_fix(items)
         else:
-            self.store.pipeline_force_now(key, item_id)
+            self.store.pipeline_force_now(key, [str(item.get("id") or "") for item in items])
 
-    def _update_actions(self, item: dict | None, badge: str | None, edges: list[dict]) -> None:
-        self._acting = item
-        answer = self._fix_answers.get(str((item or {}).get("id") or ""))
+    def _update_actions(self, items: list[dict], badges: dict[str, str],
+                        edges: list[dict]) -> None:
+        ids = [str(item.get("id") or "") for item in items]
+        if len(items) == 1:
+            answer = self._fix_answers.get(ids[0])
+        else:
+            answer = "\n".join(f"{item.get('label') or ''}: {self._fix_answers[i]}"
+                               for item, i in zip(items, ids) if i in self._fix_answers) or None
         self._fix_answer.setText(answer or "")
         self._fix_answer.setVisible(answer is not None)
         self.fix_answer = self._fix_answer if answer is not None else None
-        label = str((item or {}).get("label") or "")
+        label = (str(items[0].get("label") or "") if len(items) == 1
+                 else f"{len(items)} selected" if items else "")
         self.acting_label.set_text(label)
         self.acting_label.setToolTip(plain_tooltip(label) if label else "")
-        if item is None:
+        self._eligible = {key: [] for key in ACTIONS}
+        if not items:
             for key, btn in self.buttons.items():
                 btn.setText(ACTIONS[key])
                 btn.setEnabled(False)
                 btn.setToolTip("Select a card to act on it")
             return
         on = self.store.pipeline_enabled
-        for key, (text, missing, enabled, tip) in self._actions(item, badge, edges).items():
-            why = missing or (None if on or key == "open" else "The pipeline is off")
-            btn = self.buttons[key]
+        acts = [self._actions(item, badges.get(i), edges) for item, i in zip(items, ids)]
+        for key, btn in self.buttons.items():
+            gated = []
+            for item, act in zip(items, acts):
+                text, missing, enabled, tip = act[key]
+                why = missing or (None if on or key == "open" else "The pipeline is off")
+                gated.append((text, why, why is None and enabled, why or tip))
+            self._eligible[key] = [item for item, (_, _, ok, _) in zip(items, gated) if ok]
+            if len(items) == 1:
+                [(text, _, ok, tip)] = gated
+            else:
+                text, tip = _group_action(key, gated)
+                ok = bool(self._eligible[key])
             btn.setText(text)
-            btn.setEnabled(why is None and enabled)
-            btn.setToolTip(plain_tooltip(why or tip) if why or tip else "")
+            btn.setEnabled(ok)
+            btn.setToolTip(plain_tooltip(tip) if tip else "")
 
     def _actions(self, item: dict, badge: str | None,
                  edges: list[dict]) -> dict[str, tuple[str, str | None, bool, str]]:
@@ -1287,14 +1645,18 @@ class PipelineView(QWidget):
                 else "Only for an open issue Diplomat may write to, not split or being fixed, "
                      "whose code a sync can read",
                 not asked["fracture"] and badge is None and not split_refused,
-                split_refused or "Split it into low-complexity child issues in a sync started now"),
+                split_refused or (
+                    BUSY[badge] if badge and not asked["fracture"]
+                    else "Split it into low-complexity child issues in a sync started now")),
             "fix": (
                 "Start fix",
                 None if can_start_fix(item) else "Only for a candidate issue Diplomat may write to",
                 known and badge is None and not asked["fracture"] and not asked["revoke"]
                 and ban is None,
-                ban or ("Queue its fix now, past its retry backoff" if known
-                        else st.pipeline_fix_unknown(item))),
+                ban or (st.pipeline_fix_unknown(item) if not known else BUSY[badge] if badge
+                        else "A split is asked for it" if asked["fracture"]
+                        else "A revoke is asked for it" if asked["revoke"]
+                        else "Queue its fix now, past its retry backoff")),
             "takeover": (
                 "Takeover asked" if asked["takeover"] else "Authorize takeover",
                 None if can_take_over(item) else "It is taken over" if taken

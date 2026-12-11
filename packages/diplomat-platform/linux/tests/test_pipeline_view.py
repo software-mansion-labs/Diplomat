@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
@@ -24,7 +25,8 @@ from diplomat_runtime.models import Fmt
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPalette, QTextDocument  # noqa: E402
+from PySide6.QtGui import (  # noqa: E402
+    QColor, QFont, QFontMetrics, QFontMetricsF, QImage, QPalette, QTextDocument)
 from PySide6.QtGui import Qt as GuiQt  # noqa: E402
 from PySide6.QtWidgets import QLabel  # noqa: E402
 
@@ -582,12 +584,11 @@ def test_two_lines_cuts_the_second():
 # MARK: the detail
 
 
-def _select(view, item_id: str) -> None:
+def _select(view, item_id: str, mods=Qt.KeyboardModifier.NoModifier) -> None:
     from PySide6.QtTest import QTest
 
-    centre = view.canvas.cards[item_id].center().toPoint()
-    QTest.mouseClick(view.canvas, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
-                     centre)
+    centre = (view.canvas.cards[item_id].center() * view.canvas.zoom).toPoint()
+    QTest.mouseClick(view.canvas, Qt.MouseButton.LeftButton, mods, centre)
 
 
 def test_a_click_selects_the_card_and_its_detail_shows_its_traversal_newest_first(store):
@@ -595,7 +596,7 @@ def test_a_click_selects_the_card_and_its_detail_shows_its_traversal_newest_firs
     assert view.event_rows == []
     _select(view, P2)
     assert view.selected == P2
-    assert view.canvas.selected == P2
+    assert view.canvas.selection == {P2}
     assert [(r.step["kind"], r.step["at"]) for r in view.event_rows] == [
         ("held", "2026-11-20T10:05:00Z"), ("fast-track", "2026-11-20T10:02:00Z"),
         ("rated", "2026-11-20T10:00:00Z")]
@@ -763,16 +764,23 @@ def test_picking_a_card_shows_its_detail_from_the_top(store, app):
 
 
 def test_selection_and_lane_survive_a_rebuild_and_an_opening_resets_them(store):
+    """The zoom as well."""
     view = PipelineView(store)
     view.lane_chips["fast"].click()
     view.select(P2)
     store.pipeline_result = _result()
     store.pipeline_changed.emit()
     store.tasks_changed.emit()
-    assert (view.lane, view.selected, view.canvas.selected) == ("fast", P2, P2)
+    assert (view.lane, view.selected, view.canvas.selection) == ("fast", P2, {P2})
     assert len(view.event_rows) == 3
+    _select(view, I5, Qt.KeyboardModifier.ControlModifier)
+    _wheel(view.canvas, QPointF(100, 100), 4 * 120)
+    store.pipeline_changed.emit()
+    assert (view.selection, view.anchor, view.canvas.zoom) == (
+        {P2, I5}, I5, pytest.approx(1.1 ** 4))
     view.open()
-    assert (view.lane, view.selected) == ("all", None)
+    assert (view.lane, view.selection, view.anchor) == ("all", frozenset(), None)
+    assert (view.canvas.zoom, view.zoom_chip.text()) == (1.0, "100%")
     assert view.lane_chips["all"].isChecked()
     assert len(view.canvas.cards) == 9
 
@@ -856,7 +864,7 @@ def test_the_arrow_keys_select_wherever_the_screen_has_focus_and_nowhere_else(st
             _press(panel, key)
             walked.append(view.selected)
         assert walked == [want for _, want in _WALK]
-        assert view.canvas.selected == I7 and "Item 7" in _labels(view.detail)
+        assert view.canvas.selection == {I7} and "Item 7" in _labels(view.detail)
         # A lane chip's own arrow keys would pick the next chip.
         view.lane_chips["fast"].setFocus()
         _press(panel, Qt.Key.Key_Right)
@@ -878,7 +886,8 @@ def test_the_arrow_keys_select_wherever_the_screen_has_focus_and_nowhere_else(st
         panel.deleteLater()
 
 
-def test_an_arrow_scrolls_the_card_it_selects_into_view_with_room_around_it(store):
+@pytest.mark.parametrize("zoom", [1.0, 1.5])
+def test_an_arrow_scrolls_the_card_it_selects_into_view_with_room_around_it(store, zoom):
     from PySide6.QtTest import QTest
 
     view = PipelineView(store)
@@ -888,12 +897,14 @@ def test_an_arrow_scrolls_the_card_it_selects_into_view_with_room_around_it(stor
         view.activateWindow()
         assert QTest.qWaitForWindowActive(view)
         view.open()
+        view._set_zoom(zoom)
         scroll = view.graph_scroll
 
         def shown(item_id: str) -> bool:
             port = scroll.viewport()
             m = pipelineview.SCROLL_MARGIN
-            room = view.canvas.cards[item_id].adjusted(-m, -m, m, m) & QRectF(view.canvas.rect())
+            room = (_scaled(view.canvas.cards[item_id], zoom).adjusted(-m, -m, m, m)
+                    & QRectF(view.canvas.rect()))
             return QRectF(scroll.horizontalScrollBar().value(), scroll.verticalScrollBar().value(),
                           port.width(), port.height()).contains(room)
 
@@ -961,6 +972,441 @@ def test_titles_are_never_markup(store):
     assert all(w.textFormat() == Qt.TextFormat.PlainText for w in shown)
 
 
+# MARK: zoom and pan
+
+
+CTRL, SHIFT = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+LEFT = Qt.MouseButton.LeftButton
+#: The graph of _result() unscaled: three columns and five rows.
+BASE = (2 * 28 + 3 * 170 + 2 * 48, 2 * 12 + 5 * 88 + 4 * 16)
+
+
+def _scaled(rect: QRectF, zoom: float) -> QRectF:
+    return QRectF(rect.topLeft() * zoom, rect.size() * zoom)
+
+
+def _wheel(widget, pos: QPointF, dy: int) -> None:
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication
+
+    QApplication.sendEvent(widget, QWheelEvent(
+        pos, widget.mapToGlobal(pos), QPoint(), QPoint(0, dy), Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+
+
+def _drag(widget, start: QPoint, end: QPoint, mods=Qt.KeyboardModifier.NoModifier,
+          release: bool = True) -> None:
+    from PySide6.QtTest import QTest
+
+    QTest.mousePress(widget, LEFT, mods, start)
+    QTest.mouseMove(widget, end)
+    if release:
+        QTest.mouseRelease(widget, LEFT, mods, end)
+
+
+@pytest.fixture
+def small(store, app):
+    """A window the graph overflows both ways."""
+    view = PipelineView(store)
+    view.resize(700, 400)
+    view.show()
+    for _ in range(3):
+        app.processEvents()
+    yield view
+    view.close()
+
+
+def _scroll(view) -> QPointF:
+    return QPointF(view.graph_scroll.horizontalScrollBar().value(),
+                   view.graph_scroll.verticalScrollBar().value())
+
+
+def test_a_notch_zooms_by_a_tenth_within_30_to_200_percent():
+    zoomed = pipelineview.zoomed
+    assert zoomed(1.0, 1) == pytest.approx(1.1)
+    assert zoomed(1.0, -2) == pytest.approx(1.1 ** -2)
+    assert zoomed(1.0, 0.5) == pytest.approx(1.1 ** 0.5)
+    assert (zoomed(1.9, 3), zoomed(0.35, -5)) == (2.0, 0.3)
+
+
+def test_each_zoom_has_its_level_of_detail():
+    assert [pipelineview.zoom_detail(z) for z in (2.0, 1.0, 0.8, 0.79, 0.5, 0.49, 0.3)] == [
+        "full", "full", "full", "compact", "compact", "glance", "glance"]
+
+
+def test_chips_keep_their_size_on_screen_up_to_what_their_level_of_detail_allows():
+    assert [pipelineview.pill_scale(z) for z in (2.0, 0.8, 0.6, 0.5, 0.45, 0.3)] == [
+        1.0, 1.0, pytest.approx(1 / 0.6), 1.8, pytest.approx(1 / 0.45), 2.4]
+
+
+def test_a_line_too_wide_shrinks_by_steps_no_further_than_its_least():
+    fit = pipelineview.fit_scale
+    assert (fit(1.8, 50, 152, 1.0), fit(2.0, 76, 152, 1.0)) == (1.8, 2.0)
+    assert fit(1.8, 100, 152, 1.0) == pytest.approx(1.8 * 0.85 ** 2)
+    assert fit(1.8, 400, 152, 1.0) == 1.0
+    assert fit(2.4, 65, 150, 0.5) == pytest.approx(2.4 * 0.85)
+    assert fit(2.4, 400, 150, 0.5) == 0.5
+
+def test_the_wheel_zooms_about_the_cursor(small):
+    """What is under the cursor stays under it, in and out."""
+    view, canvas = small, small.canvas
+    view.graph_scroll.horizontalScrollBar().setValue(50)
+    view.graph_scroll.verticalScrollBar().setValue(40)
+    for at, notches, zoom in ((QPointF(300, 220), 3, 1.1 ** 3), (None, -5, 1.1 ** -2)):
+        at = at or _scroll(view) + QPointF(120, 90)
+        port, graph = at - _scroll(view), at / canvas.zoom
+        _wheel(canvas, at, notches * 120)
+        assert canvas.zoom == pytest.approx(zoom)
+        now = graph * canvas.zoom - _scroll(view)
+        assert (abs(now.x() - port.x()) <= 1, abs(now.y() - port.y()) <= 1) == (True, True), (
+            now, port)
+        assert (canvas.minimumWidth(), canvas.minimumHeight()) == (
+            math.ceil(BASE[0] * zoom), math.ceil(BASE[1] * zoom))
+    assert view.zoom_chip.text() == "83%"
+    _wheel(canvas, QPointF(10, 10), 30 * 120)
+    assert (canvas.zoom, view.zoom_chip.text()) == (2.0, "200%")
+
+
+def test_a_pinch_zooms_about_the_fingers(small):
+    from PySide6.QtGui import QNativeGestureEvent, QPointingDevice
+    from PySide6.QtWidgets import QApplication
+
+    canvas = small.canvas
+    at = QPointF(200, 150)
+    QApplication.sendEvent(canvas, QNativeGestureEvent(
+        Qt.NativeGestureType.ZoomNativeGesture, QPointingDevice.primaryPointingDevice(), 2, at,
+        at, canvas.mapToGlobal(at), 0.25, QPointF(), 0))
+    assert canvas.zoom == pytest.approx(1.25)
+    assert _scroll(small) == QPointF(50, 38)
+
+
+def test_a_drag_pans_the_graph_and_a_press_that_barely_moves_is_a_click(small):
+    view, canvas = small, small.canvas
+    start = canvas.cards[I5].center().toPoint()
+    _drag(canvas, start, start - QPoint(40, 30))
+    assert (_scroll(view), view.selection) == (QPointF(40, 30), frozenset())
+    # From empty space too.
+    _drag(canvas, QPoint(210, 300), QPoint(200, 290))
+    assert (_scroll(view), view.selection) == (QPointF(50, 40), frozenset())
+    _drag(canvas, start + QPoint(40, 30), start + QPoint(42, 32))
+    assert (_scroll(view), view.selection) == (QPointF(50, 40), {I5})
+    # With Ctrl held it is neither.
+    _drag(canvas, start + QPoint(40, 30), start + QPoint(20, 30), CTRL)
+    assert (_scroll(view), view.selection) == (QPointF(50, 40), {I5})
+
+
+def test_the_zoom_chip_shows_the_zoom_and_puts_back_100_percent_from_the_top_left(small):
+    view, canvas = small, small.canvas
+    chip = view.zoom_chip
+    row = _row_of(view.layout(), chip)
+    lanes = [row.itemAt(i).widget() for i in range(row.count())]
+    assert [w for w in lanes if w is not None][-1] is chip
+    assert lanes.index(chip) > max(i for i, w in enumerate(lanes)
+                                   if isinstance(w, pipelineview._EdgeKey))
+    assert (chip.text(), _tip(chip)) == ("100%", "Scroll to zoom, drag to pan. Click for 100%")
+    _wheel(canvas, QPointF(200, 200), -120)
+    assert chip.text() == "91%"
+    _wheel(canvas, QPointF(200, 200), -5 * 120)
+    assert chip.text() == "56%"
+    _wheel(canvas, QPointF(200, 200), 12 * 120)
+    assert chip.text() == "177%" and _scroll(view) != QPointF(0, 0)
+    chip.click()
+    assert (canvas.zoom, chip.text(), _scroll(view)) == (1.0, "100%", QPointF(0, 0))
+    assert (canvas.minimumWidth(), canvas.minimumHeight()) == BASE
+
+
+def test_a_zoomed_graph_is_painted_and_clicked_at_its_zoom(store):
+    view = PipelineView(store)
+    canvas = view.canvas
+    view._set_zoom(2.0)
+    canvas.resize(canvas.minimumSize())
+    image = canvas.grab().toImage()
+    stripe = _scaled(canvas.cards[I6], 2.0)
+    assert image.pixelColor(int(stripe.left()) + 2, int(stripe.center().y())).name(
+        QColor.NameFormat.HexArgb) == "#ff9aa0a6"
+    # Its unscaled centre, beside every card at 200%.
+    _select(view, I5)
+    from PySide6.QtTest import QTest
+
+    QTest.mouseClick(canvas, LEFT, pos=canvas.cards[P9].center().toPoint())
+    assert view.selection == frozenset()
+    _select(view, P9)
+    assert view.selection == {P9}
+
+
+def _ink(view, zoom: float, monkeypatch, *items: str) -> list[tuple[str, float, QRectF | None]]:
+    """What the canvas draws at ``zoom``, of ``items`` alone if any: each text with the scale
+    it is drawn at on screen and its box there, if it has one. A hold mark is "hold"."""
+    import PySide6.QtGui as QtGui
+
+    drawn: list[tuple[str, float, QRectF | None]] = []
+
+    class Recording(QtGui.QPainter):
+        def drawText(self, *args):  # noqa: N802
+            box = next((self.transform().mapRect(a) for a in args if isinstance(a, QRectF)),
+                       None)
+            drawn.extend((a, round(self.transform().m11(), 3), box)
+                         for a in args if isinstance(a, str))
+            return super().drawText(*args)
+
+    hold = pipelineview._paint_hold
+
+    def hold_spy(p, box, color):
+        drawn.append(("hold", round(p.transform().m11(), 3), p.transform().mapRect(box)))
+        hold(p, box, color)
+
+    monkeypatch.setattr(pipelineview, "QPainter", Recording)
+    monkeypatch.setattr(pipelineview, "_paint_hold", hold_spy)
+    view._set_zoom(zoom)
+    canvas = view.canvas
+    if items:
+        canvas.cards = {i: canvas.cards[i] for i in items}
+        canvas.connectors = []
+    canvas.grab()
+    return drawn
+
+
+def test_full_draws_a_card_as_at_100_percent(store, monkeypatch):
+    _fixing(monkeypatch, 5)
+    drawn = _ink(PipelineView(store), 0.8, monkeypatch, I5)
+    assert {t for t, _, _ in drawn} == {"⊙", "#5", "Item 5", "R LOW", "C LOW", "CANDIDATE",
+                                        "AGENT"}
+    assert {s for _, s, _ in drawn} == {0.8}
+
+
+def test_compact_draws_the_head_then_the_stage_then_the_rating_and_no_title(store, monkeypatch):
+    """Each line at its size on screen at 100%."""
+    _fixing(monkeypatch, 5)
+    view = PipelineView(store)
+    drawn = _ink(view, 0.6, monkeypatch, I5)
+    assert sorted(t for t, _, _ in drawn) == sorted(["⊙", "#5", "AGENT", "CANDIDATE", "R LOW",
+                                                     "C LOW"])
+    assert {s for _, s, _ in drawn} == {1.0}
+    box = {t: b for t, _, b in drawn if b is not None}
+    card = _scaled(view.canvas.cards[I5], 0.6)
+    assert card.top() < box["#5"].top() < box["#5"].bottom() <= box["CANDIDATE"].top()
+    assert box["CANDIDATE"].bottom() <= box["R LOW"].top() < box["R LOW"].bottom() < card.bottom()
+    assert (box["C LOW"].top(), box["R LOW"].right() < box["C LOW"].left()) == (
+        box["R LOW"].top(), True)
+    assert box["CANDIDATE"].left() == box["R LOW"].left()
+
+
+def test_compact_puts_the_hold_mark_on_the_head_line_and_shrinks_the_line_to_fit_it(
+        store, monkeypatch):
+    """The label stays whole."""
+    store.queued_tasks = [autofix.QueuedTask(
+        autofix.queue_key(autofix.QUEUE_REVIEW_ACTION, "o/r#2"),
+        autofix.AgentJob(kind="review", audit_action="review", label="Review · #2",
+                         prompt=""), 1)]
+    drawn = _ink(PipelineView(store), 0.55, monkeypatch, P2)
+    scale = {t: s for t, s, _ in drawn}
+    box = {t: b for t, _, b in drawn if b is not None}
+    assert box["#2"].top() < box["hold"].center().y() < box["#2"].bottom()
+    assert box["#2"].left() < box["hold"].left() < box["QUEUED"].left()
+    assert scale["#2"] == scale["hold"] == scale["QUEUED"] < scale["FAST-TRACK"] == (
+        pytest.approx(0.55 * 1.8, abs=1e-3))
+
+
+def test_in_a_wide_font_each_compact_line_shrinks_only_as_far_as_it_takes_to_fit(store,
+                                                                                  monkeypatch):
+    font = QFont()
+    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 4)
+    view = PipelineView(store)
+    view.canvas.setFont(font)
+    zoom = 0.55
+    drawn = _ink(view, zoom, monkeypatch, I4)
+    scale = {t: s for t, s, _ in drawn}
+    box = {t: b for t, _, b in drawn if b is not None}
+    card = _scaled(view.canvas.cards[I4], zoom)
+    left, right = card.left() + 10 * zoom, card.right() - 8 * zoom
+    for first, last in (("FRACTURED", "FRACTURED"), ("R MED", "C HIGH")):
+        end = box[last].right()
+        assert (scale[first] < zoom * 1.8, end <= right + 0.01) == (True, True), first
+        # A step larger would not.
+        assert left + (end - left) / 0.85 > right, first
+
+
+def test_a_compact_line_shrinks_no_further_than_100_percent(store, monkeypatch):
+    wide = "waiting-for-a-person-to-decide"
+    result = _result()
+    result["items"][5] = {**result["items"][5], "stage": wide}
+    store.pipeline_result = result
+    drawn = _ink(PipelineView(store), 0.55, monkeypatch, I6)
+    scale = {t: s for t, s, _ in drawn}
+    assert (scale[wide.upper()], scale["R ?"]) == (pytest.approx(0.55, abs=1e-3),
+                                                   pytest.approx(0.55 * 1.8, abs=1e-3))
+
+def test_at_a_zoom_every_cards_chips_are_one_size(store, monkeypatch):
+    _fixing(monkeypatch, 5)
+    drawn = _ink(PipelineView(store), 0.7, monkeypatch)
+    assert {t for t, _, _ in drawn} >= {"FAST-TRACK", "FRACTURED", "R MED", "C HIGH", "AGENT",
+                                        "hold"}
+    assert {s for _, s, _ in drawn} == {1.0}
+
+
+def test_glance_draws_the_stage_alone_centred_shrinking_one_too_wide_for_the_card(store,
+                                                                                   monkeypatch):
+    wide = "waiting-for-a-person-to-decide"
+    result = _result()
+    result["items"][6] = {**result["items"][6], "stage": wide}
+    store.pipeline_result = result
+    view = PipelineView(store)
+    drawn = _ink(view, 0.35, monkeypatch, I6, I7)
+    by = {t: (s, b) for t, s, b in drawn}
+    assert set(by) == {"UNRATED", wide.upper()}
+    scale, box = by["UNRATED"]
+    card = _scaled(view.canvas.cards[I6], 0.35)
+    assert scale == pytest.approx(0.35 * 2.4, abs=1e-3)
+    assert (box.center() - card.center()).manhattanLength() < 0.5
+    # By steps, as far as it takes to fit.
+    scale, box = by[wide.upper()]
+    steps = math.log(scale / 0.35 / 2.4, 0.85)
+    room = (170 - 20) * 0.35
+    assert (steps > 0, steps == pytest.approx(round(steps), abs=1e-2)) == (True, True)
+    assert box.width() <= room < box.width() / 0.85
+
+
+def test_a_long_label_shrinks_its_head_line_alone_and_keeps_its_number(store, monkeypatch):
+    long = "software-mansion/react-native-reanimated#6789"
+    result = _result()
+    result["items"][4] = {**result["items"][4], "label": long}
+    store.pipeline_result = result
+    drawn = _ink(PipelineView(store), 0.55, monkeypatch, I5)
+    scale = {t: s for t, s, _ in drawn}
+    [label] = [t for t in scale if "…" in t]
+    assert label.endswith("#6789")
+    assert 0.55 <= scale[label] == scale["⊙"] < scale["CANDIDATE"] == scale["R LOW"] == (
+        pytest.approx(0.55 * 1.8, abs=1e-3))
+
+# MARK: several cards
+
+
+def test_list_order_reads_rows_then_columns_and_a_band_hits_what_it_touches(store):
+    cards = PipelineView(store).canvas.cards
+    assert pipelineview.list_order(cards) == [I1, P2, P3, I4, I5, I6, I7, I8, P9]
+    assert pipelineview.hits(cards, QRectF(240, 50, 30, 120)) == [P2, I5]
+    # The gutter between them.
+    assert pipelineview.hits(cards, QRectF(200, 101, 40, 14)) == []
+
+
+def test_a_click_selects_one_a_toggle_flips_one_and_a_range_adds_the_run_from_the_anchor():
+    order = [I1, P2, P3, I4, I5, I6]
+    pick = pipelineview.click_select
+    assert pick(frozenset({P2}), P2, I4, "plain", order) == ({I4}, I4)
+    assert pick(frozenset({P2}), P2, I4, "toggle", order) == ({P2, I4}, I4)
+    assert pick(frozenset({P2, I4}), I1, I4, "toggle", order) == ({P2}, I4)
+    assert pick(frozenset({I6}), P2, I4, "range", order) == ({I6, P2, P3, I4}, P2)
+    assert pick(frozenset(), I5, P2, "range", order) == ({P2, P3, I4, I5}, I5)
+    # With no anchor among the cards, the card alone joins and anchors.
+    assert pick(frozenset({I6}), None, I4, "range", order) == ({I6, I4}, I4)
+    assert pick(frozenset({I6}), P9, I4, "range", order) == ({I6, I4}, I4)
+
+
+def test_ctrl_click_toggles_a_card_and_shift_click_adds_the_run_from_the_last_clicked(store):
+    from PySide6.QtTest import QTest
+
+    view = PipelineView(store)
+    _select(view, P2)
+    _select(view, I5, CTRL)
+    assert (view.selection, view.anchor, view.canvas.selection) == ({P2, I5}, I5, {P2, I5})
+    _select(view, P2, CTRL)
+    assert (view.selection, view.anchor) == ({I5}, P2)
+    _select(view, I4, SHIFT)
+    assert (view.selection, view.anchor) == ({I5, P2, P3, I4}, P2)
+    # Beside every card, only a plain click clears them.
+    for mods in (CTRL, SHIFT):
+        QTest.mouseClick(view.canvas, LEFT, mods, QPoint(5, 5))
+        assert (view.selection, view.anchor) == ({I5, P2, P3, I4}, P2)
+    QTest.mouseClick(view.canvas, LEFT, Qt.KeyboardModifier.NoModifier, QPoint(5, 5))
+    assert (view.selection, view.anchor) == (frozenset(), None)
+
+
+def test_a_shift_drag_draws_a_band_whose_cards_join_the_selection(store, app):
+    view = PipelineView(store)
+    view.resize(1100, 700)
+    view.show()
+    canvas = view.canvas
+    try:
+        app.processEvents()
+        _select(view, I7)
+        ground = canvas.grab().toImage()
+        end = canvas.cards[I5].center().toPoint()
+        _drag(canvas, QPoint(5, 5), end, SHIFT, release=False)
+        assert (canvas.marked, view.selection) == ({I7, I1, P2, I4, I5}, {I7})
+        image = canvas.grab().toImage()
+
+        def edge(item_id: str, of) -> str:
+            rect = canvas.cards[item_id]
+            return of.pixelColor(int(rect.center().x()), int(rect.top())).name()
+
+        def near(a: str, b: str) -> bool:
+            return all(abs(x - y) <= 3 for x, y in zip(QColor(a).getRgb(), QColor(b).getRgb()))
+
+        # Each card it touches is drawn selected; the band is drawn in the gap.
+        assert near(edge(I1, image), edge(I7, image)) and not near(edge(I1, ground),
+                                                                    edge(I7, image))
+        assert edge(P3, image) == edge(P3, ground)
+        assert image.pixelColor(205, 108) != ground.pixelColor(205, 108)
+        from PySide6.QtTest import QTest
+
+        QTest.mouseRelease(canvas, LEFT, SHIFT, end)
+        assert (view.selection, view.anchor, canvas.band) == ({I7, I1, P2, I4, I5}, I7, None)
+    finally:
+        view.close()
+
+
+def test_an_arrow_steps_from_the_card_clicked_last_and_selects_only_the_one_it_reaches(store):
+    from PySide6.QtTest import QTest
+
+    view = PipelineView(store)
+    try:
+        view.show()
+        view.activateWindow()
+        assert QTest.qWaitForWindowActive(view)
+        _select(view, P2)
+        _select(view, I6, CTRL)
+        _press(view, Qt.Key.Key_Up)
+        assert (view.selection, view.anchor) == ({I5}, I5)
+    finally:
+        view.close()
+
+
+def test_selected_cards_whose_items_are_gone_are_dropped_and_the_anchor_with_them(store):
+    view = PipelineView(store)
+    _select(view, P2)
+    _select(view, I5, CTRL)
+    store.pipeline_result = {**_result(), "items": [i for i in _result()["items"]
+                                                    if i["id"] != I5]}
+    store.pipeline_changed.emit()
+    assert (view.selection, view.anchor) == ({P2}, None)
+
+
+def test_several_selected_are_listed_in_the_detail_and_a_row_picks_one(store):
+    from PySide6.QtTest import QTest
+
+    view = PipelineView(store)
+    for item, mods in ((I7, Qt.KeyboardModifier.NoModifier), (P2, CTRL), (I5, CTRL)):
+        _select(view, item, mods)
+    rows = view.detail.findChildren(pipelineview._Pick)
+    assert [r.item_id for r in rows] == [P2, I5, I7]
+    assert "3 SELECTED" in _labels(view.detail) and view.event_rows == []
+    [head] = rows[0].findChildren(pipelineview._Head)
+    [title] = [w for w in rows[0].findChildren(QLabel) if getattr(w, "_full", "") == "Item 2"]
+    assert (head.text(), "FAST-TRACK" in _labels(rows[0]), title.isVisibleTo(rows[0])) == (
+        "#2", True, True)
+    QTest.mouseClick(rows[1], LEFT)
+    assert (view.selection, view.anchor) == ({I5}, I5)
+    assert "TRAVERSAL" in _labels(view.detail)
+
+
+def test_a_selected_card_the_lane_hides_is_listed_after_those_it_shows(store):
+    view = PipelineView(store)
+    _select(view, P2)
+    _select(view, I6, CTRL)
+    view.lane_chips["unrated"].click()
+    assert view.selection == {P2, I6}
+    assert [r.item_id for r in view.detail.findChildren(pipelineview._Pick)] == [I6, P2]
+
 # MARK: actions
 
 
@@ -993,7 +1439,7 @@ def _offered(view) -> list[str]:
 def _recorder(store, monkeypatch) -> list:
     calls = []
     monkeypatch.setattr(store, "pipeline_force_now",
-                        lambda kind, item_id: calls.append((kind, item_id)))
+                        lambda kind, item_ids: calls.append((kind, *item_ids)))
     monkeypatch.setattr(store, "pipeline_start_fix",
                         lambda item: calls.append(("fix", item["id"])))
     return calls
@@ -1008,6 +1454,8 @@ def test_with_no_card_selected_every_action_is_there_and_off(store):
     assert view.acting_label._full == ""
     assert "Select a card for its rating, who may act on it and its traversal." in _labels(
         view.detail)
+    assert ("Ctrl-click adds or drops a card, Shift-click a run of them, Shift-drag an area."
+            in _labels(view.detail))
     view.select(P2)
     assert (view.acting_label._full, _tip(view.acting_label)) == ("#2", "#2")
     assert view.buttons["open"].isEnabled()
@@ -1104,11 +1552,17 @@ def test_an_ask_waiting_for_its_sync_shows_asked(store, monkeypatch):
 
 
 def test_start_fix_is_off_once_a_fracture_is_asked(store, monkeypatch):
+    """A busy item's split, asked, says what it does."""
     monkeypatch.setattr(store, "run_pipeline_sync_async", lambda: None)
     view = PipelineView(store)
     view.select(I5)
     view.buttons["fracture"].click()
-    assert not view.buttons["fix"].isEnabled()
+    assert (view.buttons["fix"].isEnabled(), _tip(view.buttons["fix"])) == (
+        False, "A split is asked for it")
+    _fixing(monkeypatch, 5)
+    store.tasks_changed.emit()
+    assert _tip(view.buttons["fracture"]) == (
+        "Split it into low-complexity child issues in a sync started now")
 
 
 def test_start_fix_is_off_once_a_revoke_is_asked(store, monkeypatch):
@@ -1118,7 +1572,8 @@ def test_start_fix_is_off_once_a_revoke_is_asked(store, monkeypatch):
     view.select(I5)
     assert view.buttons["fix"].isEnabled()
     view.buttons["revoke"].click()
-    assert not view.buttons["fix"].isEnabled()
+    assert (view.buttons["fix"].isEnabled(), _tip(view.buttons["fix"])) == (
+        False, "A revoke is asked for it")
 
 
 def test_rate_now_and_fracture_are_off_where_the_last_sync_would_refuse_them(store):
@@ -1321,16 +1776,25 @@ def test_start_fix_and_fracture_are_off_while_anything_is_on_it(store, monkeypat
     def on() -> list[bool]:
         return [view.buttons[k].isEnabled() for k in ("fix", "fracture")]
 
+    def tips() -> list[str]:
+        return [_tip(view.buttons[k]) for k in ("fix", "fracture")]
+
     store.queued_tasks = [autofix.QueuedTask(
         autofix.queue_key(autofix.QUEUE_ISSUES_ACTION, "o/r#5"),
         autofix.AgentJob(kind="issues", audit_action="issues", label="Issues · #5",
                          prompt=""), 1)]
     store.tasks_changed.emit()
-    assert on() == [False, False]
+    assert (on(), tips()) == ([False, False], ["Its work is queued"] * 2)
     store.queued_tasks = []
     _fixing(monkeypatch, 5)
     store.tasks_changed.emit()
-    assert on() == [False, False]
+    assert (on(), tips()) == ([False, False], ["An agent is on it"] * 2)
+    # A ban, or a refusal of the split, is said first.
+    store.banned_authors = [bans.BannedAuthor("me", "prompt injection")]
+    store.pipeline_result["items"][4] = {**store.pipeline_result["items"][4], "author": "me",
+                                         "fractureRefused": "it carries the label wip"}
+    store.pipeline_changed.emit()
+    assert tips() == ["@me is on the prompt-injection ban list", "it carries the label wip"]
 
 
 def test_start_fix_is_for_a_writable_candidate_whose_fix_is_known(store):
@@ -1492,8 +1956,8 @@ def test_a_takeover_asked_is_withdrawn_by_revoke(store, monkeypatch):
     asked = []
     force = store.pipeline_force_now
     monkeypatch.setattr(store, "pipeline_force_now",
-                        lambda kind, item_id: (asked.append((kind, item_id)),
-                                               force(kind, item_id)))
+                        lambda kind, item_ids: (asked.append((kind, *item_ids)),
+                                                force(kind, item_ids)))
     view = PipelineView(store)
     view.select(I6)
     revoke = view.buttons["revoke"]
@@ -1565,7 +2029,7 @@ def test_the_actions_are_two_equal_columns_each_text_whole(store, app, monkeypat
             "Open", "Rate asked", "Fracture asked", "Start fix", "Authorize takeover",
             "Revoke asked"]
         check()
-        store.pipeline_force_now("takeover", I6)
+        store.pipeline_force_now("takeover", [I6])
         assert view.buttons["takeover"].text() == "Takeover asked"
         check()
     finally:
@@ -1609,6 +2073,139 @@ def test_off_neither_a_takeover_nor_a_revoke_is_asked(store):
     view.select(I5)
     assert not view.buttons["revoke"].isEnabled()
 
+
+def _group(view, *items: str) -> None:
+    _select(view, items[0])
+    for item in items[1:]:
+        _select(view, item, CTRL)
+
+
+def _buttons(view) -> dict[str, tuple[str, bool, str]]:
+    return {k: (b.text(), b.isEnabled(), _tip(b)) for k, b in view.buttons.items()}
+
+
+RATE_TIP = "Queue its rating from a sync started now, past the ones a sync asks for itself"
+
+
+def test_a_group_counts_the_cards_each_action_acts_on_and_says_what_it_skips(store, monkeypatch):
+    calls = _recorder(store, monkeypatch)
+    opened = []
+    monkeypatch.setattr(pipelineview.QDesktopServices, "openUrl",
+                        lambda url: opened.append(url.toString()))
+    view = PipelineView(store)
+    _group(view, I7, I6, I5)
+    assert view.acting_label._full == "3 selected"
+    assert _buttons(view) == {
+        "open": ("Open · 3", True, "Opens all 3 in the browser"),
+        "rate": ("Rate now · 3", True, f"3 of 3: {RATE_TIP}"),
+        "fracture": ("Fracture · 2", True, "2 of 3: Split it into low-complexity child issues in "
+                     f"a sync started now\n1 skipped: {NOT_FOR['fracture']}"),
+        "fix": ("Start fix · 1", True, "1 of 3: Queue its fix now, past its retry backoff\n"
+                f"2 skipped: {NOT_FOR['fix']}"),
+        "takeover": ("Authorize takeover · 1", True, "1 of 3: Hand it to Diplomat in a sync "
+                     "started now: a fix candidate whatever its rating or triage\n"
+                     f"2 skipped: {NOT_FOR['takeover']}"),
+        "revoke": ("Revoke takeover", False, f"3 skipped: {NOT_FOR['revoke']}"),
+    }
+    for btn in view.buttons.values():
+        btn.click()
+    # One ask each, of those it acts on, in list order.
+    assert calls == [("rate", I5, I6, I7), ("fracture", I5, I6), ("fix", I5), ("takeover", I6)]
+    assert opened == [I5, I6, I7]
+
+
+def test_a_group_ask_is_asked_once_every_card_it_applies_to_has_it(store, monkeypatch):
+    monkeypatch.setattr(store, "run_pipeline_sync_async", lambda: None)
+    view = PipelineView(store)
+    _group(view, I5, I6)
+    store.pipeline_force_now("rate", [I5])
+    rate = view.buttons["rate"]
+    assert _buttons(view)["rate"] == ("Rate now · 1", True, f"1 of 2: {RATE_TIP}\n"
+                                      "1 skipped: already asked")
+    rate.click()
+    assert store.pipeline_forced("rate") == {I5, I6}
+    assert _buttons(view)["rate"] == ("Rate asked", False, "2 skipped: already asked")
+    # Not while one it applies to is not asked.
+    refused = "it carries the label wip"
+    store.pipeline_result["items"][6] = {**store.pipeline_result["items"][6],
+                                         "rateRefused": refused}
+    store.pipeline_changed.emit()
+    _group(view, I5, I7)
+    assert _buttons(view)["rate"] == ("Rate now", False, "1 skipped: already asked\n"
+                                      f"1 skipped: {refused}")
+    # Applying to none of them, it is not asked, whatever was.
+    _group(view, I8, P9)
+    store.pipeline_force_now("rate", [I8])
+    assert _buttons(view)["rate"] == ("Rate now", False, "1 skipped: already asked\n"
+                                      f"1 skipped: {NOT_FOR['rate']}")
+
+
+def test_a_group_takeover_is_one_ask_its_tips_each_said_once(store, monkeypatch):
+    calls = _recorder(store, monkeypatch)
+    store.pipeline_result = _taken_over()
+    view = PipelineView(store)
+    _group(view, I6, I4, P2)
+    assert _buttons(view)["takeover"] == (
+        "Authorize takeover · 2", True,
+        "2 of 3: Hand it to Diplomat in a sync started now: reviewed until clean and merged, "
+        "whatever its rating or diff floor / Hand it to Diplomat in a sync started now: a fix "
+        f"candidate whatever its rating or triage\n1 skipped: {NOT_FOR['takeover']}")
+    view.buttons["takeover"].click()
+    assert calls == [("takeover", P2, I6)]
+
+
+def test_off_a_group_is_opened_and_asked_nothing(store):
+    store.pipeline_enabled = False
+    view = PipelineView(store)
+    _group(view, I5, I6)
+    shown = _buttons(view)
+    assert shown["open"] == ("Open · 2", True, "Opens all 2 in the browser")
+    assert shown["rate"] == ("Rate now", False, "2 skipped: The pipeline is off")
+    assert shown["takeover"] == ("Authorize takeover", False, f"1 skipped: {NOT_FOR['takeover']}\n"
+                                 "1 skipped: The pipeline is off")
+
+
+def test_a_group_start_fix_queues_each_and_says_by_label_why_one_was_not(store, monkeypatch):
+    result = _result()
+    result["items"][5] = {**result["items"][5], "stage": "candidate", "lane": "fast"}
+    store.pipeline_result = {**result, "fixable": [I5, I6]}
+    answers = {I5: "An agent is already fixing it", I6: "Its fix is already queued"}
+    tried = []
+    monkeypatch.setattr(store, "pipeline_start_fix",
+                        lambda item: tried.append(item["id"]) or answers.get(item["id"]))
+    view = PipelineView(store)
+    _group(view, I6, I5)
+    assert (view.buttons["fix"].text(), view.fix_answer) == ("Start fix · 2", None)
+    view.buttons["fix"].click()
+    assert tried == [I5, I6]
+    assert view.fix_answer.text() == ("#5: An agent is already fixing it\n"
+                                      "#6: Its fix is already queued")
+    del answers[I6]
+    view.buttons["fix"].click()
+    assert view.fix_answer.text() == "#5: An agent is already fixing it"
+    view.select(I5)
+    assert view.fix_answer.text() == "An agent is already fixing it"
+    view.select(I6)
+    assert view.fix_answer is None
+
+
+def test_a_groups_texts_are_whole_in_the_two_columns(store, app, monkeypatch):
+    """Ten and more too."""
+    many = _result()
+    many["items"] += [{**many["items"][5], "id": _url(n), "label": f"#{n}"} for n in range(10, 22)]
+    many["graph"]["nodes"] += [{"id": _url(n), "column": 2, "row": n - 8} for n in range(10, 22)]
+    store.pipeline_result = many
+    view = PipelineView(store)
+    view.resize(1100, 700)
+    view.show()
+    try:
+        _group(view, *[_url(n) for n in range(10, 22)])
+        app.processEvents()
+        assert view.buttons["takeover"].text() == "Authorize takeover · 12"
+        for key, btn in view.buttons.items():
+            assert btn.sizeHint().width() <= btn.width(), (key, btn.text())
+    finally:
+        view.close()
 
 # MARK: the status line and banners
 
