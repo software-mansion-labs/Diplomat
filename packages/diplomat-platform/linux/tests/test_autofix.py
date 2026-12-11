@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import json
 import math
 import random
 import re
@@ -15,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from diplomat_app import bans, diplomacynetwork
-from diplomat_runtime import autofix, review, telemetry, tmuxwatch
+from diplomat_runtime import autofix, gh, review, telemetry, tmuxwatch
 from diplomat_runtime.autofix import (
     PRFingerprint,
     PRSnapshot,
@@ -2573,13 +2574,15 @@ def test_a_monitor_prs_node_reads_its_head_commits_failing_checks_and_no_others(
 
 def test_a_base_branchs_answer_reads_newest_first_and_a_gone_branch_has_none():
     env = {"data": {"repository": {"ref": {"target": {"history": {"nodes": [
-        {"statusCheckRollup": None},
-        {"statusCheckRollup": {"contexts": {"nodes": [
-            {"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}}}
+        {"oid": "m2", "statusCheckRollup": None},
+        {"oid": "m1", "statusCheckRollup": {"contexts": {"nodes": [
+            {"context": "ci/ext", "state": "FAILURE"}]}}},
+        {"statusCheckRollup": None}]}}}}}}
     base = autofix.ci_base_commits(env)
-    assert [[(c.key, c.outcome) for c in commit] for commit in base] == [[], [("ci/ext", F)]]
+    assert [b.oid for b in base] == ["m2", "m1", ""]
+    assert [[(c.key, c.outcome) for c in b.checks] for b in base] == [[], [("ci/ext", F)], []]
     failing = autofix.ci_failing(autofix.ci_checks({"contexts": {"nodes": TIP_CHECKS}}))
-    assert autofix.ci_regressions(failing, base) == ["CI / build", "lint"]
+    assert autofix.ci_regressions(failing, [b.checks for b in base]) == ["CI / build", "lint"]
     assert autofix.ci_base_commits({"data": {"repository": {"ref": None}}}) == []
     with pytest.raises(ValueError):
         autofix.ci_base_commits({"data": None})
@@ -2589,15 +2592,86 @@ def test_a_base_branchs_answer_reads_newest_first_and_a_gone_branch_has_none():
 def test_a_snapshot_owes_a_fix_only_once_judged_against_its_base():
     unjudged = dataclasses.replace(_snap(4), head_sha="h", base_ref="main", ci_state="FAILURE",
                                    ci_failing=("CI / build", "ci/ext"))
-    base = [[_run("build", "SUCCESS"), autofix.ci_status("ci/ext", "FAILURE", None)]]
+    base = [autofix.CIBaseCommit("m2", []), autofix.CIBaseCommit("m1", [
+        _run("build", "SUCCESS"), autofix.ci_status("ci/ext", "FAILURE", None)])]
     assert unjudged.ci_regressions == ()
-    assert unjudged.judging_ci(base) == dataclasses.replace(unjudged,
-                                                           ci_regressions=("CI / build",))
+    assert unjudged.judging_ci(base) == dataclasses.replace(
+        unjudged, ci_regressions=("CI / build",), ci_shared_at="m1")
     passing = dataclasses.replace(_snap(5), base_ref="dev", ci_state="SUCCESS")
     no_base = dataclasses.replace(_snap(6), ci_failing=("x",))
     other = dataclasses.replace(_snap(7), base_ref="release", ci_failing=("x",))
     assert autofix.bases_needed([unjudged, passing, no_base, other, unjudged]) == [
         "main", "release"]
+
+
+# MARK: - The comment on a PR whose every failing check its base fails too
+#
+# PARITY: the smoke's cases after "The comment on a PR whose every failing check its base
+# fails too" assert the same of the Swift twins (CIRead.sharedComment, CIReconcile.rearmed).
+
+SHARED_BODY = (
+    "\\[[Diplomat](https://github.com/latekvo/Diplomat)\\]: This PR's CI is red at h7 "
+    "for reasons that are not its own: **CI / macos** fails on **main** as well, at m2.\n\n"
+    "Under this repository's standing order, Diplomat leaves such a failure alone and merges "
+    "**main** in once it passes there.")
+
+
+def _ci_snap(number, head, base, failing, shared_at=""):
+    return dataclasses.replace(_snap(number), head_sha=head, base_ref=base, ci_state="FAILURE",
+                               ci_failing=tuple(failing), ci_shared_at=shared_at)
+
+
+def _fails(key, oid, conclusion):
+    return autofix.CIBaseCommit(oid, [_run(key, conclusion)] if conclusion else [])
+
+
+MACOS_SHARED = _ci_snap(7, "h7", "main", ["CI / macos"]).judging_ci(
+    [_fails("macos", "m3", None), _fails("macos", "m2", "FAILURE"), _fails("macos", "m1", "SUCCESS")])
+
+
+def test_one_shared_failure_names_its_check_the_base_and_the_commit_that_decided_it():
+    assert (MACOS_SHARED.ci_regressions, MACOS_SHARED.ci_shared_at) == ((), "m2")
+    assert autofix.ci_shared_comment(MACOS_SHARED) == SHARED_BODY
+
+
+def test_several_shared_failures_are_listed_their_markup_dropped_the_newest_commit_named():
+    def failed(*keys):
+        return [autofix.CICheck(k, F, "") for k in keys]
+
+    several = _ci_snap(8, "h8", "dev", ["a", "b*`c", "d"]).judging_ci(
+        [autofix.CIBaseCommit("n2", failed("a")), autofix.CIBaseCommit("n1", failed("b*`c", "d"))])
+    assert several.ci_shared_at == "n2"
+    assert " **a**, **bc** and **d** fail on **dev** as well, at n2." in autofix.ci_shared_comment(
+        several)
+    many = _ci_snap(9, "h9", "main", [f"c{n}" for n in range(1, 13)], shared_at="m9")
+    assert "**c10** and 2 more fail on" in autofix.ci_shared_comment(many)
+
+
+def test_a_regression_an_unjudged_or_a_passing_pr_gets_no_comment():
+    judged = _ci_snap(4, "h", "main", ["CI / build", "ci/ext"]).judging_ci(
+        [autofix.CIBaseCommit("m1", [_run("build", "SUCCESS"),
+                                     autofix.ci_status("ci/ext", "FAILURE", None)])])
+    unjudged = _ci_snap(4, "h", "main", ["CI / build", "ci/ext"])
+    passing = dataclasses.replace(_ci_snap(10, "h10", "main", [], shared_at="m1"),
+                                  ci_state="SUCCESS")
+    assert [autofix.ci_shared_comment(s) for s in (judged, unjudged, passing)] == [None] * 3
+
+
+def test_the_comment_is_posted_once_per_head():
+    posted = autofix.ci_shared_posted
+    assert posted("h7", ["hi", SHARED_BODY])
+    assert not posted("h6", [SHARED_BODY])
+    assert not posted("h7", [])
+    assert not posted("", [SHARED_BODY])
+
+
+def test_a_head_its_base_fails_all_of_is_asked_again_on_the_ladder_another_heads_record_kept():
+    concluded = ReviewAttempt("h7", 0.0, 2, concluded_at=60.0)
+    rearmed = autofix.ci_rearmed(concluded, "h7")
+    assert (rearmed.concluded_at, rearmed.attempts) == (None, 2)
+    assert autofix.ci_rearmed(concluded, "h6") == concluded
+    assert autofix.ci_decide(rearmed, "h7", False, 4 * 3600.0) == ("dispatch", 3)
+    assert autofix.ci_decide(concluded, "h7", False, 4 * 3600.0)[0] == "concluded"
 
 
 # MARK: - CIReconcile.decide: when the CI reconciler asks again
@@ -4594,6 +4668,158 @@ def test_a_conclusion_landing_mid_pass_outlives_the_passs_own_records(store, mon
 
     book = _ci_attempts(store)
     assert (book[item(7)].concluded_at, book[item(8)].requested_at) == (5.0, "h8")
+
+
+# MARK: - The comment on a PR of mine whose base fails all its failing checks too
+
+
+def _gh_pr_comments(monkeypatch, comments=None, fail=()):
+    """Stub gh with each PR's conversation comments (number -> rows) and a post that
+    succeeds, raising for a call whose verb (``api`` or ``pr``) is in ``fail``; record
+    each call's argv."""
+    calls: list[list[str]] = []
+
+    def fake_run(args, timeout=60.0):
+        calls.append(args)
+        if args[0] in fail:
+            raise gh.GHError("gh exited 1: HTTP 502")
+        if args[0] == "api":
+            return json.dumps((comments or {}).get(int(args[1].split("/")[-2]), [])).encode()
+        return b"https://github.com/o/r/pull/7#issuecomment-1\n"
+
+    monkeypatch.setattr(gh, "run", fake_run)
+    return calls
+
+
+def _read(n):
+    return ["api", f"repos/o/r/issues/{n}/comments", "--paginate"]
+
+
+def _post(n, head="h7"):
+    return ["pr", "comment", str(n), "-R", "o/r", "--body", SHARED_BODY.replace("h7", head)]
+
+
+def _shared_only(n, head):
+    return dataclasses.replace(MACOS_SHARED, number=n, url=f"https://github.com/{SLUG}/pull/{n}",
+                               head_sha=head)
+
+
+def _mine(login, head):
+    return {"user": {"login": login}, "body": SHARED_BODY.replace("h7", head)}
+
+
+def test_a_pr_failing_only_what_its_base_fails_gets_one_comment(store, monkeypatch):
+    from diplomat_runtime import activity
+
+    calls = _gh_pr_comments(monkeypatch)
+    spawns = _spawn_recorder(monkeypatch)
+
+    store._poll_my_prs([MACOS_SHARED])
+
+    assert calls == [_read(7), _post(7)] and spawns == []
+    assert [e.detail for e in activity.read() if e.action == "ci-shared"] == [
+        "Auto · CI fails on main too · #7"]
+
+
+def test_a_head_is_commented_once_and_a_new_head_again(store, monkeypatch):
+    calls = _gh_pr_comments(monkeypatch)
+    store._poll_my_prs([MACOS_SHARED])
+    store._poll_my_prs([MACOS_SHARED])
+    assert calls == [_read(7), _post(7)], "the second poll reads nothing either"
+
+    store._poll_my_prs([_shared_only(7, "h8")])
+    assert calls[2:] == [_read(7), _post(7, "h8")]
+
+
+def test_my_comment_on_github_stands_for_one_posted_and_anothers_does_not(store, monkeypatch):
+    """A store with nothing remembered, as after a restart: GitHub is the record."""
+    store.me = "Alice"
+    calls = _gh_pr_comments(monkeypatch, comments={
+        7: [_mine("aLICE", "h7")], 8: [_mine("bob", "h8")], 9: [_mine("Alice", "h6")]})
+    snaps = [MACOS_SHARED, _shared_only(8, "h8"), _shared_only(9, "h9")]
+
+    store._poll_my_prs(snaps)
+    store._poll_my_prs(snaps)
+
+    assert calls == [_read(7), _read(8), _post(8, "h8"), _read(9), _post(9, "h9")]
+
+
+def test_only_a_pr_whose_base_fails_all_its_failing_checks_is_commented(store, monkeypatch):
+    from diplomat_app import autofixmonitor
+    from diplomat_runtime import gitlab
+
+    monkeypatch.setattr(review, "repo_roots",
+                        lambda: [ROOT, LocalRepo("g", "r", "/src/lab", host="gitlab.com")])
+    calls = _gh_pr_comments(monkeypatch)
+    _spawn_recorder(monkeypatch, finish=True)
+    regressed = _ci_snap(1, "h1", "main", ["CI / build", "CI / macos"]).judging_ci(
+        [_fails("macos", "m2", "FAILURE")])
+    (merge_request,) = autofixmonitor._parse_snapshots(gitlab.monitor_prs({"data": {"project": {
+        "mergeRequests": {"nodes": [{
+            "iid": "5", "title": "t", "webUrl": "https://gitlab.com/g/r/-/merge_requests/5",
+            "draft": False, "diffHeadSha": "g5", "conflicts": False,
+            "detailedMergeStatus": "MERGEABLE", "approved": False}]}}}}), "alice")
+    assert (regressed.ci_regressions, regressed.ci_shared_at) == (("CI / build",), "m2")
+    assert merge_request.item == "gitlab.com/g/r#5"
+
+    store._poll_my_prs([regressed, _failing(2, checks=(), state="SUCCESS"), merge_request,
+                        MACOS_SHARED])
+
+    assert calls == [_read(7), _post(7)]
+
+
+@pytest.mark.parametrize("switch", ["pr_autofix_enabled", "queue_auto_run"])
+def test_no_comment_while_fix_ci_agents_do_not_start_by_themselves(store, monkeypatch, switch):
+    calls = _gh_pr_comments(monkeypatch)
+    setattr(store, switch, False)
+    store._poll_my_prs([MACOS_SHARED])
+    assert calls == []
+
+    setattr(store, switch, True)
+    store._poll_my_prs([MACOS_SHARED])
+    assert calls == [_read(7), _post(7)]
+
+
+@pytest.mark.parametrize("verb", ["api", "pr"])
+def test_a_failed_read_or_post_is_tried_again_next_poll_and_said_once(store, monkeypatch, verb):
+    """Said like a root's failed read, and no poll failure: the drain and the queue go on."""
+    from diplomat_runtime import activity
+
+    calls = _gh_pr_comments(monkeypatch, fail=(verb,))
+    store._poll_my_prs([MACOS_SHARED])
+    store._poll_my_prs([MACOS_SHARED])
+    assert calls == ([_read(7)] + ([_post(7)] if verb == "pr" else [])) * 2
+    assert store._poll_error_this_cycle is None
+
+    calls = _gh_pr_comments(monkeypatch)
+    store._poll_my_prs([MACOS_SHARED])
+
+    assert calls == [_read(7), _post(7)]
+    assert [(e.action, e.detail) for e in reversed(activity.read())
+            if e.action in ("root-read-failed", "root-read-recovered", "ci-shared")] == [
+        ("root-read-failed", "CI comments of o/r unreadable, its work waits: gh exited 1: HTTP 502"),
+        ("ci-shared", "Auto · CI fails on main too · #7"),
+        ("root-read-recovered", "CI comments of o/r readable again")]
+
+
+def test_a_concluded_head_its_base_came_to_fail_all_of_is_fixed_once_the_base_passes(
+        store, monkeypatch):
+    """The comment promises the base merged in once it passes: a run that concluded the
+    head before the base failed its checks too does not hold it."""
+    from diplomat_runtime import activity
+
+    _gh_pr_comments(monkeypatch)
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    now = time.time()
+    store._save_attempts("myCIAttempts", {
+        item(7): ReviewAttempt("h7", now - 4 * 3600, 2, concluded_at=now - 3 * 3600)})
+
+    store._poll_my_prs([MACOS_SHARED])
+    assert calls == [] and _ci_attempts(store)[item(7)].concluded_at is None
+
+    store._poll_my_prs([_failing(7, checks=("CI / macos",), head="h7")])
+    assert [e.detail for e in activity.read() if e.action == "ci"] == [
+        "Auto · Fix CI · #7 · retry 3"]
 
 
 # MARK: - The conflict reconciler: one head's runs
