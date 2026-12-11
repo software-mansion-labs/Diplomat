@@ -1123,7 +1123,7 @@ enum Render {
             queuedFixture(number: 515, kind: CommandConfig.prKind, auditAction: CommandConfig.prKind,
                           label: "!Diplomat · #515", counter: nil),
             // One PR of a sweep the operator asked for: no "Auto · " on its label, and
-            // the one kind of row that can be cancelled.
+            // cancellable, as every ask is.
             queuedFixture(number: 503, kind: "review",
                           auditAction: AgentTaskQueue.reviewAction,
                           label: "Review · #503 · deep", counter: nil),

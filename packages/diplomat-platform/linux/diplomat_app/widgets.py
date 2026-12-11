@@ -532,8 +532,8 @@ class QueuedTaskRow(QFrame):
     It carries the things the rest of the panel has no use for: a ▶ to start it now
     regardless of what is holding it (``run_requested``), a drag grip that sets the
     order the queue drains in — drop this row on another and that one emits ``dropped``
-    with the dragged row's queue key — and, on a review the operator asked for, a ✕ to
-    call it off again (``cancel_requested``).
+    with the dragged row's queue key — and, on an ask, a ✕ to call it off again
+    (``cancel_requested``).
     """
 
     run_requested = Signal()

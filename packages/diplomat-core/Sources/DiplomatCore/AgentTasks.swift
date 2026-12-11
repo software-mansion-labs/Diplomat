@@ -93,31 +93,32 @@ public enum AgentTaskStatus: Int, Comparable, CaseIterable {
 /// Only the operator's arrangement of it is remembered, because that is the one
 /// thing a poll cannot reconstruct.
 ///
-/// The exception is the work the operator asks for by sweeping a scope
-/// (`requestedActions`) — a Review-PRs sweep's reviews, a Fix-issues sweep's fixes.
-/// GitHub has nothing to re-offer them from — a PR does not record that someone
-/// wanted it reviewed, nor an issue that someone swept it — so that ask is the
-/// front-end's own list, and it is the front-end that offers one task per item on
-/// each poll until each is dispatched.
+/// The exception is the work asked for (`requestedActions`) — reviews, issue fixes,
+/// investigations, ratings and `!Diplomat` asks. GitHub has nothing to re-offer them
+/// from — a PR does not record that someone wanted it reviewed, nor an issue that
+/// someone swept it — so that ask is the front-end's own list, and it is the front-end
+/// that offers one task per item on each poll until each is dispatched.
 public enum AgentTaskQueue {
     /// A queued task's identity, stable across polls and applet restarts: the
-    /// monitor's verb plus the item it is about. Not the ledger key - that one is
+    /// verb plus the item it is about. Not the ledger key - that one is
     /// scoped to a head sha, so a push during the wait would read as a different task
     /// and lose the operator's place for it.
     ///
     /// The verb is part of the key because a PR can owe two different monitors at
     /// once (a conflict *and* an unaddressed review); they are two tasks, and the
     /// one that dispatches first makes the other read as in-flight rather than
-    /// overwriting it. It is also what keeps the two numbering spaces apart: issue
+    /// overwriting it. It is also what keeps the numbering spaces apart: issue
     /// #421 and PR #421 are unrelated pieces of work, and only the verb says which
     /// one a key names.
     ///
-    /// `item` is a `PRRef.itemKey`, or an investigation's Slack ts.
+    /// `item` is a `PRRef.itemKey`, a GitLab merge request's rating's `<root key>!<n>`, a
+    /// Linear issue's `linear:` item or an investigation's Slack ts.
     public static func key(auditAction: String, item: String) -> String {
         "\(auditAction):\(item)"
     }
 
-    /// The item a queue key is about; nil for an investigation's.
+    /// The item a queue key is about; nil for an investigation's, a Linear issue's or a
+    /// GitLab merge request's rating's.
     public static func item(ofKey key: String) -> String? {
         guard let colon = key.firstIndex(of: ":") else { return nil }
         let item = String(key[key.index(after: colon)...])
@@ -147,8 +148,8 @@ public enum AgentTaskQueue {
                                                   [issuesAction], [investigateAction]]
 
     /// Which band of the queue a task waits in: 0 for the monitors' own finds, 1 for a
-    /// review the operator asked for, 2 for a Pipeline rating, 3 for a conflict or CI fix, 4 for
-    /// an issue fix they asked for, 5 for a Slack investigation. Bands outrank the operator's arrangement;
+    /// requested review, 2 for a Pipeline rating, 3 for a conflict or CI fix, 4 for a
+    /// requested issue fix, 5 for a Slack investigation. Bands outrank the operator's arrangement;
     /// within one, the arrangement decides.
     ///
     /// A monitor's find is first because it is answering something GitHub is already
@@ -170,8 +171,8 @@ public enum AgentTaskQueue {
     /// the diff. It goes ahead of an issue fix and an investigation: it holds up a PR
     /// already written, where they start new work.
     ///
-    /// An investigation comes last, being a triage's guess at a Slack message, not the
-    /// operator's ask of a known PR or issue.
+    /// An investigation comes last, being a triage's guess at a Slack message, not an ask
+    /// of a known PR or issue.
     ///
     /// The operator's `!Diplomat` comments band 0 with the monitors' finds, on either
     /// verb: each is their explicit ask of one item, made right now.
@@ -201,11 +202,11 @@ public enum AgentTaskQueue {
     /// from are answerable — all are jobs on MY PRs, and the snapshots they come from
     /// are the fetch of exactly those. A review requested of me lives in the other fetch, and nothing
     /// on this machine retires it: it is owed until I review it, which is what the
-    /// agent is for. A review the operator asked for is owed for the same reason, by
-    /// their word rather than GitHub's. Unanswerable is not stale, so it stands.
+    /// agent is for. A requested review is owed for the same reason, by its asker's
+    /// word rather than GitHub's. Unanswerable is not stale, so it stands.
     ///
-    /// Only ever asked about a task whose number is a PR's. An issue fix the operator
-    /// asked for is numbered in the other space entirely, and the caller stands it
+    /// Only ever asked about a task whose number is a PR's. An issue fix is numbered in
+    /// the other space entirely, and the caller stands it
     /// down rather than pricing issue #421 against the PRs closed this cycle. An
     /// investigation (numbered by a Slack ts) is always owed: no PR closing answers it.
     public static func stillOwed(auditAction: String, item: String,

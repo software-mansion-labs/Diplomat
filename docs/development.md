@@ -18,8 +18,9 @@ dedup, spawn, run registration, and counters live in exactly one place per platf
 The only trigger asymmetries are the documented ones in `AgentDispatchGate`
 (its Python twin `autofix.dispatch_decide`): manual spawns come to the
 foreground (macOS) and never hit the
-[automatic-task cap](automation.md#autonomous-monitors); monitor dispatches get the
-`Auto · … · retry N` label, and only they bump the auto-handled counters.
+[automatic-task cap](automation.md#autonomous-monitors); the monitors' finds - not the
+work asked for - get the `Auto · … · retry N` label, and only they bump the
+auto-handled counters.
 Parity tests on both sides pin that matrix.
 
 **One answer about what the agents are doing.** Whether a PR is in flight, how
