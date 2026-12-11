@@ -28,8 +28,8 @@ enum Render {
                       size: appWindowSize)
             return false
         }
-        if what.lowercased() == "live" {
-            runLiveWindow(store: store)
+        if ["live", "live-pipeline"].contains(what.lowercased()) {
+            runLiveWindow(store: store, pipeline: what.lowercased() == "live-pipeline")
             return false
         }
         // `window-<mode>` — any mode below, through a real window instead of
@@ -150,14 +150,20 @@ enum Render {
     /// Its queued rows sit on the PRs the fixture's live sessions are already on, so
     /// every *execute now* here resolves `.inFlight`: the click can be driven for
     /// real without any chance of opening a terminal.
-    private static func runLiveWindow(store: Store) {
-        seedLive(store)
-        let hosting = NSHostingController(rootView: MainRoot().environmentObject(store))
+    ///
+    /// `DIPLOMAT_RENDER=live-pipeline` opens it on the Pipeline screen over the `pipeline`
+    /// render's sync.
+    private static func runLiveWindow(store: Store, pipeline: Bool) {
+        if pipeline { _ = seedPipeline(store, empty: false, mine: true) } else { seedLive(store) }
+        let hosting = NSHostingController(rootView: MainRoot(screen: pipeline ? .pipeline : .main).environmentObject(store))
         hosting.sizingOptions = []
         let window = NSWindow(contentViewController: hosting)
-        window.setContentSize(appWindowSize)
+        // All of it on a screen smaller than the app window, as the test VM's is.
+        let room = NSScreen.main?.visibleFrame ?? NSRect(origin: .zero, size: appWindowSize)
+        window.setContentSize(NSSize(width: min(appWindowSize.width, room.width - 40),
+                                     height: min(appWindowSize.height, room.height - 60)))
         window.title = "Diplomat (live UI test)"
-        window.setFrameOrigin(NSPoint(x: 200, y: 200))
+        window.setFrameOrigin(NSPoint(x: room.minX + 20, y: room.minY + 20))
         window.orderFrontRegardless()
         NSApp.activate(ignoringOtherApps: true)
         // Report where it landed once AppKit has laid it out, in the
@@ -272,28 +278,34 @@ enum Render {
             // "-everyone" turns Only mine off and selects a Linear issue Diplomat may not
             // write to; "-theirs" leaves none of the cards the operator's; "-panel" draws
             // the screen inside the whole panel; "-empty" the screen before a first sync,
-            // switched off.
+            // switched off; "-several" picks three cards at once; "-zoom-out", "-zoom-far" and
+            // "-zoom-in" draw the graph at 60%, 35% and 160%.
             let _ = seedPipeline(store, empty: s.contains("empty"), mine: !s.contains("theirs"))
             if s.contains("panel") {
                 ContentView(showPipeline: true)
             } else if s.contains("issue") {
-                PipelineView(isPresented: .constant(true),
-                             seedSelected: "https://github.com/software-mansion/argent/issues/1801",
-                             seedLane: .fast)
+                PipelineView(isPresented: .constant(true), seedLane: .fast,
+                             graph: PipelineGraphModel(selected: ["https://github.com/software-mansion/argent/issues/1801"]))
             } else if s.contains("asked") {
                 let _ = store.pipelineForce.takeover = ["https://github.com/software-mansion/argent/issues/1802"]
                 PipelineView(isPresented: .constant(true),
-                             seedSelected: "https://github.com/software-mansion/argent/issues/1802")
+                             graph: PipelineGraphModel(selected: ["https://github.com/software-mansion/argent/issues/1802"]))
             } else if s.contains("everyone") {
                 let _ = store.pipelineMineOnly = false
                 PipelineView(isPresented: .constant(true),
-                             seedSelected: "https://linear.app/swm/issue/ENG-37/metro-cache-survives-a-branch-switch")
+                             graph: PipelineGraphModel(selected: ["https://linear.app/swm/issue/ENG-37/metro-cache-survives-a-branch-switch"]))
             } else if s.contains("theirs") {
                 PipelineView(isPresented: .constant(true))
+            } else if s.contains("several") {
+                PipelineView(isPresented: .constant(true), graph: PipelineGraphModel(selected: [
+                    "https://github.com/software-mansion/argent/issues/1802",
+                    "https://github.com/software-mansion/argent/issues/1801",
+                    "https://github.com/software-mansion/argent/pull/1825",
+                ]))
             } else {
-                PipelineView(isPresented: .constant(true),
-                             seedSelected: s.contains("empty") ? nil
-                                 : "https://github.com/software-mansion/argent/pull/1825")
+                PipelineView(isPresented: .constant(true), graph: PipelineGraphModel(
+                    selected: s.contains("empty") ? [] : ["https://github.com/software-mansion/argent/pull/1825"],
+                    zoom: s.contains("zoom-far") ? 0.35 : s.contains("zoom-out") ? 0.6 : s.contains("zoom-in") ? 1.6 : 1))
             }
         case "unban-confirm", "unban-confirm-slack":
             // Seed the ban list and open the inline "Unban @X?" confirmation on a row —

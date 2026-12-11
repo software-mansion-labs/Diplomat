@@ -163,12 +163,12 @@ jobs:
       # and edge kind, a hold, a notice, a queued review and an agent on a Linear fix),
       # with a held PR selected, filtered to the fast lane with an issue selected, an
       # issue whose takeover is asked selected, Only mine off, none of the cards the
-      # operator's, inside the whole panel (the header button and the screen swap), and
-      # switched off before a first sync.
+      # operator's, inside the whole panel (the header button and the screen swap),
+      # switched off before a first sync, three cards picked, and zoomed to 60%, 35% and 160%.
       - name: Headless pipeline render
         working-directory: packages/diplomat-platform/macos
         run: |
-          for mode in pipeline pipeline-issue pipeline-asked pipeline-everyone pipeline-theirs pipeline-panel pipeline-empty; do
+          for mode in pipeline pipeline-issue pipeline-asked pipeline-everyone pipeline-theirs pipeline-panel pipeline-empty pipeline-several pipeline-zoom-out pipeline-zoom-far pipeline-zoom-in; do
             DIPLOMAT_RENDER=$mode DIPLOMAT_RENDER_OUT="$RUNNER_TEMP/$mode.png" \
               swift run Diplomat
             test -s "$RUNNER_TEMP/$mode.png"

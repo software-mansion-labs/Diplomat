@@ -185,8 +185,8 @@ directory for the file.
 
 Every mode runs the real pipeline once, prints, and exits - none of them start
 the monitors or touch a terminal (except `TRACK_TEST` and `SPAWN_FOCUS_TEST`, whose
-point is exactly that; and `RENDER=live`, which opens a window and stays up until
-you stop it). `packages/diplomat-platform/macos/Sources/Diplomat/Headless.swift` is the one list that
+point is exactly that; and `RENDER=live` and `RENDER=live-pipeline`, which open a
+window and stay up until you stop them). `packages/diplomat-platform/macos/Sources/Diplomat/Headless.swift` is the one list that
 decides what counts as headless. A variable that asks for a mode the build does not
 run - a `DIPLOMAT_*` name ending `_TEST`, `_DUMP`, `_SCAN` or `_POLL` that is not on
 the list, a Linux-only mode, or a flag set to anything but `1` - stops the binary with
@@ -527,7 +527,7 @@ packages/
         CommsView.swift            the Comms screen: conversations, the jobs they queued, the watcher's status
         CommsTest.swift            self-test of what each triage answer does to the queue (DIPLOMAT_COMMS_TEST)
         PipelineMonitor.swift      the pipeline's sync loop, applying each effect to the queue, its attempt records
-        PipelineView.swift         the Pipeline screen: the graph of issues and PRs, Only mine, lanes, the selected card's actions and detail
+        PipelineView.swift         the Pipeline screen: the graph of issues and PRs, its zoom and multi-select, Only mine, lanes, the picked cards' actions and detail
         PipelineTest.swift         self-test of what each effect does to the queue (DIPLOMAT_PIPELINE_TEST)
         DiplomacyNetwork.swift     bridge to the Diplomacy Network daemon: its socket's routes, its installer's daemon verbs, the screen's words
         NetworkMonitor.swift       the daemon's lifecycle, the per-cycle pools and admit posts, the Network screen's actions

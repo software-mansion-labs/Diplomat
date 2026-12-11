@@ -459,6 +459,13 @@ team's repo, and each group with no card in any root, whole.
   risk and complexity (green low, orange medium, red high, `?` unrated) and the stage. A mark flags
   a hold, a lock an item Diplomat may not write to, **agent** or **queued** the queue's work on it;
   merged and closed cards are dimmed.
+- **Zoom** - the wheel, a trackpad scroll or a pinch zooms about the pointer, from 30% to 200%, and
+  a drag pans; the zoom's chip puts back 100%. Below 80% a card drops its title, below 50% all but
+  its stage, its chips growing to keep their size on screen.
+- **Several cards** - ⌘-click (Ctrl on Linux) adds or drops a card, ⇧-click adds the run from the
+  card last clicked or ⌘-clicked, and a ⇧-drag the cards its band touches; a click off the cards
+  picks none. The detail lists them, and each action acts on every picked card it applies to at
+  once, its button saying on how many and its tooltip why it skips the rest.
 - **The selected card** - a click picks it, an arrow key the nearest card that way; its link; its
   rating, whether its labels set or raised it or it was rated here, the rater's sentence and the
   diff floor; its hold; who may act on it, who opened it and

@@ -3,7 +3,7 @@ import AppKit
 import DiplomatCore
 
 /// The Pipeline screen: the last sync's open issues and PRs of the root the header picked
-/// as cards on `PipelineGraph`'s grid, Only mine and a lane filter, and the selected card's
+/// as cards on `PipelineGraph`'s grid, Only mine and a lane filter, and the picked cards'
 /// actions and detail.
 ///
 /// Draws `store.pipelineShown`, as the Linux twin does. The switches are in Settings; the
@@ -14,18 +14,19 @@ struct PipelineView: View {
 
     /// nil shows every group.
     @State private var lane: PipelineLane?
-    @State private var selected: String?
+    @State private var graph: PipelineGraphModel
     @State private var actionError: String?
     @FocusState private var focused: Bool
 
     static let detailWidth: CGFloat = 320
     static let detailMinHeight: CGFloat = 120
 
-    /// Seeded only by the headless renders.
-    init(isPresented: Binding<Bool>, seedSelected: String? = nil, seedLane: PipelineLane? = nil) {
+    /// Seeded only by the headless renders and the self-tests.
+    @MainActor
+    init(isPresented: Binding<Bool>, seedLane: PipelineLane? = nil, graph: PipelineGraphModel? = nil) {
         _isPresented = isPresented
-        _selected = State(initialValue: seedSelected)
         _lane = State(initialValue: seedLane)
+        _graph = State(initialValue: graph ?? PipelineGraphModel())
     }
 
     var body: some View {
@@ -33,7 +34,8 @@ struct PipelineView: View {
         let off = store.pipelineEnabled && !store.pipelineOn(picked)
         let rooted = store.pipelineShown
         let result = store.pipelineMineOnly ? rooted.map(PipelineView.mineOnly) : rooted
-        return ScrollViewReader { proxy in VStack(alignment: .leading, spacing: 8) {
+        let layout = result.map { PipelineLayout.make($0, lane: lane) } ?? PipelineLayout()
+        return VStack(alignment: .leading, spacing: 8) {
             header(off ? nil : result)
             statusLine(result)
             if store.pipelineEnabled, let error = store.pipelineError {
@@ -44,32 +46,34 @@ struct PipelineView: View {
             }
             // On `rooted`: with none of the cards the operator's, Only mine stays to switch off.
             if !off, let rooted, let result, !rooted.items.isEmpty {
+                let chosen = PipelineView.chosen(result, layout, graph.selection)
                 HStack(spacing: 5) {
                     mineChip
                     Divider().frame(height: 14).padding(.horizontal, 2)
                     laneChips(result.items)
                     Spacer(minLength: 8)
                     legend
+                    PipelineZoomChip(graph: graph)
                 }
                 HStack(alignment: .top, spacing: 12) {
-                    graph(result)
+                    graphView(result, layout)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                     // The actions stay put above the detail, unless too short a window leaves
                     // the detail no room: then the column scrolls whole.
                     ViewThatFits(in: .vertical) {
                         VStack(spacing: 8) {
-                            actions(result)
+                            actions(result, chosen)
                             ViewThatFits(in: .vertical) {
-                                detail(result)
-                                ScrollView(.vertical) { detail(result) }
+                                detail(result, chosen)
+                                ScrollView(.vertical) { detail(result, chosen) }
                             }
                             .frame(minHeight: PipelineView.detailMinHeight, idealHeight: PipelineView.detailMinHeight,
                                    maxHeight: .infinity, alignment: .top)
                         }
                         ScrollView(.vertical) {
                             VStack(spacing: 8) {
-                                actions(result)
-                                detail(result)
+                                actions(result, chosen)
+                                detail(result, chosen)
                             }
                         }
                     }
@@ -90,28 +94,23 @@ struct PipelineView: View {
         .focusEffectDisabled()
         .focused($focused)
         .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow]) { press in
-            guard let result else { return .ignored }
+            guard result != nil else { return .ignored }
             let (dx, dy) = PipelineView.arrows[press.key] ?? (0, 0)
-            guard let next = PipelineLayout.make(result, lane: lane).step(from: selected, dx: dx, dy: dy)
-            else { return .ignored }
-            selected = next
-            proxy.scrollTo(ScrollTarget(id: next))
+            guard let next = layout.step(from: graph.selection.anchor, dx: dx, dy: dy) else { return .ignored }
+            graph.selection.pick(next)
+            graph.reveal(next, in: layout)
             return .handled
         }
         .onAppear { focused = true }
-        .onChange(of: selected) { actionError = nil }
+        .onChange(of: graph.selection) { actionError = nil }
+        .onChange(of: result?.items.map(\.id)) { _, ids in graph.selection.keep(Set(ids ?? [])) }
         .task { await store.loadPipelineLast() }
-        }
     }
 
     static let arrows: [KeyEquivalent: (Int, Int)] = [.leftArrow: (-1, 0), .rightArrow: (1, 0),
                                                        .upArrow: (0, -1), .downArrow: (0, 1)]
 
-    /// What an arrow scrolls into view: its card and `scrollMargin` around it. `scrollTo` takes a
-    /// legacy scroller's room for part of the view, so would leave the card's edge under one, and
-    /// stops that far short of the content's end, which the graph pads by as much.
-    struct ScrollTarget: Hashable { let id: String }
-
+    /// Kept in view around the card an arrow selects. Twin of `SCROLL_MARGIN`.
     static let scrollMargin: CGFloat = 20
 
     /// `repo`: the picked root's label; `unread`: the last sync read it in part; `notMine`: it
@@ -314,12 +313,7 @@ struct PipelineView: View {
     @Environment(\.isImageRendering) private var isImageRendering
 
     @ViewBuilder
-    private func graph(_ result: PipelineTickResult) -> some View {
-        let layout = PipelineLayout.make(result, lane: lane)
-        let canvas = PipelineCanvas(layout: layout, badges: store.pipelineBadges,
-                                    selected: selected) { id in
-            selected = selected == id ? nil : id
-        }
+    private func graphView(_ result: PipelineTickResult, _ layout: PipelineLayout) -> some View {
         if layout.cards.isEmpty {
             Text(result.items.isEmpty
                  ? PipelineView.emptyText(enabled: store.pipelineEnabled, synced: true,
@@ -330,52 +324,89 @@ struct PipelineView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .cardChrome(padding: 6)
         } else if isImageRendering {
-            // `ImageRenderer` draws no scroll view, so a graph too wide is cut at the edge.
-            Color.clear.frame(height: layout.size.height)
-                .overlay(alignment: .topLeading) { canvas }
-                .clipped()
+            // `ImageRenderer` proposes no height: the graph's own, cut at the edge if too wide.
+            PipelineViewport(layout: layout, badges: store.pipelineBadges, graph: graph)
+                .frame(height: layout.size.height * graph.zoom)
         } else {
-            // Both ways only once too wide: a scroll view centres narrower content.
-            ViewThatFits(in: .horizontal) {
-                ScrollView(.vertical) { canvas.frame(maxWidth: .infinity, alignment: .topLeading) }
-                // Room for an end card's scroll target: see `ScrollTarget`.
-                ScrollView([.horizontal, .vertical]) { canvas.padding([.trailing, .bottom], PipelineView.scrollMargin) }
-            }
+            PipelineViewport(layout: layout, badges: store.pipelineBadges, graph: graph) { focused = true }
         }
     }
 
-    // MARK: - The selected card
+    // MARK: - The picked cards
 
-    private func selectedItem(_ result: PipelineTickResult) -> PipelineItem? {
-        selected.flatMap { id in result.items.first { $0.id == id } }
+    /// `result`'s items `selection` holds, in the graph's reading order, any a lane hides last.
+    static func chosen(_ result: PipelineTickResult, _ layout: PipelineLayout,
+                       _ selection: PipelineSelection) -> [PipelineItem] {
+        let order = Dictionary(layout.cards.enumerated().map { ($1.item.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return result.items.enumerated().filter { selection.ids.contains($0.element.id) }
+            .sorted { (order[$0.element.id] ?? .max, $0.offset) < (order[$1.element.id] ?? .max, $1.offset) }
+            .map(\.element)
     }
 
-    private func actions(_ result: PipelineTickResult) -> PipelineActions {
-        guard let item = selectedItem(result) else { return PipelineActions(item: nil) }
-        let id = item.id
-        var actions = PipelineActions(item, in: result, store: store)
-        actions.error = actionError
-        actions.rate = { store.forcePipeline(rate: id) }
-        actions.fracture = { store.forcePipeline(fracture: id) }
-        actions.startFix = { actionError = store.startPipelineFix(item) }
-        actions.takeover = { store.forcePipeline(takeover: id) }
-        actions.revoke = { store.forcePipeline(revoke: id) }
-        return actions
+    /// Why each Start fix queued nothing.
+    static func fixErrors(_ answers: [(PipelineItem, String?)]) -> String? {
+        if answers.count == 1 { return answers[0].1 }
+        let lines = answers.compactMap { item, why in why.map { "\(item.label): \($0)" } }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    private func act(_ action: PipelineAction, on items: [PipelineItem]) {
+        let error = PipelineView.act(action, on: items, store: store)
+        if action == .fix { actionError = error }
+    }
+
+    static func act(_ action: PipelineAction, on items: [PipelineItem], store: Store) -> String? {
+        let ids = items.map(\.id)
+        switch action {
+        case .open: items.forEach(PipelineDetail.open)
+        case .rate: store.forcePipeline(rate: ids)
+        case .fracture: store.forcePipeline(fracture: ids)
+        case .fix: return fixErrors(items.map { ($0, store.startPipelineFix($0)) })
+        case .takeover: store.forcePipeline(takeover: ids)
+        case .revoke: store.forcePipeline(revoke: ids)
+        }
+        return nil
     }
 
     @ViewBuilder
-    private func detail(_ result: PipelineTickResult) -> some View {
-        if let item = selectedItem(result) {
+    private func actions(_ result: PipelineTickResult, _ chosen: [PipelineItem]) -> some View {
+        if chosen.count > 1 {
+            PipelineGroupActions(each: chosen.map { PipelineActions($0, in: result, store: store) },
+                                 error: actionError) { act($0, on: $1) }
+        } else {
+            single(chosen.first, in: result)
+        }
+    }
+
+    private func single(_ item: PipelineItem?, in result: PipelineTickResult) -> PipelineActions {
+        guard let item else { return PipelineActions(item: nil) }
+        var actions = PipelineActions(item, in: result, store: store)
+        actions.error = actionError
+        actions.act = { act($0, on: [item]) }
+        return actions
+    }
+
+    static let severalHint = "⌘-click adds or drops a card, ⇧-click a run of them, ⇧-drag an area."
+
+    @ViewBuilder
+    private func detail(_ result: PipelineTickResult, _ chosen: [PipelineItem]) -> some View {
+        if chosen.count > 1 {
+            PipelineSelectedList(items: chosen, pick: { graph.selection.pick($0) },
+                                 clear: { graph.selection = PipelineSelection() })
+        } else if let item = chosen.first {
             PipelineDetail(item: item,
                            events: result.events.filter { $0.item == item.id }.reversed(),
                            badge: store.pipelineBadges[Store.pipelineIdentity(item.id)],
-                           close: { selected = nil })
+                           close: { graph.selection = PipelineSelection() })
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 Text("SELECTED").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
                     .kerning(0.5)
                 Text("Select a card for its rating, why it is not moving, who may act on it "
                      + "and what happened to it so far.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(PipelineView.severalHint)
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -495,6 +526,11 @@ struct PipelineLayout {
         return ahead.min { key($0, at) < key($1, at) }?.item.id ?? selected
     }
 
+    /// The cards `rect` touches, in reading order. Twin of `pipelineview.hits`.
+    func hits(_ rect: CGRect) -> [String] {
+        cards.filter { $0.frame.intersects(rect) }.map(\.item.id)
+    }
+
     /// Each edge from its source's right side to its target's left side, never across a
     /// card: into the next column one curve through the gutter between; anything else out
     /// into the source's gutter, along the middle of the gap between card rows (above the
@@ -566,39 +602,289 @@ struct PipelineLayout {
     }
 }
 
+// MARK: - Zoom, pan and the picked cards
+
+enum PipelineZoom {
+    static let range: ClosedRange<CGFloat> = 0.3...2
+    /// One wheel notch's factor.
+    static let step: CGFloat = 1.1
+
+    static func clamped(_ zoom: CGFloat) -> CGFloat { min(max(zoom, range.lowerBound), range.upperBound) }
+
+    /// Twin of `pipelineview.zoomed`.
+    static func zoomed(_ zoom: CGFloat, notches: CGFloat) -> CGFloat { clamped(zoom * pow(step, notches)) }
+
+    /// A card whole; without its title; its stage alone.
+    enum Detail { case full, compact, glance }
+
+    /// Twin of `pipelineview.zoom_detail`.
+    static func detail(_ zoom: CGFloat) -> Detail { zoom >= 0.8 ? .full : zoom >= 0.5 ? .compact : .glance }
+
+    /// How much a card's chips grow to keep their size on screen, as far as its detail level
+    /// allows. Twin of `pipelineview.pill_scale`.
+    static func pillScale(_ zoom: CGFloat) -> CGFloat {
+        switch detail(zoom) {
+        case .full: return 1
+        case .compact: return min(1 / zoom, 1.8)
+        case .glance: return min(1 / zoom, 2.4)
+        }
+    }
+
+    /// The scales a line too wide for its card tries. Twin of `pipelineview.fit_scale`.
+    static func steps(_ scale: CGFloat, down: CGFloat) -> [CGFloat] {
+        Array(sequence(first: scale) { $0 * 0.85 }.prefix { $0 > down }) + [down]
+    }
+}
+
+/// The picked cards, and the anchor a ⇧-click runs from and an arrow steps from.
+struct PipelineSelection: Equatable {
+    var ids: Set<String> = []
+    var anchor: String?
+
+    /// A plain click, a ⌘-click, a ⇧-click.
+    enum Click { case plain, toggle, range }
+
+    /// `order`: the cards shown, in reading order. Twin of `pipelineview.click_select`.
+    mutating func click(_ id: String, _ how: Click, order: [String]) {
+        switch how {
+        case .plain:
+            pick(id)
+        case .toggle:
+            if ids.remove(id) == nil { ids.insert(id) }
+            anchor = id
+        case .range:
+            guard let from = anchor.flatMap(order.firstIndex), let to = order.firstIndex(of: id) else {
+                ids.insert(id)
+                anchor = id
+                return
+            }
+            ids.formUnion(order[min(from, to)...max(from, to)])
+        }
+    }
+
+    mutating func pick(_ id: String) {
+        ids = [id]
+        anchor = id
+    }
+
+    mutating func keep(_ shown: Set<String>) {
+        ids.formIntersection(shown)
+        if let anchor, !shown.contains(anchor) { self.anchor = nil }
+    }
+}
+
+private struct PipelineViewport: View {
+    let layout: PipelineLayout
+    let badges: [String: Store.PipelineBadge]
+    let graph: PipelineGraphModel
+    var pressed: () -> Void = {}
+    @Environment(\.isImageRendering) private var isImageRendering
+
+    var body: some View {
+        let zoom = graph.zoom, pan = graph.pan
+        let lit = graph.selection.ids.union(graph.band.map { layout.hits($0) } ?? [])
+        Color.clear
+            .overlay(alignment: .topLeading) {
+                PipelineCanvas(layout: layout, badges: badges, selected: lit, zoom: zoom) { graph.selection.pick($0) }
+                    .offset(x: pan.x, y: pan.y)
+            }
+            .overlay(alignment: .topLeading) {
+                if let band = graph.band {
+                    Rectangle().fill(Color.accentColor.opacity(0.1))
+                        .overlay(Rectangle().strokeBorder(Color.accentColor.opacity(0.8), lineWidth: 1))
+                        .frame(width: band.width * zoom, height: band.height * zoom)
+                        .offset(x: band.minX * zoom + pan.x, y: band.minY * zoom + pan.y)
+                }
+            }
+            .clipped()
+            .overlay {
+                if !isImageRendering {
+                    PipelineMouse(layout: layout, graph: graph, zoom: zoom, pan: pan, pressed: pressed)
+                }
+            }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                graph.room = size
+                graph.fit(layout)
+            }
+            .onChange(of: layout.size) { graph.fit(layout) }
+    }
+}
+
+/// The graph's mouse, over all of its room: the wheel and a pinch zoom about the pointer, a
+/// drag pans, a ⇧-drag bands cards into the selection, and a click picks as
+/// `PipelineSelection.Click` says, ⇧ before ⌘.
+private struct PipelineMouse: NSViewRepresentable {
+    let layout: PipelineLayout
+    let graph: PipelineGraphModel
+    /// Read so a zoom or a pan moves the cards' tooltips.
+    let zoom: CGFloat
+    let pan: CGPoint
+    let pressed: () -> Void
+
+    func makeNSView(context: Context) -> PipelineMouseView { PipelineMouseView() }
+
+    func updateNSView(_ view: PipelineMouseView, context: Context) {
+        view.layout = layout
+        view.graph = graph
+        view.pressed = pressed
+        view.tip(zoom: zoom, pan: pan)
+    }
+}
+
+final class PipelineMouseView: NSView, NSViewToolTipOwner {
+    var layout = PipelineLayout()
+    var graph: PipelineGraphModel?
+    var pressed: () -> Void = {}
+    private var down: (point: CGPoint, flags: NSEvent.ModifierFlags)?
+    private var dragging = false
+    private var tips: [(rect: CGRect, text: String)] = []
+
+    /// A press that moves no further than this is a click.
+    static let slop: CGFloat = 3
+    static let pointsPerNotch: CGFloat = 50
+
+    /// Sees the app's scrolls before AppKit routes them: it hands a trackpad's on to the scroll
+    /// view around the graph.
+    private var wheels: Any?
+    private var gestureOver = false
+
+    override var isFlipped: Bool { true }
+
+    private func point(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let wheels { NSEvent.removeMonitor(wheels) }
+        wheels = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self, self.owns(event) else { return event }
+            self.scrollWheel(with: event)
+            return nil
+        }
+    }
+
+    deinit {
+        if let wheels { NSEvent.removeMonitor(wheels) }
+    }
+
+    private func owns(_ event: NSEvent) -> Bool {
+        let over = event.window === window && window?.contentView?.hitTest(event.locationInWindow) === self
+        return PipelineMouseView.owns(over: over, phase: event.phase, momentum: event.momentumPhase, gestureOver: &gestureOver)
+    }
+
+    /// Whether a scroll is the graph's: one `over` it, or of a trackpad scroll that began over it.
+    static func owns(over: Bool, phase: NSEvent.Phase, momentum: NSEvent.Phase, gestureOver: inout Bool) -> Bool {
+        guard !phase.isEmpty || !momentum.isEmpty else { return over }
+        if !phase.isDisjoint(with: [.began, .mayBegin]) { gestureOver = over }
+        return gestureOver
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        // Coasting would carry the zoom on past where the fingers stopped.
+        guard let graph, event.momentumPhase.isEmpty else { return }
+        let notches = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / PipelineMouseView.pointsPerNotch
+            : event.scrollingDeltaY
+        graph.zoom(to: PipelineZoom.zoomed(graph.zoom, notches: notches), at: point(event), layout)
+    }
+
+    override func magnify(with event: NSEvent) {
+        guard let graph else { return }
+        graph.zoom(to: graph.zoom * (1 + event.magnification), at: point(event), layout)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        pressed()
+        down = (point(event), event.modifierFlags)
+        dragging = false
+    }
+
+    /// ⇧ bands, ⌘ alone does nothing, no modifier pans.
+    private static func drags(_ flags: NSEvent.ModifierFlags) -> (band: Bool, pan: Bool) {
+        (flags.contains(.shift), flags.intersection([.shift, .command]).isEmpty)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let graph, let down else { return }
+        let now = point(event), drags = PipelineMouseView.drags(down.flags)
+        if !dragging {
+            guard hypot(now.x - down.point.x, now.y - down.point.y) > PipelineMouseView.slop else { return }
+            dragging = true
+            if drags.pan { NSCursor.closedHand.push() }
+        }
+        if drags.band || drags.pan { graph.drag(from: down.point, to: now, band: drags.band, ended: false, layout) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let graph, let down else { return }
+        self.down = nil
+        let drags = PipelineMouseView.drags(down.flags)
+        if dragging {
+            dragging = false
+            if drags.band || drags.pan { graph.drag(from: down.point, to: point(event), band: drags.band, ended: true, layout) }
+            if drags.pan { NSCursor.pop() }
+        } else {
+            graph.click(at: down.point, drags.band ? .range : down.flags.contains(.command) ? .toggle : .plain, layout)
+        }
+    }
+
+    func tip(zoom: CGFloat, pan: CGPoint) {
+        removeAllToolTips()
+        tips = layout.cards.compactMap { card in
+            let rect = CGRect(x: card.frame.minX * zoom + pan.x, y: card.frame.minY * zoom + pan.y,
+                              width: card.frame.width * zoom, height: card.frame.height * zoom)
+            return rect.intersects(bounds) ? (rect.intersection(bounds), PipelineTint.hover(card.item)) : nil
+        }
+        for tip in tips { addToolTip(tip.rect, owner: self, userData: nil) }
+    }
+
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
+              userData data: UnsafeMutableRawPointer?) -> String {
+        tips.first { $0.rect.contains(point) }?.text ?? ""
+    }
+}
+
+private struct PipelineZoomChip: View {
+    let graph: PipelineGraphModel
+
+    var body: some View {
+        PipelineActionChip(symbol: "magnifyingglass", text: "\(Int((graph.zoom * 100).rounded()))%",
+                           tint: .secondary) { graph.reset() }
+            .tooltip(PipelineView.zoomTip)
+    }
+}
+
+extension PipelineView {
+    static let zoomTip = "Scroll to zoom, drag to pan. Click for 100%"
+}
+
 // MARK: - Canvas
 
 private struct PipelineCanvas: View {
     let layout: PipelineLayout
     let badges: [String: Store.PipelineBadge]
-    let selected: String?
+    let selected: Set<String>
+    let zoom: CGFloat
     let select: (String) -> Void
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             ForEach(Array(layout.bands.enumerated()), id: \.offset) { _, band in
-                RoundedRectangle(cornerRadius: 7)
+                RoundedRectangle(cornerRadius: 7 * zoom)
                     .fill(Color.gray.opacity(0.07))
-                    .frame(width: band.width, height: band.height)
-                    .offset(x: band.minX, y: band.minY)
+                    .frame(width: band.width * zoom, height: band.height * zoom)
+                    .offset(x: band.minX * zoom, y: band.minY * zoom)
             }
             Canvas { ctx, _ in
+                ctx.scaleBy(x: zoom, y: zoom)
                 for link in layout.links { PipelineCanvas.draw(link, in: &ctx) }
             }
-            .frame(width: layout.size.width, height: layout.size.height)
+            .frame(width: layout.size.width * zoom, height: layout.size.height * zoom)
             ForEach(layout.cards, id: \.item.id) { card in
                 PipelineCard(item: card.item, badge: badges[Store.pipelineIdentity(card.item.id)],
-                             selected: selected == card.item.id) { select(card.item.id) }
-                    .background {
-                        Color.clear.id(PipelineView.ScrollTarget(id: card.item.id))
-                            .padding(-PipelineView.scrollMargin)
-                    }
-                    // Not .offset: scrollTo goes to the frame layout gave the card, before any offset.
-                    .alignmentGuide(.leading) { _ in -card.frame.minX }
-                    .alignmentGuide(.top) { _ in -card.frame.minY }
+                             selected: selected.contains(card.item.id), zoom: zoom) { select(card.item.id) }
+                    .offset(x: card.frame.minX * zoom, y: card.frame.minY * zoom)
             }
         }
-        .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
+        .frame(width: layout.size.width * zoom, height: layout.size.height * zoom, alignment: .topLeading)
     }
 
     static func draw(_ link: PipelineLayout.Link, in ctx: inout GraphicsContext) {
@@ -610,60 +896,103 @@ private struct PipelineCanvas: View {
 
 // MARK: - A card
 
+/// Drawn at its unzoomed size and scaled, so its text is set once per detail level
+/// (`PipelineZoom.detail`); its lines and chips keep their width on screen as it shrinks.
 private struct PipelineCard: View {
     let item: PipelineItem
     let badge: Store.PipelineBadge?
     let selected: Bool
+    let zoom: CGFloat
     let select: () -> Void
 
     var body: some View {
         let laneTint = PipelineTint.lane(item.lane)
         let shape = RoundedRectangle(cornerRadius: 5)
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                Image(systemName: PipelineTint.glyph(item))
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(PipelineTint.source(item.source))
-                Text(item.label).font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 2)
-                if item.hold != nil {
-                    Image(systemName: "hand.raised.fill").font(.system(size: 8.5))
-                        .foregroundStyle(.orange)
-                }
-                if !item.writable {
-                    Image(systemName: "lock.fill").font(.system(size: 8)).foregroundStyle(.secondary)
-                }
-                if let badge { PipelineQueueBadge(badge: badge) }
+        let line = 1 / min(zoom, 1)
+        let size = PipelineLayout.cardSize
+        return content
+            .padding(.leading, 6 + 3 * line).padding(.trailing, 7).padding(.vertical, 6)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .background(shape.fill(Color(nsColor: .controlBackgroundColor)))
+            .background(shape.fill(laneTint.opacity(0.08)).padding(-0.5))
+            .overlay(alignment: .leading) {
+                Rectangle().fill(laneTint.opacity(item.lane == .done ? 0.5 : 0.9)).frame(width: 3 * line)
             }
-            Text(item.title).font(.system(size: 10.5))
-                .lineLimit(2).truncationMode(.tail)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-            Spacer(minLength: 0)
-            HStack(spacing: 3) {
-                PipelineLevelBadge(letter: "R", level: item.rating?.risk)
-                PipelineLevelBadge(letter: "C", level: item.rating?.complexity)
-                Spacer(minLength: 2)
-                PipelineStageChip(stage: item.stage)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(selected ? Color.accentColor : Color.gray.opacity(0.32),
+                                        lineWidth: (selected ? 2 : 1) * line))
+            .opacity(item.lane == .done ? 0.6 : 1)
+            .scaleEffect(zoom, anchor: .topLeading)
+            .frame(width: size.width * zoom, height: size.height * zoom, alignment: .topLeading)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, select)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        let pills = PipelineZoom.pillScale(zoom)
+        switch PipelineZoom.detail(zoom) {
+        case .full:
+            VStack(alignment: .leading, spacing: 3) {
+                head(1)
+                Text(item.title).font(.system(size: 10.5))
+                    .lineLimit(2).truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                Spacer(minLength: 0)
+                HStack(spacing: 3) {
+                    rating(1)
+                    Spacer(minLength: 2)
+                    PipelineStageChip(stage: item.stage)
+                }
             }
+        case .compact:
+            VStack(alignment: .leading, spacing: 3) {
+                PipelineCard.fitting(pills) { head($0) }
+                Spacer(minLength: 0)
+                PipelineCard.fitting(pills) { PipelineStageChip(stage: item.stage, scale: $0) }
+                PipelineCard.fitting(pills) { rating($0) }
+            }
+        case .glance:
+            PipelineCard.fitting(pills, down: 0.5) { PipelineStageChip(stage: item.stage, scale: $0) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(.leading, 9).padding(.trailing, 7).padding(.vertical, 6)
-        .frame(width: PipelineLayout.cardSize.width, height: PipelineLayout.cardSize.height,
-               alignment: .topLeading)
-        .background(shape.fill(Color(nsColor: .controlBackgroundColor)))
-        .background(shape.fill(laneTint.opacity(0.08)).padding(-0.5))
-        .overlay(alignment: .leading) {
-            Rectangle().fill(laneTint.opacity(item.lane == .done ? 0.5 : 0.9)).frame(width: 3)
+    }
+
+
+    /// `make` at the largest of `PipelineZoom.steps` that fits.
+    private static func fitting<V: View>(_ scale: CGFloat, down: CGFloat = 1,
+                                         @ViewBuilder _ make: @escaping (CGFloat) -> V) -> some View {
+        let steps = PipelineZoom.steps(scale, down: down)
+        return ViewThatFits(in: .horizontal) {
+            ForEach(steps.indices, id: \.self) { make(steps[$0]) }
         }
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(selected ? Color.accentColor : Color.gray.opacity(0.32),
-                                    lineWidth: selected ? 2 : 1))
-        .opacity(item.lane == .done ? 0.6 : 1)
-        .contentShape(shape)
-        .onTapGesture(perform: select)
-        .accessibilityAddTraits(.isButton)
-        .tooltip(PipelineTint.hover(item))
+    }
+
+    private func head(_ scale: CGFloat) -> some View {
+        HStack(spacing: 4 * scale) {
+            Image(systemName: PipelineTint.glyph(item))
+                .font(.system(size: 9.5 * scale, weight: .semibold))
+                .foregroundStyle(PipelineTint.source(item.source))
+            Text(item.label).font(.system(size: 10 * scale, weight: .semibold, design: .monospaced))
+                .lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 2)
+            if item.hold != nil {
+                Image(systemName: "hand.raised.fill").font(.system(size: 8.5 * scale))
+                    .foregroundStyle(.orange)
+            }
+            if !item.writable {
+                Image(systemName: "lock.fill").font(.system(size: 8 * scale)).foregroundStyle(.secondary)
+            }
+            if let badge { PipelineQueueBadge(badge: badge, scale: scale) }
+        }
+    }
+
+    private func rating(_ scale: CGFloat) -> some View {
+        HStack(spacing: 3 * scale) {
+            PipelineLevelBadge(letter: "R", level: item.rating?.risk, scale: scale)
+            PipelineLevelBadge(letter: "C", level: item.rating?.complexity, scale: scale)
+        }
     }
 }
 
@@ -813,7 +1142,99 @@ struct PipelineDetail: View {
     private static let eventsShown = 14
 }
 
+// MARK: - Several cards picked
+
+private struct PipelineSelectedList: View {
+    let items: [PipelineItem]
+    let pick: (String) -> Void
+    let clear: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Text("\(items.count) SELECTED").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                    .kerning(0.5)
+                Spacer(minLength: 4)
+                Button(action: clear) {
+                    Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .tooltip("Deselect all")
+            }
+            ForEach(items, id: \.id) { item in
+                Button { pick(item.id) } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: PipelineTint.glyph(item))
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(PipelineTint.source(item.source))
+                        Text(item.label).font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .lineLimit(1).truncationMode(.middle)
+                            .fixedSize()
+                        Text(item.title).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 2)
+                        PipelineStageChip(stage: item.stage)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .tooltip(PipelineTint.hover(item))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .cardChrome(padding: 8)
+    }
+}
 // MARK: - The actions card
+
+/// The actions card's buttons, in its order.
+enum PipelineAction: CaseIterable {
+    case open, rate, fracture, fix, takeover, revoke
+
+    var symbol: String {
+        switch self {
+        case .open: return "arrow.up.right.square"
+        case .rate: return "gauge.with.needle"
+        case .fracture: return "square.split.2x2"
+        case .fix: return "wrench.and.screwdriver"
+        case .takeover: return "checkmark.shield"
+        case .revoke: return "xmark.shield"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .open, .rate: return .accentColor
+        case .fracture: return .purple
+        case .fix: return .green
+        case .takeover, .revoke: return .pink
+        }
+    }
+
+    /// Its text, but where it is asked already.
+    var word: String {
+        switch self {
+        case .open: return "Open"
+        case .rate: return "Rate now"
+        case .fracture: return "Fracture"
+        case .fix: return "Start fix"
+        case .takeover: return "Authorize takeover"
+        case .revoke: return "Revoke takeover"
+        }
+    }
+
+    /// Its text once asked; nil for one a sync is not asked for.
+    var asked: String? {
+        switch self {
+        case .open, .fix: return nil
+        case .rate: return "Rate asked"
+        case .fracture: return "Fracture asked"
+        case .takeover: return "Takeover asked"
+        case .revoke: return "Revoke asked"
+        }
+    }
+}
 
 /// The selected card's actions, each always in its place: one that does not apply to it,
 /// or that something stops, greyed out with why.
@@ -834,11 +1255,7 @@ struct PipelineActions: View {
     var canStartFix = false
     var fixUnknown = ""
     var error: String?
-    var rate: () -> Void = {}
-    var fracture: () -> Void = {}
-    var startFix: () -> Void = {}
-    var takeover: () -> Void = {}
-    var revoke: () -> Void = {}
+    var act: (PipelineAction) -> Void = { _ in }
 
     static let selectFirst = "Select a card to act on it"
 
@@ -847,6 +1264,9 @@ struct PipelineActions: View {
     private func gate(_ applies: Bool, _ otherwise: String) -> String? {
         item == nil ? PipelineActions.selectFirst : !applies ? otherwise : !enabled ? "The pipeline is off" : nil
     }
+
+    /// Why work on the card stops a split or a fix.
+    private var busy: String? { badge.map { $0 == .agent ? "An agent is on it" : "Its work is queued" } }
 
     var rateEnabled: Bool { canRate && enabled && !forcedRate && banUnread == nil && item?.rateRefused == nil }
     var rateTip: String {
@@ -859,7 +1279,7 @@ struct PipelineActions: View {
     }
     var fractureTip: String {
         gate(canFracture, "Only for an open issue Diplomat may write to, not split or being fixed, whose code a sync can read")
-            ?? banUnread ?? item?.fractureRefused ?? "Split it into low-complexity child issues in a sync started now"
+            ?? banUnread ?? item?.fractureRefused ?? busy ?? "Split it into low-complexity child issues in a sync started now"
     }
     var fixApplies: Bool { item.map(PipelineView.canStartFix) ?? false }
     var fixEnabled: Bool {
@@ -867,7 +1287,9 @@ struct PipelineActions: View {
     }
     var fixTip: String {
         gate(fixApplies, "Only for a candidate issue Diplomat may write to")
-            ?? ban ?? (canStartFix ? "Queue its fix now, past its retry backoff" : fixUnknown)
+            ?? ban ?? (canStartFix ? nil : fixUnknown) ?? busy
+            ?? (forcedFracture ? "A split is asked for it" : forcedRevoke ? "A revoke is asked for it" : nil)
+            ?? "Queue its fix now, past its retry backoff"
     }
     var takeoverApplies: Bool { item.map(PipelineView.canTakeOver) ?? false }
     var takeoverEnabled: Bool {
@@ -890,37 +1312,127 @@ struct PipelineActions: View {
                 : "Withdraw the takeover asked, before or during its sync")
     }
 
+    func on(_ action: PipelineAction) -> Bool {
+        switch action {
+        case .open: return item != nil
+        case .rate: return rateEnabled
+        case .fracture: return fractureEnabled
+        case .fix: return fixEnabled
+        case .takeover: return takeoverEnabled
+        case .revoke: return revokeEnabled
+        }
+    }
+
+    func tip(_ action: PipelineAction) -> String {
+        switch action {
+        case .open: return item == nil ? PipelineActions.selectFirst : ""
+        case .rate: return rateTip
+        case .fracture: return fractureTip
+        case .fix: return fixTip
+        case .takeover: return takeoverTip
+        case .revoke: return revokeTip
+        }
+    }
+
+    func applies(_ action: PipelineAction) -> Bool {
+        switch action {
+        case .open: return item != nil
+        case .rate: return canRate
+        case .fracture: return canFracture
+        case .fix: return fixApplies
+        case .takeover: return takeoverApplies
+        case .revoke: return revokeApplies
+        }
+    }
+
+    func asked(_ action: PipelineAction) -> Bool {
+        switch action {
+        case .open, .fix: return false
+        case .rate: return forcedRate
+        case .fracture: return forcedFracture
+        case .takeover: return forcedTakeover
+        case .revoke: return forcedRevoke
+        }
+    }
+
+    var body: some View {
+        PipelineActionCard(label: item?.label, error: error, faces: PipelineAction.allCases.map { action in
+            PipelineActionCard.Face(action: action, text: asked(action) ? action.asked ?? action.word : action.word,
+                                    enabled: on(action), tip: tip(action)) { act(action) }
+        })
+    }
+}
+
+struct PipelineGroupActions: View {
+    let each: [PipelineActions]
+    var error: String?
+    var act: (PipelineAction, [PipelineItem]) -> Void = { _, _ in }
+
+    struct Pick: Equatable {
+        let items: [PipelineItem]
+        let text: String
+        let tip: String
+    }
+
+    /// The text says on how many; with none, that it is asked already where it is so for every
+    /// card it applies to. The tooltip says what it does, then why it skips the rest. Twin of
+    /// `pipelineview._group_action`.
+    func pick(_ action: PipelineAction) -> Pick {
+        let all = each.compactMap(\.item)
+        if action == .open {
+            return Pick(items: all, text: "Open · \(all.count)", tip: "Opens all \(all.count) in the browser")
+        }
+        let on = each.filter { $0.on(action) }
+        let applying = each.filter { $0.applies(action) }
+        let asked = !applying.isEmpty && applying.allSatisfy { $0.asked(action) }
+        let text = on.isEmpty ? (asked ? action.asked ?? action.word : action.word) : "\(action.word) · \(on.count)"
+        func distinct(_ texts: [String]) -> [String] { texts.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
+        var lines = on.isEmpty ? [] : ["\(on.count) of \(each.count): " + distinct(on.map { $0.tip(action) }).joined(separator: " / ")]
+        let skipped = each.filter { !$0.on(action) }.map { $0.asked(action) ? "already asked" : $0.tip(action) }
+        lines += distinct(skipped).map { why in "\(skipped.filter { $0 == why }.count) skipped: \(why)" }
+        return Pick(items: on.compactMap(\.item), text: text, tip: lines.joined(separator: "\n"))
+    }
+
+    var body: some View {
+        PipelineActionCard(label: "\(each.count) selected", error: error, faces: PipelineAction.allCases.map { action in
+            let pick = pick(action)
+            return PipelineActionCard.Face(action: action, text: pick.text, enabled: !pick.items.isEmpty,
+                                           tip: pick.tip) { act(action, pick.items) }
+        })
+    }
+}
+
+private struct PipelineActionCard: View {
+    struct Face {
+        let action: PipelineAction
+        let text: String
+        let enabled: Bool
+        let tip: String
+        let run: () -> Void
+    }
+
+    let label: String?
+    let error: String?
+    let faces: [Face]
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Text("ACTIONS").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary).kerning(0.5)
                 Spacer(minLength: 4)
-                if let item {
-                    Text(item.label).font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                if let label {
+                    Text(label).font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                 }
             }
-            HStack(spacing: 6) {
-                PipelineActionButton(symbol: "arrow.up.right.square", text: "Open", tint: .accentColor,
-                                     enabled: item != nil, tip: item == nil ? PipelineActions.selectFirst : "") {
-                    if let item { PipelineDetail.open(item) }
+            ForEach(Array(stride(from: 0, to: faces.count, by: 2)), id: \.self) { row in
+                HStack(spacing: 6) {
+                    ForEach(faces[row..<min(row + 2, faces.count)], id: \.action) { face in
+                        PipelineActionButton(symbol: face.action.symbol, text: face.text, tint: face.action.tint,
+                                             enabled: face.enabled, tip: face.tip, action: face.run)
+                    }
                 }
-                PipelineActionButton(symbol: "gauge.with.needle", text: forcedRate ? "Rate asked" : "Rate now",
-                                     tint: .accentColor, enabled: rateEnabled, tip: rateTip, action: rate)
-            }
-            HStack(spacing: 6) {
-                PipelineActionButton(symbol: "square.split.2x2", text: forcedFracture ? "Fracture asked" : "Fracture",
-                                     tint: .purple, enabled: fractureEnabled, tip: fractureTip, action: fracture)
-                PipelineActionButton(symbol: "wrench.and.screwdriver", text: "Start fix", tint: .green,
-                                     enabled: fixEnabled, tip: fixTip, action: startFix)
-            }
-            HStack(spacing: 6) {
-                PipelineActionButton(symbol: "checkmark.shield",
-                                     text: forcedTakeover ? "Takeover asked" : "Authorize takeover",
-                                     tint: .pink, enabled: takeoverEnabled, tip: takeoverTip, action: takeover)
-                PipelineActionButton(symbol: "xmark.shield", text: forcedRevoke ? "Revoke asked" : "Revoke takeover",
-                                     tint: .pink, enabled: revokeEnabled, tip: revokeTip, action: revoke)
             }
             if let error {
                 Text(error).font(.system(size: 10)).foregroundStyle(.red)
@@ -990,28 +1502,30 @@ private struct PipelineActionButton: View {
 private struct PipelineLevelBadge: View {
     let letter: String
     let level: PipelineLevel?
+    var scale: CGFloat = 1
 
     var body: some View {
         let tint = PipelineTint.level(level)
         return Text("\(letter) \(level.map(PipelineTint.word) ?? "?")")
-            .font(.system(size: 8.5, weight: .bold))
+            .font(.system(size: 8.5 * scale, weight: .bold))
             .foregroundStyle(tint)
             .lineLimit(1)
-            .padding(.horizontal, 4).padding(.vertical, 1)
-            .background(RoundedRectangle(cornerRadius: 3).fill(tint.opacity(0.15)))
+            .padding(.horizontal, 4 * scale).padding(.vertical, scale)
+            .background(RoundedRectangle(cornerRadius: 3 * scale).fill(tint.opacity(0.15)))
             .fixedSize()
     }
 }
 
 private struct PipelineStageChip: View {
     let stage: PipelineStage
+    var scale: CGFloat = 1
 
     var body: some View {
         let tint = PipelineTint.stage(stage)
-        return Text(stage.rawValue).font(.system(size: 8.5, weight: .bold))
+        return Text(stage.rawValue).font(.system(size: 8.5 * scale, weight: .bold))
             .foregroundStyle(tint)
             .lineLimit(1)
-            .padding(.horizontal, 5).padding(.vertical, 1)
+            .padding(.horizontal, 5 * scale).padding(.vertical, scale)
             .background(Capsule().fill(tint.opacity(0.15)))
             .fixedSize()
     }
@@ -1019,16 +1533,17 @@ private struct PipelineStageChip: View {
 
 private struct PipelineQueueBadge: View {
     let badge: Store.PipelineBadge
+    var scale: CGFloat = 1
 
     var body: some View {
         let agent = badge == .agent
         let tint: Color = agent ? .blue : .orange
-        return HStack(spacing: 2) {
-            Image(systemName: agent ? "cpu" : "clock").font(.system(size: 7.5, weight: .bold))
-            Text(agent ? "agent" : "queued").font(.system(size: 8.5, weight: .bold))
+        return HStack(spacing: 2 * scale) {
+            Image(systemName: agent ? "cpu" : "clock").font(.system(size: 7.5 * scale, weight: .bold))
+            Text(agent ? "agent" : "queued").font(.system(size: 8.5 * scale, weight: .bold))
         }
         .foregroundStyle(tint)
-        .padding(.horizontal, 4).padding(.vertical, 1)
+        .padding(.horizontal, 4 * scale).padding(.vertical, scale)
         .background(Capsule().fill(tint.opacity(0.16)))
         .fixedSize()
     }

@@ -7,8 +7,9 @@ import DiplomatCore
 /// What a launch decides before anything is on screen: an unattended start is read off
 /// the environment and removed from it, and the window is a regular one that a close
 /// keeps for the next open; its tooltips are AppKit's; its scroll views keep to their
-/// top-left; the Pipeline screen fills it; and an older login agent gets the unattended
-/// mark and an older agent the launcher in front of its binary, on a scratch plist, and
+/// top-left; the Pipeline screen fills it, and its graph's mouse zooms, pans and picks; and
+/// an older login agent gets the unattended mark and an older agent the launcher in front
+/// of its binary, on a scratch plist, and
 /// one launchd still runs from that older plist is loaded again, against a stand-in
 /// launchctl.
 /// Orders no window in, so it takes no focus; showing, reopening and focus are checked
@@ -128,11 +129,15 @@ enum WindowTest {
             let doc = $0.documentView?.frame.size ?? .zero, clip = $0.contentView.bounds.size
             return doc.width > clip.width || doc.height > clip.height
         }
-        check("in a window narrower than the panel, the page and the Pipeline graph both scroll",
-              scrolling.count == 2, "\(scrolling.count) scroll")
-        check("…and both open at their content's top-left",
+        check("in a window narrower than the panel, the page scrolls",
+              scrolling.count == 1, "\(scrolling.count) scroll")
+        check("…and opens at its content's top-left",
               scrolling.allSatisfy { $0.contentView.bounds.origin == .zero },
               "\(scrolling.map(\.contentView.bounds.origin))")
+        let room = views(PipelineMouseView.self, in: pipeline.contentView).first?.bounds.size ?? .zero
+        let whole = PipelineLayout.make(wide.pipelineResult!, lane: nil).size
+        check("…and the Pipeline graph, bigger than its room, is cut at its edges for a drag to pan",
+              room.width > 0 && room.width < whole.width && room.height < whole.height, "\(room) of \(whole)")
         pipeline.close()
 
         print("Pipeline: fills the window; the panel keeps its screen")
@@ -140,7 +145,7 @@ enum WindowTest {
         filled.setContentSize(NSSize(width: MainRoot.fullWidth + 300, height: 800))
         settle(filled)
         let size = filled.contentView?.bounds.size ?? .zero
-        let graph = scrollViews(in: filled.contentView).dropFirst().first.map { $0.convert($0.bounds, to: nil) }
+        let graph = views(PipelineMouseView.self, in: filled.contentView).first.map { $0.convert($0.bounds, to: nil) }
         check("the Pipeline graph spans the window but for the margins and the detail column",
               graph.map {
                   abs($0.minX - 10) < 0.5 && abs($0.minY - 10) < 0.5
@@ -161,7 +166,7 @@ enum WindowTest {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: height),
                              styleMask: [.titled], backing: .buffered, defer: true)
             w.isReleasedWhenClosed = false
-            w.contentView = NSHostingView(rootView: PipelineView(isPresented: .constant(true), seedSelected: ids[0])
+            w.contentView = NSHostingView(rootView: PipelineView(isPresented: .constant(true), graph: PipelineGraphModel(selected: [ids[0]]))
                 .environmentObject(wide).frame(width: MainRoot.width, height: height))
             settle(w)
             return w
@@ -169,7 +174,7 @@ enum WindowTest {
         let short = selected(height: 200)
         let beside = scrollViews(in: short.contentView)
         check("a selected card's detail taller than the screen scrolls beside the graph",
-              beside.count == 2 && beside.allSatisfy {
+              beside.count == 1 && beside.allSatisfy {
                   short.contentView?.bounds.contains($0.convert($0.bounds, to: nil)) == true
               },
               "\(beside.map { $0.convert($0.bounds, to: nil) })")
@@ -183,30 +188,154 @@ enum WindowTest {
               depths(roomy) == [1, 0], "\(depths(roomy))")
 
         print("Pipeline: arrow keys step the selection across the graph, kept in view")
-        let keyed = MainWindow(store: wide, screen: .pipeline).window
-        keyed.setContentSize(NSSize(width: MainRoot.fullWidth, height: 500))
-        settle(keyed)
+        let keyedGraph = PipelineGraphModel()
+        let keyed = hosted(PipelineView(isPresented: .constant(true), graph: keyedGraph), store: wide,
+                           size: NSSize(width: MainRoot.fullWidth, height: 500))
         let frames = Dictionary(uniqueKeysWithValues: PipelineLayout.make(wide.pipelineResult!, lane: nil)
             .cards.map { ($0.item.id, $0.frame) })
-        let graphScroll = scrollViews(in: keyed.contentView).dropFirst().first
-        // As with a mouse attached: scrollers that take room from the view.
-        graphScroll?.scrollerStyle = .legacy
-        settle(keyed)
-        func shown(_ i: Int) -> Bool { graphScroll.map { $0.contentView.bounds.contains(frames[ids[i]]!) } == true }
+        func shown(_ i: Int) -> Bool {
+            let f = frames[ids[i]]!, z = keyedGraph.zoom, pan = keyedGraph.pan
+            return CGRect(origin: .zero, size: keyedGraph.room)
+                .contains(CGRect(x: f.minX * z + pan.x, y: f.minY * z + pan.y, width: f.width * z, height: f.height * z))
+        }
         // The detail pane's id line is the only tooltip that is a bare item URL.
         func picked() -> [String] { ids.filter(toolTips(in: keyed.contentView).contains) }
         check("the chain's end and the last card start out of the graph's view", !shown(4) && !shown(ids.count - 1),
-              "\(graphScroll.map { "\($0.contentView.bounds)" } ?? "no graph scroll")")
+              "room \(keyedGraph.room), pan \(keyedGraph.pan)")
         for (key, want) in [(rightArrow, 0), (rightArrow, 1), (rightArrow, 2), (rightArrow, 3),
                             (rightArrow, 4), (rightArrow, 4), (downArrow, 5), (upArrow, 0),
                             (leftArrow, 0), (upArrow, 0), (downArrow, 5), (downArrow, 6)] {
             press(keyed, key)
+            settle(keyed)
             check("\(key.name) selects card \(want), in view", picked() == [ids[want]] && shown(want),
-                  "picked \(picked()), view \(graphScroll.map { "\($0.contentView.bounds)" } ?? "none")")
+                  "picked \(picked()), pan \(keyedGraph.pan) of \(keyedGraph.room)")
         }
-        let rest = (7..<ids.count).filter { i in press(keyed, downArrow); return !(picked() == [ids[i]] && shown(i)) }
+        let rest = (7..<ids.count).filter { i in press(keyed, downArrow); return !(keyedGraph.selection.ids == [ids[i]] && shown(i)) }
         check("down through the rest of the column, each card in view", rest.isEmpty, "missed \(rest)")
         keyed.close()
+
+        print("Pipeline: the mouse zooms, pans and picks")
+        wide.pipelineEnabled = true
+        let mouseGraph = PipelineGraphModel()
+        let moused = hosted(PipelineView(isPresented: .constant(true), graph: mouseGraph), store: wide,
+                            size: NSSize(width: MainRoot.fullWidth, height: 500))
+        let mouse = views(PipelineMouseView.self, in: moused.contentView).first
+        /// Where card `i`'s middle is drawn, in the window.
+        func card(_ i: Int) -> NSPoint {
+            let f = frames[ids[i]]!, z = mouseGraph.zoom, pan = mouseGraph.pan
+            return mouse?.convert(NSPoint(x: f.midX * z + pan.x, y: f.midY * z + pan.y), to: nil) ?? .zero
+        }
+        // Straight to the view the window's hit test picks, as `sendEvent` would: a window never
+        // made key takes each click as the one that activates it.
+        var pressed: NSView?
+        func mouseEvent(_ type: NSEvent.EventType, _ at: NSPoint, _ flags: NSEvent.ModifierFlags) {
+            guard let event = NSEvent.mouseEvent(with: type, location: at, modifierFlags: flags,
+                                                 timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: moused.windowNumber, context: nil, eventNumber: 0,
+                                                 clickCount: 1, pressure: 1) else { return }
+            switch type {
+            case .leftMouseDown:
+                pressed = moused.contentView?.hitTest(at)
+                pressed?.mouseDown(with: event)
+            case .leftMouseDragged: pressed?.mouseDragged(with: event)
+            default: pressed?.mouseUp(with: event)
+            }
+        }
+        func click(_ at: NSPoint, _ flags: NSEvent.ModifierFlags = []) {
+            mouseEvent(.leftMouseDown, at, flags)
+            mouseEvent(.leftMouseUp, at, flags)
+            settle(moused)
+        }
+        func drag(_ from: NSPoint, _ to: NSPoint, _ flags: NSEvent.ModifierFlags = []) {
+            mouseEvent(.leftMouseDown, from, flags)
+            for t in [0.25, 0.5, 1.0] {
+                mouseEvent(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t), flags)
+            }
+            mouseEvent(.leftMouseUp, to, flags)
+            settle(moused)
+        }
+        /// A wheel's `lines`, or a trackpad's `points`, `coasting` on after the fingers lift, to the
+        /// view under `point`: the scroll the graph takes ahead of AppKit's routing.
+        func scroll(_ point: NSPoint, lines: Int32 = 0, points: Int32 = 0, coasting: Bool = false) {
+            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: lines == 0 ? .pixel : .line, wheelCount: 1,
+                                      wheel1: lines == 0 ? points : lines, wheel2: 0, wheel3: 0) else { return }
+            // Made with no window, the event takes its screen point as its point in the window.
+            event.location = CGPoint(x: point.x, y: (NSScreen.screens.first?.frame.height ?? 0) - point.y)
+            event.setIntegerValueField(.scrollWheelEventIsContinuous, value: lines == 0 ? 1 : 0)
+            if coasting { event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 2) }
+            if let wheel = NSEvent(cgEvent: event) { moused.contentView?.hitTest(point)?.scrollWheel(with: wheel) }
+            settle(moused)
+        }
+        func tipped(_ tip: String) -> Bool { tipViews(in: moused.contentView).contains { $0.toolTip == tip } }
+        check("the graph's mouse takes the presses on a card and between cards",
+              mouse != nil && [card(0), NSPoint(x: card(0).x + frames[ids[0]]!.width / 2 + 5, y: card(0).y)]
+                .allSatisfy { moused.contentView?.hitTest($0) === mouse })
+        click(card(2))
+        check("a click picks a card, its detail shown", mouseGraph.selection.ids == [ids[2]] && ids.filter(toolTips(in: moused.contentView).contains) == [ids[2]],
+              "\(mouseGraph.selection)")
+        click(card(5), .command)
+        check("a ⌘-click adds one", mouseGraph.selection.ids == [ids[2], ids[5]])
+        click(card(7), .shift)
+        check("a ⇧-click adds the run from the one clicked last", mouseGraph.selection.ids == Set([2, 5, 6, 7].map { ids[$0] }),
+              "\(mouseGraph.selection)")
+        click(card(6), .command)
+        check("…and a ⌘-click drops one", mouseGraph.selection.ids == Set([2, 5, 7].map { ids[$0] }))
+        let rateTip = "3 of 3: Queue its rating from a sync started now, past the ones a sync asks for itself"
+        check("three picked: Rate now and Authorize takeover act on all three",
+              tipped(rateTip) && tipped("3 of 3: Hand it to Diplomat in a sync started now: a fix candidate whatever its rating or triage"),
+              "\(toolTips(in: moused.contentView).filter { $0.contains("of 3") })")
+        click(NSPoint(x: card(0).x + frames[ids[0]]!.width / 2 + 5, y: card(0).y), .command)
+        check("a ⌘-click between cards keeps the pick", mouseGraph.selection.ids.count == 3)
+        drag(card(3), NSPoint(x: card(3).x, y: card(3).y + 2.5))
+        check("a press moved under 3 points is a click", mouseGraph.selection.ids == [ids[3]] && mouseGraph.pan == .zero,
+              "\(mouseGraph.selection), \(mouseGraph.pan)")
+        click(NSPoint(x: card(0).x + frames[ids[0]]!.width / 2 + 5, y: card(0).y))
+        check("a plain one picks none", mouseGraph.selection.ids.isEmpty)
+        drag(NSPoint(x: card(0).x - 20, y: card(0).y + 20), NSPoint(x: card(1).x, y: card(1).y - 20), .shift)
+        check("a ⇧-drag picks the cards its band touches", mouseGraph.selection.ids == [ids[0], ids[1]],
+              "\(mouseGraph.selection)")
+        let before = mouseGraph.pan
+        drag(card(6), NSPoint(x: card(6).x, y: card(6).y + 120))
+        check("a drag pans the graph with it, picking nothing",
+              abs(mouseGraph.pan.y - (before.y - 120)) < 0.5 && mouseGraph.pan.x == before.x
+                  && mouseGraph.selection.ids == [ids[0], ids[1]], "\(before) → \(mouseGraph.pan)")
+        let panned = mouseGraph.pan
+        drag(card(6), NSPoint(x: card(6).x, y: card(6).y + 120), .command)
+        check("a ⌘-drag neither pans nor picks", mouseGraph.pan == panned && mouseGraph.selection.ids == [ids[0], ids[1]],
+              "\(mouseGraph.pan), \(mouseGraph.selection)")
+        click(card(5), [.command, .shift])
+        click(card(7), [.command, .shift])
+        check("⇧ with ⌘ on a click adds a run, as ⇧ alone does",
+              mouseGraph.selection.ids == Set([0, 1, 5, 6, 7].map { ids[$0] }), "\(mouseGraph.selection)")
+        let pointer = card(6), under = mouseGraph.graphPoint(mouse?.convert(pointer, from: nil) ?? .zero)
+        scroll(pointer, lines: 3)
+        let zoomed = mouseGraph.zoom
+        let still = mouseGraph.graphPoint(mouse?.convert(pointer, from: nil) ?? .zero)
+        check("the wheel zooms in about the pointer", zoomed > 1.2 && hypot(still.x - under.x, still.y - under.y) < 0.5,
+              "zoom \(zoomed), \(under) → \(still)")
+        // Just inside two corners of what is shown of it: the tooltip's rect is the card's as drawn.
+        let hovers = ids.indices.compactMap { i -> Bool? in
+            guard let mouse, let item = wide.pipelineResult?.items.first(where: { $0.id == ids[i] }) else { return nil }
+            let middle = mouse.convert(card(i), from: nil), size = frames[ids[i]]!.size
+            let shown = CGRect(x: middle.x - size.width * zoomed / 2, y: middle.y - size.height * zoomed / 2,
+                               width: size.width * zoomed, height: size.height * zoomed).intersection(mouse.bounds)
+            guard shown.width > 2, shown.height > 2 else { return nil }
+            return [CGPoint(x: shown.minX + 1, y: shown.minY + 1), CGPoint(x: shown.maxX - 1, y: shown.maxY - 1)].allSatisfy {
+                mouse.view(mouse, stringForToolTip: 0, point: $0, userData: nil) == PipelineTint.hover(item)
+            }
+        }
+        check("…each card's tooltip over where it is drawn", hovers.count >= 2 && !hovers.contains(false), "\(hovers)")
+        check("…the zoom chip saying how far", tipped(PipelineView.zoomTip))
+        scroll(pointer, lines: -3)
+        check("…and back out", abs(mouseGraph.zoom - 1) < 0.001, "zoom \(mouseGraph.zoom)")
+        scroll(pointer, lines: -40)
+        check("…no further than 30%", mouseGraph.zoom == PipelineZoom.range.lowerBound, "zoom \(mouseGraph.zoom)")
+        scroll(pointer, points: 50)
+        check("a trackpad's 50 points zoom as a wheel's notch", abs(mouseGraph.zoom - 0.33) < 1e-9, "zoom \(mouseGraph.zoom)")
+        scroll(pointer, points: 50, coasting: true)
+        check("…not its coasting on", abs(mouseGraph.zoom - 0.33) < 1e-9, "zoom \(mouseGraph.zoom)")
+        moused.close()
+        wide.pipelineEnabled = false
 
         let busy = Store()
         let panel = MainWindow(store: busy).window
@@ -398,6 +527,26 @@ enum WindowTest {
         if failures.isEmpty { print("window: all passed") }
         else { print("window: FAILED \(failures.count): \(failures.joined(separator: "; "))") }
         return failures.isEmpty
+    }
+
+    private static func views<T: NSView>(_ type: T.Type, in view: NSView?) -> [T] {
+        guard let view else { return [] }
+        return [view as? T].compactMap { $0 } + view.subviews.flatMap { views(type, in: $0) }
+    }
+
+    private static func tipViews(in view: NSView?) -> [NSView] {
+        guard let view else { return [] }
+        return (view.toolTip == nil ? [] : [view]) + view.subviews.flatMap(tipViews)
+    }
+
+    /// `view` in a window at the screen's origin, laid out, not ordered in.
+    private static func hosted(_ view: PipelineView, store: Store, size: NSSize) -> NSWindow {
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled],
+                         backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.contentView = NSHostingView(rootView: view.environmentObject(store).frame(width: size.width, height: size.height))
+        settle(w)
+        return w
     }
 
     private static func scrollViews(in view: NSView?) -> [NSScrollView] {

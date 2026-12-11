@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from diplomat_runtime import (
@@ -5853,16 +5853,17 @@ class Store(QObject):
         with self._pipeline_lock:
             return self._pipeline_force[kind]
 
-    def pipeline_force_now(self, kind: str, item_id: str) -> None:
+    def pipeline_force_now(self, kind: str, item_ids: Iterable[str]) -> None:
         """The screen's "Rate now" (``rate``), "Fracture" (``fracture``), "Authorize
-        takeover" (``takeover``) or "Revoke takeover" (``revoke``): the item goes past a
-        sync's own limits in a sync started now. A takeover or revoke drops the other's
-        ask, so the last asked stands."""
+        takeover" (``takeover``) or "Revoke takeover" (``revoke``), on one item or a
+        group: the items go past a sync's own limits in one sync started now. A takeover or
+        revoke drops the other's ask, so the last asked stands."""
+        ids = frozenset(item_ids)
         undone = {"takeover": "revoke", "revoke": "takeover"}.get(kind)
         with self._pipeline_lock:
-            force = {**self._pipeline_force, kind: self._pipeline_force[kind] | {item_id}}
+            force = {**self._pipeline_force, kind: self._pipeline_force[kind] | ids}
             if undone is not None:
-                force[undone] = force[undone] - {item_id}
+                force[undone] = force[undone] - ids
             self._pipeline_force = force
         if undone is not None:
             self._write_pipeline_control()
