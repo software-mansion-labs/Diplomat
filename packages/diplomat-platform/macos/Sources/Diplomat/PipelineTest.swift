@@ -635,6 +635,23 @@ private extension PipelineTestRun {
         check("a concluded fix is not asked for again, hours later", ids().isEmpty)
         check("…and its record outlives the backoff ceiling while it is owed",
               store.loadPipelineAttempts()[fix.key]?.concludedAt == t1)
+        let card = store.pipelineShown?.items.first { $0.id == issue }
+        check("…and the screen shows its card held so, Start fix still on",
+              card?.hold == Store.pipelineFixAnswered
+                  && card.map { PipelineActions($0, in: store.pipelineShown!, store: store).fixEnabled } == true)
+        var fastTrack = items[1]
+        fastTrack.stage = .fastTrack
+        let reviewed = PipelineTickResult(at: Date(), items: [items[0], fastTrack], effects: [fix, review])
+        let reviewedAt = { (stamp: String, at: Date?) in
+            ReviewAttempt(requestedAt: stamp, lastDispatchedAt: t1, attempts: 1, concludedAt: at)
+        }
+        check("held: a fix or a review concluded at the stamp the sync owes, not one open or at another head",
+              Store.pipelineAnswered(reviewed, attempts: [fix.key: reviewedAt("fix", t1),
+                                                          review.key: reviewedAt("aaa111", t1)]).items.map(\.hold)
+                  == [Store.pipelineFixAnswered, "its review at aaa111 reported back, so no sync asks for another at that head"]
+                  && Store.pipelineAnswered(reviewed, attempts: [fix.key: reviewedAt("fix", nil),
+                                                                 review.key: reviewedAt("old000", t1)]).items.map(\.hold)
+                      == [nil, nil])
     }
 
     func keptRecords() async {

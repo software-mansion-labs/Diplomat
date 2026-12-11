@@ -480,9 +480,9 @@ team's repo, and each group with no card in any root, whole.
     by a sync started as its job returns.
   - **Fracture** (an issue Diplomat may write to, not split or being fixed, whose code a sync can read) -
     split the same way, whatever its rating.
-  - **Start fix** (a `candidate` issue no hold stops) - its fix queued at once, past its attempt record, to wait
-    for a bay like every ask. A Linear issue's only while **Open fix PRs** is on, since its text
-    reaches the fix run through the sync.
+  - **Start fix** (a `candidate` issue no hold stops, or held only as its fix run reported back) -
+    its fix queued at once, past its attempt record, to wait for a bay like every ask. A Linear
+    issue's only while **Open fix PRs** is on, since its text reaches the fix run through the sync.
   - **Authorize takeover** (an open item Diplomat may write to, unrated or a person's) - a
     [takeover](#takeover) by a sync started at once; **Revoke takeover** once it is taken over or
     asked.
@@ -635,8 +635,8 @@ trackers' labels, this is what a sync needs:
 
 The fix and review asks' attempt records are the app's own (`pipelineAttempts`): a run of the
 pipeline's that reported back (a PR, a clean marker or nothing) concludes its ask, which is not made
-again while syncs owe it, nor for 30 days after. Another asker's run, or one started from a wizard,
-concludes none, so the pipeline still asks for its own. On Linux a sync is
+again while syncs owe it, its card held saying so, nor for 30 days after. Another asker's run, or one
+started from a wizard, concludes none, so the pipeline still asks for its own. On Linux a sync is
 `diplomat-core pipeline-tick`, the same core, stopped when the app quits.
 
 `DIPLOMAT_PIPELINE_SECS` overrides the five-minute sync (60 seconds to a day),

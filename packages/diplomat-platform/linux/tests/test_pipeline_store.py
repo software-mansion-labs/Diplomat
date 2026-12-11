@@ -2796,6 +2796,22 @@ def test_a_concluded_record_is_kept_for_thirty_days(pipe):
     assert _keys(pipe) == []
 
 
+def test_a_fix_or_review_concluded_at_the_stamp_the_sync_owes_is_held_so():
+    """Not one whose record is open, nor a review concluded at another head."""
+    result = _result(_fix(), _review(), items=(_item(), _item(PR, kind="pr", stage="fast-track")))
+
+    def holds(fix: autofix.ReviewAttempt, review: autofix.ReviewAttempt) -> list:
+        return [i.get("hold") for i in pipeline.answered(result, {
+            f"pipeline-fix:{ISSUE}": fix, f"pipeline-review:{PR}": review})["items"]]
+
+    assert holds(autofix.ReviewAttempt("fix", 1.0, 1, concluded_at=2.0),
+                 autofix.ReviewAttempt("abc123", 1.0, 1, concluded_at=2.0)) == [
+        pipeline.FIX_ANSWERED,
+        "its review at abc123 reported back, so no sync asks for another at that head"]
+    assert holds(autofix.ReviewAttempt("fix", 1.0, 1),
+                 autofix.ReviewAttempt("old000", 1.0, 1, concluded_at=2.0)) == [None, None]
+
+
 @pytest.mark.parametrize("teams, kept", [
     ("ENG=o/r", [f"pipeline-fix:{ISSUE}", f"pipeline-fix:{LINEAR}"]),
     # A Linear issue's root is its team's.

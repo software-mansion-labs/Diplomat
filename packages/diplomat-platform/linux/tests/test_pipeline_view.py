@@ -17,7 +17,7 @@ from test_autofix import fake_probes
 
 from diplomat_app import bans, pipelineview
 from diplomat_app.pipelineview import EventRow, PipelineView, two_lines
-from diplomat_app.store import Store
+from diplomat_app.store import PIPELINE_ATTEMPTS, Store
 from diplomat_runtime import autofix, comms, review
 from diplomat_runtime.prref import LocalRepo
 from diplomat_runtime.models import Fmt
@@ -1833,6 +1833,21 @@ def test_start_fix_is_off_for_a_held_issue_the_hold_saying_why(store):
     view.select(I5)
     fix = view.buttons["fix"]
     assert (fix.isEnabled(), _tip(fix)) == (False, held)
+
+
+def test_a_candidate_whose_fix_run_reported_back_says_so_and_start_fix_asks_again(store):
+    """The sync owes its fix every sync, but its run concluded: no sync asks again."""
+    fix = {"kind": "fixIssue", "repo": "o/r", "number": 5, "url": I5, "author": "",
+           "key": f"pipeline-fix:{I5}", "stamp": "fix"}
+    store.pipeline_result = {**_result(), "effects": [fix]}
+    store._save_attempts(PIPELINE_ATTEMPTS, {fix["key"]: autofix.ReviewAttempt(
+        "fix", 100.0, 1, concluded_at=200.0)})
+    view = PipelineView(store)
+    view.select(I5)
+    answered = "its fix run reported back, so no sync asks for another: Start fix does"
+    assert view.canvas.faces[I5].hold == answered
+    assert f"Held: {answered}" in _labels(view.detail)
+    assert view.buttons["fix"].isEnabled()
 
 
 def test_why_start_fix_queued_nothing_shows_under_the_buttons(store, monkeypatch):
