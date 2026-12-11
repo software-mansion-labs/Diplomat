@@ -800,7 +800,7 @@ extension Store {
     /// The self-test's stand-ins for the browser, Linear's MCP server and Linear.
     static var linearLoginOverride: (open: (URL) -> Bool, mcp: CoreAssets.PipelineModel.LinearMCP,
                                      transport: SlackAPI.Transport)?
-    /// Where a headless self-test looks at a sign-out or an API key's check under way.
+    /// Where a headless self-test catches a sign-out or an API key's check under way.
     static var linearBusyGate: (@MainActor () async -> Void)?
 
     func refreshLinearLogin() {
