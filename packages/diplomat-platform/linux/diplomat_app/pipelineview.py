@@ -349,15 +349,13 @@ def zoomed(zoom: float, notches: float) -> float:
     return min(ZOOM_MAX, max(ZOOM_MIN, zoom * ZOOM_STEP ** notches))
 
 
-#: The levels of detail, most first: the least zoom each is drawn at; what a card shows at
-#: it, of ``head`` (its glyph, label, lock and queue badge), ``title``, ``pills`` (its
-#: rating and stage chips) and ``stage`` (its stage chip alone, centred, at its size on
-#: screen or as wide as the card lets it be); and which of ``head`` and ``pills`` keep
-#: their size on screen as the graph zooms out (:func:`pill_scale`). The badge is a pill
-#: wherever it is drawn.
-DETAIL = {"full": (0.7, {"head", "title", "pills"}, {"pills"}),
-          "compact": (0.45, {"head", "pills"}, {"head", "pills"}),
-          "glance": (0.0, {"stage"}, set())}
+#: The levels of detail, most first: the least zoom each is drawn at, and the most and the
+#: least a card's chips are scaled by at it (:func:`pill_scale`, :func:`fit_scale`). Full
+#: draws a card as at 100%; compact, its head line, then its stage chip, and its rating chips
+#: under that; glance, its stage chip alone.
+DETAIL = {"full": (0.8, 1.0, 1.0), "compact": (0.5, 1.8, 1.0), "glance": (0.0, 2.4, 0.5)}
+#: What a line's scale shrinks by, a step at a time, while the line does not fit its card.
+FIT_STEP = 0.85
 
 
 def zoom_detail(zoom: float) -> str:
@@ -366,9 +364,17 @@ def zoom_detail(zoom: float) -> str:
 
 
 def pill_scale(zoom: float) -> float:
-    """What a chip is scaled by to keep its on-screen size zoomed out; each line of a card
-    caps it where the line would overflow the card. Twin of ``PipelineZoom.pillScale``."""
-    return 1.0 if zoom >= 1 else 1 / zoom
+    """What every card's chips are scaled by at ``zoom``: to keep their size on screen, up to
+    the most its level of detail allows. Twin of ``PipelineZoom.pillScale``."""
+    return min(max(1.0, 1 / zoom), DETAIL[zoom_detail(zoom)][1])
+
+
+def fit_scale(scale: float, need: float, room: float, least: float) -> float:
+    """``scale``, shrunk a step at a time, no further than ``least``, until a line ``need``
+    wide unscaled fits ``room``."""
+    while need * scale > room and scale > least:
+        scale = max(least, scale * FIT_STEP)
+    return scale
 
 
 def lane_counts(items: list[dict]) -> dict[str, int]:
@@ -590,6 +596,24 @@ def _paint_hold(p: QPainter, box: QRectF, color: QColor) -> None:
     p.drawRect(QRectF(box.right() - bar, box.top(), bar, box.height()))
 
 
+def _pills(face: CardFace) -> tuple[list[tuple[str, str]], tuple[str, str]]:
+    """The rating chips and the stage chip, each as its text and tint."""
+    rating = [(f"{letter} {LEVEL_SHORT.get(level or '', '?')}",
+               LEVEL_TINT.get(level or "", _GREY))
+              for letter, level in (("R", face.risk), ("C", face.complexity))]
+    return rating, (face.stage.upper(), STAGE_TINT.get(face.stage, _GREY))
+
+
+def _paint_chips(p: QPainter, x: float, top: float, scale: float,
+                 chips: list[tuple[str, str]]) -> None:
+    """``chips`` left to right from ``x``, on a line from ``top``, at ``scale``."""
+    p.save()
+    p.scale(scale, scale)
+    x, top = x / scale, top / scale
+    for text, tint in chips:
+        x += _paint_chip(p, x, top, text, tint) + 4
+    p.restore()
+
 class GraphCanvas(QWidget):
     """Painted at :attr:`zoom` from the cards' unscaled rects. A press and release within
     :data:`DRAG_SLOP` is a click; a drag further pans with no modifier held, and draws a
@@ -757,7 +781,6 @@ class GraphCanvas(QWidget):
 
     def _paint_card(self, p: QPainter, rect: QRectF, face: CardFace, selected: bool) -> None:
         palette = self.palette()
-        _, parts, scaled = DETAIL[zoom_detail(self.zoom)]
         p.save()
         if face.dimmed:
             p.setOpacity(0.45)
@@ -776,59 +799,60 @@ class GraphCanvas(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(outline)
 
-        chips = [(f"{letter} {LEVEL_SHORT.get(level or '', '?')}",
-                  LEVEL_TINT.get(level or "", _GREY))
-                 for letter, level in (("R", face.risk), ("C", face.complexity))]
-        stage = (face.stage.upper(), STAGE_TINT.get(face.stage, _GREY))
-        metrics = QFontMetricsF(_chip_font(p))
-        texts = sum(metrics.horizontalAdvance(text) for text, _ in chips + [stage])
-        mark = 12 if face.hold else 0
-        # Each line grows up to where it would overflow the card: the footer with its chips
-        # at their narrowest padding, 4px; the head with room for a short label, or for a
-        # long one cut in the middle to keep its number.
-        width, grow = rect.width() - 18, pill_scale(self.zoom)
-        foot_scale = min(grow, max(1.0, width / (texts + 20 + mark)))
-        head_scale = min(grow, max(1.0, width / self._head_width(p, face)))
-        if "head" in parts:
-            self._paint_head(p, rect, face, head_scale if "head" in scaled else 1.0,
-                             head_scale if "pills" in scaled else 1.0)
-        if "title" in parts:
-            font = QFont(p.font())
-            font.setPixelSize(10)
-            p.setFont(font)
-            p.setPen(palette.color(QPalette.ColorRole.WindowText))
-            left, right, top = rect.left() + 10, rect.right() - 8, rect.top() + 7
-            for i, line in enumerate(two_lines(face.title, font, right - left)):
-                p.drawText(QRectF(left, top + 18 + i * 13, right - left, 13),
-                           int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), line)
-        if "pills" in parts:
-            # Scaled about the canvas's origin: positions divided by the scale stay put.
-            s = foot_scale if "pills" in scaled else 1.0
-            p.save()
-            p.scale(s, s)
-            left, right, foot = (rect.left() + 10) / s, (rect.right() - 8) / s, (
-                rect.bottom() - 14) / s - 7
-            # In a wide font the chips give up padding, down to 4px, to keep them apart.
-            pad = min(10.0, max(4.0, (right - left - 8 - mark - texts) / 3))
-            x = left
-            for text, tint in chips:
-                x += _paint_chip(p, x, foot, text, tint, pad=pad) + 4
-            if face.hold:
-                _paint_hold(p, QRectF(x, foot + 3, 8, 8), QColor(_ORANGE))
-            _paint_chip(p, right, foot, *stage, right=True, pad=pad)
-            p.restore()
-        if "stage" in parts:
-            wide = metrics.horizontalAdvance(stage[0]) + 10
-            s = min(grow, (rect.width() - 20) / wide, (rect.height() - 14) / 14)
-            p.save()
-            p.scale(s, s)
-            centre = rect.center() / s
-            _paint_chip(p, centre.x() - wide / 2, centre.y() - 7, *stage)
-            p.restore()
+        {"full": self._paint_full, "compact": self._paint_compact,
+         "glance": self._paint_glance}[zoom_detail(self.zoom)](p, rect, face)
         p.restore()
+
+    def _paint_full(self, p: QPainter, rect: QRectF, face: CardFace) -> None:
+        palette = self.palette()
+        left, right, top = rect.left() + 10, rect.right() - 8, rect.top() + 7
+        self._paint_head(p, rect, face, 1.0, top)
+        font = QFont(p.font())
+        font.setPixelSize(10)
+        p.setFont(font)
+        p.setPen(palette.color(QPalette.ColorRole.WindowText))
+        for i, line in enumerate(two_lines(face.title, font, right - left)):
+            p.drawText(QRectF(left, top + 18 + i * 13, right - left, 13),
+                       int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), line)
+        # In a wide font the chips give up padding, down to 4px, to keep them apart.
+        foot = rect.bottom() - 7 - 14
+        rating, stage = _pills(face)
+        metrics = QFontMetricsF(_chip_font(p))
+        texts = sum(metrics.horizontalAdvance(text) for text, _ in rating + [stage])
+        mark = 12 if face.hold else 0
+        pad = min(10.0, max(4.0, (right - left - 8 - mark - texts) / 3))
+        x = left
+        for text, tint in rating:
+            x += _paint_chip(p, x, foot, text, tint, pad=pad) + 4
+        if face.hold:
+            _paint_hold(p, QRectF(x, foot + 3, 8, 8), QColor(_ORANGE))
+        _paint_chip(p, right, foot, *stage, right=True, pad=pad)
+
+    def _paint_compact(self, p: QPainter, rect: QRectF, face: CardFace) -> None:
+        _, _, least = DETAIL["compact"]
+        scale, room = pill_scale(self.zoom), rect.width() - 18
+        rating, stage = _pills(face)
+        metrics = QFontMetricsF(_chip_font(p))
+        self._paint_head(p, rect, face, fit_scale(scale, self._head_width(p, face), room, least),
+                         rect.top() + 4, hold=True)
+        below = fit_scale(scale, sum(metrics.horizontalAdvance(t) + 14 for t, _ in rating) - 4,
+                          room, least)
+        top = rect.bottom() - 4 - 14 * below
+        _paint_chips(p, rect.left() + 10, top, below, rating)
+        above = fit_scale(scale, metrics.horizontalAdvance(stage[0]) + 10, room, least)
+        _paint_chips(p, rect.left() + 10, top - 2 - 14 * above, above, [stage])
+
+    def _paint_glance(self, p: QPainter, rect: QRectF, face: CardFace) -> None:
+        _, stage = _pills(face)
+        wide = QFontMetricsF(_chip_font(p)).horizontalAdvance(stage[0]) + 10
+        scale = fit_scale(pill_scale(self.zoom), wide, rect.width() - 20, DETAIL["glance"][2])
+        centre = rect.center()
+        _paint_chips(p, centre.x() - wide * scale / 2, centre.y() - 7 * scale, scale, [stage])
 
     @staticmethod
     def _head_width(p: QPainter, face: CardFace) -> float:
+        """The compact head line's width unscaled, with room for a short label, or for a long
+        one cut in the middle to keep its number."""
         font = QFont(p.font())
         font.setPixelSize(10)
         font.setBold(True)
@@ -836,32 +860,34 @@ class GraphCanvas(QWidget):
         room = 2 * label.horizontalAdvance("#00000") + label.horizontalAdvance("…")
         badge = (QFontMetricsF(_chip_font(p)).horizontalAdvance(face.badge.upper()) + 14
                  if face.badge else 0)
-        return (17 + min(label.horizontalAdvance(face.label), room)
-                + (13 if face.locked else 0) + badge)
+        return (17 + min(label.horizontalAdvance(face.label), room) + badge
+                + (13 if face.locked else 0) + (12 if face.hold else 0))
 
-    def _paint_head(self, p: QPainter, rect: QRectF, face: CardFace, scale: float,
-                    badge_scale: float) -> None:
-        """The glyph, label and lock at ``scale``, the queue badge at ``badge_scale``, each
-        centred on the head line."""
+    def _paint_head(self, p: QPainter, rect: QRectF, face: CardFace, scale: float, top: float,
+                    *, hold: bool = False) -> None:
+        """The glyph, label, lock and queue badge, with ``hold`` the hold mark too, on a line
+        from ``top`` at ``scale``."""
         palette = self.palette()
-        mid, x = rect.top() + 14, rect.right() - 8
-        if face.badge:
-            p.save()
-            p.scale(badge_scale, badge_scale)
-            x -= (_paint_chip(p, x / badge_scale, mid / badge_scale - 7, face.badge.upper(),
-                              glyphs.AGENT_LIVE if face.badge == "agent" else _GREY,
-                              right=True) + 4) * badge_scale
-            p.restore()
         p.save()
+        # Scaled about the canvas's origin: positions divided by the scale stay put.
         p.scale(scale, scale)
-        left, x, top = (rect.left() + 10) / scale, x / scale, mid / scale - 7
+        left, x, top = (rect.left() + 10) / scale, (rect.right() - 8) / scale, top / scale
+        # The glyph goes first: a chip leaves the painter's font bold.
         p.save()
         _draw_glyph(p, QRectF(left, top, 13, 14), face.glyph,
                     palette.color(QPalette.ColorRole.WindowText).name(), 11)
         p.restore()
+        if face.badge:
+            x -= _paint_chip(p, x, top, face.badge.upper(),
+                             glyphs.AGENT_LIVE if face.badge == "agent" else _GREY,
+                             right=True) + 4
         if face.locked:
             x -= 9
             _paint_lock(p, QRectF(x, top + 1, 9, 12), palette.color(QPalette.ColorRole.Mid))
+            x -= 4
+        if hold and face.hold:
+            x -= 8
+            _paint_hold(p, QRectF(x, top + 3, 8, 8), QColor(_ORANGE))
             x -= 4
         font = QFont(p.font())
         font.setPixelSize(10)
@@ -873,7 +899,6 @@ class GraphCanvas(QWidget):
                    QFontMetricsF(font).elidedText(face.label, Qt.TextElideMode.ElideMiddle,
                                                   label_box.width()))
         p.restore()
-
 
 class _EdgeKey(QWidget):
     def __init__(self, kind: str) -> None:

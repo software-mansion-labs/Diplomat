@@ -1030,14 +1030,22 @@ def test_a_notch_zooms_by_a_tenth_within_30_to_200_percent():
 
 
 def test_each_zoom_has_its_level_of_detail():
-    assert [pipelineview.zoom_detail(z) for z in (2.0, 1.0, 0.7, 0.69, 0.45, 0.44, 0.3)] == [
+    assert [pipelineview.zoom_detail(z) for z in (2.0, 1.0, 0.8, 0.79, 0.5, 0.49, 0.3)] == [
         "full", "full", "full", "compact", "compact", "glance", "glance"]
 
 
-def test_pills_keep_their_size_on_screen_zoomed_out_and_only_then():
-    assert [pipelineview.pill_scale(z) for z in (2.0, 1.0)] == [1.0, 1.0]
-    assert [pipelineview.pill_scale(z) for z in (0.8, 0.5)] == [pytest.approx(1.25), 2.0]
+def test_chips_keep_their_size_on_screen_up_to_what_their_level_of_detail_allows():
+    assert [pipelineview.pill_scale(z) for z in (2.0, 0.8, 0.6, 0.5, 0.45, 0.3)] == [
+        1.0, 1.0, pytest.approx(1 / 0.6), 1.8, pytest.approx(1 / 0.45), 2.4]
 
+
+def test_a_line_too_wide_shrinks_by_steps_no_further_than_its_least():
+    fit = pipelineview.fit_scale
+    assert fit(1.8, 50, 152, 1.0) == 1.8
+    assert fit(1.8, 100, 152, 1.0) == pytest.approx(1.8 * 0.85 ** 2)
+    assert fit(1.8, 400, 152, 1.0) == 1.0
+    assert fit(2.4, 65, 150, 0.5) == pytest.approx(2.4 * 0.85)
+    assert fit(2.4, 400, 150, 0.5) == 0.5
 
 def test_the_wheel_zooms_about_the_cursor(small):
     """What is under the cursor stays under it, in and out."""
@@ -1126,76 +1134,119 @@ def test_a_zoomed_graph_is_painted_and_clicked_at_its_zoom(store):
     assert view.selection == {P9}
 
 
-def _ink(view, item_id: str, level: str, monkeypatch) -> dict[str, list[float]]:
-    """Where each part of a card is drawn at ``level``: the painter's scale per text."""
+def _ink(view, zoom: float, monkeypatch, *items: str) -> list[tuple[str, float, QRectF | None]]:
+    """What the canvas draws at ``zoom``, of ``items`` alone if any: each text with the scale
+    it is drawn at on screen and its box there, if it has one. A hold mark is "hold"."""
     import PySide6.QtGui as QtGui
 
-    drawn: dict[str, list[float]] = {}
+    drawn: list[tuple[str, float, QRectF | None]] = []
 
     class Recording(QtGui.QPainter):
         def drawText(self, *args):  # noqa: N802
-            for a in args:
-                if isinstance(a, str):
-                    drawn.setdefault(a, []).append(round(self.transform().m11(), 3))
+            box = next((self.transform().mapRect(a) for a in args if isinstance(a, QRectF)),
+                       None)
+            drawn.extend((a, round(self.transform().m11(), 3), box)
+                         for a in args if isinstance(a, str))
             return super().drawText(*args)
 
+    hold = pipelineview._paint_hold
+
+    def hold_spy(p, box, color):
+        drawn.append(("hold", round(p.transform().m11(), 3), p.transform().mapRect(box)))
+        hold(p, box, color)
+
     monkeypatch.setattr(pipelineview, "QPainter", Recording)
-    zoom = {"full": 0.8, "compact": 0.55, "glance": 0.35}[level]
+    monkeypatch.setattr(pipelineview, "_paint_hold", hold_spy)
     view._set_zoom(zoom)
     canvas = view.canvas
-    canvas.faces = {item_id: canvas.faces[item_id]}
-    canvas.cards = {item_id: canvas.cards[item_id]}
-    canvas.connectors = []
+    if items:
+        canvas.cards = {i: canvas.cards[i] for i in items}
+        canvas.connectors = []
     canvas.grab()
     return drawn
 
 
-@pytest.mark.parametrize("level, parts", [
-    ("full", {"⊙", "#5", "Item 5", "R LOW", "C LOW", "CANDIDATE", "AGENT"}),
-    ("compact", {"⊙", "#5", "R LOW", "C LOW", "CANDIDATE", "AGENT"}),
-    ("glance", {"CANDIDATE"}),
-])
-def test_each_level_of_detail_draws_its_parts_and_counter_scales_its_pills(store, monkeypatch,
-                                                                            level, parts):
-    """Each line's pills as large as fits the card, up to their size on screen at 100%."""
+def test_full_draws_a_card_as_at_100_percent(store, monkeypatch):
+    _fixing(monkeypatch, 5)
+    drawn = _ink(PipelineView(store), 0.8, monkeypatch, I5)
+    assert {t for t, _, _ in drawn} == {"⊙", "#5", "Item 5", "R LOW", "C LOW", "CANDIDATE",
+                                        "AGENT"}
+    assert {s for _, s, _ in drawn} == {0.8}
+
+
+def test_compact_draws_the_head_then_the_stage_then_the_rating_and_no_title(store, monkeypatch):
+    """Each line at its size on screen at 100%."""
     _fixing(monkeypatch, 5)
     view = PipelineView(store)
-    drawn = _ink(view, I5, level, monkeypatch)
-    assert set(drawn) == parts
-    zoom = view.canvas.zoom
-    on_screen = {text: max(scales) for text, scales in drawn.items()}
-    if level == "glance":
-        # Its size at 100%, or as wide as the card lets it be.
-        font = QFont(view.canvas.font())
-        font.setPixelSize(8)
-        font.setBold(True)
-        wide = QFontMetricsF(font).horizontalAdvance("CANDIDATE") + 10
-        assert on_screen["CANDIDATE"] == pytest.approx(min(1.0, zoom * 150 / wide), abs=1e-3)
-        return
-    # The footer's chips grow alike, as far as fits; the head's, to their size at 100%.
-    assert len({on_screen[t] for t in ("R LOW", "C LOW", "CANDIDATE")}) == 1
-    assert zoom < on_screen["CANDIDATE"] < 1.0
-    assert on_screen["AGENT"] == pytest.approx(1.0)
-    assert on_screen["#5"] == on_screen["⊙"] == (pytest.approx(1.0) if level == "compact"
-                                                 else pytest.approx(zoom, abs=1e-3))
-    assert on_screen.get("Item 5", zoom) == pytest.approx(zoom, abs=1e-3)
+    drawn = _ink(view, 0.6, monkeypatch, I5)
+    assert {t for t, _, _ in drawn} == {"⊙", "#5", "AGENT", "CANDIDATE", "R LOW", "C LOW"}
+    assert {s for _, s, _ in drawn} == {1.0}
+    box = {t: b for t, _, b in drawn if b is not None}
+    card = _scaled(view.canvas.cards[I5], 0.6)
+    assert card.top() < box["#5"].top() < box["#5"].bottom() <= box["CANDIDATE"].top()
+    assert box["CANDIDATE"].bottom() <= box["R LOW"].top() < box["R LOW"].bottom() < card.bottom()
+    assert (box["C LOW"].top(), box["R LOW"].right() < box["C LOW"].left()) == (
+        box["R LOW"].top(), True)
+    assert box["CANDIDATE"].left() == box["R LOW"].left()
 
 
-def test_a_short_stage_at_a_glance_keeps_its_size_at_100_percent(store, monkeypatch):
-    drawn = _ink(PipelineView(store), I7, "glance", monkeypatch)
-    assert drawn == {"HUMAN": [pytest.approx(1.0, abs=1e-3)]}
+def test_compact_puts_the_hold_mark_on_the_head_line_and_shrinks_the_line_to_fit_it(
+        store, monkeypatch):
+    """The label stays whole."""
+    store.queued_tasks = [autofix.QueuedTask(
+        autofix.queue_key(autofix.QUEUE_REVIEW_ACTION, "o/r#2"),
+        autofix.AgentJob(kind="review", audit_action="review", label="Review · #2",
+                         prompt=""), 1)]
+    drawn = _ink(PipelineView(store), 0.55, monkeypatch, P2)
+    scale = {t: s for t, s, _ in drawn}
+    box = {t: b for t, _, b in drawn if b is not None}
+    assert box["#2"].top() < box["hold"].center().y() < box["#2"].bottom()
+    assert box["#2"].left() < box["hold"].left() < box["QUEUED"].left()
+    assert scale["#2"] == scale["hold"] == scale["QUEUED"] < scale["FAST-TRACK"] == (
+        pytest.approx(0.55 * 1.8, abs=1e-3))
 
 
-def test_a_long_label_grows_with_the_head_as_far_as_it_keeps_its_number(store, monkeypatch):
+def test_at_a_zoom_every_cards_chips_are_one_size(store, monkeypatch):
+    _fixing(monkeypatch, 5)
+    drawn = _ink(PipelineView(store), 0.7, monkeypatch)
+    assert {t for t, _, _ in drawn} >= {"FAST-TRACK", "FRACTURED", "R MED", "C HIGH", "AGENT",
+                                        "hold"}
+    assert {s for _, s, _ in drawn} == {1.0}
+
+
+def test_glance_draws_the_stage_alone_centred_shrinking_one_too_wide_for_the_card(store,
+                                                                                   monkeypatch):
+    wide = "waiting-for-a-person-to-decide"
+    result = _result()
+    result["items"][6] = {**result["items"][6], "stage": wide}
+    store.pipeline_result = result
+    view = PipelineView(store)
+    drawn = _ink(view, 0.35, monkeypatch, I6, I7)
+    by = {t: (s, b) for t, s, b in drawn}
+    assert set(by) == {"UNRATED", wide.upper()}
+    scale, box = by["UNRATED"]
+    card = _scaled(view.canvas.cards[I6], 0.35)
+    assert scale == pytest.approx(0.35 * 2.4, abs=1e-3)
+    assert (box.center() - card.center()).manhattanLength() < 0.5
+    # By steps, as far as it takes to fit.
+    scale, box = by[wide.upper()]
+    steps = math.log(scale / 0.35 / 2.4, 0.85)
+    room = (170 - 20) * 0.35
+    assert (steps > 0, steps == pytest.approx(round(steps), abs=1e-2)) == (True, True)
+    assert box.width() <= room < box.width() / 0.85
+
+
+def test_a_long_label_shrinks_its_head_line_alone_and_keeps_its_number(store, monkeypatch):
     long = "software-mansion/react-native-reanimated#6789"
     result = _result()
     result["items"][4] = {**result["items"][4], "label": long}
     store.pipeline_result = result
-    view = PipelineView(store)
-    drawn = _ink(view, I5, "compact", monkeypatch)
-    [label] = [t for t in drawn if "…" in t]
-    assert label.endswith("#6789") and 0.55 < drawn[label][0] < 1.0
-
+    drawn = _ink(PipelineView(store), 0.55, monkeypatch, I5)
+    scale = {t: s for t, s, _ in drawn}
+    [label] = [t for t in scale if "…" in t]
+    assert label.endswith("#6789")
+    assert 0.55 <= scale[label] == scale["⊙"] < scale["CANDIDATE"] == scale["R LOW"] == (
+        pytest.approx(0.55 * 1.8, abs=1e-3))
 
 # MARK: several cards
 
