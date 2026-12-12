@@ -368,6 +368,14 @@ jobs:
       - name: Installer self-test
         working-directory: packages/diplomat-platform/macos
         run: bash tests/installers.sh
+      # A build signed so that the next keeps what macOS allowed it. The timeout ends a
+      # codesign stuck on a keychain prompt.
+      - name: Signing self-test
+        working-directory: packages/diplomat-platform/macos
+        timeout-minutes: 5
+        env:
+          DIPLOMAT_SIGNING_REQUIRED: '1'
+        run: bash tests/signing.sh
       # A real filled volume: assembly keeps the last good Diplomat.app, and the app
       # and diplomat-core exit with their own codes rather than abort on ENOSPC.
       - name: Full-disk survival
