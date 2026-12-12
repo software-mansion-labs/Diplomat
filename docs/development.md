@@ -100,6 +100,12 @@ To have it back at every login, use the autostart script below: it starts the bu
 in place. Do not copy it to `/Applications` or `~/Applications` - the next install
 deletes a copy there, and **Update** rebuilds only the bundle in the checkout.
 
+The bundle is signed with *Diplomat Local Signing*, a self-signed certificate
+`install/sign-app.sh` adds to your default keychain on the first build. macOS ties what
+you allow an app (App Management, access to your folders) to its signature, and with
+this one every build keeps it. With the keychain locked, as over ssh, a build is signed
+ad hoc, which macOS takes for a new app, and the build says so.
+
 ### Autostart on login
 
 ```bash
@@ -149,7 +155,7 @@ launchd starts each of the three as `~/Library/Application Support/Diplomat/Dipl
 <the bundle's binary>`, where that file is a link to `/usr/bin/env` the installers make
 (`install/agent-launcher.sh`). macOS ties an agent loaded at login to its program's code
 signature and kills a start whose signature has changed since (`Launch Constraint
-Violation`, with a crash report), and every build re-signs the ad-hoc-signed binary; env
+Violation`, with a crash report), and every build signs the binary anew; env
 never changes. The link is outside the checkout, so no checkout or revert takes it from
 the agents, and Login Items lists each agent by its name. A bundle path holding `=` is
 started directly, as env would take it for a variable. Every GUI launch makes or repairs

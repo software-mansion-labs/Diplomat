@@ -45,6 +45,7 @@ PLIST
 # RepoPaths.root reads it back. The commit is what SelfUpdate.check compares.
 plutil -insert DiplomatCheckout -string "$CHECKOUT" "$STAGE/Contents/Info.plist"
 plutil -insert DiplomatCommit -string "$COMMIT" "$STAGE/Contents/Info.plist"
+"$(dirname "$0")/sign-app.sh" "$STAGE"
 
 # One rename: the path holds the old bundle or the complete new one, never neither.
 # A running app keeps its executable through it.
