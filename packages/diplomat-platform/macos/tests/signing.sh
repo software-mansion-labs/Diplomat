@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # assemble-app.sh signs each build so that the next satisfies its designated requirement,
 # the check macOS makes before it lets a build keep what an earlier one was allowed. Uses
-# this Mac's own signing identity, which sign-app.sh adds to the default keychain on first
-# use. Exits 77 with that keychain locked or missing, unless DIPLOMAT_SIGNING_REQUIRED=1.
+# this Mac's own signing identity, which sign-app.sh makes in a keychain of its own on first
+# use. Exits 77 where HOME has no keychain search list, unless DIPLOMAT_SIGNING_REQUIRED=1.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PKG="$(cd "$HERE/.." && pwd -P)"
@@ -31,7 +31,7 @@ echo "signing: two builds"
 "$ASSEMBLE" "$SCRATCH/bin1" "$ASSETS" /checkout 0123abc "$SCRATCH/build1/Diplomat.app" 2> "$SCRATCH/first.txt"
 if grep -q "keeps its ad-hoc" "$SCRATCH/first.txt"; then
   [ "${DIPLOMAT_SIGNING_REQUIRED:-}" = 1 ] && { cat "$SCRATCH/first.txt" >&2; exit 1; }
-  echo "signing: skipped, the default keychain is locked or missing"
+  echo "signing: skipped, this HOME has no keychain search list"
   exit 77
 fi
 "$ASSEMBLE" "$SCRATCH/bin2" "$ASSETS" /checkout 4567def "$SCRATCH/build2/Diplomat.app" 2> "$SCRATCH/second.txt"

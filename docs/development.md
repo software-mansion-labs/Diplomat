@@ -101,10 +101,9 @@ in place. Do not copy it to `/Applications` or `~/Applications` - the next insta
 deletes a copy there, and **Update** rebuilds only the bundle in the checkout.
 
 The bundle is signed with *Diplomat Local Signing*, a self-signed certificate
-`install/sign-app.sh` adds to your default keychain on the first build. macOS ties what
-you allow an app (App Management, access to your folders) to its signature, and with
-this one every build keeps it. With the keychain locked, as over ssh, a build is signed
-ad hoc, which macOS takes for a new app, and the build says so.
+`install/sign-app.sh` makes on the first build, in a `diplomat-signing` keychain it adds to
+your keychain list. macOS ties what you allow an app (App Management, access to your
+folders) to its signature, and with this one every build keeps it.
 
 ### Autostart on login
 

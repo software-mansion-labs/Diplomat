@@ -5,31 +5,34 @@
 # macOS ties what an app is allowed (App Management, the Documents folder) to its
 # designated requirement. An ad-hoc signature's is the build's hash, new every build; a
 # certificate's is the bundle id and the certificate, the same for every build. The
-# certificate is self-signed and kept with its key in the default keychain.
+# certificate is self-signed and kept with its key in a keychain of their own.
 #
-# codesign waits on a password prompt for a locked keychain, so with it locked or
-# missing (ssh, a scratch HOME) the bundle keeps the linker's ad-hoc signature.
+# Only a keychain's password lets codesign use a key without a prompt, which waits with
+# no one to answer it in a self-update or CI: so this keychain's password is no secret.
 set -euo pipefail
 [ "$#" -eq 1 ] || { echo "usage: $0 <bundle>" >&2; exit 2; }
 APP="$1"
 NAME="Diplomat Local Signing"
+KC="$HOME/Library/Keychains/diplomat-signing.keychain-db"
+PASS=diplomat
 
-/usr/bin/python3 -I -c '
-import ctypes, sys
-sec = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
-kc, status = ctypes.c_void_p(), ctypes.c_uint32()
-if sec.SecKeychainCopyDefault(ctypes.byref(kc)) or sec.SecKeychainGetStatus(kc, ctypes.byref(status)):
-    sys.exit(1)
-sys.exit(0 if status.value & 1 else 1)  # kSecUnlockStateStatus
-' || {
-  echo "sign-app.sh: the default keychain is locked or missing, so this build keeps its ad-hoc" \
+[ -e "$KC" ] || security create-keychain -p "$PASS" "$KC" || [ -e "$KC" ]   # or a racing build made it
+# codesign finds an identity only in a keychain on the search list.
+listed() { security list-keychains -d user | sed -E 's/^[[:space:]]*"(.*)"$/\1/'; }
+if ! listed | grep -xF "$KC" >/dev/null; then
+  KEEP=(); while IFS= read -r k; do KEEP+=("$k"); done < <(listed)
+  security list-keychains -d user -s "${KEEP[@]+"${KEEP[@]}"}" "$KC"
+fi
+listed | grep -xF "$KC" >/dev/null || {
+  echo "sign-app.sh: this HOME has no keychain search list, so this build keeps its ad-hoc" \
        "signature: macOS takes it for a new app and asks for its permissions again" >&2
   exit 0
 }
+security unlock-keychain -p "$PASS" "$KC"
 
 # The lowest SHA-1 of those named $NAME, so two first builds racing to make one agree.
 identity() {
-  security find-identity -p codesigning | awk -v n="\"$NAME\"" 'index($0, n) { print $2 }' | sort -u | head -1
+  security find-identity -p codesigning "$KC" | awk -v n="\"$NAME\"" 'index($0, n) { print $2 }' | sort -u | head -1
 }
 SHA="$(identity)"
 if [ -z "$SHA" ]; then
@@ -39,7 +42,10 @@ if [ -z "$SHA" ]; then
     -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning" \
     -keyout "$TMP/key.pem" -out "$TMP/cert.pem" 2>/dev/null
   /usr/bin/openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$TMP/cert.pem" -passout pass:p12 -out "$TMP/id.p12"
-  security import "$TMP/id.p12" -P p12 -T /usr/bin/codesign >/dev/null
+  security import "$TMP/id.p12" -k "$KC" -P p12 -T /usr/bin/codesign >/dev/null
   SHA="$(identity)"
 fi
+# Lets codesign use the key unprompted. After identity(), so it also covers a key a racing
+# first build imported and has yet to do this for.
+security set-key-partition-list -S apple-tool:,apple: -s -k "$PASS" "$KC" >/dev/null
 codesign --force --timestamp=none --sign "$SHA" "$APP"
