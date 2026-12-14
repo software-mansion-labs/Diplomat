@@ -641,6 +641,53 @@ def test_cancel_leaves_a_monitors_row_alone(swept_store):
     assert [t.id for t in swept_store.queued_tasks] == ["conflicts:o/r#7"]
 
 
+def test_an_ask_cancelled_while_a_poll_offers_the_asks_is_not_run(swept_store, monkeypatch):
+    """The poll worker walks the asks it read before the GUI thread's cancel replaced
+    the list, so it offers the cancelled one all the same."""
+    fake_probes(monkeypatch, live_prs=CAP_FULL)
+    swept_store.request_review_sweep(_sweep(swept_store))
+    real, fired = swept_store._requested_task, []
+
+    def cancel_mid_offer(entry):
+        if not fired:
+            fired.append(entry.key)
+            swept_store.cancel_requested_work(key("review", 2))
+        return real(entry)
+
+    monkeypatch.setattr(swept_store, "_requested_task", cancel_mid_offer)
+    _poll(swept_store, monkeypatch)
+
+    assert fired == [key("review", 1)]
+    assert [t.id for t in swept_store.queued_tasks] == [key("review", 1)]
+    fake_probes(monkeypatch)
+    calls = _spawn_recorder(monkeypatch)
+    _poll(swept_store, monkeypatch)
+    assert [c["prompt"] for c in calls] == ["PROMPT:review:1"]
+
+
+def test_an_ask_cancelled_while_the_poll_commits_stays_cancelled(swept_store, monkeypatch):
+    """A cancel from the GUI thread that lands between the commit's check of the asks
+    and its publish must not leave the row published."""
+    fake_probes(monkeypatch, live_prs=CAP_FULL)
+    swept_store.request_review_sweep(_sweep(swept_store))
+    real, cancels = swept_store._arrangement, []
+
+    def cancel_mid_commit(keys):
+        if not cancels:
+            cancels.append(threading.Thread(target=swept_store.cancel_requested_work,
+                                            args=(key("review", 2),)))
+            cancels[0].start()
+            cancels[0].join(0.5)
+        return real(keys)
+
+    monkeypatch.setattr(swept_store, "_arrangement", cancel_mid_commit)
+    _poll(swept_store, monkeypatch)
+    cancels[0].join(10)
+
+    assert [t.id for t in swept_store.queued_tasks] == [key("review", 1)]
+    assert [r.key for r in swept_store.requested_work] == [key("review", 1)]
+
+
 # ---- how they run ---------------------------------------------------------
 
 
