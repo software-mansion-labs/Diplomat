@@ -1022,6 +1022,10 @@ struct ReviewWizardView: View {
         .animation(.easeInOut(duration: 0.22), value: includeReady)
         .onChange(of: specificPR) { refreshAuthor() }
         .onChange(of: target) { refreshAuthor() }
+        // SPAWN waits for the author, so a failed lookup is retried on each refresh.
+        .onChange(of: store.lastUpdated) {
+            if target == .specific, specificAuthorLogin == nil, !authorLoading { refreshAuthor() }
+        }
     }
 
     /// The author being reviewed IF they're banned for prompt injection — nil otherwise.
