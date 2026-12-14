@@ -76,6 +76,7 @@ _CONFLICT_TINT = "#32ADE6"
 _CI_TINT = "#A2845E"
 _AUDIT_TINT = "#5856D6"
 _COMMAND_TINT = "#AF52DE"
+_COMMS_TINT = "#007AFF"
 
 # The window's minimum and default width: what the two-pane body needs.
 _BASE_WIDTH = 1080
@@ -165,6 +166,8 @@ def _task_look(kind: str) -> tuple[str, str]:
         return glyphs.G_ISSUES, _ISSUES_TINT
     if kind in (autofix.QUEUE_COMMAND_ACTION, autofix.QUEUE_COMMAND_ISSUE_ACTION):
         return glyphs.G_COMMAND, _COMMAND_TINT
+    if kind == autofix.QUEUE_SLACK_ACTION:
+        return glyphs.G_COMMS, _COMMS_TINT
     return glyphs.G_REVIEW, _REVIEW_TINT
 
 

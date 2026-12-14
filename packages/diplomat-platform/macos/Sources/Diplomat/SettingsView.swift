@@ -1105,6 +1105,10 @@ struct SettingsView: View {
                            symbol: "person.2.fill")
             }
             commsActionsBlock
+            SettingRow(title: "Act on my c.c. Diplomat messages",
+                       detail: SettingsView.commsSlackAsksDetail) {
+                switchControl("Act on my c.c. Diplomat messages", $store.commsSlackAsks)
+            }
             SettingRow(title: "Notify on new pings") {
                 switchControl("Notify on new pings", $store.commsNotify)
             }
@@ -1119,6 +1123,14 @@ struct SettingsView: View {
     }
 
     private static let commsDefaultModel = (try? CoreAssets.comms())?.model ?? "haiku"
+
+    private static let commsSlackAsksDetail = """
+        A message of yours from the last 7 days naming c.c. Diplomat, or carrying \
+        :diplomat-take-this:, and without your :diplomat-is-working-on-this: gets an agent \
+        that does what it asks: a draft PR for a change, a report for a question. Its thread \
+        is the agent's context, quoted as untrusted. The reaction is added when the agent \
+        starts. Off, your messages are not read.
+        """
 
     private var commsActionsBlock: some View {
         VStack(alignment: .leading, spacing: 5) {

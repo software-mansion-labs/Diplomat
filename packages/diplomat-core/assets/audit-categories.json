@@ -43,6 +43,7 @@
     "comms-error": "comms",
     "comms-recovered": "comms",
     "comms-notice": "comms",
+    "slack": "comms",
     "comms-ban": "bans",
     "network-offer": "network",
     "network-claimed": "network",

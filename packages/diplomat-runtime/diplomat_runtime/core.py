@@ -121,6 +121,12 @@ def comms() -> dict:
     return _read_json("comms.json")
 
 
+def slack_asks() -> dict:
+    """The operator's own Slack asks' tunables (slack-asks.json); its prompt and queries
+    are read by the core alone."""
+    return _read_json("slack-asks.json")
+
+
 @functools.lru_cache(maxsize=1)
 def pipeline() -> dict:
     """The Pipeline's tunables. :mod:`pipeline` reads the sync period and what bounds a

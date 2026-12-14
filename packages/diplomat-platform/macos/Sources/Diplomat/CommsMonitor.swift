@@ -30,6 +30,7 @@ extension Store.RequestedConfig {
         case .review(let cfg): return cfg.checkout
         case .issues(let cfg): return cfg.checkout
         case .investigate(let cfg): return cfg.checkout
+        case .slack(let cfg): return cfg.checkout
         case .rate, .command: return nil
         }
     }
@@ -65,7 +66,8 @@ extension Store {
                       model: commsModel,
                       repos: RepoPaths.roots.map(\.key), login: effectiveMe,
                       gitlabHosts: Dictionary(RepoPaths.roots.filter(\.isGitLab).map { ($0.key, $0.host) },
-                                              uniquingKeysWith: { first, _ in first }))
+                                              uniquingKeysWith: { first, _ in first }),
+                      slackAsks: commsSlackAsks)
     }
 
     /// The repo root a Comms repository names (`CommsSettings.canonical`: "" for the
@@ -272,6 +274,7 @@ extension Store {
     func applyComms(_ result: CommsTickResult) async {
         if let me = result.me, me != commsIdentity { commsIdentity = me }
         noteCommsHealth(result.error)
+        queueSlackAsks(result.asks)
         for notice in result.notices { AuditLog.log("auto", "comms-notice", notice) }
         if !result.notices.isEmpty { refreshAudit() }
         let toggles = commsToggles
@@ -1026,7 +1029,8 @@ enum Notifier {
 /// Kept out of `DiplomatApp.swift`, whose `env[...]` reads CI takes for the list of
 /// headless modes.
 extension Dump {
-    /// `DIPLOMAT_COMMS_POLL=1`: one real tick, printing each triage's would-be effect. Without
+    /// `DIPLOMAT_COMMS_POLL=1`: one real tick, printing each triage's would-be effect and each
+    /// of the operator's own Slack asks it would queue. Without
     /// `DIPLOMAT_COMMS_DIR` it ticks a scratch dir whose watermark is `commsPollLookback`
     /// ago, so it triages that window whether or not Comms is on and leaves the live
     /// watermark alone. False when the tick failed, a missing Slack login included.
@@ -1065,6 +1069,12 @@ extension Dump {
         if let error = result.error { print("error: \(error)") }
         let triaged = result.items.filter { !$0.message.isExtraTarget }.map { $0.group.count + 1 }
         print("\(result.pings.count) new ping(s), \(triaged.reduce(0, +)) triaged\n")
+        for ask in result.asks {
+            let texts = ask.messages.map { Store.snippet($0.text, max: 120) }.joined(separator: " / ")
+            print("- your ask \(ask.label) in \(ask.owner)/\(ask.repo): \(texts)")
+            print("    context:  \(ask.context.count) message(s)")
+            print("    would:    queue \(AgentTaskQueue.key(auditAction: AgentTaskQueue.slackAction, item: ask.item))")
+        }
         let reports = CommsLog.reportsDir()
         for it in result.items {
             let m = it.message

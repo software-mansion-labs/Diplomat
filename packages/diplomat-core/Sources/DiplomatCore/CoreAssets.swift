@@ -111,6 +111,28 @@ public enum CoreAssets {
         public let blocks: [String: String]
     }
 
+    public struct SlackAsksModel: Decodable {
+        public struct Queries: Decodable {
+            public let phrase: CommsModel.Query
+            public let emoji: CommsModel.Query
+        }
+        public struct Prompt: Decodable {
+            public let intro, mine, context, part, injection, work, slack, rules, summary,
+                       trailer, diplomatTag: String
+        }
+        public let phrase: String
+        public let emoji: String
+        public let takenReaction: String
+        public let lookbackDays: Int
+        public let maxSearchPages: Int
+        public let maxReactionReads: Int
+        public let contextMessages: Int
+        public let maxQuoted: Int
+        public let labelPrefix: String
+        public let queries: Queries
+        public let prompt: Prompt
+    }
+
     public struct Issues: Decodable {
         public let defaultDepth: String
         public let depths: [DepthEntry]
@@ -532,6 +554,7 @@ public enum CoreAssets {
     private static let _conflicts = try? loadJSON("conflicts.json", as: Conflicts.self)
     private static let _ci = try? loadJSON("ci.json", as: CI.self)
     private static let _command = try? loadJSON("command.json", as: Command.self)
+    private static let _slackAsks = try? loadJSON("slack-asks.json", as: SlackAsksModel.self)
     private static let _audit = try? loadJSON("audit.json", as: Audit.self)
     private static let _gitlab = try? loadJSON("gitlab.json", as: GitLabModel.self)
     private static let _issues = try? loadJSON("issues.json", as: Issues.self)
@@ -611,6 +634,11 @@ public enum CoreAssets {
     public static func command() throws -> Command {
         guard let c = _command else { return try loadJSON("command.json", as: Command.self) }
         return c
+    }
+
+    public static func slackAsks() throws -> SlackAsksModel {
+        guard let s = _slackAsks else { return try loadJSON("slack-asks.json", as: SlackAsksModel.self) }
+        return s
     }
 
     public static func audit() throws -> Audit {

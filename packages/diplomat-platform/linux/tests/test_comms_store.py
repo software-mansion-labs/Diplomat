@@ -206,7 +206,7 @@ def test_the_tick_is_handed_every_setting_and_no_other(comms_store, monkeypatch)
     """No batch size or interval: a conversation's pings of one poll are one triage."""
     assert set(_tick(comms_store, monkeypatch)["settings"]) == {
         "keywordsRaw", "senderAllowlistRaw", "model", "repos", "gitlabHosts", "login",
-        "bannedSenders"}
+        "bannedSenders", "slackAsks"}
 
 
 def test_a_message_asking_for_several_is_one_unread_ping(comms_store):
