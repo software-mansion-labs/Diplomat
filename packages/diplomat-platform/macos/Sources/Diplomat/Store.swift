@@ -5172,7 +5172,7 @@ final class Store: ObservableObject {
     /// a button click and a monitor tick cannot behave differently by accident.
     struct AgentJob: Equatable {
         /// "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate" |
-        /// "command" | "command-issue"
+        /// "command" | "command-issue" | "slack"
         var kind: String
         var auditAction: String     // activity-feed verb
         var label: String           // label core (source prefix / retry suffix added by the gate)
