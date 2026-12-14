@@ -72,7 +72,9 @@ export function tmuxBinary(platform = process.platform) {
 
 // Closing the window only detaches tmux, and the agent never exits on its own: the
 // session ends once unattached. On a server of its own (`-L`, as the applets' spawns),
-// so a `tmux kill-server` the agent runs cannot end the operator's sessions.
+// so a `tmux kill-server` the agent runs cannot end the operator's sessions. Opened by
+// every run but the session's own, whatever $TMUX says: Terminal and iTerm type the
+// launcher into a shell an rc may have replaced with the operator's tmux.
 // `diplomat-` is TerminalFocus.sessionPrefix.
 export function launcherScript(command, launcher) {
   const tmux = tmuxBinary();
@@ -87,7 +89,7 @@ export function launcherScript(command, launcher) {
     // Unset, the bash on PATH (NixOS has no /bin/bash), else sh. In the session opened
     // below it is $1, as tmux sets its panes' $SHELL to its default-shell.
     'SHELL=${1:-$(printenv SHELL)}; export SHELL="${SHELL:-$(command -v bash || echo /bin/sh)}"',
-    ...(tmux ? [`[ -z "$TMUX" ] && exec ${shq(tmux)} -L ${shq(session)} new-session -s ${shq(session)} /bin/sh ${shq(launcher)} "$SHELL" \\; set-option destroy-unattached on`] : []),
+    ...(tmux ? [`[ $# -eq 0 ] && exec ${shq(tmux)} -L ${shq(session)} new-session -s ${shq(session)} /bin/sh ${shq(launcher)} "$SHELL" \\; set-option destroy-unattached on`] : []),
     `"$SHELL" -i -c ${shq(`unset ${SECRET_ENVS}; ${command}`)}`,
     "printf '\\n[repair agent exited - press Enter to close] '",
     'read _',
@@ -141,10 +143,7 @@ export function openRepairWindow(key, command, launcher) {
       else log('repair: agent dispatched', key, terminal, launcher);
     });
   } else {
-    // A $TMUX from the pane this daemon was started in would keep the launcher off
-    // its own server and run the agent on that pane's.
-    const { TMUX, TMUX_PANE, ...env } = process.env;
-    const child = spawn(file, args, { detached: true, stdio: 'ignore', env });
+    const child = spawn(file, args, { detached: true, stdio: 'ignore' });
     child.on('error', (e) => log('repair: terminal failed', key, terminal, String(e)));
     child.on('spawn', () => log('repair: agent dispatched', key, terminal, launcher));
     child.unref();

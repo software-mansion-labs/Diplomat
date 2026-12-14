@@ -109,20 +109,11 @@ console.log('ok   resolution + Linux argv');
 // macOS drives Ghostty through osascript; Linux runs the terminal's own argv.
 const MAC = process.platform === 'darwin';
 const OPENER = MAC ? 'osascript' : 'konsole';
-const OPENER_TMUX = path.join(BASE, 'opener-tmux');
 // Renamed into place, as the record is read the moment it exists.
-fake(OPENER, `printf '%s\\n' "\${TMUX-unset}" "\${TMUX_PANE-unset}" > '${OPENER_TMUX}'
-printf '%s\\n' "$@" > '${RECORD}.tmp' && mv '${RECORD}.tmp' '${RECORD}'`);
+fake(OPENER, `printf '%s\\n' "$@" > '${RECORD}.tmp' && mv '${RECORD}.tmp' '${RECORD}'`);
 setTerminal(MAC ? 'ghostty' : 'konsole');
-// A daemon started from the operator's tmux pane.
-process.env.TMUX = '/tmp/tmux-1000/default,4321,7';
-process.env.TMUX_PANE = '%7';
 const r = repair('ios:FIRST');
 assert.ok(await waitFor(RECORD), `${OPENER} was never invoked`);
-delete process.env.TMUX;
-delete process.env.TMUX_PANE;
-// Linux only: a macOS window takes its env from the terminal app, not osascript.
-if (!MAC) assert.equal(fs.readFileSync(OPENER_TMUX, 'utf8'), 'unset\nunset\n', 'the window inherited the daemon\'s $TMUX');
 const argv = fs.readFileSync(RECORD, 'utf8');
 let launcher;
 if (MAC) {
@@ -145,9 +136,10 @@ assert.equal(ran.status, 0, ran.stderr);
 // Closing the window only detaches tmux: the session has to end with it, agent and all.
 // Its own server, so the agent's `tmux kill-server` reaches nobody else's sessions.
 const session = `diplomat-repair-${path.basename(launcher, '.sh')}`;
-assert.equal(fs.readFileSync(TMUX_RECORD, 'utf8'), [
+const ownServer = [
   '-L', session, 'new-session', '-s', session, '/bin/sh', launcher, USER_SHELL,
-  ';', 'set-option', 'destroy-unattached', 'on', ''].join('\n'));
+  ';', 'set-option', 'destroy-unattached', 'on', ''].join('\n');
+assert.equal(fs.readFileSync(TMUX_RECORD, 'utf8'), ownServer);
 assert.match(ran.stdout, /claude-ran A device managed/);
 assert.match(ran.stdout, /press Enter to close/);
 assert.match(fs.readFileSync(r.repairLog, 'utf8'), /^claude-ran A device managed/);
@@ -156,11 +148,13 @@ assert.match(fs.readFileSync(launcher, 'utf8'), /line one\nline "two"/);
 assert.equal(ran.stdout.match(/^secrets .*$/m)?.[0], 'secrets unset unset');
 assert.equal(fs.readFileSync(TMUX_SECRETS, 'utf8'), 'unset unset');
 
-// Already in tmux (Terminal/iTerm type into the operator's tmux pane): no second one.
+// In the operator's tmux all the same: an rc that execs tmux in Terminal or iTerm, or a
+// Linux window inheriting a tmux-started daemon's $TMUX.
 fs.rmSync(TMUX_RECORD);
-const inTmux = spawnSync('/bin/sh', [launcher], { input: '\n', encoding: 'utf8', env: { ...TERM_ENV, TMUX: 'outer' } });
+const inTmux = spawnSync('/bin/sh', [launcher], { input: '\n', encoding: 'utf8', env: { ...TERM_ENV, TMUX: '/tmp/tmux-1000/default,4321,7' } });
 assert.match(inTmux.stdout, /claude-ran A device managed/);
-assert.equal(fs.existsSync(TMUX_RECORD), false, 'nested a tmux session');
+assert.ok(fs.existsSync(TMUX_RECORD), 'ran the agent on the operator\'s tmux server');
+assert.equal(fs.readFileSync(TMUX_RECORD, 'utf8'), ownServer);
 
 // The window holds its output until someone has read it.
 const held = spawn('/bin/sh', [launcher], { stdio: ['pipe', 'ignore', 'ignore'], env: TERM_ENV });
