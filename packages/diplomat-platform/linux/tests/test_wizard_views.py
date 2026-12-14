@@ -257,6 +257,23 @@ def test_conflicts_spawn_dispatches_a_conflicts_job(store, dispatched):
     assert source == autofix.SOURCE_PANEL
 
 
+def test_conflicts_passes_the_someone_handle_for_the_ban_check(store, dispatched):
+    """Someone else's PRs are one agent over that handle's PRs, so the handle is the
+    ban dimension. My own PRs have none, and a specific PR's author is never fetched."""
+    w = ConflictWizardView(store)
+    w.target.setCurrentIndex(w.target.findData(PRTarget.SOMEONE))
+    w.username.setText(" bob ")
+    w._spawn()
+    assert dispatched[-1][0].author_login == "bob"
+
+    w.specific_pr.setText("455")
+    for target in (PRTarget.MINE, PRTarget.SPECIFIC):
+        w.target.setCurrentIndex(w.target.findData(target))
+        w._spawn()
+        assert dispatched[-1][0].author_login is None
+    assert len(dispatched) == 3
+
+
 def test_conflicts_config_mirrors_the_widgets(store):
     w = ConflictWizardView(store)
     w.target.setCurrentIndex(w.target.findData(PRTarget.SOMEONE))
