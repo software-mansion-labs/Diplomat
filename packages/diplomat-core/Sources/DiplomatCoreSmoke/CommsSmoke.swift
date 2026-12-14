@@ -115,6 +115,8 @@ private final class StubSlack {
     var reactions: [String: [(emoji: String, user: String)]] = [:]
     /// `slack_add_reaction`'s error text, as Slack answers an emoji the workspace lacks.
     var addReactionError: String?
+    /// A search that does not hold to `from:`.
+    var ignoreFrom = false
     var profiles = stubProfiles
     /// Whose profile a read without `user_id` is.
     var me = "UME"
@@ -270,7 +272,7 @@ private final class StubSlack {
                 && (!call.filters.contains("is:dm") || m.place.hasSuffix("DM"))
                 && (!call.filters.contains("is:thread") || !m.thread.isEmpty)
                 && joined(m)
-                && (from == nil || m.user == from)
+                && (from == nil || ignoreFrom || m.user == from)
                 && (bots || !m.bot)
                 && words.allSatisfy {
                     $0.contains("*") ? CommsMatch.containsWord(m.text, $0)
@@ -3916,6 +3918,24 @@ private func slackAsksSmoke() throws {
     let elsewhere = tick(in: otherMachine)
     check(elsewhere.asks.map(\.messages).map { $0.map(\.ts) } == [[ts(hoursAgo: 2, 1)], [own]],
           "another machine skips what carries the mark and takes what does not: \(elsewhere.asks.map(\.messages))")
+
+    section("slack asks: the search is not trusted")
+    stub.ignoreFrom = true
+    let loose = scratchDir("asks-loose")
+    defer { try? FileManager.default.removeItem(at: loose) }
+    let fromAnyone = tick(in: loose)
+    stub.ignoreFrom = false
+    check(!fromAnyone.asks.flatMap(\.messages).contains { $0.text == "c.c. Diplomat from alice" }
+            && fromAnyone.asks.count == 2,
+          "someone else's message a search returns is no ask of mine: \(fromAnyone.asks.map(\.messages))")
+    let bannedDir = scratchDir("asks-banned")
+    defer { try? FileManager.default.removeItem(at: bannedDir) }
+    var banning = on
+    banning.bannedSenders = ["UALICE"]
+    let banned = tick(banning, in: bannedDir)
+    check(banned.asks.count == 2 && banned.asks.allSatisfy { !$0.context.contains { $0.senderID == "UALICE" } }
+            && banned.asks.contains { !$0.context.isEmpty },
+          "a banned sender's messages never reach an ask's context: \(banned.asks.map(\.context))")
 
     section("slack asks: handed over like pings")
     let held = scratchDir("asks-held")

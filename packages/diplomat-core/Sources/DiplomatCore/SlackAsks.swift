@@ -298,7 +298,8 @@ public enum SlackAsks {
     /// find whose text `isAsk` holds, not `asked` on this machine, without `me`'s
     /// `takenReaction` (read for the newest `maxReactionReads`; the rest wait for a later
     /// scan), one ask per conversation, oldest first, each with its conversation as context:
-    /// its thread, or the channel's messages up to it when it opens none. A message gone
+    /// its thread, or the channel's messages up to it when it opens none, less what
+    /// `settings.bannedSenders` wrote. A message gone
     /// before its reactions are read is skipped; a context Slack refuses to read is left
     /// out, and said in `notices`.
     public static func scan(api: SlackAPI, me: CommsIdentity, settings: CommsSettings,
@@ -361,7 +362,8 @@ public enum SlackAsks {
                                                     limit: model.contextMessages + 1))
                 }
                 ask = ask.adding(SlackAsk(channelID: ask.channelID, rootTS: root, messages: [],
-                                          context: parts, owner: owner, repo: repo, reportPath: ""))
+                                          context: parts.filter { !settings.bannedSenders.contains($0.senderID) },
+                                          owner: owner, repo: repo, reportPath: ""))
             } catch SlackError.api(let why) {
                 notices.append("The conversation around your Slack ask in \(ask.place) could not "
                                + "be read, so its agent has your message alone: \(why)")
