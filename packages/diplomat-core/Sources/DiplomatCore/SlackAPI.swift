@@ -495,6 +495,38 @@ public struct SlackAPI {
         }
     }
 
+    /// `slack_get_reactions`' text: `:name: × n — user (Uxxx), …` lines, or a line
+    /// saying there are none.
+    public func reactions(channel: String, ts: String) throws -> String {
+        let obj = try toolJSON("slack_get_reactions", ["channel_id": channel, "message_ts": ts])
+        guard let text = obj["result"] as? String else { throw SlackError.badResponse }
+        return text
+    }
+
+    /// `emoji` without colons. Slack answers an emoji the workspace lacks with an error
+    /// (`invalid_name`), and a repeat with success.
+    public func addReaction(channel: String, ts: String, emoji: String) throws {
+        _ = try toolJSON("slack_add_reaction", ["channel_id": channel, "message_ts": ts,
+                                                 "emoji": emoji])
+    }
+
+    /// `slack_read_thread`'s text for the thread `ts` opens: its first message and replies.
+    public func thread(channel: String, ts: String, limit: Int) throws -> String {
+        let obj = try toolJSON("slack_read_thread", ["channel_id": channel, "message_ts": ts,
+                                                      "limit": limit])
+        guard let text = obj["messages"] as? String else { throw SlackError.badResponse }
+        return text
+    }
+
+    /// `slack_read_channel`'s text: up to `limit` messages at or before `latest`, newest
+    /// first.
+    public func history(channel: String, latest: String, limit: Int) throws -> String {
+        let obj = try toolJSON("slack_read_channel", ["channel_id": channel, "latest": latest,
+                                                       "limit": limit])
+        guard let text = obj["messages"] as? String else { throw SlackError.badResponse }
+        return text
+    }
+
     /// Results `from`... one per call, until `want` distinct ones or the end. A message
     /// posted meanwhile shifts every index by one, so a repeat asks one further.
     private func singles(_ query: CoreAssets.CommsModel.Query, after: Int, from: Int,

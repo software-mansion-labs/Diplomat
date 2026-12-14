@@ -108,7 +108,7 @@ public enum AuditCategory: String, CaseIterable, Sendable {
              NetworkAudit.start, NetworkAudit.stop:
             return .network
         case "comms-ping", "comms-review", "comms-fix", "comms-bump", "comms-investigate",
-             "investigate", "comms-error", "comms-recovered", "comms-notice":
+             "investigate", "comms-error", "comms-recovered", "comms-notice", SlackAsk.kind:
             return .comms
         default:
             return .system

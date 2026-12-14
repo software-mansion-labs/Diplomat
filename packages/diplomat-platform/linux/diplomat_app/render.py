@@ -555,6 +555,12 @@ def _queue_fixture(store: Store) -> None:
         # One PR of a sweep the operator asked for: no "Auto · " on its label, and the
         # one kind of row that can be cancelled.
         task(503, "review", autofix.QUEUE_REVIEW_ACTION, "Review · #503 · deep", None),
+        autofix.QueuedTask(
+            id=autofix.queue_key(autofix.QUEUE_SLACK_ACTION, "D1/1800000000.000100"),
+            job=autofix.AgentJob(kind=autofix.QUEUE_SLACK_ACTION,
+                                 audit_action=autofix.QUEUE_SLACK_ACTION,
+                                 label="Slack · #dev-mobile · 14:02:11", prompt=""),
+            attempt=1),
         task(508, "conflicts", "conflicts", "Resolve · #508", "conflicts", attempt=2),
         # One issue of a Fix-issues sweep, behind the conflict fix and cancellable for
         # the same reason.

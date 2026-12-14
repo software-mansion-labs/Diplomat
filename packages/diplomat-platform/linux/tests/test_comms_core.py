@@ -268,6 +268,8 @@ def _matches(m: dict, args: dict) -> bool:
         return False
     if filters == "is:thread with:<@UME>" and not _in_my_thread(m):
         return False
+    if filters.startswith("from:") and filters != f"from:<@{m['user']}>":
+        return False
     for keyword in args.get("keywords") or []:
         k = keyword.strip('"')
         if k.startswith("<@") and k.endswith(">"):
@@ -350,7 +352,7 @@ class _Slack(BaseHTTPRequestHandler):
             result = {"content": [{"type": "text", "text": json.dumps(
                 {"result": _profile_text(args.get("user_id") or "UME")})}]}
         elif (method == "tools/call" and name == "slack_search_public_and_private"
-              and args.get("filters", "") in ("", "is:dm", "is:thread with:<@UME>")):
+              and args.get("filters", "") in ("", "is:dm", "is:thread with:<@UME>", "from:<@UME>")):
             result = {"content": [{"type": "text", "text": json.dumps(_search(args))}]}
         else:
             result = {"isError": True, "content": [{
@@ -448,7 +450,7 @@ def _first_tick(settings: dict) -> int:
     assert first.returncode == 0, first.stderr
     assert json.loads(first.stdout) == {
         "me": {"userID": "UME", "teamID": "Ours", "handle": "operator"},
-        "pings": [], "items": [], "error": None, "notices": []}
+        "pings": [], "items": [], "error": None, "notices": [], "asks": []}
     path = _comms_dir() / "state.json"
     state = json.loads(path.read_text())
     secs = int(state["watermark"].split(".")[0]) - 60
@@ -710,7 +712,7 @@ def test_without_a_login_the_tick_says_how_to_sign_in(slack):
            "authenticate the Slack server")
     out = _core("comms-tick", stdin={})
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == {"me": None, "pings": [], "items": [], "notices": [],
+    assert json.loads(out.stdout) == {"me": None, "pings": [], "items": [], "notices": [], "asks": [],
                                       "error": why}
     events = [json.loads(line) for line in
               (_comms_dir() / "events.jsonl").read_text().splitlines()]
@@ -732,7 +734,7 @@ def test_a_classifier_schema_that_is_no_json_object_fails_the_tick_on_its_file(t
     (assets / "comms.json").write_text(json.dumps(model).replace('"SCHEMA"', schema))
     out = _core("comms-tick", stdin={}, env={"DIPLOMAT_CORE": str(assets)})
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == {"me": None, "pings": [], "items": [], "notices": [],
+    assert json.loads(out.stdout) == {"me": None, "pings": [], "items": [], "notices": [], "asks": [],
                                       "error": "assets/comms.json could not be read"}
 
 

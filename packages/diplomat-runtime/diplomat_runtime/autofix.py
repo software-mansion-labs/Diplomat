@@ -1101,18 +1101,20 @@ def queued_root(key: str) -> str | None:
 # ones the Review-PRs and Fix-issues spawns write to the activity feed, because each ask
 # is that spawn, split into one task per PR / per issue. The third is a Comms
 # investigation: numbered by the Slack message's ts, and about no PR. The fourth is a
-# Pipeline rating, run headless rather than by an agent. The last two are the operator's
+# Pipeline rating, run headless rather than by an agent. The next two are the operator's
 # ``!Diplomat`` comments on a PR / merge request and on an issue (``commands.PR_KIND``,
-# ``commands.ISSUE_KIND``).
+# ``commands.ISSUE_KIND``). The last is the operator's own Slack ask (``SlackAsk``),
+# keyed by its channel and first message, about no PR.
 QUEUE_REVIEW_ACTION = "review"
 QUEUE_ISSUES_ACTION = "issues"
 QUEUE_INVESTIGATE_ACTION = "investigate"
 QUEUE_RATE_ACTION = "rate"
 QUEUE_COMMAND_ACTION = "command"
 QUEUE_COMMAND_ISSUE_ACTION = "command-issue"
+QUEUE_SLACK_ACTION = "slack"
 QUEUE_REQUESTED_ACTIONS = frozenset(
     {QUEUE_REVIEW_ACTION, QUEUE_ISSUES_ACTION, QUEUE_INVESTIGATE_ACTION, QUEUE_RATE_ACTION,
-     QUEUE_COMMAND_ACTION, QUEUE_COMMAND_ISSUE_ACTION})
+     QUEUE_COMMAND_ACTION, QUEUE_COMMAND_ISSUE_ACTION, QUEUE_SLACK_ACTION})
 
 # The bands whose work waits behind the rest, nearest-first — a requested review, then
 # a rating, then a conflict or CI fix, then a requested issue fix, then an investigation,
@@ -1191,7 +1193,7 @@ def still_owed(audit_action: str, item: str, conflicting: set[str],
     and the caller stands it down rather than pricing issue #421 against the PRs closed
     this cycle. An investigation is numbered by a Slack ts and is about no PR, so it
     always stands."""
-    if audit_action == QUEUE_INVESTIGATE_ACTION:
+    if audit_action in (QUEUE_INVESTIGATE_ACTION, QUEUE_SLACK_ACTION):
         return True
     if item in closed:
         return False
@@ -1278,6 +1280,13 @@ def queue_reorder(order: list[str], moving: str, onto: str) -> list[str]:
     return out
 
 
+def slack_ask_item(ask: dict) -> str:
+    """Twin of ``SlackAsk.item``: the channel and the first message's ts."""
+    messages = ask.get("messages") or [{}]
+    first = messages[0] if isinstance(messages[0], dict) else {}
+    return f"{ask.get('channelID', '')}/{first.get('ts') or ask.get('rootTS', '')}"
+
+
 @dataclass(frozen=True)
 class AgentJob:
     """One agent job, whoever triggers it. The trigger supplies WHAT to run
@@ -1286,7 +1295,7 @@ class AgentJob:
     counters. Twin of Store.AgentJob on macOS."""
 
     # "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate" | "command"
-    # | "command-issue"
+    # | "command-issue" | "slack"
     kind: str
     audit_action: str  # activity-feed verb
     label: str  # label core (source prefix / retry suffix added by dispatch_label)
@@ -1411,7 +1420,8 @@ class RequestedWork:
         ``<root key>!<n>`` (:func:`merge_request`), or ``None`` for a row that names no
         GitHub or GitLab item: an investigation, a Linear issue's fix, or a legacy row not
         yet given a repo."""
-        if self.action == QUEUE_INVESTIGATE_ACTION or not self.repo or self.linear:
+        if (self.action in (QUEUE_INVESTIGATE_ACTION, QUEUE_SLACK_ACTION) or not self.repo
+                or self.linear):
             return None
         mark = "!" if self.action == QUEUE_RATE_ACTION and merge_request(self.url) else "#"
         return f"{self.repo.lower()}{mark}{self.number}"
@@ -1428,7 +1438,9 @@ class RequestedWork:
         """This ask's identity everywhere it has one: the queued task's id, the row the
         panel draws it as, and what ``_forget_requested`` drops it by. An
         investigation keeps its Slack ts, being about no repo; a Linear issue's fix its
-        :func:`linear_item`."""
+        :func:`linear_item`; a Slack ask its channel and first message (``SlackAsk.item``)."""
+        if self.action == QUEUE_SLACK_ACTION:
+            return queue_key(self.action, slack_ask_item(self.config))
         return queue_key(self.action, self.item
                          or (linear_item(self.linear) if self.linear else str(self.number)))
 
@@ -1446,7 +1458,7 @@ class RequestedWork:
 
         An investigation's label comes from its config (``InvestigateConfig.label``):
         its number is a Slack ts, which reads as nothing on a row."""
-        if self.action == QUEUE_INVESTIGATE_ACTION:
+        if self.action in (QUEUE_INVESTIGATE_ACTION, QUEUE_SLACK_ACTION):
             return str(self.config.get("label", ""))
         root, mark, n = (self.item or "").rpartition("!")
         named = (item_label(f"{root}#{n}", roots).replace("#", "!") if mark

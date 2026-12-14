@@ -21,7 +21,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from diplomat_runtime import review, runner, usagescan
+from diplomat_runtime import autofix, review, runner, usagescan
 from diplomat_runtime.models import API, Filters, Fmt
 from diplomat_runtime.prtarget import PRTarget
 from diplomat_runtime.review import ReviewConfig, repo_roots
@@ -209,7 +209,8 @@ COMMS_POLL_LOOKBACK_SECS = 3600
 
 
 def run_comms_poll() -> int:
-    """``DIPLOMAT_COMMS_POLL=1`` (twin of ``Dump.commsPoll``). Nothing is queued.
+    """``DIPLOMAT_COMMS_POLL=1`` (twin of ``Dump.commsPoll``): each triage, and each of the
+    operator's own Slack asks. Nothing is queued.
 
     Unless ``DIPLOMAT_COMMS_DIR`` is set, it ticks a scratch dir whose watermark is
     :data:`COMMS_POLL_LOOKBACK_SECS` ago, removed afterwards, so the live applet's own
@@ -251,6 +252,11 @@ def _comms_poll(comms) -> int:
     triaged = sum(len(it.get("group") or []) + 1 for it in items
                   if not comms.is_extra_target(it["message"]))
     print(f"{len(pings)} new ping{'' if len(pings) == 1 else 's'}, {triaged} triaged")
+    for ask in result.get("asks") or []:
+        texts = " / ".join(Store.comms_snippet(m.get("text", ""), 120) for m in ask.get("messages") or [])
+        print(f"\n- your ask {ask.get('label', '')} in {ask.get('owner')}/{ask.get('repo')}: {texts}")
+        print(f"  context:  {len(ask.get('context') or [])} message(s)")
+        print(f"  effect:   would queue {autofix.queue_key(autofix.QUEUE_SLACK_ACTION, autofix.slack_ask_item(ask))}")
     for it in items:
         m, d = it["message"], it["decision"]
         print(f"\n- {m['id']}  {Store.comms_place(m)} from {Store.comms_sender(m)}"

@@ -136,9 +136,12 @@ public enum AgentTaskQueue {
     /// The operator's `!Diplomat` comments on a PR / merge request, and on an issue.
     public static let commandAction = CommandConfig.prKind
     public static let commandIssueAction = CommandConfig.issueKind
+    /// The operator's own Slack asks (`SlackAsk`).
+    public static let slackAction = SlackAsk.kind
     public static let requestedActions: Set<String> = [reviewAction, issuesAction,
                                                        investigateAction, rateAction,
-                                                       commandAction, commandIssueAction]
+                                                       commandAction, commandIssueAction,
+                                                       slackAction]
 
     /// The bands whose work waits behind the monitors' finds, nearest-first. Matched off
     /// the queue key, not the job: the operator's saved arrangement is a list of keys and
@@ -174,7 +177,7 @@ public enum AgentTaskQueue {
     /// operator's ask of a known PR or issue.
     ///
     /// The operator's `!Diplomat` comments band 0 with the monitors' finds, on either
-    /// verb: each is their explicit ask of one item, made right now.
+    /// verb, and so do their own Slack asks: each is their explicit ask, made right now.
     public static func band(_ key: String) -> Int {
         let verb = String(key.prefix(while: { $0 != ":" }))
         return (lastBands.firstIndex { $0.contains(verb) }.map { $0 + 1 }) ?? 0
