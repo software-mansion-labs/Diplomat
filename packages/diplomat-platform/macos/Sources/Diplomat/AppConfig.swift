@@ -301,7 +301,8 @@ enum AppConfig {
     private static func write(_ obj: [String: Any]) -> Bool {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
-        guard let data = try? JSONSerialization.data(withJSONObject: obj,
+        guard JSONSerialization.isValidJSONObject(obj),
+              let data = try? JSONSerialization.data(withJSONObject: obj,
                                                     options: [.prettyPrinted, .sortedKeys])
         else { return false }
         return (try? data.write(to: url, options: .atomic)) != nil

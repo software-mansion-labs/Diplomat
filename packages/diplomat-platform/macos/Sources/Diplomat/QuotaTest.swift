@@ -485,6 +485,15 @@ enum QuotaTest {
         check("…while a transcript gone from a scanned directory loses its cursor",
               !cursors.keys.contains { $0.hasSuffix("/q/b.jsonl") }
                 && cursors.keys.contains { $0.hasSuffix("/q/c.jsonl") })
+        // Foundation on macOS reads -1e400 as -infinity, which JSON cannot write back.
+        let kept = try? Data(contentsOf: cursor)
+        try? Data(#"{"startedAt":-1e400,"scannedAt":0,"totals":{"repo":-1e400,"other":0}}"#.utf8).write(to: cursor)
+        let lost = UsageScan.totals()
+        let startedAt = ((try? JSONSerialization.jsonObject(with: Data(contentsOf: cursor)))
+            as? [String: Any])?["startedAt"] as? Double
+        check("a cursor file JSON cannot write back counts as lost: the counters restart at zero",
+              lost.repo == 0 && lost.other == 0 && lost.accounts.isEmpty && startedAt?.isFinite == true)
+        try? kept?.write(to: cursor)
 
         // The ledger. Work's token is refused, which the insisting probe does not retry.
         func lastLine() -> [String: Any] {
