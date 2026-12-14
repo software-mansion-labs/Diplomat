@@ -20,7 +20,7 @@ import shutil
 import time
 from collections.abc import Callable
 
-from PySide6.QtCore import QDir, Qt, QUrl, Signal
+from PySide6.QtCore import QDir, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QColorDialog,
@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -1675,11 +1676,12 @@ class SettingsView(QWidget):
             "Fast-track limits", self._pipeline_limits, stacked=True,
             summary="The highest rating each repo's fast track fixes, reviews and merges, and "
                     "how deep its runs go",
-            detail="Low/low and deep unless set. Risk stops at medium: a high-risk item goes "
-                   "down the fast track only taken over. Depth is the Fix issues and Review PRs "
-                   "depth its fix and review runs are asked at. A Linear team's issues go by "
-                   "the repo it maps to. On a GitLab root it only sorts issues into Fast and "
-                   "Human: nothing there is fixed, fast-tracked or merged.")))
+            detail="Low/low and deep unless set. Risk asks before it goes to high, and a PR its "
+                   "diff floor holds at high risk still goes down the fast track only taken over. "
+                   "Depth is the Fix issues and Review PRs depth its fix and review runs are "
+                   "asked at. A Linear team's issues go by the repo it maps to. On a GitLab "
+                   "root it only sorts issues into Fast and Human: nothing there is fixed, "
+                   "fast-tracked or merged.")))
         self.store.local_repos_changed.connect(self._refresh_pipeline_limits)
         self._refresh_pipeline_limits()
         self._sw_pipeline_merge = self._pipeline_switch(
@@ -1695,11 +1697,11 @@ class SettingsView(QWidget):
             inner, "Split big issues", st.pipeline_fracture, "pipeline_fracture",
             "Each sync splits one issue more complex than its repo's limit into "
             "low-complexity child issues",
-            "Only an issue Diplomat may write to, not rated high risk, with no children "
-            "and no open PR fixing it, whose code shows two or more independent fixes, or "
-            "groups of fixes, to split it into. Each child is a real sub-issue and comes back "
-            "unrated; the parent is labelled diplomat:fractured. Fracture on the Pipeline "
-            "screen splits one whatever its rating.")
+            "Only an issue Diplomat may write to, rated high risk only if its repo's limit is, "
+            "with no children and no open PR fixing it, whose code shows two or more "
+            "independent fixes, or groups of fixes, to split it into. Each child is a real "
+            "sub-issue and comes back unrated; the parent is labelled diplomat:fractured. "
+            "Fracture on the Pipeline screen splits one whatever its rating.")
         options.addWidget(nest)
 
         self._pipeline_teams = QLineEdit(st.pipeline_linear_teams_raw)
@@ -1808,6 +1810,8 @@ class SettingsView(QWidget):
             if item.widget():
                 item.widget().deleteLater()
         self._pipeline_limit_sliders: dict[str, dict[str, SliderSetting]] = {}
+        # The root whose Risk slider last asked for high, until asked.
+        self._high_risk_wanted: str | None = None
         self._pipeline_depth_sliders: dict[str, SliderSetting] = {}
         limits = self.store.pipeline_limits
         roots = review.repo_roots()
@@ -1828,20 +1832,23 @@ class SettingsView(QWidget):
         name.setStyleSheet(muted(10, mono=True, bold=True))
         grid.addWidget(name, 0, 0, 1, 2)
         sliders = {}
+        levels = pipeline.LEVELS
         for row, (dim, title) in enumerate((("complexity", "Complexity"), ("risk", "Risk")), 1):
-            levels = pipeline.LEVELS[:pipeline.LEVELS.index(pipeline.MAX_LIMIT[dim]) + 1]
             slider = SliderSetting(label=f"{named} {title.lower()} limit", minimum=0,
                                    maximum=len(levels) - 1, min_label=levels[0],
                                    max_label=levels[-1], tint=_INDIGO)
-            slider.set_badge_text(lambda i, levels=levels: levels[i])
+            slider.set_badge_text(lambda i: levels[i])
             slider.set_value(levels.index(limit[dim]))
-            slider.changed.connect(lambda _i, key=key: self._on_pipeline_limit(key))
+            slider.changed.connect(
+                lambda _i, key=key, named=named: self._on_pipeline_limit(key, named))
             label = QLabel(title)
             label.setStyleSheet(muted(10))
             grid.addWidget(label, row, 0, Qt.AlignmentFlag.AlignTop)
             grid.addWidget(slider, row, 1)
             sliders[dim] = slider
         self._pipeline_limit_sliders[key] = sliders
+        sliders["risk"].released.connect(lambda key=key, named=named: QTimer.singleShot(
+            0, self, lambda: self._ask_high_risk(key, named)))
         if root.is_gitlab:
             return host
         ids = review.depth_ids()
@@ -1857,11 +1864,48 @@ class SettingsView(QWidget):
         self._pipeline_depth_sliders[key] = depth
         return host
 
-    def _on_pipeline_limit(self, key: str) -> None:
-        """A raise acts at once too, not a sync period later."""
+    def _on_pipeline_limit(self, key: str, named: str) -> None:
+        """A raise acts at once too, not a sync period later. Risk goes to high only once
+        :meth:`confirm_high_risk` says yes, asked once the slider is let go: a modal dialog
+        opened mid-drag leaves the slider held."""
         sliders = self._pipeline_limit_sliders[key]
-        self.store.set_pipeline_limit(
-            key, {dim: pipeline.LEVELS[s.value()] for dim, s in sliders.items()})
+        limit = {dim: pipeline.LEVELS[s.value()] for dim, s in sliders.items()}
+        stored = pipeline.limit(self.store.pipeline_limits.get(key))
+        self._high_risk_wanted = key if limit["risk"] == "high" != stored["risk"] else None
+        if self._high_risk_wanted:
+            sliders["risk"].set_value(pipeline.LEVELS.index(stored["risk"]))
+            if not sliders["risk"].held():
+                QTimer.singleShot(0, self, lambda: self._ask_high_risk(key, named))
+            return
+        self._write_pipeline_limit(key, limit)
+
+    def _ask_high_risk(self, key: str, named: str) -> None:
+        if self._high_risk_wanted != key:
+            return
+        self._high_risk_wanted = None
+        if self.confirm_high_risk(named):
+            sliders = self._pipeline_limit_sliders[key]
+            sliders["risk"].set_value(pipeline.LEVELS.index("high"))
+            self._write_pipeline_limit(
+                key, {dim: pipeline.LEVELS[s.value()] for dim, s in sliders.items()})
+
+    def confirm_high_risk(self, named: str) -> bool:
+        """Twin of ``HighRiskLimit.ask``."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Are you sure?")
+        box.setText("Are you sure?")
+        box.setInformativeText(
+            f"{named}'s fast track will take high-risk items and merge them with no human "
+            "review. A PR its diff floor holds at high risk, such as one touching CI, "
+            "dependencies or secrets, still needs a takeover.")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setStandardButtons(QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        box.button(QMessageBox.StandardButton.Yes).setText("Allow high risk")
+        return box.exec() == QMessageBox.StandardButton.Yes
+
+    def _write_pipeline_limit(self, key: str, limit: dict) -> None:
+        self.store.set_pipeline_limit(key, limit)
         self.store.run_pipeline_sync_async()
 
     def _on_pipeline_toggled(self, on: bool) -> None:

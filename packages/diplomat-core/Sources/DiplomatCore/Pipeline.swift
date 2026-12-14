@@ -29,10 +29,11 @@ public struct PipelineRating: Codable, Equatable, Sendable {
     }
 
     public static let low = PipelineRating(risk: .low, complexity: .low)
-    /// The highest limit a root may set: a high-risk item takes a takeover.
-    public static let maxLimit = PipelineRating(risk: .medium, complexity: .high)
 
     public func fits(_ limit: PipelineRating) -> Bool { risk <= limit.risk && complexity <= limit.complexity }
+
+    /// `fits`, for a PR's diff floor: a high-risk one (`PipelineGate`'s hard stops) fits no limit.
+    public func floorFits(_ limit: PipelineRating) -> Bool { risk < .high && fits(limit) }
 
     public func atLeast(_ floor: PipelineRating) -> PipelineRating {
         PipelineRating(risk: max(risk, floor.risk), complexity: max(complexity, floor.complexity))
@@ -361,7 +362,7 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
         public var repo: String
         public var path: String
         public var me: String
-        /// The highest rating its fast track takes, at most `PipelineRating.maxLimit`.
+        /// The highest rating its fast track takes.
         public let limit: PipelineRating
         /// A GitLab root's host; nil on GitHub.
         public var host: String?
@@ -375,8 +376,7 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
             self.repo = repo
             self.path = path
             self.me = me
-            self.limit = PipelineRating(risk: min(limit.risk, PipelineRating.maxLimit.risk),
-                                        complexity: min(limit.complexity, PipelineRating.maxLimit.complexity))
+            self.limit = limit
             self.host = host
         }
 

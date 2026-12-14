@@ -169,8 +169,9 @@ private extension PipelineTestRun {
                   && Store.pipelineLimits(#"{"o/r": {"risk": "medium", "complexity": "high"}}"#) == ["o/r": raised]
                   && Store.pipelineLimits(nil).isEmpty && Store.pipelineLimits("not json").isEmpty
                   && Store.pipelineLimits("[]").isEmpty)
-        check("…a hand-edited one by its slug lowercased, low where it is no level, risk stopping at medium",
-              Store.pipelineLimits(#"{"O/R": {"risk": "high", "complexity": "high"}}"#) == ["o/r": raised]
+        check("…a hand-edited one by its slug lowercased, low where it is no level, high risk kept",
+              Store.pipelineLimits(#"{"O/R": {"risk": "high", "complexity": "high"}}"#)
+                  == ["o/r": PipelineRating(risk: .high, complexity: .high)]
                   && Store.pipelineLimits(#"{"o/r": {"risk": "severe", "complexity": 2}, "a/b": "medium", "c/d": {}}"#)
                       == ["o/r": .low, "a/b": .low, "c/d": .low]
                   && Store.pipelineLimits(#"{"o/r": {"complexity": "medium", "extra": "high"}}"#)
@@ -351,9 +352,10 @@ private extension PipelineTestRun {
         store.pinRoots(rootsShown + [PRRef.LocalRepo(owner: "g", repo: "third", path: scratch.path)])
         settle(settingsWindow)
         check("…one switch a root", switches().count == switchesShown + 1)
-        // A Complexity slider has three stops, a Risk one two, a Depth one four.
+        // A Complexity slider and a Risk one, in that order, have three stops; a Depth one four.
         var written: [String] = []
-        for slider in PipelineTest.views(in: settingsWindow.contentView) as [NSSlider] where slider.numberOfTickMarks == 3 {
+        let limitSliders = (PipelineTest.views(in: settingsWindow.contentView) as [NSSlider]).filter { $0.numberOfTickMarks == 3 }
+        for slider in limitSliders.indices.filter({ $0 % 2 == 0 }).map({ limitSliders[$0] }) {
             store.pipelineLimits = [:]
             slider.doubleValue = 0.5
             _ = slider.sendAction(slider.action, to: slider.target)
@@ -364,6 +366,37 @@ private extension PipelineTestRun {
         check("Fast-track limits: a Complexity slider per root, in their order, each writing its root's by its key",
               written == ["o/r", "gitlab.com/g/third", "g/third"]
                   && store.pipelineLimits == ["g/third": PipelineRating(risk: .low, complexity: .medium)])
+        // o/r's Risk slider: high asks first, once the slider's action is over.
+        var asked: [String] = []
+        var answer = false
+        HighRiskLimit.confirm = { asked.append($0); return answer }
+        func moveRisk(_ to: [Double]) -> [String] {
+            for at in to {
+                limitSliders[1].doubleValue = at
+                _ = limitSliders[1].sendAction(limitSliders[1].action, to: limitSliders[1].target)
+            }
+            let during = asked
+            settle(settingsWindow)
+            return during
+        }
+        let mediumRisk = PipelineRating(risk: .medium, complexity: .low)
+        store.pipelineLimits = ["o/r": mediumRisk]
+        settle(settingsWindow)
+        let askedDuring = moveRisk([1])
+        check("Fast-track limits: risk moved to high asks once the slider's action is over, a no keeping it",
+              askedDuring.isEmpty && asked == ["o/r"] && store.pipelineLimits == ["o/r": mediumRisk])
+        answer = true
+        _ = moveRisk([1, 1, 1])
+        check("…a yes raising it, its complexity kept, asked once a move",
+              asked == ["o/r", "o/r"] && store.pipelineLimits == ["o/r": PipelineRating(risk: .high, complexity: .low)])
+        _ = moveRisk([0])
+        store.pipelineLimits = ["o/r": mediumRisk]
+        settle(settingsWindow)
+        _ = moveRisk([1, 0])
+        check("…lowered with no question, nor one for high left before it was asked",
+              asked == ["o/r", "o/r"] && store.pipelineLimits == ["o/r": .low])
+        HighRiskLimit.confirm = HighRiskLimit.ask
+        store.pipelineLimits = [:]
         var depthsWritten: [String] = []
         for slider in PipelineTest.views(in: settingsWindow.contentView) as [NSSlider] where slider.numberOfTickMarks == 4 {
             store.pipelineDepths = [:]

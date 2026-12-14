@@ -785,7 +785,7 @@ final class PipelineSync {
     /// `e`'s first rating is to be rated again instead of finished (`PipelineCachedRating.first`).
     func rateAgain(_ e: PipelineEntry) -> Bool {
         guard pushedPast(e), let c = cache[e.id] else { return false }
-        return c.rating.atLeast(e.item.floor ?? c.rating).fits(limit(e)) && closesHold(e) == nil
+        return fitsLimit(c.rating, e) && closesHold(e) == nil
     }
 
     /// `e`'s first rating waits to be rated again: Rate is on, as the sync started or since, or a
@@ -1098,6 +1098,10 @@ final class PipelineSync {
     }
 
     func limit(_ e: PipelineEntry) -> PipelineRating { e.root?.limit ?? .low }
+
+    func fitsLimit(_ r: PipelineRating, _ e: PipelineEntry) -> Bool {
+        r.fits(limit(e)) && e.item.floor?.floorFits(limit(e)) != false
+    }
 
     /// `lifted`: whatever its rating or triage, as when taken over.
     func isCandidate(_ x: PipelineEntry, lifted: Bool = false) -> Bool {
@@ -1755,7 +1759,7 @@ final class PipelineSync {
     /// ask of a PR on the fast track not taken over.
     func fitsTrack(_ e: PipelineEntry) -> Bool {
         guard let r = e.item.rating else { return false }
-        return r.atLeast(e.item.floor ?? r).fits(limit(e)) && closesHold(e) == nil
+        return fitsLimit(r, e) && closesHold(e) == nil
     }
 
     func track(_ i: Int) {
@@ -2058,7 +2062,7 @@ final class PipelineSync {
                 // A takeover is for the issue as it stands.
                 guard !picks.contains(i), !takenOver(e), fractureRefusal(e) == nil, state.unsplit[e.id] == nil,
                       !backingOff(e.id), let r = e.item.rating else { return false }
-                return r.complexity > limit(e).complexity && r.risk != .high
+                return r.complexity > limit(e).complexity && (r.risk != .high || limit(e).risk == .high)
             }.sorted(by: newer)
             picks += auto.prefix(1)
         }
@@ -2346,7 +2350,7 @@ final class PipelineSync {
                 stage = e.item.rating == nil ? .unrated : .human
             } else if !own(e) || !has(e, model.labels.fastTrack) {
                 stage = e.item.rating == nil ? .unrated : .human
-                if own(e), let r = e.item.rating, r.atLeast(floor).fits(limit(e)) {
+                if own(e), let r = e.item.rating, fitsLimit(r, e) {
                     hold = e.unwritable.map { "off the fast track: \($0)" }
                         ?? (rerating(e) ? (state.declined.contains(e.id)
                                 ? "off the fast track until Rate now: a rating asked for it was cancelled"
@@ -2370,7 +2374,7 @@ final class PipelineSync {
             } else if !takenOver(e), let r = e.item.rating, !r.fits(limit(e)) {
                 stage = .human
                 hold = "off the fast track: it is " + PipelineGate.Hold.rated(r).message
-            } else if !takenOver(e), !floor.fits(limit(e)) {
+            } else if !takenOver(e), !floor.floorFits(limit(e)) {
                 stage = .human
                 hold = "off the fast track: " + PipelineGate.Hold.floor(floor).message
             } else if clearedByMe(e) {

@@ -257,14 +257,13 @@ def test_each_repos_fast_track_limit_persists_by_its_lowercased_key():
     ("not json", {}),
     ("[]", {}),
     ('{"O/R": {"risk": "high", "complexity": "high"}}',
-     {"o/r": {"risk": "medium", "complexity": "high"}}),
+     {"o/r": {"risk": "high", "complexity": "high"}}),
     ('{"o/r": {"risk": "severe", "complexity": 2}, "a/b": "medium", "c/d": {}}',
      {"o/r": LOW, "a/b": LOW, "c/d": LOW}),
     ('{"o/r": {"complexity": "medium", "extra": "high"}}',
      {"o/r": {"risk": "low", "complexity": "medium"}}),
 ])
-def test_a_hand_edited_limit_reads_low_where_it_is_no_level_and_risk_stops_at_medium(
-        raw, limits):
+def test_a_hand_edited_limit_reads_low_where_it_is_no_level(raw, limits):
     app_settings().setValue("pipelineLimits", raw)
     assert Store().pipeline_limits == limits
 
@@ -1907,7 +1906,7 @@ def test_each_limit_is_written_where_a_running_sync_reads_it(pipe):
     """Every repo's, a hand-edited one as a sync would be handed it."""
     app_settings().setValue("pipelineLimits", '{"A/B": {"risk": "high"}}')
     pipe.set_pipeline_limit("o/r", {"risk": "medium", "complexity": "high"})
-    assert _control()["limits"] == {"a/b": {"risk": "medium", "complexity": "low"},
+    assert _control()["limits"] == {"a/b": {"risk": "high", "complexity": "low"},
                                     "o/r": {"risk": "medium", "complexity": "high"}}
 
 
