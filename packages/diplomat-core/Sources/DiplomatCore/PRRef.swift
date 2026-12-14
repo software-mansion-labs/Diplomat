@@ -159,12 +159,25 @@ public struct PRRef: Equatable {
     /// The capture groups (index 0 = whole match, 1…n = groups) of the first match
     /// of `pattern` in `s`, or nil when it doesn't match.
     private static func firstMatch(_ s: String, _ pattern: String) -> [String]? {
-        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        guard let re = regex(pattern) else { return nil }
         let full = NSRange(s.startIndex..., in: s)
         guard let m = re.firstMatch(in: s, options: [], range: full) else { return nil }
         return (0..<m.numberOfRanges).map { i in
             Range(m.range(at: i), in: s).map { String(s[$0]) } ?? ""
         }
+    }
+
+    private static let compiledLock = NSLock()
+    private static var compiled: [String: NSRegularExpression] = [:]
+
+    /// `pattern` compiled once: compiling costs many times what a match does.
+    private static func regex(_ pattern: String) -> NSRegularExpression? {
+        compiledLock.lock()
+        defer { compiledLock.unlock() }
+        if let re = compiled[pattern] { return re }
+        let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+        compiled[pattern] = re
+        return re
     }
 }
 

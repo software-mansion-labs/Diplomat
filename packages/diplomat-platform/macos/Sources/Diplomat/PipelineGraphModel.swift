@@ -32,6 +32,15 @@ final class PipelineGraphModel {
         fit(layout)
     }
 
+    /// The part of the graph in its room, unzoomed; all of it until the room is known.
+    func shown(_ layout: PipelineLayout) -> CGRect {
+        let all = CGRect(origin: .zero, size: layout.size)
+        guard room != .zero else { return all }
+        let rect = CGRect(x: -pan.x / zoom, y: -pan.y / zoom, width: room.width / zoom, height: room.height / zoom)
+            .intersection(all)
+        return rect.isNull ? .zero : rect
+    }
+
     func reset() {
         zoom = 1
         pan = .zero

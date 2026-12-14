@@ -635,6 +635,24 @@ private extension PipelineTestRun {
         check("a concluded fix is not asked for again, hours later", ids().isEmpty)
         check("…and its record outlives the backoff ceiling while it is owed",
               store.loadPipelineAttempts()[fix.key]?.concludedAt == t1)
+        let card = store.pipelineShown?.items.first { $0.id == issue }
+        check("…and the screen shows its card held so, Start fix still on",
+              card?.hold == Store.pipelineFixAnswered
+                  && card.map { PipelineActions($0, in: store.pipelineShown!, store: store).fixEnabled } == true)
+        var fastTrack = items[1]
+        fastTrack.stage = .fastTrack
+        let reviewed = PipelineTickResult(at: Date(), items: [items[0], fastTrack], effects: [fix, review])
+        let reviewedAt = { (stamp: String, at: Date?) in
+            ReviewAttempt(requestedAt: stamp, lastDispatchedAt: t1, attempts: 1, concludedAt: at)
+        }
+        check("held: a fix or a review concluded at the stamp the sync owes, not one open or at another head",
+              Store.pipelineAnswered(reviewed, attempts: [fix.key: reviewedAt("fix", t1),
+                                                          review.key: reviewedAt("aaa111", t1)]).items.map(\.hold)
+                  == [Store.pipelineFixAnswered,
+                      "its review at aaa111 reported back or was cancelled, so no sync asks for another at that head"]
+                  && Store.pipelineAnswered(reviewed, attempts: [fix.key: reviewedAt("fix", nil),
+                                                                 review.key: reviewedAt("old000", t1)]).items.map(\.hold)
+                      == [nil, nil])
     }
 
     func keptRecords() async {
@@ -676,8 +694,9 @@ private extension PipelineTestRun {
         check("…as a sync saves them", store.loadPipelineAttempts().isEmpty)
         let closedNow = ReviewAttempt(requestedAt: "fix", lastDispatchedAt: t0, attempts: 1, concludedAt: later)
         // Runs while the pass awaits the review's in-flight probe.
-        Task { @MainActor in store.savePipelineAttempts([gone: closedNow]) }
+        Store.pipelineProbeGate = { self.store.savePipelineAttempts([self.gone: closedNow]) }
         await store.applyPipeline(result([review]), now: later)
+        Store.pipelineProbeGate = nil
         check("…onto the records a run concluded while its pass awaited",
               store.loadPipelineAttempts()[gone] == closedNow && store.loadPipelineAttempts()[review.key] != nil)
         clearQueue()
@@ -709,6 +728,11 @@ private extension PipelineTestRun {
         await store.applyPipeline(result([fix, review]), now: t3)
         await store.applyPipeline(result([fix, review]), now: t3.addingTimeInterval(60))
         check("…so no sync asks for either again, past every backoff", ids().isEmpty)
+        store.pipelineResult = result([fix, review])
+        let holds = store.pipelineShown?.items.reduce(into: [String: String]()) { $0[$1.id] = $1.hold }
+        check("…each card held, a cancel named beside a reported run",
+              holds?[issue] == "its fix run reported back or was cancelled, so no sync asks for another: Start fix does"
+                  && holds?[pr] == "its review at aaa111 reported back or was cancelled, so no sync asks for another at that head")
         let headMoved = PipelineEffect.review(repo: "o/r", number: 90011, url: pr, headSha: "ccc333",
                                               author: "latekvo")
         await store.applyPipeline(result([fix, headMoved]), now: t3)
@@ -724,15 +748,17 @@ private extension PipelineTestRun {
         clearQueue()
         store.savePipelineAttempts([:])
         // Each runs while the pass awaits the review's in-flight probe.
-        Task { @MainActor in store.cancelRequestedWork(fixKey) }
+        Store.pipelineProbeGate = { self.store.cancelRequestedWork(self.fixKey) }
         await store.applyPipeline(result([fix, review]), now: t2)
+        Store.pipelineProbeGate = nil
         await store.applyPipeline(result([fix, review]), now: t3)
         check("…a Cancel of an ask its sync's pass queued, while that pass awaits", ids() == [reviewKey])
         clearQueue()
         store.savePipelineAttempts([:])
         await store.applyPipeline(result([fix]), now: t2)
-        Task { @MainActor in store.cancelRequestedWork(fixKey) }
+        Store.pipelineProbeGate = { self.store.cancelRequestedWork(self.fixKey) }
         await store.applyPipeline(result([review, fix]), now: t3)
+        Store.pipelineProbeGate = nil
         check("…or of one queued before, while a later pass awaits", ids() == [reviewKey])
         clearQueue()
         store.savePipelineAttempts([:])
@@ -751,8 +777,9 @@ private extension PipelineTestRun {
               ids().isEmpty && store.loadPipelineAttempts()[movedFix.key]?.concludedAt != nil)
         clearQueue()
         store.savePipelineAttempts([:])
-        Task { @MainActor in store.pipelineFastTrack = false }
+        Store.pipelineProbeGate = { self.store.pipelineFastTrack = false }
         await store.applyPipeline(result([review]), now: t2)
+        Store.pipelineProbeGate = nil
         check("Fast track turned off while a pass awaits queues no review", ids().isEmpty)
         store.pipelineFastTrack = true
         clearQueue()
@@ -1361,6 +1388,15 @@ private extension PipelineTestRun {
         check("a line too wide for its card shrinks ×0.85 a step, no further than its least",
               steps.count == 5 && zip(steps, [1.8, 1.53, 1.3005, 1.105425, 1]).allSatisfy { abs($0 - $1) < 1e-9 }
                   && PipelineZoom.steps(1, down: 1) == [1])
+        let step = pow(1.05, -18.0)
+        check("a card's chips and lines grow by 1 / zoom in 5% steps, set again only past one",
+              PipelineZoom.grow(2) == 1 && PipelineZoom.grow(1) == 1
+                  && abs(PipelineZoom.grow(step) - 1 / step) < 1e-9
+                  && PipelineZoom.grow(step * 0.99) == PipelineZoom.grow(step * 1.01)
+                  && PipelineZoom.grow(step * 1.03) < PipelineZoom.grow(step))
+        check("a card's queue badge is looked up by its item's id",
+              PipelineView.badges(grid, [Store.pipelineIdentity(gh(2)): .agent]) == [gh(2): .agent]
+                  && PipelineView.badges(grid, [:]).isEmpty)
 
         let model = PipelineGraphModel()
         model.room = CGSize(width: 300, height: 200)
@@ -1392,6 +1428,14 @@ private extension PipelineTestRun {
         check("…at the graph's far corner, as far as it goes",
               CGRect(origin: .zero, size: model.room).contains(f[gh(5)]!.offsetBy(dx: model.pan.x, dy: model.pan.y))
                   && model.pan == CGPoint(x: model.room.width - grid.size.width, y: model.room.height - grid.size.height))
+        model.reset()
+        check("the graph is drawn as far as its room shows it", model.shown(grid) == CGRect(x: 0, y: 0, width: 300, height: 200))
+        model.zoom(to: 2, at: .zero, grid)
+        model.drag(from: .zero, to: CGPoint(x: -100, y: -50), band: false, ended: true, grid)
+        check("…zoomed and panned, as the graph's unzoomed points", model.shown(grid) == CGRect(x: 50, y: 25, width: 150, height: 100))
+        model.room = .zero
+        check("…whole until the room is known", model.shown(grid) == CGRect(origin: .zero, size: grid.size))
+        model.room = CGSize(width: 300, height: 200)
         model.reset()
         model.selection = PipelineSelection(ids: [gh(5)], anchor: gh(5))
         let a = CGPoint(x: f[gh(1)]!.midX, y: f[gh(1)]!.midY), b = CGPoint(x: f[gh(4)]!.midX, y: f[gh(4)]!.midY)
@@ -3018,9 +3062,9 @@ enum PipelineTest {
             Store.linearLoginOverride = (open: { _ in false }, mcp: mcp(secs: 10),
                                          transport: linear(token: granted, revoke: revoke))
             var busy = false
-            await underWay({ await store.signOutOfLinear() }, busy: { store.linearSigningOut }) {
-                busy = store.linearSigningOut
-            }
+            Store.linearBusyGate = { busy = store.linearSigningOut }
+            await store.signOutOfLinear()
+            Store.linearBusyGate = nil
             return busy
         }
 
@@ -3170,10 +3214,12 @@ enum PipelineTest {
         store.linearKey = "  lin_api_selftest\n"
         sent = []
         var saving = false
-        await underWay({ await store.signInToLinearWithKey() }, busy: { store.linearSavingKey }) {
+        Store.linearBusyGate = {
             saving = store.linearSavingKey && store.linearLoginNote == nil && summary() == "Checking the key with Linear…"
             await store.signInToLinearWithKey()
         }
+        await store.signInToLinearWithKey()
+        Store.linearBusyGate = nil
         for _ in 0..<200 where ticks == 0 { try? await Task.sleep(nanoseconds: 10_000_000) }
         check("…a good one: busy until Linear answers, a second Save meanwhile asking nothing, then saved trimmed",
               saving && !store.linearSavingKey && sent.count == 1 && store.linearLoginNote == nil

@@ -17,7 +17,7 @@ from test_autofix import fake_probes
 
 from diplomat_app import bans, pipelineview
 from diplomat_app.pipelineview import EventRow, PipelineView, two_lines
-from diplomat_app.store import Store
+from diplomat_app.store import PIPELINE_ATTEMPTS, Store
 from diplomat_runtime import autofix, comms, review
 from diplomat_runtime.prref import LocalRepo
 from diplomat_runtime.models import Fmt
@@ -1134,6 +1134,85 @@ def test_a_zoomed_graph_is_painted_and_clicked_at_its_zoom(store):
     assert view.selection == {P9}
 
 
+def _render(canvas, region=None) -> QImage:
+    """The canvas as a paint draws it: whole, or only ``region`` as an exposure of it does."""
+    from PySide6.QtGui import QRegion
+
+    image = QImage(canvas.size(), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(0)
+    if region is None:
+        canvas.render(image)
+    else:
+        canvas.render(image, region.topLeft(), QRegion(region))
+    return image
+
+
+def test_a_paint_lays_out_only_the_cards_and_connectors_it_exposes(store, monkeypatch):
+    """A step of zoom or pan on a tall graph costs what the window shows, not the graph."""
+    import PySide6.QtGui as QtGui
+    from PySide6.QtCore import QRect
+
+    cards, stroked = [], []
+    paint = pipelineview.GraphCanvas._paint_card
+
+    def card_spy(self, p, rect, face, selected):
+        cards.append(face.label)
+        paint(self, p, rect, face, selected)
+
+    class Recording(QtGui.QPainter):
+        def strokePath(self, path, pen):  # noqa: N802
+            stroked.append(path)
+            return super().strokePath(path, pen)
+
+    monkeypatch.setattr(pipelineview.GraphCanvas, "_paint_card", card_spy)
+    monkeypatch.setattr(pipelineview, "QPainter", Recording)
+    view = PipelineView(store)
+    canvas = view.canvas
+    view._set_zoom(2.0)
+    canvas.resize(canvas.minimumSize())
+    ends = {id(c.path): (c.source, c.target) for c in canvas.connectors}
+
+    def painted(region: QRect) -> tuple[list[str], set]:
+        del cards[:], stroked[:]
+        _render(canvas, region)
+        return cards[:], {ends[id(path)] for path in stroked}
+
+    # Inside #5, and in the gap between #4 and the column it splits into.
+    assert painted(_scaled(canvas.cards[I5], 2.0).toRect().adjusted(20, 20, -20, -20)) == (
+        ["#5"], set())
+    assert painted(QRect(410, 260, 54, 120)) == ([], {(I4, I5), (I4, I6)})
+    assert len(painted(canvas.rect())[0]) == 9
+
+
+@pytest.mark.parametrize("zoom", [2.0, 1.0, 0.6, 0.35])
+def test_a_paint_of_part_of_the_graph_draws_it_as_a_whole_paint_does(store, zoom):
+    """Up to the antialiased edge of each outline and connector beside what it exposes.
+    Solid connectors: Qt lays a dotted one's dots out differently under a clip."""
+    from PySide6.QtCore import QRect
+
+    result = _result()
+    for edge in result["graph"]["edges"]:
+        edge["kind"] = "fixes"
+    store.pipeline_result = result
+    view = PipelineView(store)
+    view._set_selection(frozenset({P2, I5}), I5)
+    view._set_zoom(zoom)
+    # Out of its scroll area, which would resize it as it renders.
+    canvas = view.graph_scroll.takeWidget()
+    canvas.resize(canvas.minimumSize())
+    whole = _render(canvas)
+    strips = []
+    for rect in canvas.cards.values():
+        r = _scaled(rect, zoom).toAlignedRect()
+        strips += [QRect(r.left(), r.top() - 3, r.width(), 3),
+                   QRect(r.left(), r.bottom() + 1, r.width(), 3),
+                   QRect(r.left() - 3, r.top(), 3, r.height()),
+                   QRect(r.right() + 1, r.top(), 3, r.height())]
+    strips += [QRect(round((28 + 170 + 24 + column * 218) * zoom) - 1, 0, 3, canvas.height())
+               for column in (0, 1)]
+    for strip in strips:
+        assert _render(canvas, strip).copy(strip) == whole.copy(strip), strip
+
 def _ink(view, zoom: float, monkeypatch, *items: str) -> list[tuple[str, float, QRectF | None]]:
     """What the canvas draws at ``zoom``, of ``items`` alone if any: each text with the scale
     it is drawn at on screen and its box there, if it has one. A hold mark is "hold"."""
@@ -1833,6 +1912,22 @@ def test_start_fix_is_off_for_a_held_issue_the_hold_saying_why(store):
     view.select(I5)
     fix = view.buttons["fix"]
     assert (fix.isEnabled(), _tip(fix)) == (False, held)
+
+
+def test_a_candidate_whose_fix_run_reported_back_says_so_and_start_fix_asks_again(store):
+    """The sync owes its fix every sync, but its run concluded: no sync asks again."""
+    fix = {"kind": "fixIssue", "repo": "o/r", "number": 5, "url": I5, "author": "",
+           "key": f"pipeline-fix:{I5}", "stamp": "fix"}
+    store.pipeline_result = {**_result(), "effects": [fix]}
+    store._save_attempts(PIPELINE_ATTEMPTS, {fix["key"]: autofix.ReviewAttempt(
+        "fix", 100.0, 1, concluded_at=200.0)})
+    view = PipelineView(store)
+    view.select(I5)
+    answered = ("its fix run reported back or was cancelled, so no sync asks for another: "
+                "Start fix does")
+    assert view.canvas.faces[I5].hold == answered
+    assert f"Held: {answered}" in _labels(view.detail)
+    assert view.buttons["fix"].isEnabled()
 
 
 def test_why_start_fix_queued_nothing_shows_under_the_buttons(store, monkeypatch):

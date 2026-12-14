@@ -6426,9 +6426,11 @@ class Store(QObject):
         last sync emitted for it; failing that, a GitHub issue's from its link, by whose
         text it carries (``splitFrom``, else its author). A Linear issue's text is
         Diplomat's read, so its fix is only the emitted one. None for an issue assigned to
-        someone else, which a fix would claim, or one a hold stops. Twin of
-        ``Store.pipelineFixEffect``."""
-        if item.get("kind") != "issue" or not item.get("writable") or item.get("hold"):
+        someone else, which a fix would claim, or one held but by
+        :data:`pipeline.FIX_ANSWERED`. Twin of ``Store.pipelineFixEffect``."""
+        hold = item.get("hold")
+        if (item.get("kind") != "issue" or not item.get("writable")
+                or (hold and hold != pipeline.FIX_ANSWERED)):
             return None
         item_id = str(item.get("id") or "")
         emitted = next((e for e in (self.pipeline_result or {}).get("effects") or []
@@ -6443,6 +6445,10 @@ class Store(QObject):
         return {"kind": "fixIssue", "repo": item.get("repo"), "number": split[1],
                 "url": item_id, "author": str(item.get("splitFrom") or item.get("author") or ""),
                 "key": f"pipeline-fix:{item_id}", "stamp": "fix"}
+
+    def pipeline_answered(self, result: dict) -> dict:
+        """:func:`pipeline.answered` by this machine's attempt records."""
+        return pipeline.answered(result, self._load_attempts(PIPELINE_ATTEMPTS))
 
     def pipeline_fix_unknown(self, item: dict) -> str:
         """Why an issue has no :meth:`pipeline_fix_effect`, said to the operator."""
