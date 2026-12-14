@@ -407,7 +407,7 @@ public enum PipelineGate {
         if !c.trackLabels { return .offTrack }
         if let held = closes(c.fixesCandidate, c.closesUnwritable) { return held }
         if !c.takenOver && c.rating?.fits(c.limit) != true { return .rated(c.rating) }
-        if !c.takenOver && !c.floor.fits(c.limit) { return .floor(c.floor) }
+        if !c.takenOver && !c.floor.floorFits(c.limit) { return .floor(c.floor) }
         if c.mergeable == "CONFLICTING" { return .conflicting }
         if c.mergeable != "MERGEABLE" || ["", "UNKNOWN"].contains(c.mergeState) { return .mergeabilityUnknown }
         // `--admin` merges a PR behind its base without testing it against the base; GitHub

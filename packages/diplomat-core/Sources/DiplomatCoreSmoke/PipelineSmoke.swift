@@ -7088,10 +7088,11 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
 
     check(mediumRisk.fits(mediumRisk) && low.fits(mediumRisk) && !rating(.medium, .medium).fits(mediumRisk)
           && !rating(.low, .high).fits(rating(.medium, .medium)), "a rating fits a limit in both dimensions")
-    check(limited(rating(.high, .high)).limit == rating(.medium, .high), "high risk is no limit")
+    let highest = rating(.high, .high)
+    check(limited(highest).limit == highest, "high risk is a limit")
     let decoded = try CommsLog.decoder.decode(PipelineSettings.Root.self, from: Data(
         #"{"owner":"acme","repo":"app","path":"/w","me":"op","limit":{"risk":"high","complexity":"medium"}}"#.utf8))
-    check(decoded.limit == rating(.medium, .medium), "a limit read is capped too: \(decoded.limit)")
+    check(decoded.limit == rating(.high, .medium), "a limit read keeps it: \(decoded.limit)")
     check(try CommsLog.decoder.decode(PipelineSettings.Root.self, from: CommsLog.encoder.encode(decoded)) == decoded,
           "a root's limit round-trips")
 
@@ -7127,11 +7128,15 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
     check(PipelineGate.hold(gate, me: "op") == .rated(mediumRisk), "a PR rated past it does not")
     gate.rating = low
     check(PipelineGate.hold(gate, me: "op") == .floor(mediumRisk), "nor one its diff floors past it")
+    (gate.limit, gate.rating) = (highest, rating(.high, .low))
+    check(PipelineGate.hold(gate, me: "op") == nil, "a PR rated high risk merges within a high limit")
+    gate.floor = rating(.high, .low)
+    check(PipelineGate.hold(gate, me: "op") == .floor(rating(.high, .low)), "a high-risk floor holds it whatever the limit")
 
     // An issue is a candidate, and its fix asked for, within its root's limit.
-    func issue(_ r: PipelineSettings.Root, _ name: String) -> Synced {
+    func issue(_ r: PipelineSettings.Root, _ name: String, risk: String = "medium") -> Synced {
         let t = only([4])
-        t.issues[0].labels = ["risk:medium", "complexity:low"]
+        t.issues[0].labels = ["risk:\(risk)", "complexity:low"]
         return sync(t, PipelineSettings(roots: [r], fix: true), dir("issue-" + name), t0)
     }
     let heldIssue = issue(root, "low"), fixedIssue = issue(riskier, "medium")
@@ -7139,6 +7144,9 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
           "medium risk past a low/low limit: \(stageOf(heldIssue.result, issueURL(4)))")
     check(stageOf(fixedIssue.result, issueURL(4)) == "candidate/fast" && fixedIssue.result.effects == [fixFX(4)],
           "medium risk within its limit: \(stageOf(fixedIssue.result, issueURL(4))) \(fixedIssue.result.effects)")
+    let riskyIssue = issue(limited(rating(.high, .low)), "high", risk: "high")
+    check(stageOf(riskyIssue.result, issueURL(4)) == "candidate/fast" && riskyIssue.result.effects == [fixFX(4)],
+          "high risk within a high limit: \(stageOf(riskyIssue.result, issueURL(4))) \(riskyIssue.result.effects)")
 
     // A Linear issue goes by the limit of the root its team maps to.
     func ticket(_ r: PipelineSettings.Root, _ name: String) -> Synced {
@@ -7156,27 +7164,40 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
           "a Linear issue within it: \(stageOf(fixedTicket.result, linearURL("ENG-3"))) \(fixedTicket.result.effects)")
 
     // Split big issues splits only an issue more complex than its root's limit.
-    func split(_ r: PipelineSettings.Root, _ name: String) -> Synced {
+    func split(_ r: PipelineSettings.Root, _ name: String, risk: String = "low") -> Synced {
         let t = only([3])
-        t.issues[0].labels = ["risk:low", "complexity:medium"]
+        t.issues[0].labels = ["risk:\(risk)", "complexity:medium"]
         return sync(t, PipelineSettings(roots: [r], fracture: true), dir("split-" + name), t0)
     }
     let splitLow = split(root, "low"), splitMedium = split(limited(rating(.low, .medium)), "medium")
     check(splitLow.claude == ["sonnet fracture Split the storage layer"], "split past its limit: \(splitLow.claude)")
     check(splitMedium.claude.isEmpty && stageOf(splitMedium.result, issueURL(3)) == "candidate/fast",
           "not split within it: \(splitMedium.claude) \(stageOf(splitMedium.result, issueURL(3)))")
+    // A high-risk one only where its limit takes high risk.
+    let splitRiskyLow = split(root, "risky-low", risk: "high"), splitRisky = split(limited(rating(.high, .low)), "risky", risk: "high")
+    check(splitRiskyLow.claude.isEmpty && splitRisky.claude == ["sonnet fracture Split the storage layer"],
+          "a high-risk issue split: \(splitRiskyLow.claude) \(splitRisky.claude)")
 
     // A PR's first rating puts it on the fast track within its root's limit.
-    func firstRating(_ r: PipelineSettings.Root, _ name: String) -> Synced {
+    func firstRating(_ r: PipelineSettings.Root, _ name: String, risk: String = "medium",
+                     _ change: (Trackers) -> Void = { _ in }) -> Synced {
         let t = only([4, 11])
         t.prs[0].body = "Fixes #4."
-        t.ratings["Fix the docs link"] = ["risk": "medium", "complexity": "low", "why": "a link and its test"]
+        t.ratings["Fix the docs link"] = ["risk": risk, "complexity": "low", "why": "a link and its test"]
+        change(t)
         return sync(t, PipelineSettings(roots: [r], rate: true, fastTrack: true), dir("first-" + name), t0)
     }
     let rated = firstRating(root, "low"), tracked = firstRating(riskier, "medium")
     let labelled = ["label risk:medium exists", "+risk:medium #11", "+complexity:low #11"]
+    let trackLabel = ["label diplomat:fast-track exists", "+diplomat:fast-track #11"]
     check(rated.writes == labelled, "rated past its limit: \(rated.writes)")
-    check(tracked.writes == labelled + ["label diplomat:fast-track exists", "+diplomat:fast-track #11"], "rated within it: \(tracked.writes)")
+    check(tracked.writes == labelled + trackLabel, "rated within it: \(tracked.writes)")
+    // High risk within a high limit; a diff floored at high risk stays off whatever the limit.
+    let riskyRated = firstRating(limited(highest), "high", risk: "high")
+    let riskyFloored = firstRating(limited(highest), "high-floored", risk: "high") { $0.prs[0].moreFiles = 1 }
+    let riskyLabelled = ["label risk:high exists", "+risk:high #11", "+complexity:low #11"]
+    check(riskyRated.writes == riskyLabelled + trackLabel && riskyFloored.writes == riskyLabelled,
+          "rated high within a high limit: \(riskyRated.writes) \(riskyFloored.writes)")
 
     // A PR cleared at a re-rate within its root's limit merges; past it, it holds there, its
     // labels on; and a limit lowered mid-sync stops the merge.
@@ -7196,13 +7217,13 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
           "re-rated past its limit: \(past.writes) \(stageOf(past.result, prURL(13)))")
     check(within.writes == ["merge #13 --squash \(sha("c3"))", "comment #13"], "re-rated within it: \(within.writes)")
     // At the widest limit, a file the read did not list still holds the merge.
-    let widest = limited(PipelineRating.maxLimit)
+    let widest = limited(highest)
     var listedPR: Trackers!
     let listed = try cleared(widest, "listed") { listedPR = $0 }
     let unlisted = try cleared(widest, "unlisted") { $0.prs[0].moreFiles = 1 }
     check(merged(listed) && !merged(unlisted), "a file unlisted: \(listed.writes) \(unlisted.writes)")
     // Its comment names its rating and its root's limit, each in its place.
-    check(listedPR.prs[0].comments.map(\.body) == [mergeComment(sha("c3"), rated: mediumRisk, within: PipelineRating.maxLimit)],
+    check(listedPR.prs[0].comments.map(\.body) == [mergeComment(sha("c3"), rated: mediumRisk, within: highest)],
           "the merge comment: \(listedPR.prs[0].comments)")
     // A fast-track PR within it is rated again at its clean head, then merges.
     func atClean(_ diff: String? = nil) -> Trackers {
@@ -7223,6 +7244,20 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
     check(binaryAgain.claude == ["opus Clear the cache on logout"] && !merged(binaryAgain) && binaryAgain.writes.isEmpty
           && stageOf(binaryAgain.result, prURL(13)) == "human/human (off the fast track: re-rated high risk, low complexity at this head)",
           "rated again past it by its diff: \(binaryAgain.claude) \(binaryAgain.writes) \(stageOf(binaryAgain.result, prURL(13)))")
+    // At the widest limit, rated again high risk, it merges; held at high risk there by its
+    // diff, it does not, its labels on.
+    let riskyClean = atClean()
+    riskyClean.prs[0].labels = ["risk:high", "complexity:low", "diplomat:fast-track"]
+    riskyClean.ratings["Clear the cache on logout"] = ["risk": "high", "complexity": "low", "why": "session state"]
+    let riskyAgain = sync(riskyClean, PipelineSettings(roots: [widest], rate: true, fastTrack: true, merge: true),
+                          dir("rerate-high"), t0)
+    check(riskyAgain.claude == ["opus Clear the cache on logout"] && merged(riskyAgain),
+          "rated again high within the widest limit: \(riskyAgain.claude) \(riskyAgain.writes)")
+    let binaryWidest = sync(atClean(binary), PipelineSettings(roots: [widest], rate: true, fastTrack: true, merge: true),
+                            dir("rerate-binary-widest"), t0)
+    check(!merged(binaryWidest) && binaryWidest.writes.isEmpty && stageOf(binaryWidest.result, prURL(13))
+          == "human/human (off the fast track: its diff allows no less than high risk, low complexity at this head)",
+          "floored at high risk at the widest limit: \(binaryWidest.writes) \(stageOf(binaryWidest.result, prURL(13)))")
     let clears = try cleared(riskier, "clears") { $0.prs[0].labels.removeAll { $0 == "diplomat:cleared" } }
     check(clears.writes == ["label diplomat:cleared exists", "+diplomat:cleared #13", "merge #13 --squash \(sha("c3"))", "comment #13"],
           "cleared at a re-rate within it: \(clears.writes)")
