@@ -951,6 +951,14 @@ final class Store: ObservableObject {
     @Published var commsActInvestigations: Bool {
         didSet { persist(commsActInvestigations, forKey: Keys.commsActInvestigations) }
     }
+    /// Whether Comms' poll also reads the operator's own Slack asks (`SlackAsks`) and
+    /// queues them. Persisted; kicks a poll on enable.
+    @Published var commsSlackAsks: Bool {
+        didSet {
+            persist(commsSlackAsks, forKey: Keys.commsSlackAsks)
+            if commsSlackAsks && !oldValue && !Headless.active { Task { await runCommsPollOnce() } }
+        }
+    }
     @Published var commsNotify: Bool {
         didSet {
             persist(commsNotify, forKey: Keys.commsNotify)
@@ -1297,6 +1305,7 @@ final class Store: ObservableObject {
         static let commsActRequests = "commsActRequests"
         static let commsActBumps = "commsActBumps"
         static let commsActInvestigations = "commsActInvestigations"
+        static let commsSlackAsks = "commsSlackAsks"
         static let commsNotify = "commsNotify"
         static let commsModel = "commsModel"
         static let commsSeenAt = "commsSeenAt"
@@ -1534,6 +1543,7 @@ final class Store: ObservableObject {
         commsActRequests = defaults.object(forKey: Keys.commsActRequests) as? Bool ?? true
         commsActBumps = defaults.object(forKey: Keys.commsActBumps) as? Bool ?? true
         commsActInvestigations = defaults.object(forKey: Keys.commsActInvestigations) as? Bool ?? true
+        commsSlackAsks = defaults.object(forKey: Keys.commsSlackAsks) as? Bool ?? true
         commsNotify = defaults.object(forKey: Keys.commsNotify) as? Bool ?? true
         commsModel = defaults.string(forKey: Keys.commsModel) ?? ""
         // Absent, everything already logged reads as seen: an upgrade must not open on a
@@ -3695,6 +3705,72 @@ final class Store: ObservableObject {
         }
         if said { refreshAudit() }
     }
+
+    // MARK: the operator's own Slack asks
+
+    /// Stands in for `SlackAsks.markTaken` in a self-test. Headless without one, no mark
+    /// is attempted: a self-test must never reach Slack.
+    static var slackAskMarker: ((SlackAsk) -> [String])?
+
+    /// Queue the asks a Comms tick found (`SlackAsks.scan`), each in the root of the
+    /// repository it names (the primary's when that is no root). One joins a waiting ask
+    /// of its conversation, so one agent reads them all; any other is an ask of its own.
+    ///
+    /// Not private: the Comms self-test drives it.
+    func queueSlackAsks(_ asks: [SlackAsk]) {
+        let starting: Set<String> = Set(startingTasks.map(\.id))
+        var changed = false
+        for ask in asks {
+            let root: PRRef.LocalRepo? = Store.commsRoot("\(ask.owner)/\(ask.repo)") ?? roots.first
+            let link: String = ask.messages.first?.permalink ?? ""
+            if let at = requestedWork.firstIndex(where: { held in
+                guard held.offered.isEmpty, !starting.contains(held.key),
+                      case .slack(let cfg) = held.config else { return false }
+                return cfg.conversation == ask.conversation
+            }), case .slack(let cfg) = requestedWork[at].config {
+                let held: RequestedWork = requestedWork[at]
+                let added = RequestedWork(number: held.number, url: held.url, author: "",
+                                          config: .slack(cfg.adding(ask)), repo: held.repo)
+                requestedWork[at] = added
+                publishRequested([added])
+                AuditLog.log("auto", AgentTaskQueue.slackAction,
+                             "\(cfg.label) - your Slack ask added to it: \(link)")
+            } else {
+                let work = RequestedWork(number: ask.number, url: link, author: "",
+                                         config: .slack(ask), repo: root?.key ?? "")
+                requestOne(work)
+                AuditLog.log("auto", AgentTaskQueue.slackAction, "\(ask.label) - your Slack ask queued: \(link)")
+            }
+            changed = true
+        }
+        if changed { refreshAudit() }
+    }
+
+    /// Once an ask's agent starts, mark its messages taken in Slack, off the main actor; a
+    /// mark that fails is said in the feed and not tried again, the ask's messages staying
+    /// `asked` on this machine alone.
+    ///
+    /// Not private: the Comms self-test drives it.
+    func slackAskStarted(_ entry: QueuedAgentTask, _ outcome: DispatchOutcome) {
+        guard outcome.didSpawn,
+              case .slack(let ask)? = requestedWork.first(where: { $0.key == entry.id })?.config else { return }
+        let marker: ((SlackAsk) -> [String])?
+        if let stub = Store.slackAskMarker {
+            marker = stub
+        } else {
+            marker = Headless.active ? nil : { SlackAsks.markTaken($0) }
+        }
+        guard let marker else { return }
+        Task { [weak self] in
+            let failed: [String] = await Task.detached(priority: .utility) { marker(ask) }.value
+            guard let self, !failed.isEmpty else { return }
+            for why in failed {
+                AuditLog.log("auto", AgentTaskQueue.slackAction, "\(ask.label) started, but \(why)")
+            }
+            self.refreshAudit()
+        }
+    }
+
     /// PRs that request MY review: dispatch a review whenever I OWE
     /// one — i.e. the latest "review requested from me" is newer than my last review of
     /// that PR. Robust to re-requests (a fresh request re-qualifies even after I reviewed
@@ -4289,6 +4365,7 @@ final class Store: ObservableObject {
         case investigate(InvestigateConfig)
         case rate(RateConfig)
         case command(CommandConfig)
+        case slack(SlackAsk)
 
         /// The queue verb this ask waits under, which is also its `AgentJob.kind`
         /// and the verb its dispatch writes to the activity feed.
@@ -4299,6 +4376,7 @@ final class Store: ObservableObject {
             case .investigate: return AgentTaskQueue.investigateAction
             case .rate: return AgentTaskQueue.rateAction
             case .command(let cfg): return cfg.verb
+            case .slack: return AgentTaskQueue.slackAction
             }
         }
 
@@ -4310,6 +4388,7 @@ final class Store: ObservableObject {
             case .investigate: return "Investigate"
             case .rate: return "Rating"
             case .command: return "!Diplomat"
+            case .slack: return "Slack"
             }
         }
 
@@ -4318,7 +4397,7 @@ final class Store: ObservableObject {
             case .review(let cfg): return cfg.depth
             case .issues(let cfg): return cfg.depth
             case .investigate: return "slack"
-            case .rate, .command: return ""
+            case .rate, .command, .slack: return ""
             }
         }
 
@@ -4329,6 +4408,7 @@ final class Store: ObservableObject {
             case .investigate(let cfg): return cfg.buildPrompt()
             case .rate: return ""
             case .command(let cfg): return cfg.buildPrompt()
+            case .slack(let cfg): return cfg.buildPrompt()
             }
         }
 
@@ -4337,7 +4417,7 @@ final class Store: ObservableObject {
             switch self {
             case .review(let cfg): return .init(review: cfg)
             case .issues(let cfg): return .init(issues: cfg)
-            case .investigate, .rate, .command: return .init()
+            case .investigate, .rate, .command, .slack: return .init()
             }
         }
 
@@ -4346,7 +4426,7 @@ final class Store: ObservableObject {
             switch self {
             case .review(let cfg): return cfg.fastTrack == true
             case .issues(let cfg): return cfg.pipeline == true || cfg.linear != nil
-            case .investigate, .command: return false
+            case .investigate, .command, .slack: return false
             case .rate: return true
             }
         }
@@ -4396,6 +4476,7 @@ final class Store: ObservableObject {
                 return Store.linearItem(linear.identifier)
             }
             if case .rate = config { return Store.pipelineIdentity(url) }
+            if case .slack(let cfg) = config { return cfg.item }
             return config.action == AgentTaskQueue.investigateAction ? String(number)
                 : Store.item(url: url, number: number, root: repo)
         }
@@ -4408,6 +4489,7 @@ final class Store: ObservableObject {
         /// `!Diplomat` ask have no depth.
         func label(roots: Int) -> String {
             if case .investigate(let cfg) = config { return cfg.label }
+            if case .slack(let cfg) = config { return cfg.label }
             if case .rate = config {
                 let linear = Store.linearItem("")
                 if item.hasPrefix(linear) { return "\(config.noun) · " + item.dropFirst(linear.count) }
@@ -4444,8 +4526,8 @@ final class Store: ObservableObject {
             self.author = author
             self.config = config
             self.swept = swept
-            let named = config.action == AgentTaskQueue.investigateAction ? nil
-                : PRRef.itemKey(url: url).flatMap(PRRef.splitItemKey)?.root
+            let named = [AgentTaskQueue.investigateAction, AgentTaskQueue.slackAction].contains(config.action)
+                ? nil : PRRef.itemKey(url: url).flatMap(PRRef.splitItemKey)?.root
             self.repo = repo ?? named ?? ""
         }
 
@@ -4470,6 +4552,8 @@ final class Store: ObservableObject {
                 config = .rate(try c.decode(RateConfig.self, forKey: .config))
             } else if action == CommandConfig.prKind || action == CommandConfig.issueKind {
                 config = .command(try c.decode(CommandConfig.self, forKey: .config))
+            } else if action == AgentTaskQueue.slackAction {
+                config = .slack(try c.decode(SlackAsk.self, forKey: .config))
             } else {
                 config = .review(try c.decode(ReviewConfig.self, forKey: .config))
             }
@@ -4491,6 +4575,7 @@ final class Store: ObservableObject {
             case .investigate(let cfg): try c.encode(cfg, forKey: .config)
             case .rate(let cfg): try c.encode(cfg, forKey: .config)
             case .command(let cfg): try c.encode(cfg, forKey: .config)
+            case .slack(let cfg): try c.encode(cfg, forKey: .config)
             }
         }
     }
@@ -4517,7 +4602,8 @@ final class Store: ObservableObject {
         guard let data, let rows = try? JSONDecoder().decode([StoredAsk].self, from: data)
         else { return [] }
         return rows.compactMap(\.work).map { ask in
-            guard ask.repo.isEmpty, ask.config.action != AgentTaskQueue.investigateAction
+            guard ask.repo.isEmpty, ask.config.action != AgentTaskQueue.investigateAction,
+                  ask.config.action != AgentTaskQueue.slackAction
             else { return ask }
             var legacy = ask
             legacy.repo = PRRef.itemKey(url: ask.url).flatMap(PRRef.splitItemKey)?.root
@@ -4646,6 +4732,9 @@ final class Store: ObservableObject {
             guard let root else { return nil }
             cfg.home = root
             config = .command(cfg)
+        case .slack(var cfg):
+            if let root { cfg.checkout = root.path }
+            config = .slack(cfg)
         }
         // A fix is deliberately NOT PR-scoped (an issue link, no PR number): the dispatch
         // dedup keys on a PR number, so an issue number would collide with the PR sharing
@@ -4893,6 +4982,7 @@ final class Store: ObservableObject {
             requeue(entry)
         default: break
         }
+        slackAskStarted(entry, outcome)
         commsSettled(entry, outcome)
         settleRequested(entry, outcome)
         return outcome

@@ -30,6 +30,7 @@ extension Store.RequestedConfig {
         case .review(let cfg): return cfg.checkout
         case .issues(let cfg): return cfg.checkout
         case .investigate(let cfg): return cfg.checkout
+        case .slack(let cfg): return cfg.checkout
         case .rate, .command: return nil
         }
     }
@@ -65,7 +66,8 @@ extension Store {
                       model: commsModel,
                       repos: RepoPaths.roots.map(\.key), login: effectiveMe,
                       gitlabHosts: Dictionary(RepoPaths.roots.filter(\.isGitLab).map { ($0.key, $0.host) },
-                                              uniquingKeysWith: { first, _ in first }))
+                                              uniquingKeysWith: { first, _ in first }),
+                      slackAsks: commsSlackAsks)
     }
 
     /// The repo root a Comms repository names (`CommsSettings.canonical`: "" for the
@@ -272,6 +274,7 @@ extension Store {
     func applyComms(_ result: CommsTickResult) async {
         if let me = result.me, me != commsIdentity { commsIdentity = me }
         noteCommsHealth(result.error)
+        queueSlackAsks(result.asks)
         for notice in result.notices { AuditLog.log("auto", "comms-notice", notice) }
         if !result.notices.isEmpty { refreshAudit() }
         let toggles = commsToggles

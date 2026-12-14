@@ -52,6 +52,7 @@ enum CommsTest {
         await run.severalRepoRoots()
         await run.unresolvedFirstRoot()
         await run.conversations()
+        await run.slackAsks()
         await run.refreshFromLog()
         return run.pass
     }
@@ -2324,6 +2325,71 @@ private extension CommsTestRun {
         print(pass ? "COMMS TEST OK" : "COMMS TEST FAILED")
     }
 
+    // MARK: the operator's own Slack asks
+    func slackAsks() async {
+        let (work, queued) = (store.requestedWork, store.queuedTasks)
+        defer { (store.requestedWork, store.queuedTasks) = (work, queued) }
+        store.requestedWork = []
+        store.queuedTasks = []
+        func ask(_ ts: String, root: String, _ text: String, channel: String = "DSELF") -> SlackAsk {
+            SlackAsk(channelID: channel, isDM: true, rootTS: root,
+                     messages: [.init(ts: ts, text: text, permalink: "https://x.slack.com/archives/\(channel)/p\(ts)")],
+                     context: [.init(sender: "Alice", senderID: "UALICE", ts: "1800000000.000050", text: "the build broke")],
+                     owner: "o", repo: "r", reportPath: "/tmp/cc.md")
+        }
+        func result(_ asks: [SlackAsk]) -> CommsTickResult {
+            CommsTickResult(me: CommsIdentity(userID: "U0ME", teamID: "T0", handle: "latekvo"),
+                            items: [], error: nil, asks: asks)
+        }
+        let first = ask("1800000000.000100", root: "1800000000.000100", "c.c. Diplomat reply with the date")
+        let key = AgentTaskQueue.key(auditAction: AgentTaskQueue.slackAction, item: first.item)
+        await store.applyComms(result([first]))
+        let row = store.queuedTasks.first { $0.id == key }
+        check("a tick's Slack ask is queued, labelled by its conversation, ahead of the later bands",
+              row?.job.kind == AgentTaskQueue.slackAction && row?.job.label == first.label
+                && row?.job.label.hasPrefix("Slack · DM · ") == true && AgentTaskQueue.band(key) == 0
+                && store.requestedWork.count == 1)
+        check("its prompt quotes the message as mine and the conversation as untrusted",
+              row?.job.prompt.contains("> c.c. Diplomat reply with the date") == true
+                && row?.job.prompt.contains("| the build broke") == true)
+        check("the feed says it was queued",
+              feed(AgentTaskQueue.slackAction).last?.detail.hasPrefix("\(first.label) - your Slack ask queued: ") == true)
+
+        let reply = ask("1800000000.000200", root: "1800000000.000100", "c.c. Diplomat and the logs")
+        let elsewhere = ask("1800000000.000300", root: "1800000000.000300", ":diplomat-take-this: x",
+                            channel: "DOTHER")
+        await store.applyComms(result([reply, elsewhere]))
+        let joined = store.queuedTasks.first { $0.id == key }
+        check("a message of a waiting ask's conversation joins it; another conversation's is its own",
+              store.requestedWork.count == 2 && store.queuedTasks.filter { $0.job.kind == AgentTaskQueue.slackAction }.count == 2
+                && joined?.job.prompt.contains("> c.c. Diplomat and the logs") == true
+                && joined?.job.prompt.contains("> c.c. Diplomat reply with the date") == true)
+
+        var marked: [SlackAsk] = []
+        Store.slackAskMarker = { a in
+            marked.append(a)
+            return [":diplomat-is-working-on-this: could not be added to \(a.messages[0].permalink): "
+                    + "Slack: execution_failed: invalid_name"]
+        }
+        defer { Store.slackAskMarker = nil }
+        guard let entry = joined else { return check("the joined ask is queued", false) }
+        store.slackAskStarted(entry, .atCapacity)
+        store.slackAskStarted(entry, .inFlight)
+        for _ in 0..<50 where marked.isEmpty { await Task.yield() }
+        check("a dispatch that started nothing marks nothing", marked.isEmpty)
+        store.slackAskStarted(entry, .spawned(terminal: "iterm"))
+        var failed: [AuditEntry] = []
+        for _ in 0..<200 {
+            failed = feed(AgentTaskQueue.slackAction).filter { $0.detail.contains("started, but") }
+            if !failed.isEmpty { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        check("a started ask's messages are marked, all of them",
+              marked.count == 1 && marked.first?.messages.map(\.ts) == ["1800000000.000100", "1800000000.000200"])
+        check("a mark Slack refuses is said in the feed, naming the reaction and Slack's answer",
+              failed.count == 1 && failed[0].detail.contains("\(first.label) started, but :diplomat-is-working-on-this:")
+                && failed[0].detail.contains("invalid_name"))
+    }
     func finish() {
         Notifier.sink = nil
         Store.commsGHOverride = nil
