@@ -34,6 +34,9 @@ const LINUX_TERMINALS = {
   xterm: ['xterm', '-e'],
 };
 
+// Twin of review.SECRET_ENVS (diplomat-runtime).
+const SECRET_ENVS = 'DIPLOMAT_SLACK_TOKEN DIPLOMAT_LINEAR_TOKEN';
+
 // Seconds between opening an iTerm/Terminal window and typing into it: input typed
 // while the new shell is still starting is dropped. Same as AgentSpawner.inputSettleDelay.
 const INPUT_SETTLE_DELAY = 5;
@@ -76,13 +79,16 @@ export function launcherScript(command, launcher) {
   const session = `diplomat-repair-${path.basename(launcher, '.sh')}`;
   return [
     '#!/bin/sh',
+    // Before tmux starts its server with the window's env, and again after the rc,
+    // which may export them.
+    `unset ${SECRET_ENVS}`,
     `export PATH="\${PATH:+$PATH:}"${shq(process.env.PATH || '')}`,
     // Only the environment's $SHELL: a bash /bin/sh fills an unset one in from passwd.
     // Unset, the bash on PATH (NixOS has no /bin/bash), else sh. In the session opened
     // below it is $1, as tmux sets its panes' $SHELL to its default-shell.
     'SHELL=${1:-$(printenv SHELL)}; export SHELL="${SHELL:-$(command -v bash || echo /bin/sh)}"',
     ...(tmux ? [`[ -z "$TMUX" ] && exec ${shq(tmux)} -L ${shq(session)} new-session -s ${shq(session)} /bin/sh ${shq(launcher)} "$SHELL" \\; set-option destroy-unattached on`] : []),
-    `"$SHELL" -i -c ${shq(command)}`,
+    `"$SHELL" -i -c ${shq(`unset ${SECRET_ENVS}; ${command}`)}`,
     "printf '\\n[repair agent exited - press Enter to close] '",
     'read _',
     '',
