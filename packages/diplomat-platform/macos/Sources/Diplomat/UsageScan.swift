@@ -148,8 +148,10 @@ enum UsageScan {
     /// a poll: it stats each transcript and reads only appended bytes.
     static func totals() -> Totals {
         let fm = FileManager.default
+        // A file JSON cannot write back (macOS reads -1e400 as -infinity) counts as lost.
         var state = (try? Data(contentsOf: cursorURL))
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) }
+            .flatMap { JSONSerialization.isValidJSONObject($0) ? $0 : nil } as? [String: Any] ?? [:]
         var files = state["files"] as? [String: [String: Any]] ?? [:]
         let stored = state["totals"] as? [String: Any] ?? [:]
         var repo = (stored["repo"] as? NSNumber)?.doubleValue ?? 0

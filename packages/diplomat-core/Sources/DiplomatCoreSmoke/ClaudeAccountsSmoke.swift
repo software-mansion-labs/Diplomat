@@ -143,6 +143,12 @@ func claudeAccountsSmoke() throws {
     ClaudeAccounts.trust(repo.path, for: work)
     check((try? String(contentsOf: work.stateFile, encoding: .utf8)) == "not json",
           "an unreadable state file was rewritten")
+    // Foundation on macOS reads -1e400 as -infinity, which JSON cannot write back.
+    let unwritable = #"{"tipsHistory": {"x": -1e400}}"#
+    try Data(unwritable.utf8).write(to: work.stateFile)
+    ClaudeAccounts.trust(repo.path, for: work)
+    check((try? String(contentsOf: work.stateFile, encoding: .utf8)) == unwritable,
+          "a state file JSON cannot write back was rewritten")
     try Data(#"{"oauthAccount": {"emailAddress": "a@b"}, "projects": {"/elsewhere": {"allowedTools": ["x"]}, "\#(key)": {"hasTrustDialogAccepted": false, "allowedTools": ["Bash"]}}}"#.utf8)
         .write(to: work.stateFile)
     chmod(work.stateFile.path, 0o600)
