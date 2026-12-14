@@ -150,12 +150,14 @@ struct ConflictWizardView: View {
         let cfg = config
         // The SAME pipeline the auto-monitor rides - dedup, ban, tracking - only the
         // trigger (this click) and its policies (foreground, none of the automatic-work
-        // gates) differ. See `AgentDispatchGate`.
+        // gates) differ. See `AgentDispatchGate`. The ban is checked against the
+        // "someone" handle; my own PRs have none, and this wizard never fetches a
+        // specific PR's author.
         let title = store.spawnTitle
         let job = Store.AgentJob(kind: "conflicts", auditAction: "conflicts",
                                  label: trackingLabel, prompt: cfg.buildPrompt(),
                                  prURL: trackingPRURL, prNumber: specificNumber,
-                                 authorLogin: nil,
+                                 authorLogin: target == .someone ? cfg.authorHandle : nil,
                                  counter: nil, directory: cfg.checkout)
         status = store.dispatchingText(terminal: title)
         Task {
