@@ -119,7 +119,9 @@ enum BanList {
     static func read(_ file: File = BanList.readFile()) -> [BannedAuthor] {
         guard case .list(_, let entries) = file else { return [] }
         return entries.compactMap { raw in
-            guard let obj = raw as? [String: Any],
+            // A field JSON cannot write (macOS reads -1e400 as -infinity) reads as absent.
+            guard let obj = (raw as? [String: Any])?
+                      .filter({ JSONSerialization.isValidJSONObject([$0.value]) }),
                   let data = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
             return try? JSONDecoder().decode(BannedAuthor.self, from: data)
         }
@@ -145,8 +147,9 @@ enum BanList {
     static let unreadReason = "the prompt-injection ban list could not be read"
     /// The feed's line for a spell of `.unreadable`.
     static var unreadNote: String {
-        "\(fileURL.path) could not be read: it could be banning anyone, so work naming an "
-            + "author waits until it reads"
+        "\(fileURL.path) could not be read: it could be banning anyone, so until it reads, "
+            + "work naming an author waits, and a wizard press that starts such work at once "
+            + "is refused"
     }
 
     static func readFile() -> File {
@@ -240,8 +243,9 @@ enum BanList {
 
     @discardableResult
     private static func write(_ root: [String: Any]) -> Bool {
-        guard let data = try? JSONSerialization.data(
-            withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        guard JSONSerialization.isValidJSONObject(root),
+              let data = try? JSONSerialization.data(
+                  withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         else { return false }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let tmp = fileURL.appendingPathExtension("tmp")
