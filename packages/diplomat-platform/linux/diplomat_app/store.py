@@ -2142,10 +2142,11 @@ class Store(QObject):
         """Level-triggered: any PR of mine whose head fails checks its base branch does
         not, with no agent on it, gets a (re)dispatch, filed under its head sha: a run
         that died is retried on the backoff ladder, one that ended on its own word
-        concludes that head until its base fails all its failing checks too
-        (:func:`autofix.ci_rearmed`), and a new failing head waits out the re-request
-        cooldown, or the ladder's delay if longer, counting on from the attempts before it
-        (:func:`autofix.ci_decide`). Records are kept until the PR's checks pass."""
+        concludes that head unless a poll since its dispatch found its base failing all its
+        failing checks too (:func:`autofix.ci_rearmed`), and a new failing head waits out
+        the re-request cooldown, or the ladder's delay if longer, counting on from the
+        attempts before it (:func:`autofix.ci_decide`). Records are kept until the PR's
+        checks pass."""
         key = "myCIAttempts"
         attempts = self._load_attempts(key)
         dispatched: dict[str, autofix.ReviewAttempt] = {}
@@ -2193,7 +2194,7 @@ class Store(QObject):
                 except Exception as exc:  # noqa: BLE001 - any failure is retried next poll
                     failed.setdefault(root.key, (root, exc))
                     continue
-            read[root.key] = root
+                read[root.key] = root
             commented[s.item] = s.head_sha
         self._ci_shared_commented = commented
         self._note_roots_read("CI comments", [r for k, r in read.items() if k not in failed],
@@ -4877,6 +4878,7 @@ class Store(QObject):
                     last_dispatched_at=float(v.get("lastDispatchedAt", 0.0)),
                     attempts=int(v.get("attempts", 1)),
                     concluded_at=None if concluded is None else float(concluded),
+                    rearmed=v.get("rearmed") is True,
                 )
             except (ValueError, AttributeError):
                 continue
@@ -4889,6 +4891,7 @@ class Store(QObject):
                 "lastDispatchedAt": a.last_dispatched_at,
                 "attempts": a.attempts,
                 **({} if a.concluded_at is None else {"concludedAt": a.concluded_at}),
+                **({"rearmed": True} if a.rearmed else {}),
             }
             for k, a in attempts.items()
         }

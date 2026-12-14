@@ -17,6 +17,9 @@ public struct ReviewAttempt: Codable, Equatable {
     /// (`AgentState.Resolution.reported`). It finished, so whatever it left on the PR -
     /// nothing included - is its answer, and the request is not retried.
     public var concludedAt: Date?
+    /// CI: its base was seen failing every check failing at this head since the dispatch,
+    /// so `concludedAt` does not hold the head (`CIReconcile.rearmed`).
+    public var rearmed: Bool?
 
     public init(requestedAt: String, lastDispatchedAt: Date, attempts: Int,
                 concludedAt: Date? = nil) {

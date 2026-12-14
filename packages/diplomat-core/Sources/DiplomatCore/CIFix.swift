@@ -219,7 +219,9 @@ public enum CIReconcile {
     public static func decide(prior: ReviewAttempt?, head: String, inFlight: Bool,
                               now: Date) -> ReviewReconcile.Decision {
         guard let rec = prior, rec.requestedAt != head, !inFlight else {
-            return ReviewReconcile.decide(prior: prior, stamp: head, inFlight: inFlight,
+            var held = prior
+            if held?.rearmed == true { held?.concludedAt = nil }
+            return ReviewReconcile.decide(prior: held, stamp: head, inFlight: inFlight,
                                           banned: false, now: now)
         }
         let delay = max(ReviewReconcile.reRequestCooldown,
@@ -229,12 +231,12 @@ public enum CIReconcile {
     }
 
     /// `prior` for a head whose every failing check its base fails too: a run that ended on
-    /// it no longer concludes it, so once the base passes them the head is asked again, on
-    /// the ladder.
+    /// it, before or after, does not conclude it, so once the base passes them the head is
+    /// asked again, on the ladder.
     public static func rearmed(_ prior: ReviewAttempt, head: String) -> ReviewAttempt {
         guard prior.requestedAt == head else { return prior }
         var rec = prior
-        rec.concludedAt = nil
+        rec.rearmed = true
         return rec
     }
 }

@@ -3146,15 +3146,21 @@ do {
           "the comment is posted once per head: one at another head does not count")
     let concluded = ReviewAttempt(requestedAt: "h7", lastDispatchedAt: Date(timeIntervalSince1970: 0), attempts: 2,
                                   concludedAt: Date(timeIntervalSince1970: 60))
-    check(CIReconcile.rearmed(concluded, head: "h7").concludedAt == nil
+    check(CIReconcile.rearmed(concluded, head: "h7").rearmed == true
             && CIReconcile.rearmed(concluded, head: "h7").attempts == 2
             && CIReconcile.rearmed(concluded, head: "h6") == concluded,
           "a head whose failures are all its base's is asked again once the base passes, on the ladder; another head's record is kept")
+    let concludedLater = ReviewReconcile.conclude(
+        ["o/r#7": CIReconcile.rearmed(ReviewAttempt(requestedAt: "h7", lastDispatchedAt: Date(timeIntervalSince1970: 0),
+                                                    attempts: 2), head: "h7")],
+        prs: ["o/r#7"], at: Date(timeIntervalSince1970: 60))["o/r#7"]
     check(CIReconcile.decide(prior: CIReconcile.rearmed(concluded, head: "h7"), head: "h7", inFlight: false,
                              now: Date(timeIntervalSince1970: 4 * 3600)) == .dispatch(attemptNumber: 3)
+            && CIReconcile.decide(prior: concludedLater, head: "h7", inFlight: false,
+                                  now: Date(timeIntervalSince1970: 4 * 3600)) == .dispatch(attemptNumber: 3)
             && CIReconcile.decide(prior: concluded, head: "h7", inFlight: false,
                                   now: Date(timeIntervalSince1970: 4 * 3600)) == .skipConcluded,
-          "re-armed, the head is dispatched again; concluded, it is not")
+          "re-armed, the head is dispatched again, its run concluding before or after; concluded, it is not")
     let passing = PRSnapshot(number: 5, title: "t", url: "https://github.com/o/r/pull/5", isDraft: false,
                              mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
                              baseRef: "dev", ciState: "SUCCESS")

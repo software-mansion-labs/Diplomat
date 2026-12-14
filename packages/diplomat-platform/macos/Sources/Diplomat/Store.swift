@@ -3488,11 +3488,11 @@ final class Store: ObservableObject {
     /// not (`PRSnapshot.ciRegressions`): each with no agent on it gets a Fix-CI agent.
     /// Attempts are stamped with the head sha, so a run that died is retried on the
     /// `ReviewReconcile` ladder for the same head, and one that ended on its own word
-    /// concludes that head (`retireFinished`) until a poll finds its base failing every check
-    /// failing there (`CIReconcile.rearmed`). A new failing head waits an hour after the
-    /// last dispatch, or the ladder's delay for the attempts so far if longer, and counts
-    /// on from them (`CIReconcile`): fixes that keep failing slow to the 3h ceiling. A
-    /// record is dropped once its PR's head passes or the PR is no longer open.
+    /// concludes that head (`retireFinished`) unless a poll since its dispatch found its base
+    /// failing every check failing there (`CIReconcile.rearmed`). A new failing head waits an
+    /// hour after the last dispatch, or the ladder's delay for the attempts so far if longer,
+    /// and counts on from them (`CIReconcile`): fixes that keep failing slow to the 3h
+    /// ceiling. A record is dropped once its PR's head passes or the PR is no longer open.
     ///
     /// Not private: the queue self-test drives it.
     func reconcileMyCIFailures(snaps: [PRSnapshot], now: Date) async {
@@ -3549,6 +3549,7 @@ final class Store: ObservableObject {
         let open = Set(snaps.map { item(url: $0.url, number: $0.number) })
         ciSharedCommented = ciSharedCommented.filter { open.contains($0.key) }
         guard !isPaused(.ci), queueAutoRun else { return }
+        var read: [PRRef.LocalRepo] = []
         var failed: [(root: PRRef.LocalRepo, error: Error)] = []
         for s in snaps {
             let key = item(url: s.url, number: s.number)
@@ -3564,14 +3565,13 @@ final class Store: ObservableObject {
                     refreshAudit()
                 }
                 ciSharedCommented[key] = s.headSha
+                read.append(root)
             } catch {
                 failed.append((root, error))
             }
         }
         let failedKeys = Set(failed.map(\.root.key))
-        noteRootsRead(Store.ciSharedRead,
-                      read: roots.filter { !failedKeys.contains($0.key) && !heldKeys.contains($0.key) },
-                      failed: failed)
+        noteRootsRead(Store.ciSharedRead, read: read.filter { !failedKeys.contains($0.key) }, failed: failed)
     }
 
     /// The `what` the `!Diplomat` comment reads are logged under (`noteRootsRead`).

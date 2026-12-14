@@ -2578,6 +2578,16 @@ private extension QueueTestRun {
                       "root-read-recovered CI comments of software-mansion/argent readable again",
                   ])
 
+        let quietBefore = unreadLines().count
+        heldFail("pr", "comments", true)
+        await store.commentSharedCIFailures(snaps: [shared(95039, "s9")])
+        heldFail("pr", "comments", false)
+        await store.commentSharedCIFailures(snaps: [shared(95039, "s9", regressions: ["CI / lint"])])
+        let quiet = unreadLines().dropFirst(quietBefore).map(\.action)
+        await store.commentSharedCIFailures(snaps: [shared(95039, "s9")])
+        check("a root whose comment read failed is not readable again by a poll that read none of it: \(quiet)",
+              quiet == ["root-read-failed"])
+
         let reItem = "software-mansion/argent#95040"
         let ran = Date()
         store.headlessJSON?["myCIAttempts"] = try? JSONEncoder().encode(
@@ -2591,8 +2601,24 @@ private extension QueueTestRun {
         let asked = store.queuedTasks.first { $0.id == key("ci", 95040) }
         check("a head a run concluded is asked again, on the ladder, once its base passes the checks it "
               + "failed there too: \(asked.map { "\($0.attemptNumber) \($0.job.attemptStamp)" } ?? "none")",
-              rearmed?.concludedAt == nil && rearmed?.attempts == 1
+              rearmed?.rearmed == true && rearmed?.attempts == 1
                   && asked?.attemptNumber == 2 && asked?.job.attemptStamp == "r1")
+
+        let laterItem = "software-mansion/argent#95041"
+        store.headlessJSON?["myCIAttempts"] = try? JSONEncoder().encode(
+            [laterItem: ReviewAttempt(requestedAt: "r2", lastDispatchedAt: ran, attempts: 1)])
+        await store.reconcileMyCIFailures(snaps: [shared(95041, "r2")], now: ran)
+        let concludedLater = ReviewReconcile.conclude(heldRecords("myCIAttempts", as: ReviewAttempt.self),
+                                                      prs: [laterItem], at: ran)
+        store.headlessJSON?["myCIAttempts"] = try? JSONEncoder().encode(concludedLater)
+        store.queuedTasks = []
+        await store.reconcileMyCIFailures(snaps: [shared(95041, "r2", regressions: ["CI / lint"])],
+                                          now: ran.addingTimeInterval(ReviewReconcile.retryBase + 60))
+        store.commitQueue()
+        let askedLater = store.queuedTasks.first { $0.id == key("ci", 95041) }
+        check("…and so is one whose run concluded only after its base had failed them: "
+              + "\(askedLater.map { "\($0.attemptNumber) \($0.job.attemptStamp)" } ?? "none")",
+              askedLater?.attemptNumber == 2 && askedLater?.job.attemptStamp == "r2")
 
         for n in [95031, 95032] {
             try? FileManager.default.removeItem(at: heldDir.appendingPathComponent("pr-comments-\(n).json"))

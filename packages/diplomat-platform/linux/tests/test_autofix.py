@@ -2668,9 +2668,12 @@ def test_the_comment_is_posted_once_per_head():
 def test_a_head_its_base_fails_all_of_is_asked_again_on_the_ladder_another_heads_record_kept():
     concluded = ReviewAttempt("h7", 0.0, 2, concluded_at=60.0)
     rearmed = autofix.ci_rearmed(concluded, "h7")
-    assert (rearmed.concluded_at, rearmed.attempts) == (None, 2)
+    assert (rearmed.rearmed, rearmed.attempts) == (True, 2)
     assert autofix.ci_rearmed(concluded, "h6") == concluded
     assert autofix.ci_decide(rearmed, "h7", False, 4 * 3600.0) == ("dispatch", 3)
+    concluded_later = autofix.conclude(
+        {"o/r#7": autofix.ci_rearmed(ReviewAttempt("h7", 0.0, 2), "h7")}, {"o/r#7"}, 60.0)["o/r#7"]
+    assert autofix.ci_decide(concluded_later, "h7", False, 4 * 3600.0) == ("dispatch", 3)
     assert autofix.ci_decide(concluded, "h7", False, 4 * 3600.0)[0] == "concluded"
 
 
@@ -4802,6 +4805,21 @@ def test_a_failed_read_or_post_is_tried_again_next_poll_and_said_once(store, mon
         ("root-read-recovered", "CI comments of o/r readable again")]
 
 
+def test_a_root_whose_ci_comments_failed_to_read_is_readable_again_only_once_read(
+        store, monkeypatch):
+    from diplomat_runtime import activity
+
+    _gh_pr_comments(monkeypatch)
+    store._poll_my_prs([MACOS_SHARED])
+    calls = _gh_pr_comments(monkeypatch, fail=("api",))
+    store._poll_my_prs([MACOS_SHARED, _shared_only(8, "h8")])
+    store._poll_my_prs([MACOS_SHARED])
+
+    assert calls == [_read(8)]
+    assert [e.action for e in activity.read() if e.action.startswith("root-read")] == [
+        "root-read-failed"]
+
+
 def test_a_concluded_head_its_base_came_to_fail_all_of_is_fixed_once_the_base_passes(
         store, monkeypatch):
     """The comment promises the base merged in once it passes: a run that concluded the
@@ -4815,9 +4833,28 @@ def test_a_concluded_head_its_base_came_to_fail_all_of_is_fixed_once_the_base_pa
         item(7): ReviewAttempt("h7", now - 4 * 3600, 2, concluded_at=now - 3 * 3600)})
 
     store._poll_my_prs([MACOS_SHARED])
-    assert calls == [] and _ci_attempts(store)[item(7)].concluded_at is None
+    assert calls == [] and _ci_attempts(store)[item(7)].rearmed
 
     store._poll_my_prs([_failing(7, checks=("CI / macos",), head="h7")])
+    assert [e.detail for e in activity.read() if e.action == "ci"] == [
+        "Auto · Fix CI · #7 · retry 3"]
+
+
+def test_a_run_concluding_after_its_base_came_to_fail_all_of_its_checks_does_not_hold_the_head(
+        store, monkeypatch):
+    """Its conclusion can rest on the base's failure even when it lands after the base
+    passes again."""
+    from diplomat_runtime import activity
+
+    _gh_pr_comments(monkeypatch)
+    _spawn_recorder(monkeypatch, finish=True)
+    now = time.time()
+    store._save_attempts("myCIAttempts", {item(7): ReviewAttempt("h7", now - 4 * 3600, 2)})
+
+    store._poll_my_prs([MACOS_SHARED])
+    store._save_attempts("myCIAttempts", autofix.conclude(_ci_attempts(store), {item(7)}, now))
+    store._poll_my_prs([_failing(7, checks=("CI / macos",), head="h7")])
+
     assert [e.detail for e in activity.read() if e.action == "ci"] == [
         "Auto · Fix CI · #7 · retry 3"]
 

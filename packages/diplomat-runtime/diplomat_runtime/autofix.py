@@ -347,6 +347,9 @@ class ReviewAttempt:
     #: (:attr:`agentstate.Resolution.reported`). It finished, so whatever it left on the
     #: PR - nothing included - is its answer, and the request is not retried.
     concluded_at: float | None = None
+    #: CI: its base was seen failing every check failing at this head since the dispatch,
+    #: so ``concluded_at`` does not hold the head (:func:`ci_rearmed`).
+    rearmed: bool = False
 
 
 def decide(
@@ -390,7 +393,8 @@ def ci_decide(prior: ReviewAttempt | None, head: str, in_flight: bool,
     delay for the attempts so far if longer, and counts on from them: fixes that each
     fail again slow to the ladder's ceiling. Twin of ``CIReconcile.decide``."""
     if prior is None or prior.requested_at == head or in_flight:
-        return decide(prior, head, in_flight, False, now_ts)
+        held = replace(prior, concluded_at=None) if prior is not None and prior.rearmed else prior
+        return decide(held, head, in_flight, False, now_ts)
     delay = max(RE_REQUEST_COOLDOWN, retry_delay(prior.attempts))
     elapsed = now_ts - prior.last_dispatched_at
     if elapsed < delay:
@@ -400,9 +404,9 @@ def ci_decide(prior: ReviewAttempt | None, head: str, in_flight: bool,
 
 def ci_rearmed(prior: ReviewAttempt, head: str) -> ReviewAttempt:
     """``prior`` for a head whose every failing check its base fails too: a run that
-    ended on it no longer concludes it, so once the base passes them the head is asked
-    again, on the ladder. Twin of ``CIReconcile.rearmed``."""
-    return replace(prior, concluded_at=None) if prior.requested_at == head else prior
+    ended on it, before or after, does not conclude it, so once the base passes them the
+    head is asked again, on the ladder. Twin of ``CIReconcile.rearmed``."""
+    return replace(prior, rearmed=True) if prior.requested_at == head else prior
 
 
 CONFLICT_MAX_ATTEMPTS = 3
