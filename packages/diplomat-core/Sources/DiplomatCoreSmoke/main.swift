@@ -189,8 +189,9 @@ do {
         40: (41, 40, gib), 41: (40, 40, gib), 50: (99, 50, 2 * gib), 60: (60, 60, 2 * gib),
         70: (1, 77, gib), 71: (70, 77, 1), 72: (1, 77, 5 * gib),
         80: (1, 1, gib), 81: (1, 1, 3 * gib), 90: (1, 0, gib), 91: (1, 0, 3 * gib)]
-    func pick(_ runs: [(id: String, pid: Int32)], own: Int32 = 999, min: UInt64 = gib) -> String {
-        MemoryFloor.heaviest(runs: runs, table: table, ownSid: own, minBytes: min)
+    func pick(_ runs: [(id: String, pid: Int32)], own: Int32 = 999, min: UInt64 = gib,
+              tagged: [String: [Int32]] = [:]) -> String {
+        MemoryFloor.heaviest(runs: runs, table: table, ownSid: own, minBytes: min, tagged: tagged)
             .map { "\($0.id) \($0.bytes) \($0.pids)" } ?? "none"
     }
     check(pick([("A", 10), ("B", 20)]) == "A \(gib + 10) [10, 11, 12, 13, 14]",
@@ -211,6 +212,10 @@ do {
     check(pick([("Z", 80)], own: 0) == "Z \(gib) [80]" && pick([("Z0", 90)], own: 1) == "Z0 \(gib) [90]",
           "a session id of 1 or less adds nothing")
     check(pick([("gone", 77)]) == "none" && pick([]) == "none", "a pid not in the table has no processes")
+    check(pick([("C", 30)]) == "none"
+          && pick([("C", 30)], tagged: ["C": [70, 999]]) == "C \(gib / 2 + gib + 1) [30, 70, 71]",
+          "a tagged process counts with its descendants, not its session: "
+          + pick([("C", 30)], tagged: ["C": [70, 999]]))
 }
 
 section("filters on synthetic fixture")

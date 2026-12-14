@@ -7,7 +7,8 @@ import DiplomatCore
 /// with real processes holding real memory. A floor is set to 101%, which every machine
 /// is under, or to 0, which turns it off; feed, book and config are scratch as in
 /// `LowDiskTest`. The fake agents are shells on a pty of their own (`script`) whose
-/// `python3` children hold up to 2.2 GiB between them, and map a 1.25 GiB sparse file.
+/// `python3` children, and an OpenCode 2.x run's build under a stand-in server, hold up to
+/// 2.2 GiB between them, and map a 1.25 GiB sparse file.
 ///
 ///   DIPLOMAT_LOWMEMORY_TEST=1 swift run Diplomat
 enum LowMemoryTest {
@@ -321,6 +322,11 @@ enum LowMemoryTest {
             return !run.pids.contains(where: alive)
         }
         func standing(_ runs: [FakeRun]) -> Bool { runs.allSatisfy { $0.pids.allSatisfy(alive) } }
+        func ended(_ pid: Int32) -> Bool {
+            let deadline = Date().addingTimeInterval(5)
+            while alive(pid), Date() < deadline { usleep(50_000) }
+            return !alive(pid)
+        }
 
         setenv(MemoryFloor.stopEnvOverride, "0", 1)
         check("above the stop floor nothing is stopped",
@@ -384,6 +390,45 @@ enum LowMemoryTest {
                   + "nor a pid another tty holds now",
               guardian.tick(now: 1200) == nil && standing([p, l]) && stops().count == 2
                   && tidied.reached([a.record.runID, bID]), "\(tidied.all)")
+
+        // An OpenCode 2.x run: its TUI holds nothing, and its build is the child of the
+        // shared server, a process outside its tree, with the run's session in its environment.
+        let session = "ses_diplomat_lowmemory"
+        runs.append(FakeRun(7, source: .auto, child: "sleep 600"))
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: "/bin/sh")
+        server.arguments = ["-c", "OPENCODE_SESSION_ID=\(session) \(hold(1100)) & wait; sleep 600"]
+        var build: Int32 = 0
+        defer {
+            if build > 0 { kill(build, SIGKILL) }
+            if server.isRunning { kill(server.processIdentifier, SIGKILL) }
+        }
+        guard let o = runs[4], (try? server.run()) != nil, ready(o) else {
+            check("the OpenCode 2.x run starts", false)
+            return
+        }
+        AgentRegistry.stageRunner(o.record.runID, AgentRunner.opencode.rawValue)
+        AgentRegistry.bindSession(o.record.runID, session)
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline, build == 0 || usage(build).footprint < 1090 * mib {
+            build = TerminalFocus.processes()
+                .first { $0.value.ppid == Int(server.processIdentifier) }.map { Int32($0.key) } ?? 0
+            usleep(100_000)
+        }
+        check("the 2.x run's build holds its memory under the server, its TUI next to none",
+              usage(build).footprint >= 1090 * mib && usage(o.child).footprint < 64 * mib,
+              "build \(build) \(usage(build)), TUI child \(usage(o.child))")
+        signals.removeAll()
+        let third = guardian.tick(now: 1300)
+        tidied.release.signal()
+        check("an OpenCode 2.x run is stopped by its tool calls' memory, which runs under the server",
+              third?.runID == o.record.runID && gone(o) && ended(build) && server.isRunning
+                  && standing([p, l]), third?.runID ?? "none")
+        check("…its TUI and its build frozen, then killed, and the server spared",
+              signals.map(\.pid) == [o.child, o.pid, build].sorted() + [o.child, o.pid, build].sorted()
+                  && signals.prefix(3).allSatisfy { $0.signal == SIGSTOP }, "\(signals)")
+        check("…with its window closed after",
+              tidied.reached([a.record.runID, bID, o.record.runID]), "\(tidied.all)")
         setenv(MemoryFloor.stopEnvOverride, "0", 1)
     }
 }

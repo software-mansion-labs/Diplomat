@@ -11,10 +11,10 @@ import DiplomatCore
 ///
 /// Only automatic runs from the run book are weighed, a released one included: its agent
 /// outlived the run and is still Diplomat's. A panel run is the operator's session. A
-/// run's processes are its agent's tree and session (`MemoryFloor.heaviest`); an
-/// OpenCode 2.x run's tool calls run in the shared OpenCode server, not under its agent,
-/// so its builds are not weighed. A stopped run is retired like any run whose agent
-/// exited; this only kills it and closes its window.
+/// run's processes are its agent's tree and session, and for an OpenCode 2.x run the
+/// processes whose environment names its session: its tool calls, which run under the
+/// shared OpenCode server (`MemoryFloor.heaviest`). A stopped run is retired like any run
+/// whose agent exited; this only kills it and closes its window.
 final class MemoryGuard: @unchecked Sendable {
     static let shared = MemoryGuard()
 
@@ -61,8 +61,20 @@ final class MemoryGuard: @unchecked Sendable {
             let pid = Int32(pid)
             table[pid] = (Int32(p.ppid), getsid(pid), Self.footprint(pid) ?? 0)
         }
+        var sessions: [String: String] = [:]
+        for r in runs where candidates.contains(where: { $0.id == r.runID }) {
+            if let session = OpenCodeProbe.serviceSession(of: r) { sessions[session] = r.runID }
+        }
+        var tagged: [String: [Int32]] = [:]
+        if !sessions.isEmpty {
+            for pid in table.keys {
+                guard let id = SingleInstance.environment(of: pid)["OPENCODE_SESSION_ID"]
+                    .flatMap({ sessions[$0] }) else { continue }
+                tagged[id, default: []].append(pid)
+            }
+        }
         guard let pick = MemoryFloor.heaviest(runs: candidates, table: table, ownSid: getsid(0),
-                                              minBytes: MemoryFloor.minStopBytes),
+                                              minBytes: MemoryFloor.minStopBytes, tagged: tagged),
               let record = runs.first(where: { $0.runID == pick.id }) else { return nil }
         // Frozen first, so none can start a process to replace one killed before it. Not
         // this app, should an agent's terminal have started it.

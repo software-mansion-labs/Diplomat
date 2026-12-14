@@ -198,6 +198,33 @@ def test_nothing_is_killed_while_ps_cannot_be_read():
     assert g.killed == []
 
 
+def _opencode_2x(run_id: str, session: str) -> None:
+    agentregistry.run_dir(run_id).mkdir(parents=True, exist_ok=True)
+    agentregistry.runner_path(run_id).write_text("opencode")
+    agentregistry.bind_session(run_id, session)
+
+
+def test_an_opencode_2x_runs_tool_calls_under_the_shared_server_are_weighed_and_killed():
+    """Run 100's TUI holds 10 MB. Its build runs under the OpenCode server (500) and
+    its pty daemon (501): 502, tagged with the run's session, and 503, whose
+    environment is withheld. 504 is another session's call. Weighed by its tree alone,
+    the lighter run 200 would be the one stopped."""
+    agentregistry.save([_run("200", 200), _run("100", 100)])
+    _opencode_2x("100", "ses_diplomat_a")
+    table = {100: (1, 100, 10_000_000),
+             200: (1, 200, 10_000_000), 201: (200, 200, 1_200_000_000),
+             500: (1, 500, 1_300_000_000), 501: (500, 500, 50_000_000),
+             502: (501, 502, 2_000_000_000), 503: (502, 502, 1_000_000_000),
+             504: (501, 504, 9_000_000_000)}
+    tags = {502: "ses_diplomat_a", 504: "ses_operator"}
+    g = _Guard(table=lambda: table)
+    g.guard.session_of = lambda pid: tags.get(pid, "")
+    assert g.guard.check(1000.0) == "100"
+    assert g.killed == _signals([100, 502, 503])
+    assert _stops() == [("auto", "Stopped Auto · Review · #100: its processes held 3.0 GB "
+                                 "while 3% of memory available, under the 5% floor")]
+
+
 def test_this_applet_is_never_signalled_from_a_tree_it_sits_in():
     agentregistry.save([_run("100", 100)])
     table = {100: (1, 100, 10), os.getpid(): (100, 100, memfloor.MIN_STOP_BYTES)}
@@ -418,5 +445,57 @@ def test_a_real_run_and_the_orphan_it_left_in_its_session_are_killed(tmp_path):
             except OSError:
                 pass
         root.wait(10)
+        os.close(terminal)
+        os.close(tty)
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/environ"), reason="reads the real /proc")
+def test_a_real_opencode_2x_runs_build_under_the_server_is_killed_with_it(tmp_path):
+    """The run's TUI holds nothing; its build, 300 MB, is the child of a server in a
+    session of its own and carries the run's session in its environment."""
+    script = tmp_path / "hold.py"
+    script.write_text("import time\nb = b'x' * (300 << 20)\ntime.sleep(120)\n")
+    server = subprocess.Popen(
+        [sys.executable, "-c", "import os, subprocess, sys, time\n"
+         f"subprocess.Popen([sys.executable, {str(script)!r}], env={{**os.environ, "
+         "'OPENCODE_SESSION_ID': 'ses_diplomat_real'})\ntime.sleep(120)\n"],
+        start_new_session=True)
+    terminal, tty = os.openpty()
+    tui = subprocess.Popen(["sleep", "120"], stdin=tty, stdout=tty, stderr=tty,
+                           preexec_fn=_on_its_own_terminal)
+    build = None
+    try:
+        agentregistry.save([_run("real", tui.pid, tty=os.ttyname(tty).removeprefix("/dev/"))])
+        _opencode_2x("real", "ses_diplomat_real")
+        deadline = time.monotonic() + 30
+        while build is None and time.monotonic() < deadline:
+            build = next((p for p, row in procscan.memory_table().items()
+                          if row[0] == server.pid and row[2] > 250 << 20), None)
+            time.sleep(0.1)
+        assert build is not None, "the build never held 250 MB"
+
+        sent: list[tuple[int, int]] = []
+
+        def kill(pid: int, sig: int) -> None:
+            sent.append((pid, sig))
+            os.kill(pid, sig)
+
+        g = _Guard(table=procscan.memory_table, processes=probes.processes,
+                   min_bytes=250 << 20, kill=kill)
+        assert g.guard.check(1000.0) == "real"
+        assert sent == _signals(sorted([tui.pid, build]))
+        assert server.poll() is None, "the server is not the run's"
+        deadline = time.monotonic() + 10
+        while not _gone(build) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert _gone(build)
+    finally:
+        for p in [server, tui]:
+            p.kill()
+            p.wait(10)
+        if build is not None:
+            try:
+                os.kill(build, signal.SIGKILL)
+            except OSError:
+                pass
         os.close(terminal)
         os.close(tty)

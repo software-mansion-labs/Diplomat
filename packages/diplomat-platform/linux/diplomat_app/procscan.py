@@ -4,8 +4,9 @@
 find every *other* live GUI instance of this uid and terminate it. Reading a pid's argv,
 walking ``/proc`` restricted to this uid, and the SIGTERM/grace/SIGKILL escalation
 are that guarantee's machinery, and the half that decides which process receives a
-signal. It also reads the memory each process holds (:func:`memory_table`), which
-the memory guard picks the agent to stop by.
+signal. It also reads the memory each process holds (:func:`memory_table`) and the
+OpenCode session it works for (:func:`opencode_session`), which the memory guard
+picks the agent to stop by.
 
 Linux-only, by way of ``/proc``: on a host without it the scan finds nobody and
 the caller starts without reaping, which is the intended best-effort degradation.
@@ -56,6 +57,17 @@ def environ_bytes(pid: int) -> bytes:
         return Path(f"/proc/{pid}/environ").read_bytes()
     except OSError:
         return b""
+
+
+def opencode_session(pid: int) -> str:
+    """The OpenCode 2.x session a pid runs a tool call for: ``OPENCODE_SESSION_ID`` in
+    its environment, which OpenCode (2.0.19 on) sets on each tool call and the call's
+    children inherit. "" for none, or an environment that cannot be read."""
+    for entry in environ_bytes(pid).split(b"\0"):
+        name, _, value = entry.partition(b"=")
+        if name == b"OPENCODE_SESSION_ID":
+            return value.decode("utf-8", "replace")
+    return ""
 
 
 def start_time(pid: int) -> int:

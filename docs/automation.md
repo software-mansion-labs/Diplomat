@@ -275,8 +275,9 @@ stop floor; the feed carries one `low-memory` line per episode. Under **5%**, or
 critical pressure, the automatic agent whose processes hold the most memory (1 GiB at
 least) is frozen and killed with every process of its tree and its terminal session, at
 most once a minute, and the feed says which and how much in a `low-memory-stop` line.
-Panel runs are never stopped. An OpenCode 2.x run's tool calls run in the shared
-OpenCode server, not under its agent, so its builds are not weighed. Both floors are in
+Panel runs are never stopped. An OpenCode 2.x run's tool calls run under the shared
+OpenCode server, not its agent, and count as its own by the session OpenCode (2.0.19 on)
+names in their environment. Both floors are in
 `config.json` (`minFreeMemoryPct`, `memoryStopPct`) and overridable with
 `DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT`; 0 turns one off.
 

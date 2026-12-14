@@ -4,9 +4,9 @@ and this ends work already running. While memory is critically short
 the most of it, then gives the memory a minute to come back before it would kill
 another.
 
-What it weighs is each run's process tree and its terminal session
-(:func:`memfloor.heaviest`). An OpenCode 2.x run's tool calls run in the shared
-OpenCode server, so its builds are not weighed.
+What it weighs is each run's process tree and its terminal session, and for an
+OpenCode 2.x run the processes whose environment names its session: its tool calls,
+which run under the shared OpenCode server (:func:`memfloor.heaviest`).
 
 Only Diplomat's own automatic runs, a released one whose agent kept working included,
 and only while a run's pid is still on its tty: a panel run is the operator's session,
@@ -47,6 +47,7 @@ class MemoryGuard:
         self.read: Callable[[], memfloor.Reading | None] = memfloor.read
         self.table: Callable[[], dict[int, tuple[int, int, int]]] = procscan.memory_table
         self.processes: Callable[[], Observation] = probes.processes
+        self.session_of: Callable[[int], str] = procscan.opencode_session
         self.kill: Callable[[int, int], None] = os.kill
         self.min_bytes = memfloor.MIN_STOP_BYTES
         self.interval = INTERVAL_SECS
@@ -86,9 +87,17 @@ class MemoryGuard:
         procs = self.processes()
         if not procs.ok:
             return None
-        candidates = [(r.run_id, r.pid) for r in runs.values()
+        candidates = [r for r in runs.values()
                       if (p := procs.value.get(r.pid)) is not None and p.tty == r.tty]
-        picked = memfloor.heaviest(candidates, self.table(), os.getsid(0), self.min_bytes)
+        table = self.table()
+        sessions = {s: r.run_id for r in candidates if (s := probes.service_session(r))}
+        tagged: dict[str, list[int]] = {}
+        if sessions:
+            for pid in table:
+                if (run_id := sessions.get(self.session_of(pid))) is not None:
+                    tagged.setdefault(run_id, []).append(pid)
+        picked = memfloor.heaviest([(r.run_id, r.pid) for r in candidates], table,
+                                   os.getsid(0), self.min_bytes, tagged)
         if picked is None:
             return None
         run_id, held, pids = picked

@@ -219,6 +219,21 @@ def test_a_session_of_one_or_less_adds_nothing(sid):
     assert memfloor.heaviest([("a", 10)], table, _OWN, min_bytes=1) == ("a", 1, [10])
 
 
+def test_a_tagged_process_is_counted_with_its_descendants_but_not_its_session():
+    """An OpenCode 2.x run: its TUI holds next to nothing, and its build runs under the
+    shared server (500), in a session of its own, beside another session's call."""
+    table = {10: (1, 10, 1), 20: (1, 20, _GIB),
+             500: (1, 500, 2 * _GIB), 501: (500, 500, 1),
+             502: (501, 502, _GIB), 503: (502, 502, _GIB), 504: (1, 502, 4 * _GIB),
+             505: (501, 505, 9 * _GIB)}
+    runs = [("b", 20), ("a", 10)]
+    assert memfloor.heaviest(runs, table, _OWN) == ("b", _GIB, [20])
+    assert memfloor.heaviest(runs, table, _OWN, tagged={"a": [502, 999]}) == (
+        "a", 2 * _GIB + 1, [10, 502, 503])
+    assert memfloor.heaviest(runs, table, _OWN, tagged={"a": [502, 503]}) == (
+        "a", 2 * _GIB + 1, [10, 502, 503])
+
+
 def test_a_tree_under_the_minimum_is_not_picked():
     table = {10: (1, 10, _GIB - 1), 20: (1, 20, 1), 21: (20, 20, _GIB - 1)}
     assert memfloor.heaviest([("a", 10)], table, _OWN) is None

@@ -6,9 +6,8 @@ Swift twin ``MemoryFloor``; ``DIPLOMAT_MIN_FREE_MEMORY_PCT`` and
 ``DIPLOMAT_MEMORY_STOP_PCT`` override them. A floor of 0, or none, is off, pressure
 included. Work waits under the stop floor too.
 
-What the stop weighs is a run's process tree and its terminal session
-(:func:`heaviest`). An OpenCode 2.x run's tool calls run in the shared OpenCode server,
-so its builds are not weighed.
+What the stop weighs is a run's process tree and its terminal session, and an OpenCode
+2.x run's tool calls, which run under the shared OpenCode server (:func:`heaviest`).
 
 Available memory is ``MemAvailable`` as a share of ``MemTotal`` in ``/proc/meminfo``:
 the kernel's estimate of what a new workload can have without swapping. Linux reports
@@ -118,14 +117,17 @@ def describe(r: Reading) -> str:
 
 
 def heaviest(runs: list[tuple[str, int]], table: dict[int, tuple[int, int, int]],
-             own_sid: int, min_bytes: int = MIN_STOP_BYTES
+             own_sid: int, min_bytes: int = MIN_STOP_BYTES,
+             tagged: dict[str, list[int]] | None = None
              ) -> tuple[str, int, list[int]] | None:
     """The run whose processes hold the most memory, as ``(run id, bytes, pids)`` with
     the pids ascending, or None when none holds ``min_bytes``. ``runs`` is
     ``(run id, pid)``; ``table`` is pid → ``(ppid, sid, bytes)``. A run's processes are
     its pid and every descendant of it by ppid, and every process in its pid's session
     when that session is above 1 and not ``own_sid``, the applet's: what an agent
-    left behind once its parent shell exited. The first run listed wins a tie."""
+    left behind once its parent shell exited. ``tagged`` adds, by run id, processes
+    outside that tree and every descendant of each: an OpenCode 2.x run's tool calls.
+    The first run listed wins a tie."""
     children: dict[int, list[int]] = {}
     for pid, (ppid, _, _) in table.items():
         children.setdefault(ppid, []).append(pid)
@@ -133,7 +135,8 @@ def heaviest(runs: list[tuple[str, int]], table: dict[int, tuple[int, int, int]]
     for run_id, root in runs:
         if root not in table:
             continue
-        found, queue = {root}, [root]
+        queue = [root, *(p for p in (tagged or {}).get(run_id, ()) if p in table)]
+        found = set(queue)
         while queue:
             for child in children.get(queue.pop(), ()):
                 if child not in found:

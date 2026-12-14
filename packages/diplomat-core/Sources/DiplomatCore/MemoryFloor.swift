@@ -111,12 +111,15 @@ public enum MemoryFloor {
     /// their bytes and their pids, ascending. A run's processes are its pid, every
     /// descendant of it by `ppid`, and every process in its pid's session unless that
     /// session id is 1 or less or `ownSid`, this app's: what an agent started and left
-    /// behind when its parent exited is out of the tree, but keeps the session. A run whose
-    /// pid is not in `table` has none. The first of equally heavy runs wins.
+    /// behind when its parent exited is out of the tree, but keeps the session. `tagged` adds,
+    /// by run id, processes outside that tree and every descendant of each: an OpenCode 2.x
+    /// run's tool calls. A run whose pid is not in `table` has none. The first of equally
+    /// heavy runs wins.
     public static func heaviest(runs: [(id: String, pid: Int32)],
                                 table: [Int32: (ppid: Int32, sid: Int32, bytes: UInt64)],
                                 ownSid: Int32,
-                                minBytes: UInt64) -> (id: String, bytes: UInt64, pids: [Int32])? {
+                                minBytes: UInt64,
+                                tagged: [String: [Int32]] = [:]) -> (id: String, bytes: UInt64, pids: [Int32])? {
         var children: [Int32: [Int32]] = [:], sessions: [Int32: [Int32]] = [:]
         for (pid, row) in table {
             children[row.ppid, default: []].append(pid)
@@ -125,7 +128,8 @@ public enum MemoryFloor {
         var best: (id: String, bytes: UInt64, pids: [Int32])?
         for run in runs {
             guard let root = table[run.pid] else { continue }
-            var members: Set<Int32> = [run.pid], pending = [run.pid]
+            var pending = [run.pid] + (tagged[run.id] ?? []).filter { table[$0] != nil }
+            var members = Set(pending)
             while let pid = pending.popLast() {
                 for child in children[pid] ?? [] where members.insert(child).inserted {
                     pending.append(child)
