@@ -97,3 +97,9 @@ class ConflictWizardView(SpawnWizard):
                  if ref is not None and ref.number is not None
                  else cfg.specific_pr.strip() or "main")
         return f"Resolve conflicts · {scope}"
+
+    def _author_login(self) -> str | None:
+        """The "someone" handle whose PRs this run works - the pipeline's ban dimension.
+        My own PRs have none, and this wizard never fetches a specific PR's author."""
+        cfg = self._config()
+        return cfg.author_handle if cfg.target == Target.SOMEONE else None
