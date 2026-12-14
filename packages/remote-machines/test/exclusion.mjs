@@ -3,7 +3,8 @@
 // probe already out when its machine is excluded for good does not bring it back, a pause
 // that runs out ends on time, a paused machine that stops answering stays listed as
 // paused, a pause holds every name of its machine, and an exclusion for good holds every
-// name across a restart until known_hosts accepts a different machine at one of them.
+// name across a restart until known_hosts accepts a different machine at one of them, and
+// a moment the settings cannot be read lets no machine back in.
 // Run: node test/exclusion.mjs
 
 import assert from 'node:assert/strict';
@@ -153,6 +154,22 @@ try {
     const st = await callDaemon('GET', '/state');
     assert.deepEqual(st.machines.filter((m) => m.target === 'quick-ip').map((m) => m.id), ['M-OTHER']);
     assert.deepEqual(st.excluded.map((m) => [m.id, m.target]), [['M-QUICK', 'quick']]);
+  });
+
+  await check('a settings file that cannot be read for a moment lets no machine back in', async () => {
+    const cfg = sb.env.DIPLOMAT_CONFIG;
+    settings({ remoteMachineExclude: ['slow'] });
+    await until((x) => x.excluded.some((m) => m.target === 'slow'), 'slow excluded');
+    await callDaemon('POST', '/scan', {}); // probes already out are logged
+    const before = sb.probed().length;
+    // A hand edit saved with a syntax error; an editor moving the file aside to write it.
+    for (const unreadable of [() => fs.writeFileSync(cfg, '{"remoteMachineExclude": ["slow"],'), () => fs.renameSync(cfg, `${cfg}~`)]) {
+      unreadable();
+      await delay(400);
+      settings({ remoteMachineExclude: ['slow'] });
+      await callDaemon('POST', '/scan', {});
+    }
+    assert.deepEqual(sb.probed().slice(before).filter((t) => t === 'slow'), []);
   });
 
   console.log(`EXCLUSION OK — ${checks} checks passed`);
