@@ -403,6 +403,10 @@ class Connector:
     def style(self) -> Qt.PenStyle:
         return EDGE_STYLE.get(self.kind, Qt.PenStyle.SolidLine)
 
+    @property
+    def bounds(self) -> QRectF:
+        return self.path.boundingRect() | self.arrow.boundingRect()
+
 
 def _toward(at: QPointF, other: QPointF, radius: float) -> QPointF:
     dx, dy = other.x() - at.x(), other.y() - at.y()
@@ -756,8 +760,15 @@ class GraphCanvas(QWidget):
                        int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
                        self.placeholder)
         p.scale(self.zoom, self.zoom)
+        # Only what the event exposes: a card off it costs its text layout all the same. Grown
+        # by a pixel for antialiasing and a unit for half the widest pen.
+        exposed = QRectF(event.rect()).adjusted(-1, -1, 1, 1)
+        shown = QRectF(exposed.topLeft() / self.zoom,
+                       exposed.size() / self.zoom).adjusted(-1, -1, 1, 1)
         marked = self.marked
         for c in self.connectors:
+            if not c.bounds.intersects(shown):
+                continue
             on = c.source in marked or c.target in marked
             color = QColor(TINT if on else _GREY)
             p.strokePath(c.path, QPen(color, 2.0 if on else 1.5, c.style,
@@ -766,7 +777,8 @@ class GraphCanvas(QWidget):
             p.setBrush(color)
             p.drawPolygon(c.arrow)
         for item_id, rect in self.cards.items():
-            self._paint_card(p, rect, self.faces[item_id], item_id in marked)
+            if rect.intersects(shown):
+                self._paint_card(p, rect, self.faces[item_id], item_id in marked)
         if self.band is not None:
             pen = QPen(QColor(TINT), 1)
             pen.setCosmetic(True)
@@ -1365,7 +1377,7 @@ class PipelineView(QWidget):
         picked = st.selected_repo
         off = st.pipeline_enabled and not st.pipeline_on(picked.key)
         in_picked = None if st.pipeline_result is None else in_root(
-            st.pipeline_result, picked.key, {r.key for r in roots}, teams)
+            st.pipeline_answered(st.pipeline_result), picked.key, {r.key for r in roots}, teams)
         if off and in_picked is not None:
             in_picked = {**in_picked, "items": [], "graph": {}}
         mine = st.pipeline_mine_only

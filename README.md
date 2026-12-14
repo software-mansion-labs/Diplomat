@@ -38,8 +38,8 @@ flowchart TB
 
 Every open issue of your GitHub and GitLab repos and Linear teams, and every open PR of yours, is rated
 for risk and complexity, kept on this machine and labelled where you choose. Outside GitLab, an issue
-within its repo's limit (low/low by default) gets a fix PR; that PR, within it too, is reviewed until clean, rated again at
-that head, and merged with your admin rights. Anything else is left to you, unless you hand it to
+within its repo's limit (low/low by default) gets a fix PR; that PR, within it too, is reviewed until clean, rated again
+if the review changed it, and merged with your admin rights. Anything else is left to you, unless you hand it to
 Diplomat whatever its rating. Issues, sub-issues, the PRs fixing them and the PRs stacked on those
 are drawn as one graph.
 Off by default, every repo and every step its own switch. [More](docs/pipeline.md)

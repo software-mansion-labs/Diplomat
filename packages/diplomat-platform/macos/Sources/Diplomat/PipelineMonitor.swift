@@ -589,6 +589,9 @@ extension Store {
         return nil
     }
 
+    /// Where a headless self-test acts while `applyPipeline` waits on a review's in-flight probe.
+    static var pipelineProbeGate: (@MainActor () async -> Void)?
+
     /// Queued, starting, or an agent on it already: any agent on a PR (the dispatch gate's
     /// own rule), a fix run on an issue.
     private func pipelineInFlight(_ effect: PipelineEffect, ask: RequestedWork) async -> Bool {
@@ -597,7 +600,10 @@ extension Store {
             || startingTasks.contains(where: { $0.id == ask.key }) {
             return true
         }
-        if case .review = effect { return await inFlight(ask.item) }
+        if case .review = effect {
+            if Headless.active, let gate = Store.pipelineProbeGate { await gate() }
+            return await inFlight(ask.item)
+        }
         return pipelineFixRunning(effect.url)
     }
 
@@ -794,6 +800,8 @@ extension Store {
     /// The self-test's stand-ins for the browser, Linear's MCP server and Linear.
     static var linearLoginOverride: (open: (URL) -> Bool, mcp: CoreAssets.PipelineModel.LinearMCP,
                                      transport: SlackAPI.Transport)?
+    /// Where a headless self-test catches a sign-out or an API key's check under way.
+    static var linearBusyGate: (@MainActor () async -> Void)?
 
     func refreshLinearLogin() {
         linearLogin = LinearLogin.saved()
@@ -831,6 +839,7 @@ extension Store {
         guard !linearSavingKey, let key = linearKey else { return }
         linearSavingKey = true
         linearLoginNote = nil
+        if Headless.active, let gate = Store.linearBusyGate { await gate() }
         let transport = Store.linearLoginOverride?.transport ?? SlackAPI.curl
         let answer = await Task.detached(priority: .userInitiated) {
             Result { try LinearLogin.signIn(key: key, transport: transport) }
@@ -866,6 +875,7 @@ extension Store {
         guard !linearSigningOut else { return }
         linearSigningOut = true
         linearLoginNote = nil
+        if Headless.active, let gate = Store.linearBusyGate { await gate() }
         let transport = Store.linearLoginOverride?.transport ?? SlackAPI.curl
         let answer = await Task.detached(priority: .userInitiated) {
             Result { try LinearLogin.signOut(transport: transport) }
@@ -905,10 +915,12 @@ extension Store {
 
     /// The last sync's fix effect for an issue Diplomat may act on, else a GitHub issue's
     /// from its link, by whoever wrote its text (`splitFrom`, else its author); a Linear
-    /// issue's text comes only with the emitted one. None for a held issue or one assigned
-    /// to someone else, which a fix would claim. Twin of `Store.pipeline_fix_effect`.
+    /// issue's text comes only with the emitted one. None for an issue held but by
+    /// `pipelineFixAnswered`, or one assigned to someone else, which a fix would claim. Twin
+    /// of `Store.pipeline_fix_effect`.
     func pipelineFixEffect(for item: PipelineItem) -> PipelineEffect? {
-        guard item.kind == .issue, item.writable, item.hold == nil else { return nil }
+        guard item.kind == .issue, item.writable, item.hold == nil || item.hold == Store.pipelineFixAnswered
+        else { return nil }
         let emitted = pipelineResult?.effects.first {
             switch $0 {
             case .review, .rate: return false
@@ -942,13 +954,40 @@ extension Store {
             ? "@\(who) is on the prompt-injection ban list" : nil
     }
 
-    /// `pipelineResult` cut to the picked root (`PipelineView.inRoot`), which the Pipeline
-    /// screen shows, but for what Only mine hides.
+    /// `pipelineResult` held by `pipelineAnswered` and cut to the picked root
+    /// (`PipelineView.inRoot`), which the Pipeline screen shows, but for what Only mine hides.
     var pipelineShown: PipelineTickResult? {
         pipelineResult.map {
-            PipelineView.inRoot($0, root: selectedRoot.key, roots: Set(roots.map(\.key)),
+            PipelineView.inRoot(Store.pipelineAnswered($0, attempts: loadPipelineAttempts()),
+                                root: selectedRoot.key, roots: Set(roots.map(\.key)),
                                 teams: Store.pipelineTeams(pipelineLinearTeamsRaw))
         }
+    }
+
+    /// The hold `pipelineAnswered` puts on a candidate issue, which Start fix looks past. Twin
+    /// of `pipeline.FIX_ANSWERED`.
+    nonisolated static let pipelineFixAnswered =
+        "its fix run reported back or was cancelled, so no sync asks for another: Start fix does"
+
+    /// `result` with each item whose fix or review effect `attempts` concluded at the stamp the
+    /// sync owes it (`ReviewReconcile.Decision.skipConcluded`) held, saying so: no sync asks
+    /// for that work again. Twin of `pipeline.answered`.
+    nonisolated static func pipelineAnswered(_ result: PipelineTickResult,
+                                             attempts: [String: ReviewAttempt]) -> PipelineTickResult {
+        var holds: [String: String] = [:]
+        for effect in result.effects {
+            guard let rec = attempts[effect.key], rec.concludedAt != nil, rec.requestedAt == effect.stamp
+            else { continue }
+            if case .review(_, _, _, let head, _) = effect {
+                holds[effect.url] = "its review at \(head.prefix(7)) reported back or was cancelled, "
+                    + "so no sync asks for another at that head"
+            } else {
+                holds[effect.url] = pipelineFixAnswered
+            }
+        }
+        var out = result
+        for i in out.items.indices { out.items[i].hold = holds[out.items[i].id] ?? out.items[i].hold }
+        return out
     }
 
     /// Whether a sync can read `item`'s code: a Linear issue only when its team names a

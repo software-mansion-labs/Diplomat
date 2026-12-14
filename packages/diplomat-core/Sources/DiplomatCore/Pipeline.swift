@@ -6,7 +6,7 @@ import Foundation
 // operator's open PRs, is rated for risk and complexity, and one within its root's limit
 // outside GitLab goes down the fast track:
 // issue -> fix PR -> the PR rated on its own -> reviewed until clean -> rated again at that
-// head -> merged with no human review. Anything else is left to a human. The state is
+// head if the review changed it -> merged with no human review. Anything else is left to a human. The state is
 // `PipelineLog.dir`, the ratings included, the trackers' `diplomat:` labels, and Diplomat's
 // clean-marker reviews. The Linux front-end reaches `PipelineTick` through `diplomat-core
 // pipeline-tick`, never by reimplementing it.
@@ -57,7 +57,8 @@ public enum PipelineKind: String, Codable, Sendable { case issue, pr }
 /// Where an item stands. An issue: `unrated`, then `human` or `candidate` (within its limit, or
 /// taken over), or `fractured` into children; `fixing` once an open PR fixes it; `closed`. A PR:
 /// `unrated`, then `human` or `fast-track`; `clean` once a Diplomat clean marker names its
-/// head; `cleared` once this Diplomat rated it within its limit again at that head, or put `cleared`
+/// head; `cleared` once its rating at that head, this Diplomat's second or the one kept for a change
+/// the review left as it was, is within its limit, or Diplomat put `cleared`
 /// on it there for a takeover (its log or state says so:
 /// the `cleared` label alone, which anyone with triage rights can add, does not), and at a
 /// later head carrying that head's change unchanged; `merged` or `closed`.

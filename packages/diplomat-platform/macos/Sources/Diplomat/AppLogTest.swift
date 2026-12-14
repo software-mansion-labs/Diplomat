@@ -74,13 +74,21 @@ enum AppLogTest {
 
         print("applog: timed work")
         var during = ""
+        let probeStart = AppLog.uptime
         await AppLog.timed("probe", slowAfter: 0.1) {
             during = AppLog.inFlight()
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
+        let probeSecs = AppLog.uptime - probeStart
         check("work is in flight while it runs", during.hasPrefix("probe "), during)
         check("and gone once it ends", AppLog.inFlight() == "nothing", AppLog.inFlight())
-        check("slow work gets its own line", matches(lines().last, #"\] timing probe took 0\.2\ds$"#), lines().last ?? "")
+        let took = lines().last.flatMap { line in
+            line.range(of: #"(?<=\] timing probe took )\d\.\d\d(?=s$)"#, options: .regularExpression)
+                .flatMap { Double(line[$0]) }
+        }
+        check("slow work gets its own line, with its length",
+              took.map { $0 >= 0.2 && $0 <= probeSecs + 0.005 } == true,
+              "\(lines().last ?? ""); ran \(probeSecs)s")
         await AppLog.timed("quick", slowAfter: 10) {}
         check("quick work does not", lines().last?.contains("quick") == false, lines().last ?? "")
         let tallies = AppLog.drainTallies()
