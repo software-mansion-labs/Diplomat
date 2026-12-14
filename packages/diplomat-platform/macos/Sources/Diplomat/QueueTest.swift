@@ -2145,6 +2145,7 @@ private extension QueueTestRun {
                                   memberResponded: false)]
         _ = store.requestIssueSweep(IssueConfig(depth: "deep", me: "alice"))
         let refusedBefore = AgentSpawner.refusedTerminals
+        let pressed = store.queuedTasks.first { $0.id == key("issues", 31) }
         // Queued in this order on the main actor: the drain runs to its count, the click
         // runs in it.
         let drain = Task { await self.store.drainQueuedTasks(snaps: [], closed: []) }
@@ -2154,6 +2155,8 @@ private extension QueueTestRun {
         check("an issue fix pressed while the drain counts its bays asks for one terminal: "
               + "\(AgentSpawner.refusedTerminals - refusedBefore)",
               AgentSpawner.refusedTerminals == refusedBefore + 1)
+        check("…and a drain reaching it once that start has ended takes nothing",
+              pressed.map { !store.beginStarting($0) } == true && store.startingTasks.isEmpty)
         store.error = nil
         store.queueAutoRun = autoRun
         store.autoTaskLimit = 1
