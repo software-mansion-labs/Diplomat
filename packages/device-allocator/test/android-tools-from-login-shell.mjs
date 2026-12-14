@@ -27,7 +27,7 @@ onInterrupt(cleanup);
 // launchd's PATH, minus any adb the host has installed.
 const BIN = path.join(BASE, 'bin');
 fs.mkdirSync(BIN);
-for (const tool of ['sleep', 'printenv']) {
+for (const tool of ['sleep', 'printenv', 'bash']) {
   fs.symlinkSync(execFileSync('/bin/sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim(), path.join(BIN, tool));
 }
 fs.mkdirSync(path.join(SDK, 'platform-tools'), { recursive: true });
@@ -188,6 +188,28 @@ try {
   assert.ok(exited.wallMs < 5000);
   assert.ok(gone(Number(fs.readFileSync(PID, 'utf8'))), 'the hung rc outlived the process that started it');
   console.log('ok   hung rc: probe times out, shell group killed, asked again');
+
+  // Under bash's `set -m` each job leads a group of its own: the one the shell waits on,
+  // and one whose parent has exited, which only a listing of the session (Linux's) finds.
+  const monitored = path.join(BASE, 'rc-monitor');
+  fs.writeFileSync(monitored, `#!${BIN}/bash
+case "$1" in -i)
+  set -m
+  /bin/sh -c "'${BIN}/sleep' 600 & echo \\$! >> '${PID}'"
+  '${BIN}/sleep' 600 & echo $! >> '${PID}'
+  wait ;;
+esac
+shift
+exec /bin/sh "$@"
+`, { mode: 0o755 });
+  fs.rmSync(PID, { force: true });
+  const monitor = launchd({ SHELL: monitored, DA_LOGIN_SHELL_TIMEOUT_MS: '2000' },
+    'return { devices: await dev.listAndroid() };');
+  assert.deepEqual(monitor.devices, [], 'nothing on the hung probe');
+  const [orphan, waited] = fs.readFileSync(PID, 'utf8').trim().split('\n').map(Number);
+  assert.ok(gone(waited), 'a job in a group of its own outlived its probe');
+  if (process.platform === 'linux') assert.ok(gone(orphan), 'an orphaned job in a group of its own outlived its probe');
+  console.log('ok   hung rc under set -m: its jobs\' groups killed too');
 
   for (const SHELL of [path.join(BASE, 'no-such-shell'), path.join(ADB, 'sh')]) {
     assert.deepEqual(launchd({ SHELL }).devices, [], `SHELL=${SHELL}`);

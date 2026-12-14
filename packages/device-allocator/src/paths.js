@@ -5,7 +5,7 @@
 // but can be redirected with DA_BASE_DIR (used by the test harness so it never
 // touches the real allocation state).
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -111,8 +111,7 @@ function loginShellEnv(names) {
     let out = '';
     let timer;
     let done = false;
-    // The whole group: what a hung rc started outlives its shell.
-    const kill = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} };
+    const kill = () => killSession(child.pid);
     const settle = (env) => {
       if (done) return;
       done = true;
@@ -140,6 +139,47 @@ function loginShellEnv(names) {
     });
     child.on('close', () => settle(null));
   });
+}
+
+// SIGKILL to the session `sid`, which a `detached` child leads: what a hung rc started
+// outlives its shell, and a job the rc gives a group of its own (bash's `set -m`) outlives
+// a kill of the shell's group. macOS cannot list a session, so there it is the leader's
+// descendants and their groups, listed before a kill reparents any.
+function killSession(sid) {
+  const signal = (pid) => { try { process.kill(pid, 'SIGKILL'); } catch {} };
+  if (!fs.existsSync('/proc/self/stat')) {
+    let rows = [];
+    try {
+      rows = execFileSync('/bin/ps', ['-A', '-o', 'pid=,ppid=,pgid='], { encoding: 'utf8' })
+        .trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number));
+    } catch {}
+    const tree = new Set([sid]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const [pid, ppid] of rows) {
+        if (tree.has(ppid) && !tree.has(pid)) { tree.add(pid); grew = true; }
+      }
+    }
+    const groups = new Set([sid, ...rows.filter(([pid]) => tree.has(pid)).map(([, , pgid]) => pgid)]);
+    groups.forEach((pgid) => signal(-pgid));
+    tree.forEach(signal);
+    return;
+  }
+  signal(-sid);
+  // A member can fork until it is killed.
+  for (let round = 0; round < 50; round++) {
+    const left = fs.readdirSync('/proc').filter((name) => {
+      if (!/^\d+$/.test(name)) return false;
+      try {
+        const stat = fs.readFileSync(`/proc/${name}/stat`, 'utf8');
+        const [state, , , session] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+        return state !== 'Z' && state !== 'X' && Number(session) === sid;
+      } catch { return false; }
+    });
+    if (!left.length) return;
+    left.forEach((pid) => signal(Number(pid)));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
 }
 
 // Tunables (overridable for tests). The idle limits are Diplomat settings

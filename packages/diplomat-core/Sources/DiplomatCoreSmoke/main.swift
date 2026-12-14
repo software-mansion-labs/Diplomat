@@ -1440,9 +1440,7 @@ do {
             check(filtered.fields == ["\(fx.path)/nvm/opencode", "\(fx.path)/state"],
                   "\(shell) resolves through an rc's stdout filter `\(filter)`: \(filtered)")
         }
-        #if canImport(Darwin)
-        // A job the rc leaves running stays in the shell's group past the answer. corelibs
-        // sees the shell exit only once the job has, so this is Darwin's alone.
+        // A job the rc leaves running stays in the shell's group past the answer.
         let jobs = fx.appendingPathComponent("job-pids")
         executable("job/\(rc)", "export PATH=\(fx.path)/nvm:$PATH\nsleep 60 & echo $! >> '\(jobs.path)'\n")
         let started = Date()
@@ -1455,7 +1453,6 @@ do {
             .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }.forEach { kill($0, SIGKILL) }
         check(held.fields == ["\(fx.path)/nvm/opencode", ""] && took < OpenCodeCLI.resolveTimeout / 2,
               "\(shell) answers in \(took)s past a job its rc left running: \(held)")
-        #endif
     }
     for (shell, rc) in [("/bin/bash", ".bashrc"), ("/bin/zsh", ".zshrc")]
         where FileManager.default.isExecutableFile(atPath: shell) {
@@ -1489,6 +1486,19 @@ do {
     hung.forEach { kill($0, SIGKILL) }
     check(hung.count == 2 && hungGone,
           "…and killed with the job its rc started, though both ignore a terminate: \(hung)")
+    // Under `set -m` each job leads a group of its own: the one the shell waits on, and
+    // one whose parent has exited.
+    executable("monitor/.bashrc", "set -m; sh -c 'sleep 60 & echo $! >> \(jobs.path).m'\n"
+                                  + "trap '' TERM; sleep 60 & echo $$ $! >> '\(jobs.path).m'; wait\n")
+    check(OpenCodeCLI.run("/bin/bash", OpenCodeCLI.resolverArguments(shell: "/bin/bash"), within: 1,
+                          environment: ["HOME": "\(fx.path)/monitor", "PATH": "/usr/bin:/bin"]) == nil,
+          "a shell under set -m that never answers is given up on")
+    let monitored = ((try? String(contentsOfFile: jobs.path + ".m", encoding: .utf8)) ?? "")
+        .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
+    let monitoredGone = allGone(monitored)
+    monitored.forEach { kill($0, SIGKILL) }
+    check(monitored.count == 3 && monitoredGone,
+          "…and killed with the jobs that lead groups of their own: \(monitored)")
 
     // The process-wide resolution, through a shell whose PATH head a check can move.
     let pick = fx.appendingPathComponent("pick")
@@ -4840,9 +4850,7 @@ do {
 // ---- GH: the login shell's answer is read without waiting on what it left behind ----
 // A profile that starts a job in the background leaves stdout held after the shell
 // exits; the lookup reads a file rather than draining a pipe, so the answer is back
-// when the shell is. Darwin only: corelibs learns of the exit from a socket that job
-// inherits too, so there the lookup waits for the job either way.
-#if canImport(Darwin)
+// when the shell is.
 do {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-ghshell-\(getpid())")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -4864,9 +4872,6 @@ do {
     check(elapsed < 4, "read once the shell exits, not once the job it backgrounded does (\(elapsed)s)")
     print("login shell answered in \(String(format: "%.2f", elapsed))s beside a job it left running")
 }
-#else
-print("corelibs: a job the login shell backgrounds holds its exit socket, so the read's shape is not observable here")
-#endif
 
 // ---- GH: the login shell names gh past what the profile prints, and the rc's PATH counts ----
 // SHELL is a wrapper that gives the real shell a throwaway HOME, so each case is that
@@ -4971,12 +4976,12 @@ do {
 }
 
 // ---- GH: a login shell that never answers is given up on, then killed ----
-// SHELL names a stub that ignores a terminate, backgrounds a job and sleeps on under its
-// own pid, so only the lookup's ten-second deadline can end the wait, and only a kill of
-// its whole group removes both.
+// SHELL names a stub that ignores a terminate, backgrounds a job in a group of its own
+// and sleeps on under its own pid, so only the lookup's ten-second deadline can end the
+// wait, and only a kill of its whole session removes both.
 let stalledShell = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-shell-\(getpid()).sh")
 let stalledPidFile = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-shell-\(getpid()).pid")
-try "#!/bin/sh\ntrap '' TERM\nsleep 30 &\necho $$ $! > \(stalledPidFile.path)\nexec sleep 30\n"
+try "#!/bin/bash\nset -m\ntrap '' TERM\nsleep 30 &\necho $$ $! > \(stalledPidFile.path)\nexec sleep 30\n"
     .write(to: stalledShell, atomically: true, encoding: .utf8)
 chmod(stalledShell.path, 0o755)
 defer {

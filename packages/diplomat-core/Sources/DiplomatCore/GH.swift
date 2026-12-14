@@ -104,10 +104,7 @@ public enum GH {
 
     /// stdout is a file rather than a pipe: a job the profile leaves in the
     /// background keeps a pipe open after the shell exits, and reading it to the
-    /// end would wait for that job. The wait is on the deadline rather than
-    /// `waitUntilExit`: corelibs sees a process exit only once every descendant
-    /// holding its end of the launch socketpair has, so that job would hold the
-    /// wait.
+    /// end would wait for that job.
     private static func ask(_ shell: String, _ arguments: [String],
                             until deadline: DispatchTime) throws -> String? {
         let outURL = FileManager.default.temporaryDirectory
@@ -118,21 +115,14 @@ public enum GH {
             try? outHandle.close()
             try? FileManager.default.removeItem(at: outURL)
         }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: shell)
-        proc.arguments = arguments
-        proc.standardOutput = outHandle
-        proc.standardError = FileHandle.nullDevice
-        // A profile or rc that reads stdin would otherwise wait on an inherited terminal.
-        proc.standardInput = FileHandle.nullDevice
-        let exited = DispatchSemaphore(value: 0)
-        proc.terminationHandler = { _ in exited.signal() }
-        do { try proc.run() } catch { proc.terminationHandler = nil; return nil }
-        if exited.wait(timeout: deadline) == .timedOut {
-            // The whole group, as `OpenCodeCLI.run` kills it: what a hung profile or rc
-            // started outlives the shell.
-            kill(-proc.processIdentifier, SIGKILL)
-            throw GHError.loginShellStalled(shell: shell, seconds: lookupTimeout)
+        guard let child = SessionChild(shell, arguments, environment: nil,
+                                       stdout: outHandle.fileDescriptor) else { return nil }
+        while !child.hasExited {
+            guard DispatchTime.now() < deadline else {
+                child.killSession()
+                throw GHError.loginShellStalled(shell: shell, seconds: lookupTimeout)
+            }
+            Thread.sleep(forTimeInterval: 0.05)
         }
         return LoginShell.answer((try? Data(contentsOf: outURL)) ?? Data(), name: "gh")
     }
