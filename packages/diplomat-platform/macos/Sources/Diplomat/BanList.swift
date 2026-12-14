@@ -146,8 +146,8 @@ enum BanList {
     /// The feed's line for a spell of `.unreadable`.
     static var unreadNote: String {
         "\(fileURL.path) could not be read: it could be banning anyone, so until it reads, "
-            + "work naming an author waits, and the Review wizard refuses a Specific PR by "
-            + "someone else"
+            + "work naming an author waits, and a wizard press that starts such work at once "
+            + "is refused"
     }
 
     static func readFile() -> File {

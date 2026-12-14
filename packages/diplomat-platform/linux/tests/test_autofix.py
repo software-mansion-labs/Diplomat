@@ -1183,7 +1183,7 @@ def test_a_wizard_click_an_unreadable_ban_list_refuses_reaches_the_staging_and_i
     bans.banned_path().write_text("{")
     store.refresh_activity()
     note = (" could not be read: it could be banning anyone, so until it reads, work naming "
-            "an author waits, and the Review wizard refuses a Specific PR by someone else")
+            "an author waits, and a wizard press that starts such work at once is refused")
     assert [e.detail for e in activity.read() if e.action == "warn"] == [
         f"{bans.banned_path()}{note}"]
     w = WizardView(store)
