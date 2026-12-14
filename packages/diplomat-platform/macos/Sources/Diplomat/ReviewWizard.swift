@@ -434,7 +434,9 @@ enum AgentSpawner {
     /// `/bin/sh` rather than the operator's login shell: the staged file is the command
     /// `shellCommand` built, which invokes `"$SHELL" -i -c` itself. Running it under the
     /// login shell too would put an interactive zsh outside that one — and on a box whose
-    /// zshrc execs tmux, an interactive zsh inside tmux nests a second server.
+    /// zshrc execs tmux, an interactive zsh inside tmux nests a second server. That
+    /// `$SHELL` is the one this command runs under, handed to the file as `$1`: tmux sets
+    /// its panes' own to its `default-shell`.
     ///
     /// A detached session would not outlive an operator's `destroy-unattached` or
     /// `exit-unattached`, which end what no client is on, so both are off on its server,
@@ -442,14 +444,15 @@ enum AgentSpawner {
     static func tmuxCommand(session: String, launcher: String, detached: Bool = false,
                             tmux: String = TerminalFocus.binary ?? "tmux") -> String {
         let new = "\(shq(tmux)) -L \(shq(session)) new-session \(detached ? "-d " : "")"
-            + "-s \(shq(session)) /bin/sh \(shq(launcher))"
+            + "-s \(shq(session)) /bin/sh \(shq(launcher)) \"$SHELL\""
         guard detached else { return new }
         return new + " \\; set-option -t \(shq("=\(session):")) destroy-unattached off"
             + " \\; set-option -s exit-unattached off"
     }
 
     /// What the staged file runs: the agent's command, under the two tmux options that
-    /// write the session's name into the window's title.
+    /// write the session's name into the window's title, and under the `$SHELL`
+    /// `tmuxCommand` hands it, where it has one.
     ///
     /// That title is the only thing tying a Ghostty window to the agent inside it.
     /// Ghostty's dictionary exposes no tty, so nothing can ask which window a process is
@@ -468,6 +471,7 @@ enum AgentSpawner {
         """
         \(shq(tmux)) set-option set-titles on
         \(shq(tmux)) set-option set-titles-string \(shq(session))
+        export SHELL="${1:-$SHELL}"
         \(command)
         """
     }
