@@ -149,28 +149,44 @@ enum SelfUpdate {
     /// Rebuild `Diplomat.app` from the (freshly pulled) checkout via this package's
     /// `install/build-app.sh`. Run through a login shell so the Swift toolchain is on
     /// PATH even when the app was started from launchd with a minimal environment.
-    static func rebuild() throws {
+    ///
+    /// The output goes to a file, not a pipe: a job the login profile leaves in the
+    /// background would hold a pipe open past the build's exit. Past `timeout` (a cold
+    /// release build takes a while) the whole process group is killed, as a profile that
+    /// ignores SIGTERM outlives a terminate, and so do the jobs it starts.
+    static func rebuild(timeout: TimeInterval = 1800) throws {
         let script = RepoPaths.installDir.appendingPathComponent("build-app.sh").path
         guard FileManager.default.fileExists(atPath: script) else {
             throw UpdateError(message: "build-app.sh not found at \(script)")
+        }
+        let log = FileManager.default.temporaryDirectory
+            .appendingPathComponent("diplomat-build-\(UUID().uuidString).log")
+        guard FileManager.default.createFile(atPath: log.path, contents: nil),
+              let sink = try? FileHandle(forWritingTo: log) else {
+            throw UpdateError(message: "build-app.sh: could not create its log at \(log.path)")
+        }
+        defer {
+            try? sink.close()
+            try? FileManager.default.removeItem(at: log)
         }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
         p.arguments = ["-lc", "exec \(shellQuote(script))"]
         p.currentDirectoryURL = root
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = out
+        p.standardOutput = sink
+        p.standardError = sink
+        let exited = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in exited.signal() }
         do { try p.run() } catch {
             throw UpdateError(message: "build-app.sh: \(error.localizedDescription)")
         }
-        // A cold release build can take a while.
-        let watchdog = DispatchWorkItem { if p.isRunning { p.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1800, execute: watchdog)
-        let output = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        watchdog.cancel()
+        if exited.wait(timeout: .now() + timeout) == .timedOut {
+            // `Process` makes the shell its group's leader.
+            kill(-p.processIdentifier, SIGKILL)
+            throw UpdateError(message: "build-app.sh timed out after \(Int(timeout))s")
+        }
         if p.terminationStatus != 0 {
+            let output = (try? Data(contentsOf: log)) ?? Data()
             let detail = buildFailure(String(decoding: output, as: UTF8.self))
             throw UpdateError(message: "build-app.sh: \(detail ?? "exit \(p.terminationStatus)")")
         }
@@ -311,7 +327,7 @@ enum SelfUpdate {
     struct Host {
         var check: () -> CheckResult = { SelfUpdate.check() }
         var pull: () throws -> String = SelfUpdate.pull
-        var rebuild: () throws -> Void = SelfUpdate.rebuild
+        var rebuild: () throws -> Void = { try SelfUpdate.rebuild() }
         var appRunning: () -> Bool = SingleInstance.isRunning
         var operatorQuit: () -> Bool = { OperatorQuit.isMarked }
         var launch: () throws -> Void = { try SelfUpdate.relaunch(background: true) }

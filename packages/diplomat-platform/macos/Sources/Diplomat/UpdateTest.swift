@@ -1,15 +1,17 @@
 import Foundation
 
-/// Self-test of what the Update section and the 06:00 run compare with upstream -
-/// `DIPLOMAT_UPDATE_TEST=1`.
+/// Self-test of what the Update section and the 06:00 run compare with upstream, and of
+/// how a rebuild ends - `DIPLOMAT_UPDATE_TEST=1`.
 ///
 /// A scratch checkout and its origin, real git: `SelfUpdate.check` measures the build
 /// it is handed, so a merge whose rebuild failed still reads as behind and the next
-/// 06:00 run builds again. That run's build, launch and log are fixtures.
+/// 06:00 run builds again. That run's build, launch and log are fixtures. The rebuild
+/// itself runs a stand-in `build-app.sh` through a login bash under a scratch HOME.
 ///
 ///     DIPLOMAT_UPDATE_TEST=1 swift run Diplomat
 ///
-/// Starts no process but git, and removes the scratch directory.
+/// Starts no process but git and that bash, kills what its profile starts, and removes
+/// the scratch directory.
 enum UpdateTest {
     static func run() -> Bool {
         var failures: [String] = []
@@ -99,6 +101,67 @@ enum UpdateTest {
         _ = SelfUpdate.runScheduled(current.host(built: v2))
         check("a build of upstream is left alone", current.rebuilds == 0
               && current.lines.first?.hasPrefix("up to date at ") == true, "\(current.lines)")
+
+        print("the build, under a login profile that holds its output")
+        let home = scratch.appendingPathComponent("home")
+        let install = checkout.appendingPathComponent("packages/diplomat-platform/macos/install")
+        try? fm.createDirectory(at: home, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: install, withIntermediateDirectories: true)
+        let profile = home.appendingPathComponent(".bash_profile")
+        let jobs = scratch.appendingPathComponent("jobs")
+        let built = scratch.appendingPathComponent("built")
+        let buildScript = install.appendingPathComponent("build-app.sh")
+        func stub(_ body: String) {
+            try? "#!/bin/sh\n\(body)\n".write(to: buildScript, atomically: true, encoding: .utf8)
+            chmod(buildScript.path, 0o755)
+        }
+        let builds = "touch '\(built.path)'"
+        stub(builds)
+        let realHome = ProcessInfo.processInfo.environment["HOME"]
+        setenv("HOME", home.path, 1)
+        defer { if let realHome { setenv("HOME", realHome, 1) } else { unsetenv("HOME") } }
+        /// The profile's shell and the job it started.
+        func recorded() -> [Int32] {
+            ((try? String(contentsOf: jobs, encoding: .utf8)) ?? "")
+                .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
+        }
+        func rebuild(timeout: TimeInterval) -> (error: String?, seconds: TimeInterval) {
+            try? fm.removeItem(at: built)
+            let started = Date()
+            do {
+                try SelfUpdate.rebuild(timeout: timeout)
+                return (nil, Date().timeIntervalSince(started))
+            } catch {
+                return (error.localizedDescription, Date().timeIntervalSince(started))
+            }
+        }
+
+        try? "sleep 30 &\necho $$ $! > '\(jobs.path)'\n".write(to: profile, atomically: true, encoding: .utf8)
+        let held = rebuild(timeout: 20)
+        if let job = recorded().last { kill(job, SIGKILL) }
+        check("a build is done once it exits, though a job its profile started holds the output",
+              held.error == nil && held.seconds < 10 && fm.fileExists(atPath: built.path), "\(held)")
+        stub("echo 'Building release…'\necho \"x.swift:1:8: error: no such module 'X'\" >&2\n"
+             + "echo 'warning: unused'\nexit 1")
+        let failed = rebuild(timeout: 20)
+        if let job = recorded().last { kill(job, SIGKILL) }
+        check("…and a failed one names its compiler error",
+              failed.error == "build-app.sh: x.swift:1:8: error: no such module 'X'", "\(failed)")
+        stub(builds)
+
+        try? "trap '' TERM\nsleep 30 &\necho $$ $! > '\(jobs.path)'\nwait\n"
+            .write(to: profile, atomically: true, encoding: .utf8)
+        let hung = rebuild(timeout: 2)
+        let pids = recorded()
+        let deadline = Date().addingTimeInterval(5)
+        while pids.contains(where: { kill($0, 0) == 0 }), Date() < deadline { usleep(50_000) }
+        let left = pids.filter { kill($0, 0) == 0 }
+        left.forEach { kill($0, SIGKILL) }
+        check("a profile that hangs and ignores a terminate is given up on at the timeout",
+              hung.error == "build-app.sh timed out after 2s" && hung.seconds < 10
+                  && !fm.fileExists(atPath: built.path), "\(hung)")
+        check("…and killed with the job it started", pids.count == 2 && left.isEmpty,
+              "\(pids), left \(left)")
 
         print(failures.isEmpty ? "\nUPDATE TEST OK" : "\nUPDATE TEST FAILED: \(failures.count)")
         return failures.isEmpty
