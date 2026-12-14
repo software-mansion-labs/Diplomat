@@ -145,8 +145,9 @@ enum BanList {
     static let unreadReason = "the prompt-injection ban list could not be read"
     /// The feed's line for a spell of `.unreadable`.
     static var unreadNote: String {
-        "\(fileURL.path) could not be read: it could be banning anyone, so work naming an "
-            + "author waits until it reads"
+        "\(fileURL.path) could not be read: it could be banning anyone, so until it reads, "
+            + "work naming an author waits, and the Review wizard refuses a Specific PR by "
+            + "someone else"
     }
 
     static func readFile() -> File {
