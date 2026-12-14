@@ -3336,19 +3336,28 @@ class Store(QObject):
         saved arrangement (:meth:`_arrangement`). It can still be offered — the
         attempt record that stops it being offered is written when its spawn answers —
         so a poll landing mid-dispatch would draw it a second time, back in the queue
-        it just left."""
+        it just left.
+
+        An ask forgotten since this poll offered it, as a cancel on the GUI thread
+        does, is left out."""
         staged = self._staged_queue + self._comms_kept_adopted(self._staged_queue)
         # A root whose read failed offered nothing this cycle; its rows stand.
         offered = {e.id for e in staged}
         staged += [e for e in self.queued_tasks + self.starting_tasks if e.id not in offered
                    and e.job.item is not None and self._held(e.job.item)]
-        by_id = {e.id: e for e in staged}
-        ordered = self._arrangement([e.id for e in staged])
-        self.queued_task_order = ordered
-        starting = {e.id for e in self.starting_tasks}
-        self._unoffered_starting = starting - set(by_id)
-        before = self.queued_tasks
-        self.queued_tasks = [by_id[k] for k in ordered if k not in starting]
+        # Held to the publish, so a cancel either lands before the check or drops the
+        # published row. A task no monitor owns is an ask's (:meth:`_stage_queued`).
+        with self._requested_lock:
+            asked = {r.key for r in self.requested_work}
+            staged = [e for e in staged
+                      if e.job.counter not in (None, PIPELINE_COUNTER) or e.id in asked]
+            by_id = {e.id: e for e in staged}
+            ordered = self._arrangement([e.id for e in staged])
+            self.queued_task_order = ordered
+            starting = {e.id for e in self.starting_tasks}
+            self._unoffered_starting = starting - set(by_id)
+            before = self.queued_tasks
+            self.queued_tasks = [by_id[k] for k in ordered if k not in starting]
         waiting = {e.job.label for e in staged}
         self._forget_job_refusals(waiting.__contains__)
         if self.queued_tasks != before:
