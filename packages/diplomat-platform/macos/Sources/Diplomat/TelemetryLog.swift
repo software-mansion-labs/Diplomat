@@ -23,6 +23,10 @@ enum TelemetryLog {
         dir.appendingPathComponent(model?.ledgerFile ?? "telemetry.jsonl")
     }
 
+    /// The file `url` names: `attributesOfItem` describes a symlink itself, and
+    /// `replaceItemAt` refuses one.
+    private static var file: URL { url.resolvingSymlinksInPath() }
+
     /// How often a sample is written. From the shared model so the two platforms
     /// can't drift on ledger growth.
     static var sampleInterval: TimeInterval { model?.sampleIntervalSecs ?? 900 }
@@ -103,9 +107,10 @@ enum TelemetryLog {
     /// screen offers — and drops only what no range can reach.
     private static func rotateIfLarge() {
         let fm = FileManager.default
-        guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+        let file = file
+        guard let attrs = try? fm.attributesOfItem(atPath: file.path),
               let size = attrs[.size] as? Int, size > maxBytes,
-              let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+              let text = try? String(contentsOf: file, encoding: .utf8) else { return }
         let cutoff = Date().timeIntervalSince1970 - retainDays * 86_400
         let kept = text.split(separator: "\n", omittingEmptySubsequences: true).filter { line in
             guard let data = line.data(using: .utf8),
@@ -113,11 +118,11 @@ enum TelemetryLog {
                   let at = (obj["at"] as? NSNumber)?.doubleValue else { return false }
             return at >= cutoff
         }
-        let tmp = url.appendingPathExtension("tmp")
+        let tmp = file.appendingPathExtension("tmp")
         guard (try? (kept.joined(separator: "\n") + "\n").write(to: tmp, atomically: true,
                                                                 encoding: .utf8)) != nil
         else { return }
-        _ = try? fm.replaceItemAt(url, withItemAt: tmp)
+        _ = try? fm.replaceItemAt(file, withItemAt: tmp)
     }
 
     // MARK: - Recording (what the monitors call)
@@ -226,7 +231,7 @@ enum TelemetryLog {
     private static var heldFoldCache: (key: String, ledger: Telemetry.Ledger)?
 
     private static var fileKey: String {
-        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
         let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         let size = (attrs?[.size] as? Int) ?? 0
         return "\(mtime)/\(size)"

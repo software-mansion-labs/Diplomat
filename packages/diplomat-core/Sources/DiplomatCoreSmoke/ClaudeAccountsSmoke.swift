@@ -308,12 +308,12 @@ private func accountTelemetrySmoke() throws {
         #"{"at": \#(at(6)), "ev": "queued", "key": "review:o/r#2@b", "account": "/g"}"#,
         #"{"at": \#(at(6)), "ev": "started", "key": "review:o/r#2@b"}"#,
         #"{"at": \#(at(5)), "ev": "done", "key": "review:o/r#2@b", "account": "/s"}"#,
-        #"{"at": \#(at(6)), "ev": "started", "key": "review:o/r#3@c", "account": ""}"#,
+        #"{"at": \#(at(6)), "ev": "started", "key": "review:o/r#3@c"}"#,
         #"{"at": \#(at(5)), "ev": "started", "key": "review:o/r#3@c", "account": "/g"}"#,
         #"{"at": \#(at(6)), "ev": "started", "key": "review:o/r#4@d", "account": "/nowhere"}"#,
     ])
-    check(ledger.tasks.map(\.account) == ["/g", "/s", "", "/nowhere"],
-          "a task's account is the first started or done naming one: \(ledger.tasks.map(\.account))")
+    check(ledger.tasks.map(\.account) == ["/g", "", "", "/nowhere"],
+          "a task's account is its first started's: \(ledger.tasks.map(\.account))")
     let s = Telemetry.summarize(ledger, now: now, days: 1, steps: 8, binCount: 4, z: 1.96,
                                 bucketHours: 4)
     check(s.accounts.map(\.id) == ["", "/g", "/s"], "one line per account, in order of first appearance")
@@ -325,11 +325,13 @@ private func accountTelemetrySmoke() throws {
           "each line's left now, nil once its newest reading is stale")
     check(s.accounts.map(\.resetsAt) == [5000, 4100, 3000], "each line's reset, off its newest reading")
     check(s.weekLeftPct == 40 && s.quota.count == 5, "the top-level reading keeps its meaning")
-    check(s.taskSpans.map(\.account) == ["/g", "/s", "", "/nowhere"])
+    check(s.taskSpans.map(\.account) == ["/g", "", "", "/nowhere"])
     check(s.taskSpans[0].startedPct == 85 && s.taskSpans[0].donePct == 70,
           "a marker sits on its account's line: \(s.taskSpans[0])")
-    check(s.taskSpans[1].startedPct == 30 && s.taskSpans[1].donePct == 30)
-    check(s.taskSpans[3].startedPct == 60, "an account read nowhere sits on the first line")
+    check(s.taskSpans[1].startedPct == 60 && s.taskSpans[1].donePct == 50,
+          "a later event's account moved a task's markers: \(s.taskSpans[1])")
+    check(s.taskSpans[3].startedPct == nil,
+          "an account read nowhere sat on another's line: \(s.taskSpans[3])")
     check(Telemetry.quotaRuns(s.accounts[1].points).map(\.count) == [2],
           "a line's nil reading is a silence drawn through, as on the week line")
     print("telemetry account assertions passed")

@@ -101,6 +101,11 @@ To have it back at every login, use the autostart script below: it starts the bu
 in place. Do not copy it to `/Applications` or `~/Applications` - the next install
 deletes a copy there, and **Update** rebuilds only the bundle in the checkout.
 
+The bundle is signed with *Diplomat Local Signing*, a self-signed certificate
+`install/sign-app.sh` makes on the first build, in a `diplomat-signing` keychain it adds to
+your keychain list. macOS ties what you allow an app (App Management, access to your
+folders) to its signature, and with this one every build keeps it.
+
 ### Autostart on login
 
 ```bash
@@ -150,7 +155,7 @@ launchd starts each of the three as `~/Library/Application Support/Diplomat/Dipl
 <the bundle's binary>`, where that file is a link to `/usr/bin/env` the installers make
 (`install/agent-launcher.sh`). macOS ties an agent loaded at login to its program's code
 signature and kills a start whose signature has changed since (`Launch Constraint
-Violation`, with a crash report), and every build re-signs the ad-hoc-signed binary; env
+Violation`, with a crash report), and every build signs the binary anew; env
 never changes. The link is outside the checkout, so no checkout or revert takes it from
 the agents, and Login Items lists each agent by its name. A bundle path holding `=` is
 started directly, as env would take it for a variable. Every GUI launch makes or repairs
@@ -186,8 +191,8 @@ directory for the file.
 
 Every mode runs the real pipeline once, prints, and exits - none of them start
 the monitors or touch a terminal (except `TRACK_TEST` and `SPAWN_FOCUS_TEST`, whose
-point is exactly that; and `RENDER=live`, which opens a window and stays up until
-you stop it). `packages/diplomat-platform/macos/Sources/Diplomat/Headless.swift` is the one list that
+point is exactly that; and `RENDER=live` and `RENDER=live-pipeline`, which open a
+window and stay up until you stop them). `packages/diplomat-platform/macos/Sources/Diplomat/Headless.swift` is the one list that
 decides what counts as headless. A variable that asks for a mode the build does not
 run - a `DIPLOMAT_*` name ending `_TEST`, `_DUMP`, `_SCAN` or `_POLL` that is not on
 the list, a Linux-only mode, or a flag set to anything but `1` - stops the binary with
@@ -453,8 +458,8 @@ packages/
         Comms.swift                Comms (the Slack watcher): its types, the triage answer's validation, what
                                    each answer does, and the investigate prompt (assets/comms.json)
         SlackAPI.swift             Slack's MCP server under Claude Code's login (profiles, search) + who becomes a ping
-        CommsWatch.swift           one watcher tick: search, watermark, the triage queue and its batched
-                                   `claude -p` classifier
+        CommsWatch.swift           one watcher tick: search, watermark, the triage queue and its
+                                   `claude -p` classifier, one call per conversation
         CommsLog.swift             ~/.diplomat/comms/events.jsonl, both applets' log, folded for the screen
         LoginShell.swift           locating a CLI through the operator's login shell, past any alias
         Network.swift              the Diplomacy Network as the applets see it: what an offer carries, the
@@ -525,10 +530,10 @@ packages/
         Render.swift               headless ImageRenderer snapshots for UI checks
         Color+Hex.swift            Color ↔ "#RRGGBB" for persisted tint overrides
         CommsMonitor.swift         the Slack watcher: the poll loop, applying each triage answer to the queue
-        CommsView.swift            the Comms screen: pings, the jobs they queued, the watcher's status
+        CommsView.swift            the Comms screen: conversations, the jobs they queued, the watcher's status
         CommsTest.swift            self-test of what each triage answer does to the queue (DIPLOMAT_COMMS_TEST)
         PipelineMonitor.swift      the pipeline's sync loop, applying each effect to the queue, its attempt records
-        PipelineView.swift         the Pipeline screen: the graph of issues and PRs, Only mine, lanes, the selected card's actions and detail
+        PipelineView.swift         the Pipeline screen: the graph of issues and PRs, its zoom and multi-select, Only mine, lanes, the picked cards' actions and detail
         PipelineTest.swift         self-test of what each effect does to the queue (DIPLOMAT_PIPELINE_TEST)
         DiplomacyNetwork.swift     bridge to the Diplomacy Network daemon: its socket's routes, its installer's daemon verbs, the screen's words
         NetworkMonitor.swift       the daemon's lifecycle, the per-cycle pools and admit posts, the Network screen's actions

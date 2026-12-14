@@ -3,7 +3,7 @@ PR or issue in a root, and has not put 👀 on, is queued once, as an ask of its
 
 What counts as a command, the window and the mark are :mod:`commands`'s, pinned in
 ``test_commands.py``; this is the poll around them. The store fixture and the evidence
-stub come from ``test_autofix``, the poll stubs mirror ``test_community_issues``.
+stub come from ``test_autofix``.
 """
 
 from __future__ import annotations

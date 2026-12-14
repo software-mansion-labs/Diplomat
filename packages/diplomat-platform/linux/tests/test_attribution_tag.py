@@ -83,9 +83,9 @@ def test_every_tagged_golden_holds_the_plain_tag():
     tagged = {n for n, text in goldens.items() if "\\[[Diplomat](" in text}
     assert {n for n, text in goldens.items() if PLAIN in text} == tagged
     assert sorted(goldens.keys() - tagged) == [
-        "audit", "audit-issues", "ci-single", "comms-classifier", "comms-classifier-multi",
-        "conflicts-mine", "conflicts-single", "conflicts-user", "investigate",
-        "issues-hands-off",
+        "audit", "audit-gitlab", "audit-issues", "ci-single", "comms-classifier",
+        "comms-classifier-multi", "conflicts-mine", "conflicts-single", "conflicts-single-gitlab",
+        "conflicts-user", "investigate", "issues-hands-off",
     ]
 
 

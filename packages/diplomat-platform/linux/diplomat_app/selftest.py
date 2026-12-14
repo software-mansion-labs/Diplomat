@@ -21,7 +21,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from diplomat_runtime import review, runner, usagescan
+from diplomat_runtime import autofix, review, runner, usagescan
 from diplomat_runtime.models import API, Filters, Fmt
 from diplomat_runtime.prtarget import PRTarget
 from diplomat_runtime.review import ReviewConfig, repo_roots
@@ -209,7 +209,8 @@ COMMS_POLL_LOOKBACK_SECS = 3600
 
 
 def run_comms_poll() -> int:
-    """``DIPLOMAT_COMMS_POLL=1`` (twin of ``Dump.commsPoll``). Nothing is queued.
+    """``DIPLOMAT_COMMS_POLL=1`` (twin of ``Dump.commsPoll``): each triage, and each of the
+    operator's own Slack asks. Nothing is queued.
 
     Unless ``DIPLOMAT_COMMS_DIR`` is set, it ticks a scratch dir whose watermark is
     :data:`COMMS_POLL_LOOKBACK_SECS` ago, removed afterwards, so the live applet's own
@@ -239,8 +240,7 @@ def _comms_poll(comms) -> int:
 
     store = Store()
     store.fetch_me()
-    # A dry run has no later tick to triage what it takes.
-    settings = {**store.comms_settings_payload(), "flushAfterSecs": 0}
+    settings = store.comms_settings_payload()
     model = settings["model"].strip() or comms.default_model()
     print(f"== comms tick · dir {comms.comms_dir()} · model {model} ==")
     result = comms.tick(settings)
@@ -248,17 +248,28 @@ def _comms_poll(comms) -> int:
     if me:
         print(f"as @{me.get('handle', '')} ({me.get('userID', '')} in {me.get('teamID', '')})")
     pings, items = result.get("pings") or [], result.get("items") or []
-    print(f"{len(pings)} new ping{'' if len(pings) == 1 else 's'}, {len(items)} triaged")
+    # Pings: each answer's group and message; an extra target's row repeats its first row's.
+    triaged = sum(len(it.get("group") or []) + 1 for it in items
+                  if not comms.is_extra_target(it["message"]))
+    print(f"{len(pings)} new ping{'' if len(pings) == 1 else 's'}, {triaged} triaged")
+    for ask in result.get("asks") or []:
+        texts = " / ".join(Store.comms_snippet(m.get("text", ""), 120) for m in ask.get("messages") or [])
+        print(f"\n- your ask {ask.get('label', '')} in {ask.get('owner')}/{ask.get('repo')}: {texts}")
+        print(f"  context:  {len(ask.get('context') or [])} message(s)")
+        print(f"  effect:   would queue {autofix.queue_key(autofix.QUEUE_SLACK_ACTION, autofix.slack_ask_item(ask))}")
     for it in items:
         m, d = it["message"], it["decision"]
         print(f"\n- {m['id']}  {Store.comms_place(m)} from {Store.comms_sender(m)}"
               f" [{', '.join(m.get('reasons') or [])}]")
+        for g in it.get("group") or []:
+            print(f"  with:     {Store.comms_sender(g)}: "
+                  f"{Store.comms_snippet(g.get('text', ''), 200)}")
         print(f"  text:     {Store.comms_snippet(m.get('text', ''), 200)}")
         number = f" #{d['number']}" if d.get("number") else ""
         print(f"  decision: {d.get('action')}{number} — {d.get('summary', '')}")
         print(f"  reason:   {d.get('reason', '')}")
         try:
-            effect = comms.effect(d, m, store.comms_toggles(), settings)
+            effect = comms.effect(d, m, store.comms_toggles(), settings, it.get("group") or [])
         except Exception as exc:  # noqa: BLE001 — say what the core said and go on
             print(f"  effect:   (could not plan: {exc})")
             continue

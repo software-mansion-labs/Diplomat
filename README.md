@@ -38,8 +38,8 @@ flowchart TB
 
 Every open issue of your GitHub and GitLab repos and Linear teams, and every open PR of yours, is rated
 for risk and complexity, kept on this machine and labelled where you choose. Outside GitLab, an issue
-within its repo's limit (low/low by default) gets a fix PR; that PR, within it too, is reviewed until clean, rated again at
-that head, and merged with your admin rights. Anything else is left to you, unless you hand it to
+within its repo's limit (low/low by default) gets a fix PR; that PR, within it too, is reviewed until clean, rated again
+if the review changed it, and merged with your admin rights. Anything else is left to you, unless you hand it to
 Diplomat whatever its rating. Issues, sub-issues, the PRs fixing them and the PRs stacked on those
 are drawn as one graph.
 Off by default, every repo and every step its own switch. [More](docs/pipeline.md)
@@ -48,7 +48,8 @@ Off by default, every repo and every step its own switch. [More](docs/pipeline.m
 
 ### Comms - Slack, handled before you read it
 
-A DM, an @-mention or a keyword becomes a ping. Triage turns a request into work: a review or fix is
+A DM, an @-mention, a keyword or a reply in a thread you are in becomes a ping, and each conversation's
+new pings are triaged together. Triage turns a request into work: a review or fix is
 queued, queued work is bumped, a bug report gets an agent reproducing it, and a sender trying to
 hijack an agent is banned. [More](docs/comms.md)
 
@@ -121,7 +122,6 @@ Everything here can be changed in Settings (⚙︎).
 | Depth of those reviews | **standard**; my own PRs **max** (a per-author table sets others) |
 | Submit approve / request-changes verdicts | **off**, a neutral `COMMENT` review |
 | Thank-you review (body only) on a perfectly clean PR | **on** |
-| Reproduce and fix new community issues | **on**, issues filed from then on |
 | Act on my `!Diplomat` comments on PRs and issues | **on**, any of the last 30 days without your 👀 |
 | Nudge agents stalled on API errors | **on** |
 | Automatic agents running at once | **2** (1-16) |
@@ -131,6 +131,7 @@ Everything here can be changed in Settings (⚙︎).
 | Agent runner | **Claude Code** (or OpenCode, Hermes) |
 | Where agents run | **a terminal window each** (or headless, in tmux) |
 | Comms (Slack watcher) | **off** |
+| Act on my `c.c. Diplomat` Slack messages, while Comms watches | **on**, any of the last 7 days without your `:diplomat-is-working-on-this:` |
 | Pipeline: rating, fix PRs, fast track, merges with admin rights | **off**, each switch |
 
 Agents use your full `gh` login unless you give them

@@ -20,7 +20,7 @@ import shutil
 import time
 from collections.abc import Callable
 
-from PySide6.QtCore import QDir, Qt, QUrl, Signal
+from PySide6.QtCore import QDir, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QColorDialog,
@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -922,17 +923,6 @@ class SettingsView(QWidget):
         approve.addWidget(self._verdict_rows)
         body.addWidget(approve_nest)
 
-        self._sw_community = SwitchToggle(_ORANGE)
-        self._sw_community.setChecked(self.store.community_issues_enabled)
-        self._sw_community.toggled.connect(self._on_community_toggled)
-        body.addWidget(self._track(SettingRow(
-            "Fix new community issues", self._sw_community,
-            detail="Reproduce each issue filed from outside the org, and fix it if it "
-                   "reproduces. Issues filed from the moment it is on; the backlog is a "
-                   "Fix-issues sweep's. Each is a cancellable fix under Agent tasks. Off, "
-                   "nothing is queued, and issues filed meanwhile are left for a sweep.",
-        )))
-
         self._sw_diplomat_comments = SwitchToggle(_ORANGE)
         self._sw_diplomat_comments.setChecked(self.store.diplomat_comments_enabled)
         self._sw_diplomat_comments.toggled.connect(self._on_diplomat_comments_toggled)
@@ -1252,13 +1242,6 @@ class SettingsView(QWidget):
         if on:
             self.store.run_autofix_poll_async()
 
-    def _on_community_toggled(self, on: bool) -> None:
-        self.store.community_issues_enabled = on
-        self.store.changed.emit()
-        self._refresh_autofix_ui()
-        if on:
-            self.store.run_autofix_poll_async()
-
     def _on_diplomat_comments_toggled(self, on: bool) -> None:
         self.store.diplomat_comments_enabled = on
         self.store.changed.emit()
@@ -1291,8 +1274,7 @@ class SettingsView(QWidget):
         st = self.store.autofix_status
         live = bool(st) and (time.time() - st.get("updatedAt", 0)) < 15 * 60
 
-        if not (autofix_on or review_on or self.store.community_issues_enabled
-                or self.store.diplomat_comments_enabled):
+        if not (autofix_on or review_on or self.store.diplomat_comments_enabled):
             self._autofix_pill.set_state("manual", _GREY)
         elif err:
             self._autofix_pill.set_state("polls failing", _RED)
@@ -1493,24 +1475,23 @@ class SettingsView(QWidget):
             "A reported bug with no PR or issue number queues an agent that reproduces "
             "and researches it and writes a report, which the ✉ screen opens. It never "
             "pushes, opens PRs or issues, comments, or posts to Slack.")
-        _, sizes, _, intervals = comms.batch_defaults()
-        self._comms_batch = self._comms_stops(
-            inner, "Batch size", sizes, st.comms_batch_size, "comms_batch_size", str,
-            "How many pings one triage call reads. A full batch is triaged at once.")
-        self._comms_interval = self._comms_stops(
-            inner, "Batch interval", intervals, st.comms_flush_after_secs,
-            "comms_flush_after_secs", Fmt.duration,
-            "How old the newest ping of a shorter batch gets before it is triaged anyway.")
+        self._sw_comms_slack_asks = self._comms_switch(
+            inner, "Act on my c.c. Diplomat messages", st.comms_slack_asks, "comms_slack_asks",
+            "A message of yours from the last 7 days naming c.c. Diplomat, or carrying "
+            ":diplomat-take-this:, and without your :diplomat-is-working-on-this: gets an "
+            "agent that does what it asks: a draft PR for a change, a report for a question. "
+            "Its thread is the agent's context, quoted as untrusted. The reaction is added "
+            "when the agent starts. Off, your messages are not read.")
         self._sw_comms_notify = self._comms_switch(
             inner, "Notify on new pings", st.comms_notify, "comms_notify",
-            "A tray notification per new ping.")
+            "A tray notification per conversation with new pings.")
         options.addWidget(nest)
 
         self._comms_model = text_row(
             "Triage model", st.comms_model, comms.default_model(),
             lambda t: setattr(self.store, "comms_model", t),
-            "The model each ping is triaged with. Cheap is right: the answer is one "
-            "word and a number.")
+            "The model each conversation's new pings are triaged with. Cheap is right: "
+            "the answer is one word and a number.")
 
         self._comms_test = QPushButton("Test")
         self._comms_test.setToolTip("Ask Slack who Claude Code's Slack login is")
@@ -1539,19 +1520,6 @@ class SettingsView(QWidget):
         sw.toggled.connect(lambda v: setattr(self.store, attr, v))
         layout.addWidget(self._track(SettingRow(title, sw, detail=detail)))
         return sw
-
-    def _comms_stops(self, layout, title: str, stops: list[int], value: int, attr: str,
-                     fmt, detail: str) -> SliderSetting:
-        """A slider whose position is an index into ``stops``."""
-        slider = SliderSetting(
-            label=title, minimum=0, maximum=len(stops) - 1, step=1,
-            min_label=fmt(stops[0]), max_label=fmt(stops[-1]), tint=_BLUE,
-        )
-        slider.set_badge_text(lambda i: fmt(stops[i]))
-        slider.set_value(comms.slider_stop(value, stops))
-        slider.changed.connect(lambda i: setattr(self.store, attr, stops[i]))
-        layout.addWidget(self._track(SettingRow(title, slider, stacked=True, detail=detail)))
-        return slider
 
     def _on_comms_toggled(self, on: bool) -> None:
         self.store.comms_enabled = on
@@ -1702,8 +1670,9 @@ class SettingsView(QWidget):
             "closes a candidate issue, or that you take over, and reviews it until clean",
             "Only your own PRs from the repo itself into its default branch that close only "
             "candidate issues: the fixes the pipeline asks for. Reviews of it are queued "
-            "until one finds nothing at its head; at that clean head it is rated again: "
-            "still within its repo's limit, it is labelled diplomat:cleared, else it holds "
+            "until one finds nothing at its head; at that clean head it is rated again if the "
+            "review changed it, that rating replacing the one kept: still within its repo's "
+            "limit, it is labelled diplomat:cleared, else it holds "
             "there until the limit takes it in; one you took over is labelled so with no "
             "second rating. Off, no PR on the fast track is reviewed, cleared or merged.")
         self._pipeline_limits = QWidget()
@@ -1714,11 +1683,12 @@ class SettingsView(QWidget):
             "Fast-track limits", self._pipeline_limits, stacked=True,
             summary="The highest rating each repo's fast track fixes, reviews and merges, and "
                     "how deep its runs go",
-            detail="Low/low and deep unless set. Risk stops at medium: a high-risk item goes "
-                   "down the fast track only taken over. Depth is the Fix issues and Review PRs "
-                   "depth its fix and review runs are asked at. A Linear team's issues go by "
-                   "the repo it maps to. On a GitLab root it only sorts issues into Fast and "
-                   "Human: nothing there is fixed, fast-tracked or merged.")))
+            detail="Low/low and deep unless set. Risk asks before it goes to high, and a PR its "
+                   "diff floor holds at high risk still goes down the fast track only taken over. "
+                   "Depth is the Fix issues and Review PRs depth its fix and review runs are "
+                   "asked at. A Linear team's issues go by the repo it maps to. On a GitLab "
+                   "root it only sorts issues into Fast and Human: nothing there is fixed, "
+                   "fast-tracked or merged.")))
         self.store.local_repos_changed.connect(self._refresh_pipeline_limits)
         self._refresh_pipeline_limits()
         self._sw_pipeline_merge = self._pipeline_switch(
@@ -1734,11 +1704,11 @@ class SettingsView(QWidget):
             inner, "Split big issues", st.pipeline_fracture, "pipeline_fracture",
             "Each sync splits one issue more complex than its repo's limit into "
             "low-complexity child issues",
-            "Only an issue Diplomat may write to, not rated high risk, with no children "
-            "and no open PR fixing it, whose code shows two or more independent fixes, or "
-            "groups of fixes, to split it into. Each child is a real sub-issue and comes back "
-            "unrated; the parent is labelled diplomat:fractured. Fracture on the Pipeline "
-            "screen splits one whatever its rating.")
+            "Only an issue Diplomat may write to, rated high risk only if its repo's limit is, "
+            "with no children and no open PR fixing it, whose code shows two or more "
+            "independent fixes, or groups of fixes, to split it into. Each child is a real "
+            "sub-issue and comes back unrated; the parent is labelled diplomat:fractured. "
+            "Fracture on the Pipeline screen splits one whatever its rating.")
         options.addWidget(nest)
 
         self._pipeline_teams = QLineEdit(st.pipeline_linear_teams_raw)
@@ -1847,6 +1817,8 @@ class SettingsView(QWidget):
             if item.widget():
                 item.widget().deleteLater()
         self._pipeline_limit_sliders: dict[str, dict[str, SliderSetting]] = {}
+        # The root whose Risk slider last asked for high, until asked.
+        self._high_risk_wanted: str | None = None
         self._pipeline_depth_sliders: dict[str, SliderSetting] = {}
         limits = self.store.pipeline_limits
         roots = review.repo_roots()
@@ -1867,20 +1839,23 @@ class SettingsView(QWidget):
         name.setStyleSheet(muted(10, mono=True, bold=True))
         grid.addWidget(name, 0, 0, 1, 2)
         sliders = {}
+        levels = pipeline.LEVELS
         for row, (dim, title) in enumerate((("complexity", "Complexity"), ("risk", "Risk")), 1):
-            levels = pipeline.LEVELS[:pipeline.LEVELS.index(pipeline.MAX_LIMIT[dim]) + 1]
             slider = SliderSetting(label=f"{named} {title.lower()} limit", minimum=0,
                                    maximum=len(levels) - 1, min_label=levels[0],
                                    max_label=levels[-1], tint=_INDIGO)
-            slider.set_badge_text(lambda i, levels=levels: levels[i])
+            slider.set_badge_text(lambda i: levels[i])
             slider.set_value(levels.index(limit[dim]))
-            slider.changed.connect(lambda _i, key=key: self._on_pipeline_limit(key))
+            slider.changed.connect(
+                lambda _i, key=key, named=named: self._on_pipeline_limit(key, named))
             label = QLabel(title)
             label.setStyleSheet(muted(10))
             grid.addWidget(label, row, 0, Qt.AlignmentFlag.AlignTop)
             grid.addWidget(slider, row, 1)
             sliders[dim] = slider
         self._pipeline_limit_sliders[key] = sliders
+        sliders["risk"].released.connect(lambda key=key, named=named: QTimer.singleShot(
+            0, self, lambda: self._ask_high_risk(key, named)))
         if root.is_gitlab:
             return host
         ids = review.depth_ids()
@@ -1896,11 +1871,48 @@ class SettingsView(QWidget):
         self._pipeline_depth_sliders[key] = depth
         return host
 
-    def _on_pipeline_limit(self, key: str) -> None:
-        """A raise acts at once too, not a sync period later."""
+    def _on_pipeline_limit(self, key: str, named: str) -> None:
+        """A raise acts at once too, not a sync period later. Risk goes to high only once
+        :meth:`confirm_high_risk` says yes, asked once the slider is let go: a modal dialog
+        opened mid-drag leaves the slider held."""
         sliders = self._pipeline_limit_sliders[key]
-        self.store.set_pipeline_limit(
-            key, {dim: pipeline.LEVELS[s.value()] for dim, s in sliders.items()})
+        limit = {dim: pipeline.LEVELS[s.value()] for dim, s in sliders.items()}
+        stored = pipeline.limit(self.store.pipeline_limits.get(key))
+        self._high_risk_wanted = key if limit["risk"] == "high" != stored["risk"] else None
+        if self._high_risk_wanted:
+            sliders["risk"].set_value(pipeline.LEVELS.index(stored["risk"]))
+            if not sliders["risk"].held():
+                QTimer.singleShot(0, self, lambda: self._ask_high_risk(key, named))
+            return
+        self._write_pipeline_limit(key, limit)
+
+    def _ask_high_risk(self, key: str, named: str) -> None:
+        if self._high_risk_wanted != key:
+            return
+        self._high_risk_wanted = None
+        if self.confirm_high_risk(named):
+            sliders = self._pipeline_limit_sliders[key]
+            sliders["risk"].set_value(pipeline.LEVELS.index("high"))
+            self._write_pipeline_limit(
+                key, {dim: pipeline.LEVELS[s.value()] for dim, s in sliders.items()})
+
+    def confirm_high_risk(self, named: str) -> bool:
+        """Twin of ``HighRiskLimit.ask``."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Are you sure?")
+        box.setText("Are you sure?")
+        box.setInformativeText(
+            f"{named}'s fast track will take high-risk items and merge them with no human "
+            "review. A PR its diff floor holds at high risk, such as one touching CI, "
+            "dependencies or secrets, still needs a takeover.")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setStandardButtons(QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        box.button(QMessageBox.StandardButton.Yes).setText("Allow high risk")
+        return box.exec() == QMessageBox.StandardButton.Yes
+
+    def _write_pipeline_limit(self, key: str, limit: dict) -> None:
+        self.store.set_pipeline_limit(key, limit)
         self.store.run_pipeline_sync_async()
 
     def _on_pipeline_toggled(self, on: bool) -> None:

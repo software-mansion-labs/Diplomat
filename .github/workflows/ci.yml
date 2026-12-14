@@ -150,8 +150,7 @@ jobs:
       # real CommsLog into a scratch DIPLOMAT_COMMS_DIR it sets itself (every decision
       # kind, a job in each state, a failing poll), inside the whole panel (the header
       # button and the screen swap), the main panel under the unread badge, with two
-      # pings unfolded and the earlier ones listed, and with no token, which draws the
-      # setup steps instead.
+      # conversations unfolded, and with no token, which draws the setup steps instead.
       - name: Headless comms render
         working-directory: packages/diplomat-platform/macos
         run: |
@@ -164,12 +163,12 @@ jobs:
       # and edge kind, a hold, a notice, a queued review and an agent on a Linear fix),
       # with a held PR selected, filtered to the fast lane with an issue selected, an
       # issue whose takeover is asked selected, Only mine off, none of the cards the
-      # operator's, inside the whole panel (the header button and the screen swap), and
-      # switched off before a first sync.
+      # operator's, inside the whole panel (the header button and the screen swap),
+      # switched off before a first sync, three cards picked, and zoomed to 60%, 35% and 160%.
       - name: Headless pipeline render
         working-directory: packages/diplomat-platform/macos
         run: |
-          for mode in pipeline pipeline-issue pipeline-asked pipeline-everyone pipeline-theirs pipeline-panel pipeline-empty; do
+          for mode in pipeline pipeline-issue pipeline-asked pipeline-everyone pipeline-theirs pipeline-panel pipeline-empty pipeline-several pipeline-zoom-out pipeline-zoom-far pipeline-zoom-in; do
             DIPLOMAT_RENDER=$mode DIPLOMAT_RENDER_OUT="$RUNNER_TEMP/$mode.png" \
               swift run Diplomat
             test -s "$RUNNER_TEMP/$mode.png"
@@ -208,6 +207,12 @@ jobs:
               swift run Diplomat
             test -s "$RUNNER_TEMP/$mode.png"
           done
+      # No render above may leave a fixture's scratch directory in the temp dir
+      # (`FileManager.temporaryDirectory`, which ignores TMPDIR).
+      - name: Renders leave no scratch behind
+        run: |
+          left=$(ls "$(getconf DARWIN_USER_TEMP_DIR)" | grep '^diplomat-render-' || true)
+          test -z "$left" || { echo "$left"; exit 1; }
       # The shared-helper self-tests that a runner can host. All pure logic, and none
       # of them touches the runner's real state: OSA_TEST runs bare AppleScript
       # expressions (no `tell application`, so no Automation permission), and
@@ -363,6 +368,14 @@ jobs:
       - name: Installer self-test
         working-directory: packages/diplomat-platform/macos
         run: bash tests/installers.sh
+      # A build signed so that the next keeps what macOS allowed it. The timeout ends a
+      # codesign stuck on a keychain prompt.
+      - name: Signing self-test
+        working-directory: packages/diplomat-platform/macos
+        timeout-minutes: 5
+        env:
+          DIPLOMAT_SIGNING_REQUIRED: '1'
+        run: bash tests/signing.sh
       # A real filled volume: assembly keeps the last good Diplomat.app, and the app
       # and diplomat-core exit with their own codes rather than abort on ENOSPC.
       - name: Full-disk survival

@@ -179,8 +179,10 @@ enum BanList {
     }
 
     /// Who a dispatch refused for a ban is about, for the feed and the panel: the Slack
-    /// sender, or the author of the issue or PR the job works on.
+    /// sender, one of the senders an investigation quotes, or the author of the issue or PR
+    /// the job works on.
     static func refusedWho(_ job: Store.AgentJob) -> String {
+        if !job.quotedLogins.isEmpty { return "a sender it quotes" }
         if CommsBan.userID(fromLogin: job.authorLogin ?? "") != nil { return "the sender" }
         // A rating's link is a PR's or an issue's, any repo's.
         let issue = job.kind == AgentTaskQueue.issuesAction

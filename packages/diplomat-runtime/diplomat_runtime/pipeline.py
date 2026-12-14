@@ -50,19 +50,15 @@ MIRROR_SCOPES = ("prs", "mine", "all")
 
 #: ``PipelineLevel``, lowest first.
 LEVELS = ("low", "medium", "high")
-#: ``PipelineRating.maxLimit``.
-MAX_LIMIT = {"risk": "medium", "complexity": "high"}
+#: ``PipelineRating``'s.
+DIMENSIONS = ("risk", "complexity")
 
 
 def limit(value: object) -> dict:
     """A root's fast-track limit, ``{"risk", "complexity"}``, from what was stored: a
-    dimension missing or not a level reads low, and each is held to :data:`MAX_LIMIT`."""
+    dimension missing or not a level reads low."""
     value = value if isinstance(value, dict) else {}
-    out = {}
-    for dim, cap in MAX_LIMIT.items():
-        level = value.get(dim)
-        out[dim] = min(level if level in LEVELS else "low", cap, key=LEVELS.index)
-    return out
+    return {dim: value.get(dim) if value.get(dim) in LEVELS else "low" for dim in DIMENSIONS}
 
 
 def read_limits(raw: str) -> dict:
@@ -77,7 +73,7 @@ def read_limits(raw: str) -> dict:
 
 def lowered(old: dict, new: dict) -> bool:
     """Twin of ``Store.pipelineLimitLowered``."""
-    return any(LEVELS.index(new[dim]) < LEVELS.index(old[dim]) for dim in MAX_LIMIT)
+    return any(LEVELS.index(new[dim]) < LEVELS.index(old[dim]) for dim in DIMENSIONS)
 
 
 def read_roots(raw: str) -> set[str] | None:
@@ -514,6 +510,28 @@ def concluded(attempts: dict, runs, now_ts: float) -> dict:
 
 
 CONCLUDED_KEEP_SECS = 30 * 86400.0
+
+#: The hold :func:`answered` puts on a candidate issue, which Start fix looks past. Twin of
+#: ``Store.pipelineFixAnswered``.
+FIX_ANSWERED = ("its fix run reported back or was cancelled, so no sync asks for another: "
+                "Start fix does")
+
+
+def answered(result: dict, attempts: dict) -> dict:
+    """``result`` with each item whose fix or review effect ``attempts`` concluded at the
+    stamp the sync owes it (:func:`autofix.decide`'s ``concluded``) held, saying so: no sync
+    asks for that work again. Twin of ``Store.pipelineAnswered``."""
+    holds = {}
+    for e in result.get("effects") or []:
+        a = attempts.get(str(e.get("key") or ""))
+        if a is None or a.concluded_at is None or a.requested_at != str(e.get("stamp") or ""):
+            continue
+        holds[e.get("url")] = (
+            f"its review at {str(e.get('headSha') or '')[:7]} reported back or was cancelled, "
+            f"so no sync asks for another at that head" if e.get("kind") == "review"
+            else FIX_ANSWERED)
+    return {**result, "items": [{**i, "hold": holds[i.get("id")]} if i.get("id") in holds else i
+                                for i in result.get("items") or []]}
 
 
 def _root_of(url: str, teams: list[dict]) -> str:

@@ -625,7 +625,6 @@ struct SettingsView: View {
             pollErrorRow
             reviewRequestsRow
             reviewPolicyBlock
-            communityIssuesRow
             diplomatCommentsRow
         }
     }
@@ -646,8 +645,7 @@ struct SettingsView: View {
     /// A failing poll used to be invisible: the switches said "on", the counts froze
     /// stale, and nothing dispatched.
     private var autofixPill: StatusPill {
-        let on = store.prAutofixEnabled || store.reviewRequestsEnabled
-            || store.communityIssuesEnabled || store.diplomatCommentsEnabled
+        let on = store.prAutofixEnabled || store.reviewRequestsEnabled || store.diplomatCommentsEnabled
         if !on { return StatusPill(text: "manual", tint: .secondary, symbol: "hand.raised") }
         if store.autofixPollError != nil {
             return StatusPill(text: "polls failing", tint: .red,
@@ -699,20 +697,6 @@ struct SettingsView: View {
             }
         }
     }
-
-    private var communityIssuesRow: some View {
-        SettingRow(title: "Fix new community issues",
-                   detail: SettingsView.communityIssuesDetail) {
-            switchControl("Fix new community issues", $store.communityIssuesEnabled)
-        }
-    }
-
-    private static let communityIssuesDetail = """
-        Reproduce each issue filed from outside the org, and fix it if it reproduces. \
-        Issues filed from the moment it is on; the backlog is a Fix-issues sweep's. \
-        Each is a cancellable fix under Agent tasks. Off, nothing is queued, and issues \
-        filed meanwhile are left for a sweep.
-        """
 
     private var diplomatCommentsRow: some View {
         SettingRow(title: "Act on my !Diplomat comments",
@@ -1121,7 +1105,10 @@ struct SettingsView: View {
                            symbol: "person.2.fill")
             }
             commsActionsBlock
-            commsBatchRows
+            SettingRow(title: "Act on my c.c. Diplomat messages",
+                       detail: SettingsView.commsSlackAsksDetail) {
+                switchControl("Act on my c.c. Diplomat messages", $store.commsSlackAsks)
+            }
             SettingRow(title: "Notify on new pings") {
                 switchControl("Notify on new pings", $store.commsNotify)
             }
@@ -1137,6 +1124,14 @@ struct SettingsView: View {
 
     private static let commsDefaultModel = (try? CoreAssets.comms())?.model ?? "haiku"
 
+    private static let commsSlackAsksDetail = """
+        A message of yours from the last 7 days naming c.c. Diplomat, or carrying \
+        :diplomat-take-this:, and without your :diplomat-is-working-on-this: gets an agent \
+        that does what it asks: a draft PR for a change, a report for a question. Its thread \
+        is the agent's context, quoted as untrusted. The reaction is added when the agent \
+        starts. Off, your messages are not read.
+        """
+
     private var commsActionsBlock: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text("ACT ON ASKS FOR…")
@@ -1149,41 +1144,6 @@ struct SettingsView: View {
                 ToggleChip(label: "investigations", isOn: $store.commsActInvestigations, tint: .blue,
                            help: "Queue an agent that reproduces a reported problem and writes a report")
             }
-        }
-    }
-
-    private static let commsBatchSizes = (try? CoreAssets.comms())?.batchSizes ?? [8]
-    private static let commsFlushChoices = (try? CoreAssets.comms())?.flushAfterChoices ?? [1800]
-
-    /// Each slider's position is an index into the stops `comms.json` gives it.
-    private func commsStopsRow(title: String, detail: String, stops: [Int], value: Binding<Int>,
-                               format: @escaping (Int) -> String) -> some View {
-        let at = CommsSliderStops.index(of: value.wrappedValue, in: stops)
-        return SettingRow(title: title, detail: detail, stacked: true) {
-            SliderSetting(label: title,
-                          value: Binding(
-                              get: { Double(CommsSliderStops.index(of: value.wrappedValue, in: stops)) },
-                              set: { value.wrappedValue = stops[min(Int($0.rounded()), stops.count - 1)] }
-                          ),
-                          range: 0...Double(max(1, stops.count - 1)),
-                          step: 1,
-                          badge: format(stops[at]),
-                          minLabel: format(stops.first ?? 0),
-                          maxLabel: format(stops.last ?? 0),
-                          tint: .blue)
-        }
-    }
-
-    private var commsBatchRows: some View {
-        Group {
-            commsStopsRow(title: "Batch size",
-                          detail: "How many pings one triage call reads. A full batch is triaged at once.",
-                          stops: SettingsView.commsBatchSizes, value: $store.commsBatchSize,
-                          format: { String($0) })
-            commsStopsRow(title: "Batch interval",
-                          detail: "How old the newest ping of a shorter batch gets before it is triaged anyway.",
-                          stops: SettingsView.commsFlushChoices, value: $store.commsFlushAfterSecs,
-                          format: { Fmt.duration(TimeInterval($0)) })
         }
     }
 
@@ -1230,11 +1190,12 @@ struct SettingsView: View {
     static func commsErrorPill(_ error: String) -> String { Store.snippet(error, max: 48) }
 
     private static let commsDetail = """
-        DMs, @-mentions and keywords become pings; an ask in one is queued. Searches \
-        Slack through Slack's MCP server, signed in as you: messages in your \
-        DMs, messages that @-mention you, and messages carrying a keyword, skipping your \
-        own, bots' and other workspaces'. Each new one is a ping on the Comms screen, \
-        and is triaged by one claude call that has no tools, no MCP servers and no \
+        DMs, @-mentions, thread replies and keywords become pings; an ask in one is queued. \
+        Searches Slack through Slack's MCP server, signed in as you: messages in your \
+        DMs, messages that @-mention you, replies in threads you posted in, and messages \
+        carrying a keyword, skipping your own, bots' and other workspaces'. Each new one is \
+        a ping on the Comms screen; each poll, a conversation's new pings are triaged \
+        together by one claude call that has no tools, no MCP servers and no \
         settings, so a message cannot make it do anything but answer. An ask for a review of an open \
         PR or a fix of an open issue is queued at the front of its band; a bump moves \
         what is already queued; a reported problem queues an investigation agent that \
@@ -1452,7 +1413,7 @@ struct SettingsView: View {
     private func pipelineLimitSlider(_ name: String, _ row: (root: PRRef.LocalRepo, title: String),
                                      _ dimension: WritableKeyPath<PipelineRating, PipelineLevel>) -> some View {
         let root = row.root
-        let levels = PipelineLevel.allCases.filter { $0 <= PipelineRating.maxLimit[keyPath: dimension] }
+        let levels = PipelineLevel.allCases
         let at = levels.lastIndex { $0 <= store.pipelineLimit(root)[keyPath: dimension] } ?? 0
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(name).font(.system(size: 10)).frame(width: 58, alignment: .leading)
@@ -1462,7 +1423,7 @@ struct SettingsView: View {
                               set: {
                                   var limit = store.pipelineLimit(root)
                                   limit[keyPath: dimension] = levels[min(Int($0.rounded()), levels.count - 1)]
-                                  store.pipelineLimits[root.key] = limit
+                                  HighRiskLimit.set(store, root, limit, title: row.title)
                               }
                           ),
                           range: 0...Double(levels.count - 1),
@@ -1497,10 +1458,11 @@ struct SettingsView: View {
         "The highest rating each repo's fast track fixes, reviews and merges, and how deep its runs go"
 
     static let pipelineLimitsDetail = """
-        Low/low and deep unless set. Risk stops at medium: a high-risk item goes down the fast \
-        track only taken over. Depth is the Fix issues and Review PRs depth its fix and review \
-        runs are asked at. A Linear team's issues go by the repo it maps to. On a GitLab root it \
-        only sorts issues into Fast and Human: nothing there is fixed, fast-tracked or merged.
+        Low/low and deep unless set. Risk asks before it goes to high, and a PR its diff floor \
+        holds at high risk still goes down the fast track only taken over. Depth is the Fix \
+        issues and Review PRs depth its fix and review runs are asked at. A Linear team's issues \
+        go by the repo it maps to. On a GitLab root it only sorts issues into Fast and Human: \
+        nothing there is fixed, fast-tracked or merged.
         """
 
     static func linearTeamsSummary(_ parsed: (teams: [PipelineSettings.LinearTeam], bad: [String])) -> String {
@@ -1563,8 +1525,9 @@ struct SettingsView: View {
     static let pipelineFastTrackDetail = """
         Only your own PRs from the repo itself into its default branch that close only \
         candidate issues: the fixes the pipeline asks for. Reviews of it are queued until one \
-        finds nothing at its head; at that clean head it is rated again: still within its \
-        repo's limit, it is labelled diplomat:cleared, else it holds there until the limit \
+        finds nothing at its head; at that clean head it is rated again if the review changed \
+        it, that rating replacing the one kept: still within its repo's limit, it is labelled \
+        diplomat:cleared, else it holds there until the limit \
         takes it in; one you took over is labelled so with no second rating. Off, no PR on the \
         fast track is reviewed, cleared or merged.
         """
@@ -1578,11 +1541,11 @@ struct SettingsView: View {
         """
 
     private static let pipelineFractureDetail = """
-        Only an issue Diplomat may write to, not rated high risk, with no children and no \
-        open PR fixing it, whose code shows two or more independent fixes, or groups of \
-        fixes, to split it into. Each child is a real sub-issue and comes back unrated; the parent \
-        is labelled diplomat:fractured. Fracture on the Pipeline screen splits one whatever \
-        its rating.
+        Only an issue Diplomat may write to, rated high risk only if its repo's limit is, with \
+        no children and no open PR fixing it, whose code shows two or more independent fixes, \
+        or groups of fixes, to split it into. Each child is a real sub-issue and comes back \
+        unrated; the parent is labelled diplomat:fractured. Fracture on the Pipeline screen \
+        splits one whatever its rating.
         """
 
     static let linearLoginDetail = """
@@ -1820,5 +1783,50 @@ struct SettingsView: View {
             .labelsHidden()
             .toggleStyle(.switch)
             .controlSize(.small)
+    }
+}
+
+/// The yes a root's fast-track risk limit needs to go up to high.
+@MainActor enum HighRiskLimit {
+    /// Asks it for a root by its title; the self-test answers instead.
+    static var confirm: (String) -> Bool = ask
+    private static var asking = false
+    /// The latest move of the slider asked for high.
+    private static var wanted = false
+
+    /// Writes `limit` as `root`'s, its risk raised to high only once confirmed. The question
+    /// waits for the slider's drag to end: a modal alert inside its tracking loop leaves the
+    /// slider following the mouse.
+    static func set(_ store: Store, _ root: PRRef.LocalRepo, _ limit: PipelineRating, title: String) {
+        wanted = limit.risk == .high && store.pipelineLimit(root).risk != .high
+        guard wanted else {
+            store.pipelineLimits[root.key] = limit
+            return
+        }
+        guard !asking else { return }
+        asking = true
+        RunLoop.main.perform(inModes: [.default]) {
+            MainActor.assumeIsolated {
+                defer { (asking, wanted) = (false, false) }
+                guard wanted, confirm(title) else { return }
+                var raised = store.pipelineLimit(root)
+                raised.risk = .high
+                store.pipelineLimits[root.key] = raised
+            }
+        }
+    }
+
+    static func ask(_ title: String) -> Bool { alert(title).runModal() == .alertSecondButtonReturn }
+
+    static func alert(_ title: String) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Are you sure?"
+        alert.informativeText = "\(title)'s fast track will take high-risk items and merge them with no "
+            + "human review. A PR its diff floor holds at high risk, such as one touching CI, "
+            + "dependencies or secrets, still needs a takeover."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Cancel")   // default: Return cancels
+        alert.addButton(withTitle: "Allow high risk")
+        return alert
     }
 }

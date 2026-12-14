@@ -1409,13 +1409,53 @@ do {
               "\(shell) resolves past an rc's Latin-1 banner and its EXIT trap's exit 3: \(trapped)")
         for status in [0, 3] {
             executable("dies/\(rc)", "export PATH=\(fx.path)/nvm:$PATH\ncommand -v ls\nexit \(status)\n")
+            let started = Date()
             let dead = OpenCodeCLI.resolve(shell: shell,
                                            environment: ["HOME": "\(fx.path)/dies",
                                                          "ZDOTDIR": "\(fx.path)/dies",
                                                          "PATH": "/usr/bin:/bin"])
-            check(dead.fields == [nil, nil],
-                  "\(shell) takes no path an rc printed before its exit \(status): \(dead)")
+            let took = Date().timeIntervalSince(started)
+            check(dead.fields == [nil, nil] && took < OpenCodeCLI.resolveTimeout / 2,
+                  "\(shell) takes no path an rc printed before its exit \(status), in \(took)s: \(dead)")
         }
+        try? FileManager.default.createDirectory(atPath: "\(fx.path)/printing/.config/opencode",
+                                                 withIntermediateDirectories: true)
+        executable("printing/\(rc)", "export PATH=\(fx.path)/none\necho \(fx.path)/printing/.config/opencode\n")
+        let printed = OpenCodeCLI.resolve(shell: shell,
+                                          environment: ["HOME": "\(fx.path)/printing",
+                                                        "ZDOTDIR": "\(fx.path)/printing",
+                                                        "PATH": "/usr/bin:/bin"])
+        check(printed.fields == [nil, ""],
+              "\(shell) with no opencode takes no directory its rc printed: \(printed)")
+        // `exec > >(tee log)` passes the answer on after the shell has exited, and may pass
+        // a line on in pieces.
+        for filter in ["sleep 0.5; exec cat",
+                       "perl -e '$| = 1; while (read STDIN, $c, 1) { print $c; select undef, undef, undef, 0.002 }'"] {
+            executable("filter/\(rc)", "export PATH=\(fx.path)/nvm:$PATH\nexec > >(\(filter))\n")
+            let filtered = OpenCodeCLI.resolve(shell: shell,
+                                               environment: ["HOME": "\(fx.path)/filter",
+                                                             "ZDOTDIR": "\(fx.path)/filter",
+                                                             "XDG_STATE_HOME": "\(fx.path)/state",
+                                                             "PATH": "/usr/bin:/bin"])
+            check(filtered.fields == ["\(fx.path)/nvm/opencode", "\(fx.path)/state"],
+                  "\(shell) resolves through an rc's stdout filter `\(filter)`: \(filtered)")
+        }
+        #if canImport(Darwin)
+        // A job the rc leaves running stays in the shell's group past the answer. corelibs
+        // sees the shell exit only once the job has, so this is Darwin's alone.
+        let jobs = fx.appendingPathComponent("job-pids")
+        executable("job/\(rc)", "export PATH=\(fx.path)/nvm:$PATH\nsleep 60 & echo $! >> '\(jobs.path)'\n")
+        let started = Date()
+        let held = OpenCodeCLI.resolve(shell: shell,
+                                       environment: ["HOME": "\(fx.path)/job",
+                                                     "ZDOTDIR": "\(fx.path)/job",
+                                                     "PATH": "/usr/bin:/bin"])
+        let took = Date().timeIntervalSince(started)
+        ((try? String(contentsOf: jobs, encoding: .utf8)) ?? "")
+            .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }.forEach { kill($0, SIGKILL) }
+        check(held.fields == ["\(fx.path)/nvm/opencode", ""] && took < OpenCodeCLI.resolveTimeout / 2,
+              "\(shell) answers in \(took)s past a job its rc left running: \(held)")
+        #endif
     }
     for (shell, rc) in [("/bin/bash", ".bashrc"), ("/bin/zsh", ".zshrc")]
         where FileManager.default.isExecutableFile(atPath: shell) {
@@ -1475,6 +1515,20 @@ do {
     install("c")
     check(OpenCodeCLI.binary(now: t0.addingTimeInterval(62)) == "\(fx.path)/c/opencode",
           "a binary that moved is re-resolved inside the minute")
+    try? FileManager.default.createDirectory(at: fx.appendingPathComponent(".config/opencode"),
+                                             withIntermediateDirectories: true)
+    executable("own/opencode", stub)
+    // Drops -l and -i, so no profile puts a real install back on PATH.
+    executable("dirshell", "#!/bin/sh\necho \(fx.path)/.config/opencode\nexport PATH=\(fx.path)/none\n"
+                           + "shift\nexec /bin/sh \"$@\"\n")
+    setenv("SHELL", fx.appendingPathComponent("dirshell").path, 1)
+    let priorPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
+    setenv("PATH", "\(fx.path)/.config:\(fx.path)/own:\(priorPath)", 1)
+    defer { setenv("PATH", priorPath, 1) }
+    let pastDirectories = OpenCodeCLI.binary(now: t0.addingTimeInterval(200))
+    check(pastDirectories == "\(fx.path)/own/opencode",
+          "a directory the shell prints, or PATH holds, is not opencode; this PATH's install is: "
+            + (pastDirectories ?? "nil"))
 
     let counter = fx.appendingPathComponent("asked")
     func versioned(_ version: String) {
@@ -1697,34 +1751,6 @@ check(swept(.contributors) == [301] && swept(.members, unassignedOnly: false) ==
       "the association scopes cut on filters.json's orgAssociations")
 check(swept(.specific) == [], "one named issue is dispatched, never swept")
 
-// The new-community-issue monitor offers each issue filed after its mark once, and
-// only one nobody inside the org has answered or claimed.
-func filed(_ n: Int, _ assoc: String, at minutes: Double, assignees: [String] = [],
-           memberResponded: Bool = false) -> OpenIssue {
-    let at = now.addingTimeInterval(minutes * 60)
-    return OpenIssue(number: n, title: "#\(n)", url: "i/\(n)", author: "u\(n)",
-                     authorAssociation: assoc, createdAt: at, updatedAt: at, commentCount: 0,
-                     assignees: assignees, labels: [], memberResponded: memberResponded)
-}
-let filedIssues = [filed(405, "NONE", at: 9), filed(401, "NONE", at: -5),
-                   filed(402, "CONTRIBUTOR", at: 2), filed(403, "MEMBER", at: 4),
-                   filed(404, "NONE", at: 6, assignees: ["dev"]),
-                   filed(406, "COLLABORATOR", at: 7, memberResponded: true),
-                   filed(407, "COLLABORATOR", at: 8)]
-let firstScan = Filters.newCommunityIssues(filedIssues, since: nil, now: now)
-check(firstScan.fresh.isEmpty && firstScan.since == now.addingTimeInterval(9 * 60),
-      "the first scan queues none of the backlog, and marks the newest issue it saw")
-check(Filters.newCommunityIssues([], since: nil, now: now).since == now,
-      "…falling back to the local clock when there is no issue to read one from")
-let nextScan = Filters.newCommunityIssues(filedIssues, since: now, now: now)
-check(nextScan.fresh.map(\.number) == [402, 407, 405],
-      "after the mark: outsiders' issues nobody answered or claimed, oldest first")
-check(nextScan.since == now.addingTimeInterval(9 * 60)
-      && Filters.newCommunityIssues(filedIssues, since: nextScan.since, now: now).fresh.isEmpty,
-      "…and the mark moves past them, so the next scan offers none of them again")
-let lateMark = now.addingTimeInterval(60 * 60)
-check(Filters.newCommunityIssues(filedIssues, since: lateMark, now: now).since == lateMark,
-      "the mark never moves backwards")
 check(IssueConfig(target: .mine, me: goldenMeSeed).sweepAuthor == goldenMeSeed
       && IssueConfig(target: .someone, username: "someuser").sweepAuthor == "someuser"
       && IssueConfig(target: .all, me: goldenMeSeed).sweepAuthor.isEmpty,
@@ -2230,7 +2256,8 @@ check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1"]
 check(AgentTaskQueue.reorder(["issues:5", "investigate:6"], moving: "investigate:6",
                              onto: "issues:5") == ["issues:5", "investigate:6"],
       "an investigation cannot be dragged out of its band")
-check(AgentTaskQueue.requestedActions == ["review", "issues", "investigate", "rate", "command", "command-issue"],
+check(AgentTaskQueue.requestedActions == ["review", "issues", "investigate", "rate", "command", "command-issue",
+                                         "slack"],
       "an investigation, a rating and a !Diplomat comment are asked-for work, cancellable like the sweeps'")
 check(AgentTaskQueue.order(offered: ["review:1", "issues:2"], saved: ["issues:2"])
       == ["review:1", "issues:2"],
@@ -3059,12 +3086,13 @@ do {
           "checks read for any commit but the head are none of the head's: a lagging index can serve the last push's")
     let baseJSON = #"""
     {"data": {"repository": {"ref": {"target": {"history": {"nodes": [
-        {"statusCheckRollup": null},
-        {"statusCheckRollup": {"contexts": {"nodes": [{"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}}}
+        {"oid": "m2", "statusCheckRollup": null},
+        {"oid": "m1", "statusCheckRollup": {"contexts": {"nodes": [{"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}}}
     """#
     let baseCommits = try CIRead.baseCommits(Data(baseJSON.utf8))
-    check(baseCommits.count == 2 && baseCommits[0].isEmpty
-            && CIRead.regressions(failing: CIRead.failing(tip.rollup(at: "b2")?.checks ?? []), base: baseCommits)
+    check(baseCommits.map(\.oid) == ["m2", "m1"] && baseCommits[0].checks.isEmpty
+            && CIRead.regressions(failing: CIRead.failing(tip.rollup(at: "b2")?.checks ?? []),
+                                  base: baseCommits.map(\.checks))
             == ["CI / build", "lint"],
           "base-checks' answer decodes newest first, a commit with no checks empty, got \(baseCommits)")
     check(try CIRead.baseCommits(Data(#"{"data": {"repository": {"ref": null}}}"#.utf8)).isEmpty,
@@ -3076,9 +3104,64 @@ do {
                               headSha: "h", baseRef: "main", ciState: "FAILURE",
                               ciFailing: ["CI / build", "ci/ext"])
     let judged = unjudged.judgingCI(base: baseCommits)
-    check(unjudged.ciRegressions.isEmpty && judged.ciRegressions == ["CI / build"]
+    check(unjudged.ciRegressions.isEmpty && judged.ciRegressions == ["CI / build"] && judged.ciSharedAt == "m1"
             && judged.ciFailing == unjudged.ciFailing && judged.headSha == "h" && judged.baseRef == "main",
           "a snapshot is owed a fix only once judged against its base, the rest of it kept")
+
+    // The comment on a PR whose every failing check its base fails too.
+    let fails = { (key: String, oid: String, conclusion: String?) in
+        CIRead.BaseCommit(oid: oid, checks: conclusion.map { [run(key, $0)] } ?? [])
+    }
+    let shared = PRSnapshot(number: 7, title: "t", url: "https://github.com/o/r/pull/7", isDraft: false,
+                            mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                            headSha: "h7", baseRef: "main", ciState: "FAILURE", ciFailing: ["CI / macos"])
+        .judgingCI(base: [fails("macos", "m3", nil), fails("macos", "m2", "FAILURE"), fails("macos", "m1", "SUCCESS")])
+    check(shared.ciRegressions.isEmpty && shared.ciSharedAt == "m2"
+            && CIRead.sharedComment(shared) == "\\[[Diplomat](https://github.com/latekvo/Diplomat)\\]: This PR's CI is red at h7 "
+            + "for reasons that are not its own: **CI / macos** fails on **main** as well, at m2.\n\n"
+            + "Under this repository's standing order, Diplomat leaves such a failure alone and merges **main** in once it passes there.",
+          "one shared failure names its check, the base, and the base commit that decided it: \(String(describing: CIRead.sharedComment(shared)))")
+    let several = PRSnapshot(number: 8, title: "t", url: "https://github.com/o/r/pull/8", isDraft: false,
+                             mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                             headSha: "h8", baseRef: "dev", ciState: "FAILURE", ciFailing: ["a", "b*`c", "d"])
+        .judgingCI(base: [CIRead.BaseCommit(oid: "n2", checks: [CICheck(key: "a", outcome: .failed, at: "")]),
+                          CIRead.BaseCommit(oid: "n1", checks: ["b*`c", "d"].map { CICheck(key: $0, outcome: .failed, at: "") })])
+    check(several.ciSharedAt == "n2"
+            && CIRead.sharedComment(several)?.contains(" **a**, **bc** and **d** fail on **dev** as well, at n2.") == true,
+          "several are listed, markup in a name dropped, the newest deciding commit named: \(String(describing: CIRead.sharedComment(several)))")
+    let many = PRSnapshot(number: 9, title: "t", url: "https://github.com/o/r/pull/9", isDraft: false,
+                          mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0, headSha: "h9",
+                          baseRef: "main", ciState: "FAILURE", ciFailing: (1...12).map { "c\($0)" },
+                          ciSharedAt: "m9")
+    check(CIRead.sharedComment(many)?.contains("**c10** and 2 more fail on") == true,
+          "past \(CIFixConfig.maxNamed) the rest are counted: \(String(describing: CIRead.sharedComment(many)))")
+    check(CIRead.sharedComment(judged) == nil && CIRead.sharedComment(unjudged) == nil
+            && CIRead.sharedComment(PRSnapshot(number: 10, title: "t", url: "https://github.com/o/r/pull/10",
+                                               isDraft: false, mergeable: "MERGEABLE", reviewDecision: "",
+                                               threadsUnresolved: 0, headSha: "h10", baseRef: "main",
+                                               ciState: "SUCCESS", ciSharedAt: "m1")) == nil,
+          "a PR failing a check its base passes, unjudged, or passing gets no comment")
+    let body = CIRead.sharedComment(shared) ?? ""
+    check(CIRead.sharedPosted(head: "h7", bodies: ["hi", body]) && !CIRead.sharedPosted(head: "h6", bodies: [body])
+            && !CIRead.sharedPosted(head: "h7", bodies: []) && !CIRead.sharedPosted(head: "", bodies: [body]),
+          "the comment is posted once per head: one at another head does not count")
+    let concluded = ReviewAttempt(requestedAt: "h7", lastDispatchedAt: Date(timeIntervalSince1970: 0), attempts: 2,
+                                  concludedAt: Date(timeIntervalSince1970: 60))
+    check(CIReconcile.rearmed(concluded, head: "h7").rearmed == true
+            && CIReconcile.rearmed(concluded, head: "h7").attempts == 2
+            && CIReconcile.rearmed(concluded, head: "h6") == concluded,
+          "a head whose failures are all its base's is asked again once the base passes, on the ladder; another head's record is kept")
+    let concludedLater = ReviewReconcile.conclude(
+        ["o/r#7": CIReconcile.rearmed(ReviewAttempt(requestedAt: "h7", lastDispatchedAt: Date(timeIntervalSince1970: 0),
+                                                    attempts: 2), head: "h7")],
+        prs: ["o/r#7"], at: Date(timeIntervalSince1970: 60))["o/r#7"]
+    check(CIReconcile.decide(prior: CIReconcile.rearmed(concluded, head: "h7"), head: "h7", inFlight: false,
+                             now: Date(timeIntervalSince1970: 4 * 3600)) == .dispatch(attemptNumber: 3)
+            && CIReconcile.decide(prior: concludedLater, head: "h7", inFlight: false,
+                                  now: Date(timeIntervalSince1970: 4 * 3600)) == .dispatch(attemptNumber: 3)
+            && CIReconcile.decide(prior: concluded, head: "h7", inFlight: false,
+                                  now: Date(timeIntervalSince1970: 4 * 3600)) == .skipConcluded,
+          "re-armed, the head is dispatched again, its run concluding before or after; concluded, it is not")
     let passing = PRSnapshot(number: 5, title: "t", url: "https://github.com/o/r/pull/5", isDraft: false,
                              mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
                              baseRef: "dev", ciState: "SUCCESS")
@@ -4519,6 +4602,10 @@ let goldenModes: [(String, String)] = [
                                      me: goldenMe).buildPrompt()),
     ("review-single-unknown", ReviewConfig(depth: "max", target: .specific, me: goldenMe,
                                            specificPR: "337").buildPrompt()),
+    // Soft approval off, so it closes on `blocks.noVerdict`, which only this root emits.
+    ("review-single-theirs", ReviewConfig(depth: "max", target: .specific, me: goldenMe,
+                                          specificPR: "337", softApprove: false,
+                                          specificAuthor: .theirs).buildPrompt()),
     ("conflicts-mine", ConflictConfig(me: goldenMe).buildPrompt()),
     ("conflicts-user", ConflictConfig(target: .someone, username: "someuser",
                                       me: goldenMe).buildPrompt()),
@@ -4554,6 +4641,12 @@ let goldenModes: [(String, String)] = [
     ("issues-single-gitlab", { var c = IssueConfig(target: .specific, me: goldenMe, specificIssue: "421")
                                c.home = goldenGitLab
                                return c.buildPrompt() }()),
+    ("conflicts-single-gitlab", { var c = ConflictConfig(target: .specific, me: goldenMe, specificPR: "337")
+                                  c.home = goldenGitLab
+                                  return c.buildPrompt() }()),
+    ("audit-gitlab", { var c = AuditConfig()
+                       c.home = goldenGitLab
+                       return c.buildPrompt() }()),
     // goldenLinear's text carries a fence line, which its golden pins defanged.
     ("issues-linear", IssueConfig(me: goldenMe, linear: goldenLinear, pipeline: true).buildPrompt()),
     ("issues-pipeline", IssueConfig(target: .specific, me: goldenMe, specificIssue: "421",
@@ -4576,6 +4669,15 @@ let goldenModes: [(String, String)] = [
                            body: "!Diplomat find out why this only happens on Android 14",
                            createdAt: "2026-12-01T11:00:00Z"),
         ], home: goldenGitLab).buildPrompt()),
+    // A thread reply in a channel, the thread's first message, multi-line, its context.
+    ("slack-ask", SlackAsk(
+        channelID: "C1", channelName: "general", rootTS: "1508284190.000001",
+        messages: [.init(ts: "1508284197.000015", text: "c.c. Diplomat why does this crash? Fix it if it's ours.",
+                         permalink: "https://example.slack.com/archives/C1/p1508284197000015?thread_ts=1508284190.000001&cid=C1")],
+        context: [.init(sender: "alice", senderID: "UALICE", ts: "1508284190.000001",
+                        text: "The login screen crashes on Android 14\nwhen I tap Sign in.")],
+        owner: "software-mansion", repo: "argent",
+        reportPath: "/home/testuser/.diplomat/comms/reports/cc-1508284197000015.md").buildPrompt()),
 ]
 if let pipelineDirBefore { setenv("DIPLOMAT_PIPELINE_DIR", pipelineDirBefore, 1) } else { unsetenv("DIPLOMAT_PIPELINE_DIR") }
 let goldenDir = try CoreAssets.assetsDir().deletingLastPathComponent().appendingPathComponent("Tests/fixtures/prompts")
@@ -4749,7 +4851,7 @@ do {
     try "#!/bin/sh\necho stub\n".write(to: gh, atomically: true, encoding: .utf8)
     chmod(gh.path, 0o755)
     let stub = dir.appendingPathComponent("shell.sh")
-    try "#!/bin/sh\nsleep 8 &\necho \(gh.path)\n".write(to: stub, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\nsleep 8 &\necho '\(LoginShell.locateMarker)\(gh.path)'\n".write(to: stub, atomically: true, encoding: .utf8)
     chmod(stub.path, 0o755)
     let shell = ProcessInfo.processInfo.environment["SHELL"]
     setenv("SHELL", stub.path, 1)
@@ -4766,7 +4868,77 @@ do {
 print("corelibs: a job the login shell backgrounds holds its exit socket, so the read's shape is not observable here")
 #endif
 
-// ---- GH: a path the profile prints, where `command -v gh` finds nothing, is not gh ----
+// ---- GH: the login shell names gh past what the profile prints, and the rc's PATH counts ----
+// SHELL is a wrapper that gives the real shell a throwaway HOME, so each case is that
+// shell reading only the startup files written for it.
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-ghrc-\(getpid())")
+    let bin = dir.appendingPathComponent("bin")
+    try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let gh = bin.appendingPathComponent("gh")
+    try "#!/bin/sh\necho stub\n".write(to: gh, atomically: true, encoding: .utf8)
+    chmod(gh.path, 0o755)
+    let shell = ProcessInfo.processInfo.environment["SHELL"]
+    defer { if let shell { setenv("SHELL", shell, 1) } else { unsetenv("SHELL") } }
+    let addBin = "export PATH=\(bin.path):$PATH\n"
+    // A login PATH that holds no gh, whatever the host has installed, so only the rc puts
+    // one on it.
+    let noGh = "PATH=/nonexistent\n"
+    var tried = 0
+    for (real, files) in [
+        ("/bin/zsh", [".zprofile": addBin + "echo Welcome\n"]),
+        ("/bin/zsh", [".zprofile": addBin + "printf 'Bienvenue \\351t\\351\\n'\n"]),
+        ("/bin/zsh", [".zprofile": noGh, ".zshrc": addBin]),
+        // The profile answers before an rc that needs the terminal it lacks here, as tmux's
+        // autostart does, or takes long.
+        ("/bin/zsh", [".zprofile": addBin, ".zshrc": "exec /usr/bin/false\n"]),
+        ("/bin/zsh", [".zprofile": addBin, ".zshrc": "sleep 30\n"]),
+        ("/bin/bash", [".bash_profile": addBin, ".bashrc": "sleep 30\n"]),
+        ("/bin/bash", [".bash_profile": addBin + "echo Welcome\n"]),
+        ("/bin/bash", [".bash_profile": noGh, ".bashrc": addBin]),
+        ("/bin/dash", [".profile": addBin + "echo Welcome\n"]),
+    ] where FileManager.default.isExecutableFile(atPath: real) {
+        tried += 1
+        let home = dir.appendingPathComponent("home-\(tried)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        for (file, rc) in files {
+            try rc.write(to: home.appendingPathComponent(file), atomically: true, encoding: .utf8)
+        }
+        let wrapper = dir.appendingPathComponent("shell-\(tried)")
+        try "#!/bin/sh\nexport HOME=\(home.path) ZDOTDIR=\(home.path)\nexec \(real) \"$@\"\n"
+            .write(to: wrapper, atomically: true, encoding: .utf8)
+        chmod(wrapper.path, 0o755)
+        setenv("SHELL", wrapper.path, 1)
+        var found = "nil"
+        do { found = try GH.loginShellWhichGH() ?? "nil" } catch { found = "\(error)" }
+        check(found == gh.path, "\(real) with \(files) names \(gh.path), got: \(found)")
+    }
+    check(tried > 0, "at least one real shell was asked")
+    print("gh located past a profile banner and on an rc's PATH, \(tried) shells")
+}
+
+// ---- LoginShell: only a path to the CLI asked for is its answer ----
+// The working directory holds a gh, so a bare `gh` line is executable from here.
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-ghanswer-\(getpid())")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let gh = dir.appendingPathComponent("gh")
+    try "#!/bin/sh\necho stub\n".write(to: gh, atomically: true, encoding: .utf8)
+    chmod(gh.path, 0o755)
+    let cwd = FileManager.default.currentDirectoryPath
+    FileManager.default.changeCurrentDirectoryPath(dir.path)
+    defer { FileManager.default.changeCurrentDirectoryPath(cwd) }
+    func answer(_ out: String) -> String { LoginShell.answer(Data(out.utf8), name: "gh") ?? "nil" }
+    let m = LoginShell.locateMarker
+    check(answer("Welcome\n/bin/ls\n\(m)\(gh.path)\n") == gh.path, "gh past the rc's lines, got: \(answer("Welcome\n/bin/ls\n\(m)\(gh.path)\n"))")
+    check(answer("/bin/ls\n\(m)\n") == "nil", "another executable the rc printed is not gh, got: \(answer("/bin/ls\n\(m)\n"))")
+    check(answer("\(m)gh\n") == "nil", "nor is a function's bare name, got: \(answer("\(m)gh\n"))")
+    print("only a path to gh is gh")
+}
+
+// ---- GH: a path the profile prints, where the shell finds no gh, is not gh ----
 do {
     // Prints its own path: an executable named my-gh.
     let stub = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-noghshell-\(getpid())-my-gh")
@@ -4781,9 +4953,26 @@ do {
     check(found == "nil", "another executable's path, which a profile printed, is not gh, got: \(found)")
 }
 
+// ---- GH: a directory the login shell names is not gh ----
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-ghdir-\(getpid())")
+    try FileManager.default.createDirectory(at: dir.appendingPathComponent(".config/gh"),
+                                            withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let stub = dir.appendingPathComponent("shell.sh")
+    try "#!/bin/sh\necho \(LoginShell.locateMarker)\(dir.path)/.config/gh\n".write(to: stub, atomically: true, encoding: .utf8)
+    chmod(stub.path, 0o755)
+    let shell = ProcessInfo.processInfo.environment["SHELL"]
+    setenv("SHELL", stub.path, 1)
+    defer { if let shell { setenv("SHELL", shell, 1) } else { unsetenv("SHELL") } }
+    var found = "nil"
+    do { found = try GH.loginShellWhichGH() ?? "nil" } catch { found = "\(error)" }
+    check(found == "nil", "a directory the login shell names is not gh, got: \(found)")
+}
+
 // ---- GH: a login shell that never answers is given up on, then killed ----
 // SHELL names a stub that ignores a terminate, backgrounds a job and sleeps on under its
-// own pid, so only the lookup's five-second deadline can end the wait, and only a kill of
+// own pid, so only the lookup's ten-second deadline can end the wait, and only a kill of
 // its whole group removes both.
 let stalledShell = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-shell-\(getpid()).sh")
 let stalledPidFile = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-shell-\(getpid()).pid")
@@ -4807,11 +4996,11 @@ do {
     }
     catch { outcome = "other: \(error)" }
     let elapsed = Date().timeIntervalSince(started)
-    check(outcome == "stalled by this shell after 5s",
+    check(outcome == "stalled by this shell after 10s",
           "a login shell that never answers is reported as stalled, got: \(outcome)")
     check(advice.contains(stalledShell.path) && advice.contains("DIPLOMAT_GH"),
           "what the operator reads names the shell and the way out, got: \(advice)")
-    check(elapsed >= 4.5 && elapsed < 9,
+    check(elapsed >= 9.5 && elapsed < 14,
           "the lookup's own deadline ends the wait, not the stub's death (\(Int(elapsed))s)")
     let stalled = ((try? String(contentsOf: stalledPidFile, encoding: .utf8)) ?? "")
         .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
@@ -4826,7 +5015,7 @@ do {
 // Where no candidate path holds gh (the Linux CI container), a call reaches the
 // lookup, and a stall must not read as gh being absent. Nothing is cached yet: the
 // override is read before the cache, and the lookups above were called directly.
-let ghAtCandidatePath = GH.candidatePaths.contains(where: { FileManager.default.isExecutableFile(atPath: $0) })
+let ghAtCandidatePath = GH.candidatePaths.contains(where: LoginShell.isExecutable)
 if ghAtCandidatePath {
     print("gh at a candidate path: a call never reaches the login shell here, so what it makes of the lookup is untested")
 } else {
@@ -4858,7 +5047,7 @@ if !ghAtCandidatePath {
         chmod(url.path, 0o755)
     }
     let stub = dir.appendingPathComponent("shell.sh")
-    try "#!/bin/sh\nfor p in \(first.path) \(second.path); do [ -x \"$p\" ] && { echo \"$p\"; exit 0; }; done\nexit 1\n"
+    try "#!/bin/sh\nfor p in \(first.path) \(second.path); do [ -x \"$p\" ] && { echo \"\(LoginShell.locateMarker)$p\"; exit 0; }; done\nexit 1\n"
         .write(to: stub, atomically: true, encoding: .utf8)
     chmod(stub.path, 0o755)
     let shell = ProcessInfo.processInfo.environment["SHELL"]

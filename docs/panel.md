@@ -123,7 +123,9 @@ bays.
 - **`!Diplomat` asks** - one row per PR or issue with a [`!Diplomat`
   comment](automation.md#autonomous-monitors) of yours, labelled `!Diplomat · #N` - wait in
   the first band, with the review requests and review replies the monitors find, ahead of every sweep: each is an
-  ask of the moment, not a backlog. Each carries **cancel** (✕).
+  ask of the moment, not a backlog. Each carries **cancel** (✕). So do your own
+  [Slack asks](comms.md#your-own-asks-cc-diplomat), one row per conversation, labelled
+  `Slack · #channel · HH:MM:SS`.
 - **Ratings** - the [Pipeline's](pipeline.md#ratings), one row per item - wait in a band of
   their own between the requested reviews and the conflict and CI fixes: a rating takes
   minutes and decides whether a fix is owed at all. One runs headless, with no window to

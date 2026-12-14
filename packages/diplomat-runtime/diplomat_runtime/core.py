@@ -85,6 +85,13 @@ def conflicts() -> dict:
 
 
 @functools.lru_cache(maxsize=1)
+def ci() -> dict:
+    """The Fix-CI prompt model and the comment on a PR whose base fails its failing checks
+    too. Mirrors ``CoreAssets.CI``; see assets/ci.json."""
+    return _read_json("ci.json")
+
+
+@functools.lru_cache(maxsize=1)
 def audit() -> dict:
     return _read_json("audit.json")
 
@@ -112,6 +119,12 @@ def comms() -> dict:
     """Comms' tunables. The prompts, queries and schema in comms.json are read by the
     core alone (``diplomat-core comms-*``, :mod:`comms`)."""
     return _read_json("comms.json")
+
+
+def slack_asks() -> dict:
+    """The operator's own Slack asks' tunables (slack-asks.json); its prompt and queries
+    are read by the core alone."""
+    return _read_json("slack-asks.json")
 
 
 @functools.lru_cache(maxsize=1)

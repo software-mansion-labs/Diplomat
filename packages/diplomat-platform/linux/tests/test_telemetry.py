@@ -128,6 +128,20 @@ def test_rotation_keeps_what_the_longest_lookback_can_still_reach(ledger, monkey
     assert {"review:new", "review:newer"} <= keys, "rotation dropped reachable events"
 
 
+def test_rotation_rewrites_the_file_a_linked_ledger_names(ledger, tmp_path, monkeypatch):
+    old = json.dumps({"at": time.time() - 90 * 86400, "ev": "queued",
+                      "key": "review:old", "duty": "review", "pr": 1})
+    target = tmp_path / "elsewhere.jsonl"
+    target.write_text((old + "\n") * 200, encoding="utf-8")
+    ledger.symlink_to(target)
+    monkeypatch.setattr(telemetry, "MAX_LEDGER_BYTES", 100)
+
+    telemetry.record_queued("review:newer", "review", 3)
+
+    assert ledger.is_symlink() and ledger.readlink() == target
+    assert [json.loads(line)["key"] for line in target.read_text().splitlines()] == ["review:newer"]
+
+
 def test_rotation_drops_a_line_neither_reader_can_parse(ledger, monkeypatch):
     """A 400-digit `at` is past float range: `float()` of it raises, from an append."""
     recent = json.dumps({"at": time.time() - 3600, "ev": "queued",

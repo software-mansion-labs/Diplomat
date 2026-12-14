@@ -23,6 +23,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.request
 
 import pytest
 
@@ -154,7 +155,7 @@ def no_github_reads():
         raise AssertionError(
             f"a test reached the real `gh` ({' '.join(args[:2])}…) — stub the fetch "
             "it goes through (autofixmonitor.fetch_snapshots / fetch_review_requests "
-            "/ fetch_closed_prs / fetch_open_issues)"
+            "/ fetch_closed_prs)"
         )
 
     gh.run = refuse
@@ -201,20 +202,9 @@ def nothing_closed(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_open_issues(monkeypatch):
-    """Answer the new-community-issue monitor's read with an empty repo, and yield the
-    real function. Unstubbed it would reach ``gh`` on every poll and stand the cycle
-    down as a failed fetch; a test about that monitor stubs the issues itself."""
-    from diplomat_app import autofixmonitor
-
-    real = autofixmonitor.fetch_open_issues
-    monkeypatch.setattr(autofixmonitor, "fetch_open_issues", lambda *a, **k: [])
-    yield real
-
-
-@pytest.fixture(autouse=True)
 def no_diplomat_comments(monkeypatch):
-    """:func:`no_open_issues` for the ``!Diplomat`` comment read."""
+    """Answer the ``!Diplomat`` comment read with no comments, and yield the real
+    function: unstubbed it would reach ``gh`` on every poll."""
     from diplomat_app import autofixmonitor
     from diplomat_runtime import commands
 
@@ -567,3 +557,16 @@ def clock_in():
 def kolkata(clock_in):
     """That clock five and a half hours ahead of UTC."""
     clock_in("Asia/Kolkata")
+
+
+@pytest.fixture
+def proxy_in_the_environment(monkeypatch):
+    """``http_proxy`` naming a port nothing listens on, and no ``no_proxy`` exempting
+    loopback. ``urlopen``'s default opener reads the proxy once, when first built, so
+    one an earlier test built is dropped."""
+    from diplomat_runtime.opencodeapi import free_port
+
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{free_port()}")
+    monkeypatch.setattr(urllib.request, "_opener", None)

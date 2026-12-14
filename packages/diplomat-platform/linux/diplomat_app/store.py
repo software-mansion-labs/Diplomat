@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from diplomat_runtime import (
@@ -475,6 +475,8 @@ class Store(QObject):
         self._roots_unread: set[str] = set()
         #: Keys of the roots this cycle's read of my PRs or of review requests failed in.
         self._held_keys: frozenset[str] = frozenset()
+        #: Item key -> the head :meth:`_comment_shared_ci` last found commented.
+        self._ci_shared_commented: dict[str, str] = {}
         # The last resolved tick — what every agent question is answered from (the
         # dedup, the cap, the rows, the retirement). None until the first one.
         # Replaced, never mutated: the poll worker writes it while the GUI thread
@@ -568,11 +570,11 @@ class Store(QObject):
         # Whether a freed bay or a fresh ask brings the next poll forward
         # (:meth:`_bring_poll_forward`). Off unless the app's poll timer is running.
         self.polls_early = False
-        # The least time from one poll's start to a poll brought forward. A poll is 18
-        # GraphQL points per root (monitor-prs 13, issues 3, closed-prs 1, review-requests
-        # 1), plus base-checks' 1 per base branch a failing PR targets and pr-threads' 1
-        # per page of a PR's review threads past the first, so one a minute with one root
-        # is ~1100 of the 5000 an hour, beside the slow refresh's ~700.
+        # The least time from one poll's start to a poll brought forward. A poll is 15
+        # GraphQL points per root (monitor-prs 13, closed-prs 1, review-requests 1), plus
+        # base-checks' 1 per base branch a failing PR targets and pr-threads' 1 per page of
+        # a PR's review threads past the first, so one a minute with one root is ~900 of the
+        # 5000 an hour, beside the slow refresh's ~700.
         self.early_poll_floor = 60.0
         # The poll brought forward and not yet started, and its guard.
         self._early_poll: threading.Timer | None = None
@@ -689,6 +691,9 @@ class Store(QObject):
         self._settings = app_settings()
         # Its marks may stand past a command never taken.
         self._settings.remove("diplomatCommentMarks")
+        # Left by older builds; nothing reads them.
+        self._settings.remove("communityIssuesEnabled")
+        self._settings.remove("communityIssuesSince")
         self._pipeline_stale = {w.key for w in self.requested_work if w.pipeline}
         # The checkouts behind `other_repo_paths`, resolved on first read and again
         # whenever the list is set: each is a `git` call, and the wizards read this on
@@ -1029,20 +1034,6 @@ class Store(QObject):
     @review_requests_enabled.setter
     def review_requests_enabled(self, value: bool) -> None:
         self._settings.setValue("reviewRequestsEnabled", bool(value))
-
-    @property
-    def community_issues_enabled(self) -> bool:
-        """Queue a reproduce-and-fix of every issue the community files from here on.
-        On by default (matches macOS). Off, nothing is queued and the mark is
-        dropped, so switching it back on starts from that moment rather than
-        queueing what was filed meanwhile (:meth:`_poll_community_issues`)."""
-        return self._settings.value("communityIssuesEnabled", True, bool)
-
-    @community_issues_enabled.setter
-    def community_issues_enabled(self, value: bool) -> None:
-        self._settings.setValue("communityIssuesEnabled", bool(value))
-        if not value:
-            self._settings.remove("communityIssuesSince")
 
     @property
     def diplomat_comments_enabled(self) -> bool:
@@ -1439,20 +1430,14 @@ class Store(QObject):
         self._settings.setValue("commsActInvestigations", bool(value))
 
     @property
-    def comms_batch_size(self) -> int:
-        return self._settings.value("commsBatchSize", comms.batch_defaults()[0], int)
+    def comms_slack_asks(self) -> bool:
+        """Whether Comms' poll also reads the operator's own Slack asks and queues them
+        (``SlackAsks``)."""
+        return self._settings.value("commsSlackAsks", True, bool)
 
-    @comms_batch_size.setter
-    def comms_batch_size(self, value: int) -> None:
-        self._settings.setValue("commsBatchSize", int(value))
-
-    @property
-    def comms_flush_after_secs(self) -> int:
-        return self._settings.value("commsFlushAfterSecs", comms.batch_defaults()[2], int)
-
-    @comms_flush_after_secs.setter
-    def comms_flush_after_secs(self, value: int) -> None:
-        self._settings.setValue("commsFlushAfterSecs", int(value))
+    @comms_slack_asks.setter
+    def comms_slack_asks(self, value: bool) -> None:
+        self._settings.setValue("commsSlackAsks", bool(value))
 
     @property
     def comms_notify(self) -> bool:
@@ -1983,7 +1968,6 @@ class Store(QObject):
                 if snaps is not None:
                     self._poll_my_prs(snaps)
                 self._poll_review_requests(read, complete)
-                self._poll_community_issues(read, complete)
                 self._poll_diplomat_comments(read, complete)
                 # Last, so the monitors' finds keep the places they were found in:
                 # every ask but a ``!Diplomat`` one bands behind them anyway, and a
@@ -2103,6 +2087,7 @@ class Store(QObject):
         self._reconcile_my_reviews(snaps, now)
         self._reconcile_my_conflicts(snaps, now)
         self._reconcile_my_ci(snaps, now)
+        self._comment_shared_ci(snaps)
         self.autofix_status = {
             "updatedAt": now,
             "watching": len(snaps),
@@ -2168,9 +2153,11 @@ class Store(QObject):
         """Level-triggered: any PR of mine whose head fails checks its base branch does
         not, with no agent on it, gets a (re)dispatch, filed under its head sha: a run
         that died is retried on the backoff ladder, one that ended on its own word
-        concludes that head, and a new failing head waits out the re-request cooldown, or
-        the ladder's delay if longer, counting on from the attempts before it
-        (:func:`autofix.ci_decide`). Records are kept until the PR's checks pass."""
+        concludes that head unless a poll since its dispatch found its base failing all its
+        failing checks too (:func:`autofix.ci_rearmed`), and a new failing head waits out
+        the re-request cooldown, or the ladder's delay if longer, counting on from the
+        attempts before it (:func:`autofix.ci_decide`). Records are kept until the PR's
+        checks pass."""
         key = "myCIAttempts"
         attempts = self._load_attempts(key)
         dispatched: dict[str, autofix.ReviewAttempt] = {}
@@ -2184,83 +2171,45 @@ class Store(QObject):
         # Onto the records as they stand now: a retirement can conclude one meanwhile.
         records = {**self._load_attempts(key), **dispatched}
         keep = {s.item for s in snaps if s.ci_state != "SUCCESS"}
-        self._save_attempts(key, {k: v for k, v in records.items()
-                                  if k in keep or self._held(k)})
+        shared = {s.item: s.head_sha for s in snaps if s.ci_failing and not s.ci_regressions}
+        self._save_attempts(key, {
+            k: autofix.ci_rearmed(v, shared[k]) if k in shared else v
+            for k, v in records.items() if k in keep or self._held(k)})
 
-    def _community_marks(self) -> dict[str, str]:
-        """The new-community-issue monitor's mark per root key, as stored. A single
-        mark single-repo builds stored was the configured repo's."""
-        raw = str(self._settings.value("communityIssuesSince", "", str) or "")
-        try:
-            marks = json.loads(raw)
-        except ValueError:
-            marks = None
-        if isinstance(marks, dict):
-            return {str(k): str(v) for k, v in marks.items()}
-        cfg = core.config()
-        return {f"{cfg['owner']}/{cfg['repo']}".lower(): raw} if raw else {}
-
-    def _poll_community_issues(self, roots: list[LocalRepo], complete: bool = True) -> None:
-        """Queue one fix for each issue the community filed in a root since its last
-        scan.
-
-        Queued as an ask, the same row a Fix-issues sweep of the community leaves,
-        because nothing on GitHub would re-offer it: the mark moves past each issue
-        once (:meth:`Filters.new_community_issues`). So it is offered until it is
-        dispatched, can be cancelled, and re-reads its issue when its turn comes.
-
-        Each root keeps its own mark, and one with none is baselined on its first read,
-        so adding a root never queues its backlog, even while the ban list cannot be
-        read; a marked root's mark holds then. A removed root's mark is dropped, so
-        re-adding it does not either. A root whose read failed keeps its mark (logged by
-        :meth:`_note_roots_read`), as does every root while one fails to resolve
-        (``complete``: :func:`review.roots_complete` of the reading ``roots`` came from)."""
-        if not self.community_issues_enabled:
+    def _comment_shared_ci(self, snaps: list) -> None:
+        """Leave :func:`autofix.ci_shared_comment` once per head on each PR of mine whose
+        base fails all its failing checks too, while Fix-CI agents start by themselves
+        (:meth:`is_paused`, :attr:`queue_auto_run`). My comments on the PR are the record
+        of it (:func:`autofix.ci_shared_posted`); :attr:`_ci_shared_commented` only spares
+        re-reading them. A failed read or post is tried again next poll."""
+        if self.is_paused("ci") or not self.queue_auto_run:
             return
-        marks = self._community_marks()
-        banned, unreadable = bans.read(), bans.unreadable()
-        read: list[LocalRepo] = []
-        failed: list[tuple[LocalRepo, Exception]] = []
-        for root in roots:
-            key = root.key
-            try:
-                found = autofixmonitor.fetch_open_issues(root)
-                me = self.me_for(root)
-            except Exception as exc:  # noqa: BLE001
-                # Not a poll failure even in every root: nothing owed is read from it.
-                failed.append((root, exc))
-                continue
-            read.append(root)
-            try:
-                since = datetime.fromisoformat(marks.get(key, ""))
-            except ValueError:
-                # Unset or unreadable: re-baseline rather than fail every poll from
-                # here on.
-                since = None
-            if unreadable and since is not None:
-                continue
-            fresh, mark = Filters.new_community_issues(
-                found, since, datetime.now().astimezone())
-            for issue in fresh:
-                item = item_key(root.owner, root.repo, issue.number, root.host)
-                who = f"Issue {item_label(item, len(review.repo_roots()))} by @{issue.author}"
-                if bans.is_banned(issue.author, banned):
-                    activity.log("auto", "ban-skip",
-                                 f"{who} - author is banned, not queued")
+        owed = [(s, body, root) for s in snaps
+                if (body := autofix.ci_shared_comment(s)) is not None
+                and (root := self._root_named(s.item)) is not None]
+        if owed and not self.me:
+            self.fetch_me()
+        commented: dict[str, str] = {}
+        read: dict[str, LocalRepo] = {}
+        failed: dict[str, tuple[LocalRepo, Exception]] = {}
+        for s, body, root in owed:
+            if self._ci_shared_commented.get(s.item) != s.head_sha:
+                try:
+                    mine = autofixmonitor.fetch_my_pr_comments(
+                        root, s.number, self._signed_in(root))
+                    if not autofix.ci_shared_posted(s.head_sha, mine):
+                        autofixmonitor.post_pr_comment(root, s.number, body)
+                        activity.log(autofix.SOURCE_AUTO, "ci-shared",
+                                     f"Commented on {self._item_label(s.url, s.number)} that the "
+                                     f"checks failing at {s.head_sha[:7]} fail on {s.base_ref} too")
+                except Exception as exc:  # noqa: BLE001 - any failure is retried next poll
+                    failed.setdefault(root.key, (root, exc))
                     continue
-                cfg = issues.IssueConfig(target=issues.Target.CONTRIBUTORS,
-                                         me=me, home=root)
-                queued, _ = self._request([autofix.RequestedWork(
-                    number=issue.number, url=issue.url, author=issue.author,
-                    config=cfg.for_issue(issue.number).prompt_payload(), repo=key)])
-                if queued:
-                    activity.log("auto", "community-issue", f"{who} - fix queued")
-            marks[key] = mark.isoformat()
-        self._note_roots_read("Issues", read, failed)
-        if complete:
-            current = {r.key for r in roots}
-            marks = {k: v for k, v in marks.items() if k in current}
-        self._settings.setValue("communityIssuesSince", json.dumps(marks))
+                read[root.key] = root
+            commented[s.item] = s.head_sha
+        self._ci_shared_commented = commented
+        self._note_roots_read("CI comments", [r for k, r in read.items() if k not in failed],
+                              list(failed.values()))
 
     def _signed_in(self, root: LocalRepo) -> str:
         """The forge's signed-in login in ``root``: gh's on GitHub, never the username
@@ -2298,7 +2247,8 @@ class Store(QObject):
         (:data:`commands.UNREAD`): a command is pending until it carries my 👀, so one left
         before this was switched on or the root added runs too. A root whose read failed
         keeps its mark (logged by :meth:`_note_roots_read`); a removed root's mark is dropped
-        while every root resolves (``complete``), as :meth:`_poll_community_issues` does."""
+        while every root resolves (``complete``: :func:`review.roots_complete` of the reading
+        ``roots`` came from)."""
         if not self.diplomat_comments_enabled:
             return
         if not self.me and self.effective_me:
@@ -2410,7 +2360,7 @@ class Store(QObject):
         """Dispatch the reviews requested of me in every root. A concluded record is
         kept only while the pass sees its request owed (:func:`autofix.retained`), so
         while a root fails to resolve or to be read (``complete``, as for
-        :meth:`_poll_community_issues`) the records of repos no root read is a checkout
+        :meth:`_poll_diplomat_comments`) the records of repos no root read is a checkout
         of are all kept. A read that fails in every root is a poll failure."""
         reqs: list = []
         read: list[LocalRepo] = []
@@ -2497,8 +2447,11 @@ class Store(QObject):
 
     @staticmethod
     def refused_who(job: autofix.AgentJob) -> str:
-        """Who a dispatch refused for a ban is about: the Slack sender, or the author of
-        the issue or PR the job works on (macOS ``BanList.refusedWho``)."""
+        """Who a dispatch refused for a ban is about: one of the senders an investigation
+        quotes, the Slack sender, or the author of the issue or PR the job works on (macOS
+        ``BanList.refusedWho``)."""
+        if job.quoted_logins:
+            return "a sender it quotes"
         if (job.author_login or "").startswith(bans.SLACK_PREFIX):
             return "the sender"
         # A rating's link is a PR's or an issue's, any repo's.
@@ -2511,14 +2464,11 @@ class Store(QObject):
     def ban_refusal(job: autofix.AgentJob) -> str:
         """Who a dispatch refused for a ban is about, and what follows (macOS
         ``refusedWho`` and ``banRemedy``). A monitor's find comes back on its own once the
-        ban lifts; an ask is retired (:meth:`_settle_requested`), and sweeping again re-queues
-        it, but not a Comms investigation, which no sweep makes, nor a Pipeline ask, which the
-        Pipeline makes."""
-        if (job.author_login or "").startswith(bans.SLACK_PREFIX):
-            return "the sender is banned (the ask is dropped)"
+        ban lifts; an ask is retired (:meth:`_settle_requested`), and only a sweep's is
+        re-queued by sweeping again."""
         remedy = ("un-ban to review" if not job.requested
-                  else "the ask is dropped" if job.counter == PIPELINE_COUNTER
-                  else "the ask is dropped, sweep again to re-queue it")
+                  else "the ask is dropped, sweep again to re-queue it" if job.swept
+                  else "the ask is dropped")
         return f"{Store.refused_who(job)} is banned ({remedy})"
 
     def dispatch_agent(self, job: autofix.AgentJob, source: str, attempt: int = 1,
@@ -2578,8 +2528,10 @@ class Store(QObject):
         try:
             # An unreadable list could be banning anyone.
             unreadable = bans.unreadable()
-            banned = bool(job.author_login) and (
-                unreadable or bans.is_banned(job.author_login, bans.read()))
+            logins = job.ban_logins
+            listed = bans.read() if logins and not unreadable else []
+            banned = bool(logins) and (
+                unreadable or any(bans.is_banned(login, listed) for login in logins))
             # The allowlist speaks for the review monitor's work and nothing else, so
             # the counter - which is what makes a job that monitor's - is the whole
             # test. A sweep, a wizard press and the reconcilers over my own PRs carry
@@ -3395,7 +3347,7 @@ class Store(QObject):
         ordered = self._arrangement([e.id for e in staged])
         self.queued_task_order = ordered
         starting = {e.id for e in self.starting_tasks}
-        self._unoffered_starting = starting - set(ordered)
+        self._unoffered_starting = starting - set(by_id)
         before = self.queued_tasks
         self.queued_tasks = [by_id[k] for k in ordered if k not in starting]
         waiting = {e.job.label for e in staged}
@@ -3442,6 +3394,7 @@ class Store(QObject):
                 author=pr.author if cfg.disposition == review.SpecificAuthor.THEIRS else "",
                 config=cfg.for_pr(pr.number).prompt_payload(),
                 repo=(cfg.home or self._primary()).key,
+                swept=True,
             )
             for pr in targets
         ])
@@ -3469,6 +3422,7 @@ class Store(QObject):
                 author=issue.author if cfg.target == issues.Target.SOMEONE else "",
                 config=cfg.for_issue(issue.number).prompt_payload(),
                 repo=(cfg.home or self._primary()).key,
+                swept=True,
             )
             for issue in targets
         ])
@@ -3589,6 +3543,10 @@ class Store(QObject):
         prompt = ("" if rating
                   else commands.CommandConfig.from_json(entry.config, home=home).build_prompt()
                   if command else promptcore.build_prompt(entry.config))
+        parts = (entry.config.get("parts") or []
+                 if entry.action == autofix.QUEUE_INVESTIGATE_ACTION else [])
+        quoted = dict.fromkeys(bans.slack_login(str(p["senderID"]))
+                               for p in reversed(parts) if p.get("senderID"))
         task = autofix.QueuedTask(
             id=entry.key,
             job=autofix.AgentJob(
@@ -3599,10 +3557,12 @@ class Store(QObject):
                 pr_url=link,
                 pr_number=entry.number if is_pr else None,
                 author_login=entry.author or None,
+                quoted_logins=tuple(login for login in quoted if login != entry.author),
                 counter=PIPELINE_COUNTER if entry.pipeline else None,
                 attempt_stamp=str(entry.config.get("stamp") or "") if rating else "",
                 # A root's checkout is wherever that root is now, not where it was asked.
                 checkout=checkout or where,
+                swept=entry.swept,
                 **diplomacynetwork.terms(entry.config),
             ),
             attempt=1,
@@ -3711,7 +3671,70 @@ class Store(QObject):
         if isinstance(verdict, diplomacynetwork.Offered):
             self._mark_offered(entry.id, verdict.task)
         elif verdict in ("spawned", autofix.VERDICT_BANNED):
+            if verdict == "spawned":
+                self.slack_ask_started(entry.id)
             self._forget_requested(entry.id)
+
+    def queue_slack_asks(self, asks: list[dict]) -> None:
+        """Queue the asks a Comms tick found (``SlackAsks.scan``), each in the root of
+        the repository it names (the primary's when that is no root). One joins a waiting
+        ask of its conversation (:func:`comms.join_asks`), so one agent reads them all;
+        any other is an ask of its own. Twin of ``Store.queueSlackAsks``."""
+        if not asks:
+            return
+        keep = int(core.slack_asks().get("contextMessages", 20))
+        for ask in asks:
+            root = self._comms_root(f"{ask.get('owner', '')}/{ask.get('repo', '')}")
+            root = root or (review.repo_roots() or [None])[0]
+            link = str(((ask.get("messages") or [{}])[0] or {}).get("permalink") or "")
+            conversation = f"{ask.get('channelID', '')}/{ask.get('rootTS', '')}"
+            starting = {e.id for e in self.starting_tasks}
+            with self._requested_lock:
+                held = next((r for r in self.requested_work
+                             if r.action == autofix.QUEUE_SLACK_ACTION and not r.offered
+                             and r.key not in starting
+                             and f"{r.config.get('channelID', '')}/{r.config.get('rootTS', '')}"
+                             == conversation), None)
+            if held is not None:
+                grown = dataclasses.replace(held, config=comms.join_asks(held.config, ask, keep))
+                task = self._requested_task(grown)
+                with self._requested_lock:
+                    self.requested_work = [grown if r.key == held.key else r
+                                           for r in self.requested_work]
+                    self.queued_tasks = [task if t.id == held.key else t for t in self.queued_tasks]
+                self.tasks_changed.emit()
+                activity.log("auto", autofix.QUEUE_SLACK_ACTION,
+                             f"{held.config.get('label', '')} - your Slack ask added to it: {link}")
+                continue
+            work = autofix.RequestedWork(number=comms.ts_number(
+                                             ((ask.get("messages") or [{}])[0] or {}).get("ts", "")),
+                                         url=link, author="", config=ask,
+                                         repo=root.key if root else "")
+            self._request([work])
+            activity.log("auto", autofix.QUEUE_SLACK_ACTION,
+                         f"{ask.get('label', '')} - your Slack ask queued: {link}")
+        self.refresh_activity()
+
+    #: Stands in for :func:`comms.react` in a test.
+    slack_ask_marker = staticmethod(comms.react)
+
+    def slack_ask_started(self, key: str) -> None:
+        """Once an ask's agent starts, mark its messages taken in Slack, on a worker; a
+        mark that fails is said in the feed and not tried again, the ask's messages
+        staying ``asked`` on this machine alone. Twin of ``Store.slackAskStarted``."""
+        with self._requested_lock:
+            ask = next((r for r in self.requested_work if r.key == key), None)
+        if ask is None or ask.action != autofix.QUEUE_SLACK_ACTION:
+            return
+        config, marker = dict(ask.config), self.slack_ask_marker
+
+        def work() -> None:
+            # The feed is re-read on the panel's poll.
+            for why in marker(config):
+                activity.log("auto", autofix.QUEUE_SLACK_ACTION,
+                             f"{config.get('label', '')} started, but {why}")
+
+        self.start_background(work, name="slack-ask-mark")
 
     def _mark_offered(self, key: str, task: str) -> None:
         """Mark the ask ``key`` as carried by network ``task`` ("" for none)."""
@@ -3981,7 +4004,7 @@ class Store(QObject):
             and task.id not in (self._comms_owned if owned is None else owned))
 
     def held_by_ban_list(self, task: autofix.QueuedTask) -> bool:
-        return self.ban_list_unreadable and bool(task.job.author_login)
+        return self.ban_list_unreadable and bool(task.job.ban_logins)
 
     def held_by_monitor(self, task: autofix.QueuedTask) -> bool:
         """Held by its switched-off monitor: of :meth:`is_held`'s holds, the one nothing
@@ -4929,6 +4952,7 @@ class Store(QObject):
                     last_dispatched_at=float(v.get("lastDispatchedAt", 0.0)),
                     attempts=int(v.get("attempts", 1)),
                     concluded_at=None if concluded is None else float(concluded),
+                    rearmed=v.get("rearmed") is True,
                 )
             except (ValueError, AttributeError):
                 continue
@@ -4941,6 +4965,7 @@ class Store(QObject):
                 "lastDispatchedAt": a.last_dispatched_at,
                 "attempts": a.attempts,
                 **({} if a.concluded_at is None else {"concludedAt": a.concluded_at}),
+                **({"rearmed": True} if a.rearmed else {}),
             }
             for k, a in attempts.items()
         }
@@ -5108,6 +5133,8 @@ class Store(QObject):
     #: A ping from a sender banned before or during its apply.
     COMMS_SENDER_BANNED_OUTCOME = "the sender is banned for prompt injection, so nothing was done"
     COMMS_BAN_REFUSAL = "is banned for prompt injection"
+    #: Ends the outcome of an injection whose sender was on the ban list already.
+    COMMS_ALREADY_BANNED_SUFFIX = " is already banned for prompt injection"
 
     @classmethod
     def comms_stopped_by_ban(cls, item: dict) -> bool:
@@ -5123,12 +5150,11 @@ class Store(QObject):
             "keywordsRaw": self.comms_keywords_raw,
             "senderAllowlistRaw": self.comms_sender_allowlist_raw,
             "model": self.comms_model,
-            "batchSize": self.comms_batch_size,
-            "flushAfterSecs": self.comms_flush_after_secs,
             "repos": [r.key for r in roots],
             "gitlabHosts": {r.key: r.host for r in roots if r.is_gitlab},
             "login": self.effective_me,
             "bannedSenders": bans.slack_ids(bans.read()),
+            "slackAsks": self.comms_slack_asks,
         }
 
     def comms_toggles(self) -> dict:
@@ -5208,15 +5234,26 @@ class Store(QObject):
         toggles = self.comms_toggles()
         fresh = list(result.get("items") or [])
         # Re-checked: the list may have stopped reading during the tick.
-        stranded = [] if bans.unreadable() else self._comms_stranded(fresh)
+        stranded, logged = ([], []) if bans.unreadable() else self._comms_stranded(fresh)
+        # A row past an answer's first carries no group; its first row, this tick's or a
+        # logged one, does.
+        groups: dict[str, list] = {}
+        for row in logged + fresh:
+            first = row.get("message") or {}
+            if not comms.is_extra_target(first):
+                groups[str(first.get("id", ""))] = row.get("group") or []
         items = []
         for it in stranded + fresh:
             message, decision = it.get("message") or {}, it.get("decision") or {}
+            group = [m for m in it.get("group") or [] if isinstance(m, dict)]
+            read = groups.get(comms.message_id(message.get("id", "")), group)
             try:
-                effect = comms.effect(decision, message, toggles, settings)
+                effect = comms.effect(decision, message, toggles, settings, group)
             except (RuntimeError, promptcore.CoreBinaryMissing, ValueError) as exc:
                 effect = {"kind": "none", "error": str(exc)}
-            entry = {"message": message, "decision": decision, "effect": effect}
+            entry = {"message": message, "decision": decision, "effect": effect,
+                     "group": group,
+                     "read": [message, *(m for m in read if isinstance(m, dict))]}
             if effect.get("kind") in ("review", "fix_issue"):
                 entry["root"] = root = self._comms_root(str(effect.get("repo") or ""))
                 if root is not None:
@@ -5229,23 +5266,26 @@ class Store(QObject):
         with self._comms_feed_lock:
             self._comms_in_flight |= {str(e["message"].get("id", "")) for e in items}
         return {"at": at, "error": result.get("error"), "me": result.get("me"),
-                "pings": result["pings"], "items": items, "notices": result["notices"]}
+                "pings": result["pings"], "items": items, "notices": result["notices"],
+                "asks": result.get("asks") or []}
 
-    def _comms_stranded(self, fresh: list[dict]) -> list[dict]:
-        """Twin of ``applyComms``' first pass: a logged ping with no action, oldest first.
-        An earlier tick delivered it and its apply never ran (the applet quit or handed
-        over during the lookups), and the watermark is past it."""
+    def _comms_stranded(self, fresh: list[dict]) -> tuple[list[dict], list[dict]]:
+        """Twin of ``applyComms``' first pass: each logged ping with no action, oldest
+        first, and the log as folded; neither when the log cannot be read. An earlier tick
+        delivered such a ping and its apply never ran (the applet quit or handed over during
+        the lookups), and the watermark is past it."""
         skip = {str((it.get("message") or {}).get("id", "")) for it in fresh}
         with self._comms_feed_lock:
             skip |= self._comms_in_flight
         try:
             logged = comms.feed()
         except (RuntimeError, promptcore.CoreBinaryMissing, ValueError):
-            return []
-        return [{"message": i["message"], "decision": i["decision"]}
+            return [], []
+        return [{"message": i["message"], "decision": i["decision"],
+                 "group": i.get("group") or []}
                 for i in reversed(logged)
                 if not i.get("outcome") and i.get("decision")
-                and str(i["message"].get("id", "")) not in skip]
+                and str(i["message"].get("id", "")) not in skip], logged
 
     @staticmethod
     def _comms_root(repo: str) -> LocalRepo | None:
@@ -5311,26 +5351,31 @@ class Store(QObject):
                 "state": str(obj.get("state") or "")}
 
     def _apply_comms_tick(self, plan: dict) -> None:
-        """The Qt-thread half of a tick: publish what it found, notify each new ping, and
-        act on each triaged one.
+        """The Qt-thread half of a tick: publish what it found, notify each conversation
+        with new pings, and act on each triaged one.
 
         A ping is notified once, in the tick that takes it, once that tick's answers are
         acted on; its triage, in that tick or a later one, notifies nothing. A sender on
-        the list now, or banned by an earlier ping of this apply, has nothing else acted
-        on, and no ping of theirs is notified: the ban's own notification says it."""
+        the list now, or banned by any ping of this apply, has nothing else acted on, nor
+        has any answer that read one of their messages, wherever it is listed, and no ping
+        of theirs is notified: the ban's own notification says it."""
         items = plan.get("items") or []
         try:
             self.comms_last_poll = plan.get("at")
             if plan.get("me"):
                 self.comms_identity = plan["me"]
             self._settle_comms_error(plan.get("error"))
+            self.queue_slack_asks(plan.get("asks") or [])
             notices = plan.get("notices") or []
             for notice in notices:
                 activity.log("auto", "comms-notice", notice)
             banned_now = set(bans.slack_ids(bans.read()))
-            for entry in items:
-                entry["sender_banned"] = (
-                    str(entry["message"].get("userID") or "") in banned_now)
+            # In order, but every ban first, a stranded one's too: a stranded replay can list
+            # an answer that read a sender's message, or a message the core left untriaged
+            # for a sender it caught, before the injection banning them.
+            for entry in sorted(items, key=lambda e: (e.get("effect") or {}).get("kind") != "ban"):
+                entry["banned"] = [m for m in entry["read"]
+                                   if str(m.get("userID") or "") in banned_now]
                 self.apply_comms_item(entry)
                 reported = entry.get("reported") or {}
                 if (entry.get("effect") or {}).get("kind") == "ban" and not reported.get("error"):
@@ -5339,9 +5384,10 @@ class Store(QObject):
             if items or notices:
                 self.refresh_activity()
             if self.comms_notify and self.comms_enabled:
-                for message in plan.get("pings") or []:
-                    if str(message.get("userID") or "") not in banned_now:
-                        self.comms_pinged.emit(*self._comms_notification(message))
+                shown = [m for m in plan.get("pings") or []
+                         if str(m.get("userID") or "") not in banned_now]
+                for pings in comms.conversations(shown):
+                    self.comms_pinged.emit(*self._comms_notification(pings))
         finally:
             with self._comms_feed_lock:
                 self._comms_in_flight -= {str(e["message"].get("id", "")) for e in items}
@@ -5373,41 +5419,56 @@ class Store(QObject):
         """Twin of ``CommsMessage.sender``."""
         return str(message.get("userName") or message.get("userID") or "")
 
-    def _comms_notification(self, message: dict) -> tuple[str, str]:
-        """Worded as ``CommsNotifier.post`` words it."""
-        return (f"Slack · {self.comms_place(message)} from {self.comms_sender(message)}",
-                self.comms_snippet(message.get("text", ""), 160))
+    def _comms_ping_line(self, message: dict) -> str:
+        return (f"{self.comms_place(message)} from {self.comms_sender(message)}: "
+                f"{self.comms_snippet(message.get('text', ''))}")
+
+    def _comms_notification(self, pings: list[dict]) -> tuple[str, str]:
+        """One conversation's new pings, oldest first, as one notification: the newest,
+        and how many more."""
+        newest = pings[-1]
+        more = f" (+{len(pings) - 1} more)" if len(pings) > 1 else ""
+        return (f"Slack · {self.comms_place(newest)} from {self.comms_sender(newest)}",
+                self.comms_snippet(newest.get("text", ""), 160) + more)
 
     def apply_comms_item(self, entry: dict) -> str:
         """Act on one triaged ping; returns the outcome its `action` line records.
 
-        ``entry`` is ``{message, decision, effect}``, plus ``root`` (:meth:`_comms_root`)
-        and ``target`` (:meth:`_comms_lookup`) for a review or a fix, and ``sender_banned``
-        for a sender on the ban list (:meth:`_apply_comms_tick`). Every ping ends in
-        exactly one `action` line, even from a tick landing after Comms was switched off:
-        the core has already logged its pings."""
+        ``entry`` is ``{message, decision, effect, group, read}``, ``read`` being ``message``
+        and the group of its answer's first row, plus ``root`` (:meth:`_comms_root`) and
+        ``target`` (:meth:`_comms_lookup`) for a review or a fix, and ``banned``, the
+        messages of ``read`` whose senders are on the ban list (:meth:`_apply_comms_tick`).
+        Every decision ends in exactly one `action` line, even from a tick landing after
+        Comms was switched off: the core has already logged its pings. Each ping it answers
+        is a line of the activity feed, ``group`` first."""
         message, effect = entry["message"], entry.get("effect") or {"kind": "none"}
         msg_id = str(message.get("id", ""))
         where, sender = self.comms_place(message), self.comms_sender(message)
         kind = effect.get("kind")
-        refused = (self.comms_enabled and entry.get("sender_banned")
-                   and kind not in ("none", "ban"))
-        line = f"{where} from {sender}: {self.comms_snippet(message.get('text', ''))}"
+        refusal = self._comms_refusal(entry)
+        refused = self.comms_enabled and refusal is not None and kind not in ("none", "ban")
         if not comms.is_extra_target(message):
-            activity.log("auto", "comms-ping",
-                         line + (f" ({self.COMMS_SENDER_BANNED_OUTCOME})" if refused else ""))
+            for m in entry.get("group") or []:
+                activity.log("auto", "comms-ping", self._comms_ping_line(m))
+            activity.log("auto", "comms-ping", self._comms_ping_line(message) + (
+                f" ({refusal})" if refused else ""))
         if kind == "ban":
             # Reported in the tick's worker half, so it stands whatever the switch says.
             outcome = self._comms_ban_outcome(effect["ban"], entry["reported"])
             comms.append_event("action", msg_id, outcome=outcome)
             return outcome
+        unbanned = self.comms_unbanned_outcome(entry.get("decision") or {})
+        if unbanned is not None and not self._comms_sender_banned(entry):
+            # Whatever the switch says: any other outcome draws the sender banned.
+            comms.append_event("action", msg_id, outcome=unbanned)
+            return unbanned
         if not self.comms_enabled:
             outcome = "Comms was switched off, so ping only"
             comms.append_event("action", msg_id, outcome=outcome)
             return outcome
         if refused:
-            comms.append_event("action", msg_id, outcome=self.COMMS_SENDER_BANNED_OUTCOME)
-            return self.COMMS_SENDER_BANNED_OUTCOME
+            comms.append_event("action", msg_id, outcome=refusal)
+            return refusal
         number = int(effect.get("number") or 0)
         repo = str(effect.get("repo") or "")
         verb, work, front = None, None, True
@@ -5471,6 +5532,37 @@ class Store(QObject):
                                        f"asked by {sender} in {where}")
         return outcome
 
+    def _comms_refusal(self, entry: dict) -> str | None:
+        """Why an answer that read a banned sender's message does nothing; ``None`` for one
+        that read none. The banned are named when its newest message's sender is not."""
+        banned = entry.get("banned") or []
+        if not banned:
+            return None
+        if self._comms_sender_banned(entry):
+            return self.COMMS_SENDER_BANNED_OUTCOME
+        names = sorted({self.comms_sender(m) for m in banned})
+        return (f"{', '.join(names)} wrote in this conversation and "
+                f"{'is' if len(names) == 1 else 'are'} banned for prompt injection, "
+                "so nothing was done")
+
+    @staticmethod
+    def _comms_sender_banned(entry: dict) -> bool:
+        """Whether the sender of an answer's newest message is on the ban list."""
+        return any(m.get("userID") == entry["message"].get("userID")
+                   for m in entry.get("banned") or [])
+
+    @staticmethod
+    def comms_unbanned_outcome(decision: dict) -> str | None:
+        """The outcome of a message the core left untriaged for a sender it caught injecting
+        (``comms.CAUGHT_SUFFIX``) when, acted on, the sender is not on the list, their ban
+        having failed: the core's reason, less its claim of a ban. ``None`` for any other
+        decision, one for a sender on the list at the tick included: lifted since, they keep
+        the mark."""
+        reason = str(decision.get("reason") or "")
+        if not (reason.startswith(comms.BANNED_PREFIX) and reason.endswith(comms.CAUGHT_SUFFIX)):
+            return None
+        return reason.removeprefix(comms.BANNED_PREFIX)
+
     def _comms_none_outcome(self, entry: dict) -> str:
         """Why a ping moved nothing."""
         if (entry.get("effect") or {}).get("error"):
@@ -5512,7 +5604,7 @@ class Store(QObject):
         :func:`bans.report_comms_ban`'s); one that did not gets one here."""
         who = f"@{ban.get('handle') or ban.get('userID') or '?'}"
         if reported.get("already"):
-            return f"{who} is already banned for prompt injection"
+            return who + self.COMMS_ALREADY_BANNED_SUFFIX
         if reported.get("error"):
             why = f"could not ban {who} for prompt injection: {reported['error']}"
             activity.log("auto", "comms-ban", f"Comms {why} ({ban.get('permalink', '')})")
@@ -5590,8 +5682,9 @@ class Store(QObject):
             return f"investigation of {slug} not queued: it is not a repo root", None
         if root != self._primary():
             cfg = {**cfg, "checkout": root.path}
-        # The sender is its ban dimension (``InvestigateConfig.banLogin``), so a ban
-        # landing while the ask waits stops it at dispatch.
+        # The newest sender is its ban dimension (``InvestigateConfig.banLogin``), and
+        # the others its parts quote too (:meth:`_requested_task`), so a ban landing while
+        # the ask waits stops it at dispatch.
         sender_id = str(cfg.get("senderID") or "")
         return "investigation", autofix.RequestedWork(
             number=int(cfg["number"]), url=str(cfg.get("permalink", "")),
@@ -5881,16 +5974,17 @@ class Store(QObject):
         with self._pipeline_lock:
             return self._pipeline_force[kind]
 
-    def pipeline_force_now(self, kind: str, item_id: str) -> None:
+    def pipeline_force_now(self, kind: str, item_ids: Iterable[str]) -> None:
         """The screen's "Rate now" (``rate``), "Fracture" (``fracture``), "Authorize
-        takeover" (``takeover``) or "Revoke takeover" (``revoke``): the item goes past a
-        sync's own limits in a sync started now. A takeover or revoke drops the other's
-        ask, so the last asked stands."""
+        takeover" (``takeover``) or "Revoke takeover" (``revoke``), on one item or a
+        group: the items go past a sync's own limits in one sync started now. A takeover or
+        revoke drops the other's ask, so the last asked stands."""
+        ids = frozenset(item_ids)
         undone = {"takeover": "revoke", "revoke": "takeover"}.get(kind)
         with self._pipeline_lock:
-            force = {**self._pipeline_force, kind: self._pipeline_force[kind] | {item_id}}
+            force = {**self._pipeline_force, kind: self._pipeline_force[kind] | ids}
             if undone is not None:
-                force[undone] = force[undone] - {item_id}
+                force[undone] = force[undone] - ids
             self._pipeline_force = force
         if undone is not None:
             self._write_pipeline_control()
@@ -6453,9 +6547,11 @@ class Store(QObject):
         last sync emitted for it; failing that, a GitHub issue's from its link, by whose
         text it carries (``splitFrom``, else its author). A Linear issue's text is
         Diplomat's read, so its fix is only the emitted one. None for an issue assigned to
-        someone else, which a fix would claim, or one a hold stops. Twin of
-        ``Store.pipelineFixEffect``."""
-        if item.get("kind") != "issue" or not item.get("writable") or item.get("hold"):
+        someone else, which a fix would claim, or one held but by
+        :data:`pipeline.FIX_ANSWERED`. Twin of ``Store.pipelineFixEffect``."""
+        hold = item.get("hold")
+        if (item.get("kind") != "issue" or not item.get("writable")
+                or (hold and hold != pipeline.FIX_ANSWERED)):
             return None
         item_id = str(item.get("id") or "")
         emitted = next((e for e in (self.pipeline_result or {}).get("effects") or []
@@ -6470,6 +6566,10 @@ class Store(QObject):
         return {"kind": "fixIssue", "repo": item.get("repo"), "number": split[1],
                 "url": item_id, "author": str(item.get("splitFrom") or item.get("author") or ""),
                 "key": f"pipeline-fix:{item_id}", "stamp": "fix"}
+
+    def pipeline_answered(self, result: dict) -> dict:
+        """:func:`pipeline.answered` by this machine's attempt records."""
+        return pipeline.answered(result, self._load_attempts(PIPELINE_ATTEMPTS))
 
     def pipeline_fix_unknown(self, item: dict) -> str:
         """Why an issue has no :meth:`pipeline_fix_effect`, said to the operator."""

@@ -123,6 +123,10 @@ MAX_BYTES = 8 * 1024 * 1024
 #: seconds that takes.
 SESSION_LIMIT = 1000
 
+#: Dials without a proxy: ``urlopen``'s default opener sends even ``127.0.0.1`` to the
+#: environment's ``http_proxy`` unless ``no_proxy`` names it.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 
 # MARK: - Ports
 
@@ -171,7 +175,7 @@ def _fetch(request: urllib.request.Request):
     ``text/html`` 200 for a path it does not route outside ``/api``, which fails the
     decode."""
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as resp:  # noqa: S310 - loopback
+        with _OPENER.open(request, timeout=TIMEOUT) as resp:
             if resp.status != 200:
                 return None
             raw = resp.read(MAX_BYTES + 1)

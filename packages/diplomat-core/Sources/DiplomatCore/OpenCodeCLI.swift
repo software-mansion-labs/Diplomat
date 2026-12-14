@@ -69,7 +69,7 @@ public enum OpenCodeCLI {
         resolveLock.lock()
         defer { resolveLock.unlock() }
         if let c = cached, now.timeIntervalSince(c.at) < resolveTTL,
-           let path = c.resolution.path, FileManager.default.isExecutableFile(atPath: path) {
+           let path = c.resolution.path, LoginShell.isExecutable(path) {
             return c.resolution
         }
         let asked = resolve(shell: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh")
@@ -86,12 +86,15 @@ public enum OpenCodeCLI {
         // The marker is the probe's last output: with it in, a non-zero status is the rc's
         // (an EXIT trap); without it, the probe never ran.
         guard let out = run(shell, resolverArguments(shell: shell), within: resolveTimeout,
-                            environment: environment, anyStatus: true) else {
+                            environment: environment, anyStatus: true, answered: { out in
+                                out.range(of: Data(stateMarker.utf8), options: .backwards)
+                                    .map { out[$0.upperBound...].contains(UInt8(ascii: "\n")) }
+                                    ?? false
+                            }) else {
             return Resolution(path: nil, stateHome: nil)
         }
-        let found = parseResolution(String(decoding: out, as: UTF8.self), name: "opencode") {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }
+        let found = parseResolution(String(decoding: out, as: UTF8.self), name: "opencode",
+                                    isExecutable: LoginShell.isExecutable)
         return found.stateHome == nil ? Resolution(path: nil, stateHome: nil) : found
     }
 
@@ -228,10 +231,15 @@ public enum OpenCodeCLI {
     ///
     /// stdout goes to a temp file, as in `GH.run`: a full 64K pipe blocks the child, and
     /// draining it is an unbounded read the deadline could not interrupt.
+    ///
+    /// With `answered`, the command has not finished until its stdout holds it or nothing
+    /// it started is left: a filter an rc put on stdout (`exec > >(tee log)`) passes the
+    /// answer on after the shell exits, while a job it left running may never stop.
     public static func run(_ executable: String, _ arguments: [String],
                            within timeout: TimeInterval,
                            environment: [String: String]? = nil,
-                           anyStatus: Bool = false) -> Data? {
+                           anyStatus: Bool = false,
+                           answered: ((Data) -> Bool)? = nil) -> Data? {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-capture-\(UUID().uuidString)")
         guard FileManager.default.createFile(atPath: url.path, contents: nil),
@@ -246,7 +254,7 @@ public enum OpenCodeCLI {
         if let environment { proc.environment = environment }
         proc.standardOutput = sink
         proc.standardError = FileHandle.nullDevice
-        // An interactive shell that inherited a terminal would try to drive it.
+        // A profile or rc that reads stdin would otherwise wait on an inherited terminal.
         proc.standardInput = FileHandle.nullDevice
         guard (try? proc.run()) != nil else { return nil }
         let deadline = Date().addingTimeInterval(timeout)
@@ -257,6 +265,13 @@ public enum OpenCodeCLI {
             kill(-proc.processIdentifier, SIGKILL)
             return nil
         }
-        return anyStatus || proc.terminationStatus == 0 ? try? Data(contentsOf: url) : nil
+        guard anyStatus || proc.terminationStatus == 0 else { return nil }
+        // `Process` makes the child its group's leader, and what it started stays in the group.
+        while let answered, !answered((try? Data(contentsOf: url)) ?? Data()),
+              kill(-proc.processIdentifier, 0) == 0 {
+            guard Date() < deadline else { return nil }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return try? Data(contentsOf: url)
     }
 }

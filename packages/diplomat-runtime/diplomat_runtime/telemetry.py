@@ -183,6 +183,8 @@ def _rotate_if_large(path: Path) -> None:
     events it wrote during the rewrite, which is why this runs at the cap rather
     than on a timer.
     """
+    # The file a symlinked ledger names: a rename over the link replaces the link.
+    path = path.resolve()
     try:
         if path.stat().st_size <= MAX_LEDGER_BYTES:
             return
@@ -470,8 +472,8 @@ class Task:
     #: between how two tools write the same model.
     usd: float | None = None
     model: str = ""
-    #: The Claude Code account it ran on (``Account.id``), from the first ``started``
-    #: or ``done`` naming one; "" for the default account or none named.
+    #: The Claude Code account (``Account.id``) its first attempt ran on, as its first
+    #: ``started`` names it; "" for the default account or none named.
     account: str = ""
 
     @property
@@ -619,7 +621,6 @@ def fold(lines: list[str]) -> Ledger:
     """
     order: list[str] = []
     by_key: dict[str, Task] = {}
-    named: set[str] = set()
     samples: list[Sample] = []
 
     for line in lines:
@@ -664,11 +665,6 @@ def fold(lines: list[str]) -> Ledger:
         duty = obj.get("duty")
         if isinstance(duty, str) and duty:
             task.duty = duty
-        # "" names the default account, so whether one was named is kept apart.
-        account = obj.get("account")
-        if ev in ("started", "done") and key not in named and isinstance(account, str):
-            task.account = account
-            named.add(key)
         pr = _number(obj.get("pr"))
         if pr is not None and pr > 0:
             task.pr = _clamped_int(pr)
@@ -676,8 +672,11 @@ def fold(lines: list[str]) -> Ledger:
             if task.queued_at is None:
                 task.queued_at = at
         elif ev == "started":
+            # The attempt the span draws; a retry may have gone to another account.
             if task.started_at is None:
                 task.started_at = at
+                account = obj.get("account")
+                task.account = account if isinstance(account, str) else ""
         elif ev == "done":
             agent_runner = obj.get("runner")
             agent_runner = agent_runner if isinstance(agent_runner, str) else ""
@@ -1101,7 +1100,8 @@ class TaskSpan:
     """One task's life, for the rate-limit chart's overlay markers. ``done`` is None
     for a task still running. ``started_pct``/``done_pct`` are the weekly-quota level at
     each instant, read off its account's line so a marker sits on that line - None
-    only when no reading on it carries a week value."""
+    when its account has no line in the range or no reading on it carries a week
+    value."""
 
     started: float
     done: float | None
@@ -1132,24 +1132,22 @@ def week_pct_at(time: float, quota: list[QuotaPoint]) -> float | None:
 
 
 def task_span_series(tasks: list[Task], *, now: float, days: float,
-                     quota: list[QuotaPoint],
-                     accounts: list[AccountLine] = ()) -> list[TaskSpan]:
+                     accounts: list[AccountLine]) -> list[TaskSpan]:
     """Every task that STARTED inside the range, in fold order. Belonging by start
     matches ``started_count`` and keeps a marker to the stretch the axis covers — a
     task begun before the range would hang its start dot off the left edge.
 
-    A marker is placed on its account's line, else on the first line (an account read
-    nowhere in the range), else on ``quota``'s week readings."""
+    A marker sits on its own account's line or none: any other line also falls with
+    spending that is not this task's."""
     start = now - days * 86400
     lines: dict[str, list[QuotaPoint]] = {}
     for line in accounts:
         lines.setdefault(line.id, _as_quota(line.points))
-    first = _as_quota(accounts[0].points) if accounts else quota
     spans: list[TaskSpan] = []
     for t in tasks:
         if t.started_at is None or not start <= t.started_at <= now:
             continue
-        on = lines.get(t.account, first)
+        on = lines.get(t.account, [])
         spans.append(TaskSpan(
             started=t.started_at,
             done=t.done_at,
@@ -1354,7 +1352,7 @@ def summarize(ledger: Ledger, *, now: float, days: float, steps: int,
         week_left_pct=_fresh_week_pct(quota, now),
         accounts=tuple(lines),
         task_spans=tuple(task_span_series(ledger.tasks, now=now, days=days,
-                                          quota=quota, accounts=lines)),
+                                          accounts=lines)),
         pending=tuple(series),
         pending_reviews_now=series[-1].reviews if series else 0,
         pending_conflicts_now=series[-1].conflicts if series else 0,

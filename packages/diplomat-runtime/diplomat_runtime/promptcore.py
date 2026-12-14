@@ -155,7 +155,8 @@ def opencode_session_model() -> str:
 def build_prompt(config: dict) -> str:
     """Assemble a prompt by shelling out to diplomat-core. ``config`` is the JSON
     payload whose ``kind`` is ``review`` | ``conflicts`` | ``ci`` | ``audit`` |
-    ``issues`` | ``investigate`` | ``command`` | ``command-issue`` | ``comms-classifier``."""
+    ``issues`` | ``investigate`` | ``command`` | ``command-issue`` | ``slack`` |
+    ``comms-classifier``."""
     binary = core_bin()
     env = dict(os.environ)
     env.setdefault("DIPLOMAT_CORE", str(core.assets_dir()))
@@ -177,6 +178,8 @@ def build_prompt(config: dict) -> str:
         # Surface as RuntimeError, which callers already catch (releasing the poll lock),
         # rather than letting TimeoutExpired escape a Qt slot / wedge the worker.
         raise RuntimeError("diplomat-core timed out assembling the prompt") from exc
+    except OSError as exc:
+        raise RuntimeError(f"diplomat-core could not be run: {exc}") from exc
     if proc.returncode != 0:
         raise RuntimeError(f"diplomat-core failed: {proc.stderr.strip()}")
     return proc.stdout
