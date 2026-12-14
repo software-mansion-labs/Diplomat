@@ -573,6 +573,8 @@ public struct CommsSettings: Codable, Equatable, Sendable {
     public var login: String
     /// GitLab host by key of `repos`; a key absent here is on GitHub.
     public private(set) var gitlabHosts: [String: String]
+    /// Whether the tick scans for the operator's own Slack asks (`SlackAsks`).
+    public var slackAsks: Bool
 
     /// `repos` without the blank, malformed and repeated; with none left, the one repo
     /// `owner`/`repo` name, else `assets/config.json`'s. `gitlabHosts` keeps only keys in
@@ -581,8 +583,10 @@ public struct CommsSettings: Codable, Equatable, Sendable {
                 bannedSenders: [String] = [],
                 model: String? = nil, maxPerTick: Int? = nil, owner: String? = nil,
                 repo: String? = nil,
-                repos: [String] = [], login: String = "", gitlabHosts: [String: String] = [:]) {
+                repos: [String] = [], login: String = "", gitlabHosts: [String: String] = [:],
+                slackAsks: Bool = false) {
         let assets = try? CoreAssets.comms()
+        self.slackAsks = slackAsks
         self.keywords = keywords
         self.senderAllowlist = senderAllowlist
         self.bannedSenders = bannedSenders
@@ -662,7 +666,7 @@ public struct CommsSettings: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case keywords, senderAllowlist, bannedSenders, model, maxPerTick, owner, repo, repos,
-             login, gitlabHosts
+             login, gitlabHosts, slackAsks
         case keywordsRaw, senderAllowlistRaw
     }
 
@@ -683,7 +687,8 @@ public struct CommsSettings: Codable, Equatable, Sendable {
                   repo: try c.decodeIfPresent(String.self, forKey: .repo),
                   repos: try c.decodeIfPresent([String].self, forKey: .repos) ?? [],
                   login: try c.decodeIfPresent(String.self, forKey: .login) ?? "",
-                  gitlabHosts: try c.decodeIfPresent([String: String].self, forKey: .gitlabHosts) ?? [:])
+                  gitlabHosts: try c.decodeIfPresent([String: String].self, forKey: .gitlabHosts) ?? [:],
+                  slackAsks: try c.decodeIfPresent(Bool.self, forKey: .slackAsks) ?? false)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -696,6 +701,7 @@ public struct CommsSettings: Codable, Equatable, Sendable {
         try c.encode(repos, forKey: .repos)
         try c.encode(login, forKey: .login)
         if !gitlabHosts.isEmpty { try c.encode(gitlabHosts, forKey: .gitlabHosts) }
+        if slackAsks { try c.encode(slackAsks, forKey: .slackAsks) }
     }
 }
 

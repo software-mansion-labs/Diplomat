@@ -7,8 +7,8 @@ import Foundation
 ///   comms-tick    stdin = CommsSettings JSON (`repos`: the watched slugs, primary first;
 ///                 or the one repo as `owner`/`repo`). One tick with the
 ///                 real classifier; stdout = {"me": {...}|null, "pings": [message],
-///                 "items": [{"message", "decision", "group"}], "error": "..."|null,
-///                 "notices": ["..."]}. Exits 0 when
+///                 "asks": [SlackAsk], "items": [{"message", "decision", "group"}],
+///                 "error": "..."|null, "notices": ["..."]}. Exits 0 when
 ///                 `error` is set (a failed tick is an answer), 1 when stdout cannot be
 ///                 written, leaving the items for the next tick.
 ///   comms-auth    no stdin. Who Claude Code's Slack login is, through the tick's own
@@ -18,8 +18,11 @@ import Foundation
 ///   comms-feed    [--limit N]  stdout = the folded [CommsItem], newest first (default 200).
 ///   comms-effect  stdin = {"decision", "message", "group"?, "toggles", "settings"?}; stdout
 ///                 = the CommsEffect.
+///   comms-react   stdin = a SlackAsk whose agent started. Marks its messages taken
+///                 (`SlackAsks.markTaken`); stdout = {"failed": ["..."]}, one line per
+///                 message it could not mark. Exits 0 either way.
 ///
-/// The tick and the auth reach Slack under Claude Code's own Slack login (`SlackToken`),
+/// The tick, the auth and the react reach Slack under Claude Code's own Slack login (`SlackToken`),
 /// which `DIPLOMAT_SLACK_TOKEN` overrides. The tick, the feed and the effect read and write
 /// `$DIPLOMAT_COMMS_DIR` (default `~/.diplomat/comms`).
 enum CommsCommand {
@@ -91,6 +94,15 @@ enum CommsCommand {
                                   toggles: req.toggles ?? CommsToggles(),
                                   settings: req.settings ?? CommsSettings(),
                                   reportDir: CommsLog.reportsDir()))
+    }
+
+    static func react(_ input: Data) {
+        let ask = decode(SlackAsk.self, input, "SlackAsk")
+        emitJSON(["failed": SlackAsks.markTaken(ask)])
+    }
+
+    static func slackAskPrompt(_ input: Data) -> String {
+        decode(SlackAsk.self, input, "SlackAsk").buildPrompt()
     }
 
     static func investigatePrompt(_ input: Data) -> String {

@@ -330,13 +330,20 @@ public struct CommsState: Codable, Equatable, Sendable {
     /// When a tick last had Claude Code refresh its Slack login (Unix seconds), so a login
     /// that stays dead costs one `claude mcp list` per `loginRefreshSecs`, not per tick.
     public var loginRefreshedAt: Double?
+    /// The operator's Slack asks (`SlackAsks`) this machine queued, by message id, each
+    /// message's ts, while a scan can still return them: Slack's mark that one was taken
+    /// lands only when its agent starts, or not at all.
+    public var asked: [String: String]
+    /// Asks scanned but not yet handed to a front-end; the next tick hands them over first.
+    public var unannouncedAsks: [SlackAsk]
 
     public init(watermark: String? = nil, seen: [String] = [], me: CommsIdentity? = nil,
                 error: String? = nil,
                 unannounced: [CommsMessage] = [], queue: [CommsMessage] = [],
                 retries: [CommsRetry] = [],
                 undelivered: [CommsTickResult.Item] = [], gaps: [String: String] = [:],
-                loginRefreshedAt: Double? = nil) {
+                loginRefreshedAt: Double? = nil, asked: [String: String] = [:],
+                unannouncedAsks: [SlackAsk] = []) {
         self.watermark = watermark
         self.seen = seen
         self.me = me
@@ -347,11 +354,13 @@ public struct CommsState: Codable, Equatable, Sendable {
         self.undelivered = undelivered
         self.gaps = gaps
         self.loginRefreshedAt = loginRefreshedAt
+        self.asked = asked
+        self.unannouncedAsks = unannouncedAsks
     }
 
     private enum CodingKeys: String, CodingKey {
         case watermark, seen, me, error, unannounced, queue, retries, undelivered, gaps,
-             loginRefreshedAt
+             loginRefreshedAt, asked, unannouncedAsks
     }
 
     public init(from decoder: Decoder) throws {
@@ -367,7 +376,10 @@ public struct CommsState: Codable, Equatable, Sendable {
                   undelivered: (try? c.decodeIfPresent([CommsTickResult.Item].self,
                                                        forKey: .undelivered)) ?? [],
                   gaps: (try? c.decodeIfPresent([String: String].self, forKey: .gaps)) ?? [:],
-                  loginRefreshedAt: try? c.decodeIfPresent(Double.self, forKey: .loginRefreshedAt))
+                  loginRefreshedAt: try? c.decodeIfPresent(Double.self, forKey: .loginRefreshedAt),
+                  asked: (try? c.decodeIfPresent([String: String].self, forKey: .asked)) ?? [:],
+                  unannouncedAsks: (try? c.decodeIfPresent([SlackAsk].self,
+                                                           forKey: .unannouncedAsks)) ?? [])
     }
 
     public static func url(in dir: URL = CommsLog.dir) -> URL {
@@ -449,6 +461,8 @@ public struct CommsTickResult: Codable, Equatable, Sendable {
     public var me: CommsIdentity?
     /// New pings, oldest first: each is triaged later, in `items` of this tick or a later one.
     public var pings: [CommsMessage]
+    /// The operator's own Slack asks to queue (`SlackAsks.scan`), oldest first.
+    public var asks: [SlackAsk]
     /// Triage answers.
     public var items: [Item]
     public var error: String?
@@ -457,20 +471,22 @@ public struct CommsTickResult: Codable, Equatable, Sendable {
     public var notices: [String]
 
     public init(me: CommsIdentity?, pings: [CommsMessage] = [], items: [Item], error: String?,
-                notices: [String] = []) {
+                notices: [String] = [], asks: [SlackAsk] = []) {
         self.me = me
         self.pings = pings
+        self.asks = asks
         self.items = items
         self.error = error
         self.notices = notices
     }
 
-    private enum CodingKeys: String, CodingKey { case me, pings, items, error, notices }
+    private enum CodingKeys: String, CodingKey { case me, pings, items, error, notices, asks }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         me = try c.decodeIfPresent(CommsIdentity.self, forKey: .me)
         pings = try c.decodeIfPresent([CommsMessage].self, forKey: .pings) ?? []
+        asks = try c.decodeIfPresent([SlackAsk].self, forKey: .asks) ?? []
         items = try c.decode([Item].self, forKey: .items)
         error = try c.decodeIfPresent(String.self, forKey: .error)
         notices = try c.decodeIfPresent([String].self, forKey: .notices) ?? []
@@ -482,6 +498,7 @@ public struct CommsTickResult: Codable, Equatable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(me, forKey: .me)
         try c.encode(pings, forKey: .pings)
+        try c.encode(asks, forKey: .asks)
         try c.encode(items, forKey: .items)
         try c.encode(error, forKey: .error)
         try c.encode(notices, forKey: .notices)
@@ -543,6 +560,9 @@ public enum CommsWatch {
     /// a message well after it was posted; `seen` stops one in that window being triaged
     /// twice. With pings left over past `maxPerTick`, it stops short of the first one.
     ///
+    /// With `settings.slackAsks`, every tick past signing in, the first included, also scans
+    /// for the operator's own asks (`scanAsks`), handed over in `asks` as pings are.
+    ///
     /// Slack is reached under Claude Code's own Slack login (`SlackAPI.signIn`), unless
     /// `api` is given; an expired or refused login has Claude Code refresh it, at most
     /// once per `loginRefreshSecs`.
@@ -564,8 +584,10 @@ public enum CommsWatch {
         func finish(error: String?) -> CommsTickResult {
             let error = error ?? state.retries.last?.reason
             let result = CommsTickResult(me: state.me, pings: state.unannounced,
-                                         items: state.undelivered, error: error, notices: notices)
+                                         items: state.undelivered, error: error, notices: notices,
+                                         asks: state.unannouncedAsks)
             if deliver(result) {
+                state.unannouncedAsks = []
                 for message in result.pings {
                     CommsLog.append(CommsEvent(kind: .ping, id: message.id, message: message), in: dir)
                 }
@@ -611,6 +633,14 @@ public enum CommsWatch {
             state.me = me
         } catch {
             return finish(error: error.localizedDescription)
+        }
+        if settings.slackAsks {
+            do {
+                try scanAsks(&state, api: api, me: me, settings: settings, now: now, dir: dir,
+                             notice: notice)
+            } catch {
+                return finish(error: error.localizedDescription)
+            }
         }
         guard var watermark = state.watermark.flatMap(CommsTS.number) else {
             state.watermark = CommsTS.string(CommsTS.number(now))
@@ -714,6 +744,25 @@ public enum CommsWatch {
         state.save(in: dir)
         flush(&state, settings: settings, now: now, dir: dir, assets: assets, notice: notice, classify: classify)
         return finish(error: nil)
+    }
+
+    /// Adds the asks `SlackAsks.scan` finds to those waiting to be handed over, each
+    /// message to `asked`, saved before the tick goes on; drops what `asked` holds past the
+    /// lookback, where no scan reaches.
+    private static func scanAsks(_ state: inout CommsState, api: SlackAPI, me: CommsIdentity,
+                                 settings: CommsSettings, now: Date, dir: URL,
+                                 notice: (String) -> Void) throws {
+        let days = (try? CoreAssets.slackAsks())?.lookbackDays ?? 7
+        let floor = CommsTS.number(now) - days * 86_400 * 1_000_000
+        state.asked = state.asked.filter { (CommsTS.number($0.value) ?? 0) >= floor }
+        let found = try SlackAsks.scan(api: api, me: me, settings: settings, asked: state.asked,
+                                       now: now, reportDir: CommsLog.reportsDir(in: dir))
+        for text in found.notices { notice(text) }
+        for ask in found.asks {
+            for (id, m) in zip(ask.messageIDs, ask.messages) { state.asked[id] = m.ts }
+        }
+        state.unannouncedAsks += found.asks
+        state.save(in: dir)
     }
 
     /// Triages the conversations waiting (`conversations`): see `tick`. Each is one call

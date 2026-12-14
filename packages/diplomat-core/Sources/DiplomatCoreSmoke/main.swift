@@ -2256,7 +2256,8 @@ check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1"]
 check(AgentTaskQueue.reorder(["issues:5", "investigate:6"], moving: "investigate:6",
                              onto: "issues:5") == ["issues:5", "investigate:6"],
       "an investigation cannot be dragged out of its band")
-check(AgentTaskQueue.requestedActions == ["review", "issues", "investigate", "rate", "command", "command-issue"],
+check(AgentTaskQueue.requestedActions == ["review", "issues", "investigate", "rate", "command", "command-issue",
+                                         "slack"],
       "an investigation, a rating and a !Diplomat comment are asked-for work, cancellable like the sweeps'")
 check(AgentTaskQueue.order(offered: ["review:1", "issues:2"], saved: ["issues:2"])
       == ["review:1", "issues:2"],
@@ -4668,6 +4669,15 @@ let goldenModes: [(String, String)] = [
                            body: "!Diplomat find out why this only happens on Android 14",
                            createdAt: "2026-12-01T11:00:00Z"),
         ], home: goldenGitLab).buildPrompt()),
+    // A thread reply in a channel, the thread's first message, multi-line, its context.
+    ("slack-ask", SlackAsk(
+        channelID: "C1", channelName: "general", rootTS: "1508284190.000001",
+        messages: [.init(ts: "1508284197.000015", text: "c.c. Diplomat why does this crash? Fix it if it's ours.",
+                         permalink: "https://example.slack.com/archives/C1/p1508284197000015?thread_ts=1508284190.000001&cid=C1")],
+        context: [.init(sender: "alice", senderID: "UALICE", ts: "1508284190.000001",
+                        text: "The login screen crashes on Android 14\nwhen I tap Sign in.")],
+        owner: "software-mansion", repo: "argent",
+        reportPath: "/home/testuser/.diplomat/comms/reports/cc-1508284197000015.md").buildPrompt()),
 ]
 if let pipelineDirBefore { setenv("DIPLOMAT_PIPELINE_DIR", pipelineDirBefore, 1) } else { unsetenv("DIPLOMAT_PIPELINE_DIR") }
 let goldenDir = try CoreAssets.assetsDir().deletingLastPathComponent().appendingPathComponent("Tests/fixtures/prompts")
