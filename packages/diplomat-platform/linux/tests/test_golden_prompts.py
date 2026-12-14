@@ -112,6 +112,17 @@ GOLDEN_MODES: dict[str, object] = {
         owner="software-mansion", repo="argent"),
     "comms-classifier": lambda: _CorePayload(
         kind="comms-classifier", owner="software-mansion", repo="argent", login=ME),
+    # main.swift's slack-ask: the operator's own Slack ask, as `comms-tick` hands it over.
+    "slack-ask": lambda: _CorePayload(
+        kind="slack", channelID="C1", channelName="general", rootTS="1508284190.000001",
+        messages=[{"ts": "1508284197.000015",
+                   "text": "c.c. Diplomat why does this crash? Fix it if it's ours.",
+                   "permalink": "https://example.slack.com/archives/C1/p1508284197000015"
+                                "?thread_ts=1508284190.000001&cid=C1"}],
+        context=[{"sender": "alice", "senderID": "UALICE", "ts": "1508284190.000001",
+                  "text": "The login screen crashes on Android 14\nwhen I tap Sign in."}],
+        owner="software-mansion", repo="argent",
+        reportPath="/home/testuser/.diplomat/comms/reports/cc-1508284197000015.md"),
     "comms-classifier-multi": lambda: _CorePayload(
         kind="comms-classifier", repos=["software-mansion/argent", "latekvo/diplomat"],
         login=ME),

@@ -1475,6 +1475,13 @@ class SettingsView(QWidget):
             "A reported bug with no PR or issue number queues an agent that reproduces "
             "and researches it and writes a report, which the ✉ screen opens. It never "
             "pushes, opens PRs or issues, comments, or posts to Slack.")
+        self._sw_comms_slack_asks = self._comms_switch(
+            inner, "Act on my c.c. Diplomat messages", st.comms_slack_asks, "comms_slack_asks",
+            "A message of yours from the last 7 days naming c.c. Diplomat, or carrying "
+            ":diplomat-take-this:, and without your :diplomat-is-working-on-this: gets an "
+            "agent that does what it asks: a draft PR for a change, a report for a question. "
+            "Its thread is the agent's context, quoted as untrusted. The reaction is added "
+            "when the agent starts. Off, your messages are not read.")
         self._sw_comms_notify = self._comms_switch(
             inner, "Notify on new pings", st.comms_notify, "comms_notify",
             "A tray notification per conversation with new pings.")

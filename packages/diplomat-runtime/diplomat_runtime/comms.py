@@ -195,8 +195,9 @@ def conversations(messages: list[dict]) -> list[list[dict]]:
 
 
 def tick(settings: dict) -> dict:
-    """``{"me", "pings": [message], "items": [{"message", "decision", "group"}], "error",
-    "notices"}``: ``pings`` the messages this tick took, oldest first, ``items`` triage
+    """``{"me", "pings": [message], "asks": [SlackAsk], "items": [{"message", "decision",
+    "group"}], "error", "notices"}``: ``asks`` the operator's own Slack asks to queue,
+    ``pings`` the messages this tick took, oldest first, ``items`` triage
     answers, each for a conversation's pings of this tick or an earlier one: ``message``
     the newest of them, ``group`` the others, oldest first. An injection's ``message`` is
     the one that bore it out alone, and its ``group`` the sender's other messages its
@@ -206,16 +207,49 @@ def tick(settings: dict) -> dict:
         out = promptcore.cli(["comms-tick"], stdin=settings, timeout=tick_timeout())
         result = json.loads(out)
     except (RuntimeError, promptcore.CoreBinaryMissing, ValueError) as exc:
-        return {"me": None, "pings": [], "items": [], "error": str(exc), "notices": []}
+        return {"me": None, "pings": [], "asks": [], "items": [], "error": str(exc),
+                "notices": []}
     if not isinstance(result, dict) or not isinstance(result.get("items"), list):
-        return {"me": None, "pings": [], "items": [], "notices": [],
+        return {"me": None, "pings": [], "asks": [], "items": [], "notices": [],
                 "error": "diplomat-core comms-tick answered something that is not a tick"}
-    pings, notices = result.get("pings"), result.get("notices")
+    pings, notices, asks = result.get("pings"), result.get("notices"), result.get("asks")
+    result["asks"] = [a for a in asks if isinstance(a, dict)] if isinstance(asks, list) else []
     result["pings"] = ([p for p in pings if isinstance(p, dict)]
                        if isinstance(pings, list) else [])
     result["notices"] = ([n for n in notices if isinstance(n, str)]
                          if isinstance(notices, list) else [])
     return result
+
+
+def react(ask: dict) -> list[str]:
+    """Mark a started Slack ask's messages taken (``SlackAsks.markTaken``): one line per
+    message that could not be, the CLI's own failure included. Never raises."""
+    try:
+        out = json.loads(promptcore.cli(["comms-react"], stdin=ask, timeout=react_timeout()))
+    except (RuntimeError, promptcore.CoreBinaryMissing, ValueError) as exc:
+        return [str(exc)]
+    failed = out.get("failed") if isinstance(out, dict) else None
+    return [str(f) for f in failed] if isinstance(failed, list) else [
+        "diplomat-core comms-react answered something that is not a list of failures"]
+
+
+def react_timeout() -> float:
+    """Signing in, then every reaction within ``slackBudgetSecs``."""
+    t = tunables()
+    return _sign_in_secs(t) + float(t.get("slackBudgetSecs", 120)) + _HTTP_GRACE_SECS + _MARGIN_SECS
+
+
+def join_asks(held: dict, ask: dict, keep: int) -> dict:
+    """Twin of ``SlackAsk.adding``: ``held`` with ``ask``'s messages it lacks after its
+    own, and the context of both less those messages, the newest ``keep`` kept."""
+    messages = list(held.get("messages") or [])
+    have = {m.get("ts") for m in messages}
+    messages += [m for m in ask.get("messages") or [] if m.get("ts") not in have]
+    mine = {m.get("ts") for m in messages}
+    parts = {p.get("ts"): p for p in (held.get("context") or []) + (ask.get("context") or [])
+             if p.get("ts") not in mine}
+    context = sorted(parts.values(), key=lambda p: (ts_number(p.get("ts")), str(p.get("ts"))))
+    return {**held, "messages": messages, "context": context[-keep:] if keep > 0 else []}
 
 
 def feed(limit: int = 200) -> list[dict]:

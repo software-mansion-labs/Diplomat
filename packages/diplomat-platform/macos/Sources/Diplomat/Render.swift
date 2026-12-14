@@ -1138,6 +1138,12 @@ enum Render {
             // A `!Diplomat` comment's ask: the operator's, as the sweep's below is.
             queuedFixture(number: 515, kind: CommandConfig.prKind, auditAction: CommandConfig.prKind,
                           label: "!Diplomat · #515", counter: nil),
+            Store.QueuedAgentTask(
+                id: AgentTaskQueue.key(auditAction: AgentTaskQueue.slackAction, item: "D1/1800000000.000100"),
+                job: Store.AgentJob(kind: AgentTaskQueue.slackAction, auditAction: AgentTaskQueue.slackAction,
+                                    label: "Slack · #dev-mobile · 14:02:11", prompt: "", prURL: nil,
+                                    prNumber: nil, authorLogin: nil, counter: nil),
+                attemptNumber: 1),
             // One PR of a sweep the operator asked for: no "Auto · " on its label, and
             // the one kind of row that can be cancelled.
             queuedFixture(number: 503, kind: "review",

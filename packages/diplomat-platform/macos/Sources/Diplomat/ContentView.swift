@@ -878,6 +878,7 @@ enum DiplomatUI {
         case "audit":     return "ladybug.fill"
         case "issues":    return "wrench.and.screwdriver.fill"
         case CommandConfig.prKind, CommandConfig.issueKind: return "exclamationmark.bubble.fill"
+        case AgentTaskQueue.slackAction: return "bubble.left.and.bubble.right.fill"
         default:          return "checklist"
         }
     }
@@ -889,6 +890,7 @@ enum DiplomatUI {
         case "audit":     return .indigo
         case "issues":    return .mint
         case CommandConfig.prKind, CommandConfig.issueKind: return .purple
+        case AgentTaskQueue.slackAction: return .blue
         default:          return .pink
         }
     }
@@ -1573,6 +1575,7 @@ struct AuditRow: View {
         case "ci", "ci-shared":      return "hammer.fill"
         case "audit":                return "ladybug.fill"
         case CommandConfig.prKind, CommandConfig.issueKind: return "exclamationmark.bubble.fill"
+        case AgentTaskQueue.slackAction: return "bubble.left.and.bubble.right.fill"
         case "nudge":                return "bolt.fill"
         case "quota-stall":          return "hourglass"
         case "merge":                return "checkmark.seal.fill"
