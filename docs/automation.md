@@ -428,7 +428,8 @@ issues](actions.md#fix-issues)): nothing on GitHub records that a PR or an issue
 swept, so those are remembered instead of re-derived, offered on every poll until
 each is dispatched, wear your own label rather than `Auto · `, and carry a
 **cancel** button beside *execute now* because otherwise only a ban on the author
-would retire one while the PR is open - and nothing at all would retire a fix. They
+would retire a swept one while the PR is open - and nothing at all would retire a
+swept fix. They
 wait in bands of their own - requested reviews, then ratings, then requested issue
 fixes, then investigations - all behind everything GitHub is already owed (a review
 requested of you, a thread waiting on your reply), the reviews and ratings ahead of

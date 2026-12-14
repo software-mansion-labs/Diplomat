@@ -115,7 +115,8 @@ nothing starts by itself — only *execute now* does, or a [Comms](../../../docs
 ping that asked for that work. So the toggles decide who starts
 the work, not whether you get to see it, and turning both off does not stop the
 3-minute GitHub poll. **Auto-execute queue** holds every kind at once, the work
-asked for included — which is the one thing no monitor toggle speaks for. While the
+asked for included — which no monitor toggle speaks for, the Pipeline's own asks
+aside. While the
 **ban list** cannot be read, every task naming an author is held, whoever asked for it
 (reading *❚❚ ban list unreadable*). The
 **author allowlist** holds every review request from outside it, whoever asks and
@@ -142,11 +143,11 @@ wizard or your issues in the Fix-issues wizard, which queues one task per PR or
 issue instead of handing them all to a single agent. Nothing on GitHub records that a PR was swept, so those asks are remembered
 (`QSettings`, beside the arrangement) and re-offered every poll until each is
 dispatched, they carry your own label rather than `Auto · `, and each row has a
-**cancel** beside *execute now* — short of a ban on the PR's author, nothing else
-will ever retire one. They wait in bands behind the monitors' finds - requested
-reviews and ratings ahead of the conflict and CI fixes, requested issue fixes and
-investigations after them - so a fifty-draft sweep never holds up a review GitHub is
-already owed. A `!Diplomat` ask waits in the first band instead.
+**cancel** beside *execute now* — short of a ban on the author, nothing else retires
+a swept one while its PR is open, nor a swept fix at all. They wait in bands behind
+the monitors' finds - requested reviews and ratings ahead of the conflict and CI
+fixes, requested issue fixes and investigations after them - so a fifty-draft sweep
+never holds up a review GitHub is already owed. A `!Diplomat` ask waits in the first band instead.
 
 The rules the list obeys — the queue key, the arrangement, one drag, the free-slot
 count — are `AgentTaskQueue` in

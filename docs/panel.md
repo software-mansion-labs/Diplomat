@@ -150,7 +150,8 @@ keeps listing what it finds (reading *⏸ monitor off*), but nothing starts by
 itself - only *execute now* does, or a [Comms](comms.md) ping that asked for that work. So the toggles decide who starts the work, not
 whether you get to see it, and turning both off does not stop the 3-minute GitHub
 poll. **Auto-execute queue** holds every kind at once, the work asked for
-included - which is the one thing no monitor toggle speaks for. While the ban list cannot be
+included - which no monitor toggle speaks for, the Pipeline's own asks aside. While the ban
+list cannot be
 read, every task naming an author is held, whoever asked for it (reading *⏸ ban list
 unreadable*). The
 [Pipeline](pipeline.md) also holds its own asks while the ban list cannot be read, and after a
