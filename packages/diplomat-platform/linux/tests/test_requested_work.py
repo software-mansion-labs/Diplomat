@@ -641,6 +641,107 @@ def test_cancel_leaves_a_monitors_row_alone(swept_store):
     assert [t.id for t in swept_store.queued_tasks] == ["conflicts:o/r#7"]
 
 
+def test_an_ask_cancelled_while_a_poll_offers_the_asks_is_not_run(swept_store, monkeypatch):
+    """The poll worker walks the asks it read before the GUI thread's cancel replaced
+    the list, so it offers the cancelled one all the same."""
+    fake_probes(monkeypatch, live_prs=CAP_FULL)
+    swept_store.request_review_sweep(_sweep(swept_store))
+    real, fired = swept_store._requested_task, []
+
+    def cancel_mid_offer(entry):
+        if not fired:
+            fired.append(entry.key)
+            swept_store.cancel_requested_work(key("review", 2))
+        return real(entry)
+
+    monkeypatch.setattr(swept_store, "_requested_task", cancel_mid_offer)
+    _poll(swept_store, monkeypatch)
+
+    assert fired == [key("review", 1)]
+    assert [t.id for t in swept_store.queued_tasks] == [key("review", 1)]
+    fake_probes(monkeypatch)
+    calls = _spawn_recorder(monkeypatch)
+    _poll(swept_store, monkeypatch)
+    assert [c["prompt"] for c in calls] == ["PROMPT:review:1"]
+
+
+def test_an_ask_cancelled_while_the_poll_commits_stays_cancelled(swept_store, monkeypatch):
+    """A cancel from the GUI thread that lands between the commit's check of the asks
+    and its publish must not leave the row published."""
+    fake_probes(monkeypatch, live_prs=CAP_FULL)
+    swept_store.request_review_sweep(_sweep(swept_store))
+    real, cancels = swept_store._arrangement, []
+
+    def cancel_mid_commit(keys):
+        if not cancels:
+            cancels.append(threading.Thread(target=swept_store.cancel_requested_work,
+                                            args=(key("review", 2),)))
+            cancels[0].start()
+            cancels[0].join(0.5)
+        return real(keys)
+
+    monkeypatch.setattr(swept_store, "_arrangement", cancel_mid_commit)
+    _poll(swept_store, monkeypatch)
+    cancels[0].join(10)
+
+    assert [t.id for t in swept_store.queued_tasks] == [key("review", 1)]
+    assert [r.key for r in swept_store.requested_work] == [key("review", 1)]
+
+
+def _execute_now_mid_poll(store, monkeypatch) -> None:  # noqa: F811
+    """An execute now whose dispatch answers between a poll's offer of the asks and its
+    commit, landing the moment the task leaves the starting band; then the next drain."""
+    (task,) = store.queued_tasks
+    store._staged_queue = []
+    store._offer_requested_work()
+    real_end = store._end_starting
+
+    def end_then_commit(task_id):
+        real_end(task_id)
+        store.commit_queue()
+
+    monkeypatch.setattr(store, "_end_starting", end_then_commit)
+    store._execute_queued_task(task)
+    monkeypatch.setattr(store, "_end_starting", real_end)
+    store._drain_queued_tasks([], set())
+
+
+@pytest.mark.parametrize("banned", [False, True])
+def test_an_execute_now_answering_mid_poll_is_not_run_again(swept_store, monkeypatch, banned):
+    from diplomat_runtime import activity
+
+    calls = _spawn_recorder(monkeypatch)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: (
+        [bans.BannedAuthor("dana", "prompt injection")] if banned else []))
+    swept_store.request_issue_sweep(
+        _issue_sweep(swept_store, target=issues.Target.SOMEONE, username="dana"))
+
+    _execute_now_mid_poll(swept_store, monkeypatch)
+
+    assert swept_store.queued_tasks == []
+    assert [c["prompt"] for c in calls] == ([] if banned else ["PROMPT:issues:41"])
+    assert len([e for e in activity.read() if e.action == "ban-skip"]) == int(banned)
+
+
+def test_an_execute_now_offered_to_the_network_mid_poll_is_not_offered_again(swept_store,
+                                                                            monkeypatch):
+    from diplomat_app import diplomacynetwork
+
+    offered = []
+    monkeypatch.setattr(diplomacynetwork, "enabled", lambda: True)
+    monkeypatch.setattr(Store, "_offer_tracked", lambda self, job, *a: (
+        offered.append(job.label), diplomacynetwork.Offered(f"t{len(offered)}"))[1])
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    swept_store.request_issue_sweep(
+        _issue_sweep(swept_store, target=issues.Target.SOMEONE, username="dana"))
+
+    _execute_now_mid_poll(swept_store, monkeypatch)
+
+    assert swept_store.queued_tasks == []
+    assert offered == ["Issues · #41 · deep"]
+    assert [(r.key, r.offered) for r in swept_store.requested_work] == [(key("issues", 41), "t1")]
+
+
 # ---- how they run ---------------------------------------------------------
 
 

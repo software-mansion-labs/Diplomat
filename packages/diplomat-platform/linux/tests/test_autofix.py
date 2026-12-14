@@ -1164,11 +1164,13 @@ def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, mon
 
 def test_a_wizard_click_an_unreadable_ban_list_refuses_reaches_the_staging_and_is_dropped(
         store, monkeypatch):
-    """As ``_stage_queued`` and ``stageQueued`` say: the click owns no monitor."""
+    """As ``_stage_queued`` and ``stageQueued`` say, and the feed's line for the spell:
+    the click owns no monitor."""
     from PySide6.QtWidgets import QApplication
 
     from diplomat_app import bans
     from diplomat_app.wizardview import WizardView
+    from diplomat_runtime import activity
     from diplomat_runtime.prtarget import PRTarget
     from diplomat_runtime.review import SpecificAuthor
 
@@ -1179,6 +1181,11 @@ def test_a_wizard_click_an_unreadable_ban_list_refuses_reaches_the_staging_and_i
                         lambda job, attempt: (reached.append(job), stage(job, attempt)))
     bans.banned_path().parent.mkdir(parents=True)
     bans.banned_path().write_text("{")
+    store.refresh_activity()
+    note = (" could not be read: it could be banning anyone, so until it reads, work naming "
+            "an author waits, and a wizard press that starts such work at once is refused")
+    assert [e.detail for e in activity.read() if e.action == "warn"] == [
+        f"{bans.banned_path()}{note}"]
     w = WizardView(store)
     w.target.setCurrentIndex(w.target.findData(PRTarget.SPECIFIC))
     w.specific_pr.setText("455")
@@ -1187,9 +1194,13 @@ def test_a_wizard_click_an_unreadable_ban_list_refuses_reaches_the_staging_and_i
     assert w.status.text() == "The prompt-injection ban list could not be read."
     assert [(j.item, j.author_login, j.counter) for j in reached] == [
         (item(455), "octocat", None)]
-    assert store._staged_queue == []
-    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
-             / "Store.swift").read_text(encoding="utf-8")
+    assert (store._staged_queue, store.requested_work) == ([], [])
+    sources = Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+    ban_list = (sources / "BanList.swift").read_text(encoding="utf-8")
+    unread_note = ban_list[ban_list.index("static var unreadNote"):]
+    unread_note = unread_note[:unread_note.index("\n    }")]
+    assert "".join(re.findall(r'"([^"]*)"', unread_note)) == r"\(fileURL.path)" + note
+    swift = (sources / "Store.swift").read_text(encoding="utf-8")
     for source, guard in ((inspect.getsource(type(store)._stage_queued), "if job.item"),
                           (swift[swift.index("func stageQueued("):], "guard let item")):
         prose = " ".join(re.findall(r"(?m)^\s*(?:#|//) ?(.*)$", source[:source.index(guard)]))

@@ -3336,19 +3336,31 @@ class Store(QObject):
         saved arrangement (:meth:`_arrangement`). It can still be offered — the
         attempt record that stops it being offered is written when its spawn answers —
         so a poll landing mid-dispatch would draw it a second time, back in the queue
-        it just left."""
+        it just left.
+
+        An ask forgotten or handed to the Diplomacy Network since this poll offered
+        it, as a cancel on the GUI thread or an execute now's worker does, is left
+        out."""
         staged = self._staged_queue + self._comms_kept_adopted(self._staged_queue)
         # A root whose read failed offered nothing this cycle; its rows stand.
         offered = {e.id for e in staged}
         staged += [e for e in self.queued_tasks + self.starting_tasks if e.id not in offered
                    and e.job.item is not None and self._held(e.job.item)]
-        by_id = {e.id: e for e in staged}
-        ordered = self._arrangement([e.id for e in staged])
-        self.queued_task_order = ordered
-        starting = {e.id for e in self.starting_tasks}
-        self._unoffered_starting = starting - set(by_id)
-        before = self.queued_tasks
-        self.queued_tasks = [by_id[k] for k in ordered if k not in starting]
+        # Held to the publish, so a cancel either lands before the check or drops the
+        # published row, and a dispatch's settle either lands before the check or finds
+        # its task left out as starting. A task no monitor owns is an ask's
+        # (:meth:`_stage_queued`).
+        with self._requested_lock:
+            asked = {r.key for r in self.requested_work if not r.offered}
+            staged = [e for e in staged
+                      if e.job.counter not in (None, PIPELINE_COUNTER) or e.id in asked]
+            by_id = {e.id: e for e in staged}
+            ordered = self._arrangement([e.id for e in staged])
+            self.queued_task_order = ordered
+            starting = {e.id for e in self.starting_tasks}
+            self._unoffered_starting = starting - set(by_id)
+            before = self.queued_tasks
+            self.queued_tasks = [by_id[k] for k in ordered if k not in starting]
         waiting = {e.job.label for e in staged}
         self._forget_job_refusals(waiting.__contains__)
         if self.queued_tasks != before:
@@ -4065,9 +4077,12 @@ class Store(QObject):
                 entry.job, autofix.SOURCE_AUTO, entry.attempt, bypass_capacity=True,
                 forced=forced,
             )
+            # While still starting, so a poll's commit never sees its ask standing
+            # with the task out of the band (:meth:`commit_queue`).
+            self._settle_requested(entry, verdict)
         finally:
-            # Paired with the line above whatever the dispatch does, because the band
-            # is the one list a poll cannot rebuild: :meth:`commit_queue` leaves a
+            # Paired with :meth:`_begin_starting` whatever the dispatch does, because the
+            # band is the one list a poll cannot rebuild: :meth:`commit_queue` leaves a
             # starting key out of the published queue deliberately. A raise that got
             # past here would leave a row that never resolves, over work nothing
             # re-offers — where the same raise costs only the poll it happened in.
@@ -4081,7 +4096,6 @@ class Store(QObject):
                          autofix.VERDICT_UNAFFORDABLE, bans.VERDICT_UNREADABLE,
                          diplomacynetwork.VERDICT_REFUSED):
             self._requeue(entry)
-        self._settle_requested(entry, verdict)
         return verdict
 
     def _record_queued_attempt(self, entry: autofix.QueuedTask) -> None:

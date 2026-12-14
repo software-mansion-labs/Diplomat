@@ -740,6 +740,10 @@ func commsSmoke() throws {
         check(d.action == .none && d.number == 0 && d.reason.contains("without a positive"),
               "a review whose number is \(label) is none: \(d)")
     }
+    // Foundation on macOS reads -1e400 as -infinity, which JSON cannot write back.
+    let infinite = decision(#"{"type":"result","result":"{\"action\":\"review\",\"number\":-1e400,\"summary\":\"s\",\"reason\":\"r\"}"}"#)
+    check(infinite == .none("the classifier's answer was not a JSON object"),
+          "a review whose number is -1e400 is none: \(infinite)")
     check(CommsDecision(action: .bump, number: -1, summary: "", reason: "").action == .none,
           "the memberwise init validates too")
     for garbage in ["", "not json", "[]", "[1,2]", #"{"type":"result"}"#, "null"] {

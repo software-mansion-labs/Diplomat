@@ -1127,6 +1127,14 @@ private extension CommsTestRun {
         check("…as does an un-ban rewrite",
               afterUnban.count == 3 && afterUnban[0]["pr"] as? Int == 42
                 && afterUnban[1]["reason"] as? String == "no login")
+        // Foundation on macOS reads -1e400 as -infinity, which JSON cannot write back.
+        let infinite = Data(#"{"banned":[{"login":"carol-gh","pr":-1e400},{"login":"dave-gh"}]}"#.utf8)
+        try? infinite.write(to: bansFile)
+        check("a field JSON cannot write back keeps its ban too, and an un-ban beside it writes "
+              + "nothing, saying why",
+              BanList.read().map(\.login) == ["carol-gh", "dave-gh"]
+                && BanList.unban("dave-gh") == .failed("could not write \(bansFile.path)")
+                && (try? Data(contentsOf: bansFile)) == infinite)
         try? FileManager.default.removeItem(at: bansFile)
         store.refreshBanList()
     }

@@ -157,8 +157,9 @@ VERDICT_UNREADABLE = "ban-list-unreadable"
 
 def unreadable_note() -> str:
     """The feed's line for a spell of :func:`unreadable` (macOS ``unreadNote``)."""
-    return (f"{banned_path()} could not be read: it could be banning anyone, so work "
-            "naming an author waits until it reads")
+    return (f"{banned_path()} could not be read: it could be banning anyone, so until it "
+            "reads, work naming an author waits, and a wizard press that starts such work "
+            "at once is refused")
 
 
 def is_banned(login: str, banned: list[BannedAuthor]) -> bool:
