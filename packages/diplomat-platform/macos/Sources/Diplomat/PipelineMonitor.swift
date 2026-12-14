@@ -144,18 +144,15 @@ extension Store {
     }
 
     /// By `LocalRepo.key`, lowercased; text that is no JSON object reads as none, a dimension
-    /// missing or not a level as low, and each is held to `PipelineRating.maxLimit`. Twin of
-    /// `pipeline.read_limits`.
+    /// missing or not a level as low. Twin of `pipeline.read_limits`.
     nonisolated static func pipelineLimits(_ json: String?) -> [String: PipelineRating] {
         guard let object = json.flatMap({ try? JSONSerialization.jsonObject(with: Data($0.utf8)) })
                 as? [String: Any] else { return [:] }
-        func level(_ entry: Any, _ key: String, _ cap: PipelineLevel) -> PipelineLevel {
-            min(((entry as? [String: Any])?[key] as? String).flatMap(PipelineLevel.init(rawValue:)) ?? .low, cap)
+        func level(_ entry: Any, _ key: String) -> PipelineLevel {
+            ((entry as? [String: Any])?[key] as? String).flatMap(PipelineLevel.init(rawValue:)) ?? .low
         }
-        let top = PipelineRating.maxLimit
         return Dictionary(object.map { slug, entry in
-            (slug.lowercased(), PipelineRating(risk: level(entry, "risk", top.risk),
-                                               complexity: level(entry, "complexity", top.complexity)))
+            (slug.lowercased(), PipelineRating(risk: level(entry, "risk"), complexity: level(entry, "complexity")))
         }) { a, _ in a }
     }
 

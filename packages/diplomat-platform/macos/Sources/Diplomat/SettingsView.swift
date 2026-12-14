@@ -1401,7 +1401,7 @@ struct SettingsView: View {
     private func pipelineLimitSlider(_ name: String, _ row: (root: PRRef.LocalRepo, title: String),
                                      _ dimension: WritableKeyPath<PipelineRating, PipelineLevel>) -> some View {
         let root = row.root
-        let levels = PipelineLevel.allCases.filter { $0 <= PipelineRating.maxLimit[keyPath: dimension] }
+        let levels = PipelineLevel.allCases
         let at = levels.lastIndex { $0 <= store.pipelineLimit(root)[keyPath: dimension] } ?? 0
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(name).font(.system(size: 10)).frame(width: 58, alignment: .leading)
@@ -1411,7 +1411,7 @@ struct SettingsView: View {
                               set: {
                                   var limit = store.pipelineLimit(root)
                                   limit[keyPath: dimension] = levels[min(Int($0.rounded()), levels.count - 1)]
-                                  store.pipelineLimits[root.key] = limit
+                                  HighRiskLimit.set(store, root, limit, title: row.title)
                               }
                           ),
                           range: 0...Double(levels.count - 1),
@@ -1446,10 +1446,11 @@ struct SettingsView: View {
         "The highest rating each repo's fast track fixes, reviews and merges, and how deep its runs go"
 
     static let pipelineLimitsDetail = """
-        Low/low and deep unless set. Risk stops at medium: a high-risk item goes down the fast \
-        track only taken over. Depth is the Fix issues and Review PRs depth its fix and review \
-        runs are asked at. A Linear team's issues go by the repo it maps to. On a GitLab root it \
-        only sorts issues into Fast and Human: nothing there is fixed, fast-tracked or merged.
+        Low/low and deep unless set. Risk asks before it goes to high, and a PR its diff floor \
+        holds at high risk still goes down the fast track only taken over. Depth is the Fix \
+        issues and Review PRs depth its fix and review runs are asked at. A Linear team's issues \
+        go by the repo it maps to. On a GitLab root it only sorts issues into Fast and Human: \
+        nothing there is fixed, fast-tracked or merged.
         """
 
     static func linearTeamsSummary(_ parsed: (teams: [PipelineSettings.LinearTeam], bad: [String])) -> String {
@@ -1528,11 +1529,11 @@ struct SettingsView: View {
         """
 
     private static let pipelineFractureDetail = """
-        Only an issue Diplomat may write to, not rated high risk, with no children and no \
-        open PR fixing it, whose code shows two or more independent fixes, or groups of \
-        fixes, to split it into. Each child is a real sub-issue and comes back unrated; the parent \
-        is labelled diplomat:fractured. Fracture on the Pipeline screen splits one whatever \
-        its rating.
+        Only an issue Diplomat may write to, rated high risk only if its repo's limit is, with \
+        no children and no open PR fixing it, whose code shows two or more independent fixes, \
+        or groups of fixes, to split it into. Each child is a real sub-issue and comes back \
+        unrated; the parent is labelled diplomat:fractured. Fracture on the Pipeline screen \
+        splits one whatever its rating.
         """
 
     static let linearLoginDetail = """
@@ -1770,5 +1771,50 @@ struct SettingsView: View {
             .labelsHidden()
             .toggleStyle(.switch)
             .controlSize(.small)
+    }
+}
+
+/// The yes a root's fast-track risk limit needs to go up to high.
+@MainActor enum HighRiskLimit {
+    /// Asks it for a root by its title; the self-test answers instead.
+    static var confirm: (String) -> Bool = ask
+    private static var asking = false
+    /// The latest move of the slider asked for high.
+    private static var wanted = false
+
+    /// Writes `limit` as `root`'s, its risk raised to high only once confirmed. The question
+    /// waits for the slider's drag to end: a modal alert inside its tracking loop leaves the
+    /// slider following the mouse.
+    static func set(_ store: Store, _ root: PRRef.LocalRepo, _ limit: PipelineRating, title: String) {
+        wanted = limit.risk == .high && store.pipelineLimit(root).risk != .high
+        guard wanted else {
+            store.pipelineLimits[root.key] = limit
+            return
+        }
+        guard !asking else { return }
+        asking = true
+        RunLoop.main.perform(inModes: [.default]) {
+            MainActor.assumeIsolated {
+                defer { (asking, wanted) = (false, false) }
+                guard wanted, confirm(title) else { return }
+                var raised = store.pipelineLimit(root)
+                raised.risk = .high
+                store.pipelineLimits[root.key] = raised
+            }
+        }
+    }
+
+    static func ask(_ title: String) -> Bool { alert(title).runModal() == .alertSecondButtonReturn }
+
+    static func alert(_ title: String) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "Are you sure?"
+        alert.informativeText = "\(title)'s fast track will take high-risk items and merge them with no "
+            + "human review. A PR its diff floor holds at high risk, such as one touching CI, "
+            + "dependencies or secrets, still needs a takeover."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Cancel")   // default: Return cancels
+        alert.addButton(withTitle: "Allow high risk")
+        return alert
     }
 }

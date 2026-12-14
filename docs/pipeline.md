@@ -253,7 +253,8 @@ A test file is one under a `test`, `tests`, `__tests__` or `testdata` directory,
 a moved submodule, a binary file's change, a denied path renamed away, or a diff longer than the
 20,000 characters the rater reads, makes risk high. The floor is not part of the rating: the labels
 carry the model's rating, the PR's card its floor, and Diplomat neither puts a PR whose floor is past
-its limit on the fast track nor merges it, whatever its labels say, unless you [take it over](#takeover).
+its limit, or at high risk whatever the limit, on the fast track nor merges it, whatever its labels
+say, unless you [take it over](#takeover).
 The fast track's second rating is kept with the floor at that head folded in, as it is what clears
 and merges the PR.
 
@@ -261,8 +262,9 @@ and merges the PR.
 
 Each GitHub and GitLab root has one: the highest risk and complexity its fast track takes, low/low
 unless **Fast-track limits** on the Pipeline card raises it. On a GitLab root it only sorts issues
-into Fast and Human: nothing there is fixed, fast-tracked or merged. Complexity goes up to `high`,
-risk to `medium`: a high-risk item goes down the fast track only [taken over](#takeover). A Linear issue
+into Fast and Human: nothing there is fixed, fast-tracked or merged. Both go up to `high`; risk asks
+before it does, and a PR its diff floor holds at high risk still goes down the fast track only
+[taken over](#takeover). A Linear issue
 goes by the root its team maps to. An issue is a `candidate`, and a PR fast-tracked, cleared and
 merged, only with its rating, and a PR's diff floor and re-rates, within the limit as it stands at
 that sync, unless taken over: a limit raised takes in a PR rated past the one before, and one
@@ -308,7 +310,7 @@ there is neither.
 ## Fracturing
 
 With **Split big issues** on, a sync splits at most one issue Diplomat may write to that is more complex
-than its repo's limit and not high risk, not triaged or taken over, with no stop label, no sub-issues, no open PR fixing it (nor, on
+than its repo's limit and not high risk unless that limit is, not triaged or taken over, with no stop label, no sub-issues, no open PR fixing it (nor, on
 Linear, attachments past what one read lists), and a repo root to read its code in that this sync
 read whole. **Fracture** on the screen splits one at once, whatever its
 rating. One `claude -p` call (`sonnet`, sandboxed as a rating is) reads the code and answers two to

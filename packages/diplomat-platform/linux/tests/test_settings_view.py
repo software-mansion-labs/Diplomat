@@ -712,8 +712,9 @@ def test_the_pipeline_rows_read_as_their_macos_twins_do(make_view, monkeypatch):
         "Fast-track limits",
         "The highest rating each repo's fast track fixes, reviews and merges, and how deep its "
         "runs go",
-        "Low/low and deep unless set. Risk stops at medium: a high-risk item goes down the fast "
-        "track only taken over. Depth is the Fix issues and Review PRs depth its fix and review "
+        "Low/low and deep unless set. Risk asks before it goes to high, and a PR its diff floor "
+        "holds at high risk still goes down the fast track only taken over. Depth is the Fix "
+        "issues and Review PRs depth its fix and review "
         "runs are asked at. A Linear team's issues go by the repo it maps to. On a GitLab root it "
         "only sorts issues into Fast and Human: nothing there is fixed, fast-tracked or merged.")
     assert rows[0]._detail.text() == (
@@ -785,7 +786,7 @@ def _limit_sliders(view) -> dict:
 
 
 def test_each_root_has_a_complexity_and_a_risk_slider_on_its_limit(make_view, monkeypatch):
-    """Risk stops at medium. Each is keyed by its root's key, and named by its label: a
+    """Each is keyed by its root's key, and named by its label: a
     GitLab root by its host where a root of its slug is on GitHub too."""
     monkeypatch.setattr(review, "repo_roots", lambda: [
         LocalRepo("o", "r", "/src/r"), LocalRepo("Acme", "App", "/src/app"),
@@ -795,11 +796,11 @@ def test_each_root_has_a_complexity_and_a_risk_slider_on_its_limit(make_view, mo
     Store().set_pipeline_limit("gitlab.example.com/group/sub/r",
                                {"risk": "low", "complexity": "medium"})
     view, _ = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
-    assert _limit_sliders(view) == {"o/r": (("low", 0, 2), ("low", 0, 1)),
-                                    "acme/app": (("high", 0, 2), ("medium", 0, 1)),
+    assert _limit_sliders(view) == {"o/r": (("low", 0, 2), ("low", 0, 2)),
+                                    "acme/app": (("high", 0, 2), ("medium", 0, 2)),
                                     "gitlab.example.com/group/sub/r": (("medium", 0, 2),
-                                                                       ("low", 0, 1)),
-                                    "gitlab.example.com/o/r": (("low", 0, 2), ("low", 0, 1))}
+                                                                       ("low", 0, 2)),
+                                    "gitlab.example.com/o/r": (("low", 0, 2), ("low", 0, 2))}
     rows = [view._pipeline_limits_list.itemAt(i).widget()
             for i in range(view._pipeline_limits_list.count())]
     assert [r.layout().itemAtPosition(0, 0).widget().text() for r in rows] == [
@@ -833,6 +834,47 @@ def test_moving_a_limit_slider_writes_it_through_and_syncs(make_view, monkeypatc
         {"o/r": {"risk": "medium", "complexity": "low"}}, [True, True, True])
     assert view.store._pipeline_epoch == epoch + 1
     assert complexity.badge() == "low"
+
+
+def test_risk_goes_to_high_only_once_confirmed_asked_when_the_slider_is_let_go(make_view,
+                                                                            monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    monkeypatch.setattr(review, "repo_roots", lambda: [LocalRepo("O", "R", "/src/r")])
+    Store().set_pipeline_limit("o/r", {"risk": "medium", "complexity": "low"})
+    view, synced = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
+    asked: list[str] = []
+    answer = [False]
+    view.confirm_high_risk = lambda named: asked.append(named) or answer[0]
+    risk = view._pipeline_limit_sliders["o/r"]["risk"]
+    medium = {"o/r": {"risk": "medium", "complexity": "low"}}
+
+    def move(*to: int) -> list[str]:
+        for at in to:
+            risk._slider.setValue(at)
+        during = list(asked)
+        QApplication.processEvents()
+        return during
+
+    assert (move(2), asked, Store().pipeline_limits, risk.badge(), synced) == (
+        [], ["O/R"], medium, "medium", [])
+    answer[0] = True
+    move(2, 2)
+    assert (asked, Store().pipeline_limits, risk.badge(), synced) == (
+        ["O/R", "O/R"], {"o/r": {"risk": "high", "complexity": "low"}}, "high", [True])
+    # Lowered with no question, nor one for high left before it was asked.
+    move(0)
+    Store().set_pipeline_limit("o/r", medium["o/r"])
+    move(2, 0)
+    assert (asked, Store().pipeline_limits) == (
+        ["O/R", "O/R"], {"o/r": {"risk": "low", "complexity": "low"}})
+    # Dragged there: asked only once let go.
+    Store().set_pipeline_limit("o/r", medium["o/r"])
+    risk._slider.setSliderDown(True)
+    assert move(2) == ["O/R", "O/R"] and asked == ["O/R", "O/R"]
+    risk._slider.setSliderDown(False)
+    QApplication.processEvents()
+    assert (asked, Store().pipeline_limits) == (
+        ["O/R", "O/R", "O/R"], {"o/r": {"risk": "high", "complexity": "low"}})
 
 
 def test_each_github_root_has_a_depth_slider_over_the_depth_ladder(make_view, monkeypatch):

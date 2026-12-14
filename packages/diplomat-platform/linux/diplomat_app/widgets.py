@@ -1417,6 +1417,8 @@ class SliderSetting(QWidget):
     """
 
     changed = Signal(int)
+    #: The slider let go of after a drag.
+    released = Signal()
 
     def __init__(self, *, label: str, minimum: int, maximum: int, step: int = 1,
                  min_label: str, max_label: str, tint: str = "#FF9500") -> None:
@@ -1438,6 +1440,7 @@ class SliderSetting(QWidget):
         self._slider.setTickPosition(QSlider.TickPosition.TicksBelow)
         self._slider.setTickInterval(step)
         self._slider.valueChanged.connect(self._on_changed)
+        self._slider.sliderReleased.connect(self.released)
         row.addWidget(self._slider, 1)
         self._badge = QLabel("")
         self._badge.setStyleSheet(
@@ -1490,6 +1493,10 @@ class SliderSetting(QWidget):
 
     def value(self) -> int:
         return self._slider.value()
+
+    def held(self) -> bool:
+        """Being dragged."""
+        return self._slider.isSliderDown()
 
     def minimum(self) -> int:
         return self._slider.minimum()

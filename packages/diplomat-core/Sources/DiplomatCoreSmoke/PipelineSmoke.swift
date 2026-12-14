@@ -7256,8 +7256,15 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
     let binaryWidest = sync(atClean(binary), PipelineSettings(roots: [widest], rate: true, fastTrack: true, merge: true),
                             dir("rerate-binary-widest"), t0)
     check(!merged(binaryWidest) && binaryWidest.writes.isEmpty && stageOf(binaryWidest.result, prURL(13))
-          == "human/human (off the fast track: its diff allows no less than high risk, low complexity at this head)",
+          == "human/human (off the fast track: its diff allows no less than high risk, low complexity)",
           "floored at high risk at the widest limit: \(binaryWidest.writes) \(stageOf(binaryWidest.result, prURL(13)))")
+    let unlistedTrack = atClean()
+    unlistedTrack.prs[0].moreFiles = 1
+    let unlistedWidest = sync(unlistedTrack, PipelineSettings(roots: [widest], fastTrack: true, merge: true),
+                              dir("unlisted-widest"), t0)
+    check(unlistedWidest.writes.isEmpty && stageOf(unlistedWidest.result, prURL(13))
+          == "human/human (off the fast track: its diff allows no less than high risk, low complexity)",
+          "a file unlisted before its re-rate: \(unlistedWidest.writes) \(stageOf(unlistedWidest.result, prURL(13)))")
     let clears = try cleared(riskier, "clears") { $0.prs[0].labels.removeAll { $0 == "diplomat:cleared" } }
     check(clears.writes == ["label diplomat:cleared exists", "+diplomat:cleared #13", "merge #13 --squash \(sha("c3"))", "comment #13"],
           "cleared at a re-rate within it: \(clears.writes)")

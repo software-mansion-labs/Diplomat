@@ -50,19 +50,15 @@ MIRROR_SCOPES = ("prs", "mine", "all")
 
 #: ``PipelineLevel``, lowest first.
 LEVELS = ("low", "medium", "high")
-#: ``PipelineRating.maxLimit``.
-MAX_LIMIT = {"risk": "medium", "complexity": "high"}
+#: ``PipelineRating``'s.
+DIMENSIONS = ("risk", "complexity")
 
 
 def limit(value: object) -> dict:
     """A root's fast-track limit, ``{"risk", "complexity"}``, from what was stored: a
-    dimension missing or not a level reads low, and each is held to :data:`MAX_LIMIT`."""
+    dimension missing or not a level reads low."""
     value = value if isinstance(value, dict) else {}
-    out = {}
-    for dim, cap in MAX_LIMIT.items():
-        level = value.get(dim)
-        out[dim] = min(level if level in LEVELS else "low", cap, key=LEVELS.index)
-    return out
+    return {dim: value.get(dim) if value.get(dim) in LEVELS else "low" for dim in DIMENSIONS}
 
 
 def read_limits(raw: str) -> dict:
@@ -77,7 +73,7 @@ def read_limits(raw: str) -> dict:
 
 def lowered(old: dict, new: dict) -> bool:
     """Twin of ``Store.pipelineLimitLowered``."""
-    return any(LEVELS.index(new[dim]) < LEVELS.index(old[dim]) for dim in MAX_LIMIT)
+    return any(LEVELS.index(new[dim]) < LEVELS.index(old[dim]) for dim in DIMENSIONS)
 
 
 def read_roots(raw: str) -> set[str] | None:
