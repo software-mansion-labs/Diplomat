@@ -1570,7 +1570,7 @@ struct AuditRow: View {
         case "review", "review-req": return "checklist"
         case "review-reply":         return "arrowshape.turn.up.left.fill"
         case "conflicts":            return "arrow.triangle.merge"
-        case "ci":                   return "hammer.fill"
+        case "ci", "ci-shared":      return "hammer.fill"
         case "audit":                return "ladybug.fill"
         case CommandConfig.prKind, CommandConfig.issueKind: return "exclamationmark.bubble.fill"
         case "nudge":                return "bolt.fill"

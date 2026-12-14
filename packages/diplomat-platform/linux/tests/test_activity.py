@@ -25,6 +25,7 @@ def test_category_of_matches_swift_taxonomy() -> None:
         "command-issue": "issues",
         "conflicts": "conflicts",
         "ci": "ci",
+        "ci-shared": "ci",
         "audit": "audit",
         "issues": "issues",
         "nudge": "apiRestart",

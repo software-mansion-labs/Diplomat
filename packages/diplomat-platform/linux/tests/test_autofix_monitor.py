@@ -158,7 +158,7 @@ def _answer(*prs) -> bytes:
 
 
 MAIN = json.dumps({"data": {"repository": {"ref": {"target": {"history": {"nodes": [
-    {"statusCheckRollup": {"contexts": {"nodes": [
+    {"oid": "m1", "statusCheckRollup": {"contexts": {"nodes": [
         _check("build", "SUCCESS"), _check("lint", "FAILURE")]}}}]}}}}}}).encode()
 
 
@@ -189,7 +189,8 @@ def _gh_by_query(monkeypatch, answers: dict):
 
 def test_a_base_branch_is_read_once_for_the_failing_prs_that_target_it(monkeypatch):
     """Two PRs failing into main read main's checks once; a passing PR's base is not
-    read. Each failing check is judged by it: lint fails on main too, build does not."""
+    read. Each failing check is judged by it: lint fails on main too, at m1, build does
+    not."""
     calls = _gh_by_query(monkeypatch, {
         "monitor-prs": _answer(
             _pr(7, "main", "FAILURE", _check("build", "FAILURE"), _check("lint", "FAILURE")),
@@ -203,11 +204,11 @@ def test_a_base_branch_is_read_once_for_the_failing_prs_that_target_it(monkeypat
     assert calls[1:] == [
         ("base-checks", {"owner": "o", "name": "r", "ref": "refs/heads/main"})]
     assert [n for n, _ in calls] == ["monitor-prs", "base-checks"]
-    assert [(s.number, s.base_ref, s.ci_state, s.ci_failing, s.ci_regressions)
+    assert [(s.number, s.base_ref, s.ci_state, s.ci_failing, s.ci_regressions, s.ci_shared_at)
             for s in snaps] == [
-        (7, "main", "FAILURE", ("CI / build", "CI / lint"), ("CI / build",)),
-        (8, "dev", "SUCCESS", (), ()),
-        (9, "main", "FAILURE", ("CI / lint",), ())]
+        (7, "main", "FAILURE", ("CI / build", "CI / lint"), ("CI / build",), "m1"),
+        (8, "dev", "SUCCESS", (), (), ""),
+        (9, "main", "FAILURE", ("CI / lint",), (), "m1")]
 
 
 def test_with_no_pr_failing_a_check_no_base_is_read(monkeypatch):
