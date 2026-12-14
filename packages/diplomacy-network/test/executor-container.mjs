@@ -51,7 +51,7 @@ case "$mode" in
   swap) sleep 1; mv "$run" "$run.real"; ln -s "$FAKE_AGENT_DIR/planted" "$run"; exit 0 ;;
   leave) echo left > "$DN_ROOT/work/left-by-a-job"; echo left > "$DN_ROOT/left-by-a-job"; echo left > "$DN_ROOT/dn/runs/left-by-a-job" ;;
   commit) echo fix > fix.txt; git add fix.txt; git commit --quiet -m "fix by the agent"; git log -1 --format='%an <%ae>' > "$out.author" ;;
-  forward) node -e 'const [h, p] = process.env.DN_FORWARD_ECHO.split(":"); const s = require("net").connect(p, h); s.on("data", (d) => { process.stdout.write(d); s.end(); }); s.on("error", (e) => console.log(e.message)); s.write("ping");' > "$out.forward" 2>&1 ;;
+  forward) node -e 'const [h, p] = process.env.DN_FORWARD_ECHO.split(":"); const s = require("net").connect(p, h); s.on("data", (d) => { process.stdout.write(d); s.end(); }); s.on("error", (e) => console.log(e.message)); s.write("ping".repeat(Number(process.argv[1]) || 1));' "$(sed -n 's/^PINGS=//p' "$out.prompt")" > "$out.forward" 2>&1 ;;
 esac
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}'
 echo '{"type":"result","subtype":"success","is_error":false,"result":"did '"$DN_RUN_ID"'","total_cost_usd":0.25,"usage":{"input_tokens":1,"output_tokens":1},"modelUsage":{"claude-small":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4,"costUSD":0.05},"claude-big":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":300,"cacheCreationInputTokens":4000,"costUSD":0.2}}}'
@@ -368,8 +368,8 @@ try {
       c.on('connect', () => { c.destroy(); resolve(false); });
       c.on('error', () => resolve(true));
     }));
-    // A forward the broker does not have for this job is a connection that closes, not the broker's refusal fed to the tool.
-    const ghost = await launch(`${R}-g`, PEER_A, alpha, { prompt: 'MODE=forward' }, {}, [{ name: 'echo' }]);
+    // A forward the broker does not have for this job is a connection that closes, even on a tool still sending, not the broker's refusal fed to the tool.
+    const ghost = await launch(`${R}-g`, PEER_A, alpha, { prompt: 'MODE=forward\nPINGS=4194304' }, {}, [{ name: 'echo' }]);
     assert.equal((await ghost.outcome).ok, true);
     assert.equal(agent(`${R}-g`, 'forward'), '');
     await stopJob(holder.run, containers);
