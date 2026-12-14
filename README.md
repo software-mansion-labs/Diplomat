@@ -131,6 +131,7 @@ Everything here can be changed in Settings (⚙︎).
 | Agent runner | **Claude Code** (or OpenCode, Hermes) |
 | Where agents run | **a terminal window each** (or headless, in tmux) |
 | Comms (Slack watcher) | **off** |
+| Act on my `c.c. Diplomat` Slack messages, while Comms watches | **on**, any of the last 7 days without your `:diplomat-is-working-on-this:` |
 | Pipeline: rating, fix PRs, fast track, merges with admin rights | **off**, each switch |
 
 Agents use your full `gh` login unless you give them

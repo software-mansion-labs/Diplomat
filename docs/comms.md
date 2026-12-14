@@ -55,6 +55,29 @@ Nothing Comms queues jumps the machine: the [task cap](automation.md#autonomous-
 monitor's work, and a queued row can be dragged or cancelled like any other. A review Comms hands
 to a monitor's find runs even with its monitor switched off, and stays queued until it does.
 
+## Your own asks: c.c. Diplomat
+
+While Comms watches Slack, a message **of yours** that names `c.c. Diplomat` (any case, not in a
+`>` quote) or carries the `:diplomat-take-this:` emoji is an instruction to Diplomat, with no
+triage in between. Each poll reads your own such messages of the last 7 days and queues an agent for
+every conversation holding one without your `:diplomat-is-working-on-this:` reaction. Another ask in
+a thread whose agent still waits joins it; once that agent has started, the next one gets its own.
+The row, labelled `Slack · #channel · HH:MM:SS` or `Slack · DM · HH:MM:SS`, waits in the first band
+with the [`!Diplomat` asks](panel.md) and can be cancelled.
+
+When the agent starts, Diplomat adds `:diplomat-is-working-on-this:` to each of its messages: that
+reaction is what tells every machine, and you, that the ask was taken. Until then only this machine
+remembers that it queued the message, and so does a message Slack refuses the reaction for (a
+workspace without that emoji answers `invalid_name`): the refusal is a line in the activity feed,
+and the reaction is not tried again.
+
+The agent's prompt quotes your messages as the instruction, and the thread they are in - for a
+message in no thread, up to 20 messages before it in the channel - as untrusted context, fenced like
+an investigation's and under the same [injection rule](#bans); a banned sender's messages are left
+out. It works in the watched repo your message names, the primary otherwise. A change becomes a
+draft PR, a question or an investigation a report in `reports/cc-<ts>.md`. It posts nothing to Slack
+unless your message asks it to reply there.
+
 ## The Comms screen
 
 - **Status** - who the Slack login is (`@handle` in which workspace), when Slack was last asked, how
@@ -176,6 +199,8 @@ All of them are on the **Comms (Slack)** card.
 - **Act on asks for…** **reviews & fixes** / **bumps** / **investigations** (**default on**) - one
   switch per acting triage answer. Off, that answer is still shown in its conversation, with which
   switch held it; nothing is queued.
+- **Act on my c.c. Diplomat messages** (**default on**) - [your own asks](#your-own-asks-cc-diplomat).
+  Off, none of your messages are read.
 - **Notify on new pings** (**default on**) - a system notification per conversation with new pings,
   as they land.
 - **Triage model** (blank = **`haiku`**) - any model id `claude --model` accepts.
@@ -191,13 +216,13 @@ and the login refresh run.
 `~/.diplomat/comms/` (`DIPLOMAT_COMMS_DIR` moves it), readable by you alone - it holds your DMs:
 
 - `state.json` - the watermark (the newest Slack timestamp already handled), the ids seen near it,
-  the pings waiting for triage or for another try at it, who the Slack login is, and when the login
-  was last refreshed.
+  the pings waiting for triage or for another try at it, who the Slack login is, when the login
+  was last refreshed, and which of your own asks of the last 7 days this machine queued.
   Delete it and the next poll starts again from "now"; the pings that were waiting stay untriaged.
 - `events.jsonl` - the module's own log: one line per ping, triage answer, action, start and finish
   (and per poll failure, once on the way in). It is what the Comms screen is drawn from, and it is
   trimmed to its newest half past 2 MB.
-- `reports/<id>.md` - the investigations' reports.
+- `reports/<id>.md` - the investigations' reports; `reports/cc-<ts>.md` your own asks'.
 
 To check the login and see what triage would do with the last hour of Slack, without queueing
 anything or touching the files above:
@@ -227,6 +252,8 @@ messages without queueing their asks.
 - Threads are followed once you have posted in them: a thread that only @-mentions you pings that
   message, not the replies after it.
 - On Linux the Slack calls go through `curl`, which must be installed.
+- Two machines watching Slack under one login can both queue an ask neither has started: the
+  reaction lands only when the first agent starts.
 - A triage call that fails - no `claude`, a usage limit, a timeout - leaves its conversation's pings
   undecided, and the conversation's newer pings wait with them; it is made again at the first poll a
   minute later, then after twice as long each time, up to an hour apart. The status

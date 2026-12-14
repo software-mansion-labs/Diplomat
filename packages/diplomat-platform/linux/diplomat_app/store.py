@@ -1429,6 +1429,16 @@ class Store(QObject):
         self._settings.setValue("commsActInvestigations", bool(value))
 
     @property
+    def comms_slack_asks(self) -> bool:
+        """Whether Comms' poll also reads the operator's own Slack asks and queues them
+        (``SlackAsks``)."""
+        return self._settings.value("commsSlackAsks", True, bool)
+
+    @comms_slack_asks.setter
+    def comms_slack_asks(self, value: bool) -> None:
+        self._settings.setValue("commsSlackAsks", bool(value))
+
+    @property
     def comms_notify(self) -> bool:
         return self._settings.value("commsNotify", True, bool)
 
@@ -3660,7 +3670,70 @@ class Store(QObject):
         if isinstance(verdict, diplomacynetwork.Offered):
             self._mark_offered(entry.id, verdict.task)
         elif verdict in ("spawned", autofix.VERDICT_BANNED):
+            if verdict == "spawned":
+                self.slack_ask_started(entry.id)
             self._forget_requested(entry.id)
+
+    def queue_slack_asks(self, asks: list[dict]) -> None:
+        """Queue the asks a Comms tick found (``SlackAsks.scan``), each in the root of
+        the repository it names (the primary's when that is no root). One joins a waiting
+        ask of its conversation (:func:`comms.join_asks`), so one agent reads them all;
+        any other is an ask of its own. Twin of ``Store.queueSlackAsks``."""
+        if not asks:
+            return
+        keep = int(core.slack_asks().get("contextMessages", 20))
+        for ask in asks:
+            root = self._comms_root(f"{ask.get('owner', '')}/{ask.get('repo', '')}")
+            root = root or (review.repo_roots() or [None])[0]
+            link = str(((ask.get("messages") or [{}])[0] or {}).get("permalink") or "")
+            conversation = f"{ask.get('channelID', '')}/{ask.get('rootTS', '')}"
+            starting = {e.id for e in self.starting_tasks}
+            with self._requested_lock:
+                held = next((r for r in self.requested_work
+                             if r.action == autofix.QUEUE_SLACK_ACTION and not r.offered
+                             and r.key not in starting
+                             and f"{r.config.get('channelID', '')}/{r.config.get('rootTS', '')}"
+                             == conversation), None)
+            if held is not None:
+                grown = dataclasses.replace(held, config=comms.join_asks(held.config, ask, keep))
+                task = self._requested_task(grown)
+                with self._requested_lock:
+                    self.requested_work = [grown if r.key == held.key else r
+                                           for r in self.requested_work]
+                    self.queued_tasks = [task if t.id == held.key else t for t in self.queued_tasks]
+                self.tasks_changed.emit()
+                activity.log("auto", autofix.QUEUE_SLACK_ACTION,
+                             f"{held.config.get('label', '')} - your Slack ask added to it: {link}")
+                continue
+            work = autofix.RequestedWork(number=comms.ts_number(
+                                             ((ask.get("messages") or [{}])[0] or {}).get("ts", "")),
+                                         url=link, author="", config=ask,
+                                         repo=root.key if root else "")
+            self._request([work])
+            activity.log("auto", autofix.QUEUE_SLACK_ACTION,
+                         f"{ask.get('label', '')} - your Slack ask queued: {link}")
+        self.refresh_activity()
+
+    #: Stands in for :func:`comms.react` in a test.
+    slack_ask_marker = staticmethod(comms.react)
+
+    def slack_ask_started(self, key: str) -> None:
+        """Once an ask's agent starts, mark its messages taken in Slack, on a worker; a
+        mark that fails is said in the feed and not tried again, the ask's messages
+        staying ``asked`` on this machine alone. Twin of ``Store.slackAskStarted``."""
+        with self._requested_lock:
+            ask = next((r for r in self.requested_work if r.key == key), None)
+        if ask is None or ask.action != autofix.QUEUE_SLACK_ACTION:
+            return
+        config, marker = dict(ask.config), self.slack_ask_marker
+
+        def work() -> None:
+            # The feed is re-read on the panel's poll.
+            for why in marker(config):
+                activity.log("auto", autofix.QUEUE_SLACK_ACTION,
+                             f"{config.get('label', '')} started, but {why}")
+
+        self.start_background(work, name="slack-ask-mark")
 
     def _mark_offered(self, key: str, task: str) -> None:
         """Mark the ask ``key`` as carried by network ``task`` ("" for none)."""
@@ -5080,6 +5153,7 @@ class Store(QObject):
             "gitlabHosts": {r.key: r.host for r in roots if r.is_gitlab},
             "login": self.effective_me,
             "bannedSenders": bans.slack_ids(bans.read()),
+            "slackAsks": self.comms_slack_asks,
         }
 
     def comms_toggles(self) -> dict:
@@ -5191,7 +5265,8 @@ class Store(QObject):
         with self._comms_feed_lock:
             self._comms_in_flight |= {str(e["message"].get("id", "")) for e in items}
         return {"at": at, "error": result.get("error"), "me": result.get("me"),
-                "pings": result["pings"], "items": items, "notices": result["notices"]}
+                "pings": result["pings"], "items": items, "notices": result["notices"],
+                "asks": result.get("asks") or []}
 
     def _comms_stranded(self, fresh: list[dict]) -> tuple[list[dict], list[dict]]:
         """Twin of ``applyComms``' first pass: each logged ping with no action, oldest
@@ -5289,6 +5364,7 @@ class Store(QObject):
             if plan.get("me"):
                 self.comms_identity = plan["me"]
             self._settle_comms_error(plan.get("error"))
+            self.queue_slack_asks(plan.get("asks") or [])
             notices = plan.get("notices") or []
             for notice in notices:
                 activity.log("auto", "comms-notice", notice)
