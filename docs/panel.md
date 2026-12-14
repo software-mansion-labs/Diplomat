@@ -103,8 +103,8 @@ bays.
   finding work and queueing it either way. It stays on screen while it is off even
   with the list empty - otherwise the state that empties the list would be the one
   you cannot leave.
-- **Queued** rows are auto-fixes, auto-reviews, `!Diplomat` asks and the reviews,
-  issue fixes, ratings and investigations asked for that nothing has started yet. Each
+- **Queued** rows are auto-fixes, auto-reviews, your `!Diplomat` and Slack asks and the
+  reviews, issue fixes, ratings and investigations asked for that nothing has started yet. Each
   carries **execute now** (▶) - start it immediately, past whatever is holding it but an
   unreadable ban list, on a row naming an author -
   and a drag grip: drop a row on another in its band to set the order the queue runs

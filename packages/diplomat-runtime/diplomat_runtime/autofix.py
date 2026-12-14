@@ -1042,18 +1042,19 @@ def dispatch_bumps_counter(source: str, attempt: int) -> bool:
 # poll cannot reconstruct.
 #
 # The exception is the work asked for (QUEUE_REQUESTED_ACTIONS) — reviews, issue
-# fixes, investigations, ratings and ``!Diplomat`` asks. GitHub has nothing to re-offer
-# them from — a PR does not record that someone wanted it reviewed, nor an issue that
-# someone swept it — so that ask is the front-end's own list (``Store.requested_work``),
-# and it is the front-end that offers one task per item on each poll until each is
-# dispatched.
+# fixes, investigations, ratings, and the operator's ``!Diplomat`` and Slack asks.
+# GitHub has nothing to re-offer them from — a PR does not record that someone wanted it
+# reviewed, nor an issue that someone swept it — so that ask is the front-end's own list
+# (``Store.requested_work``), and it is the front-end that offers one task per item on
+# each poll until each is dispatched.
 
 
 def queue_key(audit_action: str, item: str) -> str:
     """A queued task's identity, stable across polls and applet restarts: the
     verb plus the item it is about: an item key (:func:`prref.item_key`), a GitLab merge
     request's rating's ``<root key>!<n>`` (:func:`merge_request`), a Linear issue's
-    :func:`linear_item` or an investigation's Slack ts. Not the ledger
+    :func:`linear_item`, an investigation's Slack ts or a Slack ask's
+    :func:`slack_ask_item`. Not the ledger
     key (:func:`ledger_key`) - that one is scoped to a head sha, so a push during the
     wait would read as a different task and lose the operator's place for it.
 
@@ -1084,8 +1085,8 @@ def merge_request(url: str) -> bool:
 
 def item_of_key(key: str) -> str | None:
     """The item key a queue key (:func:`queue_key`) is about, or ``None`` for one about
-    no item: an investigation's, numbered by a Slack ts, or a Linear issue's fix or
-    rating; and for a GitLab merge request's rating (:func:`queued_root`)."""
+    no item: an investigation's, numbered by a Slack ts, a Slack ask's, or a Linear
+    issue's fix or rating; and for a GitLab merge request's rating (:func:`queued_root`)."""
     _, _, rest = key.partition(":")
     return rest if split_item_key(rest) is not None else None
 
@@ -1160,7 +1161,7 @@ def queue_band(key: str) -> int:
     of a known PR or issue.
 
     The operator's ``!Diplomat`` comments band 0 with the monitors' finds, on either
-    verb: each is their explicit ask of one item, made right now."""
+    verb, and so do their own Slack asks: each is their explicit ask, made right now."""
     verb, _, _ = key.partition(":")
     return next((i + 1 for i, band in enumerate(QUEUE_LAST_BANDS) if verb in band), 0)
 
@@ -1353,10 +1354,10 @@ class AgentJob:
     def requested(self) -> bool:
         """Whether this exact unit of work is an ask, as opposed to a find the monitors
         re-derive every poll. Read off the verb, which already distinguishes them:
-        ``review``, ``issues``, ``investigate``, ``rate``, ``command`` and
-        ``command-issue`` are asks — a Review or Fix-issues wizard click, or one of
-        ``Store.requested_work`` — while the monitors dispatch under ``review-req``,
-        ``review-reply``, ``conflicts`` and ``ci``. It decides the label
+        ``review``, ``issues``, ``investigate``, ``rate``, ``command``,
+        ``command-issue`` and ``slack`` are asks — a Review or Fix-issues wizard click,
+        or one of ``Store.requested_work`` — while the monitors dispatch under
+        ``review-req``, ``review-reply``, ``conflicts`` and ``ci``. It decides the label
         (:func:`dispatch_label`) and, in the front-end, which queued rows can be
         cancelled."""
         return self.audit_action in QUEUE_REQUESTED_ACTIONS
@@ -1365,7 +1366,8 @@ class AgentJob:
 @dataclass(frozen=True)
 class RequestedWork:
     """One PR to review, issue to fix, investigation to run or item to rate that was
-    asked for, or one ``!Diplomat`` ask, waiting for a free slot.
+    asked for, or one of the operator's ``!Diplomat`` or Slack asks, waiting for a free
+    slot.
 
     A sweep is expanded into one of these per item it covers instead of one agent told
     to work through all fifty, so each gets a bay of the task cap to itself and the
@@ -1382,9 +1384,9 @@ class RequestedWork:
     Twin of Store.RequestedWork on macOS.
     """
 
-    #: The PR number, the issue number, or an investigation's Slack ts — three
-    #: numbering spaces, told apart by the verb in :attr:`key` and nowhere else. 0 for
-    #: a Linear issue's fix or rating.
+    #: The PR number, the issue number, or the Slack ts of an investigation or of a
+    #: Slack ask's first message — three numbering spaces, told apart by the verb in
+    #: :attr:`key` and nowhere else. 0 for a Linear issue's fix or rating.
     number: int
     url: str
     #: Whose PR / issue — the pipeline's ban dimension. Empty where the sweep names

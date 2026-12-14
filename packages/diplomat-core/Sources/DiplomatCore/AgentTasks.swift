@@ -94,10 +94,11 @@ public enum AgentTaskStatus: Int, Comparable, CaseIterable {
 /// thing a poll cannot reconstruct.
 ///
 /// The exception is the work asked for (`requestedActions`) — reviews, issue fixes,
-/// investigations, ratings and `!Diplomat` asks. GitHub has nothing to re-offer them
-/// from — a PR does not record that someone wanted it reviewed, nor an issue that
-/// someone swept it — so that ask is the front-end's own list, and it is the front-end
-/// that offers one task per item on each poll until each is dispatched.
+/// investigations, ratings, and the operator's `!Diplomat` and Slack asks. GitHub has
+/// nothing to re-offer them from — a PR does not record that someone wanted it
+/// reviewed, nor an issue that someone swept it — so that ask is the front-end's own
+/// list, and it is the front-end that offers one task per item on each poll until each
+/// is dispatched.
 public enum AgentTaskQueue {
     /// A queued task's identity, stable across polls and applet restarts: the
     /// verb plus the item it is about. Not the ledger key - that one is
@@ -112,13 +113,14 @@ public enum AgentTaskQueue {
     /// one a key names.
     ///
     /// `item` is a `PRRef.itemKey`, a GitLab merge request's rating's `<root key>!<n>`, a
-    /// Linear issue's `linear:` item or an investigation's Slack ts.
+    /// Linear issue's `linear:` item, an investigation's Slack ts or a Slack ask's
+    /// `SlackAsk.item`.
     public static func key(auditAction: String, item: String) -> String {
         "\(auditAction):\(item)"
     }
 
-    /// The item a queue key is about; nil for an investigation's, a Linear issue's or a
-    /// GitLab merge request's rating's.
+    /// The item a queue key is about; nil for an investigation's, a Slack ask's, a Linear
+    /// issue's or a GitLab merge request's rating's.
     public static func item(ofKey key: String) -> String? {
         guard let colon = key.firstIndex(of: ":") else { return nil }
         let item = String(key[key.index(after: colon)...])

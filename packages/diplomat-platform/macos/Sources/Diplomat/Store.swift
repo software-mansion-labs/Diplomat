@@ -1219,7 +1219,8 @@ final class Store: ObservableObject {
     @Published var queuedTasks: [QueuedAgentTask] = []
 
     /// The reviews, issue fixes, investigations and ratings asked for, and the
-    /// `!Diplomat` asks, that nothing has started yet, in the order they were asked for.
+    /// `!Diplomat` and Slack asks, that nothing has started yet, in the order they were
+    /// asked for.
     ///
     /// Persisted, alone among the things the queue is built from, because it is the
     /// only one GitHub cannot answer for: a poll can always re-derive that a PR
@@ -3259,7 +3260,7 @@ final class Store: ObservableObject {
             await pollReviewRequests(read, complete: complete)
             await pollDiplomatComments(read)
             // Last, so the monitors' finds keep the places they were found in: every
-            // ask but a `!Diplomat` one bands behind them anyway, and a fifty-item ask
+            // ask but a `!Diplomat` or Slack one bands behind them anyway, and a fifty-item ask
             // offered first would otherwise decide the arrangement of a queue it is
             // meant to wait in.
             offerRequestedWork()
@@ -4434,7 +4435,8 @@ final class Store: ObservableObject {
     }
 
     /// One PR to review, issue to fix, investigation to run or item to rate that was
-    /// asked for, or one `!Diplomat` ask, waiting for a free slot.
+    /// asked for, or one of the operator's `!Diplomat` or Slack asks, waiting for a free
+    /// slot.
     ///
     /// This is the only work in the queue the applet has to REMEMBER. Everything else
     /// there is a monitor's find, re-derived from GitHub on every poll — but a PR
@@ -4444,9 +4446,10 @@ final class Store: ObservableObject {
     /// from it when the task is offered, exactly as the wizard would have assembled it
     /// at the moment of the click.
     struct RequestedWork: Codable, Equatable {
-        /// The PR number, the issue number, or an investigation's Slack ts (`CommsTS`):
-        /// three numbering spaces, told apart by the verb in `key` and nowhere else. 0 for
-        /// a Linear issue's fix or rating, which `item` names by its identifier instead.
+        /// The PR number, the issue number, or the Slack ts (`CommsTS`) of an
+        /// investigation or of a Slack ask's first message: three numbering spaces, told
+        /// apart by the verb in `key` and nowhere else. 0 for a Linear issue's fix or
+        /// rating, which `item` names by its identifier instead.
         let number: Int
         let url: String
         /// Whose PR / issue — the pipeline's ban dimension. Empty where the sweep
@@ -5256,11 +5259,12 @@ final class Store: ObservableObject {
 
         /// Whether this exact unit of work is an ask, as opposed to a find the monitors
         /// re-derive every poll. Read off the verb, which already distinguishes them:
-        /// `review`, `issues`, `investigate`, `rate`, `command` and `command-issue` are
-        /// asks — a Review or Fix-issues wizard click, or one of `requestedWork` — while
-        /// the monitors dispatch under `review-req`, `review-reply`, `conflicts` and `ci`.
-        /// It decides the label (`AgentDispatchGate.label`) and, in the panel, which
-        /// queued rows can be cancelled.
+        /// `review`, `issues`, `investigate`, `rate`, `command`, `command-issue` and
+        /// `slack` are asks — a Review or Fix-issues wizard click, or one of
+        /// `requestedWork` — while the monitors dispatch under `review-req`,
+        /// `review-reply`, `conflicts` and `ci`. It decides the label
+        /// (`AgentDispatchGate.label`) and, in the panel, which queued rows can be
+        /// cancelled.
         var requested: Bool { AgentTaskQueue.requestedActions.contains(auditAction) }
 
         /// The PR this job is about, as `RunRecord.item` reads the run it becomes.

@@ -65,8 +65,8 @@ slots**, then the **queue** that has no bay yet.
   finding work and queueing it either way. It stays on screen while it is off even
   with the list empty — otherwise the state that empties the list would be the one you
   cannot leave.
-- **Queued** rows are auto-fixes, auto-reviews, `!Diplomat` asks and the reviews,
-  issue fixes, ratings and investigations asked for that nothing
+- **Queued** rows are auto-fixes, auto-reviews, your `!Diplomat` and Slack asks and
+  the reviews, issue fixes, ratings and investigations asked for that nothing
   has started yet, one line each in one card. Each
   carries **execute now**, its ▶ — start it immediately,
   past whatever is holding it but an unreadable ban list, on a row naming an author — and a
@@ -85,6 +85,8 @@ slots**, then the **queue** that has no bay yet.
   comment](../../../docs/automation.md#autonomous-monitors) of yours, labelled
   `!Diplomat · #N` - wait in the first band, with the review requests and review replies
   the monitors find, ahead of every sweep: each is an ask of the moment, not a backlog. Each carries **cancel**.
+  So do your own [Slack asks](../../../docs/comms.md#your-own-asks-cc-diplomat), one row
+  per conversation.
 - **Ratings** - the [Pipeline's](../../../docs/pipeline.md#ratings), one row per
   item - wait in a band of their own between the requested reviews and the conflict
   and CI fixes: a rating takes minutes and decides whether a fix is owed at all. One
@@ -147,7 +149,8 @@ dispatched, they carry your own label rather than `Auto · `, and each row has a
 a swept one while its PR is open, nor a swept fix at all. They wait in bands behind
 the monitors' finds - requested reviews and ratings ahead of the conflict and CI
 fixes, requested issue fixes and investigations after them - so a fifty-draft sweep
-never holds up a review GitHub is already owed. A `!Diplomat` ask waits in the first band instead.
+never holds up a review GitHub is already owed. A `!Diplomat` or Slack ask of yours waits
+in the first band instead.
 
 The rules the list obeys — the queue key, the arrangement, one drag, the free-slot
 count — are `AgentTaskQueue` in

@@ -1188,7 +1188,7 @@ class Store(QObject):
     @property
     def requested_work(self) -> list[autofix.RequestedWork]:
         """The reviews, issue fixes, investigations and ratings asked for, and the
-        ``!Diplomat`` asks, that nothing has started yet, in the order they were asked
+        ``!Diplomat`` and Slack asks, that nothing has started yet, in the order they were asked
         for.
 
         Persisted, alone among the things the queue is built from, because it is the
@@ -1970,7 +1970,7 @@ class Store(QObject):
                 self._poll_review_requests(read, complete)
                 self._poll_diplomat_comments(read, complete)
                 # Last, so the monitors' finds keep the places they were found in:
-                # every ask but a ``!Diplomat`` one bands behind them anyway, and a
+                # every ask but a ``!Diplomat`` or Slack one bands behind them anyway, and a
                 # fifty-item ask offered first would otherwise decide the arrangement of
                 # a queue it is meant to wait in.
                 self._offer_requested_work()

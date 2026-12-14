@@ -426,7 +426,8 @@ sweeping fifty issues does not bury a swept review. A swept PR that lands before
 turn comes is dropped and forgotten, with a line in the feed saying so - a row that
 vanished silently would read exactly like one that ran. A [`!Diplomat`
 comment's](#autonomous-monitors) ask is remembered the same way, since each comment is
-queued once, and carries **cancel** too, but waits in the first band.
+queued once, and carries **cancel** too, but waits in the first band. So does your own
+[Slack ask](comms.md#your-own-asks-cc-diplomat).
 
 *Execute now* keeps the task automatic in every other respect:
 same label, same auto-handled counter - the cap, the free-disk and memory
