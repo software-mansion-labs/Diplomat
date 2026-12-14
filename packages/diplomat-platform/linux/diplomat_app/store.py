@@ -3741,8 +3741,8 @@ class Store(QObject):
 
         A sweep is the one thing in this list that can be asked for by the fifty, and
         asks are the rows GitHub does not answer for: a monitor's row leaves when the
-        work is no longer owed, while an ask on a PR that is still open stands until it
-        runs — and a fix stands whatever happens to its issue. Without a way back out, a
+        work is no longer owed, while a swept PR that is still open stands until it
+        runs, and a swept issue whatever happens to it. Without a way back out, a
         mis-aimed sweep is a day of agents nobody can call off. A pipeline ask's attempt
         record is concluded (:func:`pipeline.cancelled`), or its next sync would queue it
         again; a rating, which keeps none, is cancelled in the core instead, on a worker

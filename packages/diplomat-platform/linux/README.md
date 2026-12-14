@@ -79,8 +79,8 @@ slots**, then the **queue** that has no bay yet.
   and auto-review, reviews ahead of the conflict and CI fixes and issue fixes after
   them, because what the monitors find is a debt other people can see and a sweep is
   work you started when you had the time for it. Each also carries **cancel**, the ✕
-  beside ▶: nothing GitHub does takes one off the list while its PR is open, and
-  nothing does at all for a fix.
+  beside ▶: nothing GitHub does takes a swept one off the list while its PR is open,
+  and nothing does at all for a swept fix.
 - **`!Diplomat` asks** - one row per PR or issue with a [`!Diplomat`
   comment](../../../docs/automation.md#autonomous-monitors) of yours, labelled
   `!Diplomat · #N` - wait in the first band, with the review requests and review replies

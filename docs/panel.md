@@ -117,9 +117,9 @@ bays.
   own, reviews ahead of issue fixes, both after every auto-fix and auto-review, with the
   conflict and CI fixes between them, because what the monitors find is a debt other
   people can see and a sweep is work you started when you had the time for it. Each also
-  carries **cancel** (✕): nothing GitHub does takes one off the list while its PR is open,
-  and nothing does at all for a fix. A fix is keyed by its ISSUE number, so it is a row of its
-  own beside a review of the PR that happens to share it.
+  carries **cancel** (✕): nothing GitHub does takes a swept one off the list while its PR is
+  open, and nothing does at all for a swept fix. A fix is keyed by its ISSUE number, so it
+  is a row of its own beside a review of the PR that happens to share it.
 - **`!Diplomat` asks** - one row per PR or issue with a [`!Diplomat`
   comment](automation.md#autonomous-monitors) of yours, labelled `!Diplomat · #N` - wait in
   the first band, with the review requests and review replies the monitors find, ahead of every sweep: each is an
