@@ -403,6 +403,12 @@ enum AllocatorSetupTest {
         setenv("DIPLOMAT_CONFIG", blocker.appendingPathComponent("config.json").path, 1)
         check("a write that cannot land says so", !AppConfig.set(AppConfig.deviceRemoteProviderKey, "~/x.mjs"))
         setenv("DIPLOMAT_CONFIG", scratch.appendingPathComponent("config.json").path, 1)
+        // Foundation on macOS reads -1e400 as -infinity, which JSON cannot write back.
+        let unwritable = #"{"deviceRemoteProvider":"~/by/hand.mjs","x":-1e400}"#
+        try? unwritable.write(to: AppConfig.url, atomically: true, encoding: .utf8)
+        check("a config.json JSON cannot write back is left as it is, saying so",
+              !AppConfig.set("probeKey", "y")
+                && (try? String(contentsOf: AppConfig.url, encoding: .utf8)) == unwritable)
 
         // ---- the idle limits, which config.json holds too ----
 

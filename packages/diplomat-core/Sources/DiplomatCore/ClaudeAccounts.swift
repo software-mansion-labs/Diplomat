@@ -250,7 +250,8 @@ public enum ClaudeAccounts {
         projects[key] = entry
         state["projects"] = projects
         state["hasCompletedOnboarding"] = true
-        guard let out = try? JSONSerialization.data(withJSONObject: state,
+        guard JSONSerialization.isValidJSONObject(state),
+              let out = try? JSONSerialization.data(withJSONObject: state,
                                                     options: [.prettyPrinted, .withoutEscapingSlashes])
         else { return }
         PrivateFiles.writeWhole(out, to: file)
