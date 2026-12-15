@@ -72,7 +72,7 @@ class SpawnWizard(QWidget):
         self._tint = tint
         # Set while a sweep's fan-out this wizard started has yet to answer. SPAWN is
         # disabled for it, and stays disabled across a _sync(), which re-derives the
-        # button from config validity alone and would otherwise hand it back mid-flight:
+        # button from the inputs alone and would otherwise hand it back mid-flight:
         # every input change calls one, and so does the panel's own periodic
         # refresh_identity().
         self._dispatch_inflight = False
@@ -96,6 +96,11 @@ class SpawnWizard(QWidget):
         ``None`` where there is no such author (my own PRs, a whole-repo audit)."""
         return None
 
+    def _can_spawn(self) -> bool:
+        """Whether the inputs are complete enough to dispatch: the config's validity,
+        unless a wizard waits on more."""
+        return self._config().is_valid
+
     def _sync(self) -> None:
         """Re-derive the wizard's widget state from its config. The base calls it
         after a sweep's fan-out settles; wizards with validity-dependent fields
@@ -114,11 +119,11 @@ class SpawnWizard(QWidget):
         root.addWidget(self.status)
 
     def _restyle_spawn(self) -> None:
-        """Enable + fill SPAWN according to whether the config can actually spawn —
-        which a dispatch still in flight is reason enough on its own for it not to."""
+        """Enable + fill SPAWN according to whether the inputs can actually spawn —
+        which a dispatch still in flight is reason enough on its own for them not to."""
         widgets.style_spawn_button(
             self.spawn_btn, self._tint,
-            self._config().is_valid and not self._dispatch_inflight,
+            self._can_spawn() and not self._dispatch_inflight,
         )
 
     def refresh_identity(self) -> None:

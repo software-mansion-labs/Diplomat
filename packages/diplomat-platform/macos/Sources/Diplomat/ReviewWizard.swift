@@ -434,7 +434,9 @@ enum AgentSpawner {
     /// `/bin/sh` rather than the operator's login shell: the staged file is the command
     /// `shellCommand` built, which invokes `"$SHELL" -i -c` itself. Running it under the
     /// login shell too would put an interactive zsh outside that one — and on a box whose
-    /// zshrc execs tmux, an interactive zsh inside tmux nests a second server.
+    /// zshrc execs tmux, an interactive zsh inside tmux nests a second server. That
+    /// `$SHELL` is the one this command runs under, handed to the file as `$1`: tmux sets
+    /// its panes' own to its `default-shell`.
     ///
     /// A detached session would not outlive an operator's `destroy-unattached` or
     /// `exit-unattached`, which end what no client is on, so both are off on its server,
@@ -442,14 +444,15 @@ enum AgentSpawner {
     static func tmuxCommand(session: String, launcher: String, detached: Bool = false,
                             tmux: String = TerminalFocus.binary ?? "tmux") -> String {
         let new = "\(shq(tmux)) -L \(shq(session)) new-session \(detached ? "-d " : "")"
-            + "-s \(shq(session)) /bin/sh \(shq(launcher))"
+            + "-s \(shq(session)) /bin/sh \(shq(launcher)) \"$SHELL\""
         guard detached else { return new }
         return new + " \\; set-option -t \(shq("=\(session):")) destroy-unattached off"
             + " \\; set-option -s exit-unattached off"
     }
 
     /// What the staged file runs: the agent's command, under the two tmux options that
-    /// write the session's name into the window's title.
+    /// write the session's name into the window's title, and under the `$SHELL`
+    /// `tmuxCommand` hands it, where it has one.
     ///
     /// That title is the only thing tying a Ghostty window to the agent inside it.
     /// Ghostty's dictionary exposes no tty, so nothing can ask which window a process is
@@ -468,6 +471,7 @@ enum AgentSpawner {
         """
         \(shq(tmux)) set-option set-titles on
         \(shq(tmux)) set-option set-titles-string \(shq(session))
+        export SHELL="${1:-$SHELL}"
         \(command)
         """
     }
@@ -1022,6 +1026,10 @@ struct ReviewWizardView: View {
         .animation(.easeInOut(duration: 0.22), value: includeReady)
         .onChange(of: specificPR) { refreshAuthor() }
         .onChange(of: target) { refreshAuthor() }
+        // SPAWN waits for the author, so a failed lookup is retried on each refresh.
+        .onChange(of: store.lastUpdated) {
+            if target == .specific, specificAuthorLogin == nil, !authorLoading { refreshAuthor() }
+        }
     }
 
     /// The author being reviewed IF they're banned for prompt injection — nil otherwise.
@@ -1056,7 +1064,12 @@ struct ReviewWizardView: View {
             switch specificAuthor {
             case .mine:    return ("person.fill", "Your PR — fix-on-branch review.", .green)
             case .theirs:  return ("person.2.fill", "Someone else's PR — review only, hands off.", .orange)
-            case .unknown: return ("questionmark.circle", "Enter a PR to detect whether it's yours.", .secondary)
+            case .unknown:
+                if specificAuthorLogin == nil, config.prRef.isValid, config.prRef.number != nil {
+                    return ("exclamationmark.circle",
+                            "Couldn't look up who authored this PR; SPAWN waits for it.", .secondary)
+                }
+                return ("questionmark.circle", "Enter a PR to detect whether it's yours.", .secondary)
             }
         }()
         HStack(spacing: 5) {
@@ -1184,7 +1197,10 @@ struct ReviewWizardView: View {
     }
 
     private var spawnButton: some View {
-        SpawnAgentButton(isValid: config.isValid, tint: tint,
+        // A specific PR also waits for its polled author: dispatched without one, it
+        // would skip the ban check.
+        SpawnAgentButton(isValid: config.isValid && (target != .specific || specificAuthorLogin != nil),
+                         tint: tint,
                          tooltip: store.spawnTooltip,
                          action: spawn)
     }
@@ -1296,8 +1312,8 @@ struct ReviewWizardView: View {
     ///
     /// Only a single PR is dispatched from here at all: a sweep queues instead, and
     /// each ask it queues carries its own PR's author. So this is the wizard's
-    /// debounced poll, which may still be unknown — and nil for my own PR, which has
-    /// no ban dimension to check.
+    /// debounced poll, which SPAWN waits for; nil for my own PR, which has no ban
+    /// dimension to check.
     private var reviewedAuthorLogin: String? { specificAuthor == .mine ? nil : specificAuthorLogin }
 }
 
