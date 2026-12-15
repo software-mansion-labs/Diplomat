@@ -258,6 +258,7 @@ print("ran on", flush=True)
     ("SIGTERM", "_rating_lock", -signal.SIGTERM, ""),
     ("SIGINT", "_pipeline_lock", 0, "ran on\n"),
     ("SIGINT", "_rating_lock", 0, "ran on\n"),
+    ("SIGINT", "_workers_lock", 0, "ran on\n"),
 ])
 def test_a_signal_inside_a_block_holding_a_lock_its_handler_takes_still_stops_the_sync(
         tmp_path, name, lock, code, said):
@@ -276,6 +277,56 @@ def test_a_signal_inside_a_block_holding_a_lock_its_handler_takes_still_stops_th
     finally:
         with contextlib.suppress(OSError, ValueError):
             os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+
+_STARTING = '''\
+import signal
+import sys
+
+from PySide6.QtCore import QSettings, QTimer
+from PySide6.QtWidgets import QApplication
+
+from diplomat_app import selfupdate
+from diplomat_app.app import DiplomatApp, SingleInstance
+from diplomat_app.store import Store
+
+QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, sys.argv[1])
+app = DiplomatApp.__new__(DiplomatApp)
+app.app = QApplication([])
+app.store = Store()
+app.tray = app.panel = type("_Widget", (), {"hide": lambda self: None})()
+selfupdate.mark_operator_quit = lambda: None
+SingleInstance.release = staticmethod(lambda: None)
+
+
+def interrupt(frame, event, _arg):
+    if event == "call" and frame.f_code.co_name == "wait" \\
+            and frame.f_back.f_code.co_name == "start":
+        sys.settrace(None)
+        signal.raise_signal(signal.SIGINT)
+
+
+def starting():
+    sys.settrace(interrupt)
+    app.store.start_background(lambda: None)
+
+
+QTimer.singleShot(0, starting)
+app.exec()
+print("ran on", flush=True)
+'''
+
+
+def test_a_ctrl_c_while_a_worker_starts_quits(tmp_path):
+    """``Thread.start`` waits for the new thread to come up, and the Ctrl-C handler can
+    run inside that wait."""
+    env = {**os.environ, "PYTHONPATH": str(_LINUX_DIR), "HOME": str(tmp_path),
+           "QT_QPA_PLATFORM": "offscreen"}
+    done = subprocess.run([sys.executable, "-c", _STARTING, str(tmp_path)],
+                          cwd=str(_LINUX_DIR), env=env, capture_output=True, text=True,
+                          timeout=60)
+    assert (done.returncode, done.stdout) == (0, "ran on\n"), done.stderr[-2000:]
 
 
 # ---- and the abort it exists to prevent ------------------------------------

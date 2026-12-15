@@ -1212,6 +1212,18 @@ private extension CommsTestRun {
         }
         check("…and its gate refuses whoever's work reaches it: \(probe.map { "\($0)" } ?? "<not queued>")",
               probe == .banListUnreadable)
+        try? Data(#"{"banned":["slack:U0VICTOR"]}"#.utf8).write(to: bansFile)
+        var bareProbe: Store.DispatchOutcome?
+        if let victorTask {
+            let autoRun = store.queueAutoRun
+            store.queueAutoRun = false
+            bareProbe = await store.dispatchAgent(victorTask.job, source: .auto)
+            store.queueAutoRun = autoRun
+        }
+        try? Data("{".utf8).write(to: bansFile)
+        check("…as it does for a list with an entry that is not an object: "
+              + (bareProbe.map { "\($0)" } ?? "<not queued>"),
+              bareProbe == .banListUnreadable)
         var unattributed: [Store.DispatchOutcome] = []
         var unattributedHeld: [Bool] = []
         for author in ["", nil] as [String?] {
