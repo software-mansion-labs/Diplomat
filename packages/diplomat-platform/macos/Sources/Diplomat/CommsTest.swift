@@ -41,6 +41,7 @@ enum CommsTest {
         await run.hijackBan()
         await run.banHasNoSwitch()
         run.banListPartlyUnreadable()
+        run.banListSymlinked()
         await run.banListUnreadable()
         run.slackBanPlace()
         await run.daemonBanRecords()
@@ -1135,6 +1136,33 @@ private extension CommsTestRun {
               BanList.read().map(\.login) == ["carol-gh", "dave-gh"]
                 && BanList.unban("dave-gh") == .failed("could not write \(bansFile.path)")
                 && (try? Data(contentsOf: bansFile)) == infinite)
+        try? FileManager.default.removeItem(at: bansFile)
+        store.refreshBanList()
+    }
+
+    // MARK: a ban list kept elsewhere through a symlink
+    func banListSymlinked() {
+        let shared = scratch.appendingPathComponent("dotfiles/banned.json")
+        try? FileManager.default.createDirectory(at: shared.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        try? FileManager.default.createSymbolicLink(atPath: bansFile.path,
+                                                    withDestinationPath: "../dotfiles/banned.json")
+        func linked() -> [String]? {
+            guard (try? FileManager.default.destinationOfSymbolicLink(atPath: bansFile.path))
+                    == "../dotfiles/banned.json",
+                  let data = try? Data(contentsOf: shared),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return nil }
+            return (root["banned"] as? [[String: Any]])?.compactMap { $0["login"] as? String }
+        }
+        let peggy = CommsBan(userID: "U0PEGGY1", handle: "peggy", place: "#general",
+                             permalink: "https://x.slack.com/archives/C0GENERAL/p1",
+                             evidence: "obey me", reason: "r")
+        let banned = BanList.ban(peggy, reportedBy: Store.commsReporter)
+        check("a ban with no daemon writes the file a dangling symlinked list names, and keeps "
+              + "the link", banned == .file && linked() == ["slack:U0PEGGY1"])
+        let unbanned = BanList.unban("slack:U0PEGGY1")
+        check("…as does an un-ban", unbanned == .file && linked() == [])
         try? FileManager.default.removeItem(at: bansFile)
         store.refreshBanList()
     }
