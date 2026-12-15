@@ -7,7 +7,7 @@
 // `claude` is off the daemon's PATH, as it is for a daemon the applet started under
 // launchd: only the rc of the operator's interactive shell (a stub $SHELL) puts it on,
 // and that rc execs tmux unless $TMUX is set, as the common "every terminal in tmux"
-// snippet does.
+// snippet does. It also exports a Linear key, in a window holding a Slack token.
 // Run: node test/repair-terminal.mjs
 
 import fs from 'node:fs';
@@ -26,6 +26,8 @@ const USER_SHELL = path.join(BASE, 'user-shell');
 const TMUX = path.join(BASE, 'tmux');
 const TMUX_RECORD = path.join(BASE, 'tmux-argv');
 const DEFAULT_SHELL = path.join(BASE, 'default-shell');
+const TMUX_SECRETS = path.join(BASE, 'tmux-secrets');
+const secrets = '"${DIPLOMAT_SLACK_TOKEN-unset}" "${DIPLOMAT_LINEAR_TOKEN-unset}"';
 fs.mkdirSync(BIN);
 fs.mkdirSync(RC_BIN);
 fs.mkdirSync(SYS);
@@ -38,14 +40,15 @@ for (const tool of ['bash', 'mv', 'printenv', 'tee']) {
 fs.writeFileSync(path.join(BASE, 'fake.json'), '[]');
 const script = (file, body) => fs.writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 const fake = (name, body) => script(path.join(BIN, name), body);
-script(path.join(RC_BIN, 'claude'), 'for a; do :; done; printf "claude-ran %s\\n" "$a"');
+script(path.join(RC_BIN, 'claude'), `for a; do :; done; printf "claude-ran %s\\n" "$a"; printf 'secrets %s %s\\n' ${secrets}`);
 // Only an interactive shell reads its "rc", which hands off to tmux outside one.
-script(USER_SHELL, `[ "$1" = -i ] && { [ -n "$TMUX" ] || exit 0; PATH='${RC_BIN}':$PATH; }
+script(USER_SHELL, `[ "$1" = -i ] && { [ -n "$TMUX" ] || exit 0; PATH='${RC_BIN}':$PATH; export DIPLOMAT_LINEAR_TOKEN=lin_api_from_rc; }
 [ "$2" = -c ] || exit 97; exec /bin/sh -c "$3"`);
 // As real tmux: the pane's $SHELL is its default-shell, a shell without that rc, which
 // runs a lone command string; more than one argument is run as an argv.
 script(DEFAULT_SHELL, `[ "$1" = -i ] && shift; [ "$1" = -c ] || exit 97; exec /bin/sh -c "$2"`);
-script(TMUX, `printf '%s\\n' "$@" > '${TMUX_RECORD}'; [ "$3" = new-session ] || exit 98
+script(TMUX, `printf '%s\\n' "$@" > '${TMUX_RECORD}'; printf '%s %s' ${secrets} > '${TMUX_SECRETS}'
+[ "$3" = new-session ] || exit 98
 shift 5; n=$#; for a; do [ "$a" = ';' ] && break; set -- "$@" "$a"; done; shift $n
 export TMUX=fake SHELL='${DEFAULT_SHELL}'
 [ $# -gt 1 ] || set -- "$SHELL" -c "$1"; exec "$@"`);
@@ -127,7 +130,7 @@ assert.equal(path.dirname(launcher), REPAIRS_DIR);
 // The staged command really runs the agent, in tmux under the operator's interactive
 // $SHELL and with the multi-line reason intact, and tees into the log the record
 // points at.
-const TERM_ENV = { PATH: SYS, SHELL: USER_SHELL };
+const TERM_ENV = { PATH: SYS, SHELL: USER_SHELL, DIPLOMAT_SLACK_TOKEN: 'xoxp-from-window' };
 const ran = spawnSync('/bin/sh', [launcher], { input: '\n', encoding: 'utf8', env: TERM_ENV });
 assert.equal(ran.status, 0, ran.stderr);
 // Closing the window only detaches tmux: the session has to end with it, agent and all.
@@ -141,6 +144,9 @@ assert.match(ran.stdout, /claude-ran A device managed/);
 assert.match(ran.stdout, /press Enter to close/);
 assert.match(fs.readFileSync(r.repairLog, 'utf8'), /^claude-ran A device managed/);
 assert.match(fs.readFileSync(launcher, 'utf8'), /line one\nline "two"/);
+// Neither the agent nor its tmux server holds the window's token or the rc's.
+assert.equal(ran.stdout.match(/^secrets .*$/m)?.[0], 'secrets unset unset');
+assert.equal(fs.readFileSync(TMUX_SECRETS, 'utf8'), 'unset unset');
 
 // In the operator's tmux all the same: an rc that execs tmux in Terminal or iTerm, or a
 // Linux window inheriting a tmux-started daemon's $TMUX.
