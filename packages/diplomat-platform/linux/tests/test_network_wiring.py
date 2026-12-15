@@ -1423,6 +1423,7 @@ def test_a_refused_find_is_staged_back_and_a_refused_ask_comes_back_from_the_ask
     swept_store.request_review_sweep(_sweep(swept_store))
     find = autofix.QueuedTask("review-req:o/r#6", job(6), 1)
     ask = swept_store.queued_tasks[0]
+    swept_store.queued_tasks = [find, *swept_store.queued_tasks]
 
     staged = {}
     for task in (find, ask):
