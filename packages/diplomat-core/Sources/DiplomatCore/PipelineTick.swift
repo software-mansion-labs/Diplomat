@@ -1787,13 +1787,16 @@ final class PipelineSync {
         if reratedOff(e.id) { state.decided.removeAll { $0 == e.id } }
         guard pastLimit(e) == nil, has(e, ft), let head = reviewed(e), e.item.cleanAt == head,
               takenOver(e) ? closesHold(e) == nil : rerates[e.id]?[head]?.fits(limit(e)) == true,
-              !has(e, cl) || state.cleared[e.id] != head else { return }
+              !has(e, cl) || state.cleared[e.id] != head || state.clearedOn[e.id] == nil else { return }
         if !has(e, cl) {
             guard takenOver(e) || fitsTrack(e), recheck(i), entries[i].item.headSha == e.item.headSha,
                   has(entries[i], ft), add(i, cl, .fastTrack) else { return }
         }
-        state.cleared[e.id] = head
-        log(e.id, .cleared, "cleared at \(head.prefix(7))", head: head)
+        state.clearedOn[e.id] = entries[i].baseTip
+        if state.cleared[e.id] != head {
+            state.cleared[e.id] = head
+            log(e.id, .cleared, "cleared at \(head.prefix(7))", head: head)
+        }
         persist()
     }
 
@@ -1841,6 +1844,7 @@ final class PipelineSync {
             // A failed call may have taken it off all the same.
             guard off == true || off == nil && refresh(i) && !has(entries[i], model.labels.cleared) else { continue }
             state.cleared[e.id] = nil
+            state.clearedOn[e.id] = nil
             state.synced[e.id] = nil
             if off == true {
                 log(e.id, .labelled, "-\(model.labels.cleared): " + (e.item.cleanAt == nil
@@ -2032,6 +2036,7 @@ final class PipelineSync {
                 }
                 state.decided.removeAll { $0 == id }
                 state.cleared[id] = nil
+                state.clearedOn[id] = nil
             }
             state.takenOver[id] = e.item.kind
             log(id, .takeover, "taken over from the Pipeline screen, whatever its rating")
@@ -2524,7 +2529,8 @@ final class PipelineSync {
             trackLabels: has(e, model.labels.fastTrack) && has(e, model.labels.cleared),
             fixesCandidate: fixes, closesUnwritable: unjudged, ciRan: e.gate?.ciRan ?? true,
             wasReady: e.readied, mergeState: upToDate && e.mergeState == "BEHIND" ? "CLEAN" : e.mergeState,
-            behindBy: upToDate ? 0 : e.gate.map(\.behindBy) ?? 0, mergeQueue: e.mergeQueue,
+            behindBy: upToDate ? 0 : e.gate.map(\.behindBy) ?? 0, baseKept: e.gate.map(\.baseKept) ?? true,
+            mergeQueue: e.mergeQueue,
             stopLabels: stops(e),
             requiredChecks: e.gate.map(\.requiredChecks) ?? [], passedChecks: e.gate?.passedChecks ?? [],
             baseRules: e.gate.map(\.baseRules) ?? [], unsignedCommits: e.gate?.unsignedCommits ?? false,
@@ -2534,6 +2540,18 @@ final class PipelineSync {
 
     func mergeFlag(_ e: PipelineEntry) -> String? {
         repos[e.item.repo]?.mergeFlags.first { e.gate?.mergeFlags.contains($0) ?? true }
+    }
+
+    /// Whether my cleared PR's base branch still has its tip as of the clear (`clearedOn`): a
+    /// force-push that took commits off it leaves them in a head branched after them. Nil when
+    /// unread.
+    func baseKept(_ e: PipelineEntry) -> Bool? {
+        guard let root = e.root, let was = state.clearedOn[e.id], let tip = e.baseTip else { return nil }
+        if was == tip { return true }
+        let out = io.gh(["api", "repos/\(root.name)/compare/\(was)...\(tip)?per_page=1"])
+        guard out.ok, let body = (try? JSONSerialization.jsonObject(with: out.stdout)) as? [String: Any],
+              let status = body["status"] as? String else { return nil }
+        return ["ahead", "identical"].contains(status)
     }
 
     /// Why `e` merges at `head`, for its PR: taken over, or rated within its repo's limit.
@@ -2597,7 +2615,7 @@ final class PipelineSync {
             // Linear first, so GitHub's last read sees whatever changed on the PR meanwhile.
             let judged = linearJudged(read)
             // Right before the hold is judged: the ban list goes into it.
-            guard let fresh = linear == nil ? read : reread(e), may(.merge) else { continue }
+            guard var fresh = linear == nil ? read : reread(e), may(.merge) else { continue }
             lateRevokes()
             if lateRevoked.contains(e.id) { continue }
             let flag = mergeFlag(fresh)
@@ -2613,6 +2631,8 @@ final class PipelineSync {
             } else if !clearedByMe(fresh) {
                 hold = ("not-cleared", "it is no longer cleared at its head")
             } else {
+                let kept = baseKept(fresh)
+                fresh.gate?.baseKept = kept
                 let closes = freshCloses(fresh, linear: judged)
                 let held = mergeHold(fresh, fixes: closes.fixes, unjudged: closes.unjudged)
                 if held == .behind {

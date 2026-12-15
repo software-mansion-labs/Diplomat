@@ -188,6 +188,8 @@ public enum PipelineGate {
         public var mergeState: String
         /// The commits its base branch has that its head lacks; nil when unread.
         public var behindBy: Int?
+        /// Its base branch still has its tip as of the clear; nil when unread.
+        public var baseKept: Bool?
         /// Its base branch has a merge queue, which `--admin` would skip.
         public var mergeQueue: Bool
         /// The `stopLabels` it carries.
@@ -214,7 +216,8 @@ public enum PipelineGate {
                     ciState: String, operatorUntagged: Bool = false, reviewRequests: Int = 0,
                     foreignCommits: [String] = [], trackLabels: Bool = true, fixesCandidate: Bool = true,
                     closesUnwritable: [String] = [], ciRan: Bool = true, wasReady: Bool = false,
-                    mergeState: String = "CLEAN", behindBy: Int? = 0, mergeQueue: Bool = false, stopLabels: [String] = [],
+                    mergeState: String = "CLEAN", behindBy: Int? = 0, baseKept: Bool? = true, mergeQueue: Bool = false,
+                    stopLabels: [String] = [],
                     requiredChecks: [String]? = [], passedChecks: Set<String> = [], baseRules: [String]? = [],
                     unsignedCommits: Bool = false, mergeFlag: String = "--squash", takenOver: Bool = false,
                     limit: PipelineRating = .low) {
@@ -244,6 +247,7 @@ public enum PipelineGate {
             self.wasReady = wasReady
             self.mergeState = mergeState
             self.behindBy = behindBy
+            self.baseKept = baseKept
             self.mergeQueue = mergeQueue
             self.stopLabels = stopLabels
             self.requiredChecks = requiredChecks
@@ -282,6 +286,7 @@ public enum PipelineGate {
         case mergeabilityUnknown
         case behind
         case uncompared
+        case baseRewritten
         case ciStale
         case ciPending
         case ciFailing(String)
@@ -321,6 +326,7 @@ public enum PipelineGate {
             case .mergeabilityUnknown: return "mergeability-unknown"
             case .behind: return "behind"
             case .uncompared: return "uncompared"
+            case .baseRewritten: return "base-rewritten"
             case .ciStale: return "ci-stale"
             case .ciPending: return "ci-pending"
             case .ciFailing: return "ci-failing"
@@ -365,6 +371,7 @@ public enum PipelineGate {
             case .mergeabilityUnknown: return "mergeability not computed yet"
             case .behind: return "is behind its base branch"
             case .uncompared: return "could not be compared with its base branch"
+            case .baseRewritten: return "its base branch lost commits it had when it was cleared"
             case .ciStale: return "CI was read for an older commit"
             case .ciPending: return "CI still running"
             case .ciFailing(let state): return "CI \(state.lowercased())"
@@ -414,6 +421,9 @@ public enum PipelineGate {
         // says BEHIND only of a base that requires branches to be up to date.
         if c.mergeState == "BEHIND" || c.behindBy ?? 0 > 0 { return .behind }
         if c.behindBy == nil { return .uncompared }
+        // A base force-pushed back reads not behind, yet the head still has the commits it dropped.
+        guard let kept = c.baseKept else { return .uncompared }
+        if !kept { return .baseRewritten }
         if c.ciCommit != c.headSha { return .ciStale }
         switch c.ciState {
         case "SUCCESS", "": break

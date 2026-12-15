@@ -389,6 +389,8 @@ its commits, its base branch and the checks it requires read only for a PR nothi
 - its rating, or its diff floor, is past its repo's limit, unless it is taken over;
 - it conflicts with its base, is behind it or could not be compared with it, or GitHub has not computed
   whether it can merge;
+- its base branch lost commits it had when the PR was cleared (a force-push), which its merge could
+  bring back unreviewed, or whether it did could not be read;
 - CI was read for an older commit, is still running, or failed; it has no checks (so a repo without
   CI never merges), or every check was skipped. A failing check its base branch does not fail too
   gets the [PR auto-fix](automation.md#autonomous-monitors) monitor's Fix-CI agent, and a head it

@@ -280,6 +280,10 @@ private final class Trackers {
     var requiredByRuleset: [String] = []
     /// The base branch reads as null; its rulesets run past the read's page.
     var baseUnread = false
+    /// The base branch's tip, and per tip a force-push took off it, how GitHub's compare of
+    /// that one with the tip now goes: `behind` or `diverged`.
+    var baseTip = sha("b1")
+    var baseLost: [String: String] = [:]
     var rulesPast = false
     /// The ruleset's parameters, the admin rule's checks, or whether it requires them, read
     /// as null or not at all.
@@ -499,6 +503,8 @@ private final class Trackers {
                 } + (p.extraFiles[range[1]] ?? []).map { ["filename": $0, "status": "added", "sha": "\($0)@\(range[1])"] }
             } else if let p = pr(range[0]), range[1].removingPercentEncoding == p.base {
                 files = p.baseTouched.map { ["filename": $0, "status": "modified", "sha": "\($0)@\(p.base)"] }
+            } else if range[1] == baseTip {
+                return ok(["status": baseLost[range[0]] ?? "ahead", "files": [Any]()])
             } else {
                 return failed("Not Found (HTTP 404)")
             }
@@ -618,6 +624,7 @@ private final class Trackers {
         n["headRefName"] = p.headRef
         n["headRefOid"] = p.head
         n["baseRefName"] = p.base
+        n["baseRef"] = ["target": ["oid": baseTip]]
         n["changedFiles"] = p.files.count + p.moreFiles
         n["author"] = ["login": p.author]
         n["labels"] = labels(p.labels, more: p.moreLabels)
@@ -671,6 +678,7 @@ private final class Trackers {
                       "requiresLinearHistory"] { rule[field] = protection[field] ?? false }
         let ruled = requiredByAdminRule != nil || requiredByRule != nil || !protection.isEmpty
         n["baseRef"] = baseUnread ? NSNull() as Any : [
+            "target": ["oid": baseTip],
             "compare": p.behind.map { ["behindBy": $0] as Any } ?? NSNull(),
             "branchProtectionRule": ruled && !notAdmin ? rule as Any : NSNull(),
             "refUpdateRule": ruled ? ["requiredStatusCheckContexts": requiredByRule ?? []] as Any : NSNull(),
@@ -3991,6 +3999,34 @@ private func pipelineGatePass1(base: URL, root: PipelineSettings.Root, team: Pip
         let s = sync(t, PipelineSettings(roots: [root], fastTrack: true, merge: true), dir(name), t0)
         check(s.writes == writes && stageOf(s.result, prURL(13)) == "cleared/fast (\(hold))",
               "#13 \(state), \(commits.map(String.init) ?? "not compared") behind its base: \(s.writes) \(stageOf(s.result, prURL(13)))")
+    }
+
+    // #13 is cleared at c3 while main is at b1, then main moves to b2 before a sync merges. A
+    // force-push that took b1 off main leaves its commits in c3, which a merge would bring back
+    // unreviewed, whether c3 is behind b2 or not.
+    let lost = "its base branch lost commits it had when it was cleared"
+    let rewrites: [(String, [String: String], Int?, Bool, String?, [String])] = [
+        ("base-moved-on", [:], 0, false, nil, ["merge #13 --squash \(sha("c3"))", "comment #13"]),
+        ("base-moved-on-behind", [:], 2, false, nil, ["update #13 \(sha("c3"))"]),
+        ("base-pushed-back", [sha("b1"): "behind"], 0, false, lost, []),
+        ("base-pushed-aside", [sha("b1"): "diverged"], 2, false, "is behind its base branch; " + lost, []),
+        ("base-uncompared", [:], 0, true, "could not be compared with its base branch", []),
+    ]
+    for (name, gone, commits, fails, hold, writes) in rewrites {
+        let t = only([13, 27])
+        try seedRerate(dir(name), 13, sha("c3"), at: t0.addingTimeInterval(-3600))
+        let s1 = sync(t, PipelineSettings(roots: [root], fastTrack: true), dir(name), t0)
+        (t.baseTip, t.baseLost, t.prs[0].behind, t.compareFails) = (sha("b2"), gone, commits, fails)
+        let merging = PipelineSettings(roots: [root], fastTrack: true, merge: true)
+        let calls = t.ghCalls.count
+        let s2 = sync(t, merging, dir(name), t0.addingTimeInterval(300))
+        let compared = t.ghCalls[calls...].filter { $0 == ["api", "repos/acme/app/compare/\(sha("b1"))...\(sha("b2"))?per_page=1"] }
+        let s3 = sync(t, merging, dir(name), t0.addingTimeInterval(600))
+        check(s1.writes.isEmpty && s1.events.contains { $0.kind == .cleared } && s2.writes == writes && compared.count == 1
+              && (hold == nil || s3.writes.isEmpty && stageOf(s3.result, prURL(13)) == "cleared/fast (\(hold!))"
+                  && (s2.events + s3.events).filter { $0.kind == .held }.map(\.detail) == [hold!]),
+              "#13 cleared on b1, main now b2 (\(name)): \(s2.writes) \(s3.writes) \(stageOf(s3.result, prURL(13))) "
+                + "\(compared.count) \((s2.events + s3.events).filter { $0.kind == .held }.map(\.detail))")
     }
 
     // A recheck that failed judged no Linear issue it was to read.
