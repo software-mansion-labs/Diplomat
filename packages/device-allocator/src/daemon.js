@@ -915,6 +915,9 @@ function readBanned(what) {
   return data;
 }
 
+// An entry without a string `login` matches no one, as the applets skip it.
+const sameLogin = (b, login) => typeof b?.login === 'string' && b.login.toLowerCase() === login.toLowerCase();
+
 // banned.json is the whole point of a ban or an unban, so a write that fails (a
 // full disk) fails the request, with nothing changed.
 function writeBanned(data, what) {
@@ -931,7 +934,7 @@ async function handleUnban(p) {
   return withLock(async () => {
     const data = readBanned(`unban of @${login}`);
     const before = data.banned.length;
-    data.banned = data.banned.filter((b) => (b.login || '').toLowerCase() !== login.toLowerCase());
+    data.banned = data.banned.filter((b) => !sameLogin(b, login));
     if (data.banned.length !== before) {
       writeBanned(data, `unban of @${login}`);
       appendAudit('panel', 'unban', `Un-banned @${login}`);
@@ -996,7 +999,7 @@ async function handleReportInjection(p) {
       screenshot: cap.screenshotCaptured, ghCaptured: cap.ghCaptured,
       ...(source === 'slack' ? { source, handle, place } : {}),
     };
-    const existing = data.banned.find((b) => (b.login || '').toLowerCase() === login.toLowerCase());
+    const existing = data.banned.find((b) => sameLogin(b, login));
     // A repeat report that names no handle or channel keeps the ones already recorded.
     if (existing) {
       Object.assign(existing, entry, { firstAt: existing.firstAt || existing.at },

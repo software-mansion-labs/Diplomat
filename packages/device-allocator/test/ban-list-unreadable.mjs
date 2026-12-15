@@ -1,6 +1,7 @@
 // A ban list that is there but cannot be read, as the applets read it, could be
-// banning anyone: the daemon writes over it for neither a ban nor an un-ban. Drives the
-// real daemon over its socket. Run: node test/ban-list-unreadable.mjs
+// banning anyone: the daemon writes over it for neither a ban nor an un-ban. An entry
+// they cannot read is skipped, and kept. Drives the real daemon over its socket.
+// Run: node test/ban-list-unreadable.mjs
 
 import { spawn } from 'node:child_process';
 import http from 'node:http';
@@ -68,6 +69,15 @@ try {
   assert.equal((await report('eve')).status, 200);
   const written = JSON.parse(fs.readFileSync(BANNED, 'utf8'));
   assert.deepEqual([written.note, written.banned.map((b) => b.login)], ['kept', ['eve']]);
+
+  for (const bad of [null, { login: 5 }]) {
+    fs.writeFileSync(BANNED, JSON.stringify({ banned: [bad, { login: 'Eve', at: 'then' }, { login: 'Mallory' }] }));
+    const ban = await report('eve');
+    const unban = await call('POST', '/unban', { login: 'mallory' });
+    const left = JSON.parse(fs.readFileSync(BANNED, 'utf8')).banned;
+    assert.deepEqual([ban.status, ban.body.total, unban.status, unban.body, left.length, left[0], left[1].login, left[1].firstAt],
+      [200, 3, 200, { removed: 1, total: 2 }, 2, bad, 'eve', 'then'], JSON.stringify(bad));
+  }
 
   console.log('BAN-LIST-UNREADABLE OK');
 } catch (e) {
