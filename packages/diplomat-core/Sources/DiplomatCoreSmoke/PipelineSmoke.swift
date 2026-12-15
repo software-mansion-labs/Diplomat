@@ -3615,8 +3615,8 @@ private func pipelineJudged(base: URL, root: PipelineSettings.Root, team: Pipeli
 
     // A ban list that cannot be read holds every item, and the sync takes no step.
     // nil: mallory listed in a directory that cannot be searched, except by root (CI's Linux container).
-    let unreadLists: [String?] = [#"{"banned": [{"login": "mallory"}"#, #"{"banned": {"login": "mallory"}}"#]
-        + (geteuid() == 0 ? [] : [nil])
+    let unreadLists: [String?] = [#"{"banned": [{"login": "mallory"}"#, #"{"banned": {"login": "mallory"}}"#,
+                                  #"{"banned": ["mallory"]}"#] + (geteuid() == 0 ? [] : [nil])
     for (k, text) in unreadLists.enumerated() {
         if let text { try banFile(text) } else { try ban(["mallory"]); chmod(banDir.path, 0o600) }
         let t = fixture()
@@ -5455,10 +5455,10 @@ private func pipelineKept(base: URL, root: PipelineSettings.Root, team: Pipeline
     check(!noop.events.contains { $0.kind == .merged } && noop.result.notices == ["#13 was not merged: it is still open"],
           "gh exits 0 having merged nothing: \(noop.result.notices)")
 
-    // The ban list skips an entry it cannot read, as the front-ends do.
+    // The ban list skips an entry without a string login, as the front-ends do.
     let banDir = dir("bans")
     try fm.createDirectory(at: banDir, withIntermediateDirectories: true)
-    try Data(#"{"banned": ["stray", {"login": 7}, {"handle": "x"}, {"login": "Mallory"}]}"#.utf8)
+    try Data(#"{"banned": [{"login": 7}, {"handle": "x"}, {"login": "Mallory"}]}"#.utf8)
         .write(to: banDir.appendingPathComponent("banned.json"))
     let banEnv = ProcessInfo.processInfo.environment["DA_BAN_DIR"]
     setenv("DA_BAN_DIR", banDir.path, 1)
@@ -7316,6 +7316,21 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
     check(binaryAgain.claude == ["opus Clear the cache on logout"] && !merged(binaryAgain) && binaryAgain.writes.isEmpty
           && stageOf(binaryAgain.result, prURL(13)) == "human/human (off the fast track: re-rated high risk, low complexity at this head)",
           "rated again past it by its diff: \(binaryAgain.claude) \(binaryAgain.writes) \(stageOf(binaryAgain.result, prURL(13)))")
+    // A Git LFS file's diff is only its pointer: rated low at the default limit, it is held too.
+    let lfs = only([13, 27])
+    lfs.prs[0].labels = ["risk:low", "complexity:low", "diplomat:fast-track"]
+    lfs.prs[0].files = [(path: "assets/model.bin", add: 2, del: 2, type: "MODIFIED"),
+                        (path: "tests/aTests.swift", add: 10, del: 0, type: "MODIFIED")]
+    lfs.ratings["Clear the cache on logout"] = ["risk": "low", "complexity": "low", "why": "a model and its test"]
+    lfs.diffs[13] = "diff --git a/assets/model.bin b/assets/model.bin\nindex 6569943..8752cff 100644\n"
+        + "--- a/assets/model.bin\n+++ b/assets/model.bin\n@@ -1,3 +1,3 @@\n version https://git-lfs.github.com/spec/v1\n"
+        + "-oid sha256:519650b01bc3dfa0b556fbe6d76ab3938ec6c70310b49ba31ddc3024be3641ad\n-size 664870493\n"
+        + "+oid sha256:12fbb1ec2d2d70c8ebd21a290a348a4109447b98582af64c6f93b6526d5c8f35\n+size 664871060\n"
+    let lfsAgain = sync(lfs, PipelineSettings(roots: [root], rate: true, fastTrack: true, merge: true), dir("rerate-lfs"), t0)
+    check(lfsAgain.writes.isEmpty
+          && stageOf(lfsAgain.result, prURL(13)) == "human/human (off the fast track: re-rated high risk, low complexity at this head)"
+          && lfsAgain.events.contains { $0.detail.contains("(changes a Git LFS file)") },
+          "a Git LFS file rated again: \(lfsAgain.writes) \(stageOf(lfsAgain.result, prURL(13))) \(lfsAgain.events.map(\.detail))")
     // At the widest limit, rated again high risk, it merges; held at high risk there by its
     // diff, it does not, its labels on.
     let riskyClean = atClean()
