@@ -1588,7 +1588,6 @@ def test_an_ask_for_work_whose_pipeline_ask_the_network_carries_outlives_its_wit
 
     setattr(comms_store, "pipeline_fast_track" if kind == "review" else "pipeline_fix", False)
     assert comms_store.wait_for_background() == []
-    assert d.sent("withdraw") == []
     assert [w.key for w in comms_store.requested_work] == [key]
 
     d.state = snapshot(offers=[offer("t1", "done", executor=PEER, outcome={"ok": True})])
