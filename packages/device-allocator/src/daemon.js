@@ -896,15 +896,16 @@ function appendAudit(source, action, detail) {
 }
 
 // Read the ban list for `what` (a ban or an unban) as the applets do: only a missing
-// file is empty. One there but not an object whose `banned` is a list (or absent)
-// could be banning anyone, so the request fails and the file is left for the operator
-// to repair.
+// file is empty. One there but not an object whose `banned` is a list of objects (or
+// absent) could be banning anyone, so the request fails and the file is left for the
+// operator to repair.
 function readBanned(what) {
   let data;
   try { data = JSON.parse(fs.readFileSync(BANNED_PATH, 'utf8')); }
   catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return { banned: [] }; }
-  const listed = data != null && typeof data === 'object' && !Array.isArray(data)
-    && (data.banned === undefined || Array.isArray(data.banned));
+  const isObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
+  const listed = isObject(data)
+    && (data.banned === undefined || (Array.isArray(data.banned) && data.banned.every(isObject)));
   if (!listed) {
     const why = `${what} not recorded: banned.json could not be read`;
     log(why);

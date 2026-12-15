@@ -1139,7 +1139,8 @@ def test_banned_author_blocks_both_interfaces(store, monkeypatch):
         "Review · #9 - the PR's author is banned (un-ban to review)", asked, asked]
 
 
-def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, monkeypatch):
+@pytest.mark.parametrize("text", ["{", '{"banned": ["alice"]}'], ids=["torn", "bare-login"])
+def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, monkeypatch, text):
     """It could be banning anyone, so an author's job is refused, a find queued again,
     and no one is said to be banned. A job with no author is nobody's text, and runs."""
     from diplomat_app import bans, widgets
@@ -1147,7 +1148,7 @@ def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, mon
 
     calls = _spawn_recorder(monkeypatch, finish=True)
     bans.banned_path().parent.mkdir(parents=True)
-    bans.banned_path().write_text("{")
+    bans.banned_path().write_text(text)
     for src in (autofix.SOURCE_PANEL, autofix.SOURCE_AUTO):
         assert store.dispatch_agent(_job(author="alice"), src) == bans.VERDICT_UNREADABLE
     find = _job(number=11, author="alice", counter="my_reviews")
