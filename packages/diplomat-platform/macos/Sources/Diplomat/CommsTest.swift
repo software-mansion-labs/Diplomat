@@ -816,15 +816,18 @@ private extension CommsTestRun {
             store.requestedWork.filter { keys.contains($0.key) }
                 .map { "\($0.key) \($0.config.isPipeline) \($0.offered)" }.sorted()
         }
-        let asked = ["issues:o/r#90054 false ", "review:o/r#90053 false ", "review:o/r#90055 false task-3"]
-        check("a review or fix the network runs for the Pipeline is asked for in the Pipeline's place, "
-              + "not followed: \(outcome(askReview)); \(outcome(askFix)); \(held())",
+        check("a review the network runs for the Pipeline is asked for in the Pipeline's place, "
+              + "not followed, while its fix is followed: \(outcome(askReview)); \(outcome(askFix)); "
+              + "\(held())",
               outcome(askReview) == "queued, at the front of its band"
-                && outcome(askFix) == "queued, at the front of its band" && held() == asked)
+                && outcome(askFix) == "already running"
+                && held() == ["issues:o/r#90054 true task-2", "review:o/r#90053 false ",
+                              "review:o/r#90055 false task-3"])
         check("…while a network run of another asker's is followed", outcome(askSwept) == "already running")
         store.pipelineFastTrack = false
         store.pipelineFix = false
-        check("…and the asks outlive the Pipeline's switches going off: \(held())", held() == asked)
+        check("…and the ask outlives the Pipeline's switches going off: \(held())",
+              held().contains("review:o/r#90053 false "))
         store.pinAgentRows([])
         store.requestedWork.removeAll { keys.contains($0.key) }
         store.queuedTasks.removeAll { keys.contains($0.id) }

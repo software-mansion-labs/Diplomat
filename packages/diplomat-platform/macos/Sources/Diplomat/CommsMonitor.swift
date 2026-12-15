@@ -516,10 +516,13 @@ extension Store {
     /// follow the agent that does it.
     private func queue(_ ask: RequestedWork, verb: String, who: String,
                        front: Bool) -> CommsActResult {
-        // Not a network run of a Pipeline ask, which the Pipeline may still withdraw: the
-        // ask takes that one's place (`request`).
-        let withdrawable = Set(requestedWork.filter { $0.config.isPipeline && !$0.offered.isEmpty }
-            .map(\.offered))
+        // Not a network run of a Pipeline review, which the Pipeline may still withdraw: the
+        // ask takes that one's place (`request`). A fix follows its run: the dispatch gate
+        // would offer a stored one beside it (#157).
+        let withdrawable = Set(requestedWork.filter {
+            $0.config.isPipeline && $0.config.action == AgentTaskQueue.reviewAction
+                && !$0.offered.isEmpty
+        }.map(\.offered))
         if let row = commsRow(doing: ask.key, except: withdrawable) {
             let outcome = "already running"
             return CommsActResult(verb: verb, outcome: outcome, queueKey: ask.key,

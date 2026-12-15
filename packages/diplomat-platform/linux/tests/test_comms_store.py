@@ -1547,48 +1547,48 @@ def test_a_ping_whose_network_run_used_its_attempts_reads_that_it_failed(
     assert comms_store.requested_work == [], "the ask ended with the run"
 
 
-def _pipeline_effect(kind: str) -> dict:
-    """The Pipeline's review of bob's #12, or its fix of issue #7."""
+def _carried(store, monkeypatch, daemon, kind: str, state: str):
+    """The Pipeline's review of bob's #12, or its fix of issue #7, offered to the network as
+    ``t1`` and ``state`` there; the stand-in daemon."""
     if kind == "review":
         url = f"https://github.com/{PRIMARY}/pull/12"
-        return {"kind": "review", "repo": PRIMARY, "number": 12, "url": url,
-                "headSha": "abc123", "key": f"pipeline-review:{url}", "stamp": "abc123"}
-    url = f"https://github.com/{PRIMARY}/issues/7"
-    return {"kind": "fixIssue", "repo": PRIMARY, "number": 7, "url": url, "author": "carol",
-            "key": f"pipeline-fix:{url}", "stamp": "fix"}
+        effect = {"kind": "review", "repo": PRIMARY, "number": 12, "url": url,
+                  "headSha": "abc123", "key": f"pipeline-review:{url}", "stamp": "abc123"}
+    else:
+        url = f"https://github.com/{PRIMARY}/issues/7"
+        effect = {"kind": "fixIssue", "repo": PRIMARY, "number": 7, "url": url,
+                  "author": "carol", "key": f"pipeline-fix:{url}", "stamp": "fix"}
+    d = daemon(numbers_tasks())
+    _spawn_recorder(monkeypatch)
+    store.pipeline_enabled = store.pipeline_fix = True
+    store.pipeline_fast_track = True
+    pipeline_sync(store, effect)
+    _poll(store, monkeypatch)
+    assert [(w.pipeline, w.offered) for w in store.requested_work] == [(True, "t1")]
+    d.state = snapshot(offers=[offer("t1", state, executor=PEER if state == "claimed" else "")])
+    store._network_cycle()
+    store._settle_agents()
+    assert len(store.running_tasks) == 1
+    return d
 
 
 @needs_core
-@pytest.mark.parametrize("kind", ["review", "fix"])
 @pytest.mark.parametrize("state", ["pooled", "claimed"])
-def test_an_ask_for_work_whose_pipeline_ask_the_network_carries_outlives_its_withdrawal(
-        comms_store, on, daemon, monkeypatch, kind, state):
-    """It takes the place of the Pipeline's ask, as a sweep's does, so the Pipeline's
-    switch going off leaves it standing."""
-    d = daemon(numbers_tasks())
-    _spawn_recorder(monkeypatch)
-    comms_store.pipeline_enabled = comms_store.pipeline_fix = True
-    comms_store.pipeline_fast_track = True
-    pipeline_sync(comms_store, _pipeline_effect(kind))
-    _poll(comms_store, monkeypatch)
-    assert [(w.pipeline, w.offered) for w in comms_store.requested_work] == [(True, "t1")]
-    d.state = snapshot(offers=[offer("t1", state, executor=PEER if state == "claimed" else "")])
-    comms_store._network_cycle()
-    comms_store._settle_agents()
-    assert len(comms_store.running_tasks) == 1
-
-    key = qkey("review", 12) if kind == "review" else qkey("issues", 7)
-    message, decision = _ask(1, "review", 12) if kind == "review" else _ask(1, "fix_issue", 7)
+def test_an_ask_for_a_review_whose_pipeline_ask_the_network_carries_outlives_its_withdrawal(
+        comms_store, on, daemon, monkeypatch, state):
+    """It takes the place of the Pipeline's ask, as a sweep's does, so Fast track going off
+    leaves it standing."""
+    d = _carried(comms_store, monkeypatch, daemon, "review", state)
+    message, decision = _ask(1, "review", 12)
     _tick(comms_store, monkeypatch, (message, decision))
-    work = "review of #12" if kind == "review" else "fix of issue #7"
     assert [(e["kind"], e.get("outcome"), e.get("queueKey")) for e in _events()] == [
-        ("action", f"{work} queued, at the front of its band", key)]
+        ("action", "review of #12 queued, at the front of its band", qkey("review", 12))]
     assert [(w.key, w.pipeline, w.offered) for w in comms_store.requested_work] == [
-        (key, False, "")]
+        (qkey("review", 12), False, "")]
 
-    setattr(comms_store, "pipeline_fast_track" if kind == "review" else "pipeline_fix", False)
+    comms_store.pipeline_fast_track = False
     assert comms_store.wait_for_background() == []
-    assert [w.key for w in comms_store.requested_work] == [key]
+    assert [w.key for w in comms_store.requested_work] == [qkey("review", 12)]
 
     d.state = snapshot(offers=[offer("t1", "done", executor=PEER, outcome={"ok": True})])
     comms_store._network_cycle()
@@ -1597,6 +1597,20 @@ def test_an_ask_for_work_whose_pipeline_ask_the_network_carries_outlives_its_wit
     _poll(comms_store, monkeypatch)
     assert [w.offered for w in comms_store.requested_work] == ["t2"]
     assert _kinds_by_id()[message["id"]] == ["action", "started"]
+
+
+@needs_core
+@pytest.mark.parametrize("state", ["pooled", "claimed"])
+def test_an_ask_for_a_fix_the_network_runs_for_the_pipeline_follows_that_run(
+        comms_store, on, daemon, monkeypatch, state):
+    """Stored, it would be offered beside that run (#157)."""
+    d = _carried(comms_store, monkeypatch, daemon, "fix", state)
+    _tick(comms_store, monkeypatch, _ask(1, "fix_issue", 7))
+    assert [(e["kind"], e.get("outcome")) for e in _events()] == [
+        ("action", "already running"), ("started", None)]
+    _poll(comms_store, monkeypatch)
+    assert [(w.pipeline, w.offered) for w in comms_store.requested_work] == [(True, "t1")]
+    assert len(d.sent("offer")) == 1
 
 
 @needs_core
