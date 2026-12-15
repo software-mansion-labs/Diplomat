@@ -18,7 +18,7 @@ public enum PipelineGate {
         }
     }
 
-    /// A file the fast track never merges a change to.
+    /// A path whose change floors a PR at high risk.
     public static func isDenied(_ path: String, _ floor: CoreAssets.PipelineModel.Floor) -> Bool {
         let parts = path.split(separator: "/").map { $0.lowercased() }
         guard let name = parts.last else { return true }
@@ -78,7 +78,7 @@ public enum PipelineGate {
         }
         for file in files {
             if isDenied(file.path, f) {
-                raise(&risk, to: .high, "touches \(file.path), which the fast track never merges")
+                raise(&risk, to: .high, "touches \(file.path), a denied path")
             }
             // A name alone would let a new module called `test_*.py` pass as a test.
             let addedTest = file.changeType == "ADDED" && inTestDir(file.path, f)

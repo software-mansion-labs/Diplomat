@@ -6907,6 +6907,18 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     check(p2.claude.isEmpty && p2.writes == ["label \(cl) exists", "+\(cl) #11", "merge #11 --squash \(sha("a1"))", "comment #11"]
           && p2Kept.isEmpty && item(p2.result, prURL(11))?.takenOver == nil,
           "#11 clean: \(p2.claude) \(p2.writes) \(p2Kept)")
+    // A denied path's floor reason is true of a PR merged taken over too.
+    let ci = only([4, 11])
+    ci.prs[0].body = "Fixes #4."
+    ci.prs[0].files = [(".github/workflows/ci.yml", 1, 1, "MODIFIED"), ("tests/test_links.py", 5, 0, "MODIFIED")]
+    ci.ratings["Fix the docs link"] = ["risk": "low", "complexity": "low", "why": "a CI step"]
+    let ci1 = sync(ci, with(track, takeover: [prURL(11)]), dir("denied"), t0)
+    marker(ci, 11)
+    let ci2 = sync(ci, track, dir("denied"), later(10))
+    let ciRated = ci1.events.filter { $0.kind == .rated }.map(\.detail)
+    check(ciRated == ["low risk, low complexity, its diff holding it at high risk, low complexity "
+                      + "(touches .github/workflows/ci.yml, a denied path): a CI step"] && merged(ci2),
+          "#11 touching CI, taken over: \(ciRated) \(ci2.writes)")
 
     // A revoke asked while a sync runs reaches it only through control.json: no merge.
     let late = risky()
