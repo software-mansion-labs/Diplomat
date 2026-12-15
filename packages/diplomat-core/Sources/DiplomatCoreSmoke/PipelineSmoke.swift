@@ -4028,6 +4028,19 @@ private func pipelineGatePass1(base: URL, root: PipelineSettings.Root, team: Pip
               "#13 cleared on b1, main now b2 (\(name)): \(s2.writes) \(s3.writes) \(stageOf(s3.result, prURL(13))) "
                 + "\(compared.count) \((s2.events + s3.events).filter { $0.kind == .held }.map(\.detail))")
     }
+    // A clear state.json holds no tip for, as one written before tips were: the next sync records
+    // it, logging no second clear.
+    let tipless = only([13, 27])
+    try seedRerate(dir("tipless"), 13, sha("c3"), at: t0.addingTimeInterval(-3600))
+    _ = sync(tipless, PipelineSettings(roots: [root], fastTrack: true), dir("tipless"), t0)
+    let stateFile = dir("tipless").appendingPathComponent("state.json")
+    var saved = try JSONSerialization.jsonObject(with: Data(contentsOf: stateFile)) as? [String: Any] ?? [:]
+    check(saved.removeValue(forKey: "clearedOn") as? [String: String] == [prURL(13): sha("b1")], "tip recorded: \(saved)")
+    try json(saved).write(to: stateFile)
+    let tl = sync(tipless, PipelineSettings(roots: [root], fastTrack: true, merge: true), dir("tipless"),
+                  t0.addingTimeInterval(300))
+    check(tl.writes == ["merge #13 --squash \(sha("c3"))", "comment #13"] && !tl.events.contains { $0.kind == .cleared },
+          "a clear with no tip recorded: \(tl.writes) \(trail(tl.events, tl.result))")
 
     // A recheck that failed judged no Linear issue it was to read.
     let blind = only([24])
