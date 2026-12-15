@@ -247,16 +247,36 @@ enum BanList {
               let data = try? JSONSerialization.data(
                   withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         else { return false }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let tmp = fileURL.appendingPathExtension("tmp")
+        let file = linkTarget
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        let tmp = file.appendingPathExtension("tmp")
         do {
             try data.write(to: tmp)
-            _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: tmp)
+            _ = try FileManager.default.replaceItemAt(file, withItemAt: tmp)
             return true
         } catch {
             try? FileManager.default.removeItem(at: tmp)
-            return (try? data.write(to: fileURL, options: .atomic)) != nil   // still atomic
+            return (try? data.write(to: file, options: .atomic)) != nil   // still atomic
         }
+    }
+
+    /// `fileURL` past every symlink, as the daemon's `writeAtomic` follows them: a rename
+    /// over a link replaces the link. Unlike `resolvingSymlinksInPath`, a dangling link
+    /// leads to the path it names.
+    private static var linkTarget: URL {
+        var url = fileURL
+        // A cycle reads as `.unreadable`, which is never written: the cap only ends the walk.
+        for _ in 0..<40 {
+            guard let to = try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)
+            else { break }
+            // From the link's real directory: under a symlinked one, `..` climbs out of the
+            // directory it points at.
+            let from = URL(fileURLWithPath: Store.physical(url.deletingLastPathComponent().path),
+                           isDirectory: true)
+            url = URL(fileURLWithPath: to, relativeTo: from).standardizedFileURL
+        }
+        return url
     }
 
     // MARK: banning a Slack sender

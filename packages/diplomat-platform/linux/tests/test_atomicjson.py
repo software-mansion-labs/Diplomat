@@ -4,9 +4,10 @@
 through :mod:`diplomat_runtime.atomicjson`.
 
 The write tests pin the behaviours every call site relies on: the write is atomic
-(no lingering ``.tmp``, target replaced whole), and one that fails raises with the
-target untouched and the ``.tmp`` gone (each caller decides what an unsaved file
-means, and none can report a save that did not happen).
+(no lingering ``.tmp``, target replaced whole) and goes through a symlink to the file
+it names, and one that fails raises with the target untouched and the ``.tmp`` gone
+(each caller decides what an unsaved file means, and none can report a save that did
+not happen).
 
 The read tests pin the contract that makes a corrupt state file survivable - every
 way a file can fail to hold a JSON object collapses to ``None``.
@@ -61,6 +62,18 @@ def test_replaces_existing_file_atomically(tmp_path):
     p.write_text("stale")
     write_atomic(p, {"fresh": 1})
     assert json.loads(p.read_text()) == {"fresh": 1}
+
+
+def test_a_symlinked_path_is_written_through_and_stays_a_link(tmp_path):
+    (tmp_path / "d" / "dotfiles").mkdir(parents=True)
+    link = tmp_path / "d" / "s.json"
+    link.symlink_to("dotfiles/s.json")
+    write_atomic(link, {"v": 1})  # dangling: the path it names is created
+    write_atomic(link, {"v": 2})
+    assert link.is_symlink() and os.readlink(link) == "dotfiles/s.json"
+    assert json.loads((tmp_path / "d" / "dotfiles" / "s.json").read_text()) == {"v": 2}
+    assert sorted(str(f.relative_to(link.parent)) for f in link.parent.rglob("*")) == [
+        "dotfiles", "dotfiles/s.json", "s.json"]
 
 
 def test_an_unwritable_target_raises_and_leaves_no_tmp(tmp_path):
