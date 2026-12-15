@@ -683,9 +683,11 @@ class Store(QObject):
         self._rating_lock = threading.RLock()
         self._rating_finished.connect(self._rating_done)
 
-        # Pruned on every start — a Store outlives thousands of polls.
+        # Pruned on every start — a Store outlives thousands of polls. Started threads
+        # only: a join of one not yet started raises. Reentrant: :meth:`wait_for_background`
+        # runs from the SIGINT handler, which may land inside a block holding it.
         self._workers: list[threading.Thread] = []
-        self._workers_lock = threading.Lock()
+        self._workers_lock = threading.RLock()
         # The window close goes to a worker of its own: tmux can take its time, and the
         # guard's next look must not wait on it.
         self.memory_guard = memoryguard.MemoryGuard(
@@ -737,10 +739,10 @@ class Store(QObject):
         hold the applet open past it.
         """
         thread = threading.Thread(target=work, daemon=True, name=name)
+        thread.start()
         with self._workers_lock:
             self._workers = [t for t in self._workers if t.is_alive()]
             self._workers.append(thread)
-            thread.start()
         return thread
 
     def wait_for_background(self, timeout: float = 5.0) -> list[str]:
