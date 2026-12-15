@@ -1342,7 +1342,8 @@ final class PipelineSync {
         }
         for i in forced { ask(i, forced: true) }
         for i in pending where !forced.contains(i) { finish(i) }
-        // With Rate off nothing is wanted: each ask of an item read whole is dropped.
+        // With Rate off nothing is wanted: each ask of an item read whole is dropped. One a stop
+        // label holds stands uncounted, for `answers` to keep what its job says.
         let wanted = Set(bands.joined())
         var waiting = 0
         for (id, a) in state.rateAsks.sorted(by: { $0.key < $1.key }) where !a.forced {
@@ -1350,11 +1351,13 @@ final class PipelineSync {
                 if pos[id] == nil && readAll { state.rateAsks[id] = nil } else { waiting += 1 }
                 continue
             }
-            if wanted.contains(i) && reads(a, entries[i]) && a.again == awaitingRerate(entries[i]) && queued(id, a) {
-                waiting += 1
-            } else {
+            let e = entries[i]
+            guard reads(a, e) && a.again == awaitingRerate(e) && queued(id, a)
+                  && (wanted.contains(i) || settings.rate && stopped(e)) else {
                 state.rateAsks[id] = nil
+                continue
             }
+            if wanted.contains(i) { waiting += 1 }
         }
         guard settings.rate else { return persist() }
         // A first rating pushed past is rated again only once its answer could be applied.
@@ -1380,6 +1383,12 @@ final class PipelineSync {
     /// Not held from a rating by its author, a stop label or a root read with errors.
     func eligible(_ e: PipelineEntry) -> Bool {
         banHold(e) == nil && stops(e).isEmpty && e.root.map { partial[$0.slug] == nil } ?? true
+    }
+
+    /// Held from a rating by a stop label alone: an ask made before it went on is handed to no
+    /// queue, and its answer is kept (`rated`) for when the label is off.
+    func stopped(_ e: PipelineEntry) -> Bool {
+        !stops(e).isEmpty && banHold(e) == nil && e.root.map { partial[$0.slug] == nil } ?? true
     }
 
     /// Where `e` stands in the order a sync asks for ratings, nil for none: a fast-track PR
@@ -1420,7 +1429,8 @@ final class PipelineSync {
             state.rateAsks[id] = nil
             persist()
             let current = a.forced ? rateRefusal(entries[i]) == nil
-                : eligible(entries[i]) && band(entries[i]) != nil && a.again == awaitingRerate(entries[i])
+                : (eligible(entries[i]) || stopped(entries[i])) && band(entries[i]) != nil
+                    && a.again == awaitingRerate(entries[i])
             if current { rated(i, answer.exit, a) }
         }
     }
@@ -1862,7 +1872,8 @@ final class PipelineSync {
             guard own(e), open(e), e.item.writable, partial[e.item.repo] == nil, let root = e.root,
                   has(e, model.labels.fastTrack), has(e, model.labels.cleared),
                   let head = e.item.headSha, !head.isEmpty, state.synced[e.id]?[head] == nil,
-                  let from = state.cleared[e.id], from != head, e.markers.contains(from), offTrack(e) == nil
+                  let from = state.cleared[e.id], from != head, e.markers.contains(from), offTrack(e) == nil,
+                  may(.fastTrack)
             else { continue }
             if let why = changeDiffers(root, e.baseRef, head, from) {
                 uncarried[e.id] = why
@@ -2899,13 +2910,17 @@ final class PipelineSync {
         (a.forced ? 0 : 1, Int(a.stamp) ?? 0) < (b.forced ? 0 : 1, Int(b.stamp) ?? 0)
     }
 
-    /// A rating effect per ask this sync read the item of and no answer is waiting for, in
-    /// `asked` order.
+    /// A rating effect per ask this sync read the item of, with no stop label on it, and no
+    /// answer is waiting for, in `asked` order, at most `rater.asks` unforced: one a stop label
+    /// held (`stopped`) can come back to slots filled meanwhile.
     func rateAsked() -> [PipelineEffect] {
         let unforced = may(.rate), forced = may(.forced)
+        var room = model.rater.asks
         return state.rateAsks.sorted { asked($0.value, before: $1.value) }.compactMap { id, a in
             guard let i = pos[id], let root = entries[i].root, a.forced ? forced : unforced,
-                  banHold(entries[i]) == nil, !PipelineRateJob.answered(id, a.stamp, in: dir) else { return nil }
+                  banHold(entries[i]) == nil, stops(entries[i]).isEmpty,
+                  !PipelineRateJob.answered(id, a.stamp, in: dir), a.forced || room > 0 else { return nil }
+            if !a.forced { room -= 1 }
             return .rate(repo: root.slug, number: entries[i].number ?? 0, url: id, stamp: a.stamp, forced: a.forced,
                          author: banDimension(entries[i]))
         }

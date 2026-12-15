@@ -39,10 +39,18 @@ public enum LoginShell {
                               environment: [String: String]? = nil) -> String? {
         guard let out = OpenCodeCLI.run(shell, arguments(shell: shell, probe: locateProbe(name)),
                                         within: timeout, environment: environment,
-                                        anyStatus: true) else {
+                                        anyStatus: true,
+                                        answered: { answered($0, marker: locateMarker) }) else {
             return nil
         }
         return answer(out, name: name)
+    }
+
+    /// Whether `out` holds the whole line `marker` opens: a probe that answers on a marked
+    /// line has answered once it does.
+    public static func answered(_ out: Data, marker: String) -> Bool {
+        out.range(of: Data(marker.utf8), options: .backwards)
+            .map { out[$0.upperBound...].contains(UInt8(ascii: "\n")) } ?? false
     }
 
     /// The `name` executable a `locateProbe` run named, out of all the shell printed.

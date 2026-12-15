@@ -546,7 +546,10 @@ class Store(QObject):
         # This poll's deferrals, published as `queued_tasks` only once the whole cycle
         # has succeeded: a failed fetch means "we no longer know what is owed", which
         # is not the same as "nothing is owed", and must not empty the list.
+        # Replaced under its lock, never mutated: an execute now's or a wizard's dispatch
+        # rewrites it off the poll's thread.
         self._staged_queue: list[autofix.QueuedTask] = []
+        self._staged_lock = threading.Lock()
         # Memo of :meth:`_requested_task` by queue key: ((config, label, checkout), task).
         self._requested_tasks: dict[str, tuple[tuple, autofix.QueuedTask]] = {}
         # Asks already reported as un-assemblable, so the poll says it once rather
@@ -1960,11 +1963,12 @@ class Store(QObject):
                 if (self.autofix_poll_error is None and snaps is not None
                         and closed is not None):
                     self._drain_queued_tasks(snaps, closed, read)
-                # Start this cycle's staging empty — the one place it is reset, so a
-                # cycle that failed part-way and never committed does not carry its
-                # offers into this one. They are re-offered by the cycle that
-                # succeeds.
-                self._staged_queue = []
+                with self._staged_lock:
+                    # Start this cycle's staging empty — the one place it is reset, so a
+                    # cycle that failed part-way and never committed does not carry its
+                    # offers into this one. They are re-offered by the cycle that
+                    # succeeds.
+                    self._staged_queue = []
                 # Both PR monitors run whatever their toggles say; a switched-off one
                 # queues what it finds instead of dispatching it (see is_paused).
                 if snaps is not None:
@@ -2147,9 +2151,10 @@ class Store(QObject):
         # undecided status.
         lab = {r.key for r in review.repo_roots() if r.is_gitlab}
         queued = {e.id: e for e in self.queued_tasks}
-        self._staged_queue = self._staged_queue + [
-            queued[k] for s in snaps if _undecided_merge_request(s, lab)
-            and (k := autofix.queue_key(autofix.WORK_CONFLICTS, s.item)) in queued]
+        undecided = [queued[k] for s in snaps if _undecided_merge_request(s, lab)
+                     and (k := autofix.queue_key(autofix.WORK_CONFLICTS, s.item)) in queued]
+        with self._staged_lock:
+            self._staged_queue = self._staged_queue + undecided
 
     def _reconcile_my_ci(self, snaps: list, now: float) -> None:
         """Level-triggered: any PR of mine whose head fails checks its base branch does
@@ -3323,7 +3328,8 @@ class Store(QObject):
             job=job,
             attempt=attempt,
         )
-        self._staged_queue = self._staged_queue + [entry]
+        with self._staged_lock:
+            self._staged_queue = self._staged_queue + [entry]
 
     def commit_queue(self) -> None:
         """Publish this poll's deferrals as the queue, arranged by the operator's
@@ -3651,7 +3657,8 @@ class Store(QObject):
             except Exception as exc:  # noqa: BLE001 — a missing/wedged core binary
                 self._note_unbuildable_ask(entry, exc)
                 continue
-            self._staged_queue = self._staged_queue + [task]
+            with self._staged_lock:
+                self._staged_queue = self._staged_queue + [task]
 
     def _note_unbuildable_ask(self, entry: autofix.RequestedWork, exc: Exception) -> None:
         """Say once, per ask, that its prompt would not assemble.
@@ -3943,7 +3950,8 @@ class Store(QObject):
         if job.item is None:
             return
         key = autofix.queue_key(job.audit_action, job.item)
-        self._staged_queue = [e for e in self._staged_queue if e.id != key]
+        with self._staged_lock:
+            self._staged_queue = [e for e in self._staged_queue if e.id != key]
         self._drop_queued_task(key)
 
     def _drop_queued_task(self, task_id: str) -> None:

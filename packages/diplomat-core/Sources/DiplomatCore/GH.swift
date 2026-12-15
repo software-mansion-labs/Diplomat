@@ -91,7 +91,7 @@ public enum GH {
     /// shell alone first, since the rc an interactive one reads may take long, wait on a
     /// terminal, or exit for want of one (`exec tmux`); then, for a gh only an rc puts on
     /// `PATH`, as `LoginShell.locate` asks. The path it names; nil when it names none;
-    /// `GHError.loginShellStalled` when the two have not exited by `lookupTimeout`.
+    /// `GHError.loginShellStalled` when the two have not answered by `lookupTimeout`.
     public static func loginShellWhichGH() throws -> String? {
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/sh"
         let probe = LoginShell.locateProbe("gh")
@@ -107,7 +107,9 @@ public enum GH {
     /// end would wait for that job. The wait is on the deadline rather than
     /// `waitUntilExit`: corelibs sees a process exit only once every descendant
     /// holding its end of the launch socketpair has, so that job would hold the
-    /// wait.
+    /// wait. Past the exit, the wait is for the answer or for nothing the shell started
+    /// to be left, as in `OpenCodeCLI.run`: a filter an rc put on stdout passes the
+    /// answer on after the shell exits.
     private static func ask(_ shell: String, _ arguments: [String],
                             until deadline: DispatchTime) throws -> String? {
         let outURL = FileManager.default.temporaryDirectory
@@ -128,13 +130,20 @@ public enum GH {
         let exited = DispatchSemaphore(value: 0)
         proc.terminationHandler = { _ in exited.signal() }
         do { try proc.run() } catch { proc.terminationHandler = nil; return nil }
-        if exited.wait(timeout: deadline) == .timedOut {
+        func stalled() -> GHError {
             // The whole group, as `OpenCodeCLI.run` kills it: what a hung profile or rc
             // started outlives the shell.
             kill(-proc.processIdentifier, SIGKILL)
-            throw GHError.loginShellStalled(shell: shell, seconds: lookupTimeout)
+            return GHError.loginShellStalled(shell: shell, seconds: lookupTimeout)
         }
-        return LoginShell.answer((try? Data(contentsOf: outURL)) ?? Data(), name: "gh")
+        if exited.wait(timeout: deadline) == .timedOut { throw stalled() }
+        func out() -> Data { (try? Data(contentsOf: outURL)) ?? Data() }
+        while !LoginShell.answered(out(), marker: LoginShell.locateMarker),
+              kill(-proc.processIdentifier, 0) == 0 {
+            guard DispatchTime.now() < deadline else { throw stalled() }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return LoginShell.answer(out(), name: "gh")
     }
 
     static func stop(_ proc: Process) {
