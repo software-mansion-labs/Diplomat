@@ -246,6 +246,8 @@ swaps the panel to a settings screen:
   (`tmux -L <session> attach`), and read with `capture-pane`;
   without tmux on the box Ghostty is not offered at all, because a run whose screen
   cannot be read holds its task-cap slot until a human closes the window.
+  Where an rc has put the iTerm or Terminal shell in tmux, the agent gets a server of
+  its own there too, so its `tmux kill-server` cannot end your sessions.
   The device allocator opens its repair agents in the same terminal: the applet
   publishes the one its spawns resolve to as `spawnTerminal` in `~/.diplomat/config.json`.
   Under [headless](#headless) it is where a clicked row opens.
