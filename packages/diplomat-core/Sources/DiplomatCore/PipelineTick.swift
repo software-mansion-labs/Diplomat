@@ -659,16 +659,18 @@ final class PipelineSync {
             mapped("Linear was not read")
         }
         let signedOut = "not signed in to Linear (Settings → Pipeline → Linear login)"
-        let method: LinearLogin.Method
+        let method: LinearLogin.Method, login: String
         do {
             guard let access = try io.linearAuth() else { return unreadable("Linear was not read: \(signedOut)") }
-            method = access.method
+            (method, login) = (access.method, access.login)
         } catch {
             return unreadable("Linear was not read: \(error.localizedDescription)")
         }
         let authorization = { [io] () throws -> String in
             guard let access = try io.linearAuth() else { throw LinearAPI.Failure.api(signedOut) }
-            guard access.method == method else { throw LinearAPI.Failure.api("the Linear login changed during the sync") }
+            guard access.method == method, access.login == login else {
+                throw LinearAPI.Failure.api("the Linear login changed during the sync")
+            }
             return access.authorization
         }
         let api: LinearAPI
