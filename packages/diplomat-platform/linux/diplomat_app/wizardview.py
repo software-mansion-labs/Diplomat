@@ -50,8 +50,8 @@ class WizardView(SpawnWizard):
         # resolved off the UI thread - mirrors ReviewWizardView's @State in Swift.
         self._specific_author = SpecificAuthor.UNKNOWN
         # The polled author login itself (macOS: specificAuthorLogin) - the
-        # pipeline's ban dimension, which SPAWN waits for; passed on only while the
-        # THEIRS disposition holds.
+        # pipeline's ban dimension, which SPAWN waits for; passed on unless the
+        # disposition is MINE.
         self._specific_author_login: str | None = None
         self._author_loading = False
         # The PR text the in-flight poll was launched for (debounce/supersede guard).
@@ -355,11 +355,11 @@ class WizardView(SpawnWizard):
 
         Only a single PR reaches the base class's dispatch at all: a sweep queues
         instead, and each ask it queues carries its own PR's author. So this is the
-        debounced poll's answer, trusted only while its THEIRS disposition holds - my
-        own PRs have no ban dimension to check."""
-        if self._specific_author == SpecificAuthor.THEIRS:
-            return self._specific_author_login
-        return None
+        debounced poll's answer; None for my own PR, which has no ban dimension to
+        check. An UNKNOWN disposition (my login unresolved) still passes it."""
+        if self._specific_author == SpecificAuthor.MINE:
+            return None
+        return self._specific_author_login
 
     def _can_spawn(self) -> bool:
         """A specific PR also waits for its polled author: dispatched without one, it
