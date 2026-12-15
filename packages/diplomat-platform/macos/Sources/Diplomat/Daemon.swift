@@ -1,3 +1,4 @@
+import DiplomatCore
 import Foundation
 
 /// First-run daemon setup. When launched from a terminal (`swift run`) and not
@@ -12,7 +13,7 @@ enum Daemon {
     static let scheduledAgents = ["\(label).autoupdate", "\(label).watchdog"]
 
     static func plist(_ label: String) -> URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/LaunchAgents/\(label).plist")
+        PrivateFiles.home.appendingPathComponent("Library/LaunchAgents/\(label).plist")
     }
     static var plistPath: String { plist(label).path }
     static var isInstalled: Bool {
@@ -86,7 +87,7 @@ enum Daemon {
     /// What the agents start a bundle's binary through, as `install/agent-launcher.sh`
     /// makes it: a link to `/usr/bin/env`, outside every checkout.
     static var launcher: URL {
-        URL(fileURLWithPath: NSHomeDirectory())
+        PrivateFiles.home
             .appendingPathComponent("Library/Application Support/Diplomat/Diplomat")
     }
 

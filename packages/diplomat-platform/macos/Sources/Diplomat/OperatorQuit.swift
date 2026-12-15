@@ -1,3 +1,4 @@
+import DiplomatCore
 import Foundation
 
 /// The mark a deliberate quit leaves, so the unattended jobs that bring a dead app back
@@ -6,7 +7,7 @@ import Foundation
 /// front-end's `selfupdate.mark_operator_quit`.
 enum OperatorQuit {
     /// `WatchdogTest` points it at a scratch file.
-    static var url = FileManager.default.homeDirectoryForCurrentUser
+    static var url = PrivateFiles.home
         .appendingPathComponent(".diplomat/operator-quit")
 
     /// Space set aside for the mark. A full APFS volume refuses even an empty file, but

@@ -105,9 +105,9 @@ enum BanList {
     /// The daemon's `BAN_DIR`, relocated by `DA_BAN_DIR` as in `src/paths.js`.
     static var dir: URL {
         if let env = ProcessInfo.processInfo.environment["DA_BAN_DIR"], !env.isEmpty {
-            return URL(fileURLWithPath: (env as NSString).expandingTildeInPath)
+            return URL(fileURLWithPath: PrivateFiles.expandingTilde(env))
         }
-        return FileManager.default.homeDirectoryForCurrentUser
+        return PrivateFiles.home
             .appendingPathComponent(".diplomat/pr-monitor")
     }
 

@@ -2639,7 +2639,7 @@ final class Store: ObservableObject {
     func networkPools(known: [NetworkSnapshot.Pool]) -> NetworkPools.Listing {
         let unread = rootPathsUnread + localRepoPaths.filter { path in
             !localRepoCheckouts.contains { $0.path == path && $0.read }
-        }.map { ($0 as NSString).expandingTildeInPath }
+        }.map(RepoRoots.expand)
         let others = localRepos
         var identities: [String: String] = [:]
         for repo in rootsLinked + others where identities[repo.host] == nil {
@@ -2652,9 +2652,7 @@ final class Store: ObservableObject {
     /// Say in the feed which pools the daemon had that the list it just took omits,
     /// each with what became of its path.
     func logPoolsLeft(_ known: [NetworkSnapshot.Pool], said: [NetworkPools.Pool]) {
-        let listed = Set((RepoPaths.rootPaths + localRepoPaths).map {
-            ($0 as NSString).expandingTildeInPath
-        })
+        let listed = Set((RepoPaths.rootPaths + localRepoPaths).map(RepoRoots.expand))
         let left = known.filter { pool in !said.contains { $0.id == pool.id } }
         for pool in left {
             AuditLog.log("auto", NetworkAudit.leave, "Left \(pool.id): " + (
@@ -4043,7 +4041,7 @@ final class Store: ObservableObject {
     /// The free space of whichever volume an agent here runs out of first: a repo root
     /// its worktree goes in, or the `~/.diplomat` tree beside the tool caches.
     nonisolated static func agentDisk() -> DiskFloor.Reading? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        let home = PrivateFiles.home
         return DiskFloor.lowest(of: RepoPaths.roots.map(\.path)
                                     + [home.appendingPathComponent(".diplomat").path])
     }

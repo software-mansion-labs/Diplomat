@@ -89,7 +89,7 @@ enum DiplomacyNetwork {
     static let legacyModule = "szpontnet"
 
     static var legacyStateDir: URL? = Headless.active ? nil
-        : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".diplomat/mesh")
+        : PrivateFiles.home.appendingPathComponent(".diplomat/mesh")
     static var legacyExitWait: TimeInterval = 5
 
     /// Seams a self-test fills.

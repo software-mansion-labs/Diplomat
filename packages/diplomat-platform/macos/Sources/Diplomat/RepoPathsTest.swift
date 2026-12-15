@@ -12,8 +12,8 @@ import Foundation
 /// The order of the five readings is what this pins: `DIPLOMAT_SELF_REPO`, the tree
 /// an unbundled run's assets sit in, the checkout around the bundle, the checkout
 /// `build-app.sh` recorded in Info.plist, then `~/dev/diplomat`. Also how long a
-/// resolution of the repo roots is kept (`RepoPaths.rootsTTL`), and what an Add in
-/// Settings stores (`RepoPaths.rootPaths(adding:to:)`).
+/// resolution of the repo roots is kept (`RepoPaths.rootsTTL`), what an Add in
+/// Settings stores (`RepoPaths.rootPaths(adding:to:)`), and that the app's `~` is `$HOME`.
 ///
 ///     DIPLOMAT_REPOPATHS_TEST=1 swift run Diplomat
 ///
@@ -237,6 +237,41 @@ enum RepoPathsTest {
         check("…over a list appends what it does not hold", more == ["/src/x", "/src/y"], "got \(more)")
         let same = RepoPaths.rootPaths(adding: [defaultRoot], to: [])
         check("…and picking the default over none lists it once", same == [defaultRoot], "got \(same)")
+
+        // Foundation's home ignores `HOME`, which the core, the daemon and Claude Code go by.
+        print("repopaths: ~ is $HOME")
+        let overrides = ["HOME", "DIPLOMAT_CONFIG", "DA_BAN_DIR", "DIPLOMAT_AUDIT_DIR", "DIPLOMAT_LOG_DIR",
+                         "DIPLOMAT_HERMES_DB", "DIPLOMAT_HERMES_ENV", "DA_BASE_DIR", "DIPLOMAT_REPO"]
+        let priorEnv = overrides.map { ($0, ProcessInfo.processInfo.environment[$0]) }
+        defer { for (k, v) in priorEnv { if let v { setenv(k, v, 1) } else { unsetenv(k) } } }
+        overrides.forEach { unsetenv($0) }
+        let envHome = scratch.appendingPathComponent("env-home").path
+        try? fm.createDirectory(atPath: envHome + "/plain", withIntermediateDirectories: true)
+        setenv("HOME", envHome, 1)
+        var underHome: [(String, String?, String)] = [
+            ("the shared config", AppConfig.url.path, "/.diplomat/config.json"),
+            ("the ban list", BanList.fileURL.path, "/.diplomat/pr-monitor/banned.json"),
+            ("the feed", AuditLog.fileURL.path, "/.diplomat/pr-monitor/audit.jsonl"),
+            ("the app log", AppLog.url.path, "/Library/Logs/diplomat.log"),
+            ("the quit mark", OperatorQuit.url.path, "/.diplomat/operator-quit"),
+            ("Hermes' store", HermesProbe.dbPath, "/.hermes/state.db"),
+            ("Hermes' env file", Spend.envURL.path, "/.hermes/.env"),
+            ("the allocator's socket", NodePackage.deviceAllocator.socketPath,
+             "/.diplomat/device-allocator/daemon.sock"),
+            ("the login agent", Daemon.plistPath, "/Library/LaunchAgents/\(Daemon.label).plist"),
+            ("the agents' launcher", Daemon.launcher.path, "/Library/Application Support/Diplomat/Diplomat"),
+            ("the default root", RepoPaths.defaultAgentRepo, "/dev/\(CoreAssets.repoCoordinates().repo)"),
+        ]
+        setenv("DIPLOMAT_CONFIG", "~/moved.json", 1)
+        setenv("DIPLOMAT_REPO", "~/repo", 1)
+        underHome += [("a ~ in DIPLOMAT_CONFIG", AppConfig.url.path, "/moved.json"),
+                      ("a ~ in DIPLOMAT_REPO", RepoPaths.agentRepoEnvOverride, "/repo")]
+        for (name, got, want) in underHome {
+            check("\(name) is under $HOME", got == envHome + want, "got \(got ?? "nil")")
+        }
+        let other = LocalRepos.resolve(["~/plain"])
+        check("an OTHER REPOS path at ~/plain is found", other == [LocalRepos.Checkout(path: "~/plain", repos: [])],
+              "got \(other)")
 
         if failures.isEmpty { print("repopaths: all passed") }
         else { print("repopaths: FAILED \(failures.count): \(failures.joined(separator: "; "))") }

@@ -272,7 +272,7 @@ struct SettingsView: View {
         panel.canChooseFiles = false
         // Claude Code's config directories are dot-directories.
         panel.showsHiddenFiles = true
-        panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        panel.directoryURL = PrivateFiles.home
         return panel
     }
 

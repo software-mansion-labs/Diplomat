@@ -15,7 +15,7 @@ import DiplomatCore
 /// path. Mirrors the Linux front-end's `selfupdate.repo_root` (env
 /// `DIPLOMAT_SELF_REPO`, else the checkout its own file sits in).
 enum RepoPaths {
-    private static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
+    private static var home: URL { PrivateFiles.home }
 
     /// The checkout root. Env-overridable; falls back to the conventional clone path
     /// (a personal, single-checkout setup). Everything that lives beside the app in
@@ -230,13 +230,7 @@ enum RepoPaths {
     /// `DIPLOMAT_REPO`, when it's set — the Settings screen shows that it wins.
     static var agentRepoEnvOverride: String? {
         let env = ProcessInfo.processInfo.environment["DIPLOMAT_REPO"] ?? ""
-        return env.isEmpty ? nil : expand(env)
-    }
-
-    /// Expand a leading `~` so a hand-typed "~/dev/argent" resolves like it would in
-    /// the shell (the spawn command single-quotes the path, so the shell won't).
-    private static func expand(_ path: String) -> String {
-        (path as NSString).expandingTildeInPath
+        return env.isEmpty ? nil : RepoRoots.expand(env)
     }
 
     /// How Settings describes one stored root. A relative entry gets its own state:

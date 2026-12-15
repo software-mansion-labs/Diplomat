@@ -1,3 +1,4 @@
+import DiplomatCore
 import Foundation
 
 /// How many dollars are left to spend on OpenRouter — the other currency a task can
@@ -65,9 +66,9 @@ enum Spend {
     /// Hermes' provider environment file, where its OpenRouter key is written.
     static var envURL: URL {
         if let env = ProcessInfo.processInfo.environment["DIPLOMAT_HERMES_ENV"], !env.isEmpty {
-            return URL(fileURLWithPath: (env as NSString).expandingTildeInPath)
+            return URL(fileURLWithPath: PrivateFiles.expandingTilde(env))
         }
-        return FileManager.default.homeDirectoryForCurrentUser
+        return PrivateFiles.home
             .appendingPathComponent(".hermes/.env")
     }
 
