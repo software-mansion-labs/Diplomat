@@ -540,6 +540,9 @@ class Store(QObject):
         self.starting_tasks: list[autofix.QueuedTask] = []
         # Starting keys the last commit no longer offered (:meth:`_requeue`).
         self._unoffered_starting: set[str] = set()
+        # Makes :meth:`_begin_starting`'s check and move one step: "execute now" takes a
+        # row on the GUI thread while the drain can be taking it on the poll worker.
+        self._starting_lock = threading.Lock()
         # This poll's deferrals, published as `queued_tasks` only once the whole cycle
         # has succeeded: a failed fetch means "we no longer know what is owed", which
         # is not the same as "nothing is owed", and must not empty the list.
@@ -3338,17 +3341,20 @@ class Store(QObject):
         so a poll landing mid-dispatch would draw it a second time, back in the queue
         it just left.
 
-        An ask forgotten since this poll offered it, as a cancel on the GUI thread
-        does, is left out."""
+        An ask forgotten or handed to the Diplomacy Network since this poll offered
+        it, as a cancel on the GUI thread or an execute now's worker does, is left
+        out."""
         staged = self._staged_queue + self._comms_kept_adopted(self._staged_queue)
         # A root whose read failed offered nothing this cycle; its rows stand.
         offered = {e.id for e in staged}
         staged += [e for e in self.queued_tasks + self.starting_tasks if e.id not in offered
                    and e.job.item is not None and self._held(e.job.item)]
         # Held to the publish, so a cancel either lands before the check or drops the
-        # published row. A task no monitor owns is an ask's (:meth:`_stage_queued`).
+        # published row, and a dispatch's settle either lands before the check or finds
+        # its task left out as starting. A task no monitor owns is an ask's
+        # (:meth:`_stage_queued`).
         with self._requested_lock:
-            asked = {r.key for r in self.requested_work}
+            asked = {r.key for r in self.requested_work if not r.offered}
             staged = [e for e in staged
                       if e.job.counter not in (None, PIPELINE_COUNTER) or e.id in asked]
             by_id = {e.id: e for e in staged}
@@ -3900,10 +3906,10 @@ class Store(QObject):
             here = (not diplomacynetwork.enabled()
                     or entry.job.kind == autofix.QUEUE_RATE_ACTION)
             claude = autobudget.in_claude(entry.job)
-            # The list moves under this loop: it waits on a spawn per task, and an
-            # "execute now" during one of those takes its row off the queue and starts
-            # it there and then. Re-reading the queue is what keeps the drain from
-            # dispatching that same task a second time when it reaches it.
+            # The list moves under this loop: it waits on a spawn per task and on the bay
+            # count below, and an "execute now" during either takes its row off the queue
+            # and starts it there and then. A row gone by here costs no count; one taken
+            # during the count is not dispatched again (:meth:`_run_queued_task`).
             if not any(e.id == entry.id for e in self.queued_tasks):
                 continue
             if outside(entry) or here in stopped or (here and claude in broke):
@@ -4020,19 +4026,23 @@ class Store(QObject):
         ``Store.heldByMonitor``."""
         return self.is_paused(task.job.counter) and task.id not in self._comms_owned
 
-    def _begin_starting(self, entry: autofix.QueuedTask) -> None:
+    def _begin_starting(self, entry: autofix.QueuedTask) -> bool:
         """Move one task out of the queue and into the starting band, where it stays
-        for as long as its dispatch runs.
+        for as long as its dispatch runs. False, moving nothing, when it is no longer
+        queued: another start took it.
 
-        Idempotent, and keyed by queue key like the queue itself: "execute now" marks
-        the task on the GUI thread so the row answers the press, and the worker it
-        starts goes through here again."""
-        if any(e.id == entry.id for e in self.starting_tasks):
-            return
-        self._unoffered_starting.discard(entry.id)
-        self.queued_tasks = [e for e in self.queued_tasks if e.id != entry.id]
-        self.starting_tasks = self.starting_tasks + [entry]
+        Keyed by queue key like the queue itself. "Execute now" takes the task on the
+        GUI thread so the row answers the press, and the worker it starts comes through
+        here again (:meth:`_run_queued_task`)."""
+        with self._starting_lock:
+            if (any(e.id == entry.id for e in self.starting_tasks)
+                    or not any(e.id == entry.id for e in self.queued_tasks)):
+                return False
+            self._unoffered_starting.discard(entry.id)
+            self.queued_tasks = [e for e in self.queued_tasks if e.id != entry.id]
+            self.starting_tasks = self.starting_tasks + [entry]
         self.tasks_changed.emit()
+        return True
 
     def _end_starting(self, task_id: str) -> None:
         """The spawn answered: the task is a running agent, back in the queue, or
@@ -4067,16 +4077,21 @@ class Store(QObject):
         This is also the one place a task crosses from the queue into the starting
         band, whether the drain reached it or the operator clicked: it is a row on the
         panel the whole way across, never drawn twice and never missing. One the gate
-        defers crosses back (:meth:`_requeue`)."""
-        self._begin_starting(entry)
+        defers crosses back (:meth:`_requeue`). The drain dispatches only a task it takes
+        here; ``forced`` runs one :meth:`execute_queued_task_async` already took."""
+        if not self._begin_starting(entry) and not forced:
+            return autofix.VERDICT_IN_FLIGHT
         try:
             verdict = self.dispatch_agent(
                 entry.job, autofix.SOURCE_AUTO, entry.attempt, bypass_capacity=True,
                 forced=forced,
             )
+            # While still starting, so a poll's commit never sees its ask standing
+            # with the task out of the band (:meth:`commit_queue`).
+            self._settle_requested(entry, verdict)
         finally:
-            # Paired with the line above whatever the dispatch does, because the band
-            # is the one list a poll cannot rebuild: :meth:`commit_queue` leaves a
+            # Paired with :meth:`_begin_starting` whatever the dispatch does, because the
+            # band is the one list a poll cannot rebuild: :meth:`commit_queue` leaves a
             # starting key out of the published queue deliberately. A raise that got
             # past here would leave a row that never resolves, over work nothing
             # re-offers — where the same raise costs only the poll it happened in.
@@ -4090,7 +4105,6 @@ class Store(QObject):
                          autofix.VERDICT_UNAFFORDABLE, bans.VERDICT_UNREADABLE,
                          diplomacynetwork.VERDICT_REFUSED):
             self._requeue(entry)
-        self._settle_requested(entry, verdict)
         return verdict
 
     def _record_queued_attempt(self, entry: autofix.QueuedTask) -> None:
@@ -4146,7 +4160,8 @@ class Store(QObject):
             self.error = f"{entry.job.label}: {bans.UNREADABLE}."
             self.changed.emit()
             return
-        self._begin_starting(entry)
+        if not self._begin_starting(entry):  # the drain took it during the reads above
+            return
 
         def work() -> None:
             self._execute_queued_task(entry)

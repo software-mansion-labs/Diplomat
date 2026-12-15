@@ -91,7 +91,7 @@ public enum GH {
     /// shell alone first, since the rc an interactive one reads may take long, wait on a
     /// terminal, or exit for want of one (`exec tmux`); then, for a gh only an rc puts on
     /// `PATH`, as `LoginShell.locate` asks. The path it names; nil when it names none;
-    /// `GHError.loginShellStalled` when the two have not exited by `lookupTimeout`.
+    /// `GHError.loginShellStalled` when the two have not answered by `lookupTimeout`.
     public static func loginShellWhichGH() throws -> String? {
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/sh"
         let probe = LoginShell.locateProbe("gh")
@@ -104,7 +104,9 @@ public enum GH {
 
     /// stdout is a file rather than a pipe: a job the profile leaves in the
     /// background keeps a pipe open after the shell exits, and reading it to the
-    /// end would wait for that job.
+    /// end would wait for that job. Past the exit, the wait is for the answer or for
+    /// nothing the shell started to be left, as in `OpenCodeCLI.run`: a filter an rc put
+    /// on stdout passes the answer on after the shell exits.
     private static func ask(_ shell: String, _ arguments: [String],
                             until deadline: DispatchTime) throws -> String? {
         let outURL = FileManager.default.temporaryDirectory
@@ -117,14 +119,23 @@ public enum GH {
         }
         guard let child = SessionChild(shell, arguments, environment: nil,
                                        stdout: outHandle.fileDescriptor) else { return nil }
+        func stalled() -> GHError {
+            child.killSession()
+            return GHError.loginShellStalled(shell: shell, seconds: lookupTimeout)
+        }
         while !child.hasExited {
-            guard DispatchTime.now() < deadline else {
-                child.killSession()
-                throw GHError.loginShellStalled(shell: shell, seconds: lookupTimeout)
-            }
+            guard DispatchTime.now() < deadline else { throw stalled() }
             Thread.sleep(forTimeInterval: 0.05)
         }
-        return LoginShell.answer((try? Data(contentsOf: outURL)) ?? Data(), name: "gh")
+        func out() -> Data { (try? Data(contentsOf: outURL)) ?? Data() }
+        // The shell leads its group, which holds what it started bar a job the rc gave a
+        // group of its own.
+        while !LoginShell.answered(out(), marker: LoginShell.locateMarker),
+              kill(-child.pid, 0) == 0 {
+            guard DispatchTime.now() < deadline else { throw stalled() }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return LoginShell.answer(out(), name: "gh")
     }
 
     static func stop(_ proc: Process) {

@@ -86,11 +86,8 @@ public enum OpenCodeCLI {
         // The marker is the probe's last output: with it in, a non-zero status is the rc's
         // (an EXIT trap); without it, the probe never ran.
         guard let out = run(shell, resolverArguments(shell: shell), within: resolveTimeout,
-                            environment: environment, anyStatus: true, answered: { out in
-                                out.range(of: Data(stateMarker.utf8), options: .backwards)
-                                    .map { out[$0.upperBound...].contains(UInt8(ascii: "\n")) }
-                                    ?? false
-                            }) else {
+                            environment: environment, anyStatus: true,
+                            answered: { LoginShell.answered($0, marker: stateMarker) }) else {
             return Resolution(path: nil, stateHome: nil)
         }
         let found = parseResolution(String(decoding: out, as: UTF8.self), name: "opencode",

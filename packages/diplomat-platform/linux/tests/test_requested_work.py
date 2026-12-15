@@ -568,6 +568,7 @@ def test_a_swept_ask_refused_for_a_ban_after_a_restart_says_to_sweep_again(swept
 
     reopened = Store()
     tasks = [reopened._requested_task(a) for a in reopened.requested_work]
+    reopened.queued_tasks = tasks
 
     assert [reopened._run_queued_task(t, forced=False) for t in tasks] == [
         autofix.VERDICT_BANNED] * 2
@@ -688,6 +689,112 @@ def test_an_ask_cancelled_while_the_poll_commits_stays_cancelled(swept_store, mo
     assert [r.key for r in swept_store.requested_work] == [key("review", 1)]
 
 
+def _execute_now_mid_poll(store, monkeypatch) -> None:  # noqa: F811
+    """An execute now whose dispatch answers between a poll's offer of the asks and its
+    commit, landing the moment the task leaves the starting band; then the next drain."""
+    (task,) = store.queued_tasks
+    store._staged_queue = []
+    store._offer_requested_work()
+    real_end = store._end_starting
+
+    def end_then_commit(task_id):
+        real_end(task_id)
+        store.commit_queue()
+
+    monkeypatch.setattr(store, "_end_starting", end_then_commit)
+    store._execute_queued_task(task)
+    monkeypatch.setattr(store, "_end_starting", real_end)
+    store._drain_queued_tasks([], set())
+
+
+@pytest.mark.parametrize("banned", [False, True])
+def test_an_execute_now_answering_mid_poll_is_not_run_again(swept_store, monkeypatch, banned):
+    from diplomat_runtime import activity
+
+    calls = _spawn_recorder(monkeypatch)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: (
+        [bans.BannedAuthor("dana", "prompt injection")] if banned else []))
+    swept_store.request_issue_sweep(
+        _issue_sweep(swept_store, target=issues.Target.SOMEONE, username="dana"))
+
+    _execute_now_mid_poll(swept_store, monkeypatch)
+
+    assert swept_store.queued_tasks == []
+    assert [c["prompt"] for c in calls] == ([] if banned else ["PROMPT:issues:41"])
+    assert len([e for e in activity.read() if e.action == "ban-skip"]) == int(banned)
+
+
+def test_an_execute_now_offered_to_the_network_mid_poll_is_not_offered_again(swept_store,
+                                                                            monkeypatch):
+    from diplomat_app import diplomacynetwork
+
+    offered = []
+    monkeypatch.setattr(diplomacynetwork, "enabled", lambda: True)
+    monkeypatch.setattr(Store, "_offer_tracked", lambda self, job, *a: (
+        offered.append(job.label), diplomacynetwork.Offered(f"t{len(offered)}"))[1])
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    swept_store.request_issue_sweep(
+        _issue_sweep(swept_store, target=issues.Target.SOMEONE, username="dana"))
+
+    _execute_now_mid_poll(swept_store, monkeypatch)
+
+    assert swept_store.queued_tasks == []
+    assert offered == ["Issues · #41 · deep"]
+    assert [(r.key, r.offered) for r in swept_store.requested_work] == [(key("issues", 41), "t1")]
+
+
+@pytest.mark.parametrize("worker", ["answered", "not yet run"])
+def test_an_execute_now_during_the_drains_bay_count_starts_the_fix_once(swept_store,
+                                                                      monkeypatch, worker):
+    """The count is a ``ps`` scan on the poll worker, and the GUI thread can take the row
+    inside it. An issue fix has no PR for the gate's in-flight check to catch."""
+    calls = _spawn_recorder(monkeypatch)
+    swept_store.request_issue_sweep(_issue_sweep(swept_store))
+    swept_store.auto_task_limit = 8
+    pressed, workers = [], []
+    if worker == "not yet run":
+        monkeypatch.setattr(Store, "start_background", lambda self, work: workers.append(work))
+    count = Store._auto_tasks_running
+
+    def counting(self):
+        if not pressed:
+            pressed.append(self.queued_tasks[0].id)
+            self.execute_queued_task_async(pressed[0])
+            assert self.wait_for_background() == []
+        return count(self)
+
+    monkeypatch.setattr(Store, "_auto_tasks_running", counting)
+    _poll(swept_store, monkeypatch)
+    for work in workers:
+        work()
+
+    assert pressed == [key("issues", 2)]
+    assert sorted(c["prompt"] for c in calls) == [
+        "PROMPT:issues:2", "PROMPT:issues:31", "PROMPT:issues:41"]
+
+
+def test_a_fix_the_drain_starts_during_execute_nows_reads_is_not_started_again(swept_store,
+                                                                             monkeypatch):
+    """Execute now reads the feed and the ban list on the GUI thread before it takes its
+    row, and a poll can drain meanwhile."""
+    calls = _spawn_recorder(monkeypatch)
+    swept_store.request_issue_sweep(_issue_sweep(swept_store))
+    swept_store.auto_task_limit = 8
+    read = Store.refresh_activity
+
+    def reading(self):
+        monkeypatch.setattr(Store, "refresh_activity", read)
+        _poll(self, monkeypatch)
+        read(self)
+
+    monkeypatch.setattr(Store, "refresh_activity", reading)
+    swept_store.execute_queued_task_async(key("issues", 2))
+    assert swept_store.wait_for_background() == []
+
+    assert sorted(c["prompt"] for c in calls) == [
+        "PROMPT:issues:2", "PROMPT:issues:31", "PROMPT:issues:41"]
+
+
 # ---- how they run ---------------------------------------------------------
 
 
@@ -751,6 +858,7 @@ def test_a_refused_find_is_queued_by_its_refusal_and_an_ask_by_the_ask_list(
                             lambda claude=None: autofix.Budget(affordable=False))
     swept_store.request_review_sweep(_sweep(swept_store))
     find, ask = _monitor_task(), swept_store.queued_tasks[0]
+    swept_store.queued_tasks = [find, *swept_store.queued_tasks]
 
     staged = {}
     for task in (find, ask):

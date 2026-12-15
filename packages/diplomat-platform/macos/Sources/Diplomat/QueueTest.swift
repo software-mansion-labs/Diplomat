@@ -76,6 +76,7 @@ enum QueueTest {
         await run.homelessAsks()
         await run.quotedSenderBans()
         await run.headlessDispatch()
+        await run.executeNowDuringBayCount()
         await run.failingCI()
         await run.sharedCIComments()
         await run.reviewThreadPages()
@@ -2126,6 +2127,43 @@ private extension QueueTestRun {
         emptyBook()
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
         store.pinRoots([argent])
+    }
+
+    func executeNowDuringBayCount() async {
+        // 34b. The drain's bay count is a suspension, and an "execute now" landing in it
+        //      starts the task there and then. An issue fix has no PR for the gate's
+        //      in-flight check to catch, so the drain has to find its row gone itself.
+        emptyBook()
+        store.requestedWork = []
+        store.queuedTasks = []
+        store.queueAutoRun = true
+        store.autoTaskLimit = 8
+        store.issues = [OpenIssue(number: 31, title: "issue 31",
+                                  url: "https://github.com/software-mansion/argent/issues/31",
+                                  author: "alice", authorAssociation: "MEMBER", createdAt: Date(),
+                                  updatedAt: Date(), commentCount: 0, assignees: [], labels: [],
+                                  memberResponded: false)]
+        _ = store.requestIssueSweep(IssueConfig(depth: "deep", me: "alice"))
+        let refusedBefore = AgentSpawner.refusedTerminals
+        let pressed = store.queuedTasks.first { $0.id == key("issues", 31) }
+        // Queued in this order on the main actor: the drain runs to its count, the click
+        // runs in it.
+        let drain = Task { await self.store.drainQueuedTasks(snaps: [], closed: []) }
+        let click = Task { await self.store.executeQueuedTask(self.key("issues", 31)) }
+        await drain.value
+        await click.value
+        check("an issue fix pressed while the drain counts its bays asks for one terminal: "
+              + "\(AgentSpawner.refusedTerminals - refusedBefore)",
+              AgentSpawner.refusedTerminals == refusedBefore + 1)
+        check("…and a drain reaching it once that start has ended takes nothing",
+              pressed.map { !store.beginStarting($0) } == true && store.startingTasks.isEmpty)
+        store.error = nil
+        store.queueAutoRun = autoRun
+        store.autoTaskLimit = 1
+        store.requestedWork = []
+        store.queuedTasks = []
+        store.issues = []
+        emptyBook()
     }
 
     func argentPR(_ n: Int) -> String { "https://github.com/software-mansion/argent/pull/\(n)" }

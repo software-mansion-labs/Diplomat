@@ -130,10 +130,11 @@ enum SpawnScriptTest {
         // agent's `kill-server` there must reach only this run's.
         check("…on a server of its own, labelled with the session's name",
               cmd.hasPrefix("'/opt/homebrew/bin/tmux' -L 'diplomat-abc' new-session "))
-        // Not "$SHELL": the staged file invokes an interactive login shell itself, and on
-        // a box whose zshrc execs tmux, one outside that one nests a second server.
+        // Handed "$SHELL", not run under it: the staged file invokes an interactive login
+        // shell itself, and on a box whose zshrc execs tmux, one outside that one nests a
+        // second server.
         check("…under /bin/sh, not the login shell",
-              cmd.contains("/bin/sh") && !cmd.contains("$SHELL"))
+              cmd.hasSuffix(" /bin/sh '\(launcher)' \"$SHELL\""), cmd)
         check("the session name is one a reap can recognise as ours",
               AgentSpawner.tmuxSession().hasPrefix(TerminalFocus.sessionPrefix))
 
@@ -208,6 +209,7 @@ enum SpawnScriptTest {
                   up && closed && !alive(), "up \(up), closed \(closed), alive \(alive())")
             hostileConfig(check)
         }
+        operatorShell(check)
 
         // Which terminal a spawn lands on. Ghostty leads because its window is created
         // WITH its command and so cannot drop one — but only where tmux can read the
@@ -621,5 +623,93 @@ enum SpawnScriptTest {
         // Where the operator may have given its agent more to do.
         check("…and outlives the window going", alive(watched), watched)
         _ = TerminalFocus.killSession(named: watched)
+    }
+
+    /// A spawn's staged file under an operator's `tmux.conf` naming a `default-shell`,
+    /// which tmux makes its panes' `$SHELL`: run as tmux runs it, then, where there is a
+    /// tmux, by a Ghostty and a headless spawn.
+    private static func operatorShell(_ check: (String, Bool, String) -> Void) {
+        let fm = FileManager.default
+        // Short: a socket's path is capped at 104 bytes.
+        let home = fm.temporaryDirectory.appendingPathComponent("dx-\(UUID().uuidString.prefix(6))")
+        let bin = home.appendingPathComponent("bin")
+        try? fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: home) }
+        let record = home.appendingPathComponent("rec")
+        func executable(_ url: URL, _ body: String) {
+            try? "#!/bin/sh\n\(body)\n".write(to: url, atomically: true, encoding: .utf8)
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        // Either shell records its own path, then runs the `-c` it is handed; the agent
+        // records the `$SHELL` it inherits.
+        let windowShell = home.appendingPathComponent("window-shell")
+        let defaultShell = home.appendingPathComponent("default-shell")
+        for shell in [windowShell, defaultShell] {
+            executable(shell, "printf '%s ' \"$0\" >> '\(record.path)'; shift; exec /bin/sh -c \"$2\"")
+        }
+        executable(bin.appendingPathComponent("claude"), "printf '%s\\n' \"$SHELL\" >> '\(record.path)'")
+        try? "set -g default-shell '\(defaultShell.path)'\n"
+            .write(to: home.appendingPathComponent(".tmux.conf"), atomically: true, encoding: .utf8)
+        let launcher = home.appendingPathComponent("l.sh")
+        let env = ["HOME": home.path, "TMUX_TMPDIR": home.path, "PATH": "\(bin.path):/usr/bin:/bin",
+                   "SHELL": windowShell.path, "TERM": "xterm-256color"]
+        let command = AgentSpawner.shellCommand(AgentSpawner.SpawnPlan(
+            promptFile: home.appendingPathComponent("prompt.txt"),
+            donePath: home.appendingPathComponent("done").path,
+            pidPath: home.appendingPathComponent("pid").path,
+            runner: .claude, port: 0, directory: home.path))
+        func recorded(_ start: () -> Void) -> String {
+            try? fm.removeItem(at: record)
+            start()
+            var seen = ""
+            for _ in 0..<50 where !seen.hasSuffix("\n") {
+                usleep(200_000)
+                seen = (try? String(contentsOf: record, encoding: .utf8)) ?? ""
+            }
+            return seen
+        }
+        let windows = "\(windowShell.path) \(windowShell.path)\n"
+
+        // As tmux execs the file: `$SHELL` its `default-shell`, `$1` what `tmuxCommand`
+        // hands it.
+        try? AgentSpawner.tmuxLauncher(command: command, session: "diplomat-abc", tmux: "/usr/bin/true")
+            .write(to: launcher, atomically: true, encoding: .utf8)
+        let staged = recorded {
+            _ = OpenCodeCLI.run("/bin/sh", [launcher.path, windowShell.path], within: 10,
+                                environment: env.merging(["SHELL": defaultShell.path]) { $1 })
+        }
+        check("the staged file runs its agent under the $SHELL handed to it, not its pane's",
+              staged == windows, staged)
+
+        guard TerminalFocus.tmuxAvailable else { return }
+        let prior = ProcessInfo.processInfo.environment["TMUX_TMPDIR"]
+        setenv("TMUX_TMPDIR", home.path, 1)
+        defer { if let prior { setenv("TMUX_TMPDIR", prior, 1) } else { unsetenv("TMUX_TMPDIR") } }
+        for detached in [false, true] {
+            let session = AgentSpawner.tmuxSession()
+            try? AgentSpawner.tmuxLauncher(command: command, session: session)
+                .write(to: launcher, atomically: true, encoding: .utf8)
+            let tmux = AgentSpawner.tmuxCommand(session: session, launcher: launcher.path,
+                                                detached: detached)
+            let window = Process()
+            let seen = recorded {
+                if detached {
+                    _ = OpenCodeCLI.run("/bin/sh", ["-c", tmux], within: 10, environment: env)
+                } else {
+                    // A Ghostty window's session is attached, so it needs a terminal.
+                    window.executableURL = URL(fileURLWithPath: "/usr/bin/script")
+                    window.arguments = ["-q", "/dev/null", "/bin/sh", "-c", tmux]
+                    window.environment = env
+                    window.standardInput = FileHandle.nullDevice
+                    window.standardOutput = FileHandle.nullDevice
+                    try? window.run()
+                }
+            }
+            _ = TerminalFocus.killSession(named: session)
+            if window.isRunning { window.terminate(); window.waitUntilExit() }
+            check("\(detached ? "a headless" : "a Ghostty") spawn's agent runs under the window's "
+                    + "$SHELL and inherits it, not tmux's default-shell",
+                  seen == windows, seen)
+        }
     }
 }

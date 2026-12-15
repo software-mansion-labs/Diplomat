@@ -4890,6 +4890,7 @@ do {
     // A login PATH that holds no gh, whatever the host has installed, so only the rc puts
     // one on it.
     let noGh = "PATH=/nonexistent\n"
+    let slowFilter = "exec > >(/bin/sleep 0.5; exec /bin/cat)\n"
     var tried = 0
     for (real, files) in [
         ("/bin/zsh", [".zprofile": addBin + "echo Welcome\n"]),
@@ -4903,6 +4904,11 @@ do {
         ("/bin/bash", [".bash_profile": addBin + "echo Welcome\n"]),
         ("/bin/bash", [".bash_profile": noGh, ".bashrc": addBin]),
         ("/bin/dash", [".profile": addBin + "echo Welcome\n"]),
+        // A filter on stdout passes the answer on after the shell has exited.
+        ("/bin/zsh", [".zprofile": addBin + slowFilter]),
+        ("/bin/zsh", [".zprofile": noGh, ".zshrc": addBin + slowFilter]),
+        ("/bin/bash", [".bash_profile": addBin + slowFilter]),
+        ("/bin/bash", [".bash_profile": noGh, ".bashrc": addBin + slowFilter]),
     ] where FileManager.default.isExecutableFile(atPath: real) {
         tried += 1
         let home = dir.appendingPathComponent("home-\(tried)")
