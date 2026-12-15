@@ -1843,7 +1843,7 @@ func pipelineSmoke() throws {
     var rotatingIO = rotating.io()
     rotatingIO.linearAuth = {
         issued += 1
-        return .init(.key, "Bearer t\(issued)")
+        return .init(.key, "Bearer t\(issued)", login: smokeKey)
     }
     _ = PipelineTick.run(settings: PipelineSettings(roots: [root], linearTeams: [team]), now: t0,
                          dir: base.appendingPathComponent("rotating"), io: rotatingIO)
@@ -2013,6 +2013,56 @@ private func pipelineMCP(base: URL, root: PipelineSettings.Root, team: PipelineS
     let sw = PipelineTick.run(settings: every, now: t0, dir: base.appendingPathComponent("mcp-swapped"), io: swappedIO)
     check(sw.notices == ["Linear: the Linear login changed during the sync"] && swapped.authorizations.isEmpty,
           "a login changed mid-sync: \(sw.notices) \(swapped.authorizations)")
+    // Signed out, then in by key to another workspace, while a split asks claude: nothing
+    // more is sent to either.
+    let first = fixture(), other = only([])
+    let otherKey = "lin_api_other_workspace"
+    let workspaceDir = base.appendingPathComponent("key-other-workspace")
+    func whoami(_ name: String) -> SlackAPI.Transport {
+        { _ in (200, [:], json(["data": ["viewer": ["name": name], "organization": ["name": name]]])) }
+    }
+    _ = try LinearLogin.signIn(key: smokeKey, in: workspaceDir, transport: whoami("Acme"))
+    first.onClaude = { _ in
+        first.onClaude = nil
+        _ = try? LinearLogin.signOut(in: workspaceDir)
+        _ = try? LinearLogin.signIn(key: otherKey, in: workspaceDir, transport: whoami("Other"))
+    }
+    var workspaceIO = first.io()
+    workspaceIO.linear = { $0.headers["Authorization"] == otherKey ? try other.linear($0) : try first.linear($0) }
+    workspaceIO.linearAuth = { try LinearLogin.access(in: workspaceDir) }
+    var split = every
+    split.force = .init(fracture: [linearURL("ENG-1")])
+    let ws = PipelineTick.run(settings: split, now: t0, dir: workspaceDir, io: workspaceIO)
+    let changed = ["ENG-1 was not written to: it could not be read again: Linear: the Linear login changed during the sync",
+                   "ENG-1 was not split: ENG-1 could not be read again, or changed"]
+    let splits = ["sonnet fracture Wrong color in the header", "sonnet fracture Split the storage layer"]
+    check(first.claudeCalls == splits && other.linearOps.isEmpty
+          && first.linearOps == ["Issues", "Issues", "Issue", "Labels", "LabelCreate", "AddLabel"] && ws.notices == changed,
+          "a login to another workspace mid-sync: \(other.linearOps) \(other.writes) \(first.linearOps) \(ws.notices)")
+    // The same through Linear's MCP server, where each sign-in registers its own client:
+    // nor are the issues read kept under the new login.
+    let (mcpFirst, mcpFirstDir) = try twin(true, "other-workspace")
+    let mcpOther = only([])
+    mcpOther.mcp = true
+    func mcpLogin(_ token: String, _ client: String) throws {
+        try json(["method": "mcp", "accessToken": token, "clientID": client, "user": "Ada", "organization": client])
+            .write(to: mcpFirstDir.appendingPathComponent("linear-login.json"))
+    }
+    try mcpLogin("acc-first", "cid-first")
+    mcpFirst.onClaude = { _ in
+        mcpFirst.onClaude = nil
+        _ = try? LinearLogin.signOut(in: mcpFirstDir, transport: { _ in (200, [:], Data()) })
+        try? mcpLogin("acc-other", "cid-other")
+    }
+    var mcpIO = mcpFirst.io()
+    mcpIO.linear = {
+        $0.headers["Authorization"] == "Bearer acc-other" ? try mcpOther.mcpServer($0) : try mcpFirst.mcpServer($0)
+    }
+    mcpIO.linearAuth = { try LinearLogin.access(in: mcpFirstDir) }
+    let mw = PipelineTick.run(settings: split, now: t0, dir: mcpFirstDir, io: mcpIO)
+    check(mcpFirst.claudeCalls == splits && mcpOther.authorizations.isEmpty && mw.notices == changed
+          && !FileManager.default.fileExists(atPath: mcpFirstDir.appendingPathComponent("linear-mcp-cache.json").path),
+          "an MCP login to another workspace mid-sync: \(mcpOther.mcpTools) \(mcpFirst.mcpTools) \(mw.notices)")
     // Signed out mid-sync: the issues read are not kept.
     let (out, outDir) = try twin(true, "signed-out")
     let outCache = outDir.appendingPathComponent("linear-mcp-cache.json")
@@ -2491,7 +2541,8 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     try fm.createDirectory(at: PipelineLog.dir, withIntermediateDirectories: true)
     try Data(#"{"method":"mcp","accessToken":"from_home","user":"Ada","organization":"Acme"}"#.utf8)
         .write(to: PipelineLog.dir.appendingPathComponent("linear-login.json"))
-    check((try? PipelineIO.live.linearAuth()) == .init(.mcp, "Bearer from_home"), "the Linear login is read under $HOME")
+    check((try? PipelineIO.live.linearAuth()) == .init(.mcp, "Bearer from_home", login: ""),
+          "the Linear login is read under $HOME")
     let banDir = home.appendingPathComponent(".diplomat/pr-monitor")
     try fm.createDirectory(at: banDir, withIntermediateDirectories: true)
     func ban(_ logins: [String]) throws {
