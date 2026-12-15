@@ -448,8 +448,10 @@ extension Store {
                                         fastTrack: self.pipelineFastTrack, rate: self.pipelineRate,
                                         off: self.pipelineRootsOff))
         }
-        let gone = unowed(requestedWork).subtracting(startingTasks.map(\.id))
-        let displaced = unowed(requestedWork.flatMap(\.displaced))
+        let starting = Set(startingTasks.map(\.id))
+        let gone = unowed(requestedWork).subtracting(starting)
+        // A starting one may have booked its own offer under the displaced one's task id.
+        let displaced = unowed(requestedWork.filter { !starting.contains($0.key) }.flatMap(\.displaced))
         var carried = Set<String>()
         for at in requestedWork.indices where displaced.contains(requestedWork[at].key) {
             carried.formUnion(requestedWork[at].displaced.map(\.offered))

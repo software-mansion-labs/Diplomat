@@ -1402,7 +1402,8 @@ class RequestedWork:
     swept: bool = False
     #: The Pipeline ask the network carries that this one took the place of
     #: (``Store._request``), whose offer a sync that no longer owes it takes back
-    #: (``Store._withdraw_pipeline_asks``).
+    #: (``Store._withdraw_pipeline_asks``). Dropped once this one is offered, which waits
+    #: for the Pipeline's run to leave the book and may reuse its task id.
     displaced: RequestedWork | None = None
 
     @property

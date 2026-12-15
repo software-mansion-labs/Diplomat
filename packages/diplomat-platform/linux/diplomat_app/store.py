@@ -3757,7 +3757,8 @@ class Store(QObject):
         """Mark the ask ``key`` as carried by network ``task`` ("" for none)."""
         with self._requested_lock:
             self.requested_work = [
-                dataclasses.replace(r, offered=task) if r.key == key else r
+                dataclasses.replace(r, offered=task, displaced=None if task else r.displaced)
+                if r.key == key else r
                 for r in self.requested_work]
 
     def _forget_offered(self, task: str) -> None:
@@ -6310,11 +6311,14 @@ class Store(QObject):
                                           rate=self.pipeline_rate, handed=handed,
                                           off=self._pipeline_off()))
 
-        gone = unowed(self.requested_work) - {e.id for e in self.starting_tasks}
+        starting = {e.id for e in self.starting_tasks}
+        gone = unowed(self.requested_work) - starting
         roots = len(review.repo_roots())
         with self._requested_lock:
             asks = self.requested_work
-            displaced = unowed([w.displaced for w in asks if w.displaced])
+            # A starting one may have booked its own offer under the displaced one's task id.
+            displaced = unowed([w.displaced for w in asks
+                                if w.displaced and w.key not in starting])
             carried = {w.displaced.offered for w in asks if w.key in displaced}
             if displaced:
                 self.requested_work = [dataclasses.replace(w, displaced=None)

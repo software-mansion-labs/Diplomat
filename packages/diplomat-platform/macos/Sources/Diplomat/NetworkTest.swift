@@ -13,11 +13,18 @@ enum NetworkTest {
         private var refusals: [String: (Int, String)] = [:]
         private var refusedItems: [String: (Int, String)] = [:]
         private var offers = 0
+        private var byItem = false
         private var asked: [String: Int] = [:]
 
         func set(_ doc: [String: Any]) {
             lock.lock(); defer { lock.unlock() }
             snapshot = doc
+        }
+
+        /// Name each offer's task by its item, as the daemon does for one naming a PR or issue.
+        func nameTasksByItem(_ on: Bool) {
+            lock.lock(); defer { lock.unlock() }
+            byItem = on
         }
 
         func count(_ route: String) -> Int {
@@ -46,7 +53,8 @@ enum NetworkTest {
             case NetworkRoute.state: return (200, NetworkTest.json(snapshot))
             case NetworkRoute.offer:
                 offers += 1
-                return (200, NetworkTest.json(["taskId": "task-\(offers)"]))
+                let item = byItem ? body["item"] as? String : nil
+                return (200, NetworkTest.json(["taskId": item.map { "task-\($0)" } ?? "task-\(offers)"]))
             case NetworkRoute.invite: return (200, NetworkTest.json(["invite": "dn-invite-1"]))
             case NetworkRoute.join: return (200, NetworkTest.json(["pool": "github.com/o/r"]))
             default: return (200, NetworkTest.json(["ok": true]))
@@ -1785,6 +1793,57 @@ private extension NetworkTestRun {
                 } == ["\(taken) \(NetworkRoute.withdrawNotOwed)"]
                 && store.requestedWork.map(\.offered) == [piped[0], ""]
                 && store.requestedWork.last == sweptFix)
+        store.requestedWork = []
+        store.queuedTasks = []
+        _ = AgentRegistry.forget(Set(AgentRegistry.load().map(\.runID)))
+        script.nameTasksByItem(true)
+        let laterURL = "https://github.com/o/r/issues/90304"
+        await store.applyPipeline(PipelineTickResult(at: Date(), effects: [
+            .fixIssue(repo: "o/r", number: 90304, url: laterURL, author: "carol")]))
+        await store.drainQueuedTasks(snaps: [], closed: [])
+        let later = store.requestedWork.first?.offered ?? ""
+        script.set(snapshot(offers: [offerRow(later, "claimed", executor: away)]))
+        let sweptLater = Store.RequestedWork(
+            number: 90304, url: laterURL, author: "",
+            config: .issues(IssueConfig(target: .contributors, me: "latekvo").forIssue(90304)), repo: "o/r")
+        let tookLater = store.requestOne(sweptLater)
+        script.set(snapshot(offers: [offerRow(later, "done", executor: away, outcome: ["ok": true])]))
+        await store.settleAgents()
+        await store.settleAgents()
+        let ended = !later.isEmpty && booked(later) == nil
+        let entry = store.queuedTasks.first { $0.id == sweptLater.key }
+        let startedLater = entry.map { store.beginStarting($0) } ?? false
+        let now = Date().timeIntervalSince1970
+        let ownRun = AgentRegistry.createRun(AgentState.RunRecord(
+            runID: AgentRegistry.newRunID(now: now), dispatchedAt: now, kind: "issues", network: later),
+                                             prompt: "")
+        script.set(snapshot(offers: [offerRow(later, "pooled")]))
+        let withdrawsLater = requests(NetworkRoute.withdraw).count
+        store.pipelineFix = false
+        for _ in 0..<10 where requests(NetworkRoute.withdraw).count == withdrawsLater {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        check("…but not the offer the ask in its place books under the same task once that run "
+                + "ended, while it starts",
+              tookLater && ended && startedLater && ownRun != nil
+                && requests(NetworkRoute.withdraw).count == withdrawsLater)
+        if let entry {
+            store.endStarting(entry.id)
+            store.queuedTasks.append(entry)
+        }
+        _ = AgentRegistry.forget(Set(AgentRegistry.load().map(\.runID)))
+        store.pipelineFix = true
+        await store.drainQueuedTasks(snaps: [], closed: [])
+        script.set(snapshot(offers: [offerRow(later, "claimed", executor: away)]))
+        store.pipelineFix = false
+        for _ in 0..<10 where requests(NetworkRoute.withdraw).count == withdrawsLater {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        check("…nor once it is offered",
+              booked(later)?.pipeline == false && requests(NetworkRoute.withdraw).count == withdrawsLater
+                && store.requestedWork.map(\.offered) == [later]
+                && store.requestedWork.first?.displaced == [])
+        script.nameTasksByItem(false)
         store.requestedWork = []
         store.pipelineEnabled = false
         store.pipelineFix = false

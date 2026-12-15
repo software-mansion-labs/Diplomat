@@ -4465,8 +4465,10 @@ final class Store: ObservableObject {
         /// Queued by a Review-PRs or Fix-issues sweep, which sweeping again asks for anew.
         var swept = false
         /// The Pipeline ask the network carries that this one took the place of (`request`),
-        /// whose offer a sync that no longer owes it takes back (`withdrawPipelineAsks`). At
-        /// most one: an array because a struct cannot hold itself.
+        /// whose offer a sync that no longer owes it takes back (`withdrawPipelineAsks`).
+        /// Dropped once this one is offered, which waits for the Pipeline's run to leave the
+        /// book and may reuse its task id. At most one: an array because a struct cannot hold
+        /// itself.
         var displaced: [RequestedWork] = []
 
         /// This ask's identity everywhere it has one: the queued task's id, the row
@@ -4857,6 +4859,7 @@ final class Store: ObservableObject {
     private func markOffered(_ key: String, task: String) {
         guard let at = requestedWork.firstIndex(where: { $0.key == key }) else { return }
         requestedWork[at].offered = task
+        if !task.isEmpty { requestedWork[at].displaced = [] }
     }
 
     /// Drop the ask the network carried as `task`: its run is over, or the operator

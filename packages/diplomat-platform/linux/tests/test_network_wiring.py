@@ -1010,6 +1010,49 @@ def test_the_offer_of_a_pipeline_ask_another_took_the_place_of_is_withdrawn_once
 
 
 @pytest.mark.parametrize("kind", PIPELINE_EFFECTS)
+@pytest.mark.parametrize("how", ["switched off", "not owed"])
+def test_an_ask_offered_after_the_pipeline_run_it_took_the_place_of_keeps_its_offer(
+        piped, daemon, monkeypatch, kind, how):
+    """Offered under the same task id: the daemon names a task by its item."""
+    d = daemon(takes_offers())
+    _spawn_recorder(monkeypatch)
+    other = _offered_and_taken(piped, d, monkeypatch, _pipeline_effect(kind))
+    _ended(piped, d, "t1")
+    _poll(piped, monkeypatch)
+    d.state = snapshot(offers=[offer("t1", "claimed", executor=PEER)])
+    if how == "switched off":
+        setattr(piped, "pipeline_fast_track" if kind == "review" else "pipeline_fix", False)
+    else:
+        _pipeline_sync(piped)
+    assert piped.wait_for_background() == []
+    assert d.sent("withdraw") == []
+    assert piped.requested_work == [dataclasses.replace(other, offered="t1")]
+
+
+@pytest.mark.parametrize("kind", PIPELINE_EFFECTS)
+def test_a_switch_off_while_the_ask_in_its_place_books_its_offer_withdraws_nothing(
+        piped, daemon, monkeypatch, kind):
+    """Booked under the Pipeline's task id, the ask still starting."""
+    d = daemon(takes_offers())
+    _spawn_recorder(monkeypatch)
+    other = _offered_and_taken(piped, d, monkeypatch, _pipeline_effect(kind))
+    _ended(piped, d, "t1")
+    d.state = snapshot(offers=[offer("t1", "pooled")])
+    book = Store._book_offer
+
+    def booked_then_switched_off(self, *args):
+        verdict = book(self, *args)
+        setattr(self, "pipeline_fast_track" if kind == "review" else "pipeline_fix", False)
+        return verdict
+
+    monkeypatch.setattr(Store, "_book_offer", booked_then_switched_off)
+    _poll(piped, monkeypatch)
+    assert piped.wait_for_background() == []
+    assert d.sent("withdraw") == []
+    assert piped.requested_work == [dataclasses.replace(other, offered="t1")]
+
+
+@pytest.mark.parametrize("kind", PIPELINE_EFFECTS)
 def test_another_ask_in_the_place_of_an_offered_pipeline_ask_runs_after_its_run(
         piped, daemon, monkeypatch, kind):
     """t1 stays the Pipeline's run, concluding its record, and no second Pipeline ask follows
