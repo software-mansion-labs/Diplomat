@@ -5509,9 +5509,10 @@ private func pipelineKept(base: URL, root: PipelineSettings.Root, team: Pipeline
     rateFirst.onItem = nil
     rateFirst.issues[0].labels = []
     let rs2 = sync(rateFirst, PipelineSettings(roots: [root], rate: true), dir("stop-mid-rating"), later(10))
-    check(rs.claude == ["sonnet Typo on the login button"] && rs.writes.isEmpty && rsHeld.writes.isEmpty
-          && rs2.claude.isEmpty && rs2.writes.contains("+risk:low #1") && rs2.writes.contains("+complexity:low #1"),
-          "a stop label put on during a rating: \(rs.writes), \(rsHeld.writes) then \(rs2.claude) \(rs2.writes)")
+    check(rs.claude == ["sonnet Typo on the login button"] && rs.writes.isEmpty && rsHeld.claude.isEmpty
+          && rsHeld.writes.isEmpty && rs2.claude.isEmpty && rs2.writes.contains("+risk:low #1")
+          && rs2.writes.contains("+complexity:low #1"),
+          "a stop label put on during a rating: \(rs.writes), \(rsHeld.claude) \(rsHeld.writes) then \(rs2.claude) \(rs2.writes)")
     // Triage and stop labels hold any issue, rated or not, ahead of a split's own hold.
     let holds = only([1, 3])
     holds.issues[0].labels = ["wontfix"]
@@ -6309,6 +6310,33 @@ private func pipelineRateJobs(base: URL, root: PipelineSettings.Root, t0: Date) 
     check(asks(q2) == [rateFX(prURL(11), 11, "2", author: "op")] && files(qd) == ["2.job.json"],
           "pushed to while queued: \(q2.result.effects) \(files(qd))")
 
+    // A stop label put on during the call or after it, then taken off with no push: the answer
+    // is applied, with no second call at that head.
+    for during in [true, false] {
+        let s = only([11]), sd = dir("stopped-" + (during ? "during" : "after"))
+        let rateOnly = PipelineSettings(roots: [root], rate: true)
+        _ = sync(s, rateOnly, sd, t0, drain: false)
+        var held: Synced?
+        func hold() {
+            s.prs[0].labels = ["wip"]
+            held = sync(s, rateOnly, sd, later(5), drain: false)
+        }
+        if during { s.onClaude = { _ in s.onClaude = nil; hold() } }
+        _ = PipelineRateJob.run(item: prURL(11), stamp: "1", dir: sd, io: s.io())
+        if !during { hold() }
+        s.prs[0].labels = []
+        let s3 = sync(s, rateOnly, sd, later(10))
+        check(s.claudeCalls == ["opus Fix the docs link"] && held.map(asks) == [] && held?.writes == []
+              && s3.writes == ["label risk:low exists", "+risk:low #11", "label complexity:low exists", "+complexity:low #11"],
+              "a stop label put on \(during ? "during" : "after") the call: \(s.claudeCalls) "
+                + "\(held.map { "\($0.result.effects) \($0.writes)" } ?? "nil") then \(s3.writes)")
+    }
+    let so = only([11]), sod = dir("stopped-rate-off")
+    _ = sync(so, PipelineSettings(roots: [root], rate: true), sod, t0, drain: false)
+    so.prs[0].labels = ["wip"]
+    _ = sync(so, PipelineSettings(roots: [root]), sod, later(5), drain: false)
+    check(files(sod).isEmpty, "a held ask with Rate switched off: \(files(sod))")
+
     // A second rating's answer is no second rating once a person took the first one's labels
     // off: the PR is asked about again, for a first rating.
     let relabelled = only([14, 24])
@@ -6352,6 +6380,10 @@ private func pipelineRateJobs(base: URL, root: PipelineSettings.Root, t0: Date) 
     check(numbers(m1) == ["41@1", "42@2", "43@3", "44@4"] && numbers(m2) == numbers(m1)
           && numbers(m3) == ["42@2", "43@3", "44@4", "45@5"] && m3.writes == ["label risk:high exists", "+risk:high #41", "label complexity:high exists", "+complexity:high #41"],
           "the cap on asks: \(numbers(m1)) \(numbers(m2)) \(numbers(m3)) \(m3.writes)")
+    // An ask a stop label holds takes no room.
+    many.issues[1].labels = ["wip"]
+    let m4 = sync(many, rateOnly, md, later(15), drain: false)
+    check(numbers(m4) == ["43@3", "44@4", "45@5", "46@6"], "a held ask on the cap: \(numbers(m4))")
 
     // Rate switched off drops the asks it did not force, so none holds a fix; on again, asked anew.
     let off = only([1])
