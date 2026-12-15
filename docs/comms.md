@@ -47,7 +47,9 @@ in that repo's checkout. Its prompt quotes every message the triage read.
 So a "can you look at #412 when you get a chance?" lands #412's review ahead of every review you
 asked for - behind only what the monitors owe GitHub - and a "the installer dies on Node 22 for me"
 has an agent reproducing it before you have read it. Work that is already queued or running for
-that PR or issue is moved up or followed instead of started twice. Each of the three acting rows has
+that PR or issue is moved up or followed instead of started twice, but for a Pipeline job the
+[Diplomacy Network](network.md) holds: the Pipeline may still take that back, so the ask is queued
+instead. Each of the three acting rows has
 its own switch in Settings; a ban has none, as no other place an injection is caught has one.
 
 Nothing Comms queues jumps the machine: the [task cap](automation.md#autonomous-monitors), the

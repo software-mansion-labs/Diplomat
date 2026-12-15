@@ -33,6 +33,7 @@ enum CommsTest {
         guard run.startedFinished() else { return run.pass }
         await run.askedTwice()
         await run.neverStarted()
+        await run.pipelineNetworkRun()
         await run.tickCallsFailed()
         await run.noAction()
         await run.issueGate()
@@ -224,6 +225,12 @@ private extension CommsTestRun {
                                author: "frank", isOpen: true, state: "OPEN"),
             90052: CommsTarget(number: 90052, url: "https://github.com/o/r/issues/90052",
                                author: "frank", isOpen: true, state: "OPEN"),
+            90053: CommsTarget(number: 90053, url: "https://github.com/o/r/pull/90053",
+                               author: "gina", isOpen: true, state: "OPEN"),
+            90054: CommsTarget(number: 90054, url: "https://github.com/o/r/issues/90054",
+                               author: "gina", isOpen: true, state: "OPEN"),
+            90055: CommsTarget(number: 90055, url: "https://github.com/o/r/pull/90055",
+                               author: "gina", isOpen: true, state: "OPEN"),
             90060: CommsTarget(number: 90060, url: "https://github.com/o/r/pull/90060",
                                author: "gina", isOpen: true, state: "OPEN"),
             90070: CommsTarget(number: 90070, url: "https://github.com/o/r/pull/90070",
@@ -775,6 +782,52 @@ private extension CommsTestRun {
         store.publishForSelfTest(Store.AgentPass(tick: tick, windows: [:], attached: .present([])))
         check("…and each its finish once that row is gone",
               [askTwin, askRunning, askFixRunning].allSatisfy { folded($0)?.finishedAt != nil })
+    }
+
+    // MARK: a network run of a Pipeline ask
+    func pipelineNetworkRun() async {
+        func carried(_ row: Store.AgentRow, _ task: String) -> Store.AgentRow {
+            var row = row
+            row.record.network = task
+            return row
+        }
+        var fastTrack = ReviewConfig(target: .specific, me: "latekvo", specificPR: "90053")
+        fastTrack.fastTrack = true
+        var pipelineFix = IssueConfig(target: .specific, me: "latekvo", specificIssue: "90054")
+        pipelineFix.pipeline = true
+        var asks = [Store.RequestedWork(number: 90053, url: "https://github.com/o/r/pull/90053",
+                                        author: "", config: .review(fastTrack)),
+                    Store.RequestedWork(number: 90054, url: "https://github.com/o/r/issues/90054",
+                                        author: "", config: .issues(pipelineFix)),
+                    review(90055)]
+        for (i, task) in ["task-1", "task-2", "task-3"].enumerated() { asks[i].offered = task }
+        store.requestedWork += asks
+        store.pinAgentRows([
+            carried(run("r-pipe-review", 90053, "review", "Auto · Review · #90053"), "task-1"),
+            carried(run("r-pipe-fix", nil, "issues", "Issues · #90054 · deep",
+                        link: "https://github.com/o/r/issues/90054"), "task-2"),
+            carried(run("r-swept", 90055, "review", "Review · #90055 · deep"), "task-3")])
+        let askReview = item(.review, 90053)
+        let askFix = item(.fixIssue, 90054)
+        let askSwept = item(.review, 90055)
+        await apply([askReview, askFix, askSwept])
+        let keys = ["issues:o/r#90054", "review:o/r#90053", "review:o/r#90055"]
+        func held() -> [String] {
+            store.requestedWork.filter { keys.contains($0.key) }
+                .map { "\($0.key) \($0.config.isPipeline) \($0.offered)" }.sorted()
+        }
+        let asked = ["issues:o/r#90054 false ", "review:o/r#90053 false ", "review:o/r#90055 false task-3"]
+        check("a review or fix the network runs for the Pipeline is asked for in the Pipeline's place, "
+              + "not followed: \(outcome(askReview)); \(outcome(askFix)); \(held())",
+              outcome(askReview) == "queued, at the front of its band"
+                && outcome(askFix) == "queued, at the front of its band" && held() == asked)
+        check("…while a network run of another asker's is followed", outcome(askSwept) == "already running")
+        store.pipelineFastTrack = false
+        store.pipelineFix = false
+        check("…and the asks outlive the Pipeline's switches going off: \(held())", held() == asked)
+        store.pinAgentRows([])
+        store.requestedWork.removeAll { keys.contains($0.key) }
+        store.queuedTasks.removeAll { keys.contains($0.id) }
     }
 
     // MARK: a run that never started
