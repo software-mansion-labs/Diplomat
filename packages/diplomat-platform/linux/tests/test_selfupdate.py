@@ -151,6 +151,38 @@ def test_a_failed_build_is_named_by_its_first_error(repos):
     assert str(failed.value) == "build-core.sh: Sources/Store.swift:3:5: error: cannot find x in scope"
 
 
+def test_every_update_needs_swift_as_the_readme_says(repos, tmp_path, monkeypatch):
+    """The merge is followed by the real ``build-core.sh``, prebuilt core or not."""
+    origin, _, _ = repos
+    linux = Path(__file__).resolve().parents[1]
+    shutil.copy(linux / "install" / "build-core.sh",
+                selfupdate.linux_package(origin) / "install" / "build-core.sh")
+    (origin / "packages" / "diplomat-core").mkdir()
+    (origin / "packages" / "diplomat-core" / "Package.swift").write_text("")
+    _advance_origin(origin)
+    no_swift = tmp_path / "no-swift"
+    no_swift.mkdir()
+    for tool in ("bash", "git", "dirname"):
+        (no_swift / tool).symlink_to(shutil.which(tool))
+    prebuilt = tmp_path / "prebuilt-core"
+    prebuilt.write_text("#!/bin/sh\n")
+    monkeypatch.setenv("PATH", str(no_swift))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DIPLOMAT_CORE_BIN", str(prebuilt))
+
+    selfupdate.pull()
+    with pytest.raises(selfupdate.UpdateError) as failed:
+        selfupdate.build_core()
+    assert str(failed.value) == ("build-core.sh: error: no 'swift' toolchain found. "
+                                 "Install one from https://swift.org/install")
+    readme = " ".join((linux / "README.md").read_text(encoding="utf-8").split())
+    core = readme.split("- The `diplomat-core` binary for prompt assembly — ", 1)[1]
+    assert core.split(" - ", 1)[0] == (
+        "build it with `./install/build-core.sh` (needs a Swift toolchain), or point "
+        "`DIPLOMAT_CORE_BIN` at a prebuilt one. Every update runs that build again, so "
+        "updating needs Swift either way")
+
+
 def test_pull_fast_forwards_to_origin(repos):
     origin, clone, _ = repos
     _advance_origin(origin)
