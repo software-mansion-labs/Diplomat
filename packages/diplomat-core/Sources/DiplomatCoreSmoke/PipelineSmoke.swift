@@ -3296,6 +3296,27 @@ private func pipelineBaseSync(base: URL, root: PipelineSettings.Root, t0: Date) 
           "Fast track off, a push compared: \(Array(pushedOff.ghCalls[calls...]))")
     let (_, off) = try behind("merge-off", PipelineSettings(roots: [root], fastTrack: true))
     check(off.writes.isEmpty, "Merge off: \(off.writes)")
+    // Fast track switched off mid-sync, before the clear is carried: not carried, nor its change
+    // compared, until a sync with it on.
+    func control(fastTrack: Bool) -> PipelineControl {
+        PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false,
+                        mirrorScope: .all, fix: true, fastTrack: fastTrack, merge: true, fracture: true)
+    }
+    let (midway, _) = try behind("off-midway")
+    let midwayCalls = midway.ghCalls.count
+    midway.onGH = { _ = control(fastTrack: false).save(in: dir("off-midway")) }
+    let w2 = sync(midway, both, dir("off-midway"), later(5))
+    check(w2.writes.isEmpty && stageOf(w2.result, prURL(13)) == "fast-track/fast"
+          && details(w2) == ["held: passed over in the update queue: it is no longer cleared at its head",
+                             "error: Fast track is switched off, so this sync took no fast track step past that"]
+          && !midway.ghCalls[midwayCalls...].contains { $0.count == 2 && $0[1].contains("/compare/") },
+          "Fast track switched off mid-sync: \(w2.writes) \(stageOf(w2.result, prURL(13))) \(details(w2))")
+    _ = control(fastTrack: true).save(in: dir("off-midway"))
+    midway.prs[0].ciState = "SUCCESS"
+    let w3 = sync(midway, both, dir("off-midway"), later(10))
+    check(w3.writes == ["merge #13 --squash \(sha("51"))", "comment #13"]
+          && details(w3).contains("cleared: cleared at \(m1): its change against main is the one cleared at \(c3)"),
+          "Fast track on again: \(w3.writes) \(details(w3))")
     // The draft is marked ready first, so that the CI its update starts is not a draft's.
     let (refused, r1) = try behind("refused") { $0.updateRefused = "Validation Failed (HTTP 422)" }
     check(r1.writes == ["ready #13"] && refused.prs[0].head == sha("c3")
