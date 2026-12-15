@@ -6384,6 +6384,13 @@ private func pipelineRateJobs(base: URL, root: PipelineSettings.Root, t0: Date) 
     many.issues[1].labels = ["wip"]
     let m4 = sync(many, rateOnly, md, later(15), drain: false)
     check(numbers(m4) == ["43@3", "44@4", "45@5", "46@6"], "a held ask on the cap: \(numbers(m4))")
+    // Its label off with the four taken, the oldest four are queued, the newest kept for room.
+    many.issues[1].labels = []
+    let m5 = sync(many, rateOnly, md, later(20), drain: false)
+    _ = PipelineRateJob.run(item: issueURL(42), stamp: "2", dir: md, io: many.io())
+    let m6 = sync(many, rateOnly, md, later(25), drain: false)
+    check(numbers(m5) == ["42@2", "43@3", "44@4", "45@5"] && numbers(m6) == ["43@3", "44@4", "45@5", "46@6"],
+          "a held ask back on a full cap: \(numbers(m5)) \(numbers(m6))")
 
     // Rate switched off drops the asks it did not force, so none holds a fix; on again, asked anew.
     let off = only([1])

@@ -2910,13 +2910,16 @@ final class PipelineSync {
     }
 
     /// A rating effect per ask this sync read the item of, with no stop label on it, and no
-    /// answer is waiting for, in `asked` order.
+    /// answer is waiting for, in `asked` order, at most `rater.asks` unforced: one a stop label
+    /// held (`stopped`) can come back to slots filled meanwhile.
     func rateAsked() -> [PipelineEffect] {
         let unforced = may(.rate), forced = may(.forced)
+        var room = model.rater.asks
         return state.rateAsks.sorted { asked($0.value, before: $1.value) }.compactMap { id, a in
             guard let i = pos[id], let root = entries[i].root, a.forced ? forced : unforced,
                   banHold(entries[i]) == nil, stops(entries[i]).isEmpty,
-                  !PipelineRateJob.answered(id, a.stamp, in: dir) else { return nil }
+                  !PipelineRateJob.answered(id, a.stamp, in: dir), a.forced || room > 0 else { return nil }
+            if !a.forced { room -= 1 }
             return .rate(repo: root.slug, number: entries[i].number ?? 0, url: id, stamp: a.stamp, forced: a.forced,
                          author: banDimension(entries[i]))
         }
