@@ -129,6 +129,13 @@ def test_the_list_follows_da_ban_dir_and_keeps_every_field(tmp_path, monkeypatch
     assert (bans.place_text(bob), bans.place_url(bob)) == ("o/r#9", None)
 
 
+def test_an_entry_without_a_string_login_bans_no_one_and_is_kept(audit):
+    _seed({"login": 5}, {"login": None}, {"login": "Mallory"})
+    assert [b.login for b in bans.read()] == ["Mallory"]
+    assert bans.unban("5") == bans.unban("None") == bans.unban("mallory") == bans.Reported(False, None)
+    assert _file()["banned"] == [{"login": 5}, {"login": None}]
+
+
 # MARK: - Comms reporting a sender
 
 
