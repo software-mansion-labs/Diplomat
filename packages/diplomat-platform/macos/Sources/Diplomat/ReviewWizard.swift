@@ -357,8 +357,19 @@ enum AgentSpawner {
         try refuseHeadless()
         if term == .ghostty { return try runGhosttySpawn(command: command, restoreFocusTo: restoreBID) }
         let captured = try runOsascriptCapturing(
-            appleScript(for: term, shellCommand: command, restoreFocusTo: restoreBID))
+            appleScript(for: term, shellCommand: typedCommand(command), restoreFocusTo: restoreBID))
         return parseCapture(captured)
+    }
+
+    /// What iTerm and Terminal type into their window: `command`, or, where the window's
+    /// shell is already in tmux, a session running it on a server of its own, as a
+    /// Ghostty window does (`tmuxCommand`). An rc that execs tmux puts that shell in the
+    /// operator's tmux, where an agent's `tmux kill-server` would end all their sessions.
+    static func typedCommand(_ command: String) throws -> String {
+        let session = tmuxSession()
+        let launcher = try writeLauncher(tmuxLauncher(command: command, session: session))
+        return "if [ -n \"$TMUX\" ]; then \(tmuxCommand(session: session, launcher: launcher.path)); "
+            + "else \(command); fi"
     }
 
     /// The Ghostty spawn, which is a different shape from the other two rather than a
@@ -421,7 +432,8 @@ enum AgentSpawner {
         TerminalFocus.sessionPrefix + UUID().uuidString.prefix(8).lowercased()
     }
 
-    /// The tmux command a Ghostty window runs, or with `detached` a headless spawn.
+    /// The tmux command a Ghostty window runs, an iTerm or Terminal one already in tmux
+    /// types (`typedCommand`), or with `detached` a headless spawn.
     /// `-s` names the session so the run can be found again by name — for its tty on the
     /// way in, to end it on the way out, and, by way of `tmuxLauncher`, to raise its
     /// window at any point in between.
@@ -512,8 +524,8 @@ enum AgentSpawner {
     /// Open a terminal window attached to `session`, which no window shows: a headless
     /// run's, when its row is clicked. Returns whether the window was opened.
     ///
-    /// Not through `runSpawn`, whose Ghostty spawn would put the attach inside a tmux
-    /// session of its own. iTerm and Terminal type it into a login shell, so it is
+    /// Not through `runSpawn`, which would put the attach inside a tmux session of its
+    /// own: always under Ghostty, and under iTerm or Terminal in tmux. iTerm and Terminal type it into a login shell, so it is
     /// `exec`ed there and their window goes with it; `TMUX` is dropped for the rc that
     /// put that shell inside the operator's own tmux.
     static func attach(_ session: TerminalFocus.Session, terminal preferred: SpawnTerminal) -> Bool {
