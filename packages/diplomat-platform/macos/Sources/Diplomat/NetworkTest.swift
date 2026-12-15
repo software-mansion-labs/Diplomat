@@ -1761,6 +1761,30 @@ private extension NetworkTestRun {
                 && store.requestedWork.map(\.offered) == [piped[0]]
                 && feedDetails(NetworkAudit.withdraw).last?.hasSuffix(
                     " - withdrawn (\(NetworkRoute.withdrawNotOwed))") == true)
+        let takenURL = "https://github.com/o/r/issues/90303"
+        let takenFix = PipelineEffect.fixIssue(repo: "o/r", number: 90303, url: takenURL, author: "carol")
+        await store.applyPipeline(PipelineTickResult(at: Date(), effects: [linearFix("It breaks twice."), takenFix]))
+        await store.drainQueuedTasks(snaps: [], closed: [])
+        let taken = store.requestedWork.first { $0.number == 90303 }?.offered ?? ""
+        script.set(snapshot(offers: [offerRow(piped[0], "claimed", executor: away),
+                                     offerRow(taken, "claimed", executor: away)]))
+        let sweptFix = Store.RequestedWork(
+            number: 90303, url: takenURL, author: "",
+            config: .issues(IssueConfig(target: .contributors, me: "latekvo").forIssue(90303)), repo: "o/r")
+        let withdrawsTaken = requests(NetworkRoute.withdraw).count
+        let took = store.requestOne(sweptFix)
+        await store.applyPipeline(PipelineTickResult(at: Date(), effects: [linearFix("It breaks twice.")]))
+        for _ in 0..<50 where requests(NetworkRoute.withdraw).count == withdrawsTaken {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        check("…and so does one whose ask another took the place of, which stands",
+              took && !taken.isEmpty
+                && requests(NetworkRoute.withdraw).dropFirst(withdrawsTaken).map {
+                    "\($0["taskId"] as? String ?? "") \($0["reason"] as? String ?? "")"
+                } == ["\(taken) \(NetworkRoute.withdrawNotOwed)"]
+                && store.requestedWork.map(\.offered) == [piped[0], ""]
+                && store.requestedWork.last == sweptFix)
         store.requestedWork = []
         store.pipelineEnabled = false
         store.pipelineFix = false

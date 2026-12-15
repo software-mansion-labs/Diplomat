@@ -979,51 +979,53 @@ def piped(store, on):  # noqa: F811
     return store
 
 
-def _offered_and_taken(st, d, monkeypatch, effect, restart=False):
-    """The Pipeline's ask offered as t1, another asker's in its place, and the Pipeline's
-    switch off and on: the other ask stands, and t1 stays the Pipeline's run, concluding its
-    record."""
+def _offered_and_taken(st, d, monkeypatch, effect) -> autofix.RequestedWork:
+    """The Pipeline's ask offered as t1, claimed, and another asker's in its place."""
     _pipeline_sync(st, effect)
     _poll(st, monkeypatch)
     assert [w.offered for w in st.requested_work] == ["t1"]
+    d.state = snapshot(offers=[offer("t1", "claimed", executor=PEER)])
     other = _asked_too(effect)
     assert st.request_one(other)
-    if restart:
-        st = Store()
-        st.me = "alice"
-        st.pipeline_enabled = st.pipeline_fix = st.pipeline_fast_track = True
-    switch = "pipeline_fast_track" if effect["kind"] == "review" else "pipeline_fix"
-    setattr(st, switch, False)
-    st.wait_for_background()
-    setattr(st, switch, True)
-    assert st.requested_work == [other] and d.sent("withdraw") == []
-    _ended(st, d, "t1")
-    assert st._load_attempts(PIPELINE_ATTEMPTS)[effect["key"]].concluded_at is not None
-    assert st.requested_work == [other]
-    return st
+    return other
 
 
 @pytest.mark.parametrize("kind", PIPELINE_EFFECTS)
-def test_another_ask_in_the_place_of_an_offered_pipeline_ask_outlives_a_withdrawal(
-        piped, daemon, monkeypatch, kind):
-    _offered_and_taken(piped, daemon(numbers_tasks()), monkeypatch, _pipeline_effect(kind),
-                       restart=True)
+@pytest.mark.parametrize("how", ["switched off", "not owed"])
+def test_the_offer_of_a_pipeline_ask_another_took_the_place_of_is_withdrawn_once_not_owed(
+        piped, daemon, monkeypatch, kind, how):
+    """Across a restart, and the other ask stands."""
+    d = daemon(numbers_tasks())
+    other = _offered_and_taken(piped, d, monkeypatch, _pipeline_effect(kind))
+    st = Store()
+    st.me = "alice"
+    st.pipeline_enabled = st.pipeline_fix = st.pipeline_fast_track = True
+    if how == "switched off":
+        setattr(st, "pipeline_fast_track" if kind == "review" else "pipeline_fix", False)
+    else:
+        _pipeline_sync(st)
+    assert st.wait_for_background() == []
+    assert d.sent("withdraw") == [{"taskId": "t1", "reason": network.WITHDRAW_NOT_OWED}]
+    assert st.requested_work == [other]
 
 
 @pytest.mark.parametrize("kind", PIPELINE_EFFECTS)
 def test_another_ask_in_the_place_of_an_offered_pipeline_ask_runs_after_its_run(
         piped, daemon, monkeypatch, kind):
-    """And no second Pipeline ask follows the other's run."""
+    """t1 stays the Pipeline's run, concluding its record, and no second Pipeline ask follows
+    the other's run."""
     d = daemon(numbers_tasks())
     calls = _spawn_recorder(monkeypatch)
     effect = _pipeline_effect(kind)
-    st = _offered_and_taken(piped, d, monkeypatch, effect)
-    _poll(st, monkeypatch)
+    _offered_and_taken(piped, d, monkeypatch, effect)
+    _ended(piped, d, "t1")
+    assert piped._load_attempts(PIPELINE_ATTEMPTS)[effect["key"]].concluded_at is not None
+    _poll(piped, monkeypatch)
     [run] = agentregistry.load()
-    assert (st.requested_work[0].offered, run.network, run.pipeline) == ("t2", "t2", False)
-    _ended(st, d, "t2")
-    _pipeline_sync(st, effect, now=time.time() + autofix.RETRY_MAX_BACKOFF)
-    assert [w for w in st.requested_work if w.pipeline] == [] and calls == []
+    assert (piped.requested_work[0].offered, run.network, run.pipeline) == ("t2", "t2", False)
+    _ended(piped, d, "t2")
+    _pipeline_sync(piped, effect, now=time.time() + autofix.RETRY_MAX_BACKOFF)
+    assert [w for w in piped.requested_work if w.pipeline] == [] and calls == []
 
 
 @pytest.mark.parametrize("kind", PIPELINE_EFFECTS)

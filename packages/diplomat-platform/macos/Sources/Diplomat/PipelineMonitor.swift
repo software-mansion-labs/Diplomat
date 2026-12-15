@@ -443,11 +443,18 @@ extension Store {
     }
 
     func withdrawPipelineAsks(_ result: PipelineTickResult?, handed: Set<String>? = nil) {
-        let gone = Set(Store.pipelineWithdrawn(requestedWork, by: result, handed: handed, fix: pipelineFix,
-                                               fastTrack: pipelineFastTrack, rate: pipelineRate,
-                                               off: pipelineRootsOff))
-            .subtracting(startingTasks.map(\.id))
+        let unowed = { (asks: [RequestedWork]) in
+            Set(Store.pipelineWithdrawn(asks, by: result, handed: handed, fix: self.pipelineFix,
+                                        fastTrack: self.pipelineFastTrack, rate: self.pipelineRate,
+                                        off: self.pipelineRootsOff))
+        }
+        let gone = unowed(requestedWork).subtracting(startingTasks.map(\.id))
+        let displaced = unowed(requestedWork.flatMap(\.displaced))
         var carried = Set<String>()
+        for at in requestedWork.indices where displaced.contains(requestedWork[at].key) {
+            carried.formUnion(requestedWork[at].displaced.map(\.offered))
+            requestedWork[at].displaced = []
+        }
         for entry in requestedWork where gone.contains(entry.key) {
             forgetRequested(entry.key)
             dropQueuedTask(entry.key)
