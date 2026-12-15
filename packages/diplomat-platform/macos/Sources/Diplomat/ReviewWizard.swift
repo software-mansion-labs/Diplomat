@@ -1026,6 +1026,10 @@ struct ReviewWizardView: View {
         .animation(.easeInOut(duration: 0.22), value: includeReady)
         .onChange(of: specificPR) { refreshAuthor() }
         .onChange(of: target) { refreshAuthor() }
+        // SPAWN waits for the author, so a failed lookup is retried on each refresh.
+        .onChange(of: store.lastUpdated) {
+            if target == .specific, specificAuthorLogin == nil, !authorLoading { refreshAuthor() }
+        }
     }
 
     /// The author being reviewed IF they're banned for prompt injection — nil otherwise.
@@ -1060,7 +1064,12 @@ struct ReviewWizardView: View {
             switch specificAuthor {
             case .mine:    return ("person.fill", "Your PR — fix-on-branch review.", .green)
             case .theirs:  return ("person.2.fill", "Someone else's PR — review only, hands off.", .orange)
-            case .unknown: return ("questionmark.circle", "Enter a PR to detect whether it's yours.", .secondary)
+            case .unknown:
+                if specificAuthorLogin == nil, config.prRef.isValid, config.prRef.number != nil {
+                    return ("exclamationmark.circle",
+                            "Couldn't look up who authored this PR; SPAWN waits for it.", .secondary)
+                }
+                return ("questionmark.circle", "Enter a PR to detect whether it's yours.", .secondary)
             }
         }()
         HStack(spacing: 5) {
@@ -1188,7 +1197,10 @@ struct ReviewWizardView: View {
     }
 
     private var spawnButton: some View {
-        SpawnAgentButton(isValid: config.isValid, tint: tint,
+        // A specific PR also waits for its polled author: dispatched without one, it
+        // would skip the ban check.
+        SpawnAgentButton(isValid: config.isValid && (target != .specific || specificAuthorLogin != nil),
+                         tint: tint,
                          tooltip: store.spawnTooltip,
                          action: spawn)
     }
@@ -1300,8 +1312,8 @@ struct ReviewWizardView: View {
     ///
     /// Only a single PR is dispatched from here at all: a sweep queues instead, and
     /// each ask it queues carries its own PR's author. So this is the wizard's
-    /// debounced poll, which may still be unknown — and nil for my own PR, which has
-    /// no ban dimension to check.
+    /// debounced poll, which SPAWN waits for; nil for my own PR, which has no ban
+    /// dimension to check.
     private var reviewedAuthorLogin: String? { specificAuthor == .mine ? nil : specificAuthorLogin }
 }
 
