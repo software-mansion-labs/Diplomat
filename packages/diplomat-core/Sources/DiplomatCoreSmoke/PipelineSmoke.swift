@@ -3615,8 +3615,8 @@ private func pipelineJudged(base: URL, root: PipelineSettings.Root, team: Pipeli
 
     // A ban list that cannot be read holds every item, and the sync takes no step.
     // nil: mallory listed in a directory that cannot be searched, except by root (CI's Linux container).
-    let unreadLists: [String?] = [#"{"banned": [{"login": "mallory"}"#, #"{"banned": {"login": "mallory"}}"#]
-        + (geteuid() == 0 ? [] : [nil])
+    let unreadLists: [String?] = [#"{"banned": [{"login": "mallory"}"#, #"{"banned": {"login": "mallory"}}"#,
+                                  #"{"banned": ["mallory"]}"#] + (geteuid() == 0 ? [] : [nil])
     for (k, text) in unreadLists.enumerated() {
         if let text { try banFile(text) } else { try ban(["mallory"]); chmod(banDir.path, 0o600) }
         let t = fixture()
@@ -5455,10 +5455,10 @@ private func pipelineKept(base: URL, root: PipelineSettings.Root, team: Pipeline
     check(!noop.events.contains { $0.kind == .merged } && noop.result.notices == ["#13 was not merged: it is still open"],
           "gh exits 0 having merged nothing: \(noop.result.notices)")
 
-    // The ban list skips an entry it cannot read, as the front-ends do.
+    // The ban list skips an entry without a string login, as the front-ends do.
     let banDir = dir("bans")
     try fm.createDirectory(at: banDir, withIntermediateDirectories: true)
-    try Data(#"{"banned": ["stray", {"login": 7}, {"handle": "x"}, {"login": "Mallory"}]}"#.utf8)
+    try Data(#"{"banned": [{"login": 7}, {"handle": "x"}, {"login": "Mallory"}]}"#.utf8)
         .write(to: banDir.appendingPathComponent("banned.json"))
     let banEnv = ProcessInfo.processInfo.environment["DA_BAN_DIR"]
     setenv("DA_BAN_DIR", banDir.path, 1)

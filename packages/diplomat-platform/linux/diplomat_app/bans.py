@@ -107,7 +107,7 @@ def read() -> list[BannedAuthor]:
     gate tells apart (:func:`unreadable`): a malformed list could be banning anyone."""
     out: list[BannedAuthor] = []
     for b in (_listed() or {}).get("banned", []):
-        if not isinstance(b, dict) or not isinstance(b.get("login"), str) or not b["login"]:
+        if not isinstance(b.get("login"), str) or not b["login"]:
             continue
 
         def s(key: str) -> str | None:
@@ -123,7 +123,7 @@ def read() -> list[BannedAuthor]:
 
 def unreadable() -> bool:
     """Whether the file is not known absent but is no JSON object whose ``banned`` is a
-    list or absent. Twin of ``BanList.readFile``'s ``unreadable``."""
+    list of objects or absent. Twin of ``BanList.readFile``'s ``unreadable``."""
     return _listed() is None
 
 
@@ -139,7 +139,8 @@ def _listed() -> dict | None:
         except OSError:  # e.g. a directory it cannot search, which may hold one
             pass
         return None
-    return data if isinstance(data.get("banned", []), list) else None
+    listed = data.get("banned", [])
+    return data if isinstance(listed, list) and all(isinstance(b, dict) for b in listed) else None
 
 
 def _left_unread() -> str:
@@ -286,10 +287,9 @@ def report_comms_ban(ban: dict, *, timeout_secs: float = 10) -> Reported:
     return Reported(True, why)
 
 
-def _same_login(b, login: str) -> bool:
+def _same_login(b: dict, login: str) -> bool:
     """The daemon's ``sameLogin``: an entry without a string ``login`` matches no one."""
-    return (isinstance(b, dict) and isinstance(b.get("login"), str)
-            and b["login"].lower() == login.lower())
+    return isinstance(b.get("login"), str) and b["login"].lower() == login.lower()
 
 
 def _write_directly(login: str, handle: str, place: str, permalink: str,

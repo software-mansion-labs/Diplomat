@@ -161,7 +161,7 @@ def test_a_ban_with_no_daemon_is_written_here_with_the_daemons_line(audit):
     assert again["at"] != first
 
 
-@pytest.mark.parametrize("text", ['{"banned": [{"login": "bob"}', '{"banned": {"bob": {}}}'])
+@pytest.mark.parametrize("text", ['{"banned": [{"login": "bob"}', '{"banned": {"bob": {}}}', '{"banned": ["bob"]}'])
 def test_an_unreadable_list_is_never_written_over(audit, text):
     bans.banned_path().parent.mkdir(parents=True)
     bans.banned_path().write_text(text)
