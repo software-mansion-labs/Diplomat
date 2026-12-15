@@ -3,11 +3,12 @@ import Foundation
 /// Owner-only files guarded by an exclusive `flock`: the primitives under Comms' log and
 /// state. Directories 0700, files 0600.
 enum PrivateFiles {
-    /// `$HOME` first, as the Linux front-end's `Path.home()` reads it: Foundation reads the
-    /// password database, and the two could find different `~/.diplomat`s.
+    /// `$HOME`, an empty one meaning `/`, as the Linux front-end's `Path.home()` reads it:
+    /// Foundation reads the password database, and the two could find different
+    /// `~/.diplomat`s.
     static var home: URL {
-        if let env = ProcessInfo.processInfo.environment["HOME"], !env.isEmpty {
-            return URL(fileURLWithPath: env, isDirectory: true)
+        if let env = ProcessInfo.processInfo.environment["HOME"] {
+            return URL(fileURLWithPath: env.isEmpty ? "/" : env, isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser
     }
@@ -16,6 +17,12 @@ enum PrivateFiles {
         if path == "~" { return home.path }
         guard path.hasPrefix("~/") else { return path }
         return home.appendingPathComponent(String(path.dropFirst(2))).path
+    }
+
+    /// `path` as given: `URL(fileURLWithPath:)` alone expands a leading `~` from the password
+    /// database.
+    static func verbatim(_ path: String) -> URL {
+        URL(fileURLWithPath: path.hasPrefix("~") ? "./" + path : path)
     }
 
     /// Made 0700 even if it already exists: what is in it may be the operator's DMs, and

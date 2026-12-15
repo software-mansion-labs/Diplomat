@@ -1,4 +1,5 @@
-// Guards the OS-specific Android SDK default resolution in src/paths.js.
+// Guards src/paths.js: the OS-specific Android SDK default, and a leading ~ in the
+// directory overrides.
 //
 // Regression: the default ANDROID_HOME was hardcoded to the macOS location
 // (~/Library/Android/sdk). On Linux that path does not exist, so EMULATOR_BIN
@@ -22,7 +23,7 @@ const ok = (name, cond) => { assert.ok(cond, name); console.log('  PASS', name);
 function resolvePaths(env) {
   const script =
     `import("${PATHS}").then(p => process.stdout.write(JSON.stringify(` +
-    `{ ANDROID_HOME: p.ANDROID_HOME })))`;
+    `{ ANDROID_HOME: p.ANDROID_HOME, BASE_DIR: p.BASE_DIR, BAN_DIR: p.BAN_DIR })))`;
   const base = { ...process.env };
   delete base.ANDROID_HOME;
   delete base.ANDROID_SDK_ROOT;
@@ -56,5 +57,12 @@ ok('ANDROID_HOME env overrides the default', override.ANDROID_HOME === '/custom/
 const rootOverride = resolvePaths({ ANDROID_SDK_ROOT: '/root/sdk' });
 ok('ANDROID_SDK_ROOT is used when ANDROID_HOME is unset',
   rootOverride.ANDROID_HOME === '/root/sdk');
+
+console.log('paths: a leading ~ in DA_BASE_DIR / DA_BAN_DIR');
+
+// $HOME's, as the Linux app and the core read the same variables.
+const tilde = resolvePaths({ HOME: '/tmp/da-home', DA_BASE_DIR: '~/d', DA_BAN_DIR: '~/b' });
+ok('DA_BASE_DIR ~/d is $HOME/d', tilde.BASE_DIR === '/tmp/da-home/d');
+ok('DA_BAN_DIR ~/b is $HOME/b', tilde.BAN_DIR === '/tmp/da-home/b');
 
 console.log(`\nPATHS OK — ${passed} assertions passed`);

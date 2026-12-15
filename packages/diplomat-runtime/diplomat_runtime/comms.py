@@ -74,7 +74,7 @@ def comms_dir() -> Path:
     """Must match ``CommsLog.dir``: the lines written here land in the file the CLI
     folds."""
     env = os.environ.get("DIPLOMAT_COMMS_DIR")
-    return Path(env) if env else Path.home() / ".diplomat" / "comms"
+    return Path(os.path.expanduser(env)) if env else Path.home() / ".diplomat" / "comms"
 
 
 def events_path() -> Path:

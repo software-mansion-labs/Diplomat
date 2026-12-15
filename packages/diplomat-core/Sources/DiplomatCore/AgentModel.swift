@@ -516,7 +516,7 @@ public enum AgentModel {
     /// reads differently is a directory the run would not be started from.
     private static func xdgPath(_ key: String, under fallback: String) -> URL {
         if let env = ProcessInfo.processInfo.environment[key], !env.isEmpty {
-            return URL(fileURLWithPath: env)
+            return PrivateFiles.verbatim(env)
         }
         return homePath(fallback)
     }

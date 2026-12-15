@@ -38,7 +38,7 @@ TOKEN_ENV = "DIPLOMAT_LINEAR_TOKEN"
 def pipeline_dir() -> Path:
     """Must match ``PipelineLog.dir``: the core reads ``control.json`` there."""
     env = os.environ.get("DIPLOMAT_PIPELINE_DIR")
-    return Path(env) if env else Path.home() / ".diplomat" / "pipeline"
+    return Path(os.path.expanduser(env)) if env else Path.home() / ".diplomat" / "pipeline"
 
 
 #: The switches a running sync re-reads from ``control.json`` before each outward action.

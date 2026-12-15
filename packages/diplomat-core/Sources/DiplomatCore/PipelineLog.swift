@@ -6,7 +6,7 @@ import Foundation
 public enum PipelineLog {
     public static var dir: URL {
         if let env = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_DIR"], !env.isEmpty {
-            return URL(fileURLWithPath: env, isDirectory: true)
+            return URL(fileURLWithPath: PrivateFiles.expandingTilde(env), isDirectory: true)
         }
         return PrivateFiles.home.appendingPathComponent(".diplomat/pipeline", isDirectory: true)
     }
