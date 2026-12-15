@@ -26,9 +26,13 @@ from pathlib import Path
 def write_atomic(path: Path, obj: object) -> None:
     """Serialise ``obj`` to ``path`` via a tmp file + rename.
 
+    A symlinked ``path`` is written through to the file it names, as the daemons'
+    ``writeAtomic`` writes it: a rename over the link would replace the link.
+
     Raises ``OSError`` when the file could not be written, with ``path`` untouched and
     the tmp file removed.
     """
+    path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
     try:
