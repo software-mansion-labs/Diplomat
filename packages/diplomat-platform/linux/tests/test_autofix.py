@@ -3461,6 +3461,44 @@ def test_execute_now_answers_the_press_before_the_worker_starts(store, monkeypat
     assert store.queued_tasks == [] and store.starting_tasks == [entry]
 
 
+def test_a_find_staged_while_execute_now_unstages_its_task_is_kept(store, monkeypatch):
+    """Execute now's worker rewrites the staging as its task starts, while the poll
+    stages a find on its own thread."""
+    import threading
+
+    _spawn_recorder(monkeypatch, finish=False)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    filtering, resume = threading.Event(), threading.Event()
+
+    class Offer:
+        """An earlier offer, whose read holds execute now mid-rewrite."""
+
+        @property
+        def id(self) -> str:
+            filtering.set()
+            resume.wait(5)
+            return "review-req:o/r#2"
+
+    def find(n: int) -> autofix.AgentJob:
+        return _job(n, counter="review_requests", action="review-req")
+
+    store._staged_queue = [Offer()]
+    entry = autofix.QueuedTask("review-req:o/r#3", find(3), 1)
+    store.queued_tasks = [entry]
+    store.execute_queued_task_async(entry.id)
+    assert filtering.wait(5)
+    store.auto_task_limit = 0  # so the poll's find is staged
+    poll = threading.Thread(target=store.dispatch_agent,
+                            args=(find(1), autofix.SOURCE_AUTO))
+    poll.start()
+    poll.join(0.3)
+    resume.set()
+    poll.join(5)
+    assert store.wait_for_background() == []
+
+    assert [e.id for e in store._staged_queue] == ["review-req:o/r#2", "review-req:o/r#1"]
+
+
 def test_a_task_being_started_stays_on_the_panel(store, monkeypatch):
     """Starting one takes seconds, and for all of them it is in neither list. Held in
     neither, "execute now" reads as the click DELETING the row: it goes on the press,
