@@ -637,10 +637,12 @@ enum SpawnScriptTest {
         defer { try? fm.removeItem(at: home) }
         let tmux = TerminalFocus.binary!
         let seen = home.appendingPathComponent("seen"), go = home.appendingPathComponent("go")
-        // Records the server a bare `tmux` reaches and its own tty, then ends that server.
+        // Records the server a bare `tmux` reaches, its own tty and the overrides that
+        // server's environment holds, then ends that server.
         try? """
             #!/bin/sh
-            printf '%s|%s' "$TMUX" "$(ps -o tty= -p $$ | tr -d ' ')" > '\(seen.path)'
+            printf '%s|%s|%s' "$TMUX" "$(ps -o tty= -p $$ | tr -d ' ')" \
+                "$('\(tmux)' show-environment -g 2>/dev/null | grep -c '^DIPLOMAT_')" > '\(seen.path)'
             while [ ! -f '\(go.path)' ]; do sleep 0.1; done
             '\(tmux)' kill-server
             """.write(to: bin.appendingPathComponent("claude"), atomically: true, encoding: .utf8)
@@ -681,15 +683,16 @@ enum SpawnScriptTest {
         defer { if let launcher { try? fm.removeItem(atPath: launcher) } }
 
         try? "".write(to: go, atomically: true, encoding: .utf8)
-        _ = OpenCodeCLI.run("/bin/sh", ["-c", typed], within: 10, environment: env)
+        _ = OpenCodeCLI.run("/bin/sh", ["-u", "-c", typed], within: 10, environment: env)
         let outside = record()
-        check("an iTerm or Terminal spawn outside tmux runs its agent in the window's shell",
-              outside.count == 2 && outside[0] == "", "\(outside)")
+        check("an iTerm or Terminal spawn outside tmux runs its agent in the window's shell, "
+              + "`nounset` or not", outside.count == 3 && outside[0] == "", "\(outside)")
 
         try? fm.removeItem(at: seen)
         try? fm.removeItem(at: go)
         _ = op(["new-session", "-d", "-s", "work", "sleep 60"])
-        _ = op(["new-session", "-d", "-s", "window", "/bin/sh"])
+        _ = op(["new-session", "-d", "-s", "window",
+                "env \(SlackToken.envVar)=s \(LinearAPI.envVar)=l /bin/sh"])
         _ = op(["send-keys", "-t", "=window:", "-l", typed])
         _ = op(["send-keys", "-t", "=window:", "Enter"])
         let inTmux = record()
@@ -697,6 +700,8 @@ enum SpawnScriptTest {
         check("…and in the operator's tmux, on a server of its own",
               socket.deletingLastPathComponent().path == TerminalFocus.socketDirectory()
                 && socket.lastPathComponent.hasPrefix(TerminalFocus.sessionPrefix), "\(inTmux)")
+        check("…started without the overrides the window's shell exports",
+              inTmux.count == 3 && inTmux[2] == "0", "\(inTmux)")
         let window = op(["list-panes", "-t", "=window:", "-F", "#{pane_tty}"]).map(AgentProbes.shortTTY)
         let agent = inTmux.count > 1 ? inTmux[1] : ""
         let walk = TerminalFocus.walk(tty: agent, pid: nil, processes: TerminalFocus.processes(),
