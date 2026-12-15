@@ -107,7 +107,7 @@ def read() -> list[BannedAuthor]:
     gate tells apart (:func:`unreadable`): a malformed list could be banning anyone."""
     out: list[BannedAuthor] = []
     for b in (_listed() or {}).get("banned", []):
-        if not b.get("login"):
+        if not isinstance(b.get("login"), str) or not b["login"]:
             continue
 
         def s(key: str) -> str | None:
@@ -115,7 +115,7 @@ def read() -> list[BannedAuthor]:
             return str(v) if v not in (None, "") else None
 
         out.append(BannedAuthor(
-            login=str(b["login"]), reason=s("reason"), pr=s("pr"), source=s("source"),
+            login=b["login"], reason=s("reason"), pr=s("pr"), source=s("source"),
             handle=s("handle"), place=s("place"), evidence=s("evidence"), evidence_dir=s("evidenceDir"),
             reported_by=s("reportedBy"), at=s("at"), first_at=s("firstAt")))
     return out
@@ -287,6 +287,11 @@ def report_comms_ban(ban: dict, *, timeout_secs: float = 10) -> Reported:
     return Reported(True, why)
 
 
+def _same_login(b: dict, login: str) -> bool:
+    """The daemon's ``sameLogin``: an entry without a string ``login`` matches no one."""
+    return isinstance(b.get("login"), str) and b["login"].lower() == login.lower()
+
+
 def _write_directly(login: str, handle: str, place: str, permalink: str,
                     evidence: str) -> str | None:
     """The daemon's write, minus its evidence dir; returns why it failed, or None. A
@@ -302,8 +307,7 @@ def _write_directly(login: str, handle: str, place: str, permalink: str,
              "evidence": evidence[:800], "evidenceDir": None, "reportedBy": COMMS_REPORTER,
              "at": at, "screenshot": False, "ghCaptured": False,
              "source": "slack", "handle": handle or None, "place": place or None}
-    existing = next((b for b in data["banned"]
-                     if str(b.get("login", "")).lower() == login.lower()), None)
+    existing = next((b for b in data["banned"] if _same_login(b, login)), None)
     if existing is not None:
         first = existing.get("firstAt") or existing.get("at")
         existing.update(entry, firstAt=first)
@@ -345,8 +349,7 @@ def _unban_directly(login: str) -> str | None:
     if data is None:
         return _left_unread()
     listed = data.get("banned", [])
-    low = login.lower()
-    kept = [b for b in listed if str(b.get("login", "")).lower() != low]
+    kept = [b for b in listed if not _same_login(b, login)]
     if len(kept) == len(listed):
         return None
     data["banned"] = kept
