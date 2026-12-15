@@ -107,7 +107,7 @@ def read() -> list[BannedAuthor]:
     gate tells apart (:func:`unreadable`): a malformed list could be banning anyone."""
     out: list[BannedAuthor] = []
     for b in (_listed() or {}).get("banned", []):
-        if not isinstance(b, dict) or not b.get("login"):
+        if not b.get("login"):
             continue
 
         def s(key: str) -> str | None:
@@ -123,7 +123,7 @@ def read() -> list[BannedAuthor]:
 
 def unreadable() -> bool:
     """Whether the file is not known absent but is no JSON object whose ``banned`` is a
-    list or absent. Twin of ``BanList.readFile``'s ``unreadable``."""
+    list of objects or absent. Twin of ``BanList.readFile``'s ``unreadable``."""
     return _listed() is None
 
 
@@ -139,7 +139,8 @@ def _listed() -> dict | None:
         except OSError:  # e.g. a directory it cannot search, which may hold one
             pass
         return None
-    return data if isinstance(data.get("banned", []), list) else None
+    listed = data.get("banned", [])
+    return data if isinstance(listed, list) and all(isinstance(b, dict) for b in listed) else None
 
 
 def _left_unread() -> str:
@@ -301,8 +302,8 @@ def _write_directly(login: str, handle: str, place: str, permalink: str,
              "evidence": evidence[:800], "evidenceDir": None, "reportedBy": COMMS_REPORTER,
              "at": at, "screenshot": False, "ghCaptured": False,
              "source": "slack", "handle": handle or None, "place": place or None}
-    existing = next((b for b in data["banned"] if isinstance(b, dict)
-                     and str(b.get("login", "")).lower() == login.lower()), None)
+    existing = next((b for b in data["banned"]
+                     if str(b.get("login", "")).lower() == login.lower()), None)
     if existing is not None:
         first = existing.get("firstAt") or existing.get("at")
         existing.update(entry, firstAt=first)
@@ -345,8 +346,7 @@ def _unban_directly(login: str) -> str | None:
         return _left_unread()
     listed = data.get("banned", [])
     low = login.lower()
-    kept = [b for b in listed
-            if not (isinstance(b, dict) and str(b.get("login", "")).lower() == low)]
+    kept = [b for b in listed if str(b.get("login", "")).lower() != low]
     if len(kept) == len(listed):
         return None
     data["banned"] = kept
