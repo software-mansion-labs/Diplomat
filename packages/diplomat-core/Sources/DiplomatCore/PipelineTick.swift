@@ -386,7 +386,7 @@ final class PipelineSync {
     }
 
     /// The prompt-injection ban list the front-ends read, lowercased. Empty when there is
-    /// no file or it lists no `banned`; nil when it cannot be read.
+    /// no file or it lists no `banned`; nil when it cannot be read or an entry is no object.
     static func bannedLogins() -> Set<String>? {
         let env = ProcessInfo.processInfo.environment["DA_BAN_DIR"] ?? ""
         let file = (env.isEmpty
@@ -398,7 +398,7 @@ final class PipelineSync {
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         switch obj["banned"] {
         case nil: return []
-        case let list as [Any]: return Set(list.compactMap { (($0 as? [String: Any])?["login"] as? String)?.lowercased() })
+        case let list as [[String: Any]]: return Set(list.compactMap { ($0["login"] as? String)?.lowercased() })
         default: return nil
         }
     }
