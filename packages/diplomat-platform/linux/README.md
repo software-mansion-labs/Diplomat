@@ -157,8 +157,9 @@ here there are no session rows to sort, so the list starts at that order's *star
 - For a GitLab repo root, the GitLab CLI `glab`, signed in to that root's host
   (`glab auth login --hostname <host>`)
 - The `diplomat-core` binary for prompt assembly — build it with
-  `./install/build-core.sh` (needs a Swift toolchain once), or point
-  `DIPLOMAT_CORE_BIN` at a prebuilt one
+  `./install/build-core.sh` (needs a Swift toolchain), or point
+  `DIPLOMAT_CORE_BIN` at a prebuilt one. Every update runs that build again, so
+  updating needs Swift either way
 - A terminal emulator for the wizards' SPAWN (auto-detected:
   `x-terminal-emulator`, `xfce4-terminal`, `gnome-terminal`, `konsole`, `kitty`,
   `alacritty`, `xterm`)
