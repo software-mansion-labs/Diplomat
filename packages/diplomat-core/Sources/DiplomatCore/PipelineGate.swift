@@ -110,8 +110,8 @@ public enum PipelineGate {
 
     /// What the diff's text adds to `floor`. A moved submodule is high risk: GitHub lists it
     /// as one modified line whatever it pulls in. So is what the rater cannot read: a diff past
-    /// its length, or a binary file's content; and a denied path renamed away, which the
-    /// files list names by its new path only.
+    /// its length, a binary file's content, or a Git LFS file's, whose diff is its pointer; and
+    /// a denied path renamed away, which the files list names by its new path only.
     static func diffFloor(_ diff: String, diffChars: Int) -> (rating: PipelineRating, reasons: [String]) {
         var rating = PipelineRating(risk: .low, complexity: .low)
         var reasons: [String] = []
@@ -130,6 +130,10 @@ public enum PipelineGate {
         if lines.contains(where: { $0.hasPrefix("Binary files ") && $0.hasSuffix(" differ") }) {
             rating.risk = .high
             reasons.append("changes a binary file")
+        }
+        if lines.contains(where: { $0.hasPrefix("+oid sha256:") }) {
+            rating.risk = .high
+            reasons.append("changes a Git LFS file")
         }
         if let f = (try? CoreAssets.pipeline())?.floor {
             for line in lines where line.hasPrefix("rename from ") {
