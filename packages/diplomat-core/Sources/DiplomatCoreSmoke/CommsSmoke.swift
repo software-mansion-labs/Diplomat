@@ -2214,10 +2214,14 @@ private func refreshThrottleSmoke() throws {
     try fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
     let creds = claudeDir.appendingPathComponent(".credentials.json")
     let next = dir.appendingPathComponent("next.json"), log = dir.appendingPathComponent("claude.log")
+    let configDirs = dir.appendingPathComponent("config-dirs.log")
+    let config = dir.appendingPathComponent("config.json")
+    try Data(#"{"claudeAccounts": [{"dir": "/accounts/swm"}]}"#.utf8).write(to: config)
     let claude = dir.appendingPathComponent("claude-stub")
     try """
     #!/bin/sh
     echo "$@" >> '\(log.path)'
+    echo "${CLAUDE_CONFIG_DIR-unset}" >> '\(configDirs.path)'
     if [ -f '\(next.path)' ]; then /bin/cp '\(next.path)' '\(creds.path)'; fi
     """.write(to: claude, atomically: true, encoding: .utf8)
     chmod(claude.path, 0o755)
@@ -2233,7 +2237,7 @@ private func refreshThrottleSmoke() throws {
     CommsState(watermark: "1793064600.000000", me: slackMe).save(in: comms)
     let t: TimeInterval = 1_793_068_200
     withEnv(["DIPLOMAT_CLAUDE_DIR": claudeDir.path, "DIPLOMAT_SLACK_API": base,
-             "DIPLOMAT_CLAUDE": claude.path, "DIPLOMAT_SLACK_TOKEN": nil]) {
+             "DIPLOMAT_CLAUDE": claude.path, "DIPLOMAT_SLACK_TOKEN": nil, "DIPLOMAT_CONFIG": config.path]) {
         func run(_ at: TimeInterval, in d: URL = comms) -> CommsTickResult {
             tickNewest(settings: CommsSettings(), now: Date(timeIntervalSince1970: at), dir: d) { _ in
                 .none("chat")
@@ -2244,6 +2248,9 @@ private func refreshThrottleSmoke() throws {
               && CommsState.load(in: comms).loginRefreshedAt == t,
               "a refused login has Claude Code refresh it (claude mcp list), and the tick fails: "
               + "\(String(describing: a.error)) \(lsLines(log))")
+        check(lsLines(configDirs) == ["unset"],
+              "…in Claude Code's default directory, whose login it reads, not the account in use: "
+              + "\(lsLines(configDirs))")
         let b = run(t + secs - 1)
         check(b.error == a.error && lsLines(log).count == 1 && CommsState.load(in: comms).loginRefreshedAt == t,
               "…a tick inside loginRefreshSecs fails without asking again: \(lsLines(log))")

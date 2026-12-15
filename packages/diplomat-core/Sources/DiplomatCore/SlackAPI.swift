@@ -391,10 +391,15 @@ public enum SlackToken {
 
     /// Has Claude Code refresh its logins: `claude mcp list` connects to every server it
     /// knows, refreshing an expired token on the way. Bounded, and silent on failure; the
-    /// next read tells.
+    /// next read tells. Run in Claude Code's default directory, whose login `read` reads,
+    /// not the account automatic work is on: that one may reach Slack through claude.ai's
+    /// connector and never touch this login.
     public static func refresh(timeout: TimeInterval) {
         guard let claude = CommsClassifier.binary() else { return }
-        _ = CommsClassifier.execute(claude, ["mcp", "list"], input: Data(), timeout: timeout)
+        var env = CommsClassifier.childEnvironment
+        env[ClaudeAccounts.configDirEnv] = nil
+        _ = CommsClassifier.execute(claude, ["mcp", "list"], input: Data(), timeout: timeout,
+                                    environment: env)
     }
 }
 
