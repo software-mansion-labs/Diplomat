@@ -252,7 +252,7 @@ being rated lists them), put a floor beside its rating in code (`pipeline.json` 
 
 A test file is one under a `test`, `tests`, `__tests__` or `testdata` directory, or named like
 `test_*`, `*_test.*`, `*.test.*`, `*_spec.*` or `*.spec.*`. Rating a PR also floors it by its diff:
-a moved submodule, a binary file's change, a denied path renamed away, or a diff longer than the
+a moved submodule, a binary file's change, a Git LFS file's new content, a denied path renamed away, or a diff longer than the
 20,000 characters the rater reads, makes risk high. The floor is not part of the rating: the labels
 carry the model's rating, the PR's card its floor, and Diplomat neither puts a PR whose floor is past
 its limit, or at high risk whatever the limit, on the fast track nor merges it, whatever its labels

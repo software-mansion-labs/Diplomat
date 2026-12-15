@@ -305,6 +305,10 @@ CASES = [
     ("a just-dispatched run whose pid the table has not caught up with is starting",
      rec(dispatched_at=T0 - 3), ev(processes={9999: proc()}),
      A.STARTING, "pid 4242 not in the process table yet"),
+    # A pass inside the inner shell's exec of the agent reads its argv as `[bash]`.
+    ("a just-dispatched run whose pid is still execing its agent is starting",
+     rec(dispatched_at=T0 - 3), ev(processes={4242: proc(elapsed=3, is_agent=False)}),
+     A.STARTING, "dispatched 3s ago, pid 4242 not an agent yet"),
     # --- a run with no pid to match ----------------------------------------
     # tty as `adopt_ttys` leaves it: for a pid-less run that is whatever tty the
     # prompt scan found its agent on, which is what makes its screen readable at all.

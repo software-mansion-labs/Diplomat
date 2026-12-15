@@ -609,8 +609,16 @@ const ports = { '93.184.216.1': await listening(deaf), '93.184.216.2': await lis
 const addresses = { 'deaf.test': '93.184.216.1', 'source.test': '93.184.216.2', 'echo.test': '93.184.216.3', 'burst.test': '93.184.216.4', 'halfway.test': '93.184.216.5',
   'rude.test': '93.184.216.6' };
 const lookup = async (name) => [{ address: addresses[name], family: 4, name }];
+// The broker's connections out, by their addresses: the kernel's table has every
+// process's, and one left to a server gone since can have a port a host here has now.
+const dialed = new Set();
+const tuple = (r) => `${r.local}:${r.localPort} ${r.remote}:${r.remotePort}`;
+const ours = (r) => dialed.has(tuple(r));
 const connect = ({ host }) => new Promise((resolve, reject) => {
-  const s = net.connect(ports[host], '127.0.0.1', () => resolve(s));
+  const s = net.connect(ports[host], '127.0.0.1', () => {
+    dialed.add(tuple(row(s)));
+    resolve(s);
+  });
   s.once('error', reject);
 });
 const logged = [];
@@ -667,7 +675,7 @@ const brokerWith = async (outbound, limits) => {
 // What the broker's own connections to `host` hold in the kernel, either way.
 const outOf = async (host) => {
   const to = ports[addresses[host]];
-  return (await systemQueues()).filter((r) => r.remotePort === to).reduce((sum, r) => sum + r.bytes, 0);
+  return (await systemQueues()).filter((r) => r.remotePort === to && ours(r)).reduce((sum, r) => sum + r.bytes, 0);
 };
 
 await linuxOnly('jobs that upload to a host that reads nothing, down many tunnels or as plain requests, hold no more of the kernel than their shares and lose no connection for it; once they are removed the kernel holds nothing of them', async () => {
@@ -783,12 +791,16 @@ await check('a job\'s tunnels that it ends while the kernel has what they sent a
   });
   const { broker, addJob, tunnel, relay } = await brokerWith({ linger, queues });
   const h = await addJob();
+  // Not one of the broker's, as a connection another process left to a server that had
+  // this port before deaf.test is not.
+  const stray = net.connect(to, '127.0.0.1');
+  await new Promise((resolve) => stray.once('connect', resolve));
   // What there is of the connections out to deaf.test, as the kernel has them.
-  const rows = async () => (await systemQueues()).filter((r) => r.remotePort === to).length;
+  const rows = async () => (await systemQueues()).filter((r) => r.remotePort === to && ours(r)).length;
   // How many of them deaf.test has had 64 KiB down.
   const delivered = async () => {
     const all = await systemQueues();
-    const out = new Set(all.filter((r) => r.remotePort === to).map((r) => r.localPort));
+    const out = new Set(all.filter((r) => r.remotePort === to && ours(r)).map((r) => r.localPort));
     return all.filter((r) => r.localPort === to && out.has(r.remotePort) && r.bytes >= 64 * 1024).length;
   };
   try {
@@ -827,6 +839,7 @@ await check('a job\'s tunnels that it ends while the kernel has what they sent a
     broker.removeJob(h.runId);
     await until('them to be reset as the job is removed', async () => (await rows()) === 0, 1000);
   } finally {
+    stray.resetAndDestroy();
     await broker.stop();
   }
 });
