@@ -1872,7 +1872,8 @@ final class PipelineSync {
             guard own(e), open(e), e.item.writable, partial[e.item.repo] == nil, let root = e.root,
                   has(e, model.labels.fastTrack), has(e, model.labels.cleared),
                   let head = e.item.headSha, !head.isEmpty, state.synced[e.id]?[head] == nil,
-                  let from = state.cleared[e.id], from != head, e.markers.contains(from), offTrack(e) == nil
+                  let from = state.cleared[e.id], from != head, e.markers.contains(from), offTrack(e) == nil,
+                  may(.fastTrack)
             else { continue }
             if let why = changeDiffers(root, e.baseRef, head, from) {
                 uncarried[e.id] = why
