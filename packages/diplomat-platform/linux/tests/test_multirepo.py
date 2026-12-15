@@ -599,6 +599,7 @@ def test_a_wizard_follows_the_picker(wizard_store):
 
 def test_a_link_to_another_root_is_deduped_by_its_number(wizard_store, dispatched):
     w = _review_wizard(wizard_store, "https://github.com/o/other/pull/9")
+    w._on_author_resolved("https://github.com/o/other/pull/9", "octocat", "alice")
     assert w.spawn_btn.isEnabled()
     w._spawn()
     w = _review_wizard(wizard_store, "https://github.com/o/r/pull/9")

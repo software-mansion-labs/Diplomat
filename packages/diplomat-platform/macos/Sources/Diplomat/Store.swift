@@ -4311,10 +4311,10 @@ final class Store: ObservableObject {
         var stopped = Set<Bool>(), broke = Set<Bool>()
         for entry in drainableTasks {
             let here = !offersToNetwork(entry.job), claude = AutoBudget.inClaude(entry.job)
-            // The list moves under this loop: it awaits a spawn per task, and an
-            // "execute now" during one of those takes its row off the queue and
-            // starts it there and then. Re-reading the queue is what keeps the drain
-            // from dispatching that same task a second time when it reaches it.
+            // The list moves under this loop: it awaits a spawn per task and the bay
+            // count below, and an "execute now" during either takes its row off the
+            // queue and starts it there and then. A row gone by here costs no count; one
+            // taken during the count is not dispatched again (`runQueuedTask`).
             guard queuedTasks.contains(where: { $0.id == entry.id }), !outside(entry),
                   !stopped.contains(here), !(here && broke.contains(claude)) else { continue }
             // A job offered to the network takes no bay of this device's cap.
@@ -4967,10 +4967,11 @@ final class Store: ObservableObject {
     /// `settleAgents` before it returns, and `endStarting` resumes on that continuation
     /// without suspending again). Between them the task is a row the whole way: never
     /// drawn twice, and never missing. One the gate defers crosses back (`requeue`).
+    /// A task no longer queued is another start's, and is not dispatched again.
     @discardableResult
     private func runQueuedTask(_ entry: QueuedAgentTask,
                                forced: Bool) async -> DispatchOutcome {
-        beginStarting(entry)
+        guard beginStarting(entry) else { return .inFlight }
         let outcome = await dispatchAgent(entry.job, source: .auto,
                                           attemptNumber: entry.attemptNumber,
                                           bypassCapacity: true, forced: forced)
@@ -4996,12 +4997,16 @@ final class Store: ObservableObject {
     /// could only observe by racing the spawn it is suspended on.
     ///
     /// The band is keyed by queue key like the queue itself — one task cannot be
-    /// starting twice, and the panel draws its list `ForEach` that key.
-    func beginStarting(_ entry: QueuedAgentTask) {
+    /// starting twice, and the panel draws its list `ForEach` that key. False, leaving
+    /// the band as it is, for a task no longer queued: another start took it.
+    @discardableResult
+    func beginStarting(_ entry: QueuedAgentTask) -> Bool {
+        let queued = queuedTasks.contains { $0.id == entry.id }
         queuedTasks.removeAll { $0.id == entry.id }
-        guard !startingTasks.contains(where: { $0.id == entry.id }) else { return }
+        guard queued, !startingTasks.contains(where: { $0.id == entry.id }) else { return false }
         unofferedStarting.remove(entry.id)
         startingTasks.append(entry)
+        return true
     }
 
     func endStarting(_ id: String) {

@@ -540,6 +540,9 @@ class Store(QObject):
         self.starting_tasks: list[autofix.QueuedTask] = []
         # Starting keys the last commit no longer offered (:meth:`_requeue`).
         self._unoffered_starting: set[str] = set()
+        # Makes :meth:`_begin_starting`'s check and move one step: "execute now" takes a
+        # row on the GUI thread while the drain can be taking it on the poll worker.
+        self._starting_lock = threading.Lock()
         # This poll's deferrals, published as `queued_tasks` only once the whole cycle
         # has succeeded: a failed fetch means "we no longer know what is owed", which
         # is not the same as "nothing is owed", and must not empty the list.
@@ -3910,10 +3913,10 @@ class Store(QObject):
             here = (not diplomacynetwork.enabled()
                     or entry.job.kind == autofix.QUEUE_RATE_ACTION)
             claude = autobudget.in_claude(entry.job)
-            # The list moves under this loop: it waits on a spawn per task, and an
-            # "execute now" during one of those takes its row off the queue and starts
-            # it there and then. Re-reading the queue is what keeps the drain from
-            # dispatching that same task a second time when it reaches it.
+            # The list moves under this loop: it waits on a spawn per task and on the bay
+            # count below, and an "execute now" during either takes its row off the queue
+            # and starts it there and then. A row gone by here costs no count; one taken
+            # during the count is not dispatched again (:meth:`_run_queued_task`).
             if not any(e.id == entry.id for e in self.queued_tasks):
                 continue
             if outside(entry) or here in stopped or (here and claude in broke):
@@ -4031,19 +4034,23 @@ class Store(QObject):
         ``Store.heldByMonitor``."""
         return self.is_paused(task.job.counter) and task.id not in self._comms_owned
 
-    def _begin_starting(self, entry: autofix.QueuedTask) -> None:
+    def _begin_starting(self, entry: autofix.QueuedTask) -> bool:
         """Move one task out of the queue and into the starting band, where it stays
-        for as long as its dispatch runs.
+        for as long as its dispatch runs. False, moving nothing, when it is no longer
+        queued: another start took it.
 
-        Idempotent, and keyed by queue key like the queue itself: "execute now" marks
-        the task on the GUI thread so the row answers the press, and the worker it
-        starts goes through here again."""
-        if any(e.id == entry.id for e in self.starting_tasks):
-            return
-        self._unoffered_starting.discard(entry.id)
-        self.queued_tasks = [e for e in self.queued_tasks if e.id != entry.id]
-        self.starting_tasks = self.starting_tasks + [entry]
+        Keyed by queue key like the queue itself. "Execute now" takes the task on the
+        GUI thread so the row answers the press, and the worker it starts comes through
+        here again (:meth:`_run_queued_task`)."""
+        with self._starting_lock:
+            if (any(e.id == entry.id for e in self.starting_tasks)
+                    or not any(e.id == entry.id for e in self.queued_tasks)):
+                return False
+            self._unoffered_starting.discard(entry.id)
+            self.queued_tasks = [e for e in self.queued_tasks if e.id != entry.id]
+            self.starting_tasks = self.starting_tasks + [entry]
         self.tasks_changed.emit()
+        return True
 
     def _end_starting(self, task_id: str) -> None:
         """The spawn answered: the task is a running agent, back in the queue, or
@@ -4078,8 +4085,10 @@ class Store(QObject):
         This is also the one place a task crosses from the queue into the starting
         band, whether the drain reached it or the operator clicked: it is a row on the
         panel the whole way across, never drawn twice and never missing. One the gate
-        defers crosses back (:meth:`_requeue`)."""
-        self._begin_starting(entry)
+        defers crosses back (:meth:`_requeue`). The drain dispatches only a task it takes
+        here; ``forced`` runs one :meth:`execute_queued_task_async` already took."""
+        if not self._begin_starting(entry) and not forced:
+            return autofix.VERDICT_IN_FLIGHT
         try:
             verdict = self.dispatch_agent(
                 entry.job, autofix.SOURCE_AUTO, entry.attempt, bypass_capacity=True,
@@ -4159,7 +4168,8 @@ class Store(QObject):
             self.error = f"{entry.job.label}: {bans.UNREADABLE}."
             self.changed.emit()
             return
-        self._begin_starting(entry)
+        if not self._begin_starting(entry):  # the drain took it during the reads above
+            return
 
         def work() -> None:
             self._execute_queued_task(entry)
