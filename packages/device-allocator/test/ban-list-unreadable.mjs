@@ -45,7 +45,8 @@ try {
   for (let i = 0; i < 80; i++) { try { await call('GET', '/health'); break; } catch { await delay(150); } }
   fs.mkdirSync(BAN_DIR, { recursive: true });
 
-  const unread = ['{"banned":[{"login":"mallory"}', '{"banned":{"mallory":{}}}', '{"banned":null}', '[]', 'null', '"x"'];
+  const unread = ['{"banned":[{"login":"mallory"}', '{"banned":{"mallory":{}}}', '{"banned":null}', '{"banned":["mallory"]}',
+    '[]', 'null', '"x"'];
   for (const text of unread) {
     fs.writeFileSync(BANNED, text);
     const unban = await call('POST', '/unban', { login: 'mallory' });
