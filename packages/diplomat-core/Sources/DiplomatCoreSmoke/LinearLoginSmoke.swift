@@ -389,11 +389,12 @@ func linearLoginSmoke() throws {
     let auth = FakeLinear()
     check((try LinearLogin.access(in: authDir, now: now, transport: auth.transport)) == nil, "signed out: nil")
     try saveLogin(authDir, expires: now.addingTimeInterval(3600))
-    check((try LinearLogin.access(in: authDir, now: now, transport: auth.transport)) == .init(.mcp, "Bearer acc1")
-          && auth.requests.isEmpty, "a fresh token is sent as it is")
+    check((try LinearLogin.access(in: authDir, now: now, transport: auth.transport))
+          == .init(.mcp, "Bearer acc1", login: "cid-saved") && auth.requests.isEmpty, "a fresh token is sent as it is")
     try saveLogin(authDir, expires: now.addingTimeInterval(300))
     auth.token = (200, ["access_token": "acc2", "expires_in": 86399, "refresh_token": "ref2"])
-    check((try LinearLogin.access(in: authDir, now: now, transport: auth.transport)) == .init(.mcp, "Bearer acc2"))
+    check((try LinearLogin.access(in: authDir, now: now, transport: auth.transport))
+          == .init(.mcp, "Bearer acc2", login: "cid-saved"), "a refresh keeps the login")
     let refresh = auth.exchanges
     check(refresh.count == 1 && refresh[0]["grant_type"] == "refresh_token" && refresh[0]["refresh_token"] == "ref1"
           && refresh[0]["client_id"] == "cid-saved" && refresh[0]["resource"] == real.url
@@ -409,8 +410,9 @@ func linearLoginSmoke() throws {
 
     try saveLogin(authDir, expires: now.addingTimeInterval(300))
     auth.tokenFails = true
-    check((try LinearLogin.access(in: authDir, now: now, transport: auth.transport)) == .init(.mcp, "Bearer acc1")
-          && LinearLogin.saved(in: authDir)?.refreshToken == "ref1", "a failed refresh keeps a token not yet expired")
+    check((try LinearLogin.access(in: authDir, now: now, transport: auth.transport))
+          == .init(.mcp, "Bearer acc1", login: "cid-saved") && LinearLogin.saved(in: authDir)?.refreshToken == "ref1",
+          "a failed refresh keeps a token not yet expired")
     let tried = auth.exchanges.count
     _ = try LinearLogin.access(in: authDir, now: now.addingTimeInterval(59), transport: auth.transport)
     check(auth.exchanges.count == tried, "…and is not tried again within a minute")
