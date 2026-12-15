@@ -241,13 +241,14 @@ ENDED = frozenset({MERGED, FINISHED, FAILED})
 # MARK: - Timing constants
 
 
-#: How long after dispatch a run with no observed process still reads as STARTING. The
+#: How long after dispatch a run with no observed agent still reads as STARTING. The
 #: inner shell writes its pid before the agent starts, but a terminal emulator, a tmux
 #: server and the user's rc all run first - and the process table is one `ps` pass
 #: reused for several seconds, so it can predate the pid file naming what to look for.
 #: Past this the run is judged on the evidence there is: a known pid the table does not
-#: hold has ended, and a run with no pid file at all never ran (:data:`FAILED`) - this
-#: applet staged that path itself, so nothing but the command writes it.
+#: hold, or holds as no agent, has ended, and a run with no pid file at all never ran
+#: (:data:`FAILED`) - this applet staged that path itself, so nothing but the command
+#: writes it.
 #:
 #: The same window bounds ``AgentSpawner.spawn``'s own wait for the file, measured from
 #: the same dispatch instant, so the spawn and the tick can never disagree about which
@@ -1078,6 +1079,11 @@ def _resolve_local(record: RunRecord, evidence: Evidence, now: float,
                                   "not in the process table yet")
         return done(FINISHED, f"pid {record.pid} absent from the process table")
     if not proc.is_agent:
+        # Mid-exec, Linux `ps` prints the inner shell's comm (`[bash]`) for the argv,
+        # so inside the spawn this is the run's own exec of its agent.
+        if age <= SPAWN_GRACE:
+            return done(STARTING, f"dispatched {age:.0f}s ago, pid {record.pid} "
+                                  "not an agent yet")
         return done(FINISHED, f"pid {record.pid} was recycled by another process")
     # A recycled pid can also be re-taken by another agent. The genuine one started
     # just after this record did, so anything materially younger is a stranger.
