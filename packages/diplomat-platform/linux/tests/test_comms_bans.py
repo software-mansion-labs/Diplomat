@@ -370,6 +370,19 @@ def test_an_unban_with_no_daemon_is_written_here_with_the_daemons_line(audit):
     assert len(audit) == 1
 
 
+def test_a_symlinked_list_with_no_daemon_is_written_through_and_stays_a_link(tmp_path, audit):
+    shared = tmp_path / "dotfiles" / "banned.json"
+    shared.parent.mkdir()
+    shared.write_text(json.dumps({"banned": [{"login": "bob"}]}))
+    bans.banned_path().parent.mkdir(parents=True)
+    bans.banned_path().symlink_to(shared)
+    logins = lambda: [b["login"] for b in json.loads(shared.read_text())["banned"]]  # noqa: E731
+    assert bans.report_comms_ban(BAN) == bans.Reported(False, None)
+    assert (bans.banned_path().is_symlink(), logins()) == (True, ["bob", "slack:UMAL123"])
+    assert bans.unban("bob") == bans.Reported(False, None)
+    assert (bans.banned_path().is_symlink(), logins()) == (True, ["slack:UMAL123"])
+
+
 # MARK: - what a tick does
 
 
