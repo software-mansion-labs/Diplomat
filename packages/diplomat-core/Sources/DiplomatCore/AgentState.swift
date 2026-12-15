@@ -131,14 +131,14 @@ public enum AgentState {
 
     // MARK: - Timing constants
 
-    /// How long after dispatch a run with no observed process still reads as
+    /// How long after dispatch a run with no observed agent still reads as
     /// `.starting`. The inner shell writes its pid before the agent starts, but a
     /// terminal emulator, a tmux server and the user's rc all run first — and the
     /// process table is one `ps` pass reused for several seconds, so it can predate the
     /// pid file naming what to look for. Past this the run is judged on the evidence
-    /// there is: a known pid the table does not hold has ended, and a run with no pid
-    /// file at all never ran (`.failed`) - this applet staged that path itself, so
-    /// nothing but the command writes it.
+    /// there is: a known pid the table does not hold, or holds as no agent, has ended,
+    /// and a run with no pid file at all never ran (`.failed`) - this applet staged
+    /// that path itself, so nothing but the command writes it.
     ///
     /// The same window bounds `AgentSpawner.spawn`'s own wait for the file, measured
     /// from the same dispatch instant, so the spawn and the tick can never disagree
@@ -906,6 +906,12 @@ public enum AgentState {
             return done(.finished, "pid \(pid) absent from the process table")
         }
         if !proc.isAgent {
+            // Mid-exec, Linux `ps` prints the inner shell's comm (`[bash]`) for the
+            // argv, so inside the spawn this is the run's own exec of its agent.
+            if age <= spawnGrace {
+                return done(.starting,
+                            "dispatched \(secs(age)) ago, pid \(pid) not an agent yet")
+            }
             return done(.finished, "pid \(pid) was recycled by another process")
         }
         // A recycled pid can also be re-taken by another agent. The genuine one started

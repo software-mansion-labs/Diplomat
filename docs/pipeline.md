@@ -194,7 +194,9 @@ other unrated issues. An issue
 already split or being fixed is not rated, nor is a Linear issue whose team has no repo root. Until
 its answer is applied, an item is neither fixed nor merged. An ask its item has moved past (a PR
 pushed to or retargeted, an item labelled or closed meanwhile) is dropped, its answer unread, and a
-PR asked about again; one you cancel in the queue is not made again until **Rate now**. A failed
+PR asked about again; one you cancel in the queue is not made again until **Rate now**. One whose
+item gets a [stop label](#the-merge) meanwhile is not queued while the label is on, nor takes one of
+the four slots, and its answer is applied once the label is off. A failed
 call is a notice, and the item is tried again 1, 2, 4 ... syncs later (a day at most), taking none
 of the four slots meanwhile.
 
