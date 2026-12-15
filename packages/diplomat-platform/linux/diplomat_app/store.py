@@ -5529,7 +5529,16 @@ class Store(QObject):
                 # Work already running, or waiting under a monitor's key, is not asked for
                 # twice: the ping takes that work's key and label instead.
                 suffix = ", at the front of its band" if front else ""
-                running = self._comms_row_doing(work.key, self.running_tasks)
+                # Not a network run of a Pipeline review, which the Pipeline may still
+                # withdraw: the ask takes that one's place (:meth:`_request`). A fix
+                # follows its run: the dispatch gate would offer a stored one beside it
+                # (#157).
+                withdrawable = {w.offered for w in self.requested_work
+                                if w.pipeline and w.offered
+                                and w.action == autofix.QUEUE_REVIEW_ACTION}
+                running = self._comms_row_doing(work.key, [
+                    a for a in self.running_tasks
+                    if not (isinstance(a, NetworkRun) and a.task in withdrawable)])
                 twins = self._comms_twin_keys(work.key)
                 # A paused monitor's find too: once a ping owns it, it drains like an ask
                 # (:meth:`is_held`) and stays queued until it runs

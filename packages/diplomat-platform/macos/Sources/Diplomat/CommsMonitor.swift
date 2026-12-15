@@ -516,7 +516,14 @@ extension Store {
     /// follow the agent that does it.
     private func queue(_ ask: RequestedWork, verb: String, who: String,
                        front: Bool) -> CommsActResult {
-        if let row = commsRow(doing: ask.key) {
+        // Not a network run of a Pipeline review, which the Pipeline may still withdraw: the
+        // ask takes that one's place (`request`). A fix follows its run: the dispatch gate
+        // would offer a stored one beside it (#157).
+        let withdrawable = Set(requestedWork.filter {
+            $0.config.isPipeline && $0.config.action == AgentTaskQueue.reviewAction
+                && !$0.offered.isEmpty
+        }.map(\.offered))
+        if let row = commsRow(doing: ask.key, except: withdrawable) {
             let outcome = "already running"
             return CommsActResult(verb: verb, outcome: outcome, queueKey: ask.key,
                                   label: row.record.label,
@@ -563,8 +570,9 @@ extension Store {
 
     /// Any review agent on that PR (the dispatch gate treats every agent on a PR as that
     /// PR's), or a fix of that issue, each known by the link its run records; a linkless
-    /// fix (an older build's) by the "Issues · <item label> · " it wears.
-    private func commsRow(doing key: String) -> AgentRow? {
+    /// fix (an older build's) by the "Issues · <item label> · " it wears. Not a run of the
+    /// network tasks `network`.
+    private func commsRow(doing key: String, except network: Set<String> = []) -> AgentRow? {
         guard let parts = Store.commsKeyParts(key) else { return nil }
         let kind: String
         switch parts.verb {
@@ -574,7 +582,9 @@ extension Store {
         }
         let label = "Issues · \(itemLabel(parts.item)) · "
         return agentRows.first {
-            guard $0.record.kind == kind else { return false }
+            guard $0.record.kind == kind, !network.contains($0.record.network ?? "") else {
+                return false
+            }
             guard $0.record.prURL.isEmpty, kind == AgentTaskQueue.issuesAction else {
                 return PRRef.itemKey(url: $0.record.prURL) == parts.item
             }
