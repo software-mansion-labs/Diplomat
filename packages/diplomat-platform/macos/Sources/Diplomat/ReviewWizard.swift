@@ -1327,10 +1327,13 @@ struct ReviewWizardView: View {
 /// own finds.
 /// They are spelled out rather than folded into a `default`, so adding an outcome
 /// keeps failing this switch until someone decides what the wizard should say about it.
-func statusText(for outcome: Store.DispatchOutcome, terminal: String) -> String {
+/// `issue`: the job fixes an issue.
+func statusText(for outcome: Store.DispatchOutcome, terminal: String, issue: Bool = false) -> String {
     switch outcome {
     case .spawned: return "Launched \(terminal) · \(Fmt.clock(Date()))"
-    case .inFlight: return "An agent is already on this PR — see its session above."
+    case .inFlight:
+        return "An agent is already \(issue ? "fixing this issue" : "on this PR")"
+            + " — see its session above."
     case .banned: return "Author is banned for prompt injection — un-ban to review."
     case .banListUnreadable: return "The prompt-injection ban list could not be read."
     case .notAllowed: return "Author is outside the auto-review list."

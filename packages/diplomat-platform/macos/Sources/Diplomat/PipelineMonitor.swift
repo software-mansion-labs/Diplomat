@@ -604,11 +604,15 @@ extension Store {
         return pipelineFixRunning(effect.url)
     }
 
-    private func pipelineFixRunning(_ url: String) -> Bool {
-        let item = Store.pipelineIdentity(url)
-        return agentRows.contains {
-            $0.record.kind == AgentTaskQueue.issuesAction && Store.blocks($0)
-                && Store.pipelineIdentity($0.record.prURL) == item
+    private func pipelineFixRunning(_ url: String) -> Bool { Store.fixing(url, agentRows) }
+
+    /// Whether one of `rows`, not a released one, fixes the issue `url` links. Twin of
+    /// `store._fixing`.
+    nonisolated static func fixing(_ url: String, _ rows: [AgentRow]) -> Bool {
+        let item = pipelineIdentity(url)
+        return rows.contains {
+            $0.record.kind == AgentTaskQueue.issuesAction && blocks($0)
+                && pipelineIdentity($0.record.prURL) == item
         }
     }
 

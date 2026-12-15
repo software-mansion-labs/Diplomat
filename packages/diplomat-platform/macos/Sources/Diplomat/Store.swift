@@ -4738,7 +4738,8 @@ final class Store: ObservableObject {
         }
         // A fix is deliberately NOT PR-scoped (an issue link, no PR number): the dispatch
         // dedup keys on a PR number, so an issue number would collide with the PR sharing
-        // it. The assignee claim, visible to every machine, keeps two agents off one issue.
+        // it. The gate holds it while an agent fixes its issue (`fixing`); the assignee
+        // claim keeps one on another machine off it.
         // Nor is a rating, which runs no agent, nor a `!Diplomat` ask on an issue.
         let isPR: Bool = action == AgentTaskQueue.reviewAction || action == CommandConfig.prKind
         let linked: Bool = isPR || rating != nil || action == CommandConfig.issueKind
@@ -5109,7 +5110,7 @@ final class Store: ObservableObject {
         case .failed:
             error = "\(entry.job.label) failed to spawn — see the activity log."
         case .inFlight:
-            error = "\(entry.job.label): an agent is already on this PR."
+            error = "\(entry.job.label): \(Store.onIt(entry.job))."
         case .banned:
             let who = BanList.refusedWho(entry.job)
             error = "\(entry.job.label): \(who) is banned (\(Store.banRemedy(entry.job)))."
@@ -5278,6 +5279,12 @@ final class Store: ObservableObject {
     /// `pipeline`: owned by its master switch rather than by a monitor, and tallied nowhere.
     enum AutoCounter { case reviewRequests, myReviews, conflicts, ci, pipeline }
 
+    /// What holds a job the gate found in flight (Linux `on_it`).
+    static func onIt(_ job: AgentJob) -> String {
+        job.kind == AgentTaskQueue.issuesAction ? "an agent is already fixing this issue"
+            : "an agent is already on this PR"
+    }
+
     /// What to do about a dispatch the ban gate refused. A monitor's find comes back by
     /// itself once the ban lifts; an ask is retired by the refusal (`settleRequested`), and
     /// only a sweep's is re-queued by sweeping again.
@@ -5401,8 +5408,16 @@ final class Store: ObservableObject {
         // holding drains, or is run by hand, after the list stopped covering its author.
         let outsideAllowlist = job.counter == .reviewRequests
             && !AuthorAllowlist.allows(job.authorLogin ?? "", in: reviewAllowlist)
+        // A fix has no PR number, and is held by an agent fixing its issue.
         var agentOnPR = false
-        if let item = job.item { agentOnPR = await inFlight(item) }
+        if let item = job.item {
+            agentOnPR = await inFlight(item)
+        } else if job.kind == AgentTaskQueue.issuesAction, let url = job.prURL {
+            let rows = await agentTick().tick.rows
+            agentOnPR = Store.fixing(url, rows.map {
+                AgentRow(record: $0.0, state: $0.1.state, reason: $0.1.reason)
+            })
+        }
         // With the network on the job runs in a container on whichever machine claims
         // it, so this device's disk, memory, cap and budget are not measured for it: they
         // shape what this machine admits from the pool instead (`runNetworkCycleOnce`).
@@ -5499,8 +5514,7 @@ final class Store: ObservableObject {
             // A monitor tick hitting a busy PR is routine (stays silent); a click
             // deserves an answer for why nothing opened.
             if source == .panel {
-                AuditLog.log("panel", "in-flight",
-                             "\(job.label) — an agent is already on this PR")
+                AuditLog.log("panel", "in-flight", "\(job.label) — \(Store.onIt(job))")
                 refreshAudit()
             }
             return .inFlight
