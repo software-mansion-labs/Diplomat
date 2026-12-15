@@ -343,7 +343,8 @@ enum Render {
                              seedSpecificPR: specific ? pr : nil,
                              seedUsername: other ? "octocat" : nil,
                              seedSpecificAuthor: seedAuthor,
-                             seedSpecificAuthorLogin: banned ? "foobar" : nil)
+                             seedSpecificAuthorLogin: banned ? "foobar"
+                                 : seedAuthor.map { $0 == .mine ? "me" : "octocat" })
                 .frame(height: 560)
         case let s where s.hasPrefix("conflicts"):
             // Same suffix states as the review wizard: "-other" (someone else's →

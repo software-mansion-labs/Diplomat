@@ -225,6 +225,33 @@ def test_review_passes_the_polled_author_for_the_ban_check(store, dispatched):
     assert dispatched[-1][0].author_login is None
 
 
+def test_review_spawn_waits_for_the_polled_author(store, dispatched, monkeypatch):
+    """Pressed while the poll is in flight, or after it failed, a specific PR would
+    reach the ban check with no author to check."""
+    monkeypatch.setattr(store, "start_background", lambda work, name=None: None)
+    w = _review_wizard(store)
+    armed = [w.spawn_btn.isEnabled()]
+    w.spawn_btn.click()
+    w._on_author_resolved("455", "", "latekvo")
+    armed.append(w.spawn_btn.isEnabled())
+    w.spawn_btn.click()
+    assert w.author_hint.text() == "!  Couldn't look up who authored this PR; SPAWN waits for it."
+    assert dispatched == []
+
+    w.refresh_identity()
+    armed.append(w.spawn_btn.isEnabled())
+    w._on_author_resolved("455", "octocat", "latekvo")
+    armed.append(w.spawn_btn.isEnabled())
+    w.spawn_btn.click()
+    assert [job.author_login for job, _ in dispatched] == ["octocat"]
+
+    w.specific_pr.setText("456")
+    armed.append(w.spawn_btn.isEnabled())
+    w.spawn_btn.click()
+    assert armed == [False, False, False, True, False]
+    assert len(dispatched) == 1
+
+
 # ---- Resolve-conflicts wizard ---------------------------------------------
 
 
@@ -692,6 +719,8 @@ LISTED = [
 def test_a_link_to_a_listed_repo_spawns_in_its_checkout(
         store, dispatched, radon_listed, cls, text, label):
     w = _single(store, cls, text)
+    if cls is WizardView:
+        w._on_author_resolved(text, "octocat", "latekvo")
     assert w.spawn_btn.isEnabled()
     w._spawn()
 
@@ -719,6 +748,7 @@ def test_listing_a_repo_re_judges_a_link_already_in_the_field(store, monkeypatch
     assert w.pr_warning.text() == "That PR isn't in software-mansion/argent."
 
     _list_radon(monkeypatch, store)
+    w._on_author_resolved(RADON_PR, "octocat", "latekvo")
     assert w.spawn_btn.isEnabled() and w.pr_warning.isHidden()
 
 
