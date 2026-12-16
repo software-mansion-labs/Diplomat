@@ -208,6 +208,8 @@ enum QuotaTest {
             case "oat-flaky":
                 // Throttled twice, then an answer.
                 return calls <= 2 ? .failed : .payload(["seven_day": ["utilization": 50.0]])
+            case "oat-renewed":
+                return .payload(["seven_day": ["utilization": 20.0]])
             default:
                 return .refused   // a 401: the token expired while nobody used it
             }
@@ -244,6 +246,58 @@ enum QuotaTest {
         check("…and retries a throttled one until it answers",
               Quota.reading(flaky, insist: true)?.weekLeft == 0.5
                 && fetched.filter { $0 == "oat-flaky" }.count == 3)
+
+        // An account no agent ran on for hours: its token is past the expiry Claude Code
+        // wrote on it, and only Claude Code renews it. The stub stands in for
+        // `claude mcp list` doing so.
+        let idle = ClaudeAccount(id: dir.appendingPathComponent("idle").path, name: "Idle",
+                                 dir: dir.appendingPathComponent("idle").path)
+        try? fm.createDirectory(at: idle.home, withIntermediateDirectories: true)
+        let idleCreds = idle.home.appendingPathComponent(".credentials.json")
+        func expired() {
+            let blob = ["claudeAiOauth": ["accessToken": "oat-expired",
+                                          "expiresAt": (Date().timeIntervalSince1970 - 60) * 1000]]
+            try? JSONSerialization.data(withJSONObject: blob).write(to: idleCreds)
+        }
+        expired()
+        let claudeLog = dir.appendingPathComponent("claude.log")
+        let renews = dir.appendingPathComponent("renews")
+        let stub = dir.appendingPathComponent("claude-stub")
+        try? """
+        #!/bin/sh
+        echo "$* ${CLAUDE_CONFIG_DIR-unset}" >> '\(claudeLog.path)'
+        [ -f '\(renews.path)' ] || exit 0
+        printf '{"claudeAiOauth": {"accessToken": "oat-renewed", "expiresAt": %s000}}' \
+          "$(($(date +%s) + 28800))" > "${CLAUDE_CONFIG_DIR:-/nowhere}/.credentials.json"
+        """.write(to: stub, atomically: true, encoding: .utf8)
+        chmod(stub.path, 0o755)
+        setenv("DIPLOMAT_CLAUDE", stub.path, 1)
+        func refreshes() -> [String] {
+            ((try? String(contentsOf: claudeLog, encoding: .utf8)) ?? "")
+                .split(separator: "\n").map(String.init)
+        }
+        check("a login past its expiry is expired; one with no expiry written is not",
+              Quota.loginExpired(idle) && !Quota.loginExpired(workAcct))
+        Quota.pinKeychain("oat-live", expiresAt: Date().timeIntervalSince1970 + 3600,
+                          service: idle.keychainService)
+        check("…nor is one whose Keychain item is live beside an expired file",
+              !Quota.loginExpired(idle))
+        Quota.pinKeychain(nil, service: idle.keychainService)
+        check("a caller that does not insist has no login refreshed",
+              Quota.reading(idle) == nil && refreshes().isEmpty)
+        check("the insisting sample has Claude Code refresh an expired login, as that account",
+              Quota.reading(idle, insist: true) == nil && refreshes() == ["mcp list \(idle.dir)"])
+        check("…at most once per hour per account",
+              Quota.reading(idle, insist: true) == nil && refreshes().count == 1)
+        Quota.resetCache()
+        try? Data().write(to: renews)
+        let expiredAsked = fetched.filter { $0 == "oat-expired" }.count
+        check("…and reads with the renewed token, not the expired one",
+              Quota.reading(idle, insist: true)?.weekLeft == 0.8 && refreshes().count == 2
+                && fetched.filter { $0 == "oat-expired" }.count == expiredAsked)
+        _ = Quota.reading(workAcct, insist: true)
+        check("…and refreshes no login that is not expired", refreshes().count == 2)
+        unsetenv("DIPLOMAT_CLAUDE")
         func kind(_ answer: Quota.Answer) -> String {
             switch answer {
             case .payload: return "payload"
