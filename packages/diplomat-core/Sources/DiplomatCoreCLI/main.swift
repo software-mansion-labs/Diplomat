@@ -27,6 +27,7 @@ import Foundation
 //   diplomat-core linear-logout                      # forget the login, revoking a sign-in
 //   diplomat-core linear-whoami                      # who the saved Linear login is
 //   diplomat-core opencode-session-model             # what an unpinned 2.x spawn names
+//   diplomat-core claude-login-refresh < {"dir", "timeoutSecs"} # have Claude Code refresh an account's login
 //
 // build-prompt: the JSON config's "kind" field ("review" | "conflicts" | "ci" | "audit" |
 // "issues" | "investigate" | "command" | "command-issue" | "slack") selects the builder;
@@ -92,11 +93,11 @@ guard args.count >= 2,
        "comms-tick", "comms-auth", "comms-feed", "comms-effect", "comms-react", "pipeline-tick",
        "pipeline-last",
        "pipeline-rate", "pipeline-teams", "linear-login", "linear-login-key", "linear-logout",
-       "linear-whoami", "opencode-session-model"].contains(args[1]) else {
+       "linear-whoami", "opencode-session-model", "claude-login-refresh"].contains(args[1]) else {
     die("usage: diplomat-core (build-prompt | tool-data | telemetry | agent-state"
         + " | agent-registry | network | comms-tick | comms-effect | comms-react | pipeline-tick"
         + " | pipeline-rate"
-        + " | pipeline-teams | linear-login-key)"
+        + " | pipeline-teams | linear-login-key | claude-login-refresh)"
         + "  (JSON on stdin)"
         + "\n       diplomat-core comms-feed [--limit N]"
         + "\n       diplomat-core comms-auth"
@@ -172,6 +173,16 @@ if args[1] == "pipeline-teams" {
 
 if args[1] == "linear-login-key" {
     PipelineCommand.loginKey(obj)
+    exit(0)
+}
+
+// "dir": the account's CLAUDE_CONFIG_DIR, blank for the default directory.
+if args[1] == "claude-login-refresh" {
+    let dir = str("dir").trimmingCharacters(in: .whitespacesAndNewlines)
+    let account = ClaudeAccounts.parse([["dir": dir]]).first
+        ?? ClaudeAccount(id: "", name: "", dir: "")
+    let secs = (obj["timeoutSecs"] as? NSNumber)?.doubleValue ?? 60
+    ClaudeAccounts.refreshLogin(account, timeout: secs.isFinite && secs > 0 ? min(secs, 600) : 60)
     exit(0)
 }
 
