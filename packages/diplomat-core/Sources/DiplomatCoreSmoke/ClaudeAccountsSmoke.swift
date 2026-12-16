@@ -8,7 +8,8 @@ func claudeAccountsSmoke() throws {
     let fm = FileManager.default
     let home = fm.temporaryDirectory.appendingPathComponent(
         "diplomat-smoke-accounts-\(UUID().uuidString)", isDirectory: true).standardizedFileURL
-    let names = ["HOME", "DIPLOMAT_CONFIG", "DIPLOMAT_CLAUDE_DIR", ClaudeAccounts.configDirEnv]
+    let names = ["HOME", "DIPLOMAT_CONFIG", "DIPLOMAT_CLAUDE_DIR", "DIPLOMAT_CLAUDE",
+                 ClaudeAccounts.configDirEnv]
     let saved = names.map { ($0, ProcessInfo.processInfo.environment[$0]) }
     defer {
         for (name, value) in saved { if let value { setenv(name, value, 1) } else { unsetenv(name) } }
@@ -113,6 +114,21 @@ func claudeAccountsSmoke() throws {
     check(ClaudeAccounts.apply(nil, to: env) == env)
     check(ClaudeAccounts.apply(a, to: env) == ["PATH": "/bin"])
     check(ClaudeAccounts.apply(quoted, to: env) == ["CLAUDE_CONFIG_DIR": "/it's here", "PATH": "/bin"])
+
+    // refreshLogin: `claude mcp list` signed in as the account asked for, not the one in use
+    let claudeLog = home.appendingPathComponent("claude.log")
+    let stub = home.appendingPathComponent("claude-stub")
+    try """
+    #!/bin/sh
+    echo "$* ${CLAUDE_CONFIG_DIR-unset}" >> '\(claudeLog.path)'
+    """.write(to: stub, atomically: true, encoding: .utf8)
+    chmod(stub.path, 0o755)
+    setenv("DIPLOMAT_CLAUDE", stub.path, 1)
+    check(ClaudeAccounts.current() == gmail)
+    ClaudeAccounts.refreshLogin(quoted, timeout: 10)
+    ClaudeAccounts.refreshLogin(a, timeout: 10)
+    let refreshed = (try? String(contentsOf: claudeLog, encoding: .utf8)) ?? ""
+    check(refreshed == "mcp list /it's here\nmcp list unset\n", "refreshLogin ran: \(refreshed)")
 
     // where Claude Code keeps each account's sign-in
     check(a.keychainService == "Claude Code-credentials")

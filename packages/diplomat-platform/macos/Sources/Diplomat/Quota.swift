@@ -53,6 +53,10 @@ enum Quota {
     /// How long a last-good reading keeps answering through failures, for a caller
     /// that does not insist, before the probe admits it doesn't know.
     private static let keepSecs: TimeInterval = 1800
+    /// How often an insisting caller may have Claude Code refresh one account's expired
+    /// login (`refreshIfExpired`), and how long one refresh may take.
+    private static let loginRefreshSecs: TimeInterval = 3600
+    private static let loginRefreshTimeoutSecs: TimeInterval = 60
 
     /// One account's cache, behind its own lock so a slow account does not hold up the
     /// others.
@@ -61,6 +65,7 @@ enum Quota {
         var attempt: TimeInterval = 0
         var good: TimeInterval = 0
         var reading: ClaudeAccounts.Reading?
+        var loginRefresh: TimeInterval = 0
     }
     /// By `ClaudeAccount.id`.
     private static var probes: [String: Probe] = [:]
@@ -97,7 +102,14 @@ enum Quota {
 
     // MARK: - Credentials
 
-    /// Claude Code's OAuth access tokens to try, in order: the credentials file
+    /// One stored OAuth credential, and when Claude Code wrote that it expires (epoch
+    /// seconds).
+    struct Credential: Equatable {
+        let token: String
+        let expiresAt: Double?
+    }
+
+    /// Claude Code's OAuth credentials to try, in order: the credentials file
     /// first, then the login Keychain (where Claude Code puts it on macOS). Re-read
     /// per probe because Claude Code refreshes them as it runs.
     ///
@@ -113,16 +125,28 @@ enum Quota {
     /// The file stays FIRST — same order as the Linux twin — so that pointing
     /// `DIPLOMAT_CLAUDE_DIR` at a fixture directory decides the probe's answer rather
     /// than being shadowed by whatever the real login Keychain happens to hold.
-    static func oauthTokens(_ account: ClaudeAccount = ClaudeAccounts.all()[0]) -> [String] {
-        var out: [String] = []
+    static func credentials(_ account: ClaudeAccount = ClaudeAccounts.all()[0]) -> [Credential] {
+        var out: [Credential] = []
         let url = account.home.appendingPathComponent(".credentials.json")
-        if let data = try? Data(contentsOf: url), let token = accessToken(data) {
-            out.append(token)
+        if let data = try? Data(contentsOf: url), let found = credential(data) {
+            out.append(found)
         }
-        for token in keychainTokens(service: account.keychainService) where !out.contains(token) {
-            out.append(token)
+        for found in keychainBlobs(service: account.keychainService).compactMap(credential)
+        where !out.contains(where: { $0.token == found.token }) {
+            out.append(found)
         }
         return out
+    }
+
+    static func oauthTokens(_ account: ClaudeAccount = ClaudeAccounts.all()[0]) -> [String] {
+        credentials(account).map(\.token)
+    }
+
+    /// Whether every credential `account` holds is past its expiry.
+    static func loginExpired(_ account: ClaudeAccount, now: Date = Date()) -> Bool {
+        let held = credentials(account)
+        return !held.isEmpty
+            && held.allSatisfy { ($0.expiresAt ?? .infinity) <= now.timeIntervalSince1970 }
     }
 
     /// Whether `account` has a credential stored at all. One without is signed out, and
@@ -130,13 +154,15 @@ enum Quota {
     /// refused is still signed in, and Claude Code refreshes it when an agent runs.
     static func signedIn(_ account: ClaudeAccount) -> Bool { !oauthTokens(account).isEmpty }
 
-    /// The `claudeAiOauth.accessToken` inside a credentials blob, whether it came
-    /// from the file or the Keychain — both hold the same JSON.
-    private static func accessToken(_ data: Data) -> String? {
+    /// The `claudeAiOauth` access token and expiry (epoch milliseconds) inside a
+    /// credentials blob, whether it came from the file or the Keychain — both hold the
+    /// same JSON.
+    private static func credential(_ data: Data) -> Credential? {
         guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let oauth = raw["claudeAiOauth"] as? [String: Any],
               let token = oauth["accessToken"] as? String, !token.isEmpty else { return nil }
-        return token
+        let expiresAt = (oauth["expiresAt"] as? NSNumber).map { $0.doubleValue / 1000 }
+        return Credential(token: token, expiresAt: expiresAt)
     }
 
     /// Stand in for what this machine's login Keychain holds — for a self-test whose
@@ -153,11 +179,16 @@ enum Quota {
     /// By Keychain service; once anything is pinned, a service not in it holds nothing.
     /// Unlocked: a self-test pins before it probes at all, which is the only ordering
     /// either side needs.
-    private static var pinnedKeychain: [String: String]?
-    static func pinKeychain(_ token: String?, service: String = "Claude Code-credentials") {
+    private static var pinnedKeychain: [String: Data]?
+    static func pinKeychain(_ token: String?, expiresAt: Double? = nil,
+                            service: String = "Claude Code-credentials") {
         guard Headless.active else { return }
         var pins = pinnedKeychain ?? [:]
-        pins[service] = token
+        pins[service] = token.flatMap { token in
+            var oauth: [String: Any] = ["accessToken": token]
+            oauth["expiresAt"] = expiresAt.map { $0 * 1000 }
+            return try? JSONSerialization.data(withJSONObject: ["claudeAiOauth": oauth])
+        }
         pinnedKeychain = pins
     }
 
@@ -175,11 +206,11 @@ enum Quota {
     /// from an unsigned or re-signed binary trips an authorization prompt for an item
     /// another app owns, and a modal appearing behind a background poll is worse than
     /// no reading at all.
-    private static func keychainTokens(service: String) -> [String] {
+    private static func keychainBlobs(service: String) -> [Data] {
         if let pinned = pinnedKeychain { return pinned[service].map { [$0] } ?? [] }
         let user = ProcessInfo.processInfo.environment["USER"] ?? ""
         let account = user.isEmpty ? NSUserName() : user
-        return keychainQueries(account: account, service: service).compactMap { args -> String? in
+        return keychainQueries(account: account, service: service).compactMap { args -> Data? in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
             p.arguments = args
@@ -190,7 +221,7 @@ enum Quota {
             let data = out.fileHandleForReading.readDataToEndOfFile()
             p.waitUntilExit()
             guard p.terminationStatus == 0 else { return nil }
-            return accessToken(data)
+            return data
         }
     }
 
@@ -200,7 +231,7 @@ enum Quota {
     enum Answer {
         case payload([String: Any])
         /// Turned away for good: a 401 after the token expired while nobody used the
-        /// account, which Claude Code refreshes only when an agent runs there.
+        /// account, which only a refresh renews (`refreshIfExpired`).
         case refused
         /// Throttled (429), a server error, no answer, or a body that isn't an object:
         /// another try may land.
@@ -318,6 +349,18 @@ enum Quota {
         return (false, retry)
     }
 
+    /// An account no agent has run on for hours holds an expired token, which Claude Code
+    /// renews only when it next runs there: have it refresh the login, at most once per
+    /// `loginRefreshSecs`. Called with `p.lock` held, which is dropped across the
+    /// refresh as across an insisting wait.
+    private static func refreshIfExpired(_ p: Probe, _ account: ClaudeAccount, _ now: TimeInterval) {
+        guard now - p.loginRefresh >= loginRefreshSecs, loginExpired(account) else { return }
+        p.loginRefresh = now
+        p.lock.unlock()
+        ClaudeAccounts.refreshLogin(account, timeout: loginRefreshTimeoutSecs)
+        p.lock.lock()
+    }
+
     /// Called with `p.lock` held.
     private static func fresh(_ p: Probe, _ now: TimeInterval) -> Bool {
         p.reading != nil && now - p.good < ttlSecs
@@ -329,8 +372,9 @@ enum Quota {
     ///
     /// `insist` keeps trying (`insistAttempts`) while an attempt fails in a way that can
     /// clear, so the call blocks for up to two and a half minutes of waits plus the
-    /// attempts themselves, each request up to `timeoutSecs` + 2 s; a token refused
-    /// outright, or none to ask with, ends it at once. It is for a caller
+    /// attempts themselves, each request up to `timeoutSecs` + 2 s, and before them a
+    /// refresh of an expired login (`refreshIfExpired`); a token refused outright, or
+    /// none to ask with, ends it at once. It is for a caller
     /// with its own long cadence and nobody waiting on it — the telemetry sample, which
     /// gets one turn every 15 minutes and leaves a hole in the ledger if it comes back
     /// empty. A caller gating a dispatch takes the single attempt: a stale reading now
@@ -346,6 +390,10 @@ enum Quota {
         var now = Date().timeIntervalSinceReferenceDate
         let interval = p.reading != nil ? ttlSecs : retrySecs
         if (insist && !fresh(p, now)) || p.attempt == 0 || now - p.attempt >= interval {
+            if insist {
+                refreshIfExpired(p, account, now)
+                now = Date().timeIntervalSinceReferenceDate
+            }
             var round = attempt(p, account, now)
             var tries = 0
             while insist, !round.read, round.retry, tries < insistAttempts {
