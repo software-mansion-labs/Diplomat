@@ -98,8 +98,8 @@ PIPELINE_ATTEMPTS = "pipelineAttempts"
 #: ``Store.pipelineDefaultDepth``.
 PIPELINE_DEFAULT_DEPTH = "deep"
 GITHUB_LOGIN_UNKNOWN = "GitHub login unknown — is `gh` installed and authenticated?"
-#: The daily update's time while it is not installed, ``HH:MM``. Twin of
-#: ``Store.Keys.autoUpdateAt``.
+#: The daily update's time as last set, ``HH:MM``, which turning it on installs. Twin
+#: of ``Store.Keys.autoUpdateAt``.
 AUTO_UPDATE_AT = "autoUpdateAt"
 
 
@@ -710,7 +710,7 @@ class Store(QObject):
         self._settings.remove("communityIssuesSince")
         #: The login start, the watchdog and the daily update as installed
         #: (:class:`startup.Startup`): read by :meth:`refresh_startup_async`, changed
-        #: through the properties of that name.
+        #: through :attr:`open_at_login` and the properties beside it.
         hour, minute = startup.parse_at(self._settings.value(AUTO_UPDATE_AT, "")) or (6, 0)
         self.startup = startup.Startup(update_hour=hour, update_minute=minute)
         #: What each script that failed the last change said, a line each; "" when all
