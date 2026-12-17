@@ -155,12 +155,12 @@ public enum ReviewReconcile {
 /// asked again, however they ended: only a new head, or the PR turning mergeable, starts
 /// over. Python twin: `autofix.conflict_decide`.
 public enum ConflictReconcile {
-    /// The runs a head gets while Settings sets none, and the range it may set.
+    /// Runs per head by default, and the range Settings may set.
     public static let maxAttempts = 3
     public static let attemptsRange = 1...10
 
-    /// A setting of the runs per head as `decide` takes it: none is `maxAttempts`, and one
-    /// out of `attemptsRange` is clamped into it. Python twin: `autofix.conflict_attempts`.
+    /// The runs per head for a Settings value, as `decide` takes them. Python twin:
+    /// `autofix.conflict_attempts`.
     public static func attempts(_ setting: Int?) -> Int {
         guard let setting else { return maxAttempts }
         return min(max(setting, attemptsRange.lowerBound), attemptsRange.upperBound)

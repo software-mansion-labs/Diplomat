@@ -8,9 +8,9 @@ import Glibc
 /// The free space below which this machine starts none of the disk-hungry work it
 /// starts on its own: no automatic agent (each makes a worktree and installs into it)
 /// and no scheduled self-update (a merge that hits ENOSPC halfway leaves a
-/// half-updated checkout). The floor is the operator's `minFreeDiskGiB` in
-/// `~/.diplomat/config.json`, else the one in `assets/config.json`, shared with the
-/// Python twin `diskfloor.py`; `DIPLOMAT_MIN_FREE_DISK_MIB` overrides both.
+/// half-updated checkout). The floor is `minFreeDiskGiB` in `~/.diplomat/config.json`,
+/// else in `assets/config.json`, shared with the Python twin `diskfloor.py`;
+/// `DIPLOMAT_MIN_FREE_DISK_MIB` overrides both.
 ///
 /// Free space is what `statfs` reports available to an unprivileged writer
 /// (`f_bavail`), the number `shutil.disk_usage` reads on the Python side. Not
@@ -32,9 +32,9 @@ public enum DiskFloor {
     }
 
     public static let envOverride = "DIPLOMAT_MIN_FREE_DISK_MIB"
-    /// The floor's key, in the asset and in the operator's config alike.
+    /// Same key as the asset's.
     public static let settingKey = "minFreeDiskGiB"
-    /// The GiB an operator's setting may be; one outside them is no setting.
+    /// In GiB; a setting outside it is ignored.
     public static let settingRange = 0.0...500.0
 
     /// The floor in bytes, or nil when none of the override, the setting and the asset

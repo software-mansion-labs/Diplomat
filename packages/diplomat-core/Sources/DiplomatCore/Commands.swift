@@ -71,13 +71,13 @@ public enum Commands {
     /// How far before `since` a read starts again: clock skew, and a comment written while
     /// the read before ran.
     public static let overlap: TimeInterval = 10 * 60
-    /// The oldest a comment can be and still run, so how far back a root's first read goes:
-    /// `lookback` until Settings sets a number of days in `lookbackDaysRange`.
+    /// The oldest a comment can be and still run, so how far back a root's first read goes,
+    /// unless Settings sets another (`lookbackDays`).
     public static let lookback: TimeInterval = 30 * 24 * 60 * 60
     public static let lookbackDaysRange = 1...30
 
-    /// A setting of the lookback in days as the window takes it: none is `lookback`, and
-    /// one out of `lookbackDaysRange` is clamped into it. Python twin: `commands.lookback_days`.
+    /// The lookback in days for a Settings value, as `windowStart` takes it. Python twin:
+    /// `commands.lookback_days`.
     public static func lookbackDays(_ setting: Int?) -> Int {
         guard let setting else { return Int(lookback / 86_400) }
         return min(max(setting, lookbackDaysRange.lowerBound), lookbackDaysRange.upperBound)
@@ -119,8 +119,8 @@ public enum Commands {
 
     /// The commands among `comments` to queue, oldest first (then by id), each once:
     /// authored by `me` and edited by nobody else, both case-insensitively, created in the
-    /// window (`windowStart`'s; an old comment edited into a command never counts), without
-    /// 👀, and not `seen`.
+    /// window (an old comment edited into a command never counts), without 👀, and not
+    /// `seen`.
     public static func scan(_ comments: [ForgeComment], me: String, mark: CommandMark,
                             now: Date, days: Int? = nil) -> [ForgeComment] {
         let start = windowStart(mark, now: now, days: days)

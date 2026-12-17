@@ -56,9 +56,8 @@ for kind in ToolKind.allCases {
 }
 
 section("settings screen")
-// settings.json is drawn by both front-ends; each pins its own bindings to it (the macOS
-// DIPLOMAT_SETTINGS_TEST, the Linux test_settings_view.py). Here: it decodes, and what it
-// refers to inside itself exists.
+// Each front-end pins its bindings to settings.json (the macOS DIPLOMAT_SETTINGS_TEST, the
+// Linux test_settings_view.py). Here: it decodes, and what it refers to inside itself exists.
 let settingsModel = try CoreAssets.settings()
 let settingsRows = settingsModel.pages.flatMap { $0.blocks.flatMap(\.rows) }
 let settingsBools = Set(settingsRows.filter { $0.control == .toggle }.map(\.id)
@@ -228,7 +227,7 @@ let liveMemory = MemoryFloor.read(env: [MemoryFloor.envOverride: "101", MemoryFl
 check(liveMemory.map { (0...100).contains($0.availablePct) && $0.low && !$0.critical
                        && $0.floorPct == 101 && $0.stopPct == 0 } == true,
       "this machine reads, against the floors asked, got \(String(describing: liveMemory))")
-// The operator's floors, read out of the shared config (Python twin: test_memfloor.py).
+// The operator's floors in the shared config (Python twins: test_memfloor.py, test_diskfloor.py).
 do {
     let saved = ProcessInfo.processInfo.environment["DIPLOMAT_CONFIG"]
     let file = FileManager.default.temporaryDirectory
@@ -763,7 +762,6 @@ check(AgentRunner.from("hermes") == .hermes)
 check(AgentRunner.claude.agentCommand(promptFile: "/tmp/p.txt")
         == "claude \"$(cat '/tmp/p.txt')\"",
       "the Claude command is what every existing install is mid-flight on")
-// A Claude Code pin goes after `--settings`, so the agent word stays alias-expandable.
 check(AgentRunner.claude.agentCommand(promptFile: "/tmp/p.txt", model: " claude-opus-5[1m]\n",
                                       settingsFile: "/tmp/hooks.json")
         == "claude --settings '/tmp/hooks.json' --model 'claude-opus-5[1m]' \"$(cat '/tmp/p.txt')\"",
@@ -963,8 +961,8 @@ do {
     check(AgentModel.detectedAfresh() == "Sonnet 5", "detectedAfresh reads them again")
     check(AgentModel.detected() == "Sonnet 5", "and detected() answers with what that read")
 }
-// Each runner has its own pin (`AgentRunner.modelKey`): claiming another runner's would
-// attribute a model that never ran.
+// Claude Code's pin has its own key (`AgentRunner.modelKey`): claiming another runner's
+// would attribute a model that never ran.
 try writeConfig("{\"agentModel\": \"openrouter/moonshotai/kimi-k3\"}")
 check(detectModel() == "Opus 5",
       "a pin left over from OpenCode must not be attributed to a Claude Code run")

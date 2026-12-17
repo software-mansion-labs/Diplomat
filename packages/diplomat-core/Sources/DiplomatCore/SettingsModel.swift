@@ -1,8 +1,8 @@
 import Foundation
 
-/// The Settings screen as `settings.json` lays it out: pages of blocks of rows, with
-/// every word the screen says. Each front-end binds a row's `id` to its own store and
-/// draws the controls; see the file's `_schema` block for what each field means.
+/// The Settings screen as `settings.json` lays it out, every word included. Each front-end
+/// binds a row's `id` to its own store and draws the controls; the file's `_schema` block
+/// says what each field means.
 public struct SettingsModel: Decodable {
     public let pages: [Page]
 
@@ -61,7 +61,7 @@ public struct SettingsModel: Decodable {
         }
     }
 
-    /// A checkbox of a `checks` row, itself a bool setting; or a button of `actions`.
+    /// A `checks` row's checkbox, its `id` a bool setting; or an `actions` button.
     public struct Item: Decodable, Hashable {
         public let id: String
         public let label: String
@@ -182,8 +182,8 @@ public struct SettingsModel: Decodable {
 
         public func shown(on platform: String) -> Bool { platforms?.contains(platform) ?? true }
 
-        /// Whether `query` is in the row's title, help, long text or keywords, ignoring case
-        /// and diacritics. A blank query matches nothing.
+        /// Whether `query` is in the row's text or keywords, ignoring case and diacritics; a
+        /// blank one matches nothing.
         public func matches(_ query: String) -> Bool {
             let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !q.isEmpty else { return false }

@@ -3035,7 +3035,7 @@ private func pipelinePolicy(base: URL, root: PipelineSettings.Root, t0: Date) th
                      "maxTestLines 300 1...100000", "diffChars 20000 1000...200000"]
           && model.policyLimit("bodyChars") == nil, "each limit a policy may set, and its range: \(limits)")
 
-    // Applied: models trimmed, a limit within its range, a label list replacing the file's whole.
+    // Applied: models trimmed, limits only within range, label lists replacing the file's.
     let none = model.applying(PipelineSettings.Policy())
     check(none.rater.model == "sonnet" && none.rater.prModel == "opus" && none.floor.maxFiles == 6
           && none.floor.maxSourceFiles == 2 && none.floor.maxSourceLines == 30 && none.floor.maxTestLines == 300
@@ -3085,7 +3085,7 @@ private func pipelinePolicy(base: URL, root: PipelineSettings.Root, t0: Date) th
           && prSet.claude == ["sonnet Fix the docs link"] && split.claude == ["haiku fracture Split the storage layer"],
           "the models set: \(issueBy.claude) \(issueSet.claude) \(prSet.claude) \(split.claude)")
 
-    // A rating kept is not asked again for a policy changed since; the next one asked is by it.
+    // A changed policy re-rates nothing kept, but rates the next ask.
     let kept = only([1])
     let k1 = sync(kept, rating(.init()), dir("kept"), t0, mirror: nil)
     var upload = fixture().issues[1]
