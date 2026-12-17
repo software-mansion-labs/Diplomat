@@ -113,8 +113,8 @@ final class Store: ObservableObject {
         UserDefaults.standard.set(value, forKey: key)
     }
 
-    /// A cadence setting as UserDefaults holds it: `fallback` unless it is a whole number
-    /// within `range`. Twin of `store._stored_minutes`.
+    /// `fallback` unless `raw` is a whole number within `range`. Twin of
+    /// `store._stored_minutes`.
     static func storedMinutes(_ raw: Any?, _ range: ClosedRange<Int>, fallback: Int) -> Int {
         guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
               let minutes = Int(exactly: n.doubleValue), range.contains(minutes) else { return fallback }
@@ -391,7 +391,7 @@ final class Store: ObservableObject {
         }
     }
     /// The login-Keychain item agents read their `GH_TOKEN` from; empty leaves them on gh's
-    /// own login. Read and written as `agentModel` is.
+    /// own login.
     @Published var agentTokenKeychainItem: String {
         didSet {
             guard writesConfig, !readingConfig,
@@ -400,9 +400,8 @@ final class Store: ObservableObject {
             readBack { agentTokenKeychainItem = AppConfig.agentTokenKeychainItem }
         }
     }
-    /// The model Claude Code spawns are pinned to, passed as `--model`; empty leaves the
-    /// choice to Claude Code's own settings, as does anything `AgentRunner.claudePin`
-    /// drops. Apart from `agentModel` because each runner names models its own way.
+    /// The Claude Code pin, passed as `--model`; empty, or anything `AgentRunner.claudePin`
+    /// drops, leaves the choice to Claude Code's own settings.
     @Published var claudeModel: String {
         didSet {
             guard writesConfig, !readingConfig,
@@ -485,9 +484,9 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Which of its three kinds of work the monitor above starts on its own while it is
-    /// on: conflicts, failing CI, review threads. A kind switched off is found and queued
-    /// as the whole monitor's is (`isPaused`). Persisted; turning one on kicks a poll.
+    /// Which kinds of work the monitor above starts on its own: conflicts, failing CI,
+    /// review threads. A kind switched off is still found and queued, as with the whole
+    /// monitor off (`isPaused`).
     @Published var prAutofixConflicts: Bool {
         didSet {
             persist(prAutofixConflicts, forKey: Keys.prAutofixConflicts)
@@ -506,8 +505,7 @@ final class Store: ObservableObject {
             if prAutofixThreads && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
         }
     }
-    /// The runs one head of a conflicting PR of mine gets (`reconcileMyConflicts`):
-    /// `ConflictReconcile.attempts` of what is set, so 1-10, 3 until set.
+    /// Runs per head of a conflicting PR of mine (`reconcileMyConflicts`): 1-10, 3 until set.
     @Published var conflictAttempts: Int {
         didSet {
             let attempts = ConflictReconcile.attempts(conflictAttempts)
@@ -536,10 +534,8 @@ final class Store: ObservableObject {
             if diplomatCommentsEnabled && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
         }
     }
-    /// The lookback: how many days old a `!Diplomat` comment may be and still run, so how
-    /// far back a root's first read goes. `Commands.lookbackDays` of what is set, so 1-30,
-    /// 30 until set. A root's first read pages through the whole window, so a longer one
-    /// costs that read more.
+    /// How many days old a `!Diplomat` comment may be and still run, so how far back a
+    /// root's first read pages: 1-30, 30 until set. Longer costs that read more.
     @Published var diplomatCommentsLookbackDays: Int {
         didSet {
             let days = Commands.lookbackDays(diplomatCommentsLookbackDays)
@@ -547,14 +543,14 @@ final class Store: ObservableObject {
             persist(diplomatCommentsLookbackDays, forKey: Keys.diplomatCommentsLookbackDays)
         }
     }
-    /// `diplomatCommentsLookbackDays` as `defaults` hold it, for a reader with no Store.
+    /// `diplomatCommentsLookbackDays` for a reader with no Store.
     nonisolated static func storedLookbackDays(_ defaults: UserDefaults = .standard) -> Int {
         Commands.lookbackDays(defaults.object(forKey: Keys.diplomatCommentsLookbackDays) as? Int)
     }
 
-    /// How often the three monitors above poll GitHub, in minutes (`githubPollRange`), held
-    /// to that range in memory as well as on disk. A change wakes the poll loop, which then
-    /// waits it out from the last poll's start. `DIPLOMAT_AUTOFIX_SECS` wins over it.
+    /// How often the three monitors above poll GitHub, in minutes. A change wakes the poll
+    /// loop, which then waits it out from the last poll's start. `DIPLOMAT_AUTOFIX_SECS`
+    /// wins over it.
     @Published var githubPollMinutes: Int {
         didSet {
             let held = Store.heldMinutes(githubPollMinutes, Store.githubPollRange)
@@ -763,7 +759,6 @@ final class Store: ObservableObject {
         }
     }
 
-    /// The deadline's length, read and written as the switch is.
     @Published var runDeadlineHours: Int {
         didSet {
             let range = AppConfig.runDeadlineHoursRange
@@ -776,8 +771,7 @@ final class Store: ObservableObject {
         }
     }
 
-    /// How long a run's screen may sit still before the tick calls it over
-    /// (`AppConfig.agentQuiet`), read and written as the deadline is.
+    /// How long a run's screen may sit still before the tick calls it over.
     @Published var agentQuietMinutes: Int {
         didSet {
             let range = AppConfig.agentQuietMinutesRange
@@ -790,9 +784,9 @@ final class Store: ObservableObject {
         }
     }
 
-    /// The memory floor under which automatic work waits (`AppConfig.minFreeMemoryPct`).
-    /// In the shared file, as are the two below, because every process that gates work
-    /// reads them through `MemoryFloor` and `DiskFloor`.
+    /// The memory floor under which automatic work waits. In the shared file, as are the
+    /// two below, because every process that gates work reads them (`MemoryFloor`,
+    /// `DiskFloor`).
     @Published var minFreeMemoryPct: Int {
         didSet {
             let range = MemoryFloor.settingRange
@@ -805,8 +799,7 @@ final class Store: ObservableObject {
         }
     }
 
-    /// The memory floor under which the heaviest automatic agent is stopped
-    /// (`AppConfig.memoryStopPct`).
+    /// The memory floor under which the heaviest automatic agent is stopped.
     @Published var memoryStopPct: Int {
         didSet {
             let range = MemoryFloor.stopSettingRange
@@ -819,7 +812,6 @@ final class Store: ObservableObject {
         }
     }
 
-    /// The free-disk floor in GiB (`AppConfig.minFreeDiskGiB`).
     @Published var minFreeDiskGiB: Double {
         didSet {
             let range = DiskFloor.settingRange
@@ -1036,9 +1028,8 @@ final class Store: ObservableObject {
         didSet { persistJSON(autoReviewOverrides, forKey: Keys.autoReviewOverrides) }
     }
 
-    /// The `ReviewCatalog` depth id the run that answers review threads on my PRs goes at
-    /// (`dispatchMyReview`); one the catalog does not hold reads as
-    /// `autofixThreadsDefaultDepth`. Twin of `Store.autofix_threads_depth`.
+    /// The depth the run answering review threads on my PRs goes at; an id `ReviewCatalog`
+    /// lacks reads as `autofixThreadsDefaultDepth`. Twin of `Store.autofix_threads_depth`.
     @Published var autofixThreadsDepth: String {
         didSet {
             let known = Store.autofixThreadsDepth(autofixThreadsDepth)
@@ -1091,8 +1082,7 @@ final class Store: ObservableObject {
             if apiWatchEnabled && !oldValue && !Headless.active { Task { await runApiErrorScanOnce() } }
         }
     }
-    /// The line typed into a stalled agent, as set; sent as `ApiErrorWatcher.nudge` makes
-    /// it, so blank sends `ApiErrorWatcher.continueMessage`.
+    /// The line typed into a stalled agent, sent through `ApiErrorWatcher.nudge`.
     @Published var apiWatchMessage: String {
         didSet { persist(apiWatchMessage, forKey: Keys.apiWatchMessage) }
     }
@@ -1122,9 +1112,9 @@ final class Store: ObservableObject {
     @Published var commsActRequests: Bool {
         didSet { persist(commsActRequests, forKey: Keys.commsActRequests) }
     }
-    /// The depth of the reviews and issue fixes Comms queues: an id of both the review and
-    /// the Fix-issues ladder, or "" for each prompt model's own default. An id either
-    /// ladder lacks reads as "". Twin of `Store.comms_depth`.
+    /// The depth of the reviews and issue fixes Comms queues: an id both the review and the
+    /// Fix-issues ladders hold, else "" for each prompt model's own default. Twin of
+    /// `Store.comms_depth`.
     @Published var commsDepth: String {
         didSet {
             let known = Store.commsDepth(commsDepth)
@@ -1158,8 +1148,8 @@ final class Store: ObservableObject {
             if commsNotify && !oldValue && commsEnabled { Notifier.authorize() }
         }
     }
-    /// Whether a ban for prompt injection posts a notification (`refreshBanList`),
-    /// whether or not Comms is on. Off, the bans are still read and listed.
+    /// Whether a prompt-injection ban posts a notification, Comms on or off. Off, bans are
+    /// still read and listed.
     @Published var notifyBans: Bool {
         didSet { persist(notifyBans, forKey: Keys.notifyBans) }
     }
@@ -1167,9 +1157,9 @@ final class Store: ObservableObject {
     @Published var commsModel: String {
         didSet { persist(commsModel, forKey: Keys.commsModel) }
     }
-    /// How often Comms reads Slack, in minutes (`commsPollRange`), held and re-armed as
-    /// `githubPollMinutes` is, from the last tick's end. Also how long pings gather before
-    /// their triage: one per conversation per tick. `DIPLOMAT_COMMS_SECS` wins over it.
+    /// How often Comms reads Slack, in minutes, re-armed as `githubPollMinutes` is but from
+    /// the last tick's end. Also how long pings gather before their triage, one per
+    /// conversation per tick. `DIPLOMAT_COMMS_SECS` wins over it.
     @Published var commsPollMinutes: Int {
         didSet {
             let held = Store.heldMinutes(commsPollMinutes, Store.commsPollRange)
@@ -1326,10 +1316,9 @@ final class Store: ObservableObject {
     @Published var pipelineLinearTeamsRaw: String {
         didSet { persist(pipelineLinearTeamsRaw, forKey: Keys.pipelineLinearTeams) }
     }
-    /// `PipelineSettings.Policy` (`pipelinePolicy`), which each sync is handed: the models
-    /// rating issues and PRs as typed, blank for `pipeline.json`'s; the floor's limits and the
-    /// diff length the rater reads, each held to its range (`pipelinePolicyClamped`); and the
-    /// triage (skip) and stop labels as typed, blank for the file's.
+    /// The `PipelineSettings.Policy` each sync is handed (`pipelinePolicy`): the rating
+    /// models and the triage (skip) and stop labels as typed, blank for `pipeline.json`'s;
+    /// the floor's limits and the rater's diff length held to their ranges.
     @Published var pipelineIssueModel: String {
         didSet { persist(pipelineIssueModel, forKey: Keys.pipelineIssueModel) }
     }
@@ -1373,7 +1362,6 @@ final class Store: ObservableObject {
         didSet { persist(pipelineStopLabels, forKey: Keys.pipelineStopLabels) }
     }
 
-    /// `value` held to the range of the policy limit `name`, stored under `key`.
     private func pipelinePolicyHeld(_ value: Int, _ name: String, _ key: String) -> Int {
         let held = Store.pipelinePolicyClamped(value, name)
         persist(held, forKey: key)
@@ -1384,9 +1372,8 @@ final class Store: ObservableObject {
     @Published var pipelineMineOnly: Bool {
         didSet { persist(pipelineMineOnly, forKey: Keys.pipelineMineOnly) }
     }
-    /// How often the pipeline syncs, in minutes (`pipelineSyncRange`), held and re-armed as
-    /// `githubPollMinutes` is, from the last timed sync's end. `DIPLOMAT_PIPELINE_SECS`
-    /// wins over it.
+    /// How often the pipeline syncs, in minutes, re-armed as `githubPollMinutes` is but from
+    /// the last timed sync's end. `DIPLOMAT_PIPELINE_SECS` wins over it.
     @Published var pipelineSyncMinutes: Int {
         didSet {
             let held = Store.heldMinutes(pipelineSyncMinutes, Store.pipelineSyncRange)
@@ -1948,18 +1935,15 @@ final class Store: ObservableObject {
 
     // MARK: startup agents
 
-    /// The login agent, the watchdog and the daily updater as installed (`Daemon.Startup`):
-    /// read by `refreshStartup`, changed through the properties below.
+    /// What is installed, read by `refreshStartup` and changed through the properties below.
     @Published private(set) var startup = Daemon.Startup()
-    /// What each script that failed the last change said, a line each; "" when all of it
-    /// landed.
+    /// A line per script that failed the last change; "" when none did.
     @Published private(set) var startupError = ""
     /// Where they are installed. nil in a headless run, which reads and installs none; a
     /// self-test points it at a scratch home.
     var startupSite: Daemon.Site? = Headless.active ? nil : .live
     /// The state last asked for, until a change applies it.
     private var startupWanted: Daemon.Startup?
-    /// The change under way.
     private(set) var startupApplying: Task<Void, Never>?
 
     /// Starts the app at login (`install/install-login-entry.sh`).
@@ -1980,19 +1964,17 @@ final class Store: ObservableObject {
         set { changeStartup { $0.autoUpdate = newValue } }
     }
 
-    /// 0-23, clamped. Kept while `autoUpdate` is off, for when it is turned on.
+    /// Kept while `autoUpdate` is off, for when it is turned on.
     var autoUpdateHour: Int {
         get { startup.updateHour }
         set { changeStartup { $0.updateHour = min(max(newValue, 0), 23) } }
     }
 
-    /// 0-59, clamped.
     var autoUpdateMinute: Int {
         get { startup.updateMinute }
         set { changeStartup { $0.updateMinute = min(max(newValue, 0), 59) } }
     }
 
-    /// Reads what is installed again, unless a change is under way.
     func refreshStartup() async {
         guard startupApplying == nil, let site = startupSite else { return }
         let time = startup
@@ -2000,9 +1982,8 @@ final class Store: ObservableObject {
         if startupApplying == nil { settleStartup(installed) }
     }
 
-    /// Shows `change` at once and installs it off the main thread. Each pass installs and
-    /// removes agents until they match the latest state asked for, so quick changes end
-    /// where the last one left them.
+    /// Shows `change` at once and installs it off the main thread, pass after pass until
+    /// what is installed matches the latest state asked for.
     private func changeStartup(_ change: (inout Daemon.Startup) -> Void) {
         var want = startup
         change(&want)
@@ -5315,8 +5296,8 @@ final class Store: ObservableObject {
         refreshAudit()
     }
 
-    /// Whether the monitor, or the Pipeline, that owns this work is switched off — for
-    /// my PRs' work, the monitor or that kind of it.
+    /// Whether the monitor, or the Pipeline, that owns this work is switched off; for my
+    /// PRs' work, the monitor or that kind of it.
     ///
     /// A switched-off monitor still finds its work and still queues it — what your
     /// PRs owe is worth seeing whether or not this machine is set to act on it — but

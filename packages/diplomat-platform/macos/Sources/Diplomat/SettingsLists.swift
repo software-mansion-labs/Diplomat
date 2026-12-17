@@ -2,7 +2,6 @@ import SwiftUI
 import AppKit
 import DiplomatCore
 
-/// A bordered list inside a row, its items split by hairlines.
 struct SettingsListBox<Item, Row: View>: View {
     let items: [Item]
     @ViewBuilder let row: (Int, Item) -> Row
@@ -20,8 +19,6 @@ struct SettingsListBox<Item, Row: View>: View {
     }
 }
 
-/// An item's trailing buttons: move up (when the order means something), Choose…
-/// (when it names a folder), remove.
 struct SettingsItemButtons: View {
     var moveUp: (() -> Void)?
     var upTip = ""
@@ -48,7 +45,6 @@ struct SettingsItemButtons: View {
     }
 }
 
-/// A list's items, then its add button(s) under them.
 struct SettingsList<Content: View, Buttons: View>: View {
     @ViewBuilder let content: Content
     @ViewBuilder let buttons: Buttons
@@ -169,7 +165,7 @@ struct RepoRootsEditor: View {
                 if !dirs.isEmpty { store.repoRootPaths = RepoPaths.rootPaths(adding: dirs, to: store.repoRootPaths) }
             }
         }
-        // A remote added or renamed since the last read shows up without a relaunch.
+        // Picks up a remote added or renamed since the last read.
         .onAppear {
             RepoPaths.invalidateRoots()
             Task { await store.refreshRoots() }
@@ -225,7 +221,7 @@ struct OtherReposEditor: View {
                 store.localRepoPaths.append(contentsOf: dirs.filter { !store.localRepoPaths.contains($0) })
             }
         }
-        // A remote added since the last read shows up without a relaunch.
+        // Picks up a remote added since the last read.
         .onAppear { store.refreshLocalRepos() }
     }
 
@@ -318,8 +314,7 @@ struct PipelineReposEditor: View {
     }
 }
 
-/// A table of each repo's fast-track limits: complexity, risk and, for a GitHub repo, the
-/// depth its runs are asked at.
+/// Each repo's fast-track limits, and the depth a GitHub repo's runs are asked at.
 struct PipelineLimitsEditor: View {
     @EnvironmentObject var store: Store
 
@@ -372,7 +367,6 @@ struct PipelineLimitsEditor: View {
         .pickerStyle(.menu).labelsHidden().fixedSize().controlSize(.small)
     }
 
-    /// A root's limit in one dimension; risk raised to high only once confirmed.
     static func level(_ store: Store, _ row: (root: PRRef.LocalRepo, title: String),
                       _ dimension: WritableKeyPath<PipelineRating, PipelineLevel>) -> Binding<PipelineLevel> {
         Binding(get: { store.pipelineLimit(row.root)[keyPath: dimension] },
@@ -390,8 +384,7 @@ struct PipelineLimitsEditor: View {
 
 // MARK: panel
 
-/// Each tool's card: shown or not, and its tint. A hidden one dims, so which cards the grid
-/// draws reads off the list.
+/// A hidden tool's item dims, so the list reads as what the grid draws.
 struct ToolsEditor: View {
     @EnvironmentObject var store: Store
 

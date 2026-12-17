@@ -18,7 +18,6 @@ enum SettingsStatuses {
             ? plain("gh is not signed in") : []
     }
 
-    /// The lines of the last startup change's failure that came from `script`'s installer.
     static func startup(_ s: Store, _ script: String) -> [SettingsStatus] {
         s.startupError.split(separator: "\n").filter { $0.contains(script) }
             .map { SettingsStatus(text: String($0), tone: .bad) }

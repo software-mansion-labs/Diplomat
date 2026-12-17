@@ -129,7 +129,7 @@ enum Render {
         }
     }
 
-    /// The height a Settings or Pipeline snapshot is taken at: `DIPLOMAT_RENDER_HEIGHT`, else 800.
+    /// The Settings and Pipeline screens' height in a snapshot.
     private static var settingsHeight: CGFloat { appWindowSize.height - 20 }
 
     /// The app window's size in the `app` and `live` modes.
@@ -1212,10 +1212,7 @@ enum Render {
         ]
     }
 
-    /// Settings over the live states its rows report: reviews owed, a per-author depth
-    /// typed beside the me one, the pipeline on with a limit set; on Agents three accounts,
-    /// one signed out; on Repos a root that is no checkout and a listed checkout with no
-    /// remote; on Work a failing GitHub poll; on Slack a failing check.
+    /// Live states for the Settings rows to report in a render.
     @MainActor
     private static func seedSettings(_ store: Store, page: String) {
         store.reviewRequestsEnabled = true

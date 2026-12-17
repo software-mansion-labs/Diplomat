@@ -381,8 +381,6 @@ enum FirstRunTest {
                 && !TerminalFocus.pressKeys(tty: "ttys999", ["Down"], showing: { _ in true })
                 && untrusted.typed.isEmpty)
 
-        // The stillness timeout Settings writes reaches the tick: a working screen six
-        // minutes still is a wedge under five minutes, and nothing under the default.
         func stillness() async {
             let busy = pane("still", "● Reading files…\n⏵⏵ bypass permissions on · esc to interrupt")
             let id = book("Auto · still", account: work, folder: repo, busy)

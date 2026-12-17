@@ -14,12 +14,10 @@ import DiplomatCore
 // a line of input, and in a plain shell that runs it as a command.
 // The tty is the unifying key across both terminals.
 enum ApiErrorWatcher {
-    /// The nudge while Settings sets none (`Store.apiWatchMessage`).
     static let continueMessage = "Go on, there was a Claude API error, continue as normal"
 
-    /// `typed` as the one line it is submitted as: every control character and line or
-    /// paragraph separator a space, since a newline would submit what follows as a line
-    /// of its own, then trimmed; blank is `continueMessage`. Python twin: `apiwatch.nudge`.
+    /// `typed` made one line, since a newline would submit what follows as a line of its
+    /// own; blank is `continueMessage`. Python twin: `apiwatch.nudge`.
     static func nudge(_ typed: String) -> String {
         let breaks: Set<Unicode.GeneralCategory> = [.control, .lineSeparator, .paragraphSeparator]
         var line = String.UnicodeScalarView()

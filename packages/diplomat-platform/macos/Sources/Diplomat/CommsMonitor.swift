@@ -47,7 +47,6 @@ extension Store {
         return min(max(floor, secs ?? Double(commsPollMinutes * 60)), Store.commsMaxPollInterval)
     }
 
-    /// `commsPollMinutes` until it is set: `comms.json`'s `pollSecs` in whole minutes.
     static var commsPollDefault: Int {
         heldMinutes(((try? CoreAssets.comms())?.pollSecs ?? 60) / 60, commsPollRange)
     }
@@ -197,7 +196,7 @@ extension Store {
         }
     }
 
-    /// Until the loop's next tick: an interval after its last one ended, by the clock.
+    /// Time left until the next tick, due an interval after the last one ended.
     var commsPollWait: TimeInterval {
         commsTimedPollEnded.map { min(commsPollInterval, commsPollInterval + $0.timeIntervalSinceNow) } ?? 0
     }

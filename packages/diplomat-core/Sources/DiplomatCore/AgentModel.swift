@@ -14,12 +14,12 @@ import Foundation
 ///   Hermes' `~/.hermes/config.yaml` names the model a session passed no `-m` starts
 ///   on, and OpenCode resolves one the way `openCodeModel` mirrors — the `model` its
 ///   config names, else the head of its picker's recent list.
-/// * **Claude Code** is pinned by a key of its own (`AgentRunner.modelKey`), passed as
-///   `--model`. Blank, it is started through the user's own `claude` alias and picks
-///   its model from its own settings, a `--model` in that alias, or an in-session
-///   `/model`. The only source that accounts for all three is what it *actually ran*,
-///   which it writes into every transcript — so that is what is read, newest first,
-///   falling back to what its settings ask for on a machine that has no transcripts yet.
+/// * **Claude Code** is pinned by its own key (`AgentRunner.modelKey`), passed as
+///   `--model`. Blank, it picks its model from its own settings, a `--model` in the
+///   user's `claude` alias, or an in-session `/model`. The only source that accounts
+///   for all three is what it *actually ran*, which it writes into every transcript, so
+///   that is what is read, newest first, falling back to what its settings ask for on a
+///   machine that has no transcripts yet.
 ///
 /// Resolved per prompt build, except what Claude Code last ran: walking its transcripts
 /// takes a second or more on a machine with thousands, and every queued task's prompt is
@@ -79,9 +79,7 @@ public enum AgentModel {
                                openCodeConfig: URL, openCodeState: URL,
                                claudeCodeModel: (URL) -> String) -> String {
         let cfg = readJSONObject(configFile)
-        // Same keys as `AppConfig` (macOS) and the runtime's `appconfig.py` write. Each
-        // runner reads only its own pin, so one left over from another runner is never
-        // claimed.
+        // Same keys as `AppConfig` (macOS) and the runtime's `appconfig.py` write.
         let runner = AgentRunner.from(cfg["agentRunner"] as? String ?? "")
         let pinned = cfg[runner.modelKey] as? String ?? ""
         if runner == .claude {
@@ -472,8 +470,8 @@ public enum AgentModel {
         envPath("DIPLOMAT_CONFIG") ?? homePath(".diplomat/config.json")
     }
 
-    /// One number out of that file; nil when the file or the key is missing, or the value
-    /// is not a finite number (a JSON boolean is not one).
+    /// `key`'s number in that file; nil when absent or not a finite number (a JSON boolean
+    /// is not one).
     public static func configNumber(_ key: String) -> Double? {
         guard let data = try? Data(contentsOf: configURL()),
               let n = JSONInput.parse(data, sharedFile: true)?[key] as? NSNumber,

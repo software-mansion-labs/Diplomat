@@ -172,10 +172,10 @@ enum Daemon {
 
     // MARK: the agents Settings turns on and off
 
-    /// The login agent, the watchdog and the updater as Settings shows them, read off what
-    /// is installed. Linux twin: `startup.Startup`.
+    /// The login agent, the watchdog and the updater as installed. Linux twin:
+    /// `startup.Startup`.
     struct Startup: Equatable {
-        /// The login agent's plist is there, so the next login starts the app.
+        /// The login agent's plist is there.
         var openAtLogin = false
         /// The watchdog's plist is there and launchd has it loaded.
         var reopenAfterCrash = false
@@ -188,7 +188,6 @@ enum Daemon {
         /// The time as `install-autoupdate.sh --at` takes it.
         var updateAt: String { String(format: "%02d:%02d", updateHour, updateMinute) }
 
-        /// Sets the time from `HH:MM`, leaving it where `text` is not one.
         mutating func setUpdateAt(_ text: String?) {
             guard let match = text?.wholeMatch(of: #/(\d{1,2}):(\d{1,2})/#),
                   let hour = Int(match.1), let minute = Int(match.2), hour <= 23, minute <= 59 else { return }
@@ -197,8 +196,8 @@ enum Daemon {
         }
     }
 
-    /// Where those agents are installed, and the scripts and launchctl that install them:
-    /// the live ones, or a self-test's scratch home, copy of `install/` and stand-ins.
+    /// Where the agents are installed, and the scripts and launchctl that do it: live, or a
+    /// self-test's stand-ins.
     struct Site {
         var home: URL
         var installDir: URL
@@ -216,7 +215,7 @@ enum Daemon {
         }
     }
 
-    /// What is installed at `site`, the updater's time being `time`'s where it is not.
+    /// What is installed at `site`; `time` gives the updater's time while none is.
     static func startup(at site: Site, time: Startup = Startup()) -> Startup {
         func loaded(_ label: String) -> Bool {
             read(site.plist(label)) != nil && site.launchctl(["print", "gui/\(getuid())/\(label)"]).status == 0
@@ -233,9 +232,8 @@ enum Daemon {
         return installed
     }
 
-    /// Installs and removes agents at `site` through the scripts in its `install/` until
-    /// what is installed is `want`. Returns what is installed then, and what each script
-    /// that failed said, a line each ("" when none did).
+    /// Runs `site`'s install scripts to make what is installed `want`. Returns what is
+    /// installed then, and a line per failed script ("" when none failed).
     static func applyStartup(_ want: Startup, at site: Site) -> (Startup, String) {
         let have = startup(at: site, time: want)
         var runs: [[String]] = []
@@ -254,8 +252,7 @@ enum Daemon {
         return (startup(at: site, time: want), failed.joined(separator: "\n"))
     }
 
-    /// Runs `install/<name>` at `site`: nil once it exits 0, else its name and the last
-    /// line it said.
+    /// nil on exit 0, else `name` and the last line it printed.
     private static func runScript(_ name: String, _ args: [String], at site: Site,
                                   timeout: TimeInterval = 120) -> String? {
         let p = Process()

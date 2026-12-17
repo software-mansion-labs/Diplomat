@@ -3,8 +3,8 @@ import AppKit
 import DiplomatCore
 
 /// The Settings screen, in place of the panel below the header: a sidebar of
-/// `settings.json`'s pages with a search field over it, and the selected page, or what a
-/// search found, beside it. Every setting persists through the Store.
+/// `settings.json`'s pages under a search field, beside the selected page or what a search
+/// found.
 struct SettingsView: View {
     @EnvironmentObject var store: Store
     @Binding var isPresented: Bool
@@ -15,7 +15,7 @@ struct SettingsView: View {
     /// The row a search result opened its page on, scrolled to once.
     @State private var target: String?
 
-    /// The page the screen was last on, which it opens on next, for this launch.
+    /// The page the screen reopens on; not persisted.
     static var lastPage: String?
     static let searchPrompt = "Search"
     /// Where the panel's auto-fix banner opens Settings: the fixer's switch.
@@ -97,7 +97,7 @@ struct SettingsView: View {
         }
     }
 
-    /// Shows page `id`, scrolled to `row`, whose long text opens when only it matched the search.
+    /// Opens `row`'s long text too when only it matched the search.
     private func open(_ id: String, row: String?) {
         if let row, let r = SettingsRegistry.row(row), !searchMatchesShortText(r) { expanded.insert(row) }
         query = ""
@@ -113,8 +113,6 @@ struct SettingsView: View {
     }
 }
 
-/// The content column of a page or of search results: a grouped form held to
-/// `SettingsMetrics.column`, centred in the pane.
 struct SettingsForm<Content: View>: View {
     @ViewBuilder var content: Content
 
@@ -128,7 +126,6 @@ struct SettingsForm<Content: View>: View {
     }
 }
 
-/// One page: its title, blurb and state, then each block as a section.
 struct SettingsPageView: View {
     let page: SettingsModel.Page
     @Binding var expanded: Set<String>
@@ -185,7 +182,6 @@ struct SettingsSection: View {
     }
 }
 
-/// A page's title, what it is for, its state, and a change config.json refused.
 struct SettingsPageHeader: View {
     let title: String
     let blurb: String
@@ -211,7 +207,6 @@ struct SettingsPageHeader: View {
 }
 
 extension SettingsView {
-    /// What a page says while the last change to config.json did not land.
     static var unsavedLine: String {
         "Couldn't save the last change to \(AppConfig.url.path), so it has no effect until it is made again."
     }
@@ -244,8 +239,6 @@ struct SettingsSearchField: NSViewRepresentable {
     }
 }
 
-/// What a search found, grouped by page, each row with its current value; a click opens
-/// its page at it.
 struct SettingsSearchResults: View {
     let query: String
     let open: (_ page: String, _ row: String?) -> Void
@@ -287,7 +280,6 @@ struct SettingsSearchResults: View {
 
 @MainActor
 enum SettingsSearchText {
-    /// `text` with each occurrence of `q` in semibold primary.
     static func highlight(_ text: String, _ q: String, size: CGFloat) -> AttributedString {
         var out = AttributedString(text)
         out.font = .system(size: size)
@@ -301,8 +293,6 @@ enum SettingsSearchText {
         return out
     }
 
-    /// The line under a result: its help, or the sentence of its long text that matched, or
-    /// for a match on a keyword alone, the keyword.
     static func snippet(_ row: SettingsModel.Row, _ q: String, _ s: Store) -> String? {
         func has(_ t: String?) -> Bool { t?.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
         let help = SettingsRegistry.filled(row.help, s)

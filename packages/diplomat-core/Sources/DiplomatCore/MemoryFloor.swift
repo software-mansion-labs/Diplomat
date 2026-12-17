@@ -6,12 +6,11 @@ import Darwin
 /// The memory floors automatic agent work holds to. Below `minFreeMemoryPct` available,
 /// or while macOS reports memory pressure, no automatic agent starts; below
 /// `memoryStopPct`, or at critical pressure, none starts and the automatic agent whose
-/// processes hold the most is stopped. Each is the operator's setting under the same key in
-/// `~/.diplomat/config.json`, else the default in `assets/config.json`, shared with the
-/// Python twin `memfloor.py`; `DIPLOMAT_MIN_FREE_MEMORY_PCT` and
-/// `DIPLOMAT_MEMORY_STOP_PCT` override both. A floor of 0, or none, holds nothing,
-/// pressure included. While the dispatch floor is on, the stop floor in effect is at most
-/// the dispatch floor.
+/// processes hold the most is stopped. Each is its key in `~/.diplomat/config.json`, else
+/// in `assets/config.json`, shared with the Python twin `memfloor.py`;
+/// `DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT` override both. A floor
+/// of 0, or none, holds nothing, pressure included. While the dispatch floor is on, the
+/// stop floor is capped at it.
 ///
 /// Available is `kern.memorystatus_level` on macOS, the percentage its own memory-pressure
 /// machinery acts on, and `MemAvailable` of `MemTotal` on Linux, which reports no pressure.
@@ -49,10 +48,10 @@ public enum MemoryFloor {
 
     public static let envOverride = "DIPLOMAT_MIN_FREE_MEMORY_PCT"
     public static let stopEnvOverride = "DIPLOMAT_MEMORY_STOP_PCT"
-    /// Each floor's key, in the asset and in the operator's config alike.
+    /// Same keys as the asset's.
     public static let settingKey = "minFreeMemoryPct"
     public static let stopSettingKey = "memoryStopPct"
-    /// The values an operator's setting may take; one outside them is no setting.
+    /// A setting outside its range is ignored.
     public static let settingRange = 0...90
     public static let stopSettingRange = 0...50
     /// The least a run's processes hold for it to be stopped: under it, stopping the run

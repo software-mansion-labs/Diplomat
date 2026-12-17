@@ -181,8 +181,8 @@ enum LowDiskTest {
         check("…and gets a line of its own", lowDiskLines().count == 2, "\(lowDiskLines())")
         check("drain again", volume("drain") == 0)
 
-        // The floor Settings writes, with no override: 0 is off under the 5 GiB default
-        // the volume is far below, and 1 GiB holds.
+        // No override: the volume is far below the 5 GiB default, so a job let through at 0
+        // shows 0 is off.
         unsetenv(DiskFloor.envOverride)
         store.writesConfig = true
         store.minFreeDiskGiB = 0

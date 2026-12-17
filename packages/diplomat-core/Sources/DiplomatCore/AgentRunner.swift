@@ -44,16 +44,14 @@ public enum AgentRunner: String, CaseIterable, Sendable {
         AgentRunner(rawValue: raw.trimmingCharacters(in: .whitespaces)) ?? .claude
     }
 
-    /// The `~/.diplomat/config.json` key this runner's model pin is stored under. Claude
-    /// Code has its own because each runner names models its own way: `opus` means
-    /// nothing to OpenCode, `openrouter/…` nothing to Claude Code. Same keys in
-    /// `appconfig.py`.
+    /// This runner's model pin's key in `~/.diplomat/config.json`. Claude Code's is its own:
+    /// `opus` means nothing to OpenCode, `openrouter/…` nothing to Claude Code. Same keys
+    /// in `appconfig.py`.
     public var modelKey: String { self == .claude ? "claudeModel" : "agentModel" }
 
-    /// A stored Claude Code pin as `--model` takes it, or "" for Claude Code's own choice
-    /// when it is not one printable ASCII word, which every Claude Code model id and alias
-    /// is. Trimmed of the ASCII whitespace a typed field leaves. Python twin:
-    /// `runner.claude_pin`.
+    /// `raw` trimmed of ASCII whitespace, as `--model` takes it; "" (Claude Code's own
+    /// choice) unless that is one printable ASCII word, as every Claude Code model id and
+    /// alias is. Python twin: `runner.claude_pin`.
     public static func claudePin(_ raw: String) -> String {
         let pin = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t\n\r\u{0B}\u{0C}"))
         return pin.unicodeScalars.allSatisfy { (0x21...0x7E).contains($0.value) } ? pin : ""
@@ -91,9 +89,9 @@ public enum AgentRunner: String, CaseIterable, Sendable {
     /// three, each of them starting with that word (`serviceCommand`).
     ///
     /// `model` is a model id, as stored under this runner's `modelKey`, or empty to let
-    /// the runner use the one its own settings pick — passing a guess would silently move
-    /// the user off it. Claude Code takes it as `--model`, after the agent word like
-    /// `--settings`; the other two as `-m`.
+    /// the runner pick its own - passing a guess would silently move the user off it.
+    /// Claude Code takes it as `--model` after the agent word, like `--settings`; the
+    /// others as `-m`.
     ///
     /// `port` puts an OpenCode 1.x run's own server on a port the applet already knows,
     /// which is what lets `OpenCodeAPI` ask the agent what it is doing instead of reading

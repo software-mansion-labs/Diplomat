@@ -275,8 +275,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["DIPLOMAT_APPLOG_TEST"] == "1" {
             Task { @MainActor in exit(await AppLogTest.run() ? 0 : 1) }
         }
-        // Settings self-test: settings.json against the screen's registry, and every page
-        // built over a headless Store and a scratch config.json. Exit code = pass/fail.
         if env["DIPLOMAT_SETTINGS_TEST"] == "1" {
             Task { @MainActor in exit(SettingsTest.run() ? 0 : 1) }
         }
@@ -298,8 +296,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Task.detached { exit(RelaunchTest.run() ? 0 : 1) }
             }
         }
-        // App-window self-test: the launch mode and the window's shape, then the agents
-        // Settings turns on and off. Orders no window in. Exit code = pass/fail.
+        // App-window self-test: the launch mode, the window's shape and the startup agents.
+        // Orders no window in. Exit code = pass/fail.
         if env["DIPLOMAT_WINDOW_TEST"] == "1" {
             Task { @MainActor in
                 let window = WindowTest.run()

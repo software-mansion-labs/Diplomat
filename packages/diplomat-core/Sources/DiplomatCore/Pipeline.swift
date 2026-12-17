@@ -447,19 +447,18 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
         public var isEmpty: Bool { rate.isEmpty && fracture.isEmpty && takeover.isEmpty && revoke.isEmpty }
     }
 
-    /// The operator's policy, global to every root, standing in for `pipeline.json`'s where set
+    /// The operator's policy, global to every root, overriding `pipeline.json` where set
     /// (`CoreAssets.PipelineModel.applying`). A field missing or of another type is unset.
     public struct Policy: Codable, Equatable, Sendable {
-        /// In place of `rater.model`, which rates and splits issues, and `rater.prModel`; blank
-        /// keeps the file's.
+        /// Override `rater.model` (rates and splits issues) and `rater.prModel`; blank keeps
+        /// the file's.
         public var issueModel: String
         public var prModel: String
-        /// In place of `floor.maxFiles`, `.maxSourceFiles`, `.maxSourceLines`, `.maxTestLines`
-        /// and `rater.diffChars`, by those names; one outside its `settingsRanges` range keeps
-        /// the file's.
+        /// Override each of `CoreAssets.PipelineModel.policyLimits`, by name; one outside its
+        /// `settingsRanges` range keeps the file's.
         public var limits: [String: Int]
-        /// In place of `triageLabels` and `stopLabels`, as typed: labels between commas or new
-        /// lines, replacing the file's list whole; none keeps it.
+        /// Override `triageLabels` and `stopLabels` whole, as typed: labels between commas or
+        /// new lines; none keeps the file's.
         public var skipLabels: String
         public var stopLabels: String
 
@@ -540,7 +539,7 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
     }
 
     /// A missing field reads as empty, a missing switch as off, a missing scope as `prs`, and a
-    /// missing policy, or one that is no object, as none.
+    /// missing or non-object policy as none.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func on(_ key: CodingKeys) throws -> Bool { try c.decodeIfPresent(Bool.self, forKey: key) ?? false }
@@ -559,22 +558,22 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
 }
 
 extension CoreAssets.PipelineModel {
-    /// Each limit a `PipelineSettings.Policy` may stand in for, by its name there.
+    /// Each limit `PipelineSettings.Policy.limits` may override, by its key there.
     static var policyLimits: [(name: String, path: WritableKeyPath<Self, Int>)] {
         [("maxFiles", \.floor.maxFiles), ("maxSourceFiles", \.floor.maxSourceFiles),
          ("maxSourceLines", \.floor.maxSourceLines), ("maxTestLines", \.floor.maxTestLines),
          ("diffChars", \.rater.diffChars)]
     }
 
-    /// The file's value of the limit a `PipelineSettings.Policy` names `name`, and the range an
-    /// override of it is held to; nil for a name it has no limit by.
+    /// The file's value of limit `name` (a `PipelineSettings.Policy.limits` key) and the range
+    /// an override is held to; nil for an unknown name or one without a valid range.
     public func policyLimit(_ name: String) -> (value: Int, range: ClosedRange<Int>)? {
         guard let path = Self.policyLimits.first(where: { $0.name == name })?.path,
               let r = settingsRanges[name], r.count == 2, r[0] <= r[1] else { return nil }
         return (self[keyPath: path], r[0]...r[1])
     }
 
-    /// This model with `policy` standing in for what it sets.
+    /// This model with `policy` overriding what it sets.
     public func applying(_ policy: PipelineSettings.Policy) -> Self {
         var m = self
         let issue = policy.issueModel.trimmingCharacters(in: .whitespacesAndNewlines)

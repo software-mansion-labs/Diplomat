@@ -169,7 +169,7 @@ public enum AgentState {
     public static let pidAdoptionSlack: TimeInterval = 30
 
     /// How long a run's screen may sit perfectly unchanged before it is called over,
-    /// unless the operator set another length (`AppConfig.agentQuiet`, passed as `quiet`).
+    /// unless `quiet` overrides it (`AppConfig.agentQuiet`).
     ///
     /// The backstop, for the runs the turn report cannot reach: a runner with no hooks,
     /// a spawn whose settings could not be staged, an agent wedged mid-turn with its
@@ -187,8 +187,8 @@ public enum AgentState {
 
     /// How long a run this device executes may go on before it is called over whatever
     /// else the evidence says — the outermost backstop, offered as a switch
-    /// (`AppConfig.runDeadline`) rather than applied unconditionally, and this long
-    /// unless the operator set another length.
+    /// (`AppConfig.runDeadline`) rather than applied unconditionally, and this long by
+    /// default.
     ///
     /// Beneath `quietTimeout` sits the same argument one rung further out. The stillness
     /// clock ends a wedged run by reading its screen, so it ends nothing on a run whose
@@ -871,7 +871,7 @@ public enum AgentState {
         return age >= cutoff ? age : nil
     }
 
-    /// The stillness backstop's timeout, and how long a first-run screen is exempt from it.
+    /// The stillness timeout, and how long a first-run screen is exempt from it.
     private struct Clocks {
         let quiet: TimeInterval
         let firstRunHold: TimeInterval

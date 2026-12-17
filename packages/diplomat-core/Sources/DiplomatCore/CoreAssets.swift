@@ -425,8 +425,8 @@ public enum CoreAssets {
         public let levels: Levels
         public internal(set) var floor: Floor
         public internal(set) var rater: Rater
-        /// The inclusive `[least, most]` a Settings override of each limit is held to, by the
-        /// name `PipelineSettings.Policy.limits` gives it.
+        /// Each limit's inclusive `[least, most]` for a Settings override, keyed as in
+        /// `PipelineSettings.Policy.limits`.
         public let settingsRanges: [String: [Int]]
         public let fracture: Fracture
         public struct MergeComment: Decodable {
@@ -684,8 +684,7 @@ public enum CoreAssets {
         return p
     }
 
-    /// The Settings screen's pages, rows and text from `settings.json`, shared verbatim with
-    /// the Linux front-end.
+    /// The Settings screen from `settings.json`, which the Linux front-end reads too.
     public static func settings() throws -> SettingsModel {
         guard let s = _settings else { return try loadJSON("settings.json", as: SettingsModel.self) }
         return s
