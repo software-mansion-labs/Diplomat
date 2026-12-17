@@ -5,11 +5,11 @@ ships **off**, and reads Slack through the login Claude Code already holds for S
 
 ## What it does
 
-Every five minutes Comms asks Slack for messages that reached you since it last looked: a **DM**,
-an **@-mention** of you, a message containing one of your **keywords**, or a reply in a **thread**
-you have posted in. Each new one becomes a **ping** - a message in its conversation on the Comms
-screen (the speech-bubble button in the panel header, which carries an unread count) and a line in
-the activity feed under its own **Comms** chip. Each conversation with new pings gets one system
+Every five minutes (**Check every** in its settings) Comms asks Slack for messages that reached you
+since it last looked: a **DM**, an **@-mention** of you, a message containing one of your
+**keywords**, or a reply in a **thread** you have posted in. Each new one becomes a **ping** - a
+message in its conversation on the Comms screen (the speech-bubble button in the panel header, which
+carries an unread count) and a line in the activity feed under its own **Comms** chip. Each conversation with new pings gets one system
 notification.
 
 Then it **triages** each conversation - a DM, a channel, or one thread - with a short, sandboxed
@@ -175,7 +175,7 @@ Every ban is announced:
 Comms has no Slack app or token of its own. It uses Claude Code's login to Slack's MCP server
 (`https://mcp.slack.com/mcp`, the Slack plugin's server), read from Claude Code's credentials: the
 `Claude Code-credentials` Keychain item on macOS, `~/.claude/.credentials.json` on Linux. If Claude
-Code is already signed in to Slack, switch **Watch Slack** on in **Settings → Comms (Slack)**;
+Code is already signed in to Slack, switch **Watch Slack** on in **Settings → Slack**;
 **Test** names your handle. If not, sign in once from Claude Code: `/mcp`, pick the Slack server,
 **Authenticate**.
 
@@ -189,30 +189,33 @@ activity feed.
 
 ## Settings
 
-All of them are on the **Comms (Slack)** card.
+All of them are on the **Slack** page of Settings, dimmed while **Watch Slack** is off.
 
-- **Watch Slack** (**default off**) - the watcher itself. Its pill reads *watching*, *off*, or the
-  last error.
+- **Watch Slack** (**default off**) - the watcher itself. The page's state line says whether it is
+  watching, or the last error.
+- **Check every** (**5 minutes**, 1 minute to 1 hour) - how often it reads Slack, and so how long a
+  conversation's pings gather before their triage.
 - **Keywords** - words or phrases, commas or new lines between them, that make a message a ping
-  wherever you can read it. Matched as whole words, case-insensitive. Each one costs one more Slack
-  search a poll.
-- **Senders** - Slack handles or user IDs (`U…`); blank means anyone in your workspace, a list means
-  only those people.
-- **Act on asks for…** **reviews & fixes** / **bumps** / **investigations** (**default on**) - one
-  switch per acting triage answer. Off, that answer is still shown in its conversation, with which
-  switch held it; nothing is queued.
+  wherever you can read it. Matched as whole words, case-insensitive; `argent*` matches any ending.
+  Each one costs one more Slack search a poll.
+- **Only these senders** - Slack handles or user IDs (`U…`); blank means anyone in your workspace, a
+  list means only those people.
+- **Act on asks for**: **Reviews and fixes**, **Bumps of queued work**, **Investigations** (**default
+  on**) - one switch per acting triage answer. Off, that answer is still shown in its conversation,
+  with which switch held it; nothing is queued.
+- **Depth of asked reviews and fixes** (blank = each wizard's default, **deep**) - quick, standard,
+  deep or max, for the reviews and issue fixes Comms queues.
 - **Act on my c.c. Diplomat messages** (**default on**) - [your own asks](#your-own-asks-cc-diplomat).
   Off, none of your messages are read.
-- **Notify on new pings** (**default on**) - a system notification per conversation with new pings,
-  as they land.
-- **Triage model** (blank = **`haiku`**) - any model id `claude --model` accepts.
-- **Test** - asks Slack who Claude Code's login is.
+- **Model** (blank = **`haiku`**) - the triage model: any model id `claude --model` accepts.
+- **Slack login** - where Claude Code's login is read from, and **Test**, which asks Slack who it is.
+
+**On new Slack pings** (**default on**), under **General → Notifications**, posts a system
+notification per conversation with new pings, as they land.
 
 `DIPLOMAT_SLACK_TOKEN` overrides Claude Code's login with a Slack MCP access token,
-`DIPLOMAT_COMMS_SECS` the poll period setting (`commsPollMinutes`, 1-60 minutes, five by default)
-with 20 seconds to a day (the period is also how long a conversation's pings gather before their
-triage), and `DIPLOMAT_CLAUDE` the `claude` binary triage
-and the login refresh run.
+`DIPLOMAT_COMMS_SECS` the **Check every** setting (`commsPollMinutes`) with 20 seconds to a day,
+and `DIPLOMAT_CLAUDE` the `claude` binary triage and the login refresh run.
 
 ## Where it keeps things
 
@@ -243,9 +246,9 @@ messages without queueing their asks.
   at most 100 matches per search; anything older than those is reported in the activity feed, not
   triaged.
 - A ping waits for its triage, and so for the review or investigation it asks for, until the next
-  poll: up to five minutes, plus however late Slack's search shows it. Longer while Slack is failing,
-  as a poll that cannot reach Slack triages nothing. One poll spends at most three minutes starting
-  triage calls; the conversations left wait for the next one.
+  poll: up to one **Check every** period, plus however late Slack's search shows it. Longer while
+  Slack is failing, as a poll that cannot reach Slack triages nothing. One poll spends at most three
+  minutes starting triage calls; the conversations left wait for the next one.
 - A message sent just as a poll runs can land in the next poll, a conversation's burst then being
   two triages; the second reads the first as already triaged.
 - A conversation with more new text than about 10,000 tokens is triaged in consecutive parts, each

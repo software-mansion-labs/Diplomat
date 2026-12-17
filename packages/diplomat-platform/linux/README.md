@@ -209,7 +209,7 @@ runs at the next boot. A merge the launcher cannot start the two jobs from (a
 broken `PYTHONPATH`, a module that no longer imports) is rolled back before
 anything is built, and that upstream is skipped until it moves, so the fix still
 reaches the checkout. Without `systemctl` the install warns and carries on —
-only the schedule is lost, the Settings ▸ UPDATE button still works. Manage it
+only the schedule is lost, **Update** in Settings → General still works. Manage it
 alone with `./install/install-autoupdate.sh` / `./install/uninstall-autoupdate.sh`.
 
 A second timer, `diplomat-watchdog.timer`, runs the launcher headless every 5
@@ -232,74 +232,24 @@ timer enabled and active.
 
 ## Settings
 
-A two-pane screen matching macOS. Most persist via `QSettings`
-(`~/.config/diplomat/…`); the exceptions are the repo roots, the agent runner, its
-model and whether it runs headless, the automatic-task cap, the spending budget's
-four knobs and the run deadline beside the cap, which live in the shared `~/.diplomat/config.json` ([`appconfig.py`](../../diplomat-runtime/diplomat_runtime/appconfig.py)):
+The same pages as macOS, drawn from the same
+[`settings.json`](../../diplomat-core/assets/settings.json) and described in
+[docs/settings.md](../../../docs/settings.md); the machine's page is *This computer*. Settings
+persist via `QSettings` (`~/.config/diplomat/…`), except
+[those in the shared `~/.diplomat/config.json`](../../../docs/settings.md#where-settings-are-kept)
+([`appconfig.py`](../../diplomat-runtime/diplomat_runtime/appconfig.py)). What differs here:
 
-- **GitHub username** — overrides the `gh`-authenticated login for the "My …" tools
-  (on a GitLab root "me" is `glab`'s user on that host, which the override does not change).
-- **Repo roots** — the local checkouts Diplomat watches and spawned agents `cd`
-  into, one row each with **Choose…**, **↑** (the first is the primary) and **✕**,
-  plus **Add…**. None = `~/dev/<repo>` for the repo `assets/config.json` targets;
-  `DIPLOMAT_REPO` outranks the list with a single root. A row warns when its path
-  isn't absolute, has no `.git` (the spawn's `cd` is best-effort, so the agent would
-  otherwise start in `$HOME` unnoticed) or has no GitHub or GitLab remote. Every automatic job
-  covers every root; the panel works on the one picked in its header. Not in
-  `QSettings`: it lives in the shared `~/.diplomat/config.json` (`appconfig.py`),
-  which every spawn re-reads.
-- **Auto-queue fixes for my PRs / Auto-queue reviews that request me** — the two
-  monitor toggles with live
-  status, and under the review-requests one the **author allowlist** (*Only these
-  authors*, blank = anyone), the **review depth** (default standard) with its
-  **per-author depth** table (login → depth, the first row naming the PR's author
-  winning; it starts as *me* at max), the **auto-approve** master toggle
-  plus its three withhold-the-verdict suppressors (SKILL / installer / community),
-  and the **soft-approve** toggle (default ON — a clean comments-only review is
-  submitted as a COMMENT review with a friendly thank-you body, never an APPROVE). A monitor switched off keeps
-  polling and keeps listing what it finds under [Agent tasks](#agent-tasks); what
-  stops is the automatic start — which is why the allowlist stays editable while it
-  is off, since it is what decides which requests get listed, and so do the depth
-  rows, since *execute now* runs the reviews it queues at them.
-- **Act on my !Diplomat comments** - the [`!Diplomat` comment
-  monitor](../../../docs/automation.md#autonomous-monitors) (default **ON**). Switched
-  off it reads nothing; back on, it runs every command of the last 30 days without your
-  👀, those left while it was off included.
-- **Run at most N automatic tasks at a time** — this machine's hard cap on
-  concurrent automatic agents (default **2**, range 1–16), spanning every monitor
-  above and the work a sweep, the Pipeline or Comms queues. The
-  agent a wizard press opens on the spot is never capped and doesn't count against
-  it; work over the cap is not dropped — it waits in the [Agent tasks](#agent-tasks)
-  list, in the order you put it, and whatever is left of the cap shows there as empty
-  slots. In `~/.diplomat/config.json`, like the repo roots.
-- **Hold work when the limit runs low** - the
-  [spending budget](../../../docs/automation.md#the-spending-budget) (default **on**),
-  with the confidence level of the bound a task must fit under (default **95%**) and what to
-  keep in hand while the ledger cannot price one yet - a share of a window (default
-  **20%**) under Claude Code, or dollars on the account (default **$1.00**) under a
-  runner billed in money, once a task has been charged here in the last 14 days. Priced from the same per-task figure the Telemetry screen
-  shows, against the 7-day rate-limit window or both of the OpenRouter ceilings. Held work waits under [Agent tasks](#agent-tasks) and
-  starts when a window refills or the balance is topped up; *execute now* overrides
-  it, a wizard spawn that
-  starts on the spot is never gated, and nothing is held at all while the
-  usage probe cannot read a window. In `~/.diplomat/config.json`, like the cap above.
-- **Pipeline** - the [Pipeline](../../../docs/pipeline.md) (default **off**): the master
-  switch, one per thing it may do, each repo root's fast-track limits, the Linear teams,
-  and the Linear login, an API key or a sign-in through the browser
-  (`$DIPLOMAT_LINEAR_TOKEN` wins over it).
-- **Claude API errors** — the tmux watcher toggle, plus a count of nudges sent.
-- **Tools — colour & visibility** — retint or hide any tool card. (SKILL.md PRs
-  and Installer/CLI PRs ship hidden.)
-- **Spawn terminal** — which terminal SPAWN AGENT opens. Headless (AGENT RUNNER)
-  opens none: the agent runs in a detached tmux session (`tmux -L <it> attach`, its
-  server being a `diplomat-*` socket in tmux's socket directory), which ends with its
-  run if nothing is attached to it then; without tmux it opens windowed.
-- **Device allocator (MCP)** - install/uninstall the bundled allocator daemon +
-  MCP server (drives the Node installer in `../../device-allocator/`), with status.
-- **Update** — bring this checkout up to the latest GitHub commit (merging when
-  you have local commits of your own), rebuild the `diplomat-core` binary, and
-  relaunch the app in place with its window open (the fresh instance replaces the
-  running one, newest-wins).
+- **Terminal** offers the installed ones of `x-terminal-emulator`, XFCE Terminal, GNOME Terminal,
+  Konsole, kitty, Alacritty and xterm, the first installed by default. **Headless** opens none: the
+  agent runs in a detached tmux session (`tmux -L <it> attach`, its server being a `diplomat-*`
+  socket in tmux's socket directory), which ends with its run if nothing is attached to it then;
+  without tmux it opens windowed. Agent rows are not clickable.
+- **Token agents use** names a file only you can read, not a Keychain item.
+- **Open at login**, **Reopen after a crash** and **Update automatically** drive the scripts under
+  [Autostart on login](#autostart-on-login).
+- **Update** brings this checkout up to the latest GitHub commit (merging when you have local
+  commits of your own), rebuilds the `diplomat-core` binary, and relaunches the app in place with
+  its window open (the fresh instance replaces the running one, newest-wins).
 
 ## Headless self-tests (no display needed)
 
@@ -340,8 +290,8 @@ build does not run - a `DIPLOMAT_*` name ending `_TEST`, `_DUMP`, `_SCAN` or `_P
 that is not listed (every macOS self-test), or a flag set to anything but `1` - stops
 the launcher with exit 64 before it can start the GUI.
 
-Also overridable: `DIPLOMAT_REPO` (the agents' working dir — outranks Settings ▸
-*Repo roots* with one root, whose own default is `~/dev/<repo>`), `DIPLOMAT_CONFIG` (where the
+Also overridable: `DIPLOMAT_REPO` (the agents' working dir - outranks Settings →
+Repositories with one root, whose own default is `~/dev/<repo>`), `DIPLOMAT_CONFIG` (where the
 shared `config.json` lives),
 `DIPLOMAT_CORE_BIN`, `DIPLOMAT_AUTOFIX_SECS` (floor 60s), `DIPLOMAT_APIWATCH_SECS`
 (floor 5s), `DIPLOMAT_DIPLOMACY_NETWORK_DIR` (the `diplomacy-network` package whose installer starts the
@@ -435,7 +385,7 @@ diplomat_app/
   pipelineview.py the Pipeline screen: the picked repo's open issues and PRs as a graph to zoom and multi-select, Only mine and lane filters, the picked items' actions and detail
   widgets.py      cards, chips, rows
   panel.py        the main window (header, search, grid, results, agent tasks, devices)
-  settingsview.py two-pane settings screen
+  settingsview.py the Settings screen, drawn from assets/settings.json
   wizardview.py   Review-PRs wizard
   conflictwizardview.py  Resolve-conflicts wizard
   auditwizardview.py     Full-E2E-test wizard
