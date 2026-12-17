@@ -303,6 +303,17 @@ try {
     await d.kill();
   });
 
+  await check('an agent that stops right after it starts each request, as one on a busy machine does, has each answered', async () => {
+    const s = bench.machine('s');
+    await s.start();
+    await s.linked();
+    const { taskId } = await s.ok('/offer', { pool: POOL, kind: 'issues', item: 'issue-2', title: 'Slow', prompt: 'lag 300\napi GET /repos/acme/widgets/issues/2\nmodel\nsay answered', now: true });
+    const done = await ended(s, taskId);
+    assert.deepEqual(went(s.agent((await runOf(s, taskId)).runId).steps), [['lag', null], ['api', 200], ['model', 200], ['say', null]]);
+    assert.deepEqual(done.outcome, { ok: true, summary: 'answered', usd: 0.42, tokens: 120, runner: 'claude', model: '' }, 'its cost too, which it sent the model');
+    await s.kill();
+  });
+
   await check('a machine gives its jobs nothing of its devices until its operator says so, and what the operator says holds for the jobs started after it', async () => {
     const own = await fakeAdb();
     const e = await bench.machine('e', { env: { DN_ADB_SERVER: `127.0.0.1:${own.port}`, DN_FORWARDS: JSON.stringify({ alloc: `127.0.0.1:${allocator.address().port}` }) } }).start();

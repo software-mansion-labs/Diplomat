@@ -11,6 +11,8 @@
 //                                and to connect to an address for it
 //   wait <name>                  until the file <name> exists in FAKE_AGENT_DIR
 //   plant <file> <text>          writes <text> over <file> in the job's run directory
+//   lag <ms>                     from here on, stops for <ms> right after it starts each
+//                                request, as a process descheduled on a busy machine would
 //   deaf                         ignores SIGTERM from here on
 //   child                        leaves a process of its own session behind, its pid kept
 //   say <text>                   the result's text
@@ -65,25 +67,31 @@ function api(method, route, body, host = forgeHost, headers = credential) {
     connect.on('error', failed);
     connect.on('connect', (res, socket) => {
       if (res.statusCode !== 200) return failed(new Error(`the proxy answered ${res.statusCode}`));
-      const req = https.request({
-        host, path: route, method,
-        createConnection: () => tls.connect({ socket, servername: host, ca: fs.readFileSync(process.env.SSL_CERT_FILE) }),
-        headers: {
-          ...headers, 'user-agent': 'stand-in-agent',
-          ...(body ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } : {}),
-        },
-      }, (answer) => {
-        const chunks = [];
-        answer.on('data', (c) => chunks.push(c));
-        answer.on('end', () => {
-          const said = Buffer.concat(chunks).toString('utf8');
-          let json = null;
-          try { json = JSON.parse(said); } catch {}
-          resolve({ status: answer.statusCode, body: json ?? said });
+      // Handed over once the handshake is done: node fails a request whose socket has
+      // unread bytes, as the server's handshake reply would be.
+      const secure = tls.connect({ socket, servername: host, ca: fs.readFileSync(process.env.SSL_CERT_FILE) }, () => {
+        const req = https.request({
+          host, path: route, method,
+          createConnection: () => secure,
+          headers: {
+            ...headers, 'user-agent': 'stand-in-agent',
+            ...(body ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } : {}),
+          },
+        }, (answer) => {
+          const chunks = [];
+          answer.on('data', (c) => chunks.push(c));
+          answer.on('end', () => {
+            const said = Buffer.concat(chunks).toString('utf8');
+            let json = null;
+            try { json = JSON.parse(said); } catch {}
+            resolve({ status: answer.statusCode, body: json ?? said });
+          });
         });
+        req.on('error', failed);
+        req.end(body);
+        if (lag > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, lag);
       });
-      req.on('error', failed);
-      req.end(body);
+      secure.on('error', failed);
       return undefined;
     });
     connect.end();
@@ -113,6 +121,7 @@ save();
 console.log('{"type":"system","subtype":"init","model":"stand-in"}');
 
 let result = 'done';
+let lag = 0;
 let ok = true;
 let unsent = false;
 let said = false;
@@ -149,6 +158,8 @@ for (const line of prompt.slice(prompt.lastIndexOf('\n---\n') + 5).split('\n')) 
   } else if (verb === 'plant') {
     // DN_ROOT is where the stand-in docker keeps a container's own paths.
     fs.writeFileSync(path.join(process.env.DN_ROOT ?? '/', 'dn', 'runs', runId, rest[0]), `${rest.slice(1).join(' ')}\n`);
+  } else if (verb === 'lag') {
+    lag = Number(rest[0]);
   } else if (verb === 'deaf') {
     process.on('SIGTERM', () => {});
   } else if (verb === 'child') {
