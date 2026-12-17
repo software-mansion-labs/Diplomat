@@ -833,6 +833,21 @@ def test_a_window_that_would_not_close_leaves_its_run_counted():
     assert not A.reapable([kept], {"r1": again}), "and nothing to close until it fires"
 
 
+def test_the_stillness_timeout_is_the_one_the_caller_passes():
+    """The operator's ``agentQuietMinutes``, for the screen's clock and for the wait
+    after a reap that reached nothing alike (Swift twin: the smoke's ``quietAfter``)."""
+    at_prompt = ev(processes={4242: proc(elapsed=1500)}, tails={"pts/3": AT_PROMPT})
+    still = rec(dispatched_at=T0 - 1500, quiet_digest=A.pane_digest(AT_PROMPT),
+                quiet_since=T0 - 6 * 60)
+    assert A.resolve_one(still, at_prompt, T0, quiet=5 * 60).wedged
+    assert not A.resolve_one(still, at_prompt, T0).wedged
+    refused = dataclasses.replace(still, quiet_since=T0 - 1500, reap_refused_at=T0 - 10 * 60)
+    assert A.resolve_one(refused, at_prompt, T0, quiet=5 * 60).wedged
+    assert not A.resolve_one(refused, at_prompt, T0).wedged
+    t = A.tick([still], at_prompt, T0, 2, quiet=5 * 60)
+    assert t.states["r1"].wedged and [r.run_id for r in t.reapable] == ["r1"]
+
+
 def test_a_refused_reap_never_silences_a_rung_above_the_backstops():
     """The stamp is the reaper's, and the reaper only ever acts on a backstop. Letting
     it reach the evidence rungs would keep a run whose sentinel has landed — an agent

@@ -469,6 +469,15 @@ public enum AgentModel {
         envPath("DIPLOMAT_CONFIG") ?? homePath(".diplomat/config.json")
     }
 
+    /// One number out of that file; nil when the file or the key is missing, or the value
+    /// is not a finite number (a JSON boolean is not one).
+    public static func configNumber(_ key: String) -> Double? {
+        guard let data = try? Data(contentsOf: configURL()),
+              let n = JSONInput.parse(data, sharedFile: true)?[key] as? NSNumber,
+              n.doubleValue.isFinite else { return nil }
+        return n.doubleValue
+    }
+
     /// Claude Code's own state directory, under the same `DIPLOMAT_CLAUDE_DIR` override
     /// the transcript-based token scans on both platforms already honour.
     static func claudeHomeURL() -> URL {
