@@ -547,6 +547,10 @@ final class Store: ObservableObject {
             persist(diplomatCommentsLookbackDays, forKey: Keys.diplomatCommentsLookbackDays)
         }
     }
+    /// `diplomatCommentsLookbackDays` as `defaults` hold it, for a reader with no Store.
+    nonisolated static func storedLookbackDays(_ defaults: UserDefaults = .standard) -> Int {
+        Commands.lookbackDays(defaults.object(forKey: Keys.diplomatCommentsLookbackDays) as? Int)
+    }
 
     /// How often the three monitors above poll GitHub, in minutes (`githubPollRange`), held
     /// to that range in memory as well as on disk. A change wakes the poll loop, which then
@@ -1824,8 +1828,7 @@ final class Store: ObservableObject {
         reviewRequestsEnabled = defaults.object(forKey: Keys.reviewRequestsEnabled) as? Bool ?? true
         reviewAllowlistRaw = defaults.string(forKey: Keys.reviewAllowlistRaw) ?? ""
         diplomatCommentsEnabled = defaults.object(forKey: Keys.diplomatCommentsEnabled) as? Bool ?? true
-        diplomatCommentsLookbackDays = Commands.lookbackDays(
-            defaults.object(forKey: Keys.diplomatCommentsLookbackDays) as? Int)
+        diplomatCommentsLookbackDays = Store.storedLookbackDays(defaults)
         githubPollMinutes = Store.storedMinutes(defaults.object(forKey: Keys.githubPollMinutes),
                                                 Store.githubPollRange, fallback: Store.githubPollDefault)
         diplomatCommentMarks = defaults.data(forKey: Keys.diplomatCommentReads)
