@@ -114,7 +114,7 @@ sweep, and a ban or un-ban fails rather than write over it.
   which is what keeps those the same screen. An agent
   stalled on a transient API error (overloads, connection failures, a turn cut
   short mid-stream, bare `429` rate-limits, status-page errors) gets a continue
-  nudge typed into that exact session, with a per-session 2m → 3h backoff so a
+  nudge (its **Message** in Settings → [Agents](settings.md#agents)) typed into that exact session, with a per-session 2m → 3h backoff so a
   persistently broken one isn't hammered. A single erroring scan never nudges:
   the tail must come back **byte-identical on the next scan** before it counts
   as a stall, so the real floor is ~2 scans. An **out-of-quota** banner is never
