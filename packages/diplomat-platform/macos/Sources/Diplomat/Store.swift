@@ -671,6 +671,75 @@ final class Store: ObservableObject {
         }
     }
 
+    /// The deadline's length, read and written as the switch is.
+    @Published var runDeadlineHours: Int {
+        didSet {
+            let range = AppConfig.runDeadlineHoursRange
+            let clamped = min(max(runDeadlineHours, range.lowerBound), range.upperBound)
+            if clamped != runDeadlineHours { runDeadlineHours = clamped }
+            guard writesConfig, !readingConfig,
+                  !configSaved(AppConfig.setInt(AppConfig.runDeadlineHoursKey, clamped))
+            else { return }
+            readBack { runDeadlineHours = AppConfig.runDeadlineHours }
+        }
+    }
+
+    /// How long a run's screen may sit still before the tick calls it over
+    /// (`AppConfig.agentQuiet`), read and written as the deadline is.
+    @Published var agentQuietMinutes: Int {
+        didSet {
+            let range = AppConfig.agentQuietMinutesRange
+            let clamped = min(max(agentQuietMinutes, range.lowerBound), range.upperBound)
+            if clamped != agentQuietMinutes { agentQuietMinutes = clamped }
+            guard writesConfig, !readingConfig,
+                  !configSaved(AppConfig.setInt(AppConfig.agentQuietMinutesKey, clamped))
+            else { return }
+            readBack { agentQuietMinutes = AppConfig.agentQuietMinutes }
+        }
+    }
+
+    /// The memory floor under which automatic work waits (`AppConfig.minFreeMemoryPct`).
+    /// In the shared file, as are the two below, because every process that gates work
+    /// reads them through `MemoryFloor` and `DiskFloor`.
+    @Published var minFreeMemoryPct: Int {
+        didSet {
+            let range = MemoryFloor.settingRange
+            let clamped = min(max(minFreeMemoryPct, range.lowerBound), range.upperBound)
+            if clamped != minFreeMemoryPct { minFreeMemoryPct = clamped }
+            guard writesConfig, !readingConfig,
+                  !configSaved(AppConfig.setInt(MemoryFloor.settingKey, clamped))
+            else { return }
+            readBack { minFreeMemoryPct = AppConfig.minFreeMemoryPct }
+        }
+    }
+
+    /// The memory floor under which the heaviest automatic agent is stopped
+    /// (`AppConfig.memoryStopPct`).
+    @Published var memoryStopPct: Int {
+        didSet {
+            let range = MemoryFloor.stopSettingRange
+            let clamped = min(max(memoryStopPct, range.lowerBound), range.upperBound)
+            if clamped != memoryStopPct { memoryStopPct = clamped }
+            guard writesConfig, !readingConfig,
+                  !configSaved(AppConfig.setInt(MemoryFloor.stopSettingKey, clamped))
+            else { return }
+            readBack { memoryStopPct = AppConfig.memoryStopPct }
+        }
+    }
+
+    /// The free-disk floor in GiB (`AppConfig.minFreeDiskGiB`).
+    @Published var minFreeDiskGiB: Double {
+        didSet {
+            let range = DiskFloor.settingRange
+            let clamped = min(max(minFreeDiskGiB, range.lowerBound), range.upperBound)
+            if clamped != minFreeDiskGiB { minFreeDiskGiB = clamped }
+            guard writesConfig, !readingConfig,
+                  !configSaved(AppConfig.setDouble(DiskFloor.settingKey, clamped))
+            else { return }
+            readBack { minFreeDiskGiB = AppConfig.minFreeDiskGiB }
+        }
+    }
+
     @Published var autoBudgetConfidence: Int {
         didSet {
             let clamped = AgentDispatchGate.clampBudgetConfidence(autoBudgetConfidence)
@@ -1505,6 +1574,11 @@ final class Store: ObservableObject {
         networkMaximumAcceptedH = AppConfig.networkHours(NetworkSettings.maximumAcceptedHKey)
         networkDevices = AppConfig.networkDevices
         runDeadlineEnabled = AppConfig.runDeadline != nil
+        runDeadlineHours = AppConfig.runDeadlineHours
+        agentQuietMinutes = AppConfig.agentQuietMinutes
+        minFreeMemoryPct = AppConfig.minFreeMemoryPct
+        memoryStopPct = AppConfig.memoryStopPct
+        minFreeDiskGiB = AppConfig.minFreeDiskGiB
         autoBudgetConfidence = AppConfig.autoBudgetConfidence
         autoBudgetFloorPct = AppConfig.autoBudgetFloorPct
         autoBudgetReserveUsd = AppConfig.autoBudgetReserveUsd
@@ -2253,6 +2327,7 @@ final class Store: ObservableObject {
         let roots = roots
         let keys = Set(roots.map(\.key))
         let (merged, tokens, deadline) = (mergedPRs, tokensLeft, AppConfig.runDeadline)
+        let quiet = AppConfig.agentQuiet
         let directory = AgentSpawner.repoPath
         let enabled = networkEnabled
         return await Task.detached(priority: .userInitiated) {
@@ -2266,7 +2341,8 @@ final class Store: ObservableObject {
                 network: network ? NetworkEvidence.tasks(snapshot)
                     : .unavailable(DiplomacyNetwork.switchedOff))
             let tick = AgentState.tick(records: records, evidence: gathered.evidence,
-                                       roots: roots, now: now, limit: limit, deadline: deadline)
+                                       roots: roots, now: now, limit: limit, deadline: deadline,
+                                       quiet: quiet)
             var windows: [String: AgentWindows.Handle] = [:]
             for r in tick.records where !r.untracked {
                 windows[r.runID] = AgentWindows.handle(r.runID)
