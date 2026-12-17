@@ -169,7 +169,7 @@ final class Store: ObservableObject {
                                              AgentSpawner.resolved(terminal).rawValue)
     }
     private var terminalUnpublished = false
-    /// The repo roots as Settings → REPO ROOTS edits them, the first being the primary.
+    /// The repo roots as Settings → Repositories edits them, the first being the primary.
     /// Empty ⇒ fall back to `~/dev/<repo>`; `DIPLOMAT_REPO` outranks the list. Stored raw
     /// (a typed `~/…` is expanded at use), so each field shows back exactly what was
     /// entered.
@@ -338,7 +338,7 @@ final class Store: ObservableObject {
     }
 
     /// Checkouts besides the repo roots whose PR and issue links the wizards accept
-    /// (Settings → OTHER REPOS), as entered.
+    /// (Settings → Repositories → Other checkouts), as entered.
     @Published var localRepoPaths: [String] {
         didSet {
             persist(localRepoPaths, forKey: Keys.localRepoPaths)
@@ -369,7 +369,7 @@ final class Store: ObservableObject {
             localRepoCheckouts = resolved
         }
     }
-    /// Which agent CLI a spawn runs (Settings → AGENT RUNNER). In `AppConfig` rather
+    /// Which agent CLI a spawn runs (Settings → Agents). In `AppConfig` rather
     /// than UserDefaults, like the repo roots.
     @Published var agentRunner: AgentRunner {
         didSet {
@@ -390,6 +390,16 @@ final class Store: ObservableObject {
             readBack { agentModel = AppConfig.agentModel }
         }
     }
+    /// The login-Keychain item agents read their `GH_TOKEN` from; empty leaves them on gh's
+    /// own login. Read and written as `agentModel` is.
+    @Published var agentTokenKeychainItem: String {
+        didSet {
+            guard writesConfig, !readingConfig,
+                  !configSaved(AppConfig.set(AppConfig.agentTokenKeychainItemKey, agentTokenKeychainItem))
+            else { return }
+            readBack { agentTokenKeychainItem = AppConfig.agentTokenKeychainItem }
+        }
+    }
     /// The model Claude Code spawns are pinned to, passed as `--model`; empty leaves the
     /// choice to Claude Code's own settings, as does anything `AgentRunner.claudePin`
     /// drops. Apart from `agentModel` because each runner names models its own way.
@@ -401,8 +411,8 @@ final class Store: ObservableObject {
             readBack { claudeModel = AppConfig.claudeModel }
         }
     }
-    /// Whether spawns run headless, in a tmux session no window shows (Settings → AGENT
-    /// RUNNER). In `AppConfig` beside the runner, which the Linux front-end shares.
+    /// Whether spawns run headless, in a tmux session no window shows (Settings → Agents
+    /// → Windows). In `AppConfig` beside the runner, which the Linux front-end shares.
     @Published var agentHeadless: Bool {
         didSet {
             guard writesConfig, !readingConfig,
@@ -411,7 +421,7 @@ final class Store: ObservableObject {
             readBack { agentHeadless = AppConfig.agentHeadless }
         }
     }
-    /// The Claude Code accounts automatic work may run on (Settings → AGENT RUNNER), as
+    /// The Claude Code accounts automatic work may run on (Settings → Agents), as
     /// typed. In `AppConfig`, where the core reads them.
     @Published var claudeAccounts: [AppConfig.ClaudeAccountEntry] {
         didSet {
@@ -625,7 +635,7 @@ final class Store: ObservableObject {
     }
 
     /// Whether every job is offered to its repository's pool on the Diplomacy Network
-    /// instead of spawned here (Settings → DIPLOMACY NETWORK). In the shared file, written
+    /// instead of spawned here (Settings → Network). In the shared file, written
     /// before the daemon is started or stopped: the daemon reads it, and exits while off.
     @Published var networkEnabled: Bool {
         didSet {
@@ -736,8 +746,8 @@ final class Store: ObservableObject {
         if switched { networkSwitched() }
     }
 
-    /// The run deadline's switch (Settings → STALLED AGENTS). Beside the budget knobs
-    /// because it lives in the same shared file, and read straight back out of
+    /// The run deadline's switch (Settings → Agents → When an agent stalls). Beside the
+    /// budget knobs because it lives in the same shared file, and read straight back out of
     /// `AppConfig.runDeadline` by the tick rather than from here, so the file and the
     /// resolver cannot disagree about it.
     @Published var runDeadlineEnabled: Bool {
@@ -992,15 +1002,7 @@ final class Store: ObservableObject {
     /// unified activity feed shown in the panel.
     @Published var auditEntries: [AuditEntry] = []
 
-    /// Whether Settings draws each row's long-form explanation (the header's *Explain*
-    /// switch). Off by default: the paragraphs answer questions a first read raises and
-    /// are noise on every read after it. Persisted, so the answer to "do I want these"
-    /// is given once rather than on every visit.
-    @Published var settingsExplain: Bool {
-        didSet { persist(settingsExplain, forKey: Keys.settingsExplain) }
-    }
-
-    /// Self-update progress for the Settings "UPDATE" section. Nil until the first check.
+    /// Self-update progress for Settings → General → Updates. Nil until the first check.
     @Published var updateState: AppUpdateState?
 
     /// Master switch for auto-approvals: whether an auto-dispatched review may EVER submit
@@ -1574,7 +1576,6 @@ final class Store: ObservableObject {
         static let apiWatchContinues = "apiWatchContinues"
         static let myConflictAttempts = "myConflictAttempts"
         static let myCIAttempts = "myCIAttempts"
-        static let settingsExplain = "settingsExplain"
         static let allocatorSetupDone = "allocatorSetupDone"
         static let autoUpdateAt = "autoUpdateAt"
         static let queuedTaskOrder = "queuedTaskOrder"
@@ -1787,6 +1788,7 @@ final class Store: ObservableObject {
         localRepoPaths = defaults.stringArray(forKey: Keys.localRepoPaths) ?? []
         agentRunner = AppConfig.agentRunner
         agentModel = AppConfig.agentModel
+        agentTokenKeychainItem = AppConfig.agentTokenKeychainItem
         claudeModel = AppConfig.claudeModel
         agentHeadless = AppConfig.agentHeadless
         claudeAccounts = AppConfig.editableClaudeAccounts
@@ -1846,7 +1848,6 @@ final class Store: ObservableObject {
         verdictWithholdCommunity = defaults.object(forKey: Keys.verdictWithholdCommunity) as? Bool ?? true
         apiWatchEnabled = defaults.object(forKey: Keys.apiWatchEnabled) as? Bool ?? true
         apiWatchMessage = defaults.string(forKey: Keys.apiWatchMessage) ?? ""
-        settingsExplain = defaults.bool(forKey: Keys.settingsExplain)
         commsEnabled = defaults.object(forKey: Keys.commsEnabled) as? Bool ?? false
         commsKeywordsRaw = defaults.string(forKey: Keys.commsKeywordsRaw) ?? ""
         commsSenderAllowlistRaw = defaults.string(forKey: Keys.commsSenderAllowlistRaw) ?? ""
@@ -2801,10 +2802,10 @@ final class Store: ObservableObject {
     /// Price what has ended and drop it from the book.
     ///
     /// Only on positive evidence that the agent ended, or on the one clock the operator
-    /// switched on for the runs no evidence reaches (Settings → STALLED AGENTS). The prompt
-    /// comes out of the run directory, so an applet that restarted mid-agent can still
-    /// attribute the run to its transcript; the in-memory list could not, and every such
-    /// run landed in the ledger unpriced.
+    /// switched on for the runs no evidence reaches (Settings → Agents → When an agent
+    /// stalls). The prompt comes out of the run directory, so an applet that restarted
+    /// mid-agent can still attribute the run to its transcript; the in-memory list could
+    /// not, and every such run landed in the ledger unpriced.
     ///
     /// A synthesized run is dropped here too, and priced by nothing: it has no ledger key,
     /// and no dispatch time, prompt or transcript to be priced from. Dropping it is the
@@ -5640,7 +5641,7 @@ final class Store: ObservableObject {
         /// behind it (the sweeps) has no stamp to carry.
         var attemptStamp: String
         /// The checkout the agent works in: its repo root, or the checkout of a repo
-        /// listed under Settings → OTHER REPOS. nil is the primary root.
+        /// listed under Settings → Repositories → Other checkouts. nil is the primary root.
         var directory: String?
         /// What `prompt` was built to let the agent do. An offer to the network states it
         /// beside the prompt (`NetworkOffer.from`).

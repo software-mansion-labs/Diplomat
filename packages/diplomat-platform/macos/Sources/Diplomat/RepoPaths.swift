@@ -3,7 +3,7 @@ import DiplomatCore
 
 /// The repository roots the app cares about: its OWN checkout (`root`, the source tree
 /// behind self-update: git pull + rebuild) and the TARGET repos the agents work in
-/// (`roots`, Settings → REPO ROOTS, the first being `agentRepo`). Unrelated paths, kept
+/// (`roots`, Settings → Repositories, the first being `agentRepo`). Unrelated paths, kept
 /// side by side so the two are never confused.
 ///
 /// The checkout is located by, in order: an explicit env override, the layout

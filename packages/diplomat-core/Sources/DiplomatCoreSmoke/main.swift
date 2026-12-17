@@ -55,6 +55,35 @@ for kind in ToolKind.allCases {
     check(kind.systemImage != "questionmark.circle", "catalog sfSymbol missing for \(kind.rawValue)")
 }
 
+section("settings screen")
+// settings.json is drawn by both front-ends; each pins its own bindings to it (the macOS
+// DIPLOMAT_SETTINGS_TEST, the Linux test_settings_view.py). Here: it decodes, and what it
+// refers to inside itself exists.
+let settingsModel = try CoreAssets.settings()
+let settingsRows = settingsModel.pages.flatMap { $0.blocks.flatMap(\.rows) }
+let settingsBools = Set(settingsRows.filter { $0.control == .toggle }.map(\.id)
+                        + settingsRows.flatMap { $0.items.map(\.id) })
+let settingsIDs = settingsRows.map(\.id) + settingsRows.flatMap { $0.items.map(\.id) }
+print("settings: \(settingsModel.pages.count) pages, \(settingsRows.count) rows")
+check(!settingsModel.pages.isEmpty && Set(settingsModel.pages.map(\.id)).count == settingsModel.pages.count,
+      "settings.json pages: none, or an id twice")
+check(Set(settingsIDs).count == settingsIDs.count, "settings.json names a setting twice")
+for row in settingsRows {
+    check(row.enableIf.allSatisfy(settingsBools.contains), "\(row.id): enableIf names no switch")
+    check(row.showIf.map { c in settingsRows.contains { $0.id == c.id } } ?? true,
+          "\(row.id): showIf names no row")
+}
+check(SettingsModel.tokens(in: "{me} and {runner}'s choice") == ["me", "runner"]
+          && SettingsModel.fill("{runner}'s choice, {gone}") { $0 == "runner" ? "OpenCode" : nil }
+              == "OpenCode's choice, {gone}",
+      "settings tokens are not read or filled")
+let quietRow = settingsRows.first { $0.id == "agentQuietMinutes" }
+check(quietRow?.matches("STUCK") == true && quietRow?.matches("Silent") == true
+          && quietRow?.matches(" ") == false && quietRow?.matches("tmux") == false,
+      "settings search does not match a row's text and keywords, case-blind, alone")
+let brokenRow = #"{"pages": [{"id": "p", "title": "P", "sfSymbol": "x", "linuxGlyph": "x", "blurb": "b", "blocks": [{"rows": [{"id": "r", "title": "R", "control": "segmented"}]}]}]}"#
+check((try? JSONDecoder().decode(SettingsModel.self, from: Data(brokenRow.utf8))) == nil,
+      "a segmented row with no options decodes")
 section("free-disk floor")
 // Python twin: test_diskfloor.py asserts the same numbers and wording.
 check(DiskFloor.floor(env: [:]) == 5 << 30,

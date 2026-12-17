@@ -6,9 +6,9 @@
     "row": "id, title, help (one line, always shown), more (long form, on demand), control, nested (drawn under the row above, which it depends on), enableIf (the row is dimmed and inert while this bool setting is off; a list means all of them), showIf ({id, equals | notEquals}: drawn only then), platforms ([macos | linux], default both), keywords (extra search words), actions ([{id, label}]: buttons after the control, handled by the front-end)",
     "controls": {
       "toggle": "a switch",
-      "segmented": "options [{value, label}] or optionsFrom; empty (the stored value that means the default, e.g. \"\") ",
+      "segmented": "options [{value, label}] or optionsFrom; empty (the stored value that means the default, e.g. \"\") and emptyLabel (the label of its option)",
       "menu": "a pop-up of options [{value, label}] or optionsFrom",
-      "slider": "range [lo, hi], step, format (a template with {n}, or a named one: percentFree, gib, usd, minutes, hours), minLabel, maxLabel",
+      "slider": "range [lo, hi], step, format (a template with {n}, or a named one: percentFree, usd, minutes, hours), minLabel, maxLabel",
       "number": "a field with a stepper: range, step, unit",
       "text": "placeholder (may hold {tokens})",
       "checks": "items [{id, label}], each its own bool setting",
@@ -1272,6 +1272,7 @@
               "control": "segmented",
               "optionsFrom": "reviewDepths",
               "empty": "",
+              "emptyLabel": "Default",
               "enableIf": "commsEnabled"
             },
             {

@@ -360,37 +360,26 @@ private extension PipelineTestRun {
                   && SettingsView.linearTeamsSummary(PipelineSettings.LinearTeam.parse(" ")) == "None: repo roots only"
                   && SettingsView.linearTeamsSummary(PipelineSettings.LinearTeam.parse("eng=o/r,ops=o/x"))
                       == "ENG → o/r · OPS → o/x")
-        check("Fast-track my PRs names only a PR closing only candidate issues, and off advances none",
-              SettingsView.pipelineFastTrackSummary
-                  == "Labels diplomat:fast-track each PR of yours within its repo's limit that closes a candidate "
-                  + "issue, or that you take over, and reviews it until clean"
-                  && SettingsView.pipelineFastTrackDetail.hasPrefix(
-                      "Only your own PRs from the repo itself into its default branch that close only "
-                          + "candidate issues: the fixes the pipeline asks for.")
-                  && SettingsView.pipelineFastTrackDetail.hasSuffix(
-                      " Off, no PR on the fast track is reviewed, cleared or merged."))
-        check("Rate issues and PRs says a rating is kept here, and labels can only raise it",
-              SettingsView.pipelineRateDetail.hasSuffix(" Each rating is kept on this machine, and goes on the "
-                  + "tracker as labels only where Mirror ratings says; someone else's PR is not rated. Labels "
-                  + "already on an item rate it, or raise the rating kept for it, never lower it; a PR's diff "
-                  + "can only raise one."))
-        check("Run the pipeline and Fast-track limits say what it does on a GitLab root",
-              SettingsView.pipelineSummary(every: store.pipelineSyncInterval).hasSuffix(", the open issues and PRs of the GitHub and GitLab repo roots "
-                  + "and the Linear teams below")
-                  && SettingsView.pipelineDetail.contains(" everything else is read and shown. On a GitLab root it only "
-                  + "rates and labels. The agent work it asks for")
-                  && SettingsView.pipelineLimitsDetail.hasSuffix(" A Linear team's issues go by the repo it maps to. "
-                      + "On a GitLab root it only sorts issues into Fast and Human: nothing there is fixed, "
-                      + "fast-tracked or merged."))
+        func more(_ id: String) -> String { SettingsRegistry.row(id)?.more ?? "" }
+        check("Fast-track my PRs names only a PR closing only issues the pipeline asked to fix",
+              more("pipelineFastTrack").hasPrefix(
+                  "Only your own PRs from the repo itself into its default branch that close only "
+                      + "issues the Pipeline asked to fix."))
+        check("Rate issues and PRs says a label or a diff can only raise a rating",
+              more("pipelineRate").contains("Labels already on an item rate it, or raise its rating, never "
+                  + "lower it; a PR's diff can only raise one."))
+        check("Run the pipeline and Fast-track limits say what it does on a GitLab repo",
+              more("pipelineEnabled").contains(" On a GitLab repo it only rates and labels.")
+                  && more("pipelineLimits").hasSuffix(" A GitLab repo only sorts its issues into Fast and Human."))
         check("Merge cleared PRs points at every hold rather than listing some",
-              SettingsView.pipelineMergeDetail.hasPrefix(
-                  "A cleared PR is merged only while Fast-track my PRs is on and none of the holds in "
-                      + "docs/pipeline.md applies to it, checked again right before the merge. One behind "
-                      + "its base has the base merged into it first, one PR per repo at a time."))
-        let settingsWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: 800),
+              more("pipelineMerge").hasPrefix(
+                  "Only while Fast-track is on and none of the holds in docs/pipeline.md applies, checked "
+                      + "again right before the merge. A PR behind its base has the base merged into it "
+                      + "first, one PR per repo at a time."))
+        let settingsWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: 4000),
                                       styleMask: [.titled], backing: .buffered, defer: true)
         settingsWindow.isReleasedWhenClosed = false
-        settingsWindow.contentView = NSHostingView(rootView: SettingsView(isPresented: .constant(true))
+        settingsWindow.contentView = NSHostingView(rootView: SettingsView(isPresented: .constant(true), page: "pipeline")
             .environmentObject(store))
         func settle(_ window: NSWindow) {
             RunLoop.main.run(until: Date().addingTimeInterval(0.2))
@@ -401,25 +390,27 @@ private extension PipelineTestRun {
             store.pipelineMirrorLinear = linear
             store.pipelineMirrorGitLab = gitLab
             settle(settingsWindow)
-            return PipelineTest.segments(in: settingsWindow.contentView).contains(["My PRs", "My PRs and issues", "All rated items"])
+            return PipelineTest.segments(in: settingsWindow.contentView).contains(["My PRs", "My PRs and issues", "Everything rated"])
         }
         let scopeRows = [(false, false, false), (true, false, false), (false, true, false), (false, false, true),
                          (true, true, true)].map { scopeShown(github: $0.0, linear: $0.1, gitLab: $0.2) }
-        print("  Mirror onto shown with none, GitHub, Linear, GitLab, all mirrored: \(scopeRows)")
-        check("Settings draws Mirror onto, its three scopes, only while a mirror is on",
-              scopeRows == [false, true, true, true, true])
-        func switches() -> [NSSwitch] { PipelineTest.views(in: settingsWindow.contentView) }
+        print("  Label scopes shown with none, GitHub, Linear, GitLab, all mirrored: \(scopeRows)")
+        check("Settings draws the label scopes whichever mirrors are on", scopeRows == [true, true, true, true, true])
+        // SwiftUI draws a checkbox's label itself: the GitLab one is the checkbox that
+        // follows the setting.
+        func checkboxes() -> [NSButton] {
+            (PipelineTest.views(in: settingsWindow.contentView) as [NSButton]).filter { !($0 is NSPopUpButton) }
+        }
         store.pipelineMirrorGitLab = false
         settle(settingsWindow)
-        let shownStates = switches().map(\.state)
+        let unmirrored = checkboxes().map(\.state)
         store.pipelineMirrorGitLab = true
         settle(settingsWindow)
-        let flipped = zip(shownStates, switches()).filter { $0.0 != $0.1.state }.map(\.1)
-        flipped.first?.state = .off
-        flipped.first.map { _ = $0.sendAction($0.action, to: $0.target) }
-        settle(settingsWindow)
-        check("…and draws Mirror ratings to GitLab, the one switch Mirror ratings to GitLab turns, which turns it back",
-              flipped.count == 1 && !store.pipelineMirrorGitLab)
+        let drawnOn = zip(unmirrored, checkboxes()).filter { $0.0 != $0.1.state }.map(\.1.state)
+        print("  checkboxes following Mirror ratings to GitLab, drawn: \(drawnOn.map(\.rawValue))")
+        check("…and Mirror ratings to GitLab as the one checkbox it turns", drawnOn == [.on])
+        store.pipelineMirrorGitLab = true
+        func switches() -> [NSSwitch] { PipelineTest.views(in: settingsWindow.contentView) }
         let everyRootOn = switches().map(\.state)
         store.pipelineRoots = ["o/r"]
         settle(settingsWindow)
@@ -438,89 +429,67 @@ private extension PipelineTestRun {
         store.pinRoots(rootsShown + [PRRef.LocalRepo(owner: "g", repo: "third", path: scratch.path)])
         settle(settingsWindow)
         check("…one switch a root", switches().count == switchesShown + 1)
-        // A Complexity slider and a Risk one, in that order, have three stops; a Depth one four.
-        var written: [String] = []
-        let limitSliders = (PipelineTest.views(in: settingsWindow.contentView) as [NSSlider]).filter { $0.numberOfTickMarks == 3 }
-        for slider in limitSliders.indices.filter({ $0 % 2 == 0 }).map({ limitSliders[$0] }) {
-            store.pipelineLimits = [:]
-            slider.doubleValue = 0.5
-            _ = slider.sendAction(slider.action, to: slider.target)
+        // Per root, a Complexity pop-up and a Risk one, then for a GitHub root a Depth one,
+        // after the sync's. SwiftUI fills a pop-up's menu only as it opens, so what is
+        // drawn is read off their titles, and a pick goes through the editor's bindings.
+        func popups() -> [String] {
             settle(settingsWindow)
+            return (PipelineTest.views(in: settingsWindow.contentView) as [NSPopUpButton]).map(\.title)
+        }
+        let roots = store.roots
+        store.pipelineLimits = [roots[1].key: PipelineRating(risk: .high, complexity: .medium)]
+        store.pipelineDepths = [roots[0].key: "max", roots[2].key: "quick"]
+        let drawn = popups()
+        print("  pop-ups drawn over o/r, gitlab.com/g/third and g/third: \(drawn)")
+        check("Fast-track limits: per root in their order its complexity and risk, and its depth on a GitHub root alone",
+              drawn.dropFirst() == ["Low", "Low", "Max", "Medium", "High", "Low", "Low", "Quick"])
+        store.pipelineLimits = [:]
+        store.pipelineDepths = [:]
+        var written: [String] = []
+        for row in SettingsView.pipelineLimitRows(roots) {
+            store.pipelineLimits = [:]
+            PipelineLimitsEditor.level(store, row, \.complexity).wrappedValue = .medium
             written += store.pipelineLimits.keys
         }
-        print("  a Complexity slider moved to medium writes: \(written)")
-        check("Fast-track limits: a Complexity slider per root, in their order, each writing its root's by its key",
+        print("  a Complexity pop-up set to medium writes: \(written)")
+        check("…each Complexity one writing its root's by its key",
               written == ["o/r", "gitlab.com/g/third", "g/third"]
                   && store.pipelineLimits == ["g/third": PipelineRating(risk: .low, complexity: .medium)])
-        // o/r's Risk slider: high asks first, once the slider's action is over.
+        // o/r's Risk pop-up: high asks first, once the pick is over.
         var asked: [String] = []
         var answer = false
         HighRiskLimit.confirm = { asked.append($0); return answer }
-        func moveRisk(_ to: [Double]) -> [String] {
-            for at in to {
-                limitSliders[1].doubleValue = at
-                _ = limitSliders[1].sendAction(limitSliders[1].action, to: limitSliders[1].target)
-            }
+        let orRow = SettingsView.pipelineLimitRows(roots)[0]
+        func setRisk(_ to: [PipelineLevel]) -> [String] {
+            for level in to { PipelineLimitsEditor.level(store, orRow, \.risk).wrappedValue = level }
             let during = asked
             settle(settingsWindow)
             return during
         }
         let mediumRisk = PipelineRating(risk: .medium, complexity: .low)
         store.pipelineLimits = ["o/r": mediumRisk]
-        settle(settingsWindow)
-        let askedDuring = moveRisk([1])
-        check("Fast-track limits: risk moved to high asks once the slider's action is over, a no keeping it",
+        let askedDuring = setRisk([.high])
+        check("Fast-track limits: risk set to high asks once the pick is over, a no keeping it",
               askedDuring.isEmpty && asked == ["o/r"] && store.pipelineLimits == ["o/r": mediumRisk])
         answer = true
-        _ = moveRisk([1, 1, 1])
-        check("…a yes raising it, its complexity kept, asked once a move",
+        _ = setRisk([.high, .high, .high])
+        check("…a yes raising it, its complexity kept, asked once a change",
               asked == ["o/r", "o/r"] && store.pipelineLimits == ["o/r": PipelineRating(risk: .high, complexity: .low)])
-        _ = moveRisk([0])
+        _ = setRisk([.low])
         store.pipelineLimits = ["o/r": mediumRisk]
-        settle(settingsWindow)
-        _ = moveRisk([1, 0])
+        _ = setRisk([.high, .low])
         check("…lowered with no question, nor one for high left before it was asked",
               asked == ["o/r", "o/r"] && store.pipelineLimits == ["o/r": .low])
         HighRiskLimit.confirm = HighRiskLimit.ask
         store.pipelineLimits = [:]
-        var depthsWritten: [String] = []
-        for slider in PipelineTest.views(in: settingsWindow.contentView) as [NSSlider] where slider.numberOfTickMarks == 4 {
-            store.pipelineDepths = [:]
-            slider.doubleValue = 1.0 / 3
-            _ = slider.sendAction(slider.action, to: slider.target)
-            settle(settingsWindow)
-            depthsWritten += store.pipelineDepths.keys
-        }
-        print("  a Depth slider moved to standard writes: \(depthsWritten)")
-        check("…and a Depth slider per GitHub root alone", depthsWritten == ["o/r", "g/third"])
-        store.pipelineDepths = [:]
         check("…each titled by its slug, a GitLab one sharing a GitHub one's by its host too",
               SettingsView.pipelineLimitRows([PRRef.LocalRepo(owner: "o", repo: "r", path: ""),
                                               PRRef.LocalRepo(owner: "o", repo: "r", path: "",
                                                               host: "gitlab.example.com")]).map(\.title)
                   == ["o/r", "gitlab.example.com/o/r"])
-        store.pipelineLimits = [:]
         store.pinRoots(rootsShown)
-        // SwiftUI's accessibility label does not reach the NSSlider: the Depth slider is the
-        // one that follows the root's depth. Its NSSlider runs 0...1 whatever the range.
-        func sliderPositions() -> [Double] {
-            settle(settingsWindow)
-            return (PipelineTest.views(in: settingsWindow.contentView) as [NSSlider]).map(\.doubleValue)
-        }
-        let atDeep = sliderPositions()
-        store.pipelineDepths = ["o/r": "max"]
-        let atMax = sliderPositions()
-        let depthMoved = atDeep.indices.filter { atMax.indices.contains($0) && atDeep[$0] != atMax[$0] }
-        print("  slider positions at deep \(atDeep), at max \(atMax)")
-        check("Settings draws one slider following the root's depth: deep at the third of four stops, max at the last",
-              depthMoved.count == 1 && atDeep.count == atMax.count
-                  && depthMoved.first.map { abs(atDeep[$0] - 2.0 / 3) < 1e-9 && atMax[$0] == 1 } == true)
-        if let at = depthMoved.first {
-            let depthSlider = (PipelineTest.views(in: settingsWindow.contentView) as [NSSlider])[at]
-            depthSlider.doubleValue = 1.0 / 3
-            depthSlider.sendAction(depthSlider.action, to: depthSlider.target)
-        }
-        check("…moving it writes that root's depth through, its limit untouched",
+        PipelineLimitsEditor.depth(store, roots[0]).wrappedValue = "standard"
+        check("…a Depth one writing that root's depth through, its limit untouched",
               store.pipelineDepths == ["o/r": "standard"] && store.pipelineLimits.isEmpty)
         store.pipelineDepths = [:]
         settingsWindow.close()
@@ -2870,9 +2839,8 @@ private extension PipelineTestRun {
         check("the sync is every pipeline.json syncSecs until its setting is set",
               Store.pipelineSyncDefault == 5 && store.pipelineSyncInterval == 300)
         store.pipelineSyncMinutes = 20
-        check("…and every pipelineSyncMinutes once it is, which Settings and the screen say",
+        check("…and every pipelineSyncMinutes once it is, which the screen says",
               store.pipelineSyncInterval == 1200
-                  && SettingsView.pipelineSummary(every: store.pipelineSyncInterval).hasPrefix("Every 20m, ")
                   && PipelineView.statusText(nil, store: store).contains(" · every 20m"))
         store.pipelineSyncMinutes = 0
         let low = store.pipelineSyncMinutes

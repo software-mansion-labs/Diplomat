@@ -421,7 +421,7 @@ enum AppConfig {
 
     /// How long a run this device executes may go on before the resolver calls it over
     /// whatever else it sees, or nil when the operator has that backstop switched off
-    /// (Settings → STALLED AGENTS).
+    /// (Settings → Agents → When an agent stalls).
     ///
     /// The knob is a switch and the duration is `runDeadlineHours`; resolving the two
     /// into one answer here is what keeps every caller from pairing them differently.

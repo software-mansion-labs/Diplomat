@@ -275,6 +275,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["DIPLOMAT_APPLOG_TEST"] == "1" {
             Task { @MainActor in exit(await AppLogTest.run() ? 0 : 1) }
         }
+        // Settings self-test: settings.json against the screen's registry, and every page
+        // built over a headless Store and a scratch config.json. Exit code = pass/fail.
+        if env["DIPLOMAT_SETTINGS_TEST"] == "1" {
+            Task { @MainActor in exit(SettingsTest.run() ? 0 : 1) }
+        }
         // Reopen self-test: a window closed on Settings reopens on the panel, one closed
         // on another screen keeps it. Orders no window in. Exit code = pass/fail.
         if env["DIPLOMAT_REOPEN_TEST"] == "1" {
