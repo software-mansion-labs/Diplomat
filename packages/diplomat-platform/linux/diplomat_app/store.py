@@ -1832,6 +1832,100 @@ class Store(QObject):
     def pipeline_linear_teams_raw(self, value: str) -> None:
         self._settings.setValue("pipelineLinearTeams", str(value))
 
+    # ``PipelineSettings.Policy`` (:meth:`pipeline_policy`), which each sync is handed: the
+    # models rating issues and PRs as typed, blank for ``pipeline.json``'s; the floor's limits
+    # and the diff length the rater reads, each held to its range
+    # (:func:`pipeline.clamped_limit`); and the triage (skip) and stop labels as typed, blank
+    # for the file's. Twins of ``Store.pipelineIssueModel`` and the rest.
+
+    @property
+    def pipeline_issue_model(self) -> str:
+        return str(self._settings.value("pipelineIssueModel", "", str) or "")
+
+    @pipeline_issue_model.setter
+    def pipeline_issue_model(self, value: str) -> None:
+        self._settings.setValue("pipelineIssueModel", str(value))
+
+    @property
+    def pipeline_pr_model(self) -> str:
+        return str(self._settings.value("pipelinePRModel", "", str) or "")
+
+    @pipeline_pr_model.setter
+    def pipeline_pr_model(self, value: str) -> None:
+        self._settings.setValue("pipelinePRModel", str(value))
+
+    def _pipeline_limit(self, key: str, name: str) -> int:
+        return pipeline.stored_limit(name, self._settings.value(key))
+
+    def _set_pipeline_limit(self, key: str, name: str, value: int) -> None:
+        self._settings.setValue(key, pipeline.clamped_limit(name, int(value)))
+
+    @property
+    def pipeline_floor_files(self) -> int:
+        return self._pipeline_limit("pipelineFloorFiles", "maxFiles")
+
+    @pipeline_floor_files.setter
+    def pipeline_floor_files(self, value: int) -> None:
+        self._set_pipeline_limit("pipelineFloorFiles", "maxFiles", value)
+
+    @property
+    def pipeline_floor_source_files(self) -> int:
+        return self._pipeline_limit("pipelineFloorSourceFiles", "maxSourceFiles")
+
+    @pipeline_floor_source_files.setter
+    def pipeline_floor_source_files(self, value: int) -> None:
+        self._set_pipeline_limit("pipelineFloorSourceFiles", "maxSourceFiles", value)
+
+    @property
+    def pipeline_floor_source_lines(self) -> int:
+        return self._pipeline_limit("pipelineFloorSourceLines", "maxSourceLines")
+
+    @pipeline_floor_source_lines.setter
+    def pipeline_floor_source_lines(self, value: int) -> None:
+        self._set_pipeline_limit("pipelineFloorSourceLines", "maxSourceLines", value)
+
+    @property
+    def pipeline_floor_test_lines(self) -> int:
+        return self._pipeline_limit("pipelineFloorTestLines", "maxTestLines")
+
+    @pipeline_floor_test_lines.setter
+    def pipeline_floor_test_lines(self, value: int) -> None:
+        self._set_pipeline_limit("pipelineFloorTestLines", "maxTestLines", value)
+
+    @property
+    def pipeline_diff_chars(self) -> int:
+        return self._pipeline_limit("pipelineDiffChars", "diffChars")
+
+    @pipeline_diff_chars.setter
+    def pipeline_diff_chars(self, value: int) -> None:
+        self._set_pipeline_limit("pipelineDiffChars", "diffChars", value)
+
+    @property
+    def pipeline_skip_labels(self) -> str:
+        return str(self._settings.value("pipelineSkipLabels", "", str) or "")
+
+    @pipeline_skip_labels.setter
+    def pipeline_skip_labels(self, value: str) -> None:
+        self._settings.setValue("pipelineSkipLabels", str(value))
+
+    @property
+    def pipeline_stop_labels(self) -> str:
+        return str(self._settings.value("pipelineStopLabels", "", str) or "")
+
+    @pipeline_stop_labels.setter
+    def pipeline_stop_labels(self, value: str) -> None:
+        self._settings.setValue("pipelineStopLabels", str(value))
+
+    def pipeline_policy(self) -> dict:
+        """Twin of ``Store.pipelinePolicy``."""
+        return {"issueModel": self.pipeline_issue_model, "prModel": self.pipeline_pr_model,
+                "limits": {"maxFiles": self.pipeline_floor_files,
+                           "maxSourceFiles": self.pipeline_floor_source_files,
+                           "maxSourceLines": self.pipeline_floor_source_lines,
+                           "maxTestLines": self.pipeline_floor_test_lines,
+                           "diffChars": self.pipeline_diff_chars},
+                "skipLabels": self.pipeline_skip_labels, "stopLabels": self.pipeline_stop_labels}
+
     @property
     def pipeline_mine_only(self) -> bool:
         """The Pipeline screen shows only the groups with an item of the operator's
@@ -6164,6 +6258,7 @@ class Store(QObject):
             "fracture": self.pipeline_fracture,
             "force": force,
             "queued": pipeline.queued(self.requested_work, self._load_attempts(PIPELINE_ATTEMPTS)),
+            "policy": self.pipeline_policy(),
         }
 
     def pipeline_forced(self, kind: str) -> frozenset[str]:

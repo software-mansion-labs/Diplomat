@@ -85,8 +85,9 @@ A PR:
 An issue labelled `wontfix`, `wont fix`, `won't fix`, `duplicate`, `invalid`, `question`,
 `enhancement`, `feature`, `feature request`, `improvement`, `discussion`, `proposal` or `rfc` in any
 case and by its letters and digits alone, before or after a `prefix:` or `prefix/` (`type: Feature`,
-`kind/feature`, `enhancement: pending triage`, `feature-request`; `pipeline.json` `triageLabels`, on
-Linear too), of a GitHub issue type other than Bug, or in a Linear triage or duplicate state, is
+`kind/feature`, `enhancement: pending triage`, `feature-request`; `pipeline.json` `triageLabels`, or the
+`pipelineSkipLabels` setting's list in their place, on Linear too), of a GitHub issue type other than
+Bug, or in a Linear triage or duplicate state, is
 **triaged**: never a `candidate` unless taken over, nor split, and its hold is `triaged as <that label, type or state>`.
 Nothing carrying a [stop label](#the-merge), matched the same way (`[WIP]`, `🚧 wip`), is rated, split,
 fixed, reviewed or merged, nor a PR closing it merged; an item carrying one is held
@@ -180,12 +181,14 @@ is about, going to a higher level only when it can name how the change causes th
 | **Risk** - the cost of that change being wrong | a mistake stays within what the change fixes or adds, shows in normal use, and a revert undoes it | a mistake can quietly break behaviour beyond what the change fixes or adds | a mistake can leak a secret, lose or corrupt stored data, let code run or merge unreviewed, harm the machine or other programs, or break a path every user goes through |
 
 A rating is one `claude -p` call: `sonnet` for an issue, `opus` for a PR, whose rating decides a
-merge (`rater.model`, `rater.prModel`). It runs in the root's checkout (for a Linear issue, its
+merge (`rater.model`, `rater.prModel`), unless the `pipelineIssueModel` or `pipelinePRModel` setting
+names another. It runs in the root's checkout (for a Linear issue, its
 team's root) with the read-only tools `Read`, `Grep` and `Glob`, none of them pre-approved, so
 `claude -p` lets them read nothing outside the checkout; no MCP servers, no slash commands and no
 settings. It answers only through a JSON schema: `risk`, `complexity` and one sentence of `why`.
 The title and body (up to 6000 characters), and a PR's diff at the head its rating is saved under (up
-to 20,000), are on its stdin, fenced as untrusted data.
+to 20,000, or `pipelineDiffChars`), are on its stdin, fenced as untrusted data. A rating keeps the
+model and limits it was asked with: none is asked again for a setting changed since.
 
 A sync asks for ratings until four wait past the ones you asked for with **Rate now**, in this
 order, newest first within each: your fast-track PRs clean at their head and awaiting the second
@@ -237,7 +240,9 @@ the fast track, and a fast-track PR is still rated again at its clean head, neve
 ### The diff floor
 
 An open PR's files, as GitHub lists them (a GitLab merge request's, as GitLab's compare at the head
-being rated lists them), put a floor beside its rating in code (`pipeline.json` `floor`):
+being rated lists them), put a floor beside its rating in code (`pipeline.json` `floor`, its limits
+replaced by the `pipelineFloorFiles`, `pipelineFloorSourceFiles`, `pipelineFloorSourceLines` and
+`pipelineFloorTestLines` settings where set):
 
 | The diff | Floor |
 |---|---|
@@ -253,7 +258,7 @@ being rated lists them), put a floor beside its rating in code (`pipeline.json` 
 A test file is one under a `test`, `tests`, `__tests__` or `testdata` directory, or named like
 `test_*`, `*_test.*`, `*.test.*`, `*_spec.*` or `*.spec.*`. Rating a PR also floors it by its diff:
 a moved submodule, a binary file's change, a Git LFS file's new content, a denied path renamed away, or a diff longer than the
-20,000 characters the rater reads, makes risk high. The floor is not part of the rating: the labels
+20,000 characters (`pipelineDiffChars`) the rater reads, makes risk high. The floor is not part of the rating: the labels
 carry the model's rating, the PR's card its floor, and Diplomat neither puts a PR whose floor is past
 its limit, or at high risk whatever the limit, on the fast track nor merges it, whatever its labels
 say, unless you [take it over](#takeover).
@@ -315,7 +320,7 @@ With **Split big issues** on, a sync splits at most one issue Diplomat may write
 than its repo's limit and not high risk unless that limit is, not triaged or taken over, with no stop label, no sub-issues, no open PR fixing it (nor, on
 Linear, attachments past what one read lists), and a repo root to read its code in that this sync
 read whole. **Fracture** on the screen splits one at once, whatever its
-rating. One `claude -p` call (`sonnet`, sandboxed as a rating is) reads the code and answers two to
+rating. One `claude -p` call (an issue's rating model, sandboxed as a rating is) reads the code and answers two to
 six parts, each low complexity by itself, together exactly what the issue asks, each one fix or a
 group of fixes that only work together, independent of the others, as none is fixed waiting for
 another to merge - or no parts, and why, as for an issue asking for anything new. One part is no split.
@@ -377,7 +382,8 @@ its commits, its base branch and the checks it requires read only for a PR nothi
   or one carrying its change unchanged);
 - changes requested; an unresolved review thread;
 - a stop label: `do not merge`, `do-not-merge`, `don't merge`, `blocked`, `on hold`, `wip` or
-  `work in progress`, matched as triage labels are (`pipeline.json` `stopLabels`);
+  `work in progress`, matched as triage labels are (`pipeline.json` `stopLabels`, or the
+  `pipelineStopLabels` setting's list in their place);
 - it lacks either fast-track label, a re-rate is past its repo's limit, or it is off the fast track
   until you take it over;
 - it closes no open issue (unless taken over), or one that is not a `candidate`, carries a stop
@@ -553,7 +559,12 @@ switched on, missing until one is switched off), `pipelineRate`, `pipelineMirror
 `pipelineMirrorLinear`, `pipelineMirrorGitLab`, `pipelineMirrorScope`, `pipelineFix`,
 `pipelineFastTrack`, `pipelineMerge`, `pipelineFracture`, `pipelineLinearTeams`, `pipelineLimits`
 and `pipelineDepths` (JSON, each root's limit or depth by its `owner/repo`, on GitLab
-`host/owner/repo`, lowercased).
+`host/owner/repo`, lowercased). So is the policy each sync is handed, global to every root:
+`pipelineIssueModel` and `pipelinePRModel` (blank for `pipeline.json`'s), `pipelineFloorFiles`,
+`pipelineFloorSourceFiles`, `pipelineFloorSourceLines`, `pipelineFloorTestLines` and
+`pipelineDiffChars` (each held to its `settingsRanges` range), and `pipelineSkipLabels` and
+`pipelineStopLabels` (labels between commas or new lines, replacing the file's triage and stop
+labels whole; blank for those).
 
 ## Linear
 

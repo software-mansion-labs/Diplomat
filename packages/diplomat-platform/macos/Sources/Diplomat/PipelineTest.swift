@@ -103,7 +103,100 @@ private extension PipelineTestRun {
         store.pipelineDepths = [:]
         store.pipelineRoots = nil
         store.pipelineLinearTeamsRaw = "ENG=o/r"
+        filePolicy()
         store.pipelineForce = PipelineSettings.Force()
+    }
+
+    /// The policy unset: `pipeline.json`'s.
+    func filePolicy() {
+        store.pipelineIssueModel = ""
+        store.pipelinePRModel = ""
+        store.pipelineFloorFiles = Store.pipelinePolicyLimit(nil, "maxFiles")
+        store.pipelineFloorSourceFiles = Store.pipelinePolicyLimit(nil, "maxSourceFiles")
+        store.pipelineFloorSourceLines = Store.pipelinePolicyLimit(nil, "maxSourceLines")
+        store.pipelineFloorTestLines = Store.pipelinePolicyLimit(nil, "maxTestLines")
+        store.pipelineDiffChars = Store.pipelinePolicyLimit(nil, "diffChars")
+        store.pipelineSkipLabels = ""
+        store.pipelineStopLabels = ""
+    }
+
+    /// A Store launched with `stored` in the argument domain, which outranks every stored one
+    /// and lives only in this process.
+    func launched(_ stored: [String: Any]) -> Store {
+        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain(arguments.merging(stored) { $1 }, forName: UserDefaults.argumentDomain)
+        defer { UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
+        return Store()
+    }
+
+    func policy() {
+        print("\npipeline: the policy a sync is run with")
+        check("unset, pipeline.json's limits and nothing else",
+              store.pipelineSettings.policy == PipelineSettings.Policy(
+                  limits: ["maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300,
+                           "diffChars": 20_000]))
+        store.pipelineIssueModel = " haiku "
+        store.pipelinePRModel = "sonnet"
+        store.pipelineFloorFiles = 0
+        store.pipelineFloorSourceFiles = 51
+        store.pipelineFloorSourceLines = 12
+        store.pipelineFloorTestLines = 100
+        store.pipelineDiffChars = 5_000
+        store.pipelineSkipLabels = "chore, docs"
+        store.pipelineStopLabels = "Hold"
+        check("each as it stands, a limit set past its range held to it",
+              store.pipelineFloorFiles == 1 && store.pipelineFloorSourceFiles == 50
+                  && store.pipelineSettings.policy == PipelineSettings.Policy(
+                      issueModel: " haiku ", prModel: "sonnet",
+                      limits: ["maxFiles": 1, "maxSourceFiles": 50, "maxSourceLines": 12, "maxTestLines": 100,
+                               "diffChars": 5_000],
+                      skipLabels: "chore, docs", stopLabels: "Hold"))
+        let stored = launched(["pipelineIssueModel": "haiku", "pipelinePRModel": "sonnet", "pipelineFloorFiles": 9,
+                               "pipelineFloorSourceFiles": 0, "pipelineFloorSourceLines": "12",
+                               "pipelineFloorTestLines": 6.5, "pipelineDiffChars": 200_001,
+                               "pipelineSkipLabels": "chore", "pipelineStopLabels": "hold"])
+        check("a launch reads them stored, a limit that is no integer within its range as pipeline.json's",
+              stored.pipelineIssueModel == "haiku" && stored.pipelinePRModel == "sonnet"
+                  && stored.pipelineFloorFiles == 9 && stored.pipelineFloorSourceFiles == 2
+                  && stored.pipelineFloorSourceLines == 30 && stored.pipelineFloorTestLines == 300
+                  && stored.pipelineDiffChars == 20_000
+                  && stored.pipelineSkipLabels == "chore" && stored.pipelineStopLabels == "hold")
+
+        // A real sync, against a `gh` answering one read: #1 rated by the model set, #2 held by
+        // the stop label set, #3's `wip` no stop label once the list set replaces the file's.
+        func issue(_ n: Int, _ labels: [String]) -> String {
+            #"{"number":\#(n),"id":"I_\#(n)","title":"Issue \#(n)","body":"","url":"https://github.com/o/r/issues/\#(n)","#
+                + #""updatedAt":"2026-12-01T10:0\#(n):00Z","state":"OPEN","author":{"login":"reporter"},"#
+                + #""assignees":{"nodes":[]},"labels":{"totalCount":\#(labels.count),"nodes":["#
+                + labels.map { #"{"name":"\#($0)"}"# }.joined(separator: ",")
+                + #"]},"parent":null,"subIssues":{"nodes":[]},"issueType":null}"#
+        }
+        let repo = scratch.appendingPathComponent("policy-repo.json"), gh = scratch.appendingPathComponent("gh-policy")
+        try? (#"{"data":{"viewer":{"login":"latekvo"},"repository":{"nameWithOwner":"o/r","defaultBranchRef":{"name":"main"},"#
+              + #""squashMergeAllowed":true,"mergeCommitAllowed":true,"rebaseMergeAllowed":true,"#
+              + #""issues":{"pageInfo":{"hasNextPage":false,"endCursor":"3"},"nodes":["#
+              + [issue(1, []), issue(2, ["hold"]), issue(3, ["wip"])].joined(separator: ",")
+              + #"]},"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":"0"},"nodes":[]},"done":{"nodes":[]}}}}"#)
+            .write(to: repo, atomically: true, encoding: .utf8)
+        try? "#!/bin/sh\ncase \"$*\" in *operationName=Repo*) cat '\(repo.path)';; *) exit 1;; esac\n"
+            .write(to: gh, atomically: true, encoding: .utf8)
+        chmod(gh.path, 0o755)
+        let tripwire = ProcessInfo.processInfo.environment["DIPLOMAT_GH"]
+        setenv("DIPLOMAT_GH", gh.path, 1)
+        var settings = store.pipelineSettings
+        (settings.roots, settings.linearTeams) = (settings.roots.filter { $0.host == nil }, [])
+        let dir = scratch.appendingPathComponent("policy-sync")
+        let synced = PipelineTick.run(settings: settings, dir: dir)
+        if let tripwire { setenv("DIPLOMAT_GH", tripwire, 1) } else { unsetenv("DIPLOMAT_GH") }
+        let jobs = dir.appendingPathComponent("rate")
+        let models = ((try? FileManager.default.contentsOfDirectory(atPath: jobs.path)) ?? []).sorted()
+            .compactMap { try? Data(contentsOf: jobs.appendingPathComponent($0)) }
+            .compactMap { (try? JSONSerialization.jsonObject(with: $0) as? [String: Any])?["model"] as? String }
+        check("a real sync: #1 and #3 asked of the model set, #2 held by the stop label set",
+              synced.effects.map(\.url) == ["https://github.com/o/r/issues/3", "https://github.com/o/r/issues/1"]
+                  && models == ["haiku", "haiku"]
+                  && synced.items.first { $0.label == "#2" }?.rateRefused == "it carries the label hold")
+        filePolicy()
     }
 
     func feed(_ action: String) -> [String] {
@@ -188,13 +281,6 @@ private extension PipelineTestRun {
         store.pipelineLimits = ["o/x": .low]
         check("…but not one put in at low/low", store.pipelineEpoch == epoch + 3)
         store.pipelineLimits = [:]
-        // The argument domain outranks every stored one and lives only in this process.
-        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        func launched(_ stored: [String: Any]) -> Store {
-            UserDefaults.standard.setVolatileDomain(arguments.merging(stored) { $1 }, forName: UserDefaults.argumentDomain)
-            defer { UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
-            return Store()
-        }
         let mirroredAll = launched(["pipelineMirrorGitHub": false, "pipelineMirrorLinear": true,
                                     "pipelineMirrorGitLab": true, "pipelineMirrorScope": "all"])
         let mirroredBad = launched(["pipelineMirrorGitHub": true, "pipelineMirrorLinear": false,
@@ -3009,6 +3095,7 @@ enum PipelineTest {
         defer { run.finish() }
         run.setUp()
         run.syncSettings()
+        run.policy()
         await run.effectAsks()
         await run.sameStamp()
         await run.kindSwitches()

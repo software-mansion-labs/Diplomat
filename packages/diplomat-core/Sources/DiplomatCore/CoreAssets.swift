@@ -364,22 +364,22 @@ public enum CoreAssets {
             public let risk: PerLevel
         }
         public struct Floor: Decodable {
-            public let maxFiles: Int
-            public let maxSourceFiles: Int
-            public let maxSourceLines: Int
-            public let maxTestLines: Int
+            public internal(set) var maxFiles: Int
+            public internal(set) var maxSourceFiles: Int
+            public internal(set) var maxSourceLines: Int
+            public internal(set) var maxTestLines: Int
             public let deniedDirs: [String]
             public let deniedFiles: [String]
             public let testDirs: [String]
             public let testFiles: [String]
         }
         public struct Rater: Decodable {
-            public let model: String
-            public let prModel: String
+            public internal(set) var model: String
+            public internal(set) var prModel: String
             public let timeoutSecs: Double
             public let asks: Int
             public let bodyChars: Int
-            public let diffChars: Int
+            public internal(set) var diffChars: Int
             public let instructions: [String]
         }
         public struct Fracture: Decodable {
@@ -419,12 +419,15 @@ public enum CoreAssets {
         public let githubPage: GitHubPage
         public let labels: Labels
         /// Labels keeping an issue off the fast track, matched by `PipelineSync.triageForms`.
-        public let triageLabels: [String]
+        public internal(set) var triageLabels: [String]
         /// Labels holding the item they are on, matched the same way.
-        public let stopLabels: [String]
+        public internal(set) var stopLabels: [String]
         public let levels: Levels
-        public let floor: Floor
-        public let rater: Rater
+        public internal(set) var floor: Floor
+        public internal(set) var rater: Rater
+        /// The inclusive `[least, most]` a Settings override of each limit is held to, by the
+        /// name `PipelineSettings.Policy.limits` gives it.
+        public let settingsRanges: [String: [Int]]
         public let fracture: Fracture
         public struct MergeComment: Decodable {
             public let rated: String
@@ -442,7 +445,7 @@ public enum CoreAssets {
         private enum CodingKeys: String, CodingKey {
             case syncSecs, minSyncSecs, maxItems, maxEvents, maxLogBytes, httpTimeoutSecs,
                  linearAPI, linearMCP, linearMaxIssues, githubMaxItems, githubPage, labels, triageLabels, stopLabels, levels, floor,
-                 rater, fracture, blocks, cleanMarker, mergeComment, updateWaitSecs
+                 rater, settingsRanges, fracture, blocks, cleanMarker, mergeComment, updateWaitSecs
         }
 
         /// The labels that put a merged or closed item on the graph.

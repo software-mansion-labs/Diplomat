@@ -143,6 +143,85 @@ def test_a_mirror_scope_the_core_has_no_case_for_reads_as_my_prs(stored):
     assert st.pipeline_settings_payload()["mirrorScope"] == "prs"
 
 
+#: ``pipeline.json``'s limits, which a policy unset hands on.
+FILE_LIMITS = {"maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300,
+               "diffChars": 20000}
+POLICY_KEYS = ("pipelineIssueModel", "pipelinePRModel", "pipelineFloorFiles",
+               "pipelineFloorSourceFiles", "pipelineFloorSourceLines", "pipelineFloorTestLines",
+               "pipelineDiffChars", "pipelineSkipLabels", "pipelineStopLabels")
+
+
+def test_unset_the_policy_is_pipeline_json_s():
+    assert Store().pipeline_settings_payload()["policy"] == {
+        "issueModel": "", "prModel": "", "limits": FILE_LIMITS, "skipLabels": "", "stopLabels": ""}
+
+
+def test_the_policy_persists_under_its_keys_each_limit_held_to_its_range():
+    st = Store()
+    st.pipeline_issue_model = " haiku "
+    st.pipeline_pr_model = "sonnet"
+    st.pipeline_floor_files = 0
+    st.pipeline_floor_source_files = 51
+    st.pipeline_floor_source_lines = 12
+    st.pipeline_floor_test_lines = 100
+    st.pipeline_diff_chars = 5000
+    st.pipeline_skip_labels = "chore, docs"
+    st.pipeline_stop_labels = "Hold"
+    policy = {"issueModel": " haiku ", "prModel": "sonnet",
+              "limits": {"maxFiles": 1, "maxSourceFiles": 50, "maxSourceLines": 12,
+                         "maxTestLines": 100, "diffChars": 5000},
+              "skipLabels": "chore, docs", "stopLabels": "Hold"}
+    assert st.pipeline_settings_payload()["policy"] == policy
+    assert [str(app_settings().value(k)) for k in POLICY_KEYS] == [
+        " haiku ", "sonnet", "1", "50", "12", "100", "5000", "chore, docs", "Hold"]
+    assert Store().pipeline_settings_payload()["policy"] == policy
+
+
+@pytest.mark.parametrize("stored, read", [
+    ("9", 9), (9, 9), ("abc", 6), ("0", 6), ("101", 6), ("6.5", 6), (6.5, 6), (True, 6), ("", 6),
+    (" 9", 6),
+])
+def test_a_stored_limit_that_is_no_integer_within_its_range_reads_as_pipeline_json_s(stored,
+                                                                                      read):
+    app_settings().setValue("pipelineFloorFiles", stored)
+    assert Store().pipeline_floor_files == read
+
+
+@pytest.mark.skipif(not os.environ.get("DIPLOMAT_CORE_BIN"), reason="DIPLOMAT_CORE_BIN not set")
+def test_the_real_core_rates_and_holds_by_the_policy_handed(pipe, tmp_path, monkeypatch):
+    """Against a ``gh`` answering one read: #1 is asked of the model set, #2 held by the stop
+    label set, and #3's ``wip`` is no stop label once the list set replaces the file's."""
+    def issue(n: int, labels: list[str]) -> dict:
+        return {"number": n, "id": f"I_{n}", "title": f"Issue {n}", "body": "",
+                "url": f"https://github.com/o/r/issues/{n}", "updatedAt": f"2026-12-01T10:0{n}:00Z",
+                "state": "OPEN", "author": {"login": "reporter"}, "assignees": {"nodes": []},
+                "labels": {"totalCount": len(labels), "nodes": [{"name": x} for x in labels]},
+                "parent": None, "subIssues": {"nodes": []}, "issueType": None}
+    repo = tmp_path / "repo.json"
+    repo.write_text(json.dumps({"data": {"viewer": {"login": "carol"}, "repository": {
+        "nameWithOwner": "o/r", "defaultBranchRef": {"name": "main"}, "squashMergeAllowed": True,
+        "mergeCommitAllowed": True, "rebaseMergeAllowed": True,
+        "issues": {"pageInfo": {"hasNextPage": False, "endCursor": "3"},
+                   "nodes": [issue(1, []), issue(2, ["hold"]), issue(3, ["wip"])]},
+        "pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": "0"}, "nodes": []},
+        "done": {"nodes": []}}}}))
+    gh = tmp_path / "gh"
+    gh.write_text(f"#!/bin/sh\ncase \"$*\" in *operationName=Repo*) cat '{repo}';; *) exit 1;; esac\n")
+    gh.chmod(0o755)
+    monkeypatch.setenv("DIPLOMAT_GH", str(gh))
+    monkeypatch.setattr(review, "repo_roots", lambda: [LocalRepo("o", "r", str(tmp_path))])
+    pipe.pipeline_rate = True
+    pipe.pipeline_issue_model = " haiku "
+    pipe.pipeline_stop_labels = "Hold"
+    result = pipeline.tick(pipe.pipeline_settings_payload())
+    jobs = sorted((pipeline.pipeline_dir() / "rate").glob("*.job.json"))
+    assert [e["url"] for e in result["effects"]] == ["https://github.com/o/r/issues/3",
+                                                    "https://github.com/o/r/issues/1"]
+    assert [json.loads(j.read_text())["model"] for j in jobs] == ["haiku", "haiku"]
+    assert next(i for i in result["items"] if i["label"] == "#2")["rateRefused"] == (
+        "it carries the label hold")
+
+
 def test_only_mine_is_on_by_default_and_persists_and_is_the_screens_alone(pipe):
     """It redraws the screen; neither a sync nor a running one is handed it."""
     assert Store().pipeline_mine_only is True
@@ -182,6 +261,8 @@ def test_a_sync_is_handed_every_root_the_teams_and_the_switches(pipe, monkeypatc
         "mirrorScope": "all", "fix": True, "fastTrack": True, "merge": False, "fracture": False,
         "force": {"rate": [ISSUE, PR], "fracture": [ISSUE], "takeover": [ISSUE, PR],
                   "revoke": [LINEAR]}, "queued": [],
+        "policy": {"issueModel": "", "prModel": "", "limits": FILE_LIMITS, "skipLabels": "",
+                   "stopLabels": ""},
     }
     pipe._gitlab_me[LAB.host] = ("carol", localrepos.glab_host_entry(LAB.host))
     assert pipe.pipeline_settings_payload()["roots"][1] == {**lab, "me": "carol"}

@@ -57,7 +57,31 @@ extension Store {
             mirrorScope: pipelineMirrorScope, fix: pipelineFix, fastTrack: pipelineFastTrack,
             merge: pipelineMerge, fracture: pipelineFracture,
             force: force.isEmpty ? nil : force,
-            queued: Store.pipelineQueued(requestedWork, attempts: loadPipelineAttempts()))
+            queued: Store.pipelineQueued(requestedWork, attempts: loadPipelineAttempts()),
+            policy: pipelinePolicy)
+    }
+
+    /// Twin of `pipeline_policy`.
+    var pipelinePolicy: PipelineSettings.Policy {
+        PipelineSettings.Policy(issueModel: pipelineIssueModel, prModel: pipelinePRModel,
+                                limits: ["maxFiles": pipelineFloorFiles, "maxSourceFiles": pipelineFloorSourceFiles,
+                                         "maxSourceLines": pipelineFloorSourceLines,
+                                         "maxTestLines": pipelineFloorTestLines, "diffChars": pipelineDiffChars],
+                                skipLabels: pipelineSkipLabels, stopLabels: pipelineStopLabels)
+    }
+
+    /// `value` held to the range of the `PipelineSettings.Policy` limit `name`; as it is while
+    /// `pipeline.json` cannot be read. Twin of `pipeline.clamped_limit`.
+    nonisolated static func pipelinePolicyClamped(_ value: Int, _ name: String) -> Int {
+        guard let range = (try? CoreAssets.pipeline())?.policyLimit(name)?.range else { return value }
+        return min(max(value, range.lowerBound), range.upperBound)
+    }
+
+    /// A stored `PipelineSettings.Policy` limit: an integer within its range, else
+    /// `pipeline.json`'s value; 0 while that cannot be read. Twin of `pipeline.stored_limit`.
+    nonisolated static func pipelinePolicyLimit(_ stored: Any?, _ name: String) -> Int {
+        guard let limit = (try? CoreAssets.pipeline())?.policyLimit(name) else { return 0 }
+        return (stored as? Int).flatMap { limit.range.contains($0) ? $0 : nil } ?? limit.value
     }
 
     /// `PipelineSettings.queued`, sorted: the item of each pipeline ask, queued or starting,

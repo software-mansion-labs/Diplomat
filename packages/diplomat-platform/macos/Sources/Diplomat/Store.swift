@@ -1221,6 +1221,60 @@ final class Store: ObservableObject {
     @Published var pipelineLinearTeamsRaw: String {
         didSet { persist(pipelineLinearTeamsRaw, forKey: Keys.pipelineLinearTeams) }
     }
+    /// `PipelineSettings.Policy` (`pipelinePolicy`), which each sync is handed: the models
+    /// rating issues and PRs as typed, blank for `pipeline.json`'s; the floor's limits and the
+    /// diff length the rater reads, each held to its range (`pipelinePolicyClamped`); and the
+    /// triage (skip) and stop labels as typed, blank for the file's.
+    @Published var pipelineIssueModel: String {
+        didSet { persist(pipelineIssueModel, forKey: Keys.pipelineIssueModel) }
+    }
+    @Published var pipelinePRModel: String {
+        didSet { persist(pipelinePRModel, forKey: Keys.pipelinePRModel) }
+    }
+    @Published var pipelineFloorFiles: Int {
+        didSet {
+            let held = pipelinePolicyHeld(pipelineFloorFiles, "maxFiles", Keys.pipelineFloorFiles)
+            if held != pipelineFloorFiles { pipelineFloorFiles = held }
+        }
+    }
+    @Published var pipelineFloorSourceFiles: Int {
+        didSet {
+            let held = pipelinePolicyHeld(pipelineFloorSourceFiles, "maxSourceFiles", Keys.pipelineFloorSourceFiles)
+            if held != pipelineFloorSourceFiles { pipelineFloorSourceFiles = held }
+        }
+    }
+    @Published var pipelineFloorSourceLines: Int {
+        didSet {
+            let held = pipelinePolicyHeld(pipelineFloorSourceLines, "maxSourceLines", Keys.pipelineFloorSourceLines)
+            if held != pipelineFloorSourceLines { pipelineFloorSourceLines = held }
+        }
+    }
+    @Published var pipelineFloorTestLines: Int {
+        didSet {
+            let held = pipelinePolicyHeld(pipelineFloorTestLines, "maxTestLines", Keys.pipelineFloorTestLines)
+            if held != pipelineFloorTestLines { pipelineFloorTestLines = held }
+        }
+    }
+    @Published var pipelineDiffChars: Int {
+        didSet {
+            let held = pipelinePolicyHeld(pipelineDiffChars, "diffChars", Keys.pipelineDiffChars)
+            if held != pipelineDiffChars { pipelineDiffChars = held }
+        }
+    }
+    @Published var pipelineSkipLabels: String {
+        didSet { persist(pipelineSkipLabels, forKey: Keys.pipelineSkipLabels) }
+    }
+    @Published var pipelineStopLabels: String {
+        didSet { persist(pipelineStopLabels, forKey: Keys.pipelineStopLabels) }
+    }
+
+    /// `value` held to the range of the policy limit `name`, stored under `key`.
+    private func pipelinePolicyHeld(_ value: Int, _ name: String, _ key: String) -> Int {
+        let held = Store.pipelinePolicyClamped(value, name)
+        persist(held, forKey: key)
+        return held
+    }
+
     /// The Pipeline screen's Only mine (`PipelineView.mineOnly`).
     @Published var pipelineMineOnly: Bool {
         didSet { persist(pipelineMineOnly, forKey: Keys.pipelineMineOnly) }
@@ -1445,6 +1499,15 @@ final class Store: ObservableObject {
         static let pipelineDepths = "pipelineDepths"
         static let pipelineRoots = "pipelineRoots"
         static let pipelineLinearTeams = "pipelineLinearTeams"
+        static let pipelineIssueModel = "pipelineIssueModel"
+        static let pipelinePRModel = "pipelinePRModel"
+        static let pipelineFloorFiles = "pipelineFloorFiles"
+        static let pipelineFloorSourceFiles = "pipelineFloorSourceFiles"
+        static let pipelineFloorSourceLines = "pipelineFloorSourceLines"
+        static let pipelineFloorTestLines = "pipelineFloorTestLines"
+        static let pipelineDiffChars = "pipelineDiffChars"
+        static let pipelineSkipLabels = "pipelineSkipLabels"
+        static let pipelineStopLabels = "pipelineStopLabels"
         static let pipelineMineOnly = "pipelineMineOnly"
         static let pipelineSyncMinutes = "pipelineSyncMinutes"
         static let pipelineAttempts = "pipelineAttempts"
@@ -1696,6 +1759,18 @@ final class Store: ObservableObject {
         pipelineDepths = Store.pipelineDepths(defaults.string(forKey: Keys.pipelineDepths))
         pipelineRoots = Store.pipelineRoots(defaults.string(forKey: Keys.pipelineRoots))
         pipelineLinearTeamsRaw = defaults.string(forKey: Keys.pipelineLinearTeams) ?? ""
+        pipelineIssueModel = defaults.string(forKey: Keys.pipelineIssueModel) ?? ""
+        pipelinePRModel = defaults.string(forKey: Keys.pipelinePRModel) ?? ""
+        pipelineFloorFiles = Store.pipelinePolicyLimit(defaults.object(forKey: Keys.pipelineFloorFiles), "maxFiles")
+        pipelineFloorSourceFiles = Store.pipelinePolicyLimit(defaults.object(forKey: Keys.pipelineFloorSourceFiles),
+                                                             "maxSourceFiles")
+        pipelineFloorSourceLines = Store.pipelinePolicyLimit(defaults.object(forKey: Keys.pipelineFloorSourceLines),
+                                                             "maxSourceLines")
+        pipelineFloorTestLines = Store.pipelinePolicyLimit(defaults.object(forKey: Keys.pipelineFloorTestLines),
+                                                           "maxTestLines")
+        pipelineDiffChars = Store.pipelinePolicyLimit(defaults.object(forKey: Keys.pipelineDiffChars), "diffChars")
+        pipelineSkipLabels = defaults.string(forKey: Keys.pipelineSkipLabels) ?? ""
+        pipelineStopLabels = defaults.string(forKey: Keys.pipelineStopLabels) ?? ""
         pipelineMineOnly = defaults.object(forKey: Keys.pipelineMineOnly) as? Bool ?? true
         pipelineSyncMinutes = Store.storedMinutes(defaults.object(forKey: Keys.pipelineSyncMinutes),
                                                   Store.pipelineSyncRange, fallback: Store.pipelineSyncDefault)
