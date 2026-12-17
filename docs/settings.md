@@ -313,6 +313,8 @@ The [Pipeline](pipeline.md); every switch but a repo's is off by default. Each r
 branch; GitLab repos are only rated)
 
 - **Open fix PRs** (**off**)
+- **Whose issues** (**Everyone**; Mine, Contributors) - opened by or assigned to you, or filed from
+  outside the org (`pipelineFixScope`).
 - **Fast-track my PRs** (**off**)
 - **Merge cleared PRs** (**off**) - with admin rights, past branch protection: no person approves
   first.

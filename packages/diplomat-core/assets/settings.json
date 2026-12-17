@@ -986,7 +986,7 @@
             {
               "id": "pipelineFix",
               "title": "Open fix PRs",
-              "help": "For each issue within its repo's limit, and each you take over.",
+              "help": "For issues within their repo's limit, and each you take over.",
               "control": "toggle",
               "enableIf": "pipelineEnabled"
             },
