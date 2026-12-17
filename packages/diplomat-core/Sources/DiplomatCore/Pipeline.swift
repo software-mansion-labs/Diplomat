@@ -561,8 +561,7 @@ extension CoreAssets.PipelineModel {
     /// Each limit `PipelineSettings.Policy.limits` may override, by its key there.
     static var policyLimits: [(name: String, path: WritableKeyPath<Self, Int>)] {
         [("maxFiles", \.floor.maxFiles), ("maxSourceFiles", \.floor.maxSourceFiles),
-         ("maxSourceLines", \.floor.maxSourceLines), ("maxTestLines", \.floor.maxTestLines),
-         ("diffChars", \.rater.diffChars)]
+         ("maxSourceLines", \.floor.maxSourceLines), ("maxTestLines", \.floor.maxTestLines)]
     }
 
     /// The file's value of limit `name` (a `PipelineSettings.Policy.limits` key) and the range

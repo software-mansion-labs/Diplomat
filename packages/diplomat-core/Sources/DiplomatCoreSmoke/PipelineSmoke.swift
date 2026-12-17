@@ -3053,17 +3053,17 @@ private func pipelinePolicy(base: URL, root: PipelineSettings.Root, t0: Date) th
     let model = try CoreAssets.pipeline()
     func dir(_ name: String) -> URL { base.appendingPathComponent("policy-" + name) }
     func rating(_ p: PipelineSettings.Policy) -> PipelineSettings { PipelineSettings(roots: [root], rate: true, policy: p) }
-    let names = ["maxFiles", "maxSourceFiles", "maxSourceLines", "maxTestLines", "diffChars"]
+    let names = ["maxFiles", "maxSourceFiles", "maxSourceLines", "maxTestLines", "diffChars", "bodyChars"]
     let limits = names.map { n in model.policyLimit(n).map { "\(n) \($0.value) \($0.range)" } ?? "\(n) none" }
     check(limits == ["maxFiles 6 1...100", "maxSourceFiles 2 1...50", "maxSourceLines 30 1...10000",
-                     "maxTestLines 300 1...100000", "diffChars 20000 1000...200000"]
-          && model.policyLimit("bodyChars") == nil, "each limit a policy may set, and its range: \(limits)")
+                     "maxTestLines 300 1...100000", "diffChars none", "bodyChars none"],
+          "each limit a policy may set, and its range: \(limits)")
 
     // Applied: models trimmed, limits only within range, label lists replacing the file's.
     let none = model.applying(PipelineSettings.Policy())
     check(none.rater.model == "sonnet" && none.rater.prModel == "opus" && none.floor.maxFiles == 6
           && none.floor.maxSourceFiles == 2 && none.floor.maxSourceLines == 30 && none.floor.maxTestLines == 300
-          && none.rater.diffChars == 20_000 && none.triageLabels == model.triageLabels
+          && none.triageLabels == model.triageLabels
           && none.stopLabels == model.stopLabels, "no policy keeps the file's")
     let set = model.applying(.init(issueModel: " haiku\n", prModel: "sonnet",
                                    limits: ["maxFiles": 1, "maxSourceFiles": 50, "maxSourceLines": 0,
@@ -3071,7 +3071,7 @@ private func pipelinePolicy(base: URL, root: PipelineSettings.Root, t0: Date) th
                                    skipLabels: "chore,\n Needs Design ,chore", stopLabels: " ,\n"))
     check(set.rater.model == "haiku" && set.rater.prModel == "sonnet" && set.floor.maxFiles == 1
           && set.floor.maxSourceFiles == 50 && set.floor.maxSourceLines == 30 && set.floor.maxTestLines == 300
-          && set.rater.diffChars == 1000 && set.rater.bodyChars == model.rater.bodyChars
+          && set.rater.diffChars == model.rater.diffChars && set.rater.bodyChars == model.rater.bodyChars
           && set.triageLabels == ["chore", "Needs Design"] && set.stopLabels == model.stopLabels,
           "a policy applied: \(set.rater.model) \(set.floor) \(set.rater.diffChars) \(set.triageLabels) \(set.stopLabels)")
 
@@ -3083,12 +3083,12 @@ private func pipelinePolicy(base: URL, root: PipelineSettings.Root, t0: Date) th
     func policy(_ json: String) throws -> PipelineSettings.Policy {
         try CommsLog.decoder.decode(PipelineSettings.self, from: Data(#"{"roots": [], "policy": \#(json)}"#.utf8)).policy
     }
-    check(try policy(#"{"issueModel": "", "prModel": "", "limits": {"maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300, "diffChars": 20000}, "skipLabels": "", "stopLabels": "chore"}"#)
-          == .init(limits: ["maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300,
-                            "diffChars": 20_000], stopLabels: "chore"), "the Linux store's shape")
+    check(try policy(#"{"issueModel": "", "prModel": "", "limits": {"maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300}, "skipLabels": "", "stopLabels": "chore"}"#)
+          == .init(limits: ["maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300],
+                   stopLabels: "chore"), "the Linux store's shape")
     check(try policy(#"{"issueModel": "haiku", "prModel": 7, "skipLabels": ["wip"], "stopLabels": null}"#)
           == .init(issueModel: "haiku") && policy(#""haiku""#) == .init()
-          && policy(#"{"limits": {"maxFiles": "3", "diffChars": 5000}}"#) == .init()
+          && policy(#"{"limits": {"maxFiles": "3", "maxTestLines": 300}}"#) == .init()
           && policy(#"{"limits": {"maxFiles": 3.5}}"#) == .init(),
           "a field of another type is unset, a policy that is no object none")
 
@@ -3169,21 +3169,6 @@ private func pipelinePolicy(base: URL, root: PipelineSettings.Root, t0: Date) th
     check(cited.handed.contains { $0.contains("at most 3 source files and 40 source lines") }
           && !cited.handed.contains { $0.contains("at most 2 source files") },
           "the rater is told the limits set")
-
-    // The diff the rater reads: longer than diffChars, cut there and high risk.
-    func long() -> Trackers {
-        let t = fix11()
-        t.diffs[11] = "diff --git a/docs/guide.md b/docs/guide.md\n" + String(repeating: "+x\n", count: 400)
-        return t
-    }
-    let cut = long(), whole = long()
-    let c1 = sync(cut, rating(.init(limits: ["diffChars": 1000])), dir("diff-cut"), t0)
-    let c2 = sync(whole, rating(.init(limits: ["diffChars": 999])), dir("diff-whole"), t0)
-    check(item(c1.result, prURL(11))?.floor?.risk == .high
-          && cut.handed.contains { $0.contains("[cut at 1000 characters]") }
-          && item(c2.result, prURL(11))?.floor?.risk == .low && !whole.handed.contains { $0.contains("[cut at") },
-          "diffChars set, and out of range: \(String(describing: item(c1.result, prURL(11))?.floor)) "
-            + String(describing: item(c2.result, prURL(11))?.floor))
 }
 
 /// A repo's update queue: of its cleared PRs behind their base, one at a time has the base

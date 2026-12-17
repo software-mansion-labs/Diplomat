@@ -144,11 +144,10 @@ def test_a_mirror_scope_the_core_has_no_case_for_reads_as_my_prs(stored):
 
 
 #: ``pipeline.json``'s limits, which a policy unset hands on.
-FILE_LIMITS = {"maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300,
-               "diffChars": 20000}
+FILE_LIMITS = {"maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300}
 POLICY_KEYS = ("pipelineIssueModel", "pipelinePRModel", "pipelineFloorFiles",
                "pipelineFloorSourceFiles", "pipelineFloorSourceLines", "pipelineFloorTestLines",
-               "pipelineDiffChars", "pipelineSkipLabels", "pipelineStopLabels")
+               "pipelineSkipLabels", "pipelineStopLabels")
 
 
 def test_unset_the_policy_is_pipeline_json_s():
@@ -164,16 +163,15 @@ def test_the_policy_persists_under_its_keys_each_limit_held_to_its_range():
     st.pipeline_floor_source_files = 51
     st.pipeline_floor_source_lines = 12
     st.pipeline_floor_test_lines = 100
-    st.pipeline_diff_chars = 5000
     st.pipeline_skip_labels = "chore, docs"
     st.pipeline_stop_labels = "Hold"
     policy = {"issueModel": " haiku ", "prModel": "sonnet",
               "limits": {"maxFiles": 1, "maxSourceFiles": 50, "maxSourceLines": 12,
-                         "maxTestLines": 100, "diffChars": 5000},
+                         "maxTestLines": 100},
               "skipLabels": "chore, docs", "stopLabels": "Hold"}
     assert st.pipeline_settings_payload()["policy"] == policy
     assert [str(app_settings().value(k)) for k in POLICY_KEYS] == [
-        " haiku ", "sonnet", "1", "50", "12", "100", "5000", "chore, docs", "Hold"]
+        " haiku ", "sonnet", "1", "50", "12", "100", "chore, docs", "Hold"]
     assert Store().pipeline_settings_payload()["policy"] == policy
 
 

@@ -65,7 +65,7 @@ extension Store {
         PipelineSettings.Policy(issueModel: pipelineIssueModel, prModel: pipelinePRModel,
                                 limits: ["maxFiles": pipelineFloorFiles, "maxSourceFiles": pipelineFloorSourceFiles,
                                          "maxSourceLines": pipelineFloorSourceLines,
-                                         "maxTestLines": pipelineFloorTestLines, "diffChars": pipelineDiffChars],
+                                         "maxTestLines": pipelineFloorTestLines],
                                 skipLabels: pipelineSkipLabels, stopLabels: pipelineStopLabels)
     }
 

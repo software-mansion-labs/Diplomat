@@ -379,7 +379,7 @@ public enum CoreAssets {
             public let timeoutSecs: Double
             public let asks: Int
             public let bodyChars: Int
-            public internal(set) var diffChars: Int
+            public let diffChars: Int
             public let wholeDiff: String
             public let instructions: [String]
         }

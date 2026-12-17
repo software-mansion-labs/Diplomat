@@ -204,7 +204,6 @@ enum SettingsRegistry {
         "pipelineFloorSourceFiles": .int(\.pipelineFloorSourceFiles),
         "pipelineFloorSourceLines": .int(\.pipelineFloorSourceLines),
         "pipelineFloorTestLines": .int(\.pipelineFloorTestLines),
-        "pipelineDiffChars": .int(\.pipelineDiffChars),
         "pipelineSkipLabels": .string(\.pipelineSkipLabels),
         "pipelineStopLabels": .string(\.pipelineStopLabels),
         "pipelineLinearTeamsRaw": .string(\.pipelineLinearTeamsRaw),

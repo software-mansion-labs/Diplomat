@@ -1097,19 +1097,6 @@
               "enableIf": "pipelineEnabled"
             },
             {
-              "id": "pipelineDiffChars",
-              "title": "High risk past",
-              "help": "Characters of diff, which is also what the rater reads. High risk never merges on its own.",
-              "control": "number",
-              "range": [
-                1000,
-                200000
-              ],
-              "step": 1000,
-              "unit": "characters",
-              "enableIf": "pipelineEnabled"
-            },
-            {
               "id": "pipelineSkipLabels",
               "title": "Skip issues labelled",
               "help": "Commas between labels. Blank keeps the list shown.",
