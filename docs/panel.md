@@ -14,7 +14,7 @@ What the panel shows, and the Agent-tasks list that every automatic and requeste
 | **My Unaddressed Reviews** | *your* open PRs with a review thread that's resolvable, unresolved, and that you haven't replied to |
 
 The first two ship **hidden** on both platforms - they're the niche ones; unhide
-them under Settings → *Tools - color & visibility*.
+them under Settings → [Panel](settings.md#panel) → *Tool cards*.
 
 Every row is clickable → opens the PR/issue in your browser. Counts show on each
 card; hit ↻ to refresh (the [Telemetry](telemetry.md) screen's rate-limit reading
@@ -29,7 +29,7 @@ as you type. Launch with `DIPLOMAT_PREFILL=<n>` to open pre-focused on a number.
 
 ## Layout
 
-With more than one [repo root](settings.md#settings), the header's repo name is a
+With more than one [repo root](settings.md#repositories), the header's repo name is a
 picker: it chooses the repo the right column works on (the tool lists and their counts,
 the reverse lookup, the wizards' bare numbers and sweeps, Merge and Resolve conflicts)
 and the [Pipeline screen](pipeline.md#the-pipeline-screen) shows,
@@ -98,7 +98,8 @@ bays.
   task from a sweep included - the queue picked the moment for it, so it holds a
   bay like anything else that waited there, and so does a Pipeline rating while it runs. An
   agent a wizard press opened on the spot takes none. Queued work starts here on the next poll.
-- **Auto-execute queue** is the switch at the top of the queue (**default on**): off,
+- **Auto-execute queue** is the switch at the top of the queue (**default on**), and
+  **Start queued tasks automatically** in Settings → [Automatic work](settings.md#automatic-work): off,
   nothing starts by itself and every row waits for *execute now*. The monitors keep
   finding work and queueing it either way. It stays on screen while it is off even
   with the list empty - otherwise the state that empties the list would be the one
