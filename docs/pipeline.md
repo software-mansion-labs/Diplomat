@@ -651,7 +651,8 @@ again while syncs owe it, its card held saying so, nor for 30 days after. Anothe
 started from a wizard, concludes none, so the pipeline still asks for its own. On Linux a sync is
 `diplomat-core pipeline-tick`, the same core, stopped when the app quits.
 
-`DIPLOMAT_PIPELINE_SECS` overrides the five-minute sync (60 seconds to a day),
+`DIPLOMAT_PIPELINE_SECS` overrides the sync period setting (`pipelineSyncMinutes`, 1-120 minutes,
+five by default) with 60 seconds to a day,
 `DIPLOMAT_LINEAR_API` Linear's GraphQL endpoint, and `DIPLOMAT_CLAUDE`, `DIPLOMAT_GH` and
 `DIPLOMAT_GLAB` the binaries.
 

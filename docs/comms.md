@@ -209,8 +209,9 @@ All of them are on the **Comms (Slack)** card.
 - **Test** - asks Slack who Claude Code's login is.
 
 `DIPLOMAT_SLACK_TOKEN` overrides Claude Code's login with a Slack MCP access token,
-`DIPLOMAT_COMMS_SECS` the five-minute poll (20 seconds to a day; it is also how long a
-conversation's pings gather before their triage), and `DIPLOMAT_CLAUDE` the `claude` binary triage
+`DIPLOMAT_COMMS_SECS` the poll period setting (`commsPollMinutes`, 1-60 minutes, five by default)
+with 20 seconds to a day (the period is also how long a conversation's pings gather before their
+triage), and `DIPLOMAT_CLAUDE` the `claude` binary triage
 and the login refresh run.
 
 ## Where it keeps things
