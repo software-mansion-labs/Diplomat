@@ -48,7 +48,7 @@ for _ in $(seq 1 40); do pgrep -xq Diplomat && break; sleep 0.25; done
 open "$PKG_DIR/$APP" || true
 echo "Loaded. Autostarts on login and is running now."
 
-# Also schedule the daily 6AM self-update (soft-fail: the manual Update button still
+# Also schedule the daily self-update (soft-fail: the manual Update button still
 # works without it; only the unattended schedule needs this agent).
 if ! "$HERE/install-autoupdate.sh" "$BIN"; then
   echo "warning: daily auto-update agent not installed — update manually from Settings ▸ UPDATE." >&2
