@@ -514,7 +514,7 @@ class ResultRow(QFrame):
         row.addWidget(text_label("›", 15, wrap=False), 0, Qt.AlignmentFlag.AlignVCenter)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.pos()):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
             self._open()
         super().mouseReleaseEvent(event)
 
@@ -525,8 +525,12 @@ def _snippet(row: Row, query: str) -> str:
     q = query.casefold()
     if q in row.help.casefold() or q in row.title.casefold():
         return row.help
-    if q in row.more.casefold():
-        return next(s.strip() + "." for s in row.more.split(".") if q in s.casefold())
+    at = row.more.casefold().find(q)
+    if at >= 0:
+        # Sentences end at ". ", not ".": a path or file name in one has dots of its own.
+        start = row.more.rfind(". ", 0, at) + 1
+        end = row.more.find(". ", at + len(q))
+        return row.more[start:len(row.more) if end < 0 else end + 1].strip()
     return row.help or f"Related to “{query}”"
 
 

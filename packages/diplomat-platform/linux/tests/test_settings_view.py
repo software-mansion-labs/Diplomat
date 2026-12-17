@@ -1174,6 +1174,18 @@ def test_a_search_matches_a_rows_title_help_long_text_and_keywords(view, query, 
         (view.page_views[page].page.title, [(row.title, bind.value_text(view.store, row))])])
 
 
+def test_a_search_for_a_dotted_path_quotes_the_sentence_naming_it(view):
+    from PySide6.QtWidgets import QLabel
+
+    view.search.setText(".claude")
+    assert view.stack.currentWidget() is view.results
+    assert _sidebar(view) == ["agents"]
+    [(_page, [result])] = _result_blocks(view)[1]
+    assert [label.text() for label in result.findChildren(QLabel)][:2] == [
+        "Claude Code accounts",
+        "Sign one in with CLAUDE_CONFIG_DIR=~/<b>.claude</b>-work claude, then /login."]
+
+
 def test_a_search_that_matches_nothing_says_so(view):
     view.search.setText("xyzzy")
     assert _sidebar(view) == []
