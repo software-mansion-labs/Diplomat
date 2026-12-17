@@ -8048,7 +8048,7 @@ class Store(QObject):
 
     @auto_update_hour.setter
     def auto_update_hour(self, value: int) -> None:
-        self._change_startup(update_hour=min(max(int(value), 0), 23))
+        self.set_auto_update_at(value, self.auto_update_minute)
 
     @property
     def auto_update_minute(self) -> int:
@@ -8057,7 +8057,12 @@ class Store(QObject):
 
     @auto_update_minute.setter
     def auto_update_minute(self, value: int) -> None:
-        self._change_startup(update_minute=min(max(int(value), 0), 59))
+        self.set_auto_update_at(self.auto_update_hour, value)
+
+    def set_auto_update_at(self, hour: int, minute: int) -> None:
+        """Both halves of the update's time, in one install."""
+        self._change_startup(update_hour=min(max(int(hour), 0), 23),
+                             update_minute=min(max(int(minute), 0), 59))
 
     def refresh_startup_async(self) -> None:
         """Read what is installed again, off the UI thread, unless a change is under way."""

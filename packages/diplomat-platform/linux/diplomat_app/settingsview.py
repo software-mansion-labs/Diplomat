@@ -519,18 +519,18 @@ class ResultRow(QFrame):
         super().mouseReleaseEvent(event)
 
 
-def _snippet(row: Row, query: str) -> str:
-    """The line under a match: its help, or the sentence of its long text that matched,
-    or for a match by keyword alone, that it is related."""
+def _snippet(row: Row, query: str, more: str) -> str:
+    """The line under a match: its help, or the sentence of its long text (``more``, its
+    tokens filled) that matched, or for a match by keyword alone, that it is related."""
     q = query.casefold()
     if q in row.help.casefold() or q in row.title.casefold():
         return row.help
-    at = row.more.casefold().find(q)
+    at = more.casefold().find(q)
     if at >= 0:
         # Sentences end at ". ", not ".": a path or file name in one has dots of its own.
-        start = row.more.rfind(". ", 0, at) + 1
-        end = row.more.find(". ", at + len(q))
-        return row.more[start:len(row.more) if end < 0 else end + 1].strip()
+        start = more.rfind(". ", 0, at) + 1
+        end = more.find(". ", at + len(q))
+        return more[start:len(more) if end < 0 else end + 1].strip()
     return row.help or f"Related to “{query}”"
 
 
@@ -628,7 +628,7 @@ class SettingsView(QWidget):
     def _on_sidebar(self, item: QListWidgetItem | None, _previous) -> None:
         if item is None:
             return
-        if self.search.text():
+        if self.search.text().strip():
             blocked = self.search.blockSignals(True)
             self.search.clear()
             self.search.blockSignals(blocked)
@@ -701,7 +701,8 @@ class SettingsView(QWidget):
             lines = QVBoxLayout(box)
             lines.setContentsMargins(0, 2, 0, 2)
             lines.setSpacing(0)
-            entries = [(r.title, _snippet(r, query), bind.value_text(self.store, r),
+            entries = [(r.title, _snippet(r, query, bind.fill(self.store, r.more)),
+                        bind.value_text(self.store, r),
                         lambda p=page.id, r=r: self.open(p, r.id, query)) for r in rows]
             if not rows:
                 entries = [(page.title, page.blurb, "", lambda p=page.id: self.open(p))]
@@ -735,10 +736,11 @@ class SettingsView(QWidget):
 
     def refresh(self) -> None:
         """Redraw what is on screen from the store."""
-        if self.stack.currentWidget() is self.results:
-            self._on_search(self.search.text())
-        else:
+        if self.stack.currentWidget() is not self.results:
             self.page_views[self.page_id].refresh()
+        elif self.isVisible():
+            # Every match is rebuilt: not for a hidden screen, which opened() redraws.
+            self._on_search(self.search.text())
 
     def refresh_row(self, row_id: str) -> None:
         self.rows[row_id].refresh()
@@ -760,7 +762,10 @@ class SettingsView(QWidget):
         for row in self.rows.values():
             if row.editor is not None:
                 row.editor.opened()
-        self.refresh()
+        if self.stack.currentWidget() is self.results:
+            self._on_search(self.search.text())
+        else:
+            self.refresh()
 
     def row(self, row_id: str) -> RowView:
         return self.rows[row_id]

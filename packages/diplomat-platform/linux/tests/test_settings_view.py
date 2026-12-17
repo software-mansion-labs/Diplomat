@@ -1186,6 +1186,51 @@ def test_a_search_for_a_dotted_path_quotes_the_sentence_naming_it(view):
         "Sign one in with CLAUDE_CONFIG_DIR=~/<b>.claude</b>-work claude, then /login."]
 
 
+def test_a_long_text_match_is_quoted_with_its_tokens_filled(view):
+    view.search.setText("none listed")
+    [result] = [r for _p, rows in _result_blocks(view)[1] for r in rows
+                if r.accessibleName() == view.row("repoRoots").row.title]
+    repo = bind.TOKENS["defaultRepo"](view.store)
+    assert _snippet(result) == f"<b>None listed</b> means {repo}."
+
+
+def test_a_space_typed_first_into_the_search_stays(view):
+    view.search.setText(" ")
+    assert view.search.text() == " "
+    view.search.setText(" thank-you")
+    assert [r.accessibleName() for _p, rows in _result_blocks(view)[1] for r in rows] == [
+        "Thank-you note on clean PRs"]
+
+
+def test_a_hidden_screens_search_waits_for_it_to_open_to_be_redrawn(view):
+    import shiboken6
+    from PySide6.QtCore import QEvent
+
+    view.search.setText("thank-you")
+    [(_page, [result])] = _result_blocks(view)[1]
+    view.store.changed.emit()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert shiboken6.isValid(result)
+    view.opened()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not shiboken6.isValid(result)
+    assert [r.accessibleName() for _p, rows in _result_blocks(view)[1] for r in rows] == [
+        "Thank-you note on clean PRs"]
+
+
+def test_a_new_update_time_is_installed_once(view, monkeypatch):
+    from PySide6.QtCore import QTime
+    from PySide6.QtTest import QTest
+
+    installs: list[dict] = []
+    monkeypatch.setattr(Store, "_change_startup", lambda self, **change: installs.append(change))
+    view.select("general")
+    editor = view.row("autoUpdateTime").editor
+    editor.time.setTime(QTime(7, 45))
+    QTest.qWait(900)
+    assert installs == [{"update_hour": 7, "update_minute": 45}]
+
+
 def test_a_search_that_matches_nothing_says_so(view):
     view.search.setText("xyzzy")
     assert _sidebar(view) == []

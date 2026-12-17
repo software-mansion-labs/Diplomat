@@ -221,8 +221,7 @@ class UpdateTime(Editor):
 
     def _write(self) -> None:
         t = self.time.time()
-        self.store.auto_update_hour = t.hour()
-        self.store.auto_update_minute = t.minute()
+        self.store.set_auto_update_at(t.hour(), t.minute())
 
     def refresh(self) -> None:
         if self.time.hasFocus() or self._settle.isActive():
