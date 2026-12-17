@@ -290,6 +290,11 @@ def _reviews_owed(st: Store) -> Line | None:
     return None
 
 
+def _depth(st: Store) -> Line:
+    depth = review.depth_by_id(st.auto_review_default_depth)
+    return Line(f"{depth['title']}: {depth['blurb']}")
+
+
 def _linear_teams(st: Store) -> Line | None:
     teams, bad = pipeline.parse_linear_teams(st.pipeline_linear_teams_raw)
     if bad:
@@ -314,6 +319,7 @@ STATUS: dict[str, Callable[[Store], Line | None]] = {
     "githubPollMinutes": _env_wins("DIPLOMAT_AUTOFIX_SECS", _autofix_secs),
     "prAutofixEnabled": _autofix_error,
     "reviewRequestsEnabled": _reviews_owed,
+    "autoReviewDefaultDepth": _depth,
     "pipelineEnabled": lambda st: (Line(st.pipeline_error, BAD)
                                    if st.pipeline_enabled and st.pipeline_error else None),
     "pipelineSyncMinutes": _env_wins(pipeline.SECS_ENV, lambda: pipeline.sync_secs(0)),
@@ -378,7 +384,8 @@ def _work(st: Store) -> Line:
 def _reviews(st: Store) -> Line:
     if not st.review_requests_enabled:
         return Line("Off: requests wait in the queue")
-    return _reviews_owed(st) or Line("On")
+    authors = st.review_allowlist
+    return Line(f"On · from {plural(len(authors), 'author')}" if authors else "On · from anyone")
 
 
 def _budget(st: Store) -> Line:
