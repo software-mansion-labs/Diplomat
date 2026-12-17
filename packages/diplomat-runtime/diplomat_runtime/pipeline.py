@@ -140,17 +140,27 @@ SECS_ENV = "DIPLOMAT_PIPELINE_SECS"
 _DECIMAL = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", re.ASCII)
 
 
-def sync_secs() -> float:
-    """``$DIPLOMAT_PIPELINE_SECS``, else ``syncSecs``; never under ``minSyncSecs`` (a sync
-    may spend ``claude`` calls), nor over a day. Twin of ``Store.pipelineSyncInterval``."""
-    t = tunables()
+#: The pipeline's sync setting's bounds, in minutes. Twin of ``Store.pipelineSyncRange``.
+SYNC_MINUTES = (1, 120)
+
+
+def default_sync_minutes() -> int:
+    """The sync setting until it is set: ``syncSecs`` in whole minutes. Twin of
+    ``Store.pipelineSyncDefault``."""
+    secs = float(tunables().get("syncSecs", 300))
+    low, high = SYNC_MINUTES
+    return min(high, max(low, int(secs if math.isfinite(secs) else 300) // 60))
+
+
+def sync_secs(minutes: int) -> float:
+    """``$DIPLOMAT_PIPELINE_SECS``, else ``minutes`` (the sync setting); never under
+    ``minSyncSecs`` (a sync may spend ``claude`` calls), nor over a day. Twin of
+    ``Store.pipelineSyncInterval``."""
     raw = os.environ.get(SECS_ENV, "")
     secs = float(raw) if _DECIMAL.fullmatch(raw) else math.nan
     if not math.isfinite(secs):
-        secs = float(t.get("syncSecs", 300))
-    if not math.isfinite(secs):
-        secs = 300.0
-    return min(MAX_SYNC_SECS, max(float(t.get("minSyncSecs", 60)), secs))
+        secs = float(minutes * 60)
+    return min(MAX_SYNC_SECS, max(float(tunables().get("minSyncSecs", 60)), secs))
 
 
 #: ``GH.timeout`` plus the five seconds ``GH.stop`` waits before its SIGKILL.

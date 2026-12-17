@@ -81,7 +81,7 @@ struct CommsView: View {
 
     private var statusText: String {
         guard store.commsEnabled else { return "Off: switch Comms on in Settings to watch Slack." }
-        let secs = Store.commsPollInterval
+        let secs = store.commsPollInterval
         var parts: [String] = []
         if let me = store.commsIdentity {
             parts.append("Watching Slack as " + Store.commsWho(me))

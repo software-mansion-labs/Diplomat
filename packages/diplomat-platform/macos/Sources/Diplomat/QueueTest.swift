@@ -82,6 +82,7 @@ enum QueueTest {
         await run.reviewThreadPages()
         await run.diplomatComments()
         await run.liveExecuteNow()
+        await run.githubPollPeriod()
         run.scratchFeed()
         return run.pass
     }
@@ -1003,9 +1004,9 @@ private extension QueueTestRun {
               early.map { $0.timeIntervalSince(due) < 3 } == true)
         check("three bays freed while it waited are one poll, not three",
               await pollNumber(3, within: 2 * floor + 1) == nil)
-        let tick = Date().addingTimeInterval(store.secondsUntilPoll(gap: Store.autofixPollInterval))
+        let tick = Date().addingTimeInterval(store.secondsUntilPoll(gap: store.autofixPollInterval))
         check("the loop's next tick is an interval after that poll, not after the one before",
-              early.map { abs(tick.timeIntervalSince($0) - Store.autofixPollInterval) < 1 } == true)
+              early.map { abs(tick.timeIntervalSince($0) - store.autofixPollInterval) < 1 } == true)
 
         // A loaded machine's settles outlast the floor.
         for n in 61...63 { bookAgent(n) }
@@ -3327,6 +3328,46 @@ private extension QueueTestRun {
         store.pinInFlight([])
         store.prAutofixEnabled = heldAsk.prAutofix
         store.reviewRequestsEnabled = heldAsk.reviewReqs
+    }
+
+    func githubPollPeriod() async {
+        // 39. The monitors' poll period: `githubPollMinutes`, held to 1-60, which
+        //     `DIPLOMAT_AUTOFIX_SECS` wins over; a change wakes the loop's wait.
+        let env = ProcessInfo.processInfo.environment["DIPLOMAT_AUTOFIX_SECS"]
+        unsetenv("DIPLOMAT_AUTOFIX_SECS")
+        let kept = store.githubPollMinutes
+        store.githubPollMinutes = Store.githubPollDefault
+        check("the GitHub poll is every 3 minutes until it is set", store.autofixPollInterval == 180)
+        store.githubPollMinutes = 10
+        check("…and every githubPollMinutes once it is", store.autofixPollInterval == 600)
+        store.githubPollMinutes = 0
+        let low = store.githubPollMinutes
+        store.githubPollMinutes = 500
+        check("…held to 1-60 minutes", low == 1 && store.githubPollMinutes == 60)
+        func stored(_ raw: Any?) -> Int { Store.storedMinutes(raw, Store.githubPollRange, fallback: 3) }
+        check("a stored value that is no whole number from 1 to 60 reads as 3",
+              ([nil, true, 0, 61, -5, 2.5, Double.nan, "7"] as [Any?]).map(stored).allSatisfy { $0 == 3 }
+                  && stored(7) == 7 && stored(7.0) == 7)
+        func period(_ value: String) -> TimeInterval {
+            setenv("DIPLOMAT_AUTOFIX_SECS", value, 1)
+            defer { unsetenv("DIPLOMAT_AUTOFIX_SECS") }
+            return store.autofixPollInterval
+        }
+        check("DIPLOMAT_AUTOFIX_SECS wins over it, held to a minute and a day",
+              period("90") == 90 && period("30") == 60 && period("1e12") == 86_400)
+        check("…and one that is no finite number is ignored",
+              [period("inf"), period("nan"), period("soon")].allSatisfy { $0 == 3600 })
+        let sleeping = Task { () -> Date in
+            await store.autofixSleep.sleep(30)
+            return Date()
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let changed = Date()
+        store.githubPollMinutes = 2
+        check("a changed period wakes the poll loop's wait",
+              await sleeping.value.timeIntervalSince(changed) < 1)
+        store.githubPollMinutes = kept
+        if let env { setenv("DIPLOMAT_AUTOFIX_SECS", env, 1) }
     }
 
     func scratchFeed() {

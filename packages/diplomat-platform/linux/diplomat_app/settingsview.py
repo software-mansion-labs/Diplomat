@@ -2087,7 +2087,7 @@ class SettingsView(QWidget):
             self._pipeline_row.set_summary(st.pipeline_error, color=_RED)
         else:
             self._pipeline_row.set_summary(
-                f"Every {Fmt.duration(pipeline.sync_secs())}, the open issues and PRs of "
+                f"Every {Fmt.duration(pipeline.sync_secs(st.pipeline_sync_minutes))}, the open issues and PRs of "
                 "the GitHub and GitLab repo roots and the Linear teams below")
         self._pipeline_options.setVisible(st.pipeline_enabled)
         self._refresh_pipeline_mirror()

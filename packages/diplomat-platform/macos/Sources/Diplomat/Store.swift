@@ -113,6 +113,18 @@ final class Store: ObservableObject {
         UserDefaults.standard.set(value, forKey: key)
     }
 
+    /// A cadence setting as UserDefaults holds it: `fallback` unless it is a whole number
+    /// within `range`. Twin of `store._stored_minutes`.
+    static func storedMinutes(_ raw: Any?, _ range: ClosedRange<Int>, fallback: Int) -> Int {
+        guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+              let minutes = Int(exactly: n.doubleValue), range.contains(minutes) else { return fallback }
+        return minutes
+    }
+
+    static func heldMinutes(_ minutes: Int, _ range: ClosedRange<Int>) -> Int {
+        min(max(minutes, range.lowerBound), range.upperBound)
+    }
+
     /// JSON-encoded twin of `persist`, for the Codable caches (the per-PR attempt maps,
     /// the auto-fix fingerprints). Same headless rule; an encode
     /// failure leaves the previous value in place rather than clearing it.
@@ -469,6 +481,18 @@ final class Store: ObservableObject {
         didSet {
             persist(diplomatCommentsEnabled, forKey: Keys.diplomatCommentsEnabled)
             if diplomatCommentsEnabled && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
+        }
+    }
+
+    /// How often the three monitors above poll GitHub, in minutes (`githubPollRange`), held
+    /// to that range in memory as well as on disk. A change wakes the poll loop, which then
+    /// waits it out from the last poll's start. `DIPLOMAT_AUTOFIX_SECS` wins over it.
+    @Published var githubPollMinutes: Int {
+        didSet {
+            let held = Store.heldMinutes(githubPollMinutes, Store.githubPollRange)
+            if held != githubPollMinutes { githubPollMinutes = held }
+            persist(githubPollMinutes, forKey: Keys.githubPollMinutes)
+            if githubPollMinutes != oldValue { autofixSleep.wake() }
         }
     }
 
@@ -1038,6 +1062,17 @@ final class Store: ObservableObject {
     @Published var commsModel: String {
         didSet { persist(commsModel, forKey: Keys.commsModel) }
     }
+    /// How often Comms reads Slack, in minutes (`commsPollRange`), held and re-armed as
+    /// `githubPollMinutes` is, from the last tick's end. Also how long pings gather before
+    /// their triage: one per conversation per tick. `DIPLOMAT_COMMS_SECS` wins over it.
+    @Published var commsPollMinutes: Int {
+        didSet {
+            let held = Store.heldMinutes(commsPollMinutes, Store.commsPollRange)
+            if held != commsPollMinutes { commsPollMinutes = held }
+            persist(commsPollMinutes, forKey: Keys.commsPollMinutes)
+            if commsPollMinutes != oldValue { commsSleep.wake() }
+        }
+    }
     /// Pings after this are unread.
     @Published var commsSeenAt: Date {
         didSet { persist(commsSeenAt, forKey: Keys.commsSeenAt) }
@@ -1061,6 +1096,9 @@ final class Store: ObservableObject {
 
     /// Driven from `CommsMonitor.swift`, hence not private.
     var commsMonitorTask: Task<Void, Never>?
+    let commsSleep = LoopSleep()
+    /// When the loop's last tick ended (`commsPollWait`).
+    var commsTimedPollEnded: Date?
     var commsPollInFlight = false
     var commsWakeObserver: NSObjectProtocol?
 
@@ -1187,6 +1225,17 @@ final class Store: ObservableObject {
     @Published var pipelineMineOnly: Bool {
         didSet { persist(pipelineMineOnly, forKey: Keys.pipelineMineOnly) }
     }
+    /// How often the pipeline syncs, in minutes (`pipelineSyncRange`), held and re-armed as
+    /// `githubPollMinutes` is, from the last timed sync's end. `DIPLOMAT_PIPELINE_SECS`
+    /// wins over it.
+    @Published var pipelineSyncMinutes: Int {
+        didSet {
+            let held = Store.heldMinutes(pipelineSyncMinutes, Store.pipelineSyncRange)
+            if held != pipelineSyncMinutes { pipelineSyncMinutes = held }
+            persist(pipelineSyncMinutes, forKey: Keys.pipelineSyncMinutes)
+            if pipelineSyncMinutes != oldValue { pipelineSleep.wake() }
+        }
+    }
 
     // MARK: Pipeline state the screen draws
 
@@ -1215,6 +1264,7 @@ final class Store: ObservableObject {
     @Published var linearSignIn: Task<Result<LinearLogin.Saved, Error>, Never>?
     /// Driven from `PipelineMonitor.swift`, hence not private.
     var pipelineMonitorTask: Task<Void, Never>?
+    let pipelineSleep = LoopSleep()
     var pipelineWakeObserver: NSObjectProtocol?
     /// When the loop's or a wake's sync last ended, and whether one runs (`pipelineSyncWait`).
     var pipelineTimedSyncEnded: Date?
@@ -1348,6 +1398,7 @@ final class Store: ObservableObject {
         static let reviewRequestsEnabled = "reviewRequestsEnabled"
         static let reviewAllowlistRaw = "reviewAllowlistRaw"
         static let diplomatCommentsEnabled = "diplomatCommentsEnabled"
+        static let githubPollMinutes = "githubPollMinutes"
         static let diplomatCommentReads = "diplomatCommentReads"
         static let reviewReqAttempts = "reviewReqAttempts"
         static let myReviewAttempts = "myReviewAttempts"
@@ -1377,6 +1428,7 @@ final class Store: ObservableObject {
         static let commsSlackAsks = "commsSlackAsks"
         static let commsNotify = "commsNotify"
         static let commsModel = "commsModel"
+        static let commsPollMinutes = "commsPollMinutes"
         static let commsSeenAt = "commsSeenAt"
         static let pipelineEnabled = "pipelineEnabled"
         static let pipelineRate = "pipelineRate"
@@ -1393,6 +1445,7 @@ final class Store: ObservableObject {
         static let pipelineRoots = "pipelineRoots"
         static let pipelineLinearTeams = "pipelineLinearTeams"
         static let pipelineMineOnly = "pipelineMineOnly"
+        static let pipelineSyncMinutes = "pipelineSyncMinutes"
         static let pipelineAttempts = "pipelineAttempts"
         /// The name this list has always been stored under. Kept when it widened
         /// from reviews alone to every sweep, so the asks a Review-PRs sweep left
@@ -1592,6 +1645,8 @@ final class Store: ObservableObject {
         reviewRequestsEnabled = defaults.object(forKey: Keys.reviewRequestsEnabled) as? Bool ?? true
         reviewAllowlistRaw = defaults.string(forKey: Keys.reviewAllowlistRaw) ?? ""
         diplomatCommentsEnabled = defaults.object(forKey: Keys.diplomatCommentsEnabled) as? Bool ?? true
+        githubPollMinutes = Store.storedMinutes(defaults.object(forKey: Keys.githubPollMinutes),
+                                                Store.githubPollRange, fallback: Store.githubPollDefault)
         diplomatCommentMarks = defaults.data(forKey: Keys.diplomatCommentReads)
             .flatMap { try? JSONDecoder().decode([String: CommandMark].self, from: $0) } ?? [:]
         queueAutoRun = defaults.object(forKey: Keys.queueAutoRun) as? Bool ?? true
@@ -1620,6 +1675,8 @@ final class Store: ObservableObject {
         commsSlackAsks = defaults.object(forKey: Keys.commsSlackAsks) as? Bool ?? true
         commsNotify = defaults.object(forKey: Keys.commsNotify) as? Bool ?? true
         commsModel = defaults.string(forKey: Keys.commsModel) ?? ""
+        commsPollMinutes = Store.storedMinutes(defaults.object(forKey: Keys.commsPollMinutes),
+                                               Store.commsPollRange, fallback: Store.commsPollDefault)
         // Absent, everything already logged reads as seen: an upgrade must not open on a
         // badge for history the operator never saw being kept.
         commsSeenAt = defaults.object(forKey: Keys.commsSeenAt) as? Date ?? Date()
@@ -1639,6 +1696,8 @@ final class Store: ObservableObject {
         pipelineRoots = Store.pipelineRoots(defaults.string(forKey: Keys.pipelineRoots))
         pipelineLinearTeamsRaw = defaults.string(forKey: Keys.pipelineLinearTeams) ?? ""
         pipelineMineOnly = defaults.object(forKey: Keys.pipelineMineOnly) as? Bool ?? true
+        pipelineSyncMinutes = Store.storedMinutes(defaults.object(forKey: Keys.pipelineSyncMinutes),
+                                                  Store.pipelineSyncRange, fallback: Store.pipelineSyncDefault)
         queuedTaskOrder = (defaults.stringArray(forKey: Keys.queuedTaskOrder) ?? [])
             .map { PRRef.migrateQueueKey($0, primary: primary) }
         let configured = CoreAssets.repoCoordinates()
@@ -3140,26 +3199,34 @@ final class Store: ObservableObject {
 
     // MARK: PR auto-fix monitor
 
-    /// How often the monitor polls GitHub. 3 min by default — the GraphQL rate limit
+    /// `githubPollMinutes`' default and range. 3 min by default — the GraphQL rate limit
     /// (5000 points/hr) is real and these searches aren't cheap, so a tight cadence blows
     /// the budget. Responsiveness comes from the immediate poll on wake / on enable, and
     /// from the one a freed bay brings forward (`bringPollForward`), not from a fast
-    /// steady cadence. Override for testing.
-    static var autofixPollInterval: TimeInterval {
-        let secs = ProcessInfo.processInfo.environment["DIPLOMAT_AUTOFIX_SECS"].flatMap(Double.init)
-        return max(60, secs ?? 3 * 60)
+    /// steady cadence.
+    static let githubPollDefault = 3
+    static let githubPollRange = 1...60
+
+    /// How often the monitors poll GitHub: `DIPLOMAT_AUTOFIX_SECS` (ignored unless finite),
+    /// else `githubPollMinutes`. Never under a minute, nor over a day (a huge value would
+    /// overflow the nanosecond sleep). Twin of `app.autofix_poll_secs`.
+    var autofixPollInterval: TimeInterval {
+        let secs = ProcessInfo.processInfo.environment["DIPLOMAT_AUTOFIX_SECS"]
+            .flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil }
+        return min(max(60, secs ?? Double(githubPollMinutes * 60)), 86_400)
     }
     private var autofixMonitorTask: Task<Void, Never>?
+    let autofixSleep = LoopSleep()
     private var wakeObserver: NSObjectProtocol?
 
     private func startAutofixMonitor() {
         guard autofixMonitorTask == nil else { return }
         autofixMonitorTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let wait = self?.secondsUntilPoll(gap: Store.autofixPollInterval)
+                guard let wait = self.map({ $0.secondsUntilPoll(gap: $0.autofixPollInterval) })
                 else { return }
                 if wait > 0 {
-                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    await self?.autofixSleep.sleep(wait)
                 } else {
                     await AppLog.timed("autofixPoll") { await self?.runAutofixPollOnce() }
                 }
@@ -6404,6 +6471,21 @@ final class Store: ObservableObject {
     func lookup(_ number: Int) -> LookupResult {
         ToolData.lookup(number, prs: prs, issues: issues, me: listedMe, visible: visibleTools)
     }
+}
+
+/// A monitor loop's sleep, which `wake()` ends early so the loop re-reads a period
+/// changed while it slept.
+@MainActor
+final class LoopSleep {
+    private var current: Task<Void, Never>?
+
+    func sleep(_ seconds: TimeInterval) async {
+        let sleep = Task { _ = try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+        current = sleep
+        await sleep.value
+    }
+
+    func wake() { current?.cancel() }
 }
 
 /// The self-update flow's UI state, mirroring the phases of the Linux front-end's

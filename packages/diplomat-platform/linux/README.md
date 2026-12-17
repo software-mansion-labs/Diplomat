@@ -335,7 +335,7 @@ the launcher with exit 64 before it can start the GUI.
 Also overridable: `DIPLOMAT_REPO` (the agents' working dir — outranks Settings ▸
 *Repo roots* with one root, whose own default is `~/dev/<repo>`), `DIPLOMAT_CONFIG` (where the
 shared `config.json` lives),
-`DIPLOMAT_CORE_BIN`, `DIPLOMAT_AUTOFIX_SECS` (floor 30s), `DIPLOMAT_APIWATCH_SECS`
+`DIPLOMAT_CORE_BIN`, `DIPLOMAT_AUTOFIX_SECS` (floor 60s), `DIPLOMAT_APIWATCH_SECS`
 (floor 5s), `DIPLOMAT_DIPLOMACY_NETWORK_DIR` (the `diplomacy-network` package whose installer starts the
 daemon), `DIPLOMAT_SHELL`, `DIPLOMAT_NPM`.
 

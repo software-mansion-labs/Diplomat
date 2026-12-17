@@ -125,10 +125,10 @@ sweep, and a ban or un-ban fails rather than write over it.
 Poll failures (gh / auth / network) surface in Settings and the activity log
 rather than silently freezing stale counts. Rate-limit note: the GitHub GraphQL
 budget (5000 points/hr) is shared with the agent swarm and these searches aren't
-cheap - the 3-minute cadence is deliberate; responsiveness comes from the
-immediate poll on wake/enable, not from a tight loop. Both cadences are
-overridable for tuning (`DIPLOMAT_AUTOFIX_SECS`, floor 60s on macOS / 30s on
-Linux; `DIPLOMAT_APIWATCH_SECS`, floor 5s).
+cheap - the 3-minute default cadence (`githubPollMinutes`, 1-60 minutes) is deliberate;
+responsiveness comes from the immediate poll on wake/enable, not from a tight loop. Both
+cadences are overridable for tuning (`DIPLOMAT_AUTOFIX_SECS`, over that setting, floor 60s;
+`DIPLOMAT_APIWATCH_SECS`, floor 5s).
 
 **At most 2 automatic agents run at once** (Settings; 1-16). The two PR monitors above
 are level-triggered over everything GitHub currently owes, so one poll of a busy

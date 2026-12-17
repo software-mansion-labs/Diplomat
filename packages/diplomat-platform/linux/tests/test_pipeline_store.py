@@ -1566,17 +1566,24 @@ def test_a_record_of_a_merge_request_in_a_root_read_in_part_is_kept():
 # MARK: - The core's answer
 
 
-def test_sync_secs_is_held_between_the_floor_and_a_day(monkeypatch):
-    monkeypatch.delenv(pipeline.SECS_ENV, raising=False)
-    for asked, held in [(300, 300), (5, 60), (float("inf"), 300), (10**9, 86400)]:
+def test_the_sync_setting_defaults_to_sync_secs_in_whole_minutes(monkeypatch):
+    for asked, minutes in [(300, 5), (150, 2), (5, 1), (float("inf"), 5), (10**9, 120)]:
         monkeypatch.setattr(pipeline, "tunables",
                             lambda asked=asked: {"syncSecs": asked, "minSyncSecs": 60})
-        assert pipeline.sync_secs() == held
+        assert pipeline.default_sync_minutes() == minutes
+
+
+def test_the_sync_period_is_its_setting_unless_the_override_is_set(monkeypatch):
+    monkeypatch.setattr(pipeline, "tunables", lambda: {"syncSecs": 300, "minSyncSecs": 60})
+    monkeypatch.delenv(pipeline.SECS_ENV, raising=False)
+    assert [pipeline.sync_secs(m) for m in (1, 20, 120)] == [60.0, 1200.0, 7200.0]
+    monkeypatch.setenv(pipeline.SECS_ENV, "90")
+    assert pipeline.sync_secs(20) == 90.0
 
 
 @pytest.mark.parametrize("env, held", [
     ("120", 120.0), ("90.5", 90.5), ("1e3", 1000.0), ("5", 60.0), ("999999", 86400.0),
-    # Not a finite decimal number: the asset's period.
+    # Not a finite decimal number: the setting's period.
     ("inf", 300.0), ("nan", 300.0), ("1e999", 300.0), (" 120", 300.0), ("1_000", 300.0),
     ("", 300.0), ("soon", 300.0),
 ])
@@ -1585,7 +1592,7 @@ def test_the_sync_period_follows_its_environment_override(monkeypatch, env, held
     underscores, which ``float`` would."""
     monkeypatch.setattr(pipeline, "tunables", lambda: {"syncSecs": 300, "minSyncSecs": 60})
     monkeypatch.setenv(pipeline.SECS_ENV, env)
-    assert pipeline.sync_secs() == held
+    assert pipeline.sync_secs(5) == held
 
 
 def test_a_syncs_deadline_grows_with_what_it_may_do(monkeypatch):
@@ -2207,6 +2214,8 @@ def test_the_apps_sync_timer_is_armed_only_once_a_sync_ends(monkeypatch):
 
     class _Store(QObject):
         autofix_poll_started = Signal()
+        cadences_changed = Signal()
+        github_poll_minutes = comms_poll_minutes = pipeline_sync_minutes = 5
 
         def run_pipeline_sync_async(self, *, then=None):
             asked.append(then)
@@ -2240,7 +2249,7 @@ def test_the_apps_sync_timer_is_armed_only_once_a_sync_ends(monkeypatch):
         assert not timer.isActive()
         asked[-1]()
         assert timer.isActive()
-        assert timer.interval() == int(pipeline.sync_secs() * 1000)
+        assert timer.interval() == int(pipeline.sync_secs(5) * 1000)
     finally:
         for t in vars(app).values():
             if isinstance(t, QTimer):

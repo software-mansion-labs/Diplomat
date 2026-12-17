@@ -99,6 +99,27 @@ PIPELINE_DEFAULT_DEPTH = "deep"
 GITHUB_LOGIN_UNKNOWN = "GitHub login unknown — is `gh` installed and authenticated?"
 
 
+#: The GitHub poll setting's default and bounds, in minutes. Twins of
+#: ``Store.githubPollDefault`` and ``Store.githubPollRange``.
+GITHUB_POLL_DEFAULT = 3
+GITHUB_POLL_MINUTES = (1, 60)
+
+
+def _stored_minutes(raw: object, bounds: tuple[int, int], default: int) -> int:
+    """A poll period setting as QSettings hands it back (an ``int`` set this run, its
+    digits once read from disk): ``default`` unless it is a whole number within
+    ``bounds``. Twin of ``Store.storedMinutes``."""
+    if isinstance(raw, str) and raw.isascii() and raw.isdigit():
+        raw = int(raw)
+    low, high = bounds
+    return raw if type(raw) is int and low <= raw <= high else default
+
+
+def _held_minutes(value: int, bounds: tuple[int, int]) -> int:
+    low, high = bounds
+    return min(high, max(low, int(value)))
+
+
 def app_settings() -> QSettings:
     """This front-end's own preference store, the Linux analogue of UserDefaults.
 
@@ -335,6 +356,8 @@ class Store(QObject):
     # Emitted as each monitor poll starts, whatever started it: the poll timer runs
     # from here, so a poll brought forward moves the next periodic one back.
     autofix_poll_started = Signal()
+    # Emitted when a poll period setting is set: the app re-arms its timers.
+    cadences_changed = Signal()
     # Emitted when the Agent-tasks list changes: the queue behind the automatic-task
     # cap, or how many slots of that cap are standing empty.
     tasks_changed = Signal()
@@ -1056,6 +1079,19 @@ class Store(QObject):
         self._settings.setValue("diplomatCommentsEnabled", bool(value))
 
     @property
+    def github_poll_minutes(self) -> int:
+        """How often the three monitors above poll GitHub, in minutes
+        (:data:`GITHUB_POLL_MINUTES`, held to it on the way in). A change re-arms the
+        poll timer, from the last poll's start. ``DIPLOMAT_AUTOFIX_SECS`` wins over it."""
+        return _stored_minutes(self._settings.value("githubPollMinutes"),
+                               GITHUB_POLL_MINUTES, GITHUB_POLL_DEFAULT)
+
+    @github_poll_minutes.setter
+    def github_poll_minutes(self, value: int) -> None:
+        self._settings.setValue("githubPollMinutes", _held_minutes(value, GITHUB_POLL_MINUTES))
+        self.cadences_changed.emit()
+
+    @property
     def review_allowlist_raw(self) -> str:
         """The logins the auto-review monitor is limited to, as the operator typed
         them. Blank ⇒ every author, which is what an applet that was never told
@@ -1532,6 +1568,20 @@ class Store(QObject):
         self._settings.setValue("commsModel", str(value))
 
     @property
+    def comms_poll_minutes(self) -> int:
+        """How often Comms reads Slack, in minutes (:data:`comms.POLL_MINUTES`), held and
+        re-armed as :attr:`github_poll_minutes` is. Also how long pings gather before
+        their triage: one per conversation per tick. ``DIPLOMAT_COMMS_SECS`` wins over it."""
+        return _stored_minutes(self._settings.value("commsPollMinutes"),
+                               comms.POLL_MINUTES, comms.default_poll_minutes())
+
+    @comms_poll_minutes.setter
+    def comms_poll_minutes(self, value: int) -> None:
+        self._settings.setValue("commsPollMinutes", _held_minutes(value, comms.POLL_MINUTES))
+        self.cadences_changed.emit()
+        self.comms_changed.emit()
+
+    @property
     def comms_seen_at(self) -> str:
         """ISO 8601, "" for never: every ping recorded after it is unread."""
         return str(self._settings.value("commsSeenAt", "", str) or "")
@@ -1770,6 +1820,20 @@ class Store(QObject):
     @pipeline_mine_only.setter
     def pipeline_mine_only(self, value: bool) -> None:
         self._settings.setValue("pipelineMineOnly", bool(value))
+        self.pipeline_changed.emit()
+
+    @property
+    def pipeline_sync_minutes(self) -> int:
+        """How often the pipeline syncs, in minutes (:data:`pipeline.SYNC_MINUTES`), held
+        and re-armed as :attr:`github_poll_minutes` is, from the last sync's end.
+        ``DIPLOMAT_PIPELINE_SECS`` wins over it."""
+        return _stored_minutes(self._settings.value("pipelineSyncMinutes"),
+                               pipeline.SYNC_MINUTES, pipeline.default_sync_minutes())
+
+    @pipeline_sync_minutes.setter
+    def pipeline_sync_minutes(self, value: int) -> None:
+        self._settings.setValue("pipelineSyncMinutes", _held_minutes(value, pipeline.SYNC_MINUTES))
+        self.cadences_changed.emit()
         self.pipeline_changed.emit()
 
     # MARK: derived settings

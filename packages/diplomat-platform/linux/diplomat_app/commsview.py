@@ -764,7 +764,7 @@ class CommsView(QWidget):
             text = "Watching Slack"
         when = st.comms_last_poll
         text += f" · last poll {Fmt.clock(when)}" if when else " · waiting for the first poll"
-        return text + f" · every {every(comms.poll_secs())}"
+        return text + f" · every {every(comms.poll_secs(st.comms_poll_minutes))}"
 
     def rebuild(self) -> None:
         known = self.store.comms_identity is not None
