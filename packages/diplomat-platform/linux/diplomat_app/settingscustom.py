@@ -14,6 +14,7 @@ from collections.abc import Callable
 from PySide6.QtCore import Qt, QTime, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QPalette
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QGridLayout,
     QHBoxLayout,
@@ -53,7 +54,8 @@ def ink(widget: QWidget, tone: str = NORMAL) -> QColor:
         return QColor("#FF9F0A" if dark(widget) else "#B25500")
     if tone == BAD:
         return QColor("#FF6961" if dark(widget) else "#C81E1E")
-    color = QColor(widget.palette().color(QPalette.ColorRole.WindowText))
+    # The application's, not the widget's: :func:`paint` has set that to the last tone.
+    color = QColor(QApplication.palette(widget).color(QPalette.ColorRole.WindowText))
     if tone != PRIMARY:
         color.setAlphaF(0.62)
     return color
@@ -104,6 +106,8 @@ class StatusLabel(QLabel):
     def __init__(self) -> None:
         super().__init__()
         self.setTextFormat(Qt.TextFormat.PlainText)
+        # An error is selectable, to paste into a report.
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.setWordWrap(True)
         sized(self, 12)
         self.tone = NORMAL
