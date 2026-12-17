@@ -100,6 +100,21 @@ def test_the_dump_answers_for_a_window_the_deadline_would_close(monkeypatch, cap
     assert "retirable now    ['r1']" in out
 
 
+def test_the_dump_resolves_with_the_operators_clocks(monkeypatch, capsys):
+    """Its header and its verdicts are read off the same two settings the applet's tick
+    is resolved with, the deadline's length and the stillness timeout."""
+    from diplomat_runtime import appconfig
+
+    _armed_dump(monkeypatch, deadline=8 * 3600.0)
+    monkeypatch.setattr(appconfig, "agent_quiet", lambda: 5 * 60.0)
+
+    agentdump.run()
+    out = capsys.readouterr().out
+
+    assert "give up after 8h, still for 5m ends a run" in out
+    assert "windows reaped   []" in out, "a five-hour run is inside an eight-hour deadline"
+
+
 def test_the_dump_leaves_the_usage_endpoint_alone_with_the_deadline_switched_off(
     monkeypatch, capsys
 ):

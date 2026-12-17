@@ -1141,6 +1141,74 @@ class Store(QObject):
         appconfig.set_int(appconfig.REMOTE_MACHINE_ARM_BIAS,
                           appconfig.clamp_remote_machine_arm_bias(int(value)))
 
+    @property
+    def min_free_memory_pct(self) -> int:
+        """The memory floor under which automatic work waits, as set here or else the
+        shared default: :func:`memfloor.floor` short of its environment override. In
+        the shared config, as are the two below, because every process that gates
+        work reads them."""
+        return memfloor.floor({}) or 0
+
+    @min_free_memory_pct.setter
+    def min_free_memory_pct(self, value: int) -> None:
+        appconfig.set_int(memfloor.FLOOR_KEY,
+                          max(0, min(memfloor.FLOOR_SETTING_MAX, int(value))))
+
+    @property
+    def memory_stop_pct(self) -> int:
+        """The memory floor under which the heaviest automatic agent is stopped, read
+        as :attr:`min_free_memory_pct` is. Stored as set: the stop in effect is at
+        most the dispatch floor (:func:`memfloor.read`)."""
+        return memfloor.stop_floor({}) or 0
+
+    @memory_stop_pct.setter
+    def memory_stop_pct(self, value: int) -> None:
+        appconfig.set_int(memfloor.STOP_KEY,
+                          max(0, min(memfloor.STOP_SETTING_MAX, int(value))))
+
+    @property
+    def min_free_disk_gib(self) -> float:
+        """The free-disk floor in GiB, read as :attr:`min_free_memory_pct` is."""
+        return (diskfloor.floor({}) or 0) / (1 << 30)
+
+    @min_free_disk_gib.setter
+    def min_free_disk_gib(self, value: float) -> None:
+        appconfig.set_float(diskfloor.KEY,
+                            max(0.0, min(float(diskfloor.SETTING_MAX_GIB), float(value))))
+
+    @property
+    def run_deadline_enabled(self) -> bool:
+        """Whether the run deadline ends runs (:func:`appconfig.run_deadline`). In the
+        shared config, as is its length, because the ``DIPLOMAT_AGENTS`` dump reads
+        them Store-free."""
+        return appconfig.run_deadline() is not None
+
+    @run_deadline_enabled.setter
+    def run_deadline_enabled(self, on: bool) -> None:
+        appconfig.set_bool(appconfig.RUN_DEADLINE, bool(on))
+
+    @property
+    def run_deadline_hours(self) -> int:
+        """:func:`appconfig.run_deadline_hours`."""
+        return appconfig.run_deadline_hours()
+
+    @run_deadline_hours.setter
+    def run_deadline_hours(self, value: int) -> None:
+        appconfig.set_int(appconfig.RUN_DEADLINE_HOURS,
+                          max(appconfig.MIN_RUN_DEADLINE_HOURS,
+                              min(appconfig.MAX_RUN_DEADLINE_HOURS, int(value))))
+
+    @property
+    def agent_quiet_minutes(self) -> int:
+        """:func:`appconfig.agent_quiet_minutes`, shared for the reason the deadline is."""
+        return appconfig.agent_quiet_minutes()
+
+    @agent_quiet_minutes.setter
+    def agent_quiet_minutes(self, value: int) -> None:
+        appconfig.set_int(appconfig.AGENT_QUIET_MINUTES,
+                          max(appconfig.MIN_AGENT_QUIET_MINUTES,
+                              min(appconfig.MAX_AGENT_QUIET_MINUTES, int(value))))
+
     def reload_device_config(self) -> None:
         """Have the views of config.json's device keys, which are also edited by hand,
         re-read them; the properties read the file on every access. Twin of
@@ -4267,7 +4335,8 @@ class Store(QObject):
             probes.gather(records, now, merged=self._merged_prs, tokens=self._tokens_left),
             network=seen)
         t = agentstate.tick(records, evidence, now, self.auto_task_limit,
-                            appconfig.run_deadline(), tuple(review.repo_roots()))
+                            appconfig.run_deadline(), tuple(review.repo_roots()),
+                            appconfig.agent_quiet())
         with self._tick_lock:
             self._tick = t
         return t
