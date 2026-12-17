@@ -380,6 +380,7 @@ public enum CoreAssets {
             public let asks: Int
             public let bodyChars: Int
             public internal(set) var diffChars: Int
+            public let wholeDiff: String
             public let instructions: [String]
         }
         public struct Fracture: Decodable {
