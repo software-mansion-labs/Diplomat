@@ -834,8 +834,8 @@ def test_a_window_that_would_not_close_leaves_its_run_counted():
 
 
 def test_the_stillness_timeout_is_the_one_the_caller_passes():
-    """The operator's ``agentQuietMinutes``, for the screen's clock and for the wait
-    after a reap that reached nothing alike (Swift twin: the smoke's ``quietAfter``)."""
+    """It times both stillness and the wait after a refused reap. Swift twin: the
+    smoke's ``quietAfter``."""
     at_prompt = ev(processes={4242: proc(elapsed=1500)}, tails={"pts/3": AT_PROMPT})
     still = rec(dispatched_at=T0 - 1500, quiet_digest=A.pane_digest(AT_PROMPT),
                 quiet_since=T0 - 6 * 60)

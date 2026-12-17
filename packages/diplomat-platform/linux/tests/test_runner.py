@@ -99,10 +99,9 @@ def test_an_unset_runner_is_claude_code():
 
 
 def test_a_claude_code_pin_is_passed_as_model_and_a_bad_one_is_not():
-    """Spelled out identically in ``DiplomatCoreSmoke``. ``--model`` goes after
-    ``--settings``, so the agent word stays alias-expandable; a pin that is no single
-    printable word leaves Claude Code's own choice rather than splitting the command, and
-    neither runner takes the other's pin."""
+    """Mirrors the ``DiplomatCoreSmoke`` case. ``--model`` goes after ``--settings`` so the
+    agent word stays alias-expandable; a pin that is no single printable word is dropped
+    rather than splitting the command, and neither runner takes the other's pin."""
     appconfig.set_value(appconfig.AGENT_MODEL, "openrouter/moonshotai/kimi-k3")
     assert "--model" not in runner.agent_command("/tmp/p.txt")
     appconfig.set_value(appconfig.CLAUDE_MODEL, " claude-opus-5[1m]\n")

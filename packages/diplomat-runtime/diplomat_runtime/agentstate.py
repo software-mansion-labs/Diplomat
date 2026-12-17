@@ -277,8 +277,7 @@ FIRST_TURN_GRACE = 45.0
 PID_ADOPTION_SLACK = 30.0
 
 #: How long a run's screen may sit perfectly unchanged before it is called over,
-#: unless the operator set another length (:func:`appconfig.agent_quiet`, passed as
-#: ``quiet``).
+#: unless the operator set another length (:func:`appconfig.agent_quiet`).
 #:
 #: The backstop, for the runs the turn report cannot reach: a runner with no hooks, a
 #: spawn whose settings could not be staged, an agent wedged mid-turn with its status

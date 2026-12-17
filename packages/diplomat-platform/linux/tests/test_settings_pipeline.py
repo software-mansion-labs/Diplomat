@@ -1,7 +1,5 @@
-"""The Pipeline page of Settings: its switches, the per-repo switches and limits, the
-mirror scope, the Linear teams and login, and the page's state line. Every sync, poll
-and Linear call is a stub, and the syncs asked for are recorded: a write that should act
-at once and does not is otherwise silent until the next sync period.
+"""The Pipeline page of Settings. Syncs asked for are recorded, not run: a write that
+should sync at once and does not is otherwise silent until the next sync period.
 """
 
 from __future__ import annotations
@@ -26,13 +24,11 @@ from PySide6.QtWidgets import QApplication, QLineEdit  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def no_linear_login(monkeypatch):
-    """No saved Linear login unless a test says otherwise (:func:`_whoami`)."""
     monkeypatch.setattr(pipeline, "linear_whoami", lambda: None)
 
 
 def _page(make_view, monkeypatch, **settings):
-    """The screen on its Pipeline page, and the syncs asked for (the Pipeline's state as
-    each was asked)."""
+    """The screen on its Pipeline page, and ``pipeline_enabled`` at each sync asked."""
     view, synced = _pipeline_view(make_view, monkeypatch, **settings)
     view.select("pipeline")
     return view, synced
@@ -117,14 +113,11 @@ def test_the_rate_switch_makes_the_model_rows_live(make_view, monkeypatch):
 
 
 def _help(row) -> str:
-    """The row's help line, under its title."""
     return next(label.text() for label in row.findChildren(type(row.title))
                 if label is not row.title and label.text() == row.row.help)
 
 
 def test_the_pipeline_rows_read_as_settings_json_has_them(make_view, monkeypatch):
-    """Their titles name their controls for a screen reader; their help and long texts
-    are the asset's, word for word."""
     monkeypatch.delenv(pipeline.SECS_ENV, raising=False)
     view, _ = _page(make_view, monkeypatch, pipeline_enabled=True)
     ids = ("pipelineEnabled", "pipelineRate", "pipelineFix", "pipelineFastTrack",
@@ -203,7 +196,6 @@ def test_the_sync_interval_opens_on_the_default_and_says_when_the_environment_wi
 
 
 def test_the_repos_row_switches_the_pipeline_per_root(make_view, monkeypatch):
-    """Each root named as its limits are; switched back on, it syncs at once."""
     roots = [LocalRepo("o", "r", "/src/r"),
              LocalRepo("o", "r", "/src/olab", host="gitlab.example.com")]
     monkeypatch.setattr(review, "repo_roots", lambda: roots)
@@ -236,16 +228,14 @@ def test_the_repos_row_switches_the_pipeline_per_root(make_view, monkeypatch):
 
 
 def _limits(view) -> dict:
-    """Each root's ``(complexity, risk)``: what each combo shows, and the levels it
-    offers."""
+    """Each root's ``(complexity, risk)``, each as (shown level, offered levels)."""
     return {key: tuple((c.currentData(), [c.itemData(i) for i in range(c.count())])
                        for c in combos.values())
             for key, combos in view.row("pipelineLimits").editor.limits.items()}
 
 
 def test_each_root_has_a_complexity_and_a_risk_limit(make_view, monkeypatch):
-    """Each keyed by its root's key and named by its label: a GitLab root by its host
-    where a root of its slug is on GitHub too."""
+    """A GitLab root is named with its host only where another root shares its slug."""
     monkeypatch.setattr(review, "repo_roots", lambda: [
         LocalRepo("o", "r", "/src/r"), LocalRepo("Acme", "App", "/src/app"),
         LocalRepo("group/sub", "r", "/src/lab", host="gitlab.example.com"),
@@ -285,7 +275,6 @@ def test_a_gitlab_roots_limit_writes_its_key(make_view, monkeypatch):
 
 
 def test_changing_a_limit_writes_it_through_and_syncs(make_view, monkeypatch):
-    """A lowered limit also starts a new sync epoch."""
     monkeypatch.setattr(review, "repo_roots", lambda: [LocalRepo("o", "r", "/src/r")])
     view, synced = _page(make_view, monkeypatch, pipeline_enabled=True)
     combos = view.row("pipelineLimits").editor.limits["o/r"]
@@ -303,7 +292,6 @@ def test_changing_a_limit_writes_it_through_and_syncs(make_view, monkeypatch):
 
 
 def test_risk_goes_to_high_only_once_confirmed(make_view, monkeypatch):
-    """Asked as it is picked; No puts the combo back and writes nothing."""
     monkeypatch.setattr(review, "repo_roots", lambda: [LocalRepo("O", "R", "/src/r")])
     Store().set_pipeline_limit("o/r", {"risk": "medium", "complexity": "low"})
     view, synced = _page(make_view, monkeypatch, pipeline_enabled=True)
@@ -320,7 +308,6 @@ def test_risk_goes_to_high_only_once_confirmed(make_view, monkeypatch):
     risk.setCurrentIndex(2)
     assert (asked, Store().pipeline_limits, risk.currentData(), synced) == (
         ["O/R", "O/R"], {"o/r": {"risk": "high", "complexity": "low"}}, "high", [True])
-    # Neither a complexity beside a high risk nor a lowered risk is asked about.
     combos["complexity"].setCurrentIndex(1)
     risk.setCurrentIndex(0)
     assert (asked, Store().pipeline_limits, synced) == (
@@ -328,7 +315,6 @@ def test_risk_goes_to_high_only_once_confirmed(make_view, monkeypatch):
 
 
 def test_each_github_root_has_a_depth_over_the_depth_ladder(make_view, monkeypatch):
-    """Deep unless set; a GitLab root has none."""
     monkeypatch.setattr(review, "repo_roots", lambda: [
         LocalRepo("o", "r", "/src/r"), LocalRepo("Acme", "App", "/src/app"),
         LocalRepo("group/sub", "r", "/src/lab", host="gitlab.example.com")])
@@ -394,7 +380,7 @@ def test_the_mirror_scope_is_live_only_while_a_mirror_is_on(make_view, monkeypat
     assert row.isEnabled()
     mirrors["pipelineMirrorGitLab"].setChecked(False)
     assert not row.isEnabled()
-    # Settings persist between the views of one test, so each names every mirror.
+    # Settings persist across a test's views, so each sets every mirror.
     names = ("pipeline_mirror_github", "pipeline_mirror_gitlab", "pipeline_mirror_linear")
     for mirror in names:
         only = {name: name == mirror for name in names}
@@ -449,7 +435,6 @@ def _settle(view) -> None:
 
 
 def _arrives(probe) -> None:
-    """Waits for ``probe()``, the signals a worker emitted landing meanwhile."""
     deadline = time.monotonic() + 10
     while not probe():
         assert time.monotonic() < deadline
@@ -462,8 +447,6 @@ _PAGE = ("https://linear.app/oauth/authorize?client_id=c&redirect_uri="
 
 
 def _browser(monkeypatch) -> list[str]:
-    """``QDesktopServices.openUrl`` as the login row reaches it, opening nothing; returns
-    the pages it was asked to open."""
     asked = []
     monkeypatch.setattr(settingscustom.QDesktopServices, "openUrl",
                         lambda url: asked.append(bytes(url.toEncoded()).decode()) or True)
@@ -471,14 +454,11 @@ def _browser(monkeypatch) -> list[str]:
 
 
 def _login(view):
-    """The login row and its editor."""
     row = view.row("linearLogin")
     return row, row.editor
 
 
 def _key_row(view) -> list[bool]:
-    """Which of the key line, its Save and Cancel, the sign-in button (Sign in…, Cancel
-    or Sign out) and Use API key… are drawn."""
     _row, ed = _login(view)
     return [w.isVisibleTo(view) for w in (ed.key, ed.key_save, ed.key_cancel, ed.button,
                                           ed.key_button)]
@@ -518,8 +498,7 @@ def test_the_linear_login_row_names_how_it_is_signed_in(make_view, monkeypatch, 
 
 
 def test_a_key_is_typed_hidden_and_checked_off_the_ui_thread(make_view, monkeypatch):
-    """Its failure leaves the line open with the key; the check's own answer says who is
-    signed in, never a sync applied meanwhile."""
+    """The check's own answer says who is signed in, never a sync applied meanwhile."""
     me = {"user": "Ada", "organization": "Ours", "method": "key"}
     saved: list = []
     asked = _whoami(monkeypatch, saved)
@@ -742,8 +721,8 @@ def test_the_api_key_line_gives_way_to_a_sign_in_and_its_note(make_view, monkeyp
 
 
 def test_a_sign_out_says_what_it_could_not_do(make_view, monkeypatch):
-    """Who is signed in is asked as the row is built, after each action and after each
-    sync, never on a refresh."""
+    """Who is signed in is asked on build, after each action and each sync outside one,
+    never on a refresh."""
     saved = [{"user": "Ada", "organization": "Ours"}]
     asked = _whoami(monkeypatch, saved)
     back = threading.Event()

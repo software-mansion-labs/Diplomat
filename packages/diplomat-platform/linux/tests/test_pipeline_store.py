@@ -189,8 +189,8 @@ def test_a_stored_limit_that_is_no_integer_within_its_range_reads_as_pipeline_js
 
 @pytest.mark.skipif(not os.environ.get("DIPLOMAT_CORE_BIN"), reason="DIPLOMAT_CORE_BIN not set")
 def test_the_real_core_rates_and_holds_by_the_policy_handed(pipe, tmp_path, monkeypatch):
-    """Against a ``gh`` answering one read: #1 is asked of the model set, #2 held by the stop
-    label set, and #3's ``wip`` is no stop label once the list set replaces the file's."""
+    """#1 is asked of the model set, #2 held by the stop label set, and #3's ``wip`` is no
+    stop label once the list set replaces the file's."""
     def issue(n: int, labels: list[str]) -> dict:
         return {"number": n, "id": f"I_{n}", "title": f"Issue {n}", "body": "",
                 "url": f"https://github.com/o/r/issues/{n}", "updatedAt": f"2026-12-01T10:0{n}:00Z",

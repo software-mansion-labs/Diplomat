@@ -319,7 +319,6 @@ class DiplomatApp:
         self.store.run_pipeline_sync_async(then=self.pipeline_timer.restart)
 
     def _rearm(self) -> None:
-        """Each source's timer, to the period its setting now gives."""
         st = self.store
         self.autofix_timer.set_period(autofix_poll_secs(st.github_poll_minutes))
         self.comms_timer.set_period(comms.poll_secs(st.comms_poll_minutes))

@@ -55,17 +55,9 @@ def _fixture(store: Store) -> None:
 
 
 def _settings_fixture(store: Store) -> None:
-    """Open Settings on the states its quiet rows never reach: an outstanding review
-    count and a delivered one (so both lines draw), a set author allowlist (so the field
-    draws a line rather than the blank placeholder), a typed per-author depth row (so
-    the table draws a login field beside the me row), auto-approvals on (so the nested
-    verdict policy is live), the budget gate on (so its knobs are) and the Pipeline on
-    with a Linear team (so its rows are live and, signed out, the Linear login line
-    draws red), and scratch checkouts for the repo lists to name by their remotes.
-
-    Mirrors ``Render.seedSettings`` on macOS. Writes through the real properties, into
-    scratch settings, a scratch config.json and a scratch Pipeline directory: the
-    operator's own are neither read into the picture nor written."""
+    """Open Settings on the states its quiet rows never reach. Twin of
+    ``Render.seedSettings``. Settings, config.json and the Pipeline directory are scratch:
+    the operator's own are neither read into the picture nor written."""
     scratch = _scratch_dir("diplomat-render-settings-")
     os.environ["DIPLOMAT_CONFIG"] = os.path.join(scratch, "config.json")
     os.environ["DIPLOMAT_PIPELINE_DIR"] = os.path.join(scratch, "pipeline")
@@ -92,8 +84,7 @@ def _settings_fixture(store: Store) -> None:
 
 
 def _dark(app: QApplication) -> None:
-    """A dark palette, for ``DIPLOMAT_RENDER_DARK=1``: offscreen Qt has no system theme
-    to follow."""
+    """For ``DIPLOMAT_RENDER_DARK=1``: offscreen Qt has no system theme to follow."""
     from PySide6.QtGui import QColor, QPalette
 
     roles = QPalette.ColorRole
@@ -1236,7 +1227,6 @@ def run(what: str, out: str) -> int:
     elif what == "audit":
         panel._open_action("audit")
     elif what.startswith("settings"):
-        # settings-<page id>, the whole page; settings-search, the matches for "model".
         panel._toggle_settings()
         view, page = panel.settings_view, what.removeprefix("settings").removeprefix("-")
         if page == "search":

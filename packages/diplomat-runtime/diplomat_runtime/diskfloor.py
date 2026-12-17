@@ -22,9 +22,8 @@ from pathlib import Path
 from . import appconfig, core
 
 ENV_OVERRIDE = "DIPLOMAT_MIN_FREE_DISK_MIB"
-#: The floor's key, in the asset and in the operator's config alike.
 KEY = "minFreeDiskGiB"
-#: The most GiB an operator's setting may be; one above it, or below 0, is no setting.
+#: The most GiB an operator's setting may be.
 SETTING_MAX_GIB = 500
 
 
@@ -40,8 +39,7 @@ class Reading:
 
 
 def floor(env: dict[str, str] | None = None) -> int | None:
-    """The floor in bytes, or None when none of the override, the setting and the
-    asset names one."""
+    """The floor in bytes, or None when nothing names one."""
     raw = (os.environ if env is None else env).get(ENV_OVERRIDE)
     if raw is not None and raw.isascii() and raw.isdigit():
         return int(raw) << 20

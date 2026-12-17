@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Write the per-user LaunchAgent that starts Diplomat at every login, unattended. It is
-# not loaded here: launchd loads it at the next login, and a load now would start a
-# second instance (RunAtLoad). install-autostart.sh loads it; the app runs this alone
-# to turn the login start on. Re-runnable.
+# Write the per-user LaunchAgent that starts Diplomat at every login, unattended. Not
+# loaded here: a load now would start a second instance (RunAtLoad). install-autostart.sh
+# loads it; the app runs this alone to turn the login start on. Re-runnable.
 #
 # Arg 1 (optional): the Diplomat binary to start. Defaults to the bundle beside this
 # script, where build-app.sh writes it.

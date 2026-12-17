@@ -1,7 +1,6 @@
-"""What each row of ``settings.json`` binds on Linux: the Store attribute its id names
-(:func:`settingsdata.attr`), what a write starts, the options an ``optionsFrom`` names,
-the values of its ``{tokens}``, and the live lines a page and a row draw. Pinned to the
-file by ``tests/test_settings_view.py``.
+"""What each row of ``settings.json`` binds on Linux: what a write starts, the options an
+``optionsFrom`` names, the values of its ``{tokens}``, and the live lines a page and a
+row draw. Pinned to the file by ``tests/test_settings_view.py``.
 """
 
 from __future__ import annotations
@@ -44,7 +43,6 @@ def _poll_when_on(store: Store, _old, new) -> None:
 
 
 def _sync_when_on(store: Store, _old, new) -> None:
-    """A switch turned on acts at once, not a sync period later."""
     if new:
         store.run_pipeline_sync_async()
 
@@ -54,8 +52,8 @@ def _sync_when_wider(store: Store, old, new) -> None:
         store.run_pipeline_sync_async()
 
 
-#: What a write starts beyond the setting itself, given the store, the old value and
-#: the new. Not in the setters: a render or a test seeding a setting must start no poll.
+#: What a write starts beyond the setting, given (store, old, new). Not in the setters:
+#: a render or a test seeding a setting must start no poll.
 KICKS: dict[str, Callable[[Store, object, object], None]] = {
     **dict.fromkeys(("prAutofixEnabled", "prAutofixConflicts", "prAutofixCI",
                      "prAutofixThreads", "reviewRequestsEnabled", "diplomatCommentsEnabled",
@@ -66,20 +64,18 @@ KICKS: dict[str, Callable[[Store, object, object], None]] = {
                      "pipelineMirrorGitLab", "pipelineMirrorLinear", "pipelineFix",
                      "pipelineFastTrack", "pipelineMerge", "pipelineFracture"), _sync_when_on),
     "pipelineMirrorScope": _sync_when_wider,
-    # A runner picked again is looked for again: it may have been installed since.
+    # Its CLI may have been installed since the last probe.
     "agentRunner": lambda _st, _old, _new: forget_probes(),
 }
 
-#: Settings written through a Store method rather than their property.
 WRITERS: dict[str, Callable[[Store, object], None]] = {
-    # Starts or stops the daemon, so a fixture reading the switch must not.
+    # Also starts or stops the daemon.
     "networkEnabled": lambda st, on: st.set_network_enabled(bool(on)),
 }
 
 
 def refused(exc: OSError) -> str:
-    """What a row says when the disk refused its write: everything reads that file, so
-    the control has moved and the setting has not."""
+    """A refused write's note: the control moved, but not the file everything reads."""
     return (f"Couldn't save that change ({exc.strerror or exc}), so it has no effect. "
             "Set it again once the disk has room.")
 
@@ -89,8 +85,7 @@ def read(store: Store, setting_id: str):
 
 
 def write(store: Store, setting_id: str, value) -> str:
-    """Set ``setting_id`` through the Store and start what it starts. Returns "" or why
-    the disk refused it."""
+    """Set ``setting_id`` and start what it kicks. Returns "" or why the disk refused it."""
     old = read(store, setting_id)
     if value == old:
         return ""
@@ -128,7 +123,6 @@ OPTIONS_FROM: dict[str, Callable[[Store], list[tuple[object, str, bool]]]] = {
     "reviewDepths": lambda _st: [(d, d.capitalize(), True) for d in review.depth_ids()],
     "budgetConfidence": lambda _st: [(level, f"{level}%", True)
                                      for level in sorted(autofix.BUDGET_CONFIDENCE_Z)],
-    # A terminal this machine lacks is listed, and cannot be picked.
     "terminals": lambda _st: [(t.key, t.title, t.is_installed) for t in review.TERMINALS],
 }
 
@@ -152,7 +146,6 @@ def _rater(key: str) -> Callable[[Store], str]:
     return lambda _st: str((pipeline.tunables().get("rater") or {}).get(key, ""))
 
 
-#: The values of the ``{tokens}`` placeholders and long texts hold.
 TOKENS: dict[str, Callable[[Store], str]] = {
     "me": lambda st: st.me or "your GitHub login",
     "runner": lambda st: runner.LABELS.get(st.agent_runner, st.agent_runner),
@@ -173,13 +166,12 @@ def fill(store: Store, text: str) -> str:
 # MARK: what a row is drawn as, beyond settings.json
 
 
-#: Rows drawn only while this holds as well as their ``showIf``.
+#: Rows drawn only while this and their ``showIf`` hold.
 SHOW: dict[str, Callable[[Store], bool]] = {
-    # One account has nothing to choose between.
     "claudeAccountStrategy": lambda st: len(st.claude_accounts) > 1,
 }
 
-#: Rows live only while this holds as well as their ``enableIf``.
+#: Rows live only while this and their ``enableIf`` hold.
 ENABLE: dict[str, Callable[[Store], bool]] = {
     "pipelineMirrorScope": lambda st: (st.pipeline_mirror_github or st.pipeline_mirror_gitlab
                                        or st.pipeline_mirror_linear),
@@ -189,7 +181,7 @@ ENABLE: dict[str, Callable[[Store], bool]] = {
 # MARK: live lines
 
 
-#: The script under ``install/`` each startup switch installs and removes.
+#: Each startup switch's scripts: ``install/(un)install-<name>.sh``.
 _STARTUP_SCRIPTS = {"openAtLogin": "login-entry", "reopenAfterCrash": "watchdog",
                     "autoUpdate": "autoupdate"}
 
@@ -206,17 +198,14 @@ _runner_found: dict[str, str | None] = {}
 
 
 def forget_probes() -> None:
-    """Look for the runner's CLI again on the next read."""
     _runner_found.clear()
 
 
 def _runner_missing(st: Store) -> Line | None:
-    """A missing CLI is otherwise near-silent: the window opens, the shell prints
-    "command not found", and the run finishes in a second having done nothing."""
+    """A missing CLI is otherwise near-silent: "command not found", and the run ends."""
     chosen = st.agent_runner
     if chosen not in _runner_found:
-        # OpenCode's is resolved through the user's shell, as its spawns are, which may
-        # name another install than this app's PATH.
+        # OpenCode's via the user's shell, as its spawns resolve it: may differ from PATH.
         _runner_found[chosen] = (usagescan.opencode_binary() if chosen == runner.OPENCODE
                                  else shutil.which(chosen))
     if _runner_found[chosen]:
@@ -309,7 +298,7 @@ def _hours(st: Store) -> Line | None:
     return Line(note, WARN) if note and st.network_enabled else None
 
 
-#: A row's status line. A custom row's comes from its editor.
+#: A row's status line; a custom row's comes from its editor.
 STATUS: dict[str, Callable[[Store], Line | None]] = {
     **{k: _startup_failed(k) for k in _STARTUP_SCRIPTS},
     "agentRunner": _runner_missing,
@@ -344,10 +333,9 @@ def _agents(st: Store) -> Line:
 
 
 def root_problem(path: str, root) -> str:
-    """Why a picked path is no usable root, or "" for none. A relative one gets its
-    own: an "is it a checkout?" stat would be judged against THIS process's working
-    directory while the spawn's ``cd`` runs in the terminal's. Mirrors
-    ``RepoPaths.rootState`` in Swift."""
+    """Why a picked path is no usable root, or "". A relative one is refused: a stat here
+    resolves it against this process's cwd, the spawn's ``cd`` against the terminal's.
+    Mirrors Swift ``SettingsView.rootStatus``."""
     where = os.path.expanduser(path)
     if not os.path.isabs(where):
         return "Not an absolute path"

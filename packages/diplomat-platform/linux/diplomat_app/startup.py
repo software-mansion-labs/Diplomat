@@ -1,6 +1,5 @@
 """The login start, the watchdog and the daily update as Settings shows them: read off
-what is installed, and changed through the scripts in ``install/``. Twin of
-``Daemon.Startup`` in the macOS app.
+what is installed, changed through ``install/``'s scripts. Twin of Swift ``Daemon.Startup``.
 """
 
 from __future__ import annotations
@@ -17,13 +16,13 @@ _ON_CALENDAR = re.compile(r"^OnCalendar=\*-\*-\* (\d{2}):(\d{2}):00$", re.M)
 
 @dataclass(frozen=True)
 class Startup:
-    #: The autostart entry is there and not switched off, so the next login starts the app.
+    #: The autostart entry is there and not switched off.
     open_at_login: bool = False
-    #: The watchdog timer's units are there and systemd has it enabled and active.
+    #: The watchdog timer's units are there, enabled and active.
     reopen_after_crash: bool = False
     #: The update timer's, likewise.
     auto_update: bool = False
-    #: When the update runs: the installed timer's time, else the one last chosen.
+    #: The installed timer's time, else the one last chosen.
     update_hour: int = 6
     update_minute: int = 0
 
@@ -34,7 +33,6 @@ class Startup:
 
 
 def parse_at(text: object) -> tuple[int, int] | None:
-    """``HH:MM`` as an hour and a minute, or None for anything else."""
     match = re.fullmatch(r"(\d{1,2}):(\d{1,2})", text) if isinstance(text, str) else None
     if not match:
         return None
@@ -47,8 +45,7 @@ def _config_home(env: Mapping[str, str]) -> Path:
 
 
 def _autostart_on(entry: Path) -> bool:
-    """The XDG spec's ``Hidden=true`` and GNOME's ``X-GNOME-Autostart-enabled=false``
-    switch an entry off where it stands."""
+    """``Hidden=true`` (XDG) and ``X-GNOME-Autostart-enabled=false`` switch an entry off."""
     try:
         lines = entry.read_text().splitlines()
     except (OSError, ValueError):
@@ -72,8 +69,7 @@ def _timer_on(name: str, env: Mapping[str, str]) -> bool:
 
 
 def read(env: Mapping[str, str], time: Startup = Startup()) -> Startup:
-    """What is installed for ``env``'s user, the update's time being ``time``'s where it
-    is not."""
+    """What is installed for ``env``'s user; the update time falls back to ``time``'s."""
     hour, minute = time.update_hour, time.update_minute
     auto_update = _timer_on("diplomat-update", env)
     if auto_update:
@@ -89,9 +85,8 @@ def read(env: Mapping[str, str], time: Startup = Startup()) -> Startup:
 
 
 def apply(want: Startup, env: Mapping[str, str]) -> tuple[Startup, str]:
-    """Install and remove through the scripts until what is installed is ``want``.
-    Returns what is installed then, and what each script that failed said, a line each
-    ("" when none did)."""
+    """Run the scripts that make what is installed ``want``. Returns what is installed
+    then, and each failed script's line ("" if none)."""
     have = read(env, want)
     runs: list[list[str]] = []
     if want.open_at_login != have.open_at_login:

@@ -1,6 +1,5 @@
-"""The editors of Settings' ``custom`` rows, keyed by the row's ``custom`` name, and the
-text styles every row shares. Each is built once and updated in place by ``refresh``;
-one whose row has a status line answers it from ``status``.
+"""The editors of Settings' ``custom`` rows, and the text styles every row shares. Each
+editor is built once and updated in place by ``refresh``.
 """
 
 from __future__ import annotations
@@ -39,7 +38,6 @@ from .widgets import ElidedLabel, GlyphLabel, SegmentedControl, SwitchToggle
 # MARK: text styles
 
 
-#: Primary text, as a tone.
 PRIMARY = "primary"
 
 
@@ -48,13 +46,12 @@ def dark(widget: QWidget) -> bool:
 
 
 def ink(widget: QWidget, tone: str = NORMAL) -> QColor:
-    """Primary or secondary text, or a warning's orange or a problem's red, legible on
-    the widget's palette."""
+    """``tone``'s colour on ``widget``'s palette; NORMAL is secondary text."""
     if tone == WARN:
         return QColor("#FF9F0A" if dark(widget) else "#B25500")
     if tone == BAD:
         return QColor("#FF6961" if dark(widget) else "#C81E1E")
-    # The application's, not the widget's: :func:`paint` has set that to the last tone.
+    # The app's: :func:`paint` has set the widget's to its last tone.
     color = QColor(QApplication.palette(widget).color(QPalette.ColorRole.WindowText))
     if tone != PRIMARY:
         color.setAlphaF(0.62)
@@ -62,12 +59,10 @@ def ink(widget: QWidget, tone: str = NORMAL) -> QColor:
 
 
 def tone_color(widget: QWidget, tone: str = NORMAL) -> str:
-    """:func:`ink` as a colour name, for the widgets that take one."""
     return ink(widget, tone).name(QColor.NameFormat.HexArgb)
 
 
 def paint(widget: QWidget, tone: str = NORMAL) -> None:
-    """Colour ``widget``'s text in ``tone``, fainter while it is disabled."""
     palette = widget.palette()
     color = ink(widget, tone)
     faint = QColor(color)
@@ -101,8 +96,6 @@ def text_label(text: str = "", size: int = 12, *, tone: str = NORMAL,
 
 
 class StatusLabel(QLabel):
-    """A live status line: secondary text, orange for a warning, red for a problem."""
-
     def __init__(self) -> None:
         super().__init__()
         self.setTextFormat(Qt.TextFormat.PlainText)
@@ -146,10 +139,9 @@ def _clear(layout) -> None:
 
 
 class Editor(QWidget):
-    """A custom row's control. ``view`` is the screen: its store, its notes, and the
-    dialogs a test stands in for."""
+    """A custom row's control; ``view`` is the screen: store, notes, dialogs tests fake."""
 
-    #: Drawn under the row's title across its width, rather than beside it.
+    #: Drawn full-width under the row's title, not beside it.
     spans = False
 
     def __init__(self, view, row: Row) -> None:
@@ -179,7 +171,6 @@ class Editor(QWidget):
 
 
 def _path_row(name: str, problem: str, path: str, buttons: list[QWidget]) -> QWidget:
-    """A listed checkout: what it is named by, or what is wrong with it, over its path."""
     host = QWidget()
     line = QHBoxLayout(host)
     line.setContentsMargins(0, 0, 0, 0)
@@ -201,8 +192,7 @@ def _path_row(name: str, problem: str, path: str, buttons: list[QWidget]) -> QWi
 
 
 class UpdateTime(Editor):
-    """The daily update's time, written a moment after the last change: each write
-    reinstalls the timer."""
+    """The daily update's time, written once edits settle: a write reinstalls the timer."""
 
     def __init__(self, view, row: Row) -> None:
         super().__init__(view, row)
@@ -232,8 +222,6 @@ class UpdateTime(Editor):
 
 
 class UpdateStatus(Editor):
-    """Update now, check again, and copy a failure's text."""
-
     def __init__(self, view, row: Row) -> None:
         super().__init__(view, row)
         line = QHBoxLayout(self)
@@ -278,7 +266,7 @@ class UpdateStatus(Editor):
         said = (f"{behind} behind" if behind else "Nothing to pull") + \
             f" · {where} · upstream {s.get('upstream')}"
         if ahead:
-            # A diverged checkout still updates, through a merge rather than a discard.
+            # A diverged checkout updates by merging, not discarding.
             said += f" · {ahead} local ahead" + (" (will merge)" if behind else "")
         return Line(said)
 
@@ -287,7 +275,6 @@ class UpdateStatus(Editor):
 
 
 def account_status(reading: claudeaccounts.Reading | None, now: float) -> str:
-    """What an account row says its probe read: ``62% left · resets in 14h``."""
     if reading is None:
         return "no reading"
     text = f"{100 * reading.week_left:.0f}% left"
@@ -304,8 +291,7 @@ def _account_id(entry: dict) -> str | None:
 
 class ClaudeAccounts(Editor):
     spans = True
-    # What the quota probe read of each account, by id; which ids are signed in; which
-    # are set up.
+    # (readings by account id, signed-in ids, set-up ids)
     _readings_arrived = Signal(object, object, object)
 
     def __init__(self, view, row: Row) -> None:
@@ -341,7 +327,7 @@ class ClaudeAccounts(Editor):
     def _add(self) -> None:
         chosen = self.view.pick_account_dir("Add a Claude Code account",
                                             os.path.expanduser("~"))
-        # None listed stands for the default folder, which the first pick joins.
+        # None listed means the default folder, which the first pick joins.
         entries = self.store.claude_accounts or [{"name": "", "dir": "~/.claude"}]
         if chosen and _account_id({"dir": chosen}) not in map(_account_id, entries):
             self._set([*entries, {"name": "", "dir": chosen}])
@@ -425,8 +411,7 @@ class ClaudeAccounts(Editor):
         return host
 
     def _probe(self) -> None:
-        """Ask the quota probe about every account off the UI thread; it answers from
-        its cache when it has asked lately."""
+        """Ask the quota probe off the UI thread; it answers from cache if asked lately."""
         if not self.store.claude_accounts:
             return
 
@@ -569,7 +554,7 @@ class RepoRoots(Editor):
 
     def _add(self) -> None:
         chosen = self.view.pick_directory("Add a repo", os.path.dirname(review.repo_path()))
-        # None listed stands for the default root, which the first pick joins.
+        # None listed means the default root, which the first pick joins.
         paths = self.store.repo_root_paths or [review.default_repo_path()]
         if chosen and chosen not in paths:
             self._set([*paths, chosen])
@@ -593,8 +578,6 @@ class RepoRoots(Editor):
         self._set(paths)
 
     def _rebuild(self) -> None:
-        """A line per picked root, primary first, named by the repo it resolved to or by
-        what is wrong with it."""
         _clear(self._list)
         paths = self.store.repo_root_paths
         shadowed = bool(os.environ.get("DIPLOMAT_REPO"))
@@ -664,8 +647,6 @@ class OtherRepos(Editor):
         self.store.other_repo_paths = [p for p in self.store.other_repo_paths if p != path]
 
     def _rebuild(self) -> None:
-        """A line per listed checkout: the repo it is named by, or a warning where it
-        answers for no GitHub or GitLab repo at all."""
         _clear(self._list)
         for checkout in self.store.local_checkouts:
             problem = ""
@@ -682,8 +663,7 @@ class OtherRepos(Editor):
 
 
 class PerAuthorDepth(Editor):
-    """Rows addressed by index, all rebuilt on an add or a remove: nothing else tells two
-    rows naming one login apart."""
+    """Rows go by index, all rebuilt on an add or remove: two may name one login."""
 
     spans = True
 
@@ -767,8 +747,6 @@ class PerAuthorDepth(Editor):
 
 
 class PipelineRepos(Editor):
-    """A switch per repo, named as its limits are."""
-
     spans = True
 
     def __init__(self, view, row: Row) -> None:
@@ -798,7 +776,6 @@ class PipelineRepos(Editor):
             self.switches[r.key] = switch
 
     def _on(self, key: str, on: bool) -> None:
-        """A repo switched on syncs at once, as a switch turned on does."""
         if self._syncing:
             return
         self.store.set_pipeline_root(key, on)
@@ -814,8 +791,6 @@ class PipelineRepos(Editor):
 
 
 class PipelineLimits(Editor):
-    """Each repo's Complexity and Risk limit and, on GitHub, its runs' Depth."""
-
     spans = True
     DIMS = (("complexity", "Complexity"), ("risk", "Risk"))
 
@@ -880,8 +855,6 @@ class PipelineLimits(Editor):
             self._show(combo, self.store.pipeline_depth(key))
 
     def _on_limit(self, key: str, named: str) -> None:
-        """A raise acts at once, not a sync period later. Risk goes to high only once
-        the screen's ``confirm_high_risk`` says yes."""
         combos = self.limits[key]
         limit = {dim: combo.currentData() for dim, combo in combos.items()}
         stored = pipeline.limit(self.store.pipeline_limits.get(key))
@@ -893,13 +866,11 @@ class PipelineLimits(Editor):
 
 
 class LinearLogin(Editor):
-    """Sign in through Linear's MCP server, or with an API key, or sign out; each off
-    the UI thread, its answer drawn as the row's status."""
+    """Sign in through Linear's MCP server or with an API key, or sign out."""
 
-    # A sign-in's or sign-out's answer: (what failed, why Linear did not revoke the
-    # login, linear-whoami's answer after).
+    # (what failed, why a sign-out did not revoke the login, linear-whoami after)
     _answered = Signal(str, str, object)
-    # Linear's consent page, as the sign-in's core hands it over.
+    # Linear's consent page, from the sign-in's core.
     _page_arrived = Signal(str)
 
     def __init__(self, view, row: Row) -> None:
@@ -926,9 +897,7 @@ class LinearLogin(Editor):
         for w in (self.key, self.key_save, self.key_cancel, self.copy, self.button,
                   self.key_button):
             line.addWidget(w)
-        # linear-whoami's last answer; the last action's failure or warning; the sign-in's
-        # consent page and whether it opened; whether the key line is open, and its key
-        # being checked.
+        # _note: the last action's failure or warning. _page: (consent page, opened?).
         self.me = pipeline.linear_whoami()
         self._note: Line | None = None
         self._page: tuple[str, bool] | None = None
@@ -940,7 +909,6 @@ class LinearLogin(Editor):
         self.refresh()
 
     def _on_button(self) -> None:
-        """Sign in…, Cancel or Sign out, as the button reads."""
         if self.signing_in:
             self._cancelled = True
             self.button.setEnabled(False)
@@ -964,7 +932,6 @@ class LinearLogin(Editor):
         self._act(work, "linear-login" if signing_in else "linear-logout")
 
     def _show_key(self, shown: bool) -> None:
-        """Use API key… opens the key line, its Cancel closes it."""
         self.key_shown = shown
         self.key.clear()
         self._note = None
@@ -1016,8 +983,7 @@ class LinearLogin(Editor):
             self.store.run_pipeline_sync_async()
 
     def _on_sync_applied(self) -> None:
-        # A sync forgets a login it can no longer refresh. An action under way reads it
-        # once answered.
+        # A sync drops a login it cannot refresh; a pending action rereads on its answer.
         if not self.signing_in and not self.checking_key and self.button.isEnabled():
             self.me = pipeline.linear_whoami()
             self._redraw()
@@ -1061,9 +1027,7 @@ class LinearLogin(Editor):
 
 
 class SlackLogin(Editor):
-    """Test asks Slack who Claude Code's Slack login is."""
-
-    # The answer: (identity dict or None, error text).
+    # (identity dict or None, error text)
     _tested = Signal(object, str)
 
     def __init__(self, view, row: Row) -> None:
@@ -1112,8 +1076,6 @@ class SlackLogin(Editor):
 
 
 class Allocator(Editor):
-    """Install, update or reinstall the device allocator, uninstall it, check again."""
-
     MARKS = (("mcpRegistered", "MCP server"), ("skillInstalled", "skill"),
              ("ruleInstalled", "rule"), ("claudeMdInjected", "CLAUDE.md"))
 
@@ -1171,8 +1133,6 @@ class Allocator(Editor):
 
 
 class Tools(Editor):
-    """Each tool card: shown or hidden, and its tint."""
-
     spans = True
 
     def __init__(self, view, row: Row) -> None:

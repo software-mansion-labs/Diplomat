@@ -1,7 +1,6 @@
 """The login start, the watchdog and the daily update as the Store reads and sets them
 (:mod:`diplomat_app.startup`), through the real scripts in ``install/`` on a scratch
-HOME, with a stand-in ``systemctl`` that enables a unit by making a file named for it.
-The macOS twin is the "startup agents" section of ``DIPLOMAT_WINDOW_TEST``.
+HOME. The macOS twin is the "startup agents" section of ``DIPLOMAT_WINDOW_TEST``.
 """
 
 from __future__ import annotations
@@ -128,7 +127,7 @@ def test_the_update_switch_and_its_time(scratch):
     store.auto_update_minute = 30
     _settled(store)
 
-    # What a Store that set nothing reads is what is installed.
+    # A fresh Store reads what is installed.
     fresh = _store(scratch)
     fresh.refresh_startup_async()
     assert _settled(fresh).startup == startup.Startup(auto_update=True, update_hour=7, update_minute=30)
@@ -137,7 +136,7 @@ def test_the_update_switch_and_its_time(scratch):
     _settled(store)
     assert not list(scratch.unit_dir.glob("diplomat-update.*"))
     assert "systemctl --user disable --now diplomat-update.timer" in scratch.calls()
-    # The time is kept, here and for the next launch, for when it is turned on again.
+    # Off keeps the time, here and for the next launch.
     assert (store.auto_update_hour, store.auto_update_minute) == (7, 30)
     assert app_settings().value(AUTO_UPDATE_AT) == "07:30"
     assert Store().startup == startup.Startup(update_hour=7, update_minute=30)
@@ -147,8 +146,8 @@ def test_the_update_switch_and_its_time(scratch):
 
 
 def test_a_change_asked_for_while_one_installs_is_not_undone_by_it(scratch, monkeypatch):
-    """The first pass ends after the second change is asked for: what it installed is
-    not shown over that change, which the next pass installs."""
+    """The first pass, held until the second change is asked for, must not show its result
+    over that change."""
     started, release = threading.Event(), threading.Event()
     real = startup.apply
 

@@ -24,8 +24,8 @@ from .prref import LocalRepo
 #: How far before ``since`` a read starts again: clock skew, and a comment written while
 #: the read before ran.
 OVERLAP = timedelta(minutes=10)
-#: The oldest a comment can be and still run, so how far back a root's first read goes:
-#: ``LOOKBACK`` until Settings sets a number of days in ``LOOKBACK_DAYS_RANGE``.
+#: The oldest a comment can be and still run, so how far back a root's first read goes,
+#: while Settings sets none, and the range in days it may set.
 LOOKBACK = timedelta(days=30)
 LOOKBACK_DAYS_RANGE = range(1, 31)
 #: GitHub's REST page size, which the reads ask for: a page this long may have more.
@@ -110,8 +110,7 @@ class CommandMark:
         return CommandMark(since, dict(seen))
 
 
-#: The mark of a root not read yet: its first read goes back the whole lookback
-#: (:func:`window_start`).
+#: The mark of a root not read yet: its first read goes back the whole lookback.
 UNREAD = CommandMark("")
 
 
@@ -146,9 +145,8 @@ def is_command(body: str) -> bool:
 
 
 def lookback_days(setting) -> int:
-    """A setting of the lookback in days as the window takes it: none, or one that is no
-    integer, is :data:`LOOKBACK`, and one out of :data:`LOOKBACK_DAYS_RANGE` is clamped
-    into it. Twin of ``Commands.lookbackDays``."""
+    """A setting of the lookback in days as the window takes it. Twin of
+    ``Commands.lookbackDays``."""
     try:
         n = int(setting)
     except (TypeError, ValueError):
@@ -174,8 +172,8 @@ def scan(comments: list[ForgeComment], me: str, mark: CommandMark,
          now: datetime, days: int | None = None) -> list[ForgeComment]:
     """The commands among ``comments`` to queue, oldest first (then by id), each once:
     authored by ``me`` and edited by nobody else, both case-insensitively, created in the
-    window (:func:`window_start`'s; an old comment edited into a command never counts),
-    without 👀, and not ``seen``."""
+    window (an old comment edited into a command never counts), without 👀, and not
+    ``seen``."""
     start = window_start(mark, now, days)
     taken: set[str] = set()
     out = []

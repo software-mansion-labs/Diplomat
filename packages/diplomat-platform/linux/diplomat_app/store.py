@@ -97,8 +97,7 @@ PIPELINE_ATTEMPTS = "pipelineAttempts"
 #: The depth of a root's fix and review runs until its Depth slider moves. Twin of
 #: ``Store.pipelineDefaultDepth``.
 PIPELINE_DEFAULT_DEPTH = "deep"
-#: The depth the run that answers review threads on my PRs goes at until set. Twin of
-#: ``Store.autofixThreadsDefaultDepth``.
+#: Twin of ``Store.autofixThreadsDefaultDepth``.
 AUTOFIX_THREADS_DEFAULT_DEPTH = "deep"
 GITHUB_LOGIN_UNKNOWN = "GitHub login unknown — is `gh` installed and authenticated?"
 #: The daily update's time as last set, ``HH:MM``, which turning it on installs. Twin
@@ -113,9 +112,8 @@ GITHUB_POLL_MINUTES = (1, 60)
 
 
 def _stored_minutes(raw: object, bounds: tuple[int, int], default: int) -> int:
-    """A poll period setting as QSettings hands it back (an ``int`` set this run, its
-    digits once read from disk): ``default`` unless it is a whole number within
-    ``bounds``. Twin of ``Store.storedMinutes``."""
+    """Twin of ``Store.storedMinutes``: a poll period as QSettings hands it back (an ``int``
+    set this run, digits read from disk), ``default`` unless a whole number in ``bounds``."""
     if isinstance(raw, str) and raw.isascii() and raw.isdigit():
         raw = int(raw)
     low, high = bounds
@@ -735,9 +733,8 @@ class Store(QObject):
         self._settings.remove("communityIssuesEnabled")
         self._settings.remove("communityIssuesSince")
         self._settings.remove("settingsExplain")
-        #: The login start, the watchdog and the daily update as installed
-        #: (:class:`startup.Startup`): read by :meth:`refresh_startup_async`, changed
-        #: through :attr:`open_at_login` and the properties beside it.
+        #: The login start, watchdog and daily update as installed: read by
+        #: :meth:`refresh_startup_async`, set by :attr:`open_at_login` and its siblings.
         hour, minute = startup.parse_at(self._settings.value(AUTO_UPDATE_AT, "")) or (6, 0)
         self.startup = startup.Startup(update_hour=hour, update_minute=minute)
         #: What each script that failed the last change said, a line each; "" when all
@@ -1010,9 +1007,8 @@ class Store(QObject):
 
     @property
     def claude_model(self) -> str:
-        """The model Claude Code spawns are pinned to as stored, passed as ``--model``;
-        empty leaves the choice to Claude Code's own settings, as does anything
-        :func:`runner.claude_pin` drops."""
+        """The model Claude Code spawns are pinned to (``--model``); empty, or anything
+        :func:`runner.claude_pin` drops, leaves it to Claude Code's own settings."""
         return appconfig.get(appconfig.CLAUDE_MODEL)
 
     @claude_model.setter
@@ -1095,9 +1091,8 @@ class Store(QObject):
         # Its queued rows say whether it is switched off.
         self.tasks_changed.emit()
 
-    # Which of its three kinds of work the monitor above starts on its own while it is
-    # on. A kind switched off is found and queued as the whole monitor's is
-    # (:meth:`is_paused`).
+    # Which of its three kinds of work the monitor above starts on its own. A kind
+    # switched off is found and queued as the whole monitor's is (:meth:`is_paused`).
 
     @property
     def pr_autofix_conflicts(self) -> bool:
@@ -1129,8 +1124,7 @@ class Store(QObject):
     @property
     def conflict_attempts(self) -> int:
         """The runs one head of a conflicting PR of mine gets
-        (:meth:`_reconcile_my_conflicts`): :func:`autofix.conflict_attempts` of what is
-        set, so 1-10, 3 until set."""
+        (:meth:`_reconcile_my_conflicts`): 1-10, 3 until set."""
         return autofix.conflict_attempts(self._settings.value("conflictAttempts"))
 
     @conflict_attempts.setter
@@ -1165,10 +1159,8 @@ class Store(QObject):
 
     @property
     def diplomat_comments_lookback_days(self) -> int:
-        """The lookback: how many days old a ``!Diplomat`` comment may be and still run,
-        so how far back a root's first read goes. :func:`commands.lookback_days` of what
-        is set, so 1-30, 30 until set. A root's first read pages through the whole window,
-        so a longer one costs that read more."""
+        """How many days old a ``!Diplomat`` comment may be and still run: 1-30, 30 until
+        set. A longer one costs more: a root's first read pages through all of it."""
         return commands.lookback_days(self._settings.value("diplomatCommentsLookbackDays"))
 
     @diplomat_comments_lookback_days.setter
@@ -1177,9 +1169,8 @@ class Store(QObject):
 
     @property
     def github_poll_minutes(self) -> int:
-        """How often the three monitors above poll GitHub, in minutes
-        (:data:`GITHUB_POLL_MINUTES`, held to it on the way in). A change re-arms the
-        poll timer, from the last poll's start. ``DIPLOMAT_AUTOFIX_SECS`` wins over it."""
+        """How often the three monitors above poll GitHub, in minutes. A change re-arms the
+        poll timer from the last poll's start. ``DIPLOMAT_AUTOFIX_SECS`` wins over it."""
         return _stored_minutes(self._settings.value("githubPollMinutes"),
                                GITHUB_POLL_MINUTES, GITHUB_POLL_DEFAULT)
 
@@ -1236,8 +1227,7 @@ class Store(QObject):
             self._bring_poll_forward(self._settled_load)
         self.changed.emit()
 
-    # The spending budget's gate and its knobs, in the shared config: the gate
-    # (:mod:`autobudget`) reads them Qt-free.
+    # The budget gate and its knobs, in the shared config: :mod:`autobudget` is Qt-free.
 
     @property
     def auto_budget_gate(self) -> bool:
@@ -1354,9 +1344,8 @@ class Store(QObject):
 
     @property
     def run_deadline_enabled(self) -> bool:
-        """Whether the run deadline ends runs (:func:`appconfig.run_deadline`). In the
-        shared config, as is its length, because the ``DIPLOMAT_AGENTS`` dump reads
-        them Store-free."""
+        """In the shared config, as is its length: the ``DIPLOMAT_AGENTS`` dump
+        reads them Store-free."""
         return appconfig.run_deadline() is not None
 
     @run_deadline_enabled.setter
@@ -1366,7 +1355,6 @@ class Store(QObject):
 
     @property
     def run_deadline_hours(self) -> int:
-        """:func:`appconfig.run_deadline_hours`."""
         return appconfig.run_deadline_hours()
 
     @run_deadline_hours.setter
@@ -1377,7 +1365,7 @@ class Store(QObject):
 
     @property
     def agent_quiet_minutes(self) -> int:
-        """:func:`appconfig.agent_quiet_minutes`, shared for the reason the deadline is."""
+        """In the shared config for the reason the deadline is."""
         return appconfig.agent_quiet_minutes()
 
     @agent_quiet_minutes.setter
@@ -1537,9 +1525,8 @@ class Store(QObject):
 
     @property
     def autofix_threads_depth(self) -> str:
-        """The review depth id the run that answers review threads on my PRs goes at;
-        one :func:`review.depth_ids` does not hold reads as
-        :data:`AUTOFIX_THREADS_DEFAULT_DEPTH`. Twin of ``Store.autofixThreadsDepth``."""
+        """The depth of the run answering review threads on my PRs. Twin of
+        ``Store.autofixThreadsDepth``."""
         value = self._settings.value("autofixThreadsDepth", AUTOFIX_THREADS_DEFAULT_DEPTH, str)
         return value if value in review.depth_ids() else AUTOFIX_THREADS_DEFAULT_DEPTH
 
@@ -1638,8 +1625,8 @@ class Store(QObject):
 
     @property
     def api_watch_message(self) -> str:
-        """The line typed into a stalled agent, as set; sent as :func:`apiwatch.nudge`
-        makes it, so blank sends :data:`apiwatch.CONTINUE_MESSAGE`."""
+        """The line typed into a stalled agent, through :func:`apiwatch.nudge`: blank sends
+        :data:`apiwatch.CONTINUE_MESSAGE`."""
         return self._settings.value("apiWatchMessage", "", str)
 
     @api_watch_message.setter
@@ -1695,9 +1682,8 @@ class Store(QObject):
 
     @property
     def comms_depth(self) -> str:
-        """The depth of the reviews and issue fixes Comms queues: an id of both the review
-        and the Fix-issues ladder, or "" for each prompt model's own default. An id either
-        ladder lacks reads as "". Twin of ``Store.commsDepth``."""
+        """The depth of the reviews and issue fixes Comms queues, or "" for each prompt
+        model's own default. Twin of ``Store.commsDepth``."""
         value = self._settings.value("commsDepth", "", str)
         return value if value in review.depth_ids() and value in issues.depth_ids() else ""
 
@@ -1743,8 +1729,8 @@ class Store(QObject):
 
     @property
     def notify_bans(self) -> bool:
-        """Whether a ban for prompt injection is announced (:attr:`ban_noticed`), whether
-        or not Comms is on. Off, the bans are still read and listed."""
+        """Whether a prompt-injection ban is announced (:attr:`ban_noticed`), Comms on or
+        off. Off, bans are still read and listed."""
         return self._settings.value("notifyBans", True, bool)
 
     @notify_bans.setter
@@ -1762,9 +1748,9 @@ class Store(QObject):
 
     @property
     def comms_poll_minutes(self) -> int:
-        """How often Comms reads Slack, in minutes (:data:`comms.POLL_MINUTES`), held and
-        re-armed as :attr:`github_poll_minutes` is. Also how long pings gather before
-        their triage: one per conversation per tick. ``DIPLOMAT_COMMS_SECS`` wins over it."""
+        """How often Comms reads Slack, in minutes, re-armed as :attr:`github_poll_minutes`
+        is. Also how long pings gather before their triage, one per conversation per
+        tick. ``DIPLOMAT_COMMS_SECS`` wins over it."""
         return _stored_minutes(self._settings.value("commsPollMinutes"),
                                comms.POLL_MINUTES, comms.default_poll_minutes())
 
@@ -2007,11 +1993,10 @@ class Store(QObject):
     def pipeline_linear_teams_raw(self, value: str) -> None:
         self._settings.setValue("pipelineLinearTeams", str(value))
 
-    # ``PipelineSettings.Policy`` (:meth:`pipeline_policy`), which each sync is handed: the
-    # models rating issues and PRs as typed, blank for ``pipeline.json``'s; the floor's limits
-    # and the diff length the rater reads, each held to its range
-    # (:func:`pipeline.clamped_limit`); and the triage (skip) and stop labels as typed, blank
-    # for the file's. Twins of ``Store.pipelineIssueModel`` and the rest.
+    # ``PipelineSettings.Policy`` (:meth:`pipeline_policy`), handed to each sync: the rating
+    # models and the triage (skip) and stop labels as typed, blank for ``pipeline.json``'s;
+    # the floor's limits and the rater's diff length, each held to its range. Twins of
+    # ``Store.pipelineIssueModel`` and the rest.
 
     @property
     def pipeline_issue_model(self) -> str:
@@ -2114,9 +2099,8 @@ class Store(QObject):
 
     @property
     def pipeline_sync_minutes(self) -> int:
-        """How often the pipeline syncs, in minutes (:data:`pipeline.SYNC_MINUTES`), held
-        and re-armed as :attr:`github_poll_minutes` is, from the last sync's end.
-        ``DIPLOMAT_PIPELINE_SECS`` wins over it."""
+        """How often the pipeline syncs, in minutes, re-armed as :attr:`github_poll_minutes`
+        is but from the last sync's end. ``DIPLOMAT_PIPELINE_SECS`` wins over it."""
         return _stored_minutes(self._settings.value("pipelineSyncMinutes"),
                                pipeline.SYNC_MINUTES, pipeline.default_sync_minutes())
 
@@ -4406,7 +4390,7 @@ class Store(QObject):
         self.tasks_changed.emit()
 
     def is_paused(self, counter: str | None) -> bool:
-        """Whether the monitor, or the Pipeline, that owns this work is switched off — for
+        """Whether the monitor, or the Pipeline, that owns this work is switched off - for
         my PRs' work, the monitor or that kind of it.
 
         A switched-off monitor still finds its work and still queues it — what your
@@ -7921,9 +7905,8 @@ class Store(QObject):
         self.start_background(work, name="unban")
 
     def _notice_new_bans(self, banned: list) -> None:
-        """Announce each ban the last read did not hold, a re-ban included, while
-        :attr:`notify_bans` is on. Workers read too (a dispatch's ban-skip), hence the
-        lock."""
+        """Announce each ban the last read did not hold, a re-ban included. Workers
+        read too (a dispatch's ban-skip), hence the lock."""
         keys = {(b.login.lower(), b.at or ""): b for b in banned}
         with self._bans_known_lock:
             known, self._bans_known = self._bans_known, set(keys)
@@ -8033,8 +8016,7 @@ class Store(QObject):
 
     @property
     def auto_update(self) -> bool:
-        """Updates daily at :attr:`auto_update_hour`::attr:`auto_update_minute`
-        (``install/install-autoupdate.sh``)."""
+        """Updates daily (``install/install-autoupdate.sh``)."""
         return self.startup.auto_update
 
     @auto_update.setter
@@ -8043,7 +8025,7 @@ class Store(QObject):
 
     @property
     def auto_update_hour(self) -> int:
-        """0-23, clamped. Kept while :attr:`auto_update` is off, for when it is turned on."""
+        """0-23, kept while :attr:`auto_update` is off for when it is turned on."""
         return self.startup.update_hour
 
     @auto_update_hour.setter
@@ -8052,7 +8034,6 @@ class Store(QObject):
 
     @property
     def auto_update_minute(self) -> int:
-        """0-59, clamped."""
         return self.startup.update_minute
 
     @auto_update_minute.setter
@@ -8065,7 +8046,7 @@ class Store(QObject):
                              update_minute=min(max(int(minute), 0), 59))
 
     def refresh_startup_async(self) -> None:
-        """Read what is installed again, off the UI thread, unless a change is under way."""
+        """Reread what is installed, unless a change is under way."""
         env = self.startup_env
         if env is None or self._startup_applying:
             return
@@ -8079,9 +8060,8 @@ class Store(QObject):
         self.start_background(work, "startup-read")
 
     def _change_startup(self, **change) -> None:
-        """Show ``change`` at once and install it off the UI thread. Each pass installs and
-        removes agents until they match the latest state asked for, so quick changes end
-        where the last one left them."""
+        """Show ``change`` at once and install it off the UI thread, repeating until the
+        agents match the latest change, so quick changes end where the last left them."""
         want = dataclasses.replace(self.startup, **change)
         if want == self.startup:
             return

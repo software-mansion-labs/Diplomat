@@ -61,7 +61,7 @@ G_MACHINES = "⊞"   # the remote machines an agent can offload work to
 
 # --- Network screen glyphs -------------------------------------------------
 G_NETWORK = "⬡"    # the Diplomacy Network (the feed's network category glyph)
-G_LIMITS = "◐"     # the network's own settings: the hours a job may take (a gauge)
+G_LIMITS = "◐"     # the network's own settings (a gauge)
 
 # --- Action-card glyphs (grid actions) -------------------------------------
 G_REVIEW = "☑"   # Review-PRs action

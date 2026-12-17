@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # What install-autostart.sh, install-autoupdate.sh, install-watchdog.sh and the login entry's
-# two scripts write. Runs
-# a copy of install/ laid out as a scratch checkout, with HOME in it too: `swift` is a stub, so
-# build-app.sh lays the bundle out without a build, and it commits, as a checkout moving
-# during a compile would; the binary it lays out is a stub that logs its runs, so an
-# agent's ProgramArguments are run as launchd runs them; launchctl and pkill are stubs
-# that log their arguments; and `rm` refuses anything outside the scratch dir, which
-# keeps the run off this box's /Applications and is the failure the installer's
-# "delete it by hand" arm is for. The Linux twin is linux/tests/test_install_autoupdate.py.
+# two scripts write. Runs a copy of install/ laid out as a scratch checkout, with HOME in it
+# too: `swift` is a stub, so build-app.sh lays the bundle out without a build, and it commits,
+# as a checkout moving during a compile would; the binary it lays out is a stub that logs its
+# runs, so an agent's ProgramArguments are run as launchd runs them; launchctl and pkill are
+# stubs that log their arguments; and `rm` refuses anything outside the scratch dir, which
+# keeps the run off this box's /Applications and is the failure the installer's "delete it by
+# hand" arm is for. The Linux twin is linux/tests/test_install_autoupdate.py.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SCRATCH="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/diplomat-installers.XXXXXX")" && pwd -P)"

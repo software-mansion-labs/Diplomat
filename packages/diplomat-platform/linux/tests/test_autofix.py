@@ -2730,7 +2730,7 @@ def test_conflict_decide_asks_a_head_three_times_and_not_after_a_run_concluded_i
 
 
 def test_conflict_decide_gives_a_head_the_runs_set_one_to_ten_of_them():
-    # PARITY: main.swift ConflictReconcile - none, or no integer, is three.
+    # PARITY: main.swift ConflictReconcile.
     assert [autofix.conflict_attempts(n) for n in (None, "many", 0, 1, 4, 10, 11)] == [
         3, 3, 1, 1, 4, 10, 10]
     assert autofix.conflict_decide(_ci_rec("a", 3), "a", False, 600 * 60.0, 4) == ("dispatch", 4)
@@ -3901,8 +3901,6 @@ def test_a_window_still_at_twenty_minutes_of_stillness_is_closed(store, monkeypa
 
 
 def test_the_operators_stillness_timeout_closes_a_window_sooner(store, monkeypatch):
-    """``agentQuietMinutes`` reaches the applet's own tick: six still minutes are
-    nothing under the default and a wedge under five."""
     import time as _time
     from diplomat_runtime import appconfig
 
@@ -5003,7 +5001,6 @@ def test_a_conflicting_head_gets_three_runs_at_most_and_none_after_one_reported_
 
 
 def test_a_conflicting_head_gets_the_runs_settings_sets(store, monkeypatch):
-    """Three until set, then 1-10 of them."""
     calls = _spawn_recorder(monkeypatch, finish=True)
     assert store.conflict_attempts == 3
     store._save_attempts("myConflictAttempts",
@@ -5174,8 +5171,7 @@ def test_the_drain_runs_a_queued_ci_fix_only_while_its_head_still_fails(
 ])
 def test_a_kind_of_my_prs_work_switched_off_is_queued_not_started(
         store, monkeypatch, switch, snap, queued):
-    """A kind switched off is held as the whole "Fix my PRs" switch holds it: found and
-    queued, started by nothing automatic, and the drain's again once switched back on."""
+    """Held as the whole "Fix my PRs" switch holds its work."""
     store.review_requests_enabled = False
     setattr(store, switch, False)
     calls = _spawn_recorder(monkeypatch, finish=False)
@@ -5211,8 +5207,6 @@ def test_each_kind_switch_holds_its_kind_alone_and_only_under_the_whole_switch(s
 
 
 def test_the_run_answering_threads_on_my_prs_goes_at_the_set_depth(store, monkeypatch):
-    """Deep until set, as it always was; a depth the review ladder does not hold reads as
-    that default."""
     calls = _spawn_recorder(monkeypatch, finish=True)
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     monkeypatch.setattr("diplomat_runtime.promptcore.build_prompt",

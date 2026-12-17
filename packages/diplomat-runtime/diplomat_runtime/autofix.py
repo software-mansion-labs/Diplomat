@@ -415,9 +415,7 @@ CONFLICT_ATTEMPTS_RANGE = range(1, 11)
 
 
 def conflict_attempts(setting) -> int:
-    """A setting of the runs per head as :func:`conflict_decide` takes it: none, or one
-    that is no integer, is :data:`CONFLICT_MAX_ATTEMPTS`, and one out of
-    :data:`CONFLICT_ATTEMPTS_RANGE` is clamped into it. Twin of
+    """A setting of the runs per head as :func:`conflict_decide` takes it. Twin of
     ``ConflictReconcile.attempts``."""
     try:
         n = int(setting)

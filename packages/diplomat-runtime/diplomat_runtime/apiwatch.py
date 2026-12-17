@@ -38,9 +38,8 @@ CONTINUE_MESSAGE = "Go on, there was a Claude API error, continue as normal"
 
 
 def nudge(typed: str) -> str:
-    """``typed`` as the one line it is submitted as: every control character and line or
-    paragraph separator a space, since a newline would submit what follows as a line of
-    its own, then trimmed; blank is :data:`CONTINUE_MESSAGE`. Twin of
+    """``typed`` as the one line it is submitted as (a newline would submit what follows
+    as a line of its own); blank is :data:`CONTINUE_MESSAGE`. Twin of
     ``ApiErrorWatcher.nudge``."""
     line = "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c
                    for c in typed).strip()

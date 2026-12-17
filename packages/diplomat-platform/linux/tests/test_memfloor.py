@@ -86,7 +86,7 @@ def test_no_assets_is_no_floor(monkeypatch):
 
 
 def _settings(**values) -> None:
-    """Hand-writes the operator's ``~/.diplomat/config.json`` (the test's own)."""
+    """Writes the test's own ``~/.diplomat/config.json``."""
     path = appconfig.path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(values), encoding="utf-8")

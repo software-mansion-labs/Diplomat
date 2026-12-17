@@ -1,8 +1,6 @@
-"""The machine guards and the agent timeouts as the shared config holds them: the
-memory and disk floors (read by :mod:`memfloor` and :mod:`diskfloor`, see
-test_memfloor.py and test_diskfloor.py), the run deadline's length and the stillness
-timeout. The Store reads and writes each one clamped to the range it offers; a hand
-edit outside that range is no setting.
+"""The machine guards and agent timeouts as the shared config holds them. How
+:mod:`memfloor` and :mod:`diskfloor` read their floors is in test_memfloor.py and
+test_diskfloor.py.
 """
 
 from __future__ import annotations

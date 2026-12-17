@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Write the XDG autostart entry that starts Diplomat in the background at every login
-# (XFCE, KDE, GNOME, …), the cross-desktop analogue of the macOS login LaunchAgent.
-# install-autostart.sh runs it; the app runs it alone to turn the login start on.
-# Re-runnable.
+# Write the XDG autostart entry that starts Diplomat in the background at every login,
+# the cross-desktop analogue of the macOS login LaunchAgent. install-autostart.sh runs
+# it; the app runs it alone to turn the login start on. Re-runnable.
 set -euo pipefail
 
 LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

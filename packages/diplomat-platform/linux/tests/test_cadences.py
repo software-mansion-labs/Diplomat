@@ -1,5 +1,4 @@
-"""The cadences ``DiplomatApp`` hands its QTimers, as int32 milliseconds: their overrides,
-the poll period settings, and the timers that take a changed one while they wait."""
+"""The cadences ``DiplomatApp`` hands its QTimers, as int32 milliseconds."""
 
 from __future__ import annotations
 
@@ -88,7 +87,7 @@ def test_a_stored_period_that_is_no_whole_number_within_bounds_reads_as_the_defa
 
 @pytest.mark.parametrize("prop, key, default, bounds", SETTINGS)
 def test_a_stored_period_read_back_from_disk_is_taken(prop, key, default, bounds):
-    """QSettings hands back the digits of a number it read from its file."""
+    """QSettings reads numbers back from its file as strings."""
     store = Store()
     store._settings.setValue(key, str(bounds[1]))
     assert getattr(store, prop) == bounds[1]
@@ -120,7 +119,7 @@ def test_a_shorter_period_ends_the_wait_under_way_a_period_after_it_began(qapp):
     timer.set_period(0.6)
     try:
         _spin(lambda: fired, 3)
-        # Not a whole period after the change, which would be a second after it began.
+        # Not a period after the change, which would be at 1s.
         assert fired and 0.55 <= fired[0] - began < 0.85
         # Later waits are whole periods again.
         assert timer.isActive() and timer.interval() == 600
