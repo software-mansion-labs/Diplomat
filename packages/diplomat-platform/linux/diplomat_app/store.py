@@ -960,9 +960,6 @@ class Store(QObject):
         appconfig.set_value(appconfig.AGENT_MODEL, value)
 
     @property
-    def agent_headless(self) -> bool:
-        """Whether spawns are asked to run headless (Settings → AGENT RUNNER). In
-    @property
     def claude_model(self) -> str:
         """The model Claude Code spawns are pinned to as stored, passed as ``--model``;
         empty leaves the choice to Claude Code's own settings, as does anything
@@ -973,6 +970,9 @@ class Store(QObject):
     def claude_model(self, value: str) -> None:
         appconfig.set_value(appconfig.CLAUDE_MODEL, value)
 
+    @property
+    def agent_headless(self) -> bool:
+        """Whether spawns are asked to run headless (Settings → AGENT RUNNER). In
         :mod:`appconfig` beside the runner, which macOS shares."""
         return appconfig.agent_headless()
 
