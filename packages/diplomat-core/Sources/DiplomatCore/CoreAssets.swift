@@ -565,6 +565,7 @@ public enum CoreAssets {
     private static let _telemetry = try? loadJSON("telemetry.json", as: TelemetryModel.self)
     private static let _comms = try? loadComms()
     private static let _pipeline = try? loadPipeline()
+    private static let _settings = try? loadJSON("settings.json", as: SettingsModel.self)
 
     private static func loadPipeline() throws -> PipelineModel {
         var model = try loadJSON("pipeline.json", as: PipelineModel.self)
@@ -681,6 +682,13 @@ public enum CoreAssets {
     public static func pipeline() throws -> PipelineModel {
         guard let p = _pipeline else { return try loadPipeline() }
         return p
+    }
+
+    /// The Settings screen's pages, rows and text from `settings.json`, shared verbatim with
+    /// the Linux front-end.
+    public static func settings() throws -> SettingsModel {
+        guard let s = _settings else { return try loadJSON("settings.json", as: SettingsModel.self) }
+        return s
     }
 
     public static func graphql(_ name: String) throws -> String {
