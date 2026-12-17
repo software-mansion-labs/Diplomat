@@ -872,7 +872,7 @@ class Store(QObject):
 
     @property
     def repo_root_paths(self) -> list[str]:
-        """The repo roots picked in Settings → REPO ROOTS, primary first: every
+        """The repo roots picked in Settings → Repositories, primary first: every
         automatic job runs across all of them. None => ``review.default_repo_path()``;
         ``DIPLOMAT_REPO`` outranks both. Stored raw (a typed ``~/…`` is expanded at
         use) so each row shows back exactly what was entered.
@@ -945,7 +945,7 @@ class Store(QObject):
     @property
     def other_repo_paths(self) -> list[str]:
         """The checkouts besides the repo root that a wizard accepts a pasted link to
-        (Settings → OTHER REPOS), as picked.
+        (Settings → Other checkouts), as picked.
 
         In QSettings rather than :mod:`appconfig`: only a wizard press reads it."""
         return [str(p) for p in (self._settings.value("otherRepoPaths", [], list) or [])]
@@ -988,7 +988,7 @@ class Store(QObject):
 
     @property
     def agent_runner(self) -> str:
-        """Which agent CLI a spawn runs (Settings → AGENT RUNNER). In
+        """Which agent CLI a spawn runs (Settings → Agents). In
         :mod:`appconfig` rather than QSettings, as the repo root is: :mod:`runner`
         reads it Qt-free."""
         return runner.selected()
@@ -1021,7 +1021,7 @@ class Store(QObject):
 
     @property
     def agent_headless(self) -> bool:
-        """Whether spawns are asked to run headless (Settings → AGENT RUNNER). In
+        """Whether spawns are asked to run headless (Settings → Where agents run). In
         :mod:`appconfig` beside the runner, which macOS shares."""
         return appconfig.agent_headless()
 
@@ -5051,7 +5051,7 @@ class Store(QObject):
         """Price what has ended and drop it from the book.
 
         Only on positive evidence that the agent ended, or on the one clock the operator
-        switched on for the runs no evidence reaches (Settings → STALLED AGENTS).
+        switched on for the runs no evidence reaches (Settings → Give up on an automatic task).
 
         The prompt comes out of the run directory, so an applet that restarted mid-agent
         can still attribute the run to its transcript; the in-memory list could not,

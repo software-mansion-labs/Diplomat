@@ -589,7 +589,7 @@ def test_a_runs_unanswered_finding_on_my_pr_is_owed():
 
 
 def test_repo_path_resolution(tmp_path):
-    """Settings → REPO ROOTS drives the `cd` in every spawned session.
+    """Settings → Repositories drives the `cd` in every spawned session.
 
     It lives in the shared appconfig file rather than QSettings, which the runtime
     package that spawns has no Qt to ask. DIPLOMAT_REPO still outranks it;
