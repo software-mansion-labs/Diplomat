@@ -50,7 +50,6 @@ enum CommsTest {
         await run.daemonBanRecords()
         await run.slowGoneOrOldDaemon()
         await run.pollPeriod()
-        run.settingsPill()
         run.agentEnvironment()
         await run.oneMessageSeveralAsks()
         await run.severalRepoRoots()
@@ -1656,14 +1655,6 @@ private extension CommsTestRun {
         (store.commsPollMinutes, store.commsTimedPollEnded) = kept
     }
 
-    // MARK: the Settings pill
-    func settingsPill() {
-        let longError = SlackError.unauthorized.errorDescription ?? ""
-        check("the Settings pill reads the last error, cut to fit",
-              SettingsView.commsErrorPill("invalid_auth") == "invalid_auth"
-                && SettingsView.commsErrorPill(longError) == Store.snippet(longError, max: 48))
-    }
-
     // MARK: the agent's environment
     func agentEnvironment() {
         // The terminal a spawn is typed into, or its tmux server, may carry the Slack login
@@ -2012,7 +2003,6 @@ private extension CommsTestRun {
         await banThatFailed()
         await strandedBeforeItsBan()
         await notifiedPerConversation()
-        settingsCard()
         screenConversations()
     }
 
@@ -2305,29 +2295,6 @@ private extension CommsTestRun {
             items: [], error: nil))
         check("…and none with notifications switched off", notified.count == quiet)
         if let kept { try? kept.write(to: bans) } else { try? FileManager.default.removeItem(at: bans) }
-    }
-
-    func settingsCard() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: 4000),
-                              styleMask: [.titled], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: SettingsView(isPresented: .constant(true))
-            .environmentObject(store))
-        func sliders(in view: NSView?) -> Int {
-            guard let view else { return 0 }
-            return (view is NSSlider ? 1 : 0) + view.subviews.map { sliders(in: $0) }.reduce(0, +)
-        }
-        func drawn(watching: Bool) -> Int {
-            store.commsEnabled = watching
-            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-            window.contentView?.layoutSubtreeIfNeeded()
-            return sliders(in: window.contentView)
-        }
-        let off = drawn(watching: false)
-        let on = drawn(watching: true)
-        check("the Comms card draws no slider: Watch Slack on adds none to the \(off) Settings draws",
-              off > 0 && on == off)
-        window.close()
     }
 
     func screenConversations() {

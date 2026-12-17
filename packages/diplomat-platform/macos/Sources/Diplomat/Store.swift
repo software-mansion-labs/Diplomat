@@ -390,6 +390,16 @@ final class Store: ObservableObject {
             readBack { agentModel = AppConfig.agentModel }
         }
     }
+    /// The login-Keychain item agents read their `GH_TOKEN` from; empty leaves them on gh's
+    /// own login. Read and written as `agentModel` is.
+    @Published var agentTokenKeychainItem: String {
+        didSet {
+            guard writesConfig, !readingConfig,
+                  !configSaved(AppConfig.set(AppConfig.agentTokenKeychainItemKey, agentTokenKeychainItem))
+            else { return }
+            readBack { agentTokenKeychainItem = AppConfig.agentTokenKeychainItem }
+        }
+    }
     /// The model Claude Code spawns are pinned to, passed as `--model`; empty leaves the
     /// choice to Claude Code's own settings, as does anything `AgentRunner.claudePin`
     /// drops. Apart from `agentModel` because each runner names models its own way.
@@ -992,14 +1002,6 @@ final class Store: ObservableObject {
     /// unified activity feed shown in the panel.
     @Published var auditEntries: [AuditEntry] = []
 
-    /// Whether Settings draws each row's long-form explanation (the header's *Explain*
-    /// switch). Off by default: the paragraphs answer questions a first read raises and
-    /// are noise on every read after it. Persisted, so the answer to "do I want these"
-    /// is given once rather than on every visit.
-    @Published var settingsExplain: Bool {
-        didSet { persist(settingsExplain, forKey: Keys.settingsExplain) }
-    }
-
     /// Self-update progress for the Settings "UPDATE" section. Nil until the first check.
     @Published var updateState: AppUpdateState?
 
@@ -1574,7 +1576,6 @@ final class Store: ObservableObject {
         static let apiWatchContinues = "apiWatchContinues"
         static let myConflictAttempts = "myConflictAttempts"
         static let myCIAttempts = "myCIAttempts"
-        static let settingsExplain = "settingsExplain"
         static let allocatorSetupDone = "allocatorSetupDone"
         static let autoUpdateAt = "autoUpdateAt"
         static let queuedTaskOrder = "queuedTaskOrder"
@@ -1787,6 +1788,7 @@ final class Store: ObservableObject {
         localRepoPaths = defaults.stringArray(forKey: Keys.localRepoPaths) ?? []
         agentRunner = AppConfig.agentRunner
         agentModel = AppConfig.agentModel
+        agentTokenKeychainItem = AppConfig.agentTokenKeychainItem
         claudeModel = AppConfig.claudeModel
         agentHeadless = AppConfig.agentHeadless
         claudeAccounts = AppConfig.editableClaudeAccounts
@@ -1846,7 +1848,6 @@ final class Store: ObservableObject {
         verdictWithholdCommunity = defaults.object(forKey: Keys.verdictWithholdCommunity) as? Bool ?? true
         apiWatchEnabled = defaults.object(forKey: Keys.apiWatchEnabled) as? Bool ?? true
         apiWatchMessage = defaults.string(forKey: Keys.apiWatchMessage) ?? ""
-        settingsExplain = defaults.bool(forKey: Keys.settingsExplain)
         commsEnabled = defaults.object(forKey: Keys.commsEnabled) as? Bool ?? false
         commsKeywordsRaw = defaults.string(forKey: Keys.commsKeywordsRaw) ?? ""
         commsSenderAllowlistRaw = defaults.string(forKey: Keys.commsSenderAllowlistRaw) ?? ""

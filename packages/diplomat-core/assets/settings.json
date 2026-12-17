@@ -8,7 +8,7 @@
       "toggle": "a switch",
       "segmented": "options [{value, label}] or optionsFrom; empty (the stored value that means the default, e.g. \"\") and emptyLabel (the label of its option)",
       "menu": "a pop-up of options [{value, label}] or optionsFrom",
-      "slider": "range [lo, hi], step, format (a template with {n}, or a named one: percentFree, gib, usd, minutes, hours), minLabel, maxLabel",
+      "slider": "range [lo, hi], step, format (a template with {n}, or a named one: percentFree, usd, minutes, hours), minLabel, maxLabel",
       "number": "a field with a stepper: range, step, unit",
       "text": "placeholder (may hold {tokens})",
       "checks": "items [{id, label}], each its own bool setting",

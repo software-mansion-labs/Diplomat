@@ -154,15 +154,15 @@ enum WindowTest {
                       && abs($0.maxX - (size.width - 10 - 12 - PipelineView.detailWidth)) < 0.5
               } == true,
               "\(graph.map { "\($0)" } ?? "no graph") in \(size)")
-        let settingsTip = "Show what each setting does, in full"
+        func onSettings() -> Bool {
+            views(NSSearchField.self, in: filled.contentView).contains { $0.placeholderString == SettingsView.searchPrompt }
+        }
         NotificationCenter.default.post(name: MainWindow.openSettings, object: nil)
         settle(filled)
-        check("a switch from it to Settings lands there",
-              toolTips(in: filled.contentView).contains(settingsTip))
+        check("a switch from it to Settings lands there", onSettings())
         filled.setContentSize(NSSize(width: MainRoot.width - 300, height: 800))
         settle(filled)
-        check("…and Settings stays up as the window narrows past the panel",
-              toolTips(in: filled.contentView).contains(settingsTip))
+        check("…and Settings stays up as the window narrows past the panel", onSettings())
         filled.close()
         func selected(height: CGFloat) -> NSWindow {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: height),

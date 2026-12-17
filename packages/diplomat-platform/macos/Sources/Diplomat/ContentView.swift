@@ -62,9 +62,8 @@ struct ContentView: View {
             header
             switch screen {
             case .settings:
-                // Settings uses the same two-column layout as the main panel below.
                 SettingsView(isPresented: presenting(.settings))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .comms:
                 CommsView(isPresented: presenting(.comms))
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -91,7 +90,7 @@ struct ContentView: View {
             }
         }
         .padding(10)
-        .preference(key: MainRoot.Fills.self, value: screen == .pipeline)
+        .preference(key: MainRoot.Fills.self, value: screen == .pipeline || screen == .settings)
         .background(cmdFCatcher)
         .animation(.easeInOut(duration: 0.18), value: store.agentRows)
         .animation(.easeInOut(duration: 0.18), value: store.queuedTasks)
