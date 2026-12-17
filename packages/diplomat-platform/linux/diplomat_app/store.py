@@ -7049,7 +7049,8 @@ class Store(QObject):
             return "It is assigned to someone else"
         if item.get("hold"):
             return str(item["hold"])
-        return "Diplomat has this Linear issue's text only while Open fix PRs is on"
+        return ("Diplomat has this Linear issue's text only while Open fix PRs is on and "
+                "Whose issues takes it in")
 
     def pipeline_ban_unread(self) -> str | None:
         """Why a sync would rate, split and take over nothing: the ban list cannot be

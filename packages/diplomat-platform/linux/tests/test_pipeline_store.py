@@ -1490,7 +1490,8 @@ def test_start_fix_says_why_it_queued_nothing(pipe, monkeypatch):
     assert pipe.pipeline_start_fix(_item()) == "The pipeline is off"
     pipe.pipeline_enabled = True
     assert pipe.pipeline_start_fix(linear) == ("Diplomat has this Linear issue's text only "
-                                               "while Open fix PRs is on")
+                                               "while Open fix PRs is on and Whose issues "
+                                               "takes it in")
     assert pipe.pipeline_start_fix(held) == "Linear team OPS has no root to fix it in"
     assert pipe.pipeline_start_fix(elsewhere) == (
         "x/y is no GitHub repo root here, so there is nowhere to fix it")
