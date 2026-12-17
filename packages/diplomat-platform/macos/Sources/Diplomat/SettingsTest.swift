@@ -164,6 +164,7 @@ enum SettingsTest {
         check("…and is once it shows", found("Config folders you signed in under").contains("claudeAccounts"))
         store.agentRunner = runner
         check("a blank search finds nothing", found("  ").isEmpty)
+        check("the auto-fix banner opens the page of the fixer's switch", SettingsView.autofixPage == "work")
 
         print("settings: every page builds")
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: 4000),

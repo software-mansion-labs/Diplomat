@@ -10,6 +10,7 @@ enum SettingsEditorText {
 
 /// The bespoke editor a row's `custom` names.
 struct SettingsCustomView: View {
+    @EnvironmentObject var store: Store
     let kind: SettingsCustom
     let row: SettingsModel.Row
 
@@ -26,17 +27,9 @@ struct SettingsCustomView: View {
         case .pipelineLimits: PipelineLimitsEditor()
         case .linearLogin: LinearLoginEditor()
         case .slackLogin: SlackLoginEditor()
-        case .allocator: AllocatorButtons(status: nil).modifier(AllocatorStatus())
+        case .allocator: AllocatorButtons(status: store.allocatorInstall)
         case .tools: ToolsEditor()
         }
-    }
-}
-
-/// Hands the allocator's buttons the Store's last read of the install.
-private struct AllocatorStatus: ViewModifier {
-    @EnvironmentObject var store: Store
-    func body(content: Content) -> some View {
-        AllocatorButtons(status: store.allocatorInstall)
     }
 }
 

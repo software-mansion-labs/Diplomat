@@ -18,6 +18,8 @@ struct SettingsView: View {
     /// The page the screen was last on, which it opens on next, for this launch.
     static var lastPage: String?
     static let searchPrompt = "Search"
+    /// Where the panel's auto-fix banner opens Settings: the fixer's switch.
+    static var autofixPage: String? { SettingsRegistry.page(holding: "prAutofixEnabled")?.id }
 
     init(isPresented: Binding<Bool>, page: String? = nil, query: String = "", expanded: Set<String> = []) {
         _isPresented = isPresented

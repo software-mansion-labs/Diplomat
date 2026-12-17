@@ -287,6 +287,7 @@ struct ContentView: View {
             let live = store.autofixStatus?.isLive == true
             let accent = live ? Color.green : Color.orange
             Button {
+                SettingsView.lastPage = SettingsView.autofixPage
                 withAnimation(.easeInOut(duration: 0.15)) { screen = .settings }
             } label: {
                 HStack(spacing: 7) {

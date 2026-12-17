@@ -268,6 +268,10 @@ enum SettingsRegistry {
 
     static func page(_ id: String) -> SettingsModel.Page? { pages.first { $0.id == id } }
 
+    static func page(holding rowId: String) -> SettingsModel.Page? {
+        pages.first { $0.blocks.contains { $0.rows.contains { $0.id == rowId } } }
+    }
+
     static func row(_ id: String) -> SettingsModel.Row? {
         for page in pages { for block in page.blocks { if let r = block.rows.first(where: { $0.id == id }) { return r } } }
         return nil
@@ -298,23 +302,31 @@ enum SettingsRegistry {
         statuses[row.id]?(s) ?? []
     }
 
-    /// Whether the control goes under the title: a list, or one too wide to sit beside it.
+    /// Whether the control goes under the title: a list, or one that would leave the title
+    /// too little room beside it.
     static func spans(_ row: SettingsModel.Row, _ s: Store) -> Bool {
-        let room: CGFloat = 300
+        let width: CGFloat
         switch row.control {
         case .custom:
             if row.custom == SettingsCustom.linearLogin.rawValue { return s.linearKey != nil && s.linearLogin == nil }
             return row.custom.flatMap(SettingsCustom.init(rawValue:))?.spans ?? true
         case .segmented:
-            return options(row).reduce(0) { $0 + textWidth($1.label) + 24 } > room
+            // Every segment is as wide as the widest.
+            let options = options(row)
+            width = CGFloat(options.count) * ((options.map { textWidth($0.label) }.max() ?? 0) + 18)
         case .checks:
-            return row.items.reduce(0) { $0 + textWidth($1.label) + 30 } > room
+            width = row.items.reduce(0) { $0 + textWidth($1.label) + 38 }
         case .text:
             let shown = access[row.id]?.text(s) ?? ""
-            return textWidth(shown.isEmpty ? filled(row.placeholder, s) ?? "" : shown) > SettingsMetrics.fieldWidth - 16
+            if textWidth(shown.isEmpty ? filled(row.placeholder, s) ?? "" : shown) > SettingsMetrics.fieldWidth - 16 {
+                return true
+            }
+            width = SettingsMetrics.fieldWidth
         case .toggle, .menu, .slider, .number:
             return false
         }
+        let label = max(textWidth(row.title) + (row.more == nil ? 0 : 24), SettingsMetrics.labelWidth)
+        return (row.nested ? SettingsMetrics.row - SettingsMetrics.indent : SettingsMetrics.row) - 20 - width < label
     }
 
     static func textWidth(_ s: String) -> CGFloat {
@@ -390,6 +402,11 @@ enum SettingsMetrics {
     /// to this width, centred in the pane.
     static let column: CGFloat = 680
     static let sidebar: CGFloat = 210
+    /// What a row's content gets of the column, inside its section's insets.
+    static let row: CGFloat = 540
+    static let indent: CGFloat = 22
+    /// The narrowest a title and its help may be beside a control.
+    static let labelWidth: CGFloat = 200
     static let fieldWidth: CGFloat = 260
     static let sliderWidth: CGFloat = 200
 }

@@ -347,12 +347,15 @@ struct PipelineLimitsEditor: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 6)
-                    level(row, \.complexity, "complexity")
-                    level(row, \.risk, "risk")
+                    menu(PipelineLimitsEditor.level(store, row, \.complexity), PipelineLevel.allCases,
+                         "\(row.title) complexity limit") { $0.rawValue.capitalized }
+                    menu(PipelineLimitsEditor.level(store, row, \.risk), PipelineLevel.allCases,
+                         "\(row.title) risk limit") { $0.rawValue.capitalized }
                     if row.root.isGitLab {
                         Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                     } else {
-                        depth(row.root)
+                        menu(PipelineLimitsEditor.depth(store, row.root), ReviewCatalog.depths().map(\.id),
+                             "\(row.title) depth") { $0.capitalized }
                     }
                 }
             }
@@ -361,28 +364,27 @@ struct PipelineLimitsEditor: View {
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color(nsColor: .separatorColor)))
     }
 
-    private func level(_ row: (root: PRRef.LocalRepo, title: String),
-                       _ dimension: WritableKeyPath<PipelineRating, PipelineLevel>, _ name: String) -> some View {
-        let value = Binding<PipelineLevel>(
-            get: { store.pipelineLimit(row.root)[keyPath: dimension] },
-            set: { v in
-                var limit = store.pipelineLimit(row.root)
-                limit[keyPath: dimension] = v
-                HighRiskLimit.set(store, row.root, limit, title: row.title)
-            })
-        return Picker("\(row.title) \(name) limit", selection: value) {
-            ForEach(PipelineLevel.allCases, id: \.self) { Text(verbatim: $0.rawValue.capitalized).tag($0) }
+    private func menu<V: Hashable>(_ value: Binding<V>, _ options: [V], _ title: String,
+                                   _ label: @escaping (V) -> String) -> some View {
+        Picker(title, selection: value) {
+            ForEach(options, id: \.self) { Text(verbatim: label($0)).tag($0) }
         }
         .pickerStyle(.menu).labelsHidden().fixedSize().controlSize(.small)
     }
 
-    private func depth(_ root: PRRef.LocalRepo) -> some View {
-        let value = Binding<String>(get: { store.pipelineDepth(root) },
-                                    set: { store.pipelineDepths[root.key] = $0 })
-        return Picker("\(root.slug) depth", selection: value) {
-            ForEach(ReviewCatalog.depths().map(\.id), id: \.self) { Text(verbatim: $0.capitalized).tag($0) }
-        }
-        .pickerStyle(.menu).labelsHidden().fixedSize().controlSize(.small)
+    /// A root's limit in one dimension; risk raised to high only once confirmed.
+    static func level(_ store: Store, _ row: (root: PRRef.LocalRepo, title: String),
+                      _ dimension: WritableKeyPath<PipelineRating, PipelineLevel>) -> Binding<PipelineLevel> {
+        Binding(get: { store.pipelineLimit(row.root)[keyPath: dimension] },
+                set: { v in
+                    var limit = store.pipelineLimit(row.root)
+                    limit[keyPath: dimension] = v
+                    HighRiskLimit.set(store, row.root, limit, title: row.title)
+                })
+    }
+
+    static func depth(_ store: Store, _ root: PRRef.LocalRepo) -> Binding<String> {
+        Binding(get: { store.pipelineDepth(root) }, set: { store.pipelineDepths[root.key] = $0 })
     }
 }
 

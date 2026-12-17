@@ -46,7 +46,7 @@ struct SettingsRowView: View {
                 SettingsControl(row: row).disabled(!enabled)
             }
         }
-        .padding(.leading, row.nested ? 22 : 0)
+        .padding(.leading, row.nested ? SettingsMetrics.indent : 0)
         .padding(.vertical, 3)
     }
 
@@ -241,7 +241,8 @@ struct SettingsSlider: View {
     }
 }
 
-/// A number in a field with a stepper beside it, then its unit.
+/// A number in a field with a stepper beside it, then its unit, in a fixed width so the
+/// fields of a page line up.
 struct SettingsNumberField: View {
     let row: SettingsModel.Row
     @Binding var value: Double
@@ -250,14 +251,13 @@ struct SettingsNumberField: View {
         let range = row.range ?? 0...Double(Int.max)
         let held = Binding<Double>(get: { value }, set: { value = min(max($0, range.lowerBound), range.upperBound) })
         HStack(spacing: 6) {
-            TextField(row.title, value: held, format: .number)
+            TextField(row.title, value: held, format: .number.grouping(.never))
                 .textFieldStyle(.roundedBorder).labelsHidden()
                 .multilineTextAlignment(.trailing)
                 .frame(width: 80)
             Stepper(row.title, value: held, in: range, step: row.step ?? 1).labelsHidden()
-            if let unit = row.unit {
-                Text(verbatim: unit).font(.system(size: 13)).foregroundStyle(.secondary)
-            }
+            Text(verbatim: row.unit ?? "").font(.system(size: 13)).foregroundStyle(.secondary)
+                .frame(width: 80, alignment: .leading)
         }
     }
 }

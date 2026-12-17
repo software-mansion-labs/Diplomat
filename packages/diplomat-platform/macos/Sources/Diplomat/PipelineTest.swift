@@ -396,21 +396,18 @@ private extension PipelineTestRun {
                          (true, true, true)].map { scopeShown(github: $0.0, linear: $0.1, gitLab: $0.2) }
         print("  Label scopes shown with none, GitHub, Linear, GitLab, all mirrored: \(scopeRows)")
         check("Settings draws the label scopes whichever mirrors are on", scopeRows == [true, true, true, true, true])
-        func mirrorBox(_ title: String) -> NSButton? {
-            (PipelineTest.views(in: settingsWindow.contentView) as [NSButton]).first {
-                $0.title == title && !($0 is NSPopUpButton)
-            }
+        // A checkbox's label is SwiftUI's own text: it is told apart by what it follows.
+        func checkboxes() -> [NSButton] {
+            (PipelineTest.views(in: settingsWindow.contentView) as [NSButton]).filter { !($0 is NSPopUpButton) }
         }
+        store.pipelineMirrorGitLab = false
+        settle(settingsWindow)
+        let unmirrored = checkboxes().map(\.state)
         store.pipelineMirrorGitLab = true
         settle(settingsWindow)
-        let gitLabBox = mirrorBox("GitLab")
-        let drawnOn = gitLabBox?.state
-        gitLabBox?.state = .off
-        gitLabBox.map { _ = $0.sendAction($0.action, to: $0.target) }
-        settle(settingsWindow)
-        print("  the GitLab checkbox drawn \(String(describing: drawnOn))")
-        check("…and Mirror ratings to GitLab as a checkbox drawn on, which turns it off",
-              drawnOn == .on && !store.pipelineMirrorGitLab)
+        let drawnOn = zip(unmirrored, checkboxes()).filter { $0.0 != $0.1.state }.map(\.1.state)
+        print("  checkboxes following Mirror ratings to GitLab, drawn: \(drawnOn.map(\.rawValue))")
+        check("…and Mirror ratings to GitLab as the one checkbox it turns", drawnOn == [.on])
         store.pipelineMirrorGitLab = true
         func switches() -> [NSSwitch] { PipelineTest.views(in: settingsWindow.contentView) }
         let everyRootOn = switches().map(\.state)
@@ -431,91 +428,67 @@ private extension PipelineTestRun {
         store.pinRoots(rootsShown + [PRRef.LocalRepo(owner: "g", repo: "third", path: scratch.path)])
         settle(settingsWindow)
         check("…one switch a root", switches().count == switchesShown + 1)
-        // Per root, a Complexity menu and a Risk one, of the three levels, then for a GitHub
-        // root a Depth one of every review depth.
-        let levelTitles = PipelineLevel.allCases.map { $0.rawValue.capitalized }
-        let depthTitles = ReviewCatalog.depths().map { $0.id.capitalized }
-        func menus(_ titles: [String]) -> [NSPopUpButton] {
+        // Per root, a Complexity pop-up and a Risk one, then for a GitHub root a Depth one,
+        // after the sync's. SwiftUI fills a pop-up's menu only as it opens, so what is
+        // drawn is read off their titles, and a pick goes through the editor's bindings.
+        func popups() -> [String] {
             settle(settingsWindow)
-            return (PipelineTest.views(in: settingsWindow.contentView) as [NSPopUpButton]).filter { $0.itemTitles == titles }
+            return (PipelineTest.views(in: settingsWindow.contentView) as [NSPopUpButton]).map(\.title)
         }
-        func pick(_ menu: NSPopUpButton, _ index: Int) {
-            menu.selectItem(at: index)
-            if let item = menu.selectedItem, let action = item.action {
-                NSApp.sendAction(action, to: item.target, from: item)
-            } else {
-                _ = menu.sendAction(menu.action, to: menu.target)
-            }
-        }
+        let roots = store.roots
+        store.pipelineLimits = [roots[1].key: PipelineRating(risk: .high, complexity: .medium)]
+        store.pipelineDepths = [roots[0].key: "max", roots[2].key: "quick"]
+        let drawn = popups()
+        print("  pop-ups drawn over o/r, gitlab.com/g/third and g/third: \(drawn)")
+        check("Fast-track limits: per root in their order its complexity and risk, and its depth on a GitHub root alone",
+              drawn.dropFirst() == ["Low", "Low", "Max", "Medium", "High", "Low", "Low", "Quick"])
+        store.pipelineLimits = [:]
+        store.pipelineDepths = [:]
         var written: [String] = []
-        let limitMenus = menus(levelTitles)
-        for menu in limitMenus.indices.filter({ $0 % 2 == 0 }).map({ limitMenus[$0] }) {
+        for row in SettingsView.pipelineLimitRows(roots) {
             store.pipelineLimits = [:]
-            settle(settingsWindow)
-            pick(menu, 1)
-            settle(settingsWindow)
+            PipelineLimitsEditor.level(store, row, \.complexity).wrappedValue = .medium
             written += store.pipelineLimits.keys
         }
-        print("  a Complexity menu set to medium writes: \(written)")
-        check("Fast-track limits: a Complexity menu per root, in their order, each writing its root's by its key",
+        print("  a Complexity pop-up set to medium writes: \(written)")
+        check("…each Complexity one writing its root's by its key",
               written == ["o/r", "gitlab.com/g/third", "g/third"]
                   && store.pipelineLimits == ["g/third": PipelineRating(risk: .low, complexity: .medium)])
-        // o/r's Risk menu: high asks first, once the menu's action is over.
+        // o/r's Risk pop-up: high asks first, once the pick is over.
         var asked: [String] = []
         var answer = false
         HighRiskLimit.confirm = { asked.append($0); return answer }
-        func setRisk(_ to: [Int]) -> [String] {
-            let risk = menus(levelTitles)[1]
-            for at in to { pick(risk, at) }
+        let orRow = SettingsView.pipelineLimitRows(roots)[0]
+        func setRisk(_ to: [PipelineLevel]) -> [String] {
+            for level in to { PipelineLimitsEditor.level(store, orRow, \.risk).wrappedValue = level }
             let during = asked
             settle(settingsWindow)
             return during
         }
         let mediumRisk = PipelineRating(risk: .medium, complexity: .low)
         store.pipelineLimits = ["o/r": mediumRisk]
-        settle(settingsWindow)
-        let askedDuring = setRisk([2])
-        check("Fast-track limits: risk set to high asks once the menu's action is over, a no keeping it",
+        let askedDuring = setRisk([.high])
+        check("Fast-track limits: risk set to high asks once the pick is over, a no keeping it",
               askedDuring.isEmpty && asked == ["o/r"] && store.pipelineLimits == ["o/r": mediumRisk])
         answer = true
-        _ = setRisk([2, 2, 2])
+        _ = setRisk([.high, .high, .high])
         check("…a yes raising it, its complexity kept, asked once a change",
               asked == ["o/r", "o/r"] && store.pipelineLimits == ["o/r": PipelineRating(risk: .high, complexity: .low)])
-        _ = setRisk([0])
+        _ = setRisk([.low])
         store.pipelineLimits = ["o/r": mediumRisk]
-        settle(settingsWindow)
-        _ = setRisk([2, 0])
+        _ = setRisk([.high, .low])
         check("…lowered with no question, nor one for high left before it was asked",
               asked == ["o/r", "o/r"] && store.pipelineLimits == ["o/r": .low])
         HighRiskLimit.confirm = HighRiskLimit.ask
         store.pipelineLimits = [:]
-        var depthsWritten: [String] = []
-        for at in menus(depthTitles).indices {
-            store.pipelineDepths = [:]
-            pick(menus(depthTitles)[at], 1)
-            settle(settingsWindow)
-            depthsWritten += store.pipelineDepths.keys
-        }
-        print("  a Depth menu set to standard writes: \(depthsWritten)")
-        check("…and a Depth menu per GitHub root alone", depthsWritten == ["o/r", "g/third"])
-        store.pipelineDepths = [:]
         check("…each titled by its slug, a GitLab one sharing a GitHub one's by its host too",
               SettingsView.pipelineLimitRows([PRRef.LocalRepo(owner: "o", repo: "r", path: ""),
                                               PRRef.LocalRepo(owner: "o", repo: "r", path: "",
                                                               host: "gitlab.example.com")]).map(\.title)
                   == ["o/r", "gitlab.example.com/o/r"])
-        store.pipelineLimits = [:]
         store.pinRoots(rootsShown)
-        let atDeep = menus(depthTitles).map(\.indexOfSelectedItem)
-        store.pipelineDepths = ["o/r": "max"]
-        let atMax = menus(depthTitles).map(\.indexOfSelectedItem)
-        print("  depth menus at deep \(atDeep), at max \(atMax)")
-        check("Settings draws a depth menu following the root's depth: deep, then max",
-              atDeep == [depthTitles.firstIndex(of: "Deep") ?? -1]
-                  && atMax == [depthTitles.firstIndex(of: "Max") ?? -1])
-        menus(depthTitles).first.map { pick($0, 1) }
-        settle(settingsWindow)
-        check("…setting it writes that root's depth through, its limit untouched",
+        PipelineLimitsEditor.depth(store, roots[0]).wrappedValue = "standard"
+        check("…a Depth one writing that root's depth through, its limit untouched",
               store.pipelineDepths == ["o/r": "standard"] && store.pipelineLimits.isEmpty)
         store.pipelineDepths = [:]
         settingsWindow.close()
