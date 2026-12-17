@@ -282,10 +282,10 @@ wins over both ([details](automation.md#the-memory-floors)).
   automatic agent whose processes hold the most memory is stopped with its whole process tree,
   builds included. Panel runs are never stopped. While the floor above is on, this one is at most
   it (`memoryStopPct`, `DIPLOMAT_MEMORY_STOP_PCT`).
-- **Hold work and updates below** (**5 GiB** free; 0-100 GiB, 0 off) - the
+- **Hold work and updates below** (**5 GiB** free; 0-500 GiB, 0 off) - the
   [free-disk floor](automation.md#the-free-disk-floor): automatic work, and the daily update, wait
-  while the volume of any repo root or of `~/.diplomat` has less free (`minFreeDiskGiB`, up to 500
-  by hand; `DIPLOMAT_MIN_FREE_DISK_MIB`).
+  while the volume of any repo root or of `~/.diplomat` has less free (`minFreeDiskGiB`,
+  `DIPLOMAT_MIN_FREE_DISK_MIB`).
 
 ## Pipeline
 
@@ -582,14 +582,14 @@ job's log and re-runs a flaky one, which takes `actions`. To give agents just th
 2. **Store** it where only you can read it. On macOS, in the login Keychain
    (`-w` last makes `security` prompt for it, so it stays out of your shell history):
    ```bash
-   security add-generic-password -a "$USER" -s diplomat-agent-token -w
+   security add-generic-password -a "$USER" -s diplomat-agent-gh -w
    ```
    On Linux, in a file only you can read:
    ```bash
    (umask 077; read -rs t; printf '%s\n' "$t" > ~/.diplomat/agent-token)
    ```
 3. **Name** it in **Agents → Token agents use**: the Keychain item on macOS
-   (`diplomat-agent-token`), the file on Linux (`~/.diplomat/agent-token`). Only the name is kept,
+   (`diplomat-agent-gh`), the file on Linux (`~/.diplomat/agent-token`). Only the name is kept,
    in `~/.diplomat/config.json` (`agentTokenKeychainItem`, `agentTokenFile`), since that file is
    world-readable.
 
