@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import gc
+import json
 import re
 import weakref
 
@@ -1034,6 +1035,9 @@ def test_the_settings_switch_flips_the_setting_and_follows_it(app, monkeypatch):
     ran = []
     monkeypatch.setattr(da, "run_installer", lambda script, arg: ran.append(arg) or {
         "daemonRunning": arg != "--stop-daemon"})
+    # Whichever reads the daemon first, the switch's cycle or a tick, hears it answer.
+    answer = network.Snapshot.parse(json.dumps(snapshot()))
+    monkeypatch.setattr(dn, "state", lambda: answer)
     store = Store()
     view = SettingsView(store)
     view.select("network")
@@ -1048,6 +1052,8 @@ def test_the_settings_switch_flips_the_setting_and_follows_it(app, monkeypatch):
     assert store.wait_for_background() == []
     assert appconfig.read()[network.ENABLED_KEY] is True and ran == ["--start-daemon"]
     assert state.text() == "On" and devices.isEnabled()
+    store._note_network_state(None)
+    assert state.text() == "On · the daemon is not answering"
 
     # Flipped from the Network screen: the Settings switch follows, and writes nothing.
     store.set_network_enabled(False)
