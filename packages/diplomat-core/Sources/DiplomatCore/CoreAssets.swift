@@ -351,6 +351,8 @@ public enum CoreAssets {
             public let fastTrack: String
             public let cleared: String
             public let fractured: String
+            /// The prefix of Diplomat's internal labels, kept in ratings.json, never on a tracker.
+            public let meta: String
             /// Hex digits, for the labels Diplomat creates.
             public let color: String
             /// The most kept ratings a sync mirrors as labels, past the ones it rates.
@@ -425,6 +427,8 @@ public enum CoreAssets {
         public let stopLabels: [String]
         public let levels: Levels
         public let floor: Floor
+        /// The version of how ratings are made, kept with each one.
+        public let scoring: Int
         public let rater: Rater
         public let fracture: Fracture
         public struct MergeComment: Decodable {
@@ -443,7 +447,7 @@ public enum CoreAssets {
         private enum CodingKeys: String, CodingKey {
             case syncSecs, minSyncSecs, maxItems, maxEvents, maxLogBytes, httpTimeoutSecs,
                  linearAPI, linearMCP, linearMaxIssues, githubMaxItems, githubPage, labels, triageLabels, stopLabels, levels, floor,
-                 rater, fracture, blocks, cleanMarker, mergeComment, updateWaitSecs
+                 scoring, rater, fracture, blocks, cleanMarker, mergeComment, updateWaitSecs
         }
 
         /// The labels that put a merged or closed item on the graph.
