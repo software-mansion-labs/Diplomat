@@ -23,10 +23,10 @@ from diplomat_app.settingsview import ResultRow, SettingsView, Slider
 from diplomat_app.store import Store
 from diplomat_app.widgets import SegmentedControl
 from diplomat_runtime import autofix, comms, core, review
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
 
 pytest.importorskip("PySide6")
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 
 @pytest.fixture
@@ -69,6 +69,7 @@ def _pipeline_view(make_view, monkeypatch, **settings):
                         lambda self: synced.append(self.pipeline_enabled))
     monkeypatch.setattr(Store, "run_autofix_poll_async", lambda self: None)
     return make_view(**settings), synced
+
 
 @pytest.fixture(autouse=True)
 def no_kicks(monkeypatch):
@@ -376,6 +377,17 @@ def test_the_run_deadline_stays_live_with_the_api_watch_off(make_view):
     assert _line(view.row("apiWatchEnabled")) is None
 
 
+def test_the_api_watch_line_counts_its_continues_even_while_it_is_off(make_view):
+    view, row = _on(make_view, "apiWatchEnabled", api_watch_enabled=False)
+    assert _line(row) is None
+    view.store.api_watch_continues = 3
+    view.store.apiwatch_changed.emit()
+    assert _line(row) == ("3 continued so far", NORMAL)
+    view.store.apiwatch_status = {"updatedAt": time.time(), "watching": 2, "tmux": True}
+    row.input.setChecked(True)
+    assert _line(row) == ("Watching 2 panes · 3 continued so far", NORMAL)
+
+
 # MARK: reviews
 
 
@@ -400,14 +412,36 @@ def test_typing_an_author_allowlist_writes_through(make_view):
     assert view.store.review_allowlist == []
 
 
+_VERDICTS = ("autoApproveEnabled", "verdictWithhold", "softApproveEnabled")
+
+
 def test_the_author_allowlist_stays_editable_while_the_monitor_is_off(make_view):
     """A switched-off monitor still polls and lists what it finds, and the list decides
-    which requests those are."""
-    view, row = _on(make_view, "reviewAllowlistRaw", review_requests_enabled=False)
+    which requests those are. The verdict rows end with it: nothing they govern happens
+    until a review runs."""
+    view, row = _on(make_view, "reviewAllowlistRaw", review_requests_enabled=False,
+                    auto_approve_enabled=True)
     assert row.isEnabled() and row.isVisibleTo(view)
+    assert [view.row(v).isEnabled() for v in _VERDICTS] == [False, False, False]
     view.row("reviewRequestsEnabled").input.setChecked(True)
     assert view.store.review_requests_enabled is True
     assert row.isEnabled() and row.isVisibleTo(view)
+    assert [view.row(v).isEnabled() for v in _VERDICTS] == [True, True, True]
+
+
+def test_the_verdict_exceptions_are_live_only_while_reviews_and_verdicts_both_are(make_view):
+    view, _row = _on(make_view, "verdictWithhold", review_requests_enabled=True,
+                     auto_approve_enabled=False)
+    assert [view.row(v).isEnabled() for v in _VERDICTS] == [True, False, True]
+    view.row("autoApproveEnabled").input.setChecked(True)
+    assert [view.row(v).isEnabled() for v in _VERDICTS] == [True, True, True]
+    view.row("reviewRequestsEnabled").input.setChecked(False)
+    assert [view.row(v).isEnabled() for v in _VERDICTS] == [False, False, False]
+    assert view.store.auto_approve_enabled is True
+
+
+_STANDARD = ("Focused review: Check the changed behavior and verify credible findings in one "
+             "pass.")
 
 
 def test_the_review_depth_picker_opens_on_standard_and_writes_through(make_view):
@@ -416,9 +450,31 @@ def test_the_review_depth_picker_opens_on_standard_and_writes_through(make_view)
     assert isinstance(picker, SegmentedControl)
     assert [b.text() for b in picker._group.buttons()] == ["Quick", "Standard", "Deep", "Max"]
     assert picker.value() == "standard"
+    assert _line(row) == (_STANDARD, NORMAL)
     picker._group.button(review.depth_ids().index("max")).click()
     assert view.store.auto_review_default_depth == "max"
     assert picker.value() == "max"
+    assert _line(row) == ("Full E2E · max: Run the affected workflows end to end and reproduce "
+                          "findings.", NORMAL)
+
+
+def test_the_reviews_page_says_whose_requests_it_reviews(make_view):
+    """The owed count is the switch's own line, not the page's."""
+    view, row = _on(make_view, "reviewRequestsEnabled", review_requests_enabled=False)
+    state = view.page_views["reviews"].state
+    assert (state.text(), state.tone) == ("Off: requests wait in the queue", NORMAL)
+    row.input.setChecked(True)
+    assert (state.text(), state.tone) == ("On · from anyone", NORMAL)
+    allowlist = view.row("reviewAllowlistRaw").input
+    allowlist.setText("@Alice, bob")
+    assert state.text() == "On · from 2 authors"
+    allowlist.setText("carol")
+    assert state.text() == "On · from 1 author"
+
+    view.store.unaddressed_reviews = 2
+    view.store.autofix_changed.emit()
+    assert state.text() == "On · from 1 author"
+    assert _line(row) == ("2 reviews owed, retried until it lands", WARN)
 
 
 def test_the_depth_rows_stay_editable_while_the_monitor_is_off(make_view):
@@ -485,6 +541,16 @@ def test_the_depth_table_opens_on_me_at_max_and_writes_every_edit_through(make_v
     assert view.store.auto_review_overrides == [Override("@HubGan", "deep")]
     [(login, _box, _remove)] = _author_lines(editor)
     assert login.text() == "@HubGan"
+
+
+def test_a_saved_depth_the_table_does_not_know_shows_blank_and_is_kept(make_view):
+    Override = autofix.AutoReviewOverride
+    saved = [Override(None, "max"), Override("bob", "ultra")]
+    view, row = _on(make_view, "autoReviewOverrides", auto_review_overrides=saved)
+    [_me, known, _remove], [_login, unknown, _remove2] = _author_lines(row.editor)
+    assert known.currentData() == "max"
+    assert (unknown.currentIndex(), unknown.currentText()) == (-1, "")
+    assert view.store.auto_review_overrides == saved
 
 
 # MARK: accessible names
@@ -554,19 +620,60 @@ def test_a_missing_opencode_is_not_promised_to_an_rc(make_view, monkeypatch):
         "if agents finish at once having done nothing.", WARN)
 
 
+_CLAUDE_MISSING = ("claude is not on this app's PATH. Agents run under your login shell, so "
+                   "an install only your shell's startup files add still works; check it if "
+                   "agents finish at once having done nothing.", WARN)
+
+
 def test_opening_the_screen_looks_for_the_runners_cli_again(make_view, monkeypatch):
     found: dict[str, str] = {}
     monkeypatch.setattr(bind.shutil, "which", lambda name, *a, **k: found.get(name))
     view, row = _on(make_view, "agentRunner")
-    missing = ("claude is not on this app's PATH. Agents run under your login shell, so an "
-               "install only your shell's startup files add still works; check it if agents "
-               "finish at once having done nothing.", WARN)
-    assert _line(row) == missing
+    assert _line(row) == _CLAUDE_MISSING
     found["claude"] = "/usr/local/bin/claude"
     view.refresh()
-    assert _line(row) == missing
+    assert _line(row) == _CLAUDE_MISSING
     view.opened()
     assert _line(row) is None
+
+
+def test_picking_a_runner_again_looks_for_its_cli_again(make_view, monkeypatch):
+    from diplomat_runtime import usagescan
+
+    found: dict[str, str] = {}
+    monkeypatch.setattr(bind.shutil, "which", lambda name, *a, **k: found.get(name))
+    monkeypatch.setattr(usagescan, "opencode_binary", lambda: "/usr/bin/opencode")
+    view, row = _on(make_view, "agentRunner")
+    assert _line(row) == _CLAUDE_MISSING
+    found["claude"] = "/usr/local/bin/claude"
+    view.refresh()
+    assert _line(row) == _CLAUDE_MISSING
+    row.input._group.button(1).click()
+    assert _line(row) is None
+    row.input._group.button(0).click()
+    assert _line(row) is None
+
+
+def test_the_accounts_are_read_again_when_claude_code_is_picked_again(make_view, monkeypatch,
+                                                                       tmp_path):
+    """Hidden under another runner, the accounts list reads nothing; back, it may be
+    stale."""
+    two = [{"name": "", "dir": str(tmp_path / d)} for d in "ab"]
+    view, row = _on(make_view, "claudeAccounts", claude_accounts=two)
+    started: list[str] = []
+    monkeypatch.setattr(view.store, "start_background",
+                        lambda work, name=None: started.append(name))
+    picker = view.row("agentRunner").input
+    picker._group.button(1).click()
+    assert not row.isVisibleTo(view)
+    view.store.changed.emit()
+    assert started == []
+
+    picker._group.button(0).click()
+    assert row.isVisibleTo(view)
+    assert started == ["account-readings"]
+    view.store.changed.emit()
+    assert started == ["account-readings"]
 
 
 def test_the_headless_row_opens_on_the_stored_choice_and_writes_a_json_bool(make_view):
@@ -588,15 +695,18 @@ def test_the_headless_row_opens_on_the_stored_choice_and_writes_a_json_bool(make
     assert json.loads(appconfig.path().read_text())["agentHeadless"] is False
 
 
-_NO_TMUX = ("Headless needs tmux. Until it is installed agents open in a window.", WARN)
+_NO_TMUX = ("Headless needs tmux, which is not installed.", NORMAL)
+_NO_TMUX_HEADLESS = ("Headless needs tmux. Until it is installed agents open in a window.",
+                     WARN)
 
 
 @pytest.mark.parametrize("headless,tmux,line", [
-    (False, None, None),
+    (False, "/usr/bin/tmux", None),
     (True, "/usr/bin/tmux", None),
-    (True, None, _NO_TMUX),
+    (False, None, _NO_TMUX),
+    (True, None, _NO_TMUX_HEADLESS),
 ])
-def test_the_headless_row_warns_only_of_a_headless_choice_with_no_tmux(
+def test_the_headless_row_says_tmux_is_missing_and_warns_once_headless_is_chosen(
         make_view, monkeypatch, headless, tmux, line):
     real_which = bind.shutil.which
     monkeypatch.setattr(bind.shutil, "which",
@@ -605,9 +715,9 @@ def test_the_headless_row_warns_only_of_a_headless_choice_with_no_tmux(
     assert _line(row) == line
 
     row.input._group.button(0).click()
-    assert _line(row) is None
-    row.input._group.button(1).click()
     assert _line(row) == (None if tmux else _NO_TMUX)
+    row.input._group.button(1).click()
+    assert _line(row) == (None if tmux else _NO_TMUX_HEADLESS)
 
 
 # MARK: devices
@@ -655,7 +765,8 @@ def test_other_repos_are_added_named_by_their_remote_and_removed(make_view, tmp_
     plain.mkdir()
     view, row = _on(make_view, "otherRepos")
     editor, state = row.editor, view.page_views["repos"].state
-    assert _other_repo_rows(editor) == [] and state.text() == "1 repo"
+    assert _other_repo_rows(editor) == []
+    assert (state.text(), state.tone) == ("1 repo", NORMAL)
 
     add = next(b for b in editor.findChildren(QPushButton) if b.text() == "Add…")
     for picked in (radon, plain, radon):  # the second pick of radon is a no-op
@@ -664,13 +775,13 @@ def test_other_repos_are_added_named_by_their_remote_and_removed(make_view, tmp_
     assert view.store.other_repo_paths == [str(radon), str(plain)]
     assert _other_repo_rows(editor) == [["software-mansion/radon", str(radon)],
                                         ["No GitHub or GitLab remote", str(plain)]]
-    assert state.text() == "1 repo · 2 other checkouts"
+    assert (state.text(), state.tone) == ("1 repo · 2 other checkouts, 1 naming no repo", WARN)
     assert [r.repo for r in view.store.local_repos] == ["argent", "radon"], \
         "the repo root comes first"
 
     _widgets(editor._list)[1].findChild(QToolButton).click()
     assert view.store.other_repo_paths == [str(radon)]
-    assert state.text() == "1 repo · 1 other checkout"
+    assert (state.text(), state.tone) == ("1 repo · 1 other checkout", NORMAL)
 
 
 def test_other_repos_persist_and_resolve_again_at_start(make_view, tmp_path):
@@ -734,6 +845,35 @@ def test_the_slack_options_are_live_only_while_slack_is_watched(make_view):
     assert not any(r.isEnabled() for r in nested)
 
 
+def test_the_slack_ping_notification_is_live_only_while_slack_is_watched(make_view):
+    view, row = _on(make_view, "commsNotify", comms_enabled=False)
+    assert not row.isEnabled()
+    view.select("slack")
+    view.row("commsEnabled").input.setChecked(True)
+    view.select("general")
+    assert row.isEnabled()
+
+
+def test_the_slack_login_line_shows_a_test_result_over_the_token_that_wins(make_view,
+                                                                           monkeypatch):
+    monkeypatch.setenv(comms.TOKEN_ENV, "xoxp-test")
+    view, row = _on(make_view, "slackLogin", comms_enabled=True)
+    token = "$DIPLOMAT_SLACK_TOKEN, which wins over Claude Code's login"
+    assert _line(row) == (token, NORMAL)
+
+    monkeypatch.setattr(view.store, "start_background", lambda work, name=None: work())
+    monkeypatch.setattr(comms, "auth", lambda: (None, "invalid_auth"))
+    row.editor.test.click()
+    assert _line(row) == (f"✗ invalid_auth\n{token}", BAD)
+    assert row.editor.test.isEnabled()
+    monkeypatch.setattr(comms, "auth", lambda: ({"handle": "ana", "team": "SWM"}, ""))
+    row.editor.test.click()
+    assert _line(row) == (f"✓ @ana in SWM\n{token}", NORMAL)
+    monkeypatch.delenv(comms.TOKEN_ENV)
+    view.refresh()
+    assert _line(row) == ("✓ @ana in SWM", NORMAL)
+
+
 # MARK: lines under rows
 
 
@@ -772,6 +912,7 @@ def test_a_healthy_screen_draws_no_line_under_a_row_but_its_live_state(
     assert lines == {
         "update": ("Up to date · abc1234 on main", NORMAL),
         "apiWatchEnabled": ("Watching 2 panes", NORMAL),
+        "autoReviewDefaultDepth": (_STANDARD, NORMAL),
         "repoRoots": (f"None listed, so agents work in {tmp_path}", NORMAL),
         "pipelineLinearTeamsRaw": ("None: the repos above only", NORMAL),
         "linearLogin": ("Not signed in", NORMAL),
