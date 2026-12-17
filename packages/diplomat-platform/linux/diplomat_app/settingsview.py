@@ -138,6 +138,7 @@ class RowView(QWidget):
         self.view, self.row, self.store = view, row, view.store
         self.editor: Editor | None = None
         self.note: Line | None = None
+        self._drawn: bool | None = None
         self._syncing = False
         self._values: list = []
         body = QVBoxLayout(self)
@@ -321,8 +322,12 @@ class RowView(QWidget):
         """Show the store's state; returns whether the row is drawn."""
         shown = self.shown()
         self.setVisible(shown)
+        back, self._drawn = self._drawn is False and shown, shown
         if not shown:
             return False
+        if back and self.editor is not None:
+            # What it read while hidden (accounts under another runner) may be stale.
+            self.editor.opened()
         live = self.live()
         self.setEnabled(live)
         self._syncing = True
