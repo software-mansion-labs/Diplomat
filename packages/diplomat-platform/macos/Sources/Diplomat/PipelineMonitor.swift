@@ -53,8 +53,8 @@ extension Store {
             linearTeams: Store.pipelineTeams(pipelineLinearTeamsRaw), offRoots: pipelineRootsOff.sorted(),
             rate: pipelineRate, mirrorGitHub: pipelineMirrorGitHub, mirrorLinear: pipelineMirrorLinear,
             mirrorGitLab: pipelineMirrorGitLab,
-            mirrorScope: pipelineMirrorScope, fix: pipelineFix, fastTrack: pipelineFastTrack,
-            merge: pipelineMerge, fracture: pipelineFracture,
+            mirrorScope: pipelineMirrorScope, fix: pipelineFix, fixScope: pipelineFixScope,
+            fastTrack: pipelineFastTrack, merge: pipelineMerge, fracture: pipelineFracture,
             force: force.isEmpty ? nil : force,
             queued: Store.pipelineQueued(requestedWork, attempts: loadPipelineAttempts()),
             policy: pipelinePolicy)
@@ -99,7 +99,7 @@ extension Store {
         let revoke = pipelineForce.revoke.sorted()
         PipelineControl(enabled: pipelineEnabled, rate: pipelineRate, mirrorGitHub: pipelineMirrorGitHub,
                         mirrorLinear: pipelineMirrorLinear, mirrorGitLab: pipelineMirrorGitLab,
-                        mirrorScope: pipelineMirrorScope, fix: pipelineFix,
+                        mirrorScope: pipelineMirrorScope, fix: pipelineFix, fixScope: pipelineFixScope,
                         fastTrack: pipelineFastTrack, merge: pipelineMerge, fracture: pipelineFracture,
                         revoke: revoke.isEmpty ? nil : revoke, limits: pipelineLimits,
                         roots: pipelineRoots.map { $0.sorted() }).save()
@@ -240,8 +240,16 @@ extension Store {
         }
     }
 
+    /// The self-test's witness of each sync a setting asks for at once, which a headless Store
+    /// never runs.
+    static var pipelineSwitchedProbe: (@MainActor () -> Void)?
+
     func pipelineSwitched(on: Bool) {
-        guard on, !Headless.active else { return }
+        guard on else { return }
+        if Headless.active {
+            Store.pipelineSwitchedProbe?()
+            return
+        }
         Task { await runPipelineSyncOnce() }
     }
 

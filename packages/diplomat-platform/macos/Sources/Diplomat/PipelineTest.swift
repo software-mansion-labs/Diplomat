@@ -96,6 +96,7 @@ private extension PipelineTestRun {
         store.pipelineMirrorGitLab = true
         store.pipelineMirrorScope = .mine
         store.pipelineFix = true
+        store.pipelineFixScope = .contributors
         store.pipelineFastTrack = true
         store.pipelineMerge = true
         store.pipelineFracture = false
@@ -238,6 +239,7 @@ private extension PipelineTestRun {
               settings.rate && settings.fix && settings.fastTrack && settings.merge && !settings.fracture)
         check("…the mirrors and their scope too",
               settings.mirrorGitHub && !settings.mirrorLinear && settings.mirrorGitLab && settings.mirrorScope == .mine)
+        check("…and whose issues Open fix PRs takes in", settings.fixScope == .contributors)
         check("the Linear teams", settings.linearTeams == [PipelineSettings.LinearTeam(key: "ENG", repo: "o/r")])
         check("no forces while none is asked for", settings.force == nil)
         check("no item while no ask or attempt record is held", settings.queued.isEmpty)
@@ -290,6 +292,12 @@ private extension PipelineTestRun {
                   && mirroredAll.pipelineMirrorScope == .all
                   && mirroredBad.pipelineMirrorGitHub && !mirroredBad.pipelineMirrorLinear
                   && !mirroredBad.pipelineMirrorGitLab && mirroredBad.pipelineMirrorScope == .prs)
+        check("…and whose issues Open fix PRs takes in, an unknown one or none as everyone's",
+              launched(["pipelineFixScope": "mine"]).pipelineFixScope == .mine
+                  && launched(["pipelineFixScope": "contributors"]).pipelineFixScope == .contributors
+                  && launched(["pipelineFixScope": "everyone"]).pipelineFixScope == .all
+                  && (UserDefaults.standard.object(forKey: "pipelineFixScope") != nil
+                      || launched([:]).pipelineFixScope == .all))
         check("Only mine: on at a launch with nothing stored, else as stored",
               (UserDefaults.standard.object(forKey: "pipelineMineOnly") != nil || launched([:]).pipelineMineOnly)
                   && !launched(["pipelineMineOnly": false]).pipelineMineOnly)
@@ -1683,13 +1691,17 @@ private extension PipelineTestRun {
         try? FileManager.default.createDirectory(at: PipelineLog.dir, withIntermediateDirectories: true)
         chmod(PipelineLog.dir.path, 0o755)
         store.pipelineMerge = false
-        check("a switch writes every switch as it stands, the mirror scope by name, and the limits, none set; "
-                  + "no roots while every root is on",
+        check("a switch writes every switch as it stands, the mirror and fix scopes by name, and the limits, "
+                  + "none set; no roots while every root is on",
               switches() == ["enabled": true, "rate": true, "mirrorGitHub": true, "mirrorLinear": false,
-                             "mirrorGitLab": true, "mirrorScope": "mine", "fix": true, "fastTrack": true,
-                             "merge": false, "fracture": false, "limits": NSDictionary()] as NSDictionary)
+                             "mirrorGitLab": true, "mirrorScope": "mine", "fix": true, "fixScope": "contributors",
+                             "fastTrack": true, "merge": false, "fracture": false,
+                             "limits": NSDictionary()] as NSDictionary)
         store.pipelineMirrorGitLab = false
         check("…Mirror ratings to GitLab among them", switches()?["mirrorGitLab"] as? Bool == false)
+        store.pipelineFixScope = .mine
+        check("…and whose issues Open fix PRs takes in", switches()?["fixScope"] as? String == "mine")
+        store.pipelineFixScope = .contributors
         store.pipelineRoots = ["x/gone", "o/r"]
         check("a root switched off writes the roots stored, sorted, which leave it out",
               switches()?["roots"] as? [String] == ["o/r", "x/gone"]
@@ -1720,6 +1732,36 @@ private extension PipelineTestRun {
         check("…and a sync writes it before it runs",
               handed?["merge"] as? Bool == false && handed?["enabled"] as? Bool == true)
         store.pipelineMerge = true
+    }
+
+    func fixScope() async {
+        print("\npipeline: whose issues Open fix PRs takes in")
+        var asked = 0
+        Store.pipelineSwitchedProbe = { asked += 1 }
+        store.pipelineFixScope = .mine
+        store.pipelineFixScope = .all
+        store.pipelineFixScope = .contributors
+        store.pipelineFixScope = .contributors
+        Store.pipelineSwitchedProbe = nil
+        check("each change syncs at once, narrowing or widening, and setting the one it holds does not", asked == 3)
+        clearQueue()
+        store.savePipelineAttempts([:])
+        let mine = PipelineEffect.fixIssue(repo: "o/r", number: 90015, url: "https://github.com/o/r/issues/90015",
+                                           author: "latekvo")
+        await store.applyPipeline(result([fix, mine]), now: now)
+        ticks = []
+        Store.pipelineTickOverride = { settings in
+            self.ticks.append(settings)
+            return self.result(settings.fixScope == .mine ? [mine] : [self.fix, mine])
+        }
+        store.pipelineFixScope = .mine
+        await store.runPipelineSyncOnce()
+        check("…which is handed the new one, and whose result withdraws the fixes it leaves out",
+              ticks.map(\.fixScope) == [.mine] && ids() == ["issues:o/r#90015"])
+        store.pipelineFixScope = .contributors
+        Store.pipelineTickOverride = nil
+        clearQueue()
+        store.savePipelineAttempts([:])
     }
 
     func ownAndOtherResults() async {
@@ -3083,6 +3125,7 @@ enum PipelineTest {
         run.arrowKeys()
         run.identity()
         await run.controlJson()
+        await run.fixScope()
         await run.ownAndOtherResults()
         await run.switchedBackOn()
         await run.judgedOldAsk()
@@ -3474,6 +3517,7 @@ enum PipelineTest {
         store.pipelineMirrorGitLab = false
         store.pipelineMirrorScope = .all
         store.pipelineFix = true
+        store.pipelineFixScope = .all
         store.pipelineFastTrack = true
         store.pipelineMerge = true
         store.pipelineFracture = false
@@ -3918,6 +3962,7 @@ enum PipelineTest {
         reborn.pipelineMirrorGitLab = store.pipelineMirrorGitLab
         reborn.pipelineMirrorScope = store.pipelineMirrorScope
         reborn.pipelineFix = true
+        reborn.pipelineFixScope = store.pipelineFixScope
         reborn.pipelineFastTrack = true
         reborn.pipelineMerge = true
         reborn.pipelineFracture = false

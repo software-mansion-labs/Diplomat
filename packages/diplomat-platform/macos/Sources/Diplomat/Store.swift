@@ -1210,7 +1210,7 @@ final class Store: ObservableObject {
         }
     }
     /// `PipelineSettings.rate`, `.mirrorGitHub`, `.mirrorLinear`, `.mirrorGitLab`,
-    /// `.mirrorScope`, `.fix`, `.fastTrack`, `.merge`, `.fracture`; moot while
+    /// `.mirrorScope`, `.fix`, `.fixScope`, `.fastTrack`, `.merge`, `.fracture`; moot while
     /// `pipelineEnabled` is off.
     @Published var pipelineRate: Bool {
         didSet {
@@ -1255,6 +1255,14 @@ final class Store: ObservableObject {
             writePipelineControl()
             if !pipelineFix { withdrawPipelineAsks(nil) }
             pipelineSwitched(on: pipelineFix && !oldValue)
+        }
+    }
+    /// Any change syncs: the sync's result withdraws the fixes the new scope leaves out.
+    @Published var pipelineFixScope: PipelineFixScope {
+        didSet {
+            persist(pipelineFixScope.rawValue, forKey: Keys.pipelineFixScope)
+            writePipelineControl()
+            pipelineSwitched(on: pipelineFixScope != oldValue)
         }
     }
     @Published var pipelineFastTrack: Bool {
@@ -1592,6 +1600,7 @@ final class Store: ObservableObject {
         static let pipelineMirrorGitLab = "pipelineMirrorGitLab"
         static let pipelineMirrorScope = "pipelineMirrorScope"
         static let pipelineFix = "pipelineFix"
+        static let pipelineFixScope = "pipelineFixScope"
         static let pipelineFastTrack = "pipelineFastTrack"
         static let pipelineMerge = "pipelineMerge"
         static let pipelineFracture = "pipelineFracture"
@@ -1862,6 +1871,8 @@ final class Store: ObservableObject {
         pipelineMirrorScope = defaults.string(forKey: Keys.pipelineMirrorScope)
             .flatMap(PipelineMirrorScope.init(rawValue:)) ?? .prs
         pipelineFix = defaults.bool(forKey: Keys.pipelineFix)
+        pipelineFixScope = defaults.string(forKey: Keys.pipelineFixScope)
+            .flatMap(PipelineFixScope.init(rawValue:)) ?? .all
         pipelineFastTrack = defaults.bool(forKey: Keys.pipelineFastTrack)
         pipelineMerge = defaults.bool(forKey: Keys.pipelineMerge)
         pipelineFracture = defaults.bool(forKey: Keys.pipelineFracture)
