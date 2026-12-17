@@ -132,6 +132,54 @@ def tunables() -> dict:
         return {}
 
 
+#: Each limit a ``PipelineSettings.Policy`` may stand in for, by its name there, and where
+#: ``pipeline.json`` holds it. Twin of ``CoreAssets.PipelineModel.policyLimits``.
+POLICY_LIMITS = {"maxFiles": ("floor", "maxFiles"), "maxSourceFiles": ("floor", "maxSourceFiles"),
+                 "maxSourceLines": ("floor", "maxSourceLines"),
+                 "maxTestLines": ("floor", "maxTestLines"), "diffChars": ("rater", "diffChars")}
+
+
+def _whole(value: object) -> int | None:
+    """An integer, or the decimal digits QSettings hands one back as; never a bool."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]+", value):
+        return int(value)
+    return None
+
+
+def policy_limit(name: str) -> tuple[int, int, int] | None:
+    """``pipeline.json``'s value of the policy limit ``name``, and the least and most an
+    override of it is held to (``settingsRanges``); None while the file cannot be read. Twin of
+    ``CoreAssets.PipelineModel.policyLimit``."""
+    t = tunables()
+    section, key = POLICY_LIMITS[name]
+    value = _whole((t.get(section) or {}).get(key))
+    span = (t.get("settingsRanges") or {}).get(name)
+    if value is None or not isinstance(span, list) or len(span) != 2:
+        return None
+    least, most = (_whole(v) for v in span)
+    return None if least is None or most is None or least > most else (value, least, most)
+
+
+def stored_limit(name: str, stored: object) -> int:
+    """A stored policy limit: an integer within its range, else the file's value; 0 while the
+    file cannot be read. Twin of ``Store.pipelinePolicyLimit``."""
+    limit = policy_limit(name)
+    if limit is None:
+        return 0
+    value, least, most = limit
+    held = _whole(stored)
+    return held if held is not None and least <= held <= most else value
+
+
+def clamped_limit(name: str, value: int) -> int:
+    """``value`` held to the range of the policy limit ``name``; as it is while the file cannot
+    be read. Twin of ``Store.pipelinePolicyClamped``."""
+    limit = policy_limit(name)
+    return value if limit is None else min(max(value, limit[1]), limit[2])
+
+
 #: Well inside a ``QTimer`` interval's int32 milliseconds.
 MAX_SYNC_SECS = 86400.0
 
