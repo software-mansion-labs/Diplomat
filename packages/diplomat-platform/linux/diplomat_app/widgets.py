@@ -1319,6 +1319,9 @@ class SegmentedControl(QWidget):
                 f" font-size: {font_px}px; color: palette(text); background: transparent; }}"
                 f"QPushButton:checked {{ background-color: {tint_bg(tint, 0.85)};"
                 " color: white; font-weight: 600; }"
+                "QPushButton:disabled { color: rgba(128,128,128,0.55); }"
+                f"QPushButton:checked:disabled {{ background-color: {tint_bg(tint, 0.3)};"
+                " color: rgba(255,255,255,0.8); }"
             )
             # Wide enough for the label in the checked state's bold.
             bold = btn.font()

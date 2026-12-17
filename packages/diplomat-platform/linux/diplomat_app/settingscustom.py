@@ -60,9 +60,8 @@ def ink(widget: QWidget, tone: str = NORMAL) -> QColor:
 
 
 def tone_color(widget: QWidget, tone: str = NORMAL) -> str:
-    """:func:`ink` for a style sheet."""
-    c = ink(widget, tone)
-    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {c.alphaF():.2f})"
+    """:func:`ink` as a colour name, for the widgets that take one."""
+    return ink(widget, tone).name(QColor.NameFormat.HexArgb)
 
 
 def paint(widget: QWidget, tone: str = NORMAL) -> None:
