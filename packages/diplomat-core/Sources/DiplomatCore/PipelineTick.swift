@@ -1554,7 +1554,7 @@ final class PipelineSync {
                              "repos/\(root.name)/compare/\(base)...\(head)"])
             guard out.ok else { return .failure(.init(out.why)) }
             let text = String(decoding: out.stdout, as: UTF8.self)
-            let floor = PipelineGate.diffFloor(text, diffChars: model.rater.diffChars)
+            let floor = PipelineGate.diffFloor(text)
             return .success((text, floor.rating, floor.reasons))
         }
         let out = io.glab(["api", "--hostname", host,
@@ -1563,7 +1563,7 @@ final class PipelineSync {
         guard let compare = PipelineRead.gitlabCompare(out.stdout) else {
             return .failure(.init("\(host) answered no comparison"))
         }
-        var floor = PipelineGate.diffFloor(compare.diff, diffChars: model.rater.diffChars)
+        var floor = PipelineGate.diffFloor(compare.diff)
         // Its read's count of files, when that is more, as GitLab may stop listing them.
         let files = PipelineGate.floorWithReasons(
             files: compare.files, changedFiles: max(compare.files.count, e.changedFiles == Int.max ? 0 : e.changedFiles))
@@ -1607,11 +1607,15 @@ final class PipelineSync {
             }
         }
         state.rateSeq += 1
-        let job = PipelineRateJob(item: e.id, stamp: String(state.rateSeq),
+        let stamp = String(state.rateSeq)
+        let whole = diff.flatMap { $0.count > model.rater.diffChars ? $0 : nil }
+        let wholePath = whole.map { _ in PipelineRateJob.wholeDiffURL(e.id, stamp, dir).path }
+        let job = PipelineRateJob(item: e.id, stamp: stamp,
                                   model: e.item.kind == .pr ? model.rater.prModel : model.rater.model,
-                                  prompt: PipelineRater.ratePrompt(e, model),
-                                  input: PipelineRater.input(e, diff: diff, model), cwd: root.path)
-        guard job.save(in: dir) else {
+                                  prompt: PipelineRater.ratePrompt(e, model, wholeDiff: wholePath),
+                                  input: PipelineRater.input(e, diff: diff, model), cwd: root.path,
+                                  wholeDiff: wholePath)
+        guard job.save(in: dir, wholeDiff: whole) else {
             notice("\(e.item.label) was not rated: its rating could not be saved for the queue")
             return false
         }

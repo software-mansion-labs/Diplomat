@@ -185,7 +185,8 @@ team's root) with the read-only tools `Read`, `Grep` and `Glob`, none of them pr
 `claude -p` lets them read nothing outside the checkout; no MCP servers, no slash commands and no
 settings. It answers only through a JSON schema: `risk`, `complexity` and one sentence of `why`.
 The title and body (up to 6000 characters), and a PR's diff at the head its rating is saved under (up
-to 20,000), are on its stdin, fenced as untrusted data.
+to 20,000), are on its stdin, fenced as untrusted data. A longer diff is also handed whole, as a
+file in a folder of its own that the rater may read too.
 
 A sync asks for ratings until four wait past the ones you asked for with **Rate now**, in this
 order, newest first within each: your fast-track PRs clean at their head and awaiting the second
@@ -252,8 +253,8 @@ being rated lists them), put a floor beside its rating in code (`pipeline.json` 
 
 A test file is one under a `test`, `tests`, `__tests__` or `testdata` directory, or named like
 `test_*`, `*_test.*`, `*.test.*`, `*_spec.*` or `*.spec.*`. Rating a PR also floors it by its diff:
-a moved submodule, a binary file's change, a Git LFS file's new content, a denied path renamed away, or a diff longer than the
-20,000 characters the rater reads, makes risk high. The floor is not part of the rating: the labels
+a moved submodule, a binary file's change, a Git LFS file's new content or a denied path renamed away
+makes risk high. The floor is not part of the rating: the labels
 carry the model's rating, the PR's card its floor, and Diplomat neither puts a PR whose floor is past
 its limit, or at high risk whatever the limit, on the fast track nor merges it, whatever its labels
 say, unless you [take it over](#takeover).
@@ -636,8 +637,8 @@ trackers' labels, this is what a sync needs:
   merge asked of `gh` whose end no read after it saw, until one does or for 90 days, and what was last
   logged, so the log does not repeat itself. A `state.json` or `ratings.json` that is there but
   cannot be read leaves every sync reading and showing only, with a notice.
-- `rate/` - each rating asked for: the call its job makes, and the answer it leaves for the next
-  sync, until the sync no longer asks for it.
+- `rate/` - each rating asked for: the call its job makes, a diff past its cut whole, and the
+  answer it leaves for the next sync, until the sync no longer asks for it.
 - `control.json` - the switches, the roots switched on, **Mirror onto** and the limits as the app has them, and the revokes
   asked that no sync has answered, rewritten whenever one changes, a takeover or revoke is asked, and
   before each sync.
