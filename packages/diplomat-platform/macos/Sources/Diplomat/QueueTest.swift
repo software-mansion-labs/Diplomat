@@ -2436,6 +2436,14 @@ private extension QueueTestRun {
               + "\(newHead.map { "\($0.attemptNumber) \($0.job.attemptStamp)" } ?? "none")",
               fourth == nil && newHeadSoon == nil && newHead?.attemptNumber == 1
                   && newHead?.job.attemptStamp == "k2")
+        store.conflictAttempts = 4
+        let fourthSet = await conflictOffered("k1", at: third.addingTimeInterval(ReviewReconcile.retryMaxBackoff + 60))
+        store.conflictAttempts = 0
+        let attemptsFloor = store.conflictAttempts
+        store.conflictAttempts = 3
+        check("…but with four runs set it is, as the fourth; 0 set reads as 1: "
+              + "\(fourthSet.map { "\($0.attemptNumber)" } ?? "none") \(attemptsFloor)",
+              fourthSet?.attemptNumber == 4 && attemptsFloor == 1)
         store.headlessJSON?["myConflictAttempts"] = try? JSONEncoder().encode(
             [ciItem: ReviewAttempt(requestedAt: "k1", lastDispatchedAt: Date(), attempts: 1)])
         setenv("DIPLOMAT_CLAUDE_DIR", claude.path, 1)

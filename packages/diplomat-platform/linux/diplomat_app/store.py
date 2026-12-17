@@ -1075,6 +1075,17 @@ class Store(QObject):
         self._settings.setValue("prAutofixThreads", bool(value))
 
     @property
+    def conflict_attempts(self) -> int:
+        """The runs one head of a conflicting PR of mine gets
+        (:meth:`_reconcile_my_conflicts`): :func:`autofix.conflict_attempts` of what is
+        set, so 1-10, 3 until set."""
+        return autofix.conflict_attempts(self._settings.value("conflictAttempts"))
+
+    @conflict_attempts.setter
+    def conflict_attempts(self, value: int) -> None:
+        self._settings.setValue("conflictAttempts", autofix.conflict_attempts(value))
+
+    @property
     def review_requests_enabled(self) -> bool:
         """Review PRs that request my review (read-only, never touches their
         branch), retrying an unaddressed review until it lands. On by default;
@@ -2196,8 +2207,8 @@ class Store(QObject):
     def _reconcile_my_conflicts(self, snaps: list, now: float) -> None:
         """Level-triggered: any CONFLICTING PR of mine with no agent on it gets a
         (re)dispatch, filed under its head sha (:func:`autofix.conflict_decide`): a head
-        gets at most :data:`autofix.CONFLICT_MAX_ATTEMPTS` runs on the backoff ladder,
-        and none after one that ended on its own word. Records are kept while the PR is
+        gets at most :attr:`conflict_attempts` runs on the backoff ladder, and none after
+        one that ended on its own word. Records are kept while the PR is
         CONFLICTING/UNKNOWN and pruned once it goes MERGEABLE."""
         key = "myConflictAttempts"
         attempts = self._load_attempts(key)
@@ -2205,7 +2216,8 @@ class Store(QObject):
         conflicted = [s for s in snaps if s.mergeable == "CONFLICTING"]
         for s in conflicted:
             action, val = autofix.conflict_decide(
-                attempts.get(s.item), s.head_sha, self._in_flight(s.url), now)
+                attempts.get(s.item), s.head_sha, self._in_flight(s.url), now,
+                self.conflict_attempts)
             if action == "dispatch" and self._dispatch_conflict_fix(
                 s.number, s.url, int(val), "auto", head_sha=s.head_sha
             ):

@@ -484,6 +484,15 @@ final class Store: ObservableObject {
             if prAutofixThreads && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
         }
     }
+    /// The runs one head of a conflicting PR of mine gets (`reconcileMyConflicts`):
+    /// `ConflictReconcile.attempts` of what is set, so 1-10, 3 until set.
+    @Published var conflictAttempts: Int {
+        didSet {
+            let attempts = ConflictReconcile.attempts(conflictAttempts)
+            if attempts != conflictAttempts { conflictAttempts = attempts }
+            persist(conflictAttempts, forKey: Keys.conflictAttempts)
+        }
+    }
 
     /// Whether to auto-dispatch a review when someone requests my review on a
     /// PR (someone else's PR → review-only, leave comments). Persisted; kicks a poll on
@@ -1343,6 +1352,7 @@ final class Store: ObservableObject {
         static let prAutofixConflicts = "prAutofixConflicts"
         static let prAutofixCI = "prAutofixCI"
         static let prAutofixThreads = "prAutofixThreads"
+        static let conflictAttempts = "conflictAttempts"
         static let autofixFingerprints = "autofixFingerprints"
         static let autofixConflicts = "autofixConflictsHandled"
         static let autofixCI = "autofixCIHandled"
@@ -1591,6 +1601,7 @@ final class Store: ObservableObject {
         prAutofixConflicts = defaults.object(forKey: Keys.prAutofixConflicts) as? Bool ?? true
         prAutofixCI = defaults.object(forKey: Keys.prAutofixCI) as? Bool ?? true
         prAutofixThreads = defaults.object(forKey: Keys.prAutofixThreads) as? Bool ?? true
+        conflictAttempts = ConflictReconcile.attempts(defaults.object(forKey: Keys.conflictAttempts) as? Int)
         reviewRequestsEnabled = defaults.object(forKey: Keys.reviewRequestsEnabled) as? Bool ?? true
         reviewAllowlistRaw = defaults.string(forKey: Keys.reviewAllowlistRaw) ?? ""
         diplomatCommentsEnabled = defaults.object(forKey: Keys.diplomatCommentsEnabled) as? Bool ?? true
@@ -3520,7 +3531,7 @@ final class Store: ObservableObject {
     /// it gets a Resolve-conflicts agent. A spawn that failed (e.g. terminal-automation
     /// permission revoked) leaves no attempt record, so it retries on every poll tick
     /// until an agent launches (and is audit-logged each time). Attempts are stamped with
-    /// the head sha (`ConflictReconcile`): a head gets at most `maxAttempts` runs on the
+    /// the head sha (`ConflictReconcile`): a head gets at most `conflictAttempts` runs on the
     /// `ReviewReconcile` ladder, and none after one that ended on its own word
     /// (`retireFinished`). A conflict that already existed when the monitor first saw the
     /// PR (which the edge-trigger baselines) still gets an agent. The record is pruned
@@ -3542,7 +3553,8 @@ final class Store: ObservableObject {
         for s in conflicted {
             let key = item(url: s.url, number: s.number)
             let decision = ConflictReconcile.decide(prior: prior[key], head: s.headSha,
-                                                    inFlight: await inFlight(key), now: now)
+                                                    inFlight: await inFlight(key), now: now,
+                                                    attempts: conflictAttempts)
             if case .dispatch(let attemptNumber) = decision,
                await dispatchConflictFix(number: s.number, url: s.url,
                                          attemptNumber: attemptNumber, source: .auto,

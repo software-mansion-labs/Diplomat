@@ -78,7 +78,7 @@ public enum ReviewReconcile {
         /// A run for this very request finished on its own word (`ReviewAttempt
         /// .concludedAt`) and the request is still owed: it chose to post nothing.
         case skipConcluded
-        /// The runs one head allows are used up (`ConflictReconcile.maxAttempts`).
+        /// The runs one head allows are used up (`ConflictReconcile.decide`'s `attempts`).
         case skipExhausted
         /// (Re)dispatch now; `attemptNumber` is 1 for a first dispatch, ≥2 for a retry.
         case dispatch(attemptNumber: Int)
@@ -151,17 +151,26 @@ public enum ReviewReconcile {
 }
 
 /// When the conflict reconciler asks again, its stamp being the PR's head
-/// (`ReviewReconcile.decide`'s rules). A head `maxAttempts` runs left conflicting is not
+/// (`ReviewReconcile.decide`'s rules). A head `attempts` runs left conflicting is not
 /// asked again, however they ended: only a new head, or the PR turning mergeable, starts
 /// over. Python twin: `autofix.conflict_decide`.
 public enum ConflictReconcile {
+    /// The runs a head gets while Settings sets none, and the range it may set.
     public static let maxAttempts = 3
+    public static let attemptsRange = 1...10
+
+    /// A setting of the runs per head as `decide` takes it: none is `maxAttempts`, and one
+    /// out of `attemptsRange` is clamped into it. Python twin: `autofix.conflict_attempts`.
+    public static func attempts(_ setting: Int?) -> Int {
+        guard let setting else { return maxAttempts }
+        return min(max(setting, attemptsRange.lowerBound), attemptsRange.upperBound)
+    }
 
     public static func decide(prior: ReviewAttempt?, head: String, inFlight: Bool,
-                              now: Date) -> ReviewReconcile.Decision {
+                              now: Date, attempts: Int = maxAttempts) -> ReviewReconcile.Decision {
         let decision = ReviewReconcile.decide(prior: prior, stamp: head, inFlight: inFlight,
                                               banned: false, now: now)
-        if case .dispatch(let n) = decision, n > maxAttempts { return .skipExhausted }
+        if case .dispatch(let n) = decision, n > attempts { return .skipExhausted }
         return decision
     }
 }

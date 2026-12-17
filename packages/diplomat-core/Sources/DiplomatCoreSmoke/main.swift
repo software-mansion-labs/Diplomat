@@ -3272,6 +3272,12 @@ do {
             && ConflictReconcile.decide(prior: rec("a", attempts: 1, concluded: true), head: "a",
                                         inFlight: false, now: at(600)) == .skipConcluded,
           "a conflicting head is asked three times at most, and not after a run that reported over")
+    check([nil, 0, 1, 4, 10, 11].map { ConflictReconcile.attempts($0) } == [3, 1, 1, 4, 10, 10]
+            && ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "a", inFlight: false,
+                                        now: at(600), attempts: 4) == .dispatch(attemptNumber: 4)
+            && ConflictReconcile.decide(prior: rec("a", attempts: 1), head: "a", inFlight: false,
+                                        now: at(600), attempts: 1) == .skipExhausted,
+          "a head gets the runs set, 1-10 of them, none being three (PARITY: test_autofix.py)")
     check(ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "b", inFlight: false, now: at(59))
             == .skipCoolingDown(60)
             && ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "b", inFlight: false, now: at(60))

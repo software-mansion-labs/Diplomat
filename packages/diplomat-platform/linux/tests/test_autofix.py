@@ -2729,6 +2729,15 @@ def test_conflict_decide_asks_a_head_three_times_and_not_after_a_run_concluded_i
                                    600 * 60.0)[0] == "concluded"
 
 
+def test_conflict_decide_gives_a_head_the_runs_set_one_to_ten_of_them():
+    # PARITY: main.swift ConflictReconcile - none, or no integer, is three.
+    assert [autofix.conflict_attempts(n) for n in (None, "many", 0, 1, 4, 10, 11)] == [
+        3, 3, 1, 1, 4, 10, 10]
+    assert autofix.conflict_decide(_ci_rec("a", 3), "a", False, 600 * 60.0, 4) == ("dispatch", 4)
+    assert autofix.conflict_decide(_ci_rec("a", 1), "a", False, 600 * 60.0, 1) == (
+        "exhausted", 0.0)
+
+
 def test_conflict_decide_holds_a_new_head_an_hour_then_starts_over():
     assert autofix.conflict_decide(_ci_rec("a", 3), "b", False, 59 * 60.0) == ("cooling", 60.0)
     assert autofix.conflict_decide(_ci_rec("a", 3), "b", False, 60 * 60.0) == ("dispatch", 1)
@@ -4950,6 +4959,27 @@ def test_a_conflicting_head_gets_three_runs_at_most_and_none_after_one_reported_
     record = _conflict_attempts(store)[item(7)]
     assert (record.requested_at, record.attempts, record.concluded_at is not None) == (
         "h1", runs, ending == "reported")
+
+
+def test_a_conflicting_head_gets_the_runs_settings_sets(store, monkeypatch):
+    """Three until set, then 1-10 of them."""
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    assert store.conflict_attempts == 3
+    store._save_attempts("myConflictAttempts",
+                         {item(7): ReviewAttempt("h1", time.time() - 24 * 3600, 3)})
+    store._poll_my_prs([_conflicting(7, head="h1")])
+    assert calls == []
+
+    store.conflict_attempts = 4
+    store._poll_my_prs([_conflicting(7, head="h1")])
+    assert len(calls) == 1
+    assert _conflict_attempts(store)[item(7)].attempts == 4
+    store.conflict_attempts = 0
+    assert store.conflict_attempts == 1
+    store.conflict_attempts = 99
+    assert store.conflict_attempts == 10
+    store._settings.setValue("conflictAttempts", "many")
+    assert store.conflict_attempts == 3
 
 
 def test_a_new_conflicting_head_waits_out_the_cooldown_then_starts_over(store, monkeypatch):
