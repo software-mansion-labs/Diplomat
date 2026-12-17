@@ -110,6 +110,7 @@ def _dark(app: QApplication) -> None:
         palette.setColor(role, QColor(color))
     for role in (roles.WindowText, roles.Text, roles.ButtonText):
         palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#6E6E6E"))
+    palette.setColor(QPalette.ColorGroup.Disabled, roles.PlaceholderText, QColor("#555555"))
     app.setPalette(palette)
 
 
