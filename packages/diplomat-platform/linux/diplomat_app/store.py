@@ -1038,8 +1038,8 @@ class Store(QObject):
 
     @property
     def claude_accounts(self) -> list[dict]:
-        """The Claude Code accounts a Claude Code spawn signs in as (Settings → AGENT
-        RUNNER), ``{"name", "dir"}`` each, stored as typed. In :mod:`appconfig`: the
+        """The Claude Code accounts a Claude Code spawn signs in as (Settings → Agents),
+        ``{"name", "dir"}`` each, stored as typed. In :mod:`appconfig`: the
         spawner and the core read them Qt-free (:mod:`claudeaccounts`)."""
         return appconfig.claude_accounts()
 

@@ -752,9 +752,8 @@ print("conflict prompt assertions passed")
 section("agent runner")
 // The runner is chosen in ONE config file that both front-ends read, and the same
 // setting must get the same agent out of either.
-// These are the exact strings `tests/test_runner.py` pins on the Python side; the
-// two are compared literally, because a difference here is two applets spawning
-// different CLIs from one setting.
+// `tests/test_runner.py` pins the Python side: a difference here is two applets
+// spawning different CLIs from one setting.
 check(AgentRunner.from("") == .claude, "an unset runner must be Claude Code")
 check(AgentRunner.from("gpt-cli") == .claude, "an unknown runner must degrade, not fail")
 check(AgentRunner.from("opencode") == .opencode)
