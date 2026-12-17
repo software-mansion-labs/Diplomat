@@ -64,6 +64,8 @@ KICKS: dict[str, Callable[[Store, object, object], None]] = {
                      "pipelineMirrorGitLab", "pipelineMirrorLinear", "pipelineFix",
                      "pipelineFastTrack", "pipelineMerge", "pipelineFracture"), _sync_when_on),
     "pipelineMirrorScope": _sync_when_wider,
+    # A narrower one too: only a sync withdraws the asks it leaves out.
+    "pipelineFixScope": lambda st, _old, _new: st.run_pipeline_sync_async(),
     # Its CLI may have been installed since the last probe.
     "agentRunner": lambda _st, _old, _new: forget_probes(),
 }

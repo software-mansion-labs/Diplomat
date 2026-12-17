@@ -47,6 +47,8 @@ CONTROL_KEYS = ("enabled", "rate", "mirrorGitHub", "mirrorLinear", "mirrorGitLab
 
 #: ``PipelineMirrorScope``'s cases, narrowest first.
 MIRROR_SCOPES = ("prs", "mine", "all")
+#: ``PipelineFixScope``'s cases.
+FIX_SCOPES = ("mine", "contributors", "all")
 
 #: ``PipelineLevel``, lowest first.
 LEVELS = ("low", "medium", "high")
@@ -90,11 +92,12 @@ def read_roots(raw: str) -> set[str] | None:
 
 
 def write_control(switches: dict) -> None:
-    """The switches, the mirror scope (``prs`` unless one of :data:`MIRROR_SCOPES`), the limits,
-    the roots the pipeline is on for (when set), and the ``revoke`` asks (when any),
-    which a running sync applies right before each merge and its asks. Never raises: a sync that
-    cannot read ``control.json``, or finds a key missing, goes by the settings it was started
-    with. Twin of ``Store.writePipelineControl``."""
+    """The switches, the mirror scope (``prs`` unless one of :data:`MIRROR_SCOPES`), the fix
+    scope (``all`` unless one of :data:`FIX_SCOPES`), the limits, the roots the pipeline is
+    on for (when set), and the ``revoke`` asks (when any), which a running sync applies right
+    before each merge and its asks. Never raises: a sync that cannot read ``control.json``, or
+    finds a key missing, goes by the settings it was started with. Twin of
+    ``Store.writePipelineControl``."""
     folder = pipeline_dir()
     tmp = folder / f"control.json.tmp-{os.getpid()}-{uuid.uuid4().hex}"
     try:
@@ -104,6 +107,8 @@ def write_control(switches: dict) -> None:
             control: dict = {k: bool(switches.get(k)) for k in CONTROL_KEYS}
             scope = switches.get("mirrorScope")
             control["mirrorScope"] = scope if scope in MIRROR_SCOPES else "prs"
+            scope = switches.get("fixScope")
+            control["fixScope"] = scope if scope in FIX_SCOPES else "all"
             control["limits"] = switches["limits"]
             if switches.get("roots") is not None:
                 control["roots"] = sorted(switches["roots"])
