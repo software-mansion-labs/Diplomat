@@ -6,17 +6,18 @@ a real display by grabbing the widget's own pixels:
     DIPLOMAT_RENDER=panel DIPLOMAT_RENDER_OUT=/tmp/p.png \
         QT_QPA_PLATFORM=offscreen python -m diplomat_app
 
-what ∈ {panel, lookup, wizard, issues, conflicts, audit, settings[-explain],
+what ∈ {panel, lookup, wizard, issues, conflicts, audit, settings[-<page id>|-search],
 devices, devices-screen[-remote[-away]|-off], machines-screen[-idle|-off],
 network-screen[-starting|-failed|-down|-unsaved|-off], network-panel, telemetry, comms, comms-panel,
 comms-empty, pipeline}.
 With DIPLOMAT_RENDER_LIVE=1 it fetches real data first; otherwise it uses a small
-synthetic fixture.
+synthetic fixture. DIPLOMAT_RENDER_DARK=1 draws it in a dark palette.
 """
 
 from __future__ import annotations
 
 import os
+import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -53,19 +54,22 @@ def _fixture(store: Store) -> None:
     store.has_loaded = True
 
 
-def _settings_fixture(store: Store, *, explain: bool) -> None:
-    """Open Settings on the states its quiet rows never reach: an outstanding
-    review count (so the owed-reviews pill draws), a set author allowlist (so the
-    field draws a line rather than the blank placeholder), a typed per-author depth
-    row (so the table draws a login field beside the me row), auto-approvals on (so
-    the nested verdict policy is unfolded) and the Pipeline on with a Linear team (so
-    its switches unfold and, signed out, the Linear login line draws red). ``explain``
-    turns on the header switch,
-    the only state that draws the long-form paragraph under each row.
+def _settings_fixture(store: Store) -> None:
+    """Open Settings on the states its quiet rows never reach: an outstanding review
+    count and a delivered one (so both lines draw), a set author allowlist (so the field
+    draws a line rather than the blank placeholder), a typed per-author depth row (so
+    the table draws a login field beside the me row), auto-approvals on (so the nested
+    verdict policy is live), the budget gate on (so its knobs are) and the Pipeline on
+    with a Linear team (so its rows are live and, signed out, the Linear login line
+    draws red), and scratch checkouts for the repo lists to name by their remotes.
 
-    Mirrors ``Render.seedSettings`` on macOS. Writes through the real properties,
-    so it persists to whatever QSettings this process has — which in a render is
-    the scratch HOME the caller points it at, as it is for every other fixture."""
+    Mirrors ``Render.seedSettings`` on macOS. Writes through the real properties, into
+    scratch settings, a scratch config.json and a scratch Pipeline directory: the
+    operator's own are neither read into the picture nor written."""
+    scratch = _scratch_dir("diplomat-render-settings-")
+    os.environ["DIPLOMAT_CONFIG"] = os.path.join(scratch, "config.json")
+    os.environ["DIPLOMAT_PIPELINE_DIR"] = os.path.join(scratch, "pipeline")
+    _scratch_settings(store, scratch)
     store.review_requests_enabled = True
     store.review_allowlist_raw = "latekvo, @t0tl"
     store.auto_approve_enabled = True
@@ -73,9 +77,41 @@ def _settings_fixture(store: Store, *, explain: bool) -> None:
                                    autofix.AutoReviewOverride("t0tl", "deep")]
     store.review_requests_handled = 7
     store.unaddressed_reviews = 2
+    store.auto_budget_gate = True
     store.pipeline_enabled = True
     store.pipeline_linear_teams_raw = "ENG=latekvo/Diplomat"
-    store.settings_explain = explain
+    checkouts = []
+    for slug in ("software-mansion/argent", "latekvo/Diplomat", "latekvo/platform-docs"):
+        path = os.path.join(scratch, slug.split("/")[1])
+        for args in (["init", "-q", path],
+                     ["-C", path, "remote", "add", "origin", f"https://github.com/{slug}.git"]):
+            subprocess.run(["git", *args], check=True)
+        checkouts.append(path)
+    store.repo_root_paths = checkouts[:2]
+    store.other_repo_paths = checkouts[2:]
+
+
+def _dark(app: QApplication) -> None:
+    """A dark palette, for ``DIPLOMAT_RENDER_DARK=1``: offscreen Qt has no system theme
+    to follow."""
+    from PySide6.QtGui import QColor, QPalette
+
+    roles = QPalette.ColorRole
+    palette = QPalette()
+    for role, color in ((roles.Window, "#1E1E1E"), (roles.WindowText, "#E8E8E8"),
+                        (roles.Base, "#2A2A2A"), (roles.AlternateBase, "#262626"),
+                        (roles.Text, "#E8E8E8"), (roles.Button, "#333333"),
+                        (roles.ButtonText, "#E8E8E8"), (roles.ToolTipBase, "#2A2A2A"),
+                        (roles.ToolTipText, "#E8E8E8"), (roles.PlaceholderText, "#8C8C8C"),
+                        (roles.Highlight, "#2F7BD8"), (roles.HighlightedText, "#FFFFFF"),
+                        (roles.Light, "#4A4A4A"), (roles.Midlight, "#3A3A3A"),
+                        (roles.Mid, "#2C2C2C"), (roles.Dark, "#151515"),
+                        (roles.Shadow, "#000000"), (roles.Link, "#5AA9FF")):
+        palette.setColor(role, QColor(color))
+    for role in (roles.WindowText, roles.Text, roles.ButtonText):
+        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#6E6E6E"))
+    palette.setColor(QPalette.ColorGroup.Disabled, roles.PlaceholderText, QColor("#555555"))
+    app.setPalette(palette)
 
 
 def _device_fixture(store: Store) -> None:
@@ -1141,8 +1177,23 @@ def _show_whole(app, panel: Panel, scroll) -> None:
                  panel.height() + max(0, want.height() - has.height()))
 
 
+def _show_whole_column(app, panel: Panel, scroll) -> None:
+    """Grow the window until ``scroll``, whose content wraps to its width, scrolls nothing."""
+    panel.show()
+    for _ in range(3):
+        app.processEvents()
+        content, has = scroll.widget(), scroll.viewport().height()
+        want = (content.heightForWidth(scroll.viewport().width()) if content.hasHeightForWidth()
+                else content.sizeHint().height())
+        if want <= has:
+            return
+        panel.resize(panel.width(), panel.height() + want - has)
+
+
 def run(what: str, out: str) -> int:
     app = QApplication.instance() or QApplication([])
+    if os.environ.get("DIPLOMAT_RENDER_DARK") == "1":
+        _dark(app)
     store = Store()
     if os.environ.get("DIPLOMAT_RENDER_LIVE") == "1":
         store.refresh()
@@ -1157,7 +1208,7 @@ def run(what: str, out: str) -> int:
 
     # Also before Panel(): Settings reads every one of these once, as it builds.
     if what.startswith("settings"):
-        _settings_fixture(store, explain=what.endswith("explain"))
+        _settings_fixture(store)
 
     # Also before Panel(): the Telemetry screen folds the ledger as it is built,
     # so a fixture written afterwards would only show up on the next repaint.
@@ -1185,7 +1236,15 @@ def run(what: str, out: str) -> int:
     elif what == "audit":
         panel._open_action("audit")
     elif what.startswith("settings"):
+        # settings-<page id>, the whole page; settings-search, the matches for "model".
         panel._toggle_settings()
+        view, page = panel.settings_view, what.removeprefix("settings").removeprefix("-")
+        if page == "search":
+            view.search.setText("model")
+            _show_whole_column(app, panel, view.results)
+        else:
+            view.select(page or view.pages[0].id)
+            _show_whole_column(app, panel, view.page_views[view.page_id])
     elif what.startswith("devices-screen"):
         _devices_screen_fixture(store, what)
         store.devices_changed.emit()

@@ -734,6 +734,7 @@ class Store(QObject):
         # Left by older builds; nothing reads them.
         self._settings.remove("communityIssuesEnabled")
         self._settings.remove("communityIssuesSince")
+        self._settings.remove("settingsExplain")
         #: The login start, the watchdog and the daily update as installed
         #: (:class:`startup.Startup`): read by :meth:`refresh_startup_async`, changed
         #: through :attr:`open_at_login` and the properties beside it.
@@ -823,6 +824,7 @@ class Store(QObject):
     @username_override.setter
     def username_override(self, value: str) -> None:
         self._settings.setValue("usernameOverride", value)
+        self.changed.emit()
 
     @property
     def hidden_tools(self) -> set[str]:
@@ -1026,6 +1028,17 @@ class Store(QObject):
     @agent_headless.setter
     def agent_headless(self, value: bool) -> None:
         appconfig.set_bool(appconfig.AGENT_HEADLESS, value)
+        self.changed.emit()
+
+    @property
+    def agent_token_file(self) -> str:
+        """The file a spawned agent reads its ``GH_TOKEN`` from, as typed; "" runs agents
+        on gh's own login (:func:`review.token_export`). The path, never the token."""
+        return appconfig.get(appconfig.AGENT_TOKEN_FILE)
+
+    @agent_token_file.setter
+    def agent_token_file(self, value: str) -> None:
+        appconfig.set_value(appconfig.AGENT_TOKEN_FILE, value.strip())
 
     @property
     def claude_accounts(self) -> list[dict]:
@@ -1064,17 +1077,6 @@ class Store(QObject):
     def allocator_setup_done(self, value: bool) -> None:
         self._settings.setValue("allocatorSetupDone", bool(value))
 
-    @property
-    def settings_explain(self) -> bool:
-        """Whether Settings draws each row's long-form explanation (the header's
-        *Explain* switch). Off by default: the paragraphs answer questions a first
-        read raises and are noise on every read after it. Persisted, so the answer
-        to "do I want these" is given once rather than on every visit."""
-        return self._settings.value("settingsExplain", False, bool)
-
-    @settings_explain.setter
-    def settings_explain(self, value: bool) -> None:
-        self._settings.setValue("settingsExplain", bool(value))
 
     # MARK: PR auto-fix monitor settings
 
@@ -1089,6 +1091,9 @@ class Store(QObject):
     @pr_autofix_enabled.setter
     def pr_autofix_enabled(self, value: bool) -> None:
         self._settings.setValue("prAutofixEnabled", bool(value))
+        self.changed.emit()
+        # Its queued rows say whether it is switched off.
+        self.tasks_changed.emit()
 
     # Which of its three kinds of work the monitor above starts on its own while it is
     # on. A kind switched off is found and queued as the whole monitor's is
@@ -1101,6 +1106,7 @@ class Store(QObject):
     @pr_autofix_conflicts.setter
     def pr_autofix_conflicts(self, value: bool) -> None:
         self._settings.setValue("prAutofixConflicts", bool(value))
+        self.tasks_changed.emit()
 
     @property
     def pr_autofix_ci(self) -> bool:
@@ -1109,6 +1115,7 @@ class Store(QObject):
     @pr_autofix_ci.setter
     def pr_autofix_ci(self, value: bool) -> None:
         self._settings.setValue("prAutofixCI", bool(value))
+        self.tasks_changed.emit()
 
     @property
     def pr_autofix_threads(self) -> bool:
@@ -1117,6 +1124,7 @@ class Store(QObject):
     @pr_autofix_threads.setter
     def pr_autofix_threads(self, value: bool) -> None:
         self._settings.setValue("prAutofixThreads", bool(value))
+        self.tasks_changed.emit()
 
     @property
     def conflict_attempts(self) -> int:
@@ -1139,6 +1147,8 @@ class Store(QObject):
     @review_requests_enabled.setter
     def review_requests_enabled(self, value: bool) -> None:
         self._settings.setValue("reviewRequestsEnabled", bool(value))
+        self.changed.emit()
+        self.tasks_changed.emit()
 
     @property
     def diplomat_comments_enabled(self) -> bool:
@@ -1151,6 +1161,7 @@ class Store(QObject):
     @diplomat_comments_enabled.setter
     def diplomat_comments_enabled(self, value: bool) -> None:
         self._settings.setValue("diplomatCommentsEnabled", bool(value))
+        self.changed.emit()
 
     @property
     def diplomat_comments_lookback_days(self) -> int:
@@ -1192,6 +1203,7 @@ class Store(QObject):
     @review_allowlist_raw.setter
     def review_allowlist_raw(self, value: str) -> None:
         self._settings.setValue("reviewAllowlistRaw", str(value))
+        self.changed.emit()
 
     @property
     def review_allowlist(self) -> list[str]:
@@ -1222,7 +1234,49 @@ class Store(QObject):
         )
         if self.auto_task_limit > old:
             self._bring_poll_forward(self._settled_load)
+        self.changed.emit()
 
+    # The spending budget's gate and its knobs, in the shared config: the gate
+    # (:mod:`autobudget`) reads them Qt-free.
+
+    @property
+    def auto_budget_gate(self) -> bool:
+        return appconfig.auto_budget_gate()
+
+    @auto_budget_gate.setter
+    def auto_budget_gate(self, on: bool) -> None:
+        appconfig.set_bool(appconfig.AUTO_BUDGET_GATE, bool(on))
+        self.changed.emit()
+
+    @property
+    def auto_budget_confidence(self) -> int:
+        return appconfig.auto_budget_confidence()
+
+    @auto_budget_confidence.setter
+    def auto_budget_confidence(self, level: int) -> None:
+        appconfig.set_int(appconfig.AUTO_BUDGET_CONFIDENCE,
+                          autofix.clamp_budget_confidence(int(level)))
+        self.changed.emit()
+
+    @property
+    def auto_budget_floor_pct(self) -> float:
+        return appconfig.auto_budget_floor_pct()
+
+    @auto_budget_floor_pct.setter
+    def auto_budget_floor_pct(self, pct: float) -> None:
+        appconfig.set_float(appconfig.AUTO_BUDGET_FLOOR_PCT,
+                            autofix.clamp_budget_floor_pct(float(pct)))
+        self.changed.emit()
+
+    @property
+    def auto_budget_reserve_usd(self) -> float:
+        return appconfig.auto_budget_reserve_usd()
+
+    @auto_budget_reserve_usd.setter
+    def auto_budget_reserve_usd(self, usd: float) -> None:
+        appconfig.set_float(appconfig.AUTO_BUDGET_RESERVE_USD,
+                            autofix.clamp_budget_reserve_usd(float(usd)))
+        self.changed.emit()
     @property
     def device_idle_free_minutes(self) -> int:
         """:func:`appconfig.device_idle_free_minutes`. In the shared config, not
@@ -1308,6 +1362,7 @@ class Store(QObject):
     @run_deadline_enabled.setter
     def run_deadline_enabled(self, on: bool) -> None:
         appconfig.set_bool(appconfig.RUN_DEADLINE, bool(on))
+        self.changed.emit()
 
     @property
     def run_deadline_hours(self) -> int:
@@ -1382,6 +1437,7 @@ class Store(QObject):
     @queue_auto_run.setter
     def queue_auto_run(self, value: bool) -> None:
         self._settings.setValue("queueAutoRun", bool(value))
+        self.tasks_changed.emit()
 
     @property
     def requested_work(self) -> list[autofix.RequestedWork]:
@@ -1436,6 +1492,7 @@ class Store(QObject):
     @auto_approve_enabled.setter
     def auto_approve_enabled(self, value: bool) -> None:
         self._settings.setValue("autoApproveEnabled", bool(value))
+        self.changed.emit()
 
     @property
     def soft_approve_enabled(self) -> bool:
@@ -1447,6 +1504,7 @@ class Store(QObject):
     @soft_approve_enabled.setter
     def soft_approve_enabled(self, value: bool) -> None:
         self._settings.setValue("softApproveEnabled", bool(value))
+        self.changed.emit()
 
     @property
     def auto_review_default_depth(self) -> str:
@@ -1502,6 +1560,7 @@ class Store(QObject):
     @verdict_withhold_skill.setter
     def verdict_withhold_skill(self, value: bool) -> None:
         self._settings.setValue("verdictWithholdSkill", bool(value))
+        self.changed.emit()
 
     @property
     def verdict_withhold_installer(self) -> bool:
@@ -1510,6 +1569,7 @@ class Store(QObject):
     @verdict_withhold_installer.setter
     def verdict_withhold_installer(self, value: bool) -> None:
         self._settings.setValue("verdictWithholdInstaller", bool(value))
+        self.changed.emit()
 
     @property
     def verdict_withhold_community(self) -> bool:
@@ -1518,6 +1578,7 @@ class Store(QObject):
     @verdict_withhold_community.setter
     def verdict_withhold_community(self, value: bool) -> None:
         self._settings.setValue("verdictWithholdCommunity", bool(value))
+        self.changed.emit()
 
     @property
     def verdict_policy(self) -> autofix.VerdictPolicy:
@@ -1573,6 +1634,7 @@ class Store(QObject):
     @api_watch_enabled.setter
     def api_watch_enabled(self, value: bool) -> None:
         self._settings.setValue("apiWatchEnabled", bool(value))
+        self.changed.emit()
 
     @property
     def api_watch_message(self) -> str:
@@ -1602,6 +1664,7 @@ class Store(QObject):
     @comms_enabled.setter
     def comms_enabled(self, value: bool) -> None:
         self._settings.setValue("commsEnabled", bool(value))
+        self.comms_changed.emit()
 
     @property
     def comms_keywords_raw(self) -> str:
@@ -1732,6 +1795,9 @@ class Store(QObject):
             self._pipeline_cut(master=True)
         self._settings.setValue("pipelineEnabled", bool(value))
         self._write_pipeline_control()
+        self.pipeline_changed.emit()
+        # Its queued rows show whether it is paused.
+        self.tasks_changed.emit()
 
     @property
     def pipeline_rate(self) -> bool:
@@ -7356,6 +7422,33 @@ class Store(QObject):
     def network_enabled(self) -> bool:
         return diplomacynetwork.enabled()
 
+    # The hours and the devices switch the Diplomacy Network daemon reads from the
+    # shared config (:mod:`diplomacynetwork`).
+
+    @property
+    def network_required_minimum_h(self) -> int:
+        return diplomacynetwork.required_minimum_h()
+
+    @network_required_minimum_h.setter
+    def network_required_minimum_h(self, hours: int) -> None:
+        diplomacynetwork.set_hours(network.REQUIRED_MINIMUM_H_KEY, hours)
+
+    @property
+    def network_maximum_accepted_h(self) -> int:
+        return diplomacynetwork.maximum_accepted_h()
+
+    @network_maximum_accepted_h.setter
+    def network_maximum_accepted_h(self, hours: int) -> None:
+        diplomacynetwork.set_hours(network.MAXIMUM_ACCEPTED_H_KEY, hours)
+
+    @property
+    def network_devices(self) -> bool:
+        return diplomacynetwork.devices()
+
+    @network_devices.setter
+    def network_devices(self, on: bool) -> None:
+        diplomacynetwork.set_devices(bool(on))
+
     @property
     def network_trouble(self) -> str:
         return network.trouble(self.network_answered, self.network_state,
@@ -7955,7 +8048,7 @@ class Store(QObject):
 
     @auto_update_hour.setter
     def auto_update_hour(self, value: int) -> None:
-        self._change_startup(update_hour=min(max(int(value), 0), 23))
+        self.set_auto_update_at(value, self.auto_update_minute)
 
     @property
     def auto_update_minute(self) -> int:
@@ -7964,7 +8057,12 @@ class Store(QObject):
 
     @auto_update_minute.setter
     def auto_update_minute(self, value: int) -> None:
-        self._change_startup(update_minute=min(max(int(value), 0), 59))
+        self.set_auto_update_at(self.auto_update_hour, value)
+
+    def set_auto_update_at(self, hour: int, minute: int) -> None:
+        """Both halves of the update's time, in one install."""
+        self._change_startup(update_hour=min(max(int(hour), 0), 23),
+                             update_minute=min(max(int(minute), 0), 59))
 
     def refresh_startup_async(self) -> None:
         """Read what is installed again, off the UI thread, unless a change is under way."""
