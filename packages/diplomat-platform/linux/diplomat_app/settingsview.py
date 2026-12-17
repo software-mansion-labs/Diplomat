@@ -117,7 +117,8 @@ class Slider(QWidget):
         blocked = self.slider.blockSignals(True)
         self.slider.setValue(position)
         self.slider.blockSignals(blocked)
-        self.label.setText(settingsdata.slider_text(self.row, round(value)))
+        # The stored value, which a hand-edited config may hold between two steps.
+        self.label.setText(settingsdata.slider_text(self.row, value))
 
     def value(self) -> int:
         return self.lo + self.slider.value() * self.step
@@ -674,9 +675,10 @@ class SettingsView(QWidget):
             if item.widget() is not None:
                 item.widget().deleteLater()
         count = sum(len(rows) for _page, rows in found)
+        pages = bind.plural(len(found), "page")
         blurb = (f"No settings match “{query}”." if not found else
-                 f"{bind.plural(count, 'setting')} on {bind.plural(len(found), 'page')} "
-                 f"match “{query}”.")
+                 f"{bind.plural(count, 'setting')} on {pages} match “{query}”." if count else
+                 f"{pages} {'matches' if len(found) == 1 else 'match'} “{query}”.")
         header, _state = _header("Search", blurb)
         col.addWidget(header)
         for page, rows in found:

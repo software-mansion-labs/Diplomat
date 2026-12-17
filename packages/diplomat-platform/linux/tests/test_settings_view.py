@@ -323,6 +323,15 @@ def test_the_budget_floor_reads_as_a_whole_percentage_and_writes_through(make_vi
     assert row.input.label.text() == "25%"
 
 
+def test_a_floor_between_two_steps_reads_as_stored(make_view):
+    """A hand-edited config may hold one; the knob takes the nearest step."""
+    from diplomat_runtime import appconfig
+
+    appconfig.set_float(appconfig.AUTO_BUDGET_FLOOR_PCT, 22.5)
+    _view, row = _on(make_view, "autoBudgetFloorPct")
+    assert (row.input.label.text(), row.input.value()) == ("22.5%", 20)
+
+
 def test_the_budget_reserve_reads_as_money_and_persists(make_view):
     """In the shared config, which the runtime's budget gate reads with no Qt."""
     from diplomat_runtime import appconfig
@@ -1169,6 +1178,12 @@ def test_a_search_that_matches_nothing_says_so(view):
     view.search.setText("xyzzy")
     assert _sidebar(view) == []
     assert _results(view) == ("No settings match “xyzzy”.", [])
+
+
+def test_a_search_matching_only_a_page_title_names_the_page(view):
+    view.search.setText("budget")
+    assert _sidebar(view) == ["budget"]
+    assert _results(view) == ("1 page matches “budget”.", [("Budget", [("Budget", "")])])
 
 
 def test_clicking_a_result_opens_its_page_and_leaves_the_search(view):
