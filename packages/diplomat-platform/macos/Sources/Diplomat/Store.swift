@@ -506,17 +506,29 @@ final class Store: ObservableObject {
 
     /// Whether the operator's `!Diplomat` comments queue agents (`pollDiplomatComments`).
     /// Persisted; kicks a poll on enable. Off, nothing is read and the marks stand, so
-    /// switching it back on runs the commands left meanwhile, `Commands.lookback` back at most.
+    /// switching it back on runs the commands left meanwhile, at most
+    /// `diplomatCommentsLookbackDays` back.
     @Published var diplomatCommentsEnabled: Bool {
         didSet {
             persist(diplomatCommentsEnabled, forKey: Keys.diplomatCommentsEnabled)
             if diplomatCommentsEnabled && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
         }
     }
+    /// The lookback: how many days old a `!Diplomat` comment may be and still run, so how
+    /// far back a root's first read goes. `Commands.lookbackDays` of what is set, so 1-30,
+    /// 30 until set. A root's first read pages through the whole window, so a longer one
+    /// costs that read more.
+    @Published var diplomatCommentsLookbackDays: Int {
+        didSet {
+            let days = Commands.lookbackDays(diplomatCommentsLookbackDays)
+            if days != diplomatCommentsLookbackDays { diplomatCommentsLookbackDays = days }
+            persist(diplomatCommentsLookbackDays, forKey: Keys.diplomatCommentsLookbackDays)
+        }
+    }
 
     /// How far each root's `!Diplomat` comments have been read, by root key. A root with no
-    /// mark reads back `Commands.lookback`. A mark is dropped only for a root that is gone
-    /// while every root path resolved (`rootsResolved`).
+    /// mark reads back `diplomatCommentsLookbackDays`. A mark is dropped only for a root
+    /// that is gone while every root path resolved (`rootsResolved`).
     private(set) var diplomatCommentMarks: [String: CommandMark] {
         didSet { persistJSON(diplomatCommentMarks, forKey: Keys.diplomatCommentReads) }
     }
@@ -1360,6 +1372,7 @@ final class Store: ObservableObject {
         static let reviewRequestsEnabled = "reviewRequestsEnabled"
         static let reviewAllowlistRaw = "reviewAllowlistRaw"
         static let diplomatCommentsEnabled = "diplomatCommentsEnabled"
+        static let diplomatCommentsLookbackDays = "diplomatCommentsLookbackDays"
         static let diplomatCommentReads = "diplomatCommentReads"
         static let reviewReqAttempts = "reviewReqAttempts"
         static let myReviewAttempts = "myReviewAttempts"
@@ -1605,6 +1618,8 @@ final class Store: ObservableObject {
         reviewRequestsEnabled = defaults.object(forKey: Keys.reviewRequestsEnabled) as? Bool ?? true
         reviewAllowlistRaw = defaults.string(forKey: Keys.reviewAllowlistRaw) ?? ""
         diplomatCommentsEnabled = defaults.object(forKey: Keys.diplomatCommentsEnabled) as? Bool ?? true
+        diplomatCommentsLookbackDays = Commands.lookbackDays(
+            defaults.object(forKey: Keys.diplomatCommentsLookbackDays) as? Int)
         diplomatCommentMarks = defaults.data(forKey: Keys.diplomatCommentReads)
             .flatMap { try? JSONDecoder().decode([String: CommandMark].self, from: $0) } ?? [:]
         queueAutoRun = defaults.object(forKey: Keys.queueAutoRun) as? Bool ?? true
@@ -3682,9 +3697,10 @@ final class Store: ObservableObject {
 
     /// Each root on its own `CommandMark`, so one root's failed read holds back that root
     /// alone: it keeps its mark and is logged, never failed as a poll. A root with no mark
-    /// reads back `Commands.lookback` (`CommandMark.unread`). A command found but not taken
-    /// holds the mark at it (`Commands.advance`'s `deferred`), so a later read still returns
-    /// it. Each command queued gets 👀 (`reactToCommands`), which later reads skip.
+    /// reads back `diplomatCommentsLookbackDays` (`CommandMark.unread`). A command found
+    /// but not taken holds the mark at it (`Commands.advance`'s `deferred`), so a later
+    /// read still returns it. Each command queued gets 👀 (`reactToCommands`), which later
+    /// reads skip.
     ///
     /// Not private: the queue self-test drives it with a stubbed gh, and `clock` in place of
     /// each root's read time.
@@ -3705,7 +3721,8 @@ final class Store: ObservableObject {
             do {
                 me = try await signedInLogin(root)
                 page = try await AutofixMonitor.fetchDiplomatComments(
-                    root: root, me: me, since: Commands.windowStart(mark, now: now))
+                    root: root, me: me,
+                    since: Commands.windowStart(mark, now: now, days: diplomatCommentsLookbackDays))
             } catch {
                 failed.append((root, error))
                 continue
@@ -3713,7 +3730,8 @@ final class Store: ObservableObject {
             // Switched off while that ran: nothing more is queued.
             guard diplomatCommentsEnabled else { return }
             read.append(root)
-            let found: [ForgeComment] = Commands.scan(page.comments, me: me, mark: mark, now: now)
+            let found: [ForgeComment] = Commands.scan(page.comments, me: me, mark: mark, now: now,
+                                                      days: diplomatCommentsLookbackDays)
             let put = queueDiplomatComments(found, root: root)
             let takenIDs: Set<String> = Set(put.taken.map(\.id))
             let deferred: [ForgeComment] = found.filter { !takenIDs.contains($0.id) }

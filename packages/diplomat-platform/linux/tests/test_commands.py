@@ -76,6 +76,20 @@ def _comment(id_: str, created_at: str, author: str = "carol", editor: str = "",
                         reacted=reacted)
 
 
+def test_a_lookback_set_in_days_reads_one_to_thirty_of_them():
+    # PARITY: CommandsSmoke.swift - none, or no integer, is thirty.
+    assert [commands.lookback_days(d) for d in (None, 0, -3, 1, 7, 30, 31)] == [
+        30, 1, 1, 1, 7, 30, 30]
+    assert commands.lookback_days("many") == 30
+    assert commands.window_start(commands.UNREAD, NOW, 7) == "2026-11-30T12:00:00Z"
+    assert commands.window_start(CommandMark("2026-11-20T00:00:00Z"), NOW, 7) == (
+        "2026-11-30T12:00:00Z")
+    assert commands.window_start(commands.UNREAD, NOW, 45) == "2026-11-07T12:00:00Z"
+    old = [_comment("IC_week", "2026-11-30T12:00:00Z"),
+           _comment("IC_older", "2026-11-30T11:59:59Z")]
+    assert [c.id for c in commands.scan(old, "carol", commands.UNREAD, NOW, 7)] == ["IC_week"]
+
+
 MARK = CommandMark("2026-12-07T11:55:00Z", {"IC_seen": "2026-12-07T11:50:00Z"})
 READ = [
     _comment("IC_late", "2026-12-07T11:58:00Z"),

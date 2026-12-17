@@ -81,7 +81,7 @@ sweep, and a ban or un-ban fails rather than write over it.
   a review's summary body; on GitLab every note, diff notes included. Each comment it queues
   gets my 👀, which is what marks it taken: you see it, and no later read, on any machine,
   runs it again (put 👀 on one yourself and it never runs). Any such comment of the last 30
-  days runs: a root's first read goes back that far, and one after the machine or the
+  days (`diplomatCommentsLookbackDays`, 1-30) runs: a root's first read goes back that far, and one after the machine or the
   switch was off goes back to the read before. A PR or issue gets one ask: a later comment on it while the ask
   waits joins it, so one agent handles them in order. The ask waits in the queue's first
   band, with the monitors' finds - an ask of the moment, not a backlog - labelled

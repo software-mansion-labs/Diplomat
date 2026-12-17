@@ -31,6 +31,12 @@ func commandsSmoke() throws {
             && start("2026-11-07T12:10:01Z") == "2026-11-07T12:00:01Z",
           "but never more than thirty days back")
     check(start("not a time") == "2026-11-07T12:00:00Z", "an unreadable mark reads as the lookback")
+    check([nil, 0, -3, 1, 7, 30, 31].map { Commands.lookbackDays($0) } == [30, 1, 1, 1, 7, 30, 30]
+            && Commands.windowStart(.unread, now: now, days: 7) == "2026-11-30T12:00:00Z"
+            && Commands.windowStart(CommandMark(since: "2026-11-20T00:00:00Z"), now: now, days: 7)
+            == "2026-11-30T12:00:00Z"
+            && Commands.windowStart(.unread, now: now, days: 45) == "2026-11-07T12:00:00Z",
+          "a lookback set in days reads 1-30 of them, none being thirty (PARITY: test_commands.py)")
 
     func comment(_ id: String, _ createdAt: String, author: String = "carol", editor: String = "",
                  body: String = "!Diplomat do it", reacted: Bool = false) -> ForgeComment {
@@ -57,6 +63,9 @@ func commandsSmoke() throws {
           "my commands in the window, edited by nobody else, without my 👀 and not seen, oldest "
           + "first then by id, each once, got \(scanned.map(\.id))")
     check(scanned.first { $0.id == "IC_b" }?.body == "!Diplomat do it", "a repeated id keeps its first row")
+    let weekOld = [comment("IC_week", "2026-11-30T12:00:00Z"), comment("IC_older", "2026-11-30T11:59:59Z")]
+    check(Commands.scan(weekOld, me: "carol", mark: .unread, now: now, days: 7).map(\.id) == ["IC_week"],
+          "a command older than the lookback set is none")
     check(Commands.scan(read, me: "", mark: mark, now: now).isEmpty
             && Commands.scan([comment("IC_ghost", "2026-12-07T11:50:00Z", author: "")], me: "",
                              mark: mark, now: now).isEmpty,

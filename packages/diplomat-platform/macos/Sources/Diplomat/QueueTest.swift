@@ -2863,6 +2863,26 @@ private extension QueueTestRun {
         try? FileManager.default.removeItem(at: heldLog)
         let lookbackAsk = key(CommandConfig.prKind, 96000)
         let monthOld = minutesAgo(20 * 24 * 60)
+        // Ten days set, the first read goes back ten, past which that command of 20 days
+        // ago is none. Argent's mark goes again after, for the default's first read below.
+        store.diplomatCommentsLookbackDays = 10
+        listed("issues", [convo("IC_0", 96000, by: "alice", "!Diplomat left before any read", at: monthOld)])
+        listed("pulls", [])
+        verifies([node("IC_0", by: "alice", "!Diplomat left before any read")])
+        let tenFrom = Commands.iso(Date().addingTimeInterval(-10 * 86_400))
+        await store.pollDiplomatComments([argent])
+        let tenTo = Commands.iso(Date().addingTimeInterval(-10 * 86_400))
+        let tenSince = cmdCalls().first.map { String($0.drop { $0 != "=" }.dropFirst()) } ?? ""
+        store.diplomatCommentsLookbackDays = 99
+        let tenClamped = store.diplomatCommentsLookbackDays
+        check("with ten days set a root's first read goes back ten, and a command of 20 days ago is none; "
+              + "99 set reads as 30: \(cmdCalls()) \(tenClamped)",
+              tenSince >= tenFrom && tenSince <= tenTo && askOf(lookbackAsk) == nil
+                  && newReactions().isEmpty && tenClamped == 30)
+        store.pinRoots([PRRef.LocalRepo(owner: "o", repo: "elsewhere", path: feed.appendingPathComponent("elsewhere").path)])
+        await store.pollDiplomatComments([])
+        store.pinRoots([argent])
+        try? FileManager.default.removeItem(at: heldLog)
         listed("issues", [convo("IC_0", 96000, by: "alice", "!Diplomat left before any read", at: monthOld),
                           convo("IC_0e", 96000, by: "alice", "!Diplomat taken already", at: monthOld)])
         listed("pulls", [])

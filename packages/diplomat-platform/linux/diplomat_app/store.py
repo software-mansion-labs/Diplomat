@@ -1100,13 +1100,25 @@ class Store(QObject):
     def diplomat_comments_enabled(self) -> bool:
         """Queue what each comment of mine starting with ``!Diplomat`` asks for. On by
         default (matches macOS). Off, no comment is read and every root keeps its mark, so
-        switching it back on reads from there, at most :data:`commands.LOOKBACK` back
-        (:meth:`_poll_diplomat_comments`)."""
+        switching it back on reads from there, at most
+        :attr:`diplomat_comments_lookback_days` back (:meth:`_poll_diplomat_comments`)."""
         return self._settings.value("diplomatCommentsEnabled", True, bool)
 
     @diplomat_comments_enabled.setter
     def diplomat_comments_enabled(self, value: bool) -> None:
         self._settings.setValue("diplomatCommentsEnabled", bool(value))
+
+    @property
+    def diplomat_comments_lookback_days(self) -> int:
+        """The lookback: how many days old a ``!Diplomat`` comment may be and still run,
+        so how far back a root's first read goes. :func:`commands.lookback_days` of what
+        is set, so 1-30, 30 until set. A root's first read pages through the whole window,
+        so a longer one costs that read more."""
+        return commands.lookback_days(self._settings.value("diplomatCommentsLookbackDays"))
+
+    @diplomat_comments_lookback_days.setter
+    def diplomat_comments_lookback_days(self, value: int) -> None:
+        self._settings.setValue("diplomatCommentsLookbackDays", commands.lookback_days(value))
 
     @property
     def review_allowlist_raw(self) -> str:
@@ -2330,9 +2342,10 @@ class Store(QObject):
         unknown fails its read. The poll reads gh's login only when no override stands in
         for it, so it is read here while one does.
 
-        Each root keeps its own mark, and one with none reads :data:`commands.LOOKBACK` back
-        (:data:`commands.UNREAD`): a command is pending until it carries my 👀, so one left
-        before this was switched on or the root added runs too. A root whose read failed
+        Each root keeps its own mark, and one with none reads back
+        :attr:`diplomat_comments_lookback_days` (:data:`commands.UNREAD`): a command is
+        pending until it carries my 👀, so one left before this was switched on or the
+        root added runs too. A root whose read failed
         keeps its mark (logged by :meth:`_note_roots_read`); a removed root's mark is dropped
         while every root resolves (``complete``: :func:`review.roots_complete` of the reading
         ``roots`` came from)."""
@@ -2344,19 +2357,20 @@ class Store(QObject):
         read: list[LocalRepo] = []
         failed: list[tuple[LocalRepo, Exception]] = []
         picked: list[tuple[LocalRepo, commands.ForgeComment, str]] = []
+        days = self.diplomat_comments_lookback_days
         for root in roots:
             now = datetime.now(timezone.utc)
             mark = marks.get(root.key, commands.UNREAD)
             try:
                 me = self._signed_in(root)
                 page = autofixmonitor.fetch_diplomat_comments(
-                    root, me, commands.window_start(mark, now))
+                    root, me, commands.window_start(mark, now, days))
             except Exception as exc:  # noqa: BLE001 - any failure leaves the root unread
                 failed.append((root, exc))
                 continue
             read.append(root)
             taken, deferred, asked = self._queue_diplomat_comments(
-                root, commands.scan(page.comments, me, mark, now))
+                root, commands.scan(page.comments, me, mark, now, days))
             picked += [(root, c, said) for c, said in asked]
             marks[root.key] = commands.advance(mark, taken, now, page.held_at, deferred)
         self._note_roots_read("!Diplomat comments", read, failed)
