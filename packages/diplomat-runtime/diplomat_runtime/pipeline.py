@@ -150,7 +150,7 @@ def _whole(value: object) -> int | None:
 
 def policy_limit(name: str) -> tuple[int, int, int] | None:
     """``pipeline.json``'s value of the policy limit ``name``, and the least and most an
-    override of it is held to (``settingsRanges``); None while the file cannot be read. Twin of
+    override of it is held to; None while the file cannot be read. Twin of
     ``CoreAssets.PipelineModel.policyLimit``."""
     t = tunables()
     section, key = POLICY_LIMITS[name]
@@ -163,8 +163,8 @@ def policy_limit(name: str) -> tuple[int, int, int] | None:
 
 
 def stored_limit(name: str, stored: object) -> int:
-    """A stored policy limit: an integer within its range, else the file's value; 0 while the
-    file cannot be read. Twin of ``Store.pipelinePolicyLimit``."""
+    """A stored policy limit within its range, else the file's value. Twin of
+    ``Store.pipelinePolicyLimit``."""
     limit = policy_limit(name)
     if limit is None:
         return 0
@@ -174,8 +174,8 @@ def stored_limit(name: str, stored: object) -> int:
 
 
 def clamped_limit(name: str, value: int) -> int:
-    """``value`` held to the range of the policy limit ``name``; as it is while the file cannot
-    be read. Twin of ``Store.pipelinePolicyClamped``."""
+    """``value`` held to the range of the policy limit ``name``. Twin of
+    ``Store.pipelinePolicyClamped``."""
     limit = policy_limit(name)
     return value if limit is None else min(max(value, limit[1]), limit[2])
 

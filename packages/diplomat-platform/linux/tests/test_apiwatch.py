@@ -601,7 +601,6 @@ def test_scan_prunes_recovered_pane(store, monkeypatch):
 
 
 def test_scan_types_the_line_settings_holds(store, monkeypatch):
-    """The default until a line is set, then that line, made one line."""
     _panes(monkeypatch, [[_pane()]] * 4)
     typed = []
     monkeypatch.setattr(tmuxwatch, "send_continue",

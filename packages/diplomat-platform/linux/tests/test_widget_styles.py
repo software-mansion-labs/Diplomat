@@ -1,7 +1,6 @@
 """`widgets.muted` - the one definition of the panel's secondary-text style.
 
-Labels across the panel and the wizards take their stylesheet from this builder, and
-several append further declarations to what it returns.
+Labels across the panel and the wizards take their stylesheet from this builder.
 Neither property is visible in a snapshot on macOS (Qt resolves the generic `monospace`
 family to the default face there), so they are pinned here instead.
 """

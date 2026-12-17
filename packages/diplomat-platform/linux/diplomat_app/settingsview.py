@@ -60,7 +60,6 @@ COLUMN = 680
 SIDEBAR = 210
 #: Text past this width is a field of its own under the title.
 FIELD = 260
-#: Indent of a nested row under the one it depends on.
 NEST = 22
 #: A segmented choice of more than this many options is drawn as a menu.
 SEGMENTS = 4
@@ -71,9 +70,6 @@ def _yes(_store: Store) -> bool:
 
 
 class Slider(QWidget):
-    """A slider over a row's range in its steps, with the value as text beside it and
-    what the ends mean under it."""
-
     changed = Signal(int)
 
     def __init__(self, row: Row) -> None:
@@ -131,9 +127,6 @@ class Slider(QWidget):
 
 
 class RowView(QWidget):
-    """One setting: its title, help and on-demand long text on the left, its control on
-    the right or under them, and its live status."""
-
     def __init__(self, view: SettingsView, row: Row) -> None:
         super().__init__()
         self.view, self.row, self.store = view, row, view.store
@@ -372,8 +365,6 @@ class RowView(QWidget):
 
 
 class BlockView(QWidget):
-    """A block: its title, its rows in one grouped section, and its footer."""
-
     def __init__(self, view: SettingsView, block: Block) -> None:
         super().__init__()
         col = QVBoxLayout(self)
@@ -482,9 +473,6 @@ def _marked(text: str, query: str) -> str:
 
 
 class ResultRow(QFrame):
-    """A search match: its title, the words it matched in, its value; a click opens its
-    page."""
-
     def __init__(self, title: str, line: str, value: str, query: str,
                  open_: Callable[[], None]) -> None:
         super().__init__()
@@ -520,8 +508,8 @@ class ResultRow(QFrame):
 
 
 def _snippet(row: Row, query: str, more: str) -> str:
-    """The line under a match: its help, or the sentence of its long text (``more``, its
-    tokens filled) that matched, or for a match by keyword alone, that it is related."""
+    """The line under a match: the sentence of ``more`` (tokens filled) holding ``query``
+    when the title and help do not, else the help, else that it is related."""
     q = query.casefold()
     if q in row.help.casefold() or q in row.title.casefold():
         return row.help
@@ -638,7 +626,6 @@ class SettingsView(QWidget):
         self.refresh()
 
     def select(self, page_id: str) -> None:
-        """Open ``page_id``'s page."""
         self.sidebar.setCurrentItem(self._item(page_id))
         self._on_sidebar(self._item(page_id), None)
 
@@ -665,7 +652,6 @@ class SettingsView(QWidget):
         self.stack.setCurrentWidget(self.results)
 
     def _matches(self, query: str) -> list[tuple[Page, list[Row]]]:
-        """Pages with a match among the rows drawn now, with those rows."""
         found = []
         for page, rows in settingsdata.search(self.pages, query):
             rows = [r for r in rows if self.rows[r.id].shown()]
@@ -719,8 +705,7 @@ class SettingsView(QWidget):
         col.addStretch(1)
 
     def open(self, page_id: str, row_id: str | None = None, query: str = "") -> None:
-        """Leave the search for ``page_id``, at ``row_id`` with its long text open when
-        that is where ``query`` matched."""
+        """Show ``row_id``, its long text open if only that holds ``query``."""
         self.select(page_id)
         if row_id is None:
             return
@@ -735,11 +720,10 @@ class SettingsView(QWidget):
     # MARK: updates
 
     def refresh(self) -> None:
-        """Redraw what is on screen from the store."""
         if self.stack.currentWidget() is not self.results:
             self.page_views[self.page_id].refresh()
         elif self.isVisible():
-            # Every match is rebuilt: not for a hidden screen, which opened() redraws.
+            # Rebuilds every match, so not while hidden: opened() redraws.
             self._on_search(self.search.text())
 
     def refresh_row(self, row_id: str) -> None:

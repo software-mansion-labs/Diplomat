@@ -101,8 +101,7 @@ def test_the_dump_answers_for_a_window_the_deadline_would_close(monkeypatch, cap
 
 
 def test_the_dump_resolves_with_the_operators_clocks(monkeypatch, capsys):
-    """Its header and its verdicts are read off the same two settings the applet's tick
-    is resolved with, the deadline's length and the stillness timeout."""
+    """Header and verdicts both read the two settings the applet's tick uses."""
     from diplomat_runtime import appconfig
 
     _armed_dump(monkeypatch, deadline=8 * 3600.0)

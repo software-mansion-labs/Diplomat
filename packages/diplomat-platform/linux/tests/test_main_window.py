@@ -251,9 +251,9 @@ def _desktop_exec(entry: Path) -> list[str]:
 
 
 def _install(tmp_path: Path, core_builds: bool = True):
-    """Run the installer, and the login entry's script it runs, against a copy of the
-    package whose launcher and other helper scripts are stubs; the launcher records
-    whether it started in the background."""
+    """Run the installer and its login entry script against a copy of the package whose
+    launcher and other helper scripts are stubs; the launcher records whether it started
+    in the background."""
     pkg = tmp_path / "linux"
     (pkg / "install").mkdir(parents=True)
     for script in ("install-autostart.sh", "install-login-entry.sh"):

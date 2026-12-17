@@ -967,8 +967,7 @@ def test_a_new_ban_is_announced_once_and_none_from_before_launch(store):  # noqa
 
 
 def test_with_ban_notices_off_a_new_ban_is_listed_and_not_announced(store):  # noqa: F811
-    """Off, the list is still read; and a ban made meanwhile stays unannounced once the
-    notices are back on, where only a later one is news."""
+    """A ban made while off stays unannounced once notices are back on."""
     shown = []
     store.ban_noticed.connect(lambda t, b: shown.append(t))
     store.notify_bans = False

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Install a launchd agent that self-updates Diplomat daily, at 06:00 unless --at says
-# otherwise - the macOS analogue of the Linux systemd user timer. It launches the app
-# binary in headless self-update mode (DIPLOMAT_SELF_UPDATE=1): merge upstream if
-# behind, rebuild the bundle, relaunch the app if it is running, and launch it if it is
-# not, unless the operator quit it. Re-runnable.
+# Install a launchd agent that self-updates Diplomat daily - the macOS analogue of the
+# Linux systemd user timer. It launches the app binary in headless self-update mode
+# (DIPLOMAT_SELF_UPDATE=1): merge upstream if behind, rebuild the bundle, relaunch the
+# app if it is running, and launch it if it is not, unless the operator quit it.
+# Re-runnable.
 #
 # Arg (optional): the Diplomat binary to run. Defaults to the bundle beside this script,
 # where build-app.sh writes it and launchd starts it.

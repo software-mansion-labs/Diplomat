@@ -112,16 +112,14 @@ def model() -> str:
 def claude_pin(raw: str) -> str:
     """A stored Claude Code pin as ``--model`` takes it, or "" for Claude Code's own
     choice when it is not one printable ASCII word, which every Claude Code model id and
-    alias is. Trimmed of the ASCII whitespace a typed field leaves. Twin of
-    ``AgentRunner.claudePin``."""
+    alias is. Twin of ``AgentRunner.claudePin``."""
     pin = raw.strip(" \t\n\r\x0b\x0c")
     return pin if all("!" <= c <= "~" for c in pin) else ""
 
 
 def claude_model() -> str:
-    """The model Claude Code spawns are pinned to, or "" to leave the choice to Claude
-    Code's own settings. A key apart from :data:`appconfig.AGENT_MODEL` because each
-    runner names models its own way: ``opus`` means nothing to OpenCode."""
+    """The model Claude Code spawns are pinned to, or "" for Claude Code's own choice. A
+    key apart from :data:`appconfig.AGENT_MODEL`: ``opus`` means nothing to OpenCode."""
     from . import appconfig
 
     return claude_pin(appconfig.get(appconfig.CLAUDE_MODEL))
@@ -205,10 +203,9 @@ def agent_command(prompt_file: str, port: int | None = None,
     turn boundaries (:mod:`completion`) — the one mechanism that answers "is this run
     done" from the CLI rather than from its screen. ``--settings`` MERGES with the
     user's own settings rather than replacing them, so a spawned agent keeps whatever
-    hooks its user configured. The flag goes AFTER the agent word, which is what keeps
-    that word alias-expandable, and so does the ``--model`` of :func:`claude_model`. The
-    other two runners take no such flags and are read from their session stores
-    instead.
+    hooks its user configured. The flag goes AFTER the agent word, as does ``--model``,
+    which is what keeps that word alias-expandable. The other two runners take no
+    ``--settings`` and are read from their session stores instead.
     """
     pf = shlex.quote(prompt_file)
     chosen = selected()

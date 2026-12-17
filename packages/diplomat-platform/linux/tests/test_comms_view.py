@@ -562,7 +562,6 @@ def test_text_from_slack_or_the_triage_is_never_read_as_markup(store):
 
 
 def _slack_settings(store):
-    """Settings, open on its Slack page."""
     from diplomat_app.settingsview import SettingsView
 
     view = SettingsView(store)
@@ -604,7 +603,7 @@ def test_the_slack_pages_state_reads_the_last_error_cut_to_fit(app, store):
         store.comms_changed.emit()
         assert state.text() == long_error[:79] + "…"
         assert len(state.text()) == 80
-        # The switch's own line has the room for all of it.
+        # The switch's own line has room for all of it.
         assert view.row("commsEnabled").status_line.text() == long_error
     finally:
         view.deleteLater()

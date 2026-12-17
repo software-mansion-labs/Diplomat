@@ -1259,9 +1259,9 @@ class SwitchToggle(QAbstractButton):
 class Pill(QLabel):
     """A small state token: a word in a tint, on a capsule of the same tint.
 
-    Used for everything a settings card *reports* rather than sets - a monitor's
-    live/idle, the allocator's version - and, via :meth:`set_mark`, for one present/missing part of a
-    multi-part install.
+    Used for everything a settings card *reports* rather than sets - a daemon's state,
+    the allocator's version - and, via :meth:`set_mark`, for one present/missing part of
+    a multi-part install.
     """
 
     def __init__(self, text: str = "", tint: str = "#8E8E93") -> None:

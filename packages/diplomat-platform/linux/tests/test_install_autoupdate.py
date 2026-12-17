@@ -23,7 +23,6 @@ INSTALL = (
 
 
 def _install(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
-    """Run the installer against a throwaway HOME."""
     # systemctl is stubbed out: the script enables the timer, which would reach the
     # real user manager (XDG_RUNTIME_DIR, not HOME) and fail under `set -e` because
     # the unit it names lives in this tmp_path instead of the real search path.
@@ -96,7 +95,7 @@ def test_the_timer_runs_daily_at_six_unless_told_otherwise(written: str, tmp_pat
 def test_the_timer_runs_at_the_time_given_and_a_rerun_keeps_it(tmp_path: Path) -> None:
     assert _install(tmp_path, "--at=7:05").returncode == 0
     assert _on_calendar(tmp_path) == "OnCalendar=*-*-* 07:05:00"
-    # install-autostart.sh runs it with no time, and must not undo the one chosen.
+    # install-autostart.sh reruns it with no time.
     assert _install(tmp_path).returncode == 0
     assert _on_calendar(tmp_path) == "OnCalendar=*-*-* 07:05:00"
 
@@ -106,7 +105,7 @@ def test_a_time_that_is_not_one_is_refused(tmp_path: Path, at: str) -> None:
     assert _install(tmp_path, "--at=23:59").returncode == 0
     proc = _install(tmp_path, f"--at={at}")
     if at == "":
-        # An empty --at is no time given: the installed one stands.
+        # An empty --at is no time given.
         assert proc.returncode == 0, proc.stderr
     else:
         assert proc.returncode == 1

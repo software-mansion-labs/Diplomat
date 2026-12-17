@@ -1,5 +1,5 @@
-"""The Settings screen as ``assets/settings.json`` has it: pages of blocks of rows, the
-Store attribute each row id names, how a slider's value reads, and the search. Qt-free.
+"""The Settings screen as ``assets/settings.json`` has it: pages of blocks of rows, their
+Store attributes, slider text, and the search. Qt-free.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from diplomat_runtime import core
 
 PLATFORM = "linux"
 
-#: Ids whose Store attribute is not their plain snake_case: an acronym is one word.
+#: Ids whose Store attribute keeps an acronym as one word.
 ATTR_OVERRIDES = {
     "prAutofixCI": "pr_autofix_ci",
     "pipelinePRModel": "pipeline_pr_model",
@@ -24,7 +24,6 @@ ATTR_OVERRIDES = {
 
 
 def attr(setting_id: str) -> str:
-    """The Store attribute a row's or a checks item's id names."""
     return ATTR_OVERRIDES.get(setting_id) or re.sub(r"(?<!^)(?=[A-Z])", "_", setting_id).lower()
 
 
@@ -43,7 +42,7 @@ class Row:
     keywords: tuple[str, ...] = ()
     #: ``(id, label)`` buttons after the control.
     actions: tuple[tuple[str, str], ...] = ()
-    #: The control's own fields (options, range, format, placeholder, items, custom…).
+    #: The raw row, for its control's fields (options, range, format, items, custom…).
     spec: dict = field(default_factory=dict, compare=False)
 
     @property
@@ -52,11 +51,10 @@ class Row:
 
     @property
     def items(self) -> list[tuple[str, str]]:
-        """A checks row's ``(id, label)`` items."""
         return [(i["id"], i["label"]) for i in self.spec.get("items", [])]
 
     def shown(self, value_of) -> bool:
-        """Whether ``show_if`` holds, ``value_of`` reading a setting by id."""
+        """Whether ``show_if`` holds; ``value_of(id)`` reads a setting."""
         if not self.show_if:
             return True
         value = value_of(self.show_if["id"])
@@ -112,8 +110,6 @@ def pages() -> tuple[Page, ...]:
 
 
 def search(within: tuple[Page, ...], query: str) -> list[tuple[Page, list[Row]]]:
-    """The pages with a row whose title, help, long text or keywords hold ``query``, or
-    whose own title does, each with those rows. Case-insensitive."""
     q = query.strip().casefold()
     if not q:
         return []
@@ -130,13 +126,12 @@ def _whole(n: float) -> str:
     return str(int(n)) if float(n).is_integer() else f"{n:.1f}"
 
 
-#: The named slider formats; any other is a template holding ``{n}``.
+#: The named slider formats; any other is a ``{n}`` template.
 FORMATS = ("percentFree", "usd", "minutes", "hours")
 
 
 def slider_text(row: Row, n: float) -> str:
-    """A slider's value as its ``format`` reads it. At the low end a one-word
-    ``minLabel`` ("off", "never") stands for the number."""
+    """At the low end, a one-word ``minLabel`` ("off", "never") stands for the number."""
     low_label = row.spec.get("minLabel", "")
     if n == row.spec["range"][0] and low_label.isalpha():
         return low_label
@@ -165,5 +160,4 @@ def tokens(text: str) -> set[str]:
 
 
 def fill(text: str, values: dict[str, str]) -> str:
-    """``text`` with each ``{token}`` replaced by its value."""
     return TOKEN.sub(lambda m: values.get(m[1], m[0]), text)

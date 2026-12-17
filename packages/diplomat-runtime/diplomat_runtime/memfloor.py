@@ -26,10 +26,9 @@ from . import appconfig, core
 
 FLOOR_OVERRIDE = "DIPLOMAT_MIN_FREE_MEMORY_PCT"
 STOP_OVERRIDE = "DIPLOMAT_MEMORY_STOP_PCT"
-#: Each floor's key, in the asset and in the operator's config alike.
 FLOOR_KEY = "minFreeMemoryPct"
 STOP_KEY = "memoryStopPct"
-#: The most an operator's setting may be; one above it, or below 0, is no setting.
+#: The most an operator's setting may be.
 FLOOR_SETTING_MAX = 90
 STOP_SETTING_MAX = 50
 MEMINFO = "/proc/meminfo"
@@ -78,8 +77,7 @@ def _pct(override: str, key: str, most: int, env: dict[str, str] | None) -> int 
 
 
 def floor(env: dict[str, str] | None = None) -> int | None:
-    """The dispatch floor in percent, or None when none of the override, the setting
-    and the asset names one."""
+    """The dispatch floor in percent, or None when nothing names one."""
     return _pct(FLOOR_OVERRIDE, FLOOR_KEY, FLOOR_SETTING_MAX, env)
 
 

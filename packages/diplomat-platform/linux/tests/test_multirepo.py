@@ -701,7 +701,6 @@ def test_the_picker_names_a_gitlab_root_sharing_a_slug_by_its_host(make_panel):
 
 @pytest.fixture
 def repos_settings(app, monkeypatch):
-    """Settings over a fresh Store, open on its Repositories page."""
     from diplomat_app.settingsview import SettingsView
     from diplomat_app.store import Store
 
@@ -721,8 +720,7 @@ def repos_settings(app, monkeypatch):
 
 
 def _root_lines(view) -> list:
-    """Each line of Settings' repo list: its first label, which names the repo the path
-    resolved to or says what is wrong with it."""
+    """Each repo line's first label: the repo its path resolved to, or what is wrong with it."""
     from PySide6.QtWidgets import QLabel
 
     listed = view.row("repoRoots").editor._list

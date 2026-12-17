@@ -1977,8 +1977,6 @@ def test_the_report_dir_follows_the_comms_dir():
 
 @needs_core
 def test_a_comms_review_and_fix_go_at_the_comms_depth(comms_store, monkeypatch):
-    """Each prompt model's own default until set; an id either ladder lacks reads as
-    that default."""
     assert comms_store.comms_depth == ""
     comms_store.comms_depth = "quick"
     comms_store.issues = [_issue(7)]

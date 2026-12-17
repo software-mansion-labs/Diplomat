@@ -38,7 +38,6 @@ def home(tmp_path, monkeypatch) -> Path:
 
 @pytest.fixture
 def make_view(app, home, monkeypatch):
-    """The Settings screen, open on its Agents page."""
     monkeypatch.setattr(Store, "refresh_allocator_install_async", lambda self: None)
     monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
     built: list[tuple[Store, SettingsView]] = []
@@ -65,7 +64,7 @@ def _editor(view: SettingsView):
 
 
 def _statuses(view: SettingsView) -> list[tuple[str, str]]:
-    """Each account line's status and its tone, or its colour when that is no tone's."""
+    """Each line's status and tone, or its raw colour when no tone matches."""
     from PySide6.QtGui import QColor, QPalette
     from PySide6.QtWidgets import QLabel
 
@@ -81,7 +80,6 @@ def _statuses(view: SettingsView) -> list[tuple[str, str]]:
 
 
 def _lines(view: SettingsView) -> list:
-    """The editor's account lines, top to bottom."""
     listed = _editor(view)._list
     return [listed.itemAt(i).widget() for i in range(listed.count())]
 
@@ -95,7 +93,6 @@ def _click(host, name: str) -> None:
 
 
 def _pick(view: SettingsView, row_id: str, value: str) -> None:
-    """Click ``value``'s segment of ``row_id``'s picker."""
     picker = view.row(row_id).input
     picker._group.button(picker._keys.index(value)).click()
 

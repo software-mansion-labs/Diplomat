@@ -77,7 +77,7 @@ def _comment(id_: str, created_at: str, author: str = "carol", editor: str = "",
 
 
 def test_a_lookback_set_in_days_reads_one_to_thirty_of_them():
-    # PARITY: CommandsSmoke.swift - none, or no integer, is thirty.
+    # PARITY: CommandsSmoke.swift.
     assert [commands.lookback_days(d) for d in (None, 0, -3, 1, 7, 30, 31)] == [
         30, 1, 1, 1, 7, 30, 30]
     assert commands.lookback_days("many") == 30

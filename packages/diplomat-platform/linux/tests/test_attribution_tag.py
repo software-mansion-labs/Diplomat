@@ -90,9 +90,8 @@ def test_every_tagged_golden_holds_the_plain_tag():
 
 
 def test_the_tag_names_the_model_claude_code_last_ran():
-    """Unpinned, Claude Code is started through the user's own alias and picks its own
-    model, so what it last actually ran is the only thing that accounts for a `--model`
-    in that alias or an in-session `/model`."""
+    """Unpinned, Claude Code runs through the user's own alias, so only what it last ran
+    accounts for a `--model` in that alias or an in-session `/model`."""
     claude_transcript("claude-opus-5")
     prompt = review_prompt()
     assert tag_prefix("Opus 5") in prompt
@@ -228,17 +227,16 @@ def test_a_machine_with_no_hermes_config_tags_as_it_always_has():
 
 
 def test_a_pin_left_over_from_another_runner_is_not_attributed_to_claude_code():
-    """Claude Code's spawn is passed its own pin (``claudeModel``), never OpenCode's, so
-    reading that one would tag a Claude run with whichever model the user last pointed
-    OpenCode at."""
+    """Claude Code's spawn is passed ``claudeModel``, never OpenCode's pin, which would
+    tag a Claude run with whichever model the user last pointed OpenCode at."""
     appconfig.set_value(appconfig.AGENT_MODEL, "openrouter/moonshotai/kimi-k3")
     claude_transcript("claude-opus-5")
     assert tag_prefix("Opus 5") in review_prompt()
 
 
 def test_the_tag_names_the_model_claude_code_is_pinned_to():
-    """A Claude Code pin is passed as ``--model``, which beats what it last ran, so it is
-    what the tag says; a pin the spawn would drop is not, and no other runner claims it."""
+    """The pin goes out as ``--model``, beating what Claude Code last ran; a pin the
+    spawn would drop does not, and no other runner claims it."""
     claude_transcript("claude-opus-5")
     appconfig.set_value(appconfig.CLAUDE_MODEL, " claude-sonnet-5 ")
     assert tag_prefix("Sonnet 5") in review_prompt()

@@ -213,8 +213,6 @@ def _settle(view) -> None:
 
 
 def _login(make_view, monkeypatch):
-    """The screen on its Pipeline page with the Pipeline on, its Linear login row and
-    the row's editor, and the syncs asked for."""
     view, synced = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
     view.select("pipeline")
     row = view.row("linearLogin")

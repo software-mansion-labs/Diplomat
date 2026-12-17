@@ -2,9 +2,8 @@
 
 A switch that stops writing through is loud - the knob springs back. A *number* that
 stops writing through is silent: the slider sits where you dragged it, the setting keeps
-its old value, and the only symptom is behaviour you can't explain. So each control's
-two directions are pinned here - the store's value reaching the control, and the
-control's reaching the store - along with the registry that ties the two together.
+its old value, and the only symptom is behaviour you can't explain. So each control is
+pinned both ways, store to control and back, as is the registry binding the two.
 """
 
 from __future__ import annotations
@@ -73,8 +72,6 @@ def _pipeline_view(make_view, monkeypatch, **settings):
 
 @pytest.fixture(autouse=True)
 def no_kicks(monkeypatch):
-    """A write starts no poll or sync, and the runner's CLI is looked for afresh; a test
-    that counts kicks records its own."""
     for name in ("run_autofix_poll_async", "run_pipeline_sync_async", "run_comms_poll_async",
                  "run_apiwatch_poll_async", "refresh_startup_async"):
         monkeypatch.setattr(Store, name, lambda self, *a, **k: None)
@@ -95,14 +92,12 @@ _PAGE_IDS = [p.id for p in settingsdata.pages()]
 
 
 def _on(make_view, row_id: str, **settings):
-    """A screen open on ``row_id``'s page, and that row."""
     view = make_view(**settings)
     view.select(_PAGE_OF[row_id])
     return view, view.row(row_id)
 
 
 def _sidebar(view) -> list[str]:
-    """The page ids the sidebar lists."""
     items = (view.sidebar.item(i) for i in range(view.sidebar.count()))
     return [i.data(Qt.ItemDataRole.UserRole) for i in items if not i.isHidden()]
 
@@ -135,14 +130,12 @@ def _snippet(result: ResultRow) -> str:
 
 
 def _results(view) -> tuple[str, list[tuple[str, list[tuple[str, str]]]]]:
-    """The search's blurb, and each page it lists with its matches' titles and values."""
     blurb, blocks = _result_blocks(view)
     return blurb, [(page, [(r.accessibleName(), _value(r)) for r in rows])
                    for page, rows in blocks]
 
 
 def _line(row) -> tuple[str, str] | None:
-    """A row's status line as drawn, or None."""
     status = row.status_line
     return None if status.isHidden() else (status.text(), status.tone)
 
@@ -157,7 +150,6 @@ def _shown(view) -> None:
 
 
 def _texts(value, key: str = ""):
-    """Every text under a row's spec but its slider format."""
     if isinstance(value, str) and key != "format":
         yield value
     elif isinstance(value, dict):
@@ -324,7 +316,7 @@ def test_the_budget_floor_reads_as_a_whole_percentage_and_writes_through(make_vi
 
 
 def test_a_floor_between_two_steps_reads_as_stored(make_view):
-    """A hand-edited config may hold one; the knob takes the nearest step."""
+    """A hand-edited config may hold one."""
     from diplomat_runtime import appconfig
 
     appconfig.set_float(appconfig.AUTO_BUDGET_FLOOR_PCT, 22.5)
@@ -346,7 +338,6 @@ def test_the_budget_reserve_reads_as_money_and_persists(make_view):
 
 
 def test_the_run_deadline_switch_opens_on_the_stored_value_and_writes_through(make_view):
-    """Its length is the menu under it, live only while the switch is on."""
     from diplomat_runtime import appconfig
 
     view, row = _on(make_view, "runDeadlineEnabled")
@@ -367,7 +358,6 @@ def test_the_run_deadline_switch_opens_on_the_stored_value_and_writes_through(ma
 
 
 def test_the_run_deadline_switch_opens_off_when_it_was_turned_off(make_view):
-    """The half a screen built at the default cannot show."""
     from diplomat_runtime import appconfig
 
     appconfig.set_bool(appconfig.RUN_DEADLINE, False)
@@ -377,8 +367,7 @@ def test_the_run_deadline_switch_opens_off_when_it_was_turned_off(make_view):
 
 
 def test_the_run_deadline_stays_live_with_the_api_watch_off(make_view):
-    """The watcher and the deadline are separate backstops: off, the watcher takes only
-    its own message with it."""
+    """The watcher and the deadline are separate backstops."""
     view, row = _on(make_view, "runDeadlineEnabled", api_watch_enabled=False)
     assert not view.row("apiWatchMessage").isEnabled()
     assert row.isEnabled() and row.input.isChecked()
@@ -406,8 +395,6 @@ def test_the_author_allowlist_opens_on_its_stored_line(make_view):
 
 
 def test_typing_an_author_allowlist_writes_through(make_view):
-    """A field that stops writing through is silent: the line sits where it was typed
-    and the monitor goes on reviewing everyone."""
     view, row = _on(make_view, "reviewAllowlistRaw")
     assert row.input.text() == ""
     assert row.input.placeholderText() == "anyone"
@@ -425,9 +412,7 @@ _VERDICTS = ("autoApproveEnabled", "verdictWithhold", "softApproveEnabled")
 
 
 def test_the_author_allowlist_stays_editable_while_the_monitor_is_off(make_view):
-    """A switched-off monitor still polls and lists what it finds, and the list decides
-    which requests those are. The verdict rows end with it: nothing they govern happens
-    until a review runs."""
+    """A switched-off monitor still polls and lists requests, which the list filters."""
     view, row = _on(make_view, "reviewAllowlistRaw", review_requests_enabled=False,
                     auto_approve_enabled=True)
     assert row.isEnabled() and row.isVisibleTo(view)
@@ -468,7 +453,6 @@ def test_the_review_depth_picker_opens_on_standard_and_writes_through(make_view)
 
 
 def test_the_reviews_page_says_whose_requests_it_reviews(make_view):
-    """The owed count is the switch's own line, not the page's."""
     view, row = _on(make_view, "reviewRequestsEnabled", review_requests_enabled=False)
     state = view.page_views["reviews"].state
     assert (state.text(), state.tone) == ("Off: requests wait in the queue", NORMAL)
@@ -496,7 +480,7 @@ def test_the_depth_rows_stay_editable_while_the_monitor_is_off(make_view):
 
 
 def _author_lines(editor) -> list[list]:
-    """Each per-author line's widgets: the login (or "Me"), its depth, its remove."""
+    """Each author line's widgets: login (or "Me"), depth, remove."""
     return [_widgets(editor._list.itemAt(i).layout()) for i in range(editor._list.count())]
 
 
@@ -566,8 +550,7 @@ def test_a_saved_depth_the_table_does_not_know_shows_blank_and_is_kept(make_view
 
 
 def test_every_row_names_its_control_for_a_screen_reader(view):
-    """The row's title is a separate label, so an unnamed control reads as a bare
-    switch."""
+    """The title is a separate label, so an unnamed control reads as a bare switch."""
     from PySide6.QtWidgets import (
         QAbstractButton,
         QAbstractSpinBox,
@@ -605,8 +588,8 @@ def test_every_row_names_its_control_for_a_screen_reader(view):
 
 def test_the_runner_row_says_nothing_of_an_opencode_only_the_shell_finds(make_view,
                                                                          monkeypatch):
-    """Resolved through the user's shell, as the spawn resolves it: an install only an rc
-    puts on PATH is not on this app's, and is still what runs."""
+    """Resolved through the user's shell, as the spawn is: an rc-only install is off this
+    app's PATH and still runs."""
     from diplomat_runtime import runner, usagescan
 
     monkeypatch.setattr(usagescan, "opencode_binary", lambda: "/rc-only/opencode")
@@ -617,8 +600,7 @@ def test_the_runner_row_says_nothing_of_an_opencode_only_the_shell_finds(make_vi
 
 
 def test_a_missing_opencode_is_not_promised_to_an_rc(make_view, monkeypatch):
-    """The lookup already asked the login shell, so a miss is not one an rc-only install
-    could still fill."""
+    """The lookup already asked the login shell, so no rc-only install can fill a miss."""
     from diplomat_runtime import runner, usagescan
 
     monkeypatch.setattr(usagescan, "opencode_binary", lambda: None)
@@ -665,8 +647,7 @@ def test_picking_a_runner_again_looks_for_its_cli_again(make_view, monkeypatch):
 
 def test_the_accounts_are_read_again_when_claude_code_is_picked_again(make_view, monkeypatch,
                                                                        tmp_path):
-    """Hidden under another runner, the accounts list reads nothing; back, it may be
-    stale."""
+    """Back from another runner, the list may be stale."""
     two = [{"name": "", "dir": str(tmp_path / d)} for d in "ab"]
     view, row = _on(make_view, "claudeAccounts", claude_accounts=two)
     started: list[str] = []
@@ -840,7 +821,6 @@ def test_a_triage_model_never_picked_shows_comms_jsons_as_its_placeholder(
 
 
 def test_the_slack_options_are_live_only_while_slack_is_watched(make_view):
-    """Nothing under the switch acts until the watcher runs."""
     view, switch = _on(make_view, "commsEnabled", comms_enabled=False)
     nested = [view.row(r.id) for r in view.page_views["slack"].page.rows()
               if r.id != "commsEnabled"]
@@ -888,8 +868,7 @@ def test_the_slack_login_line_shows_a_test_result_over_the_token_that_wins(make_
 
 def test_a_healthy_screen_draws_no_line_under_a_row_but_its_live_state(
         make_view, monkeypatch, tmp_path):
-    """The line under a row is for live state: a problem, a reading, a test result.
-    Healthy, every line is that and none warns."""
+    """The line under a row is for live state: a problem, a reading, a test result."""
     from diplomat_app import deviceallocator
     from diplomat_runtime import pipeline
 
@@ -1020,7 +999,6 @@ def test_settings_reads_itself_afresh_each_time_the_panel_opens_it(panel, monkey
 
 
 def test_the_username_override_says_a_gitlab_root_is_not_its_to_scope(view):
-    """In a GitLab repo "me" is glab's user, whatever the override says."""
     row = view.row("usernameOverride")
     row.info.click()
     assert "In a GitLab repo, you are glab's user on its host, which this does not change." \

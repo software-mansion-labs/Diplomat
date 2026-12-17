@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Install a systemd *user* timer that self-updates the applet daily, at 06:00 unless
-# --at says otherwise - the Linux analogue of a launchd StartCalendarInterval. The
-# timer runs the launcher in its headless self-update mode (DIPLOMAT_SELF_UPDATE=1):
-# fetch, merge upstream if behind, rebuild diplomat-core, relaunch a running app, and
-# launch a dead one unless the operator quit it. Persistent=true so a run missed while
-# the machine was off runs at the next boot. Idempotent; safe to re-run.
+# Install a systemd *user* timer that self-updates the applet daily - the Linux analogue
+# of a launchd StartCalendarInterval. The timer runs the launcher in its headless
+# self-update mode (DIPLOMAT_SELF_UPDATE=1): fetch, merge upstream if behind, rebuild
+# diplomat-core, relaunch a running app, and launch a dead one unless the operator quit
+# it. Persistent=true so a run missed while the machine was off runs at the next boot.
+# Idempotent; safe to re-run.
 #
 # --at=HH:MM (optional): the time of day it runs at. Defaults to the installed timer's,
 # else 06:00.

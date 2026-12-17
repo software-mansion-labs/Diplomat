@@ -511,8 +511,7 @@ def test_the_deadline_being_off_agrees_too():
 
 
 def test_the_operators_stillness_timeout_agrees_too():
-    """The timeout is the caller's, read from the operator's config, so it is a parity
-    surface of its own: a side that dropped it would wait out its own default."""
+    """The caller passes the timeout: a side that dropped it would wait out its own default."""
     still = rec(run_id="still", dispatched_at=T0 - 1500, quiet_digest=A.pane_digest(AT_PROMPT),
                 quiet_since=T0 - 6 * 60)
     evidence = ev(processes={4242: proc(elapsed=1500)}, tails={"pts/3": AT_PROMPT})
