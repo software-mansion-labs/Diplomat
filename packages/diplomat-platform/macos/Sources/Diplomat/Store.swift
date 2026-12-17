@@ -1601,6 +1601,7 @@ final class Store: ObservableObject {
         localRepoPaths = defaults.stringArray(forKey: Keys.localRepoPaths) ?? []
         agentRunner = AppConfig.agentRunner
         agentModel = AppConfig.agentModel
+        claudeModel = AppConfig.claudeModel
         agentHeadless = AppConfig.agentHeadless
         claudeAccounts = AppConfig.editableClaudeAccounts
         claudeAccountStrategy = AppConfig.claudeAccountStrategy
@@ -1708,7 +1709,6 @@ final class Store: ObservableObject {
             // Written once, so the next launch does not move "seen" up to its own start.
             if defaults.object(forKey: Keys.commsSeenAt) == nil {
                 persist(commsSeenAt, forKey: Keys.commsSeenAt)
-        claudeModel = AppConfig.claudeModel
             }
             // Live only: a self-test ticking against the operator's log would write
             // `finished` lines into it (`noteCommsRuns`).
