@@ -560,40 +560,52 @@ def test_text_from_slack_or_the_triage_is_never_read_as_markup(store):
     # The row's line and the job's label are painted, never parsed.
     assert sum(markup in t for t in _elided(view)) == 2
 
-def test_the_settings_card_draws_slacks_words_as_typed(app, store, monkeypatch):
+
+def _slack_settings(store):
+    """Settings, open on its Slack page."""
+    from diplomat_app.settingsview import SettingsView
+
+    view = SettingsView(store)
+    view.select("slack")
+    return view
+
+
+def test_the_settings_page_draws_slacks_words_as_typed(app, store):
     from PySide6.QtCore import Qt
 
-    from diplomat_app.settingsview import SettingsView
+    from diplomat_app.settingsbind import BAD, NORMAL
 
     markup = "<b>bold</b>"
     store.comms_enabled = True
     store.comms_error = markup
-    view = SettingsView(store)
+    view = _slack_settings(store)
     try:
-        assert view._comms_row.summary() == markup
-        assert view._comms_row._summary.textFormat() == Qt.TextFormat.PlainText
-        assert view._comms_pill.textFormat() == Qt.TextFormat.PlainText
-        view._on_comms_tested({"handle": markup, "team": "Ours"}, "")
-        assert view._comms_test_status.text() == f"✓ @{markup} in Ours"
-        assert view._comms_test_status.textFormat() == Qt.TextFormat.PlainText
+        lines = [view.page_views["slack"].state, view.row("commsEnabled").status_line]
+        assert [(w.text(), w.tone, w.textFormat()) for w in lines] == [
+            (markup, BAD, Qt.TextFormat.PlainText)] * 2
+        view.row("slackLogin").editor._on_tested({"handle": markup, "team": "Ours"}, "")
+        tested = view.row("slackLogin").status_line
+        assert (tested.text(), tested.tone, tested.textFormat()) == (
+            f"✓ @{markup} in Ours", NORMAL, Qt.TextFormat.PlainText)
     finally:
         view.deleteLater()
 
 
-def test_the_watch_slack_pill_reads_the_last_error_cut_to_fit(app, store):
-    from diplomat_app.settingsview import SettingsView
-
+def test_the_slack_pages_state_reads_the_last_error_cut_to_fit(app, store):
     long_error = ("Slack refused Claude Code's Slack login: in Claude Code, run /mcp and "
                   "authenticate the Slack server again")
     store.comms_enabled = True
     store.comms_error = "invalid_auth"
-    view = SettingsView(store)
+    view = _slack_settings(store)
+    state = view.page_views["slack"].state
     try:
-        assert view._comms_pill.text() == "invalid_auth"
+        assert state.text() == "invalid_auth"
         store.comms_error = long_error
-        view._refresh_comms_ui()
-        assert view._comms_pill.text() == long_error[:47] + "…"
-        assert len(view._comms_pill.text()) == 48
+        store.comms_changed.emit()
+        assert state.text() == long_error[:79] + "…"
+        assert len(state.text()) == 80
+        # The switch's own line has the room for all of it.
+        assert view.row("commsEnabled").status_line.text() == long_error
     finally:
         view.deleteLater()
 
@@ -618,20 +630,24 @@ def test_an_activity_line_is_drawn_as_typed(app):
 def test_the_test_button_comes_back_whatever_the_ask_raises(app, store, monkeypatch):
     import http.client
 
-    from diplomat_app.settingsview import SettingsView
+    from diplomat_app.settingsbind import BAD
 
     def broken():
         raise http.client.IncompleteRead(b"12345678", 92)
 
     monkeypatch.setattr(comms, "auth", broken)
-    view = SettingsView(store)
+    store.comms_enabled = True
+    view = _slack_settings(store)
+    row = view.row("slackLogin")
     try:
-        view._test_comms_login()
-        assert not view._comms_test.isEnabled()
+        row.editor.test.click()
+        assert not row.editor.test.isEnabled()
+        assert row.status_line.text() == "Asking Slack…"
         assert store.wait_for_background() == []
         app.processEvents()
-        assert view._comms_test.isEnabled()
-        assert view._comms_test_status.text().startswith("✗ IncompleteRead(8 bytes read")
+        assert row.editor.test.isEnabled()
+        assert row.status_line.text().startswith("✗ IncompleteRead(8 bytes read")
+        assert row.status_line.tone == BAD
     finally:
         view.deleteLater()
 

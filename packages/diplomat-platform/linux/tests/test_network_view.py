@@ -1027,6 +1027,7 @@ def test_an_offer_the_daemon_has_not_settled_is_a_row_that_says_so(app, panel):
 def test_the_settings_switch_flips_the_setting_and_follows_it(app, monkeypatch):
     from diplomat_app.settingsview import SettingsView
     from diplomat_app.store import Store
+    from diplomat_app.widgets import SwitchToggle
 
     monkeypatch.setattr(Store, "refresh_allocator_install_async", lambda self: None)
     monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
@@ -1035,25 +1036,26 @@ def test_the_settings_switch_flips_the_setting_and_follows_it(app, monkeypatch):
         "daemonRunning": arg != "--stop-daemon"})
     store = Store()
     view = SettingsView(store)
-    row = view._network_row
-    assert row._control is view._sw_network and not view._sw_network.isChecked()
-    assert row._control.accessibleName() == "Offer every job to the Diplomacy Network"
-    assert row._detail.text().startswith(
-        "Every job is offered to a shared pool per repository and runs in a docker "
-        "container, possibly on another machine in the pool. ")
-    assert row.summary() == ""
-    assert view._network_pill.text() == "off"
+    view.select("network")
+    switch, state = view.row("networkEnabled").input, view.page_views["network"].state
+    devices = view.row("networkDevices")
+    assert isinstance(switch, SwitchToggle) and not switch.isChecked()
+    assert switch.accessibleName() == "Offer every job to the Diplomacy Network"
+    assert state.text() == "Off: every job runs in a terminal on this machine"
+    assert not devices.isEnabled()
 
-    view._sw_network.setChecked(True)
+    switch.setChecked(True)
     assert store.wait_for_background() == []
     assert appconfig.read()[network.ENABLED_KEY] is True and ran == ["--start-daemon"]
-    assert view._network_pill.text() == "on"
+    assert state.text() == "On" and devices.isEnabled()
 
     # Flipped from the Network screen: the Settings switch follows, and writes nothing.
     store.set_network_enabled(False)
     assert store.wait_for_background() == []
-    assert not view._sw_network.isChecked() and ran == ["--start-daemon", "--stop-daemon"]
-    assert view._sw_network.travel == 0.0, "the knob moved with it"
+    assert not switch.isChecked() and ran == ["--start-daemon", "--stop-daemon"]
+    assert switch.travel == 0.0, "the knob moved with it"
+    assert state.text() == "Off: every job runs in a terminal on this machine"
+    assert not devices.isEnabled()
     assert [e.action for e in activity.read()
             if e.action.startswith("network-")] == ["network-stop", "network-start"]
     view.deleteLater()
