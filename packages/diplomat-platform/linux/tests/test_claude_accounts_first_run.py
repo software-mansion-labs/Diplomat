@@ -153,7 +153,7 @@ def test_settings_says_an_account_is_not_set_up(make_view, home):
     QApplication.processEvents()
 
     assert _statuses(view) == [("no reading", NORMAL),
-                               ("Not set up: run claude with it once", WARN)]
+                               ("not set up - run claude with it once", WARN)]
 
 
 def test_not_signed_in_is_said_before_not_set_up(make_view, home):
@@ -162,8 +162,8 @@ def test_not_signed_in_is_said_before_not_set_up(make_view, home):
 
     _editor(view)._on_readings({}, {""}, set())
 
-    assert _statuses(view) == [("Not set up: run claude with it once", WARN),
-                               ("Not signed in", WARN)]
+    assert _statuses(view) == [("not set up - run claude with it once", WARN),
+                               ("not signed in", WARN)]
 
 
 # MARK: - The tick

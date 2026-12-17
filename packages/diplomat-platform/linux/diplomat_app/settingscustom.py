@@ -456,9 +456,9 @@ class ClaudeAccounts(Editor):
             if problem:
                 text, tone = problem, WARN
             elif self._signed_in is not None and account_id not in self._signed_in:
-                text, tone = "Not signed in", WARN
+                text, tone = "not signed in", WARN
             elif self._set_up is not None and account_id not in self._set_up:
-                text, tone = "Not set up: run claude with it once", WARN
+                text, tone = "not set up - run claude with it once", WARN
             else:
                 text, tone = account_status(self._readings.get(account_id), now), NORMAL
             label.setText(text)

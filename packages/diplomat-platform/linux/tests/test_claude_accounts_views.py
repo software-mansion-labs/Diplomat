@@ -200,7 +200,7 @@ def test_each_row_shows_its_own_accounts_reading(make_view, home):
                                {"", work}, None)
 
     assert _statuses(view) == [("no reading", NORMAL), ("50% left · resets in 2h", NORMAL),
-                               ("Not signed in", WARN), ("Folder not found", WARN)]
+                               ("not signed in", WARN), ("Folder not found", WARN)]
 
 
 def test_a_line_that_warned_reads_plain_once_its_account_signs_in(make_view, home):
@@ -209,7 +209,7 @@ def test_a_line_that_warned_reads_plain_once_its_account_signs_in(make_view, hom
                                    {"name": "", "dir": work}])
     view = make_view()
     _editor(view)._on_readings({}, {""}, None)
-    assert _statuses(view) == [("no reading", NORMAL), ("Not signed in", WARN)]
+    assert _statuses(view) == [("no reading", NORMAL), ("not signed in", WARN)]
 
     _editor(view)._on_readings({work: claudeaccounts.Reading(0.5, None)}, {"", work}, None)
 
@@ -228,7 +228,7 @@ def test_the_rows_learn_who_is_signed_in_from_the_credentials(make_view, home):
 
     QApplication.processEvents()
 
-    assert _statuses(view) == [("Not signed in", WARN), ("no reading", NORMAL)]
+    assert _statuses(view) == [("not signed in", WARN), ("no reading", NORMAL)]
 
 # MARK: - The Telemetry screen
 
