@@ -164,6 +164,25 @@ enum WindowTest {
         settle(filled)
         check("…and Settings stays up as the window narrows past the panel", onSettings())
         filled.close()
+
+        print("Settings: Esc clears a search, then closes the screen")
+        var settingsShown = true
+        let searched = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.fullWidth, height: 600),
+                                styleMask: [.titled], backing: .buffered, defer: false)
+        searched.isReleasedWhenClosed = false
+        searched.contentView = NSHostingView(rootView: SettingsView(
+            isPresented: Binding(get: { settingsShown }, set: { settingsShown = $0 }), query: "memory")
+            .environmentObject(wide).frame(width: MainRoot.fullWidth, height: 600))
+        settle(searched)
+        let field = views(NSSearchField.self, in: searched.contentView).first
+        let searchedFor = field?.stringValue
+        pressEscape(searched)
+        let afterOne = (field?.stringValue, settingsShown)
+        pressEscape(searched)
+        check("one Esc empties the search and keeps Settings up, a second closes it",
+              searchedFor == "memory" && afterOne == ("", true) && !settingsShown,
+              "\(searchedFor ?? "nil") → \(afterOne) → \(settingsShown)")
+        searched.close()
         func selected(height: CGFloat) -> NSWindow {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: height),
                              styleMask: [.titled], backing: .buffered, defer: true)
@@ -800,6 +819,17 @@ enum WindowTest {
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         w.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    /// Esc as the app routes it: a key equivalent first, then to the responders.
+    private static func pressEscape(_ w: NSWindow) {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                           timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: w.windowNumber, context: nil, characters: "\u{1b}",
+                                           charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)
+        else { return }
+        if !w.performKeyEquivalent(with: event) { w.sendEvent(event) }
+        settle(w)
     }
 
     /// How many scroll views hold the view whose tooltip is `tip`; nil when none has it.
