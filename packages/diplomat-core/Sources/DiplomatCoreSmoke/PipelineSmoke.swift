@@ -3100,10 +3100,11 @@ private func pipelineScoring(base: URL, root: PipelineSettings.Root, t0: Date) t
     // How ratings are made, pinned with its scoring: a change to it fails here until `scoring`
     // is bumped, so each PR is rated again, and both are pinned anew.
     let r = model.rater, f = model.floor
-    let made = [r.model, r.prModel, "\(r.bodyChars)", "\(r.diffChars)", r.wholeDiff] + r.instructions
-        + PipelineLevel.allCases.flatMap { [model.levels.risk[$0], model.levels.complexity[$0]] }
-        + [f.maxFiles, f.maxSourceFiles, f.maxSourceLines, f.maxTestLines].map { String($0) }
-        + f.deniedDirs + f.deniedFiles + f.testDirs + f.testFiles
+    var made: [String] = [r.model, r.prModel, "\(r.bodyChars)", "\(r.diffChars)", r.wholeDiff]
+    made += r.instructions
+    made += PipelineLevel.allCases.flatMap { [model.levels.risk[$0], model.levels.complexity[$0]] }
+    made += [f.maxFiles, f.maxSourceFiles, f.maxSourceLines, f.maxTestLines].map { String($0) }
+    made += f.deniedDirs + f.deniedFiles + f.testDirs + f.testFiles
     var h: UInt64 = 0xcbf2_9ce4_8422_2325
     for b in made.joined(separator: "\u{0}").utf8 { h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01b3 }
     let pinned = (scoring: 9, made: "6bb5aa487ee50fd1")
