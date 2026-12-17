@@ -1167,6 +1167,7 @@ final class Store: ObservableObject {
         persist(held, forKey: key)
         return held
     }
+
     /// The Pipeline screen's Only mine (`PipelineView.mineOnly`).
     @Published var pipelineMineOnly: Bool {
         didSet { persist(pipelineMineOnly, forKey: Keys.pipelineMineOnly) }

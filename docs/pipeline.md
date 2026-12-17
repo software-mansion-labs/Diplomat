@@ -86,7 +86,8 @@ An issue labelled `wontfix`, `wont fix`, `won't fix`, `duplicate`, `invalid`, `q
 `enhancement`, `feature`, `feature request`, `improvement`, `discussion`, `proposal` or `rfc` in any
 case and by its letters and digits alone, before or after a `prefix:` or `prefix/` (`type: Feature`,
 `kind/feature`, `enhancement: pending triage`, `feature-request`; `pipeline.json` `triageLabels`, or the
-`pipelineSkipLabels` setting's list in their place, on Linear too), of a GitHub issue type other than Bug, or in a Linear triage or duplicate state, is
+`pipelineSkipLabels` setting's list in their place, on Linear too), of a GitHub issue type other than
+Bug, or in a Linear triage or duplicate state, is
 **triaged**: never a `candidate` unless taken over, nor split, and its hold is `triaged as <that label, type or state>`.
 Nothing carrying a [stop label](#the-merge), matched the same way (`[WIP]`, `🚧 wip`), is rated, split,
 fixed, reviewed or merged, nor a PR closing it merged; an item carrying one is held
