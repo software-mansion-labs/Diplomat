@@ -991,6 +991,32 @@
               "enableIf": "pipelineEnabled"
             },
             {
+              "id": "pipelineFixScope",
+              "title": "Whose issues",
+              "help": "Mine: opened by or assigned to you. Contributors: filed from outside the org.",
+              "more": "Outside the org is an author association other than owner or member, as in the Fix issues wizard; a Linear issue is never a contributor's. An issue Diplomat split off another goes by that one. An issue you take over is fixed whoever filed it.",
+              "control": "segmented",
+              "options": [
+                {
+                  "value": "mine",
+                  "label": "Mine"
+                },
+                {
+                  "value": "contributors",
+                  "label": "Contributors"
+                },
+                {
+                  "value": "all",
+                  "label": "Everyone"
+                }
+              ],
+              "nested": true,
+              "enableIf": [
+                "pipelineEnabled",
+                "pipelineFix"
+              ]
+            },
+            {
               "id": "pipelineFastTrack",
               "title": "Fast-track my PRs",
               "help": "Reviews each fix PR until a review finds nothing, then marks it cleared.",
