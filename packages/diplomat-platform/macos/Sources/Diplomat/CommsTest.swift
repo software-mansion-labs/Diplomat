@@ -42,6 +42,7 @@ enum CommsTest {
         await run.switchedOffMidTick()
         await run.hijackBan()
         await run.banHasNoSwitch()
+        run.banNoticesOff()
         run.banListPartlyUnreadable()
         run.banListSymlinked()
         await run.banListUnreadable()
@@ -1163,6 +1164,35 @@ private extension CommsTestRun {
                 && outcome(trentAsk) == "Comms was switched off, so ping only")
         store.commsEnabled = true
         BanList.unban("slack:U0TRENT1")
+    }
+
+    func banNoticesOff() {
+        // With ban notices off a new ban is listed and not notified; back on, only a ban
+        // made after is news. The list is put back as it was, unannounced.
+        let before = notified.count
+        let kept = try? Data(contentsOf: BanList.fileURL)
+        func write(_ logins: [String]) {
+            let entries = logins.enumerated().map { i, login in
+                #"{"login":"\#(login)","reason":"prompt injection","at":"2026-11-0\#(i + 1)T10:00:00.000Z"}"#
+            }
+            try? Data(#"{"banned":[\#(entries.joined(separator: ","))]}"#.utf8).write(to: BanList.fileURL)
+            store.refreshBanList()
+        }
+        store.notifyBans = false
+        write(["victor"])
+        let listedQuietly = BanList.isBanned("victor", in: store.bannedAuthors) && notified.count == before
+        store.notifyBans = true
+        store.refreshBanList()
+        let stillQuiet = notified.count == before
+        write(["victor", "wendy"])
+        check("with ban notices off a ban is listed and not notified, nor once they are back on; "
+              + "a later ban is: \(notified.dropFirst(before).map { $0.title })",
+              listedQuietly && stillQuiet && notified.count == before + 1
+                  && notified.last?.title.contains("wendy") == true)
+        store.notifyBans = false
+        if let kept { try? kept.write(to: BanList.fileURL) }
+        store.refreshBanList()
+        store.notifyBans = true
     }
 
     // MARK: a ban list this app cannot read whole

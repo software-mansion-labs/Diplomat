@@ -1554,6 +1554,16 @@ class Store(QObject):
         self._settings.setValue("commsNotify", bool(value))
 
     @property
+    def notify_bans(self) -> bool:
+        """Whether a ban for prompt injection is announced (:attr:`ban_noticed`), whether
+        or not Comms is on. Off, the bans are still read and listed."""
+        return self._settings.value("notifyBans", True, bool)
+
+    @notify_bans.setter
+    def notify_bans(self, value: bool) -> None:
+        self._settings.setValue("notifyBans", bool(value))
+
+    @property
     def comms_model(self) -> str:
         """The model the triage call runs on; "" for comms.json's ``model``."""
         return str(self._settings.value("commsModel", "", str) or "")
@@ -7569,13 +7579,14 @@ class Store(QObject):
         self.start_background(work, name="unban")
 
     def _notice_new_bans(self, banned: list) -> None:
-        """Announce each ban the last read did not hold, a re-ban included. Workers
-        read too (a dispatch's ban-skip), hence the lock."""
+        """Announce each ban the last read did not hold, a re-ban included, while
+        :attr:`notify_bans` is on. Workers read too (a dispatch's ban-skip), hence the
+        lock."""
         keys = {(b.login.lower(), b.at or ""): b for b in banned}
         with self._bans_known_lock:
             known, self._bans_known = self._bans_known, set(keys)
             quiet = set(self._bans_quiet)
-        if known is None:
+        if known is None or not self.notify_bans:
             return
         for key, b in keys.items():
             if key not in known and key[0] not in quiet:

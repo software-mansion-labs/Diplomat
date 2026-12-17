@@ -1059,6 +1059,11 @@ final class Store: ObservableObject {
             if commsNotify && !oldValue && commsEnabled { Notifier.authorize() }
         }
     }
+    /// Whether a ban for prompt injection posts a notification (`refreshBanList`),
+    /// whether or not Comms is on. Off, the bans are still read and listed.
+    @Published var notifyBans: Bool {
+        didSet { persist(notifyBans, forKey: Keys.notifyBans) }
+    }
     /// The triage model; blank means `comms.json`'s default.
     @Published var commsModel: String {
         didSet { persist(commsModel, forKey: Keys.commsModel) }
@@ -1409,6 +1414,7 @@ final class Store: ObservableObject {
         static let commsActInvestigations = "commsActInvestigations"
         static let commsSlackAsks = "commsSlackAsks"
         static let commsNotify = "commsNotify"
+        static let notifyBans = "notifyBans"
         static let commsModel = "commsModel"
         static let commsSeenAt = "commsSeenAt"
         static let pipelineEnabled = "pipelineEnabled"
@@ -1656,6 +1662,7 @@ final class Store: ObservableObject {
         commsActInvestigations = defaults.object(forKey: Keys.commsActInvestigations) as? Bool ?? true
         commsSlackAsks = defaults.object(forKey: Keys.commsSlackAsks) as? Bool ?? true
         commsNotify = defaults.object(forKey: Keys.commsNotify) as? Bool ?? true
+        notifyBans = defaults.object(forKey: Keys.notifyBans) as? Bool ?? true
         commsModel = defaults.string(forKey: Keys.commsModel) ?? ""
         // Absent, everything already logged reads as seen: an upgrade must not open on a
         // badge for history the operator never saw being kept.
@@ -4021,9 +4028,9 @@ final class Store: ObservableObject {
     }
 
     /// Re-read the prompt-injection ban list (cheap local file). Publishes on change, and
-    /// posts a notification for each ban not seen by an earlier read: a new login, or a
-    /// repeat offence (a new `at`). An unreadable list leaves the last read standing, and
-    /// the feed says so once per spell.
+    /// while `notifyBans` is on posts a notification for each ban not seen by an earlier
+    /// read: a new login, or a repeat offence (a new `at`). An unreadable list leaves the
+    /// last read standing, and the feed says so once per spell.
     func refreshBanList() {
         let file = BanList.readFile()
         if file.isUnreadable != banListUnreadable {
@@ -4036,7 +4043,7 @@ final class Store: ObservableObject {
         guard !file.isUnreadable else { return }
         let next = BanList.read(file)
         let keys = next.map { "\($0.login.lowercased())@\($0.at ?? "")" }
-        if let seen = bansSeen {
+        if notifyBans, let seen = bansSeen {
             for (ban, key) in zip(next, keys)
             where !seen.contains(key) && !bansUnannounced.contains(ban.login.lowercased()) {
                 Notifier.postBan(ban)
