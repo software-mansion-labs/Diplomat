@@ -1,0 +1,1458 @@
+{
+  "_comment": "The Settings screen as data, drawn by both front-ends (SettingsView.swift, settingsview.py). Text lives here once. A row's id names the setting it binds: the macOS Store property of that name, the Linux store attribute of its snake_case form. A `custom` row names a bespoke editor each front-end draws itself. Front-ends add the live parts: each page's state line, a row's status line (a problem, a count, a test result), and the values of {tokens} in placeholders. See the _schema block for every field.",
+  "_schema": {
+    "page": "id, title, titleLinux (optional), sfSymbol, linuxGlyph, blurb, blocks",
+    "block": "title (optional), footer (optional), rows",
+    "row": "id, title, help (one line, always shown), more (long form, on demand), control, nested (drawn under the row above, which it depends on), enableIf (the row is dimmed and inert while this bool setting is off; a list means all of them), showIf ({id, equals | notEquals}: drawn only then), platforms ([macos | linux], default both), keywords (extra search words), actions ([{id, label}]: buttons after the control, handled by the front-end)",
+    "controls": {
+      "toggle": "a switch",
+      "segmented": "options [{value, label}] or optionsFrom; empty (the stored value that means the default, e.g. \"\") ",
+      "menu": "a pop-up of options [{value, label}] or optionsFrom",
+      "slider": "range [lo, hi], step, format (a template with {n}, or a named one: percentFree, gib, usd, minutes, hours), minLabel, maxLabel",
+      "number": "a field with a stepper: range, step, unit",
+      "text": "placeholder (may hold {tokens})",
+      "checks": "items [{id, label}], each its own bool setting",
+      "custom": "custom: the editor's name"
+    },
+    "optionsFrom": "reviewDepths (review.json), terminals (the platform's own list), budgetConfidence (the dispatch gate's levels)"
+  },
+  "pages": [
+    {
+      "id": "general",
+      "title": "General",
+      "sfSymbol": "gearshape",
+      "linuxGlyph": "⚙",
+      "blurb": "Who you are on GitHub, how Diplomat starts, and how it stays up to date.",
+      "blocks": [
+        {
+          "rows": [
+            {
+              "id": "usernameOverride",
+              "title": "GitHub username",
+              "help": "Blank uses the account gh is signed in as. Decides which PRs count as yours.",
+              "more": "Scopes the My … tools and the Review wizard: which PRs count as yours, and whose reviews the monitors owe. The Pipeline always goes by gh's account. In a GitLab repo, you are glab's user on its host, which this does not change.",
+              "control": "text",
+              "placeholder": "{me}"
+            }
+          ]
+        },
+        {
+          "title": "Startup",
+          "rows": [
+            {
+              "id": "openAtLogin",
+              "title": "Open at login",
+              "control": "toggle"
+            },
+            {
+              "id": "reopenAfterCrash",
+              "title": "Reopen after a crash",
+              "help": "Checks every 5 minutes and opens Diplomat again if it is gone. Quitting from the menu keeps it closed.",
+              "control": "toggle"
+            }
+          ]
+        },
+        {
+          "title": "Updates",
+          "rows": [
+            {
+              "id": "autoUpdate",
+              "title": "Update automatically",
+              "help": "Pulls the checkout, rebuilds and relaunches. A failed build keeps the running version.",
+              "control": "toggle"
+            },
+            {
+              "id": "autoUpdateTime",
+              "title": "Every day at",
+              "control": "custom",
+              "custom": "updateTime",
+              "nested": true,
+              "enableIf": "autoUpdate"
+            },
+            {
+              "id": "update",
+              "title": "Version",
+              "control": "custom",
+              "custom": "update"
+            }
+          ]
+        },
+        {
+          "title": "Notifications",
+          "rows": [
+            {
+              "id": "notifyBans",
+              "title": "When a sender is banned",
+              "help": "Someone whose PR, issue or Slack message tried to give an agent orders.",
+              "control": "toggle",
+              "keywords": [
+                "prompt injection",
+                "ban list"
+              ]
+            },
+            {
+              "id": "commsNotify",
+              "title": "On new Slack pings",
+              "help": "Only while Diplomat watches Slack.",
+              "control": "toggle"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "agents",
+      "title": "Agents",
+      "sfSymbol": "terminal",
+      "linuxGlyph": "❯",
+      "blurb": "Which coding agent runs, under which account, in which window, and when one is given up on.",
+      "blocks": [
+        {
+          "rows": [
+            {
+              "id": "agentRunner",
+              "title": "Agent",
+              "help": "The CLI every agent runs. Diplomat never holds its API key.",
+              "control": "segmented",
+              "options": [
+                {
+                  "value": "claude",
+                  "label": "Claude Code"
+                },
+                {
+                  "value": "opencode",
+                  "label": "OpenCode"
+                },
+                {
+                  "value": "hermes",
+                  "label": "Hermes"
+                }
+              ]
+            },
+            {
+              "id": "claudeModel",
+              "title": "Model",
+              "help": "Passed to every agent as --model. Blank lets Claude Code choose.",
+              "control": "text",
+              "placeholder": "Claude Code's choice",
+              "showIf": {
+                "id": "agentRunner",
+                "equals": "claude"
+              }
+            },
+            {
+              "id": "agentModel",
+              "title": "Model",
+              "help": "Blank lets the agent choose. The provider and its key stay in the agent's own login.",
+              "control": "text",
+              "placeholder": "{runner}'s choice",
+              "showIf": {
+                "id": "agentRunner",
+                "notEquals": "claude"
+              },
+              "actions": [
+                {
+                  "id": "connectProvider",
+                  "label": "Connect a provider…"
+                }
+              ]
+            },
+            {
+              "id": "claudeAccounts",
+              "title": "Claude Code accounts",
+              "help": "Config folders you signed in under. Each agent starts under one of them.",
+              "more": "Sign one in with CLAUDE_CONFIG_DIR=~/.claude-work claude, then /login. No trailing slash: Claude Code keys the login by the path as typed. None listed means ~/.claude alone.",
+              "control": "custom",
+              "custom": "claudeAccounts",
+              "showIf": {
+                "id": "agentRunner",
+                "equals": "claude"
+              }
+            },
+            {
+              "id": "claudeAccountStrategy",
+              "title": "Which account an agent starts under",
+              "help": "Soonest reset spends what an account has left before its weekly window wipes it.",
+              "control": "segmented",
+              "options": [
+                {
+                  "value": "reset",
+                  "label": "The one that resets soonest"
+                },
+                {
+                  "value": "ordered",
+                  "label": "In order"
+                }
+              ],
+              "showIf": {
+                "id": "agentRunner",
+                "equals": "claude"
+              }
+            }
+          ]
+        },
+        {
+          "title": "Windows",
+          "rows": [
+            {
+              "id": "agentHeadless",
+              "title": "Where agents run",
+              "help": "Headless runs each agent in tmux with no window; clicking its row opens one.",
+              "control": "segmented",
+              "options": [
+                {
+                  "value": false,
+                  "label": "A window each"
+                },
+                {
+                  "value": true,
+                  "label": "Headless"
+                }
+              ]
+            },
+            {
+              "id": "terminalChoice",
+              "title": "Terminal",
+              "help": "The app an agent's window, or a clicked headless row, opens in.",
+              "control": "segmented",
+              "optionsFrom": "terminals"
+            }
+          ]
+        },
+        {
+          "title": "GitHub access",
+          "rows": [
+            {
+              "id": "agentToken",
+              "title": "Token agents use",
+              "help": "A token limited to contents and pull requests is safer than your full gh login. GitLab repos always use glab's login.",
+              "more": "Create a fine-grained token on GitHub with Contents and Pull requests (read and write) for the repos Diplomat works on. On macOS, store it in the Keychain (security add-generic-password -s diplomat-agent-token -a $USER -w) and name the item here. On Linux, put it in a file only you can read and name the file here. Each agent reads it as GH_TOKEN.",
+              "control": "custom",
+              "custom": "agentToken",
+              "keywords": [
+                "GH_TOKEN",
+                "keychain",
+                "permissions"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "When an agent stalls",
+          "rows": [
+            {
+              "id": "apiWatchEnabled",
+              "title": "Continue after Claude API errors",
+              "help": "Types a message into an agent a 529 or similar stopped. A weekly-limit stall is left alone.",
+              "more": "Watches the terminal sessions agents run in, including tmux panes, for Claude Code's API error banners. A session with no agent behind it is never typed into. OpenCode and Hermes agents that hit an error read as idle instead, and the monitor that owed the work starts it again.",
+              "control": "toggle",
+              "keywords": [
+                "529",
+                "overloaded",
+                "nudge"
+              ]
+            },
+            {
+              "id": "apiWatchMessage",
+              "title": "Message",
+              "control": "text",
+              "placeholder": "{nudge}",
+              "nested": true,
+              "enableIf": "apiWatchEnabled"
+            },
+            {
+              "id": "agentQuietMinutes",
+              "title": "Count a silent agent as done after",
+              "help": "An agent whose screen has not changed for this long frees its slot.",
+              "control": "menu",
+              "options": [
+                {
+                  "value": 5,
+                  "label": "5 minutes"
+                },
+                {
+                  "value": 10,
+                  "label": "10 minutes"
+                },
+                {
+                  "value": 20,
+                  "label": "20 minutes"
+                },
+                {
+                  "value": 30,
+                  "label": "30 minutes"
+                },
+                {
+                  "value": 60,
+                  "label": "1 hour"
+                },
+                {
+                  "value": 120,
+                  "label": "2 hours"
+                },
+                {
+                  "value": 240,
+                  "label": "4 hours"
+                }
+              ],
+              "keywords": [
+                "timeout",
+                "stuck"
+              ]
+            },
+            {
+              "id": "runDeadlineEnabled",
+              "title": "Give up on an automatic task",
+              "help": "Closes its window and frees its slot, even if the agent still looks busy.",
+              "more": "The backstop for a run whose end is never reported: a runner without hooks, an agent wedged with its screen frozen. It applies only while a spending limit can be read and has room left, since an agent waiting for a window to refill ages like a stuck one. An agent you started by hand, and one already back at its prompt, are left alone.",
+              "control": "toggle",
+              "keywords": [
+                "deadline",
+                "timeout",
+                "stuck"
+              ]
+            },
+            {
+              "id": "runDeadlineHours",
+              "title": "After",
+              "control": "menu",
+              "options": [
+                {
+                  "value": 1,
+                  "label": "1 hour"
+                },
+                {
+                  "value": 2,
+                  "label": "2 hours"
+                },
+                {
+                  "value": 4,
+                  "label": "4 hours"
+                },
+                {
+                  "value": 8,
+                  "label": "8 hours"
+                },
+                {
+                  "value": 12,
+                  "label": "12 hours"
+                },
+                {
+                  "value": 24,
+                  "label": "1 day"
+                },
+                {
+                  "value": 48,
+                  "label": "2 days"
+                },
+                {
+                  "value": 72,
+                  "label": "3 days"
+                }
+              ],
+              "nested": true,
+              "enableIf": "runDeadlineEnabled"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "repos",
+      "title": "Repositories",
+      "sfSymbol": "folder",
+      "linuxGlyph": "⌂",
+      "blurb": "The checkouts agents work in, and the ones a pasted link may point at.",
+      "blocks": [
+        {
+          "rows": [
+            {
+              "id": "repoRoots",
+              "title": "Repos Diplomat works on",
+              "help": "Every monitor and the Pipeline run across all of them. An agent whose task names no repo starts in the first.",
+              "more": "Each is known by one GitHub or GitLab repo from its remotes: its GitHub upstream, then origin, then the rest. A checkout with no GitHub remote is known by its GitLab one, read through glab signed in to its host. None listed means {defaultRepo}. DIPLOMAT_REPO in the app's environment outranks the list.",
+              "control": "custom",
+              "custom": "repoRoots",
+              "keywords": [
+                "repo root",
+                "checkout",
+                "DIPLOMAT_REPO"
+              ]
+            }
+          ]
+        },
+        {
+          "rows": [
+            {
+              "id": "otherRepos",
+              "title": "Other checkouts",
+              "help": "A pasted PR or issue link to one of these starts its agent there. Nothing in them is watched.",
+              "control": "custom",
+              "custom": "otherRepos"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "work",
+      "title": "Automatic work",
+      "sfSymbol": "bolt",
+      "linuxGlyph": "↯",
+      "blurb": "What Diplomat starts on its own, and how much of it runs at once.",
+      "blocks": [
+        {
+          "rows": [
+            {
+              "id": "queueAutoRun",
+              "title": "Start queued tasks automatically",
+              "help": "Off, tasks wait in the queue until you start one.",
+              "control": "toggle",
+              "keywords": [
+                "auto-execute",
+                "queue"
+              ]
+            },
+            {
+              "id": "autoTaskLimit",
+              "title": "Run at most",
+              "help": "Automatic agents at once, from every source. One you start from a wizard doesn't count.",
+              "control": "slider",
+              "range": [
+                1,
+                16
+              ],
+              "step": 1,
+              "format": "{n} at a time",
+              "minLabel": "1",
+              "maxLabel": "16",
+              "keywords": [
+                "concurrency",
+                "parallel",
+                "task cap"
+              ]
+            },
+            {
+              "id": "githubPollMinutes",
+              "title": "Check GitHub every",
+              "help": "Sooner finds work faster and spends more of GitHub's hourly API limit.",
+              "control": "menu",
+              "options": [
+                {
+                  "value": 1,
+                  "label": "1 minute"
+                },
+                {
+                  "value": 2,
+                  "label": "2 minutes"
+                },
+                {
+                  "value": 3,
+                  "label": "3 minutes"
+                },
+                {
+                  "value": 5,
+                  "label": "5 minutes"
+                },
+                {
+                  "value": 10,
+                  "label": "10 minutes"
+                },
+                {
+                  "value": 15,
+                  "label": "15 minutes"
+                },
+                {
+                  "value": 30,
+                  "label": "30 minutes"
+                },
+                {
+                  "value": 60,
+                  "label": "1 hour"
+                }
+              ],
+              "keywords": [
+                "poll",
+                "interval"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "My PRs",
+          "rows": [
+            {
+              "id": "prAutofixEnabled",
+              "title": "Fix my PRs",
+              "help": "Pushed to the PR's own branch. Off, what it finds still waits in the queue.",
+              "control": "toggle",
+              "keywords": [
+                "autofix",
+                "conflicts",
+                "CI"
+              ]
+            },
+            {
+              "id": "prAutofixKinds",
+              "title": "Fix",
+              "control": "checks",
+              "items": [
+                {
+                  "id": "prAutofixConflicts",
+                  "label": "Merge conflicts"
+                },
+                {
+                  "id": "prAutofixCI",
+                  "label": "Failing CI"
+                },
+                {
+                  "id": "prAutofixThreads",
+                  "label": "Review threads"
+                }
+              ],
+              "nested": true,
+              "enableIf": "prAutofixEnabled"
+            },
+            {
+              "id": "autofixThreadsDepth",
+              "title": "Depth of replies to review threads",
+              "control": "segmented",
+              "optionsFrom": "reviewDepths",
+              "nested": true,
+              "enableIf": [
+                "prAutofixEnabled",
+                "prAutofixThreads"
+              ]
+            },
+            {
+              "id": "conflictAttempts",
+              "title": "Tries at a conflict, per commit",
+              "help": "After this many, the PR waits for a new commit.",
+              "control": "menu",
+              "options": [
+                {
+                  "value": 1,
+                  "label": "1"
+                },
+                {
+                  "value": 2,
+                  "label": "2"
+                },
+                {
+                  "value": 3,
+                  "label": "3"
+                },
+                {
+                  "value": 5,
+                  "label": "5"
+                },
+                {
+                  "value": 10,
+                  "label": "10"
+                }
+              ],
+              "nested": true,
+              "enableIf": [
+                "prAutofixEnabled",
+                "prAutofixConflicts"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "My comments",
+          "rows": [
+            {
+              "id": "diplomatCommentsEnabled",
+              "title": "Act on my !Diplomat comments",
+              "help": "A comment of yours starting with !Diplomat gets 👀 and an agent that does what it asks.",
+              "more": "On any PR or issue in a repo Diplomat works on, closed ones included. Only your own account's comments count, only ones nobody else edited, and only ones without your 👀 yet.",
+              "control": "toggle"
+            },
+            {
+              "id": "diplomatCommentsLookbackDays",
+              "title": "Read comments from the last",
+              "help": "Further back costs more GitHub API calls on a repo's first read.",
+              "control": "menu",
+              "options": [
+                {
+                  "value": 1,
+                  "label": "day"
+                },
+                {
+                  "value": 3,
+                  "label": "3 days"
+                },
+                {
+                  "value": 7,
+                  "label": "7 days"
+                },
+                {
+                  "value": 14,
+                  "label": "14 days"
+                },
+                {
+                  "value": 30,
+                  "label": "30 days"
+                }
+              ],
+              "nested": true,
+              "enableIf": "diplomatCommentsEnabled"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reviews",
+      "title": "Reviews",
+      "sfSymbol": "text.bubble",
+      "linuxGlyph": "✎",
+      "blurb": "Reviews of PRs that request you: whose, how deep, and what they may submit.",
+      "blocks": [
+        {
+          "rows": [
+            {
+              "id": "reviewRequestsEnabled",
+              "title": "Review PRs that request me",
+              "help": "Inline comments, never a push. A review that never lands is retried.",
+              "control": "toggle",
+              "keywords": [
+                "review request"
+              ]
+            },
+            {
+              "id": "reviewAllowlistRaw",
+              "title": "Only these authors",
+              "help": "Logins, commas between them. Blank means anyone. The Review wizard still reviews anyone.",
+              "control": "text",
+              "placeholder": "anyone",
+              "keywords": [
+                "allowlist"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Depth",
+          "rows": [
+            {
+              "id": "autoReviewDefaultDepth",
+              "title": "Review depth",
+              "control": "segmented",
+              "optionsFrom": "reviewDepths"
+            },
+            {
+              "id": "autoReviewOverrides",
+              "title": "Per author",
+              "help": "Overrides the depth above. The first row naming an author wins.",
+              "control": "custom",
+              "custom": "perAuthorDepth"
+            }
+          ]
+        },
+        {
+          "title": "Verdicts",
+          "rows": [
+            {
+              "id": "autoApproveEnabled",
+              "title": "Approve or request changes",
+              "help": "Off, reviews only comment and the verdict stays with you.",
+              "control": "toggle",
+              "keywords": [
+                "approve",
+                "verdict"
+              ]
+            },
+            {
+              "id": "verdictWithhold",
+              "title": "Except on PRs that",
+              "control": "checks",
+              "items": [
+                {
+                  "id": "verdictWithholdSkill",
+                  "label": "Edit a SKILL"
+                },
+                {
+                  "id": "verdictWithholdInstaller",
+                  "label": "Edit the installer"
+                },
+                {
+                  "id": "verdictWithholdCommunity",
+                  "label": "Come from outside the org"
+                }
+              ],
+              "nested": true,
+              "enableIf": "autoApproveEnabled"
+            },
+            {
+              "id": "softApproveEnabled",
+              "title": "Thank-you note on clean PRs",
+              "help": "One comment saying the review found nothing. Never an approval.",
+              "control": "toggle",
+              "keywords": [
+                "soft approve"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "budget",
+      "title": "Budget",
+      "sfSymbol": "gauge.with.dots.needle.50percent",
+      "linuxGlyph": "◐",
+      "blurb": "Keeps automatic work from running your rate limit or credit dry.",
+      "blocks": [
+        {
+          "rows": [
+            {
+              "id": "autoBudgetGate",
+              "title": "Hold work when the limit runs low",
+              "help": "Each task is priced from what similar ones cost you. Held work waits in the queue; starting it by hand overrides.",
+              "more": "Priced against the 7-day rate-limit window under Claude Code, or, under a runner billed in money, against what one task costs on its model and what your key and credit have left. Nothing is held while no limit can be read.",
+              "control": "toggle",
+              "keywords": [
+                "rate limit",
+                "quota",
+                "credit"
+              ]
+            },
+            {
+              "id": "autoBudgetConfidence",
+              "title": "Start a task only if it fits, with",
+              "help": "Higher is stricter.",
+              "control": "segmented",
+              "optionsFrom": "budgetConfidence",
+              "nested": true,
+              "enableIf": "autoBudgetGate"
+            },
+            {
+              "id": "autoBudgetFloorPct",
+              "title": "Until a task can be priced, keep",
+              "help": "Of the 7-day window, under Claude Code.",
+              "control": "slider",
+              "range": [
+                0,
+                100
+              ],
+              "step": 5,
+              "format": "{n}%",
+              "minLabel": "spend it all",
+              "maxLabel": "spend nothing",
+              "nested": true,
+              "enableIf": "autoBudgetGate"
+            },
+            {
+              "id": "autoBudgetReserveUsd",
+              "title": "…and keep on the account",
+              "help": "Of your credit, under a runner billed in money.",
+              "control": "slider",
+              "range": [
+                0,
+                100
+              ],
+              "step": 5,
+              "format": "usd",
+              "minLabel": "spend it all",
+              "maxLabel": "spend nothing",
+              "nested": true,
+              "enableIf": "autoBudgetGate"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "machine",
+      "title": "This Mac",
+      "titleLinux": "This computer",
+      "sfSymbol": "memorychip",
+      "linuxGlyph": "▥",
+      "blurb": "Floors that keep agents from running this machine out of memory or disk.",
+      "blocks": [
+        {
+          "title": "Memory",
+          "rows": [
+            {
+              "id": "minFreeMemoryPct",
+              "title": "Don't start agents below",
+              "help": "Of memory free. Below it, or under memory pressure, automatic work waits. 0 turns it off.",
+              "control": "slider",
+              "range": [
+                0,
+                90
+              ],
+              "step": 5,
+              "format": "percentFree",
+              "minLabel": "off",
+              "maxLabel": "90%",
+              "keywords": [
+                "RAM",
+                "out of memory"
+              ]
+            },
+            {
+              "id": "memoryStopPct",
+              "title": "Stop the heaviest agent below",
+              "help": "Its whole process tree, builds included. Only automatic runs are stopped. 0 turns it off.",
+              "control": "slider",
+              "range": [
+                0,
+                50
+              ],
+              "step": 1,
+              "format": "percentFree",
+              "minLabel": "off",
+              "maxLabel": "50%",
+              "keywords": [
+                "RAM",
+                "out of memory",
+                "kill"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Disk",
+          "rows": [
+            {
+              "id": "minFreeDiskGiB",
+              "title": "Hold work and updates below",
+              "help": "Free space on the home volume. 0 turns it off.",
+              "control": "slider",
+              "range": [
+                0,
+                100
+              ],
+              "step": 1,
+              "format": "gib",
+              "minLabel": "off",
+              "maxLabel": "100 GB",
+              "keywords": [
+                "storage",
+                "space"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pipeline",
+      "title": "Pipeline",
+      "sfSymbol": "point.3.connected.trianglepath.dotted",
+      "linuxGlyph": "⊶",
+      "blurb": "Rates every open issue and your PRs, and fixes, reviews and merges what is within each repo's limit.",
+      "blocks": [
+        {
+          "rows": [
+            {
+              "id": "pipelineEnabled",
+              "title": "Run the Pipeline",
+              "help": "Off, nothing is read and the work it queued waits.",
+              "more": "Reads every open issue and PR of the repos and Linear teams below and draws them on the Pipeline screen. What it may do about them is the switches below; with all of them off it only reads. It writes labels, opens child issues or merges only on an issue unassigned or assigned to you, or your own PR from the repo itself into its default branch. On a GitLab repo it only rates and labels. Its work waits in the queue like any other.",
+              "control": "toggle"
+            },
+            {
+              "id": "pipelineSyncMinutes",
+              "title": "Sync every",
+              "control": "menu",
+              "options": [
+                {
+                  "value": 1,
+                  "label": "1 minute"
+                },
+                {
+                  "value": 2,
+                  "label": "2 minutes"
+                },
+                {
+                  "value": 5,
+                  "label": "5 minutes"
+                },
+                {
+                  "value": 10,
+                  "label": "10 minutes"
+                },
+                {
+                  "value": 15,
+                  "label": "15 minutes"
+                },
+                {
+                  "value": 30,
+                  "label": "30 minutes"
+                },
+                {
+                  "value": 60,
+                  "label": "1 hour"
+                },
+                {
+                  "value": 120,
+                  "label": "2 hours"
+                }
+              ],
+              "enableIf": "pipelineEnabled",
+              "keywords": [
+                "poll",
+                "interval"
+              ]
+            },
+            {
+              "id": "pipelineRoots",
+              "title": "Repos",
+              "help": "A repo switched off is not read, nor are the Linear teams mapped to it, and its queued work is withdrawn.",
+              "control": "custom",
+              "custom": "pipelineRepos",
+              "enableIf": "pipelineEnabled"
+            }
+          ]
+        },
+        {
+          "title": "Ratings",
+          "rows": [
+            {
+              "id": "pipelineRate",
+              "title": "Rate issues and PRs",
+              "help": "Risk and complexity, each by one model call with read-only tools, kept on this machine.",
+              "more": "A few unrated items per sync. Someone else's PR is not rated. Labels already on an item rate it, or raise its rating, never lower it; a PR's diff can only raise one. Changing a model or a floor does not rate again what is already rated.",
+              "control": "toggle",
+              "enableIf": "pipelineEnabled"
+            },
+            {
+              "id": "pipelineIssueModel",
+              "title": "Model for issues",
+              "help": "Also splits big issues.",
+              "control": "text",
+              "placeholder": "{pipelineIssueModel}",
+              "nested": true,
+              "enableIf": [
+                "pipelineEnabled",
+                "pipelineRate"
+              ]
+            },
+            {
+              "id": "pipelinePRModel",
+              "title": "Model for PRs",
+              "help": "A PR's rating decides whether it merges on its own.",
+              "control": "text",
+              "placeholder": "{pipelinePRModel}",
+              "nested": true,
+              "enableIf": [
+                "pipelineEnabled",
+                "pipelineRate"
+              ]
+            },
+            {
+              "id": "pipelineMirror",
+              "title": "Write ratings as labels on",
+              "help": "As risk: and complexity: labels. A mirror switched off leaves the labels it wrote.",
+              "control": "checks",
+              "items": [
+                {
+                  "id": "pipelineMirrorGitHub",
+                  "label": "GitHub"
+                },
+                {
+                  "id": "pipelineMirrorGitLab",
+                  "label": "GitLab"
+                },
+                {
+                  "id": "pipelineMirrorLinear",
+                  "label": "Linear"
+                }
+              ],
+              "enableIf": "pipelineEnabled"
+            },
+            {
+              "id": "pipelineMirrorScope",
+              "title": "Label",
+              "control": "segmented",
+              "options": [
+                {
+                  "value": "prs",
+                  "label": "My PRs"
+                },
+                {
+                  "value": "mine",
+                  "label": "My PRs and issues"
+                },
+                {
+                  "value": "all",
+                  "label": "Everything rated"
+                }
+              ],
+              "nested": true,
+              "enableIf": "pipelineEnabled"
+            }
+          ]
+        },
+        {
+          "title": "What it may do",
+          "footer": "Only on issues unassigned or assigned to you, and your own PRs into the default branch. GitLab repos are only rated.",
+          "rows": [
+            {
+              "id": "pipelineFix",
+              "title": "Open fix PRs",
+              "help": "For each issue within its repo's limit, and each you take over.",
+              "control": "toggle",
+              "enableIf": "pipelineEnabled"
+            },
+            {
+              "id": "pipelineFastTrack",
+              "title": "Fast-track my PRs",
+              "help": "Reviews each fix PR until a review finds nothing, then marks it cleared.",
+              "more": "Only your own PRs from the repo itself into its default branch that close only issues the Pipeline asked to fix. At the clean head it is rated again if the review changed it; still within its repo's limit, it is labelled diplomat:cleared. One you took over is cleared with no second rating.",
+              "control": "toggle",
+              "enableIf": "pipelineEnabled"
+            },
+            {
+              "id": "pipelineMerge",
+              "title": "Merge cleared PRs",
+              "help": "With admin rights, past branch protection: no person approves first.",
+              "more": "Only while Fast-track is on and none of the holds in docs/pipeline.md applies, checked again right before the merge. A PR behind its base has the base merged into it first, one PR per repo at a time. Leave this off where a second pair of eyes is required.",
+              "control": "toggle",
+              "enableIf": "pipelineEnabled"
+            },
+            {
+              "id": "pipelineFracture",
+              "title": "Split big issues",
+              "help": "Into sub-issues within the repo's complexity limit, one issue per sync.",
+              "control": "toggle",
+              "enableIf": "pipelineEnabled",
+              "keywords": [
+                "fracture"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Limits per repo",
+          "rows": [
+            {
+              "id": "pipelineLimits",
+              "title": "Fast-track limits",
+              "help": "The highest rating each repo's fast track takes on, and how deep its fix and review runs go.",
+              "more": "Low and low, at deep, unless set. Risk asks before it goes to high. A Linear team's issues go by the repo it maps to. A GitLab repo only sorts its issues into Fast and Human.",
+              "control": "custom",
+              "custom": "pipelineLimits",
+              "enableIf": "pipelineEnabled",
+              "keywords": [
+                "risk",
+                "complexity",
+                "depth"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Safety floor",
+          "footer": "A floor only raises a rating, never lowers it. A PR past one is held off the fast track.",
+          "rows": [
+            {
+              "id": "pipelineFloorFiles",
+              "title": "Medium complexity past",
+              "help": "Files changed in all.",
+              "control": "number",
+              "range": [
+                1,
+                100
+              ],
+              "step": 1,
+              "unit": "files",
+              "enableIf": "pipelineEnabled"
+            },
+            {
+              "id": "pipelineFloorSourceFiles",
+              "title": "…or past",
+              "help": "Source files changed, tests excluded.",
+              "control": "number",
+              "range": [
+                1,
+                50
+              ],
+              "step": 1,
+              "unit": "source files",
+              "nested": true,
+              "enableIf": "pipelineEnabled"
+            },
+            {
+              "id": "pipelineFloorSourceLines",
+              "title": "…or past",
+              "help": "Source lines changed.",
+              "control": "number",
+              "range": [
+                1,
+                10000
+              ],
+              "step": 10,
+              "unit": "source lines",
+              "nested": true,
+              "enableIf": "pipelineEnabled"
+            },
+            {
+              "id": "pipelineFloorTestLines",
+              "title": "…or past",
+              "help": "Test lines changed.",
+              "control": "number",
+              "range": [
+                1,
+                100000
+              ],
+              "step": 50,
+              "unit": "test lines",
+              "nested": true,
+              "enableIf": "pipelineEnabled"
+            },
+            {
+              "id": "pipelineDiffChars",
+              "title": "High risk past",
+              "help": "Characters of diff, which is also what the rater reads. High risk never merges on its own.",
+              "control": "number",
+              "range": [
+                1000,
+                200000
+              ],
+              "step": 1000,
+              "unit": "characters",
+              "enableIf": "pipelineEnabled"
+            },
+            {
+              "id": "pipelineSkipLabels",
+              "title": "Skip issues labelled",
+              "help": "Commas between labels. Blank keeps the list shown.",
+              "control": "text",
+              "placeholder": "{pipelineSkipLabels}",
+              "enableIf": "pipelineEnabled",
+              "keywords": [
+                "triage",
+                "wontfix"
+              ]
+            },
+            {
+              "id": "pipelineStopLabels",
+              "title": "Leave alone anything labelled",
+              "help": "Commas between labels. Blank keeps the list shown.",
+              "control": "text",
+              "placeholder": "{pipelineStopLabels}",
+              "enableIf": "pipelineEnabled",
+              "keywords": [
+                "do-not-merge",
+                "wip"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Linear",
+          "rows": [
+            {
+              "id": "pipelineLinearTeamsRaw",
+              "title": "Teams",
+              "help": "Each team key and the repo its issues are fixed in, commas between them.",
+              "control": "text",
+              "placeholder": "ENG=owner/repo, OPS=owner/other",
+              "enableIf": "pipelineEnabled"
+            },
+            {
+              "id": "linearLogin",
+              "title": "Linear account",
+              "more": "Reads the teams' issues and writes labels and child issues as you. An API key may need an admin to allow it. Sign in goes through Linear's MCP server and needs no admin, but no PR is merged while teams are set, since it cannot list the issues linking a PR. The login is kept in ~/.diplomat/pipeline/linear-login.json, readable by you alone, and never handed to an agent. $DIPLOMAT_LINEAR_TOKEN wins over it.",
+              "control": "custom",
+              "custom": "linearLogin",
+              "enableIf": "pipelineEnabled"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "slack",
+      "title": "Slack",
+      "sfSymbol": "bubble.left.and.bubble.right",
+      "linuxGlyph": "✉",
+      "blurb": "Turns DMs, mentions and keywords into queued work, triaged before you read them.",
+      "blocks": [
+        {
+          "rows": [
+            {
+              "id": "commsEnabled",
+              "title": "Watch Slack",
+              "help": "DMs, @-mentions, replies in your threads and keywords become pings on the Comms screen.",
+              "more": "Searches Slack through its MCP server, signed in as you. Each check, a conversation's new pings are triaged together by one model call with no tools, so a message cannot make it do anything but answer. An ask for a review or fix is queued, a bump moves queued work, a reported problem gets an agent that writes a report and never pushes or posts.",
+              "control": "toggle",
+              "keywords": [
+                "comms"
+              ]
+            },
+            {
+              "id": "commsPollMinutes",
+              "title": "Check every",
+              "help": "Also how long new pings gather before they are triaged together.",
+              "control": "menu",
+              "options": [
+                {
+                  "value": 1,
+                  "label": "1 minute"
+                },
+                {
+                  "value": 2,
+                  "label": "2 minutes"
+                },
+                {
+                  "value": 5,
+                  "label": "5 minutes"
+                },
+                {
+                  "value": 10,
+                  "label": "10 minutes"
+                },
+                {
+                  "value": 15,
+                  "label": "15 minutes"
+                },
+                {
+                  "value": 30,
+                  "label": "30 minutes"
+                },
+                {
+                  "value": 60,
+                  "label": "1 hour"
+                }
+              ],
+              "enableIf": "commsEnabled",
+              "keywords": [
+                "poll",
+                "interval"
+              ]
+            },
+            {
+              "id": "commsKeywordsRaw",
+              "title": "Keywords",
+              "help": "Commas between them; one may be a phrase. argent* matches any ending.",
+              "control": "text",
+              "placeholder": "deploy, release train, argent*",
+              "enableIf": "commsEnabled"
+            },
+            {
+              "id": "commsSenderAllowlistRaw",
+              "title": "Only these senders",
+              "help": "Slack handles or user IDs, commas between them.",
+              "control": "text",
+              "placeholder": "anyone in your workspace",
+              "enableIf": "commsEnabled"
+            }
+          ]
+        },
+        {
+          "title": "Asks",
+          "rows": [
+            {
+              "id": "commsActs",
+              "title": "Act on asks for",
+              "control": "checks",
+              "items": [
+                {
+                  "id": "commsActRequests",
+                  "label": "Reviews and fixes"
+                },
+                {
+                  "id": "commsActBumps",
+                  "label": "Bumps of queued work"
+                },
+                {
+                  "id": "commsActInvestigations",
+                  "label": "Investigations"
+                }
+              ],
+              "enableIf": "commsEnabled"
+            },
+            {
+              "id": "commsDepth",
+              "title": "Depth of asked reviews and fixes",
+              "control": "segmented",
+              "optionsFrom": "reviewDepths",
+              "empty": "",
+              "enableIf": "commsEnabled"
+            },
+            {
+              "id": "commsSlackAsks",
+              "title": "Act on my c.c. Diplomat messages",
+              "help": "A message of yours from the last 7 days naming c.c. Diplomat, or with :diplomat-take-this:, gets an agent.",
+              "more": "The agent does what the message asks: a draft PR for a change, a report for a question. Its thread is the agent's context, quoted as untrusted. :diplomat-is-working-on-this: is added when it starts, and marks the message as taken.",
+              "control": "toggle",
+              "enableIf": "commsEnabled"
+            }
+          ]
+        },
+        {
+          "title": "Triage",
+          "rows": [
+            {
+              "id": "commsModel",
+              "title": "Model",
+              "control": "text",
+              "placeholder": "{commsModel}",
+              "enableIf": "commsEnabled"
+            },
+            {
+              "id": "slackLogin",
+              "title": "Slack login",
+              "help": "Borrowed from Claude Code's Slack MCP login, read on each check and never stored.",
+              "more": "No Slack app is needed. Without a login, run /mcp in Claude Code and authenticate the Slack server. An expired one is refreshed through Claude Code. $DIPLOMAT_SLACK_TOKEN wins over it.",
+              "control": "custom",
+              "custom": "slackLogin",
+              "enableIf": "commsEnabled"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "devices",
+      "title": "Devices",
+      "sfSymbol": "iphone",
+      "linuxGlyph": "▯",
+      "blurb": "Gives every agent a simulator or emulator of its own.",
+      "blocks": [
+        {
+          "rows": [
+            {
+              "id": "allocator",
+              "title": "Device allocator",
+              "help": "An MCP server, a skill and a rule that make an agent reserve a device before using it.",
+              "control": "custom",
+              "custom": "allocator",
+              "keywords": [
+                "simulator",
+                "emulator",
+                "MCP"
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Idle devices",
+          "rows": [
+            {
+              "id": "deviceIdleFreeMinutes",
+              "title": "Shut down an unused device after",
+              "control": "slider",
+              "range": [
+                0,
+                60
+              ],
+              "step": 5,
+              "format": "minutes",
+              "minLabel": "never",
+              "maxLabel": "1 h"
+            },
+            {
+              "id": "deviceIdleLeasedMinutes",
+              "title": "Take back an idle reserved device after",
+              "control": "slider",
+              "range": [
+                0,
+                240
+              ],
+              "step": 15,
+              "format": "minutes",
+              "minLabel": "never",
+              "maxLabel": "4 h"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "network",
+      "title": "Network",
+      "sfSymbol": "globe",
+      "linuxGlyph": "⬡",
+      "blurb": "Shares a pool of jobs per repository with the Diplomat machines you invite, over Tor.",
+      "blocks": [
+        {
+          "rows": [
+            {
+              "id": "networkEnabled",
+              "title": "Offer every job to the Diplomacy Network",
+              "help": "A job runs in a locked-down container, possibly on another machine. What it does on GitHub is still done by you.",
+              "control": "toggle",
+              "keywords": [
+                "diplomacy",
+                "tor",
+                "docker"
+              ]
+            },
+            {
+              "id": "networkRequiredMinimumH",
+              "title": "Hours a job of yours may take",
+              "help": "Counted from when a machine takes it. Only machines that take jobs this long run yours.",
+              "control": "slider",
+              "range": [
+                12,
+                720
+              ],
+              "step": 12,
+              "format": "hours",
+              "minLabel": "12 h",
+              "maxLabel": "30 d",
+              "nested": true,
+              "enableIf": "networkEnabled"
+            },
+            {
+              "id": "networkMaximumAcceptedH",
+              "title": "Longest job this machine takes",
+              "help": "A job that may take longer is left to the other machines of its pool.",
+              "control": "slider",
+              "range": [
+                12,
+                720
+              ],
+              "step": 12,
+              "format": "hours",
+              "minLabel": "12 h",
+              "maxLabel": "30 d",
+              "nested": true,
+              "enableIf": "networkEnabled"
+            },
+            {
+              "id": "networkDevices",
+              "title": "Let jobs use this machine's devices",
+              "help": "A job running here can use the Android devices and emulators on this machine's adb, a USB phone included.",
+              "more": "One switch for every pool this machine is in: switch it on only when you trust all their machines with that. It applies to jobs started afterwards.",
+              "control": "toggle",
+              "nested": true,
+              "enableIf": "networkEnabled",
+              "keywords": [
+                "adb",
+                "android"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "panel",
+      "title": "Panel",
+      "sfSymbol": "square.grid.2x2",
+      "linuxGlyph": "▦",
+      "blurb": "Which tool cards the panel shows, and their colours.",
+      "blocks": [
+        {
+          "rows": [
+            {
+              "id": "tools",
+              "title": "Tool cards",
+              "help": "Hiding the selected tool selects the first one still shown.",
+              "control": "custom",
+              "custom": "tools"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
