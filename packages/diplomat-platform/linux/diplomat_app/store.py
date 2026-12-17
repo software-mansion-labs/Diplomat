@@ -1473,6 +1473,18 @@ class Store(QObject):
         self._settings.setValue("commsActRequests", bool(value))
 
     @property
+    def comms_depth(self) -> str:
+        """The depth of the reviews and issue fixes Comms queues: an id of both the review
+        and the Fix-issues ladder, or "" for each prompt model's own default. An id either
+        ladder lacks reads as "". Twin of ``Store.commsDepth``."""
+        value = self._settings.value("commsDepth", "", str)
+        return value if value in review.depth_ids() and value in issues.depth_ids() else ""
+
+    @comms_depth.setter
+    def comms_depth(self, value: str) -> None:
+        self._settings.setValue("commsDepth", str(value))
+
+    @property
     def comms_act_bumps(self) -> bool:
         """Whether a ping asking to hurry #N moves what is queued for it to the front."""
         return self._settings.value("commsActBumps", True, bool)
@@ -5737,7 +5749,7 @@ class Store(QObject):
             return f"PR {ref} is by @{author}, who is banned; not queued", None
         mine = bool(me) and author.lower() == me.lower()
         cfg = review.ReviewConfig(
-            target=PRTarget.SPECIFIC, specific_pr=str(number), me=me,
+            depth=self.comms_depth, target=PRTarget.SPECIFIC, specific_pr=str(number), me=me,
             specific_author=(review.SpecificAuthor.MINE if mine
                              else review.SpecificAuthor.THEIRS), home=root)
         return f"review of {ref}", autofix.RequestedWork(
@@ -5767,7 +5779,7 @@ class Store(QObject):
         if self._comms_banned(author):
             return f"issue {ref} is by @{author}, who is banned; not queued", None
         mine = bool(me) and author.lower() == me.lower()
-        cfg = issues.IssueConfig(target=issues.Target.SPECIFIC,
+        cfg = issues.IssueConfig(depth=self.comms_depth, target=issues.Target.SPECIFIC,
                                  specific_issue=str(number), me=me, home=root)
         return f"fix of issue {ref}", autofix.RequestedWork(
             number=number, url=str(found.get("url", "")), author="" if mine else author,

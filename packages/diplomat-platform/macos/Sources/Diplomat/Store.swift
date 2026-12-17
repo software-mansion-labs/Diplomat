@@ -997,6 +997,22 @@ final class Store: ObservableObject {
     @Published var commsActRequests: Bool {
         didSet { persist(commsActRequests, forKey: Keys.commsActRequests) }
     }
+    /// The depth of the reviews and issue fixes Comms queues: an id of both the review and
+    /// the Fix-issues ladder, or "" for each prompt model's own default. An id either
+    /// ladder lacks reads as "". Twin of `Store.comms_depth`.
+    @Published var commsDepth: String {
+        didSet {
+            let known = Store.commsDepth(commsDepth)
+            if known != commsDepth { commsDepth = known }
+            persist(commsDepth, forKey: Keys.commsDepth)
+        }
+    }
+
+    nonisolated static func commsDepth(_ raw: String?) -> String {
+        guard let raw, ReviewCatalog.depths().contains(where: { $0.id == raw }),
+              IssueCatalog.depths().contains(where: { $0.id == raw }) else { return "" }
+        return raw
+    }
     @Published var commsActBumps: Bool {
         didSet { persist(commsActBumps, forKey: Keys.commsActBumps) }
     }
@@ -1359,6 +1375,7 @@ final class Store: ObservableObject {
         static let commsKeywordsRaw = "commsKeywordsRaw"
         static let commsSenderAllowlistRaw = "commsSenderAllowlistRaw"
         static let commsActRequests = "commsActRequests"
+        static let commsDepth = "commsDepth"
         static let commsActBumps = "commsActBumps"
         static let commsActInvestigations = "commsActInvestigations"
         static let commsSlackAsks = "commsSlackAsks"
@@ -1601,6 +1618,7 @@ final class Store: ObservableObject {
         commsKeywordsRaw = defaults.string(forKey: Keys.commsKeywordsRaw) ?? ""
         commsSenderAllowlistRaw = defaults.string(forKey: Keys.commsSenderAllowlistRaw) ?? ""
         commsActRequests = defaults.object(forKey: Keys.commsActRequests) as? Bool ?? true
+        commsDepth = Store.commsDepth(defaults.string(forKey: Keys.commsDepth))
         commsActBumps = defaults.object(forKey: Keys.commsActBumps) as? Bool ?? true
         commsActInvestigations = defaults.object(forKey: Keys.commsActInvestigations) as? Bool ?? true
         commsSlackAsks = defaults.object(forKey: Keys.commsSlackAsks) as? Bool ?? true

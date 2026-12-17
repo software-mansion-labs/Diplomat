@@ -23,6 +23,7 @@ enum CommsTest {
         await run.setUp()
         await run.reviewPing()
         await run.fixPing()
+        await run.commsDepthAsks()
         await run.bump()
         await run.investigate()
         await run.refusals()
@@ -210,6 +211,10 @@ private extension CommsTestRun {
                                author: "latekvo", isOpen: true, state: "OPEN"),
             90020: CommsTarget(number: 90020, url: "https://github.com/o/r/issues/90020",
                                author: "bob", isOpen: true, state: "OPEN"),
+            90015: CommsTarget(number: 90015, url: "https://github.com/o/r/pull/90015",
+                               author: "uma", isOpen: true, state: "OPEN"),
+            90025: CommsTarget(number: 90025, url: "https://github.com/o/r/issues/90025",
+                               author: "uma", isOpen: true, state: "OPEN"),
             90030: CommsTarget(number: 90030, url: "https://github.com/o/r/pull/90030",
                                author: "Mallory", isOpen: true, state: "OPEN"),
             90031: CommsTarget(number: 90031, url: "https://github.com/o/r/issues/90031",
@@ -406,6 +411,26 @@ private extension CommsTestRun {
               ["review:o/r#90010", "issues:o/r#90020"].map { key in
                   store.queuedTasks.first { $0.id == key }.map { Store.banRemedy($0.job) }
               } == ["the ask is dropped", "the ask is dropped"])
+    }
+
+    func commsDepthAsks() async {
+        // A Comms review or fix goes at `commsDepth`: each prompt model's own default until
+        // set, and that default again for an id a ladder lacks.
+        func depth(_ key: String) -> String {
+            store.requestedWork.first { $0.key == key }?.config.depth ?? "none"
+        }
+        let byDefault = [depth("review:o/r#90010"), depth("issues:o/r#90020")]
+        store.commsDepth = "quick"
+        await apply([item(.review, 90015), item(.fixIssue, 90025)])
+        let chosen = [depth("review:o/r#90015"), depth("issues:o/r#90025")]
+        store.commsDepth = "severe"
+        let unknown = store.commsDepth
+        for key in ["review:o/r#90015", "issues:o/r#90025"] { store.cancelRequestedWork(key) }
+        check("a Comms review and fix go at each prompt model's default, at the depth set, and "
+              + "the default again for one a ladder lacks: \(byDefault) \(chosen) '\(unknown)'",
+              byDefault == [ReviewCatalog.defaultDepthID(), IssueCatalog.defaultDepthID()]
+                  && chosen == ["quick", "quick"] && unknown == ""
+                  && !ids().contains("review:o/r#90015") && !ids().contains("issues:o/r#90025"))
     }
 
     // MARK: bump
