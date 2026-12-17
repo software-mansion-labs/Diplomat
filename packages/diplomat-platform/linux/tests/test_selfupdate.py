@@ -984,13 +984,15 @@ def _click_update(qapp, store, view) -> str:
     def phase() -> str | None:
         return (store.update_state or {}).get("phase")
 
+    row = view.row("update")
     _pump_until(qapp, store, lambda: phase() == "idle", "the update check to land")
     assert store.update_state["behind"] == 1
-    _pump_until(qapp, store, lambda: view._update_btn.isEnabled(),
+    _pump_until(qapp, store, lambda: row.editor.update_btn.isEnabled(),
                 "the Update button to enable", 5.0)
-    assert view._update_pill.text() == "1 behind"
+    assert row.status_line.text() == \
+        f"1 behind · {store.update_state['commit']} on main · upstream origin/main"
 
-    view._update_btn.click()
+    row.editor.update_btn.click()
     _pump_until(qapp, store, lambda: phase() in ("restarting", "error"),
                 "the update to finish")
     return phase()
@@ -1011,9 +1013,11 @@ def test_update_button_pulls_builds_and_relaunches(repos):
     while not (marker / "relaunched").exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert (marker / "relaunched").exists()
-    _pump_until(qapp, store, lambda: view._update_pill.text() == "restarting…",
+    line = view.row("update").status_line
+    _pump_until(qapp, store, lambda: line.text().startswith("Relaunched at "),
                 "the view to show the handover", 5.0)
-    assert "handing over" in view._update_row.summary()
+    assert line.text() == \
+        f"Relaunched at {store.update_state['commit']}; this window is handing over"
 
     view.deleteLater()
 
@@ -1034,8 +1038,13 @@ def test_update_button_reports_a_relaunched_applet_that_dies(repos):
     # Logged too: the view loses the reason once it is closed or the app restarts.
     assert _log()[-1] == \
         "update failed: the relaunched applet exited 3; this one is still the old build"
-    _pump_until(qapp, store, lambda: "exited 3" in view._update_row.summary(),
+    from diplomat_app.settingsbind import BAD
+
+    line = view.row("update").status_line
+    _pump_until(qapp, store, lambda: "exited 3" in line.text(),
                 "the view to show the failure", 5.0)
+    assert (line.text(), line.tone) == (
+        "the relaunched applet exited 3; this one is still the old build", BAD)
 
     view.deleteLater()
 
@@ -1057,15 +1066,17 @@ def test_a_failed_updates_error_copies_verbatim(repos):
     assert _click_update(qapp, store, view) == "error", store.update_state
     error = store.update_state["error"]
     assert error == "checkout has local changes — commit or stash them first"
-    _pump_until(qapp, store, lambda: view._update_copy.isVisible(),
+    row = view.row("update")
+    _pump_until(qapp, store, lambda: row.editor.copy.isVisible(),
                 "the view to offer Copy error", 5.0)
     clipboard = QGuiApplication.clipboard()
     clipboard.clear()
-    view._update_copy.click()
+    row.editor.copy.click()
     assert clipboard.text() == error
 
     clipboard.clear()
-    line, left = view._update_row._summary, Qt.MouseButton.LeftButton
+    line, left = row.status_line, Qt.MouseButton.LeftButton
+    assert line.text() == error
     end = QPoint(line.width() - 1, line.height() - 1)
     # Not (0, 0): QTest reads a null point as the widget's centre.
     QTest.mousePress(line, left, Qt.KeyboardModifier.NoModifier, QPoint(1, 1))

@@ -14,12 +14,13 @@ import pytest
 
 from diplomat_runtime import (agentregistry, appconfig, autobudget, claudeaccounts, quota,
                               tmuxwatch)
+from diplomat_app.settingsbind import NORMAL, WARN
 from test_apiwatch import (_open_like_a_spawn, _pane_of, _until, needs_tmux,  # noqa: F401
                            plain_shell)
 from test_autofix import (ROOT, _fixture_root, agent_alive, fake_probes,  # noqa: F401
                           register_run, store)
 from test_claude_accounts_budget import _probe
-from test_claude_accounts_views import _statuses, app, make_view  # noqa: F401
+from test_claude_accounts_views import _editor, _statuses, app, make_view  # noqa: F401
 
 
 
@@ -151,16 +152,18 @@ def test_settings_says_an_account_is_not_set_up(make_view, home):
 
     QApplication.processEvents()
 
-    assert _statuses(view) == ["no reading", "not set up - run claude with it once"]
+    assert _statuses(view) == [("no reading", NORMAL),
+                               ("Not set up: run claude with it once", WARN)]
 
 
 def test_not_signed_in_is_said_before_not_set_up(make_view, home):
     _configure(home, "default", "work")
     view = make_view()
 
-    view._on_account_readings({}, {""}, set())
+    _editor(view)._on_readings({}, {""}, set())
 
-    assert _statuses(view) == ["not set up - run claude with it once", "not signed in"]
+    assert _statuses(view) == [("Not set up: run claude with it once", WARN),
+                               ("Not signed in", WARN)]
 
 
 # MARK: - The tick
