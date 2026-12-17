@@ -31,6 +31,8 @@ struct PipelineEntry {
     var linksPast = false
     /// The operator opened it or is assigned it (on Linear, the login's user).
     var mine = false
+    /// A GitHub issue's author's association with its repository.
+    var authorAssociation: String?
     /// The operator's issue says it is a part Diplomat split off.
     var isPart = false
     /// Whose text that part carries, as its marker names it.
@@ -265,6 +267,7 @@ enum PipelineRead {
         e.children = nodes(n, "subIssues").compactMap { $0["url"] as? String }
         e.issueType = (n["issueType"] as? [String: Any])?["name"] as? String
         e.mine = !me.isEmpty && ([login(n)] + assignees).contains { $0.lowercased() == me }
+        e.authorAssociation = n["authorAssociation"] as? String
         // Diplomat files a part as the operator: no one else's text names a lineage.
         if !me.isEmpty, e.item.author?.lowercased() == me {
             e.isPart = isPart(e.body, parent: e.parent)
