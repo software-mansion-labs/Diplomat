@@ -109,16 +109,12 @@ public enum PipelineGate {
     }
 
     /// What the diff's text adds to `floor`. A moved submodule is high risk: GitHub lists it
-    /// as one modified line whatever it pulls in. So is what the rater cannot read: a diff past
-    /// its length, a binary file's content, or a Git LFS file's, whose diff is its pointer; and
-    /// a denied path renamed away, which the files list names by its new path only.
-    static func diffFloor(_ diff: String, diffChars: Int) -> (rating: PipelineRating, reasons: [String]) {
+    /// as one modified line whatever it pulls in. So is what the rater cannot read: a binary
+    /// file's content, or a Git LFS file's, whose diff is its pointer; and a denied path
+    /// renamed away, which the files list names by its new path only.
+    static func diffFloor(_ diff: String) -> (rating: PipelineRating, reasons: [String]) {
         var rating = PipelineRating(risk: .low, complexity: .low)
         var reasons: [String] = []
-        if diff.count > diffChars {
-            rating.risk = .high
-            reasons.append("its diff is longer than the \(diffChars) characters the rater reads")
-        }
         let moved = diff.split(separator: "\n").contains {
             $0.hasPrefix("+Subproject commit ") || $0.hasPrefix("-Subproject commit ")
         }

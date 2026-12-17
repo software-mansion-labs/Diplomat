@@ -192,6 +192,8 @@ private final class Trackers {
     var claudeFaults: [String] = []
     /// The directory each rated or split item's `claude` call ran in, by title.
     var cwds: [String: String] = [:]
+    /// The folder each call's `--add-dir` lets it read, by title, and the files in it then.
+    var readable: [String: (dir: String, files: [String: String])] = [:]
     var ghFails = false
     /// The read answers with its data and an `errors` array, as a GraphQL timeout on one
     /// field does.
@@ -770,9 +772,17 @@ private final class Trackers {
         }
         claudeCalls.append("\(model)\(fracture ? " fracture" : "") \(title)")
         onClaude?(title)
-        let sandbox = ["-p", "--model", model, "--tools", "Read,Grep,Glob",
+        var sandbox = ["-p", "--model", model, "--tools", "Read,Grep,Glob",
                        "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "",
                        "--no-session-persistence", "--output-format", "json", "--json-schema", schema]
+        if let at = args.firstIndex(of: "--add-dir"), at + 1 < args.count {
+            let dir = args[at + 1]
+            sandbox.insert(contentsOf: ["--add-dir", dir], at: 1)
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
+            readable[title] = (dir, Dictionary(uniqueKeysWithValues: names.map {
+                ($0, (try? String(contentsOfFile: dir + "/" + $0, encoding: .utf8)) ?? "")
+            }))
+        }
         if Array(args.dropLast()) != sandbox { claudeFaults.append("\(title): arguments \(args.dropLast())") }
         if args.last?.contains(title) != false { claudeFaults.append("\(title): the item's text is in the prompt") }
         if lines.first != "BEGIN UNTRUSTED TRACKER TEXT" || lines.last != "END UNTRUSTED TRACKER TEXT"
@@ -2881,12 +2891,26 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     _ = sync(binaryKept, rateOwn, dir("binary-kept"), t0)
     let bk = sync(binaryKept, rateOwn, dir("binary-kept"), t0.addingTimeInterval(300))
     check(heldByDiff(bk), "a floor kept to the next sync: \(String(describing: item(bk.result, prURL(11))?.floor))")
+    // A diff past the rater's cut floors nothing: the rater may read it whole, in a folder
+    // holding only it, which goes with its job.
     let long = only([4, 11])
-    long.diffs[11] = "diff --git a/src/a.swift b/src/a.swift\n" + String(repeating: "+x\n", count: model.rater.diffChars / 3 + 1)
+    let longDiff = "diff --git a/src/a.swift b/src/a.swift\n" + String(repeating: "+x\n", count: model.rater.diffChars / 3 + 1)
+    long.diffs[11] = longDiff
     let lg = sync(long, rateOwn, dir("long-diff"), t0)
-    check(heldByDiff(lg) && lg.events.contains {
-        $0.detail.contains("its diff is longer than the \(model.rater.diffChars) characters the rater reads")
-    }, "a diff past the rater's cut: \(lg.events.map(\.detail))")
+    let lr = long.readable["Fix the docs link"]
+    let prompt = long.handed.first { $0.hasPrefix("You rate one pull request") } ?? ""
+    check(item(lg.result, prURL(11))?.rating == low && !heldByDiff(lg),
+          "a diff past the rater's cut: \(lg.events.map(\.detail))")
+    check(lr?.files == ["whole.diff": longDiff] && lr?.dir.hasPrefix(dir("long-diff").path) == true
+            && prompt.contains("cut at \(model.rater.diffChars) characters. The whole diff is in \(lr?.dir ?? "?")/whole.diff"),
+          "a diff past the rater's cut, handed whole: \(String(describing: lr?.dir)) \(lr?.files.mapValues(\.count) ?? [:])")
+    check(lr.map { !FileManager.default.fileExists(atPath: $0.dir) } == true,
+          "a whole diff swept with its answered job: \(String(describing: lr?.dir))")
+    let short = only([4, 11])
+    short.diffs[11] = String(longDiff.prefix(model.rater.diffChars))
+    _ = sync(short, rateOwn, dir("short-diff"), t0)
+    check(short.readable.isEmpty && !short.handed.contains { $0.contains("The whole diff is in") },
+          "a diff within the rater's cut is on stdin alone: \(short.readable.keys.sorted())")
 
     // A root read in part, a page that failed, or more than one sync reads: its issues
     // are neither fixed nor split, since a PR fixing one could have gone unread.
@@ -6049,9 +6073,7 @@ private func pipelineCoverage8(base: URL, root: PipelineSettings.Root, team: Pip
     check(cut.stdin == ["BEGIN UNTRUSTED TRACKER TEXT", "| Fix the docs link", "|", body, "| [cut at 6000 characters]", "|"]
             + diff + ["| [cut at 20000 characters]", "END UNTRUSTED TRACKER TEXT"],
           "the rater's stdin, a 20001-character diff and a 6001-character body: \(cut.stdin.map(\.count))")
-    check(cut.details == ["low risk, low complexity, its diff holding it at high risk, low complexity (its diff is longer "
-                          + "than the 20000 characters the rater reads): a link and its test"],
-          "a 20001-character diff's rating: \(cut.details)")
+    check(cut.details == ["low risk, low complexity: a link and its test"], "a 20001-character diff's rating: \(cut.details)")
 }
 
 private func pipelinePins9(base: URL, root: PipelineSettings.Root, team: PipelineSettings.LinearTeam,
