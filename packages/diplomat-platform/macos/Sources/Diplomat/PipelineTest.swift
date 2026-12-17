@@ -289,7 +289,7 @@ private extension PipelineTestRun {
                   + "already on an item rate it, or raise the rating kept for it, never lower it; a PR's diff "
                   + "can only raise one."))
         check("Run the pipeline and Fast-track limits say what it does on a GitLab root",
-              SettingsView.pipelineSummary.hasSuffix(", the open issues and PRs of the GitHub and GitLab repo roots "
+              SettingsView.pipelineSummary(every: store.pipelineSyncInterval).hasSuffix(", the open issues and PRs of the GitHub and GitLab repo roots "
                   + "and the Linear teams below")
                   && SettingsView.pipelineDetail.contains(" everything else is read and shown. On a GitLab root it only "
                   + "rates and labels. The agent work it asks for")
@@ -1109,15 +1109,15 @@ private extension PipelineTestRun {
             return self.result([])
         }
         store.startPipelineMonitor()
-        store.pipelineTimedSyncEnded = Date().addingTimeInterval(-Store.pipelineSyncInterval)
+        store.pipelineTimedSyncEnded = Date().addingTimeInterval(-store.pipelineSyncInterval)
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
         for _ in 0..<250 where ticks.isEmpty || store.pipelineSyncing {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         check("a wake an interval after the last timed sync syncs at once, the loop's next an interval on",
-              ticks.count == 1 && store.pipelineSyncWait > Store.pipelineSyncInterval - 5)
+              ticks.count == 1 && store.pipelineSyncWait > store.pipelineSyncInterval - 5)
         check("…and while it runs the loop waits rather than syncing again",
-              waitDuring.map { $0 > Store.pipelineSyncInterval - 5 } == true)
+              waitDuring.map { $0 > store.pipelineSyncInterval - 5 } == true)
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
         try? await Task.sleep(nanoseconds: 500_000_000)
         check("…one sooner syncs nothing", ticks.count == 1)
@@ -2720,9 +2720,9 @@ private extension PipelineTestRun {
         let periodEnv = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_SECS"]
         setenv("DIPLOMAT_PIPELINE_SECS", "5", 1)
         let floorSecs = Double((try? CoreAssets.pipeline())?.minSyncSecs ?? 60)
-        check("the sync period is never under its floor", floorSecs > 5 && Store.pipelineSyncInterval == floorSecs)
+        check("the sync period is never under its floor", floorSecs > 5 && store.pipelineSyncInterval == floorSecs)
         setenv("DIPLOMAT_PIPELINE_SECS", "1e11", 1)
-        check("…nor over a day", Store.pipelineSyncInterval == 86_400)
+        check("…nor over a day", store.pipelineSyncInterval == 86_400)
         if let periodEnv { setenv("DIPLOMAT_PIPELINE_SECS", periodEnv, 1) } else { unsetenv("DIPLOMAT_PIPELINE_SECS") }
         let ghEnv = ProcessInfo.processInfo.environment["DIPLOMAT_GH"]
         setenv("DIPLOMAT_GH", "/usr/bin/false", 1)
@@ -2772,6 +2772,45 @@ private extension PipelineTestRun {
         store.pipelineRoots = nil
         store.pinRoots(ghRoots)
         Store.pipelineTickOverride = nil
+    }
+
+    /// `pipelineSyncMinutes`, held to 1-120, which `DIPLOMAT_PIPELINE_SECS` wins over.
+    func syncPeriod() async {
+        print("\npipeline: the sync period")
+        let env = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_SECS"]
+        unsetenv("DIPLOMAT_PIPELINE_SECS")
+        let kept = (store.pipelineSyncMinutes, store.pipelineTimedSyncEnded)
+        store.pipelineSyncMinutes = Store.pipelineSyncDefault
+        check("the sync is every pipeline.json syncSecs until its setting is set",
+              Store.pipelineSyncDefault == 5 && store.pipelineSyncInterval == 300)
+        store.pipelineSyncMinutes = 20
+        check("…and every pipelineSyncMinutes once it is, which Settings and the screen say",
+              store.pipelineSyncInterval == 1200
+                  && SettingsView.pipelineSummary(every: store.pipelineSyncInterval).hasPrefix("Every 20m, ")
+                  && PipelineView.statusText(nil, store: store).contains(" · every 20m"))
+        store.pipelineSyncMinutes = 0
+        let low = store.pipelineSyncMinutes
+        store.pipelineSyncMinutes = 500
+        check("…held to 1-120 minutes", low == 1 && store.pipelineSyncMinutes == 120)
+        setenv("DIPLOMAT_PIPELINE_SECS", "90", 1)
+        check("DIPLOMAT_PIPELINE_SECS wins over it", store.pipelineSyncInterval == 90)
+        unsetenv("DIPLOMAT_PIPELINE_SECS")
+        store.pipelineSyncMinutes = 5
+        store.pipelineTimedSyncEnded = Date().addingTimeInterval(-120)
+        let before = store.pipelineSyncWait
+        store.pipelineSyncMinutes = 1
+        check("a shorter period is due from the last sync's end",
+              abs(before - 180) < 2 && store.pipelineSyncWait <= 0)
+        let sleeping = Task { () -> Date in
+            await store.pipelineSleep.sleep(30)
+            return Date()
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let changed = Date()
+        store.pipelineSyncMinutes = 2
+        check("…and a change wakes the loop's wait", await sleeping.value.timeIntervalSince(changed) < 1)
+        (store.pipelineSyncMinutes, store.pipelineTimedSyncEnded) = kept
+        if let env { setenv("DIPLOMAT_PIPELINE_SECS", env, 1) }
     }
 
     func screenContents() async {
@@ -3003,6 +3042,7 @@ enum PipelineTest {
         await run.ratingBay()
         await run.cancelledRating()
         await run.guards()
+        await run.syncPeriod()
         await run.screenContents()
         return run.pass
     }

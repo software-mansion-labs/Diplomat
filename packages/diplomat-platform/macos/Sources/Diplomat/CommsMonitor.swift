@@ -37,16 +37,21 @@ extension Store.RequestedConfig {
 }
 
 extension Store {
-    /// `DIPLOMAT_COMMS_SECS` (ignored unless finite), else `comms.json`'s `pollSecs`. Never
-    /// under `minPollSecs` (a tick is three searches plus one per keyword, and a profile read
-    /// per new sender), nor over a day (a huge value would overflow the nanosecond sleep).
-    static var commsPollInterval: TimeInterval {
-        let model = try? CoreAssets.comms()
-        let floor = Double(model?.minPollSecs ?? 20)
+    /// `DIPLOMAT_COMMS_SECS` (ignored unless finite), else `commsPollMinutes`. Never under
+    /// `minPollSecs` (a tick is three searches plus one per keyword, and a profile read per
+    /// new sender), nor over a day (a huge value would overflow the nanosecond sleep).
+    var commsPollInterval: TimeInterval {
+        let floor = Double((try? CoreAssets.comms())?.minPollSecs ?? 20)
         let secs = ProcessInfo.processInfo.environment["DIPLOMAT_COMMS_SECS"]
             .flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil }
-        return min(max(floor, secs ?? Double(model?.pollSecs ?? 60)), commsMaxPollInterval)
+        return min(max(floor, secs ?? Double(commsPollMinutes * 60)), Store.commsMaxPollInterval)
     }
+
+    /// `commsPollMinutes` until it is set: `comms.json`'s `pollSecs` in whole minutes.
+    static var commsPollDefault: Int {
+        heldMinutes(((try? CoreAssets.comms())?.pollSecs ?? 60) / 60, commsPollRange)
+    }
+    static let commsPollRange = 1...60
 
     static let commsMaxPollInterval: TimeInterval = 86_400
 
@@ -173,9 +178,13 @@ extension Store {
         guard commsMonitorTask == nil, !Headless.active else { return }
         commsMonitorTask = Task { [weak self] in
             while !Task.isCancelled {
-                await AppLog.timed("commsPoll") { await self?.runCommsPollOnce() }
-                let ns = UInt64(Store.commsPollInterval * 1_000_000_000)
-                try? await Task.sleep(nanoseconds: ns)
+                guard let wait = self?.commsPollWait else { return }
+                if wait > 0 {
+                    await self?.commsSleep.sleep(wait)
+                } else {
+                    await AppLog.timed("commsPoll") { await self?.runCommsPollOnce() }
+                    self?.commsTimedPollEnded = Date()
+                }
             }
         }
         // The loop's sleep pauses while the Mac sleeps; polling on wake catches up at once.
@@ -186,6 +195,11 @@ extension Store {
                 Task { await self?.runCommsPollOnce() }
             }
         }
+    }
+
+    /// Until the loop's next tick: an interval after its last one ended, by the clock.
+    var commsPollWait: TimeInterval {
+        commsTimedPollEnded.map { min(commsPollInterval, commsPollInterval + $0.timeIntervalSinceNow) } ?? 0
     }
 
     /// Overlap-guarded: the timer, a wake and the enable switch can each kick a tick while

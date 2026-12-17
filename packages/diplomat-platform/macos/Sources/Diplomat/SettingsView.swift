@@ -1218,7 +1218,8 @@ struct SettingsView: View {
             ? StatusPill(text: "on", tint: .green, symbol: "bolt.fill")
             : StatusPill(text: "off", tint: .secondary, symbol: "bolt.slash.fill")
         return SettingsCard(symbol: PipelineView.symbol, title: "PIPELINE", tint: .green, pill: pill) {
-            SettingRow(title: "Run the pipeline", summary: SettingsView.pipelineSummary,
+            SettingRow(title: "Run the pipeline",
+                       summary: SettingsView.pipelineSummary(every: store.pipelineSyncInterval),
                        detail: SettingsView.pipelineDetail) {
                 switchControl("Run the pipeline", $store.pipelineEnabled)
             }
@@ -1486,8 +1487,8 @@ struct SettingsView: View {
             + (login.method == .key ? "with an API key" : "through Linear's MCP server")
     }
 
-    static var pipelineSummary: String {
-        "Every \(Fmt.duration(Store.pipelineSyncInterval)), the open issues and PRs of the GitHub and "
+    static func pipelineSummary(every interval: TimeInterval) -> String {
+        "Every \(Fmt.duration(interval)), the open issues and PRs of the GitHub and "
             + "GitLab repo roots and the Linear teams below"
     }
 

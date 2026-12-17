@@ -526,6 +526,9 @@ def test_the_status_line_says_how_often_slack_is_asked(store, monkeypatch):
     store.comms_enabled = True
     assert CommsView(store).status.text() == (
         "Watching Slack · waiting for the first poll · every 5m")
+    view = CommsView(store)
+    store.comms_poll_minutes = 20
+    assert view.status.text().endswith(" · every 20m")
     monkeypatch.setenv("DIPLOMAT_COMMS_SECS", "90")
     assert CommsView(store).status.text().endswith(" · every 90s")
     assert [every(s) for s in (20, 60, 300, 3600, 5400)] == ["20s", "1m", "5m", "1h", "1h 30m"]

@@ -47,7 +47,7 @@ enum CommsTest {
         run.slackBanPlace()
         await run.daemonBanRecords()
         await run.slowGoneOrOldDaemon()
-        run.pollPeriod()
+        await run.pollPeriod()
         run.settingsPill()
         run.agentEnvironment()
         await run.oneMessageSeveralAsks()
@@ -1564,17 +1564,41 @@ private extension CommsTestRun {
     }
 
     // MARK: the poll period
-    func pollPeriod() {
+    func pollPeriod() async {
         let model = try? CoreAssets.comms()
+        let kept = (store.commsPollMinutes, store.commsTimedPollEnded)
+        store.commsPollMinutes = Store.commsPollDefault
+        check("Slack is read every comms.json pollSecs until the setting is set",
+              Store.commsPollDefault == 5 && store.commsPollInterval == 300)
+        store.commsPollMinutes = 20
+        check("…and every commsPollMinutes once it is", store.commsPollInterval == 1200)
+        store.commsPollMinutes = 0
+        let low = store.commsPollMinutes
+        store.commsPollMinutes = 500
+        check("…held to 1-60 minutes", low == 1 && store.commsPollMinutes == 60)
         func period(_ value: String) -> TimeInterval {
             setenv("DIPLOMAT_COMMS_SECS", value, 1)
             defer { unsetenv("DIPLOMAT_COMMS_SECS") }
-            return Store.commsPollInterval
+            return store.commsPollInterval
         }
-        check("DIPLOMAT_COMMS_SECS is held to a day", period("1e12") == 86_400)
+        check("DIPLOMAT_COMMS_SECS wins over it, held to a day", period("90") == 90 && period("1e12") == 86_400)
         check("…a value that is no finite number is ignored",
-              [period("inf"), period("nan")].allSatisfy { $0 == Double(model?.pollSecs ?? 60) })
+              [period("inf"), period("nan")].allSatisfy { $0 == 3600 })
         check("…and the floor still holds", period("1") == Double(model?.minPollSecs ?? 20))
+        store.commsPollMinutes = 5
+        store.commsTimedPollEnded = Date().addingTimeInterval(-120)
+        let before = store.commsPollWait
+        store.commsPollMinutes = 1
+        check("a shorter period is due from the last tick's end", abs(before - 180) < 2 && store.commsPollWait <= 0)
+        let sleeping = Task { () -> Date in
+            await store.commsSleep.sleep(30)
+            return Date()
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let changed = Date()
+        store.commsPollMinutes = 2
+        check("…and a change wakes the loop's wait", await sleeping.value.timeIntervalSince(changed) < 1)
+        (store.commsPollMinutes, store.commsTimedPollEnded) = kept
     }
 
     // MARK: the Settings pill

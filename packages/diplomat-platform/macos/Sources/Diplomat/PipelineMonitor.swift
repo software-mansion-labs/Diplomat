@@ -14,15 +14,21 @@ import DiplomatCore
 // until it returns (`startPipelineRate`), and the next sync applies its answer.
 
 extension Store {
-    /// Never under `minSyncSecs` (a sync reads every root and team, and may spend `claude`
-    /// calls), nor over a day (a huge value would overflow the nanosecond sleep).
-    static var pipelineSyncInterval: TimeInterval {
-        let model = try? CoreAssets.pipeline()
-        let floor = Double(model?.minSyncSecs ?? 60)
+    /// `DIPLOMAT_PIPELINE_SECS` (ignored unless finite), else `pipelineSyncMinutes`. Never under
+    /// `minSyncSecs` (a sync reads every root and team, and may spend `claude` calls), nor
+    /// over a day (a huge value would overflow the nanosecond sleep).
+    var pipelineSyncInterval: TimeInterval {
+        let floor = Double((try? CoreAssets.pipeline())?.minSyncSecs ?? 60)
         let secs = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_SECS"]
             .flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil }
-        return min(max(floor, secs ?? Double(model?.syncSecs ?? 300)), 86_400)
+        return min(max(floor, secs ?? Double(pipelineSyncMinutes * 60)), 86_400)
     }
+
+    /// `pipelineSyncMinutes` until it is set: `pipeline.json`'s `syncSecs` in whole minutes.
+    static var pipelineSyncDefault: Int {
+        heldMinutes(((try? CoreAssets.pipeline())?.syncSecs ?? 300) / 60, pipelineSyncRange)
+    }
+    static let pipelineSyncRange = 1...120
 
     /// The self-test's stand-in for `PipelineTick.run`.
     static var pipelineTickOverride: (@MainActor (PipelineSettings) -> PipelineTickResult)?
@@ -182,7 +188,7 @@ extension Store {
             while !Task.isCancelled {
                 guard let wait = self?.pipelineSyncWait else { return }
                 if wait > 0 {
-                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    await self?.pipelineSleep.sleep(wait)
                 } else {
                     await AppLog.timed("pipelineSync", slowAfter: 120) { await self?.runTimedPipelineSync() }
                 }
@@ -193,7 +199,7 @@ extension Store {
     /// Until the loop's next sync: an interval after the last timed one ended, by the clock,
     /// which runs on while the Mac sleeps; a whole interval while one runs.
     var pipelineSyncWait: TimeInterval {
-        let interval = Store.pipelineSyncInterval
+        let interval = pipelineSyncInterval
         if pipelineTimedSyncing { return interval }
         return pipelineTimedSyncEnded.map { min(interval, interval + $0.timeIntervalSinceNow) } ?? 0
     }

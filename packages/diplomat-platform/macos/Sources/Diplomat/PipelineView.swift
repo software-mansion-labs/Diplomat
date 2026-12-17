@@ -223,7 +223,7 @@ struct PipelineView: View {
                    (store.pipelineFastTrack, "fast track"), (store.pipelineMerge, "merges"),
                    (store.pipelineFracture, "splits")].filter { !$0.0 }.map(\.1)
         let doing = off.isEmpty ? "" : " · \(off.joined(separator: ", ")) off"
-        return "\(read) · \(last) · every \(Fmt.duration(Store.pipelineSyncInterval))\(doing)"
+        return "\(read) · \(last) · every \(Fmt.duration(store.pipelineSyncInterval))\(doing)"
     }
 
     private func banner(_ message: String, tint: Color) -> some View {
