@@ -683,9 +683,22 @@ check(AgentRunner.from("") == .claude, "an unset runner must be Claude Code")
 check(AgentRunner.from("gpt-cli") == .claude, "an unknown runner must degrade, not fail")
 check(AgentRunner.from("opencode") == .opencode)
 check(AgentRunner.from("hermes") == .hermes)
-check(AgentRunner.claude.agentCommand(promptFile: "/tmp/p.txt", model: "ignored")
+check(AgentRunner.claude.agentCommand(promptFile: "/tmp/p.txt")
         == "claude \"$(cat '/tmp/p.txt')\"",
       "the Claude command is what every existing install is mid-flight on")
+// A Claude Code pin goes after `--settings`, so the agent word stays alias-expandable.
+check(AgentRunner.claude.agentCommand(promptFile: "/tmp/p.txt", model: " claude-opus-5[1m]\n",
+                                      settingsFile: "/tmp/hooks.json")
+        == "claude --settings '/tmp/hooks.json' --model 'claude-opus-5[1m]' \"$(cat '/tmp/p.txt')\"",
+      "a Claude Code pin must reach the agent, trimmed")
+for junk in ["", "  ", "opus plan", "opus\nrm -rf ~", "opus\u{7F}", "ópus"] {
+    check(AgentRunner.claudePin(junk).isEmpty
+            && !AgentRunner.claude.agentCommand(promptFile: "/tmp/p.txt", model: junk).contains("--model"),
+          "a pin that is no single printable word leaves Claude Code's own choice: \(junk.debugDescription)")
+}
+check(AgentRunner.claude.modelKey == "claudeModel" && AgentRunner.opencode.modelKey == "agentModel"
+        && AgentRunner.hermes.modelKey == "agentModel",
+      "Claude Code's pin is a key of its own (PARITY: test_runner.py)")
 check(AgentRunner.opencode.agentCommand(promptFile: "/tmp/p.txt")
         == "\(AgentRunner.permissionEnv)='\(AgentRunner.permissionValue)' "
          + "opencode --prompt \"$(cat '/tmp/p.txt')\"")
@@ -873,12 +886,18 @@ do {
     check(AgentModel.detectedAfresh() == "Sonnet 5", "detectedAfresh reads them again")
     check(AgentModel.detected() == "Sonnet 5", "and detected() answers with what that read")
 }
-// A model pinned in Settings belongs to the OTHER runners: `AgentRunner.claude`'s
-// command carries no model flag, so claiming it here would attribute a model that
-// never ran.
+// Each runner has its own pin (`AgentRunner.modelKey`): claiming another runner's would
+// attribute a model that never ran.
 try writeConfig("{\"agentModel\": \"openrouter/moonshotai/kimi-k3\"}")
 check(detectModel() == "Opus 5",
       "a pin left over from OpenCode must not be attributed to a Claude Code run")
+try writeConfig("{\"claudeModel\": \" claude-sonnet-5 \"}")
+check(detectModel() == "Sonnet 5",
+      "a Claude Code pin is passed as `--model` and beats what it last ran, so it is what the tag says")
+try writeConfig("{\"claudeModel\": \"sonnet 5\"}")
+check(detectModel() == "Opus 5", "a pin the spawn does not pass is not what the tag says")
+try writeConfig("{\"agentRunner\": \"hermes\", \"claudeModel\": \"claude-sonnet-5\"}")
+check(detectModel() == "", "a Claude Code pin is never attributed to another runner")
 try writeConfig("{\"agentRunner\": \"opencode\", \"agentModel\": \"openrouter/moonshotai/kimi-k3\"}")
 check(detectModel() == "Kimi K3",
       "for the runners Diplomat does pin, the pin is what the spawn passes them")

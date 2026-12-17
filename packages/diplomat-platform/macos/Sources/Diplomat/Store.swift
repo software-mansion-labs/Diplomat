@@ -367,7 +367,7 @@ final class Store: ObservableObject {
             }
         }
     }
-    /// The model the selected runner is pinned to; empty leaves the choice to that
+    /// The model OpenCode and Hermes are pinned to; empty leaves the choice to that
     /// runner's own picker. A model id, never a credential — those live in the
     /// runner's provider store.
     @Published var agentModel: String {
@@ -376,6 +376,17 @@ final class Store: ObservableObject {
                   !configSaved(AppConfig.set(AppConfig.agentModelKey, agentModel))
             else { return }
             readBack { agentModel = AppConfig.agentModel }
+        }
+    }
+    /// The model Claude Code spawns are pinned to, passed as `--model`; empty leaves the
+    /// choice to Claude Code's own settings, as does anything `AgentRunner.claudePin`
+    /// drops. Apart from `agentModel` because each runner names models its own way.
+    @Published var claudeModel: String {
+        didSet {
+            guard writesConfig, !readingConfig,
+                  !configSaved(AppConfig.set(AppConfig.claudeModelKey, claudeModel))
+            else { return }
+            readBack { claudeModel = AppConfig.claudeModel }
         }
     }
     /// Whether spawns run headless, in a tmux session no window shows (Settings → AGENT
@@ -1590,6 +1601,7 @@ final class Store: ObservableObject {
             // Written once, so the next launch does not move "seen" up to its own start.
             if defaults.object(forKey: Keys.commsSeenAt) == nil {
                 persist(commsSeenAt, forKey: Keys.commsSeenAt)
+        claudeModel = AppConfig.claudeModel
             }
             // Live only: a self-test ticking against the operator's log would write
             // `finished` lines into it (`noteCommsRuns`).

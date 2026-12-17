@@ -950,7 +950,7 @@ class Store(QObject):
 
     @property
     def agent_model(self) -> str:
-        """The model the selected runner is pinned to; empty leaves the choice to that
+        """The model OpenCode and Hermes are pinned to; empty leaves the choice to that
         runner's own picker. A model id, never a credential — those live in the
         runner's provider store."""
         return appconfig.get(appconfig.AGENT_MODEL)
@@ -962,6 +962,17 @@ class Store(QObject):
     @property
     def agent_headless(self) -> bool:
         """Whether spawns are asked to run headless (Settings → AGENT RUNNER). In
+    @property
+    def claude_model(self) -> str:
+        """The model Claude Code spawns are pinned to as stored, passed as ``--model``;
+        empty leaves the choice to Claude Code's own settings, as does anything
+        :func:`runner.claude_pin` drops."""
+        return appconfig.get(appconfig.CLAUDE_MODEL)
+
+    @claude_model.setter
+    def claude_model(self, value: str) -> None:
+        appconfig.set_value(appconfig.CLAUDE_MODEL, value)
+
         :mod:`appconfig` beside the runner, which macOS shares."""
         return appconfig.agent_headless()
 

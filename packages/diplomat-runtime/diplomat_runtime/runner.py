@@ -97,16 +97,34 @@ def selected() -> str:
 
 
 def model() -> str:
-    """The model the selected runner is pinned to, or "" to let it pick.
+    """The model OpenCode and Hermes are pinned to, or "" to let them pick.
 
     Empty is a real choice, not a missing one: both OpenCode and Hermes already
     remember a default model per install, and overriding it with a guess would
-    silently move a user off the model their own picker selected. Claude Code takes
-    no such flag here and ignores it.
+    silently move a user off the model their own picker selected. Claude Code has a
+    pin of its own (:func:`claude_model`).
     """
     from . import appconfig
 
     return appconfig.get(appconfig.AGENT_MODEL).strip()
+
+
+def claude_pin(raw: str) -> str:
+    """A stored Claude Code pin as ``--model`` takes it, or "" for Claude Code's own
+    choice when it is not one printable ASCII word, which every Claude Code model id and
+    alias is. Trimmed of the ASCII whitespace a typed field leaves. Twin of
+    ``AgentRunner.claudePin``."""
+    pin = raw.strip(" \t\n\r\x0b\x0c")
+    return pin if all("!" <= c <= "~" for c in pin) else ""
+
+
+def claude_model() -> str:
+    """The model Claude Code spawns are pinned to, or "" to leave the choice to Claude
+    Code's own settings. A key apart from :data:`appconfig.AGENT_MODEL` because each
+    runner names models its own way: ``opus`` means nothing to OpenCode."""
+    from . import appconfig
+
+    return claude_pin(appconfig.get(appconfig.CLAUDE_MODEL))
 
 
 def new_opencode_session() -> str:
@@ -188,14 +206,17 @@ def agent_command(prompt_file: str, port: int | None = None,
     done" from the CLI rather than from its screen. ``--settings`` MERGES with the
     user's own settings rather than replacing them, so a spawned agent keeps whatever
     hooks its user configured. The flag goes AFTER the agent word, which is what keeps
-    that word alias-expandable. The other two runners take no such flag and are read
-    from their session stores instead.
+    that word alias-expandable, and so does the ``--model`` of :func:`claude_model`. The
+    other two runners take no such flags and are read from their session stores
+    instead.
     """
     pf = shlex.quote(prompt_file)
     chosen = selected()
     if chosen == CLAUDE:
         hooks = f" --settings {shlex.quote(settings_file)}" if settings_file else ""
-        return f'claude{hooks} "$(cat {pf})"'
+        pin = claude_model()
+        pinned = f" --model {shlex.quote(pin)}" if pin else ""
+        return f'claude{hooks}{pinned} "$(cat {pf})"'
     if chosen == OPENCODE and opencode_session:
         return _opencode_v2_command(prompt_file, opencode_session)
     pinned = model()
