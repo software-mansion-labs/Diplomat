@@ -32,8 +32,8 @@ import Foundation
 // The one deliberate exception is `runDeadline`, which ends a run on its age rather than
 // on evidence about it — the outermost backstop, for the runs every other rung is
 // structurally unable to end. It fires only when a caller passes one (the operator's
-// switch, Settings → STALLED AGENTS) and only on a positive reading that the account
-// still has tokens to spend.
+// switch, Settings → Give up on an automatic task) and only on a positive reading
+// that the account still has tokens to spend.
 
 /// One probe's answer: a value, or a named reason there isn't one.
 ///

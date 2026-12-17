@@ -85,7 +85,7 @@ enum SpawnTerminal: String, CaseIterable, Identifiable {
 /// prompt through nested shell + AppleScript quoting.
 enum AgentSpawner {
     /// The checkout an agent works in when its job names none: the primary of Settings →
-    /// REPO ROOTS (see `RepoPaths.agentRepo` for the full resolution). Read per spawn, so
+    /// Repositories (see `RepoPaths.agentRepo` for the full resolution). Read per spawn, so
     /// changing it takes effect on the next agent without a restart. The `cd` is best-effort
     /// (`;`, not `&&`) so `claude` still starts if the path is wrong.
     static var repoPath: String { RepoPaths.agentRepo }

@@ -234,7 +234,7 @@ DIPLOMAT_LOST_ASSET_TEST=1 swift run Diplomat # self-test: spawn, sweep and drai
                                                      #   Spawns nothing.
 DIPLOMAT_RENDER=panel    ./Diplomat.app/Contents/MacOS/Diplomat  # snapshot a screen to PNG (out
                                                      #   path: DIPLOMAT_RENDER_OUT). States: panel|panel-procs
-                                                     #   natural|settings[-explain]|settings-live|approved
+                                                     #   natural|approved
                                                      #   unban-confirm
                                                      #   activity[-filtered] (audit feed + its filter chips)
                                                      #   wizard[-other|-specific[-mine|-theirs]|-wrong|-banned]
@@ -256,14 +256,16 @@ DIPLOMAT_RENDER=panel    ./Diplomat.app/Contents/MacOS/Diplomat  # snapshot a sc
                                                      #   comms (the Comms screen over a synthetic events.jsonl in a
                                                      #   scratch dir); comms-panel; comms-badge (the main panel with
                                                      #   unread pings); comms-empty (no Slack login yet);
-                                                     #   settings-comms-error (the Comms card's failing pill)
                                                      #   pipeline (the Pipeline screen over a fixture sync, a held
                                                      #   PR selected); pipeline-issue (the fast lane, an issue
                                                      #   selected); pipeline-asked (a takeover asked);
                                                      #   pipeline-everyone (Only mine off); pipeline-theirs (no
                                                      #   card the operator's); pipeline-panel; pipeline-empty
                                                      #   (switched off)
-                                                     #   settings-unsaved (a change config.json refused)
+                                                     #   settings[-<page>] (General, or a page of settings.json);
+                                                     #   settings-search (a search for DIPLOMAT_RENDER_QUERY,
+                                                     #   default "memory"); settings-unsaved (a change
+                                                     #   config.json refused)
                                                      #   app (the REAL window root at the width that shows
                                                      #   the whole panel, incl. the legacy scroller lane;
                                                      #   DIPLOMAT_RENDER_HEIGHT sets

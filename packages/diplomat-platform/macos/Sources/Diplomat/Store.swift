@@ -287,13 +287,13 @@ final class Store: ObservableObject {
         return roots.first { $0.key == key }
     }
 
-    /// Whether `path` is a root's checkout rather than an OTHER REPOS one.
+    /// Whether `path` is a root's checkout rather than an Other checkouts one.
     func isRootCheckout(_ path: String?) -> Bool {
         guard let path else { return false }
         return roots.contains { $0.path == path }
     }
 
-    /// The label for a wizard's single item in `target`: an OTHER REPOS item spells out
+    /// The label for a wizard's single item in `target`: an Other checkouts item spells out
     /// its whole slug.
     func itemLabel(_ target: PRRef.LocalRepo, number: Int) -> String {
         let key = PRRef.itemKey(owner: target.owner, repo: target.repo, number: number,
@@ -6176,7 +6176,7 @@ final class Store: ObservableObject {
     }
 
     /// The number the job's pull request or issue has: the one it dedups on, else the one
-    /// in its link (an issue fix, and a PR in an OTHER REPOS checkout, carry only that).
+    /// in its link (an issue fix, and a PR in one of the Other checkouts, carry only that).
     private func networkNumber(_ job: AgentJob) -> Int? {
         job.prNumber ?? job.prURL.flatMap(PRRef.itemKey(url:)).flatMap(PRRef.splitItemKey)?.number
     }

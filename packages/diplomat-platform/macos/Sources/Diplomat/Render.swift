@@ -309,7 +309,7 @@ enum Render {
             // Suffix-driven states: "wizard" (mine), "-other" (someone else's →
             // handle field), "-specific" (specific PR → PR field), "-wrong"
             // (specific PR with a URL pointing at another repo → warning), "-listed"
-            // (a URL to a repo listed under OTHER REPOS → accepted).
+            // (a URL to a repo listed under Other checkouts → accepted).
             let wrong = s.contains("wrong")
             let banned = s.contains("banned")
             let listed = s.contains("listed")
@@ -339,7 +339,7 @@ enum Render {
         case let s where s.hasPrefix("conflicts"):
             // Same suffix states as the review wizard: "-other" (someone else's →
             // handle field), "-specific" (PR field), "-wrong" (repo-mismatch warning),
-            // "-listed" (a PR in a repo listed under OTHER REPOS).
+            // "-listed" (a PR in a repo listed under Other checkouts).
             let wrong = s.contains("wrong")
             let listed = s.contains("listed")
             let specific = wrong || listed || s.contains("specific") || s.contains("single")
@@ -357,7 +357,7 @@ enum Render {
             // Suffix-driven states, matching the other wizards: "-other" (someone
             // else's → handle field), "-specific" (issue field), "-wrong" (repo-
             // mismatch warning), "-features" (the escalation ticked), "-listed" (an
-            // issue in a repo listed under OTHER REPOS).
+            // issue in a repo listed under Other checkouts).
             let wrong = s.contains("wrong")
             let listed = s.contains("listed")
             let specific = wrong || listed || s.contains("specific") || s.contains("single")
@@ -1259,7 +1259,7 @@ enum Render {
             updatedAt: Date(), watching: 28, conflictsHandled: 3, ciHandled: 0, reviewsHandled: 2)
     }
 
-    /// OTHER REPOS holding a scratch checkout whose `upstream` is software-mansion/radon,
+    /// Other checkouts holding a scratch checkout whose `upstream` is software-mansion/radon,
     /// and a directory that is no checkout. Resolved before the render, which would
     /// otherwise draw ahead of the store's own background read.
     @MainActor

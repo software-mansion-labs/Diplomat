@@ -415,7 +415,7 @@ def run_deadline_hours() -> int:
 def run_deadline() -> float | None:
     """How long a run may go on before the resolver calls it over whatever else it sees,
     in seconds, or ``None`` when the operator has that backstop switched off (Settings →
-    STALLED AGENTS).
+    Give up on an automatic task).
 
     The knob is a switch and the duration is :func:`run_deadline_hours`; resolving the
     two into one answer here is what keeps every caller — both applets' ticks and the
@@ -439,7 +439,7 @@ def agent_quiet() -> float:
 
 
 def agent_headless() -> bool:
-    """Whether spawns are asked to run headless (Settings → AGENT RUNNER);
+    """Whether spawns are asked to run headless (Settings → Where agents run);
     :func:`review.detaches` decides whether one can."""
     return get_bool(AGENT_HEADLESS, False)
 
