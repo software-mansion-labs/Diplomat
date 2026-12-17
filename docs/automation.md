@@ -166,9 +166,10 @@ terminal - iTerm/Terminal sessions and tmux panes on macOS, tmux panes on Linux;
 status bar shows the CLI back at its prompt reads *awaiting input* and gives its
 slot back while keeping its row. That is the one source here that cannot end a run:
 it is an inference from someone else's UI, not a report. Behind all three sits a
-twenty-minute stillness backstop: a screen that has not changed in that long - bar
-the terminal's own clock, which is not the agent moving - is over whatever its status
-bar still claims, and its window is closed. That ends a session wedged mid-turn.
+twenty-minute stillness backstop (`agentQuietMinutes` in `~/.diplomat/config.json`,
+5-240): a screen that has not changed in that long - bar the terminal's own clock,
+which is not the agent moving - is over whatever its status bar still claims, and its
+window is closed. That ends a session wedged mid-turn.
 A run its CLI reported over retires on the spot, and an automatic one has its window
 closed with it - what it produced is on GitHub or in its report, not on the screen -
 while one you started from the panel keeps its session, unless that is a tmux session
@@ -176,8 +177,8 @@ no window is attached to (a [headless](settings.md#headless) run's), which ends 
 it. An agent a finished run
 leaves at its prompt (a panel run's, a merged PR's, or one whose window would not
 close) becomes a *released* record - holding no bay and no PR, left off the
-[Agent tasks](panel.md#agent-tasks) list unless it starts working again - until twenty
-still minutes close it.
+[Agent tasks](panel.md#agent-tasks) list unless it starts working again - until that
+backstop closes it.
 
 (Only positive evidence counts. An agent that reports nothing and whose terminal
 can't be read - one outside tmux, or a dump that failed - keeps its bay: the
@@ -191,8 +192,9 @@ can reach - a runner with no hooks, settings that would not stage, an agent wedg
 behind a screen nothing can dump - holds its bay until you close the window. One
 switch answers that (Settings → **STALLED AGENTS** → *Give up on a task after 4h*,
 **default on**): an automatic run this machine is executing that has gone on for four
-hours and that the ladder above still calls *working* is called done anyway, its record
-retired and its window closed with it.
+hours (`runDeadlineHours` in `~/.diplomat/config.json`, 1-72) and that the ladder above
+still calls *working* is called done anyway, its record retired and its window closed
+with it.
 
 It is the last rung of the ladder, not the first, and that is the whole of its
 safety. Every answer above it is a better one than a clock, so each of them wins:
@@ -255,8 +257,9 @@ An agent makes a worktree and installs dependencies into it, so one started on a
 nearly full disk cannot finish and pushes the machine toward ENOSPC - where swap
 cannot grow and macOS freezes. Automatic work is held while the volume of any repo
 root, or of `~/.diplomat`, has less free than the floor: **5 GiB**, set in
-`packages/diplomat-core/assets/config.json` (`minFreeDiskGiB`) for both platforms and
-overridable with `DIPLOMAT_MIN_FREE_DISK_MIB`. Free means what `statfs` reports
+`packages/diplomat-core/assets/config.json` (`minFreeDiskGiB`) for both platforms,
+replaced by the same key in `~/.diplomat/config.json` (0-500), and overridable over
+both with `DIPLOMAT_MIN_FREE_DISK_MIB`. Free means what `statfs` reports
 available to an ordinary writer, not the larger figure macOS quotes with purgeable
 space counted in.
 
@@ -278,8 +281,10 @@ least) is frozen and killed with every process of its tree and its terminal sess
 most once a minute, and the feed says which and how much in a `low-memory-stop` line.
 Panel runs are never stopped. An OpenCode 2.x run's tool calls run in the shared
 OpenCode server, not under its agent, so its builds are not weighed. Both floors are in
-`config.json` (`minFreeMemoryPct`, `memoryStopPct`) and overridable with
-`DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT`; 0 turns one off.
+`config.json` (`minFreeMemoryPct`, `memoryStopPct`), replaced by the same keys in
+`~/.diplomat/config.json` (0-90 and 0-50), and overridable over both with
+`DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT`; 0 turns one off. While the
+first is on, the stop floor in effect is at most the first.
 
 ## The spending budget
 
@@ -349,7 +354,8 @@ created or one you trust?"), in a folder `~/.claude` already trusts, is answered
 I trust this folder" (tmux-hosted runs: headless and Ghostty) and the feed says so. The
 trust prompt elsewhere, the first-run theme picker and the bypass-permissions warning
 are left to you with one feed line; the run keeps its slot of the cap meanwhile, for up
-to 4 hours, so no further agent piles up behind it.
+to the run deadline (4 hours unless set otherwise), so no further agent piles up behind
+it.
 
 Four knobs, in **Settings → LIMITS** under the task cap (the same titles on both
 platforms), and in `~/.diplomat/config.json` beside the task cap:

@@ -37,7 +37,6 @@ from PySide6.QtWidgets import (
 )
 
 from diplomat_runtime import (
-    agentstate,
     apiwatch,
     appconfig,
     autofix,
@@ -1335,7 +1334,7 @@ class SettingsView(QWidget):
 
         # Beside the nudge because they are the two answers to one question. The nudge
         # gets a stalled agent moving again; this is what happens when nothing does.
-        cutoff = apiwatch.human_interval(agentstate.RUN_DEADLINE)
+        cutoff = apiwatch.human_interval(appconfig.run_deadline_hours() * 3600)
         self._sw_deadline = SwitchToggle(_PINK)
         self._sw_deadline.setChecked(appconfig.run_deadline() is not None)
         self._sw_deadline.toggled.connect(self._on_run_deadline_toggled)

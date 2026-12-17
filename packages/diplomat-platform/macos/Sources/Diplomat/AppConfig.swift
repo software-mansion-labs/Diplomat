@@ -13,9 +13,12 @@ import DiplomatCore
 /// read by the shared core as well (`AgentModel`), which that front-end reaches only as
 /// a separate process.
 ///
-/// One more sits with them without needing to: how long a run may go on before the
-/// resolver calls it over, which belongs beside the cap it hands bays back to and is
-/// read by the Linux `DIPLOMAT_AGENTS` dump, a front-end-free path with no store of its own.
+/// Two more sit with them without needing to: how long a run may go on before the
+/// resolver calls it over, and how long its screen may sit still before it does, which
+/// belong beside the cap they hand bays back to and are read by the Linux
+/// `DIPLOMAT_AGENTS` dump, a front-end-free path with no store of its own. The memory and
+/// disk floors automatic work holds to are read by the core (`MemoryFloor`, `DiskFloor`)
+/// in every process that gates work, under their own keys.
 /// And four are for the device-allocator daemon, a Node process: the terminal spawns
 /// resolve to, published rather than set here, for it to open its repair agents in,
 /// the two idle limits it shuts devices down and takes them back by, and the module
@@ -44,9 +47,14 @@ enum AppConfig {
     static let autoBudgetFloorPctKey = "autoBudgetFloorPct"
     /// The same, in dollars, for an account billed in money.
     static let autoBudgetReserveUsdKey = "autoBudgetReserveUsd"
-    /// Whether a run that has gone on past `AgentState.runDeadline` is called over
-    /// regardless of what its own evidence says. Same key on the Linux side.
+    /// Whether a run that has gone on past the run deadline is called over regardless of
+    /// what its own evidence says. Same key on the Linux side.
     static let runDeadlineKey = "runDeadline"
+    /// The deadline's length in whole hours. Same key on the Linux side.
+    static let runDeadlineHoursKey = "runDeadlineHours"
+    /// Whole minutes a run's screen may sit still before it is called over. Same key on
+    /// the Linux side.
+    static let agentQuietMinutesKey = "agentQuietMinutes"
     /// Which agent CLI a spawn runs — see `AgentRunner`. Same key on the Linux side.
     static let agentRunnerKey = "agentRunner"
     /// The model the selected runner is pinned to; "" lets that runner pick. A model id,
@@ -384,15 +392,57 @@ enum AppConfig {
         return write(obj)
     }
 
+    /// One key holding a whole number within `range`, or `fallback` for anything else.
+    /// Read as a `double` so that 2.0 is 2 and 2.5 is no value. Python twin:
+    /// `appconfig._whole`.
+    static func whole(_ key: String, in range: ClosedRange<Int>, fallback: Int) -> Int {
+        let value = double(key, fallback: .nan)
+        guard value == value.rounded(), Double(range.lowerBound) <= value,
+              value <= Double(range.upperBound) else { return fallback }
+        return Int(value)
+    }
+
+    static let runDeadlineHoursRange = 1...72
+
+    /// The run deadline's length, else `AgentState.runDeadline`'s.
+    static var runDeadlineHours: Int {
+        whole(runDeadlineHoursKey, in: runDeadlineHoursRange,
+              fallback: Int(AgentState.runDeadline / 3600))
+    }
+
     /// How long a run this device executes may go on before the resolver calls it over
     /// whatever else it sees, or nil when the operator has that backstop switched off
     /// (Settings → STALLED AGENTS).
     ///
-    /// The knob is a switch and the duration is `AgentState.runDeadline`; resolving the
-    /// two into one answer here is what keeps every caller from pairing them differently.
+    /// The knob is a switch and the duration is `runDeadlineHours`; resolving the two
+    /// into one answer here is what keeps every caller from pairing them differently.
     static var runDeadline: TimeInterval? {
-        bool(runDeadlineKey, fallback: true) ? AgentState.runDeadline : nil
+        bool(runDeadlineKey, fallback: true) ? Double(runDeadlineHours) * 3600 : nil
     }
+
+    static let agentQuietMinutesRange = 5...240
+
+    /// How long a run's screen may sit still before it is called over, else
+    /// `AgentState.quietTimeout`'s.
+    static var agentQuietMinutes: Int {
+        whole(agentQuietMinutesKey, in: agentQuietMinutesRange,
+              fallback: Int(AgentState.quietTimeout / 60))
+    }
+
+    /// `agentQuietMinutes` in seconds, the `quiet` every tick is resolved with.
+    static var agentQuiet: TimeInterval { Double(agentQuietMinutes) * 60 }
+
+    /// The memory floor under which automatic work waits, as set here or else the shared
+    /// default: `MemoryFloor.floor` short of its environment override.
+    static var minFreeMemoryPct: Int { MemoryFloor.floor(env: [:]) ?? 0 }
+
+    /// The memory floor under which the heaviest automatic agent is stopped, read as
+    /// `minFreeMemoryPct` is. As set: the stop in effect is at most the dispatch floor
+    /// (`MemoryFloor.read`).
+    static var memoryStopPct: Int { MemoryFloor.stopFloor(env: [:]) ?? 0 }
+
+    /// The free-disk floor in GiB, read as `minFreeMemoryPct` is.
+    static var minFreeDiskGiB: Double { Double(DiskFloor.floor(env: [:]) ?? 0) / Double(1 << 30) }
 
     /// Whether automatic work is held back when the rate-limit window is too low to
     /// afford it.

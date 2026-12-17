@@ -1010,20 +1010,22 @@ struct SettingsView: View {
     /// Beside the nudge because they are the two answers to one question. The nudge gets
     /// a stalled agent moving again; this is what happens when nothing does.
     private var runDeadlineRow: some View {
-        SettingRow(title: SettingsView.runDeadlineTitle,
-                   detail: SettingsView.runDeadlineDetail) {
-            switchControl(SettingsView.runDeadlineTitle, $store.runDeadlineEnabled)
+        let title = runDeadlineTitle
+        return SettingRow(title: title, detail: runDeadlineDetail) {
+            switchControl(title, $store.runDeadlineEnabled)
         }
     }
 
     /// Both strings are resolved before the ViewBuilder sees them, and the cutoff is read
-    /// off the constant the resolver uses, so the row cannot come to name a different
+    /// off the length the resolver is given, so the row cannot come to name a different
     /// number from the one it sets.
-    private static let runDeadlineCutoff = ApiErrorMatch.humanInterval(AgentState.runDeadline)
+    private var runDeadlineCutoff: String {
+        ApiErrorMatch.humanInterval(TimeInterval(store.runDeadlineHours) * 3600)
+    }
 
-    private static let runDeadlineTitle = "Give up on a task after \(runDeadlineCutoff)"
+    private var runDeadlineTitle: String { "Give up on a task after \(runDeadlineCutoff)" }
 
-    private static let runDeadlineDetail = """
+    private var runDeadlineDetail: String { """
         Close the window and hand the bay back, even if the agent still looks busy. \
         Agents report their turn boundaries through hooks staged into each run, and a run \
         whose report never comes — a runner without hooks, settings that would not stage, \
@@ -1039,6 +1041,7 @@ struct SettingsView: View {
         back and is left alone, and so are an agent you started by hand and one the scan \
         found rather than this applet dispatching it.
         """
+    }
 
     /// Every other card's pill answers "is this doing anything" before a row is read.
     /// This one drew nothing at all until the watcher had stepped in at least once.

@@ -1,8 +1,9 @@
 """The free space below which this machine starts none of the disk-hungry work it
 starts on its own: no automatic agent (each makes a worktree and installs into it)
 and no scheduled self-update (a merge that hits ENOSPC halfway leaves a
-half-updated checkout). The floor is ``minFreeDiskGiB`` in ``assets/config.json``,
-shared with the Swift twin ``DiskFloor``; ``DIPLOMAT_MIN_FREE_DISK_MIB`` overrides it.
+half-updated checkout). The floor is the operator's ``minFreeDiskGiB`` in
+``~/.diplomat/config.json``, else the one in ``assets/config.json``, shared with the Swift
+twin ``DiskFloor``; ``DIPLOMAT_MIN_FREE_DISK_MIB`` overrides both.
 
 Free space is what ``statvfs`` reports available to an unprivileged writer
 (``f_bavail``), which is what :func:`shutil.disk_usage` returns and the number
@@ -12,14 +13,19 @@ space, which no write can use until macOS has purged it.
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import core
+from . import appconfig, core
 
 ENV_OVERRIDE = "DIPLOMAT_MIN_FREE_DISK_MIB"
+#: The floor's key, in the asset and in the operator's config alike.
+KEY = "minFreeDiskGiB"
+#: The most GiB an operator's setting may be; one above it, or below 0, is no setting.
+SETTING_MAX_GIB = 500
 
 
 @dataclass(frozen=True)
@@ -34,12 +40,16 @@ class Reading:
 
 
 def floor(env: dict[str, str] | None = None) -> int | None:
-    """The floor in bytes, or None when neither the override nor the asset names one."""
+    """The floor in bytes, or None when none of the override, the setting and the
+    asset names one."""
     raw = (os.environ if env is None else env).get(ENV_OVERRIDE)
     if raw is not None and raw.isascii() and raw.isdigit():
         return int(raw) << 20
+    setting = appconfig.get_float(KEY, math.nan)
+    if 0 <= setting <= SETTING_MAX_GIB:
+        return int(setting * (1 << 30))
     try:
-        gib = core.config().get("minFreeDiskGiB")
+        gib = core.config().get(KEY)
     except core.CoreError:
         return None
     if isinstance(gib, bool) or not isinstance(gib, (int, float)) or not 0 <= gib < float("inf"):

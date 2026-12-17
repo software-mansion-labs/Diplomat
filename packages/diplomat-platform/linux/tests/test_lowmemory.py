@@ -99,6 +99,21 @@ def test_auto_work_holds_while_memory_is_short_and_resumes_once_it_frees(
     assert len(calls) == 3
 
 
+def test_the_operators_floor_holds_auto_work_with_no_override(
+        store, monkeypatch, repo, available):
+    calls = _spawn_recorder(monkeypatch)
+    store.auto_task_limit = 8
+    monkeypatch.delenv(memfloor.FLOOR_OVERRIDE)
+    store.min_free_memory_pct = 30
+    available(25)
+    assert store.dispatch_agent(_job(1), autofix.SOURCE_AUTO) == _LOW_MEMORY
+    assert [e.detail for e in _lines("low-memory")] == [
+        "Deferring auto work — 25% of memory available, under the 30% floor"]
+    store.min_free_memory_pct = 0
+    assert store.dispatch_agent(_job(2), autofix.SOURCE_AUTO) == "spawned"
+    assert len(calls) == 1
+
+
 def test_a_full_disk_is_named_before_short_memory(store, monkeypatch, repo, available):
     calls = _spawn_recorder(monkeypatch)
     available(1)

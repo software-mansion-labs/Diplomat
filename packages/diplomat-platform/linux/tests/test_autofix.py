@@ -3891,6 +3891,47 @@ def test_a_window_still_at_twenty_minutes_of_stillness_is_closed(store, monkeypa
     assert killed == ["pts/70"]
 
 
+def test_the_operators_stillness_timeout_closes_a_window_sooner(store, monkeypatch):
+    """``agentQuietMinutes`` reaches the applet's own tick: six still minutes are
+    nothing under the default and a wedge under five."""
+    import time as _time
+    from diplomat_runtime import appconfig
+
+    killed = _killed(monkeypatch)
+    now = _time.time()
+    register_run(701, pid=7001, tty="pts/71", dispatched_at=now - 4000)
+    fake_probes(monkeypatch, processes=agent_alive(7001, tty="pts/71", elapsed=4000),
+                tails={"pts/71": WORKING})
+    store._settle_agents()
+    _age_the_stillness(6 * 60)
+    store._settle_agents()
+    assert killed == []
+
+    store.agent_quiet_minutes = 5
+    store._settle_agents()
+
+    assert killed == ["pts/71"]
+
+
+def test_the_operators_longer_deadline_spares_a_run_the_default_would_end(store, monkeypatch):
+    from diplomat_runtime import agentregistry
+    from diplomat_runtime import agentstate as A
+
+    killed = _killed(monkeypatch)
+    store.run_deadline_hours = 8
+    register_run(512, pid=4242, tty="pts/3",
+                 dispatched_at=time.time() - (A.RUN_DEADLINE + 3600))
+    fake_probes(monkeypatch,
+                processes={4242: A.ProcInfo(tty="pts/3", elapsed=A.RUN_DEADLINE + 3600,
+                                            is_agent=True)},
+                live_prs={512}, tails={"pts/3": WORKING}, tokens=True)
+
+    store._settle_agents()
+
+    assert killed == []
+    assert [r.pr_number for r in agentregistry.load()] == [512]
+
+
 def test_the_terminals_own_clock_does_not_keep_a_window_open(store, monkeypatch):
     """The whole reaper, end to end, on a screen shaped the way a real one is. A dump
     carries the multiplexer's status line too, and tmux draws a wall clock in it — so

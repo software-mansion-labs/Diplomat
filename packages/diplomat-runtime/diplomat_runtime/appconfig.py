@@ -11,9 +11,12 @@ package read, and this package imports no Qt, so it has no ``QSettings`` to ask;
 runner and its model are read by the ``diplomat-core`` binary as well, which is a
 separate process.
 
-One more sits with them without needing to: how long a run may go on before the
-resolver calls it over, which belongs beside the cap it hands bays back to and is
-read by the ``DIPLOMAT_AGENTS`` dump, a front-end-free path with no store of its own.
+Two more sit with them without needing to: how long a run may go on before the
+resolver calls it over, and how long its screen may sit still before it does, which
+belong beside the cap they hand bays back to and are read by the ``DIPLOMAT_AGENTS``
+dump, a front-end-free path with no store of its own. The memory and disk floors
+automatic work holds to are read by :mod:`memfloor` and :mod:`diskfloor` in every
+process that gates work, under their own keys.
 The device-allocator daemon, a Node process, reads four more: the terminal spawns
 resolve to (published rather than set here), to open its repair agents in, the two
 idle limits after which it takes a device back from its agent or shuts down one no
@@ -52,9 +55,14 @@ AUTO_BUDGET_CONFIDENCE = "autoBudgetConfidence"
 AUTO_BUDGET_FLOOR_PCT = "autoBudgetFloorPct"
 #: The floor's twin for an account billed in money — see :func:`auto_budget_reserve_usd`.
 AUTO_BUDGET_RESERVE_USD = "autoBudgetReserveUsd"
-#: Whether a run that has gone on past :data:`agentstate.RUN_DEADLINE` is called over
-#: regardless of what its own evidence says — see :func:`run_deadline`.
+#: Whether a run that has gone on past the run deadline is called over regardless of
+#: what its own evidence says — see :func:`run_deadline`.
 RUN_DEADLINE = "runDeadline"
+#: The deadline's length in whole hours - see :func:`run_deadline_hours`.
+RUN_DEADLINE_HOURS = "runDeadlineHours"
+#: Whole minutes a run's screen may sit still before it is called over - see
+#: :func:`agent_quiet_minutes`.
+AGENT_QUIET_MINUTES = "agentQuietMinutes"
 #: Which agent CLI a spawn runs — see :mod:`runner`, which owns the values.
 AGENT_RUNNER = "agentRunner"
 #: The model the selected runner is pinned to; "" lets that runner pick. A model id,
@@ -105,6 +113,10 @@ DEFAULT_DEVICE_IDLE_LEASED_MINUTES = 30
 MAX_DEVICE_IDLE_LEASED_MINUTES = 240
 DEFAULT_REMOTE_MACHINE_ARM_BIAS = 70
 MAX_REMOTE_MACHINE_ARM_BIAS = 100
+MIN_RUN_DEADLINE_HOURS = 1
+MAX_RUN_DEADLINE_HOURS = 72
+MIN_AGENT_QUIET_MINUTES = 5
+MAX_AGENT_QUIET_MINUTES = 240
 
 
 def path() -> Path:
@@ -381,18 +393,47 @@ def auto_task_limit() -> int:
     )
 
 
-def run_deadline() -> float | None:
-    """How long a run may go on before the resolver calls it over whatever else it sees,
-    or ``None`` when the operator has that backstop switched off (Settings → STALLED
-    AGENTS).
+def _whole(key: str, default: int, least: int, most: int) -> int:
+    """One key holding a whole number within ``least``-``most``, or ``default`` for
+    anything else. Read as a float so that ``2.0`` is 2 and ``2.5`` is no value, as
+    ``AppConfig.whole`` reads it."""
+    value = get_float(key, math.nan)
+    return int(value) if value.is_integer() and least <= value <= most else default
 
-    The knob is a switch and the duration is :data:`agentstate.RUN_DEADLINE`; resolving
-    the two into one answer here is what keeps every caller — both applets' ticks and
-    the ``DIPLOMAT_AGENTS=1`` dump — from pairing them differently.
-    """
+
+def run_deadline_hours() -> int:
+    """The run deadline's length: :data:`RUN_DEADLINE_HOURS` from 1 to 72, else
+    :data:`agentstate.RUN_DEADLINE`'s."""
     from . import agentstate
 
-    return agentstate.RUN_DEADLINE if get_bool(RUN_DEADLINE, True) else None
+    return _whole(RUN_DEADLINE_HOURS, int(agentstate.RUN_DEADLINE // 3600),
+                  MIN_RUN_DEADLINE_HOURS, MAX_RUN_DEADLINE_HOURS)
+
+
+def run_deadline() -> float | None:
+    """How long a run may go on before the resolver calls it over whatever else it sees,
+    in seconds, or ``None`` when the operator has that backstop switched off (Settings →
+    STALLED AGENTS).
+
+    The knob is a switch and the duration is :func:`run_deadline_hours`; resolving the
+    two into one answer here is what keeps every caller — both applets' ticks and the
+    ``DIPLOMAT_AGENTS=1`` dump — from pairing them differently.
+    """
+    return run_deadline_hours() * 3600.0 if get_bool(RUN_DEADLINE, True) else None
+
+
+def agent_quiet_minutes() -> int:
+    """How long a run's screen may sit still before it is called over:
+    :data:`AGENT_QUIET_MINUTES` from 5 to 240, else :data:`agentstate.QUIET_TIMEOUT`'s."""
+    from . import agentstate
+
+    return _whole(AGENT_QUIET_MINUTES, int(agentstate.QUIET_TIMEOUT // 60),
+                  MIN_AGENT_QUIET_MINUTES, MAX_AGENT_QUIET_MINUTES)
+
+
+def agent_quiet() -> float:
+    """:func:`agent_quiet_minutes` in seconds, the ``quiet`` every tick is resolved with."""
+    return agent_quiet_minutes() * 60.0
 
 
 def agent_headless() -> bool:
