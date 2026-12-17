@@ -97,6 +97,9 @@ PIPELINE_ATTEMPTS = "pipelineAttempts"
 #: The depth of a root's fix and review runs until its Depth slider moves. Twin of
 #: ``Store.pipelineDefaultDepth``.
 PIPELINE_DEFAULT_DEPTH = "deep"
+#: The depth the run that answers review threads on my PRs goes at until set. Twin of
+#: ``Store.autofixThreadsDefaultDepth``.
+AUTOFIX_THREADS_DEFAULT_DEPTH = "deep"
 GITHUB_LOGIN_UNKNOWN = "GitHub login unknown — is `gh` installed and authenticated?"
 #: The daily update's time as last set, ``HH:MM``, which turning it on installs. Twin
 #: of ``Store.Keys.autoUpdateAt``.
@@ -994,7 +997,7 @@ class Store(QObject):
 
     @property
     def agent_model(self) -> str:
-        """The model the selected runner is pinned to; empty leaves the choice to that
+        """The model OpenCode and Hermes are pinned to; empty leaves the choice to that
         runner's own picker. A model id, never a credential — those live in the
         runner's provider store."""
         return appconfig.get(appconfig.AGENT_MODEL)
@@ -1002,6 +1005,17 @@ class Store(QObject):
     @agent_model.setter
     def agent_model(self, value: str) -> None:
         appconfig.set_value(appconfig.AGENT_MODEL, value)
+
+    @property
+    def claude_model(self) -> str:
+        """The model Claude Code spawns are pinned to as stored, passed as ``--model``;
+        empty leaves the choice to Claude Code's own settings, as does anything
+        :func:`runner.claude_pin` drops."""
+        return appconfig.get(appconfig.CLAUDE_MODEL)
+
+    @claude_model.setter
+    def claude_model(self, value: str) -> None:
+        appconfig.set_value(appconfig.CLAUDE_MODEL, value)
 
     @property
     def agent_headless(self) -> bool:
@@ -1076,6 +1090,45 @@ class Store(QObject):
     def pr_autofix_enabled(self, value: bool) -> None:
         self._settings.setValue("prAutofixEnabled", bool(value))
 
+    # Which of its three kinds of work the monitor above starts on its own while it is
+    # on. A kind switched off is found and queued as the whole monitor's is
+    # (:meth:`is_paused`).
+
+    @property
+    def pr_autofix_conflicts(self) -> bool:
+        return self._settings.value("prAutofixConflicts", True, bool)
+
+    @pr_autofix_conflicts.setter
+    def pr_autofix_conflicts(self, value: bool) -> None:
+        self._settings.setValue("prAutofixConflicts", bool(value))
+
+    @property
+    def pr_autofix_ci(self) -> bool:
+        return self._settings.value("prAutofixCI", True, bool)
+
+    @pr_autofix_ci.setter
+    def pr_autofix_ci(self, value: bool) -> None:
+        self._settings.setValue("prAutofixCI", bool(value))
+
+    @property
+    def pr_autofix_threads(self) -> bool:
+        return self._settings.value("prAutofixThreads", True, bool)
+
+    @pr_autofix_threads.setter
+    def pr_autofix_threads(self, value: bool) -> None:
+        self._settings.setValue("prAutofixThreads", bool(value))
+
+    @property
+    def conflict_attempts(self) -> int:
+        """The runs one head of a conflicting PR of mine gets
+        (:meth:`_reconcile_my_conflicts`): :func:`autofix.conflict_attempts` of what is
+        set, so 1-10, 3 until set."""
+        return autofix.conflict_attempts(self._settings.value("conflictAttempts"))
+
+    @conflict_attempts.setter
+    def conflict_attempts(self, value: int) -> None:
+        self._settings.setValue("conflictAttempts", autofix.conflict_attempts(value))
+
     @property
     def review_requests_enabled(self) -> bool:
         """Review PRs that request my review (read-only, never touches their
@@ -1091,13 +1144,25 @@ class Store(QObject):
     def diplomat_comments_enabled(self) -> bool:
         """Queue what each comment of mine starting with ``!Diplomat`` asks for. On by
         default (matches macOS). Off, no comment is read and every root keeps its mark, so
-        switching it back on reads from there, at most :data:`commands.LOOKBACK` back
-        (:meth:`_poll_diplomat_comments`)."""
+        switching it back on reads from there, at most
+        :attr:`diplomat_comments_lookback_days` back (:meth:`_poll_diplomat_comments`)."""
         return self._settings.value("diplomatCommentsEnabled", True, bool)
 
     @diplomat_comments_enabled.setter
     def diplomat_comments_enabled(self, value: bool) -> None:
         self._settings.setValue("diplomatCommentsEnabled", bool(value))
+
+    @property
+    def diplomat_comments_lookback_days(self) -> int:
+        """The lookback: how many days old a ``!Diplomat`` comment may be and still run,
+        so how far back a root's first read goes. :func:`commands.lookback_days` of what
+        is set, so 1-30, 30 until set. A root's first read pages through the whole window,
+        so a longer one costs that read more."""
+        return commands.lookback_days(self._settings.value("diplomatCommentsLookbackDays"))
+
+    @diplomat_comments_lookback_days.setter
+    def diplomat_comments_lookback_days(self, value: int) -> None:
+        self._settings.setValue("diplomatCommentsLookbackDays", commands.lookback_days(value))
 
     @property
     def github_poll_minutes(self) -> int:
@@ -1412,6 +1477,18 @@ class Store(QObject):
         self._settings.setValue("autoReviewOverrides",
                                 json.dumps([r.to_json() for r in value]))
 
+    @property
+    def autofix_threads_depth(self) -> str:
+        """The review depth id the run that answers review threads on my PRs goes at;
+        one :func:`review.depth_ids` does not hold reads as
+        :data:`AUTOFIX_THREADS_DEFAULT_DEPTH`. Twin of ``Store.autofixThreadsDepth``."""
+        value = self._settings.value("autofixThreadsDepth", AUTOFIX_THREADS_DEFAULT_DEPTH, str)
+        return value if value in review.depth_ids() else AUTOFIX_THREADS_DEFAULT_DEPTH
+
+    @autofix_threads_depth.setter
+    def autofix_threads_depth(self, value: str) -> None:
+        self._settings.setValue("autofixThreadsDepth", str(value))
+
     def auto_review_depth(self, author: str, me: str) -> str:
         """The depth an auto-review of ``author``'s PR runs at, ``me`` being who I am in
         its repo."""
@@ -1498,6 +1575,16 @@ class Store(QObject):
         self._settings.setValue("apiWatchEnabled", bool(value))
 
     @property
+    def api_watch_message(self) -> str:
+        """The line typed into a stalled agent, as set; sent as :func:`apiwatch.nudge`
+        makes it, so blank sends :data:`apiwatch.CONTINUE_MESSAGE`."""
+        return self._settings.value("apiWatchMessage", "", str)
+
+    @api_watch_message.setter
+    def api_watch_message(self, value: str) -> None:
+        self._settings.setValue("apiWatchMessage", str(value))
+
+    @property
     def api_watch_continues(self) -> int:
         return self._settings.value("apiWatchContinues", 0, int)
 
@@ -1544,6 +1631,18 @@ class Store(QObject):
         self._settings.setValue("commsActRequests", bool(value))
 
     @property
+    def comms_depth(self) -> str:
+        """The depth of the reviews and issue fixes Comms queues: an id of both the review
+        and the Fix-issues ladder, or "" for each prompt model's own default. An id either
+        ladder lacks reads as "". Twin of ``Store.commsDepth``."""
+        value = self._settings.value("commsDepth", "", str)
+        return value if value in review.depth_ids() and value in issues.depth_ids() else ""
+
+    @comms_depth.setter
+    def comms_depth(self, value: str) -> None:
+        self._settings.setValue("commsDepth", str(value))
+
+    @property
     def comms_act_bumps(self) -> bool:
         """Whether a ping asking to hurry #N moves what is queued for it to the front."""
         return self._settings.value("commsActBumps", True, bool)
@@ -1578,6 +1677,16 @@ class Store(QObject):
     @comms_notify.setter
     def comms_notify(self, value: bool) -> None:
         self._settings.setValue("commsNotify", bool(value))
+
+    @property
+    def notify_bans(self) -> bool:
+        """Whether a ban for prompt injection is announced (:attr:`ban_noticed`), whether
+        or not Comms is on. Off, the bans are still read and listed."""
+        return self._settings.value("notifyBans", True, bool)
+
+    @notify_bans.setter
+    def notify_bans(self, value: bool) -> None:
+        self._settings.setValue("notifyBans", bool(value))
 
     @property
     def comms_model(self) -> str:
@@ -2377,8 +2486,8 @@ class Store(QObject):
     def _reconcile_my_conflicts(self, snaps: list, now: float) -> None:
         """Level-triggered: any CONFLICTING PR of mine with no agent on it gets a
         (re)dispatch, filed under its head sha (:func:`autofix.conflict_decide`): a head
-        gets at most :data:`autofix.CONFLICT_MAX_ATTEMPTS` runs on the backoff ladder,
-        and none after one that ended on its own word. Records are kept while the PR is
+        gets at most :attr:`conflict_attempts` runs on the backoff ladder, and none after
+        one that ended on its own word. Records are kept while the PR is
         CONFLICTING/UNKNOWN and pruned once it goes MERGEABLE."""
         key = "myConflictAttempts"
         attempts = self._load_attempts(key)
@@ -2386,7 +2495,8 @@ class Store(QObject):
         conflicted = [s for s in snaps if s.mergeable == "CONFLICTING"]
         for s in conflicted:
             action, val = autofix.conflict_decide(
-                attempts.get(s.item), s.head_sha, self._in_flight(s.url), now)
+                attempts.get(s.item), s.head_sha, self._in_flight(s.url), now,
+                self.conflict_attempts)
             if action == "dispatch" and self._dispatch_conflict_fix(
                 s.number, s.url, int(val), "auto", head_sha=s.head_sha
             ):
@@ -2499,9 +2609,10 @@ class Store(QObject):
         unknown fails its read. The poll reads gh's login only when no override stands in
         for it, so it is read here while one does.
 
-        Each root keeps its own mark, and one with none reads :data:`commands.LOOKBACK` back
-        (:data:`commands.UNREAD`): a command is pending until it carries my 👀, so one left
-        before this was switched on or the root added runs too. A root whose read failed
+        Each root keeps its own mark, and one with none reads back
+        :attr:`diplomat_comments_lookback_days` (:data:`commands.UNREAD`): a command is
+        pending until it carries my 👀, so one left before this was switched on or the
+        root added runs too. A root whose read failed
         keeps its mark (logged by :meth:`_note_roots_read`); a removed root's mark is dropped
         while every root resolves (``complete``: :func:`review.roots_complete` of the reading
         ``roots`` came from)."""
@@ -2513,19 +2624,20 @@ class Store(QObject):
         read: list[LocalRepo] = []
         failed: list[tuple[LocalRepo, Exception]] = []
         picked: list[tuple[LocalRepo, commands.ForgeComment, str]] = []
+        days = self.diplomat_comments_lookback_days
         for root in roots:
             now = datetime.now(timezone.utc)
             mark = marks.get(root.key, commands.UNREAD)
             try:
                 me = self._signed_in(root)
                 page = autofixmonitor.fetch_diplomat_comments(
-                    root, me, commands.window_start(mark, now))
+                    root, me, commands.window_start(mark, now, days))
             except Exception as exc:  # noqa: BLE001 - any failure leaves the root unread
                 failed.append((root, exc))
                 continue
             read.append(root)
             taken, deferred, asked = self._queue_diplomat_comments(
-                root, commands.scan(page.comments, me, mark, now))
+                root, commands.scan(page.comments, me, mark, now, days))
             picked += [(root, c, said) for c, said in asked]
             marks[root.key] = commands.advance(mark, taken, now, page.held_at, deferred)
         self._note_roots_read("!Diplomat comments", read, failed)
@@ -3034,7 +3146,7 @@ class Store(QObject):
         if root is None:
             return False
         payload = review.ReviewConfig(
-            depth="deep",
+            depth=self.autofix_threads_depth,
             target=PRTarget.SPECIFIC,
             me=self.known_me(root),
             mark_ready=False,
@@ -4228,18 +4340,23 @@ class Store(QObject):
         self.tasks_changed.emit()
 
     def is_paused(self, counter: str | None) -> bool:
-        """Whether the monitor, or the Pipeline, that owns this work is switched off.
+        """Whether the monitor, or the Pipeline, that owns this work is switched off — for
+        my PRs' work, the monitor or that kind of it.
 
         A switched-off monitor still finds its work and still queues it — what your
         PRs owe is worth seeing whether or not this machine is set to act on it — but
         nothing automatic starts it. It waits for "execute now", a Comms ping that asks
         for it (:meth:`is_held`), or for the toggle to come back on. That is the whole
-        difference the two toggles make: they decide who starts the work, not whether
+        difference the toggles make: they decide who starts the work, not whether
         it is known."""
         if counter == "review_requests":
             return not self.review_requests_enabled
-        if counter in ("my_reviews", "conflicts", "ci"):
-            return not self.pr_autofix_enabled
+        if counter == "my_reviews":
+            return not (self.pr_autofix_enabled and self.pr_autofix_threads)
+        if counter == "conflicts":
+            return not (self.pr_autofix_enabled and self.pr_autofix_conflicts)
+        if counter == "ci":
+            return not (self.pr_autofix_enabled and self.pr_autofix_ci)
         if counter == PIPELINE_COUNTER:
             return not self.pipeline_enabled
         # A review the operator asked for: no monitor owns it, so neither toggle
@@ -5372,7 +5489,7 @@ class Store(QObject):
             b = self._apiwatch_backoff.get(key)
             if b and now < b["nextAllowed"]:  # still inside this pane's backoff window
                 continue
-            if not tmuxwatch.send_continue(p, apiwatch.CONTINUE_MESSAGE):
+            if not tmuxwatch.send_continue(p, apiwatch.nudge(self.api_watch_message)):
                 continue  # pane vanished — don't count a nudge that never landed
             self.api_watch_continues += 1
             nxt = apiwatch.next_backoff(b["interval"] if b else None)
@@ -5926,7 +6043,7 @@ class Store(QObject):
             return f"PR {ref} is by @{author}, who is banned; not queued", None
         mine = bool(me) and author.lower() == me.lower()
         cfg = review.ReviewConfig(
-            target=PRTarget.SPECIFIC, specific_pr=str(number), me=me,
+            depth=self.comms_depth, target=PRTarget.SPECIFIC, specific_pr=str(number), me=me,
             specific_author=(review.SpecificAuthor.MINE if mine
                              else review.SpecificAuthor.THEIRS), home=root)
         return f"review of {ref}", autofix.RequestedWork(
@@ -5956,7 +6073,7 @@ class Store(QObject):
         if self._comms_banned(author):
             return f"issue {ref} is by @{author}, who is banned; not queued", None
         mine = bool(me) and author.lower() == me.lower()
-        cfg = issues.IssueConfig(target=issues.Target.SPECIFIC,
+        cfg = issues.IssueConfig(depth=self.comms_depth, target=issues.Target.SPECIFIC,
                                  specific_issue=str(number), me=me, home=root)
         return f"fix of issue {ref}", autofix.RequestedWork(
             number=number, url=str(found.get("url", "")), author="" if mine else author,
@@ -7711,13 +7828,14 @@ class Store(QObject):
         self.start_background(work, name="unban")
 
     def _notice_new_bans(self, banned: list) -> None:
-        """Announce each ban the last read did not hold, a re-ban included. Workers
-        read too (a dispatch's ban-skip), hence the lock."""
+        """Announce each ban the last read did not hold, a re-ban included, while
+        :attr:`notify_bans` is on. Workers read too (a dispatch's ban-skip), hence the
+        lock."""
         keys = {(b.login.lower(), b.at or ""): b for b in banned}
         with self._bans_known_lock:
             known, self._bans_known = self._bans_known, set(keys)
             quiet = set(self._bans_quiet)
-        if known is None:
+        if known is None or not self.notify_bans:
             return
         for key, b in keys.items():
             if key not in known and key[0] not in quiet:

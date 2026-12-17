@@ -2729,6 +2729,15 @@ def test_conflict_decide_asks_a_head_three_times_and_not_after_a_run_concluded_i
                                    600 * 60.0)[0] == "concluded"
 
 
+def test_conflict_decide_gives_a_head_the_runs_set_one_to_ten_of_them():
+    # PARITY: main.swift ConflictReconcile - none, or no integer, is three.
+    assert [autofix.conflict_attempts(n) for n in (None, "many", 0, 1, 4, 10, 11)] == [
+        3, 3, 1, 1, 4, 10, 10]
+    assert autofix.conflict_decide(_ci_rec("a", 3), "a", False, 600 * 60.0, 4) == ("dispatch", 4)
+    assert autofix.conflict_decide(_ci_rec("a", 1), "a", False, 600 * 60.0, 1) == (
+        "exhausted", 0.0)
+
+
 def test_conflict_decide_holds_a_new_head_an_hour_then_starts_over():
     assert autofix.conflict_decide(_ci_rec("a", 3), "b", False, 59 * 60.0) == ("cooling", 60.0)
     assert autofix.conflict_decide(_ci_rec("a", 3), "b", False, 60 * 60.0) == ("dispatch", 1)
@@ -4993,6 +5002,27 @@ def test_a_conflicting_head_gets_three_runs_at_most_and_none_after_one_reported_
         "h1", runs, ending == "reported")
 
 
+def test_a_conflicting_head_gets_the_runs_settings_sets(store, monkeypatch):
+    """Three until set, then 1-10 of them."""
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    assert store.conflict_attempts == 3
+    store._save_attempts("myConflictAttempts",
+                         {item(7): ReviewAttempt("h1", time.time() - 24 * 3600, 3)})
+    store._poll_my_prs([_conflicting(7, head="h1")])
+    assert calls == []
+
+    store.conflict_attempts = 4
+    store._poll_my_prs([_conflicting(7, head="h1")])
+    assert len(calls) == 1
+    assert _conflict_attempts(store)[item(7)].attempts == 4
+    store.conflict_attempts = 0
+    assert store.conflict_attempts == 1
+    store.conflict_attempts = 99
+    assert store.conflict_attempts == 10
+    store._settings.setValue("conflictAttempts", "many")
+    assert store.conflict_attempts == 3
+
+
 def test_a_new_conflicting_head_waits_out_the_cooldown_then_starts_over(store, monkeypatch):
     calls = _spawn_recorder(monkeypatch, finish=True)
     store._save_attempts("myConflictAttempts",
@@ -5130,3 +5160,73 @@ def test_the_drain_runs_a_queued_ci_fix_only_while_its_head_still_fails(
         fh.write("0")
     store._autofix_poll_once()
     assert len(calls) == 2, "the queue's dispatch starts the same backoff"
+
+
+# MARK: - Fix my PRs, kind by kind
+
+
+@pytest.mark.parametrize("switch, snap, queued", [
+    ("pr_autofix_conflicts", lambda: _snap(number=1, mergeable="CONFLICTING"),
+     "conflicts:o/r#1"),
+    ("pr_autofix_ci", lambda: _failing(1), "ci:o/r#1"),
+    ("pr_autofix_threads", lambda: _snap(number=1, unresolved=3, i_owe=1),
+     "review-reply:o/r#1"),
+])
+def test_a_kind_of_my_prs_work_switched_off_is_queued_not_started(
+        store, monkeypatch, switch, snap, queued):
+    """A kind switched off is held as the whole "Fix my PRs" switch holds it: found and
+    queued, started by nothing automatic, and the drain's again once switched back on."""
+    store.review_requests_enabled = False
+    setattr(store, switch, False)
+    calls = _spawn_recorder(monkeypatch, finish=False)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots",
+                        lambda *a, **k: [snap()])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
+                        lambda *a, **k: [])
+
+    store._autofix_poll_once()
+    store._autofix_poll_once()
+    assert calls == []
+    assert [t.id for t in store.queued_tasks] == [queued]
+    assert store.drainable_tasks == []
+
+    setattr(store, switch, True)
+    store._autofix_poll_once()
+    assert len(calls) == 1 and store.queued_tasks == []
+
+
+def test_each_kind_switch_holds_its_kind_alone_and_only_under_the_whole_switch(store):
+    kinds = {"pr_autofix_conflicts": "conflicts", "pr_autofix_ci": "ci",
+             "pr_autofix_threads": "my_reviews"}
+    assert not any(store.is_paused(c) for c in kinds.values())
+    for switch, counter in kinds.items():
+        setattr(store, switch, False)
+        assert [c for c in kinds.values() if store.is_paused(c)] == [counter]
+        assert not store.is_paused("review_requests")
+        store.pr_autofix_enabled = False
+        setattr(store, switch, True)
+        assert all(store.is_paused(c) for c in kinds.values())
+        store.pr_autofix_enabled = True
+
+
+def test_the_run_answering_threads_on_my_prs_goes_at_the_set_depth(store, monkeypatch):
+    """Deep until set, as it always was; a depth the review ladder does not hold reads as
+    that default."""
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_runtime.promptcore.build_prompt",
+                        lambda cfg: f"PROMPT:{cfg.get('specificPR')}:{cfg.get('depth')}")
+
+    def run(n: int) -> str:
+        snap = PRSnapshot(number=n, title="t", url=f"https://github.com/o/r/pull/{n}",
+                          is_draft=False, mergeable="MERGEABLE", review_decision="",
+                          threads_unresolved=1, threads_i_owe=1, head_sha="beef")
+        assert store._dispatch_my_review(snap, 1) is True
+        return calls[-1]["prompt"]
+
+    assert store.autofix_threads_depth == "deep" and run(3) == "PROMPT:3:deep"
+    store.autofix_threads_depth = "quick"
+    assert store.autofix_threads_depth == "quick" and run(4) == "PROMPT:4:quick"
+    store.autofix_threads_depth = "severe"
+    assert store.autofix_threads_depth == "deep" and run(5) == "PROMPT:5:deep"

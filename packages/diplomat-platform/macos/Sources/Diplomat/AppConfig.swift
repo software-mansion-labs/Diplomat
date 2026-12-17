@@ -6,7 +6,7 @@ import DiplomatCore
 /// Almost every setting belongs in this app's UserDefaults, and stays there. A few
 /// can't: the repo root every spawn `cd`s into, the cap on how many automatic agents
 /// may run here at once, the three knobs of the rate-limit budget those agents are
-/// started against, which agent CLI a spawn runs (with the model it is pinned to, and
+/// started against, which agent CLI a spawn runs (with the models it is pinned to, and
 /// whether it opens a window), and
 /// where that agent's GitHub token is read from. The Linux front-end keeps each under
 /// the same key, and the runner and its model are
@@ -57,10 +57,12 @@ enum AppConfig {
     static let agentQuietMinutesKey = "agentQuietMinutes"
     /// Which agent CLI a spawn runs — see `AgentRunner`. Same key on the Linux side.
     static let agentRunnerKey = "agentRunner"
-    /// The model the selected runner is pinned to; "" lets that runner pick. A model id,
+    /// The model OpenCode and Hermes are pinned to; "" lets that runner pick. A model id,
     /// never a credential: those stay in the runner's own provider store.
     /// Same key on the Linux side.
     static let agentModelKey = "agentModel"
+    /// The same for Claude Code, passed as `--model`. Same key on the Linux side.
+    static let claudeModelKey = "claudeModel"
     /// Whether a spawn runs its agent in a detached tmux session rather than a terminal
     /// window. Same key on the Linux side.
     static let agentHeadlessKey = "agentHeadless"
@@ -89,8 +91,15 @@ enum AppConfig {
     /// The runner every spawn on this machine uses.
     static var agentRunner: AgentRunner { AgentRunner.from(string(agentRunnerKey)) }
 
-    /// The model the selected runner is pinned to, or "" for that runner's own choice.
+    /// The model OpenCode and Hermes are pinned to, or "" for that runner's own choice.
     static var agentModel: String { string(agentModelKey) }
+
+    /// The model Claude Code is pinned to as stored, a pin `AgentRunner.claudePin` drops
+    /// included.
+    static var claudeModel: String { string(claudeModelKey) }
+
+    /// What `runner`'s spawns are pinned to, as `AgentRunner.agentCommand` takes it.
+    static func model(for runner: AgentRunner) -> String { string(runner.modelKey) }
 
     /// Whether spawns are asked to run headless; `AgentSpawner.detaches` decides whether
     /// one can.

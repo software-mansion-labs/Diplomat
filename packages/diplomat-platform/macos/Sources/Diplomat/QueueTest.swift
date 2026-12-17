@@ -51,6 +51,7 @@ enum QueueTest {
         await run.pausedMonitorQueue()
         await run.pausedMonitorFinds()
         await run.queueSwitch()
+        run.myPRKinds()
         run.freeSlots()
         await run.startingTask()
         await run.drainRefresh()
@@ -78,6 +79,7 @@ enum QueueTest {
         await run.headlessDispatch()
         await run.executeNowDuringBayCount()
         await run.failingCI()
+        await run.myPRThreadsDepth()
         await run.sharedCIComments()
         await run.reviewThreadPages()
         await run.diplomatComments()
@@ -380,6 +382,31 @@ private extension QueueTestRun {
         store.autoTaskLimit = 1
         store.queueAutoRun = true
         check("switched back on, the queue is the drain's again",
+              store.drainableTasks.map(\.id) == [key("review-req", 4), key("conflicts", 6)])
+    }
+
+    func myPRKinds() {
+        // 8c. "Fix my PRs" kind by kind: a kind switched off is held as the whole switch
+        //     holds it, and only that kind, while the whole switch off holds all three.
+        let kinds: [(counter: Store.AutoCounter, on: ReferenceWritableKeyPath<Store, Bool>)] = [
+            (.conflicts, \.prAutofixConflicts), (.ci, \.prAutofixCI), (.myReviews, \.prAutofixThreads)]
+        let all = kinds.map(\.counter)
+        check("every kind is on by default", !all.contains { store.isPaused($0) })
+        for (counter, on) in kinds {
+            store[keyPath: on] = false
+            let alone = all.filter { store.isPaused($0) } == [counter] && !store.isPaused(.reviewRequests)
+            store.prAutofixEnabled = false
+            store[keyPath: on] = true
+            check("\(counter) switched off holds that kind alone, and the whole switch off holds every kind",
+                  alone && all.allSatisfy { store.isPaused($0) })
+            store.prAutofixEnabled = true
+        }
+        store.prAutofixConflicts = false
+        check("a queued conflict fix stays listed but is no longer the drain's to start",
+              store.queuedTasks.map(\.id) == [key("review-req", 4), key("conflicts", 6)]
+                  && store.drainableTasks.map(\.id) == [key("review-req", 4)])
+        store.prAutofixConflicts = true
+        check("…and is again once its kind is back on",
               store.drainableTasks.map(\.id) == [key("review-req", 4), key("conflicts", 6)])
     }
 
@@ -2410,6 +2437,14 @@ private extension QueueTestRun {
               + "\(newHead.map { "\($0.attemptNumber) \($0.job.attemptStamp)" } ?? "none")",
               fourth == nil && newHeadSoon == nil && newHead?.attemptNumber == 1
                   && newHead?.job.attemptStamp == "k2")
+        store.conflictAttempts = 4
+        let fourthSet = await conflictOffered("k1", at: third.addingTimeInterval(ReviewReconcile.retryMaxBackoff + 60))
+        store.conflictAttempts = 0
+        let attemptsFloor = store.conflictAttempts
+        store.conflictAttempts = 3
+        check("…but with four runs set it is, as the fourth; 0 set reads as 1: "
+              + "\(fourthSet.map { "\($0.attemptNumber)" } ?? "none") \(attemptsFloor)",
+              fourthSet?.attemptNumber == 4 && attemptsFloor == 1)
         store.headlessJSON?["myConflictAttempts"] = try? JSONEncoder().encode(
             [ciItem: ReviewAttempt(requestedAt: "k1", lastDispatchedAt: Date(), attempts: 1)])
         setenv("DIPLOMAT_CLAUDE_DIR", claude.path, 1)
@@ -2478,6 +2513,42 @@ private extension QueueTestRun {
         emptyBook()
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
         store.pinRoots([argent])
+    }
+
+    func myPRThreadsDepth() async {
+        // 35b. The run answering review threads on my PRs goes at `autofixThreadsDepth`:
+        //      deep until set, and deep again for an id the review ladder does not hold.
+        //      At capacity, so finds queue with their prompts.
+        emptyBook()
+        store.requestedWork = []
+        store.queuedTasks = []
+        store.prAutofixEnabled = true
+        store.queueAutoRun = true
+        store.autoTaskLimit = 1
+        bookAgent(1, ahead: 86_400)
+        func depthsQueued(_ n: Int) async -> [String] {
+            store.queuedTasks = []
+            let s = PRSnapshot(number: n, title: "t", url: argentPR(n), isDraft: false,
+                               mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 1,
+                               threadsIOwe: 1, headSha: "t\(n)")
+            await store.reconcileMyReviews(snaps: [s], now: Date())
+            store.commitQueue()
+            let prompt = store.queuedTasks.first { $0.id == key("review-reply", n) }?.job.prompt ?? ""
+            return ["quick", "standard", "deep"].filter {
+                prompt.contains(ReviewCatalog.depth(id: $0).fragment.prefix(60))
+            }
+        }
+        let byDefault = await depthsQueued(95101)
+        store.autofixThreadsDepth = "quick"
+        let chosen = await depthsQueued(95102)
+        store.autofixThreadsDepth = "severe"
+        let unknown = store.autofixThreadsDepth
+        let fallback = await depthsQueued(95103)
+        check("the run answering threads on my PRs goes deep by default, at the depth set, and deep "
+              + "for one the ladder lacks: \(byDefault) \(chosen) \(unknown) \(fallback)",
+              byDefault == ["deep"] && chosen == ["quick"] && unknown == "deep" && fallback == ["deep"])
+        store.queuedTasks = []
+        emptyBook()
     }
 
     func sharedCIComments() async {
@@ -2793,6 +2864,26 @@ private extension QueueTestRun {
         try? FileManager.default.removeItem(at: heldLog)
         let lookbackAsk = key(CommandConfig.prKind, 96000)
         let monthOld = minutesAgo(20 * 24 * 60)
+        // Ten days set, the first read goes back ten, past which that command of 20 days
+        // ago is none. Argent's mark goes again after, for the default's first read below.
+        store.diplomatCommentsLookbackDays = 10
+        listed("issues", [convo("IC_0", 96000, by: "alice", "!Diplomat left before any read", at: monthOld)])
+        listed("pulls", [])
+        verifies([node("IC_0", by: "alice", "!Diplomat left before any read")])
+        let tenFrom = Commands.iso(Date().addingTimeInterval(-10 * 86_400))
+        await store.pollDiplomatComments([argent])
+        let tenTo = Commands.iso(Date().addingTimeInterval(-10 * 86_400))
+        let tenSince = cmdCalls().first.map { String($0.drop { $0 != "=" }.dropFirst()) } ?? ""
+        store.diplomatCommentsLookbackDays = 99
+        let tenClamped = store.diplomatCommentsLookbackDays
+        check("with ten days set a root's first read goes back ten, and a command of 20 days ago is none; "
+              + "99 set reads as 30: \(cmdCalls()) \(tenClamped)",
+              tenSince >= tenFrom && tenSince <= tenTo && askOf(lookbackAsk) == nil
+                  && newReactions().isEmpty && tenClamped == 30)
+        store.pinRoots([PRRef.LocalRepo(owner: "o", repo: "elsewhere", path: feed.appendingPathComponent("elsewhere").path)])
+        await store.pollDiplomatComments([])
+        store.pinRoots([argent])
+        try? FileManager.default.removeItem(at: heldLog)
         listed("issues", [convo("IC_0", 96000, by: "alice", "!Diplomat left before any read", at: monthOld),
                           convo("IC_0e", 96000, by: "alice", "!Diplomat taken already", at: monthOld)])
         listed("pulls", [])

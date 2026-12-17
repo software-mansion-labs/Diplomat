@@ -1973,3 +1973,18 @@ def test_an_append_waits_for_the_log_lock():
 def test_the_report_dir_follows_the_comms_dir():
     assert comms.reports_dir() == Path(os.environ["DIPLOMAT_COMMS_DIR"]) / "reports"
     assert comms.events_path() == Path(os.environ["DIPLOMAT_COMMS_DIR"]) / "events.jsonl"
+
+
+@needs_core
+def test_a_comms_review_and_fix_go_at_the_comms_depth(comms_store, monkeypatch):
+    """Each prompt model's own default until set; an id either ladder lacks reads as
+    that default."""
+    assert comms_store.comms_depth == ""
+    comms_store.comms_depth = "quick"
+    comms_store.issues = [_issue(7)]
+    _tick(comms_store, monkeypatch, _ask(1, "review", 13))
+    _tick(comms_store, monkeypatch, (_message(2, "please fix #7"), _decision("fix_issue", 7)))
+    assert {r.key: r.config["depth"] for r in comms_store.requested_work} == {
+        qkey("review", 13): "quick", qkey("issues", 7): "quick"}
+    comms_store.comms_depth = "severe"
+    assert comms_store.comms_depth == ""

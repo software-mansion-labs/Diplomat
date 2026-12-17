@@ -442,8 +442,8 @@ extension Store {
                 return refused("comms-review", who, "@\(pr.author) is banned, so "
                                + "\(Store.commsRef(n, in: root)) was not queued")
             }
-            var cfg = ReviewConfig(target: .specific, me: login, specificPR: String(n),
-                                   specificAuthor: mine ? .mine : .theirs)
+            var cfg = ReviewConfig(depth: commsDepth, target: .specific, me: login,
+                                   specificPR: String(n), specificAuthor: mine ? .mine : .theirs)
             cfg.home = root
             return queue(RequestedWork(number: n, url: pr.url, author: mine ? "" : pr.author,
                                        config: .review(cfg)),
@@ -462,7 +462,8 @@ extension Store {
                                + "\(Store.commsRef(n, in: root)) was not queued")
             }
             let login = (try? await me(for: root)) ?? ""
-            var cfg = IssueConfig(target: .specific, me: login, specificIssue: String(n))
+            var cfg = IssueConfig(depth: commsDepth, target: .specific, me: login,
+                                  specificIssue: String(n))
             cfg.home = root
             let mine = !login.isEmpty && issue.author.lowercased() == login.lowercased()
             return queue(RequestedWork(number: n, url: issue.url, author: mine ? "" : issue.author,

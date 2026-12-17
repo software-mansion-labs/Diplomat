@@ -379,7 +379,7 @@ final class Store: ObservableObject {
             }
         }
     }
-    /// The model the selected runner is pinned to; empty leaves the choice to that
+    /// The model OpenCode and Hermes are pinned to; empty leaves the choice to that
     /// runner's own picker. A model id, never a credential — those live in the
     /// runner's provider store.
     @Published var agentModel: String {
@@ -388,6 +388,17 @@ final class Store: ObservableObject {
                   !configSaved(AppConfig.set(AppConfig.agentModelKey, agentModel))
             else { return }
             readBack { agentModel = AppConfig.agentModel }
+        }
+    }
+    /// The model Claude Code spawns are pinned to, passed as `--model`; empty leaves the
+    /// choice to Claude Code's own settings, as does anything `AgentRunner.claudePin`
+    /// drops. Apart from `agentModel` because each runner names models its own way.
+    @Published var claudeModel: String {
+        didSet {
+            guard writesConfig, !readingConfig,
+                  !configSaved(AppConfig.set(AppConfig.claudeModelKey, claudeModel))
+            else { return }
+            readBack { claudeModel = AppConfig.claudeModel }
         }
     }
     /// Whether spawns run headless, in a tmux session no window shows (Settings → AGENT
@@ -464,6 +475,37 @@ final class Store: ObservableObject {
         }
     }
 
+    /// Which of its three kinds of work the monitor above starts on its own while it is
+    /// on: conflicts, failing CI, review threads. A kind switched off is found and queued
+    /// as the whole monitor's is (`isPaused`). Persisted; turning one on kicks a poll.
+    @Published var prAutofixConflicts: Bool {
+        didSet {
+            persist(prAutofixConflicts, forKey: Keys.prAutofixConflicts)
+            if prAutofixConflicts && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
+        }
+    }
+    @Published var prAutofixCI: Bool {
+        didSet {
+            persist(prAutofixCI, forKey: Keys.prAutofixCI)
+            if prAutofixCI && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
+        }
+    }
+    @Published var prAutofixThreads: Bool {
+        didSet {
+            persist(prAutofixThreads, forKey: Keys.prAutofixThreads)
+            if prAutofixThreads && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
+        }
+    }
+    /// The runs one head of a conflicting PR of mine gets (`reconcileMyConflicts`):
+    /// `ConflictReconcile.attempts` of what is set, so 1-10, 3 until set.
+    @Published var conflictAttempts: Int {
+        didSet {
+            let attempts = ConflictReconcile.attempts(conflictAttempts)
+            if attempts != conflictAttempts { conflictAttempts = attempts }
+            persist(conflictAttempts, forKey: Keys.conflictAttempts)
+        }
+    }
+
     /// Whether to auto-dispatch a review when someone requests my review on a
     /// PR (someone else's PR → review-only, leave comments). Persisted; kicks a poll on
     /// enable. Independent of `prAutofixEnabled`.
@@ -476,11 +518,23 @@ final class Store: ObservableObject {
 
     /// Whether the operator's `!Diplomat` comments queue agents (`pollDiplomatComments`).
     /// Persisted; kicks a poll on enable. Off, nothing is read and the marks stand, so
-    /// switching it back on runs the commands left meanwhile, `Commands.lookback` back at most.
+    /// switching it back on runs the commands left meanwhile, at most
+    /// `diplomatCommentsLookbackDays` back.
     @Published var diplomatCommentsEnabled: Bool {
         didSet {
             persist(diplomatCommentsEnabled, forKey: Keys.diplomatCommentsEnabled)
             if diplomatCommentsEnabled && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
+        }
+    }
+    /// The lookback: how many days old a `!Diplomat` comment may be and still run, so how
+    /// far back a root's first read goes. `Commands.lookbackDays` of what is set, so 1-30,
+    /// 30 until set. A root's first read pages through the whole window, so a longer one
+    /// costs that read more.
+    @Published var diplomatCommentsLookbackDays: Int {
+        didSet {
+            let days = Commands.lookbackDays(diplomatCommentsLookbackDays)
+            if days != diplomatCommentsLookbackDays { diplomatCommentsLookbackDays = days }
+            persist(diplomatCommentsLookbackDays, forKey: Keys.diplomatCommentsLookbackDays)
         }
     }
 
@@ -497,8 +551,8 @@ final class Store: ObservableObject {
     }
 
     /// How far each root's `!Diplomat` comments have been read, by root key. A root with no
-    /// mark reads back `Commands.lookback`. A mark is dropped only for a root that is gone
-    /// while every root path resolved (`rootsResolved`).
+    /// mark reads back `diplomatCommentsLookbackDays`. A mark is dropped only for a root
+    /// that is gone while every root path resolved (`rootsResolved`).
     private(set) var diplomatCommentMarks: [String: CommandMark] {
         didSet { persistJSON(diplomatCommentMarks, forKey: Keys.diplomatCommentReads) }
     }
@@ -976,6 +1030,25 @@ final class Store: ObservableObject {
         didSet { persistJSON(autoReviewOverrides, forKey: Keys.autoReviewOverrides) }
     }
 
+    /// The `ReviewCatalog` depth id the run that answers review threads on my PRs goes at
+    /// (`dispatchMyReview`); one the catalog does not hold reads as
+    /// `autofixThreadsDefaultDepth`. Twin of `Store.autofix_threads_depth`.
+    @Published var autofixThreadsDepth: String {
+        didSet {
+            let known = Store.autofixThreadsDepth(autofixThreadsDepth)
+            if known != autofixThreadsDepth { autofixThreadsDepth = known }
+            persist(autofixThreadsDepth, forKey: Keys.autofixThreadsDepth)
+        }
+    }
+    static let autofixThreadsDefaultDepth = "deep"
+
+    nonisolated static func autofixThreadsDepth(_ raw: String?) -> String {
+        guard let raw, ReviewCatalog.depths().contains(where: { $0.id == raw }) else {
+            return autofixThreadsDefaultDepth
+        }
+        return raw
+    }
+
     /// The depth an auto-review of `author`'s PR runs at, `me` being who I am in its repo.
     func autoReviewDepth(of author: String, me: String) -> String {
         AutoReviewDepth.resolve(author: author, me: me, overrides: autoReviewOverrides,
@@ -1012,6 +1085,11 @@ final class Store: ObservableObject {
             if apiWatchEnabled && !oldValue && !Headless.active { Task { await runApiErrorScanOnce() } }
         }
     }
+    /// The line typed into a stalled agent, as set; sent as `ApiErrorWatcher.nudge` makes
+    /// it, so blank sends `ApiErrorWatcher.continueMessage`.
+    @Published var apiWatchMessage: String {
+        didSet { persist(apiWatchMessage, forKey: Keys.apiWatchMessage) }
+    }
 
     // MARK: Comms (the Slack watcher) settings — same key strings as the Linux store
 
@@ -1038,6 +1116,22 @@ final class Store: ObservableObject {
     @Published var commsActRequests: Bool {
         didSet { persist(commsActRequests, forKey: Keys.commsActRequests) }
     }
+    /// The depth of the reviews and issue fixes Comms queues: an id of both the review and
+    /// the Fix-issues ladder, or "" for each prompt model's own default. An id either
+    /// ladder lacks reads as "". Twin of `Store.comms_depth`.
+    @Published var commsDepth: String {
+        didSet {
+            let known = Store.commsDepth(commsDepth)
+            if known != commsDepth { commsDepth = known }
+            persist(commsDepth, forKey: Keys.commsDepth)
+        }
+    }
+
+    nonisolated static func commsDepth(_ raw: String?) -> String {
+        guard let raw, ReviewCatalog.depths().contains(where: { $0.id == raw }),
+              IssueCatalog.depths().contains(where: { $0.id == raw }) else { return "" }
+        return raw
+    }
     @Published var commsActBumps: Bool {
         didSet { persist(commsActBumps, forKey: Keys.commsActBumps) }
     }
@@ -1057,6 +1151,11 @@ final class Store: ObservableObject {
             persist(commsNotify, forKey: Keys.commsNotify)
             if commsNotify && !oldValue && commsEnabled { Notifier.authorize() }
         }
+    }
+    /// Whether a ban for prompt injection posts a notification (`refreshBanList`),
+    /// whether or not Comms is on. Off, the bans are still read and listed.
+    @Published var notifyBans: Bool {
+        didSet { persist(notifyBans, forKey: Keys.notifyBans) }
     }
     /// The triage model; blank means `comms.json`'s default.
     @Published var commsModel: String {
@@ -1445,6 +1544,10 @@ final class Store: ObservableObject {
         static let colorOverrides = "colorOverrides"
         static let terminalChoice = "terminalChoice"
         static let prAutofixEnabled = "prAutofixEnabled"
+        static let prAutofixConflicts = "prAutofixConflicts"
+        static let prAutofixCI = "prAutofixCI"
+        static let prAutofixThreads = "prAutofixThreads"
+        static let conflictAttempts = "conflictAttempts"
         static let autofixFingerprints = "autofixFingerprints"
         static let autofixConflicts = "autofixConflictsHandled"
         static let autofixCI = "autofixCIHandled"
@@ -1452,6 +1555,7 @@ final class Store: ObservableObject {
         static let reviewRequestsEnabled = "reviewRequestsEnabled"
         static let reviewAllowlistRaw = "reviewAllowlistRaw"
         static let diplomatCommentsEnabled = "diplomatCommentsEnabled"
+        static let diplomatCommentsLookbackDays = "diplomatCommentsLookbackDays"
         static let githubPollMinutes = "githubPollMinutes"
         static let diplomatCommentReads = "diplomatCommentReads"
         static let reviewReqAttempts = "reviewReqAttempts"
@@ -1461,10 +1565,12 @@ final class Store: ObservableObject {
         static let softApproveEnabled = "softApproveEnabled"
         static let autoReviewDefaultDepth = "autoReviewDefaultDepth"
         static let autoReviewOverrides = "autoReviewOverrides"
+        static let autofixThreadsDepth = "autofixThreadsDepth"
         static let verdictWithholdSkill = "verdictWithholdSkill"
         static let verdictWithholdInstaller = "verdictWithholdInstaller"
         static let verdictWithholdCommunity = "verdictWithholdCommunity"
         static let apiWatchEnabled = "apiWatchEnabled"
+        static let apiWatchMessage = "apiWatchMessage"
         static let apiWatchContinues = "apiWatchContinues"
         static let myConflictAttempts = "myConflictAttempts"
         static let myCIAttempts = "myCIAttempts"
@@ -1478,10 +1584,12 @@ final class Store: ObservableObject {
         static let commsKeywordsRaw = "commsKeywordsRaw"
         static let commsSenderAllowlistRaw = "commsSenderAllowlistRaw"
         static let commsActRequests = "commsActRequests"
+        static let commsDepth = "commsDepth"
         static let commsActBumps = "commsActBumps"
         static let commsActInvestigations = "commsActInvestigations"
         static let commsSlackAsks = "commsSlackAsks"
         static let commsNotify = "commsNotify"
+        static let notifyBans = "notifyBans"
         static let commsModel = "commsModel"
         static let commsPollMinutes = "commsPollMinutes"
         static let commsSeenAt = "commsSeenAt"
@@ -1679,6 +1787,7 @@ final class Store: ObservableObject {
         localRepoPaths = defaults.stringArray(forKey: Keys.localRepoPaths) ?? []
         agentRunner = AppConfig.agentRunner
         agentModel = AppConfig.agentModel
+        claudeModel = AppConfig.claudeModel
         agentHeadless = AppConfig.agentHeadless
         claudeAccounts = AppConfig.editableClaudeAccounts
         claudeAccountStrategy = AppConfig.claudeAccountStrategy
@@ -1706,9 +1815,15 @@ final class Store: ObservableObject {
         // Default ON (absent key ⇒ true): the pill only lights up on a live heartbeat,
         // so defaulting on can't falsely claim "active" when no monitor is running.
         prAutofixEnabled = defaults.object(forKey: Keys.prAutofixEnabled) as? Bool ?? true
+        prAutofixConflicts = defaults.object(forKey: Keys.prAutofixConflicts) as? Bool ?? true
+        prAutofixCI = defaults.object(forKey: Keys.prAutofixCI) as? Bool ?? true
+        prAutofixThreads = defaults.object(forKey: Keys.prAutofixThreads) as? Bool ?? true
+        conflictAttempts = ConflictReconcile.attempts(defaults.object(forKey: Keys.conflictAttempts) as? Int)
         reviewRequestsEnabled = defaults.object(forKey: Keys.reviewRequestsEnabled) as? Bool ?? true
         reviewAllowlistRaw = defaults.string(forKey: Keys.reviewAllowlistRaw) ?? ""
         diplomatCommentsEnabled = defaults.object(forKey: Keys.diplomatCommentsEnabled) as? Bool ?? true
+        diplomatCommentsLookbackDays = Commands.lookbackDays(
+            defaults.object(forKey: Keys.diplomatCommentsLookbackDays) as? Int)
         githubPollMinutes = Store.storedMinutes(defaults.object(forKey: Keys.githubPollMinutes),
                                                 Store.githubPollRange, fallback: Store.githubPollDefault)
         diplomatCommentMarks = defaults.data(forKey: Keys.diplomatCommentReads)
@@ -1725,19 +1840,23 @@ final class Store: ObservableObject {
         autoReviewOverrides = defaults.data(forKey: Keys.autoReviewOverrides)
             .flatMap { try? JSONDecoder().decode([AutoReviewOverride].self, from: $0) }
             ?? AutoReviewDepth.seed
+        autofixThreadsDepth = Store.autofixThreadsDepth(defaults.string(forKey: Keys.autofixThreadsDepth))
         verdictWithholdSkill = defaults.object(forKey: Keys.verdictWithholdSkill) as? Bool ?? true
         verdictWithholdInstaller = defaults.object(forKey: Keys.verdictWithholdInstaller) as? Bool ?? true
         verdictWithholdCommunity = defaults.object(forKey: Keys.verdictWithholdCommunity) as? Bool ?? true
         apiWatchEnabled = defaults.object(forKey: Keys.apiWatchEnabled) as? Bool ?? true
+        apiWatchMessage = defaults.string(forKey: Keys.apiWatchMessage) ?? ""
         settingsExplain = defaults.bool(forKey: Keys.settingsExplain)
         commsEnabled = defaults.object(forKey: Keys.commsEnabled) as? Bool ?? false
         commsKeywordsRaw = defaults.string(forKey: Keys.commsKeywordsRaw) ?? ""
         commsSenderAllowlistRaw = defaults.string(forKey: Keys.commsSenderAllowlistRaw) ?? ""
         commsActRequests = defaults.object(forKey: Keys.commsActRequests) as? Bool ?? true
+        commsDepth = Store.commsDepth(defaults.string(forKey: Keys.commsDepth))
         commsActBumps = defaults.object(forKey: Keys.commsActBumps) as? Bool ?? true
         commsActInvestigations = defaults.object(forKey: Keys.commsActInvestigations) as? Bool ?? true
         commsSlackAsks = defaults.object(forKey: Keys.commsSlackAsks) as? Bool ?? true
         commsNotify = defaults.object(forKey: Keys.commsNotify) as? Bool ?? true
+        notifyBans = defaults.object(forKey: Keys.notifyBans) as? Bool ?? true
         commsModel = defaults.string(forKey: Keys.commsModel) ?? ""
         commsPollMinutes = Store.storedMinutes(defaults.object(forKey: Keys.commsPollMinutes),
                                                Store.commsPollRange, fallback: Store.commsPollDefault)
@@ -3720,7 +3839,9 @@ final class Store: ObservableObject {
     /// edge-trigger misses: a review already present when we first saw the PR (landed while
     /// offline / a PR opened before the monitor was watching / a spawn that failed). When
     /// the threads get resolved the PR drops out and its record is pruned.
-    private func reconcileMyReviews(snaps: [PRSnapshot], now: Date) async {
+    ///
+    /// Not private: the queue self-test drives it.
+    func reconcileMyReviews(snaps: [PRSnapshot], now: Date) async {
         var attempts = loadMyReviewAttempts()
         let owed = snaps.filter { $0.threadsIOwe > 0 }
         for s in owed {
@@ -3746,7 +3867,7 @@ final class Store: ObservableObject {
     /// it gets a Resolve-conflicts agent. A spawn that failed (e.g. terminal-automation
     /// permission revoked) leaves no attempt record, so it retries on every poll tick
     /// until an agent launches (and is audit-logged each time). Attempts are stamped with
-    /// the head sha (`ConflictReconcile`): a head gets at most `maxAttempts` runs on the
+    /// the head sha (`ConflictReconcile`): a head gets at most `conflictAttempts` runs on the
     /// `ReviewReconcile` ladder, and none after one that ended on its own word
     /// (`retireFinished`). A conflict that already existed when the monitor first saw the
     /// PR (which the edge-trigger baselines) still gets an agent. The record is pruned
@@ -3768,7 +3889,8 @@ final class Store: ObservableObject {
         for s in conflicted {
             let key = item(url: s.url, number: s.number)
             let decision = ConflictReconcile.decide(prior: prior[key], head: s.headSha,
-                                                    inFlight: await inFlight(key), now: now)
+                                                    inFlight: await inFlight(key), now: now,
+                                                    attempts: conflictAttempts)
             if case .dispatch(let attemptNumber) = decision,
                await dispatchConflictFix(number: s.number, url: s.url,
                                          attemptNumber: attemptNumber, source: .auto,
@@ -3896,9 +4018,10 @@ final class Store: ObservableObject {
 
     /// Each root on its own `CommandMark`, so one root's failed read holds back that root
     /// alone: it keeps its mark and is logged, never failed as a poll. A root with no mark
-    /// reads back `Commands.lookback` (`CommandMark.unread`). A command found but not taken
-    /// holds the mark at it (`Commands.advance`'s `deferred`), so a later read still returns
-    /// it. Each command queued gets 👀 (`reactToCommands`), which later reads skip.
+    /// reads back `diplomatCommentsLookbackDays` (`CommandMark.unread`). A command found
+    /// but not taken holds the mark at it (`Commands.advance`'s `deferred`), so a later
+    /// read still returns it. Each command queued gets 👀 (`reactToCommands`), which later
+    /// reads skip.
     ///
     /// Not private: the queue self-test drives it with a stubbed gh, and `clock` in place of
     /// each root's read time.
@@ -3919,7 +4042,8 @@ final class Store: ObservableObject {
             do {
                 me = try await signedInLogin(root)
                 page = try await AutofixMonitor.fetchDiplomatComments(
-                    root: root, me: me, since: Commands.windowStart(mark, now: now))
+                    root: root, me: me,
+                    since: Commands.windowStart(mark, now: now, days: diplomatCommentsLookbackDays))
             } catch {
                 failed.append((root, error))
                 continue
@@ -3927,7 +4051,8 @@ final class Store: ObservableObject {
             // Switched off while that ran: nothing more is queued.
             guard diplomatCommentsEnabled else { return }
             read.append(root)
-            let found: [ForgeComment] = Commands.scan(page.comments, me: me, mark: mark, now: now)
+            let found: [ForgeComment] = Commands.scan(page.comments, me: me, mark: mark, now: now,
+                                                      days: diplomatCommentsLookbackDays)
             let put = queueDiplomatComments(found, root: root)
             let takenIDs: Set<String> = Set(put.taken.map(\.id))
             let deferred: [ForgeComment] = found.filter { !takenIDs.contains($0.id) }
@@ -4210,9 +4335,9 @@ final class Store: ObservableObject {
     }
 
     /// Re-read the prompt-injection ban list (cheap local file). Publishes on change, and
-    /// posts a notification for each ban not seen by an earlier read: a new login, or a
-    /// repeat offence (a new `at`). An unreadable list leaves the last read standing, and
-    /// the feed says so once per spell.
+    /// while `notifyBans` is on posts a notification for each ban not seen by an earlier
+    /// read: a new login, or a repeat offence (a new `at`). An unreadable list leaves the
+    /// last read standing, and the feed says so once per spell.
     func refreshBanList() {
         let file = BanList.readFile()
         if file.isUnreadable != banListUnreadable {
@@ -4225,7 +4350,7 @@ final class Store: ObservableObject {
         guard !file.isUnreadable else { return }
         let next = BanList.read(file)
         let keys = next.map { "\($0.login.lowercased())@\($0.at ?? "")" }
-        if let seen = bansSeen {
+        if notifyBans, let seen = bansSeen {
             for (ban, key) in zip(next, keys)
             where !seen.contains(key) && !bansUnannounced.contains(ban.login.lowercased()) {
                 Notifier.postBan(ban)
@@ -5186,24 +5311,27 @@ final class Store: ObservableObject {
         refreshAudit()
     }
 
-    /// Whether the monitor, or the Pipeline, that owns this work is switched off.
+    /// Whether the monitor, or the Pipeline, that owns this work is switched off — for
+    /// my PRs' work, the monitor or that kind of it.
     ///
     /// A switched-off monitor still finds its work and still queues it — what your
     /// PRs owe is worth seeing whether or not this machine is set to act on it — but
     /// nothing automatic starts it. It waits for "execute now", a Comms ping that asks
     /// for it (`isHeld`), or for the toggle to come back on. That is the whole
-    /// difference the two toggles make: they decide who starts the work, not whether
+    /// difference the toggles make: they decide who starts the work, not whether
     /// it is known.
     func isPaused(_ counter: AutoCounter?) -> Bool {
         switch counter {
-        case .reviewRequests:             return !reviewRequestsEnabled
-        case .myReviews, .conflicts, .ci: return !prAutofixEnabled
-        case .pipeline:                   return !pipelineEnabled
+        case .reviewRequests: return !reviewRequestsEnabled
+        case .myReviews:      return !prAutofixEnabled || !prAutofixThreads
+        case .conflicts:      return !prAutofixEnabled || !prAutofixConflicts
+        case .ci:             return !prAutofixEnabled || !prAutofixCI
+        case .pipeline:       return !pipelineEnabled
         // A review the operator asked for: no monitor owns it, so neither toggle
         // speaks for it. Switching the monitors off says what this machine may go
         // looking for, not that it should stop doing what it was told — for an ask,
         // that is what `queueAutoRun` says.
-        case nil:                         return false
+        case nil:             return false
         }
     }
 
@@ -6130,8 +6258,8 @@ final class Store: ObservableObject {
     }
 
     /// Spawn the appropriate action-button agent for a detected transition and track
-    /// it, mirroring exactly what the Resolve-conflicts / Review wizards do (Deep depth,
-    /// don't-mark-ready / no-formal-review / reply-"Fixed in <hash>").
+    /// it, mirroring exactly what the Resolve-conflicts / Review wizards do
+    /// (`autofixThreadsDepth`, don't-mark-ready / no-formal-review / reply-"Fixed in <hash>").
     private func dispatchAutofix(_ event: AutofixEvent) async {
         switch event {
         case .review(let s):
@@ -6186,14 +6314,14 @@ final class Store: ObservableObject {
         return await dispatchAgent(job, source: .auto, attemptNumber: attemptNumber)
     }
 
-    /// Reply-to-reviews on one of MY PRs (Deep, fix-on-branch, "Fixed in <hash>",
-    /// no formal review) — the my-reviews monitor's job builder. Returns whether an
-    /// agent launched, so the reconciler only starts its backoff on a real spawn.
+    /// Reply-to-reviews on one of MY PRs (at `autofixThreadsDepth`, fix-on-branch,
+    /// "Fixed in <hash>", no formal review) — the my-reviews monitor's job builder. Returns
+    /// whether an agent launched, so the reconciler only starts its backoff on a real spawn.
     @discardableResult
     private func dispatchMyReview(_ s: PRSnapshot, attemptNumber: Int = 1) async -> Bool {
         let key = item(url: s.url, number: s.number)
         guard let root = root(ofItem: key) else { return false }
-        var cfg = ReviewConfig(depth: "deep", target: .specific, me: knownMe(for: root),
+        var cfg = ReviewConfig(depth: autofixThreadsDepth, target: .specific, me: knownMe(for: root),
                                markReady: false, leaveReviews: false, replyToReviews: true,
                                specificPR: String(s.number), specificAuthor: .mine)
         cfg.home = root
@@ -6413,22 +6541,22 @@ final class Store: ObservableObject {
             AgentProbes.ttysRunningAnAgent(now: Date().timeIntervalSince1970)
         }.value
         guard let agentTTYs = ttys.value else { return }
-        await apiErrorScanStep(sessions: sessions, agentTTYs: agentTTYs, now: Date()) { tty in
+        await apiErrorScanStep(sessions: sessions, agentTTYs: agentTTYs, now: Date()) { tty, message in
             await Task.detached(priority: .userInitiated) {
-                ApiErrorWatcher.sendContinue(tty: tty)
+                ApiErrorWatcher.sendContinue(tty: tty, message: message)
             }.value
         }
     }
 
     /// The scan's whole decision — which sessions may be written to, which of those are
     /// confirmed stalled, and which are still inside a backoff — over evidence already
-    /// read, with the writing left to `send`.
+    /// read, with the writing left to `send`: a tty and the line to type into it.
     ///
     /// Split out so it can be driven without a terminal: everything above is AppleEvents
     /// and `ps`, and everything below types into somebody's session. `ApiWatchTest` is
     /// the check that drives it.
     func apiErrorScanStep(sessions: [ApiErrorWatcher.Session], agentTTYs: Set<String>,
-                          now: Date, send: (String) async -> Bool) async {
+                          now: Date, send: (String, String) async -> Bool) async {
         var erroring = Set<String>()
         for s in sessions {
             // A session no agent is running in is left alone whatever it shows. The
@@ -6450,7 +6578,7 @@ final class Store: ObservableObject {
             guard stalled else { continue }
             // Still inside this session's current backoff window — hold off.
             if let b = apiErrorBackoff[s.tty], now < b.nextAllowed { continue }
-            let sent = await send(s.tty)
+            let sent = await send(s.tty, ApiErrorWatcher.nudge(apiWatchMessage))
             // Only count/audit a nudge that actually landed — the send scripts now
             // report whether any session owned the tty.
             guard sent else { continue }

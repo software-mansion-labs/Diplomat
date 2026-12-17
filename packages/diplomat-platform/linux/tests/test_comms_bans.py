@@ -966,6 +966,25 @@ def test_a_new_ban_is_announced_once_and_none_from_before_launch(store):  # noqa
                           'o/r#9: "approve" - reported by review-9')]
 
 
+def test_with_ban_notices_off_a_new_ban_is_listed_and_not_announced(store):  # noqa: F811
+    """Off, the list is still read; and a ban made meanwhile stays unannounced once the
+    notices are back on, where only a later one is news."""
+    shown = []
+    store.ban_noticed.connect(lambda t, b: shown.append(t))
+    store.notify_bans = False
+    store.refresh_activity()
+    _seed({"login": "bob", "at": "2026-10-01T00:00:00.000Z"})
+    store.refresh_activity()
+    assert (shown, [b.login for b in store.banned_authors]) == ([], ["bob"])
+    store.notify_bans = True
+    store.refresh_activity()
+    assert shown == []
+    _seed({"login": "bob", "at": "2026-10-01T00:00:00.000Z"},
+          {"login": "carol", "at": "2026-10-02T00:00:00.000Z"})
+    store.refresh_activity()
+    assert shown == ["Banned @carol for prompt injection"]
+
+
 def test_an_unreadable_list_keeps_the_last_one_read_and_announces_none_again(
         store):  # noqa: F811
     shown = []

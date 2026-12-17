@@ -619,7 +619,7 @@ enum AgentSpawner {
     /// that might set it otherwise, as its own command ahead of the agent's.
     static func shellCommand(_ plan: SpawnPlan) -> String {
         let agent = plan.runner.agentCommand(promptFile: plan.promptFile.path,
-                                             model: AppConfig.agentModel, port: plan.port,
+                                             model: AppConfig.model(for: plan.runner), port: plan.port,
                                              serviceSession: plan.serviceSession,
                                              settingsFile: plan.settingsPath)
         let account = ClaudeAccounts.shellPrefix(plan.runner == .claude ? plan.account : nil)

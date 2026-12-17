@@ -940,7 +940,7 @@ enum Dump {
                 conflict.home = root
                 print(spawnable(conflict.buildPrompt()))
                 print("\n----- REVIEW prompt it would spawn (#\(s.number), Deep · known-mine · flags off/off/on) -----")
-                var review = ReviewConfig(depth: "deep", target: .specific, me: me,
+                var review = ReviewConfig(depth: Store.autofixThreadsDefaultDepth, target: .specific, me: me,
                                           markReady: false, leaveReviews: false, replyToReviews: true,
                                           specificPR: String(s.number), specificAuthor: .mine)
                 review.home = root

@@ -65,9 +65,11 @@ RUN_DEADLINE_HOURS = "runDeadlineHours"
 AGENT_QUIET_MINUTES = "agentQuietMinutes"
 #: Which agent CLI a spawn runs — see :mod:`runner`, which owns the values.
 AGENT_RUNNER = "agentRunner"
-#: The model the selected runner is pinned to; "" lets that runner pick. A model id,
+#: The model OpenCode and Hermes are pinned to; "" lets that runner pick. A model id,
 #: never a credential: those stay in the runner's own provider store.
 AGENT_MODEL = "agentModel"
+#: The same for Claude Code, passed as ``--model`` - see :func:`runner.claude_model`.
+CLAUDE_MODEL = "claudeModel"
 #: Whether a spawn runs its agent in a detached tmux session rather than a terminal
 #: window - see :func:`agent_headless`.
 AGENT_HEADLESS = "agentHeadless"

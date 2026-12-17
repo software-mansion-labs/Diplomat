@@ -98,6 +98,26 @@ def test_an_unset_runner_is_claude_code():
     assert runner.agent_command("/tmp/p.txt").startswith("claude ")
 
 
+def test_a_claude_code_pin_is_passed_as_model_and_a_bad_one_is_not():
+    """Spelled out identically in ``DiplomatCoreSmoke``. ``--model`` goes after
+    ``--settings``, so the agent word stays alias-expandable; a pin that is no single
+    printable word leaves Claude Code's own choice rather than splitting the command, and
+    neither runner takes the other's pin."""
+    appconfig.set_value(appconfig.AGENT_MODEL, "openrouter/moonshotai/kimi-k3")
+    assert "--model" not in runner.agent_command("/tmp/p.txt")
+    appconfig.set_value(appconfig.CLAUDE_MODEL, " claude-opus-5[1m]\n")
+    assert runner.agent_command("/tmp/p.txt", settings_file="/tmp/hooks.json") == (
+        "claude --settings /tmp/hooks.json --model 'claude-opus-5[1m]' \"$(cat /tmp/p.txt)\"")
+    for junk in ("  ", "opus plan", "opus\nrm -rf ~", "opus\x7f", "ópus"):
+        appconfig.set_value(appconfig.CLAUDE_MODEL, junk)
+        assert runner.claude_pin(junk) == ""
+        assert "--model" not in runner.agent_command("/tmp/p.txt")
+    appconfig.set_value(appconfig.CLAUDE_MODEL, "opus")
+    appconfig.set_value(appconfig.AGENT_MODEL, "")
+    appconfig.set_value(appconfig.AGENT_RUNNER, runner.OPENCODE)
+    assert " -m " not in runner.agent_command("/tmp/p.txt")
+
+
 def test_an_unrecognised_runner_degrades_to_claude_code_rather_than_failing():
     """A config from a newer applet (or a hand-edit) must not leave this one unable to
     dispatch at all — the failure mode of a typo here is every spawn raising."""
