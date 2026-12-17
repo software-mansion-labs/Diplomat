@@ -1841,8 +1841,20 @@ class Store(QObject):
         self._write_pipeline_control()
 
     @property
+    def pipeline_fix_scope(self) -> str:
+        """Whose issues :attr:`pipeline_fix` takes in, one of :data:`pipeline.FIX_SCOPES`; any
+        other value stored reads as ``all``."""
+        value = self._settings.value("pipelineFixScope", "all", str)
+        return value if value in pipeline.FIX_SCOPES else "all"
+
+    @pipeline_fix_scope.setter
+    def pipeline_fix_scope(self, value: str) -> None:
+        self._settings.setValue("pipelineFixScope", str(value))
+        self._write_pipeline_control()
+
+    @property
     def pipeline_fix(self) -> bool:
-        """Queue a fix PR for each issue within its root's limit."""
+        """Queue a fix PR for each issue within its root's limit and :attr:`pipeline_fix_scope`."""
         return self._settings.value("pipelineFix", False, bool)
 
     @pipeline_fix.setter
@@ -1969,7 +1981,8 @@ class Store(QObject):
                 "mirrorLinear": self.pipeline_mirror_linear,
                 "mirrorGitLab": self.pipeline_mirror_gitlab,
                 "mirrorScope": self.pipeline_mirror_scope,
-                "fix": self.pipeline_fix, "fastTrack": self.pipeline_fast_track,
+                "fix": self.pipeline_fix, "fixScope": self.pipeline_fix_scope,
+                "fastTrack": self.pipeline_fast_track,
                 "merge": self.pipeline_merge, "fracture": self.pipeline_fracture,
                 "limits": self.pipeline_limits,
                 "roots": None if (roots := self.pipeline_roots) is None else sorted(roots),
@@ -6420,6 +6433,7 @@ class Store(QObject):
             "mirrorGitLab": self.pipeline_mirror_gitlab,
             "mirrorScope": self.pipeline_mirror_scope,
             "fix": self.pipeline_fix,
+            "fixScope": self.pipeline_fix_scope,
             "fastTrack": self.pipeline_fast_track,
             "merge": self.pipeline_merge,
             "fracture": self.pipeline_fracture,
@@ -7035,7 +7049,8 @@ class Store(QObject):
             return "It is assigned to someone else"
         if item.get("hold"):
             return str(item["hold"])
-        return "Diplomat has this Linear issue's text only while Open fix PRs is on"
+        return ("Diplomat has this Linear issue's text only while Open fix PRs is on and "
+                "Whose issues takes it in")
 
     def pipeline_ban_unread(self) -> str | None:
         """Why a sync would rate, split and take over nothing: the ban list cannot be
