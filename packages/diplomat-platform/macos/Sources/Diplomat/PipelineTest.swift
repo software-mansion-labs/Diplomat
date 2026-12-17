@@ -1213,7 +1213,8 @@ private extension PipelineTestRun {
         store.pipelineResult = result([])
         clearQueue()
         check("…and not without it",
-              store.startPipelineFix(items[2]) == "Diplomat has this Linear issue's text only while Open fix PRs is on"
+              store.startPipelineFix(items[2])
+                  == "Diplomat has this Linear issue's text only while Open fix PRs is on and Whose issues takes it in"
                   && ids().isEmpty)
         // The card is drawn from an earlier result than the one each press is checked against.
         var theirs = items[0]
@@ -3016,11 +3017,11 @@ private extension PipelineTestRun {
         check("…the PR mine by gh's account, as the sync judges it, not by the Settings username",
               store.pipelineCanRate(myPR) && !store.pipelineCanRate(item(pr, .pr, author: "alice")))
         store.usernameOverride = "latekvo"
-        check("why Start fix cannot: assigned, else the hold, else the switch",
+        check("why Start fix cannot: assigned, else the hold, else the switch or the scope",
               store.pipelineFixUnknown(heldItems[2]) == "Linear team ENG has no root to fix it in"
                   && store.pipelineFixUnknown(assigned[0]) == "It is assigned to someone else"
                   && store.pipelineFixUnknown(items[2])
-                      == "Diplomat has this Linear issue's text only while Open fix PRs is on")
+                      == "Diplomat has this Linear issue's text only while Open fix PRs is on and Whose issues takes it in")
         var mergedPR = myPR
         mergedPR.writable = false
         mergedPR.state = "merged"

@@ -968,7 +968,7 @@ extension Store {
     func pipelineFixUnknown(_ item: PipelineItem) -> String {
         if !item.writable { return "It is assigned to someone else" }
         if let hold = item.hold { return hold }
-        return "Diplomat has this Linear issue's text only while Open fix PRs is on"
+        return "Diplomat has this Linear issue's text only while Open fix PRs is on and Whose issues takes it in"
     }
 
     /// Why a sync would rate, split and take over nothing: the ban list cannot be read. Twin of
