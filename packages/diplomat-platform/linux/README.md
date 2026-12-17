@@ -267,8 +267,9 @@ DIPLOMAT_UPDATE_PROBE=1 python -m diplomat_app      # import those two and exit 
 # Snapshot a panel state to PNG (no real display required):
 DIPLOMAT_RENDER=panel DIPLOMAT_RENDER_OUT=/tmp/p.png \
     QT_QPA_PLATFORM=offscreen python -m diplomat_app   # panel|lookup|wizard|issues|conflicts|audit|devices
-                                                       #   settings[-explain] (-explain opens every row's
-                                                       #   long-form paragraph, the only state that draws them)
+                                                       #   settings[-<page id>|-search] (one whole page, or
+                                                       #   the matches for "model"; DIPLOMAT_RENDER_DARK=1
+                                                       #   draws it in a dark palette)
                                                        #   devices-screen[-remote[-away]|-off] (the Devices
                                                        #   screen: no pool, signing in, away, daemon off)
                                                        #   machines-screen[-idle|-off] (the Machines
@@ -386,6 +387,9 @@ diplomat_app/
   widgets.py      cards, chips, rows
   panel.py        the main window (header, search, grid, results, agent tasks, devices)
   settingsview.py the Settings screen, drawn from assets/settings.json
+  settingsdata.py settings.json parsed, its ids mapped to Store attributes, search
+  settingsbind.py each setting's Store binding, side effects, status line and rules
+  settingscustom.py  the rows settings.json leaves to the platform (accounts, roots, logins…)
   wizardview.py   Review-PRs wizard
   conflictwizardview.py  Resolve-conflicts wizard
   auditwizardview.py     Full-E2E-test wizard

@@ -60,9 +60,8 @@ def ink(widget: QWidget, tone: str = NORMAL) -> QColor:
 
 
 def tone_color(widget: QWidget, tone: str = NORMAL) -> str:
-    """:func:`ink` for a style sheet."""
-    c = ink(widget, tone)
-    return f"rgba({c.red()}, {c.green()}, {c.blue()}, {c.alphaF():.2f})"
+    """:func:`ink` as a colour name, for the widgets that take one."""
+    return ink(widget, tone).name(QColor.NameFormat.HexArgb)
 
 
 def paint(widget: QWidget, tone: str = NORMAL) -> None:
@@ -162,7 +161,7 @@ class Editor(QWidget):
         return None
 
     def opened(self) -> None:
-        """Settings was opened."""
+        """Settings was opened, or this row came back from hidden."""
 
     def save(self, write: Callable[[], None]) -> bool:
         """Run a write to the shared config; a refused one is the row's note."""
@@ -748,7 +747,7 @@ class PerAuthorDepth(Editor):
             ids = review.depth_ids()
             for depth_id in ids:
                 depth.addItem(depth_id.capitalize(), depth_id)
-            depth.setCurrentIndex(ids.index(r.depth) if r.depth in ids else 0)
+            depth.setCurrentIndex(ids.index(r.depth) if r.depth in ids else -1)
             depth.currentIndexChanged.connect(lambda n, i=i: self._set(i, depth=ids[n]))
             line.addWidget(depth)
             remove = icon_button("✕", "Remove this row", "Remove this row")
@@ -1098,11 +1097,12 @@ class SlackLogin(Editor):
         self.view.refresh_row(self.row.id)
 
     def status(self) -> Line | None:
-        if self._result is not None:
-            return self._result
+        lines = [self._result] if self._result is not None else []
         if os.environ.get(comms.TOKEN_ENV):
-            return Line(f"${comms.TOKEN_ENV}, which wins over Claude Code's login")
-        return None
+            lines.append(Line(f"${comms.TOKEN_ENV}, which wins over Claude Code's login"))
+        if not lines:
+            return None
+        return Line("\n".join(line.text for line in lines), lines[0].tone)
 
 
 # MARK: Devices

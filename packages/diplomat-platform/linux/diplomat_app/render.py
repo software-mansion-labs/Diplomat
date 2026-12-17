@@ -17,6 +17,7 @@ synthetic fixture. DIPLOMAT_RENDER_DARK=1 draws it in a dark palette.
 from __future__ import annotations
 
 import os
+import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -60,7 +61,7 @@ def _settings_fixture(store: Store) -> None:
     the table draws a login field beside the me row), auto-approvals on (so the nested
     verdict policy is live), the budget gate on (so its knobs are) and the Pipeline on
     with a Linear team (so its rows are live and, signed out, the Linear login line
-    draws red).
+    draws red), and scratch checkouts for the repo lists to name by their remotes.
 
     Mirrors ``Render.seedSettings`` on macOS. Writes through the real properties, into
     scratch settings, a scratch config.json and a scratch Pipeline directory: the
@@ -79,6 +80,15 @@ def _settings_fixture(store: Store) -> None:
     store.auto_budget_gate = True
     store.pipeline_enabled = True
     store.pipeline_linear_teams_raw = "ENG=latekvo/Diplomat"
+    checkouts = []
+    for slug in ("software-mansion/argent", "latekvo/Diplomat", "latekvo/platform-docs"):
+        path = os.path.join(scratch, slug.split("/")[1])
+        for args in (["init", "-q", path],
+                     ["-C", path, "remote", "add", "origin", f"https://github.com/{slug}.git"]):
+            subprocess.run(["git", *args], check=True)
+        checkouts.append(path)
+    store.repo_root_paths = checkouts[:2]
+    store.other_repo_paths = checkouts[2:]
 
 
 def _dark(app: QApplication) -> None:
@@ -101,6 +111,7 @@ def _dark(app: QApplication) -> None:
     for role in (roles.WindowText, roles.Text, roles.ButtonText):
         palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#6E6E6E"))
     app.setPalette(palette)
+
 
 def _device_fixture(store: Store) -> None:
     """Synthetic device-allocator pool so the Devices section can be eyeballed.

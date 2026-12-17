@@ -131,7 +131,7 @@ def _whole(n: float) -> str:
 
 
 #: The named slider formats; any other is a template holding ``{n}``.
-FORMATS = ("percentFree", "gib", "usd", "minutes", "hours")
+FORMATS = ("percentFree", "usd", "minutes", "hours")
 
 
 def slider_text(row: Row, n: float) -> str:
@@ -143,8 +143,6 @@ def slider_text(row: Row, n: float) -> str:
     fmt = row.spec.get("format", "{n}")
     if fmt == "percentFree":
         return f"{_whole(n)}% free"
-    if fmt == "gib":
-        return f"{_whole(n)} GB"
     if fmt == "usd":
         return f"${_whole(n)}"
     if fmt == "minutes":

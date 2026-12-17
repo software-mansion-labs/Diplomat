@@ -6,9 +6,9 @@
     "row": "id, title, help (one line, always shown), more (long form, on demand), control, nested (drawn under the row above, which it depends on), enableIf (the row is dimmed and inert while this bool setting is off; a list means all of them), showIf ({id, equals | notEquals}: drawn only then), platforms ([macos | linux], default both), keywords (extra search words), actions ([{id, label}]: buttons after the control, handled by the front-end)",
     "controls": {
       "toggle": "a switch",
-      "segmented": "options [{value, label}] or optionsFrom; empty (the stored value that means the default, e.g. \"\"), emptyLabel (that option's label)",
+      "segmented": "options [{value, label}] or optionsFrom; empty (the stored value that means the default, e.g. \"\") and emptyLabel (the label of its option)",
       "menu": "a pop-up of options [{value, label}] or optionsFrom",
-      "slider": "range [lo, hi], step, format (a template with {n}, or a named one: percentFree, gib, usd, minutes, hours), minLabel, maxLabel",
+      "slider": "range [lo, hi], step, format (a template with {n}, or a named one: percentFree, usd, minutes, hours), minLabel, maxLabel",
       "number": "a field with a stepper: range, step, unit",
       "text": "placeholder (may hold {tokens})",
       "checks": "items [{id, label}], each its own bool setting",
@@ -94,7 +94,8 @@
               "id": "commsNotify",
               "title": "On new Slack pings",
               "help": "Only while Diplomat watches Slack.",
-              "control": "toggle"
+              "control": "toggle",
+              "enableIf": "commsEnabled"
             }
           ]
         }
@@ -659,6 +660,7 @@
               "title": "Approve or request changes",
               "help": "Off, reviews only comment and the verdict stays with you.",
               "control": "toggle",
+              "enableIf": "reviewRequestsEnabled",
               "keywords": [
                 "approve",
                 "verdict"
@@ -683,13 +685,17 @@
                 }
               ],
               "nested": true,
-              "enableIf": "autoApproveEnabled"
+              "enableIf": [
+                "reviewRequestsEnabled",
+                "autoApproveEnabled"
+              ]
             },
             {
               "id": "softApproveEnabled",
               "title": "Thank-you note on clean PRs",
               "help": "One comment saying the review found nothing. Never an approval.",
               "control": "toggle",
+              "enableIf": "reviewRequestsEnabled",
               "keywords": [
                 "soft approve"
               ]

@@ -66,6 +66,8 @@ KICKS: dict[str, Callable[[Store, object, object], None]] = {
                      "pipelineMirrorGitLab", "pipelineMirrorLinear", "pipelineFix",
                      "pipelineFastTrack", "pipelineMerge", "pipelineFracture"), _sync_when_on),
     "pipelineMirrorScope": _sync_when_wider,
+    # A runner picked again is looked for again: it may have been installed since.
+    "agentRunner": lambda _st, _old, _new: forget_probes(),
 }
 
 #: Settings written through a Store method rather than their property.
@@ -229,9 +231,11 @@ def _runner_missing(st: Store) -> Line | None:
 
 
 def _no_tmux(st: Store) -> Line | None:
-    if st.agent_headless and not shutil.which("tmux"):
+    if shutil.which("tmux"):
+        return None
+    if st.agent_headless:
         return Line("Headless needs tmux. Until it is installed agents open in a window.", WARN)
-    return None
+    return Line("Headless needs tmux, which is not installed.")
 
 
 def _terminal(st: Store) -> Line | None:
@@ -246,13 +250,13 @@ def _live(status: dict | None) -> bool:
 
 
 def _apiwatch(st: Store) -> Line | None:
+    count = st.api_watch_continues
     if not st.api_watch_enabled:
-        return None
+        return Line(f"{count} continued so far") if count else None
     status = st.apiwatch_status
     if status is not None and not status.get("tmux", True):
         return Line("tmux is not installed. This watches tmux panes: install it and run "
                     "agents inside it.", WARN)
-    count = st.api_watch_continues
     said = (f"Watching {plural(status.get('watching', 0), 'pane')}" if _live(status)
             else "No scan yet")
     return Line(said + (f" · {count} continued so far" if count else ""))
@@ -351,9 +355,11 @@ def root_problem(path: str, root) -> str:
 def _repos(st: Store) -> Line:
     if os.environ.get("DIPLOMAT_REPO"):
         return Line(f"DIPLOMAT_REPO is set, so agents work in {review.repo_path()} alone", WARN)
-    roots, others = len(review.repo_roots()), len(st.local_checkouts)
-    return Line(plural(roots, "repo") + (f" · {plural(others, 'other checkout')}"
-                                         if others else ""))
+    roots, others = len(review.repo_roots()), st.local_checkouts
+    lost = sum(not c.slug for c in others)
+    return Line(plural(roots, "repo")
+                + (f" · {plural(len(others), 'other checkout')}" if others else "")
+                + (f", {lost} naming no repo" if lost else ""), WARN if lost else NORMAL)
 
 
 def _work(st: Store) -> Line:
