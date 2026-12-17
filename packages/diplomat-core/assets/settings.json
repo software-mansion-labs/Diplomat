@@ -225,8 +225,8 @@
             {
               "id": "agentToken",
               "title": "Token agents use",
-              "help": "A token limited to contents and pull requests is safer than your full gh login. GitLab repos always use glab's login.",
-              "more": "Create a fine-grained token on GitHub with Contents and Pull requests (read and write) for the repos Diplomat works on. On macOS, store it in the Keychain (security add-generic-password -s diplomat-agent-token -a $USER -w) and name the item here. On Linux, put it in a file only you can read and name the file here. Each agent reads it as GH_TOKEN.",
+              "help": "A fine-grained token limited to what agents need is safer than your full gh login. GitLab repos always use glab's login.",
+              "more": "Give it Contents and Pull requests (read and write) on the repos Diplomat works on, plus Actions (read and write) and Commit statuses (read) for CI fixes. On macOS, store it in the Keychain with security add-generic-password -a \"$USER\" -s diplomat-agent-gh -w and name the item here. On Linux, put it in a file only you can read and name the file here. Every agent reads it as GH_TOKEN.",
               "control": "custom",
               "custom": "agentToken",
               "keywords": [
@@ -753,7 +753,7 @@
                 0,
                 100
               ],
-              "step": 5,
+              "step": 1,
               "format": "usd",
               "minLabel": "spend it all",
               "maxLabel": "spend nothing",
@@ -820,20 +820,18 @@
             {
               "id": "minFreeDiskGiB",
               "title": "Hold work and updates below",
-              "help": "Free space on the home volume. 0 turns it off.",
-              "control": "slider",
+              "help": "Free space on the volumes the repos and ~/.diplomat are on. 0 turns it off.",
+              "control": "number",
               "range": [
                 0,
-                100
+                500
               ],
               "step": 1,
-              "format": "gib",
-              "minLabel": "off",
-              "maxLabel": "100 GB",
               "keywords": [
                 "storage",
                 "space"
-              ]
+              ],
+              "unit": "GB"
             }
           ]
         }
