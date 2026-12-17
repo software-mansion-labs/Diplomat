@@ -424,28 +424,27 @@ def test_typing_an_author_allowlist_writes_through(make_view):
 _VERDICTS = ("autoApproveEnabled", "verdictWithhold", "softApproveEnabled")
 
 
-def test_the_author_allowlist_stays_editable_while_the_monitor_is_off(make_view):
-    """A switched-off monitor still polls and lists what it finds, and the list decides
-    which requests those are. The verdict rows end with it: nothing they govern happens
-    until a review runs."""
+def test_the_allowlist_and_verdicts_stay_editable_while_the_monitor_is_off(make_view):
+    """A switched-off monitor still queues the requests it finds, each with the verdict
+    set when it was queued, so the rows that decide both stay live."""
     view, row = _on(make_view, "reviewAllowlistRaw", review_requests_enabled=False,
                     auto_approve_enabled=True)
     assert row.isEnabled() and row.isVisibleTo(view)
-    assert [view.row(v).isEnabled() for v in _VERDICTS] == [False, False, False]
+    assert [view.row(v).isEnabled() for v in _VERDICTS] == [True, True, True]
     view.row("reviewRequestsEnabled").input.setChecked(True)
     assert view.store.review_requests_enabled is True
     assert row.isEnabled() and row.isVisibleTo(view)
     assert [view.row(v).isEnabled() for v in _VERDICTS] == [True, True, True]
 
 
-def test_the_verdict_exceptions_are_live_only_while_reviews_and_verdicts_both_are(make_view):
+def test_the_verdict_exceptions_are_live_only_while_verdicts_are(make_view):
     view, _row = _on(make_view, "verdictWithhold", review_requests_enabled=True,
                      auto_approve_enabled=False)
     assert [view.row(v).isEnabled() for v in _VERDICTS] == [True, False, True]
     view.row("autoApproveEnabled").input.setChecked(True)
     assert [view.row(v).isEnabled() for v in _VERDICTS] == [True, True, True]
     view.row("reviewRequestsEnabled").input.setChecked(False)
-    assert [view.row(v).isEnabled() for v in _VERDICTS] == [False, False, False]
+    assert [view.row(v).isEnabled() for v in _VERDICTS] == [True, True, True]
     assert view.store.auto_approve_enabled is True
 
 
@@ -1086,20 +1085,19 @@ def test_every_page_builds_and_the_sidebar_lists_each_in_file_order_by_its_linux
         assert view.page_views[page_id].page.title == title
 
 
-def test_a_row_is_live_only_while_every_setting_it_depends_on_is_on(make_view):
-    view, row = _on(make_view, "autofixThreadsDepth", pr_autofix_enabled=True,
-                    pr_autofix_threads=False)
-    autofix_switch = view.row("prAutofixEnabled").input
-    threads = view.row("prAutofixKinds").checks["prAutofixThreads"]
-    assert not row.isEnabled()
-    threads.setChecked(True)
-    assert view.store.pr_autofix_threads is True
-    assert row.isEnabled()
-    autofix_switch.setChecked(False)
-    assert not row.isEnabled()
+def test_what_paused_fixes_are_queued_with_stays_live_with_fix_my_prs_off(make_view):
+    """Paused fixes are still queued, at the reply depth and within the tries set
+    now; which kinds start on their own only matters while the switch is on."""
+    view, depth = _on(make_view, "autofixThreadsDepth", pr_autofix_enabled=True,
+                      pr_autofix_threads=False)
+    tries = view.row("conflictAttempts")
+    assert depth.isEnabled() and tries.isEnabled()
+    view.row("prAutofixEnabled").input.setChecked(False)
+    assert view.store.pr_autofix_enabled is False
+    assert depth.isEnabled() and tries.isEnabled()
     assert not view.row("prAutofixKinds").isEnabled()
-    autofix_switch.setChecked(True)
-    assert row.isEnabled()
+    view.row("prAutofixEnabled").input.setChecked(True)
+    assert view.row("prAutofixKinds").isEnabled()
 
 
 def test_a_row_drawn_for_one_runner_hides_and_shows_with_it(make_view):

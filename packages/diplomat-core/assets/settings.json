@@ -519,11 +519,7 @@
               "title": "Depth of replies to review threads",
               "control": "segmented",
               "optionsFrom": "reviewDepths",
-              "nested": true,
-              "enableIf": [
-                "prAutofixEnabled",
-                "prAutofixThreads"
-              ]
+              "nested": true
             },
             {
               "id": "conflictAttempts",
@@ -552,11 +548,7 @@
                   "label": "10"
                 }
               ],
-              "nested": true,
-              "enableIf": [
-                "prAutofixEnabled",
-                "prAutofixConflicts"
-              ]
+              "nested": true
             }
           ]
         },
@@ -660,7 +652,6 @@
               "title": "Approve or request changes",
               "help": "Off, reviews only comment and the verdict stays with you.",
               "control": "toggle",
-              "enableIf": "reviewRequestsEnabled",
               "keywords": [
                 "approve",
                 "verdict"
@@ -685,17 +676,13 @@
                 }
               ],
               "nested": true,
-              "enableIf": [
-                "reviewRequestsEnabled",
-                "autoApproveEnabled"
-              ]
+              "enableIf": "autoApproveEnabled"
             },
             {
               "id": "softApproveEnabled",
               "title": "Thank-you note on clean PRs",
               "help": "One comment saying the review found nothing. Never an approval.",
               "control": "toggle",
-              "enableIf": "reviewRequestsEnabled",
               "keywords": [
                 "soft approve"
               ]
