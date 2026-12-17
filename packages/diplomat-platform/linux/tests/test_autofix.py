@@ -5137,3 +5137,25 @@ def test_each_kind_switch_holds_its_kind_alone_and_only_under_the_whole_switch(s
         setattr(store, switch, True)
         assert all(store.is_paused(c) for c in kinds.values())
         store.pr_autofix_enabled = True
+
+
+def test_the_run_answering_threads_on_my_prs_goes_at_the_set_depth(store, monkeypatch):
+    """Deep until set, as it always was; a depth the review ladder does not hold reads as
+    that default."""
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_runtime.promptcore.build_prompt",
+                        lambda cfg: f"PROMPT:{cfg.get('specificPR')}:{cfg.get('depth')}")
+
+    def run(n: int) -> str:
+        snap = PRSnapshot(number=n, title="t", url=f"https://github.com/o/r/pull/{n}",
+                          is_draft=False, mergeable="MERGEABLE", review_decision="",
+                          threads_unresolved=1, threads_i_owe=1, head_sha="beef")
+        assert store._dispatch_my_review(snap, 1) is True
+        return calls[-1]["prompt"]
+
+    assert store.autofix_threads_depth == "deep" and run(3) == "PROMPT:3:deep"
+    store.autofix_threads_depth = "quick"
+    assert store.autofix_threads_depth == "quick" and run(4) == "PROMPT:4:quick"
+    store.autofix_threads_depth = "severe"
+    assert store.autofix_threads_depth == "deep" and run(5) == "PROMPT:5:deep"

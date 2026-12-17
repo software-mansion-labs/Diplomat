@@ -79,6 +79,7 @@ enum QueueTest {
         await run.headlessDispatch()
         await run.executeNowDuringBayCount()
         await run.failingCI()
+        await run.myPRThreadsDepth()
         await run.sharedCIComments()
         await run.reviewThreadPages()
         await run.diplomatComments()
@@ -2503,6 +2504,42 @@ private extension QueueTestRun {
         emptyBook()
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
         store.pinRoots([argent])
+    }
+
+    func myPRThreadsDepth() async {
+        // 35b. The run answering review threads on my PRs goes at `autofixThreadsDepth`:
+        //      deep until set, and deep again for an id the review ladder does not hold.
+        //      At capacity, so finds queue with their prompts.
+        emptyBook()
+        store.requestedWork = []
+        store.queuedTasks = []
+        store.prAutofixEnabled = true
+        store.queueAutoRun = true
+        store.autoTaskLimit = 1
+        bookAgent(1, ahead: 86_400)
+        func depthsQueued(_ n: Int) async -> [String] {
+            store.queuedTasks = []
+            let s = PRSnapshot(number: n, title: "t", url: argentPR(n), isDraft: false,
+                               mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 1,
+                               threadsIOwe: 1, headSha: "t\(n)")
+            await store.reconcileMyReviews(snaps: [s], now: Date())
+            store.commitQueue()
+            let prompt = store.queuedTasks.first { $0.id == key("review-reply", n) }?.job.prompt ?? ""
+            return ["quick", "standard", "deep"].filter {
+                prompt.contains(ReviewCatalog.depth(id: $0).fragment.prefix(60))
+            }
+        }
+        let byDefault = await depthsQueued(95101)
+        store.autofixThreadsDepth = "quick"
+        let chosen = await depthsQueued(95102)
+        store.autofixThreadsDepth = "severe"
+        let unknown = store.autofixThreadsDepth
+        let fallback = await depthsQueued(95103)
+        check("the run answering threads on my PRs goes deep by default, at the depth set, and deep "
+              + "for one the ladder lacks: \(byDefault) \(chosen) \(unknown) \(fallback)",
+              byDefault == ["deep"] && chosen == ["quick"] && unknown == "deep" && fallback == ["deep"])
+        store.queuedTasks = []
+        emptyBook()
     }
 
     func sharedCIComments() async {

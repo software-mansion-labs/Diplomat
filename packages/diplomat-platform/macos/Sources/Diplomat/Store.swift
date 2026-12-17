@@ -916,6 +916,25 @@ final class Store: ObservableObject {
         didSet { persistJSON(autoReviewOverrides, forKey: Keys.autoReviewOverrides) }
     }
 
+    /// The `ReviewCatalog` depth id the run that answers review threads on my PRs goes at
+    /// (`dispatchMyReview`); one the catalog does not hold reads as
+    /// `autofixThreadsDefaultDepth`. Twin of `Store.autofix_threads_depth`.
+    @Published var autofixThreadsDepth: String {
+        didSet {
+            let known = Store.autofixThreadsDepth(autofixThreadsDepth)
+            if known != autofixThreadsDepth { autofixThreadsDepth = known }
+            persist(autofixThreadsDepth, forKey: Keys.autofixThreadsDepth)
+        }
+    }
+    static let autofixThreadsDefaultDepth = "deep"
+
+    nonisolated static func autofixThreadsDepth(_ raw: String?) -> String {
+        guard let raw, ReviewCatalog.depths().contains(where: { $0.id == raw }) else {
+            return autofixThreadsDefaultDepth
+        }
+        return raw
+    }
+
     /// The depth an auto-review of `author`'s PR runs at, `me` being who I am in its repo.
     func autoReviewDepth(of author: String, me: String) -> String {
         AutoReviewDepth.resolve(author: author, me: me, overrides: autoReviewOverrides,
@@ -1323,6 +1342,7 @@ final class Store: ObservableObject {
         static let softApproveEnabled = "softApproveEnabled"
         static let autoReviewDefaultDepth = "autoReviewDefaultDepth"
         static let autoReviewOverrides = "autoReviewOverrides"
+        static let autofixThreadsDepth = "autofixThreadsDepth"
         static let verdictWithholdSkill = "verdictWithholdSkill"
         static let verdictWithholdInstaller = "verdictWithholdInstaller"
         static let verdictWithholdCommunity = "verdictWithholdCommunity"
@@ -1571,6 +1591,7 @@ final class Store: ObservableObject {
         autoReviewOverrides = defaults.data(forKey: Keys.autoReviewOverrides)
             .flatMap { try? JSONDecoder().decode([AutoReviewOverride].self, from: $0) }
             ?? AutoReviewDepth.seed
+        autofixThreadsDepth = Store.autofixThreadsDepth(defaults.string(forKey: Keys.autofixThreadsDepth))
         verdictWithholdSkill = defaults.object(forKey: Keys.verdictWithholdSkill) as? Bool ?? true
         verdictWithholdInstaller = defaults.object(forKey: Keys.verdictWithholdInstaller) as? Bool ?? true
         verdictWithholdCommunity = defaults.object(forKey: Keys.verdictWithholdCommunity) as? Bool ?? true
@@ -3453,7 +3474,9 @@ final class Store: ObservableObject {
     /// edge-trigger misses: a review already present when we first saw the PR (landed while
     /// offline / a PR opened before the monitor was watching / a spawn that failed). When
     /// the threads get resolved the PR drops out and its record is pruned.
-    private func reconcileMyReviews(snaps: [PRSnapshot], now: Date) async {
+    ///
+    /// Not private: the queue self-test drives it.
+    func reconcileMyReviews(snaps: [PRSnapshot], now: Date) async {
         var attempts = loadMyReviewAttempts()
         let owed = snaps.filter { $0.threadsIOwe > 0 }
         for s in owed {
@@ -5866,8 +5889,8 @@ final class Store: ObservableObject {
     }
 
     /// Spawn the appropriate action-button agent for a detected transition and track
-    /// it, mirroring exactly what the Resolve-conflicts / Review wizards do (Deep depth,
-    /// don't-mark-ready / no-formal-review / reply-"Fixed in <hash>").
+    /// it, mirroring exactly what the Resolve-conflicts / Review wizards do
+    /// (`autofixThreadsDepth`, don't-mark-ready / no-formal-review / reply-"Fixed in <hash>").
     private func dispatchAutofix(_ event: AutofixEvent) async {
         switch event {
         case .review(let s):
@@ -5922,14 +5945,14 @@ final class Store: ObservableObject {
         return await dispatchAgent(job, source: .auto, attemptNumber: attemptNumber)
     }
 
-    /// Reply-to-reviews on one of MY PRs (Deep, fix-on-branch, "Fixed in <hash>",
-    /// no formal review) — the my-reviews monitor's job builder. Returns whether an
-    /// agent launched, so the reconciler only starts its backoff on a real spawn.
+    /// Reply-to-reviews on one of MY PRs (at `autofixThreadsDepth`, fix-on-branch,
+    /// "Fixed in <hash>", no formal review) — the my-reviews monitor's job builder. Returns
+    /// whether an agent launched, so the reconciler only starts its backoff on a real spawn.
     @discardableResult
     private func dispatchMyReview(_ s: PRSnapshot, attemptNumber: Int = 1) async -> Bool {
         let key = item(url: s.url, number: s.number)
         guard let root = root(ofItem: key) else { return false }
-        var cfg = ReviewConfig(depth: "deep", target: .specific, me: knownMe(for: root),
+        var cfg = ReviewConfig(depth: autofixThreadsDepth, target: .specific, me: knownMe(for: root),
                                markReady: false, leaveReviews: false, replyToReviews: true,
                                specificPR: String(s.number), specificAuthor: .mine)
         cfg.home = root

@@ -96,6 +96,9 @@ PIPELINE_ATTEMPTS = "pipelineAttempts"
 #: The depth of a root's fix and review runs until its Depth slider moves. Twin of
 #: ``Store.pipelineDefaultDepth``.
 PIPELINE_DEFAULT_DEPTH = "deep"
+#: The depth the run that answers review threads on my PRs goes at until set. Twin of
+#: ``Store.autofixThreadsDefaultDepth``.
+AUTOFIX_THREADS_DEFAULT_DEPTH = "deep"
 GITHUB_LOGIN_UNKNOWN = "GitHub login unknown — is `gh` installed and authenticated?"
 
 
@@ -1325,6 +1328,18 @@ class Store(QObject):
     def auto_review_overrides(self, value: list[autofix.AutoReviewOverride]) -> None:
         self._settings.setValue("autoReviewOverrides",
                                 json.dumps([r.to_json() for r in value]))
+
+    @property
+    def autofix_threads_depth(self) -> str:
+        """The review depth id the run that answers review threads on my PRs goes at;
+        one :func:`review.depth_ids` does not hold reads as
+        :data:`AUTOFIX_THREADS_DEFAULT_DEPTH`. Twin of ``Store.autofixThreadsDepth``."""
+        value = self._settings.value("autofixThreadsDepth", AUTOFIX_THREADS_DEFAULT_DEPTH, str)
+        return value if value in review.depth_ids() else AUTOFIX_THREADS_DEFAULT_DEPTH
+
+    @autofix_threads_depth.setter
+    def autofix_threads_depth(self, value: str) -> None:
+        self._settings.setValue("autofixThreadsDepth", str(value))
 
     def auto_review_depth(self, author: str, me: str) -> str:
         """The depth an auto-review of ``author``'s PR runs at, ``me`` being who I am in
@@ -2826,7 +2841,7 @@ class Store(QObject):
         if root is None:
             return False
         payload = review.ReviewConfig(
-            depth="deep",
+            depth=self.autofix_threads_depth,
             target=PRTarget.SPECIFIC,
             me=self.known_me(root),
             mark_ready=False,
