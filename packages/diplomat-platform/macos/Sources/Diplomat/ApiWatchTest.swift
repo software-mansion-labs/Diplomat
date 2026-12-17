@@ -68,7 +68,7 @@ enum ApiWatchTest {
         let agentTTYs: Set<String> = ["ttys011", "ttys012", "ttys013", "ttys014"]
         func scan(_ working: String, at now: Date) async {
             await store.apiErrorScanStep(sessions: sessions(working), agentTTYs: agentTTYs,
-                                         now: now) { tty in
+                                         now: now) { tty, _ in
                 sent.append(tty)
                 return tty != "/dev/ttys014"  // no session owns it any more
             }
@@ -99,7 +99,7 @@ enum ApiWatchTest {
         // state to the ttys it was handed, so a scan handed none forgets every session:
         // ttys011 is inside a 2m window here, and two scans later it is nudged again.
         await store.apiErrorScanStep(sessions: sessions(" retry 4"), agentTTYs: [],
-                                     now: t0.addingTimeInterval(60)) { tty in
+                                     now: t0.addingTimeInterval(60)) { tty, _ in
             sent.append(tty); return true
         }
         await scan(" retry 5", at: t0.addingTimeInterval(80))
@@ -114,13 +114,33 @@ enum ApiWatchTest {
         var keptSent: [String] = []
         for at in [0.0, 20, 40, 80, 100] {
             await kept.apiErrorScanStep(sessions: sessions(" retry 5"), agentTTYs: agentTTYs,
-                                        now: t0.addingTimeInterval(at)) { tty in
+                                        now: t0.addingTimeInterval(at)) { tty, _ in
                 keptSent.append(tty)
                 return tty != "/dev/ttys014"
             }
         }
         check("…and with nothing forgotten it is nudged once, inside that same window",
               keptSent.filter { $0 == "/dev/ttys011" }.count == 1)
+
+        // The line typed is the one Settings holds, made one line; blank is the default.
+        check("a nudge is one line, and blank or only breaks is the default",
+              ApiErrorWatcher.nudge("") == ApiErrorWatcher.continueMessage
+                && ApiErrorWatcher.nudge(" \n\u{2028}\t") == ApiErrorWatcher.continueMessage
+                && ApiErrorWatcher.nudge("  keep\ngoing\u{2029}now\u{7}  ") == "keep going now"
+                && ApiErrorWatcher.nudge("Weiter, bitte") == "Weiter, bitte")
+        var typed: [String] = []
+        for message in ["", "Retry\nthat"] {
+            let set = Store()
+            set.apiWatchMessage = message
+            for at in [0.0, 20] {
+                await set.apiErrorScanStep(sessions: sessions(" retry"), agentTTYs: ["ttys011"],
+                                           now: t0.addingTimeInterval(at)) { _, line in
+                    typed.append(line); return true
+                }
+            }
+        }
+        check("…and the stalled agent is sent the default until Settings sets a line, then "
+              + "that line: \(typed)", typed == [ApiErrorWatcher.continueMessage, "Retry that"])
 
         // The other direction, over the tree a spawn leaves on a box whose ~/.zshrc execs
         // tmux: the window's session runs a wrapper, the wrapper runs a tmux client, and

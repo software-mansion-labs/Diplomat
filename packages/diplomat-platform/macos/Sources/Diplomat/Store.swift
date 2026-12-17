@@ -992,6 +992,11 @@ final class Store: ObservableObject {
             if apiWatchEnabled && !oldValue && !Headless.active { Task { await runApiErrorScanOnce() } }
         }
     }
+    /// The line typed into a stalled agent, as set; sent as `ApiErrorWatcher.nudge` makes
+    /// it, so blank sends `ApiErrorWatcher.continueMessage`.
+    @Published var apiWatchMessage: String {
+        didSet { persist(apiWatchMessage, forKey: Keys.apiWatchMessage) }
+    }
 
     // MARK: Comms (the Slack watcher) settings — same key strings as the Linux store
 
@@ -1386,6 +1391,7 @@ final class Store: ObservableObject {
         static let verdictWithholdInstaller = "verdictWithholdInstaller"
         static let verdictWithholdCommunity = "verdictWithholdCommunity"
         static let apiWatchEnabled = "apiWatchEnabled"
+        static let apiWatchMessage = "apiWatchMessage"
         static let apiWatchContinues = "apiWatchContinues"
         static let myConflictAttempts = "myConflictAttempts"
         static let myCIAttempts = "myCIAttempts"
@@ -1639,6 +1645,7 @@ final class Store: ObservableObject {
         verdictWithholdInstaller = defaults.object(forKey: Keys.verdictWithholdInstaller) as? Bool ?? true
         verdictWithholdCommunity = defaults.object(forKey: Keys.verdictWithholdCommunity) as? Bool ?? true
         apiWatchEnabled = defaults.object(forKey: Keys.apiWatchEnabled) as? Bool ?? true
+        apiWatchMessage = defaults.string(forKey: Keys.apiWatchMessage) ?? ""
         settingsExplain = defaults.bool(forKey: Keys.settingsExplain)
         commsEnabled = defaults.object(forKey: Keys.commsEnabled) as? Bool ?? false
         commsKeywordsRaw = defaults.string(forKey: Keys.commsKeywordsRaw) ?? ""
@@ -6220,22 +6227,22 @@ final class Store: ObservableObject {
             AgentProbes.ttysRunningAnAgent(now: Date().timeIntervalSince1970)
         }.value
         guard let agentTTYs = ttys.value else { return }
-        await apiErrorScanStep(sessions: sessions, agentTTYs: agentTTYs, now: Date()) { tty in
+        await apiErrorScanStep(sessions: sessions, agentTTYs: agentTTYs, now: Date()) { tty, message in
             await Task.detached(priority: .userInitiated) {
-                ApiErrorWatcher.sendContinue(tty: tty)
+                ApiErrorWatcher.sendContinue(tty: tty, message: message)
             }.value
         }
     }
 
     /// The scan's whole decision — which sessions may be written to, which of those are
     /// confirmed stalled, and which are still inside a backoff — over evidence already
-    /// read, with the writing left to `send`.
+    /// read, with the writing left to `send`: a tty and the line to type into it.
     ///
     /// Split out so it can be driven without a terminal: everything above is AppleEvents
     /// and `ps`, and everything below types into somebody's session. `ApiWatchTest` is
     /// the check that drives it.
     func apiErrorScanStep(sessions: [ApiErrorWatcher.Session], agentTTYs: Set<String>,
-                          now: Date, send: (String) async -> Bool) async {
+                          now: Date, send: (String, String) async -> Bool) async {
         var erroring = Set<String>()
         for s in sessions {
             // A session no agent is running in is left alone whatever it shows. The
@@ -6257,7 +6264,7 @@ final class Store: ObservableObject {
             guard stalled else { continue }
             // Still inside this session's current backoff window — hold off.
             if let b = apiErrorBackoff[s.tty], now < b.nextAllowed { continue }
-            let sent = await send(s.tty)
+            let sent = await send(s.tty, ApiErrorWatcher.nudge(apiWatchMessage))
             // Only count/audit a nudge that actually landed — the send scripts now
             // report whether any session owned the tty.
             guard sent else { continue }

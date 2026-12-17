@@ -14,7 +14,21 @@ import DiplomatCore
 // a line of input, and in a plain shell that runs it as a command.
 // The tty is the unifying key across both terminals.
 enum ApiErrorWatcher {
+    /// The nudge while Settings sets none (`Store.apiWatchMessage`).
     static let continueMessage = "Go on, there was a Claude API error, continue as normal"
+
+    /// `typed` as the one line it is submitted as: every control character and line or
+    /// paragraph separator a space, since a newline would submit what follows as a line
+    /// of its own, then trimmed; blank is `continueMessage`. Python twin: `apiwatch.nudge`.
+    static func nudge(_ typed: String) -> String {
+        let breaks: Set<Unicode.GeneralCategory> = [.control, .lineSeparator, .paragraphSeparator]
+        var line = String.UnicodeScalarView()
+        for scalar in typed.unicodeScalars {
+            line.append(breaks.contains(scalar.properties.generalCategory) ? " " : scalar)
+        }
+        let trimmed = String(line).trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? continueMessage : trimmed
+    }
 
     /// How many non-empty visible lines from the bottom we scan for the error. A tall
     /// prompt/status box under the error line can push it ~17 lines up, so 30 keeps it in
@@ -91,7 +105,7 @@ enum ApiErrorWatcher {
         return fresh
     }
 
-    /// Send the continue nudge to whichever session/tab/pane owns `tty` (submits it as
+    /// Send `message`, a `nudge`, to whichever session/tab/pane owns `tty` (submits it as
     /// the next line of input — iTerm `write text` / Terminal `do script … in tab` /
     /// tmux `send-keys`). Returns whether a session with that tty was actually found and
     /// written to — the caller must not count/audit a nudge that never landed.
@@ -99,8 +113,8 @@ enum ApiErrorWatcher {
     /// tmux is tried last, matching the dump: a tty a scriptable terminal owns is typed
     /// into through that terminal, and tmux catches the panes none of them shows.
     @discardableResult
-    static func sendContinue(tty: String) -> Bool {
-        let msg = escape(continueMessage)
+    static func sendContinue(tty: String, message: String = continueMessage) -> Bool {
+        let msg = escape(message)
         var sent = false
         if isRunning("com.googlecode.iterm2"), run(itermSendScript(tty: tty, msg: msg)) != nil {
             sent = true
@@ -110,7 +124,7 @@ enum ApiErrorWatcher {
         }
         // Not `msg`: that is escaped for embedding in an AppleScript string literal, and
         // tmux takes the argument as it is written.
-        if !sent { sent = TerminalFocus.sendLine(tty: tty, text: continueMessage) }
+        if !sent { sent = TerminalFocus.sendLine(tty: tty, text: message) }
         return sent
     }
 

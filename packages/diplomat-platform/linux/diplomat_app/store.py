@@ -1450,6 +1450,16 @@ class Store(QObject):
         self._settings.setValue("apiWatchEnabled", bool(value))
 
     @property
+    def api_watch_message(self) -> str:
+        """The line typed into a stalled agent, as set; sent as :func:`apiwatch.nudge`
+        makes it, so blank sends :data:`apiwatch.CONTINUE_MESSAGE`."""
+        return self._settings.value("apiWatchMessage", "", str)
+
+    @api_watch_message.setter
+    def api_watch_message(self, value: str) -> None:
+        self._settings.setValue("apiWatchMessage", str(value))
+
+    @property
     def api_watch_continues(self) -> int:
         return self._settings.value("apiWatchContinues", 0, int)
 
@@ -5221,7 +5231,7 @@ class Store(QObject):
             b = self._apiwatch_backoff.get(key)
             if b and now < b["nextAllowed"]:  # still inside this pane's backoff window
                 continue
-            if not tmuxwatch.send_continue(p, apiwatch.CONTINUE_MESSAGE):
+            if not tmuxwatch.send_continue(p, apiwatch.nudge(self.api_watch_message)):
                 continue  # pane vanished — don't count a nudge that never landed
             self.api_watch_continues += 1
             nxt = apiwatch.next_backoff(b["interval"] if b else None)
