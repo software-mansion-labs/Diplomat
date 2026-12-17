@@ -22,14 +22,13 @@ INSTALL = (
 )
 
 
-@pytest.fixture
-def written(tmp_path: Path) -> str:
-    """Run the installer against a throwaway HOME and return the unit it wrote."""
+def _install(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
+    """Run the installer against a throwaway HOME."""
     # systemctl is stubbed out: the script enables the timer, which would reach the
     # real user manager (XDG_RUNTIME_DIR, not HOME) and fail under `set -e` because
     # the unit it names lives in this tmp_path instead of the real search path.
     bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
     stub = bin_dir / "systemctl"
     stub.write_text("#!/bin/sh\nexit 0\n")
     stub.chmod(0o755)
@@ -40,9 +39,20 @@ def written(tmp_path: Path) -> str:
         "XDG_CONFIG_HOME": str(tmp_path / ".config"),
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
     }
-    proc = subprocess.run(
-        ["bash", str(INSTALL)], env=env, capture_output=True, text=True
+    return subprocess.run(
+        ["bash", str(INSTALL), *args], env=env, capture_output=True, text=True
     )
+
+
+def _on_calendar(tmp_path: Path) -> str:
+    timer = (tmp_path / ".config" / "systemd" / "user" / "diplomat-update.timer").read_text()
+    return next(ln for ln in timer.splitlines() if ln.startswith("OnCalendar="))
+
+
+@pytest.fixture
+def written(tmp_path: Path) -> str:
+    """Run the installer against a throwaway HOME and return the unit it wrote."""
+    proc = _install(tmp_path)
     assert proc.returncode == 0, proc.stderr
     # A heredoc that runs what it meant to quote says so on stderr and carries on.
     assert "command not found" not in proc.stderr, proc.stderr
@@ -77,3 +87,28 @@ def test_the_relaunched_tray_outlives_the_oneshot(written: str) -> None:
     # Only ever discussed in the comments: setting it strands the oneshot in
     # 'active (exited)', where the daily start is a no-op.
     assert not any(ln.startswith("RemainAfterExit") for ln in directives)
+
+
+def test_the_timer_runs_daily_at_six_unless_told_otherwise(written: str, tmp_path: Path) -> None:
+    assert _on_calendar(tmp_path) == "OnCalendar=*-*-* 06:00:00"
+
+
+def test_the_timer_runs_at_the_time_given_and_a_rerun_keeps_it(tmp_path: Path) -> None:
+    assert _install(tmp_path, "--at=7:05").returncode == 0
+    assert _on_calendar(tmp_path) == "OnCalendar=*-*-* 07:05:00"
+    # install-autostart.sh runs it with no time, and must not undo the one chosen.
+    assert _install(tmp_path).returncode == 0
+    assert _on_calendar(tmp_path) == "OnCalendar=*-*-* 07:05:00"
+
+
+@pytest.mark.parametrize("at", ["24:00", "07:60", "7", "07:5x", ""])
+def test_a_time_that_is_not_one_is_refused(tmp_path: Path, at: str) -> None:
+    assert _install(tmp_path, "--at=23:59").returncode == 0
+    proc = _install(tmp_path, f"--at={at}")
+    if at == "":
+        # An empty --at is no time given: the installed one stands.
+        assert proc.returncode == 0, proc.stderr
+    else:
+        assert proc.returncode == 1
+        assert proc.stderr == f"Not a time of day: {at} - give HH:MM, from 00:00 to 23:59.\n"
+    assert _on_calendar(tmp_path) == "OnCalendar=*-*-* 23:59:00"

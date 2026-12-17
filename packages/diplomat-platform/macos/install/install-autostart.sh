@@ -25,30 +25,8 @@ rm -rf "/Applications/$APP" "$HOME/Applications/$APP" \
   || echo "Could not remove an old copy of $APP; delete it by hand, a click on it starts stale code." >&2
 
 # Write the LaunchAgent.
-. "$HERE/agent-launcher.sh"
-PROGRAM="$(agent_program "$BIN")"
+"$HERE/install-login-entry.sh" "$BIN"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-mkdir -p "$HOME/Library/LaunchAgents"
-cat > "$PLIST" <<PL
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$LABEL</string>
-  <key>ProgramArguments</key>
-  <array>$PROGRAM</array>
-  <!-- An unattended start: no window, and the frontmost app keeps focus. -->
-  <key>EnvironmentVariables</key>
-  <dict><key>DIPLOMAT_BACKGROUND</key><string>1</string></dict>
-  <key>RunAtLoad</key><true/>
-  <key>ProcessType</key><string>Interactive</string>
-  <!-- ~/Library/Logs, not /tmp: a predictable name in the shared, sticky /tmp can
-       be pre-created by another user (breaking logging) and is purged periodically. -->
-  <key>StandardErrorPath</key><string>$HOME/Library/Logs/diplomat.err.log</string>
-</dict>
-</plist>
-PL
-echo "Wrote $PLIST"
 
 # Kill any running/old instance + old agent, then (re)load. RunAtLoad starts it now.
 # The watchdog goes first, or it could launch the app again in between; it is
