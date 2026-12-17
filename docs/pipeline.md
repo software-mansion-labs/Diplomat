@@ -516,7 +516,7 @@ disabled while the pipeline is off, and **Rate now**, **Fracture** and
 
 All of them are on the **Pipeline** page of Settings, every switch but a repo's **default off**; the rows under
 the master switch are dimmed while it is off. A switch turned on syncs at once. One turned off (a repo's too),
-or **Label** or **Whose issues** narrowed, also stops a sync already running, which reads the switches again (`control.json`)
+or **Label** narrowed or **Whose issues** changed, also stops a sync already running, which reads the switches again (`control.json`)
 before every step it takes and every `claude` call.
 
 - **Run the Pipeline** - the sync itself. With every switch below off it only

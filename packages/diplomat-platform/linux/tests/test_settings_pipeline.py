@@ -131,7 +131,7 @@ def test_the_pipeline_rows_read_as_settings_json_has_them(make_view, monkeypatch
          "Risk and complexity, each by one model call with read-only tools, kept on this "
          "machine."),
         ("Open fix PRs", "Open fix PRs",
-         "For each issue within its repo's limit, and each you take over."),
+         "For issues within their repo's limit, and each you take over."),
         ("Fast-track my PRs", "Fast-track my PRs",
          "Reviews each fix PR until a review finds nothing, then marks it cleared."),
         ("Merge cleared PRs", "Merge cleared PRs",
