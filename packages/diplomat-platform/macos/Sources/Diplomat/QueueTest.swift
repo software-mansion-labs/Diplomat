@@ -51,6 +51,7 @@ enum QueueTest {
         await run.pausedMonitorQueue()
         await run.pausedMonitorFinds()
         await run.queueSwitch()
+        run.myPRKinds()
         run.freeSlots()
         await run.startingTask()
         await run.drainRefresh()
@@ -379,6 +380,31 @@ private extension QueueTestRun {
         store.autoTaskLimit = 1
         store.queueAutoRun = true
         check("switched back on, the queue is the drain's again",
+              store.drainableTasks.map(\.id) == [key("review-req", 4), key("conflicts", 6)])
+    }
+
+    func myPRKinds() {
+        // 8c. "Fix my PRs" kind by kind: a kind switched off is held as the whole switch
+        //     holds it, and only that kind, while the whole switch off holds all three.
+        let kinds: [(counter: Store.AutoCounter, on: ReferenceWritableKeyPath<Store, Bool>)] = [
+            (.conflicts, \.prAutofixConflicts), (.ci, \.prAutofixCI), (.myReviews, \.prAutofixThreads)]
+        let all = kinds.map(\.counter)
+        check("every kind is on by default", !all.contains { store.isPaused($0) })
+        for (counter, on) in kinds {
+            store[keyPath: on] = false
+            let alone = all.filter { store.isPaused($0) } == [counter] && !store.isPaused(.reviewRequests)
+            store.prAutofixEnabled = false
+            store[keyPath: on] = true
+            check("\(counter) switched off holds that kind alone, and the whole switch off holds every kind",
+                  alone && all.allSatisfy { store.isPaused($0) })
+            store.prAutofixEnabled = true
+        }
+        store.prAutofixConflicts = false
+        check("a queued conflict fix stays listed but is no longer the drain's to start",
+              store.queuedTasks.map(\.id) == [key("review-req", 4), key("conflicts", 6)]
+                  && store.drainableTasks.map(\.id) == [key("review-req", 4)])
+        store.prAutofixConflicts = true
+        check("…and is again once its kind is back on",
               store.drainableTasks.map(\.id) == [key("review-req", 4), key("conflicts", 6)])
     }
 

@@ -463,6 +463,28 @@ final class Store: ObservableObject {
         }
     }
 
+    /// Which of its three kinds of work the monitor above starts on its own while it is
+    /// on: conflicts, failing CI, review threads. A kind switched off is found and queued
+    /// as the whole monitor's is (`isPaused`). Persisted; turning one on kicks a poll.
+    @Published var prAutofixConflicts: Bool {
+        didSet {
+            persist(prAutofixConflicts, forKey: Keys.prAutofixConflicts)
+            if prAutofixConflicts && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
+        }
+    }
+    @Published var prAutofixCI: Bool {
+        didSet {
+            persist(prAutofixCI, forKey: Keys.prAutofixCI)
+            if prAutofixCI && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
+        }
+    }
+    @Published var prAutofixThreads: Bool {
+        didSet {
+            persist(prAutofixThreads, forKey: Keys.prAutofixThreads)
+            if prAutofixThreads && !oldValue && !Headless.active { Task { await runAutofixPollOnce() } }
+        }
+    }
+
     /// Whether to auto-dispatch a review when someone requests my review on a
     /// PR (someone else's PR → review-only, leave comments). Persisted; kicks a poll on
     /// enable. Independent of `prAutofixEnabled`.
@@ -1283,6 +1305,9 @@ final class Store: ObservableObject {
         static let colorOverrides = "colorOverrides"
         static let terminalChoice = "terminalChoice"
         static let prAutofixEnabled = "prAutofixEnabled"
+        static let prAutofixConflicts = "prAutofixConflicts"
+        static let prAutofixCI = "prAutofixCI"
+        static let prAutofixThreads = "prAutofixThreads"
         static let autofixFingerprints = "autofixFingerprints"
         static let autofixConflicts = "autofixConflictsHandled"
         static let autofixCI = "autofixCIHandled"
@@ -1526,6 +1551,9 @@ final class Store: ObservableObject {
         // Default ON (absent key ⇒ true): the pill only lights up on a live heartbeat,
         // so defaulting on can't falsely claim "active" when no monitor is running.
         prAutofixEnabled = defaults.object(forKey: Keys.prAutofixEnabled) as? Bool ?? true
+        prAutofixConflicts = defaults.object(forKey: Keys.prAutofixConflicts) as? Bool ?? true
+        prAutofixCI = defaults.object(forKey: Keys.prAutofixCI) as? Bool ?? true
+        prAutofixThreads = defaults.object(forKey: Keys.prAutofixThreads) as? Bool ?? true
         reviewRequestsEnabled = defaults.object(forKey: Keys.reviewRequestsEnabled) as? Bool ?? true
         reviewAllowlistRaw = defaults.string(forKey: Keys.reviewAllowlistRaw) ?? ""
         diplomatCommentsEnabled = defaults.object(forKey: Keys.diplomatCommentsEnabled) as? Bool ?? true
@@ -4891,24 +4919,27 @@ final class Store: ObservableObject {
         refreshAudit()
     }
 
-    /// Whether the monitor, or the Pipeline, that owns this work is switched off.
+    /// Whether the monitor, or the Pipeline, that owns this work is switched off — for
+    /// my PRs' work, the monitor or that kind of it.
     ///
     /// A switched-off monitor still finds its work and still queues it — what your
     /// PRs owe is worth seeing whether or not this machine is set to act on it — but
     /// nothing automatic starts it. It waits for "execute now", a Comms ping that asks
     /// for it (`isHeld`), or for the toggle to come back on. That is the whole
-    /// difference the two toggles make: they decide who starts the work, not whether
+    /// difference the toggles make: they decide who starts the work, not whether
     /// it is known.
     func isPaused(_ counter: AutoCounter?) -> Bool {
         switch counter {
-        case .reviewRequests:             return !reviewRequestsEnabled
-        case .myReviews, .conflicts, .ci: return !prAutofixEnabled
-        case .pipeline:                   return !pipelineEnabled
+        case .reviewRequests: return !reviewRequestsEnabled
+        case .myReviews:      return !prAutofixEnabled || !prAutofixThreads
+        case .conflicts:      return !prAutofixEnabled || !prAutofixConflicts
+        case .ci:             return !prAutofixEnabled || !prAutofixCI
+        case .pipeline:       return !pipelineEnabled
         // A review the operator asked for: no monitor owns it, so neither toggle
         // speaks for it. Switching the monitors off says what this machine may go
         // looking for, not that it should stop doing what it was told — for an ask,
         // that is what `queueAutoRun` says.
-        case nil:                         return false
+        case nil:             return false
         }
     }
 

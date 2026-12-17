@@ -1043,6 +1043,34 @@ class Store(QObject):
     def pr_autofix_enabled(self, value: bool) -> None:
         self._settings.setValue("prAutofixEnabled", bool(value))
 
+    # Which of its three kinds of work the monitor above starts on its own while it is
+    # on. A kind switched off is found and queued as the whole monitor's is
+    # (:meth:`is_paused`).
+
+    @property
+    def pr_autofix_conflicts(self) -> bool:
+        return self._settings.value("prAutofixConflicts", True, bool)
+
+    @pr_autofix_conflicts.setter
+    def pr_autofix_conflicts(self, value: bool) -> None:
+        self._settings.setValue("prAutofixConflicts", bool(value))
+
+    @property
+    def pr_autofix_ci(self) -> bool:
+        return self._settings.value("prAutofixCI", True, bool)
+
+    @pr_autofix_ci.setter
+    def pr_autofix_ci(self, value: bool) -> None:
+        self._settings.setValue("prAutofixCI", bool(value))
+
+    @property
+    def pr_autofix_threads(self) -> bool:
+        return self._settings.value("prAutofixThreads", True, bool)
+
+    @pr_autofix_threads.setter
+    def pr_autofix_threads(self, value: bool) -> None:
+        self._settings.setValue("prAutofixThreads", bool(value))
+
     @property
     def review_requests_enabled(self) -> bool:
         """Review PRs that request my review (read-only, never touches their
@@ -3992,18 +4020,23 @@ class Store(QObject):
         self.tasks_changed.emit()
 
     def is_paused(self, counter: str | None) -> bool:
-        """Whether the monitor, or the Pipeline, that owns this work is switched off.
+        """Whether the monitor, or the Pipeline, that owns this work is switched off — for
+        my PRs' work, the monitor or that kind of it.
 
         A switched-off monitor still finds its work and still queues it — what your
         PRs owe is worth seeing whether or not this machine is set to act on it — but
         nothing automatic starts it. It waits for "execute now", a Comms ping that asks
         for it (:meth:`is_held`), or for the toggle to come back on. That is the whole
-        difference the two toggles make: they decide who starts the work, not whether
+        difference the toggles make: they decide who starts the work, not whether
         it is known."""
         if counter == "review_requests":
             return not self.review_requests_enabled
-        if counter in ("my_reviews", "conflicts", "ci"):
-            return not self.pr_autofix_enabled
+        if counter == "my_reviews":
+            return not (self.pr_autofix_enabled and self.pr_autofix_threads)
+        if counter == "conflicts":
+            return not (self.pr_autofix_enabled and self.pr_autofix_conflicts)
+        if counter == "ci":
+            return not (self.pr_autofix_enabled and self.pr_autofix_ci)
         if counter == PIPELINE_COUNTER:
             return not self.pipeline_enabled
         # A review the operator asked for: no monitor owns it, so neither toggle

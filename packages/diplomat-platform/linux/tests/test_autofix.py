@@ -5089,3 +5089,51 @@ def test_the_drain_runs_a_queued_ci_fix_only_while_its_head_still_fails(
         fh.write("0")
     store._autofix_poll_once()
     assert len(calls) == 2, "the queue's dispatch starts the same backoff"
+
+
+# MARK: - Fix my PRs, kind by kind
+
+
+@pytest.mark.parametrize("switch, snap, queued", [
+    ("pr_autofix_conflicts", lambda: _snap(number=1, mergeable="CONFLICTING"),
+     "conflicts:o/r#1"),
+    ("pr_autofix_ci", lambda: _failing(1), "ci:o/r#1"),
+    ("pr_autofix_threads", lambda: _snap(number=1, unresolved=3, i_owe=1),
+     "review-reply:o/r#1"),
+])
+def test_a_kind_of_my_prs_work_switched_off_is_queued_not_started(
+        store, monkeypatch, switch, snap, queued):
+    """A kind switched off is held as the whole "Fix my PRs" switch holds it: found and
+    queued, started by nothing automatic, and the drain's again once switched back on."""
+    store.review_requests_enabled = False
+    setattr(store, switch, False)
+    calls = _spawn_recorder(monkeypatch, finish=False)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots",
+                        lambda *a, **k: [snap()])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
+                        lambda *a, **k: [])
+
+    store._autofix_poll_once()
+    store._autofix_poll_once()
+    assert calls == []
+    assert [t.id for t in store.queued_tasks] == [queued]
+    assert store.drainable_tasks == []
+
+    setattr(store, switch, True)
+    store._autofix_poll_once()
+    assert len(calls) == 1 and store.queued_tasks == []
+
+
+def test_each_kind_switch_holds_its_kind_alone_and_only_under_the_whole_switch(store):
+    kinds = {"pr_autofix_conflicts": "conflicts", "pr_autofix_ci": "ci",
+             "pr_autofix_threads": "my_reviews"}
+    assert not any(store.is_paused(c) for c in kinds.values())
+    for switch, counter in kinds.items():
+        setattr(store, switch, False)
+        assert [c for c in kinds.values() if store.is_paused(c)] == [counter]
+        assert not store.is_paused("review_requests")
+        store.pr_autofix_enabled = False
+        setattr(store, switch, True)
+        assert all(store.is_paused(c) for c in kinds.values())
+        store.pr_autofix_enabled = True
