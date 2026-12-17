@@ -65,25 +65,31 @@ function api(method, route, body, host = forgeHost, headers = credential) {
     connect.on('error', failed);
     connect.on('connect', (res, socket) => {
       if (res.statusCode !== 200) return failed(new Error(`the proxy answered ${res.statusCode}`));
-      const req = https.request({
-        host, path: route, method,
-        createConnection: () => tls.connect({ socket, servername: host, ca: fs.readFileSync(process.env.SSL_CERT_FILE) }),
-        headers: {
-          ...headers, 'user-agent': 'stand-in-agent',
-          ...(body ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } : {}),
-        },
-      }, (answer) => {
-        const chunks = [];
-        answer.on('data', (c) => chunks.push(c));
-        answer.on('end', () => {
-          const said = Buffer.concat(chunks).toString('utf8');
-          let json = null;
-          try { json = JSON.parse(said); } catch {}
-          resolve({ status: answer.statusCode, body: json ?? said });
+      // Handed over once the handshake is done: node 24.24 fails a request whose socket
+      // holds unread bytes, as one mid-handshake can (nodejs/node#68144).
+      const secure = tls.connect({ socket, servername: host, ca: fs.readFileSync(process.env.SSL_CERT_FILE) });
+      secure.once('error', failed);
+      secure.once('secureConnect', () => {
+        const req = https.request({
+          host, path: route, method,
+          createConnection: () => secure,
+          headers: {
+            ...headers, 'user-agent': 'stand-in-agent',
+            ...(body ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } : {}),
+          },
+        }, (answer) => {
+          const chunks = [];
+          answer.on('data', (c) => chunks.push(c));
+          answer.on('end', () => {
+            const said = Buffer.concat(chunks).toString('utf8');
+            let json = null;
+            try { json = JSON.parse(said); } catch {}
+            resolve({ status: answer.statusCode, body: json ?? said });
+          });
         });
+        req.on('error', failed);
+        req.end(body);
       });
-      req.on('error', failed);
-      req.end(body);
       return undefined;
     });
     connect.end();
