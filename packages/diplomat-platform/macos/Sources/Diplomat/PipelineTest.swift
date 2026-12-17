@@ -396,7 +396,8 @@ private extension PipelineTestRun {
                          (true, true, true)].map { scopeShown(github: $0.0, linear: $0.1, gitLab: $0.2) }
         print("  Label scopes shown with none, GitHub, Linear, GitLab, all mirrored: \(scopeRows)")
         check("Settings draws the label scopes whichever mirrors are on", scopeRows == [true, true, true, true, true])
-        // A checkbox's label is SwiftUI's own text: it is told apart by what it follows.
+        // SwiftUI draws a checkbox's label itself: the GitLab one is the checkbox that
+        // follows the setting.
         func checkboxes() -> [NSButton] {
             (PipelineTest.views(in: settingsWindow.contentView) as [NSButton]).filter { !($0 is NSPopUpButton) }
         }
