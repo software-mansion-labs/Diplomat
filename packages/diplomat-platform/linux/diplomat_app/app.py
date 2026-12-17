@@ -172,6 +172,7 @@ class DiplomatApp:
         # uninstall (see Store.ensure_allocator_installed_async).
         self.store.ensure_allocator_installed_async()
         self.store.publish_spawn_terminal()
+        self.store.refresh_startup_async()
 
         # The network cycle always runs; it no-ops while the switch is off.
         self.store.retire_legacy_node_async()

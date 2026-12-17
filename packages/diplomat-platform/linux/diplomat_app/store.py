@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
 from diplomat_runtime import (
@@ -68,6 +68,7 @@ from . import (
     memoryguard,
     probes,
     remotemachines,
+    startup,
 )
 
 def _trust_prompt_folder(screen: str) -> str | None:
@@ -97,6 +98,9 @@ PIPELINE_ATTEMPTS = "pipelineAttempts"
 #: ``Store.pipelineDefaultDepth``.
 PIPELINE_DEFAULT_DEPTH = "deep"
 GITHUB_LOGIN_UNKNOWN = "GitHub login unknown — is `gh` installed and authenticated?"
+#: The daily update's time while it is not installed, ``HH:MM``. Twin of
+#: ``Store.Keys.autoUpdateAt``.
+AUTO_UPDATE_AT = "autoUpdateAt"
 
 
 def app_settings() -> QSettings:
@@ -330,6 +334,8 @@ class Store(QObject):
     activity_changed = Signal()
     # Emitted when the self-update status/progress changes.
     update_changed = Signal()
+    # Emitted when the login start, the watchdog or the daily update change, or fail to.
+    startup_changed = Signal()
     # Emitted after each PR auto-fix monitor poll (status pill, counts, poll error).
     autofix_changed = Signal()
     # Emitted as each monitor poll starts, whatever started it: the poll timer runs
@@ -702,6 +708,21 @@ class Store(QObject):
         # Left by older builds; nothing reads them.
         self._settings.remove("communityIssuesEnabled")
         self._settings.remove("communityIssuesSince")
+        #: The login start, the watchdog and the daily update as installed
+        #: (:class:`startup.Startup`): read by :meth:`refresh_startup_async`, changed
+        #: through the properties of that name.
+        hour, minute = startup.parse_at(self._settings.value(AUTO_UPDATE_AT, "")) or (6, 0)
+        self.startup = startup.Startup(update_hour=hour, update_minute=minute)
+        #: What each script that failed the last change said, a line each; "" when all
+        #: of it landed.
+        self.startup_error = ""
+        #: The environment they are installed for. None in a headless run, which reads
+        #: and installs none; a test's scratch HOME and stand-in systemctl.
+        self.startup_env: Mapping[str, str] | None = (
+            None if headless.active(os.environ) else os.environ)
+        self._startup_lock = threading.Lock()
+        self._startup_wanted: startup.Startup | None = None
+        self._startup_applying = False
         self._pipeline_stale = {w.key for w in self.requested_work if w.pipeline}
         # The checkouts behind `other_repo_paths`, resolved on first read and again
         # whenever the list is set: each is a `git` call, and the wizards read this on
@@ -7550,6 +7571,110 @@ class Store(QObject):
             self.allocator_changed.emit()
             self._after_device_action()
         self._allocator_action(work)
+
+    # MARK: startup agents
+
+    @property
+    def open_at_login(self) -> bool:
+        """Starts the app at login (``install/install-login-entry.sh``)."""
+        return self.startup.open_at_login
+
+    @open_at_login.setter
+    def open_at_login(self, value: bool) -> None:
+        self._change_startup(open_at_login=bool(value))
+
+    @property
+    def reopen_after_crash(self) -> bool:
+        """Brings a dead app back within five minutes (``install/install-watchdog.sh``)."""
+        return self.startup.reopen_after_crash
+
+    @reopen_after_crash.setter
+    def reopen_after_crash(self, value: bool) -> None:
+        self._change_startup(reopen_after_crash=bool(value))
+
+    @property
+    def auto_update(self) -> bool:
+        """Updates daily at :attr:`auto_update_hour`::attr:`auto_update_minute`
+        (``install/install-autoupdate.sh``)."""
+        return self.startup.auto_update
+
+    @auto_update.setter
+    def auto_update(self, value: bool) -> None:
+        self._change_startup(auto_update=bool(value))
+
+    @property
+    def auto_update_hour(self) -> int:
+        """0-23, clamped. Kept while :attr:`auto_update` is off, for when it is turned on."""
+        return self.startup.update_hour
+
+    @auto_update_hour.setter
+    def auto_update_hour(self, value: int) -> None:
+        self._change_startup(update_hour=min(max(int(value), 0), 23))
+
+    @property
+    def auto_update_minute(self) -> int:
+        """0-59, clamped."""
+        return self.startup.update_minute
+
+    @auto_update_minute.setter
+    def auto_update_minute(self, value: int) -> None:
+        self._change_startup(update_minute=min(max(int(value), 0), 59))
+
+    def refresh_startup_async(self) -> None:
+        """Read what is installed again, off the UI thread, unless a change is under way."""
+        env = self.startup_env
+        if env is None or self._startup_applying:
+            return
+
+        def work() -> None:
+            installed = startup.read(env, self.startup)
+            with self._startup_lock:
+                if self._startup_applying:
+                    return
+            self._settle_startup(installed)
+        self.start_background(work, "startup-read")
+
+    def _change_startup(self, **change) -> None:
+        """Show ``change`` at once and install it off the UI thread. Each pass installs and
+        removes agents until they match the latest state asked for, so quick changes end
+        where the last one left them."""
+        want = dataclasses.replace(self.startup, **change)
+        if want == self.startup:
+            return
+        self._settle_startup(want)
+        if self.startup_env is None:
+            return
+        with self._startup_lock:
+            self._startup_wanted = want
+            if self._startup_applying:
+                return
+            self._startup_applying = True
+        self.start_background(self._apply_startup, "startup")
+
+    def _apply_startup(self) -> None:
+        while True:
+            with self._startup_lock:
+                want, env = self._startup_wanted, self.startup_env
+                self._startup_wanted = None
+                if want is None or env is None:
+                    self._startup_applying = False
+                    return
+            installed, error = startup.apply(want, env)
+            with self._startup_lock:
+                if self._startup_wanted is not None:
+                    continue
+            self._settle_startup(installed, error)
+
+    def _settle_startup(self, installed: startup.Startup, error: str | None = None) -> None:
+        """``startup`` set to ``installed``, its time kept for the next launch."""
+        if installed.update_at != self.startup.update_at and not headless.active(os.environ):
+            self._settings.setValue(AUTO_UPDATE_AT, installed.update_at)
+        if installed == self.startup and error in (None, self.startup_error):
+            return
+        self.startup = installed
+        if error is not None:
+            self.startup_error = error
+        self.startup_changed.emit()
 
     # MARK: self-update
 
