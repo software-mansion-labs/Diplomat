@@ -116,7 +116,6 @@ private extension PipelineTestRun {
         store.pipelineFloorSourceFiles = Store.pipelinePolicyLimit(nil, "maxSourceFiles")
         store.pipelineFloorSourceLines = Store.pipelinePolicyLimit(nil, "maxSourceLines")
         store.pipelineFloorTestLines = Store.pipelinePolicyLimit(nil, "maxTestLines")
-        store.pipelineDiffChars = Store.pipelinePolicyLimit(nil, "diffChars")
         store.pipelineSkipLabels = ""
         store.pipelineStopLabels = ""
     }
@@ -134,33 +133,29 @@ private extension PipelineTestRun {
         print("\npipeline: the policy a sync is run with")
         check("unset, pipeline.json's limits and nothing else",
               store.pipelineSettings.policy == PipelineSettings.Policy(
-                  limits: ["maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300,
-                           "diffChars": 20_000]))
+                  limits: ["maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300]))
         store.pipelineIssueModel = " haiku "
         store.pipelinePRModel = "sonnet"
         store.pipelineFloorFiles = 0
         store.pipelineFloorSourceFiles = 51
         store.pipelineFloorSourceLines = 12
         store.pipelineFloorTestLines = 100
-        store.pipelineDiffChars = 5_000
         store.pipelineSkipLabels = "chore, docs"
         store.pipelineStopLabels = "Hold"
         check("each as it stands, a limit set past its range held to it",
               store.pipelineFloorFiles == 1 && store.pipelineFloorSourceFiles == 50
                   && store.pipelineSettings.policy == PipelineSettings.Policy(
                       issueModel: " haiku ", prModel: "sonnet",
-                      limits: ["maxFiles": 1, "maxSourceFiles": 50, "maxSourceLines": 12, "maxTestLines": 100,
-                               "diffChars": 5_000],
+                      limits: ["maxFiles": 1, "maxSourceFiles": 50, "maxSourceLines": 12, "maxTestLines": 100],
                       skipLabels: "chore, docs", stopLabels: "Hold"))
         let stored = launched(["pipelineIssueModel": "haiku", "pipelinePRModel": "sonnet", "pipelineFloorFiles": 9,
                                "pipelineFloorSourceFiles": 0, "pipelineFloorSourceLines": "12",
-                               "pipelineFloorTestLines": 6.5, "pipelineDiffChars": 200_001,
+                               "pipelineFloorTestLines": 6.5,
                                "pipelineSkipLabels": "chore", "pipelineStopLabels": "hold"])
         check("a launch reads them stored, a limit that is no integer within its range as pipeline.json's",
               stored.pipelineIssueModel == "haiku" && stored.pipelinePRModel == "sonnet"
                   && stored.pipelineFloorFiles == 9 && stored.pipelineFloorSourceFiles == 2
                   && stored.pipelineFloorSourceLines == 30 && stored.pipelineFloorTestLines == 300
-                  && stored.pipelineDiffChars == 20_000
                   && stored.pipelineSkipLabels == "chore" && stored.pipelineStopLabels == "hold")
 
         // A real sync, against a `gh` answering one read: #1 rated by the model set, #2 held by

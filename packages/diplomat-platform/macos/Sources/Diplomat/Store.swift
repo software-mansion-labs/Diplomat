@@ -1326,7 +1326,7 @@ final class Store: ObservableObject {
     }
     /// The `PipelineSettings.Policy` each sync is handed (`pipelinePolicy`): the rating
     /// models and the triage (skip) and stop labels as typed, blank for `pipeline.json`'s;
-    /// the floor's limits and the rater's diff length held to their ranges.
+    /// the floor's limits held to their ranges.
     @Published var pipelineIssueModel: String {
         didSet { persist(pipelineIssueModel, forKey: Keys.pipelineIssueModel) }
     }
@@ -1355,12 +1355,6 @@ final class Store: ObservableObject {
         didSet {
             let held = pipelinePolicyHeld(pipelineFloorTestLines, "maxTestLines", Keys.pipelineFloorTestLines)
             if held != pipelineFloorTestLines { pipelineFloorTestLines = held }
-        }
-    }
-    @Published var pipelineDiffChars: Int {
-        didSet {
-            let held = pipelinePolicyHeld(pipelineDiffChars, "diffChars", Keys.pipelineDiffChars)
-            if held != pipelineDiffChars { pipelineDiffChars = held }
         }
     }
     @Published var pipelineSkipLabels: String {
@@ -1614,7 +1608,6 @@ final class Store: ObservableObject {
         static let pipelineFloorSourceFiles = "pipelineFloorSourceFiles"
         static let pipelineFloorSourceLines = "pipelineFloorSourceLines"
         static let pipelineFloorTestLines = "pipelineFloorTestLines"
-        static let pipelineDiffChars = "pipelineDiffChars"
         static let pipelineSkipLabels = "pipelineSkipLabels"
         static let pipelineStopLabels = "pipelineStopLabels"
         static let pipelineMineOnly = "pipelineMineOnly"
@@ -1889,7 +1882,6 @@ final class Store: ObservableObject {
                                                              "maxSourceLines")
         pipelineFloorTestLines = Store.pipelinePolicyLimit(defaults.object(forKey: Keys.pipelineFloorTestLines),
                                                            "maxTestLines")
-        pipelineDiffChars = Store.pipelinePolicyLimit(defaults.object(forKey: Keys.pipelineDiffChars), "diffChars")
         pipelineSkipLabels = defaults.string(forKey: Keys.pipelineSkipLabels) ?? ""
         pipelineStopLabels = defaults.string(forKey: Keys.pipelineStopLabels) ?? ""
         pipelineMineOnly = defaults.object(forKey: Keys.pipelineMineOnly) as? Bool ?? true

@@ -332,8 +332,6 @@ fast track ([the diff floor](pipeline.md#the-diff-floor)).
 - **…or past** (**2** source files; 1-50) - tests excluded (`pipelineFloorSourceFiles`).
 - **…or past** (**30** source lines; 1-10,000) (`pipelineFloorSourceLines`).
 - **…or past** (**300** test lines; 1-100,000) (`pipelineFloorTestLines`).
-- **High risk past** (**20,000** characters; 1,000-200,000) - of diff, which is also what the rater
-  reads (`pipelineDiffChars`).
 - **Skip issues labelled** (blank = `pipeline.json`'s `triageLabels`) - such an issue is no
   candidate for a fix (`pipelineSkipLabels`).
 - **Leave alone anything labelled** (blank = `pipeline.json`'s `stopLabels`) - such an issue or PR

@@ -2008,7 +2008,7 @@ class Store(QObject):
 
     # ``PipelineSettings.Policy`` (:meth:`pipeline_policy`), handed to each sync: the rating
     # models and the triage (skip) and stop labels as typed, blank for ``pipeline.json``'s;
-    # the floor's limits and the rater's diff length, each held to its range. Twins of
+    # the floor's limits, each held to its range. Twins of
     # ``Store.pipelineIssueModel`` and the rest.
 
     @property
@@ -2066,14 +2066,6 @@ class Store(QObject):
         self._set_pipeline_limit("pipelineFloorTestLines", "maxTestLines", value)
 
     @property
-    def pipeline_diff_chars(self) -> int:
-        return self._pipeline_limit("pipelineDiffChars", "diffChars")
-
-    @pipeline_diff_chars.setter
-    def pipeline_diff_chars(self, value: int) -> None:
-        self._set_pipeline_limit("pipelineDiffChars", "diffChars", value)
-
-    @property
     def pipeline_skip_labels(self) -> str:
         return str(self._settings.value("pipelineSkipLabels", "", str) or "")
 
@@ -2095,8 +2087,7 @@ class Store(QObject):
                 "limits": {"maxFiles": self.pipeline_floor_files,
                            "maxSourceFiles": self.pipeline_floor_source_files,
                            "maxSourceLines": self.pipeline_floor_source_lines,
-                           "maxTestLines": self.pipeline_floor_test_lines,
-                           "diffChars": self.pipeline_diff_chars},
+                           "maxTestLines": self.pipeline_floor_test_lines},
                 "skipLabels": self.pipeline_skip_labels, "stopLabels": self.pipeline_stop_labels}
 
     @property

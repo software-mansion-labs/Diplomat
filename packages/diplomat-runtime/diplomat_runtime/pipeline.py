@@ -141,7 +141,7 @@ def tunables() -> dict:
 #: ``pipeline.json`` holds it. Twin of ``CoreAssets.PipelineModel.policyLimits``.
 POLICY_LIMITS = {"maxFiles": ("floor", "maxFiles"), "maxSourceFiles": ("floor", "maxSourceFiles"),
                  "maxSourceLines": ("floor", "maxSourceLines"),
-                 "maxTestLines": ("floor", "maxTestLines"), "diffChars": ("rater", "diffChars")}
+                 "maxTestLines": ("floor", "maxTestLines")}
 
 
 def _whole(value: object) -> int | None:

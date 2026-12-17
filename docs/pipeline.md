@@ -563,8 +563,7 @@ before every step it takes and every `claude` call.
   already queued keeps the depth it was asked at.
 - **Safety floor** - the limits of [the diff floor](#the-diff-floor), global to every root:
   **Medium complexity past** 6 files (1-100), **…or past** 2 source files (1-50), 30 source lines
-  (1-10,000) or 300 test lines (1-100,000), and **High risk past** 20,000 characters of diff
-  (1,000-200,000), which is also how much of the diff the rater reads.
+  (1-10,000) or 300 test lines (1-100,000).
 - **Skip issues labelled** and **Leave alone anything labelled** - labels between commas or new
   lines, replacing `pipeline.json`'s [triage](#stages) and [stop](#the-merge) labels whole; blank
   keeps the file's.
@@ -588,9 +587,9 @@ JSON list of the roots switched on, missing until one is switched off), `pipelin
 and `pipelineDepths` (JSON, each root's limit or depth by its `owner/repo`, on GitLab
 `host/owner/repo`, lowercased). So is the policy each sync is handed, global to every root:
 `pipelineIssueModel` and `pipelinePRModel` (blank for `pipeline.json`'s), `pipelineFloorFiles`,
-`pipelineFloorSourceFiles`, `pipelineFloorSourceLines`, `pipelineFloorTestLines` and
-`pipelineDiffChars` (each held to its `settingsRanges` range), and `pipelineSkipLabels` and
-`pipelineStopLabels` (blank for the file's triage and stop labels).
+`pipelineFloorSourceFiles`, `pipelineFloorSourceLines` and `pipelineFloorTestLines` (each held to
+its `settingsRanges` range), and `pipelineSkipLabels` and `pipelineStopLabels` (blank for the
+file's triage and stop labels).
 
 ## Linear
 
