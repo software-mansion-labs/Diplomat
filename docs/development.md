@@ -119,7 +119,8 @@ instance that greets you at login is the one **Update** rebuilds; nothing is cop
 `/Applications`.
 
 It also installs a **second** agent, `com.ignacy.diplomat.autoupdate`, which fires
-daily at **06:00** and runs the app binary headless (`DIPLOMAT_SELF_UPDATE=1`):
+daily at **06:00**, or at the time `install-autoupdate.sh --at=HH:MM` gave it (a run
+without `--at` keeps the installed time), and runs the app binary headless (`DIPLOMAT_SELF_UPDATE=1`):
 merge upstream if the bundle's build is behind, rebuild the bundle, and relaunch a
 running instance onto it - unless the checkout's volume is below the
 [free-disk floor](automation.md#the-free-disk-floor), when it logs a `skip:` and does
@@ -142,6 +143,13 @@ acts when there is no instance at all, so it never contends with the newest-wins
 singleton or an update's relaunch. It launches the bundle the updater builds, and logs
 what it launched to the same file. Manage it with `./install/install-watchdog.sh` /
 `./install/uninstall-watchdog.sh`.
+
+The login agent alone is `./install/install-login-entry.sh` /
+`./install/uninstall-login-entry.sh`, which neither load it nor boot it out: a load
+would start a second instance now, and a bootout would end the one it started at this
+login. The next login goes by whether the plist is there. The app turns each of the
+three on and off through these same scripts, and reads one as on while its plist is
+there - the updater and the watchdog only while launchd also has them loaded.
 
 Those three starts - login, the 06:00 relaunch and the watchdog's - are unattended:
 each passes `DIPLOMAT_BACKGROUND=1`, so the app comes up with no window and leaves the

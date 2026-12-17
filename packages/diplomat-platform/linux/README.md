@@ -200,10 +200,11 @@ of the macOS LaunchAgent), and `~/.local/share/applications/diplomat.desktop`, t
 application-menu entry that opens the window.
 
 It also installs a **systemd user timer** (`diplomat-update.timer`) that fires
-daily at **06:00** and runs the launcher headless (`DIPLOMAT_SELF_UPDATE=1`):
+daily at **06:00**, or at the time `install-autoupdate.sh --at=HH:MM` gave it (a run
+without `--at` keeps the installed time), and runs the launcher headless (`DIPLOMAT_SELF_UPDATE=1`):
 fetch, merge if behind, rebuild `diplomat-core`, and relaunch a running app
 onto it, window hidden - none of it while the checkout's volume is below the
-[free-disk floor](../../../docs/automation.md#the-free-disk-floor). `Persistent=true`, so a 06:00 missed while the machine was off
+[free-disk floor](../../../docs/automation.md#the-free-disk-floor). `Persistent=true`, so a run missed while the machine was off
 runs at the next boot. A merge the launcher cannot start the two jobs from (a
 broken `PYTHONPATH`, a module that no longer imports) is rolled back before
 anything is built, and that upstream is skipped until it moves, so the fix still
@@ -221,6 +222,13 @@ hand-over to a newer instance leaves no mark, and the watchdog only acts when th
 is no instance at all, so it never contends with newest-wins or an update's
 relaunch. Manage it with `./install/install-watchdog.sh` /
 `./install/uninstall-watchdog.sh`.
+
+The login entry alone is `./install/install-login-entry.sh` /
+`./install/uninstall-login-entry.sh`, which leave the menu entry and a running app
+alone. The app turns each of the three on and off through these same scripts, and
+reads one as on while it is installed: the autostart entry there and not switched off
+(`Hidden=true`, `X-GNOME-Autostart-enabled=false`), a timer's units there and the
+timer enabled and active.
 
 ## Settings
 

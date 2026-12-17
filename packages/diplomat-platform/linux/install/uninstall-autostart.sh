@@ -4,7 +4,6 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DESKTOP="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/diplomat.desktop"
 MENU_ENTRY="${XDG_DATA_HOME:-$HOME/.local/share}/applications/diplomat.desktop"
 
 # Tear down the daily auto-update timer too (best-effort), and the watchdog before
@@ -12,12 +11,7 @@ MENU_ENTRY="${XDG_DATA_HOME:-$HOME/.local/share}/applications/diplomat.desktop"
 "${HERE}/uninstall-autoupdate.sh" || true
 "${HERE}/uninstall-watchdog.sh" || true
 
-if [[ -f "$DESKTOP" ]]; then
-  rm -f "$DESKTOP"
-  echo "Removed autostart entry: ${DESKTOP}"
-else
-  echo "No autostart entry at ${DESKTOP}"
-fi
+"${HERE}/uninstall-login-entry.sh"
 
 if [[ -f "$MENU_ENTRY" ]]; then
   rm -f "$MENU_ENTRY"

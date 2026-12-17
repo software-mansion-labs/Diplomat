@@ -1416,6 +1416,7 @@ final class Store: ObservableObject {
         static let myCIAttempts = "myCIAttempts"
         static let settingsExplain = "settingsExplain"
         static let allocatorSetupDone = "allocatorSetupDone"
+        static let autoUpdateAt = "autoUpdateAt"
         static let queuedTaskOrder = "queuedTaskOrder"
         static let selectedRepo = "selectedRepo"
         static let queueAutoRun = "queueAutoRun"
@@ -1706,6 +1707,7 @@ final class Store: ObservableObject {
                                                   configured: "\(configured.owner)/\(configured.repo)")
         pipelineStale = Set(requestedWork.filter(\.config.isPipeline).map(\.key))
         listedKey = selectedRoot.key
+        startup.setUpdateAt(defaults.string(forKey: Keys.autoUpdateAt))
         refreshLocalRepos()
         if hiddenTools.contains(selected.rawValue),
            let first = ToolKind.allCases.first(where: { !hiddenTools.contains($0.rawValue) }) {
@@ -1742,7 +1744,94 @@ final class Store: ObservableObject {
             // plain `refreshAllocatorInstall()` this used to do here.
             Task { await ensureAllocatorInstalled() }
             Task { await retireLegacyMeshNode() }
+            Task { await refreshStartup() }
         }
+    }
+
+    // MARK: startup agents
+
+    /// The login agent, the watchdog and the daily updater as installed (`Daemon.Startup`):
+    /// read by `refreshStartup`, changed through the properties below.
+    @Published private(set) var startup = Daemon.Startup()
+    /// What each script that failed the last change said, a line each; "" when all of it
+    /// landed.
+    @Published private(set) var startupError = ""
+    /// Where they are installed. nil in a headless run, which reads and installs none; a
+    /// self-test points it at a scratch home.
+    var startupSite: Daemon.Site? = Headless.active ? nil : .live
+    /// The state last asked for, until a change applies it.
+    private var startupWanted: Daemon.Startup?
+    /// The change under way.
+    private(set) var startupApplying: Task<Void, Never>?
+
+    /// Starts the app at login (`install/install-login-entry.sh`).
+    var openAtLogin: Bool {
+        get { startup.openAtLogin }
+        set { changeStartup { $0.openAtLogin = newValue } }
+    }
+
+    /// Brings a dead app back within five minutes (`install/install-watchdog.sh`).
+    var reopenAfterCrash: Bool {
+        get { startup.reopenAfterCrash }
+        set { changeStartup { $0.reopenAfterCrash = newValue } }
+    }
+
+    /// Updates daily at `autoUpdateHour`:`autoUpdateMinute` (`install/install-autoupdate.sh`).
+    var autoUpdate: Bool {
+        get { startup.autoUpdate }
+        set { changeStartup { $0.autoUpdate = newValue } }
+    }
+
+    /// 0-23, clamped. Kept while `autoUpdate` is off, for when it is turned on.
+    var autoUpdateHour: Int {
+        get { startup.updateHour }
+        set { changeStartup { $0.updateHour = min(max(newValue, 0), 23) } }
+    }
+
+    /// 0-59, clamped.
+    var autoUpdateMinute: Int {
+        get { startup.updateMinute }
+        set { changeStartup { $0.updateMinute = min(max(newValue, 0), 59) } }
+    }
+
+    /// Reads what is installed again, unless a change is under way.
+    func refreshStartup() async {
+        guard startupApplying == nil, let site = startupSite else { return }
+        let time = startup
+        let installed = await Task.detached(priority: .utility) { Daemon.startup(at: site, time: time) }.value
+        if startupApplying == nil { settleStartup(installed) }
+    }
+
+    /// Shows `change` at once and installs it off the main thread. Each pass installs and
+    /// removes agents until they match the latest state asked for, so quick changes end
+    /// where the last one left them.
+    private func changeStartup(_ change: (inout Daemon.Startup) -> Void) {
+        var want = startup
+        change(&want)
+        guard want != startup else { return }
+        settleStartup(want)
+        guard startupSite != nil else { return }
+        startupWanted = want
+        guard startupApplying == nil else { return }
+        startupApplying = Task {
+            while let want = startupWanted, let site = startupSite {
+                startupWanted = nil
+                let (installed, error) = await Task.detached(priority: .userInitiated) {
+                    Daemon.applyStartup(want, at: site)
+                }.value
+                if startupWanted == nil {
+                    settleStartup(installed)
+                    if error != startupError { startupError = error }
+                }
+            }
+            startupApplying = nil
+        }
+    }
+
+    /// `startup` set to `next`, its time kept for the next launch.
+    private func settleStartup(_ next: Daemon.Startup) {
+        if next.updateAt != startup.updateAt { persist(next.updateAt, forKey: Keys.autoUpdateAt) }
+        if next != startup { startup = next }
     }
 
     // MARK: device allocator

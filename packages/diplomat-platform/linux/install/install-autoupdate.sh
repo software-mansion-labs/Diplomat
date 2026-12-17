@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Install a systemd *user* timer that self-updates the applet daily at 06:00 —
-# the Linux analogue of a launchd StartCalendarInterval. The timer runs the
-# launcher in its headless self-update mode (DIPLOMAT_SELF_UPDATE=1): fetch,
-# merge upstream if behind, rebuild diplomat-core, relaunch a running app, and
-# launch a dead one unless the operator quit it. Persistent=true so a 6AM missed
-# while the machine was off runs at the next boot. Idempotent; safe to re-run.
+# Install a systemd *user* timer that self-updates the applet daily, at 06:00 unless
+# --at says otherwise - the Linux analogue of a launchd StartCalendarInterval. The
+# timer runs the launcher in its headless self-update mode (DIPLOMAT_SELF_UPDATE=1):
+# fetch, merge upstream if behind, rebuild diplomat-core, relaunch a running app, and
+# launch a dead one unless the operator quit it. Persistent=true so a run missed while
+# the machine was off runs at the next boot. Idempotent; safe to re-run.
+#
+# --at=HH:MM (optional): the time of day it runs at. Defaults to the installed timer's,
+# else 06:00.
 set -euo pipefail
 
 LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,9 +16,27 @@ UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 SERVICE="${UNIT_DIR}/diplomat-update.service"
 TIMER="${UNIT_DIR}/diplomat-update.timer"
 
+AT=""
+for arg in "$@"; do
+    case "$arg" in
+        --at=*) AT="${arg#--at=}" ;;
+        *) echo "Unknown argument: $arg (expected --at=HH:MM)" >&2; exit 1 ;;
+    esac
+done
+
+time_of_day() { [[ "$1" =~ ^([01]?[0-9]|2[0-3]):([0-5]?[0-9])$ ]]; }
+if [[ -n "$AT" ]]; then
+    time_of_day "$AT" || { echo "Not a time of day: $AT - give HH:MM, from 00:00 to 23:59." >&2; exit 1; }
+else
+    AT="$(sed -n 's/^OnCalendar=\*-\*-\* \([0-9]*:[0-9]*\):00$/\1/p' "$TIMER" 2>/dev/null || true)"
+    time_of_day "$AT" || AT=6:00
+fi
+time_of_day "$AT"
+AT="$(printf %02d:%02d "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))")"
+
 if ! command -v systemctl >/dev/null 2>&1; then
     echo "systemctl not found — cannot install the auto-update timer." >&2
-    echo "The Update button still works; only the 6AM schedule is unavailable." >&2
+    echo "The Update button still works; only the daily schedule is unavailable." >&2
     exit 1
 fi
 
@@ -46,10 +67,10 @@ EOF
 
 cat > "$TIMER" <<EOF
 [Unit]
-Description=Run Diplomat self-update daily at 06:00
+Description=Run Diplomat self-update daily at ${AT}
 
 [Timer]
-OnCalendar=*-*-* 06:00:00
+OnCalendar=*-*-* ${AT}:00
 Persistent=true
 
 [Install]

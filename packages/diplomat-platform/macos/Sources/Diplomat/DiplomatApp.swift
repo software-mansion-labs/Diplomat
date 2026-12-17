@@ -293,10 +293,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Task.detached { exit(RelaunchTest.run() ? 0 : 1) }
             }
         }
-        // App-window self-test: the launch mode and the window's shape. Orders no
-        // window in. Exit code = pass/fail.
+        // App-window self-test: the launch mode and the window's shape, then the agents
+        // Settings turns on and off. Orders no window in. Exit code = pass/fail.
         if env["DIPLOMAT_WINDOW_TEST"] == "1" {
-            Task { @MainActor in exit(WindowTest.run() ? 0 : 1) }
+            Task { @MainActor in
+                let window = WindowTest.run()
+                exit(await WindowTest.startupAgents() && window ? 0 : 1)
+            }
         }
         // Revival self-test: who brings a dead app back and who leaves it closed, and
         // what a deliberate quit is. Every job step is a fixture and the quit mark a

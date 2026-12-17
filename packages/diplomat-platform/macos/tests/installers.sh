@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# What install-autostart.sh, install-autoupdate.sh and install-watchdog.sh write. Runs
+# What install-autostart.sh, install-autoupdate.sh, install-watchdog.sh and the login entry's
+# two scripts write. Runs
 # a copy of install/ laid out as a scratch checkout, with HOME in it too: `swift` is a stub, so
 # build-app.sh lays the bundle out without a build, and it commits, as a checkout moving
 # during a compile would; the binary it lays out is a stub that logs its runs, so an
@@ -98,6 +99,8 @@ check "the login agent starts the bundle beside the package, through the launche
   grep -qF "<string>$LAUNCHER</string><string>$BIN</string>" "$AGENTS/com.ignacy.diplomat.plist"
 check "the login agent marks its start unattended, so it opens no window" \
   grep -qF "<key>DIPLOMAT_BACKGROUND</key><string>1</string>" "$AGENTS/com.ignacy.diplomat.plist"
+check "…and runs when loaded, which a login does" \
+  test "$(plutil -extract RunAtLoad raw "$AGENTS/com.ignacy.diplomat.plist")" = true
 check "…so the installer's own start, the operator's, opens the window once the app is up" \
   bash -c 'grep -A99 "bootstrap gui/[0-9]* .*/com.ignacy.diplomat.plist$" "$1" | grep -A99 "pgrep -xq Diplomat" | grep -qxF "open $2"' \
   _ "$SCRATCH/calls" "$PKG/Diplomat.app"
@@ -118,10 +121,32 @@ for label in com.ignacy.diplomat com.ignacy.diplomat.autoupdate com.ignacy.diplo
 done
 
 echo "installers: the auto-update installer on its own"
-/bin/rm -f "$AGENTS/com.ignacy.diplomat.autoupdate.plist"
+UPDATER="$AGENTS/com.ignacy.diplomat.autoupdate.plist"
+at() { [ "$(plutil -extract StartCalendarInterval.Hour raw "$UPDATER"):$(plutil -extract StartCalendarInterval.Minute raw "$UPDATER")" = "$1" ]; }
+/bin/rm -f "$UPDATER"
 check "install-autoupdate.sh runs with no argument" run install-autoupdate.sh
 check "…and defaults to the bundle beside the package" \
-  grep -qF "<string>$LAUNCHER</string><string>$BIN</string>" "$AGENTS/com.ignacy.diplomat.autoupdate.plist"
+  grep -qF "<string>$LAUNCHER</string><string>$BIN</string>" "$UPDATER"
+check "…and to 06:00" at 6:0
+check "install-autoupdate.sh runs with --at=7:05" run install-autoupdate.sh --at=7:05
+check "…and runs the agent at 07:05" at 7:5
+check "install-autoupdate.sh runs again with no time, as install-autostart.sh runs it" run install-autoupdate.sh "$BIN"
+check "…and keeps the time chosen" at 7:5
+check "…and the bundle named" grep -qF "<string>$LAUNCHER</string><string>$BIN</string>" "$UPDATER"
+check "--at=24:00 fails install-autoupdate.sh" eval '! run install-autoupdate.sh --at=24:00'
+check "…saying so" grep -qxF "Not a time of day: 24:00 - give HH:MM, from 00:00 to 23:59." "$SCRATCH/out"
+check "…and leaves the agent as it was" at 7:5
+
+echo "installers: the login entry's scripts, which load and stop nothing"
+cp "$AGENTS/com.ignacy.diplomat.plist" "$SCRATCH/login.plist"
+/bin/rm -f "$AGENTS/com.ignacy.diplomat.plist" && : > "$SCRATCH/calls"
+check "install-login-entry.sh runs with no argument" run install-login-entry.sh
+check "…and writes the login agent install-autostart.sh wrote" \
+  cmp -s "$AGENTS/com.ignacy.diplomat.plist" "$SCRATCH/login.plist"
+check "uninstall-login-entry.sh runs" run uninstall-login-entry.sh
+check "…and removes it" test ! -e "$AGENTS/com.ignacy.diplomat.plist"
+check "…neither of them loading, booting out or stopping anything" test ! -s "$SCRATCH/calls"
+check "install-login-entry.sh runs again" run install-login-entry.sh
 
 echo "installers: the watchdog installer on its own"
 /bin/rm -f "$AGENTS/com.ignacy.diplomat.watchdog.plist"

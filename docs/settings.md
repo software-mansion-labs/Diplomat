@@ -298,7 +298,7 @@ swaps the panel to a settings screen:
   singleton hands over). Uncommitted changes block it outright, and a conflicting
   merge is aborted with "merge by hand" rather than resolved unattended. Needs the
   source checkout on disk (`DIPLOMAT_SELF_REPO`). The same path also runs
-  **unattended daily at 06:00** - see [Autostart on login](development.md#autostart-on-login).
+  **unattended daily**, at 06:00 unless set otherwise - see [Autostart on login](development.md#autostart-on-login).
 
 All of it persists across launches: in UserDefaults (`com.ignacy.diplomat`), except
 repo roots, agent runner, model and windowed/headless, the automatic-task cap, the 4h give-up switch,
