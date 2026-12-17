@@ -99,6 +99,8 @@ check "the login agent starts the bundle beside the package, through the launche
   grep -qF "<string>$LAUNCHER</string><string>$BIN</string>" "$AGENTS/com.ignacy.diplomat.plist"
 check "the login agent marks its start unattended, so it opens no window" \
   grep -qF "<key>DIPLOMAT_BACKGROUND</key><string>1</string>" "$AGENTS/com.ignacy.diplomat.plist"
+check "…and runs when loaded, which a login does" \
+  test "$(plutil -extract RunAtLoad raw "$AGENTS/com.ignacy.diplomat.plist")" = true
 check "…so the installer's own start, the operator's, opens the window once the app is up" \
   bash -c 'grep -A99 "bootstrap gui/[0-9]* .*/com.ignacy.diplomat.plist$" "$1" | grep -A99 "pgrep -xq Diplomat" | grep -qxF "open $2"' \
   _ "$SCRATCH/calls" "$PKG/Diplomat.app"
