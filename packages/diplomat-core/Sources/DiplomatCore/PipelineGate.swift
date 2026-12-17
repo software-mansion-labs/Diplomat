@@ -53,17 +53,15 @@ public enum PipelineGate {
         return true
     }
 
-    /// The least rating a diff allows.
+    /// The least rating a diff allows, by `pipeline.json`'s floor.
     public static func floor(files: [ChangedFile], changedFiles: Int) -> PipelineRating {
-        floorWithReasons(files: files, changedFiles: changedFiles).rating
+        guard let f = (try? CoreAssets.pipeline())?.floor else { return PipelineRating(risk: .high, complexity: .high) }
+        return floorWithReasons(files: files, changedFiles: changedFiles, floor: f).rating
     }
 
-    /// `floor`, with the reason for each raise.
-    static func floorWithReasons(files: [ChangedFile], changedFiles: Int)
+    /// The least rating a diff allows by `f`, with the reason for each raise.
+    static func floorWithReasons(files: [ChangedFile], changedFiles: Int, floor f: CoreAssets.PipelineModel.Floor)
         -> (rating: PipelineRating, reasons: [String]) {
-        guard let f = (try? CoreAssets.pipeline())?.floor else {
-            return (PipelineRating(risk: .high, complexity: .high), ["assets/pipeline.json could not be read"])
-        }
         var risk = PipelineLevel.low, complexity = PipelineLevel.low
         var reasons: [String] = []
         func raise(_ level: inout PipelineLevel, to floor: PipelineLevel, _ why: String) {

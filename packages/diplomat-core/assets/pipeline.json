@@ -118,6 +118,14 @@
       }
     }
   },
+  "_settingsComment": "The Settings screen's Pipeline policy, global to every root, stands in for these where set (`PipelineSettings.Policy`): a model for `rater.model`, which also splits issues, and one for `rater.prModel`, blank keeping the file's; the four `floor` limits and `rater.diffChars`, each held to its `settingsRanges` range, both ends included, one outside it keeping the file's; and lists replacing `triageLabels` and `stopLabels` whole, an empty one keeping the file's. A sync judges labels, and a GitHub PR's files, by them as they stand; a rating, and the floor its diff (a GitLab merge request's files too) put beside it, keep what stood when it was asked, and a changed setting asks for no rating again.",
+  "settingsRanges": {
+    "maxFiles": [1, 100],
+    "maxSourceFiles": [1, 50],
+    "maxSourceLines": [1, 10000],
+    "maxTestLines": [1, 100000],
+    "diffChars": [1000, 200000]
+  },
   "fracture": {
     "maxChildren": 6,
     "instructions": [
