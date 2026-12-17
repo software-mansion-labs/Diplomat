@@ -751,9 +751,6 @@ class SettingsView(QWidget):
                 row.editor.opened()
         self.refresh()
 
-    def page_scroll(self, page_id: str) -> QScrollArea:
-        return self.page_views[page_id]
-
     def row(self, row_id: str) -> RowView:
         return self.rows[row_id]
 

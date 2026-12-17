@@ -1232,7 +1232,7 @@ def run(what: str, out: str) -> int:
             _show_whole_column(app, panel, view.results)
         else:
             view.select(page or view.pages[0].id)
-            _show_whole_column(app, panel, view.page_scroll(view.page_id))
+            _show_whole_column(app, panel, view.page_views[view.page_id])
     elif what.startswith("devices-screen"):
         _devices_screen_fixture(store, what)
         store.devices_changed.emit()
