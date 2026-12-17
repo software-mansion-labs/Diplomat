@@ -17,8 +17,8 @@ import DiplomatCore
 /// resolver calls it over, and how long its screen may sit still before it does, which
 /// belong beside the cap they hand bays back to and are read by the Linux
 /// `DIPLOMAT_AGENTS` dump, a front-end-free path with no store of its own. The memory and
-/// disk floors automatic work holds to are read by the core (`MemoryFloor`, `DiskFloor`)
-/// in every process that gates work, under their own keys.
+/// disk floors are here because the core reads them (`MemoryFloor`, `DiskFloor`) in every
+/// process that gates work.
 /// And four are for the device-allocator daemon, a Node process: the terminal spawns
 /// resolve to, published rather than set here, for it to open its repair agents in,
 /// the two idle limits it shuts devices down and takes them back by, and the module
@@ -94,11 +94,9 @@ enum AppConfig {
     /// The model OpenCode and Hermes are pinned to, or "" for that runner's own choice.
     static var agentModel: String { string(agentModelKey) }
 
-    /// The model Claude Code is pinned to as stored, a pin `AgentRunner.claudePin` drops
-    /// included.
+    /// As stored, before `AgentRunner.claudePin` vets it.
     static var claudeModel: String { string(claudeModelKey) }
 
-    /// What `runner`'s spawns are pinned to, as `AgentRunner.agentCommand` takes it.
     static func model(for runner: AgentRunner) -> String { string(runner.modelKey) }
 
     /// Whether spawns are asked to run headless; `AgentSpawner.detaches` decides whether
@@ -401,9 +399,8 @@ enum AppConfig {
         return write(obj)
     }
 
-    /// One key holding a whole number within `range`, or `fallback` for anything else.
-    /// Read as a `double` so that 2.0 is 2 and 2.5 is no value. Python twin:
-    /// `appconfig._whole`.
+    /// `fallback` unless `key` holds a whole number within `range` (2.0 counts, 2.5
+    /// doesn't). Python twin: `appconfig._whole`.
     static func whole(_ key: String, in range: ClosedRange<Int>, fallback: Int) -> Int {
         let value = double(key, fallback: .nan)
         guard value == value.rounded(), Double(range.lowerBound) <= value,
@@ -413,7 +410,6 @@ enum AppConfig {
 
     static let runDeadlineHoursRange = 1...72
 
-    /// The run deadline's length, else `AgentState.runDeadline`'s.
     static var runDeadlineHours: Int {
         whole(runDeadlineHoursKey, in: runDeadlineHoursRange,
               fallback: Int(AgentState.runDeadline / 3600))
@@ -431,26 +427,21 @@ enum AppConfig {
 
     static let agentQuietMinutesRange = 5...240
 
-    /// How long a run's screen may sit still before it is called over, else
-    /// `AgentState.quietTimeout`'s.
     static var agentQuietMinutes: Int {
         whole(agentQuietMinutesKey, in: agentQuietMinutesRange,
               fallback: Int(AgentState.quietTimeout / 60))
     }
 
-    /// `agentQuietMinutes` in seconds, the `quiet` every tick is resolved with.
     static var agentQuiet: TimeInterval { Double(agentQuietMinutes) * 60 }
 
-    /// The memory floor under which automatic work waits, as set here or else the shared
-    /// default: `MemoryFloor.floor` short of its environment override.
+    /// As set, else the shared default; the environment override is left out.
     static var minFreeMemoryPct: Int { MemoryFloor.floor(env: [:]) ?? 0 }
 
-    /// The memory floor under which the heaviest automatic agent is stopped, read as
-    /// `minFreeMemoryPct` is. As set: the stop in effect is at most the dispatch floor
-    /// (`MemoryFloor.read`).
+    /// Read as `minFreeMemoryPct` is, so not capped at the dispatch floor as the stop in
+    /// effect is (`MemoryFloor.read`).
     static var memoryStopPct: Int { MemoryFloor.stopFloor(env: [:]) ?? 0 }
 
-    /// The free-disk floor in GiB, read as `minFreeMemoryPct` is.
+    /// Read as `minFreeMemoryPct` is.
     static var minFreeDiskGiB: Double { Double(DiskFloor.floor(env: [:]) ?? 0) / Double(1 << 30) }
 
     /// Whether automatic work is held back when the rate-limit window is too low to

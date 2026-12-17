@@ -12,8 +12,8 @@ import DiplomatCore
 /// an older login agent gets the unattended mark and an older agent the launcher in front
 /// of its binary, on a scratch plist, and
 /// one launchd still runs from that older plist is loaded again, against a stand-in
-/// launchctl; and the Store reads and sets the agents Settings turns on and off through
-/// `install/`'s scripts, on a scratch home.
+/// launchctl; and the Store reads and installs the startup agents through `install/`'s
+/// scripts, on a scratch home.
 /// Orders no window in, so it takes no focus; showing, reopening and focus are checked
 /// by `scripts/macos-vm-test.sh` in a VM.
 ///
@@ -588,9 +588,8 @@ enum WindowTest {
         return failures.isEmpty
     }
 
-    /// The agents Settings turns on and off, read and set through the Store on a scratch
-    /// home, by a copy of `install/` beside a stand-in bundle, with a stand-in launchctl
-    /// that loads a plist as a file named for its label.
+    /// On a scratch home, with a copy of `install/` beside a stand-in bundle and a stand-in
+    /// launchctl that loads a plist as a file named for its label.
     static func startupAgents() async -> Bool {
         var failures: [String] = []
         func check(_ name: String, _ cond: Bool, _ detail: String) {

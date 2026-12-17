@@ -386,8 +386,7 @@ private extension QueueTestRun {
     }
 
     func myPRKinds() {
-        // 8c. "Fix my PRs" kind by kind: a kind switched off is held as the whole switch
-        //     holds it, and only that kind, while the whole switch off holds all three.
+        // 8c. "Fix my PRs" kind by kind.
         let kinds: [(counter: Store.AutoCounter, on: ReferenceWritableKeyPath<Store, Bool>)] = [
             (.conflicts, \.prAutofixConflicts), (.ci, \.prAutofixCI), (.myReviews, \.prAutofixThreads)]
         let all = kinds.map(\.counter)
@@ -2516,8 +2515,7 @@ private extension QueueTestRun {
     }
 
     func myPRThreadsDepth() async {
-        // 35b. The run answering review threads on my PRs goes at `autofixThreadsDepth`:
-        //      deep until set, and deep again for an id the review ladder does not hold.
+        // 35a. The run answering review threads on my PRs goes at `autofixThreadsDepth`.
         //      At capacity, so finds queue with their prompts.
         emptyBook()
         store.requestedWork = []
@@ -2864,8 +2862,8 @@ private extension QueueTestRun {
         try? FileManager.default.removeItem(at: heldLog)
         let lookbackAsk = key(CommandConfig.prKind, 96000)
         let monthOld = minutesAgo(20 * 24 * 60)
-        // Ten days set, the first read goes back ten, past which that command of 20 days
-        // ago is none. Argent's mark goes again after, for the default's first read below.
+        // Ten days set, the 20-day-old command is out of the first read. Argent's mark is
+        // dropped after, so the default's first read below starts afresh.
         store.diplomatCommentsLookbackDays = 10
         listed("issues", [convo("IC_0", 96000, by: "alice", "!Diplomat left before any read", at: monthOld)])
         listed("pulls", [])
@@ -3422,8 +3420,7 @@ private extension QueueTestRun {
     }
 
     func githubPollPeriod() async {
-        // 39. The monitors' poll period: `githubPollMinutes`, held to 1-60, which
-        //     `DIPLOMAT_AUTOFIX_SECS` wins over; a change wakes the loop's wait.
+        // 39. The monitors' poll period.
         let env = ProcessInfo.processInfo.environment["DIPLOMAT_AUTOFIX_SECS"]
         unsetenv("DIPLOMAT_AUTOFIX_SECS")
         let kept = store.githubPollMinutes

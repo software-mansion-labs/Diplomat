@@ -122,7 +122,6 @@ enum ApiWatchTest {
         check("…and with nothing forgotten it is nudged once, inside that same window",
               keptSent.filter { $0 == "/dev/ttys011" }.count == 1)
 
-        // The line typed is the one Settings holds, made one line; blank is the default.
         check("a nudge is one line, and blank or only breaks is the default",
               ApiErrorWatcher.nudge("") == ApiErrorWatcher.continueMessage
                 && ApiErrorWatcher.nudge(" \n\u{2028}\t") == ApiErrorWatcher.continueMessage

@@ -308,12 +308,10 @@ struct WizardBanWarning: View {
 
 // MARK: - Settings chrome
 
-// The titled card, named row and status token the Devices, Machines and Network
-// screens lay their settings out in.
+// For the Devices, Machines and Network screens.
 
 /// A small state token: an optional glyph and a word, in a tint that carries the
-/// state on its own. Used for what a card reports rather than sets, such as the
-/// allocator's version.
+/// state on its own. Used for what a card reports rather than sets.
 struct StatusPill: View {
     let text: String
     let tint: Color

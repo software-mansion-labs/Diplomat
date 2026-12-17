@@ -2,13 +2,12 @@ import SwiftUI
 import AppKit
 import DiplomatCore
 
-/// Words the editors say that settings.json does not hold: button titles and choices.
+/// Editor words settings.json does not hold.
 enum SettingsEditorText {
     static let ghLogin = "Your gh login"
     static let keychainItem = "A Keychain item"
 }
 
-/// The bespoke editor a row's `custom` names.
 struct SettingsCustomView: View {
     @EnvironmentObject var store: Store
     let kind: SettingsCustom
@@ -33,7 +32,6 @@ struct SettingsCustomView: View {
     }
 }
 
-/// The daily update's time, kept while the update is off.
 struct UpdateTimeEditor: View {
     @EnvironmentObject var store: Store
 
@@ -54,7 +52,6 @@ struct UpdateTimeEditor: View {
     }
 }
 
-/// Update now, check again, and copy what a failed update or check said.
 struct UpdateEditor: View {
     @EnvironmentObject var store: Store
 
@@ -84,7 +81,6 @@ struct UpdateEditor: View {
     }
 }
 
-/// Agents on gh's own login, or on a token read from a login-Keychain item.
 struct AgentTokenEditor: View {
     @EnvironmentObject var store: Store
     /// Picked before an item is named, which leaves the stored setting blank.
@@ -168,7 +164,7 @@ struct SlackLoginEditor: View {
 
 extension SettingsView {
     /// The line under an account: what the probe last read of it. Twin of
-    /// `settingsview.claude_account_status`.
+    /// `settingscustom.ClaudeAccounts._show_readings` and `account_status`.
     nonisolated static func claudeAccountStatus(_ reading: ClaudeAccounts.Reading?, signedIn: Bool,
                                                 setUp: Bool, now: TimeInterval) -> String {
         guard signedIn else { return "not signed in" }
@@ -181,9 +177,9 @@ extension SettingsView {
         return left + " · resets in " + (hours <= 48 ? "\(hours)h" : "\(Int((Double(hours) / 24).rounded(.toNearestOrEven)))d")
     }
 
-    /// `entries` with the directories `dirs` not already listed, or nil when that is
-    /// none. None listed stands for the default directory, which the first pick joins.
-    /// Twin of `settingsview._add_account`.
+    /// `entries` plus the `dirs` not yet listed, or nil when none is new. An empty list
+    /// stands for `~/.claude`, which the first pick keeps. Twin of
+    /// `settingscustom.ClaudeAccounts._add`.
     nonisolated static func addingClaudeAccounts(_ dirs: [String],
                                                  to entries: [AppConfig.ClaudeAccountEntry])
         -> [AppConfig.ClaudeAccountEntry]? {
@@ -197,11 +193,10 @@ extension SettingsView {
         return added ? out : nil
     }
 
-    /// The line under the `i`th root, `roots` being the resolved ones and `guessed`
-    /// whether they are a guess (`RepoRoots.guessed`). A relative path and a missing
-    /// checkout are judged before the resolved list is asked, since the list stands the
-    /// configured repo in for a lone root that has no remote, and for the first of
-    /// several none of which resolved. Mirrors `settingsview._refresh_repo_ui`.
+    /// The line under the `i`th root. A relative path and a missing checkout are judged
+    /// before `roots`, the resolved list, since it stands the configured repo in for a lone
+    /// root with no remote, and for the first of several none of which resolved. Mirrors
+    /// `settingscustom.RepoRoots._rebuild`.
     nonisolated static func rootStatus(_ i: Int, _ raw: String, roots: [PRRef.LocalRepo],
                                        guessed: Bool) -> (text: String, warn: Bool) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)

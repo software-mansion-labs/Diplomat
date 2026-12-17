@@ -2,8 +2,7 @@ import SwiftUI
 import AppKit
 import DiplomatCore
 
-/// A live line under a row or a page's title: secondary text, orange for a warning, red
-/// for a fault.
+/// A live line under a row or a page's title.
 struct SettingsStatus: Equatable {
     enum Tone { case normal, warn, bad }
     let text: String
@@ -141,7 +140,6 @@ enum SettingsAction: String, CaseIterable {
 enum SettingsRegistry {
     static let platform = SettingsModel.macOS
 
-    /// The file's pages as this platform draws them; none when it cannot be read.
     static let pages: [SettingsModel.Page] = (try? CoreAssets.settings())?.pages(on: platform) ?? []
 
     /// Every setting a row or a checkbox binds, by its id.
@@ -277,13 +275,11 @@ enum SettingsRegistry {
         return nil
     }
 
-    /// Whether the row is drawn: its `showIf` holds.
     static func visible(_ row: SettingsModel.Row, _ s: Store) -> Bool {
         guard let c = row.showIf, let a = access[c.id] else { return true }
         return c.holds(a.get(s))
     }
 
-    /// Whether the row is live: every switch its `enableIf` names is on.
     static func enabled(_ row: SettingsModel.Row, _ s: Store) -> Bool {
         row.enableIf.allSatisfy { access[$0]?.bool(s) ?? true }
     }
@@ -333,12 +329,10 @@ enum SettingsRegistry {
         (s as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13)]).width
     }
 
-    /// `v` without a fraction when it has none.
     nonisolated static func number(_ v: Double) -> String {
         v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v)
     }
 
-    /// A slider's or field's value as its row's `format` reads it.
     static func formatted(_ row: SettingsModel.Row, _ v: Double) -> String {
         guard let format = row.format else { return number(v) }
         if let named = SettingsFormat(rawValue: format) {
@@ -372,7 +366,6 @@ enum SettingsRegistry {
         }
     }
 
-    /// A terminal's segment: its name, and why it cannot be picked when it can't.
     static func terminalLabel(_ term: SpawnTerminal) -> String {
         let why = term.isInstalled ? term.unavailableReason : "not installed"
         guard let why else { return term.title }
@@ -387,8 +380,6 @@ enum SettingsRegistry {
         var id: String { page.id }
     }
 
-    /// The pages with a row matching `query`, each with those rows; a row hidden by its
-    /// `showIf` is not offered.
     static func search(_ query: String, _ s: Store) -> [Hit] {
         pages.compactMap { page in
             let rows = page.blocks.flatMap(\.rows).filter { $0.matches(query) && visible($0, s) }

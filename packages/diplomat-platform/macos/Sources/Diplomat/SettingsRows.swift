@@ -2,7 +2,6 @@ import SwiftUI
 import AppKit
 import DiplomatCore
 
-/// One live line: secondary text, orange for a warning, red for a fault.
 struct SettingsStatusLine: View {
     let status: SettingsStatus
 
@@ -22,9 +21,6 @@ struct SettingsStatusLine: View {
     }
 }
 
-/// One row: its title, help, long text on demand and status lines on the left, its control
-/// on the right, or under them for a wide one. A row whose `enableIf` is off is dimmed and
-/// its control inert.
 struct SettingsRowView: View {
     let row: SettingsModel.Row
     @Binding var expanded: Set<String>
@@ -105,8 +101,6 @@ struct SettingsLabel: View {
     }
 }
 
-/// A row's control, from its `control` and the Store property its id binds, then its
-/// `actions` as buttons.
 struct SettingsControl: View {
     let row: SettingsModel.Row
     @EnvironmentObject var store: Store
@@ -164,7 +158,7 @@ struct SettingsControl: View {
         return Binding(get: { a?.text(store) ?? "" }, set: { a?.set(store, .string($0)) })
     }
 
-    /// The option's index, or -1 for a stored value none of them holds.
+    /// Selects by index: -1, none, for a stored value no option holds.
     private var choicePicker: some View {
         let options = SettingsRegistry.options(row)
         let a = access
@@ -241,8 +235,7 @@ struct SettingsSlider: View {
     }
 }
 
-/// A number in a field with a stepper beside it, then its unit, in a fixed width so the
-/// fields of a page line up.
+/// A number field with a stepper and its unit, fixed-width so a page's fields line up.
 struct SettingsNumberField: View {
     let row: SettingsModel.Row
     @Binding var value: Double

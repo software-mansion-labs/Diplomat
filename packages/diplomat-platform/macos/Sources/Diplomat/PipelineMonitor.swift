@@ -24,7 +24,6 @@ extension Store {
         return min(max(floor, secs ?? Double(pipelineSyncMinutes * 60)), 86_400)
     }
 
-    /// `pipelineSyncMinutes` until it is set: `pipeline.json`'s `syncSecs` in whole minutes.
     static var pipelineSyncDefault: Int {
         heldMinutes(((try? CoreAssets.pipeline())?.syncSecs ?? 300) / 60, pipelineSyncRange)
     }
@@ -61,7 +60,7 @@ extension Store {
             policy: pipelinePolicy)
     }
 
-    /// Twin of `pipeline_policy`.
+    /// Twin of `Store.pipeline_policy`.
     var pipelinePolicy: PipelineSettings.Policy {
         PipelineSettings.Policy(issueModel: pipelineIssueModel, prModel: pipelinePRModel,
                                 limits: ["maxFiles": pipelineFloorFiles, "maxSourceFiles": pipelineFloorSourceFiles,
@@ -70,15 +69,13 @@ extension Store {
                                 skipLabels: pipelineSkipLabels, stopLabels: pipelineStopLabels)
     }
 
-    /// `value` held to the range of the `PipelineSettings.Policy` limit `name`; as it is while
-    /// `pipeline.json` cannot be read. Twin of `pipeline.clamped_limit`.
+    /// Twin of `pipeline.clamped_limit`.
     nonisolated static func pipelinePolicyClamped(_ value: Int, _ name: String) -> Int {
         guard let range = (try? CoreAssets.pipeline())?.policyLimit(name)?.range else { return value }
         return min(max(value, range.lowerBound), range.upperBound)
     }
 
-    /// A stored `PipelineSettings.Policy` limit: an integer within its range, else
-    /// `pipeline.json`'s value; 0 while that cannot be read. Twin of `pipeline.stored_limit`.
+    /// Twin of `pipeline.stored_limit`.
     nonisolated static func pipelinePolicyLimit(_ stored: Any?, _ name: String) -> Int {
         guard let limit = (try? CoreAssets.pipeline())?.policyLimit(name) else { return 0 }
         return (stored as? Int).flatMap { limit.range.contains($0) ? $0 : nil } ?? limit.value

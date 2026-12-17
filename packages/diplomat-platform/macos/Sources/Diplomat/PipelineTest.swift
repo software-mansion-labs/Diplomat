@@ -120,8 +120,8 @@ private extension PipelineTestRun {
         store.pipelineStopLabels = ""
     }
 
-    /// A Store launched with `stored` in the argument domain, which outranks every stored one
-    /// and lives only in this process.
+    /// A Store launched with `stored` in the argument domain, which outranks stored defaults
+    /// and never persists.
     func launched(_ stored: [String: Any]) -> Store {
         let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         UserDefaults.standard.setVolatileDomain(arguments.merging(stored) { $1 }, forName: UserDefaults.argumentDomain)
@@ -455,7 +455,6 @@ private extension PipelineTestRun {
         check("…each Complexity one writing its root's by its key",
               written == ["o/r", "gitlab.com/g/third", "g/third"]
                   && store.pipelineLimits == ["g/third": PipelineRating(risk: .low, complexity: .medium)])
-        // o/r's Risk pop-up: high asks first, once the pick is over.
         var asked: [String] = []
         var answer = false
         HighRiskLimit.confirm = { asked.append($0); return answer }
@@ -2829,7 +2828,6 @@ private extension PipelineTestRun {
         Store.pipelineTickOverride = nil
     }
 
-    /// `pipelineSyncMinutes`, held to 1-120, which `DIPLOMAT_PIPELINE_SECS` wins over.
     func syncPeriod() async {
         print("\npipeline: the sync period")
         let env = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_SECS"]

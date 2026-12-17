@@ -414,8 +414,6 @@ private extension CommsTestRun {
     }
 
     func commsDepthAsks() async {
-        // A Comms review or fix goes at `commsDepth`: each prompt model's own default until
-        // set, and that default again for an id a ladder lacks.
         func depth(_ key: String) -> String {
             store.requestedWork.first { $0.key == key }?.config.depth ?? "none"
         }
@@ -1166,8 +1164,6 @@ private extension CommsTestRun {
     }
 
     func banNoticesOff() {
-        // With ban notices off a new ban is listed and not notified; back on, only a ban
-        // made after is news. The list is put back as it was, unannounced.
         let before = notified.count
         let kept = try? Data(contentsOf: BanList.fileURL)
         func write(_ logins: [String]) {
