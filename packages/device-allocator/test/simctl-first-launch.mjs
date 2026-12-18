@@ -37,7 +37,7 @@ case "$1" in
 esac
 `);
 // Xcode's script, with PlistBuddy's output for each plist below where there is none (Linux).
-script('simctl', `#!/bin/bash
+script('simctl', `#!/usr/bin/env bash
 DEVELOPER_DIR=\${0%/usr/bin/*}
 
 PlistBuddy() {
