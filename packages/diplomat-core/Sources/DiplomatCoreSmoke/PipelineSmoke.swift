@@ -282,6 +282,12 @@ private final class Trackers {
     var requiredByRuleset: [String] = []
     /// The base branch reads as null; its rulesets run past the read's page.
     var baseUnread = false
+    /// The base branch's tip, and per tip a force-push took off it, how GitHub's compare of
+    /// that one with the tip now goes: `behind` or `diverged`.
+    var baseTip = sha("b1")
+    var baseLost: [String: String] = [:]
+    /// Per such tip, the newest commit a PR's head shares with it: that tip unless set.
+    var baseShared: [String: String] = [:]
     var rulesPast = false
     /// The ruleset's parameters, the admin rule's checks, or whether it requires them, read
     /// as null or not at all.
@@ -501,6 +507,12 @@ private final class Trackers {
                 } + (p.extraFiles[range[1]] ?? []).map { ["filename": $0, "status": "added", "sha": "\($0)@\(range[1])"] }
             } else if let p = pr(range[0]), range[1].removingPercentEncoding == p.base {
                 files = p.baseTouched.map { ["filename": $0, "status": "modified", "sha": "\($0)@\(p.base)"] }
+            } else if range[1] == baseTip {
+                return ok(["status": baseLost[range[0]] ?? "ahead", "files": [Any]()])
+            } else if baseLost[range[0]] != nil, pr(range[1]) != nil {
+                let shared = baseShared[range[0]] ?? range[0]
+                return ok(["status": shared == range[0] ? "ahead" : "diverged",
+                           "merge_base_commit": ["sha": shared], "files": [Any]()])
             } else {
                 return failed("Not Found (HTTP 404)")
             }
@@ -620,6 +632,7 @@ private final class Trackers {
         n["headRefName"] = p.headRef
         n["headRefOid"] = p.head
         n["baseRefName"] = p.base
+        n["baseRef"] = ["target": ["oid": baseTip]]
         n["changedFiles"] = p.files.count + p.moreFiles
         n["author"] = ["login": p.author]
         n["labels"] = labels(p.labels, more: p.moreLabels)
@@ -673,6 +686,7 @@ private final class Trackers {
                       "requiresLinearHistory"] { rule[field] = protection[field] ?? false }
         let ruled = requiredByAdminRule != nil || requiredByRule != nil || !protection.isEmpty
         n["baseRef"] = baseUnread ? NSNull() as Any : [
+            "target": ["oid": baseTip],
             "compare": p.behind.map { ["behindBy": $0] as Any } ?? NSNull(),
             "branchProtectionRule": ruled && !notAdmin ? rule as Any : NSNull(),
             "refUpdateRule": ruled ? ["requiredStatusCheckContexts": requiredByRule ?? []] as Any : NSNull(),
@@ -4259,6 +4273,68 @@ private func pipelineGatePass1(base: URL, root: PipelineSettings.Root, team: Pip
         check(s.writes == writes && stageOf(s.result, prURL(13)) == "cleared/fast (\(hold))",
               "#13 \(state), \(commits.map(String.init) ?? "not compared") behind its base: \(s.writes) \(stageOf(s.result, prURL(13)))")
     }
+
+    // #13 is cleared at c3 while main is at b1, then main moves to b2 before a sync merges. A
+    // force-push that took b1 off main leaves its commits in c3, which a merge would bring back
+    // unreviewed, whether c3 is behind b2 or not.
+    let lost = "its base branch lost commits it had when it was cleared"
+    // Pushed back to b2, where c3 branched off, main lost only commits c3 lacks; pushed back past
+    // b0, where c3 branched off instead, some it has.
+    let rewrites: [(String, [String: String], [String: String], Int?, Bool, String?, [String])] = [
+        ("base-moved-on", [:], [:], 0, false, nil, ["merge #13 --squash \(sha("c3"))", "comment #13"]),
+        ("base-moved-on-behind", [:], [:], 2, false, nil, ["update #13 \(sha("c3"))"]),
+        ("base-pushed-back", [sha("b1"): "behind"], [:], 0, false, lost, []),
+        ("base-pushed-back-past", [sha("b1"): "behind"], [sha("b1"): sha("b2")], 0, false, nil,
+         ["merge #13 --squash \(sha("c3"))", "comment #13"]),
+        ("base-pushed-back-further", [sha("b1"): "behind", sha("b0"): "behind"], [sha("b1"): sha("b0")], 0, false, lost, []),
+        ("base-pushed-aside", [sha("b1"): "diverged"], [:], 2, false, "is behind its base branch; " + lost, []),
+        ("base-uncompared", [:], [:], 0, true, "could not be compared with its base branch", []),
+    ]
+    for (name, gone, shared, commits, fails, hold, writes) in rewrites {
+        let t = only([13, 27])
+        try seedRerate(dir(name), 13, sha("c3"), at: t0.addingTimeInterval(-3600))
+        let s1 = sync(t, PipelineSettings(roots: [root], fastTrack: true), dir(name), t0)
+        (t.baseTip, t.baseLost, t.baseShared, t.prs[0].behind, t.compareFails) = (sha("b2"), gone, shared, commits, fails)
+        let merging = PipelineSettings(roots: [root], fastTrack: true, merge: true)
+        let calls = t.ghCalls.count
+        let s2 = sync(t, merging, dir(name), t0.addingTimeInterval(300))
+        let compared = t.ghCalls[calls...].filter { $0 == ["api", "repos/acme/app/compare/\(sha("b1"))...\(sha("b2"))?per_page=1"] }
+        let s3 = sync(t, merging, dir(name), t0.addingTimeInterval(600))
+        check(s1.writes.isEmpty && s1.events.contains { $0.kind == .cleared } && s2.writes == writes && compared.count == 1
+              && (hold == nil || s3.writes.isEmpty && stageOf(s3.result, prURL(13)) == "cleared/fast (\(hold!))"
+                  && (s2.events + s3.events).filter { $0.kind == .held }.map(\.detail) == [hold!]),
+              "#13 cleared on b1, main now b2 (\(name)): \(s2.writes) \(s3.writes) \(stageOf(s3.result, prURL(13))) "
+                + "\(compared.count) \((s2.events + s3.events).filter { $0.kind == .held }.map(\.detail))")
+    }
+    // A clear state.json holds no tip for, as one written before tips were: the next sync records
+    // it, logging no second clear.
+    let tipless = only([13, 27])
+    try seedRerate(dir("tipless"), 13, sha("c3"), at: t0.addingTimeInterval(-3600))
+    _ = sync(tipless, PipelineSettings(roots: [root], fastTrack: true), dir("tipless"), t0)
+    let stateFile = dir("tipless").appendingPathComponent("state.json")
+    var saved = try JSONSerialization.jsonObject(with: Data(contentsOf: stateFile)) as? [String: Any] ?? [:]
+    check(saved.removeValue(forKey: "clearedOn") as? [String: String] == [prURL(13): sha("b1")], "tip recorded: \(saved)")
+    try json(saved).write(to: stateFile)
+    let tl = sync(tipless, PipelineSettings(roots: [root], fastTrack: true, merge: true), dir("tipless"),
+                  t0.addingTimeInterval(300))
+    check(tl.writes == ["merge #13 --squash \(sha("c3"))", "comment #13"] && !tl.events.contains { $0.kind == .cleared },
+          "a clear with no tip recorded: \(tl.writes) \(trail(tl.events, tl.result))")
+
+    // Main moved on is merged into #13 and the clear carried to the head that made, then main is
+    // force-pushed back: that head has the commits the force-push took off.
+    let carried = only([13, 27])
+    let both = PipelineSettings(roots: [root], fastTrack: true, merge: true)
+    try seedRerate(dir("carried"), 13, sha("c3"), at: t0.addingTimeInterval(-3600))
+    _ = sync(carried, PipelineSettings(roots: [root], fastTrack: true), dir("carried"), t0)
+    (carried.baseTip, carried.prs[0].behind) = (sha("b2"), 1)
+    let cr2 = sync(carried, both, dir("carried"), t0.addingTimeInterval(300))
+    let cr3 = sync(carried, both, dir("carried"), t0.addingTimeInterval(600))
+    (carried.prs[0].ciState, carried.baseTip, carried.baseLost) = ("SUCCESS", sha("b1"), [sha("b2"): "behind"])
+    let cr4 = sync(carried, both, dir("carried"), t0.addingTimeInterval(900))
+    check(cr2.writes == ["update #13 \(sha("c3"))"] && cr3.events.contains { $0.kind == .cleared } && cr4.writes.isEmpty
+          && stageOf(cr4.result, prURL(13)) == "cleared/fast (\(lost))",
+          "main merged into #13, then force-pushed back: \(cr2.writes) \(trail(cr3.events, cr3.result)) \(cr4.writes) "
+            + stageOf(cr4.result, prURL(13)))
 
     // A recheck that failed judged no Linear issue it was to read.
     let blind = only([24])

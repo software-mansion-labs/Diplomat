@@ -402,6 +402,8 @@ its commits, its base branch and the checks it requires read only for a PR nothi
 - its rating, or its diff floor, is past its repo's limit, unless it is taken over;
 - it conflicts with its base, is behind it or could not be compared with it, or GitHub has not computed
   whether it can merge;
+- its base branch lost commits it had when the PR was cleared (a force-push) that the PR has too,
+  which its merge would bring back unreviewed, or whether it did could not be read;
 - CI was read for an older commit, is still running, or failed; it has no checks (so a repo without
   CI never merges), or every check was skipped. A failing check its base branch does not fail too
   gets the [PR auto-fix](automation.md#autonomous-monitors) monitor's Fix-CI agent, and a head it
@@ -656,7 +658,7 @@ trackers' labels, this is what a sync needs:
 - `state.json` - the labels made per repo, the items taken over, and the guards against repeating a step: each PR's
   re-rates by head, which prove a `cleared` label this Diplomat's own, and the head it was cleared
   at, which alone does for a PR taken over; the later heads that carry
-  that clear, their change the one cleared; the PRs Diplomat took off the fast track, and those a person took its label off; the items
+  that clear, their change the one cleared, and its base branch's tip at the clear or the latest carry; the PRs Diplomat took off the fast track, and those a person took its label off; the items
   whose rating, its labels, fast-track label or split failed, and when to
   try again; the issues that would not split and why, and those being split with the parts the
   model answered and those filed so far; and the issues Diplomat filed as parts, with the ban each

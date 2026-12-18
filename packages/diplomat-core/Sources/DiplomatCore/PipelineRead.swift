@@ -10,6 +10,7 @@ struct PipelineEntry {
         var passedChecks: Set<String> = []
         var baseRules: [String]? = []
         var behindBy: Int?
+        var baseKept: Bool? = true
         var unsignedCommits = false
         /// The `gh pr merge` flags every pull request rule on its base branch allows.
         var mergeFlags = PipelineRead.mergeFlags.map(\.flag)
@@ -59,6 +60,8 @@ struct PipelineEntry {
     var labeled: Set<String>?
     var headRef = ""
     var baseRef = ""
+    /// Its base branch's tip; nil when unread.
+    var baseTip: String?
     var defaultBranch = ""
     var isDraft = false
     var isCrossRepository = false
@@ -344,6 +347,7 @@ enum PipelineRead {
         }
         e.headRef = n["headRefName"] as? String ?? ""
         e.baseRef = base
+        e.baseTip = ((n["baseRef"] as? [String: Any])?["target"] as? [String: Any])?["oid"] as? String
         e.defaultBranch = defaultBranch
         e.isDraft = draft
         e.isCrossRepository = fork

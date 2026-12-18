@@ -19,6 +19,7 @@ fragment Issue on Issue {
 fragment PR on PullRequest {
   number title body url updatedAt state isDraft isCrossRepository mergeable mergeStateStatus
   isMergeQueueEnabled reviewDecision headRefName headRefOid baseRefName changedFiles
+  baseRef { target { oid } }
   author { login }
   assignees(first: 10) { nodes { login } }
   labels(first: 100) { totalCount nodes { name } }
