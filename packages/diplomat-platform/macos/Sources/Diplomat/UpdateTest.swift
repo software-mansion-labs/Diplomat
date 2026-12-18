@@ -141,12 +141,17 @@ enum UpdateTest {
         if let job = recorded().last { kill(job, SIGKILL) }
         check("a build is done once it exits, though a job its profile started holds the output",
               held.error == nil && held.seconds < 10 && fm.fileExists(atPath: built.path), "\(held)")
-        stub("echo 'Building release…'\necho \"x.swift:1:8: error: no such module 'X'\" >&2\n"
+        stub("echo 'Building release…'\necho \"x.swift:1:8: error: no such module 'X'\"\n"
              + "echo 'warning: unused'\nexit 1")
         let failed = rebuild(timeout: 20)
         if let job = recorded().last { kill(job, SIGKILL) }
         check("…and a failed one names its compiler error",
               failed.error == "build-app.sh: x.swift:1:8: error: no such module 'X'", "\(failed)")
+        stub("echo 'Building release…'\necho 'assemble-app.sh: swap failed' >&2\nexit 1")
+        let unswapped = rebuild(timeout: 20)
+        if let job = recorded().last { kill(job, SIGKILL) }
+        check("…or, without one, the last line it printed",
+              unswapped.error == "build-app.sh: assemble-app.sh: swap failed", "\(unswapped)")
         stub(builds)
 
         let staged = scratch.appendingPathComponent("staged")

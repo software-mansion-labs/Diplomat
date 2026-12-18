@@ -305,7 +305,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(WatchdogTest.run() ? 0 : 1)
         }
         // What the Update section and the 06:00 run compare with upstream, over a scratch
-        // checkout. Exit code = pass/fail.
+        // checkout, and how a rebuild ends. Exit code = pass/fail.
         if env["DIPLOMAT_UPDATE_TEST"] == "1" {
             exit(UpdateTest.run() ? 0 : 1)
         }
