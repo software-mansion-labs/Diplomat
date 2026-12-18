@@ -1527,6 +1527,20 @@ do {
     check(OpenCodeCLI.run("/bin/sh", ["-c", "true"], within: 5, anyStatus: true,
                           answered: { _ in false }) == Data() && Date().timeIntervalSince(unheld) < 2,
           "a shell gone without its answer or a job is let go at once")
+    // One stopped by a signal has not exited: it is killed at the deadline, not waited on.
+    let stoppedLock = NSLock()
+    var stoppedOut: Data?? = nil
+    DispatchQueue.global().async {
+        let out = OpenCodeCLI.run("/bin/sh", ["-c", "kill -STOP $$"], within: 1)
+        stoppedLock.lock()
+        stoppedOut = .some(out)
+        stoppedLock.unlock()
+    }
+    func stoppedReturned() -> Data?? { stoppedLock.lock(); defer { stoppedLock.unlock() }; return stoppedOut }
+    let stoppedBy = Date().addingTimeInterval(5)
+    while stoppedReturned() == nil, Date() < stoppedBy { usleep(50_000) }
+    check(stoppedReturned().map { $0 == nil } ?? false,
+          "a shell stopped by a signal is given up on at the deadline")
     // A job's name can be any bytes: one cut mid-character at the 15 Linux keeps, and one
     // ending in a character that joins the `)` after it into one.
     let names = fx.appendingPathComponent("names")
