@@ -15,7 +15,7 @@ export function startFarm(devices) {
     devices: devices.map((d) => ({ host_id: 'h1', lease_id: null, ...d })),
     leases: new Map(), // id -> {device, token, watches: Set<socket>, tunnels: Set<socket>}
     requests: [], // "METHOD /path" per REST call
-    leaseBodies: [], // the parsed body of each POST /v1/leases
+    leaseBodies: [], // each POST /v1/leases body
     refuseLease: new Set(), // device ids whose next lease is refused with 409, as if taken meanwhile
     token: API_TOKEN,
   };
