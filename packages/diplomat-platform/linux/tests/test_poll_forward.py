@@ -1,4 +1,5 @@
-"""A freed bay, an ask, a raised cap or Refresh brings the next monitor poll forward.
+"""A freed bay, an ask, or a raised cap brings the next monitor poll forward; Refresh
+starts one.
 
 The queue drains only at the top of a poll, and the poll runs every three minutes, so
 without this a bay that frees sits empty for the rest of the interval with work

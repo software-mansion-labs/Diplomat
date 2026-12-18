@@ -140,7 +140,7 @@ enum QuotaTest {
               await samples(awaiting: taken + 1, secs: 1) == taken)
         // A monitor poll ↻ starts stops at its viewer read, which `gh` fails.
         store.pinRoots([PRRef.LocalRepo(owner: "software-mansion", repo: "argent",
-                                        path: AgentSpawner.repoPath)])
+                                        path: dir.appendingPathComponent("argent").path)])
         store.usernameOverride = ""
         store.pollsEarly = true
         await store.refreshByHand()

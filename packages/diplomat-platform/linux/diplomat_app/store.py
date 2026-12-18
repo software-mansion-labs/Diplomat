@@ -603,9 +603,9 @@ class Store(QObject):
         self._poll_lock = threading.Lock()
         # When the last poll started (time.monotonic()), whatever started it.
         self._autofix_poll_started: float | None = None
-        # Whether a freed bay, a fresh ask or Refresh brings the next poll forward
-        # (:meth:`_bring_poll_forward`, :meth:`poll_by_hand`). Off unless the app's poll
-        # timer is running.
+        # Whether a freed bay or a fresh ask brings the next poll forward
+        # (:meth:`_bring_poll_forward`), and Refresh starts one (:meth:`poll_by_hand`). Off
+        # unless the app's poll timer is running.
         self.polls_early = False
         # The least time from one poll's start to a poll brought forward. A poll is 15
         # GraphQL points per root (monitor-prs 13, closed-prs 1, review-requests 1), plus

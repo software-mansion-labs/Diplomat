@@ -3526,8 +3526,9 @@ final class Store: ObservableObject {
         return autofixPollInFlight ? max(due, 1) : due
     }
 
-    /// Whether a freed bay, a fresh ask or ↻ brings the next poll forward. Off in a headless
-    /// run, which polls nothing; the queue self-test turns it on over a stand-in `gh`.
+    /// Whether a freed bay or a fresh ask brings the next poll forward, and ↻ starts one.
+    /// Off in a headless run, which polls nothing; the queue self-test turns it on over a
+    /// stand-in `gh`.
     var pollsEarly = !Headless.active
 
     /// The least time from one poll's start to a poll brought forward. A poll is 15
