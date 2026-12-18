@@ -188,7 +188,8 @@ public enum PipelineGate {
         public var mergeState: String
         /// The commits its base branch has that its head lacks; nil when unread.
         public var behindBy: Int?
-        /// Its base branch still has its tip as of the clear; nil when unread.
+        /// Its base branch still has what its head shares with the base's tip as of the clear;
+        /// nil when unread.
         public var baseKept: Bool?
         /// Its base branch has a merge queue, which `--admin` would skip.
         public var mergeQueue: Bool

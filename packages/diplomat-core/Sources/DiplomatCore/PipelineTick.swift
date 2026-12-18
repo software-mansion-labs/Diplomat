@@ -2543,16 +2543,25 @@ final class PipelineSync {
         repos[e.item.repo]?.mergeFlags.first { e.gate?.mergeFlags.contains($0) ?? true }
     }
 
-    /// Whether my cleared PR's base branch still has its tip as of the clear (`clearedOn`): a
-    /// force-push that took commits off it leaves them in a head branched after them. Nil when
-    /// unread.
+    /// Whether my cleared PR's base branch still has what its head shares with the base's tip as
+    /// of the clear (`clearedOn`): a force-push that took commits off it leaves them in a head
+    /// branched after them. Nil when unread.
     func baseKept(_ e: PipelineEntry) -> Bool? {
-        guard let root = e.root, let was = state.clearedOn[e.id], let tip = e.baseTip else { return nil }
-        if was == tip { return true }
-        let out = io.gh(["api", "repos/\(root.name)/compare/\(was)...\(tip)?per_page=1"])
-        guard out.ok, let body = (try? JSONSerialization.jsonObject(with: out.stdout)) as? [String: Any],
-              let status = body["status"] as? String else { return nil }
-        return ["ahead", "identical"].contains(status)
+        guard let root = e.root, let was = state.clearedOn[e.id], let tip = e.baseTip,
+              let head = e.item.headSha else { return nil }
+        func compare(_ from: String, _ to: String) -> [String: Any]? {
+            let out = io.gh(["api", "repos/\(root.name)/compare/\(from)...\(to)?per_page=1"])
+            return out.ok ? (try? JSONSerialization.jsonObject(with: out.stdout)) as? [String: Any] : nil
+        }
+        func inTip(_ sha: String) -> Bool? {
+            sha == tip ? true : (compare(sha, tip)?["status"] as? String).map { ["ahead", "identical"].contains($0) }
+        }
+        guard let kept = inTip(was) else { return nil }
+        if kept { return true }
+        guard let shared = (compare(was, head)?["merge_base_commit"] as? [String: Any])?["sha"] as? String else {
+            return nil
+        }
+        return shared == was ? false : inTip(shared)
     }
 
     /// Why `e` merges at `head`, for its PR: taken over, or rated within its repo's limit.

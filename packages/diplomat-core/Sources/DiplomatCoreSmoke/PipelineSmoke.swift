@@ -284,6 +284,8 @@ private final class Trackers {
     /// that one with the tip now goes: `behind` or `diverged`.
     var baseTip = sha("b1")
     var baseLost: [String: String] = [:]
+    /// Per such tip, the newest commit a PR's head shares with it: that tip unless set.
+    var baseShared: [String: String] = [:]
     var rulesPast = false
     /// The ruleset's parameters, the admin rule's checks, or whether it requires them, read
     /// as null or not at all.
@@ -505,6 +507,10 @@ private final class Trackers {
                 files = p.baseTouched.map { ["filename": $0, "status": "modified", "sha": "\($0)@\(p.base)"] }
             } else if range[1] == baseTip {
                 return ok(["status": baseLost[range[0]] ?? "ahead", "files": [Any]()])
+            } else if baseLost[range[0]] != nil, pr(range[1]) != nil {
+                let shared = baseShared[range[0]] ?? range[0]
+                return ok(["status": shared == range[0] ? "ahead" : "diverged",
+                           "merge_base_commit": ["sha": shared], "files": [Any]()])
             } else {
                 return failed("Not Found (HTTP 404)")
             }
@@ -4005,18 +4011,23 @@ private func pipelineGatePass1(base: URL, root: PipelineSettings.Root, team: Pip
     // force-push that took b1 off main leaves its commits in c3, which a merge would bring back
     // unreviewed, whether c3 is behind b2 or not.
     let lost = "its base branch lost commits it had when it was cleared"
-    let rewrites: [(String, [String: String], Int?, Bool, String?, [String])] = [
-        ("base-moved-on", [:], 0, false, nil, ["merge #13 --squash \(sha("c3"))", "comment #13"]),
-        ("base-moved-on-behind", [:], 2, false, nil, ["update #13 \(sha("c3"))"]),
-        ("base-pushed-back", [sha("b1"): "behind"], 0, false, lost, []),
-        ("base-pushed-aside", [sha("b1"): "diverged"], 2, false, "is behind its base branch; " + lost, []),
-        ("base-uncompared", [:], 0, true, "could not be compared with its base branch", []),
+    // Pushed back to b2, where c3 branched off, main lost only commits c3 lacks; pushed back past
+    // b0, where c3 branched off instead, some it has.
+    let rewrites: [(String, [String: String], [String: String], Int?, Bool, String?, [String])] = [
+        ("base-moved-on", [:], [:], 0, false, nil, ["merge #13 --squash \(sha("c3"))", "comment #13"]),
+        ("base-moved-on-behind", [:], [:], 2, false, nil, ["update #13 \(sha("c3"))"]),
+        ("base-pushed-back", [sha("b1"): "behind"], [:], 0, false, lost, []),
+        ("base-pushed-back-past", [sha("b1"): "behind"], [sha("b1"): sha("b2")], 0, false, nil,
+         ["merge #13 --squash \(sha("c3"))", "comment #13"]),
+        ("base-pushed-back-further", [sha("b1"): "behind", sha("b0"): "behind"], [sha("b1"): sha("b0")], 0, false, lost, []),
+        ("base-pushed-aside", [sha("b1"): "diverged"], [:], 2, false, "is behind its base branch; " + lost, []),
+        ("base-uncompared", [:], [:], 0, true, "could not be compared with its base branch", []),
     ]
-    for (name, gone, commits, fails, hold, writes) in rewrites {
+    for (name, gone, shared, commits, fails, hold, writes) in rewrites {
         let t = only([13, 27])
         try seedRerate(dir(name), 13, sha("c3"), at: t0.addingTimeInterval(-3600))
         let s1 = sync(t, PipelineSettings(roots: [root], fastTrack: true), dir(name), t0)
-        (t.baseTip, t.baseLost, t.prs[0].behind, t.compareFails) = (sha("b2"), gone, commits, fails)
+        (t.baseTip, t.baseLost, t.baseShared, t.prs[0].behind, t.compareFails) = (sha("b2"), gone, shared, commits, fails)
         let merging = PipelineSettings(roots: [root], fastTrack: true, merge: true)
         let calls = t.ghCalls.count
         let s2 = sync(t, merging, dir(name), t0.addingTimeInterval(300))

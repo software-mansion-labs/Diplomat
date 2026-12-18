@@ -82,7 +82,7 @@ struct PipelineState: Codable, Equatable {
     /// Per PR, the head Diplomat put `cleared` on at, until Diplomat takes it off.
     var cleared: [String: String] = [:]
     /// Per PR in `cleared`, its base branch's tip when cleared or carried (`synced`) last: a merge
-    /// waits while the base lacks it.
+    /// waits while the base lacks what the head shares with it.
     var clearedOn: [String: String] = [:]
     /// Per PR, each head it moved to whose change is, file for file, the one cleared at another,
     /// and that other head: it carries that clear.
