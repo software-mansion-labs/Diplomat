@@ -1079,6 +1079,15 @@ private extension PipelineTestRun {
         store.pipelineForce = PipelineSettings.Force(revoke: [issue])
         store.restorePipelineRevokes()
         check("…and asked again at launch, as a quit left them", store.pipelineForce.revoke == [issue, linear])
+        let control = PipelineLog.dir.appendingPathComponent("control.json")
+        var older = (try? Data(contentsOf: control))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        older["fixScope"] = nil
+        older["revoke"] = [pr, 7] as [Any]
+        try? JSONSerialization.data(withJSONObject: older).write(to: control)
+        store.pipelineForce = PipelineSettings.Force()
+        store.restorePipelineRevokes()
+        check("…from a control.json with no fixScope too, each string it lists", store.pipelineForce.revoke == [pr])
         store.pipelineForce = pressed
         store.pipelineForce.rate.insert(linear, at: 0)
         store.pipelineForce.takeover.insert(linear, at: 0)
@@ -1756,6 +1765,88 @@ private extension PipelineTestRun {
               ticks.map(\.fixScope) == [.mine] && ids() == ["issues:o/r#90015"])
         store.pipelineFixScope = .contributors
         Store.pipelineTickOverride = nil
+        clearQueue()
+        store.savePipelineAttempts([:])
+    }
+
+    func fixScopeHolds() async {
+        print("\npipeline: a change of whose issues holds the fixes queued till a sync begun since")
+        store.pipelineFastTrack = true
+        store.pipelineFixScope = .all
+        let mine = PipelineEffect.fixIssue(repo: "o/r", number: 90015, url: "https://github.com/o/r/issues/90015",
+                                           author: "latekvo")
+        let mineKey = "issues:o/r#90015"
+        func byHand(_ number: Int) -> Store.RequestedWork {
+            var ask = store.pipelineAsk(.fixIssue(repo: "o/r", number: number,
+                                                  url: "https://github.com/o/r/issues/\(number)", author: "carol"))!
+            ask.byHand = true
+            return ask
+        }
+        let hand = byHand(90016), later = byHand(90017)
+        let drained = { Set(self.store.drainableTasks.map(\.id)) }
+        await store.applyPipeline(result([fix, mine, review]), now: now)
+        store.requestOne(hand)
+        let before = drained()
+        store.pipelineFixScope = .mine
+        check("narrowed: each fix a sync queued waits, Start fix's and a review do not",
+              before == [fixKey, mineKey, reviewKey, hand.key] && drained() == [reviewKey, hand.key])
+        store.requestOne(later)
+        check("…and so does each pipeline ask queued after it, Start fix's too", !drained().contains(later.key))
+        Store.pipelineTickOverride = { settings in
+            PipelineTickResult(at: Date(), items: self.items,
+                               effects: (settings.fixScope == .mine ? [] : [self.fix]) + [mine, self.review],
+                               fixable: [hand.url, later.url])
+        }
+        await store.runPipelineSyncOnce()
+        check("…till a sync begun since withdraws the fixes it leaves out and lets the rest start",
+              Set(ids()) == [mineKey, reviewKey, hand.key, later.key] && drained() == Set(ids()))
+        store.pipelineFixScope = .mine
+        check("…and setting the one it holds holds none", drained() == Set(ids()))
+
+        // What the live app's `runPipelineSyncOnce` does when a change asks for a sync during one.
+        Store.pipelineSwitchedProbe = { if self.store.pipelineSyncing { self.store.pipelineSyncAgain = true } }
+        clearQueue()
+        store.savePipelineAttempts([:])
+        store.pipelineFixScope = .all
+        await store.applyPipeline(result([]), now: now)
+        ticks = []
+        var heldThen: Bool?
+        Store.pipelineTickOverride = { settings in
+            self.ticks.append(settings)
+            if self.ticks.count == 1 {
+                self.store.pipelineFixScope = .mine
+                return self.result([self.fix, mine])
+            }
+            heldThen = self.ids().contains(self.fixKey) && !drained().contains(self.fixKey)
+            return self.result(settings.fixScope == .mine ? [mine] : [self.fix, mine])
+        }
+        await store.runPipelineSyncOnce()
+        check("narrowed during a sync: a fix its result owes by the old scope waits for the next, which withdraws it",
+              ticks.map(\.fixScope) == [.all, .mine] && heldThen == true && ids() == [mineKey]
+                  && drained() == [mineKey])
+
+        clearQueue()
+        store.savePipelineAttempts([:])
+        await store.applyPipeline(result([fix, mine]), now: now)
+        store.pipelineFixScope = .mine
+        ticks = []
+        var keptThen: Set<String> = []
+        Store.pipelineTickOverride = { settings in
+            self.ticks.append(settings)
+            if self.ticks.count == 1 {
+                self.store.pipelineFixScope = .all
+                return self.result([mine])
+            }
+            keptThen = Set(self.ids())
+            return self.result(settings.fixScope == .mine ? [mine] : [self.fix, mine])
+        }
+        await store.runPipelineSyncOnce()
+        check("widened back during a sync: its result withdraws none the new scope owes, the next lets them start",
+              ticks.map(\.fixScope) == [.mine, .all] && keptThen == [fixKey, mineKey]
+                  && drained() == [fixKey, mineKey])
+        Store.pipelineSwitchedProbe = nil
+        Store.pipelineTickOverride = nil
+        store.pipelineFixScope = .contributors
         clearQueue()
         store.savePipelineAttempts([:])
     }
@@ -3122,6 +3213,7 @@ enum PipelineTest {
         run.identity()
         await run.controlJson()
         await run.fixScope()
+        await run.fixScopeHolds()
         await run.ownAndOtherResults()
         await run.switchedBackOn()
         await run.judgedOldAsk()
