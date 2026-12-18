@@ -7,8 +7,9 @@ import DiplomatCore
 /// with real processes holding real memory. A floor is set to 101%, which every machine
 /// is under, or to 0, which turns it off; feed, book and config are scratch as in
 /// `LowDiskTest`. The fake agents are shells on a pty of their own (`script`) whose
-/// `python3` children, and an OpenCode 2.x run's build and the daemon it leaves under a
-/// stand-in server, hold up to 2.4 GiB between them, and map a 1.25 GiB sparse file.
+/// `python3` children, with an OpenCode 2.x run's build under a stand-in server and the
+/// daemon its call leaves to launchd, hold up to 2.4 GiB between them, and map a 1.25 GiB
+/// sparse file.
 ///
 ///   DIPLOMAT_LOWMEMORY_TEST=1 swift run Diplomat
 enum LowMemoryTest {
@@ -455,12 +456,20 @@ enum LowMemoryTest {
               guardian.tick(now: 1200) == nil && standing([p, l]) && stops().count == 2
                   && tidied.reached([a.record.runID, bID]), "\(tidied.all)")
 
+        let opencodeAt = ["/Users/x/.cache/opencode/bin/opencode-pty/0.6.1-x/opencode-pty",
+                          "/Users/x/Library/Application Support/rune-opencode/cli/0.0.0-x/opencode-cli",
+                          "/x/OpenCode"]
+        let otherAt = ["/Users/x/.cache/opencode/bin/rg", "/bin/zsh"]
+        check("OpenCode's processes are told by their executable's file name, any case",
+              opencodeAt.allSatisfy(MemoryGuard.isOpenCode) && !otherAt.contains(where: MemoryGuard.isOpenCode))
+
         // An OpenCode 2.x run: its TUI holds nothing, and its tool calls run under the
         // shared server, a process outside its tree, with the run's session in their
         // environment. The server is an `opencode` link to /bin/bash, run by the link's path:
         // a copy is killed for its signature, and /bin/sh runs bash by bash's path. Its build
         // rewrites its title as node and npm do, NUL-filling the rest of its argv; the daemon
-        // its call leaves, reparented to launchd, holds memory too.
+        // its call leaves, reparented to launchd, holds memory too. The server's last sleep
+        // is exec'd, as bash 3.2 would fork it and killing the server leave it running.
         let session = "ses_diplomat_lowmemory_\(getpid())"
         let opencode = scratch.appendingPathComponent("opencode")
         let daemonPath = scratch.appendingPathComponent("daemon").path
@@ -478,11 +487,16 @@ enum LowMemoryTest {
             + "b = b'x' * (1100 << 20); import time; time.sleep(600)\" & "
             + "( OPENCODE_SESSION_ID=\(session) python3 -c \"import os, time; os.setsid(); "
             + "open('\(daemonPath)', 'w').write(str(os.getpid())); b = b'x' * (256 << 20); "
-            + "time.sleep(600)\" & ); wait; sleep 600"]
+            + "time.sleep(600)\" & ); wait; exec sleep 600"]
         var build: Int32 = 0, daemon: Int32 = 0
         defer {
-            for pid in [build, daemon] where pid > 0 { kill(pid, SIGKILL) }
-            if server.isRunning { kill(server.processIdentifier, SIGKILL) }
+            // Looked up here, as a return before the wait below leaves them unknown.
+            var left = [(try? String(contentsOfFile: daemonPath, encoding: .utf8)).flatMap(Int32.init) ?? 0]
+            if server.isRunning {
+                let id = server.processIdentifier
+                left += TerminalFocus.processes().filter { $0.value.ppid == Int(id) }.map { Int32($0.key) } + [id]
+            }
+            for pid in left where pid > 0 { kill(pid, SIGKILL) }
         }
         guard let o = runs[4], (try? server.run()) != nil, ready(o) else {
             check("the OpenCode 2.x run starts", false)

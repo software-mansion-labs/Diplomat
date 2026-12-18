@@ -241,8 +241,9 @@ jobs:
       # terminates nothing else. WINDOW_TEST builds the app window without ordering it in. REPOPATHS_TEST lays its checkouts out in a scratch dir.
       # LOWDISK_TEST mounts and fills a small disk image of its own and keeps its feed,
       # run book and config scratch, as QUEUE_TEST does. LOWMEMORY_TEST keeps the same
-      # scratch, sets its floors past what any runner has and kills only fake agents it
-      # starts, which hold up to 2.4 GiB. COMMS_TEST hands composed Slack ticks to the
+      # scratch, sets its floors past what any runner has and kills only what it starts:
+      # fake agents, and a stand-in OpenCode server with a build and a daemon, which hold
+      # up to 2.4 GiB. COMMS_TEST hands composed Slack ticks to the
       # real effect application with GitHub stood in for, and keeps
       # its feed, Comms log, run book and config scratch; nothing it queues is drained.
       # PIPELINE_TEST does the same with composed sync results, the core's tick stood

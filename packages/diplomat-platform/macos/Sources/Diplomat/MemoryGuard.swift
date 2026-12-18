@@ -13,12 +13,12 @@ import DiplomatCore
 /// outlived the run and is still Diplomat's. A panel run is the operator's session. A
 /// run's processes are its agent's tree and session (`MemoryFloor.heaviest`), and for an
 /// OpenCode 2.x run its tool calls, which run under the shared OpenCode server: a process
-/// not OpenCode's own whose environment names the run's session while its nearest
-/// OpenCode ancestor's does not, with what it started short of OpenCode's processes
-/// (`MemoryFloor.toolCalls`). macOS withholds the environment of its own programs
-/// (/bin/zsh, xcodebuild), so one that runs a call, as OpenCode's shell does, is not
-/// counted, though what it starts is. A stopped run is retired like any run whose agent
-/// exited; this only kills it, interrupts its 2.x session and closes its window.
+/// not OpenCode's own, under one of OpenCode's, whose environment names the run's session,
+/// with what it started short of OpenCode's processes, unless an OpenCode process names
+/// that session too (`MemoryFloor.toolCalls`). macOS withholds the environment of its own
+/// programs (/bin/zsh, xcodebuild), so one that runs a call, as OpenCode's shell does, is
+/// not counted, though what it starts is. A stopped run is retired like any run whose
+/// agent exited; this only kills it, interrupts its 2.x session and closes its window.
 final class MemoryGuard: @unchecked Sendable {
     static let shared = MemoryGuard()
 
@@ -79,9 +79,7 @@ final class MemoryGuard: @unchecked Sendable {
             for pid in table.keys {
                 guard let launch = SingleInstance.launch(of: pid) else { continue }
                 named[pid] = launch.environment["OPENCODE_SESSION_ID"]
-                if (launch.path as NSString).lastPathComponent.lowercased().contains("opencode") {
-                    opencode.insert(pid)
-                }
+                if Self.isOpenCode(path: launch.path) { opencode.insert(pid) }
             }
             tagged = MemoryFloor.toolCalls(table: table, sessions: sessions, named: named,
                                            opencode: opencode)
@@ -107,6 +105,13 @@ final class MemoryGuard: @unchecked Sendable {
             close(record)
         }
         return record
+    }
+
+    /// One of OpenCode's own processes, its service or pty daemon included: "opencode" in
+    /// its executable's file name, any case. Not its path: OpenCode's ripgrep is
+    /// `~/.cache/opencode/bin/rg`.
+    static func isOpenCode(path: String) -> Bool {
+        (path as NSString).lastPathComponent.lowercased().contains("opencode")
     }
 
     /// Physical footprint, which counts compressed memory too: under the pressure this
