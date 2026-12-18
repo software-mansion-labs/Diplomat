@@ -2132,8 +2132,8 @@ def _alive(pid: int) -> bool:
         return False
     # A zombie is gone but for its parent's wait; one reaped mid-read shows X, or no entry.
     try:
-        with open(f"/proc/{pid}/stat") as fh:
-            return fh.read().split(") ")[-1][0] not in "ZX"
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            return fh.read().split(b") ")[-1][:1] not in b"ZX"
     except OSError:
         # No /proc: the kill answers.
         return not os.path.exists("/proc/self/stat")

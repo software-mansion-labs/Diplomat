@@ -1355,8 +1355,10 @@ check(OpenCodeCLI.parseResolution("/opt/a/my-opencode\n/bin/ls\n@@XDG_STATE_HOME
 func gone(_ pid: Int32) -> Bool {
     guard kill(pid, 0) == 0 else { return true }
     #if os(Linux)
-    let stat = (try? String(contentsOfFile: "/proc/\(pid)/stat", encoding: .utf8)) ?? ""
-    return stat.components(separatedBy: ") ").last?.first.map { "ZX".contains($0) } ?? true
+    // Bytes: a name can be any, so its state is the second byte after the last ")".
+    guard let stat = try? Data(contentsOf: URL(fileURLWithPath: "/proc/\(pid)/stat")),
+          let paren = stat.lastIndex(of: UInt8(ascii: ")")), paren + 2 < stat.endIndex else { return true }
+    return "ZX".utf8.contains(stat[paren + 2])
     #else
     return false
     #endif

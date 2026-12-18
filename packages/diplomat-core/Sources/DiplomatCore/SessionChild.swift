@@ -75,7 +75,9 @@ final class SessionChild {
             } while waited == -1 && errno == EINTR
             if waited == -1 {
                 succeeded = false
-            } else if info.si_signo == SIGCHLD {
+            } else if info.si_signo == SIGCHLD,
+                      // Darwin reports a stopped child too, unasked.
+                      [CLD_EXITED, CLD_KILLED, CLD_DUMPED].map({ Int($0) }).contains(Int(info.si_code)) {
                 #if canImport(Darwin)
                 let status = info.si_status
                 #else
@@ -87,8 +89,10 @@ final class SessionChild {
         return succeeded != nil
     }
 
-    /// Whether a process other than it is left in its group.
-    var groupHasOthers: Bool { Self.members(of: pid, group: pid).contains { $0 != pid } }
+    /// Whether a process other than it, and one this process may signal, is left in its group.
+    var groupHasOthers: Bool {
+        Self.members(of: pid, group: pid).contains { $0 != pid && kill($0, 0) == 0 }
+    }
 
     /// SIGKILL to every process in its session.
     func killSession() {
