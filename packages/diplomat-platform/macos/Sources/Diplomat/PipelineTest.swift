@@ -1802,6 +1802,9 @@ private extension PipelineTestRun {
               Set(ids()) == [mineKey, reviewKey, hand.key, later.key] && drained() == Set(ids()))
         store.pipelineFixScope = .mine
         check("…and setting the one it holds holds none", drained() == Set(ids()))
+        store.pipelineCut(master: true)
+        store.pipelineFixScope = .all
+        check("…and a change keeps each ask waiting that waited already", !drained().contains(reviewKey))
 
         // What the live app's `runPipelineSyncOnce` does when a change asks for a sync during one.
         Store.pipelineSwitchedProbe = { if self.store.pipelineSyncing { self.store.pipelineSyncAgain = true } }
