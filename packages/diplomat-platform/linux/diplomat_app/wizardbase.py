@@ -180,11 +180,15 @@ class SpawnWizard(QWidget):
             return
         title = self.store.spawn_title
         verdict = self.store.dispatch_agent(job, autofix.SOURCE_PANEL)
-        self.status.setText(widgets.dispatch_status_text(verdict, title))
+        self.status.setText(widgets.dispatch_status_text(
+            verdict, title, issue=self._kind == autofix.QUEUE_ISSUES_ACTION))
 
     def _offer_answered(self, verdict: object) -> None:
+        from diplomat_runtime import autofix
+
         self._dispatch_inflight = False
-        self.status.setText(widgets.dispatch_status_text(verdict, "", network=True))
+        self.status.setText(widgets.dispatch_status_text(
+            verdict, "", network=True, issue=self._kind == autofix.QUEUE_ISSUES_ACTION))
         self._sync()
 
     def _pr_number(self, cfg) -> int | None:

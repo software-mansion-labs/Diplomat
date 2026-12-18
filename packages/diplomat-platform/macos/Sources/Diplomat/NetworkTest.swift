@@ -1758,6 +1758,36 @@ private extension NetworkTestRun {
                 && feedDetails(NetworkAudit.withdraw).last?.hasSuffix(
                     " - withdrawn (\(NetworkRoute.withdrawNotOwed))") == true)
         store.requestedWork = []
+        store.savePipelineAttempts([:])
+        _ = AgentRegistry.forget(Set(AgentRegistry.load().map(\.runID)))
+        let heldIssue = "https://github.com/o/r/issues/90303"
+        await store.applyPipeline(PipelineTickResult(at: Date(), effects: [
+            .fixIssue(repo: "o/r", number: 90303, url: heldIssue, author: "carol")]))
+        await store.drainQueuedTasks(snaps: [], closed: [])
+        let offersHeld = requests(NetworkRoute.offer).count
+        store.issues = [OpenIssue(number: 90303, title: "issue 90303", url: heldIssue,
+                                  author: "carol", authorAssociation: "CONTRIBUTOR",
+                                  createdAt: Date(), updatedAt: Date(), commentCount: 0,
+                                  assignees: [], labels: [], memberResponded: false)]
+        let sweptFix = store.requestIssueSweep(IssueConfig(depth: "deep", me: "LatekVO"))
+        store.offerRequestedWork()
+        store.commitQueue()
+        await store.drainQueuedTasks(snaps: [], closed: [])
+        check("a sweep's fix of an issue the pipeline's offer is fixing is held, offering nothing",
+              sweptFix.queued == 1 && requests(NetworkRoute.offer).count == offersHeld
+                && store.requestedWork.map { "\($0.number) \($0.offered)" } == ["90303 "])
+        let wizards = Store.AgentJob(kind: "issues", auditAction: "issues",
+                                     label: "Issues · #90303 · deep", prompt: "fix 90303",
+                                     prURL: heldIssue, prNumber: nil, authorLogin: nil,
+                                     counter: nil, directory: root.path)
+        check("…and so is a wizard's, which says what holds it",
+              await store.dispatchAgent(wizards, source: .panel) == .inFlight
+                && requests(NetworkRoute.offer).count == offersHeld
+                && feedDetails("in-flight").last
+                    == "Issues · #90303 · deep — an agent is already fixing this issue"
+                && statusText(for: .inFlight, terminal: "", issue: true)
+                    == "An agent is already fixing this issue — see its session above.")
+        store.requestedWork = []
         store.pipelineEnabled = false
         store.pipelineFix = false
         store.savePipelineAttempts([:])

@@ -1026,6 +1026,25 @@ def test_another_ask_in_the_place_of_an_offered_pipeline_ask_runs_after_its_run(
     assert [w for w in st.requested_work if w.pipeline] == [] and calls == []
 
 
+def test_a_fix_of_the_issue_an_offered_pipeline_fix_is_on_waits_for_its_run(
+        piped, daemon, monkeypatch):
+    d = daemon({"/offer": lambda body: (200, {"taskId": body["item"]})})
+    calls = _spawn_recorder(monkeypatch)
+    effect = _pipeline_effect("fix")
+    _pipeline_sync(piped, effect)
+    _poll(piped, monkeypatch)
+    assert piped.request_one(_asked_too(effect))
+    _poll(piped, monkeypatch)
+    assert len(d.sent("offer")) == 1
+    assert [(r.network, r.pipeline) for r in agentregistry.load()] == [("issue-12", True)]
+    assert [(w.pipeline, w.offered) for w in piped.requested_work] == [(False, "")]
+    _ended(piped, d, "issue-12")
+    _poll(piped, monkeypatch)
+    assert len(d.sent("offer")) == 2
+    assert [(r.network, r.pipeline) for r in agentregistry.load()] == [("issue-12", False)]
+    assert calls == []
+
+
 @pytest.mark.parametrize("kind", PIPELINE_EFFECTS)
 @pytest.mark.parametrize("how", ["done", "failed"])
 def test_the_network_run_of_an_ask_that_took_the_pipelines_place_concludes_none_of_its_records(
