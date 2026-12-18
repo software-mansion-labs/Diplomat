@@ -136,6 +136,23 @@ def test_auto_work_holds_when_only_the_tool_caches_are_out_of_room(
     assert tools in line.detail, line.detail
 
 
+def test_the_operators_floor_holds_auto_work_with_no_override(store, monkeypatch, tmp_path):
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    calls = _spawn_recorder(monkeypatch)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("DIPLOMAT_REPO", str(repo))
+    monkeypatch.delenv(diskfloor.ENV_OVERRIDE)
+    monkeypatch.setattr(diskfloor, "free", lambda p: 2 << 30)
+    store.min_free_disk_gib = 3
+    assert store.dispatch_agent(_job(1), autofix.SOURCE_AUTO) == _LOW_DISK
+    (line,) = _lines("low-disk")
+    assert line.detail.endswith("below the 3.0 GiB floor"), line.detail
+    store.min_free_disk_gib = 1
+    assert store.dispatch_agent(_job(2), autofix.SOURCE_AUTO) == "spawned"
+    assert len(calls) == 1
+
+
 # MARK: - The scheduled self-update
 
 

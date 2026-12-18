@@ -62,7 +62,7 @@ enum AutoBudget {
         }
     }
 
-    /// Whether the gate is switched on at all (Settings → PR AUTO-FIX).
+    /// Whether the gate is switched on at all (Settings → Budget).
     static var enabled: Bool { AppConfig.autoBudgetGate }
 
     /// Whether `job` is priced in the Claude Code window: a Pipeline rating always is.

@@ -5,7 +5,8 @@ The monitors that dispatch agents without being asked, the task cap, how a run i
 ## Autonomous monitors
 
 The applets don't just render lists - they act on them. Four background
-monitors ship **ON by default** (opt out in Settings). Know what that means
+monitors ship **ON by default** (opt out in Settings → [Automatic work](settings.md#automatic-work)
+and [Reviews](settings.md#reviews)). Know what that means
 before running it: they **spawn real terminal windows** running agents (tmux
 sessions nothing shows, [headless](settings.md#headless)),
 and the auto-fix agents **push to your PR branches**. Those background windows
@@ -14,17 +15,18 @@ whatever you're working in and bounces focus straight back; only a spawn *you*
 trigger (SPAWN AGENT, a panel button) brings the terminal forward. (The API-error
 nudge opens no window at all - it types into a session that already exists.)
 
-Each monitor below covers every [repo root](settings.md#settings): one poll asks each
+Each monitor below covers every [repo root](settings.md#repositories): one poll asks each
 root's repo in turn and acts on what they found together, and each agent starts in the
 root its PR or issue belongs to.
 
 A prompt-injection ban list (`~/.diplomat/pr-monitor/banned.json`) that cannot be read
 could be banning anyone: until it reads, work naming an
 author waits in the queue, the [Review wizard](actions.md#review-prs) refuses a
-*Specific PR* its author poll found to be someone else's, and a ban or un-ban fails
-rather than write over it.
+*Specific PR* its author poll found to be someone else's, the
+[Resolve-conflicts wizard](actions.md#resolve-conflicts) refuses a *Someone else's*
+sweep, and a ban or un-ban fails rather than write over it.
 
-- **PR auto-fix** - polls my open PRs every 3 minutes, plus immediately on
+- **PR auto-fix** - polls my open PRs every 3 minutes (**Check GitHub every**), plus immediately on
   toggle-enable and, on macOS, on wake from sleep. A PR that turns CONFLICTING
   gets a Resolve-conflicts agent; one carrying review threads gets a
   fix-on-branch review agent; one whose CI fails a check its base branch does not
@@ -34,7 +36,7 @@ rather than write over it.
   gets an agent - deduped by in-flight sessions plus an exponential retry backoff
   (5m → 10m → … → 3h) that survives applet restarts. Conflicts and CI are *only*
   level-triggered (the conflict edge event is a deliberate no-op).
-  - **Conflicts** - a head is asked at most three times, and not again once a run its
+  - **Conflicts** - a head is asked at most three times (**Tries at a conflict, per commit**, 1-10), and not again once a run its
     CLI reported over leaves it conflicting. A new head waits an hour after the last
     dispatch, then starts over.
   - **Failing CI** - a check failed or cancelled at the PR's head counts only where
@@ -53,7 +55,7 @@ rather than write over it.
     pipeline is not read.
 - **Review requests** - polls PRs requesting *my* review and dispatches a review at
   the Settings **Review depth** (**default standard**, one focused review of the change
-  and affected callers) - or the depth a *Per-author depth* row gives the PR's author,
+  and affected callers) - or the depth a **Per author** row gives the PR's author,
   the first row naming them winning - with formal per-line comments, hands strictly
   off the branch. Re-requests check intervening PR changes and open findings.
   GitHub's timestamps determine when a review is owed (request newer than my last
@@ -75,12 +77,12 @@ rather than write over it.
   root since its last read (merge request and issue notes on GitLab) and queues an agent on each PR or issue where a
   comment of mine opens with the word `!Diplomat` (any capitalisation) and carries no 👀 of
   mine. Mine means written by
-  the account `gh` or `glab` is signed in as, never the [username override](settings.md#settings),
+  the account `gh` or `glab` is signed in as, never the [username override](settings.md#general),
   and edited by nobody else. GitHub's conversation and inline review comments are read, not
   a review's summary body; on GitLab every note, diff notes included. Each comment it queues
   gets my 👀, which is what marks it taken: you see it, and no later read, on any machine,
   runs it again (put 👀 on one yourself and it never runs). Any such comment of the last 30
-  days runs: a root's first read goes back that far, and one after the machine or the
+  days (**Read comments from the last**, 1-30 days) runs: a root's first read goes back that far, and one after the machine or the
   switch was off goes back to the read before. A PR or issue gets one ask: a later comment on it while the ask
   waits joins it, so one agent handles them in order. The ask waits in the queue's first
   band, with the monitors' finds - an ask of the moment, not a backlog - labelled
@@ -112,7 +114,7 @@ rather than write over it.
   which is what keeps those the same screen. An agent
   stalled on a transient API error (overloads, connection failures, a turn cut
   short mid-stream, bare `429` rate-limits, status-page errors) gets a continue
-  nudge typed into that exact session, with a per-session 2m → 3h backoff so a
+  nudge (its **Message** in Settings → [Agents](settings.md#agents)) typed into that exact session, with a per-session 2m → 3h backoff so a
   persistently broken one isn't hammered. A single erroring scan never nudges:
   the tail must come back **byte-identical on the next scan** before it counts
   as a stall, so the real floor is ~2 scans. An **out-of-quota** banner is never
@@ -124,12 +126,12 @@ rather than write over it.
 Poll failures (gh / auth / network) surface in Settings and the activity log
 rather than silently freezing stale counts. Rate-limit note: the GitHub GraphQL
 budget (5000 points/hr) is shared with the agent swarm and these searches aren't
-cheap - the 3-minute cadence is deliberate; responsiveness comes from the
-immediate poll on wake/enable, not from a tight loop. Both cadences are
-overridable for tuning (`DIPLOMAT_AUTOFIX_SECS`, floor 60s on macOS / 30s on
-Linux; `DIPLOMAT_APIWATCH_SECS`, floor 5s).
+cheap - the 3-minute default cadence (**Check GitHub every**, 1-60 minutes) is deliberate;
+responsiveness comes from the immediate poll on wake/enable, not from a tight loop. Both
+cadences are overridable for tuning (`DIPLOMAT_AUTOFIX_SECS`, over that setting, floor 60s;
+`DIPLOMAT_APIWATCH_SECS`, floor 5s).
 
-**At most 2 automatic agents run at once** (Settings; 1-16). The two PR monitors above
+**At most 2 automatic agents run at once** (**Run at most**, 1-16). The two PR monitors above
 are level-triggered over everything GitHub currently owes, so one poll of a busy
 day would otherwise dispatch every pending unit in a single pass - a terminal
 window and an agent session per conflicted or failing PR and per owed review, all at the
@@ -165,9 +167,10 @@ terminal - iTerm/Terminal sessions and tmux panes on macOS, tmux panes on Linux;
 status bar shows the CLI back at its prompt reads *awaiting input* and gives its
 slot back while keeping its row. That is the one source here that cannot end a run:
 it is an inference from someone else's UI, not a report. Behind all three sits a
-twenty-minute stillness backstop: a screen that has not changed in that long - bar
-the terminal's own clock, which is not the agent moving - is over whatever its status
-bar still claims, and its window is closed. That ends a session wedged mid-turn.
+twenty-minute stillness backstop (**Count a silent agent as done after**, Settings →
+[Agents](settings.md#agents), 5-240 minutes): a screen that has not changed in that long -
+bar the terminal's own clock, which is not the agent moving - is over whatever its status bar still claims, and its
+window is closed. That ends a session wedged mid-turn.
 A run its CLI reported over retires on the spot, and an automatic one has its window
 closed with it - what it produced is on GitHub or in its report, not on the screen -
 while one you started from the panel keeps its session, unless that is a tmux session
@@ -175,8 +178,8 @@ no window is attached to (a [headless](settings.md#headless) run's), which ends 
 it. An agent a finished run
 leaves at its prompt (a panel run's, a merged PR's, or one whose window would not
 close) becomes a *released* record - holding no bay and no PR, left off the
-[Agent tasks](panel.md#agent-tasks) list unless it starts working again - until twenty
-still minutes close it.
+[Agent tasks](panel.md#agent-tasks) list unless it starts working again - until that
+backstop closes it.
 
 (Only positive evidence counts. An agent that reports nothing and whose terminal
 can't be read - one outside tmux, or a dump that failed - keeps its bay: the
@@ -188,10 +191,11 @@ is dispatched onto the same PR.)
 **Giving up on a run.** Every rung above reads the run itself, so a run none of them
 can reach - a runner with no hooks, settings that would not stage, an agent wedged
 behind a screen nothing can dump - holds its bay until you close the window. One
-switch answers that (Settings → **STALLED AGENTS** → *Give up on a task after 4h*,
+switch answers that (Settings → [Agents](settings.md#agents) → **Give up on an automatic task**,
 **default on**): an automatic run this machine is executing that has gone on for four
-hours and that the ladder above still calls *working* is called done anyway, its record
-retired and its window closed with it.
+hours (**After**, 1-72 hours) and that the ladder above
+still calls *working* is called done anyway, its record retired and its window closed
+with it.
 
 It is the last rung of the ladder, not the first, and that is the whole of its
 safety. Every answer above it is a better one than a clock, so each of them wins:
@@ -207,7 +211,7 @@ limit ran out the whole board would otherwise be given up on at once, and a mach
 with no limit it can read leaves the backstop off entirely. An agent found by the
 scan rather than dispatched is not touched (retiring one only has the next tick find
 it again), nor is one you started by hand from the panel - that never took a bay of the
-automatic cap, so there is nothing to hand back. Four hours because the longest runs
+automatic cap, so there is nothing to hand back. Four hours by default because the longest runs
 measured here - a swarm review, an issue reproduced from scratch - are hours long.
 
 Nothing is dropped - work over the cap gets no attempt record, so
@@ -220,8 +224,8 @@ activity feed per episode.
 ### Auto-approvals (default OFF)
 
 Whether an auto-dispatched review may *ever* submit a verdict (approve / request
-changes) on my behalf is a master toggle in Settings - **default OFF**, so every
-auto-review's review is a neutral `COMMENT` one and the final call stays with me. When
+changes) on my behalf is a master toggle in Settings, **Approve or request changes** -
+**default OFF**, so every auto-review's review is a neutral `COMMENT` one and the final call stays with me. When
 opted in, three independent suppressors (each default ON) still withhold the
 verdict for a PR that touches a SKILL, touches the installer/CLI, or comes from a
 community author (outside `trustedAssociations` in `assets/filters.json`) - those
@@ -230,7 +234,7 @@ verdict runs at the same depth as one that may not.
 
 ### Soft-approvals (default ON)
 
-A separate toggle governs what a *comments-only* review does when it finds a PR
+A separate toggle, **Thank-you note on clean PRs**, governs what a *comments-only* review does when it finds a PR
 free of behavioral findings - **default ON**. The agent submits a
 `COMMENT` review with no inline comments whose body describes what it actually
 checked, thanks the contributor, and may include one optional coverage suggestion.
@@ -254,8 +258,10 @@ An agent makes a worktree and installs dependencies into it, so one started on a
 nearly full disk cannot finish and pushes the machine toward ENOSPC - where swap
 cannot grow and macOS freezes. Automatic work is held while the volume of any repo
 root, or of `~/.diplomat`, has less free than the floor: **5 GiB**, set in
-`packages/diplomat-core/assets/config.json` (`minFreeDiskGiB`) for both platforms and
-overridable with `DIPLOMAT_MIN_FREE_DISK_MIB`. Free means what `statfs` reports
+`packages/diplomat-core/assets/config.json` (`minFreeDiskGiB`) for both platforms,
+replaced by Settings → [This Mac](settings.md#this-mac) → **Hold work and updates below**
+(the same key in `~/.diplomat/config.json`, 0-500), and overridable over
+both with `DIPLOMAT_MIN_FREE_DISK_MIB`. Free means what `statfs` reports
 available to an ordinary writer, not the larger figure macOS quotes with purgeable
 space counted in.
 
@@ -277,8 +283,11 @@ least) is frozen and killed with every process of its tree and its terminal sess
 most once a minute, and the feed says which and how much in a `low-memory-stop` line.
 Panel runs are never stopped. An OpenCode 2.x run's tool calls run in the shared
 OpenCode server, not under its agent, so its builds are not weighed. Both floors are in
-`config.json` (`minFreeMemoryPct`, `memoryStopPct`) and overridable with
-`DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT`; 0 turns one off.
+`config.json` (`minFreeMemoryPct`, `memoryStopPct`), replaced by Settings →
+[This Mac](settings.md#this-mac) → **Don't start agents below** and **Stop the heaviest agent
+below** (the same keys in `~/.diplomat/config.json`, 0-90 and 0-50), and overridable over both with
+`DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT`; 0 turns one off. While the
+first is on, the stop floor in effect is at most the first.
 
 ## The spending budget
 
@@ -327,12 +336,13 @@ samples are 15 minutes apart, and several agents' worth of spending fits in that
 
 <a id="claude-code-accounts"></a>**Several Claude Code accounts.** With more than one
 [account](settings.md#claude-code-accounts) listed, each window is probed on its own and
-the next task goes to the first account, in strategy order, that can afford it:
+the next task goes to the first account that can afford it, in the order **Which account an
+agent starts under** sets:
 
-- **Use the one that resets soonest** (`reset`, default) - accounts by how soon their
+- **The one that resets soonest** (`reset`, default) - accounts by how soon their
   7-day window resets, so what one has left is spent before its reset wipes it.
   An account the probe cannot read comes after the ones it can.
-- **Use them in order** (`ordered`) - the list's order: the first is drained, the
+- **In order** (`ordered`) - the list's order: the first is drained, the
   rest take over only while it is empty.
 
 The gate holds work only when no account can afford the task, and its feed line names
@@ -348,23 +358,24 @@ created or one you trust?"), in a folder `~/.claude` already trusts, is answered
 I trust this folder" (tmux-hosted runs: headless and Ghostty) and the feed says so. The
 trust prompt elsewhere, the first-run theme picker and the bypass-permissions warning
 are left to you with one feed line; the run keeps its slot of the cap meanwhile, for up
-to 4 hours, so no further agent piles up behind it.
+to the run deadline (4 hours unless set otherwise), so no further agent piles up behind
+it.
 
-Four knobs, in **Settings → LIMITS** under the task cap (the same titles on both
-platforms), and in `~/.diplomat/config.json` beside the task cap:
+Four knobs, on Settings → [Budget](settings.md#budget), and in `~/.diplomat/config.json` beside
+the task cap:
 
 - **Hold work when the limit runs low** (`autoBudgetGate`, on) - the master switch.
-- **Start one only when it fits** (`autoBudgetConfidence`, `95`) -
+- **Start a task only if it fits, with** (`autoBudgetConfidence`, `95`) -
   50 / 80 / 90 / 95 / 99. Higher is stricter. A hand-edited value the table has no
   quantile for rounds *up*, never down.
-- **Keep in hand until it can be priced** (`autoBudgetFloorPct`, `20`) - what a
+- **Until a task can be priced, keep** (`autoBudgetFloorPct`, `20`) - what a
   window must still have left while the ledger is too thin to price a task. Until at
   least five auto-tasks have finished and been priced, this is the whole of the
   answer, so a fresh install spends down to 20% and no further. It answers too when
   the ledger prices a task above the whole window, which one count far beyond what a
   task can spend does: no window could cover that price, so nothing would start for
   the whole lookback.
-- **Keep on the account until it can be priced** (`autoBudgetReserveUsd`, `1.00`) -
+- **…and keep on the account** (`autoBudgetReserveUsd`, `1.00`) -
   the same, in dollars, for a runner billed in money. A separate knob because a
   percentage of a credit balance is a percentage of however much was last topped up.
 

@@ -8,7 +8,8 @@ func claudeAccountsSmoke() throws {
     let fm = FileManager.default
     let home = fm.temporaryDirectory.appendingPathComponent(
         "diplomat-smoke-accounts-\(UUID().uuidString)", isDirectory: true).standardizedFileURL
-    let names = ["HOME", "DIPLOMAT_CONFIG", "DIPLOMAT_CLAUDE_DIR", ClaudeAccounts.configDirEnv]
+    let names = ["HOME", "DIPLOMAT_CONFIG", "DIPLOMAT_CLAUDE_DIR", "DIPLOMAT_CLAUDE",
+                 ClaudeAccounts.configDirEnv]
     let saved = names.map { ($0, ProcessInfo.processInfo.environment[$0]) }
     defer {
         for (name, value) in saved { if let value { setenv(name, value, 1) } else { unsetenv(name) } }
@@ -114,6 +115,21 @@ func claudeAccountsSmoke() throws {
     check(ClaudeAccounts.apply(a, to: env) == ["PATH": "/bin"])
     check(ClaudeAccounts.apply(quoted, to: env) == ["CLAUDE_CONFIG_DIR": "/it's here", "PATH": "/bin"])
 
+    // refreshLogin: `claude mcp list` signed in as the account asked for, not the one in use
+    let claudeLog = home.appendingPathComponent("claude.log")
+    let stub = home.appendingPathComponent("claude-stub")
+    try """
+    #!/bin/sh
+    echo "$* ${CLAUDE_CONFIG_DIR-unset}" >> '\(claudeLog.path)'
+    """.write(to: stub, atomically: true, encoding: .utf8)
+    chmod(stub.path, 0o755)
+    setenv("DIPLOMAT_CLAUDE", stub.path, 1)
+    check(ClaudeAccounts.current() == gmail)
+    ClaudeAccounts.refreshLogin(quoted, timeout: 10)
+    ClaudeAccounts.refreshLogin(a, timeout: 10)
+    let refreshed = (try? String(contentsOf: claudeLog, encoding: .utf8)) ?? ""
+    check(refreshed == "mcp list /it's here\nmcp list unset\n", "refreshLogin ran: \(refreshed)")
+
     // where Claude Code keeps each account's sign-in
     check(a.keychainService == "Claude Code-credentials")
     check(ClaudeAccount(id: "x", name: "", dir: "/Users/latekvo/.claude-gmail").keychainService
@@ -143,6 +159,12 @@ func claudeAccountsSmoke() throws {
     ClaudeAccounts.trust(repo.path, for: work)
     check((try? String(contentsOf: work.stateFile, encoding: .utf8)) == "not json",
           "an unreadable state file was rewritten")
+    // Foundation on macOS reads -1e400 as -infinity, which JSON cannot write back.
+    let unwritable = #"{"tipsHistory": {"x": -1e400}}"#
+    try Data(unwritable.utf8).write(to: work.stateFile)
+    ClaudeAccounts.trust(repo.path, for: work)
+    check((try? String(contentsOf: work.stateFile, encoding: .utf8)) == unwritable,
+          "a state file JSON cannot write back was rewritten")
     try Data(#"{"oauthAccount": {"emailAddress": "a@b"}, "projects": {"/elsewhere": {"allowedTools": ["x"]}, "\#(key)": {"hasTrustDialogAccepted": false, "allowedTools": ["Bash"]}}}"#.utf8)
         .write(to: work.stateFile)
     chmod(work.stateFile.path, 0o600)

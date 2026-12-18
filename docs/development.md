@@ -120,11 +120,13 @@ instance that greets you at login is the one **Update** rebuilds; nothing is cop
 `/Applications`.
 
 It also installs a **second** agent, `com.ignacy.diplomat.autoupdate`, which fires
-daily at **06:00** and runs the app binary headless (`DIPLOMAT_SELF_UPDATE=1`):
+daily at **06:00**, or at the time `install-autoupdate.sh --at=HH:MM` gave it (Settings → General →
+**Every day at** passes it; a run without `--at` keeps the installed time), and runs the app binary
+headless (`DIPLOMAT_SELF_UPDATE=1`):
 merge upstream if the bundle's build is behind, rebuild the bundle, and relaunch a
 running instance onto it - unless the checkout's volume is below the
 [free-disk floor](automation.md#the-free-disk-floor), when it logs a `skip:` and does
-neither. It's the unattended twin of the Settings **Update** button, and it logs to
+neither. It's the unattended twin of **Update** in Settings → General, and it logs to
 `~/Library/Logs/diplomat-autoupdate.log`. Manage it on its own with:
 
 ```bash
@@ -143,6 +145,14 @@ acts when there is no instance at all, so it never contends with the newest-wins
 singleton or an update's relaunch. It launches the bundle the updater builds, and logs
 what it launched to the same file. Manage it with `./install/install-watchdog.sh` /
 `./install/uninstall-watchdog.sh`.
+
+The login agent alone is `./install/install-login-entry.sh` /
+`./install/uninstall-login-entry.sh`, which neither load it nor boot it out: a load
+would start a second instance now, and a bootout would end the one it started at this
+login. The next login goes by whether the plist is there. The app (Settings → General → **Open at
+login**, **Reopen after a crash**, **Update automatically**) turns each of the three on and off
+through these same scripts, and reads one as on while its plist is
+there - the updater and the watchdog only while launchd also has them loaded.
 
 Those three starts - login, the 06:00 relaunch and the watchdog's - are unattended:
 each passes `DIPLOMAT_BACKGROUND=1`, so the app comes up with no window and leaves the
@@ -225,7 +235,7 @@ DIPLOMAT_LOST_ASSET_TEST=1 swift run Diplomat # self-test: spawn, sweep and drai
                                                      #   Spawns nothing.
 DIPLOMAT_RENDER=panel    ./Diplomat.app/Contents/MacOS/Diplomat  # snapshot a screen to PNG (out
                                                      #   path: DIPLOMAT_RENDER_OUT). States: panel|panel-procs
-                                                     #   natural|settings[-explain]|settings-live|approved
+                                                     #   natural|approved
                                                      #   unban-confirm
                                                      #   activity[-filtered] (audit feed + its filter chips)
                                                      #   wizard[-other|-specific[-mine|-theirs]|-wrong|-banned]
@@ -247,14 +257,16 @@ DIPLOMAT_RENDER=panel    ./Diplomat.app/Contents/MacOS/Diplomat  # snapshot a sc
                                                      #   comms (the Comms screen over a synthetic events.jsonl in a
                                                      #   scratch dir); comms-panel; comms-badge (the main panel with
                                                      #   unread pings); comms-empty (no Slack login yet);
-                                                     #   settings-comms-error (the Comms card's failing pill)
                                                      #   pipeline (the Pipeline screen over a fixture sync, a held
                                                      #   PR selected); pipeline-issue (the fast lane, an issue
                                                      #   selected); pipeline-asked (a takeover asked);
                                                      #   pipeline-everyone (Only mine off); pipeline-theirs (no
                                                      #   card the operator's); pipeline-panel; pipeline-empty
                                                      #   (switched off)
-                                                     #   settings-unsaved (a change config.json refused)
+                                                     #   settings[-<page>] (General, or a page of settings.json);
+                                                     #   settings-search (a search for DIPLOMAT_RENDER_QUERY,
+                                                     #   default "memory"); settings-unsaved (a change
+                                                     #   config.json refused)
                                                      #   app (the REAL window root at the width that shows
                                                      #   the whole panel, incl. the legacy scroller lane;
                                                      #   DIPLOMAT_RENDER_HEIGHT sets
@@ -355,7 +367,7 @@ Cadences and paths are overridable too, for tuning: `DIPLOMAT_AUTOFIX_SECS`,
 `DIPLOMAT_DIPLOMACY_NETWORK_DIR` (the `diplomacy-network` package whose installer starts the
 daemon), `DN_BASE_DIR` (the daemon's directory, its socket in it),
 `DIPLOMAT_NODE` (the `node` to use),
-`DIPLOMAT_REPO` (a single repo root for the agents - outranks Settings ▸ *Repo roots*),
+`DIPLOMAT_REPO` (a single repo root for the agents - outranks Settings → Repositories),
 `DIPLOMAT_CONFIG` (where that shared `config.json` lives), and for the
 [Pipeline](pipeline.md) `DIPLOMAT_PIPELINE_SECS` (its sync, 60 seconds to a day),
 `DIPLOMAT_PIPELINE_DIR` (its `~/.diplomat/pipeline`), `DIPLOMAT_LINEAR_API` (Linear's GraphQL
@@ -504,7 +516,7 @@ packages/
         ReviewWizard.swift         Review-PRs wizard + AgentSpawner (staged prompt file, done sentinel, Ghostty/iTerm/Terminal)
         IssueWizard.swift          the Fix-issues wizard
         ConflictWizard.swift / AuditWizard.swift   the Resolve-conflicts and Full-E2E-test wizards
-        SettingsView.swift         settings (username, repo roots, monitors + auto-approve + task cap + rate-limit budget, watcher, tools, terminal, allocator)
+        SettingsView.swift         the Settings screen, drawn from assets/settings.json
         Store.swift                ObservableObject; settings + the monitor/watcher loops; logic in ToolData
         AutofixMonitor.swift       the monitors' GitHub and GitLab reads (monitor-prs / review-requests queries)
         AutofixStatus.swift        the monitor heartbeat behind the status pill

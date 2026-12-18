@@ -132,6 +132,54 @@ def tunables() -> dict:
         return {}
 
 
+#: Each limit a ``PipelineSettings.Policy`` may stand in for, by its name there, and where
+#: ``pipeline.json`` holds it. Twin of ``CoreAssets.PipelineModel.policyLimits``.
+POLICY_LIMITS = {"maxFiles": ("floor", "maxFiles"), "maxSourceFiles": ("floor", "maxSourceFiles"),
+                 "maxSourceLines": ("floor", "maxSourceLines"),
+                 "maxTestLines": ("floor", "maxTestLines")}
+
+
+def _whole(value: object) -> int | None:
+    """An integer, or the decimal digits QSettings hands one back as; never a bool."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]+", value):
+        return int(value)
+    return None
+
+
+def policy_limit(name: str) -> tuple[int, int, int] | None:
+    """``pipeline.json``'s value of the policy limit ``name``, and the least and most an
+    override of it is held to; None while the file cannot be read. Twin of
+    ``CoreAssets.PipelineModel.policyLimit``."""
+    t = tunables()
+    section, key = POLICY_LIMITS[name]
+    value = _whole((t.get(section) or {}).get(key))
+    span = (t.get("settingsRanges") or {}).get(name)
+    if value is None or not isinstance(span, list) or len(span) != 2:
+        return None
+    least, most = (_whole(v) for v in span)
+    return None if least is None or most is None or least > most else (value, least, most)
+
+
+def stored_limit(name: str, stored: object) -> int:
+    """A stored policy limit within its range, else the file's value. Twin of
+    ``Store.pipelinePolicyLimit``."""
+    limit = policy_limit(name)
+    if limit is None:
+        return 0
+    value, least, most = limit
+    held = _whole(stored)
+    return held if held is not None and least <= held <= most else value
+
+
+def clamped_limit(name: str, value: int) -> int:
+    """``value`` held to the range of the policy limit ``name``. Twin of
+    ``Store.pipelinePolicyClamped``."""
+    limit = policy_limit(name)
+    return value if limit is None else min(max(value, limit[1]), limit[2])
+
+
 #: Well inside a ``QTimer`` interval's int32 milliseconds.
 MAX_SYNC_SECS = 86400.0
 
@@ -140,17 +188,27 @@ SECS_ENV = "DIPLOMAT_PIPELINE_SECS"
 _DECIMAL = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", re.ASCII)
 
 
-def sync_secs() -> float:
-    """``$DIPLOMAT_PIPELINE_SECS``, else ``syncSecs``; never under ``minSyncSecs`` (a sync
-    may spend ``claude`` calls), nor over a day. Twin of ``Store.pipelineSyncInterval``."""
-    t = tunables()
+#: The pipeline's sync setting's bounds, in minutes. Twin of ``Store.pipelineSyncRange``.
+SYNC_MINUTES = (1, 120)
+
+
+def default_sync_minutes() -> int:
+    """The sync setting until it is set: ``syncSecs`` in whole minutes. Twin of
+    ``Store.pipelineSyncDefault``."""
+    secs = float(tunables().get("syncSecs", 300))
+    low, high = SYNC_MINUTES
+    return min(high, max(low, int(secs if math.isfinite(secs) else 300) // 60))
+
+
+def sync_secs(minutes: int) -> float:
+    """``$DIPLOMAT_PIPELINE_SECS``, else ``minutes`` (the sync setting); never under
+    ``minSyncSecs`` (a sync may spend ``claude`` calls), nor over a day. Twin of
+    ``Store.pipelineSyncInterval``."""
     raw = os.environ.get(SECS_ENV, "")
     secs = float(raw) if _DECIMAL.fullmatch(raw) else math.nan
     if not math.isfinite(secs):
-        secs = float(t.get("syncSecs", 300))
-    if not math.isfinite(secs):
-        secs = 300.0
-    return min(MAX_SYNC_SECS, max(float(t.get("minSyncSecs", 60)), secs))
+        secs = float(minutes * 60)
+    return min(MAX_SYNC_SECS, max(float(tunables().get("minSyncSecs", 60)), secs))
 
 
 #: ``GH.timeout`` plus the five seconds ``GH.stop`` waits before its SIGKILL.

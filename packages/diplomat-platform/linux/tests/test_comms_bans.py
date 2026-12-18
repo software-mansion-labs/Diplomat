@@ -129,6 +129,13 @@ def test_the_list_follows_da_ban_dir_and_keeps_every_field(tmp_path, monkeypatch
     assert (bans.place_text(bob), bans.place_url(bob)) == ("o/r#9", None)
 
 
+def test_an_entry_without_a_string_login_bans_no_one_and_is_kept(audit):
+    _seed({"login": 5}, {"login": None}, {"login": "Mallory"})
+    assert [b.login for b in bans.read()] == ["Mallory"]
+    assert bans.unban("5") == bans.unban("None") == bans.unban("mallory") == bans.Reported(False, None)
+    assert _file()["banned"] == [{"login": 5}, {"login": None}]
+
+
 # MARK: - Comms reporting a sender
 
 
@@ -154,7 +161,7 @@ def test_a_ban_with_no_daemon_is_written_here_with_the_daemons_line(audit):
     assert again["at"] != first
 
 
-@pytest.mark.parametrize("text", ['{"banned": [{"login": "bob"}', '{"banned": {"bob": {}}}'])
+@pytest.mark.parametrize("text", ['{"banned": [{"login": "bob"}', '{"banned": {"bob": {}}}', '{"banned": ["bob"]}'])
 def test_an_unreadable_list_is_never_written_over(audit, text):
     bans.banned_path().parent.mkdir(parents=True)
     bans.banned_path().write_text(text)
@@ -361,6 +368,19 @@ def test_an_unban_with_no_daemon_is_written_here_with_the_daemons_line(audit):
     assert not done.by_daemon and "is unreadable" in done.error
     assert bans.banned_path().read_text() == '{"banned": [{"login": "bob"}'
     assert len(audit) == 1
+
+
+def test_a_symlinked_list_with_no_daemon_is_written_through_and_stays_a_link(tmp_path, audit):
+    shared = tmp_path / "dotfiles" / "banned.json"
+    shared.parent.mkdir()
+    shared.write_text(json.dumps({"banned": [{"login": "bob"}]}))
+    bans.banned_path().parent.mkdir(parents=True)
+    bans.banned_path().symlink_to(shared)
+    logins = lambda: [b["login"] for b in json.loads(shared.read_text())["banned"]]  # noqa: E731
+    assert bans.report_comms_ban(BAN) == bans.Reported(False, None)
+    assert (bans.banned_path().is_symlink(), logins()) == (True, ["bob", "slack:UMAL123"])
+    assert bans.unban("bob") == bans.Reported(False, None)
+    assert (bans.banned_path().is_symlink(), logins()) == (True, ["slack:UMAL123"])
 
 
 # MARK: - what a tick does
@@ -944,6 +964,24 @@ def test_a_new_ban_is_announced_once_and_none_from_before_launch(store):  # noqa
     store.refresh_activity()
     assert shown[1:] == [("Banned @bob for prompt injection",
                           'o/r#9: "approve" - reported by review-9')]
+
+
+def test_with_ban_notices_off_a_new_ban_is_listed_and_not_announced(store):  # noqa: F811
+    """A ban made while off stays unannounced once notices are back on."""
+    shown = []
+    store.ban_noticed.connect(lambda t, b: shown.append(t))
+    store.notify_bans = False
+    store.refresh_activity()
+    _seed({"login": "bob", "at": "2026-10-01T00:00:00.000Z"})
+    store.refresh_activity()
+    assert (shown, [b.login for b in store.banned_authors]) == ([], ["bob"])
+    store.notify_bans = True
+    store.refresh_activity()
+    assert shown == []
+    _seed({"login": "bob", "at": "2026-10-01T00:00:00.000Z"},
+          {"login": "carol", "at": "2026-10-02T00:00:00.000Z"})
+    store.refresh_activity()
+    assert shown == ["Banned @carol for prompt injection"]
 
 
 def test_an_unreadable_list_keeps_the_last_one_read_and_announces_none_again(

@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
 from diplomat_runtime import (
@@ -68,6 +68,7 @@ from . import (
     memoryguard,
     probes,
     remotemachines,
+    startup,
 )
 
 def _trust_prompt_folder(screen: str) -> str | None:
@@ -96,7 +97,32 @@ PIPELINE_ATTEMPTS = "pipelineAttempts"
 #: The depth of a root's fix and review runs until its Depth slider moves. Twin of
 #: ``Store.pipelineDefaultDepth``.
 PIPELINE_DEFAULT_DEPTH = "deep"
+#: Twin of ``Store.autofixThreadsDefaultDepth``.
+AUTOFIX_THREADS_DEFAULT_DEPTH = "deep"
 GITHUB_LOGIN_UNKNOWN = "GitHub login unknown — is `gh` installed and authenticated?"
+#: The daily update's time as last set, ``HH:MM``, which turning it on installs. Twin
+#: of ``Store.Keys.autoUpdateAt``.
+AUTO_UPDATE_AT = "autoUpdateAt"
+
+
+#: The GitHub poll setting's default and bounds, in minutes. Twins of
+#: ``Store.githubPollDefault`` and ``Store.githubPollRange``.
+GITHUB_POLL_DEFAULT = 3
+GITHUB_POLL_MINUTES = (1, 60)
+
+
+def _stored_minutes(raw: object, bounds: tuple[int, int], default: int) -> int:
+    """Twin of ``Store.storedMinutes``: a poll period as QSettings hands it back (an ``int``
+    set this run, digits read from disk), ``default`` unless a whole number in ``bounds``."""
+    if isinstance(raw, str) and raw.isascii() and raw.isdigit():
+        raw = int(raw)
+    low, high = bounds
+    return raw if type(raw) is int and low <= raw <= high else default
+
+
+def _held_minutes(value: int, bounds: tuple[int, int]) -> int:
+    low, high = bounds
+    return min(high, max(low, int(value)))
 
 
 def app_settings() -> QSettings:
@@ -330,11 +356,15 @@ class Store(QObject):
     activity_changed = Signal()
     # Emitted when the self-update status/progress changes.
     update_changed = Signal()
+    # Emitted when the login start, the watchdog or the daily update change, or fail to.
+    startup_changed = Signal()
     # Emitted after each PR auto-fix monitor poll (status pill, counts, poll error).
     autofix_changed = Signal()
     # Emitted as each monitor poll starts, whatever started it: the poll timer runs
     # from here, so a poll brought forward moves the next periodic one back.
     autofix_poll_started = Signal()
+    # Emitted when a poll period setting is set: the app re-arms its timers.
+    cadences_changed = Signal()
     # Emitted when the Agent-tasks list changes: the queue behind the automatic-task
     # cap, or how many slots of that cap are standing empty.
     tasks_changed = Signal()
@@ -540,10 +570,16 @@ class Store(QObject):
         self.starting_tasks: list[autofix.QueuedTask] = []
         # Starting keys the last commit no longer offered (:meth:`_requeue`).
         self._unoffered_starting: set[str] = set()
+        # Makes :meth:`_begin_starting`'s check and move one step: "execute now" takes a
+        # row on the GUI thread while the drain can be taking it on the poll worker.
+        self._starting_lock = threading.Lock()
         # This poll's deferrals, published as `queued_tasks` only once the whole cycle
         # has succeeded: a failed fetch means "we no longer know what is owed", which
         # is not the same as "nothing is owed", and must not empty the list.
+        # Replaced under its lock, never mutated: an execute now's or a wizard's dispatch
+        # rewrites it off the poll's thread.
         self._staged_queue: list[autofix.QueuedTask] = []
+        self._staged_lock = threading.Lock()
         # Memo of :meth:`_requested_task` by queue key: ((config, label, checkout), task).
         self._requested_tasks: dict[str, tuple[tuple, autofix.QueuedTask]] = {}
         # Asks already reported as un-assemblable, so the poll says it once rather
@@ -677,9 +713,11 @@ class Store(QObject):
         self._rating_lock = threading.RLock()
         self._rating_finished.connect(self._rating_done)
 
-        # Pruned on every start — a Store outlives thousands of polls.
+        # Pruned on every start — a Store outlives thousands of polls. Started threads
+        # only: a join of one not yet started raises. Reentrant: :meth:`wait_for_background`
+        # runs from the SIGINT handler, which may land inside a block holding it.
         self._workers: list[threading.Thread] = []
-        self._workers_lock = threading.Lock()
+        self._workers_lock = threading.RLock()
         # The window close goes to a worker of its own: tmux can take its time, and the
         # guard's next look must not wait on it.
         self.memory_guard = memoryguard.MemoryGuard(
@@ -694,6 +732,21 @@ class Store(QObject):
         # Left by older builds; nothing reads them.
         self._settings.remove("communityIssuesEnabled")
         self._settings.remove("communityIssuesSince")
+        self._settings.remove("settingsExplain")
+        #: The login start, watchdog and daily update as installed: read by
+        #: :meth:`refresh_startup_async`, set by :attr:`open_at_login` and its siblings.
+        hour, minute = startup.parse_at(self._settings.value(AUTO_UPDATE_AT, "")) or (6, 0)
+        self.startup = startup.Startup(update_hour=hour, update_minute=minute)
+        #: What each script that failed the last change said, a line each; "" when all
+        #: of it landed.
+        self.startup_error = ""
+        #: The environment they are installed for. None in a headless run, which reads
+        #: and installs none; a test's scratch HOME and stand-in systemctl.
+        self.startup_env: Mapping[str, str] | None = (
+            None if headless.active(os.environ) else os.environ)
+        self._startup_lock = threading.Lock()
+        self._startup_wanted: startup.Startup | None = None
+        self._startup_applying = False
         self._pipeline_stale = {w.key for w in self.requested_work if w.pipeline}
         # The checkouts behind `other_repo_paths`, resolved on first read and again
         # whenever the list is set: each is a `git` call, and the wizards read this on
@@ -731,10 +784,10 @@ class Store(QObject):
         hold the applet open past it.
         """
         thread = threading.Thread(target=work, daemon=True, name=name)
+        thread.start()
         with self._workers_lock:
             self._workers = [t for t in self._workers if t.is_alive()]
             self._workers.append(thread)
-            thread.start()
         return thread
 
     def wait_for_background(self, timeout: float = 5.0) -> list[str]:
@@ -768,6 +821,7 @@ class Store(QObject):
     @username_override.setter
     def username_override(self, value: str) -> None:
         self._settings.setValue("usernameOverride", value)
+        self.changed.emit()
 
     @property
     def hidden_tools(self) -> set[str]:
@@ -815,7 +869,7 @@ class Store(QObject):
 
     @property
     def repo_root_paths(self) -> list[str]:
-        """The repo roots picked in Settings → REPO ROOTS, primary first: every
+        """The repo roots picked in Settings → Repositories, primary first: every
         automatic job runs across all of them. None => ``review.default_repo_path()``;
         ``DIPLOMAT_REPO`` outranks both. Stored raw (a typed ``~/…`` is expanded at
         use) so each row shows back exactly what was entered.
@@ -888,7 +942,7 @@ class Store(QObject):
     @property
     def other_repo_paths(self) -> list[str]:
         """The checkouts besides the repo root that a wizard accepts a pasted link to
-        (Settings → OTHER REPOS), as picked.
+        (Settings → Other checkouts), as picked.
 
         In QSettings rather than :mod:`appconfig`: only a wizard press reads it."""
         return [str(p) for p in (self._settings.value("otherRepoPaths", [], list) or [])]
@@ -931,7 +985,7 @@ class Store(QObject):
 
     @property
     def agent_runner(self) -> str:
-        """Which agent CLI a spawn runs (Settings → AGENT RUNNER). In
+        """Which agent CLI a spawn runs (Settings → Agents). In
         :mod:`appconfig` rather than QSettings, as the repo root is: :mod:`runner`
         reads it Qt-free."""
         return runner.selected()
@@ -942,7 +996,7 @@ class Store(QObject):
 
     @property
     def agent_model(self) -> str:
-        """The model the selected runner is pinned to; empty leaves the choice to that
+        """The model OpenCode and Hermes are pinned to; empty leaves the choice to that
         runner's own picker. A model id, never a credential — those live in the
         runner's provider store."""
         return appconfig.get(appconfig.AGENT_MODEL)
@@ -952,19 +1006,40 @@ class Store(QObject):
         appconfig.set_value(appconfig.AGENT_MODEL, value)
 
     @property
+    def claude_model(self) -> str:
+        """The model Claude Code spawns are pinned to (``--model``); empty, or anything
+        :func:`runner.claude_pin` drops, leaves it to Claude Code's own settings."""
+        return appconfig.get(appconfig.CLAUDE_MODEL)
+
+    @claude_model.setter
+    def claude_model(self, value: str) -> None:
+        appconfig.set_value(appconfig.CLAUDE_MODEL, value)
+
+    @property
     def agent_headless(self) -> bool:
-        """Whether spawns are asked to run headless (Settings → AGENT RUNNER). In
+        """Whether spawns are asked to run headless (Settings → Where agents run). In
         :mod:`appconfig` beside the runner, which macOS shares."""
         return appconfig.agent_headless()
 
     @agent_headless.setter
     def agent_headless(self, value: bool) -> None:
         appconfig.set_bool(appconfig.AGENT_HEADLESS, value)
+        self.changed.emit()
+
+    @property
+    def agent_token_file(self) -> str:
+        """The file a spawned agent reads its ``GH_TOKEN`` from, as typed; "" runs agents
+        on gh's own login (:func:`review.token_export`). The path, never the token."""
+        return appconfig.get(appconfig.AGENT_TOKEN_FILE)
+
+    @agent_token_file.setter
+    def agent_token_file(self, value: str) -> None:
+        appconfig.set_value(appconfig.AGENT_TOKEN_FILE, value.strip())
 
     @property
     def claude_accounts(self) -> list[dict]:
-        """The Claude Code accounts a Claude Code spawn signs in as (Settings → AGENT
-        RUNNER), ``{"name", "dir"}`` each, stored as typed. In :mod:`appconfig`: the
+        """The Claude Code accounts a Claude Code spawn signs in as (Settings → Agents),
+        ``{"name", "dir"}`` each, stored as typed. In :mod:`appconfig`: the
         spawner and the core read them Qt-free (:mod:`claudeaccounts`)."""
         return appconfig.claude_accounts()
 
@@ -998,17 +1073,6 @@ class Store(QObject):
     def allocator_setup_done(self, value: bool) -> None:
         self._settings.setValue("allocatorSetupDone", bool(value))
 
-    @property
-    def settings_explain(self) -> bool:
-        """Whether Settings draws each row's long-form explanation (the header's
-        *Explain* switch). Off by default: the paragraphs answer questions a first
-        read raises and are noise on every read after it. Persisted, so the answer
-        to "do I want these" is given once rather than on every visit."""
-        return self._settings.value("settingsExplain", False, bool)
-
-    @settings_explain.setter
-    def settings_explain(self, value: bool) -> None:
-        self._settings.setValue("settingsExplain", bool(value))
 
     # MARK: PR auto-fix monitor settings
 
@@ -1023,6 +1087,49 @@ class Store(QObject):
     @pr_autofix_enabled.setter
     def pr_autofix_enabled(self, value: bool) -> None:
         self._settings.setValue("prAutofixEnabled", bool(value))
+        self.changed.emit()
+        # Its queued rows say whether it is switched off.
+        self.tasks_changed.emit()
+
+    # Which of its three kinds of work the monitor above starts on its own. A kind
+    # switched off is found and queued as the whole monitor's is (:meth:`is_paused`).
+
+    @property
+    def pr_autofix_conflicts(self) -> bool:
+        return self._settings.value("prAutofixConflicts", True, bool)
+
+    @pr_autofix_conflicts.setter
+    def pr_autofix_conflicts(self, value: bool) -> None:
+        self._settings.setValue("prAutofixConflicts", bool(value))
+        self.tasks_changed.emit()
+
+    @property
+    def pr_autofix_ci(self) -> bool:
+        return self._settings.value("prAutofixCI", True, bool)
+
+    @pr_autofix_ci.setter
+    def pr_autofix_ci(self, value: bool) -> None:
+        self._settings.setValue("prAutofixCI", bool(value))
+        self.tasks_changed.emit()
+
+    @property
+    def pr_autofix_threads(self) -> bool:
+        return self._settings.value("prAutofixThreads", True, bool)
+
+    @pr_autofix_threads.setter
+    def pr_autofix_threads(self, value: bool) -> None:
+        self._settings.setValue("prAutofixThreads", bool(value))
+        self.tasks_changed.emit()
+
+    @property
+    def conflict_attempts(self) -> int:
+        """The runs one head of a conflicting PR of mine gets
+        (:meth:`_reconcile_my_conflicts`): 1-10, 3 until set."""
+        return autofix.conflict_attempts(self._settings.value("conflictAttempts"))
+
+    @conflict_attempts.setter
+    def conflict_attempts(self, value: int) -> None:
+        self._settings.setValue("conflictAttempts", autofix.conflict_attempts(value))
 
     @property
     def review_requests_enabled(self) -> bool:
@@ -1034,18 +1141,43 @@ class Store(QObject):
     @review_requests_enabled.setter
     def review_requests_enabled(self, value: bool) -> None:
         self._settings.setValue("reviewRequestsEnabled", bool(value))
+        self.changed.emit()
+        self.tasks_changed.emit()
 
     @property
     def diplomat_comments_enabled(self) -> bool:
         """Queue what each comment of mine starting with ``!Diplomat`` asks for. On by
         default (matches macOS). Off, no comment is read and every root keeps its mark, so
-        switching it back on reads from there, at most :data:`commands.LOOKBACK` back
-        (:meth:`_poll_diplomat_comments`)."""
+        switching it back on reads from there, at most
+        :attr:`diplomat_comments_lookback_days` back (:meth:`_poll_diplomat_comments`)."""
         return self._settings.value("diplomatCommentsEnabled", True, bool)
 
     @diplomat_comments_enabled.setter
     def diplomat_comments_enabled(self, value: bool) -> None:
         self._settings.setValue("diplomatCommentsEnabled", bool(value))
+        self.changed.emit()
+
+    @property
+    def diplomat_comments_lookback_days(self) -> int:
+        """How many days old a ``!Diplomat`` comment may be and still run: 1-30, 30 until
+        set. A longer one costs more: a root's first read pages through all of it."""
+        return commands.lookback_days(self._settings.value("diplomatCommentsLookbackDays"))
+
+    @diplomat_comments_lookback_days.setter
+    def diplomat_comments_lookback_days(self, value: int) -> None:
+        self._settings.setValue("diplomatCommentsLookbackDays", commands.lookback_days(value))
+
+    @property
+    def github_poll_minutes(self) -> int:
+        """How often the three monitors above poll GitHub, in minutes. A change re-arms the
+        poll timer from the last poll's start. ``DIPLOMAT_AUTOFIX_SECS`` wins over it."""
+        return _stored_minutes(self._settings.value("githubPollMinutes"),
+                               GITHUB_POLL_MINUTES, GITHUB_POLL_DEFAULT)
+
+    @github_poll_minutes.setter
+    def github_poll_minutes(self, value: int) -> None:
+        self._settings.setValue("githubPollMinutes", _held_minutes(value, GITHUB_POLL_MINUTES))
+        self.cadences_changed.emit()
 
     @property
     def review_allowlist_raw(self) -> str:
@@ -1062,6 +1194,7 @@ class Store(QObject):
     @review_allowlist_raw.setter
     def review_allowlist_raw(self, value: str) -> None:
         self._settings.setValue("reviewAllowlistRaw", str(value))
+        self.changed.emit()
 
     @property
     def review_allowlist(self) -> list[str]:
@@ -1092,7 +1225,48 @@ class Store(QObject):
         )
         if self.auto_task_limit > old:
             self._bring_poll_forward(self._settled_load)
+        self.changed.emit()
 
+    # The budget gate and its knobs, in the shared config: :mod:`autobudget` is Qt-free.
+
+    @property
+    def auto_budget_gate(self) -> bool:
+        return appconfig.auto_budget_gate()
+
+    @auto_budget_gate.setter
+    def auto_budget_gate(self, on: bool) -> None:
+        appconfig.set_bool(appconfig.AUTO_BUDGET_GATE, bool(on))
+        self.changed.emit()
+
+    @property
+    def auto_budget_confidence(self) -> int:
+        return appconfig.auto_budget_confidence()
+
+    @auto_budget_confidence.setter
+    def auto_budget_confidence(self, level: int) -> None:
+        appconfig.set_int(appconfig.AUTO_BUDGET_CONFIDENCE,
+                          autofix.clamp_budget_confidence(int(level)))
+        self.changed.emit()
+
+    @property
+    def auto_budget_floor_pct(self) -> float:
+        return appconfig.auto_budget_floor_pct()
+
+    @auto_budget_floor_pct.setter
+    def auto_budget_floor_pct(self, pct: float) -> None:
+        appconfig.set_float(appconfig.AUTO_BUDGET_FLOOR_PCT,
+                            autofix.clamp_budget_floor_pct(float(pct)))
+        self.changed.emit()
+
+    @property
+    def auto_budget_reserve_usd(self) -> float:
+        return appconfig.auto_budget_reserve_usd()
+
+    @auto_budget_reserve_usd.setter
+    def auto_budget_reserve_usd(self, usd: float) -> None:
+        appconfig.set_float(appconfig.AUTO_BUDGET_RESERVE_USD,
+                            autofix.clamp_budget_reserve_usd(float(usd)))
+        self.changed.emit()
     @property
     def device_idle_free_minutes(self) -> int:
         """:func:`appconfig.device_idle_free_minutes`. In the shared config, not
@@ -1132,6 +1306,73 @@ class Store(QObject):
     def remote_machine_arm_bias(self, value: int) -> None:
         appconfig.set_int(appconfig.REMOTE_MACHINE_ARM_BIAS,
                           appconfig.clamp_remote_machine_arm_bias(int(value)))
+
+    @property
+    def min_free_memory_pct(self) -> int:
+        """The memory floor under which automatic work waits, as set here or else the
+        shared default: :func:`memfloor.floor` short of its environment override. In
+        the shared config, as are the two below, because every process that gates
+        work reads them."""
+        return memfloor.floor({}) or 0
+
+    @min_free_memory_pct.setter
+    def min_free_memory_pct(self, value: int) -> None:
+        appconfig.set_int(memfloor.FLOOR_KEY,
+                          max(0, min(memfloor.FLOOR_SETTING_MAX, int(value))))
+
+    @property
+    def memory_stop_pct(self) -> int:
+        """The memory floor under which the heaviest automatic agent is stopped, read
+        as :attr:`min_free_memory_pct` is. Stored as set: the stop in effect is at
+        most the dispatch floor (:func:`memfloor.read`)."""
+        return memfloor.stop_floor({}) or 0
+
+    @memory_stop_pct.setter
+    def memory_stop_pct(self, value: int) -> None:
+        appconfig.set_int(memfloor.STOP_KEY,
+                          max(0, min(memfloor.STOP_SETTING_MAX, int(value))))
+
+    @property
+    def min_free_disk_gib(self) -> float:
+        """The free-disk floor in GiB, read as :attr:`min_free_memory_pct` is."""
+        return (diskfloor.floor({}) or 0) / (1 << 30)
+
+    @min_free_disk_gib.setter
+    def min_free_disk_gib(self, value: float) -> None:
+        appconfig.set_float(diskfloor.KEY,
+                            max(0.0, min(float(diskfloor.SETTING_MAX_GIB), float(value))))
+
+    @property
+    def run_deadline_enabled(self) -> bool:
+        """In the shared config, as is its length: the ``DIPLOMAT_AGENTS`` dump
+        reads them Store-free."""
+        return appconfig.run_deadline() is not None
+
+    @run_deadline_enabled.setter
+    def run_deadline_enabled(self, on: bool) -> None:
+        appconfig.set_bool(appconfig.RUN_DEADLINE, bool(on))
+        self.changed.emit()
+
+    @property
+    def run_deadline_hours(self) -> int:
+        return appconfig.run_deadline_hours()
+
+    @run_deadline_hours.setter
+    def run_deadline_hours(self, value: int) -> None:
+        appconfig.set_int(appconfig.RUN_DEADLINE_HOURS,
+                          max(appconfig.MIN_RUN_DEADLINE_HOURS,
+                              min(appconfig.MAX_RUN_DEADLINE_HOURS, int(value))))
+
+    @property
+    def agent_quiet_minutes(self) -> int:
+        """In the shared config for the reason the deadline is."""
+        return appconfig.agent_quiet_minutes()
+
+    @agent_quiet_minutes.setter
+    def agent_quiet_minutes(self, value: int) -> None:
+        appconfig.set_int(appconfig.AGENT_QUIET_MINUTES,
+                          max(appconfig.MIN_AGENT_QUIET_MINUTES,
+                              min(appconfig.MAX_AGENT_QUIET_MINUTES, int(value))))
 
     def reload_device_config(self) -> None:
         """Have the views of config.json's device keys, which are also edited by hand,
@@ -1184,6 +1425,7 @@ class Store(QObject):
     @queue_auto_run.setter
     def queue_auto_run(self, value: bool) -> None:
         self._settings.setValue("queueAutoRun", bool(value))
+        self.tasks_changed.emit()
 
     @property
     def requested_work(self) -> list[autofix.RequestedWork]:
@@ -1239,6 +1481,7 @@ class Store(QObject):
     @auto_approve_enabled.setter
     def auto_approve_enabled(self, value: bool) -> None:
         self._settings.setValue("autoApproveEnabled", bool(value))
+        self.changed.emit()
 
     @property
     def soft_approve_enabled(self) -> bool:
@@ -1250,6 +1493,7 @@ class Store(QObject):
     @soft_approve_enabled.setter
     def soft_approve_enabled(self, value: bool) -> None:
         self._settings.setValue("softApproveEnabled", bool(value))
+        self.changed.emit()
 
     @property
     def auto_review_default_depth(self) -> str:
@@ -1280,6 +1524,17 @@ class Store(QObject):
         self._settings.setValue("autoReviewOverrides",
                                 json.dumps([r.to_json() for r in value]))
 
+    @property
+    def autofix_threads_depth(self) -> str:
+        """The depth of the run answering review threads on my PRs. Twin of
+        ``Store.autofixThreadsDepth``."""
+        value = self._settings.value("autofixThreadsDepth", AUTOFIX_THREADS_DEFAULT_DEPTH, str)
+        return value if value in review.depth_ids() else AUTOFIX_THREADS_DEFAULT_DEPTH
+
+    @autofix_threads_depth.setter
+    def autofix_threads_depth(self, value: str) -> None:
+        self._settings.setValue("autofixThreadsDepth", str(value))
+
     def auto_review_depth(self, author: str, me: str) -> str:
         """The depth an auto-review of ``author``'s PR runs at, ``me`` being who I am in
         its repo."""
@@ -1293,6 +1548,7 @@ class Store(QObject):
     @verdict_withhold_skill.setter
     def verdict_withhold_skill(self, value: bool) -> None:
         self._settings.setValue("verdictWithholdSkill", bool(value))
+        self.changed.emit()
 
     @property
     def verdict_withhold_installer(self) -> bool:
@@ -1301,6 +1557,7 @@ class Store(QObject):
     @verdict_withhold_installer.setter
     def verdict_withhold_installer(self, value: bool) -> None:
         self._settings.setValue("verdictWithholdInstaller", bool(value))
+        self.changed.emit()
 
     @property
     def verdict_withhold_community(self) -> bool:
@@ -1309,6 +1566,7 @@ class Store(QObject):
     @verdict_withhold_community.setter
     def verdict_withhold_community(self, value: bool) -> None:
         self._settings.setValue("verdictWithholdCommunity", bool(value))
+        self.changed.emit()
 
     @property
     def verdict_policy(self) -> autofix.VerdictPolicy:
@@ -1364,6 +1622,17 @@ class Store(QObject):
     @api_watch_enabled.setter
     def api_watch_enabled(self, value: bool) -> None:
         self._settings.setValue("apiWatchEnabled", bool(value))
+        self.changed.emit()
+
+    @property
+    def api_watch_message(self) -> str:
+        """The line typed into a stalled agent, through :func:`apiwatch.nudge`: blank sends
+        :data:`apiwatch.CONTINUE_MESSAGE`."""
+        return self._settings.value("apiWatchMessage", "", str)
+
+    @api_watch_message.setter
+    def api_watch_message(self, value: str) -> None:
+        self._settings.setValue("apiWatchMessage", str(value))
 
     @property
     def api_watch_continues(self) -> int:
@@ -1383,6 +1652,7 @@ class Store(QObject):
     @comms_enabled.setter
     def comms_enabled(self, value: bool) -> None:
         self._settings.setValue("commsEnabled", bool(value))
+        self.comms_changed.emit()
 
     @property
     def comms_keywords_raw(self) -> str:
@@ -1410,6 +1680,17 @@ class Store(QObject):
     @comms_act_requests.setter
     def comms_act_requests(self, value: bool) -> None:
         self._settings.setValue("commsActRequests", bool(value))
+
+    @property
+    def comms_depth(self) -> str:
+        """The depth of the reviews and issue fixes Comms queues, or "" for each prompt
+        model's own default. Twin of ``Store.commsDepth``."""
+        value = self._settings.value("commsDepth", "", str)
+        return value if value in review.depth_ids() and value in issues.depth_ids() else ""
+
+    @comms_depth.setter
+    def comms_depth(self, value: str) -> None:
+        self._settings.setValue("commsDepth", str(value))
 
     @property
     def comms_act_bumps(self) -> bool:
@@ -1448,6 +1729,16 @@ class Store(QObject):
         self._settings.setValue("commsNotify", bool(value))
 
     @property
+    def notify_bans(self) -> bool:
+        """Whether a prompt-injection ban is announced (:attr:`ban_noticed`), Comms on or
+        off. Off, bans are still read and listed."""
+        return self._settings.value("notifyBans", True, bool)
+
+    @notify_bans.setter
+    def notify_bans(self, value: bool) -> None:
+        self._settings.setValue("notifyBans", bool(value))
+
+    @property
     def comms_model(self) -> str:
         """The model the triage call runs on; "" for comms.json's ``model``."""
         return str(self._settings.value("commsModel", "", str) or "")
@@ -1455,6 +1746,20 @@ class Store(QObject):
     @comms_model.setter
     def comms_model(self, value: str) -> None:
         self._settings.setValue("commsModel", str(value))
+
+    @property
+    def comms_poll_minutes(self) -> int:
+        """How often Comms reads Slack, in minutes, re-armed as :attr:`github_poll_minutes`
+        is. Also how long pings gather before their triage, one per conversation per
+        tick. ``DIPLOMAT_COMMS_SECS`` wins over it."""
+        return _stored_minutes(self._settings.value("commsPollMinutes"),
+                               comms.POLL_MINUTES, comms.default_poll_minutes())
+
+    @comms_poll_minutes.setter
+    def comms_poll_minutes(self, value: int) -> None:
+        self._settings.setValue("commsPollMinutes", _held_minutes(value, comms.POLL_MINUTES))
+        self.cadences_changed.emit()
+        self.comms_changed.emit()
 
     @property
     def comms_seen_at(self) -> str:
@@ -1477,6 +1782,9 @@ class Store(QObject):
             self._pipeline_cut(master=True)
         self._settings.setValue("pipelineEnabled", bool(value))
         self._write_pipeline_control()
+        self.pipeline_changed.emit()
+        # Its queued rows show whether it is paused.
+        self.tasks_changed.emit()
 
     @property
     def pipeline_rate(self) -> bool:
@@ -1686,6 +1994,90 @@ class Store(QObject):
     def pipeline_linear_teams_raw(self, value: str) -> None:
         self._settings.setValue("pipelineLinearTeams", str(value))
 
+    # ``PipelineSettings.Policy`` (:meth:`pipeline_policy`), handed to each sync: the rating
+    # models and the triage (skip) and stop labels as typed, blank for ``pipeline.json``'s;
+    # the floor's limits, each held to its range. Twins of
+    # ``Store.pipelineIssueModel`` and the rest.
+
+    @property
+    def pipeline_issue_model(self) -> str:
+        return str(self._settings.value("pipelineIssueModel", "", str) or "")
+
+    @pipeline_issue_model.setter
+    def pipeline_issue_model(self, value: str) -> None:
+        self._settings.setValue("pipelineIssueModel", str(value))
+
+    @property
+    def pipeline_pr_model(self) -> str:
+        return str(self._settings.value("pipelinePRModel", "", str) or "")
+
+    @pipeline_pr_model.setter
+    def pipeline_pr_model(self, value: str) -> None:
+        self._settings.setValue("pipelinePRModel", str(value))
+
+    def _pipeline_limit(self, key: str, name: str) -> int:
+        return pipeline.stored_limit(name, self._settings.value(key))
+
+    def _set_pipeline_limit(self, key: str, name: str, value: int) -> None:
+        self._settings.setValue(key, pipeline.clamped_limit(name, int(value)))
+
+    @property
+    def pipeline_floor_files(self) -> int:
+        return self._pipeline_limit("pipelineFloorFiles", "maxFiles")
+
+    @pipeline_floor_files.setter
+    def pipeline_floor_files(self, value: int) -> None:
+        self._set_pipeline_limit("pipelineFloorFiles", "maxFiles", value)
+
+    @property
+    def pipeline_floor_source_files(self) -> int:
+        return self._pipeline_limit("pipelineFloorSourceFiles", "maxSourceFiles")
+
+    @pipeline_floor_source_files.setter
+    def pipeline_floor_source_files(self, value: int) -> None:
+        self._set_pipeline_limit("pipelineFloorSourceFiles", "maxSourceFiles", value)
+
+    @property
+    def pipeline_floor_source_lines(self) -> int:
+        return self._pipeline_limit("pipelineFloorSourceLines", "maxSourceLines")
+
+    @pipeline_floor_source_lines.setter
+    def pipeline_floor_source_lines(self, value: int) -> None:
+        self._set_pipeline_limit("pipelineFloorSourceLines", "maxSourceLines", value)
+
+    @property
+    def pipeline_floor_test_lines(self) -> int:
+        return self._pipeline_limit("pipelineFloorTestLines", "maxTestLines")
+
+    @pipeline_floor_test_lines.setter
+    def pipeline_floor_test_lines(self, value: int) -> None:
+        self._set_pipeline_limit("pipelineFloorTestLines", "maxTestLines", value)
+
+    @property
+    def pipeline_skip_labels(self) -> str:
+        return str(self._settings.value("pipelineSkipLabels", "", str) or "")
+
+    @pipeline_skip_labels.setter
+    def pipeline_skip_labels(self, value: str) -> None:
+        self._settings.setValue("pipelineSkipLabels", str(value))
+
+    @property
+    def pipeline_stop_labels(self) -> str:
+        return str(self._settings.value("pipelineStopLabels", "", str) or "")
+
+    @pipeline_stop_labels.setter
+    def pipeline_stop_labels(self, value: str) -> None:
+        self._settings.setValue("pipelineStopLabels", str(value))
+
+    def pipeline_policy(self) -> dict:
+        """Twin of ``Store.pipelinePolicy``."""
+        return {"issueModel": self.pipeline_issue_model, "prModel": self.pipeline_pr_model,
+                "limits": {"maxFiles": self.pipeline_floor_files,
+                           "maxSourceFiles": self.pipeline_floor_source_files,
+                           "maxSourceLines": self.pipeline_floor_source_lines,
+                           "maxTestLines": self.pipeline_floor_test_lines},
+                "skipLabels": self.pipeline_skip_labels, "stopLabels": self.pipeline_stop_labels}
+
     @property
     def pipeline_mine_only(self) -> bool:
         """The Pipeline screen shows only the groups with an item of the operator's
@@ -1695,6 +2087,19 @@ class Store(QObject):
     @pipeline_mine_only.setter
     def pipeline_mine_only(self, value: bool) -> None:
         self._settings.setValue("pipelineMineOnly", bool(value))
+        self.pipeline_changed.emit()
+
+    @property
+    def pipeline_sync_minutes(self) -> int:
+        """How often the pipeline syncs, in minutes, re-armed as :attr:`github_poll_minutes`
+        is but from the last sync's end. ``DIPLOMAT_PIPELINE_SECS`` wins over it."""
+        return _stored_minutes(self._settings.value("pipelineSyncMinutes"),
+                               pipeline.SYNC_MINUTES, pipeline.default_sync_minutes())
+
+    @pipeline_sync_minutes.setter
+    def pipeline_sync_minutes(self, value: int) -> None:
+        self._settings.setValue("pipelineSyncMinutes", _held_minutes(value, pipeline.SYNC_MINUTES))
+        self.cadences_changed.emit()
         self.pipeline_changed.emit()
 
     # MARK: derived settings
@@ -1958,11 +2363,12 @@ class Store(QObject):
                 if (self.autofix_poll_error is None and snaps is not None
                         and closed is not None):
                     self._drain_queued_tasks(snaps, closed, read)
-                # Start this cycle's staging empty — the one place it is reset, so a
-                # cycle that failed part-way and never committed does not carry its
-                # offers into this one. They are re-offered by the cycle that
-                # succeeds.
-                self._staged_queue = []
+                with self._staged_lock:
+                    # Start this cycle's staging empty — the one place it is reset, so a
+                    # cycle that failed part-way and never committed does not carry its
+                    # offers into this one. They are re-offered by the cycle that
+                    # succeeds.
+                    self._staged_queue = []
                 # Both PR monitors run whatever their toggles say; a switched-off one
                 # queues what it finds instead of dispatching it (see is_paused).
                 if snaps is not None:
@@ -2122,8 +2528,8 @@ class Store(QObject):
     def _reconcile_my_conflicts(self, snaps: list, now: float) -> None:
         """Level-triggered: any CONFLICTING PR of mine with no agent on it gets a
         (re)dispatch, filed under its head sha (:func:`autofix.conflict_decide`): a head
-        gets at most :data:`autofix.CONFLICT_MAX_ATTEMPTS` runs on the backoff ladder,
-        and none after one that ended on its own word. Records are kept while the PR is
+        gets at most :attr:`conflict_attempts` runs on the backoff ladder, and none after
+        one that ended on its own word. Records are kept while the PR is
         CONFLICTING/UNKNOWN and pruned once it goes MERGEABLE."""
         key = "myConflictAttempts"
         attempts = self._load_attempts(key)
@@ -2131,7 +2537,8 @@ class Store(QObject):
         conflicted = [s for s in snaps if s.mergeable == "CONFLICTING"]
         for s in conflicted:
             action, val = autofix.conflict_decide(
-                attempts.get(s.item), s.head_sha, self._in_flight(s.url), now)
+                attempts.get(s.item), s.head_sha, self._in_flight(s.url), now,
+                self.conflict_attempts)
             if action == "dispatch" and self._dispatch_conflict_fix(
                 s.number, s.url, int(val), "auto", head_sha=s.head_sha
             ):
@@ -2145,9 +2552,10 @@ class Store(QObject):
         # undecided status.
         lab = {r.key for r in review.repo_roots() if r.is_gitlab}
         queued = {e.id: e for e in self.queued_tasks}
-        self._staged_queue = self._staged_queue + [
-            queued[k] for s in snaps if _undecided_merge_request(s, lab)
-            and (k := autofix.queue_key(autofix.WORK_CONFLICTS, s.item)) in queued]
+        undecided = [queued[k] for s in snaps if _undecided_merge_request(s, lab)
+                     and (k := autofix.queue_key(autofix.WORK_CONFLICTS, s.item)) in queued]
+        with self._staged_lock:
+            self._staged_queue = self._staged_queue + undecided
 
     def _reconcile_my_ci(self, snaps: list, now: float) -> None:
         """Level-triggered: any PR of mine whose head fails checks its base branch does
@@ -2243,9 +2651,10 @@ class Store(QObject):
         unknown fails its read. The poll reads gh's login only when no override stands in
         for it, so it is read here while one does.
 
-        Each root keeps its own mark, and one with none reads :data:`commands.LOOKBACK` back
-        (:data:`commands.UNREAD`): a command is pending until it carries my 👀, so one left
-        before this was switched on or the root added runs too. A root whose read failed
+        Each root keeps its own mark, and one with none reads back
+        :attr:`diplomat_comments_lookback_days` (:data:`commands.UNREAD`): a command is
+        pending until it carries my 👀, so one left before this was switched on or the
+        root added runs too. A root whose read failed
         keeps its mark (logged by :meth:`_note_roots_read`); a removed root's mark is dropped
         while every root resolves (``complete``: :func:`review.roots_complete` of the reading
         ``roots`` came from)."""
@@ -2257,19 +2666,20 @@ class Store(QObject):
         read: list[LocalRepo] = []
         failed: list[tuple[LocalRepo, Exception]] = []
         picked: list[tuple[LocalRepo, commands.ForgeComment, str]] = []
+        days = self.diplomat_comments_lookback_days
         for root in roots:
             now = datetime.now(timezone.utc)
             mark = marks.get(root.key, commands.UNREAD)
             try:
                 me = self._signed_in(root)
                 page = autofixmonitor.fetch_diplomat_comments(
-                    root, me, commands.window_start(mark, now))
+                    root, me, commands.window_start(mark, now, days))
             except Exception as exc:  # noqa: BLE001 - any failure leaves the root unread
                 failed.append((root, exc))
                 continue
             read.append(root)
             taken, deferred, asked = self._queue_diplomat_comments(
-                root, commands.scan(page.comments, me, mark, now))
+                root, commands.scan(page.comments, me, mark, now, days))
             picked += [(root, c, said) for c, said in asked]
             marks[root.key] = commands.advance(mark, taken, now, page.held_at, deferred)
         self._note_roots_read("!Diplomat comments", read, failed)
@@ -2778,7 +3188,7 @@ class Store(QObject):
         if root is None:
             return False
         payload = review.ReviewConfig(
-            depth="deep",
+            depth=self.autofix_threads_depth,
             target=PRTarget.SPECIFIC,
             me=self.known_me(root),
             mark_ready=False,
@@ -3321,7 +3731,8 @@ class Store(QObject):
             job=job,
             attempt=attempt,
         )
-        self._staged_queue = self._staged_queue + [entry]
+        with self._staged_lock:
+            self._staged_queue = self._staged_queue + [entry]
 
     def commit_queue(self) -> None:
         """Publish this poll's deferrals as the queue, arranged by the operator's
@@ -3337,19 +3748,31 @@ class Store(QObject):
         saved arrangement (:meth:`_arrangement`). It can still be offered — the
         attempt record that stops it being offered is written when its spawn answers —
         so a poll landing mid-dispatch would draw it a second time, back in the queue
-        it just left."""
+        it just left.
+
+        An ask forgotten or handed to the Diplomacy Network since this poll offered
+        it, as a cancel on the GUI thread or an execute now's worker does, is left
+        out."""
         staged = self._staged_queue + self._comms_kept_adopted(self._staged_queue)
         # A root whose read failed offered nothing this cycle; its rows stand.
         offered = {e.id for e in staged}
         staged += [e for e in self.queued_tasks + self.starting_tasks if e.id not in offered
                    and e.job.item is not None and self._held(e.job.item)]
-        by_id = {e.id: e for e in staged}
-        ordered = self._arrangement([e.id for e in staged])
-        self.queued_task_order = ordered
-        starting = {e.id for e in self.starting_tasks}
-        self._unoffered_starting = starting - set(by_id)
-        before = self.queued_tasks
-        self.queued_tasks = [by_id[k] for k in ordered if k not in starting]
+        # Held to the publish, so a cancel either lands before the check or drops the
+        # published row, and a dispatch's settle either lands before the check or finds
+        # its task left out as starting. A task no monitor owns is an ask's
+        # (:meth:`_stage_queued`).
+        with self._requested_lock:
+            asked = {r.key for r in self.requested_work if not r.offered}
+            staged = [e for e in staged
+                      if e.job.counter not in (None, PIPELINE_COUNTER) or e.id in asked]
+            by_id = {e.id: e for e in staged}
+            ordered = self._arrangement([e.id for e in staged])
+            self.queued_task_order = ordered
+            starting = {e.id for e in self.starting_tasks}
+            self._unoffered_starting = starting - set(by_id)
+            before = self.queued_tasks
+            self.queued_tasks = [by_id[k] for k in ordered if k not in starting]
         waiting = {e.job.label for e in staged}
         self._forget_job_refusals(waiting.__contains__)
         if self.queued_tasks != before:
@@ -3637,7 +4060,8 @@ class Store(QObject):
             except Exception as exc:  # noqa: BLE001 — a missing/wedged core binary
                 self._note_unbuildable_ask(entry, exc)
                 continue
-            self._staged_queue = self._staged_queue + [task]
+            with self._staged_lock:
+                self._staged_queue = self._staged_queue + [task]
 
     def _note_unbuildable_ask(self, entry: autofix.RequestedWork, exc: Exception) -> None:
         """Say once, per ask, that its prompt would not assemble.
@@ -3892,10 +4316,10 @@ class Store(QObject):
             here = (not diplomacynetwork.enabled()
                     or entry.job.kind == autofix.QUEUE_RATE_ACTION)
             claude = autobudget.in_claude(entry.job)
-            # The list moves under this loop: it waits on a spawn per task, and an
-            # "execute now" during one of those takes its row off the queue and starts
-            # it there and then. Re-reading the queue is what keeps the drain from
-            # dispatching that same task a second time when it reaches it.
+            # The list moves under this loop: it waits on a spawn per task and on the bay
+            # count below, and an "execute now" during either takes its row off the queue
+            # and starts it there and then. A row gone by here costs no count; one taken
+            # during the count is not dispatched again (:meth:`_run_queued_task`).
             if not any(e.id == entry.id for e in self.queued_tasks):
                 continue
             if outside(entry) or here in stopped or (here and claude in broke):
@@ -3929,7 +4353,8 @@ class Store(QObject):
         if job.item is None:
             return
         key = autofix.queue_key(job.audit_action, job.item)
-        self._staged_queue = [e for e in self._staged_queue if e.id != key]
+        with self._staged_lock:
+            self._staged_queue = [e for e in self._staged_queue if e.id != key]
         self._drop_queued_task(key)
 
     def _drop_queued_task(self, task_id: str) -> None:
@@ -3957,18 +4382,23 @@ class Store(QObject):
         self.tasks_changed.emit()
 
     def is_paused(self, counter: str | None) -> bool:
-        """Whether the monitor, or the Pipeline, that owns this work is switched off.
+        """Whether the monitor, or the Pipeline, that owns this work is switched off - for
+        my PRs' work, the monitor or that kind of it.
 
         A switched-off monitor still finds its work and still queues it — what your
         PRs owe is worth seeing whether or not this machine is set to act on it — but
         nothing automatic starts it. It waits for "execute now", a Comms ping that asks
         for it (:meth:`is_held`), or for the toggle to come back on. That is the whole
-        difference the two toggles make: they decide who starts the work, not whether
+        difference the toggles make: they decide who starts the work, not whether
         it is known."""
         if counter == "review_requests":
             return not self.review_requests_enabled
-        if counter in ("my_reviews", "conflicts", "ci"):
-            return not self.pr_autofix_enabled
+        if counter == "my_reviews":
+            return not (self.pr_autofix_enabled and self.pr_autofix_threads)
+        if counter == "conflicts":
+            return not (self.pr_autofix_enabled and self.pr_autofix_conflicts)
+        if counter == "ci":
+            return not (self.pr_autofix_enabled and self.pr_autofix_ci)
         if counter == PIPELINE_COUNTER:
             return not self.pipeline_enabled
         # Any other ask, the community-issue monitor's fixes among them: no toggle speaks
@@ -4012,19 +4442,23 @@ class Store(QObject):
         ``Store.heldByMonitor``."""
         return self.is_paused(task.job.counter) and task.id not in self._comms_owned
 
-    def _begin_starting(self, entry: autofix.QueuedTask) -> None:
+    def _begin_starting(self, entry: autofix.QueuedTask) -> bool:
         """Move one task out of the queue and into the starting band, where it stays
-        for as long as its dispatch runs.
+        for as long as its dispatch runs. False, moving nothing, when it is no longer
+        queued: another start took it.
 
-        Idempotent, and keyed by queue key like the queue itself: "execute now" marks
-        the task on the GUI thread so the row answers the press, and the worker it
-        starts goes through here again."""
-        if any(e.id == entry.id for e in self.starting_tasks):
-            return
-        self._unoffered_starting.discard(entry.id)
-        self.queued_tasks = [e for e in self.queued_tasks if e.id != entry.id]
-        self.starting_tasks = self.starting_tasks + [entry]
+        Keyed by queue key like the queue itself. "Execute now" takes the task on the
+        GUI thread so the row answers the press, and the worker it starts comes through
+        here again (:meth:`_run_queued_task`)."""
+        with self._starting_lock:
+            if (any(e.id == entry.id for e in self.starting_tasks)
+                    or not any(e.id == entry.id for e in self.queued_tasks)):
+                return False
+            self._unoffered_starting.discard(entry.id)
+            self.queued_tasks = [e for e in self.queued_tasks if e.id != entry.id]
+            self.starting_tasks = self.starting_tasks + [entry]
         self.tasks_changed.emit()
+        return True
 
     def _end_starting(self, task_id: str) -> None:
         """The spawn answered: the task is a running agent, back in the queue, or
@@ -4059,16 +4493,21 @@ class Store(QObject):
         This is also the one place a task crosses from the queue into the starting
         band, whether the drain reached it or the operator clicked: it is a row on the
         panel the whole way across, never drawn twice and never missing. One the gate
-        defers crosses back (:meth:`_requeue`)."""
-        self._begin_starting(entry)
+        defers crosses back (:meth:`_requeue`). The drain dispatches only a task it takes
+        here; ``forced`` runs one :meth:`execute_queued_task_async` already took."""
+        if not self._begin_starting(entry) and not forced:
+            return autofix.VERDICT_IN_FLIGHT
         try:
             verdict = self.dispatch_agent(
                 entry.job, autofix.SOURCE_AUTO, entry.attempt, bypass_capacity=True,
                 forced=forced,
             )
+            # While still starting, so a poll's commit never sees its ask standing
+            # with the task out of the band (:meth:`commit_queue`).
+            self._settle_requested(entry, verdict)
         finally:
-            # Paired with the line above whatever the dispatch does, because the band
-            # is the one list a poll cannot rebuild: :meth:`commit_queue` leaves a
+            # Paired with :meth:`_begin_starting` whatever the dispatch does, because the
+            # band is the one list a poll cannot rebuild: :meth:`commit_queue` leaves a
             # starting key out of the published queue deliberately. A raise that got
             # past here would leave a row that never resolves, over work nothing
             # re-offers — where the same raise costs only the poll it happened in.
@@ -4082,7 +4521,6 @@ class Store(QObject):
                          autofix.VERDICT_UNAFFORDABLE, bans.VERDICT_UNREADABLE,
                          diplomacynetwork.VERDICT_REFUSED):
             self._requeue(entry)
-        self._settle_requested(entry, verdict)
         return verdict
 
     def _record_queued_attempt(self, entry: autofix.QueuedTask) -> None:
@@ -4138,7 +4576,8 @@ class Store(QObject):
             self.error = f"{entry.job.label}: {bans.UNREADABLE}."
             self.changed.emit()
             return
-        self._begin_starting(entry)
+        if not self._begin_starting(entry):  # the drain took it during the reads above
+            return
 
         def work() -> None:
             self._execute_queued_task(entry)
@@ -4234,7 +4673,8 @@ class Store(QObject):
             probes.gather(records, now, merged=self._merged_prs, tokens=self._tokens_left),
             network=seen)
         t = agentstate.tick(records, evidence, now, self.auto_task_limit,
-                            appconfig.run_deadline(), tuple(review.repo_roots()))
+                            appconfig.run_deadline(), tuple(review.repo_roots()),
+                            appconfig.agent_quiet())
         with self._tick_lock:
             self._tick = t
         return t
@@ -4587,7 +5027,7 @@ class Store(QObject):
         """Price what has ended and drop it from the book.
 
         Only on positive evidence that the agent ended, or on the one clock the operator
-        switched on for the runs no evidence reaches (Settings → STALLED AGENTS).
+        switched on for the runs no evidence reaches (Settings → Give up on an automatic task).
 
         The prompt comes out of the run directory, so an applet that restarted mid-agent
         can still attribute the run to its transcript; the in-memory list could not,
@@ -5091,7 +5531,7 @@ class Store(QObject):
             b = self._apiwatch_backoff.get(key)
             if b and now < b["nextAllowed"]:  # still inside this pane's backoff window
                 continue
-            if not tmuxwatch.send_continue(p, apiwatch.CONTINUE_MESSAGE):
+            if not tmuxwatch.send_continue(p, apiwatch.nudge(self.api_watch_message)):
                 continue  # pane vanished — don't count a nudge that never landed
             self.api_watch_continues += 1
             nxt = apiwatch.next_backoff(b["interval"] if b else None)
@@ -5496,7 +5936,16 @@ class Store(QObject):
                 # Work already running, or waiting under a monitor's key, is not asked for
                 # twice: the ping takes that work's key and label instead.
                 suffix = ", at the front of its band" if front else ""
-                running = self._comms_row_doing(work.key, self.running_tasks)
+                # Not a network run of a Pipeline review, which the Pipeline may still
+                # withdraw: the ask takes that one's place (:meth:`_request`). A fix
+                # follows its run: the dispatch gate would offer a stored one beside it
+                # (#157).
+                withdrawable = {w.offered for w in self.requested_work
+                                if w.pipeline and w.offered
+                                and w.action == autofix.QUEUE_REVIEW_ACTION}
+                running = self._comms_row_doing(work.key, [
+                    a for a in self.running_tasks
+                    if not (isinstance(a, NetworkRun) and a.task in withdrawable)])
                 twins = self._comms_twin_keys(work.key)
                 # A paused monitor's find too: once a ping owns it, it drains like an ask
                 # (:meth:`is_held`) and stays queued until it runs
@@ -5636,7 +6085,7 @@ class Store(QObject):
             return f"PR {ref} is by @{author}, who is banned; not queued", None
         mine = bool(me) and author.lower() == me.lower()
         cfg = review.ReviewConfig(
-            target=PRTarget.SPECIFIC, specific_pr=str(number), me=me,
+            depth=self.comms_depth, target=PRTarget.SPECIFIC, specific_pr=str(number), me=me,
             specific_author=(review.SpecificAuthor.MINE if mine
                              else review.SpecificAuthor.THEIRS), home=root)
         return f"review of {ref}", autofix.RequestedWork(
@@ -5666,7 +6115,7 @@ class Store(QObject):
         if self._comms_banned(author):
             return f"issue {ref} is by @{author}, who is banned; not queued", None
         mine = bool(me) and author.lower() == me.lower()
-        cfg = issues.IssueConfig(target=issues.Target.SPECIFIC,
+        cfg = issues.IssueConfig(depth=self.comms_depth, target=issues.Target.SPECIFIC,
                                  specific_issue=str(number), me=me, home=root)
         return f"fix of issue {ref}", autofix.RequestedWork(
             number=number, url=str(found.get("url", "")), author="" if mine else author,
@@ -5968,6 +6417,7 @@ class Store(QObject):
             "fracture": self.pipeline_fracture,
             "force": force,
             "queued": pipeline.queued(self.requested_work, self._load_attempts(PIPELINE_ATTEMPTS)),
+            "policy": self.pipeline_policy(),
         }
 
     def pipeline_forced(self, kind: str) -> frozenset[str]:
@@ -6948,6 +7398,33 @@ class Store(QObject):
     def network_enabled(self) -> bool:
         return diplomacynetwork.enabled()
 
+    # The hours and the devices switch the Diplomacy Network daemon reads from the
+    # shared config (:mod:`diplomacynetwork`).
+
+    @property
+    def network_required_minimum_h(self) -> int:
+        return diplomacynetwork.required_minimum_h()
+
+    @network_required_minimum_h.setter
+    def network_required_minimum_h(self, hours: int) -> None:
+        diplomacynetwork.set_hours(network.REQUIRED_MINIMUM_H_KEY, hours)
+
+    @property
+    def network_maximum_accepted_h(self) -> int:
+        return diplomacynetwork.maximum_accepted_h()
+
+    @network_maximum_accepted_h.setter
+    def network_maximum_accepted_h(self, hours: int) -> None:
+        diplomacynetwork.set_hours(network.MAXIMUM_ACCEPTED_H_KEY, hours)
+
+    @property
+    def network_devices(self) -> bool:
+        return diplomacynetwork.devices()
+
+    @network_devices.setter
+    def network_devices(self, on: bool) -> None:
+        diplomacynetwork.set_devices(bool(on))
+
     @property
     def network_trouble(self) -> str:
         return network.trouble(self.network_answered, self.network_state,
@@ -7426,7 +7903,7 @@ class Store(QObject):
         with self._bans_known_lock:
             known, self._bans_known = self._bans_known, set(keys)
             quiet = set(self._bans_quiet)
-        if known is None:
+        if known is None or not self.notify_bans:
             return
         for key, b in keys.items():
             if key not in known and key[0] not in quiet:
@@ -7508,6 +7985,112 @@ class Store(QObject):
             self.allocator_changed.emit()
             self._after_device_action()
         self._allocator_action(work)
+
+    # MARK: startup agents
+
+    @property
+    def open_at_login(self) -> bool:
+        """Starts the app at login (``install/install-login-entry.sh``)."""
+        return self.startup.open_at_login
+
+    @open_at_login.setter
+    def open_at_login(self, value: bool) -> None:
+        self._change_startup(open_at_login=bool(value))
+
+    @property
+    def reopen_after_crash(self) -> bool:
+        """Brings a dead app back within five minutes (``install/install-watchdog.sh``)."""
+        return self.startup.reopen_after_crash
+
+    @reopen_after_crash.setter
+    def reopen_after_crash(self, value: bool) -> None:
+        self._change_startup(reopen_after_crash=bool(value))
+
+    @property
+    def auto_update(self) -> bool:
+        """Updates daily (``install/install-autoupdate.sh``)."""
+        return self.startup.auto_update
+
+    @auto_update.setter
+    def auto_update(self, value: bool) -> None:
+        self._change_startup(auto_update=bool(value))
+
+    @property
+    def auto_update_hour(self) -> int:
+        """0-23, kept while :attr:`auto_update` is off for when it is turned on."""
+        return self.startup.update_hour
+
+    @auto_update_hour.setter
+    def auto_update_hour(self, value: int) -> None:
+        self.set_auto_update_at(value, self.auto_update_minute)
+
+    @property
+    def auto_update_minute(self) -> int:
+        return self.startup.update_minute
+
+    @auto_update_minute.setter
+    def auto_update_minute(self, value: int) -> None:
+        self.set_auto_update_at(self.auto_update_hour, value)
+
+    def set_auto_update_at(self, hour: int, minute: int) -> None:
+        """Both halves of the update's time, in one install."""
+        self._change_startup(update_hour=min(max(int(hour), 0), 23),
+                             update_minute=min(max(int(minute), 0), 59))
+
+    def refresh_startup_async(self) -> None:
+        """Reread what is installed, unless a change is under way."""
+        env = self.startup_env
+        if env is None or self._startup_applying:
+            return
+
+        def work() -> None:
+            installed = startup.read(env, self.startup)
+            with self._startup_lock:
+                if self._startup_applying:
+                    return
+            self._settle_startup(installed)
+        self.start_background(work, "startup-read")
+
+    def _change_startup(self, **change) -> None:
+        """Show ``change`` at once and install it off the UI thread, repeating until the
+        agents match the latest change, so quick changes end where the last left them."""
+        want = dataclasses.replace(self.startup, **change)
+        if want == self.startup:
+            return
+        self._settle_startup(want)
+        if self.startup_env is None:
+            return
+        with self._startup_lock:
+            self._startup_wanted = want
+            if self._startup_applying:
+                return
+            self._startup_applying = True
+        self.start_background(self._apply_startup, "startup")
+
+    def _apply_startup(self) -> None:
+        while True:
+            with self._startup_lock:
+                want, env = self._startup_wanted, self.startup_env
+                self._startup_wanted = None
+                if want is None or env is None:
+                    self._startup_applying = False
+                    return
+            installed, error = startup.apply(want, env)
+            with self._startup_lock:
+                if self._startup_wanted is not None:
+                    continue
+            self._settle_startup(installed, error)
+
+    def _settle_startup(self, installed: startup.Startup, error: str | None = None) -> None:
+        """``startup`` set to ``installed``, its time kept for the next launch."""
+        if installed.update_at != self.startup.update_at and not headless.active(os.environ):
+            self._settings.setValue(AUTO_UPDATE_AT, installed.update_at)
+        if installed == self.startup and error in (None, self.startup_error):
+            return
+        self.startup = installed
+        if error is not None:
+            self.startup_error = error
+        self.startup_changed.emit()
 
     # MARK: self-update
 

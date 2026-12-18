@@ -48,8 +48,10 @@ const clients = new Map(); // MCP server pid -> its procIdentity
 let lastClientSeenAt = Date.now();
 const startedAt = new Date().toISOString();
 
+let config = null; // the settings last read, kept while the file cannot be: a read can land mid-rewrite
+
 function settings() {
-  const c = readJson(CONFIG_PATH);
+  const c = (config = readJson(CONFIG_PATH) ?? config);
   const list = (v) => (Array.isArray(v) ? v.filter((s) => typeof s === 'string' && s.trim()) : []);
   const until = c?.remoteMachineExcludeUntil;
   const paused = until && typeof until === 'object' && !Array.isArray(until)

@@ -1423,6 +1423,7 @@ def test_a_refused_find_is_staged_back_and_a_refused_ask_comes_back_from_the_ask
     swept_store.request_review_sweep(_sweep(swept_store))
     find = autofix.QueuedTask("review-req:o/r#6", job(6), 1)
     ask = swept_store.queued_tasks[0]
+    swept_store.queued_tasks = [find, *swept_store.queued_tasks]
 
     staged = {}
     for task in (find, ask):
@@ -3109,7 +3110,8 @@ def test_launch_retires_the_legacy_node_always_and_starts_the_daemon_only_when_o
             pass
 
     class _Store:
-        autofix_poll_started = _Anything()
+        autofix_poll_started = cadences_changed = _Anything()
+        github_poll_minutes = comms_poll_minutes = pipeline_sync_minutes = 5
         network_enabled = switch
 
         def __getattr__(self, name):

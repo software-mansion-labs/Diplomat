@@ -3,7 +3,7 @@ import DiplomatCore
 
 /// The repository roots the app cares about: its OWN checkout (`root`, the source tree
 /// behind self-update: git pull + rebuild) and the TARGET repos the agents work in
-/// (`roots`, Settings → REPO ROOTS, the first being `agentRepo`). Unrelated paths, kept
+/// (`roots`, Settings → Repositories, the first being `agentRepo`). Unrelated paths, kept
 /// side by side so the two are never confused.
 ///
 /// The checkout is located by, in order: an explicit env override, the layout
@@ -242,7 +242,7 @@ enum RepoPaths {
     /// How Settings describes one stored root. A relative entry gets its own state:
     /// `isCheckout` would judge it against THIS app's working directory while the spawn's
     /// `cd` runs in the terminal's; the two disagree, so neither verdict is honest.
-    /// Mirrors `settingsview._root_problem` on Linux.
+    /// Mirrors `settingsbind.root_problem` on Linux.
     enum RootState { case ok, notAbsolute, notACheckout }
 
     static func rootState(_ raw: String) -> RootState {

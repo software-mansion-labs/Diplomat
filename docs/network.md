@@ -1,8 +1,8 @@
 # Diplomacy Network
 
 A peer-to-peer network of Diplomat machines, over Tor, that share the work on the repositories
-they have in common. It is off by default. **Settings → Offer every job to the Diplomacy
-Network** switches it on, and from then on it gates every job on this machine:
+they have in common. It is off by default. **Settings → Network → Offer every job to the
+Diplomacy Network** switches it on, and from then on it gates every job on this machine:
 
 - Diplomat starts no job in a terminal. Every job - a monitor's, the queue's, a wizard's - is
   **offered** to the pool of its repository, but a [Pipeline rating](pipeline.md#ratings): no
@@ -48,8 +48,8 @@ by hand, or a queued one executed now, still asks it.
 ## Pools
 
 One pool per repository, named by where the repository lives (`github.com/owner/repo`). A machine
-is in the pools of the repositories linked in Settings (**Repo roots** and **Other repos**) and in
-no other.
+is in the pools of the repositories linked in Settings → Repositories (**Repos Diplomat works on**
+and **Other checkouts**) and in no other.
 
 A pool's state - who is in it, which jobs are open, who is working on what - is a set of signed
 records that every member keeps. Members compare a hash of that state and exchange whatever

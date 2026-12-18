@@ -740,6 +740,10 @@ func commsSmoke() throws {
         check(d.action == .none && d.number == 0 && d.reason.contains("without a positive"),
               "a review whose number is \(label) is none: \(d)")
     }
+    // Foundation on macOS reads -1e400 as -infinity, which JSON cannot write back.
+    let infinite = decision(#"{"type":"result","result":"{\"action\":\"review\",\"number\":-1e400,\"summary\":\"s\",\"reason\":\"r\"}"}"#)
+    check(infinite == .none("the classifier's answer was not a JSON object"),
+          "a review whose number is -1e400 is none: \(infinite)")
     check(CommsDecision(action: .bump, number: -1, summary: "", reason: "").action == .none,
           "the memberwise init validates too")
     for garbage in ["", "not json", "[]", "[1,2]", #"{"type":"result"}"#, "null"] {
@@ -2664,6 +2668,21 @@ private func classifierSmoke() throws {
         check(found == bin.appendingPathComponent("claude").path,
               "\(shell) whose rc prints a missing command's name still names the file: "
               + String(describing: found))
+    }
+    // `exec > >(tee log)` passes the answer on after the shell has exited, and may pass a
+    // line on in pieces.
+    for filter in ["sleep 0.5; exec cat",
+                   "perl -e '$| = 1; while (read STDIN, $c, 1) { print $c; select undef, undef, undef, 0.002 }'"] {
+        try (rc + "exec > >(\(filter))\n")
+            .write(to: dir.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
+        try (rc + "exec > >(\(filter))\n")
+            .write(to: dir.appendingPathComponent(".bashrc"), atomically: true, encoding: .utf8)
+        for shell in ["/bin/zsh", "/bin/bash"] where FileManager.default.isExecutableFile(atPath: shell) {
+            let found = LoginShell.locate("claude", shell: shell, environment: env)
+            check(found == bin.appendingPathComponent("claude").path,
+                  "\(shell) whose rc filters stdout through `\(filter)` still names the file: "
+                  + String(describing: found))
+        }
     }
 }
 

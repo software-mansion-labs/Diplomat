@@ -522,7 +522,8 @@ public struct CommsDecision: Codable, Equatable, Sendable {
     }
 
     private static func decode(_ object: [String: Any]?, settings: CommsSettings? = nil) -> CommsDecision {
-        guard let object, let data = try? JSONSerialization.data(withJSONObject: object) else {
+        guard let object, JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object) else {
             return .none("the classifier's answer was not a JSON object")
         }
         return decode(data, settings: settings)

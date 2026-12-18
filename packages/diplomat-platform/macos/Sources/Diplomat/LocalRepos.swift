@@ -2,7 +2,7 @@ import Foundation
 import DiplomatCore
 
 /// The checkouts besides the repo root that the wizards accept links to (Settings →
-/// OTHER REPOS), each read for the GitHub and GitLab repos its remotes name.
+/// Other checkouts), each read for the GitHub and GitLab repos its remotes name.
 enum LocalRepos {
     struct Checkout: Equatable {
         /// As entered; `~` is expanded only for the lookup and the spawn.

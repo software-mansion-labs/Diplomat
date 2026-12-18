@@ -409,17 +409,28 @@ def ci_rearmed(prior: ReviewAttempt, head: str) -> ReviewAttempt:
     return replace(prior, rearmed=True) if prior.requested_at == head else prior
 
 
+#: The runs a head gets while Settings sets none, and the range it may set.
 CONFLICT_MAX_ATTEMPTS = 3
+CONFLICT_ATTEMPTS_RANGE = range(1, 11)
+
+
+def conflict_attempts(setting) -> int:
+    """A setting of the runs per head as :func:`conflict_decide` takes it. Twin of
+    ``ConflictReconcile.attempts``."""
+    try:
+        n = int(setting)
+    except (TypeError, ValueError):
+        return CONFLICT_MAX_ATTEMPTS
+    return min(max(n, CONFLICT_ATTEMPTS_RANGE[0]), CONFLICT_ATTEMPTS_RANGE[-1])
 
 
 def conflict_decide(prior: ReviewAttempt | None, head: str, in_flight: bool,
-                    now_ts: float) -> tuple[str, float]:
+                    now_ts: float, attempts: int = CONFLICT_MAX_ATTEMPTS) -> tuple[str, float]:
     """:func:`decide` for the conflict reconciler, its stamp being the PR's head. A head
-    :data:`CONFLICT_MAX_ATTEMPTS` runs left conflicting is ``"exhausted"``, however they
-    ended: only a new head, or the PR turning mergeable, starts over. Twin of
-    ``ConflictReconcile.decide``."""
+    ``attempts`` runs left conflicting is ``"exhausted"``, however they ended: only a new
+    head, or the PR turning mergeable, starts over. Twin of ``ConflictReconcile.decide``."""
     action, val = decide(prior, head, in_flight, False, now_ts)
-    if action == "dispatch" and val > CONFLICT_MAX_ATTEMPTS:
+    if action == "dispatch" and val > attempts:
         return ("exhausted", 0.0)
     return (action, val)
 

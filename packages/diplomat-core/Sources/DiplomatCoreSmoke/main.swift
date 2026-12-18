@@ -55,6 +55,34 @@ for kind in ToolKind.allCases {
     check(kind.systemImage != "questionmark.circle", "catalog sfSymbol missing for \(kind.rawValue)")
 }
 
+section("settings screen")
+// Each front-end pins its bindings to settings.json (the macOS DIPLOMAT_SETTINGS_TEST, the
+// Linux test_settings_view.py). Here: it decodes, and what it refers to inside itself exists.
+let settingsModel = try CoreAssets.settings()
+let settingsRows = settingsModel.pages.flatMap { $0.blocks.flatMap(\.rows) }
+let settingsBools = Set(settingsRows.filter { $0.control == .toggle }.map(\.id)
+                        + settingsRows.flatMap { $0.items.map(\.id) })
+let settingsIDs = settingsRows.map(\.id) + settingsRows.flatMap { $0.items.map(\.id) }
+print("settings: \(settingsModel.pages.count) pages, \(settingsRows.count) rows")
+check(!settingsModel.pages.isEmpty && Set(settingsModel.pages.map(\.id)).count == settingsModel.pages.count,
+      "settings.json pages: none, or an id twice")
+check(Set(settingsIDs).count == settingsIDs.count, "settings.json names a setting twice")
+for row in settingsRows {
+    check(row.enableIf.allSatisfy(settingsBools.contains), "\(row.id): enableIf names no switch")
+    check(row.showIf.map { c in settingsRows.contains { $0.id == c.id } } ?? true,
+          "\(row.id): showIf names no row")
+}
+check(SettingsModel.tokens(in: "{me} and {runner}'s choice") == ["me", "runner"]
+          && SettingsModel.fill("{runner}'s choice, {gone}") { $0 == "runner" ? "OpenCode" : nil }
+              == "OpenCode's choice, {gone}",
+      "settings tokens are not read or filled")
+let quietRow = settingsRows.first { $0.id == "agentQuietMinutes" }
+check(quietRow?.matches("STUCK") == true && quietRow?.matches("Silent") == true
+          && quietRow?.matches(" ") == false && quietRow?.matches("tmux") == false,
+      "settings search does not match a row's text and keywords, case-blind, alone")
+let brokenRow = #"{"pages": [{"id": "p", "title": "P", "sfSymbol": "x", "linuxGlyph": "x", "blurb": "b", "blocks": [{"rows": [{"id": "r", "title": "R", "control": "segmented"}]}]}]}"#
+check((try? JSONDecoder().decode(SettingsModel.self, from: Data(brokenRow.utf8))) == nil,
+      "a segmented row with no options decodes")
 section("free-disk floor")
 // Python twin: test_diskfloor.py asserts the same numbers and wording.
 check(DiskFloor.floor(env: [:]) == 5 << 30,
@@ -87,6 +115,15 @@ check(DiskFloor.Reading(path: "/v", free: 5 << 30, floor: 5 << 30).low == false
       && DiskFloor.Reading(path: "/v", free: (5 << 30) - 1, floor: 5 << 30).low,
       "exactly the floor is enough, a byte under is not")
 check(DiskFloor.floor(env: [:], asset: 2.5) == 5 << 29, "the asset is in GiB")
+check(DiskFloor.floor(env: [:], setting: 2.5, asset: 5) == 5 << 29
+      && DiskFloor.floor(env: [:], setting: 0, asset: 5) == 0
+      && DiskFloor.floor(env: [:], setting: 500, asset: 5) == 500 << 30
+      && DiskFloor.floor(env: [DiskFloor.envOverride: "64"], setting: 2.5, asset: 5) == 64 << 20,
+      "the operator's floor, in GiB, replaces the asset's, and the override replaces both")
+for junk in [-1, 500.5, .nan, .infinity] as [Double] {
+    check(DiskFloor.floor(env: [:], setting: junk, asset: 5) == 5 << 30,
+          "a setting of \(junk) is none, so the asset holds")
+}
 check(DiskFloor.floor(env: [:], asset: 1e10) == .max,
       "an asset floor past what Int64 holds is one no disk passes, not a trap")
 for junk in [-1, .nan, .infinity] as [Double] {
@@ -125,6 +162,19 @@ check(MemoryFloor.floor(env: [MemoryFloor.envOverride: "99999999999999999999999"
 check(MemoryFloor.floor(env: [:], asset: 12.5) == 13 && MemoryFloor.stopFloor(env: [:], asset: 3) == 3,
       "a fractional asset floor holds from the next whole percentage")
 check(MemoryFloor.floor(env: [:], asset: 1e300) == .max, "a huge asset floor is no trap")
+check(MemoryFloor.floor(env: [:], setting: 30, asset: 20) == 30
+      && MemoryFloor.floor(env: [:], setting: 12.5, asset: 20) == 13
+      && MemoryFloor.floor(env: [:], setting: 0, asset: 20) == 0
+      && MemoryFloor.floor(env: [:], setting: 90, asset: 20) == 90
+      && MemoryFloor.stopFloor(env: [:], setting: 50, asset: 5) == 50
+      && MemoryFloor.floor(env: [MemoryFloor.envOverride: "35"], setting: 30, asset: 20) == 35,
+      "the operator's floors replace the asset's, and the overrides replace both")
+for junk in [-1, 90.5, 1e300, .nan, .infinity] as [Double] {
+    check(MemoryFloor.floor(env: [:], setting: junk, asset: 20) == 20,
+          "a dispatch floor setting of \(junk) is none, so the asset holds")
+}
+check(MemoryFloor.stopFloor(env: [:], setting: 50.5, asset: 5) == 5,
+      "a stop floor setting past 50 is none")
 for junk in [-1, .nan, .infinity] as [Double] {
     check(MemoryFloor.floor(env: [:], asset: junk) == nil
           && MemoryFloor.stopFloor(env: [:], asset: junk) == nil, "an asset floor of \(junk) is none")
@@ -177,6 +227,32 @@ let liveMemory = MemoryFloor.read(env: [MemoryFloor.envOverride: "101", MemoryFl
 check(liveMemory.map { (0...100).contains($0.availablePct) && $0.low && !$0.critical
                        && $0.floorPct == 101 && $0.stopPct == 0 } == true,
       "this machine reads, against the floors asked, got \(String(describing: liveMemory))")
+// The operator's floors in the shared config (Python twins: test_memfloor.py, test_diskfloor.py).
+do {
+    let saved = ProcessInfo.processInfo.environment["DIPLOMAT_CONFIG"]
+    let file = FileManager.default.temporaryDirectory
+        .appendingPathComponent("diplomat-smoke-floors-\(UUID().uuidString).json")
+    setenv("DIPLOMAT_CONFIG", file.path, 1)
+    defer {
+        if let saved { setenv("DIPLOMAT_CONFIG", saved, 1) } else { unsetenv("DIPLOMAT_CONFIG") }
+        try? FileManager.default.removeItem(at: file)
+    }
+    func write(_ json: String) { try? json.write(to: file, atomically: true, encoding: .utf8) }
+    write(#"{"minFreeMemoryPct": 40, "memoryStopPct": 50, "minFreeDiskGiB": 2.5}"#)
+    check(MemoryFloor.floor(env: [:]) == 40 && MemoryFloor.stopFloor(env: [:]) == 50
+          && DiskFloor.floor(env: [:]) == 5 << 29,
+          "the floors are read from the shared config")
+    let capped = MemoryFloor.read(env: [:])
+    check(capped.map { $0.floorPct == 40 && $0.stopPct == 40 } == true,
+          "a stop floor above the dispatch floor stops at it, got \(String(describing: capped))")
+    let alone = MemoryFloor.read(env: [MemoryFloor.envOverride: "0"])
+    check(alone.map { $0.floorPct == 0 && $0.stopPct == 50 } == true,
+          "…and stands alone with the dispatch floor off, got \(String(describing: alone))")
+    write(#"{"minFreeMemoryPct": true, "memoryStopPct": "9", "minFreeDiskGiB": null}"#)
+    check(MemoryFloor.floor(env: [:]) == 20 && MemoryFloor.stopFloor(env: [:]) == 5
+          && DiskFloor.floor(env: [:]) == 5 << 30,
+          "a setting that is not a number is none, so the assets hold")
+}
 do {
     let gib = UInt64(1) << 30
     // A: 10 ─ 11 ─ {12, 13}, and 14 orphaned in A's session; B: 20 ─ 21; C: 30; a ppid cycle
@@ -676,16 +752,27 @@ print("conflict prompt assertions passed")
 section("agent runner")
 // The runner is chosen in ONE config file that both front-ends read, and the same
 // setting must get the same agent out of either.
-// These are the exact strings `tests/test_runner.py` pins on the Python side; the
-// two are compared literally, because a difference here is two applets spawning
-// different CLIs from one setting.
+// `tests/test_runner.py` pins the Python side: a difference here is two applets
+// spawning different CLIs from one setting.
 check(AgentRunner.from("") == .claude, "an unset runner must be Claude Code")
 check(AgentRunner.from("gpt-cli") == .claude, "an unknown runner must degrade, not fail")
 check(AgentRunner.from("opencode") == .opencode)
 check(AgentRunner.from("hermes") == .hermes)
-check(AgentRunner.claude.agentCommand(promptFile: "/tmp/p.txt", model: "ignored")
+check(AgentRunner.claude.agentCommand(promptFile: "/tmp/p.txt")
         == "claude \"$(cat '/tmp/p.txt')\"",
       "the Claude command is what every existing install is mid-flight on")
+check(AgentRunner.claude.agentCommand(promptFile: "/tmp/p.txt", model: " claude-opus-5[1m]\n",
+                                      settingsFile: "/tmp/hooks.json")
+        == "claude --settings '/tmp/hooks.json' --model 'claude-opus-5[1m]' \"$(cat '/tmp/p.txt')\"",
+      "a Claude Code pin must reach the agent, trimmed")
+for junk in ["", "  ", "opus plan", "opus\nrm -rf ~", "opus\u{7F}", "ópus"] {
+    check(AgentRunner.claudePin(junk).isEmpty
+            && !AgentRunner.claude.agentCommand(promptFile: "/tmp/p.txt", model: junk).contains("--model"),
+          "a pin that is no single printable word leaves Claude Code's own choice: \(junk.debugDescription)")
+}
+check(AgentRunner.claude.modelKey == "claudeModel" && AgentRunner.opencode.modelKey == "agentModel"
+        && AgentRunner.hermes.modelKey == "agentModel",
+      "Claude Code's pin is a key of its own (PARITY: test_runner.py)")
 check(AgentRunner.opencode.agentCommand(promptFile: "/tmp/p.txt")
         == "\(AgentRunner.permissionEnv)='\(AgentRunner.permissionValue)' "
          + "opencode --prompt \"$(cat '/tmp/p.txt')\"")
@@ -873,12 +960,18 @@ do {
     check(AgentModel.detectedAfresh() == "Sonnet 5", "detectedAfresh reads them again")
     check(AgentModel.detected() == "Sonnet 5", "and detected() answers with what that read")
 }
-// A model pinned in Settings belongs to the OTHER runners: `AgentRunner.claude`'s
-// command carries no model flag, so claiming it here would attribute a model that
-// never ran.
+// Claude Code's pin has its own key (`AgentRunner.modelKey`): claiming another runner's
+// would attribute a model that never ran.
 try writeConfig("{\"agentModel\": \"openrouter/moonshotai/kimi-k3\"}")
 check(detectModel() == "Opus 5",
       "a pin left over from OpenCode must not be attributed to a Claude Code run")
+try writeConfig("{\"claudeModel\": \" claude-sonnet-5 \"}")
+check(detectModel() == "Sonnet 5",
+      "a Claude Code pin is passed as `--model` and beats what it last ran, so it is what the tag says")
+try writeConfig("{\"claudeModel\": \"sonnet 5\"}")
+check(detectModel() == "Opus 5", "a pin the spawn does not pass is not what the tag says")
+try writeConfig("{\"agentRunner\": \"hermes\", \"claudeModel\": \"claude-sonnet-5\"}")
+check(detectModel() == "", "a Claude Code pin is never attributed to another runner")
 try writeConfig("{\"agentRunner\": \"opencode\", \"agentModel\": \"openrouter/moonshotai/kimi-k3\"}")
 check(detectModel() == "Kimi K3",
       "for the runners Diplomat does pin, the pin is what the spawn passes them")
@@ -2556,13 +2649,16 @@ do {
     check(firstRun(heir, trustTail, elapsed: 1500).wedged,
           "a released run at a first-run screen is not exempt")
     let setupTail = " Choose the text style that looks best with your terminal\n ❯ Dark mode"
-    func untrackedStill(_ quiet: TimeInterval) -> AgentState.Resolution {
+    func untrackedStillUnder(_ quiet: TimeInterval, deadline: TimeInterval?) -> AgentState.Resolution {
         var u = rec("untracked:o/r#337", pid: nil)
         u.untracked = true
         return AgentState.resolveOne(stillSince(u, setupTail, quiet),
                                      evidence: evidence(.present(["pts/3": setupTail]),
                                                         live: ["o/r#337": "pts/3"]),
-                                     now: now, deadline: AgentState.runDeadline)
+                                     now: now, deadline: deadline)
+    }
+    func untrackedStill(_ quiet: TimeInterval) -> AgentState.Resolution {
+        untrackedStillUnder(quiet, deadline: AgentState.runDeadline)
     }
     func unreadTokensStill(_ quiet: TimeInterval) -> AgentState.Resolution {
         let age = AgentState.runDeadline + 3600
@@ -2578,6 +2674,25 @@ do {
                 && over.state == .finished && over.wedged,
               "the exemption lasts one run deadline of stillness: \(held) \(over)")
     }
+    check(untrackedStillUnder(2 * 3600, deadline: 3600).wedged
+            && !untrackedStillUnder(2 * 3600, deadline: nil).wedged,
+          "…the operator's deadline, and the default one while the deadline is off")
+    // The operator's stillness timeout (twin: test_agent_state.py).
+    let stillFor6m = stillSince(rec("r1", age: 1500), atPrompt, 6 * 60)
+    func quietAfter(_ r: AgentState.RunRecord, _ timeout: TimeInterval) -> AgentState.Resolution {
+        AgentState.resolveOne(r, evidence: evidence(.present(["pts/3": atPrompt])), now: now,
+                              quiet: timeout)
+    }
+    check(quietAfter(stillFor6m, 5 * 60).wedged && !quietAfter(stillFor6m, AgentState.quietTimeout).wedged,
+          "a screen still for six minutes is wedged under a five-minute timeout and not the default")
+    var refused = stillSince(rec("r1", age: 1500), atPrompt, 1500)
+    refused.reapRefusedAt = now - 10 * 60
+    check(quietAfter(refused, 5 * 60).wedged && !quietAfter(refused, AgentState.quietTimeout).wedged,
+          "a reap that reached nothing waits out one timeout of the operator's")
+    let quietTick = AgentState.tick(records: [stillFor6m], evidence: evidence(.present(["pts/3": atPrompt])),
+                                    roots: [], now: now, limit: 2, quiet: 5 * 60)
+    check(quietTick.states["r1"]?.wedged == true && quietTick.reapable.map(\.runID) == ["r1"],
+          "the tick resolves with the timeout it is given")
     do {
         let saved = ProcessInfo.processInfo.environment["DIPLOMAT_AGENTS_DIR"]
         let book = FileManager.default.temporaryDirectory
@@ -3253,6 +3368,12 @@ do {
             && ConflictReconcile.decide(prior: rec("a", attempts: 1, concluded: true), head: "a",
                                         inFlight: false, now: at(600)) == .skipConcluded,
           "a conflicting head is asked three times at most, and not after a run that reported over")
+    check([nil, 0, 1, 4, 10, 11].map { ConflictReconcile.attempts($0) } == [3, 1, 1, 4, 10, 10]
+            && ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "a", inFlight: false,
+                                        now: at(600), attempts: 4) == .dispatch(attemptNumber: 4)
+            && ConflictReconcile.decide(prior: rec("a", attempts: 1), head: "a", inFlight: false,
+                                        now: at(600), attempts: 1) == .skipExhausted,
+          "a head gets the runs set, 1-10 of them, none being three (PARITY: test_autofix.py)")
     check(ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "b", inFlight: false, now: at(59))
             == .skipCoolingDown(60)
             && ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "b", inFlight: false, now: at(60))
@@ -4885,6 +5006,7 @@ do {
     // A login PATH that holds no gh, whatever the host has installed, so only the rc puts
     // one on it.
     let noGh = "PATH=/nonexistent\n"
+    let slowFilter = "exec > >(/bin/sleep 0.5; exec /bin/cat)\n"
     var tried = 0
     for (real, files) in [
         ("/bin/zsh", [".zprofile": addBin + "echo Welcome\n"]),
@@ -4898,6 +5020,11 @@ do {
         ("/bin/bash", [".bash_profile": addBin + "echo Welcome\n"]),
         ("/bin/bash", [".bash_profile": noGh, ".bashrc": addBin]),
         ("/bin/dash", [".profile": addBin + "echo Welcome\n"]),
+        // A filter on stdout passes the answer on after the shell has exited.
+        ("/bin/zsh", [".zprofile": addBin + slowFilter]),
+        ("/bin/zsh", [".zprofile": noGh, ".zshrc": addBin + slowFilter]),
+        ("/bin/bash", [".bash_profile": addBin + slowFilter]),
+        ("/bin/bash", [".bash_profile": noGh, ".bashrc": addBin + slowFilter]),
     ] where FileManager.default.isExecutableFile(atPath: real) {
         tried += 1
         let home = dir.appendingPathComponent("home-\(tried)")

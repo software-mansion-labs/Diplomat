@@ -5,6 +5,7 @@ answer, and the single-valued callers still answering for the first account."""
 from __future__ import annotations
 
 import json
+import os
 import socket
 import threading
 import time
@@ -19,6 +20,8 @@ RESETS = "2026-12-08T07:00:00.323287+00:00"
 RESETS_AT = datetime(2026, 12, 8, 7, 0, 0, tzinfo=timezone.utc).timestamp()
 #: The real one, which ``home`` stubs out.
 _SLEEP = time.sleep
+CORE_BIN = os.environ.get("DIPLOMAT_CORE_BIN")
+needs_core = pytest.mark.skipif(not CORE_BIN, reason="DIPLOMAT_CORE_BIN not set")
 
 
 @pytest.fixture
@@ -36,12 +39,15 @@ def home(tmp_path, monkeypatch) -> Path:
     return home
 
 
-def _account(home: Path, name: str, token: str | None) -> dict:
+def _account(home: Path, name: str, token: str | None,
+             expires_at: float | None = None) -> dict:
     d = home / name
     d.mkdir(exist_ok=True)
     if token is not None:
-        (d / ".credentials.json").write_text(
-            json.dumps({"claudeAiOauth": {"accessToken": token}}))
+        oauth: dict = {"accessToken": token}
+        if expires_at is not None:
+            oauth["expiresAt"] = int(expires_at * 1000)
+        (d / ".credentials.json").write_text(json.dumps({"claudeAiOauth": oauth}))
     return {"name": name, "dir": str(d)}
 
 
@@ -310,3 +316,114 @@ def test_a_garbled_body_may_clear(monkeypatch):
 
     monkeypatch.setattr(quota.urllib.request, "urlopen", lambda *_a, **_k: Body())
     assert quota._fetch("oat-test") is None
+
+
+# An account no agent ran on for hours: its token is past the expiry Claude Code wrote on
+# it, and only Claude Code renews it.
+
+
+@pytest.fixture
+def refreshes(home, monkeypatch):
+    """What the core ran ``claude`` with, one ``<args> <CLAUDE_CONFIG_DIR>`` a call. The
+    stub stands in for ``claude mcp list`` renewing the account's login: ``oat-renewed``,
+    good for 8 h."""
+    log = home / "claude.log"
+    stub = home / "claude-stub"
+    stub.write_text(
+        "#!/bin/sh\n"
+        f"echo \"$* ${{CLAUDE_CONFIG_DIR-unset}}\" >> '{log}'\n"
+        "printf '{\"claudeAiOauth\": {\"accessToken\": \"oat-renewed\", \"expiresAt\": %s000}}'"
+        " \"$(($(date +%s) + 28800))\" > \"${CLAUDE_CONFIG_DIR:-/nowhere}/.credentials.json\"\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("DIPLOMAT_CLAUDE", str(stub))
+    return lambda: log.read_text().splitlines() if log.exists() else []
+
+
+def test_a_login_past_its_expiry_is_expired_and_one_with_none_written_is_not(home):
+    now = time.time()
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [
+        _account(home, ".claude-idle", "oat-expired", now - 60),
+        _account(home, ".claude-live", "oat-live", now + 3600),
+        _account(home, ".claude-work", "oat-work"),
+        _account(home, ".claude-out", None)])
+
+    assert [quota.login_expired(a) for a in claudeaccounts.configured()] == [
+        True, False, False, False]
+
+
+@pytest.mark.parametrize("keychain_expires, expired", [(3600, False), (-60, True)])
+def test_on_macos_a_login_is_expired_only_once_the_keychains_credential_is_too(
+        home, monkeypatch, keychain_expires, expired):
+    now = time.time()
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [
+        _account(home, ".claude-gmail", "oat-file", now - 60)])
+    monkeypatch.setattr(quota.sys, "platform", "darwin")
+
+    class Done:
+        stdout = json.dumps({"claudeAiOauth": {
+            "accessToken": "oat-keychain", "expiresAt": int((now + keychain_expires) * 1000)}})
+
+    monkeypatch.setattr(quota.subprocess, "run", lambda *_a, **_k: Done())
+
+    assert quota.login_expired(claudeaccounts.configured()[0]) is expired
+
+
+@needs_core
+def test_a_reading_that_does_not_insist_has_no_login_refreshed(home, refreshes, monkeypatch):
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [
+        _account(home, ".claude-idle", "oat-expired", time.time() - 60)])
+    _answers(monkeypatch, {"oat-expired": quota.REFUSED})
+    idle = claudeaccounts.configured()[0]
+    assert quota.login_expired(idle)
+
+    assert quota.reading(idle) is None
+    assert refreshes() == []
+
+
+@needs_core
+def test_the_insisting_sample_has_claude_code_refresh_an_expired_login_as_that_account(
+        home, refreshes, monkeypatch):
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [
+        _account(home, ".claude", "oat-default"),
+        _account(home, ".claude-idle", "oat-expired", time.time() - 60)])
+    asked = _answers(monkeypatch, {"oat-expired": quota.REFUSED, "oat-renewed": _week(20.0)})
+    idle = claudeaccounts.configured()[1]
+
+    assert quota.reading(idle, insist=True) == claudeaccounts.Reading(0.8, None)
+    assert refreshes() == [f"mcp list {idle.dir}"]
+    assert asked == ["oat-renewed"], "read with the renewed token"
+
+
+@needs_core
+def test_a_login_that_is_not_expired_is_not_refreshed(home, refreshes, monkeypatch):
+    now = time.time()
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [
+        _account(home, ".claude", "oat-default"),
+        _account(home, ".claude-live", "oat-live", now + 3600),
+        _account(home, ".claude-idle", "oat-expired", now - 60)])
+    _answers(monkeypatch, {"oat-default": _week(10.0), "oat-live": _week(30.0),
+                           "oat-expired": quota.REFUSED, "oat-renewed": _week(20.0)})
+
+    assert len(quota.readings(insist=True)) == 3
+    assert refreshes() == [f"mcp list {home / '.claude-idle'}"]
+
+
+@needs_core
+def test_an_expired_login_is_refreshed_at_most_once_an_hour(home, refreshes, monkeypatch):
+    real = time.time
+    offset = [0.0]
+    monkeypatch.setattr(quota.time, "time", lambda: real() + offset[0])
+    appconfig.set_list(claudeaccounts.ACCOUNTS_KEY, [
+        _account(home, ".claude-idle", "oat-expired", real() - 60)])
+    _answers(monkeypatch, {"oat-expired": quota.REFUSED, "oat-renewed": _week(20.0)})
+    idle = claudeaccounts.configured()[0]
+    assert quota.reading(idle, insist=True) is not None
+
+    _account(home, ".claude-idle", "oat-expired", real() - 60)
+    offset[0] = quota._TTL_SECS
+    assert quota.reading(idle, insist=True) is None
+    assert len(refreshes()) == 1
+
+    offset[0] = quota._LOGIN_REFRESH_SECS
+    assert quota.reading(idle, insist=True) is not None
+    assert len(refreshes()) == 2

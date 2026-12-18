@@ -14,6 +14,7 @@ import os
 import signal
 import sys
 import threading
+import time
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QAction, QIcon
@@ -60,11 +61,11 @@ def auto_refresh_secs() -> float:
     return _cadence_secs("DIPLOMAT_REFRESH_SECS", 5 * 60, 5.0)
 
 
-def autofix_poll_secs() -> float:
-    """Cadence of the PR auto-fix monitor poll (matches the macOS 3-min default).
-    Overridable with DIPLOMAT_AUTOFIX_SECS; floored at 30s to protect the
-    shared GitHub rate-limit budget."""
-    return _cadence_secs("DIPLOMAT_AUTOFIX_SECS", 3 * 60, 30.0)
+def autofix_poll_secs(minutes: int) -> float:
+    """Cadence of the PR auto-fix monitor poll: ``minutes``, the GitHub poll setting.
+    Overridable with DIPLOMAT_AUTOFIX_SECS; floored at a minute to protect the shared
+    GitHub rate-limit budget. Twin of ``Store.autofixPollInterval``."""
+    return _cadence_secs("DIPLOMAT_AUTOFIX_SECS", minutes * 60, 60.0)
 
 
 def telemetry_poll_secs() -> float:
@@ -79,6 +80,40 @@ def apiwatch_poll_secs() -> float:
     """Cadence of the Claude-API-error watcher scan (matches the macOS 20s default).
     Overridable with DIPLOMAT_APIWATCH_SECS; floored at 5s."""
     return _cadence_secs("DIPLOMAT_APIWATCH_SECS", 20.0, 5.0)
+
+
+class CadenceTimer(QTimer):
+    """A ``QTimer`` whose period can change while it waits: the wait under way then ends
+    a whole new period after it began, at once if that has passed. A period begins at
+    each :meth:`restart` and each timeout."""
+
+    def __init__(self, secs: float) -> None:
+        super().__init__()
+        self._period = int(secs * 1000)
+        self._began = time.monotonic()
+        self.setInterval(self._period)
+        self.timeout.connect(self._fired)
+
+    def restart(self) -> None:
+        self._began = time.monotonic()
+        self.start(self._period)
+
+    def set_period(self, secs: float) -> None:
+        period = int(secs * 1000)
+        if period == self._period:
+            return
+        self._period = period
+        if not self.isActive():
+            self.setInterval(period)
+            return
+        # This wait only: the timeout gives the timer its whole period back.
+        left = self._began + period / 1000 - time.monotonic()
+        self.start(max(0, int(left * 1000)))
+
+    def _fired(self) -> None:
+        self._began = time.monotonic()
+        if self.interval() != self._period:
+            self.setInterval(self._period)
 
 
 #: Under two minutes: the daemon takes no task once its last admit is that old.
@@ -114,13 +149,12 @@ class DiplomatApp:
         # PR auto-fix monitor: poll on a background cadence, independent of the window
         # (matches the macOS monitor). It polls with the monitors switched off too —
         # what they find is then queued rather than started.
-        self.autofix_timer = QTimer()
-        self.autofix_timer.setInterval(int(autofix_poll_secs() * 1000))
+        self.autofix_timer = CadenceTimer(autofix_poll_secs(self.store.github_poll_minutes))
         self.autofix_timer.timeout.connect(self.store.run_autofix_poll_async)
         # Restarted by every poll, so the next periodic one is due an interval after
         # the last, including one a freed bay brought forward.
-        self.store.autofix_poll_started.connect(self.autofix_timer.start)
-        self.autofix_timer.start()
+        self.store.autofix_poll_started.connect(self.autofix_timer.restart)
+        self.autofix_timer.restart()
         self.store.polls_early = True
         # First poll shortly after launch, once identity has had a moment to resolve.
         QTimer.singleShot(3000, self.store.run_autofix_poll_async)
@@ -147,19 +181,18 @@ class DiplomatApp:
 
         # Comms: the tick no-ops while it is off. The rows load up front so the ✉ count
         # is right before the first tick lands.
-        self.comms_timer = QTimer()
-        self.comms_timer.setInterval(int(comms.poll_secs() * 1000))
+        self.comms_timer = CadenceTimer(comms.poll_secs(self.store.comms_poll_minutes))
         self.comms_timer.timeout.connect(self.store.run_comms_poll_async)
-        self.comms_timer.start()
+        self.comms_timer.restart()
         self.store.start_background(self._load_comms, name="comms-feed")
         QTimer.singleShot(10000, self.store.run_comms_poll_async)
 
         # The Pipeline: a sync no-ops while it is off; the period runs from the end of one,
         # as on macOS.
-        self.pipeline_timer = QTimer()
+        self.pipeline_timer = CadenceTimer(pipeline.sync_secs(self.store.pipeline_sync_minutes))
         self.pipeline_timer.setSingleShot(True)
-        self.pipeline_timer.setInterval(int(pipeline.sync_secs() * 1000))
         self.pipeline_timer.timeout.connect(self._pipeline_tick)
+        self.store.cadences_changed.connect(self._rearm)
         self.store.start_background(self.store.refresh_pipeline_last, name="pipeline-last")
         QTimer.singleShot(15000, self._pipeline_tick)
 
@@ -172,6 +205,7 @@ class DiplomatApp:
         # uninstall (see Store.ensure_allocator_installed_async).
         self.store.ensure_allocator_installed_async()
         self.store.publish_spawn_terminal()
+        self.store.refresh_startup_async()
 
         # The network cycle always runs; it no-ops while the switch is off.
         self.store.retire_legacy_node_async()
@@ -282,7 +316,13 @@ class DiplomatApp:
         self.app.quit()
 
     def _pipeline_tick(self) -> None:
-        self.store.run_pipeline_sync_async(then=self.pipeline_timer.start)
+        self.store.run_pipeline_sync_async(then=self.pipeline_timer.restart)
+
+    def _rearm(self) -> None:
+        st = self.store
+        self.autofix_timer.set_period(autofix_poll_secs(st.github_poll_minutes))
+        self.comms_timer.set_period(comms.poll_secs(st.comms_poll_minutes))
+        self.pipeline_timer.set_period(pipeline.sync_secs(st.pipeline_sync_minutes))
 
     def _end(self, signum: int, _frame) -> None:
         """A newer instance's SIGTERM or a closed terminal's SIGHUP: the sync's core, in a

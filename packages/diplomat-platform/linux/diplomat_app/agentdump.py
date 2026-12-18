@@ -22,7 +22,7 @@ from . import diplomacynetwork, probes
 def run() -> int:
     now = time.time()
     records = agentregistry.adopt_pids(agentregistry.load())
-    limit, deadline = _limit(), _deadline()
+    limit, deadline, quiet = _limit(), _deadline(), _quiet()
     # Dialled only when a rung can consult it: the endpoint is one small per-account
     # bucket shared with every Claude Code session on the box, and a dump advertised as
     # safe beside a live applet cannot spend the applet's reading.
@@ -34,12 +34,14 @@ def run() -> int:
     evidence = dataclasses.replace(evidence, network=(
         network.tasks(diplomacynetwork.state()) if networked
         else agentstate.Observation.unavailable(diplomacynetwork.SWITCHED_OFF)))
-    t = agentstate.tick(records, evidence, now, limit, deadline, tuple(review.repo_roots()))
+    t = agentstate.tick(records, evidence, now, limit, deadline, tuple(review.repo_roots()),
+                        quiet)
 
     print(f"registry: {agentregistry.runs_path()}")
     cutoff = ("off" if deadline is None
               else f"give up after {apiwatch.human_interval(deadline)}")
-    print(f"{len(records)} registered run(s), cap {limit}, {cutoff}\n")
+    print(f"{len(records)} registered run(s), cap {limit}, {cutoff}, "
+          f"still for {apiwatch.human_interval(quiet)} ends a run\n")
 
     print("PROBES")
     for name, obs in (("processes", evidence.processes),
@@ -113,3 +115,9 @@ def _deadline() -> float | None:
     same Store-free way the cap is."""
     from diplomat_runtime import appconfig
     return appconfig.run_deadline()
+
+
+def _quiet() -> float:
+    """The configured stillness timeout, read the way the deadline is."""
+    from diplomat_runtime import appconfig
+    return appconfig.agent_quiet()

@@ -1139,7 +1139,8 @@ def test_banned_author_blocks_both_interfaces(store, monkeypatch):
         "Review · #9 - the PR's author is banned (un-ban to review)", asked, asked]
 
 
-def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, monkeypatch):
+@pytest.mark.parametrize("text", ["{", '{"banned": ["alice"]}'], ids=["torn", "bare-login"])
+def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, monkeypatch, text):
     """It could be banning anyone, so an author's job is refused, a find queued again,
     and no one is said to be banned. A job with no author is nobody's text, and runs."""
     from diplomat_app import bans, widgets
@@ -1147,7 +1148,7 @@ def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, mon
 
     calls = _spawn_recorder(monkeypatch, finish=True)
     bans.banned_path().parent.mkdir(parents=True)
-    bans.banned_path().write_text("{")
+    bans.banned_path().write_text(text)
     for src in (autofix.SOURCE_PANEL, autofix.SOURCE_AUTO):
         assert store.dispatch_agent(_job(author="alice"), src) == bans.VERDICT_UNREADABLE
     find = _job(number=11, author="alice", counter="my_reviews")
@@ -1164,11 +1165,13 @@ def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, mon
 
 def test_a_wizard_click_an_unreadable_ban_list_refuses_reaches_the_staging_and_is_dropped(
         store, monkeypatch):
-    """As ``_stage_queued`` and ``stageQueued`` say: the click owns no monitor."""
+    """As ``_stage_queued`` and ``stageQueued`` say, and the feed's line for the spell:
+    the click owns no monitor."""
     from PySide6.QtWidgets import QApplication
 
     from diplomat_app import bans
     from diplomat_app.wizardview import WizardView
+    from diplomat_runtime import activity
     from diplomat_runtime.prtarget import PRTarget
     from diplomat_runtime.review import SpecificAuthor
 
@@ -1179,6 +1182,11 @@ def test_a_wizard_click_an_unreadable_ban_list_refuses_reaches_the_staging_and_i
                         lambda job, attempt: (reached.append(job), stage(job, attempt)))
     bans.banned_path().parent.mkdir(parents=True)
     bans.banned_path().write_text("{")
+    store.refresh_activity()
+    note = (" could not be read: it could be banning anyone, so until it reads, work naming "
+            "an author waits, and a wizard press that starts such work at once is refused")
+    assert [e.detail for e in activity.read() if e.action == "warn"] == [
+        f"{bans.banned_path()}{note}"]
     w = WizardView(store)
     w.target.setCurrentIndex(w.target.findData(PRTarget.SPECIFIC))
     w.specific_pr.setText("455")
@@ -1187,9 +1195,13 @@ def test_a_wizard_click_an_unreadable_ban_list_refuses_reaches_the_staging_and_i
     assert w.status.text() == "The prompt-injection ban list could not be read."
     assert [(j.item, j.author_login, j.counter) for j in reached] == [
         (item(455), "octocat", None)]
-    assert store._staged_queue == []
-    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
-             / "Store.swift").read_text(encoding="utf-8")
+    assert (store._staged_queue, store.requested_work) == ([], [])
+    sources = Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+    ban_list = (sources / "BanList.swift").read_text(encoding="utf-8")
+    unread_note = ban_list[ban_list.index("static var unreadNote"):]
+    unread_note = unread_note[:unread_note.index("\n    }")]
+    assert "".join(re.findall(r'"([^"]*)"', unread_note)) == r"\(fileURL.path)" + note
+    swift = (sources / "Store.swift").read_text(encoding="utf-8")
     for source, guard in ((inspect.getsource(type(store)._stage_queued), "if job.item"),
                           (swift[swift.index("func stageQueued("):], "guard let item")):
         prose = " ".join(re.findall(r"(?m)^\s*(?:#|//) ?(.*)$", source[:source.index(guard)]))
@@ -2717,6 +2729,15 @@ def test_conflict_decide_asks_a_head_three_times_and_not_after_a_run_concluded_i
                                    600 * 60.0)[0] == "concluded"
 
 
+def test_conflict_decide_gives_a_head_the_runs_set_one_to_ten_of_them():
+    # PARITY: main.swift ConflictReconcile.
+    assert [autofix.conflict_attempts(n) for n in (None, "many", 0, 1, 4, 10, 11)] == [
+        3, 3, 1, 1, 4, 10, 10]
+    assert autofix.conflict_decide(_ci_rec("a", 3), "a", False, 600 * 60.0, 4) == ("dispatch", 4)
+    assert autofix.conflict_decide(_ci_rec("a", 1), "a", False, 600 * 60.0, 1) == (
+        "exhausted", 0.0)
+
+
 def test_conflict_decide_holds_a_new_head_an_hour_then_starts_over():
     assert autofix.conflict_decide(_ci_rec("a", 3), "b", False, 59 * 60.0) == ("cooling", 60.0)
     assert autofix.conflict_decide(_ci_rec("a", 3), "b", False, 60 * 60.0) == ("dispatch", 1)
@@ -3468,6 +3489,44 @@ def test_execute_now_answers_the_press_before_the_worker_starts(store, monkeypat
     assert store.queued_tasks == [] and store.starting_tasks == [entry]
 
 
+def test_a_find_staged_while_execute_now_unstages_its_task_is_kept(store, monkeypatch):
+    """Execute now's worker rewrites the staging as its task starts, while the poll
+    stages a find on its own thread."""
+    import threading
+
+    _spawn_recorder(monkeypatch, finish=False)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    filtering, resume = threading.Event(), threading.Event()
+
+    class Offer:
+        """An earlier offer, whose read holds execute now mid-rewrite."""
+
+        @property
+        def id(self) -> str:
+            filtering.set()
+            resume.wait(5)
+            return "review-req:o/r#2"
+
+    def find(n: int) -> autofix.AgentJob:
+        return _job(n, counter="review_requests", action="review-req")
+
+    store._staged_queue = [Offer()]
+    entry = autofix.QueuedTask("review-req:o/r#3", find(3), 1)
+    store.queued_tasks = [entry]
+    store.execute_queued_task_async(entry.id)
+    assert filtering.wait(5)
+    store.auto_task_limit = 0  # so the poll's find is staged
+    poll = threading.Thread(target=store.dispatch_agent,
+                            args=(find(1), autofix.SOURCE_AUTO))
+    poll.start()
+    poll.join(0.3)
+    resume.set()
+    poll.join(5)
+    assert store.wait_for_background() == []
+
+    assert [e.id for e in store._staged_queue] == ["review-req:o/r#2", "review-req:o/r#1"]
+
+
 def test_a_task_being_started_stays_on_the_panel(store, monkeypatch):
     """Starting one takes seconds, and for all of them it is in neither list. Held in
     neither, "execute now" reads as the click DELETING the row: it goes on the press,
@@ -3857,6 +3916,45 @@ def test_a_window_still_at_twenty_minutes_of_stillness_is_closed(store, monkeypa
     store._settle_agents()
 
     assert killed == ["pts/70"]
+
+
+def test_the_operators_stillness_timeout_closes_a_window_sooner(store, monkeypatch):
+    import time as _time
+    from diplomat_runtime import appconfig
+
+    killed = _killed(monkeypatch)
+    now = _time.time()
+    register_run(701, pid=7001, tty="pts/71", dispatched_at=now - 4000)
+    fake_probes(monkeypatch, processes=agent_alive(7001, tty="pts/71", elapsed=4000),
+                tails={"pts/71": WORKING})
+    store._settle_agents()
+    _age_the_stillness(6 * 60)
+    store._settle_agents()
+    assert killed == []
+
+    store.agent_quiet_minutes = 5
+    store._settle_agents()
+
+    assert killed == ["pts/71"]
+
+
+def test_the_operators_longer_deadline_spares_a_run_the_default_would_end(store, monkeypatch):
+    from diplomat_runtime import agentregistry
+    from diplomat_runtime import agentstate as A
+
+    killed = _killed(monkeypatch)
+    store.run_deadline_hours = 8
+    register_run(512, pid=4242, tty="pts/3",
+                 dispatched_at=time.time() - (A.RUN_DEADLINE + 3600))
+    fake_probes(monkeypatch,
+                processes={4242: A.ProcInfo(tty="pts/3", elapsed=A.RUN_DEADLINE + 3600,
+                                            is_agent=True)},
+                live_prs={512}, tails={"pts/3": WORKING}, tokens=True)
+
+    store._settle_agents()
+
+    assert killed == []
+    assert [r.pr_number for r in agentregistry.load()] == [512]
 
 
 def test_the_terminals_own_clock_does_not_keep_a_window_open(store, monkeypatch):
@@ -4920,6 +5018,26 @@ def test_a_conflicting_head_gets_three_runs_at_most_and_none_after_one_reported_
         "h1", runs, ending == "reported")
 
 
+def test_a_conflicting_head_gets_the_runs_settings_sets(store, monkeypatch):
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    assert store.conflict_attempts == 3
+    store._save_attempts("myConflictAttempts",
+                         {item(7): ReviewAttempt("h1", time.time() - 24 * 3600, 3)})
+    store._poll_my_prs([_conflicting(7, head="h1")])
+    assert calls == []
+
+    store.conflict_attempts = 4
+    store._poll_my_prs([_conflicting(7, head="h1")])
+    assert len(calls) == 1
+    assert _conflict_attempts(store)[item(7)].attempts == 4
+    store.conflict_attempts = 0
+    assert store.conflict_attempts == 1
+    store.conflict_attempts = 99
+    assert store.conflict_attempts == 10
+    store._settings.setValue("conflictAttempts", "many")
+    assert store.conflict_attempts == 3
+
+
 def test_a_new_conflicting_head_waits_out_the_cooldown_then_starts_over(store, monkeypatch):
     calls = _spawn_recorder(monkeypatch, finish=True)
     store._save_attempts("myConflictAttempts",
@@ -5057,3 +5175,70 @@ def test_the_drain_runs_a_queued_ci_fix_only_while_its_head_still_fails(
         fh.write("0")
     store._autofix_poll_once()
     assert len(calls) == 2, "the queue's dispatch starts the same backoff"
+
+
+# MARK: - Fix my PRs, kind by kind
+
+
+@pytest.mark.parametrize("switch, snap, queued", [
+    ("pr_autofix_conflicts", lambda: _snap(number=1, mergeable="CONFLICTING"),
+     "conflicts:o/r#1"),
+    ("pr_autofix_ci", lambda: _failing(1), "ci:o/r#1"),
+    ("pr_autofix_threads", lambda: _snap(number=1, unresolved=3, i_owe=1),
+     "review-reply:o/r#1"),
+])
+def test_a_kind_of_my_prs_work_switched_off_is_queued_not_started(
+        store, monkeypatch, switch, snap, queued):
+    """Held as the whole "Fix my PRs" switch holds its work."""
+    store.review_requests_enabled = False
+    setattr(store, switch, False)
+    calls = _spawn_recorder(monkeypatch, finish=False)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots",
+                        lambda *a, **k: [snap()])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
+                        lambda *a, **k: [])
+
+    store._autofix_poll_once()
+    store._autofix_poll_once()
+    assert calls == []
+    assert [t.id for t in store.queued_tasks] == [queued]
+    assert store.drainable_tasks == []
+
+    setattr(store, switch, True)
+    store._autofix_poll_once()
+    assert len(calls) == 1 and store.queued_tasks == []
+
+
+def test_each_kind_switch_holds_its_kind_alone_and_only_under_the_whole_switch(store):
+    kinds = {"pr_autofix_conflicts": "conflicts", "pr_autofix_ci": "ci",
+             "pr_autofix_threads": "my_reviews"}
+    assert not any(store.is_paused(c) for c in kinds.values())
+    for switch, counter in kinds.items():
+        setattr(store, switch, False)
+        assert [c for c in kinds.values() if store.is_paused(c)] == [counter]
+        assert not store.is_paused("review_requests")
+        store.pr_autofix_enabled = False
+        setattr(store, switch, True)
+        assert all(store.is_paused(c) for c in kinds.values())
+        store.pr_autofix_enabled = True
+
+
+def test_the_run_answering_threads_on_my_prs_goes_at_the_set_depth(store, monkeypatch):
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_runtime.promptcore.build_prompt",
+                        lambda cfg: f"PROMPT:{cfg.get('specificPR')}:{cfg.get('depth')}")
+
+    def run(n: int) -> str:
+        snap = PRSnapshot(number=n, title="t", url=f"https://github.com/o/r/pull/{n}",
+                          is_draft=False, mergeable="MERGEABLE", review_decision="",
+                          threads_unresolved=1, threads_i_owe=1, head_sha="beef")
+        assert store._dispatch_my_review(snap, 1) is True
+        return calls[-1]["prompt"]
+
+    assert store.autofix_threads_depth == "deep" and run(3) == "PROMPT:3:deep"
+    store.autofix_threads_depth = "quick"
+    assert store.autofix_threads_depth == "quick" and run(4) == "PROMPT:4:quick"
+    store.autofix_threads_depth = "severe"
+    assert store.autofix_threads_depth == "deep" and run(5) == "PROMPT:5:deep"
