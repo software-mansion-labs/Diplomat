@@ -257,6 +257,11 @@ function formatResult(name, r) {
         + `\`avdmanager create avd\` for Android, or the relevant argent setup skill), THEN call request-device `
         + `again with deviceId set to the new device's id — and the same platform — to claim it. `
         + `Never use a device without allocating it here.`;
+  } else if (r && r.outcome === 'xcode-first-launch') {
+    human = `No Apple simulator is available: after an Xcode update its simulator tools need a one-time `
+      + `admin install, and until then every \`xcrun simctl\` call opens a password dialog on the user's `
+      + `screen. Do NOT run simctl or xcodebuild yourself. Ask the user to run `
+      + `\`sudo xcodebuild -runFirstLaunch\`, then call request-device again.`;
   } else if (r && r.outcome === 'slot-available') {
     human = `A device slot has freed up (${r.active}/${r.quota} now in use). Call request-device again to claim one.`;
   } else if (r && r.outcome === 'await-timeout') {

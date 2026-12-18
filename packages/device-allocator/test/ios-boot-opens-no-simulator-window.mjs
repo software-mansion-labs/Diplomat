@@ -29,7 +29,7 @@ delete process.env.DA_FAKE_DEVICES; // exercise the REAL bootIOS
 const UDID = '00000000-0000-0000-0000-00000000B007';
 const dev = await import('../src/devices.js');
 const r = await dev.bootIOS(UDID);
-const calls = fs.readFileSync(LOG, 'utf8').trim().split('\n');
+const calls = fs.readFileSync(LOG, 'utf8').trim().split('\n').filter((c) => !c.startsWith('xcrun --find'));
 
 fs.rmSync(BASE, { recursive: true, force: true });
 

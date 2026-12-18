@@ -24,10 +24,10 @@ fs.writeFileSync(FAKE, JSON.stringify([
 ]));
 
 // A stdio MCP server on its own BASE_DIR, driven over JSON-RPC.
-function connect(base) {
+function connect(base, env = {}) {
   const child = spawn(process.execPath, [MCP], {
     stdio: ['pipe', 'pipe', 'inherit'],
-    env: { ...process.env, DA_BASE_DIR: base, DA_FAKE_DEVICES: FAKE, DA_NO_SPAWN: '1' },
+    env: { ...process.env, DA_BASE_DIR: base, DA_FAKE_DEVICES: FAKE, DA_NO_SPAWN: '1', ...env },
   });
   onInterrupt(() => { child.kill('SIGKILL'); killDaemonsUnder(base); });
   const pending = new Map();
@@ -119,6 +119,23 @@ try {
   const freed = await rpc('tools/call', { name: 'free-device', arguments: { deviceId: 'UDID-1' } });
   assert.ok(/Released/.test(freed.content?.[0]?.text || ''), 'free-device did not release');
   pass('tools/call free-device releases the device');
+
+  // While Xcode's first launch is pending the pool lists no Apple simulator, and an Apple
+  // request is told to have the user run it rather than to create one.
+  const pendingBase = path.join(BASE, 'first-launch');
+  const pending = connect(pendingBase, { DA_FAKE_FIRST_LAUNCH_PENDING: '1' });
+  try {
+    await pending.rpc('initialize', INIT);
+    pending.notify('notifications/initialized');
+    const text = async (platform) => (await pending.rpc('tools/call',
+      { name: 'request-device', arguments: { platform } })).content?.[0]?.text || '';
+    assert.match(await text('apple-tv'), /Ask the user to run `sudo xcodebuild -runFirstLaunch`/);
+    assert.match(await text('android-tv'), /Create a device to that spec yourself/);
+    pass('first launch pending: an Apple request is sent to the user, an Android one to create');
+  } finally {
+    pending.child.kill('SIGKILL');
+    killDaemonsUnder(pendingBase);
+  }
 
   // A daemon that cannot start (its socket path is over 253 bytes, past what macOS or
   // Linux binds, so listen fails) exits at once: the call says how and why, without

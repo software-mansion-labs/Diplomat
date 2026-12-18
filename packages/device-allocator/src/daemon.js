@@ -239,6 +239,12 @@ async function requestLocal(p, req, exclude) {
     if (reserved) await delay(1000);
     reserved = await reserveFor(p, req, exclude);
   } while (reserved.outcome === 'stopping');
+  // While Xcode's first launch is pending the pool lists no Apple simulator, and creating
+  // one would open its password dialog.
+  if (reserved.outcome === 'needs-create' && !dev.isAndroidPlatform(req.platform) && req.platform !== 'vega'
+      && await dev.checkXcodeFirstLaunch()) {
+    return { ...reserved, outcome: 'xcode-first-launch' };
+  }
   if (reserved.outcome) return reserved; // exhausted / needs-create: nothing to boot
   await bootAlloc(reserved); // outside the lock
   // Released/killed while we were booting (bootAlloc already cleaned up): telling
@@ -1043,7 +1049,7 @@ function shutdownBootedSync() {
   for (const a of allocations.values()) {
     if (!a.bootedByUs || a.source === 'remote') continue;
     try {
-      if (dev.isApplePlatform(a.platform) && a.udid) {
+      if (dev.isApplePlatform(a.platform) && a.udid && !dev.xcodeFirstLaunchPending) {
         execFileSync('xcrun', ['simctl', 'shutdown', a.udid], { timeout: 15000, stdio: 'ignore' });
       } else if (dev.isAndroidPlatform(a.platform) && a.serial) {
         execFileSync(ADB_BIN, ['-s', a.serial, 'emu', 'kill'], { timeout: 15000, stdio: 'ignore' });
