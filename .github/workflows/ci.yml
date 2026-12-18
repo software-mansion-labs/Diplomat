@@ -235,7 +235,8 @@ jobs:
       # a scratch dir of its own. It returns before any spawn or fetch. WATCHDOG_TEST
       # runs the unattended jobs over fixture steps and a scratch quit mark. UPDATE_TEST
       # runs real git on a scratch checkout and origin, the 06:00 run's build, launch
-      # and log stood in for.
+      # and log stood in for, and the rebuild's login bash over a stand-in build script
+      # and a scratch HOME.
       # RELAUNCH_TEST opens throwaway bundles it
       # lays out itself plus an idle copy of the binary, and ends every one of them; it
       # terminates nothing else. WINDOW_TEST builds the app window without ordering it in. REPOPATHS_TEST lays its checkouts out in a scratch dir.

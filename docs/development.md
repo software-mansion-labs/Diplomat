@@ -318,8 +318,9 @@ DIPLOMAT_WATCHDOG=1      ...                     # the 5-minute check: launch th
 DIPLOMAT_WATCHDOG_TEST=1 ...                     # self-test: who brings a dead app back and who leaves it
                                                      #   closed, over fixture job steps; exit code = verdict
 DIPLOMAT_UPDATE_TEST=1 ...                       # self-test: Update and the 06:00 run measure the build the
-                                                     #   app runs against upstream, not the checkout; scratch
-                                                     #   checkout, real git; exit code = verdict
+                                                     #   app runs against upstream, not the checkout, and how
+                                                     #   a rebuild ends; scratch checkout, real git, a login
+                                                     #   bash under a scratch HOME; exit code = verdict
 DIPLOMAT_RELAUNCH_TEST=1 ...                     # self-test: a relaunch is judged on the instance `open`
                                                      #   started, which gets no headless marker; opens only
                                                      #   throwaway bundles; exit code = verdict
