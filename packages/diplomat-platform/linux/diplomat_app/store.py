@@ -694,12 +694,13 @@ class Store(QObject):
         # ``Store.restorePipelineRevokes``.
         if not headless.active(os.environ) or os.environ.get("DIPLOMAT_PIPELINE_DIR"):
             self._pipeline_force["revoke"] = frozenset(pipeline.control_revokes())
-        # Bumped as the master switch flips or Fix / Fast track / Rate goes off: a sync
-        # begun before may have been switched off midway, emitting less than it owes, so
-        # its result withdraws and prunes nothing (:meth:`_apply_pipeline_sync`).
+        # Bumped as the master switch flips, Fix / Fast track / Rate goes off or Whose
+        # issues changes: a sync begun before may have been switched off midway, emitting
+        # less than it owes, or taken the old scope, so its result withdraws and prunes
+        # nothing (:meth:`_apply_pipeline_sync`).
         self._pipeline_epoch = 0
-        # A sync begun since launch or the master switch went on was applied: until then
-        # each pipeline ask queued is stale (:attr:`_pipeline_stale`).
+        # A sync begun since launch, the master switch went on or Whose issues changed was
+        # applied: until then each pipeline ask queued is stale (:attr:`_pipeline_stale`).
         self._pipeline_judged = False
         # The keys of the pipeline asks queued before that sync, each until a sync begun
         # since judged its item (:func:`pipeline.judged`): till then it may be stale, so it
@@ -1849,6 +1850,8 @@ class Store(QObject):
 
     @pipeline_fix_scope.setter
     def pipeline_fix_scope(self, value: str) -> None:
+        if str(value) != self.pipeline_fix_scope:
+            self._pipeline_cut(fix_scope=True)
         self._settings.setValue("pipelineFixScope", str(value))
         self._write_pipeline_control()
 
@@ -1966,12 +1969,20 @@ class Store(QObject):
         self._write_pipeline_control()
         self._withdraw_pipeline_asks(None)
 
-    def _pipeline_cut(self, *, master: bool = False) -> None:
+    def _pipeline_cut(self, *, master: bool = False, fix_scope: bool = False) -> None:
+        """A sync begun before is not judged. With ``master`` each pipeline ask queued is
+        stale, with ``fix_scope`` each fix queued but a Start fix, and with either each one
+        queued from now until a sync begun since is applied."""
         with self._pipeline_lock:
             self._pipeline_epoch += 1
             if master:
-                self._pipeline_judged = False
                 self._pipeline_stale = {w.key for w in self.requested_work if w.pipeline}
+            elif fix_scope:
+                self._pipeline_stale |= {
+                    w.key for w in self.requested_work if w.pipeline and not w.by_hand
+                    and w.action == autofix.QUEUE_ISSUES_ACTION}
+            if master or fix_scope:
+                self._pipeline_judged = False
 
     def pipeline_control(self) -> dict:
         """``control.json``'s switches, limits, roots and revokes as they stand
