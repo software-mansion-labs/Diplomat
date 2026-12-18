@@ -11,10 +11,14 @@ import DiplomatCore
 ///
 /// Only automatic runs from the run book are weighed, a released one included: its agent
 /// outlived the run and is still Diplomat's. A panel run is the operator's session. A
-/// run's processes are its agent's tree and session, and for an OpenCode 2.x run the
-/// processes whose environment names its session: its tool calls, which run under the
-/// shared OpenCode server (`MemoryFloor.heaviest`). A stopped run is retired like any run
-/// whose agent exited; this only kills it and closes its window.
+/// run's processes are its agent's tree and session (`MemoryFloor.heaviest`), and for an
+/// OpenCode 2.x run its tool calls, which run under the shared OpenCode server: a process
+/// not OpenCode's own whose environment names the run's session while its nearest
+/// OpenCode ancestor's does not, with what it started short of OpenCode's processes
+/// (`MemoryFloor.toolCalls`). macOS withholds the environment of its own programs
+/// (/bin/zsh, xcodebuild), so one that runs a call, as OpenCode's shell does, is not
+/// counted, though what it starts is. A stopped run is retired like any run whose agent
+/// exited; this only kills it, interrupts its 2.x session and closes its window.
 final class MemoryGuard: @unchecked Sendable {
     static let shared = MemoryGuard()
 
@@ -25,6 +29,10 @@ final class MemoryGuard: @unchecked Sendable {
     /// Closes a stopped run's window. Called on `tidyQueue`: under the thrash that set off
     /// the stop, an Apple event to a terminal can wait out its two-minute timeout.
     var tidy: (AgentState.RunRecord) -> Void = { _ = Store.closeWindow(of: $0) }
+    /// Stops a stopped 2.x run's turn, on `tidyQueue` before `tidy`: OpenCode's shell for
+    /// a call is never killed, its environment withheld, and would run the call's next
+    /// command.
+    var interrupt: (String) -> Void = { OpenCodeProbe.interrupt(sessionID: $0) }
 
     private let queue = DispatchQueue(label: "com.ignacy.diplomat.memoryguard", qos: .userInitiated)
     private let tidyQueue = DispatchQueue(label: "com.ignacy.diplomat.memoryguard.tidy", qos: .utility)
@@ -67,11 +75,16 @@ final class MemoryGuard: @unchecked Sendable {
         }
         var tagged: [String: [Int32]] = [:]
         if !sessions.isEmpty {
+            var named: [Int32: String] = [:], opencode: Set<Int32> = []
             for pid in table.keys {
-                guard let id = SingleInstance.environment(of: pid)["OPENCODE_SESSION_ID"]
-                    .flatMap({ sessions[$0] }) else { continue }
-                tagged[id, default: []].append(pid)
+                guard let launch = SingleInstance.launch(of: pid) else { continue }
+                named[pid] = launch.environment["OPENCODE_SESSION_ID"]
+                if (launch.path as NSString).lastPathComponent.lowercased().contains("opencode") {
+                    opencode.insert(pid)
+                }
             }
+            tagged = MemoryFloor.toolCalls(table: table, sessions: sessions, named: named,
+                                           opencode: opencode)
         }
         guard let pick = MemoryFloor.heaviest(runs: candidates, table: table, ownSid: getsid(0),
                                               minBytes: MemoryFloor.minStopBytes, tagged: tagged),
@@ -87,8 +100,12 @@ final class MemoryGuard: @unchecked Sendable {
                      "Stopped \(who): its processes held "
                          + String(format: "%.1f", Double(pick.bytes) / 1e9) + " GB while "
                          + MemoryFloor.describe(reading))
-        let close = self.tidy
-        tidyQueue.async { close(record) }
+        let close = self.tidy, interrupt = self.interrupt
+        let session = OpenCodeProbe.serviceSession(of: record)
+        tidyQueue.async {
+            if let session { interrupt(session) }
+            close(record)
+        }
         return record
     }
 

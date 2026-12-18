@@ -7,8 +7,8 @@ import DiplomatCore
 /// with real processes holding real memory. A floor is set to 101%, which every machine
 /// is under, or to 0, which turns it off; feed, book and config are scratch as in
 /// `LowDiskTest`. The fake agents are shells on a pty of their own (`script`) whose
-/// `python3` children, and an OpenCode 2.x run's build under a stand-in server, hold up to
-/// 2.2 GiB between them, and map a 1.25 GiB sparse file.
+/// `python3` children, and an OpenCode 2.x run's build and the daemon it leaves under a
+/// stand-in server, hold up to 2.4 GiB between them, and map a 1.25 GiB sparse file.
 ///
 ///   DIPLOMAT_LOWMEMORY_TEST=1 swift run Diplomat
 enum LowMemoryTest {
@@ -292,12 +292,21 @@ enum LowMemoryTest {
 
     static func alive(_ pid: Int32) -> Bool { pid > 0 && kill(pid, 0) == 0 }
 
-    /// The runs whose window the guard closed, from its tidy queue. Each close waits for
-    /// `release`, five seconds at most.
+    /// The runs whose window the guard closed, and the sessions it interrupted, from its
+    /// tidy queue. Each close waits for `release`, five seconds at most.
     final class Tidied: @unchecked Sendable {
         private let lock = NSLock()
         private var ids: [String] = []
+        private var sessions: [String] = []
         let release = DispatchSemaphore(value: 0)
+
+        func interrupt(_ session: String) {
+            lock.lock()
+            sessions.append(session)
+            lock.unlock()
+        }
+
+        var interrupted: [String] { lock.lock(); defer { lock.unlock() }; return sessions }
 
         func close(_ record: AgentState.RunRecord) {
             _ = release.wait(timeout: .now() + 5)
@@ -308,10 +317,10 @@ enum LowMemoryTest {
 
         var all: [String] { lock.lock(); defer { lock.unlock() }; return ids }
 
-        func reached(_ want: [String]) -> Bool {
+        func reached(_ want: [String], interrupted: [String] = []) -> Bool {
             let deadline = Date().addingTimeInterval(5)
-            while all != want, Date() < deadline { usleep(50_000) }
-            return all == want
+            while (all, self.interrupted) != (want, interrupted), Date() < deadline { usleep(50_000) }
+            return (all, self.interrupted) == (want, interrupted)
         }
     }
 
@@ -368,6 +377,7 @@ enum LowMemoryTest {
         var signals: [(pid: pid_t, signal: Int32)] = []
         let guardian = MemoryGuard()
         guardian.tidy = tidied.close
+        guardian.interrupt = tidied.interrupt
         guardian.deliver = { signals.append(($0, $1)); _ = kill($0, $1) }
         func stops() -> [AuditEntry] { AuditLog.read().filter { $0.action == "low-memory-stop" } }
         func gone(_ run: FakeRun) -> Bool {
@@ -445,16 +455,33 @@ enum LowMemoryTest {
               guardian.tick(now: 1200) == nil && standing([p, l]) && stops().count == 2
                   && tidied.reached([a.record.runID, bID]), "\(tidied.all)")
 
-        // An OpenCode 2.x run: its TUI holds nothing, and its build is the child of the
-        // shared server, a process outside its tree, with the run's session in its environment.
-        let session = "ses_diplomat_lowmemory"
+        // An OpenCode 2.x run: its TUI holds nothing, and its tool calls run under the
+        // shared server, a process outside its tree, with the run's session in their
+        // environment. The server is an `opencode` link to /bin/bash, run by the link's path:
+        // a copy is killed for its signature, and /bin/sh runs bash by bash's path. Its build
+        // rewrites its title as node and npm do, NUL-filling the rest of its argv; the daemon
+        // its call leaves, reparented to launchd, holds memory too.
+        let session = "ses_diplomat_lowmemory_\(getpid())"
+        let opencode = scratch.appendingPathComponent("opencode")
+        let daemonPath = scratch.appendingPathComponent("daemon").path
+        try? FileManager.default.createSymbolicLink(atPath: opencode.path, withDestinationPath: "/bin/bash")
+        let titled = "import ctypes as c; l = c.CDLL(None); "
+            + "l._NSGetArgv.restype = c.POINTER(c.POINTER(c.c_void_p)); "
+            + "l._NSGetArgc.restype = c.POINTER(c.c_int); "
+            + "a = l._NSGetArgv().contents; n = l._NSGetArgc().contents.value; "
+            + "c.memset(a[0], 0, a[n - 1] + len(c.string_at(a[n - 1])) - a[0]); "
+            + "c.memmove(a[0], b'build', 5); "
         runs.append(FakeRun(7, source: .auto, child: "sleep 600"))
         let server = Process()
-        server.executableURL = URL(fileURLWithPath: "/bin/sh")
-        server.arguments = ["-c", "OPENCODE_SESSION_ID=\(session) \(hold(1100)) & wait; sleep 600"]
-        var build: Int32 = 0
+        server.executableURL = opencode
+        server.arguments = ["-c", "OPENCODE_SESSION_ID=\(session) python3 -c \"\(titled)"
+            + "b = b'x' * (1100 << 20); import time; time.sleep(600)\" & "
+            + "( OPENCODE_SESSION_ID=\(session) python3 -c \"import os, time; os.setsid(); "
+            + "open('\(daemonPath)', 'w').write(str(os.getpid())); b = b'x' * (256 << 20); "
+            + "time.sleep(600)\" & ); wait; sleep 600"]
+        var build: Int32 = 0, daemon: Int32 = 0
         defer {
-            if build > 0 { kill(build, SIGKILL) }
+            for pid in [build, daemon] where pid > 0 { kill(pid, SIGKILL) }
             if server.isRunning { kill(server.processIdentifier, SIGKILL) }
         }
         guard let o = runs[4], (try? server.run()) != nil, ready(o) else {
@@ -464,25 +491,46 @@ enum LowMemoryTest {
         AgentRegistry.stageRunner(o.record.runID, AgentRunner.opencode.rawValue)
         AgentRegistry.bindSession(o.record.runID, session)
         let deadline = Date().addingTimeInterval(30)
-        while Date() < deadline, build == 0 || usage(build).footprint < 1090 * mib {
+        while Date() < deadline, build == 0 || usage(build).footprint < 1090 * mib
+                || daemon == 0 || usage(daemon).footprint < 250 * mib {
             build = TerminalFocus.processes()
                 .first { $0.value.ppid == Int(server.processIdentifier) }.map { Int32($0.key) } ?? 0
+            daemon = (try? String(contentsOfFile: daemonPath, encoding: .utf8)).flatMap(Int32.init) ?? 0
             usleep(100_000)
         }
         check("the 2.x run's build holds its memory under the server, its TUI next to none",
               usage(build).footprint >= 1090 * mib && usage(o.child).footprint < 64 * mib,
               "build \(build) \(usage(build)), TUI child \(usage(o.child))")
+        let argv = SingleInstance.arguments(of: build) ?? []
+        check("…titled, the rest of its argv NUL-filled, and its session read past it",
+              argv.count > 1 && argv == ["build"] + Array(repeating: "", count: argv.count - 1)
+                  && SingleInstance.environment(of: build)["OPENCODE_SESSION_ID"] == session,
+              "argv \(argv), session \(SingleInstance.environment(of: build)["OPENCODE_SESSION_ID"] ?? "none")")
+        check("…and the daemon its call left holds memory out of the server's tree, naming the session",
+              usage(daemon).footprint >= 250 * mib && TerminalFocus.processes()[Int(daemon)]?.ppid == 1
+                  && getsid(daemon) == daemon
+                  && SingleInstance.environment(of: daemon)["OPENCODE_SESSION_ID"] == session,
+              "daemon \(daemon) \(usage(daemon))")
         signals.removeAll()
         let third = guardian.tick(now: 1300)
+        check("…its 2.x session interrupted before its window is closed",
+              tidied.reached([a.record.runID, bID], interrupted: [session]),
+              "\(tidied.interrupted) \(tidied.all)")
         tidied.release.signal()
         check("an OpenCode 2.x run is stopped by its tool calls' memory, which runs under the server",
               third?.runID == o.record.runID && gone(o) && ended(build) && server.isRunning
                   && standing([p, l]), third?.runID ?? "none")
-        check("…its TUI and its build frozen, then killed, and the server spared",
+        check("…its TUI and its build frozen, then killed, and the server and the daemon spared",
               signals.map(\.pid) == [o.child, o.pid, build].sorted() + [o.child, o.pid, build].sorted()
-                  && signals.prefix(3).allSatisfy { $0.signal == SIGSTOP }, "\(signals)")
+                  && signals.prefix(3).allSatisfy { $0.signal == SIGSTOP } && alive(daemon), "\(signals)")
+        let oHead = "Stopped \(o.record.label): its processes held "
+        let stopped = stops().first { $0.detail.hasPrefix(oHead) }?.detail ?? ""
+        check("…weighed without the daemon",
+              (1.1...1.3).contains(Double(stopped.dropFirst(oHead.count).prefix { $0 != " " }) ?? 0),
+              stopped)
         check("…with its window closed after",
-              tidied.reached([a.record.runID, bID, o.record.runID]), "\(tidied.all)")
+              tidied.reached([a.record.runID, bID, o.record.runID], interrupted: [session]),
+              "\(tidied.all)")
         setenv(MemoryFloor.stopEnvOverride, "0", 1)
     }
 }
