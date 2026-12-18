@@ -456,11 +456,13 @@ def test_a_real_run_and_the_orphan_it_left_in_its_session_are_killed(tmp_path):
         os.close(tty)
 
 
-def _opencode_service(tmp_path, call: str) -> subprocess.Popen:
-    """A stand-in for the OpenCode service, in a session of its own: a shell, whose
-    executable is named opencode, running ``call`` in the background."""
+def _opencode_service(tmp_path, session: str, script) -> subprocess.Popen:
+    """A stand-in for the OpenCode service, in a session of its own: a shell whose
+    executable is named opencode, running ``script`` in the background as a tool call
+    of ``session``."""
     exe = tmp_path / "opencode"
     shutil.copy("/bin/sh", exe)
+    call = shlex.join([f"OPENCODE_SESSION_ID={session}", sys.executable, str(script)])
     return subprocess.Popen([str(exe), "-c", f"{call} & sleep 120 & wait"],
                             start_new_session=True)
 
@@ -494,8 +496,7 @@ def test_a_real_opencode_2x_runs_build_under_the_server_is_killed_with_it(tmp_pa
     session = f"ses_diplomat_real_{os.getpid()}"
     script = tmp_path / "hold.py"
     script.write_text("import time\nb = b'x' * (300 << 20)\ntime.sleep(120)\n")
-    server = _opencode_service(tmp_path, f"OPENCODE_SESSION_ID={session} "
-                                         f"{shlex.quote(sys.executable)} {shlex.quote(str(script))}")
+    server = _opencode_service(tmp_path, session, script)
     terminal, tty = os.openpty()
     tui = subprocess.Popen(["sleep", "120"], stdin=tty, stdout=tty, stderr=tty,
                            preexec_fn=_on_its_own_terminal)
@@ -547,8 +548,7 @@ def test_a_real_daemon_a_tool_call_left_outside_opencode_is_spared(tmp_path):
         "os.waitpid(pid, 0)\n"
         "b = b'x' * (300 << 20)\n"
         "time.sleep(120)\n")
-    server = _opencode_service(tmp_path, f"OPENCODE_SESSION_ID={session} "
-                                         f"{shlex.quote(sys.executable)} {shlex.quote(str(script))}")
+    server = _opencode_service(tmp_path, session, script)
     terminal, tty = os.openpty()
     tui = subprocess.Popen(["sleep", "120"], stdin=tty, stdout=tty, stderr=tty,
                            preexec_fn=_on_its_own_terminal)

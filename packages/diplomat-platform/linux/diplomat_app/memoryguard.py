@@ -6,9 +6,9 @@ another.
 
 What it weighs is each run's process tree and its terminal session
 (:func:`memfloor.heaviest`), and for an OpenCode 2.x run its tool calls, which run
-under the shared OpenCode server: each process whose environment names the run's
-session below an OpenCode process that does not, with what it started short of
-OpenCode's own (:func:`memfloor.tool_calls`).
+under the shared OpenCode server: a process not OpenCode's own whose environment names
+the run's session while its nearest OpenCode ancestor's does not, with what it started
+short of OpenCode's processes (:func:`memfloor.tool_calls`).
 
 Only Diplomat's own automatic runs, a released one whose agent kept working included,
 and only while a run's pid is still on its tty: a panel run is the operator's session,

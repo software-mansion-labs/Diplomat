@@ -367,4 +367,3 @@ def test_a_cycle_or_pid_0_as_its_own_parent_ends_the_walk_up():
     named = {20: "ses_a", 30: "ses_a", 40: "ses_b"}
     assert memfloor.tool_calls(table, {"ses_a": "a", "ses_b": "b"}, named, {41}) == {
         "b": [40]}
-
