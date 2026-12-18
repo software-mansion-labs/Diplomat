@@ -1394,11 +1394,11 @@ final class PipelineSync {
     }
 
     /// Where `e` stands in the order a sync asks for ratings, nil for none: a fast-track PR
-    /// at its clean head, an unrated PR of mine or one to be rated again (`rateAgain`), an
-    /// unrated issue Diplomat may write to, another unrated issue.
+    /// at its clean head, an unrated PR of mine or one to be rated again (`rateAgain`,
+    /// `rescores`), an unrated issue Diplomat may write to, another unrated issue.
     func band(_ e: PipelineEntry) -> Int? {
         if settings.fastTrack && awaitingRerate(e) { return 0 }
-        guard e.item.rating == nil || rateAgain(e), open(e) else { return nil }
+        guard e.item.rating == nil || rateAgain(e) || rescores(e), open(e) else { return nil }
         if e.item.kind == .pr { return own(e) ? 1 : nil }
         guard e.root != nil, !settled(e) else { return nil }
         return e.item.writable ? 2 : 3
@@ -1644,11 +1644,14 @@ final class PipelineSync {
         state.retry[e.id] = nil
         let fresh = cache[e.id] == nil || pushedPast(e)
         let kept = cache[e.id]
-        // A PR's diff at another head or base than its kept rating's is a new one to rate, so its
-        // rating replaces that one. Of the same diff, or with no head kept (an issue, a rating set
-        // or read off the labels), it never lowers the rating kept, nor its labels.
+        // A PR's diff at another head or base than its kept rating's, or rated under an older
+        // scoring, is a new one to rate, so its rating replaces that one. Of the same diff, or with
+        // no head kept (an issue, a rating set or read off the labels), it never lowers the rating
+        // kept, nor its labels.
         let replaced = e.item.kind == .pr
-            ? kept.flatMap { k in k.head != nil && (k.head != head || (k.base ?? a.base) != a.base) ? k : nil } : nil
+            ? kept.flatMap { k in
+                k.head != nil && (k.head != head || (k.base ?? a.base) != a.base || staleScoring(k)) ? k : nil
+            } : nil
         let mirrored = mirrors(e, control())
         func raised(_ r: PipelineRating, _ e: PipelineEntry) -> PipelineRating {
             replaced.map { atLeastOthers(r, replacing: $0, e, mirrored: mirrored) } ?? atLeastLabels(r, e)
@@ -1700,7 +1703,7 @@ final class PipelineSync {
         cache[e.id] = PipelineCachedRating(rating: rating, why: why, pending: pending ? true : nil,
                                            first: first ? true : nil, head: head, base: base,
                                            set: overwrite ? true : cache[e.id]?.set,
-                                           floor: floor?.rating, floorReasons: floor?.reasons)
+                                           floor: floor?.rating, floorReasons: floor?.reasons, labels: [scoringLabel])
         entries[i].item.why = why
         entries[i].item.rating = rating
         if let floor { entries[i].item.floor = floor.rating }
@@ -1713,6 +1716,21 @@ final class PipelineSync {
         guard let floor, rating.atLeast(floor.rating) != rating else { return "" }
         return ", its diff holding it at " + describe(rating.atLeast(floor.rating))
             + " (" + floor.reasons.joined(separator: "; ") + ")"
+    }
+
+    /// The internal label of the scoring a rating made now is made under.
+    var scoringLabel: String { model.labels.meta + "scoring-v\(model.scoring)" }
+
+    /// Made by the rater, as only its ratings keep a head, under an older scoring than this one.
+    func staleScoring(_ k: PipelineCachedRating) -> Bool {
+        let prefix = model.labels.meta + "scoring-v"
+        let made = (k.labels ?? []).compactMap { $0.hasPrefix(prefix) ? Int($0.dropFirst(prefix.count)) : nil }.max()
+        return k.head != nil && (made ?? 0) < model.scoring
+    }
+
+    /// A PR whose kept rating is to be rated again under this scoring.
+    func rescores(_ e: PipelineEntry) -> Bool {
+        e.item.kind == .pr && cache[e.id].map(staleScoring) == true
     }
 
     /// Whether `labels`, lowercased, hold no rating or fast-track label.
