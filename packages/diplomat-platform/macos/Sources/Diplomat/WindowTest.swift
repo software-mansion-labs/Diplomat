@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import DiplomatCore
 
@@ -11,7 +12,8 @@ import DiplomatCore
 /// an older login agent gets the unattended mark and an older agent the launcher in front
 /// of its binary, on a scratch plist, and
 /// one launchd still runs from that older plist is loaded again, against a stand-in
-/// launchctl.
+/// launchctl; and the Store reads and installs the startup agents through `install/`'s
+/// scripts, on a scratch home.
 /// Orders no window in, so it takes no focus; showing, reopening and focus are checked
 /// by `scripts/macos-vm-test.sh` in a VM.
 ///
@@ -152,16 +154,35 @@ enum WindowTest {
                       && abs($0.maxX - (size.width - 10 - 12 - PipelineView.detailWidth)) < 0.5
               } == true,
               "\(graph.map { "\($0)" } ?? "no graph") in \(size)")
-        let settingsTip = "Show what each setting does, in full"
+        func onSettings() -> Bool {
+            views(NSSearchField.self, in: filled.contentView).contains { $0.placeholderString == SettingsView.searchPrompt }
+        }
         NotificationCenter.default.post(name: MainWindow.openSettings, object: nil)
         settle(filled)
-        check("a switch from it to Settings lands there",
-              toolTips(in: filled.contentView).contains(settingsTip))
+        check("a switch from it to Settings lands there", onSettings())
         filled.setContentSize(NSSize(width: MainRoot.width - 300, height: 800))
         settle(filled)
-        check("…and Settings stays up as the window narrows past the panel",
-              toolTips(in: filled.contentView).contains(settingsTip))
+        check("…and Settings stays up as the window narrows past the panel", onSettings())
         filled.close()
+
+        print("Settings: Esc clears a search, then closes the screen")
+        var settingsShown = true
+        let searched = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.fullWidth, height: 600),
+                                styleMask: [.titled], backing: .buffered, defer: false)
+        searched.isReleasedWhenClosed = false
+        searched.contentView = NSHostingView(rootView: SettingsView(
+            isPresented: Binding(get: { settingsShown }, set: { settingsShown = $0 }), query: "memory")
+            .environmentObject(wide).frame(width: MainRoot.fullWidth, height: 600))
+        settle(searched)
+        let field = views(NSSearchField.self, in: searched.contentView).first
+        let searchedFor = field?.stringValue
+        pressEscape(searched)
+        let afterOne = (field?.stringValue, settingsShown)
+        pressEscape(searched)
+        check("one Esc empties the search and keeps Settings up, a second closes it",
+              searchedFor == "memory" && afterOne == ("", true) && !settingsShown,
+              "\(searchedFor ?? "nil") → \(afterOne) → \(settingsShown)")
+        searched.close()
         func selected(height: CGFloat) -> NSWindow {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: height),
                              styleMask: [.titled], backing: .buffered, defer: true)
@@ -567,6 +588,182 @@ enum WindowTest {
         return failures.isEmpty
     }
 
+    /// On a scratch home, with a copy of `install/` beside a stand-in bundle and a stand-in
+    /// launchctl that loads a plist as a file named for its label.
+    static func startupAgents() async -> Bool {
+        var failures: [String] = []
+        func check(_ name: String, _ cond: Bool, _ detail: String) {
+            if cond { print("  ok    \(name)") }
+            else { print("  FAIL  \(name) \(detail)"); failures.append(name) }
+        }
+        print("startup agents: what the Store reads is what is installed, and its changes install it")
+        let fm = FileManager.default
+        let scratch = fm.temporaryDirectory.appendingPathComponent("diplomat-startup-\(getpid())")
+        defer { try? fm.removeItem(at: scratch) }
+        let pkg = scratch.appendingPathComponent("macos"), bin = scratch.appendingPathComponent("bin")
+        let home = scratch.appendingPathComponent("home"), loaded = scratch.appendingPathComponent("loaded")
+        let calls = scratch.appendingPathComponent("calls")
+        let hold = scratch.appendingPathComponent("hold"), held = scratch.appendingPathComponent("held")
+        let binary = pkg.appendingPathComponent("Diplomat.app/Contents/MacOS/Diplomat")
+        for dir in [bin, home, loaded, binary.deletingLastPathComponent()] {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        try? fm.copyItem(at: RepoPaths.installDir, to: pkg.appendingPathComponent("install"))
+        func script(_ url: URL, _ body: String) {
+            try? Data("#!/bin/sh\n\(body)\n".utf8).write(to: url)
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        script(binary, "exit 0")
+        let launchctl = bin.appendingPathComponent("launchctl")
+        script(launchctl, """
+            echo "$*" >> '\(calls.path)'
+            case "$1" in
+              bootstrap) touch '\(loaded.path)'/"$(basename "$3" .plist)" ;;
+              bootout)
+                if [ -e '\(hold.path)' ]; then
+                  touch '\(held.path)'
+                  while [ -e '\(hold.path)' ]; do sleep 0.05; done
+                fi
+                rm -f '\(loaded.path)'/"${2##*/}" ;;
+              print) test -e '\(loaded.path)'/"${2##*/}" ;;
+            esac
+            """)
+        let site = Daemon.Site(home: home, installDir: pkg.appendingPathComponent("install"), bin: bin) { args in
+            let p = Process()
+            p.executableURL = launchctl
+            p.arguments = args
+            do { try p.run() } catch { return (-1, "\(error)") }
+            p.waitUntilExit()
+            return (p.terminationStatus, "")
+        }
+        func agent(_ label: String) -> [String: Any]? {
+            (try? Data(contentsOf: site.plist(label))).flatMap {
+                try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any]
+            }
+        }
+        func log() -> [String] {
+            ((try? String(contentsOf: calls, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        }
+        func settled(_ store: Store) async { await store.startupApplying?.value }
+        let uid = getuid()
+        let login = Daemon.label, watchdog = "\(Daemon.label).watchdog", updater = "\(Daemon.label).autoupdate"
+
+        let store = Store()
+        check("a headless run reads and installs none", store.startupSite == nil, "")
+        store.autoUpdateHour = 6
+        store.autoUpdateMinute = 0
+        store.startupSite = site
+        await store.refreshStartup()
+        check("none installed reads all three off, the update at 06:00",
+              store.startup == Daemon.Startup(), "\(store.startup)")
+
+        store.reopenAfterCrash = true
+        check("turning the watchdog on shows at once", store.reopenAfterCrash, "")
+        await settled(store)
+        check("…and installs the installer's agent, loaded",
+              agent(watchdog)?["StartInterval"] as? Int == 300
+                  && log().contains("bootstrap gui/\(uid) \(site.plist(watchdog).path)")
+                  && store.reopenAfterCrash && store.startupError.isEmpty,
+              "\(store.startup) \(store.startupError) \(log())")
+
+        store.autoUpdate = true
+        await settled(store)
+        func time(_ label: String) -> [String: Int] {
+            agent(label)?["StartCalendarInterval"] as? [String: Int] ?? [:]
+        }
+        check("turning updates on installs the updater at 06:00, loaded",
+              time(updater) == ["Hour": 6, "Minute": 0] && store.autoUpdate
+                  && log().contains("bootstrap gui/\(uid) \(site.plist(updater).path)"),
+              "\(time(updater)) \(store.startup) \(store.startupError)")
+
+        store.autoUpdateHour = 7
+        store.autoUpdateMinute = 30
+        await settled(store)
+        check("a new time rewrites it, two quick changes ending where the last left them",
+              time(updater) == ["Hour": 7, "Minute": 30]
+                  && store.autoUpdateHour == 7 && store.autoUpdateMinute == 30,
+              "\(time(updater)) \(store.startup) \(store.startupError)")
+        store.autoUpdateHour = 99
+        store.autoUpdateMinute = -5
+        check("an hour past 23 is 23, a minute below 0 is 0",
+              store.autoUpdateHour == 23 && store.autoUpdateMinute == 0, "\(store.startup)")
+        await settled(store)
+        check("…and installed so", time(updater) == ["Hour": 23, "Minute": 0], "\(time(updater))")
+        store.autoUpdateHour = 7
+        store.autoUpdateMinute = 30
+        await settled(store)
+
+        let fresh = Store()
+        fresh.startupSite = site
+        await fresh.refreshStartup()
+        check("a Store that set none of them reads what is installed, the updater's time with it",
+              fresh.startup == Daemon.Startup(reopenAfterCrash: true, autoUpdate: true, updateHour: 7, updateMinute: 30),
+              "\(fresh.startup)")
+
+        store.autoUpdate = false
+        await settled(store)
+        check("turning updates off boots the updater out and removes it",
+              agent(updater) == nil && !store.autoUpdate && log().contains("bootout gui/\(uid)/\(updater)"),
+              "\(store.startup) \(log())")
+        check("…keeping its time for when they are turned on again",
+              store.autoUpdateHour == 7 && store.autoUpdateMinute == 30, "\(store.startup)")
+
+        var before = log().count
+        store.openAtLogin = true
+        await settled(store)
+        let entry = agent(login)
+        check("turning the login start on writes the installer's login agent, unattended",
+              entry?["RunAtLoad"] as? Bool == true
+                  && (entry?["EnvironmentVariables"] as? [String: String])?["DIPLOMAT_BACKGROUND"] == "1"
+                  && (entry?["ProgramArguments"] as? [String])?.last == binary.path && store.openAtLogin,
+              "\(entry ?? [:]) \(store.startup) \(store.startupError)")
+        func changed() -> [String] { log().dropFirst(before).filter { !$0.hasPrefix("print ") } }
+        check("…and loads nothing, as a load would start a second app now", changed().isEmpty, "\(changed())")
+        before = log().count
+        store.openAtLogin = false
+        await settled(store)
+        check("turning it off removes it and boots nothing out, as a bootout would end this app",
+              agent(login) == nil && !store.openAtLogin && changed().isEmpty, "\(store.startup) \(changed())")
+
+        try? fm.removeItem(at: loaded.appendingPathComponent(watchdog))
+        await store.refreshStartup()
+        check("a watchdog plist launchd has not loaded reads off",
+              agent(watchdog) != nil && !store.reopenAfterCrash, "\(store.startup)")
+
+        try? fm.removeItem(at: binary)
+        store.reopenAfterCrash = true
+        await settled(store)
+        check("a change its script refuses reads back as it is, saying why",
+              !store.reopenAfterCrash
+                  && store.startupError == "install-watchdog.sh: Diplomat binary not found at \(binary.path)"
+                      + " - build the app first (install/build-app.sh).",
+              "\(store.startup) \(store.startupError)")
+        script(binary, "exit 0")
+        store.reopenAfterCrash = true
+        await settled(store)
+        check("…until one lands, which clears it", store.reopenAfterCrash && store.startupError.isEmpty,
+              "\(store.startup) \(store.startupError)")
+
+        var shown: [Bool] = []
+        let watching = store.$startup.dropFirst().sink { shown.append($0.reopenAfterCrash) }
+        try? Data().write(to: hold)
+        store.reopenAfterCrash = false
+        let deadline = Date().addingTimeInterval(30)
+        while !fm.fileExists(atPath: held.path), Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+        store.reopenAfterCrash = true
+        try? fm.removeItem(at: hold)
+        await settled(store)
+        watching.cancel()
+        check("a change asked for while one installs is not undone by it, and is installed after it",
+              shown == [false, true] && store.reopenAfterCrash && agent(watchdog) != nil
+                  && fm.fileExists(atPath: loaded.appendingPathComponent(watchdog).path),
+              "\(shown) \(store.startup)")
+
+        if failures.isEmpty { print("startup agents: all passed") }
+        else { print("startup agents: FAILED \(failures.count): \(failures.joined(separator: "; "))") }
+        return failures.isEmpty
+    }
+
     private static func views<T: NSView>(_ type: T.Type, in view: NSView?) -> [T] {
         guard let view else { return [] }
         return [view as? T].compactMap { $0 } + view.subviews.flatMap { views(type, in: $0) }
@@ -621,6 +818,17 @@ enum WindowTest {
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         w.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    /// Esc as the app routes it: a key equivalent first, then to the responders.
+    private static func pressEscape(_ w: NSWindow) {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                           timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: w.windowNumber, context: nil, characters: "\u{1b}",
+                                           charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)
+        else { return }
+        if !w.performKeyEquivalent(with: event) { w.sendEvent(event) }
+        settle(w)
     }
 
     /// How many scroll views hold the view whose tooltip is `tip`; nil when none has it.

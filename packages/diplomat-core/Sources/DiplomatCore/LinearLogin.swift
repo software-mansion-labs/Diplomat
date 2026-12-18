@@ -28,14 +28,18 @@ public enum LinearLogin {
         public var organization: String
     }
 
-    /// What a Linear call carries, and which API it goes to.
+    /// What a Linear call carries, which API it goes to, and whose login it is.
     public struct Access: Equatable, Sendable {
         public var method: Method
         public var authorization: String
+        /// The same for as long as one sign-in lasts: the key, or the client an MCP sign-in
+        /// registered, which its refreshes keep.
+        public var login: String
 
-        public init(_ method: Method, _ authorization: String) {
+        public init(_ method: Method, _ authorization: String, login: String? = nil) {
             self.method = method
             self.authorization = authorization
+            self.login = login ?? authorization
         }
     }
 
@@ -123,7 +127,7 @@ public enum LinearLogin {
                     refreshFailed = now
                 }
             }
-            return Access(.mcp, "Bearer " + login.accessToken)
+            return Access(.mcp, "Bearer " + login.accessToken, login: login.clientID ?? "")
         }) else {
             throw Failure.file("\(lock(in: dir).path) could not be locked")
         }

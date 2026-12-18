@@ -9,7 +9,7 @@ import Foundation
 //
 // Here they are one function and six projections of its result:
 //
-//     AgentState.resolve(records:evidence:now:deadline:) -> [runID: Resolution]
+//     AgentState.resolve(records:evidence:now:deadline:quiet:) -> [runID: Resolution]
 //     AgentState.inFlight / capLoad / rows / retirable / reapable / closeOnRetire
 //
 // Everything here is PURE — no clock, no subprocess, no filesystem. The impure half is
@@ -32,8 +32,8 @@ import Foundation
 // The one deliberate exception is `runDeadline`, which ends a run on its age rather than
 // on evidence about it — the outermost backstop, for the runs every other rung is
 // structurally unable to end. It fires only when a caller passes one (the operator's
-// switch, Settings → STALLED AGENTS) and only on a positive reading that the account
-// still has tokens to spend.
+// switch, Settings → Give up on an automatic task) and only on a positive reading
+// that the account still has tokens to spend.
 
 /// One probe's answer: a value, or a named reason there isn't one.
 ///
@@ -168,7 +168,8 @@ public enum AgentState {
     /// between the dispatch stamp and the exec, plus `etime` rounding.
     public static let pidAdoptionSlack: TimeInterval = 30
 
-    /// How long a run's screen may sit perfectly unchanged before it is called over.
+    /// How long a run's screen may sit perfectly unchanged before it is called over,
+    /// unless `quiet` overrides it (`AppConfig.agentQuiet`).
     ///
     /// The backstop, for the runs the turn report cannot reach: a runner with no hooks,
     /// a spawn whose settings could not be staged, an agent wedged mid-turn with its
@@ -186,7 +187,8 @@ public enum AgentState {
 
     /// How long a run this device executes may go on before it is called over whatever
     /// else the evidence says — the outermost backstop, offered as a switch
-    /// (`AppConfig.runDeadline`) rather than applied unconditionally.
+    /// (`AppConfig.runDeadline`) rather than applied unconditionally, and this long by
+    /// default.
     ///
     /// Beneath `quietTimeout` sits the same argument one rung further out. The stillness
     /// clock ends a wedged run by reading its screen, so it ends nothing on a run whose
@@ -549,11 +551,12 @@ public enum AgentState {
     ///
     /// Silent for one timeout after a reap this backstop asked for reached nothing; see
     /// `reapCooling`.
-    public static func wentQuiet(_ record: RunRecord, now: TimeInterval) -> TimeInterval? {
-        guard let since = record.quietSince, !reapCooling(record, now, quietTimeout)
+    public static func wentQuiet(_ record: RunRecord, now: TimeInterval,
+                                 timeout: TimeInterval = quietTimeout) -> TimeInterval? {
+        guard let since = record.quietSince, !reapCooling(record, now, timeout)
         else { return nil }
         let quiet = now - since
-        return quiet >= quietTimeout ? quiet : nil
+        return quiet >= timeout ? quiet : nil
     }
 
     /// Whether a backstop that already ended this run, and whose reaper could not close
@@ -663,11 +666,12 @@ public enum AgentState {
 
     /// Every run's state, from one pass of evidence. Pure.
     public static func resolve(records: [RunRecord], evidence: Evidence,
-                               now: TimeInterval,
-                               deadline: TimeInterval? = nil) -> [String: Resolution] {
+                               now: TimeInterval, deadline: TimeInterval? = nil,
+                               quiet: TimeInterval = quietTimeout) -> [String: Resolution] {
         var out: [String: Resolution] = [:]
         for r in records {
-            out[r.runID] = resolveOne(r, evidence: evidence, now: now, deadline: deadline)
+            out[r.runID] = resolveOne(r, evidence: evidence, now: now, deadline: deadline,
+                                      quiet: quiet)
         }
         return out
     }
@@ -705,8 +709,8 @@ public enum AgentState {
     /// alone: nothing below is evidence about a container on another machine, and no
     /// clock here ends one.
     public static func resolveOne(_ record: RunRecord, evidence: Evidence,
-                                  now: TimeInterval,
-                                  deadline: TimeInterval? = nil) -> Resolution {
+                                  now: TimeInterval, deadline: TimeInterval? = nil,
+                                  quiet: TimeInterval = quietTimeout) -> Resolution {
         func done(_ state: RunState, _ reason: String) -> Resolution {
             Resolution(runID: record.runID, state: state, reason: reason)
         }
@@ -730,7 +734,8 @@ public enum AgentState {
             out.reported = report.verb == .idle
             return out
         }
-        let out = resolveByPid(record, evidence: evidence, now: now, done: done)
+        let clocks = Clocks(quiet: quiet, firstRunHold: deadline ?? runDeadline)
+        let out = resolveByPid(record, evidence: evidence, now: now, clocks: clocks, done: done)
         guard out.state == .running || out.firstRun != nil && out.state == .awaitingInput
         else { return out }
         let cutoff = ApiErrorMatch.humanInterval(deadline ?? 0)
@@ -866,6 +871,12 @@ public enum AgentState {
         return age >= cutoff ? age : nil
     }
 
+    /// The stillness timeout, and how long a first-run screen is exempt from it.
+    private struct Clocks {
+        let quiet: TimeInterval
+        let firstRunHold: TimeInterval
+    }
+
     /// A run judged by its agent's process.
     ///
     /// The pid is the identity — written by the inner shell, and naming the agent itself
@@ -876,7 +887,7 @@ public enum AgentState {
     /// two runs on one PR apart and matched any unrelated session that mentioned the
     /// number.
     private static func resolveByPid(_ record: RunRecord, evidence: Evidence,
-                                     now: TimeInterval,
+                                     now: TimeInterval, clocks: Clocks,
                                      done: (RunState, String) -> Resolution) -> Resolution {
         guard let table = evidence.processes.value else {
             let why = evidence.processes.reason.isEmpty
@@ -886,9 +897,11 @@ public enum AgentState {
         let age = now - record.dispatchedAt
         guard let pid = record.pid else {
             if record.untracked {
-                return resolveUntracked(record, evidence: evidence, now: now, done: done)
+                return resolveUntracked(record, evidence: evidence, now: now, clocks: clocks,
+                                        done: done)
             }
-            return resolveWithoutPid(record, evidence: evidence, now: now, age: age, done: done)
+            return resolveWithoutPid(record, evidence: evidence, now: now, age: age,
+                                     clocks: clocks, done: done)
         }
         guard let proc = table[pid] else {
             // A pid the table has not caught up with, not a dead one: the pid file
@@ -920,8 +933,8 @@ public enum AgentState {
             return done(.finished,
                         "pid \(pid) is \(secs(proc.elapsed)) old but the run is \(secs(age)) old")
         }
-        return classifyActivity(record, evidence: evidence, now: now, done: done,
-                                aliveReason: released(record, "pid \(pid) alive"))
+        return classifyActivity(record, evidence: evidence, now: now, clocks: clocks,
+                                done: done, aliveReason: released(record, "pid \(pid) alive"))
     }
 
     /// The alive reason, marked for a released run so its row, drawn only while
@@ -940,7 +953,7 @@ public enum AgentState {
     /// runs on one PR apart, which is exactly why it is a fallback and not the identity -
     /// but "an agent for this PR is up" is positive evidence that the command ran.
     private static func resolveWithoutPid(_ record: RunRecord, evidence: Evidence,
-                                          now: TimeInterval, age: TimeInterval,
+                                          now: TimeInterval, age: TimeInterval, clocks: Clocks,
                                           done: (RunState, String) -> Resolution) -> Resolution {
         guard let live = evidence.liveAgents.value else {
             let why = evidence.liveAgents.reason.isEmpty
@@ -948,8 +961,8 @@ public enum AgentState {
             return done(.unknown, "no pid, and the agent scan \(why)")
         }
         if let item = record.item, live[item] != nil, let pr = record.prNumber {
-            return classifyActivity(record, evidence: evidence, now: now, done: done,
-                                    aliveReason: "an agent is up on PR #\(pr)")
+            return classifyActivity(record, evidence: evidence, now: now, clocks: clocks,
+                                    done: done, aliveReason: "an agent is up on PR #\(pr)")
         }
         if age <= spawnGrace {
             return done(.starting, "dispatched \(secs(age)) ago, no pid yet")
@@ -974,7 +987,7 @@ public enum AgentState {
     /// An unreadable scan ends nothing, like every other rung here. It is the sole
     /// evidence about this run, so "could not look" must not read as "it is gone".
     private static func resolveUntracked(_ record: RunRecord, evidence: Evidence,
-                                         now: TimeInterval,
+                                         now: TimeInterval, clocks: Clocks,
                                          done: (RunState, String) -> Resolution) -> Resolution {
         guard let live = evidence.liveAgents.value else {
             let why = evidence.liveAgents.reason.isEmpty
@@ -982,7 +995,8 @@ public enum AgentState {
             return done(.unknown, "the agent scan \(why)")
         }
         if let item = record.item, live[item] != nil {
-            return classifyActivity(record, evidence: evidence, now: now, done: done,
+            return classifyActivity(record, evidence: evidence, now: now, clocks: clocks,
+                                    done: done,
                                     aliveReason: released(record, "found in process table"))
         }
         return done(.finished, "gone from the process table")
@@ -1021,15 +1035,15 @@ public enum AgentState {
     /// `esc to interrupt` of an agent that died mid-turn is the exact case that
     /// otherwise holds a bay until a human closes the window.
     ///
-    /// A first-run screen is exempt while it has been still for less than `runDeadline`:
-    /// it is still by nature, and ending its run hands the bay to the next poll, whose
-    /// agent stops at the same screen. A tick that cannot read the screen goes by the
-    /// last one read (`RunRecord.atFirstRun`). Past `runDeadline`, and at once for a
-    /// released run, the backstop ends it after all: the run deadline does not reach
-    /// every run (an untracked or released one, one started by hand, any while no token
-    /// reading says there is room).
+    /// A first-run screen is exempt while it has been still for less than the run
+    /// deadline (`runDeadline` while that is off): it is still by nature, and ending its
+    /// run hands the bay to the next poll, whose agent stops at the same screen. A tick
+    /// that cannot read the screen goes by the last one read (`RunRecord.atFirstRun`).
+    /// Past that, and at once for a released run, the backstop ends it after all: the run
+    /// deadline does not reach every run (an untracked or released one, one started by
+    /// hand, any while no token reading says there is room).
     private static func classifyActivity(_ record: RunRecord, evidence: Evidence,
-                                         now: TimeInterval,
+                                         now: TimeInterval, clocks: Clocks,
                                          done verdict: (RunState, String) -> Resolution,
                                          aliveReason: String) -> Resolution {
         let shown = record.tty.isEmpty ? nil : evidence.tails.value?[record.tty]
@@ -1040,7 +1054,8 @@ public enum AgentState {
             out.firstRun = screen
             return out
         }
-        if let quiet = wentQuiet(record, now: now), !(held && quiet < runDeadline) {
+        if let quiet = wentQuiet(record, now: now, timeout: clocks.quiet),
+           !(held && quiet < clocks.firstRunHold) {
             // The one rung that stamps `wedged`; see `Resolution.wedged`.
             var out = done(.finished,
                            "\(aliveReason); its screen has not changed in "
@@ -1254,7 +1269,8 @@ public enum AgentState {
     /// scan sees on its PR was not that run's.
     public static func releaseEnded(_ records: [RunRecord], states: [String: Resolution],
                                     evidence: Evidence, now: TimeInterval,
-                                    deadline: TimeInterval? = nil) -> [(RunRecord, Resolution)] {
+                                    deadline: TimeInterval? = nil,
+                                    quiet: TimeInterval = quietTimeout) -> [(RunRecord, Resolution)] {
         let live = evidence.liveAgents.value ?? [:]
         var count: [String: Int] = [:]
         for item in records.compactMap(\.item) { count[item, default: 0] += 1 }
@@ -1276,7 +1292,8 @@ public enum AgentState {
                                  quietDigest: r.quietDigest, quietSince: r.quietSince,
                                  reapRefusedAt: r.reapRefusedAt,
                                  untracked: true, released: true)
-            let verdict = resolveOne(heir, evidence: evidence, now: now, deadline: deadline)
+            let verdict = resolveOne(heir, evidence: evidence, now: now, deadline: deadline,
+                                     quiet: quiet)
             if !ended.contains(verdict.state) || verdict.wedged {
                 taken.insert(runID)
                 out.append((heir, verdict))
@@ -1469,15 +1486,16 @@ public enum AgentState {
     /// here, so neither can get the sequence subtly different from the other.
     public static func tick(records: [RunRecord], evidence: Evidence,
                             roots: [PRRef.LocalRepo], now: TimeInterval, limit: Int,
-                            deadline: TimeInterval? = nil) -> Tick {
+                            deadline: TimeInterval? = nil,
+                            quiet: TimeInterval = quietTimeout) -> Tick {
         var recs = adoptTTYs(records, processes: evidence.processes,
                              liveAgents: evidence.liveAgents)
         recs = observeQuiescence(recs, tails: evidence.tails, now: now)
         recs = synthesizeUntracked(recs, liveAgents: evidence.liveAgents, roots: roots, now: now)
         var states = resolve(records: recs, evidence: evidence, now: now,
-                             deadline: deadline)
+                             deadline: deadline, quiet: quiet)
         for (heir, verdict) in releaseEnded(recs, states: states, evidence: evidence,
-                                            now: now, deadline: deadline) {
+                                            now: now, deadline: deadline, quiet: quiet) {
             recs.append(heir)
             states[heir.runID] = verdict
         }

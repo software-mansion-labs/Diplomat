@@ -117,7 +117,7 @@ has_window() { [ -n "$(windows)" ]; }
 no_window() { [ -z "$(windows)" ]; }
 front_is() { [ "$(front)" = "$1" ]; }
 finder_front() { g "open -a Finder" && within 5 front_is Finder; }
-settings_shown() { shot "$1" && "$CACHE/ocr" "$OUT/$1.png" "AGENT RUNNER" >/dev/null; }
+settings_shown() { shot "$1" && "$CACHE/ocr" "$OUT/$1.png" "GitHub username" >/dev/null; }
 # No automation prompt ("… wants access to control …") on screenshot $1: ocr read it
 # and found none, rather than failing to read it.
 no_prompt() { local rc=0; "$CACHE/ocr" "$OUT/$1.png" "wants access" >/dev/null || rc=$?; [ "$rc" = 1 ]; }

@@ -210,19 +210,21 @@ def test_review_spawn_goes_through_the_shared_gate(store, dispatched):
     assert job.prompt
 
 
-def test_review_passes_the_polled_author_for_the_ban_check(store, dispatched):
+def test_review_passes_the_polled_author_for_the_ban_check(store, dispatched, monkeypatch):
     """A specific PR is the only thing this wizard dispatches, so its ban dimension is
-    the debounced poll's answer — and only while that says the PR is someone else's.
-    My own PR has none: a login here would check the ban list against myself."""
+    the debounced poll's answer — unless that says the PR is mine, which has none: a
+    login there would check the ban list against myself. A PR left undecided because
+    my own login is unresolved still has its author checked."""
+    monkeypatch.setattr(store, "start_background", lambda work, name=None: None)
     w = _review_wizard(store)
-    w._specific_author = SpecificAuthor.THEIRS
-    w._specific_author_login = "octocat"
-    w._spawn()
-    assert dispatched[-1][0].author_login == "octocat"
-
-    w._specific_author = SpecificAuthor.MINE
-    w._spawn()
-    assert dispatched[-1][0].author_login is None
+    passed = []
+    for me in ("latekvo", "", "octocat"):
+        w._on_author_resolved("455", "octocat", me)
+        w._spawn()
+        passed.append((w._specific_author, dispatched[-1][0].author_login))
+    assert passed == [(SpecificAuthor.THEIRS, "octocat"),
+                      (SpecificAuthor.UNKNOWN, "octocat"),
+                      (SpecificAuthor.MINE, None)]
 
 
 def test_review_spawn_waits_for_the_polled_author(store, dispatched, monkeypatch):

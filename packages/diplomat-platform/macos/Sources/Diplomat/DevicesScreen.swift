@@ -863,12 +863,10 @@ struct AllocatorIdleLimits: View {
     var body: some View {
         row(title: "Shut down a free device after",
             summary: "A booted device no agent holds, once its screen stops changing.",
-            detail: nil,
             value: $store.deviceIdleFreeMinutes,
             range: AppConfig.deviceIdleFreeRange, step: 1)
         row(title: "Take a held device back after",
             summary: "From its agent, once its screen stops changing. It then counts as free.",
-            detail: "A change to either reaches the allocator within a minute.",
             value: $store.deviceIdleLeasedMinutes,
             range: AppConfig.deviceIdleLeasedRange, step: 5)
         if store.deviceIdleSaveFailed {
@@ -877,11 +875,11 @@ struct AllocatorIdleLimits: View {
         }
     }
 
-    private func row(title: String, summary: String, detail: String?,
+    private func row(title: String, summary: String,
                      value: Binding<Int>, range: ClosedRange<Int>, step: Int) -> some View {
         let n = value.wrappedValue
         let badge: String = n == 0 ? "never" : "\(n) min"
-        return SettingRow(title: title, summary: summary, detail: detail, stacked: true) {
+        return SettingRow(title: title, summary: summary, stacked: true) {
             SliderSetting(label: title,
                           value: Binding(
                               get: { Double(value.wrappedValue) },

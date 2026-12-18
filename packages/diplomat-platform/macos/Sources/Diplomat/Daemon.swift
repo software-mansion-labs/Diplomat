@@ -171,6 +171,118 @@ enum Daemon {
         return result.status == 0
     }
 
+    // MARK: the agents Settings turns on and off
+
+    /// The login agent, the watchdog and the updater as installed. Linux twin:
+    /// `startup.Startup`.
+    struct Startup: Equatable {
+        /// The login agent's plist is there.
+        var openAtLogin = false
+        /// The watchdog's plist is there and launchd has it loaded.
+        var reopenAfterCrash = false
+        /// The updater's, likewise.
+        var autoUpdate = false
+        /// When the updater runs: the installed one's time, else the one last chosen.
+        var updateHour = 6
+        var updateMinute = 0
+
+        /// The time as `install-autoupdate.sh --at` takes it.
+        var updateAt: String { String(format: "%02d:%02d", updateHour, updateMinute) }
+
+        mutating func setUpdateAt(_ text: String?) {
+            guard let match = text?.wholeMatch(of: #/(\d{1,2}):(\d{1,2})/#),
+                  let hour = Int(match.1), let minute = Int(match.2), hour <= 23, minute <= 59 else { return }
+            updateHour = hour
+            updateMinute = minute
+        }
+    }
+
+    /// Where the agents are installed, and the scripts and launchctl that do it: live, or a
+    /// self-test's stand-ins.
+    struct Site {
+        var home: URL
+        var installDir: URL
+        /// Put in front of the scripts' PATH.
+        var bin: URL?
+        var launchctl: ([String]) -> (status: Int32, out: String)
+
+        static var live: Site {
+            Site(home: PrivateFiles.home, installDir: RepoPaths.installDir,
+                 bin: nil, launchctl: Daemon.launchctl)
+        }
+
+        func plist(_ label: String) -> URL {
+            home.appendingPathComponent("Library/LaunchAgents/\(label).plist")
+        }
+    }
+
+    /// What is installed at `site`; `time` gives the updater's time while none is.
+    static func startup(at site: Site, time: Startup = Startup()) -> Startup {
+        func loaded(_ label: String) -> Bool {
+            read(site.plist(label)) != nil && site.launchctl(["print", "gui/\(getuid())/\(label)"]).status == 0
+        }
+        var installed = Startup(openAtLogin: read(site.plist(label)) != nil,
+                                reopenAfterCrash: loaded("\(label).watchdog"),
+                                autoUpdate: loaded("\(label).autoupdate"),
+                                updateHour: time.updateHour, updateMinute: time.updateMinute)
+        if installed.autoUpdate,
+           let at = read(site.plist("\(label).autoupdate"))?["StartCalendarInterval"] as? [String: Any],
+           let hour = at["Hour"] as? Int, let minute = at["Minute"] as? Int {
+            installed.setUpdateAt("\(hour):\(minute)")
+        }
+        return installed
+    }
+
+    /// Runs `site`'s install scripts to make what is installed `want`. Returns what is
+    /// installed then, and a line per failed script ("" when none failed).
+    static func applyStartup(_ want: Startup, at site: Site) -> (Startup, String) {
+        let have = startup(at: site, time: want)
+        var runs: [[String]] = []
+        if want.openAtLogin != have.openAtLogin {
+            runs.append([want.openAtLogin ? "install-login-entry.sh" : "uninstall-login-entry.sh"])
+        }
+        if want.reopenAfterCrash != have.reopenAfterCrash {
+            runs.append([want.reopenAfterCrash ? "install-watchdog.sh" : "uninstall-watchdog.sh"])
+        }
+        if want.autoUpdate, !have.autoUpdate || have.updateAt != want.updateAt {
+            runs.append(["install-autoupdate.sh", "--at=\(want.updateAt)"])
+        } else if !want.autoUpdate, have.autoUpdate {
+            runs.append(["uninstall-autoupdate.sh"])
+        }
+        let failed = runs.compactMap { runScript($0[0], Array($0.dropFirst()), at: site) }
+        return (startup(at: site, time: want), failed.joined(separator: "\n"))
+    }
+
+    /// nil on exit 0, else `name` and the last line it printed.
+    private static func runScript(_ name: String, _ args: [String], at site: Site,
+                                  timeout: TimeInterval = 120) -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/bash")
+        p.arguments = [site.installDir.appendingPathComponent(name).path] + args
+        var env = ProcessInfo.processInfo.environment
+        env["HOME"] = site.home.path
+        if let bin = site.bin { env["PATH"] = bin.path + ":" + (env["PATH"] ?? "/usr/bin:/bin") }
+        p.environment = env
+        let out = Pipe(), err = Pipe()
+        p.standardOutput = out
+        p.standardError = err
+        let started = Date()
+        do { try p.run() } catch { return "\(name): \(error.localizedDescription)" }
+        let watchdog = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: watchdog)
+        let said = out.fileHandleForReading.readDataToEndOfFile()
+        let complained = err.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        watchdog.cancel()
+        if p.terminationReason == .uncaughtSignal, Date().timeIntervalSince(started) >= timeout {
+            return "\(name): no answer in \(Int(timeout)) s"
+        }
+        guard p.terminationStatus != 0 else { return nil }
+        let lines = [complained, said].lazy.map { String(decoding: $0, as: UTF8.self) }
+            .map { $0.split(whereSeparator: \.isNewline) }.first { !$0.isEmpty }
+        return "\(name): \(lines?.last.map(String.init) ?? "exit \(p.terminationStatus)")"
+    }
+
     /// `launchctl print`'s `key = value` lines, keyed with their indent: the job's own
     /// are indented once (`\tstate`), a nested block's further.
     private static func fields(_ printed: String) -> [String: String] {

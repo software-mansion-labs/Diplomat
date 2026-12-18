@@ -14,11 +14,11 @@ import Foundation
 ///   Hermes' `~/.hermes/config.yaml` names the model a session passed no `-m` starts
 ///   on, and OpenCode resolves one the way `openCodeModel` mirrors — the `model` its
 ///   config names, else the head of its picker's recent list.
-/// * **Claude Code** takes no model from Diplomat at all: it is started through the
-///   user's own `claude` alias, and picks its model from its own settings, a `--model`
-///   in that alias, or an in-session `/model`. The only source that accounts for all
-///   three is what it *actually ran*, which it writes into every transcript — so that
-///   is what is read, newest first, falling back to what its settings ask for on a
+/// * **Claude Code** is pinned by its own key (`AgentRunner.modelKey`), passed as
+///   `--model`. Blank, it picks its model from its own settings, a `--model` in the
+///   user's `claude` alias, or an in-session `/model`. The only source that accounts
+///   for all three is what it *actually ran*, which it writes into every transcript, so
+///   that is what is read, newest first, falling back to what its settings ask for on a
 ///   machine that has no transcripts yet.
 ///
 /// Resolved per prompt build, except what Claude Code last ran: walking its transcripts
@@ -79,12 +79,13 @@ public enum AgentModel {
                                openCodeConfig: URL, openCodeState: URL,
                                claudeCodeModel: (URL) -> String) -> String {
         let cfg = readJSONObject(configFile)
-        // Same two keys as `AppConfig` (macOS) and the runtime's `appconfig.py` write.
+        // Same keys as `AppConfig` (macOS) and the runtime's `appconfig.py` write.
         let runner = AgentRunner.from(cfg["agentRunner"] as? String ?? "")
-        let pinned = (cfg["agentModel"] as? String ?? "")
-        // The Claude runner ignores that field (`AgentRunner.agentCommand` passes it no
-        // model flag), so a pin left over from OpenCode must not be claimed here.
-        if runner == .claude { return displayName(claudeCodeModel(claudeHome)) }
+        let pinned = cfg[runner.modelKey] as? String ?? ""
+        if runner == .claude {
+            let pin = AgentRunner.claudePin(pinned)
+            return displayName(pin.isEmpty ? claudeCodeModel(claudeHome) : pin)
+        }
         guard pinned.isEmpty else { return displayName(pinned) }
         return displayName(foreignRunnerModel(runner, hermesConfig: hermesConfig,
                                               openCodeConfig: openCodeConfig,
@@ -467,6 +468,15 @@ public enum AgentModel {
     /// single-sourced prompt builder exists to prevent.
     static func configURL() -> URL {
         envPath("DIPLOMAT_CONFIG") ?? homePath(".diplomat/config.json")
+    }
+
+    /// `key`'s number in that file; nil when absent or not a finite number (a JSON boolean
+    /// is not one).
+    public static func configNumber(_ key: String) -> Double? {
+        guard let data = try? Data(contentsOf: configURL()),
+              let n = JSONInput.parse(data, sharedFile: true)?[key] as? NSNumber,
+              n.doubleValue.isFinite else { return nil }
+        return n.doubleValue
     }
 
     /// Claude Code's own state directory, under the same `DIPLOMAT_CLAUDE_DIR` override

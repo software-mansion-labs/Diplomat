@@ -1,7 +1,6 @@
 """`widgets.muted` - the one definition of the panel's secondary-text style.
 
-Roughly forty labels across the panel, Settings and the wizards take their stylesheet
-from this builder, and two of them append further declarations to what it returns.
+Labels across the panel and the wizards take their stylesheet from this builder.
 Neither property is visible in a snapshot on macOS (Qt resolves the generic `monospace`
 family to the default face there), so they are pinned here instead.
 """
@@ -57,8 +56,8 @@ def test_the_plain_style_carries_neither_flag():
 @pytest.mark.parametrize("css", [muted(), muted(11), muted(9, mono=True),
                                  muted(9, bold=True)])
 def test_the_result_is_terminated_so_callers_can_append(css):
-    """The panel's telemetry empty-state, `SettingRow`'s explanation box and the audit
-    wizard's blurb each append their own declarations to this string. A missing final
+    """The panel's telemetry empty-state, the audit wizard's blurb and the letter-spaced
+    section titles each append their own declarations to this string. A missing final
     `;` would silently merge into the appended property and drop both."""
     assert css.endswith(";")
     appended = _declarations(css + " padding: 24px 8px;")

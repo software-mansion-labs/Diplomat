@@ -1,5 +1,5 @@
-"""The Claude Code accounts on screen: Settings' editor under the Agent runner, what
-its rows say the probe read, and the Telemetry screen's line per account."""
+"""The Claude Code accounts on screen: Settings' editor on the Agents page, what its
+rows say the probe read, and the Telemetry screen's line per account."""
 
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ from pathlib import Path
 import pytest
 
 from diplomat_runtime import appconfig, claudeaccounts, quota
-from diplomat_app.settingsview import SettingsView, account_status
+from diplomat_app.settingsbind import BAD, NORMAL, WARN
+from diplomat_app.settingscustom import account_status, ink
+from diplomat_app.settingsview import SettingsView
 from diplomat_app.store import Store
 
 pytest.importorskip("PySide6")
@@ -43,6 +45,7 @@ def make_view(app, home, monkeypatch):
     def build() -> SettingsView:
         store = Store()
         view = SettingsView(store)
+        view.select("agents")
         built.append((store, view))
         return view
 
@@ -56,8 +59,42 @@ def _stored() -> list[dict]:
     return appconfig.claude_accounts()
 
 
-def _statuses(view: SettingsView) -> list[str]:
-    return [label.text() for label, _id, _problem in view._account_status]
+def _editor(view: SettingsView):
+    return view.row("claudeAccounts").editor
+
+
+def _statuses(view: SettingsView) -> list[tuple[str, str]]:
+    """Each line's status and tone, or its raw colour when no tone matches."""
+    from PySide6.QtGui import QColor, QPalette
+    from PySide6.QtWidgets import QLabel
+
+    def color(label: QLabel) -> str:
+        return label.palette().color(QPalette.ColorGroup.Active,
+                                     QPalette.ColorRole.WindowText).name(
+            QColor.NameFormat.HexArgb)
+
+    fresh = QLabel()
+    tones = {ink(fresh, t).name(QColor.NameFormat.HexArgb): t for t in (NORMAL, WARN, BAD)}
+    return [(label.text(), tones.get(color(label), color(label)))
+            for label, _id, _problem in _editor(view)._lines]
+
+
+def _lines(view: SettingsView) -> list:
+    listed = _editor(view)._list
+    return [listed.itemAt(i).widget() for i in range(listed.count())]
+
+
+def _click(host, name: str) -> None:
+    from PySide6.QtWidgets import QAbstractButton
+
+    (button,) = [b for b in host.findChildren(QAbstractButton)
+                 if name in (b.accessibleName(), b.text())]
+    button.click()
+
+
+def _pick(view: SettingsView, row_id: str, value: str) -> None:
+    picker = view.row(row_id).input
+    picker._group.button(picker._keys.index(value)).click()
 
 
 # MARK: - The status line
@@ -83,33 +120,34 @@ def test_a_reading_says_what_is_left_and_when_it_resets():
 def test_none_listed_is_the_default_directory_and_no_strategy(make_view):
     view = make_view()
 
-    assert not view._accounts_nest.isHidden()
-    assert view._accounts_host.isHidden()
-    assert view._strategy_row.isHidden()
-    assert view._accounts_row.summary() == ""
+    assert view.row("claudeAccounts").isVisibleTo(view)
+    assert _lines(view) == []
+    assert not view.row("claudeAccountStrategy").isVisibleTo(view)
 
 
 def test_the_editor_belongs_to_claude_code_alone(make_view):
     appconfig.set_value(appconfig.AGENT_RUNNER, "hermes")
     view = make_view()
-    assert view._accounts_nest.isHidden()
+    assert not view.row("claudeAccounts").isVisibleTo(view)
 
-    view._on_runner_changed("claude")
-    assert not view._accounts_nest.isHidden()
+    _pick(view, "agentRunner", "claude")
+
+    assert appconfig.get(appconfig.AGENT_RUNNER) == "claude"
+    assert view.row("claudeAccounts").isVisibleTo(view)
 
 
 def test_the_first_account_added_joins_the_default_one(make_view, home, monkeypatch):
     view = make_view()
     work = str(home / ".claude-work")
-    monkeypatch.setattr(view, "_pick_account_dir", lambda *_: work)
+    monkeypatch.setattr(view, "pick_account_dir", lambda *_: work)
 
-    view._add_account()
+    _click(_editor(view), "Add…")
 
     assert _stored() == [{"name": "", "dir": "~/.claude"}, {"name": "", "dir": work}]
-    assert len(view._account_status) == 2
-    assert not view._strategy_row.isHidden()
+    assert len(_lines(view)) == 2
+    assert view.row("claudeAccountStrategy").isVisibleTo(view)
 
-    view._add_account()   # the same directory again
+    _click(_editor(view), "Add…")   # the same directory again
     assert len(_stored()) == 2
 
 
@@ -120,28 +158,28 @@ def test_rows_rename_reorder_and_remove(make_view, home):
     view = make_view()
     from PySide6.QtWidgets import QLineEdit
 
-    names = view._accounts_host.findChildren(QLineEdit)
+    names = [line.findChild(QLineEdit) for line in _lines(view)]
     assert [n.text() for n in names] == ["Personal", ""]
     assert names[1].placeholderText() == ".claude-work"
     names[1].setText(" Work ")
     names[1].editingFinished.emit()
     assert _stored()[1] == {"name": "Work", "dir": work}
 
-    view._raise_account(1)
+    _click(_lines(view)[1], f"Move up: {work}")
     assert [e["name"] for e in _stored()] == ["Work", "Personal"]
 
-    view._remove_account(0)
+    _click(_lines(view)[0], f"Stop using this account: {work}")
     assert _stored() == [{"name": "Personal", "dir": "~/.claude"}]
-    assert view._strategy_row.isHidden()
+    assert not view.row("claudeAccountStrategy").isVisibleTo(view)
 
 
 def test_the_strategy_is_stored_where_the_gate_reads_it(make_view, home):
     appconfig.set_claude_accounts([{"name": "", "dir": "~/.claude"},
                                    {"name": "", "dir": str(home / ".claude-work")}])
     view = make_view()
-    assert view._strategy_picker.value() == claudeaccounts.RESET
+    assert view.row("claudeAccountStrategy").input.value() == claudeaccounts.RESET
 
-    view._strategy_picker.changed.emit(claudeaccounts.ORDERED)
+    _pick(view, "claudeAccountStrategy", claudeaccounts.ORDERED)
 
     assert claudeaccounts.strategy() == claudeaccounts.ORDERED
 
@@ -155,11 +193,24 @@ def test_each_row_shows_its_own_accounts_reading(make_view, home):
                                    {"name": "", "dir": str(home / ".claude-gone")}])
     view = make_view()
 
-    view._on_account_readings({work: claudeaccounts.Reading(0.5, time.time() + 7200)},
-                              {"", work}, None)
+    _editor(view)._on_readings({work: claudeaccounts.Reading(0.5, time.time() + 7200)},
+                               {"", work}, None)
 
-    assert _statuses(view) == ["no reading", "50% left · resets in 2h", "not signed in",
-                               "⚠ Folder not found"]
+    assert _statuses(view) == [("no reading", NORMAL), ("50% left · resets in 2h", NORMAL),
+                               ("not signed in", WARN), ("Folder not found", WARN)]
+
+
+def test_a_line_that_warned_reads_plain_once_its_account_signs_in(make_view, home):
+    work = str(home / ".claude-work")
+    appconfig.set_claude_accounts([{"name": "", "dir": "~/.claude"},
+                                   {"name": "", "dir": work}])
+    view = make_view()
+    _editor(view)._on_readings({}, {""}, None)
+    assert _statuses(view) == [("no reading", NORMAL), ("not signed in", WARN)]
+
+    _editor(view)._on_readings({work: claudeaccounts.Reading(0.5, None)}, {"", work}, None)
+
+    assert _statuses(view) == [("no reading", NORMAL), ("50% left", NORMAL)]
 
 
 def test_the_rows_learn_who_is_signed_in_from_the_credentials(make_view, home):
@@ -174,7 +225,7 @@ def test_the_rows_learn_who_is_signed_in_from_the_credentials(make_view, home):
 
     QApplication.processEvents()
 
-    assert _statuses(view) == ["not signed in", "no reading"]
+    assert _statuses(view) == [("not signed in", WARN), ("no reading", NORMAL)]
 
 # MARK: - The Telemetry screen
 

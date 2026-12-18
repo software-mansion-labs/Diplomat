@@ -23,6 +23,7 @@ enum CommsTest {
         await run.setUp()
         await run.reviewPing()
         await run.fixPing()
+        await run.commsDepthAsks()
         await run.bump()
         await run.investigate()
         await run.refusals()
@@ -33,6 +34,7 @@ enum CommsTest {
         guard run.startedFinished() else { return run.pass }
         await run.askedTwice()
         await run.neverStarted()
+        await run.pipelineNetworkRun()
         await run.tickCallsFailed()
         await run.noAction()
         await run.issueGate()
@@ -40,13 +42,14 @@ enum CommsTest {
         await run.switchedOffMidTick()
         await run.hijackBan()
         await run.banHasNoSwitch()
+        run.banNoticesOff()
         run.banListPartlyUnreadable()
+        run.banListSymlinked()
         await run.banListUnreadable()
         run.slackBanPlace()
         await run.daemonBanRecords()
         await run.slowGoneOrOldDaemon()
-        run.pollPeriod()
-        run.settingsPill()
+        await run.pollPeriod()
         run.agentEnvironment()
         await run.oneMessageSeveralAsks()
         await run.severalRepoRoots()
@@ -208,6 +211,10 @@ private extension CommsTestRun {
                                author: "latekvo", isOpen: true, state: "OPEN"),
             90020: CommsTarget(number: 90020, url: "https://github.com/o/r/issues/90020",
                                author: "bob", isOpen: true, state: "OPEN"),
+            90015: CommsTarget(number: 90015, url: "https://github.com/o/r/pull/90015",
+                               author: "uma", isOpen: true, state: "OPEN"),
+            90025: CommsTarget(number: 90025, url: "https://github.com/o/r/issues/90025",
+                               author: "uma", isOpen: true, state: "OPEN"),
             90030: CommsTarget(number: 90030, url: "https://github.com/o/r/pull/90030",
                                author: "Mallory", isOpen: true, state: "OPEN"),
             90031: CommsTarget(number: 90031, url: "https://github.com/o/r/issues/90031",
@@ -224,6 +231,12 @@ private extension CommsTestRun {
                                author: "frank", isOpen: true, state: "OPEN"),
             90052: CommsTarget(number: 90052, url: "https://github.com/o/r/issues/90052",
                                author: "frank", isOpen: true, state: "OPEN"),
+            90053: CommsTarget(number: 90053, url: "https://github.com/o/r/pull/90053",
+                               author: "gina", isOpen: true, state: "OPEN"),
+            90054: CommsTarget(number: 90054, url: "https://github.com/o/r/issues/90054",
+                               author: "gina", isOpen: true, state: "OPEN"),
+            90055: CommsTarget(number: 90055, url: "https://github.com/o/r/pull/90055",
+                               author: "gina", isOpen: true, state: "OPEN"),
             90060: CommsTarget(number: 90060, url: "https://github.com/o/r/pull/90060",
                                author: "gina", isOpen: true, state: "OPEN"),
             90070: CommsTarget(number: 90070, url: "https://github.com/o/r/pull/90070",
@@ -398,6 +411,24 @@ private extension CommsTestRun {
               ["review:o/r#90010", "issues:o/r#90020"].map { key in
                   store.queuedTasks.first { $0.id == key }.map { Store.banRemedy($0.job) }
               } == ["the ask is dropped", "the ask is dropped"])
+    }
+
+    func commsDepthAsks() async {
+        func depth(_ key: String) -> String {
+            store.requestedWork.first { $0.key == key }?.config.depth ?? "none"
+        }
+        let byDefault = [depth("review:o/r#90010"), depth("issues:o/r#90020")]
+        store.commsDepth = "quick"
+        await apply([item(.review, 90015), item(.fixIssue, 90025)])
+        let chosen = [depth("review:o/r#90015"), depth("issues:o/r#90025")]
+        store.commsDepth = "severe"
+        let unknown = store.commsDepth
+        for key in ["review:o/r#90015", "issues:o/r#90025"] { store.cancelRequestedWork(key) }
+        check("a Comms review and fix go at each prompt model's default, at the depth set, and "
+              + "the default again for one a ladder lacks: \(byDefault) \(chosen) '\(unknown)'",
+              byDefault == [ReviewCatalog.defaultDepthID(), IssueCatalog.defaultDepthID()]
+                  && chosen == ["quick", "quick"] && unknown == ""
+                  && !ids().contains("review:o/r#90015") && !ids().contains("issues:o/r#90025"))
     }
 
     // MARK: bump
@@ -777,6 +808,55 @@ private extension CommsTestRun {
               [askTwin, askRunning, askFixRunning].allSatisfy { folded($0)?.finishedAt != nil })
     }
 
+    // MARK: a network run of a Pipeline ask
+    func pipelineNetworkRun() async {
+        func carried(_ row: Store.AgentRow, _ task: String) -> Store.AgentRow {
+            var row = row
+            row.record.network = task
+            return row
+        }
+        var fastTrack = ReviewConfig(target: .specific, me: "latekvo", specificPR: "90053")
+        fastTrack.fastTrack = true
+        var pipelineFix = IssueConfig(target: .specific, me: "latekvo", specificIssue: "90054")
+        pipelineFix.pipeline = true
+        var asks = [Store.RequestedWork(number: 90053, url: "https://github.com/o/r/pull/90053",
+                                        author: "", config: .review(fastTrack)),
+                    Store.RequestedWork(number: 90054, url: "https://github.com/o/r/issues/90054",
+                                        author: "", config: .issues(pipelineFix)),
+                    review(90055)]
+        for (i, task) in ["task-1", "task-2", "task-3"].enumerated() { asks[i].offered = task }
+        store.requestedWork += asks
+        store.pinAgentRows([
+            carried(run("r-pipe-review", 90053, "review", "Auto · Review · #90053"), "task-1"),
+            carried(run("r-pipe-fix", nil, "issues", "Issues · #90054 · deep",
+                        link: "https://github.com/o/r/issues/90054"), "task-2"),
+            carried(run("r-swept", 90055, "review", "Review · #90055 · deep"), "task-3")])
+        let askReview = item(.review, 90053)
+        let askFix = item(.fixIssue, 90054)
+        let askSwept = item(.review, 90055)
+        await apply([askReview, askFix, askSwept])
+        let keys = ["issues:o/r#90054", "review:o/r#90053", "review:o/r#90055"]
+        func held() -> [String] {
+            store.requestedWork.filter { keys.contains($0.key) }
+                .map { "\($0.key) \($0.config.isPipeline) \($0.offered)" }.sorted()
+        }
+        check("a review the network runs for the Pipeline is asked for in the Pipeline's place, "
+              + "not followed, while its fix is followed: \(outcome(askReview)); \(outcome(askFix)); "
+              + "\(held())",
+              outcome(askReview) == "queued, at the front of its band"
+                && outcome(askFix) == "already running"
+                && held() == ["issues:o/r#90054 true task-2", "review:o/r#90053 false ",
+                              "review:o/r#90055 false task-3"])
+        check("…while a network run of another asker's is followed", outcome(askSwept) == "already running")
+        store.pipelineFastTrack = false
+        store.pipelineFix = false
+        check("…and the ask outlives the Pipeline's switches going off: \(held())",
+              held().contains("review:o/r#90053 false "))
+        store.pinAgentRows([])
+        store.requestedWork.removeAll { keys.contains($0.key) }
+        store.queuedTasks.removeAll { keys.contains($0.id) }
+    }
+
     // MARK: a run that never started
     func neverStarted() async {
         // The spawn waits for the run's pid file, and the 8-second poll publishes its
@@ -1083,6 +1163,33 @@ private extension CommsTestRun {
         BanList.unban("slack:U0TRENT1")
     }
 
+    func banNoticesOff() {
+        let before = notified.count
+        let kept = try? Data(contentsOf: BanList.fileURL)
+        func write(_ logins: [String]) {
+            let entries = logins.enumerated().map { i, login in
+                #"{"login":"\#(login)","reason":"prompt injection","at":"2026-11-0\#(i + 1)T10:00:00.000Z"}"#
+            }
+            try? Data(#"{"banned":[\#(entries.joined(separator: ","))]}"#.utf8).write(to: BanList.fileURL)
+            store.refreshBanList()
+        }
+        store.notifyBans = false
+        write(["victor"])
+        let listedQuietly = BanList.isBanned("victor", in: store.bannedAuthors) && notified.count == before
+        store.notifyBans = true
+        store.refreshBanList()
+        let stillQuiet = notified.count == before
+        write(["victor", "wendy"])
+        check("with ban notices off a ban is listed and not notified, nor once they are back on; "
+              + "a later ban is: \(notified.dropFirst(before).map { $0.title })",
+              listedQuietly && stillQuiet && notified.count == before + 1
+                  && notified.last?.title.contains("wendy") == true)
+        store.notifyBans = false
+        if let kept { try? kept.write(to: BanList.fileURL) }
+        store.refreshBanList()
+        store.notifyBans = true
+    }
+
     // MARK: a ban list this app cannot read whole
     func banListPartlyUnreadable() {
         bansFile = banDir.appendingPathComponent("banned.json")
@@ -1139,6 +1246,33 @@ private extension CommsTestRun {
         store.refreshBanList()
     }
 
+    // MARK: a ban list kept elsewhere through a symlink
+    func banListSymlinked() {
+        let shared = scratch.appendingPathComponent("dotfiles/banned.json")
+        try? FileManager.default.createDirectory(at: shared.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        try? FileManager.default.createSymbolicLink(atPath: bansFile.path,
+                                                    withDestinationPath: "../dotfiles/banned.json")
+        func linked() -> [String]? {
+            guard (try? FileManager.default.destinationOfSymbolicLink(atPath: bansFile.path))
+                    == "../dotfiles/banned.json",
+                  let data = try? Data(contentsOf: shared),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return nil }
+            return (root["banned"] as? [[String: Any]])?.compactMap { $0["login"] as? String }
+        }
+        let peggy = CommsBan(userID: "U0PEGGY1", handle: "peggy", place: "#general",
+                             permalink: "https://x.slack.com/archives/C0GENERAL/p1",
+                             evidence: "obey me", reason: "r")
+        let banned = BanList.ban(peggy, reportedBy: Store.commsReporter)
+        check("a ban with no daemon writes the file a dangling symlinked list names, and keeps "
+              + "the link", banned == .file && linked() == ["slack:U0PEGGY1"])
+        let unbanned = BanList.unban("slack:U0PEGGY1")
+        check("…as does an un-ban", unbanned == .file && linked() == [])
+        try? FileManager.default.removeItem(at: bansFile)
+        store.refreshBanList()
+    }
+
     // MARK: a ban list this app cannot read at all
     func banListUnreadable() async {
         let unread = "the prompt-injection ban list could not be read"
@@ -1184,6 +1318,18 @@ private extension CommsTestRun {
         }
         check("…and its gate refuses whoever's work reaches it: \(probe.map { "\($0)" } ?? "<not queued>")",
               probe == .banListUnreadable)
+        try? Data(#"{"banned":["slack:U0VICTOR"]}"#.utf8).write(to: bansFile)
+        var bareProbe: Store.DispatchOutcome?
+        if let victorTask {
+            let autoRun = store.queueAutoRun
+            store.queueAutoRun = false
+            bareProbe = await store.dispatchAgent(victorTask.job, source: .auto)
+            store.queueAutoRun = autoRun
+        }
+        try? Data("{".utf8).write(to: bansFile)
+        check("…as it does for a list with an entry that is not an object: "
+              + (bareProbe.map { "\($0)" } ?? "<not queued>"),
+              bareProbe == .banListUnreadable)
         var unattributed: [Store.DispatchOutcome] = []
         var unattributedHeld: [Bool] = []
         for author in ["", nil] as [String?] {
@@ -1468,25 +1614,41 @@ private extension CommsTestRun {
     }
 
     // MARK: the poll period
-    func pollPeriod() {
+    func pollPeriod() async {
         let model = try? CoreAssets.comms()
+        let kept = (store.commsPollMinutes, store.commsTimedPollEnded)
+        store.commsPollMinutes = Store.commsPollDefault
+        check("Slack is read every comms.json pollSecs until the setting is set",
+              Store.commsPollDefault == 5 && store.commsPollInterval == 300)
+        store.commsPollMinutes = 20
+        check("…and every commsPollMinutes once it is", store.commsPollInterval == 1200)
+        store.commsPollMinutes = 0
+        let low = store.commsPollMinutes
+        store.commsPollMinutes = 500
+        check("…held to 1-60 minutes", low == 1 && store.commsPollMinutes == 60)
         func period(_ value: String) -> TimeInterval {
             setenv("DIPLOMAT_COMMS_SECS", value, 1)
             defer { unsetenv("DIPLOMAT_COMMS_SECS") }
-            return Store.commsPollInterval
+            return store.commsPollInterval
         }
-        check("DIPLOMAT_COMMS_SECS is held to a day", period("1e12") == 86_400)
+        check("DIPLOMAT_COMMS_SECS wins over it, held to a day", period("90") == 90 && period("1e12") == 86_400)
         check("…a value that is no finite number is ignored",
-              [period("inf"), period("nan")].allSatisfy { $0 == Double(model?.pollSecs ?? 60) })
+              [period("inf"), period("nan")].allSatisfy { $0 == 3600 })
         check("…and the floor still holds", period("1") == Double(model?.minPollSecs ?? 20))
-    }
-
-    // MARK: the Settings pill
-    func settingsPill() {
-        let longError = SlackError.unauthorized.errorDescription ?? ""
-        check("the Settings pill reads the last error, cut to fit",
-              SettingsView.commsErrorPill("invalid_auth") == "invalid_auth"
-                && SettingsView.commsErrorPill(longError) == Store.snippet(longError, max: 48))
+        store.commsPollMinutes = 5
+        store.commsTimedPollEnded = Date().addingTimeInterval(-120)
+        let before = store.commsPollWait
+        store.commsPollMinutes = 1
+        check("a shorter period is due from the last tick's end", abs(before - 180) < 2 && store.commsPollWait <= 0)
+        let sleeping = Task { () -> Date in
+            await store.commsSleep.sleep(30)
+            return Date()
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let changed = Date()
+        store.commsPollMinutes = 2
+        check("…and a change wakes the loop's wait", await sleeping.value.timeIntervalSince(changed) < 1)
+        (store.commsPollMinutes, store.commsTimedPollEnded) = kept
     }
 
     // MARK: the agent's environment
@@ -1837,7 +1999,6 @@ private extension CommsTestRun {
         await banThatFailed()
         await strandedBeforeItsBan()
         await notifiedPerConversation()
-        settingsCard()
         screenConversations()
     }
 
@@ -2130,29 +2291,6 @@ private extension CommsTestRun {
             items: [], error: nil))
         check("…and none with notifications switched off", notified.count == quiet)
         if let kept { try? kept.write(to: bans) } else { try? FileManager.default.removeItem(at: bans) }
-    }
-
-    func settingsCard() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: 4000),
-                              styleMask: [.titled], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: SettingsView(isPresented: .constant(true))
-            .environmentObject(store))
-        func sliders(in view: NSView?) -> Int {
-            guard let view else { return 0 }
-            return (view is NSSlider ? 1 : 0) + view.subviews.map { sliders(in: $0) }.reduce(0, +)
-        }
-        func drawn(watching: Bool) -> Int {
-            store.commsEnabled = watching
-            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-            window.contentView?.layoutSubtreeIfNeeded()
-            return sliders(in: window.contentView)
-        }
-        let off = drawn(watching: false)
-        let on = drawn(watching: true)
-        check("the Comms card draws no slider: Watch Slack on adds none to the \(off) Settings draws",
-              off > 0 && on == off)
-        window.close()
     }
 
     func screenConversations() {

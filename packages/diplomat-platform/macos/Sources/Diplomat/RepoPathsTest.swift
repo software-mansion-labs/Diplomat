@@ -259,6 +259,8 @@ enum RepoPathsTest {
             ("the allocator's socket", NodePackage.deviceAllocator.socketPath,
              "/.diplomat/device-allocator/daemon.sock"),
             ("the login agent", Daemon.plistPath, "/Library/LaunchAgents/\(Daemon.label).plist"),
+            ("the startup toggles' login agent", Daemon.Site.live.plist(Daemon.label).path,
+             "/Library/LaunchAgents/\(Daemon.label).plist"),
             ("the agents' launcher", Daemon.launcher.path, "/Library/Application Support/Diplomat/Diplomat"),
             ("the default root", RepoPaths.defaultAgentRepo, "/dev/\(CoreAssets.repoCoordinates().repo)"),
         ]

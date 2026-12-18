@@ -192,6 +192,8 @@ private final class Trackers {
     var claudeFaults: [String] = []
     /// The directory each rated or split item's `claude` call ran in, by title.
     var cwds: [String: String] = [:]
+    /// The folder each call's `--add-dir` lets it read, by title, and the files in it then.
+    var readable: [String: (dir: String, files: [String: String])] = [:]
     var ghFails = false
     /// The read answers with its data and an `errors` array, as a GraphQL timeout on one
     /// field does.
@@ -770,9 +772,17 @@ private final class Trackers {
         }
         claudeCalls.append("\(model)\(fracture ? " fracture" : "") \(title)")
         onClaude?(title)
-        let sandbox = ["-p", "--model", model, "--tools", "Read,Grep,Glob",
+        var sandbox = ["-p", "--model", model, "--tools", "Read,Grep,Glob",
                        "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "",
                        "--no-session-persistence", "--output-format", "json", "--json-schema", schema]
+        if let at = args.firstIndex(of: "--add-dir"), at + 1 < args.count {
+            let dir = args[at + 1]
+            sandbox.insert(contentsOf: ["--add-dir", dir], at: 1)
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
+            readable[title] = (dir, Dictionary(uniqueKeysWithValues: names.map {
+                ($0, (try? String(contentsOfFile: dir + "/" + $0, encoding: .utf8)) ?? "")
+            }))
+        }
         if Array(args.dropLast()) != sandbox { claudeFaults.append("\(title): arguments \(args.dropLast())") }
         if args.last?.contains(title) != false { claudeFaults.append("\(title): the item's text is in the prompt") }
         if lines.first != "BEGIN UNTRUSTED TRACKER TEXT" || lines.last != "END UNTRUSTED TRACKER TEXT"
@@ -1843,7 +1853,7 @@ func pipelineSmoke() throws {
     var rotatingIO = rotating.io()
     rotatingIO.linearAuth = {
         issued += 1
-        return .init(.key, "Bearer t\(issued)")
+        return .init(.key, "Bearer t\(issued)", login: smokeKey)
     }
     _ = PipelineTick.run(settings: PipelineSettings(roots: [root], linearTeams: [team]), now: t0,
                          dir: base.appendingPathComponent("rotating"), io: rotatingIO)
@@ -2013,6 +2023,56 @@ private func pipelineMCP(base: URL, root: PipelineSettings.Root, team: PipelineS
     let sw = PipelineTick.run(settings: every, now: t0, dir: base.appendingPathComponent("mcp-swapped"), io: swappedIO)
     check(sw.notices == ["Linear: the Linear login changed during the sync"] && swapped.authorizations.isEmpty,
           "a login changed mid-sync: \(sw.notices) \(swapped.authorizations)")
+    // Signed out, then in by key to another workspace, while a split asks claude: nothing
+    // more is sent to either.
+    let first = fixture(), other = only([])
+    let otherKey = "lin_api_other_workspace"
+    let workspaceDir = base.appendingPathComponent("key-other-workspace")
+    func whoami(_ name: String) -> SlackAPI.Transport {
+        { _ in (200, [:], json(["data": ["viewer": ["name": name], "organization": ["name": name]]])) }
+    }
+    _ = try LinearLogin.signIn(key: smokeKey, in: workspaceDir, transport: whoami("Acme"))
+    first.onClaude = { _ in
+        first.onClaude = nil
+        _ = try? LinearLogin.signOut(in: workspaceDir)
+        _ = try? LinearLogin.signIn(key: otherKey, in: workspaceDir, transport: whoami("Other"))
+    }
+    var workspaceIO = first.io()
+    workspaceIO.linear = { $0.headers["Authorization"] == otherKey ? try other.linear($0) : try first.linear($0) }
+    workspaceIO.linearAuth = { try LinearLogin.access(in: workspaceDir) }
+    var split = every
+    split.force = .init(fracture: [linearURL("ENG-1")])
+    let ws = PipelineTick.run(settings: split, now: t0, dir: workspaceDir, io: workspaceIO)
+    let changed = ["ENG-1 was not written to: it could not be read again: Linear: the Linear login changed during the sync",
+                   "ENG-1 was not split: ENG-1 could not be read again, or changed"]
+    let splits = ["sonnet fracture Wrong color in the header", "sonnet fracture Split the storage layer"]
+    check(first.claudeCalls == splits && other.linearOps.isEmpty
+          && first.linearOps == ["Issues", "Issues", "Issue", "Labels", "LabelCreate", "AddLabel"] && ws.notices == changed,
+          "a login to another workspace mid-sync: \(other.linearOps) \(other.writes) \(first.linearOps) \(ws.notices)")
+    // The same through Linear's MCP server, where each sign-in registers its own client:
+    // nor are the issues read kept under the new login.
+    let (mcpFirst, mcpFirstDir) = try twin(true, "other-workspace")
+    let mcpOther = only([])
+    mcpOther.mcp = true
+    func mcpLogin(_ token: String, _ client: String) throws {
+        try json(["method": "mcp", "accessToken": token, "clientID": client, "user": "Ada", "organization": client])
+            .write(to: mcpFirstDir.appendingPathComponent("linear-login.json"))
+    }
+    try mcpLogin("acc-first", "cid-first")
+    mcpFirst.onClaude = { _ in
+        mcpFirst.onClaude = nil
+        _ = try? LinearLogin.signOut(in: mcpFirstDir, transport: { _ in (200, [:], Data()) })
+        try? mcpLogin("acc-other", "cid-other")
+    }
+    var mcpIO = mcpFirst.io()
+    mcpIO.linear = {
+        $0.headers["Authorization"] == "Bearer acc-other" ? try mcpOther.mcpServer($0) : try mcpFirst.mcpServer($0)
+    }
+    mcpIO.linearAuth = { try LinearLogin.access(in: mcpFirstDir) }
+    let mw = PipelineTick.run(settings: split, now: t0, dir: mcpFirstDir, io: mcpIO)
+    check(mcpFirst.claudeCalls == splits && mcpOther.authorizations.isEmpty && mw.notices == changed
+          && !FileManager.default.fileExists(atPath: mcpFirstDir.appendingPathComponent("linear-mcp-cache.json").path),
+          "an MCP login to another workspace mid-sync: \(mcpOther.mcpTools) \(mcpFirst.mcpTools) \(mw.notices)")
     // Signed out mid-sync: the issues read are not kept.
     let (out, outDir) = try twin(true, "signed-out")
     let outCache = outDir.appendingPathComponent("linear-mcp-cache.json")
@@ -2491,7 +2551,8 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     try fm.createDirectory(at: PipelineLog.dir, withIntermediateDirectories: true)
     try Data(#"{"method":"mcp","accessToken":"from_home","user":"Ada","organization":"Acme"}"#.utf8)
         .write(to: PipelineLog.dir.appendingPathComponent("linear-login.json"))
-    check((try? PipelineIO.live.linearAuth()) == .init(.mcp, "Bearer from_home"), "the Linear login is read under $HOME")
+    check((try? PipelineIO.live.linearAuth()) == .init(.mcp, "Bearer from_home", login: ""),
+          "the Linear login is read under $HOME")
     let banDir = home.appendingPathComponent(".diplomat/pr-monitor")
     try fm.createDirectory(at: banDir, withIntermediateDirectories: true)
     func ban(_ logins: [String]) throws {
@@ -2830,12 +2891,26 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     _ = sync(binaryKept, rateOwn, dir("binary-kept"), t0)
     let bk = sync(binaryKept, rateOwn, dir("binary-kept"), t0.addingTimeInterval(300))
     check(heldByDiff(bk), "a floor kept to the next sync: \(String(describing: item(bk.result, prURL(11))?.floor))")
+    // A diff past the rater's cut floors nothing: the rater may read it whole, in a folder
+    // holding only it, which goes with its job.
     let long = only([4, 11])
-    long.diffs[11] = "diff --git a/src/a.swift b/src/a.swift\n" + String(repeating: "+x\n", count: model.rater.diffChars / 3 + 1)
+    let longDiff = "diff --git a/src/a.swift b/src/a.swift\n" + String(repeating: "+x\n", count: model.rater.diffChars / 3 + 1)
+    long.diffs[11] = longDiff
     let lg = sync(long, rateOwn, dir("long-diff"), t0)
-    check(heldByDiff(lg) && lg.events.contains {
-        $0.detail.contains("its diff is longer than the \(model.rater.diffChars) characters the rater reads")
-    }, "a diff past the rater's cut: \(lg.events.map(\.detail))")
+    let lr = long.readable["Fix the docs link"]
+    let prompt = long.handed.first { $0.hasPrefix("You rate one pull request") } ?? ""
+    check(item(lg.result, prURL(11))?.rating == low && !heldByDiff(lg),
+          "a diff past the rater's cut: \(lg.events.map(\.detail))")
+    check(lr?.files == ["whole.diff": longDiff] && lr?.dir.hasPrefix(dir("long-diff").path) == true
+            && prompt.contains("cut at \(model.rater.diffChars) characters. The whole diff is in \(lr?.dir ?? "?")/whole.diff"),
+          "a diff past the rater's cut, handed whole: \(String(describing: lr?.dir)) \(lr?.files.mapValues(\.count) ?? [:])")
+    check(lr.map { !FileManager.default.fileExists(atPath: $0.dir) } == true,
+          "a whole diff swept with its answered job: \(String(describing: lr?.dir))")
+    let short = only([4, 11])
+    short.diffs[11] = String(longDiff.prefix(model.rater.diffChars))
+    _ = sync(short, rateOwn, dir("short-diff"), t0)
+    check(short.readable.isEmpty && !short.handed.contains { $0.contains("The whole diff is in") },
+          "a diff within the rater's cut is on stdin alone: \(short.readable.keys.sorted())")
 
     // A root read in part, a page that failed, or more than one sync reads: its issues
     // are neither fixed nor split, since a PR fixing one could have gone unread.
@@ -2969,6 +3044,198 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     try pipelineRules(base: base, root: root, t0: t0)
     try pipelineBaseSync(base: base, root: root, t0: t0)
     try pipelineUpdateQueue(base: base, root: root, t0: t0)
+    try pipelinePolicy(base: base, root: root, t0: t0)
+    try pipelineScoring(base: base, root: root, t0: t0)
+}
+
+/// The operator's policy (`PipelineSettings.Policy`) in place of `pipeline.json`'s.
+private func pipelinePolicy(base: URL, root: PipelineSettings.Root, t0: Date) throws {
+    section("pipeline policy")
+    let model = try CoreAssets.pipeline()
+    func dir(_ name: String) -> URL { base.appendingPathComponent("policy-" + name) }
+    func rating(_ p: PipelineSettings.Policy) -> PipelineSettings { PipelineSettings(roots: [root], rate: true, policy: p) }
+    let names = ["maxFiles", "maxSourceFiles", "maxSourceLines", "maxTestLines", "diffChars", "bodyChars"]
+    let limits = names.map { n in model.policyLimit(n).map { "\(n) \($0.value) \($0.range)" } ?? "\(n) none" }
+    check(limits == ["maxFiles 6 1...100", "maxSourceFiles 2 1...50", "maxSourceLines 30 1...10000",
+                     "maxTestLines 300 1...100000", "diffChars none", "bodyChars none"],
+          "each limit a policy may set, and its range: \(limits)")
+
+    // Applied: models trimmed, limits only within range, label lists replacing the file's.
+    let none = model.applying(PipelineSettings.Policy())
+    check(none.rater.model == "sonnet" && none.rater.prModel == "opus" && none.floor.maxFiles == 6
+          && none.floor.maxSourceFiles == 2 && none.floor.maxSourceLines == 30 && none.floor.maxTestLines == 300
+          && none.triageLabels == model.triageLabels
+          && none.stopLabels == model.stopLabels, "no policy keeps the file's")
+    let set = model.applying(.init(issueModel: " haiku\n", prModel: "sonnet",
+                                   limits: ["maxFiles": 1, "maxSourceFiles": 50, "maxSourceLines": 0,
+                                            "maxTestLines": 100_001, "diffChars": 1000, "bodyChars": 5],
+                                   skipLabels: "chore,\n Needs Design ,chore", stopLabels: " ,\n"))
+    check(set.rater.model == "haiku" && set.rater.prModel == "sonnet" && set.floor.maxFiles == 1
+          && set.floor.maxSourceFiles == 50 && set.floor.maxSourceLines == 30 && set.floor.maxTestLines == 300
+          && set.rater.diffChars == model.rater.diffChars && set.rater.bodyChars == model.rater.bodyChars
+          && set.triageLabels == ["chore", "Needs Design"] && set.stopLabels == model.stopLabels,
+          "a policy applied: \(set.rater.model) \(set.floor) \(set.rater.diffChars) \(set.triageLabels) \(set.stopLabels)")
+
+    // Decoded as the Linux store hands it on; a field of another type is unset.
+    let full = PipelineSettings(roots: [root], policy: .init(issueModel: "haiku", prModel: "sonnet",
+                                                             limits: ["maxFiles": 3], skipLabels: "chore", stopLabels: "hold"))
+    check(try CommsLog.decoder.decode(PipelineSettings.self, from: CommsLog.encoder.encode(full)) == full,
+          "a policy round-trips")
+    func policy(_ json: String) throws -> PipelineSettings.Policy {
+        try CommsLog.decoder.decode(PipelineSettings.self, from: Data(#"{"roots": [], "policy": \#(json)}"#.utf8)).policy
+    }
+    check(try policy(#"{"issueModel": "", "prModel": "", "limits": {"maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300}, "skipLabels": "", "stopLabels": "chore"}"#)
+          == .init(limits: ["maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300],
+                   stopLabels: "chore"), "the Linux store's shape")
+    check(try policy(#"{"issueModel": "haiku", "prModel": 7, "skipLabels": ["wip"], "stopLabels": null}"#)
+          == .init(issueModel: "haiku") && policy(#""haiku""#) == .init()
+          && policy(#"{"limits": {"maxFiles": "3", "maxTestLines": 300}}"#) == .init()
+          && policy(#"{"limits": {"maxFiles": 3.5}}"#) == .init(),
+          "a field of another type is unset, a policy that is no object none")
+
+    // The models: an issue's rating and split, a PR's rating.
+    func fix11() -> Trackers {
+        let t = only([4, 11])
+        t.prs[0].body = "Fixes #4."
+        return t
+    }
+    let issueBy = sync(only([1]), rating(.init()), dir("issue-file"), t0)
+    let issueSet = sync(only([1]), rating(.init(issueModel: "haiku", prModel: "sonnet")), dir("issue-set"), t0)
+    let prSet = sync(fix11(), rating(.init(issueModel: "haiku", prModel: "sonnet")), dir("pr-set"), t0)
+    let unsplit = only([3])
+    unsplit.fractures["Split the storage layer"] = ["parts": [Any](), "why": "one change"]
+    let split = sync(unsplit, PipelineSettings(roots: [root], fix: true, fracture: true, policy: .init(issueModel: "haiku")),
+                     dir("split"), t0)
+    check(issueBy.claude == ["sonnet Typo on the login button"] && issueSet.claude == ["haiku Typo on the login button"]
+          && prSet.claude == ["sonnet Fix the docs link"] && split.claude == ["haiku fracture Split the storage layer"],
+          "the models set: \(issueBy.claude) \(issueSet.claude) \(prSet.claude) \(split.claude)")
+
+    // A changed policy re-rates nothing kept, but rates the next ask.
+    let kept = only([1])
+    let k1 = sync(kept, rating(.init()), dir("kept"), t0, mirror: nil)
+    var upload = fixture().issues[1]
+    upload.assignees = []
+    kept.issues.append(upload)
+    let k2 = sync(kept, rating(.init(issueModel: "haiku", limits: ["maxSourceLines": 5])), dir("kept"),
+                  t0.addingTimeInterval(300), mirror: nil)
+    check(k1.claude == ["sonnet Typo on the login button"] && k2.claude == ["haiku Upload crashes on big files"]
+          && item(k2.result, issueURL(1))?.rating == low && item(k2.result, issueURL(1))?.ratedBy == "local",
+          "a changed policy re-rates nothing kept: \(k1.claude) then \(k2.claude)")
+
+    // Stop and triage labels: the policy's list replaces the file's.
+    func labelled(_ label: String) -> Trackers {
+        let t = only([1])
+        t.issues[0].labels = [label]
+        return t
+    }
+    let stopped = sync(labelled("Chore"), rating(.init(stopLabels: "chore")), dir("stop-set"), t0)
+    let unstopped = sync(labelled("WIP"), rating(.init(stopLabels: "chore")), dir("stop-replaced"), t0)
+    let fileStop = sync(labelled("WIP"), rating(.init()), dir("stop-file"), t0)
+    check(stopped.claude.isEmpty && item(stopped.result, issueURL(1))?.rateRefused == "it carries the label Chore"
+          && unstopped.claude == ["sonnet Typo on the login button"] && fileStop.claude.isEmpty
+          && item(fileStop.result, issueURL(1))?.rateRefused == "it carries the label WIP",
+          "stop labels: \(stopped.claude) \(unstopped.claude) \(fileStop.claude)")
+    let skipped = sync(labelled("type: Chore"), rating(.init(skipLabels: "chore")), dir("skip-set"), t0)
+    let unskipped = sync(labelled("enhancement"), rating(.init(skipLabels: "chore")), dir("skip-replaced"), t0)
+    let fileSkip = sync(labelled("enhancement"), rating(.init()), dir("skip-file"), t0)
+    check(stageOf(skipped.result, issueURL(1)) == "human/human (triaged as type: Chore)"
+          && stageOf(unskipped.result, issueURL(1)) == "candidate/fast"
+          && stageOf(fileSkip.result, issueURL(1)) == "human/human (triaged as enhancement)",
+          "triage labels: \(stageOf(skipped.result, issueURL(1))) \(stageOf(unskipped.result, issueURL(1))) "
+            + stageOf(fileSkip.result, issueURL(1)))
+
+    // The floor's limits, each the one deciding: 3 files, 2 of them source, 5 source lines, 10 test lines.
+    func spread() -> Trackers {
+        let t = fix11()
+        t.prs[0].files = [("src/a.swift", 3, 1, "MODIFIED"), ("src/b.swift", 1, 0, "MODIFIED"),
+                          ("tests/t_test.py", 10, 0, "MODIFIED")]
+        return t
+    }
+    let floors: [(String, Int, String?)] = [
+        ("maxFiles", 2, "changes 3 files (limit 2)"), ("maxFiles", 3, nil), ("maxFiles", 0, nil),
+        ("maxSourceFiles", 1, "changes 2 files outside tests (limit 1)"), ("maxSourceFiles", 2, nil),
+        ("maxSourceLines", 4, "changes 5 lines outside tests (limit 4)"), ("maxSourceLines", 5, nil),
+        ("maxSourceLines", 10_001, nil),
+        ("maxTestLines", 9, "changes 10 test lines (limit 9)"), ("maxTestLines", 10, nil),
+    ]
+    for (name, value, reason) in floors {
+        let s = sync(spread(), rating(.init(limits: [name: value])), dir("floor-\(name)-\(value)"), t0)
+        let rated = s.events.first { $0.kind == .rated && $0.item == prURL(11) }?.detail ?? "not rated"
+        check(item(s.result, prURL(11))?.floor == (reason == nil ? low : PipelineRating(risk: .low, complexity: .medium))
+              && rated.contains(reason ?? "a link and its test") && (reason != nil || !rated.contains("limit")),
+              "\(name) \(value): \(rated)")
+    }
+    let cited = spread()
+    _ = sync(cited, rating(.init(limits: ["maxSourceFiles": 3, "maxSourceLines": 40])), dir("cited"), t0)
+    check(cited.handed.contains { $0.contains("at most 3 source files and 40 source lines") }
+          && !cited.handed.contains { $0.contains("at most 2 source files") },
+          "the rater is told the limits set")
+}
+
+/// Each kept rating of my PRs the rater made under an older scoring is rated again, and the
+/// answer replaces it; the scoring label stays in ratings.json, never on a tracker.
+private func pipelineScoring(base: URL, root: PipelineSettings.Root, t0: Date) throws {
+    section("pipeline scoring")
+    let fm = FileManager.default
+    let model = try CoreAssets.pipeline()
+    let current = "diplomat-meta:scoring-v\(model.scoring)"
+    func dir(_ name: String) -> URL { base.appendingPathComponent("scoring-" + name) }
+    let rateOwn = PipelineSettings(roots: [root], rate: true)
+    /// #11 rated high/high at its head and so labelled, its kept rating wearing `labels`; or set
+    /// by hand, with no head.
+    func kept(_ name: String, _ labels: [String]?, set: Bool = false) throws -> Trackers {
+        let t = only([4, 11])
+        t.prs[0].labels = ["risk:high", "complexity:high"]
+        var entry: [String: Any] = ["rating": ["risk": "high", "complexity": "high"], "why": set ? "set by you" : "old"]
+        if !set {
+            entry["head"] = t.prs[0].head
+            entry["base"] = "main"
+        }
+        if let labels { entry["labels"] = labels }
+        try fm.createDirectory(at: dir(name), withIntermediateDirectories: true)
+        try json([prURL(11): entry]).write(to: dir(name).appendingPathComponent("ratings.json"))
+        return t
+    }
+    func keptLabels(_ name: String) -> [String]? {
+        let all = (try? Data(contentsOf: dir(name).appendingPathComponent("ratings.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        return (all?[prURL(11)] as? [String: Any])?["labels"] as? [String]
+    }
+    func labelled(_ s: Synced) -> [String] { s.writes.filter { $0.hasPrefix("+") || $0.hasPrefix("-") } }
+    let older = "diplomat-meta:scoring-v\(model.scoring - 1)"
+    for (name, labels, forged) in [("unversioned", nil, false), ("older", [older], false),
+                                   ("forged", nil, true)] as [(String, [String]?, Bool)] {
+        let t = try kept(name, labels)
+        // On the tracker, the label counts for nothing.
+        if forged { t.prs[0].labels.append(current) }
+        let s = sync(t, rateOwn, dir(name), t0)
+        let again = sync(t, rateOwn, dir(name), t0.addingTimeInterval(300))
+        check(s.claude == ["opus Fix the docs link"] && item(s.result, prURL(11))?.rating == low
+              && labelled(s) == ["+risk:low #11", "-risk:high #11", "+complexity:low #11", "-complexity:high #11"]
+              && keptLabels(name) == [current] && again.claude.isEmpty
+              && !(s.writes + again.writes).contains { $0.contains("diplomat-meta") },
+              "a rating \(name), rated again and replaced: \(s.claude) \(s.writes) \(keptLabels(name) ?? []) \(again.claude)")
+    }
+    for (name, labels, set) in [("current", [current], false), ("set", nil, true)] as [(String, [String]?, Bool)] {
+        let s = sync(try kept(name, labels, set: set), rateOwn, dir(name), t0)
+        check(s.claude.isEmpty && item(s.result, prURL(11))?.rating == rating(.high, .high) && labelled(s).isEmpty,
+              "a rating \(name), kept: \(s.claude) \(s.writes)")
+    }
+
+    // How ratings are made, pinned with its scoring: a change to it fails here until `scoring`
+    // is bumped, so each PR is rated again, and both are pinned anew.
+    let r = model.rater, f = model.floor
+    var made: [String] = [r.model, r.prModel, "\(r.bodyChars)", "\(r.diffChars)", r.wholeDiff]
+    made += r.instructions
+    made += PipelineLevel.allCases.flatMap { [model.levels.risk[$0], model.levels.complexity[$0]] }
+    made += [f.maxFiles, f.maxSourceFiles, f.maxSourceLines, f.maxTestLines].map { String($0) }
+    made += f.deniedDirs + f.deniedFiles + f.testDirs + f.testFiles
+    var h: UInt64 = 0xcbf2_9ce4_8422_2325
+    for b in made.joined(separator: "\u{0}").utf8 { h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01b3 }
+    let pinned = (scoring: 9, made: "6bb5aa487ee50fd1")
+    check(model.scoring == pinned.scoring && String(h, radix: 16) == pinned.made,
+          "ratings are made as \(String(h, radix: 16)) at scoring \(model.scoring), pinned as \(pinned): "
+          + "bump `scoring` in pipeline.json with any change to how they are made, then pin both")
 }
 
 /// A repo's update queue: of its cleared PRs behind their base, one at a time has the base
@@ -3615,8 +3882,8 @@ private func pipelineJudged(base: URL, root: PipelineSettings.Root, team: Pipeli
 
     // A ban list that cannot be read holds every item, and the sync takes no step.
     // nil: mallory listed in a directory that cannot be searched, except by root (CI's Linux container).
-    let unreadLists: [String?] = [#"{"banned": [{"login": "mallory"}"#, #"{"banned": {"login": "mallory"}}"#]
-        + (geteuid() == 0 ? [] : [nil])
+    let unreadLists: [String?] = [#"{"banned": [{"login": "mallory"}"#, #"{"banned": {"login": "mallory"}}"#,
+                                  #"{"banned": ["mallory"]}"#] + (geteuid() == 0 ? [] : [nil])
     for (k, text) in unreadLists.enumerated() {
         if let text { try banFile(text) } else { try ban(["mallory"]); chmod(banDir.path, 0o600) }
         let t = fixture()
@@ -5455,10 +5722,10 @@ private func pipelineKept(base: URL, root: PipelineSettings.Root, team: Pipeline
     check(!noop.events.contains { $0.kind == .merged } && noop.result.notices == ["#13 was not merged: it is still open"],
           "gh exits 0 having merged nothing: \(noop.result.notices)")
 
-    // The ban list skips an entry it cannot read, as the front-ends do.
+    // The ban list skips an entry without a string login, as the front-ends do.
     let banDir = dir("bans")
     try fm.createDirectory(at: banDir, withIntermediateDirectories: true)
-    try Data(#"{"banned": ["stray", {"login": 7}, {"handle": "x"}, {"login": "Mallory"}]}"#.utf8)
+    try Data(#"{"banned": [{"login": 7}, {"handle": "x"}, {"login": "Mallory"}]}"#.utf8)
         .write(to: banDir.appendingPathComponent("banned.json"))
     let banEnv = ProcessInfo.processInfo.environment["DA_BAN_DIR"]
     setenv("DA_BAN_DIR", banDir.path, 1)
@@ -5998,9 +6265,7 @@ private func pipelineCoverage8(base: URL, root: PipelineSettings.Root, team: Pip
     check(cut.stdin == ["BEGIN UNTRUSTED TRACKER TEXT", "| Fix the docs link", "|", body, "| [cut at 6000 characters]", "|"]
             + diff + ["| [cut at 20000 characters]", "END UNTRUSTED TRACKER TEXT"],
           "the rater's stdin, a 20001-character diff and a 6001-character body: \(cut.stdin.map(\.count))")
-    check(cut.details == ["low risk, low complexity, its diff holding it at high risk, low complexity (its diff is longer "
-                          + "than the 20000 characters the rater reads): a link and its test"],
-          "a 20001-character diff's rating: \(cut.details)")
+    check(cut.details == ["low risk, low complexity: a link and its test"], "a 20001-character diff's rating: \(cut.details)")
 }
 
 private func pipelinePins9(base: URL, root: PipelineSettings.Root, team: PipelineSettings.LinearTeam,
@@ -6856,6 +7121,18 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     check(p2.claude.isEmpty && p2.writes == ["label \(cl) exists", "+\(cl) #11", "merge #11 --squash \(sha("a1"))", "comment #11"]
           && p2Kept.isEmpty && item(p2.result, prURL(11))?.takenOver == nil,
           "#11 clean: \(p2.claude) \(p2.writes) \(p2Kept)")
+    // A denied path's floor reason is true of a PR merged taken over too.
+    let ci = only([4, 11])
+    ci.prs[0].body = "Fixes #4."
+    ci.prs[0].files = [(".github/workflows/ci.yml", 1, 1, "MODIFIED"), ("tests/test_links.py", 5, 0, "MODIFIED")]
+    ci.ratings["Fix the docs link"] = ["risk": "low", "complexity": "low", "why": "a CI step"]
+    let ci1 = sync(ci, with(track, takeover: [prURL(11)]), dir("denied"), t0)
+    marker(ci, 11)
+    let ci2 = sync(ci, track, dir("denied"), later(10))
+    let ciRated = ci1.events.filter { $0.kind == .rated }.map(\.detail)
+    check(ciRated == ["low risk, low complexity, its diff holding it at high risk, low complexity "
+                      + "(touches .github/workflows/ci.yml, a denied path): a CI step"] && merged(ci2),
+          "#11 touching CI, taken over: \(ciRated) \(ci2.writes)")
 
     // A revoke asked while a sync runs reaches it only through control.json: no merge.
     let late = risky()
@@ -7304,6 +7581,21 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
     check(binaryAgain.claude == ["opus Clear the cache on logout"] && !merged(binaryAgain) && binaryAgain.writes.isEmpty
           && stageOf(binaryAgain.result, prURL(13)) == "human/human (off the fast track: re-rated high risk, low complexity at this head)",
           "rated again past it by its diff: \(binaryAgain.claude) \(binaryAgain.writes) \(stageOf(binaryAgain.result, prURL(13)))")
+    // A Git LFS file's diff is only its pointer: rated low at the default limit, it is held too.
+    let lfs = only([13, 27])
+    lfs.prs[0].labels = ["risk:low", "complexity:low", "diplomat:fast-track"]
+    lfs.prs[0].files = [(path: "assets/model.bin", add: 2, del: 2, type: "MODIFIED"),
+                        (path: "tests/aTests.swift", add: 10, del: 0, type: "MODIFIED")]
+    lfs.ratings["Clear the cache on logout"] = ["risk": "low", "complexity": "low", "why": "a model and its test"]
+    lfs.diffs[13] = "diff --git a/assets/model.bin b/assets/model.bin\nindex 6569943..8752cff 100644\n"
+        + "--- a/assets/model.bin\n+++ b/assets/model.bin\n@@ -1,3 +1,3 @@\n version https://git-lfs.github.com/spec/v1\n"
+        + "-oid sha256:519650b01bc3dfa0b556fbe6d76ab3938ec6c70310b49ba31ddc3024be3641ad\n-size 664870493\n"
+        + "+oid sha256:12fbb1ec2d2d70c8ebd21a290a348a4109447b98582af64c6f93b6526d5c8f35\n+size 664871060\n"
+    let lfsAgain = sync(lfs, PipelineSettings(roots: [root], rate: true, fastTrack: true, merge: true), dir("rerate-lfs"), t0)
+    check(lfsAgain.writes.isEmpty
+          && stageOf(lfsAgain.result, prURL(13)) == "human/human (off the fast track: re-rated high risk, low complexity at this head)"
+          && lfsAgain.events.contains { $0.detail.contains("(changes a Git LFS file)") },
+          "a Git LFS file rated again: \(lfsAgain.writes) \(stageOf(lfsAgain.result, prURL(13))) \(lfsAgain.events.map(\.detail))")
     // At the widest limit, rated again high risk, it merges; held at high risk there by its
     // diff, it does not, its labels on.
     let riskyClean = atClean()
@@ -7696,7 +7988,7 @@ private func pipelineSetRating(base: URL, root: PipelineSettings.Root, t0: Date)
     let f1 = sync(refused, rateNow, dir("refused"), t0, mirror: nil)
     check(refused.claudeCalls.count == 1 && refused.prs[0].labels == ["risk:high", "complexity:high"]
           && item(f1.result, prURL(12))?.rating == medium && item(f1.result, prURL(12))?.floor == rating(.high, .low)
-          && kept("refused") == "medium medium base floor floorReasons head set: a parser",
+          && kept("refused") == "medium medium base floor floorReasons head labels set: a parser",
           "set, its labels refused, then rated: \(refused.claudeCalls.count) "
           + "\(String(describing: item(f1.result, prURL(12))?.rating)) \(kept("refused"))")
     // Set again once they are taken, past the wait two refusals left.

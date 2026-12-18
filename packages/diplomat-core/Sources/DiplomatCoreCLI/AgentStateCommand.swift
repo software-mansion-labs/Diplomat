@@ -19,7 +19,7 @@ import Foundation
 ///
 /// Input:
 /// ```
-/// { "now": 1000000.0, "limit": 2, "deadline": 14400.0,
+/// { "now": 1000000.0, "limit": 2, "deadline": 14400.0, "quiet": 1200.0,
 ///   "roots": [ {"owner": "g/sub", "repo": "p", "path": "/w/p", "host": "gitlab.example.com"} ],
 ///   "records": [ {"runId": …, "dispatchedAt": …, "pid": …, …} ],
 ///   "evidence": { "processes": {"status": "present", "value": {"4242": {…}}},
@@ -27,6 +27,7 @@ import Foundation
 ///                 "liveAgents": {"status": "present", "value": {"o/r#404": "pts/3"}}, … },
 ///   "networkSnapshot": { "offers": [ {"taskId": …, "state": "claimed", …} ], … } }
 /// ```
+/// `quiet` is the stillness timeout, `AgentState.quietTimeout` when absent.
 /// `networkSnapshot`, when present, is the daemon's raw answer (`null` for none) and
 /// replaces `evidence.network`, so the snapshot decoder and the evidence built from it
 /// are diffed too.
@@ -40,6 +41,7 @@ enum AgentStateCommand {
         // Absent means the operator's switch is off, which is the Python default too —
         // a payload that forgot the key must not silently get a deadline of zero.
         let deadline = (obj["deadline"] as? NSNumber)?.doubleValue
+        let quiet = (obj["quiet"] as? NSNumber)?.doubleValue ?? AgentState.quietTimeout
         var evidence = decodeEvidence(obj["evidence"] as? [String: Any] ?? [:])
         let snapshot = (obj["networkSnapshot"] as? [String: Any]).map(NetworkSnapshot.init)
         if obj["networkSnapshot"] != nil { evidence.network = NetworkEvidence.tasks(snapshot) }
@@ -51,7 +53,7 @@ enum AgentStateCommand {
                                    host: r["host"] as? String ?? PRRef.LocalRepo.github)
         }
         let t = AgentState.tick(records: records, evidence: evidence, roots: roots,
-                                now: now, limit: limit, deadline: deadline)
+                                now: now, limit: limit, deadline: deadline, quiet: quiet)
 
         var inFlight: [String: Bool] = [:]
         for item in Set(t.records.compactMap(\.item)) {
