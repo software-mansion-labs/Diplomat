@@ -107,7 +107,7 @@ def read() -> list[BannedAuthor]:
     gate tells apart (:func:`unreadable`): a malformed list could be banning anyone."""
     out: list[BannedAuthor] = []
     for b in (_listed() or {}).get("banned", []):
-        if not isinstance(b, dict) or not b.get("login"):
+        if not isinstance(b.get("login"), str) or not b["login"]:
             continue
 
         def s(key: str) -> str | None:
@@ -115,7 +115,7 @@ def read() -> list[BannedAuthor]:
             return str(v) if v not in (None, "") else None
 
         out.append(BannedAuthor(
-            login=str(b["login"]), reason=s("reason"), pr=s("pr"), source=s("source"),
+            login=b["login"], reason=s("reason"), pr=s("pr"), source=s("source"),
             handle=s("handle"), place=s("place"), evidence=s("evidence"), evidence_dir=s("evidenceDir"),
             reported_by=s("reportedBy"), at=s("at"), first_at=s("firstAt")))
     return out
@@ -123,7 +123,7 @@ def read() -> list[BannedAuthor]:
 
 def unreadable() -> bool:
     """Whether the file is not known absent but is no JSON object whose ``banned`` is a
-    list or absent. Twin of ``BanList.readFile``'s ``unreadable``."""
+    list of objects or absent. Twin of ``BanList.readFile``'s ``unreadable``."""
     return _listed() is None
 
 
@@ -139,7 +139,8 @@ def _listed() -> dict | None:
         except OSError:  # e.g. a directory it cannot search, which may hold one
             pass
         return None
-    return data if isinstance(data.get("banned", []), list) else None
+    listed = data.get("banned", [])
+    return data if isinstance(listed, list) and all(isinstance(b, dict) for b in listed) else None
 
 
 def _left_unread() -> str:
@@ -157,8 +158,9 @@ VERDICT_UNREADABLE = "ban-list-unreadable"
 
 def unreadable_note() -> str:
     """The feed's line for a spell of :func:`unreadable` (macOS ``unreadNote``)."""
-    return (f"{banned_path()} could not be read: it could be banning anyone, so work "
-            "naming an author waits until it reads")
+    return (f"{banned_path()} could not be read: it could be banning anyone, so until it "
+            "reads, work naming an author waits, and a wizard press that starts such work "
+            "at once is refused")
 
 
 def is_banned(login: str, banned: list[BannedAuthor]) -> bool:
@@ -285,6 +287,11 @@ def report_comms_ban(ban: dict, *, timeout_secs: float = 10) -> Reported:
     return Reported(True, why)
 
 
+def _same_login(b: dict, login: str) -> bool:
+    """The daemon's ``sameLogin``: an entry without a string ``login`` matches no one."""
+    return isinstance(b.get("login"), str) and b["login"].lower() == login.lower()
+
+
 def _write_directly(login: str, handle: str, place: str, permalink: str,
                     evidence: str) -> str | None:
     """The daemon's write, minus its evidence dir; returns why it failed, or None. A
@@ -300,8 +307,7 @@ def _write_directly(login: str, handle: str, place: str, permalink: str,
              "evidence": evidence[:800], "evidenceDir": None, "reportedBy": COMMS_REPORTER,
              "at": at, "screenshot": False, "ghCaptured": False,
              "source": "slack", "handle": handle or None, "place": place or None}
-    existing = next((b for b in data["banned"] if isinstance(b, dict)
-                     and str(b.get("login", "")).lower() == login.lower()), None)
+    existing = next((b for b in data["banned"] if _same_login(b, login)), None)
     if existing is not None:
         first = existing.get("firstAt") or existing.get("at")
         existing.update(entry, firstAt=first)
@@ -343,9 +349,7 @@ def _unban_directly(login: str) -> str | None:
     if data is None:
         return _left_unread()
     listed = data.get("banned", [])
-    low = login.lower()
-    kept = [b for b in listed
-            if not (isinstance(b, dict) and str(b.get("login", "")).lower() == low)]
+    kept = [b for b in listed if not _same_login(b, login)]
     if len(kept) == len(listed):
         return None
     data["banned"] = kept

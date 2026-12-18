@@ -14,6 +14,7 @@ import math
 import re
 from dataclasses import dataclass, replace
 
+from . import core
 from .prref import item_key_from_url, item_label, split_item_key
 
 # MARK: - Snapshot + fingerprint
@@ -44,15 +45,20 @@ class PRSnapshot:
     # Of ``ci_failing``, the checks the base branch does not fail too
     # (:meth:`judging_ci`): what the CI-fix reconciler owes a fix.
     ci_regressions: tuple[str, ...] = ()
+    # The base commit the newest of the base's failures of ``ci_failing`` was read at
+    # (:func:`ci_failed_at`), "" when the base fails none of them.
+    ci_shared_at: str = ""
 
     @property
     def item(self) -> str | None:
         return item_key_from_url(self.url)
 
-    def judging_ci(self, base: list[list[CICheck]]) -> PRSnapshot:
+    def judging_ci(self, base: list[CIBaseCommit]) -> PRSnapshot:
         """This snapshot with its failing checks judged against its base branch's newest
         commits (:func:`ci_regressions`). Twin of ``PRSnapshot.judgingCI``."""
-        return replace(self, ci_regressions=tuple(ci_regressions(self.ci_failing, base)))
+        regressions = ci_regressions(self.ci_failing, [b.checks for b in base])
+        return replace(self, ci_regressions=tuple(regressions), ci_shared_at=ci_failed_at(
+            [c for c in self.ci_failing if c not in regressions], base))
 
 
 @dataclass(frozen=True)
@@ -214,21 +220,85 @@ def ci_read(node: dict) -> tuple[str, tuple[str, ...]]:
     return (rollup or {}).get("state") or "", tuple(ci_failing(ci_checks(rollup)))
 
 
-def ci_base_commits(env: dict) -> list[list[CICheck]]:
-    """``base-checks``' answer: each of the branch's newest commits' checks, newest
-    first; none for a branch that is gone. An answer with no ``data`` is a failed read,
-    not a base with no results. Twin of ``CIRead.baseCommits``."""
+@dataclass(frozen=True)
+class CIBaseCommit:
+    """One of a base branch's newest commits. Twin of ``CIRead.BaseCommit``."""
+
+    oid: str
+    checks: list[CICheck]
+
+
+def ci_base_commits(env: dict) -> list[CIBaseCommit]:
+    """``base-checks``' answer: the branch's newest commits, newest first; none for a
+    branch that is gone. An answer with no ``data`` is a failed read, not a base with no
+    results. Twin of ``CIRead.baseCommits``."""
     data = env.get("data")
     if not isinstance(data, dict):
         raise ValueError("base-checks answered no data")
     ref = (data.get("repository") or {}).get("ref") or {}
     history = ((ref.get("target") or {}).get("history") or {}).get("nodes") or []
-    return [ci_checks((c or {}).get("statusCheckRollup")) for c in history]
+    return [CIBaseCommit((c or {}).get("oid") or "", ci_checks((c or {}).get("statusCheckRollup")))
+            for c in history]
 
 
 def ci_base_ref(branch: str) -> str:
     """``base-checks``' ``$ref`` for a base branch. Twin of ``CIRead.baseRef``."""
     return f"refs/heads/{branch}"
+
+
+def ci_failed_at(checks: list[str], commits: list[CIBaseCommit]) -> str:
+    """The newest of the base's ``commits`` (newest first) that decided one of ``checks``
+    as failed, by :func:`ci_regressions`' rule; "" when none did. Twin of
+    ``CIRead.failedAt``."""
+    judged = [ci_latest(c.checks) for c in commits]
+    at = [i for key in checks
+          if (i := next((j for j, b in enumerate(judged)
+                         if b.get(key) in (CI_PASSED, CI_FAILED)), None)) is not None
+          and judged[i][key] == CI_FAILED]
+    return commits[min(at)].oid if at else ""
+
+
+# The most checks :func:`ci_shared_comment` names. Twin of ``CIFixConfig.maxNamed``.
+CI_MAX_NAMED = 10
+# What Swift's ``Character.isNewline`` is true of.
+_NEWLINES = frozenset("\n\v\f\r\x85\u2028\u2029")
+
+
+def ci_shared_comment(s: PRSnapshot) -> str | None:
+    """The comment left on ``s`` when every check failing at its head fails on its base
+    too (``assets/ci.json``'s ``sharedComment``); None when one does not, or the base
+    commit is unknown. Twin of ``CIRead.sharedComment``."""
+    if not (s.ci_failing and not s.ci_regressions and s.ci_shared_at and s.head_sha
+            and s.base_ref):
+        return None
+    try:
+        texts = core.ci()["sharedComment"]
+        template = texts["one"] if len(s.ci_failing) == 1 else texts["many"]
+    except (core.CoreError, KeyError):
+        return None
+    named = ["**" + "".join(ch for ch in c if ch not in "*`" and ch not in _NEWLINES)[:120] + "**"
+             for c in s.ci_failing[:CI_MAX_NAMED]]
+    more = len(s.ci_failing) - len(named)
+    items = named + [f"{more} more"] if more > 0 else named
+    checks = items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+    for key, value in (("{head}", s.head_sha), ("{checks}", checks), ("{base}", s.base_ref),
+                       ("{baseHead}", s.ci_shared_at)):
+        template = template.replace(key, value)
+    return template
+
+
+def ci_shared_posted(head: str, bodies: list[str]) -> bool:
+    """Whether one of ``bodies`` is :func:`ci_shared_comment` at ``head``: its text up
+    to the head. Twin of ``CIRead.sharedPosted``."""
+    try:
+        one = core.ci()["sharedComment"]["one"]
+    except (core.CoreError, KeyError):
+        return False
+    at = one.find("{head}")
+    if not head or at < 0:
+        return False
+    mark = one[:at] + head
+    return any(mark in b for b in bodies)
 
 
 def bases_needed(snaps: list[PRSnapshot]) -> list[str]:
@@ -277,6 +347,9 @@ class ReviewAttempt:
     #: (:attr:`agentstate.Resolution.reported`). It finished, so whatever it left on the
     #: PR - nothing included - is its answer, and the request is not retried.
     concluded_at: float | None = None
+    #: CI: its base was seen failing every check failing at this head since the dispatch,
+    #: so ``concluded_at`` does not hold the head (:func:`ci_rearmed`).
+    rearmed: bool = False
 
 
 def decide(
@@ -320,7 +393,8 @@ def ci_decide(prior: ReviewAttempt | None, head: str, in_flight: bool,
     delay for the attempts so far if longer, and counts on from them: fixes that each
     fail again slow to the ladder's ceiling. Twin of ``CIReconcile.decide``."""
     if prior is None or prior.requested_at == head or in_flight:
-        return decide(prior, head, in_flight, False, now_ts)
+        held = replace(prior, concluded_at=None) if prior is not None and prior.rearmed else prior
+        return decide(held, head, in_flight, False, now_ts)
     delay = max(RE_REQUEST_COOLDOWN, retry_delay(prior.attempts))
     elapsed = now_ts - prior.last_dispatched_at
     if elapsed < delay:
@@ -328,17 +402,35 @@ def ci_decide(prior: ReviewAttempt | None, head: str, in_flight: bool,
     return ("dispatch", prior.attempts + 1)
 
 
+def ci_rearmed(prior: ReviewAttempt, head: str) -> ReviewAttempt:
+    """``prior`` for a head whose every failing check its base fails too: a run that
+    ended on it, before or after, does not conclude it, so once the base passes them the
+    head is asked again, on the ladder. Twin of ``CIReconcile.rearmed``."""
+    return replace(prior, rearmed=True) if prior.requested_at == head else prior
+
+
+#: The runs a head gets while Settings sets none, and the range it may set.
 CONFLICT_MAX_ATTEMPTS = 3
+CONFLICT_ATTEMPTS_RANGE = range(1, 11)
+
+
+def conflict_attempts(setting) -> int:
+    """A setting of the runs per head as :func:`conflict_decide` takes it. Twin of
+    ``ConflictReconcile.attempts``."""
+    try:
+        n = int(setting)
+    except (TypeError, ValueError):
+        return CONFLICT_MAX_ATTEMPTS
+    return min(max(n, CONFLICT_ATTEMPTS_RANGE[0]), CONFLICT_ATTEMPTS_RANGE[-1])
 
 
 def conflict_decide(prior: ReviewAttempt | None, head: str, in_flight: bool,
-                    now_ts: float) -> tuple[str, float]:
+                    now_ts: float, attempts: int = CONFLICT_MAX_ATTEMPTS) -> tuple[str, float]:
     """:func:`decide` for the conflict reconciler, its stamp being the PR's head. A head
-    :data:`CONFLICT_MAX_ATTEMPTS` runs left conflicting is ``"exhausted"``, however they
-    ended: only a new head, or the PR turning mergeable, starts over. Twin of
-    ``ConflictReconcile.decide``."""
+    ``attempts`` runs left conflicting is ``"exhausted"``, however they ended: only a new
+    head, or the PR turning mergeable, starts over. Twin of ``ConflictReconcile.decide``."""
     action, val = decide(prior, head, in_flight, False, now_ts)
-    if action == "dispatch" and val > CONFLICT_MAX_ATTEMPTS:
+    if action == "dispatch" and val > attempts:
         return ("exhausted", 0.0)
     return (action, val)
 
@@ -1020,18 +1112,20 @@ def queued_root(key: str) -> str | None:
 # ones the Review-PRs and Fix-issues spawns write to the activity feed, because each ask
 # is that spawn, split into one task per PR / per issue. The third is a Comms
 # investigation: numbered by the Slack message's ts, and about no PR. The fourth is a
-# Pipeline rating, run headless rather than by an agent. The last two are the operator's
+# Pipeline rating, run headless rather than by an agent. The next two are the operator's
 # ``!Diplomat`` comments on a PR / merge request and on an issue (``commands.PR_KIND``,
-# ``commands.ISSUE_KIND``).
+# ``commands.ISSUE_KIND``). The last is the operator's own Slack ask (``SlackAsk``),
+# keyed by its channel and first message, about no PR.
 QUEUE_REVIEW_ACTION = "review"
 QUEUE_ISSUES_ACTION = "issues"
 QUEUE_INVESTIGATE_ACTION = "investigate"
 QUEUE_RATE_ACTION = "rate"
 QUEUE_COMMAND_ACTION = "command"
 QUEUE_COMMAND_ISSUE_ACTION = "command-issue"
+QUEUE_SLACK_ACTION = "slack"
 QUEUE_REQUESTED_ACTIONS = frozenset(
     {QUEUE_REVIEW_ACTION, QUEUE_ISSUES_ACTION, QUEUE_INVESTIGATE_ACTION, QUEUE_RATE_ACTION,
-     QUEUE_COMMAND_ACTION, QUEUE_COMMAND_ISSUE_ACTION})
+     QUEUE_COMMAND_ACTION, QUEUE_COMMAND_ISSUE_ACTION, QUEUE_SLACK_ACTION})
 
 # The bands whose work waits behind the rest, nearest-first — a requested review, then
 # a rating, then a conflict or CI fix, then a requested issue fix, then an investigation,
@@ -1110,7 +1204,7 @@ def still_owed(audit_action: str, item: str, conflicting: set[str],
     and the caller stands it down rather than pricing issue #421 against the PRs closed
     this cycle. An investigation is numbered by a Slack ts and is about no PR, so it
     always stands."""
-    if audit_action == QUEUE_INVESTIGATE_ACTION:
+    if audit_action in (QUEUE_INVESTIGATE_ACTION, QUEUE_SLACK_ACTION):
         return True
     if item in closed:
         return False
@@ -1197,6 +1291,13 @@ def queue_reorder(order: list[str], moving: str, onto: str) -> list[str]:
     return out
 
 
+def slack_ask_item(ask: dict) -> str:
+    """Twin of ``SlackAsk.item``: the channel and the first message's ts."""
+    messages = ask.get("messages") or [{}]
+    first = messages[0] if isinstance(messages[0], dict) else {}
+    return f"{ask.get('channelID', '')}/{first.get('ts') or ask.get('rootTS', '')}"
+
+
 @dataclass(frozen=True)
 class AgentJob:
     """One agent job, whoever triggers it. The trigger supplies WHAT to run
@@ -1205,7 +1306,7 @@ class AgentJob:
     counters. Twin of Store.AgentJob on macOS."""
 
     # "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate" | "command"
-    # | "command-issue"
+    # | "command-issue" | "slack"
     kind: str
     audit_action: str  # activity-feed verb
     label: str  # label core (source prefix / retry suffix added by dispatch_label)
@@ -1216,6 +1317,10 @@ class AgentJob:
     # listed checkout; with ``pr_url`` it makes :attr:`item`, the dedup key.
     pr_number: int | None = None
     author_login: str | None = None  # whose PR, issue or Slack ask - the ban dimension
+    # An investigation's other ban dimensions, as their words reach its agent: the logins
+    # of the other Slack senders its prompt quotes (``InvestigateConfig.banLogins`` less
+    # ``author_login``).
+    quoted_logins: tuple[str, ...] = ()
     # Telemetry ledger identity (see ledger_key). Set for auto jobs only: the screen
     # measures the MONITORS, and a wizard click is the operator's own doing.
     ledger_key: str = ""
@@ -1242,10 +1347,17 @@ class AgentJob:
     verdict: bool = False
     mark_ready: bool = False
     opens_prs: bool = False
+    # Queued by a sweep (:attr:`RequestedWork.swept`).
+    swept: bool = False
 
     @property
     def item(self) -> str | None:
         return item_key_from_url(self.pr_url or "") if self.pr_number is not None else None
+
+    @property
+    def ban_logins(self) -> tuple[str, ...]:
+        """Every login a ban of which refuses this job."""
+        return tuple(login for login in (self.author_login, *self.quoted_logins) if login)
 
     @property
     def requested(self) -> bool:
@@ -1297,6 +1409,8 @@ class RequestedWork:
     #: Queued by the Pipeline screen's Start fix, not by a sync; for a rating, forced by
     #: its Rate now (``pipeline.withdrawn``).
     by_hand: bool = False
+    #: Queued by a Review-PRs or Fix-issues sweep, which sweeping again asks for anew.
+    swept: bool = False
 
     @property
     def linear(self) -> str:
@@ -1317,7 +1431,8 @@ class RequestedWork:
         ``<root key>!<n>`` (:func:`merge_request`), or ``None`` for a row that names no
         GitHub or GitLab item: an investigation, a Linear issue's fix, or a legacy row not
         yet given a repo."""
-        if self.action == QUEUE_INVESTIGATE_ACTION or not self.repo or self.linear:
+        if (self.action in (QUEUE_INVESTIGATE_ACTION, QUEUE_SLACK_ACTION) or not self.repo
+                or self.linear):
             return None
         mark = "!" if self.action == QUEUE_RATE_ACTION and merge_request(self.url) else "#"
         return f"{self.repo.lower()}{mark}{self.number}"
@@ -1334,7 +1449,9 @@ class RequestedWork:
         """This ask's identity everywhere it has one: the queued task's id, the row the
         panel draws it as, and what ``_forget_requested`` drops it by. An
         investigation keeps its Slack ts, being about no repo; a Linear issue's fix its
-        :func:`linear_item`."""
+        :func:`linear_item`; a Slack ask its channel and first message (``SlackAsk.item``)."""
+        if self.action == QUEUE_SLACK_ACTION:
+            return queue_key(self.action, slack_ask_item(self.config))
         return queue_key(self.action, self.item
                          or (linear_item(self.linear) if self.linear else str(self.number)))
 
@@ -1352,7 +1469,7 @@ class RequestedWork:
 
         An investigation's label comes from its config (``InvestigateConfig.label``):
         its number is a Slack ts, which reads as nothing on a row."""
-        if self.action == QUEUE_INVESTIGATE_ACTION:
+        if self.action in (QUEUE_INVESTIGATE_ACTION, QUEUE_SLACK_ACTION):
             return str(self.config.get("label", ""))
         root, mark, n = (self.item or "").rpartition("!")
         named = (item_label(f"{root}#{n}", roots).replace("#", "!") if mark
@@ -1372,6 +1489,8 @@ class RequestedWork:
             row["offered"] = self.offered
         if self.by_hand:
             row["byHand"] = True
+        if self.swept:
+            row["swept"] = True
         return row
 
     @staticmethod
@@ -1393,7 +1512,8 @@ class RequestedWork:
                              author=str(obj.get("author", "")), config=config,
                              repo=str(obj.get("repo", "")),
                              offered=str(obj.get("offered", "")),
-                             by_hand=obj.get("byHand") is True)
+                             by_hand=obj.get("byHand") is True,
+                             swept=obj.get("swept") is True)
 
 
 @dataclass(frozen=True)

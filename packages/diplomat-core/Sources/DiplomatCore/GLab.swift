@@ -25,9 +25,7 @@ public enum GLab {
     /// has a bare `PATH`.
     public static func locate(env: [String: String], candidates: [String] = candidatePaths) -> String? {
         let onPath = (env["PATH"] ?? "").split(separator: ":").map { "\($0)/glab" }
-        if let found = (candidates + onPath).first(where: {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }) { return found }
+        if let found = (candidates + onPath).first(where: LoginShell.isExecutable) { return found }
         return LoginShell.locate("glab", shell: env["SHELL"] ?? "/bin/sh")
     }
 

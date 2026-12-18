@@ -88,13 +88,14 @@ which also catches its host under any other name it is found by.
 | `remoteMachineExcludeUntil` | `{name: ISO time}`: until then. Such a machine is still read, so its load stays on show. |
 
 The daemon checks the file every second (`RM_CONFIG_POLL_MS`) and republishes when it
-changes or a time in it passes. An excluded machine is listed under `excluded`, not
-`machines`, with `excluded: {until, by}`: `until` is null for good, and `by` lists the
-entries that name it, so a UI can take back exactly those. The agent output names it as
-not usable. A machine excluded under one name stays excluded under all of them, across
-restarts too: the daemon keeps the machine id each name last reached in
-`machine-ids.json`, with the host key known_hosts held then, so a different machine later
-accepted at one of those names is not taken for it.
+changes or a time in it passes; while the file cannot be read, the settings last read
+stand. An excluded machine is listed under `excluded`, not `machines`, with
+`excluded: {until, by}`: `until` is null for good, and `by` lists the entries that name
+it, so a UI can take back exactly those. The agent output names it as not usable. A
+machine excluded under one name stays excluded under all of them, across restarts too:
+the daemon keeps the machine id each name last reached in `machine-ids.json`, with the
+host key known_hosts held then, so a different machine later accepted at one of those
+names is not taken for it.
 
 ## Reading a machine
 

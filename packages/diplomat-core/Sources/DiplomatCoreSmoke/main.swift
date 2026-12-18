@@ -55,6 +55,34 @@ for kind in ToolKind.allCases {
     check(kind.systemImage != "questionmark.circle", "catalog sfSymbol missing for \(kind.rawValue)")
 }
 
+section("settings screen")
+// Each front-end pins its bindings to settings.json (the macOS DIPLOMAT_SETTINGS_TEST, the
+// Linux test_settings_view.py). Here: it decodes, and what it refers to inside itself exists.
+let settingsModel = try CoreAssets.settings()
+let settingsRows = settingsModel.pages.flatMap { $0.blocks.flatMap(\.rows) }
+let settingsBools = Set(settingsRows.filter { $0.control == .toggle }.map(\.id)
+                        + settingsRows.flatMap { $0.items.map(\.id) })
+let settingsIDs = settingsRows.map(\.id) + settingsRows.flatMap { $0.items.map(\.id) }
+print("settings: \(settingsModel.pages.count) pages, \(settingsRows.count) rows")
+check(!settingsModel.pages.isEmpty && Set(settingsModel.pages.map(\.id)).count == settingsModel.pages.count,
+      "settings.json pages: none, or an id twice")
+check(Set(settingsIDs).count == settingsIDs.count, "settings.json names a setting twice")
+for row in settingsRows {
+    check(row.enableIf.allSatisfy(settingsBools.contains), "\(row.id): enableIf names no switch")
+    check(row.showIf.map { c in settingsRows.contains { $0.id == c.id } } ?? true,
+          "\(row.id): showIf names no row")
+}
+check(SettingsModel.tokens(in: "{me} and {runner}'s choice") == ["me", "runner"]
+          && SettingsModel.fill("{runner}'s choice, {gone}") { $0 == "runner" ? "OpenCode" : nil }
+              == "OpenCode's choice, {gone}",
+      "settings tokens are not read or filled")
+let quietRow = settingsRows.first { $0.id == "agentQuietMinutes" }
+check(quietRow?.matches("STUCK") == true && quietRow?.matches("Silent") == true
+          && quietRow?.matches(" ") == false && quietRow?.matches("tmux") == false,
+      "settings search does not match a row's text and keywords, case-blind, alone")
+let brokenRow = #"{"pages": [{"id": "p", "title": "P", "sfSymbol": "x", "linuxGlyph": "x", "blurb": "b", "blocks": [{"rows": [{"id": "r", "title": "R", "control": "segmented"}]}]}]}"#
+check((try? JSONDecoder().decode(SettingsModel.self, from: Data(brokenRow.utf8))) == nil,
+      "a segmented row with no options decodes")
 section("free-disk floor")
 // Python twin: test_diskfloor.py asserts the same numbers and wording.
 check(DiskFloor.floor(env: [:]) == 5 << 30,
@@ -87,6 +115,15 @@ check(DiskFloor.Reading(path: "/v", free: 5 << 30, floor: 5 << 30).low == false
       && DiskFloor.Reading(path: "/v", free: (5 << 30) - 1, floor: 5 << 30).low,
       "exactly the floor is enough, a byte under is not")
 check(DiskFloor.floor(env: [:], asset: 2.5) == 5 << 29, "the asset is in GiB")
+check(DiskFloor.floor(env: [:], setting: 2.5, asset: 5) == 5 << 29
+      && DiskFloor.floor(env: [:], setting: 0, asset: 5) == 0
+      && DiskFloor.floor(env: [:], setting: 500, asset: 5) == 500 << 30
+      && DiskFloor.floor(env: [DiskFloor.envOverride: "64"], setting: 2.5, asset: 5) == 64 << 20,
+      "the operator's floor, in GiB, replaces the asset's, and the override replaces both")
+for junk in [-1, 500.5, .nan, .infinity] as [Double] {
+    check(DiskFloor.floor(env: [:], setting: junk, asset: 5) == 5 << 30,
+          "a setting of \(junk) is none, so the asset holds")
+}
 check(DiskFloor.floor(env: [:], asset: 1e10) == .max,
       "an asset floor past what Int64 holds is one no disk passes, not a trap")
 for junk in [-1, .nan, .infinity] as [Double] {
@@ -125,6 +162,19 @@ check(MemoryFloor.floor(env: [MemoryFloor.envOverride: "99999999999999999999999"
 check(MemoryFloor.floor(env: [:], asset: 12.5) == 13 && MemoryFloor.stopFloor(env: [:], asset: 3) == 3,
       "a fractional asset floor holds from the next whole percentage")
 check(MemoryFloor.floor(env: [:], asset: 1e300) == .max, "a huge asset floor is no trap")
+check(MemoryFloor.floor(env: [:], setting: 30, asset: 20) == 30
+      && MemoryFloor.floor(env: [:], setting: 12.5, asset: 20) == 13
+      && MemoryFloor.floor(env: [:], setting: 0, asset: 20) == 0
+      && MemoryFloor.floor(env: [:], setting: 90, asset: 20) == 90
+      && MemoryFloor.stopFloor(env: [:], setting: 50, asset: 5) == 50
+      && MemoryFloor.floor(env: [MemoryFloor.envOverride: "35"], setting: 30, asset: 20) == 35,
+      "the operator's floors replace the asset's, and the overrides replace both")
+for junk in [-1, 90.5, 1e300, .nan, .infinity] as [Double] {
+    check(MemoryFloor.floor(env: [:], setting: junk, asset: 20) == 20,
+          "a dispatch floor setting of \(junk) is none, so the asset holds")
+}
+check(MemoryFloor.stopFloor(env: [:], setting: 50.5, asset: 5) == 5,
+      "a stop floor setting past 50 is none")
 for junk in [-1, .nan, .infinity] as [Double] {
     check(MemoryFloor.floor(env: [:], asset: junk) == nil
           && MemoryFloor.stopFloor(env: [:], asset: junk) == nil, "an asset floor of \(junk) is none")
@@ -177,6 +227,32 @@ let liveMemory = MemoryFloor.read(env: [MemoryFloor.envOverride: "101", MemoryFl
 check(liveMemory.map { (0...100).contains($0.availablePct) && $0.low && !$0.critical
                        && $0.floorPct == 101 && $0.stopPct == 0 } == true,
       "this machine reads, against the floors asked, got \(String(describing: liveMemory))")
+// The operator's floors in the shared config (Python twins: test_memfloor.py, test_diskfloor.py).
+do {
+    let saved = ProcessInfo.processInfo.environment["DIPLOMAT_CONFIG"]
+    let file = FileManager.default.temporaryDirectory
+        .appendingPathComponent("diplomat-smoke-floors-\(UUID().uuidString).json")
+    setenv("DIPLOMAT_CONFIG", file.path, 1)
+    defer {
+        if let saved { setenv("DIPLOMAT_CONFIG", saved, 1) } else { unsetenv("DIPLOMAT_CONFIG") }
+        try? FileManager.default.removeItem(at: file)
+    }
+    func write(_ json: String) { try? json.write(to: file, atomically: true, encoding: .utf8) }
+    write(#"{"minFreeMemoryPct": 40, "memoryStopPct": 50, "minFreeDiskGiB": 2.5}"#)
+    check(MemoryFloor.floor(env: [:]) == 40 && MemoryFloor.stopFloor(env: [:]) == 50
+          && DiskFloor.floor(env: [:]) == 5 << 29,
+          "the floors are read from the shared config")
+    let capped = MemoryFloor.read(env: [:])
+    check(capped.map { $0.floorPct == 40 && $0.stopPct == 40 } == true,
+          "a stop floor above the dispatch floor stops at it, got \(String(describing: capped))")
+    let alone = MemoryFloor.read(env: [MemoryFloor.envOverride: "0"])
+    check(alone.map { $0.floorPct == 0 && $0.stopPct == 50 } == true,
+          "…and stands alone with the dispatch floor off, got \(String(describing: alone))")
+    write(#"{"minFreeMemoryPct": true, "memoryStopPct": "9", "minFreeDiskGiB": null}"#)
+    check(MemoryFloor.floor(env: [:]) == 20 && MemoryFloor.stopFloor(env: [:]) == 5
+          && DiskFloor.floor(env: [:]) == 5 << 30,
+          "a setting that is not a number is none, so the assets hold")
+}
 do {
     let gib = UInt64(1) << 30
     // A: 10 ─ 11 ─ {12, 13}, and 14 orphaned in A's session; B: 20 ─ 21; C: 30; a ppid cycle
@@ -676,16 +752,27 @@ print("conflict prompt assertions passed")
 section("agent runner")
 // The runner is chosen in ONE config file that both front-ends read, and the same
 // setting must get the same agent out of either.
-// These are the exact strings `tests/test_runner.py` pins on the Python side; the
-// two are compared literally, because a difference here is two applets spawning
-// different CLIs from one setting.
+// `tests/test_runner.py` pins the Python side: a difference here is two applets
+// spawning different CLIs from one setting.
 check(AgentRunner.from("") == .claude, "an unset runner must be Claude Code")
 check(AgentRunner.from("gpt-cli") == .claude, "an unknown runner must degrade, not fail")
 check(AgentRunner.from("opencode") == .opencode)
 check(AgentRunner.from("hermes") == .hermes)
-check(AgentRunner.claude.agentCommand(promptFile: "/tmp/p.txt", model: "ignored")
+check(AgentRunner.claude.agentCommand(promptFile: "/tmp/p.txt")
         == "claude \"$(cat '/tmp/p.txt')\"",
       "the Claude command is what every existing install is mid-flight on")
+check(AgentRunner.claude.agentCommand(promptFile: "/tmp/p.txt", model: " claude-opus-5[1m]\n",
+                                      settingsFile: "/tmp/hooks.json")
+        == "claude --settings '/tmp/hooks.json' --model 'claude-opus-5[1m]' \"$(cat '/tmp/p.txt')\"",
+      "a Claude Code pin must reach the agent, trimmed")
+for junk in ["", "  ", "opus plan", "opus\nrm -rf ~", "opus\u{7F}", "ópus"] {
+    check(AgentRunner.claudePin(junk).isEmpty
+            && !AgentRunner.claude.agentCommand(promptFile: "/tmp/p.txt", model: junk).contains("--model"),
+          "a pin that is no single printable word leaves Claude Code's own choice: \(junk.debugDescription)")
+}
+check(AgentRunner.claude.modelKey == "claudeModel" && AgentRunner.opencode.modelKey == "agentModel"
+        && AgentRunner.hermes.modelKey == "agentModel",
+      "Claude Code's pin is a key of its own (PARITY: test_runner.py)")
 check(AgentRunner.opencode.agentCommand(promptFile: "/tmp/p.txt")
         == "\(AgentRunner.permissionEnv)='\(AgentRunner.permissionValue)' "
          + "opencode --prompt \"$(cat '/tmp/p.txt')\"")
@@ -873,12 +960,18 @@ do {
     check(AgentModel.detectedAfresh() == "Sonnet 5", "detectedAfresh reads them again")
     check(AgentModel.detected() == "Sonnet 5", "and detected() answers with what that read")
 }
-// A model pinned in Settings belongs to the OTHER runners: `AgentRunner.claude`'s
-// command carries no model flag, so claiming it here would attribute a model that
-// never ran.
+// Claude Code's pin has its own key (`AgentRunner.modelKey`): claiming another runner's
+// would attribute a model that never ran.
 try writeConfig("{\"agentModel\": \"openrouter/moonshotai/kimi-k3\"}")
 check(detectModel() == "Opus 5",
       "a pin left over from OpenCode must not be attributed to a Claude Code run")
+try writeConfig("{\"claudeModel\": \" claude-sonnet-5 \"}")
+check(detectModel() == "Sonnet 5",
+      "a Claude Code pin is passed as `--model` and beats what it last ran, so it is what the tag says")
+try writeConfig("{\"claudeModel\": \"sonnet 5\"}")
+check(detectModel() == "Opus 5", "a pin the spawn does not pass is not what the tag says")
+try writeConfig("{\"agentRunner\": \"hermes\", \"claudeModel\": \"claude-sonnet-5\"}")
+check(detectModel() == "", "a Claude Code pin is never attributed to another runner")
 try writeConfig("{\"agentRunner\": \"opencode\", \"agentModel\": \"openrouter/moonshotai/kimi-k3\"}")
 check(detectModel() == "Kimi K3",
       "for the runners Diplomat does pin, the pin is what the spawn passes them")
@@ -1418,6 +1511,15 @@ do {
             check(dead.fields == [nil, nil] && took < OpenCodeCLI.resolveTimeout / 2,
                   "\(shell) takes no path an rc printed before its exit \(status), in \(took)s: \(dead)")
         }
+        try? FileManager.default.createDirectory(atPath: "\(fx.path)/printing/.config/opencode",
+                                                 withIntermediateDirectories: true)
+        executable("printing/\(rc)", "export PATH=\(fx.path)/none\necho \(fx.path)/printing/.config/opencode\n")
+        let printed = OpenCodeCLI.resolve(shell: shell,
+                                          environment: ["HOME": "\(fx.path)/printing",
+                                                        "ZDOTDIR": "\(fx.path)/printing",
+                                                        "PATH": "/usr/bin:/bin"])
+        check(printed.fields == [nil, ""],
+              "\(shell) with no opencode takes no directory its rc printed: \(printed)")
         // `exec > >(tee log)` passes the answer on after the shell has exited, and may pass
         // a line on in pieces.
         for filter in ["sleep 0.5; exec cat",
@@ -1506,6 +1608,20 @@ do {
     install("c")
     check(OpenCodeCLI.binary(now: t0.addingTimeInterval(62)) == "\(fx.path)/c/opencode",
           "a binary that moved is re-resolved inside the minute")
+    try? FileManager.default.createDirectory(at: fx.appendingPathComponent(".config/opencode"),
+                                             withIntermediateDirectories: true)
+    executable("own/opencode", stub)
+    // Drops -l and -i, so no profile puts a real install back on PATH.
+    executable("dirshell", "#!/bin/sh\necho \(fx.path)/.config/opencode\nexport PATH=\(fx.path)/none\n"
+                           + "shift\nexec /bin/sh \"$@\"\n")
+    setenv("SHELL", fx.appendingPathComponent("dirshell").path, 1)
+    let priorPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
+    setenv("PATH", "\(fx.path)/.config:\(fx.path)/own:\(priorPath)", 1)
+    defer { setenv("PATH", priorPath, 1) }
+    let pastDirectories = OpenCodeCLI.binary(now: t0.addingTimeInterval(200))
+    check(pastDirectories == "\(fx.path)/own/opencode",
+          "a directory the shell prints, or PATH holds, is not opencode; this PATH's install is: "
+            + (pastDirectories ?? "nil"))
 
     let counter = fx.appendingPathComponent("asked")
     func versioned(_ version: String) {
@@ -1728,34 +1844,6 @@ check(swept(.contributors) == [301] && swept(.members, unassignedOnly: false) ==
       "the association scopes cut on filters.json's orgAssociations")
 check(swept(.specific) == [], "one named issue is dispatched, never swept")
 
-// The new-community-issue monitor offers each issue filed after its mark once, and
-// only one nobody inside the org has answered or claimed.
-func filed(_ n: Int, _ assoc: String, at minutes: Double, assignees: [String] = [],
-           memberResponded: Bool = false) -> OpenIssue {
-    let at = now.addingTimeInterval(minutes * 60)
-    return OpenIssue(number: n, title: "#\(n)", url: "i/\(n)", author: "u\(n)",
-                     authorAssociation: assoc, createdAt: at, updatedAt: at, commentCount: 0,
-                     assignees: assignees, labels: [], memberResponded: memberResponded)
-}
-let filedIssues = [filed(405, "NONE", at: 9), filed(401, "NONE", at: -5),
-                   filed(402, "CONTRIBUTOR", at: 2), filed(403, "MEMBER", at: 4),
-                   filed(404, "NONE", at: 6, assignees: ["dev"]),
-                   filed(406, "COLLABORATOR", at: 7, memberResponded: true),
-                   filed(407, "COLLABORATOR", at: 8)]
-let firstScan = Filters.newCommunityIssues(filedIssues, since: nil, now: now)
-check(firstScan.fresh.isEmpty && firstScan.since == now.addingTimeInterval(9 * 60),
-      "the first scan queues none of the backlog, and marks the newest issue it saw")
-check(Filters.newCommunityIssues([], since: nil, now: now).since == now,
-      "…falling back to the local clock when there is no issue to read one from")
-let nextScan = Filters.newCommunityIssues(filedIssues, since: now, now: now)
-check(nextScan.fresh.map(\.number) == [402, 407, 405],
-      "after the mark: outsiders' issues nobody answered or claimed, oldest first")
-check(nextScan.since == now.addingTimeInterval(9 * 60)
-      && Filters.newCommunityIssues(filedIssues, since: nextScan.since, now: now).fresh.isEmpty,
-      "…and the mark moves past them, so the next scan offers none of them again")
-let lateMark = now.addingTimeInterval(60 * 60)
-check(Filters.newCommunityIssues(filedIssues, since: lateMark, now: now).since == lateMark,
-      "the mark never moves backwards")
 check(IssueConfig(target: .mine, me: goldenMeSeed).sweepAuthor == goldenMeSeed
       && IssueConfig(target: .someone, username: "someuser").sweepAuthor == "someuser"
       && IssueConfig(target: .all, me: goldenMeSeed).sweepAuthor.isEmpty,
@@ -2261,7 +2349,8 @@ check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1"]
 check(AgentTaskQueue.reorder(["issues:5", "investigate:6"], moving: "investigate:6",
                              onto: "issues:5") == ["issues:5", "investigate:6"],
       "an investigation cannot be dragged out of its band")
-check(AgentTaskQueue.requestedActions == ["review", "issues", "investigate", "rate", "command", "command-issue"],
+check(AgentTaskQueue.requestedActions == ["review", "issues", "investigate", "rate", "command", "command-issue",
+                                         "slack"],
       "an investigation, a rating and a !Diplomat comment are asked-for work, cancellable like the sweeps'")
 check(AgentTaskQueue.order(offered: ["review:1", "issues:2"], saved: ["issues:2"])
       == ["review:1", "issues:2"],
@@ -2560,13 +2649,16 @@ do {
     check(firstRun(heir, trustTail, elapsed: 1500).wedged,
           "a released run at a first-run screen is not exempt")
     let setupTail = " Choose the text style that looks best with your terminal\n ❯ Dark mode"
-    func untrackedStill(_ quiet: TimeInterval) -> AgentState.Resolution {
+    func untrackedStillUnder(_ quiet: TimeInterval, deadline: TimeInterval?) -> AgentState.Resolution {
         var u = rec("untracked:o/r#337", pid: nil)
         u.untracked = true
         return AgentState.resolveOne(stillSince(u, setupTail, quiet),
                                      evidence: evidence(.present(["pts/3": setupTail]),
                                                         live: ["o/r#337": "pts/3"]),
-                                     now: now, deadline: AgentState.runDeadline)
+                                     now: now, deadline: deadline)
+    }
+    func untrackedStill(_ quiet: TimeInterval) -> AgentState.Resolution {
+        untrackedStillUnder(quiet, deadline: AgentState.runDeadline)
     }
     func unreadTokensStill(_ quiet: TimeInterval) -> AgentState.Resolution {
         let age = AgentState.runDeadline + 3600
@@ -2582,6 +2674,25 @@ do {
                 && over.state == .finished && over.wedged,
               "the exemption lasts one run deadline of stillness: \(held) \(over)")
     }
+    check(untrackedStillUnder(2 * 3600, deadline: 3600).wedged
+            && !untrackedStillUnder(2 * 3600, deadline: nil).wedged,
+          "…the operator's deadline, and the default one while the deadline is off")
+    // The operator's stillness timeout (twin: test_agent_state.py).
+    let stillFor6m = stillSince(rec("r1", age: 1500), atPrompt, 6 * 60)
+    func quietAfter(_ r: AgentState.RunRecord, _ timeout: TimeInterval) -> AgentState.Resolution {
+        AgentState.resolveOne(r, evidence: evidence(.present(["pts/3": atPrompt])), now: now,
+                              quiet: timeout)
+    }
+    check(quietAfter(stillFor6m, 5 * 60).wedged && !quietAfter(stillFor6m, AgentState.quietTimeout).wedged,
+          "a screen still for six minutes is wedged under a five-minute timeout and not the default")
+    var refused = stillSince(rec("r1", age: 1500), atPrompt, 1500)
+    refused.reapRefusedAt = now - 10 * 60
+    check(quietAfter(refused, 5 * 60).wedged && !quietAfter(refused, AgentState.quietTimeout).wedged,
+          "a reap that reached nothing waits out one timeout of the operator's")
+    let quietTick = AgentState.tick(records: [stillFor6m], evidence: evidence(.present(["pts/3": atPrompt])),
+                                    roots: [], now: now, limit: 2, quiet: 5 * 60)
+    check(quietTick.states["r1"]?.wedged == true && quietTick.reapable.map(\.runID) == ["r1"],
+          "the tick resolves with the timeout it is given")
     do {
         let saved = ProcessInfo.processInfo.environment["DIPLOMAT_AGENTS_DIR"]
         let book = FileManager.default.temporaryDirectory
@@ -3090,12 +3201,13 @@ do {
           "checks read for any commit but the head are none of the head's: a lagging index can serve the last push's")
     let baseJSON = #"""
     {"data": {"repository": {"ref": {"target": {"history": {"nodes": [
-        {"statusCheckRollup": null},
-        {"statusCheckRollup": {"contexts": {"nodes": [{"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}}}
+        {"oid": "m2", "statusCheckRollup": null},
+        {"oid": "m1", "statusCheckRollup": {"contexts": {"nodes": [{"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}}}
     """#
     let baseCommits = try CIRead.baseCommits(Data(baseJSON.utf8))
-    check(baseCommits.count == 2 && baseCommits[0].isEmpty
-            && CIRead.regressions(failing: CIRead.failing(tip.rollup(at: "b2")?.checks ?? []), base: baseCommits)
+    check(baseCommits.map(\.oid) == ["m2", "m1"] && baseCommits[0].checks.isEmpty
+            && CIRead.regressions(failing: CIRead.failing(tip.rollup(at: "b2")?.checks ?? []),
+                                  base: baseCommits.map(\.checks))
             == ["CI / build", "lint"],
           "base-checks' answer decodes newest first, a commit with no checks empty, got \(baseCommits)")
     check(try CIRead.baseCommits(Data(#"{"data": {"repository": {"ref": null}}}"#.utf8)).isEmpty,
@@ -3107,9 +3219,64 @@ do {
                               headSha: "h", baseRef: "main", ciState: "FAILURE",
                               ciFailing: ["CI / build", "ci/ext"])
     let judged = unjudged.judgingCI(base: baseCommits)
-    check(unjudged.ciRegressions.isEmpty && judged.ciRegressions == ["CI / build"]
+    check(unjudged.ciRegressions.isEmpty && judged.ciRegressions == ["CI / build"] && judged.ciSharedAt == "m1"
             && judged.ciFailing == unjudged.ciFailing && judged.headSha == "h" && judged.baseRef == "main",
           "a snapshot is owed a fix only once judged against its base, the rest of it kept")
+
+    // The comment on a PR whose every failing check its base fails too.
+    let fails = { (key: String, oid: String, conclusion: String?) in
+        CIRead.BaseCommit(oid: oid, checks: conclusion.map { [run(key, $0)] } ?? [])
+    }
+    let shared = PRSnapshot(number: 7, title: "t", url: "https://github.com/o/r/pull/7", isDraft: false,
+                            mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                            headSha: "h7", baseRef: "main", ciState: "FAILURE", ciFailing: ["CI / macos"])
+        .judgingCI(base: [fails("macos", "m3", nil), fails("macos", "m2", "FAILURE"), fails("macos", "m1", "SUCCESS")])
+    check(shared.ciRegressions.isEmpty && shared.ciSharedAt == "m2"
+            && CIRead.sharedComment(shared) == "\\[[Diplomat](https://github.com/latekvo/Diplomat)\\]: This PR's CI is red at h7 "
+            + "for reasons that are not its own: **CI / macos** fails on **main** as well, at m2.\n\n"
+            + "Under this repository's standing order, Diplomat leaves such a failure alone and merges **main** in once it passes there.",
+          "one shared failure names its check, the base, and the base commit that decided it: \(String(describing: CIRead.sharedComment(shared)))")
+    let several = PRSnapshot(number: 8, title: "t", url: "https://github.com/o/r/pull/8", isDraft: false,
+                             mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
+                             headSha: "h8", baseRef: "dev", ciState: "FAILURE", ciFailing: ["a", "b*`c", "d"])
+        .judgingCI(base: [CIRead.BaseCommit(oid: "n2", checks: [CICheck(key: "a", outcome: .failed, at: "")]),
+                          CIRead.BaseCommit(oid: "n1", checks: ["b*`c", "d"].map { CICheck(key: $0, outcome: .failed, at: "") })])
+    check(several.ciSharedAt == "n2"
+            && CIRead.sharedComment(several)?.contains(" **a**, **bc** and **d** fail on **dev** as well, at n2.") == true,
+          "several are listed, markup in a name dropped, the newest deciding commit named: \(String(describing: CIRead.sharedComment(several)))")
+    let many = PRSnapshot(number: 9, title: "t", url: "https://github.com/o/r/pull/9", isDraft: false,
+                          mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0, headSha: "h9",
+                          baseRef: "main", ciState: "FAILURE", ciFailing: (1...12).map { "c\($0)" },
+                          ciSharedAt: "m9")
+    check(CIRead.sharedComment(many)?.contains("**c10** and 2 more fail on") == true,
+          "past \(CIFixConfig.maxNamed) the rest are counted: \(String(describing: CIRead.sharedComment(many)))")
+    check(CIRead.sharedComment(judged) == nil && CIRead.sharedComment(unjudged) == nil
+            && CIRead.sharedComment(PRSnapshot(number: 10, title: "t", url: "https://github.com/o/r/pull/10",
+                                               isDraft: false, mergeable: "MERGEABLE", reviewDecision: "",
+                                               threadsUnresolved: 0, headSha: "h10", baseRef: "main",
+                                               ciState: "SUCCESS", ciSharedAt: "m1")) == nil,
+          "a PR failing a check its base passes, unjudged, or passing gets no comment")
+    let body = CIRead.sharedComment(shared) ?? ""
+    check(CIRead.sharedPosted(head: "h7", bodies: ["hi", body]) && !CIRead.sharedPosted(head: "h6", bodies: [body])
+            && !CIRead.sharedPosted(head: "h7", bodies: []) && !CIRead.sharedPosted(head: "", bodies: [body]),
+          "the comment is posted once per head: one at another head does not count")
+    let concluded = ReviewAttempt(requestedAt: "h7", lastDispatchedAt: Date(timeIntervalSince1970: 0), attempts: 2,
+                                  concludedAt: Date(timeIntervalSince1970: 60))
+    check(CIReconcile.rearmed(concluded, head: "h7").rearmed == true
+            && CIReconcile.rearmed(concluded, head: "h7").attempts == 2
+            && CIReconcile.rearmed(concluded, head: "h6") == concluded,
+          "a head whose failures are all its base's is asked again once the base passes, on the ladder; another head's record is kept")
+    let concludedLater = ReviewReconcile.conclude(
+        ["o/r#7": CIReconcile.rearmed(ReviewAttempt(requestedAt: "h7", lastDispatchedAt: Date(timeIntervalSince1970: 0),
+                                                    attempts: 2), head: "h7")],
+        prs: ["o/r#7"], at: Date(timeIntervalSince1970: 60))["o/r#7"]
+    check(CIReconcile.decide(prior: CIReconcile.rearmed(concluded, head: "h7"), head: "h7", inFlight: false,
+                             now: Date(timeIntervalSince1970: 4 * 3600)) == .dispatch(attemptNumber: 3)
+            && CIReconcile.decide(prior: concludedLater, head: "h7", inFlight: false,
+                                  now: Date(timeIntervalSince1970: 4 * 3600)) == .dispatch(attemptNumber: 3)
+            && CIReconcile.decide(prior: concluded, head: "h7", inFlight: false,
+                                  now: Date(timeIntervalSince1970: 4 * 3600)) == .skipConcluded,
+          "re-armed, the head is dispatched again, its run concluding before or after; concluded, it is not")
     let passing = PRSnapshot(number: 5, title: "t", url: "https://github.com/o/r/pull/5", isDraft: false,
                              mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
                              baseRef: "dev", ciState: "SUCCESS")
@@ -3201,6 +3368,12 @@ do {
             && ConflictReconcile.decide(prior: rec("a", attempts: 1, concluded: true), head: "a",
                                         inFlight: false, now: at(600)) == .skipConcluded,
           "a conflicting head is asked three times at most, and not after a run that reported over")
+    check([nil, 0, 1, 4, 10, 11].map { ConflictReconcile.attempts($0) } == [3, 1, 1, 4, 10, 10]
+            && ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "a", inFlight: false,
+                                        now: at(600), attempts: 4) == .dispatch(attemptNumber: 4)
+            && ConflictReconcile.decide(prior: rec("a", attempts: 1), head: "a", inFlight: false,
+                                        now: at(600), attempts: 1) == .skipExhausted,
+          "a head gets the runs set, 1-10 of them, none being three (PARITY: test_autofix.py)")
     check(ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "b", inFlight: false, now: at(59))
             == .skipCoolingDown(60)
             && ConflictReconcile.decide(prior: rec("a", attempts: 3), head: "b", inFlight: false, now: at(60))
@@ -4617,6 +4790,15 @@ let goldenModes: [(String, String)] = [
                            body: "!Diplomat find out why this only happens on Android 14",
                            createdAt: "2026-12-01T11:00:00Z"),
         ], home: goldenGitLab).buildPrompt()),
+    // A thread reply in a channel, the thread's first message, multi-line, its context.
+    ("slack-ask", SlackAsk(
+        channelID: "C1", channelName: "general", rootTS: "1508284190.000001",
+        messages: [.init(ts: "1508284197.000015", text: "c.c. Diplomat why does this crash? Fix it if it's ours.",
+                         permalink: "https://example.slack.com/archives/C1/p1508284197000015?thread_ts=1508284190.000001&cid=C1")],
+        context: [.init(sender: "alice", senderID: "UALICE", ts: "1508284190.000001",
+                        text: "The login screen crashes on Android 14\nwhen I tap Sign in.")],
+        owner: "software-mansion", repo: "argent",
+        reportPath: "/home/testuser/.diplomat/comms/reports/cc-1508284197000015.md").buildPrompt()),
 ]
 if let pipelineDirBefore { setenv("DIPLOMAT_PIPELINE_DIR", pipelineDirBefore, 1) } else { unsetenv("DIPLOMAT_PIPELINE_DIR") }
 let goldenDir = try CoreAssets.assetsDir().deletingLastPathComponent().appendingPathComponent("Tests/fixtures/prompts")
@@ -4790,7 +4972,7 @@ do {
     try "#!/bin/sh\necho stub\n".write(to: gh, atomically: true, encoding: .utf8)
     chmod(gh.path, 0o755)
     let stub = dir.appendingPathComponent("shell.sh")
-    try "#!/bin/sh\nsleep 8 &\necho \(gh.path)\n".write(to: stub, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\nsleep 8 &\necho '\(LoginShell.locateMarker)\(gh.path)'\n".write(to: stub, atomically: true, encoding: .utf8)
     chmod(stub.path, 0o755)
     let shell = ProcessInfo.processInfo.environment["SHELL"]
     setenv("SHELL", stub.path, 1)
@@ -4824,6 +5006,7 @@ do {
     // A login PATH that holds no gh, whatever the host has installed, so only the rc puts
     // one on it.
     let noGh = "PATH=/nonexistent\n"
+    let slowFilter = "exec > >(/bin/sleep 0.5; exec /bin/cat)\n"
     var tried = 0
     for (real, files) in [
         ("/bin/zsh", [".zprofile": addBin + "echo Welcome\n"]),
@@ -4837,6 +5020,11 @@ do {
         ("/bin/bash", [".bash_profile": addBin + "echo Welcome\n"]),
         ("/bin/bash", [".bash_profile": noGh, ".bashrc": addBin]),
         ("/bin/dash", [".profile": addBin + "echo Welcome\n"]),
+        // A filter on stdout passes the answer on after the shell has exited.
+        ("/bin/zsh", [".zprofile": addBin + slowFilter]),
+        ("/bin/zsh", [".zprofile": noGh, ".zshrc": addBin + slowFilter]),
+        ("/bin/bash", [".bash_profile": addBin + slowFilter]),
+        ("/bin/bash", [".bash_profile": noGh, ".bashrc": addBin + slowFilter]),
     ] where FileManager.default.isExecutableFile(atPath: real) {
         tried += 1
         let home = dir.appendingPathComponent("home-\(tried)")
@@ -4870,9 +5058,10 @@ do {
     FileManager.default.changeCurrentDirectoryPath(dir.path)
     defer { FileManager.default.changeCurrentDirectoryPath(cwd) }
     func answer(_ out: String) -> String { LoginShell.answer(Data(out.utf8), name: "gh") ?? "nil" }
-    check(answer("Welcome\n/bin/ls\n\(gh.path)\n") == gh.path, "gh past the rc's lines, got: \(answer("Welcome\n/bin/ls\n\(gh.path)\n"))")
-    check(answer("/bin/ls\n") == "nil", "another executable the rc printed is not gh, got: \(answer("/bin/ls\n"))")
-    check(answer("gh\n") == "nil", "nor is a function's bare name, got: \(answer("gh\n"))")
+    let m = LoginShell.locateMarker
+    check(answer("Welcome\n/bin/ls\n\(m)\(gh.path)\n") == gh.path, "gh past the rc's lines, got: \(answer("Welcome\n/bin/ls\n\(m)\(gh.path)\n"))")
+    check(answer("/bin/ls\n\(m)\n") == "nil", "another executable the rc printed is not gh, got: \(answer("/bin/ls\n\(m)\n"))")
+    check(answer("\(m)gh\n") == "nil", "nor is a function's bare name, got: \(answer("\(m)gh\n"))")
     print("only a path to gh is gh")
 }
 
@@ -4889,6 +5078,23 @@ do {
     var found = "nil"
     do { found = try GH.loginShellWhichGH() ?? "nil" } catch { found = "\(error)" }
     check(found == "nil", "another executable's path, which a profile printed, is not gh, got: \(found)")
+}
+
+// ---- GH: a directory the login shell names is not gh ----
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-ghdir-\(getpid())")
+    try FileManager.default.createDirectory(at: dir.appendingPathComponent(".config/gh"),
+                                            withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let stub = dir.appendingPathComponent("shell.sh")
+    try "#!/bin/sh\necho \(LoginShell.locateMarker)\(dir.path)/.config/gh\n".write(to: stub, atomically: true, encoding: .utf8)
+    chmod(stub.path, 0o755)
+    let shell = ProcessInfo.processInfo.environment["SHELL"]
+    setenv("SHELL", stub.path, 1)
+    defer { if let shell { setenv("SHELL", shell, 1) } else { unsetenv("SHELL") } }
+    var found = "nil"
+    do { found = try GH.loginShellWhichGH() ?? "nil" } catch { found = "\(error)" }
+    check(found == "nil", "a directory the login shell names is not gh, got: \(found)")
 }
 
 // ---- GH: a login shell that never answers is given up on, then killed ----
@@ -4936,7 +5142,7 @@ do {
 // Where no candidate path holds gh (the Linux CI container), a call reaches the
 // lookup, and a stall must not read as gh being absent. Nothing is cached yet: the
 // override is read before the cache, and the lookups above were called directly.
-let ghAtCandidatePath = GH.candidatePaths.contains(where: { FileManager.default.isExecutableFile(atPath: $0) })
+let ghAtCandidatePath = GH.candidatePaths.contains(where: LoginShell.isExecutable)
 if ghAtCandidatePath {
     print("gh at a candidate path: a call never reaches the login shell here, so what it makes of the lookup is untested")
 } else {
@@ -4968,7 +5174,7 @@ if !ghAtCandidatePath {
         chmod(url.path, 0o755)
     }
     let stub = dir.appendingPathComponent("shell.sh")
-    try "#!/bin/sh\nfor p in \(first.path) \(second.path); do [ -x \"$p\" ] && { echo \"$p\"; exit 0; }; done\nexit 1\n"
+    try "#!/bin/sh\nfor p in \(first.path) \(second.path); do [ -x \"$p\" ] && { echo \"\(LoginShell.locateMarker)$p\"; exit 0; }; done\nexit 1\n"
         .write(to: stub, atomically: true, encoding: .utf8)
     chmod(stub.path, 0o755)
     let shell = ProcessInfo.processInfo.environment["SHELL"]

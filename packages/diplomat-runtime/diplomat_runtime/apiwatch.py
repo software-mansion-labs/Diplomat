@@ -30,10 +30,20 @@ in the Store.
 from __future__ import annotations
 
 import re
+import unicodedata
 
-# The nudge submitted to a stalled session (verbatim from ApiErrorWatcher.swift so
-# both platforms send the identical line).
+# The nudge submitted to a stalled session while Settings sets none (verbatim from
+# ApiErrorWatcher.swift so both platforms send the identical line).
 CONTINUE_MESSAGE = "Go on, there was a Claude API error, continue as normal"
+
+
+def nudge(typed: str) -> str:
+    """``typed`` as the one line it is submitted as (a newline would submit what follows
+    as a line of its own); blank is :data:`CONTINUE_MESSAGE`. Twin of
+    ``ApiErrorWatcher.nudge``."""
+    line = "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c
+                   for c in typed).strip()
+    return line or CONTINUE_MESSAGE
 
 # How many non-empty visible lines from the bottom we scan for the error. A tall
 # prompt/status box under the error line can push it ~17 lines up, so 30 keeps it in

@@ -950,7 +950,7 @@ def _pipeline_sync(st, *effects, now: float | None = None) -> None:
 
 
 def _asked_too(effect: dict) -> autofix.RequestedWork:
-    """A Review-PRs sweep's review of the effect's PR, or the community monitor's fix of its
+    """A Review-PRs sweep's review of the effect's PR, or a Fix-issues sweep's fix of its
     issue."""
     root = review.repo_roots()[0]
     if effect["kind"] == "review":
@@ -958,7 +958,7 @@ def _asked_too(effect: dict) -> autofix.RequestedWork:
         return autofix.RequestedWork(number=7, url=effect["url"], author="", config=cfg,
                                      repo="o/r")
     cfg = issues.IssueConfig(target=issues.Target.CONTRIBUTORS, me="alice", home=root)
-    return autofix.RequestedWork(number=12, url=effect["url"], author="carol",
+    return autofix.RequestedWork(number=12, url=effect["url"], author="",
                                  config=cfg.for_issue(12).prompt_payload(), repo="o/r")
 
 
@@ -1423,6 +1423,7 @@ def test_a_refused_find_is_staged_back_and_a_refused_ask_comes_back_from_the_ask
     swept_store.request_review_sweep(_sweep(swept_store))
     find = autofix.QueuedTask("review-req:o/r#6", job(6), 1)
     ask = swept_store.queued_tasks[0]
+    swept_store.queued_tasks = [find, *swept_store.queued_tasks]
 
     staged = {}
     for task in (find, ask):
@@ -3109,7 +3110,8 @@ def test_launch_retires_the_legacy_node_always_and_starts_the_daemon_only_when_o
             pass
 
     class _Store:
-        autofix_poll_started = _Anything()
+        autofix_poll_started = cadences_changed = _Anything()
+        github_poll_minutes = comms_poll_minutes = pipeline_sync_minutes = 5
         network_enabled = switch
 
         def __getattr__(self, name):

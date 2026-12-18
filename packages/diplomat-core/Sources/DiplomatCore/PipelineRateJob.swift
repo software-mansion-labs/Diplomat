@@ -11,6 +11,8 @@ public struct PipelineRateJob: Codable, Equatable, Sendable {
     var prompt: String
     var input: String
     var cwd: String
+    /// A diff past `rater.diffChars`, whole, in a folder of its own the rater may read.
+    var wholeDiff: String? = nil
 
     /// What a run did.
     public enum Outcome: Equatable, Sendable {
@@ -40,9 +42,19 @@ public struct PipelineRateJob: Codable, Equatable, Sendable {
         folder(dir).appendingPathComponent(name(item, stamp) + ".answer.json")
     }
 
-    func save(in dir: URL) -> Bool {
+    static func wholeDiffURL(_ item: String, _ stamp: String, _ dir: URL) -> URL {
+        folder(dir).appendingPathComponent(name(item, stamp) + ".diff", isDirectory: true)
+            .appendingPathComponent("whole.diff")
+    }
+
+    func save(in dir: URL, wholeDiff text: String? = nil) -> Bool {
         guard let data = try? CommsLog.encoder.encode(self) else { return false }
         PrivateFiles.prepare(Self.folder(dir))
+        if let wholeDiff, let text {
+            let url = URL(fileURLWithPath: wholeDiff)
+            PrivateFiles.prepare(url.deletingLastPathComponent())
+            guard PrivateFiles.writeWhole(Data(text.utf8), to: url) else { return false }
+        }
         return PrivateFiles.writeWhole(data, to: Self.jobURL(item, stamp, dir))
     }
 
@@ -63,7 +75,9 @@ public struct PipelineRateJob: Codable, Equatable, Sendable {
         guard let job = load(item, stamp, in: dir) else { return .superseded }
         if answered(item, stamp, in: dir) { return .answered }
         guard let model = try? CoreAssets.pipeline() else { return .failed("assets/pipeline.json could not be read") }
-        let exit = io.claude(PipelineRater.arguments(model: job.model, schema: model.raterSchema, prompt: job.prompt),
+        let readable = job.wholeDiff.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path }
+        let exit = io.claude(PipelineRater.arguments(model: job.model, schema: model.raterSchema, prompt: job.prompt,
+                                                     readable: readable),
                              Data(job.input.utf8), job.cwd, model.rater.timeoutSecs)
         let answer = PipelineRateAnswer(item: item, stamp: stamp, status: exit.status,
                                         stdout: String(decoding: exit.stdout, as: UTF8.self), stderr: exit.stderr)
@@ -92,11 +106,11 @@ public struct PipelineRateJob: Codable, Equatable, Sendable {
         }
     }
 
-    /// Removes every job and answer but those of `current`, by item and stamp.
+    /// Removes every job, answer and whole diff but those of `current`, by item and stamp.
     static func sweep(keeping current: [String: String], in dir: URL) {
-        let keep = Set(current.flatMap { [name($0.key, $0.value) + ".job.json", name($0.key, $0.value) + ".answer.json"] })
+        let keep = Set(current.flatMap { c in [".job.json", ".answer.json", ".diff"].map { name(c.key, c.value) + $0 } })
         let files = (try? FileManager.default.contentsOfDirectory(at: folder(dir), includingPropertiesForKeys: nil)) ?? []
-        for f in files where (f.lastPathComponent.hasSuffix(".job.json") || f.lastPathComponent.hasSuffix(".answer.json"))
+        for f in files where [".job.json", ".answer.json", ".diff"].contains(where: f.lastPathComponent.hasSuffix)
             && !keep.contains(f.lastPathComponent) {
             try? FileManager.default.removeItem(at: f)
         }

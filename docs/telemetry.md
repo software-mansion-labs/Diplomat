@@ -25,6 +25,11 @@ default 14):
   same picture. A missing reading is a probe that could not answer, not an empty
   window, so the line never dives to the floor and back: it is drawn through a
   silence of up to 4 missed samples and breaks across a longer one.
+  Each task started in the range is marked on its account's line, or along the chart's
+  floor when that line holds no 7-day reading: a green dot where it started and a red
+  one where it finished, drawn over the green and joined to it by a dashed tie once
+  the two are apart. A task with no finish - still running, or one whose agent never
+  answered - is the green dot alone.
 
   <img alt="Rate limit left with three Claude Code accounts" src="img/telemetry-accounts.png" width="560" />
 - **Owed work** over time - work the monitors had found but nobody had started yet,
@@ -69,7 +74,10 @@ Two gatherers fill in what GitHub doesn't know:
 
 - **Quota** (`quota.py` / `Quota.swift`) - one GET against the OAuth usage endpoint
   with the token Claude Code already holds, i.e. the same data its `/usage` screen
-  shows. `DIPLOMAT_QUOTA_PROBE=0` turns it off.
+  shows. Claude Code renews that token only when it runs, so an account no agent has
+  used for hours holds an expired one: the sample first has Claude Code refresh it
+  (`claude mcp list` under that account), at most once an hour per account.
+  `DIPLOMAT_QUOTA_PROBE=0` turns it off.
 - **Token attribution** (`usagescan.py` / `UsageScan.swift`) - Claude Code appends
   every turn to `~/.claude/projects/**/*.jsonl` (each account's own directory's, with
   several [accounts](settings.md#claude-code-accounts)) with a `usage` block and the `cwd` it

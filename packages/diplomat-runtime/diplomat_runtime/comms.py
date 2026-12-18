@@ -55,6 +55,9 @@ def left_queue(item: dict) -> bool:
 #: Starts the reason of the ``none`` a banned sender's message gets in place of a triage
 #: (``CommsWatch.bannedPrefix``).
 BANNED_PREFIX = "sender banned: "
+#: Ends that reason when the sender was caught in the same tick, not on the list
+#: (``CommsWatch.caughtSuffix``).
+CAUGHT_SUFFIX = " was caught injecting in this poll, so this was not triaged"
 
 
 def from_banned_sender(decision: dict | None) -> bool:
@@ -96,11 +99,23 @@ def tunables() -> dict:
 MAX_POLL_SECS = 86400.0
 
 
-def poll_secs() -> float:
-    """``DIPLOMAT_COMMS_SECS``, else ``pollSecs``; held between ``minPollSecs`` and a
-    day."""
+#: The Comms poll setting's bounds, in minutes. Twin of ``Store.commsPollRange``.
+POLL_MINUTES = (1, 60)
+
+
+def default_poll_minutes() -> int:
+    """The Comms poll setting until it is set: ``pollSecs`` in whole minutes. Twin of
+    ``Store.commsPollDefault``."""
+    secs = float(tunables().get("pollSecs", 60))
+    low, high = POLL_MINUTES
+    return min(high, max(low, int(secs if math.isfinite(secs) else 60) // 60))
+
+
+def poll_secs(minutes: int) -> float:
+    """``DIPLOMAT_COMMS_SECS``, else ``minutes`` (the Comms poll setting); held between
+    ``minPollSecs`` and a day. Twin of ``Store.commsPollInterval``."""
     t = tunables()
-    default = float(t.get("pollSecs", 60))
+    default = float(minutes * 60)
     floor = float(t.get("minPollSecs", 20))
     try:
         secs = float(os.environ.get("DIPLOMAT_COMMS_SECS") or default)
@@ -127,27 +142,18 @@ def _sign_in_secs(t: dict) -> float:
             + float(t.get("loginRefreshTimeoutSecs", 60)))
 
 
-def tick_timeout(batch_size: int | None = None) -> float:
+def tick_timeout() -> float:
     """The sum of the bounds the ``comms-tick`` child holds itself to, so it is never
     killed inside them: signing in, the deadline every later Slack call shares, and the
-    triage of ``batch_size`` messages (``batchSize`` unless given): one batch call, then
-    one call per message of it when its answers hold an ``injection``."""
+    triage: no conversation, nor a later part of one, starts past ``triageBudgetSecs``,
+    and the last part started makes at most ``2 + injectionSuspects`` calls, each of
+    which may find ``claude`` again (``CommsClassifier.binary`` keeps a find 60 s)."""
     t = tunables()
     slack = float(t.get("slackBudgetSecs", 120)) + _HTTP_GRACE_SECS
-    batch = float(max(1, t.get("batchSize", 8) if batch_size is None else batch_size))
-    call = float(t.get("classifierTimeoutSecs", 90))
-    triage = (_LOGIN_SHELL_SECS
-              + max(call, float(t.get("classifierSecsPerMessage", 5)) * batch)
-              + batch * call)
+    calls = 2 + int(t.get("injectionSuspects", 3))
+    triage = (float(t.get("triageBudgetSecs", 180))
+              + calls * (_LOGIN_SHELL_SECS + float(t.get("classifierTimeoutSecs", 90))))
     return _sign_in_secs(t) + slack + triage + _MARGIN_SECS
-
-
-def batch_defaults() -> tuple[int, list[int], int, list[int]]:
-    """``batchSize``, its Settings stops, ``flushAfterSecs``, and its Settings stops."""
-    t = tunables()
-    return (int(t.get("batchSize", 8)), [int(n) for n in t.get("batchSizes", [8])],
-            int(t.get("flushAfterSecs", 1800)),
-            [int(n) for n in t.get("flushAfterChoices", [1800])])
 
 
 def default_model() -> str:
@@ -155,40 +161,107 @@ def default_model() -> str:
     return str(tunables().get("model", "haiku"))
 
 
-def slider_stop(value: int, stops: list[int]) -> int:
-    """Twin of ``CommsSliderStops.index``."""
-    at = math.log(max(1, int(value)))
-    return min(range(len(stops)), key=lambda i: abs(math.log(stops[i]) - at))
-
-
 def is_extra_target(message: dict) -> bool:
     """Twin of ``CommsMessage.isExtraTarget``."""
     return "#" in str(message.get("id", ""))
+
+
+def message_id(row_id: str) -> str:
+    """Twin of ``CommsMessage.messageID(of:)``: the Slack message's own id, whichever of
+    its targets' rows ``row_id`` is."""
+    return str(row_id).split("#", 1)[0]
+
+
+def conversation(message: dict) -> str:
+    """Twin of ``CommsMessage.conversation``."""
+    channel, thread = str(message.get("channelID") or ""), str(message.get("threadTS") or "")
+    return f"{channel}/{thread}" if thread else channel
+
+
+def ts_number(ts: str) -> int:
+    """``CommsTS.number``: a Slack ts in microseconds, 0 for one it cannot read."""
+    secs, _, frac = str(ts or "").partition(".")
+    try:
+        return int(secs) * 1_000_000 + int(frac[:6].ljust(6, "0"))
+    except ValueError:
+        return 0
+
+
+def conversations(messages: list[dict]) -> list[list[dict]]:
+    """Twin of ``CommsWatch.conversations``: ``messages`` grouped as the triage groups
+    them, each oldest first, the conversations by their oldest message. A thread's first
+    message joins its replies."""
+    threads = {conversation(m) for m in messages if m.get("threadTS")}
+
+    def key(m: dict) -> str:
+        opened = f"{m.get('channelID') or ''}/{m.get('ts') or ''}"
+        return opened if not m.get("threadTS") and opened in threads else conversation(m)
+
+    by: dict[str, list[dict]] = {}
+    for m in sorted(messages, key=lambda m: (ts_number(m.get("ts")), str(m.get("id", "")))):
+        by.setdefault(key(m), []).append(m)
+    return list(by.values())
 
 
 # MARK: - the CLI
 
 
 def tick(settings: dict) -> dict:
-    """``{"me", "pings": [message], "items": [{"message", "decision"}], "error",
-    "notices"}``: ``pings`` the messages this tick took, ``items`` triage answers, each
-    for a ping of this tick or an earlier one. Never raises: a CLI failure is the
-    tick's ``error``."""
+    """``{"me", "pings": [message], "asks": [SlackAsk], "items": [{"message", "decision",
+    "group"}], "error", "notices"}``: ``asks`` the operator's own Slack asks to queue,
+    ``pings`` the messages this tick took, oldest first, ``items`` triage
+    answers, each for a conversation's pings of this tick or an earlier one: ``message``
+    the newest of them, ``group`` the others, oldest first. An injection's ``message`` is
+    the one that bore it out alone, and its ``group`` the sender's other messages its
+    triage call read (one part of a long conversation), newer ones too. Never raises: a
+    CLI failure is the tick's ``error``."""
     try:
-        out = promptcore.cli(["comms-tick"], stdin=settings,
-                    timeout=tick_timeout(settings.get("batchSize")))
+        out = promptcore.cli(["comms-tick"], stdin=settings, timeout=tick_timeout())
         result = json.loads(out)
     except (RuntimeError, promptcore.CoreBinaryMissing, ValueError) as exc:
-        return {"me": None, "pings": [], "items": [], "error": str(exc), "notices": []}
+        return {"me": None, "pings": [], "asks": [], "items": [], "error": str(exc),
+                "notices": []}
     if not isinstance(result, dict) or not isinstance(result.get("items"), list):
-        return {"me": None, "pings": [], "items": [], "notices": [],
+        return {"me": None, "pings": [], "asks": [], "items": [], "notices": [],
                 "error": "diplomat-core comms-tick answered something that is not a tick"}
-    pings, notices = result.get("pings"), result.get("notices")
+    pings, notices, asks = result.get("pings"), result.get("notices"), result.get("asks")
+    result["asks"] = [a for a in asks if isinstance(a, dict)] if isinstance(asks, list) else []
     result["pings"] = ([p for p in pings if isinstance(p, dict)]
                        if isinstance(pings, list) else [])
     result["notices"] = ([n for n in notices if isinstance(n, str)]
                          if isinstance(notices, list) else [])
     return result
+
+
+def react(ask: dict) -> list[str]:
+    """Mark a started Slack ask's messages taken (``SlackAsks.markTaken``): one line per
+    message that could not be, the CLI's own failure included. Never raises."""
+    try:
+        out = json.loads(promptcore.cli(["comms-react"], stdin=ask, timeout=react_timeout()))
+    except (RuntimeError, promptcore.CoreBinaryMissing, ValueError) as exc:
+        return [str(exc)]
+    failed = out.get("failed") if isinstance(out, dict) else None
+    return [str(f) for f in failed] if isinstance(failed, list) else [
+        "diplomat-core comms-react answered something that is not a list of failures"]
+
+
+def react_timeout() -> float:
+    """Signing in, then every reaction within ``slackBudgetSecs``."""
+    t = tunables()
+    return _sign_in_secs(t) + float(t.get("slackBudgetSecs", 120)) + _HTTP_GRACE_SECS + _MARGIN_SECS
+
+
+def join_asks(held: dict, ask: dict, keep: int) -> dict:
+    """Twin of ``SlackAsk.adding``: ``held`` with ``ask``'s messages it lacks after its
+    own, and the context of both less those messages, the newest ``keep`` kept."""
+    messages = list(held.get("messages") or [])
+    have = {m.get("ts") for m in messages}
+    messages += [m for m in ask.get("messages") or [] if m.get("ts") not in have]
+    mine = {m.get("ts") for m in messages}
+    parts = {p.get("ts"): p for p in (held.get("context") or []) + (ask.get("context") or [])
+             if p.get("ts") not in mine}
+    context = sorted(parts.values(), key=lambda p: (ts_number(p.get("ts")), str(p.get("ts"))))
+    return {**held, "messages": messages, "context": context[-keep:] if keep > 0 else []}
 
 
 def feed(limit: int = 200) -> list[dict]:
@@ -197,14 +270,15 @@ def feed(limit: int = 200) -> list[dict]:
     return rows if isinstance(rows, list) else []
 
 
-def effect(decision: dict, message: dict, toggles: dict, settings: dict) -> dict:
+def effect(decision: dict, message: dict, toggles: dict, settings: dict,
+           group: list[dict] | None = None) -> dict:
     """What a triaged ping makes the front-end do (``CommsPlan.effect``): ``{"kind":
     "none"}``, ``{"kind": "review" | "fix_issue" | "bump", "number": N}``,
     ``{"kind": "investigate", "config": InvestigateConfig}``, or ``{"kind": "ban",
-    "ban": CommsBan}``."""
+    "ban": CommsBan}``. ``group`` is the item's: an investigation quotes it too."""
     out = json.loads(promptcore.cli(["comms-effect"], stdin={
-        "decision": decision, "message": message, "toggles": toggles,
-        "settings": settings}))
+        "decision": decision, "message": message, "group": group or [],
+        "toggles": toggles, "settings": settings}))
     return out if isinstance(out, dict) else {"kind": "none"}
 
 

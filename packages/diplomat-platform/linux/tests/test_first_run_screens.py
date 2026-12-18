@@ -317,6 +317,14 @@ def test_the_exemption_lasts_one_run_deadline_of_stillness(record, evidence):
     assert (over.state, over.wedged, over.occupying) == (A.FINISHED, True, False)
 
 
+def test_the_exemption_follows_the_operators_deadline_and_the_default_while_it_is_off():
+    record = rec(run_id="untracked:o/r#337", pid=None, untracked=True, label="", kind="")
+    record = replace(record, quiet_digest=A.pane_digest(SETUP_SCREEN), quiet_since=T0 - 2 * 3600)
+    evidence = ev(live_agents={337: "pts/3"}, tails={"pts/3": SETUP_SCREEN})
+    assert A.resolve_one(record, evidence, T0, 3600.0).wedged
+    assert not A.resolve_one(record, evidence, T0, None).wedged
+
+
 @pytest.mark.parametrize("state", A.STATE_ORDER)
 def test_a_first_run_screen_occupies_in_every_state_but_an_ended_one(state):
     held = A.Resolution("r1", state, "", first_run=apiwatch.FIRST_RUN_TRUST)
@@ -369,3 +377,14 @@ def test_both_sides_resolve_first_run_screens_alike():
     assert swift["capLoad"] == ["blind", "bypass", "setup", "still", "trust"]
     assert swift["freeSlots"] == 1
     assert {r["runId"]: r["atFirstRun"] for r in swift["records"]}["blind"] is True
+
+
+@pytest.mark.skipif(not CORE_BIN, reason="DIPLOMAT_CORE_BIN not set")
+def test_both_sides_hold_a_first_run_screen_for_the_operators_deadline():
+    record = replace(rec(run_id="untracked:o/r#337", pid=None, untracked=True, label="", kind=""),
+                     quiet_digest=A.pane_digest(SETUP_SCREEN), quiet_since=T0 - 2 * 3600)
+    evidence = ev(live_agents={337: "pts/3"}, tails={"pts/3": SETUP_SCREEN})
+    for deadline, wedged in ((3600.0, True), (None, False)):
+        swift = _swift(_payload([record], evidence, deadline=deadline))
+        assert swift == _python([record], evidence, deadline=deadline)
+        assert swift["states"][record.run_id]["wedged"] is wedged

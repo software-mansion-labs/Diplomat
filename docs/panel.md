@@ -14,7 +14,7 @@ What the panel shows, and the Agent-tasks list that every automatic and requeste
 | **My Unaddressed Reviews** | *your* open PRs with a review thread that's resolvable, unresolved, and that you haven't replied to |
 
 The first two ship **hidden** on both platforms - they're the niche ones; unhide
-them under Settings → *Tools - color & visibility*.
+them under Settings → [Panel](settings.md#panel) → *Tool cards*.
 
 Every row is clickable → opens the PR/issue in your browser. Counts show on each
 card; hit ↻ to refresh (the [monitors' poll](automation.md#autonomous-monitors) and the
@@ -30,7 +30,7 @@ as you type. Launch with `DIPLOMAT_PREFILL=<n>` to open pre-focused on a number.
 
 ## Layout
 
-With more than one [repo root](settings.md#settings), the header's repo name is a
+With more than one [repo root](settings.md#repositories), the header's repo name is a
 picker: it chooses the repo the right column works on (the tool lists and their counts,
 the reverse lookup, the wizards' bare numbers and sweeps, Merge and Resolve conflicts)
 and the [Pipeline screen](pipeline.md#the-pipeline-screen) shows,
@@ -49,7 +49,7 @@ monitor is enabled (heartbeat: PRs watched, conflicts/CI/reviews handled; "offli
 when polling stops for 15 minutes). The rest appear only when non-empty: the
 **banned** list (prompt-injection bans of PR authors and of [Comms](comms.md#bans) Slack
 senders: who, where, when, the quoted evidence and which agent or check reported it, with the
-captured evidence and an inline un-ban; a new ban also raises a system notification); the collapsible **agent tasks** list (below); the **devices**
+captured evidence and an inline un-ban; a new ban also raises a system notification unless `notifyBans` is off); the collapsible **agent tasks** list (below); the **devices**
 pool (who holds which simulator/emulator, for how long, with a per-device kill -
 clicking an in-use device focuses the holding agent's terminal, and the section's header
 opens the [Devices screen](devices.md)); and the
@@ -99,7 +99,8 @@ bays.
   task from a sweep included - the queue picked the moment for it, so it holds a
   bay like anything else that waited there, and so does a Pipeline rating while it runs. An
   agent a wizard press opened on the spot takes none. Queued work starts here on the next poll.
-- **Auto-execute queue** is the switch at the top of the queue (**default on**): off,
+- **Auto-execute queue** is the switch at the top of the queue (**default on**), and
+  **Start queued tasks automatically** in Settings → [Automatic work](settings.md#automatic-work): off,
   nothing starts by itself and every row waits for *execute now*. The monitors keep
   finding work and queueing it either way. It stays on screen while it is off even
   with the list empty - otherwise the state that empties the list would be the one
@@ -125,7 +126,9 @@ bays.
 - **`!Diplomat` asks** - one row per PR or issue with a [`!Diplomat`
   comment](automation.md#autonomous-monitors) of yours, labelled `!Diplomat · #N` - wait in
   the first band, with the review requests and review replies the monitors find, ahead of every sweep: each is an
-  ask of the moment, not a backlog. Each carries **cancel** (✕).
+  ask of the moment, not a backlog. Each carries **cancel** (✕). So do your own
+  [Slack asks](comms.md#your-own-asks-cc-diplomat), one row per conversation, labelled
+  `Slack · #channel · HH:MM:SS`.
 - **Ratings** - the [Pipeline's](pipeline.md#ratings), one row per item - wait in a band of
   their own between the swept reviews and the conflict and CI fixes: a rating takes minutes and
   decides whether a fix is owed at all. One runs headless, with no window to focus, its row

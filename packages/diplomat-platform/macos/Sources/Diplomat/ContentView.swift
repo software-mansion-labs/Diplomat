@@ -62,9 +62,8 @@ struct ContentView: View {
             header
             switch screen {
             case .settings:
-                // Settings uses the same two-column layout as the main panel below.
                 SettingsView(isPresented: presenting(.settings))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .comms:
                 CommsView(isPresented: presenting(.comms))
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -91,7 +90,7 @@ struct ContentView: View {
             }
         }
         .padding(10)
-        .preference(key: MainRoot.Fills.self, value: screen == .pipeline)
+        .preference(key: MainRoot.Fills.self, value: screen == .pipeline || screen == .settings)
         .background(cmdFCatcher)
         .animation(.easeInOut(duration: 0.18), value: store.agentRows)
         .animation(.easeInOut(duration: 0.18), value: store.queuedTasks)
@@ -288,6 +287,7 @@ struct ContentView: View {
             let live = store.autofixStatus?.isLive == true
             let accent = live ? Color.green : Color.orange
             Button {
+                SettingsView.lastPage = SettingsView.autofixPage
                 withAnimation(.easeInOut(duration: 0.15)) { screen = .settings }
             } label: {
                 HStack(spacing: 7) {
@@ -878,6 +878,7 @@ enum DiplomatUI {
         case "audit":     return "ladybug.fill"
         case "issues":    return "wrench.and.screwdriver.fill"
         case CommandConfig.prKind, CommandConfig.issueKind: return "exclamationmark.bubble.fill"
+        case AgentTaskQueue.slackAction: return "bubble.left.and.bubble.right.fill"
         default:          return "checklist"
         }
     }
@@ -889,6 +890,7 @@ enum DiplomatUI {
         case "audit":     return .indigo
         case "issues":    return .mint
         case CommandConfig.prKind, CommandConfig.issueKind: return .purple
+        case AgentTaskQueue.slackAction: return .blue
         default:          return .pink
         }
     }
@@ -1570,9 +1572,10 @@ struct AuditRow: View {
         case "review", "review-req": return "checklist"
         case "review-reply":         return "arrowshape.turn.up.left.fill"
         case "conflicts":            return "arrow.triangle.merge"
-        case "ci":                   return "hammer.fill"
+        case "ci", "ci-shared":      return "hammer.fill"
         case "audit":                return "ladybug.fill"
         case CommandConfig.prKind, CommandConfig.issueKind: return "exclamationmark.bubble.fill"
+        case AgentTaskQueue.slackAction: return "bubble.left.and.bubble.right.fill"
         case "nudge":                return "bolt.fill"
         case "quota-stall":          return "hourglass"
         case "merge":                return "checkmark.seal.fill"

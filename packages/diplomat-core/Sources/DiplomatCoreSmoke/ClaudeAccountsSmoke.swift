@@ -8,7 +8,8 @@ func claudeAccountsSmoke() throws {
     let fm = FileManager.default
     let home = fm.temporaryDirectory.appendingPathComponent(
         "diplomat-smoke-accounts-\(UUID().uuidString)", isDirectory: true).standardizedFileURL
-    let names = ["HOME", "DIPLOMAT_CONFIG", "DIPLOMAT_CLAUDE_DIR", ClaudeAccounts.configDirEnv]
+    let names = ["HOME", "DIPLOMAT_CONFIG", "DIPLOMAT_CLAUDE_DIR", "DIPLOMAT_CLAUDE",
+                 ClaudeAccounts.configDirEnv]
     let saved = names.map { ($0, ProcessInfo.processInfo.environment[$0]) }
     defer {
         for (name, value) in saved { if let value { setenv(name, value, 1) } else { unsetenv(name) } }
@@ -114,6 +115,21 @@ func claudeAccountsSmoke() throws {
     check(ClaudeAccounts.apply(a, to: env) == ["PATH": "/bin"])
     check(ClaudeAccounts.apply(quoted, to: env) == ["CLAUDE_CONFIG_DIR": "/it's here", "PATH": "/bin"])
 
+    // refreshLogin: `claude mcp list` signed in as the account asked for, not the one in use
+    let claudeLog = home.appendingPathComponent("claude.log")
+    let stub = home.appendingPathComponent("claude-stub")
+    try """
+    #!/bin/sh
+    echo "$* ${CLAUDE_CONFIG_DIR-unset}" >> '\(claudeLog.path)'
+    """.write(to: stub, atomically: true, encoding: .utf8)
+    chmod(stub.path, 0o755)
+    setenv("DIPLOMAT_CLAUDE", stub.path, 1)
+    check(ClaudeAccounts.current() == gmail)
+    ClaudeAccounts.refreshLogin(quoted, timeout: 10)
+    ClaudeAccounts.refreshLogin(a, timeout: 10)
+    let refreshed = (try? String(contentsOf: claudeLog, encoding: .utf8)) ?? ""
+    check(refreshed == "mcp list /it's here\nmcp list unset\n", "refreshLogin ran: \(refreshed)")
+
     // where Claude Code keeps each account's sign-in
     check(a.keychainService == "Claude Code-credentials")
     check(ClaudeAccount(id: "x", name: "", dir: "/Users/latekvo/.claude-gmail").keychainService
@@ -143,6 +159,12 @@ func claudeAccountsSmoke() throws {
     ClaudeAccounts.trust(repo.path, for: work)
     check((try? String(contentsOf: work.stateFile, encoding: .utf8)) == "not json",
           "an unreadable state file was rewritten")
+    // Foundation on macOS reads -1e400 as -infinity, which JSON cannot write back.
+    let unwritable = #"{"tipsHistory": {"x": -1e400}}"#
+    try Data(unwritable.utf8).write(to: work.stateFile)
+    ClaudeAccounts.trust(repo.path, for: work)
+    check((try? String(contentsOf: work.stateFile, encoding: .utf8)) == unwritable,
+          "a state file JSON cannot write back was rewritten")
     try Data(#"{"oauthAccount": {"emailAddress": "a@b"}, "projects": {"/elsewhere": {"allowedTools": ["x"]}, "\#(key)": {"hasTrustDialogAccepted": false, "allowedTools": ["Bash"]}}}"#.utf8)
         .write(to: work.stateFile)
     chmod(work.stateFile.path, 0o600)
@@ -308,12 +330,12 @@ private func accountTelemetrySmoke() throws {
         #"{"at": \#(at(6)), "ev": "queued", "key": "review:o/r#2@b", "account": "/g"}"#,
         #"{"at": \#(at(6)), "ev": "started", "key": "review:o/r#2@b"}"#,
         #"{"at": \#(at(5)), "ev": "done", "key": "review:o/r#2@b", "account": "/s"}"#,
-        #"{"at": \#(at(6)), "ev": "started", "key": "review:o/r#3@c", "account": ""}"#,
+        #"{"at": \#(at(6)), "ev": "started", "key": "review:o/r#3@c"}"#,
         #"{"at": \#(at(5)), "ev": "started", "key": "review:o/r#3@c", "account": "/g"}"#,
         #"{"at": \#(at(6)), "ev": "started", "key": "review:o/r#4@d", "account": "/nowhere"}"#,
     ])
-    check(ledger.tasks.map(\.account) == ["/g", "/s", "", "/nowhere"],
-          "a task's account is the first started or done naming one: \(ledger.tasks.map(\.account))")
+    check(ledger.tasks.map(\.account) == ["/g", "", "", "/nowhere"],
+          "a task's account is its first started's: \(ledger.tasks.map(\.account))")
     let s = Telemetry.summarize(ledger, now: now, days: 1, steps: 8, binCount: 4, z: 1.96,
                                 bucketHours: 4)
     check(s.accounts.map(\.id) == ["", "/g", "/s"], "one line per account, in order of first appearance")
@@ -325,11 +347,13 @@ private func accountTelemetrySmoke() throws {
           "each line's left now, nil once its newest reading is stale")
     check(s.accounts.map(\.resetsAt) == [5000, 4100, 3000], "each line's reset, off its newest reading")
     check(s.weekLeftPct == 40 && s.quota.count == 5, "the top-level reading keeps its meaning")
-    check(s.taskSpans.map(\.account) == ["/g", "/s", "", "/nowhere"])
+    check(s.taskSpans.map(\.account) == ["/g", "", "", "/nowhere"])
     check(s.taskSpans[0].startedPct == 85 && s.taskSpans[0].donePct == 70,
           "a marker sits on its account's line: \(s.taskSpans[0])")
-    check(s.taskSpans[1].startedPct == 30 && s.taskSpans[1].donePct == 30)
-    check(s.taskSpans[3].startedPct == 60, "an account read nowhere sits on the first line")
+    check(s.taskSpans[1].startedPct == 60 && s.taskSpans[1].donePct == 50,
+          "a later event's account moved a task's markers: \(s.taskSpans[1])")
+    check(s.taskSpans[3].startedPct == nil,
+          "an account read nowhere sat on another's line: \(s.taskSpans[3])")
     check(Telemetry.quotaRuns(s.accounts[1].points).map(\.count) == [2],
           "a line's nil reading is a silence drawn through, as on the week line")
     print("telemetry account assertions passed")

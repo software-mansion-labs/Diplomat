@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -1260,9 +1259,9 @@ class SwitchToggle(QAbstractButton):
 class Pill(QLabel):
     """A small state token: a word in a tint, on a capsule of the same tint.
 
-    Used for everything Settings *reports* rather than sets - a monitor's live/idle, the
-    allocator's version - and, via :meth:`set_mark`, for one present/missing part of a
-    multi-part install.
+    Used for everything a settings card *reports* rather than sets - a daemon's state,
+    the allocator's version - and, via :meth:`set_mark`, for one present/missing part of
+    a multi-part install.
     """
 
     def __init__(self, text: str = "", tint: str = "#8E8E93") -> None:
@@ -1299,7 +1298,7 @@ class SegmentedControl(QWidget):
     changed = Signal(object)
 
     def __init__(self, options: list[tuple[str, object]], *,
-                 tint: str = SWITCH_TINT) -> None:
+                 tint: str = SWITCH_TINT, font_px: int = 11) -> None:
         super().__init__()
         self._keys: list[object] = []
         self._group = QButtonGroup(self)
@@ -1317,10 +1316,18 @@ class SegmentedControl(QWidget):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setStyleSheet(
                 "QPushButton { border: none; border-radius: 5px; padding: 4px 8px;"
-                " font-size: 11px; color: palette(text); background: transparent; }"
+                f" font-size: {font_px}px; color: palette(text); background: transparent; }}"
                 f"QPushButton:checked {{ background-color: {tint_bg(tint, 0.85)};"
                 " color: white; font-weight: 600; }"
+                "QPushButton:disabled { color: rgba(128,128,128,0.55); }"
+                f"QPushButton:checked:disabled {{ background-color: {tint_bg(tint, 0.3)};"
+                " color: rgba(255,255,255,0.8); }"
             )
+            # Wide enough for the label in the checked state's bold.
+            bold = btn.font()
+            bold.setPixelSize(font_px)
+            bold.setBold(True)
+            btn.setMinimumWidth(round(QFontMetricsF(bold).horizontalAdvance(label)) + 18)
             self._group.addButton(btn, index)
             self._keys.append(key)
             row.addWidget(btn, 1)
@@ -1364,49 +1371,6 @@ class ToggleChip(QPushButton):
         )
 
 
-class ChoiceChips(QWidget):
-    """One-of-many as a grid of chips, all visible at once.
-
-    :class:`SegmentedControl`'s wide cousin, for a choice too long to sit in one
-    row — the spawn terminal, of which Linux knows seven. A dropdown would hide
-    six of them behind a click, including whichever ones are actually installed.
-
-    ``changed`` carries the selected key.
-    """
-
-    changed = Signal(object)
-
-    def __init__(self, options: list[tuple[str, object]], *, columns: int = 3,
-                 tint: str = SWITCH_TINT) -> None:
-        super().__init__()
-        self._keys: list[object] = []
-        self._group = QButtonGroup(self)
-        self._group.setExclusive(True)
-        grid = QGridLayout(self)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(4)
-        for index, (label, key) in enumerate(options):
-            chip = ToggleChip(label, tint=tint)
-            self._group.addButton(chip, index)
-            self._keys.append(key)
-            grid.addWidget(chip, index // columns, index % columns)
-        self._group.idClicked.connect(lambda i: self.changed.emit(self._keys[i]))
-
-    def chip(self, key: object) -> ToggleChip | None:
-        return (self._group.button(self._keys.index(key))
-                if key in self._keys else None)
-
-    def set_value(self, key: object) -> None:
-        """Select the chip for ``key``, without emitting ``changed`` — this is the
-        store writing to the UI, not the UI writing to the store."""
-        if key in self._keys:
-            self._group.button(self._keys.index(key)).setChecked(True)
-
-    def value(self) -> object | None:
-        checked = self._group.checkedId()
-        return self._keys[checked] if checked >= 0 else None
-
-
 class SliderSetting(QWidget):
     """A slider with the value in a badge beside it and the ends of the range
     named underneath.
@@ -1417,6 +1381,8 @@ class SliderSetting(QWidget):
     """
 
     changed = Signal(int)
+    #: The slider let go of after a drag.
+    released = Signal()
 
     def __init__(self, *, label: str, minimum: int, maximum: int, step: int = 1,
                  min_label: str, max_label: str, tint: str = "#FF9500") -> None:
@@ -1438,6 +1404,7 @@ class SliderSetting(QWidget):
         self._slider.setTickPosition(QSlider.TickPosition.TicksBelow)
         self._slider.setTickInterval(step)
         self._slider.valueChanged.connect(self._on_changed)
+        self._slider.sliderReleased.connect(self.released)
         row.addWidget(self._slider, 1)
         self._badge = QLabel("")
         self._badge.setStyleSheet(
@@ -1491,6 +1458,10 @@ class SliderSetting(QWidget):
     def value(self) -> int:
         return self._slider.value()
 
+    def held(self) -> bool:
+        """Being dragged."""
+        return self._slider.isSliderDown()
+
     def minimum(self) -> int:
         return self._slider.minimum()
 
@@ -1500,8 +1471,8 @@ class SliderSetting(QWidget):
 
 def settings_card(glyph: str, title: str, tint: str, *,
                   foreign_title: bool = False) -> tuple[QWidget, QVBoxLayout, Pill]:
-    """One block of Settings: a tinted glyph, a caps title, a state pill, and the
-    rows under them on a soft card.
+    """One block of a screen's own settings: a tinted glyph, a caps title, a state
+    pill, and the rows under them on a soft card.
 
     ``foreign_title``: a title this program did not write (a pool id an invite named),
     elided in the middle to fit.
@@ -1554,16 +1525,12 @@ class SettingRow(QWidget):
     """One setting: its name, the control that sets it, and — under both — an
     optional one-line summary.
 
-    ``detail`` is the long-form paragraph, drawn only while the header's *Explain*
-    switch is on (:meth:`set_explain`), so the screen defaults to something you can
-    scan and still holds every word of what a knob does.
-
     ``stacked`` puts the control under the title instead of beside it, for the wide
     ones (a text field, a segmented picker) that have no room in a trailing slot.
     """
 
     def __init__(self, title: str, control: QWidget, *, summary: str | None = None,
-                 detail: str | None = None, stacked: bool = False) -> None:
+                 stacked: bool = False) -> None:
         super().__init__()
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
@@ -1572,7 +1539,7 @@ class SettingRow(QWidget):
         name = QLabel(title)
         name.setStyleSheet("font-size: 11px; font-weight: 600;")
         # The title is a separate label, so a screen reader on the control alone
-        # would read a bare switch. Twin of `switchControl(_:_:)` in SettingsView.swift.
+        # would read a bare switch.
         self._control = control
         if not control.accessibleName():
             control.setAccessibleName(title)
@@ -1590,7 +1557,7 @@ class SettingRow(QWidget):
         # Under the control either way: half of these lines report what the control
         # currently resolves to (which handle is in force, where `cd` will land),
         # and a consequence reads wrong above its cause.
-        # Plain, like the detail below: a summary can quote a path or a daemon's words.
+        # Plain: a summary can quote a path or a daemon's words.
         self._summary = QLabel(summary or "")
         self._summary.setTextFormat(Qt.TextFormat.PlainText)
         self._summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -1598,20 +1565,6 @@ class SettingRow(QWidget):
         self._summary.setStyleSheet(muted(10))
         self._summary.setVisible(bool(summary))
         col.addWidget(self._summary)
-
-        # Built whether or not there is a paragraph yet: a row whose detail is
-        # state-dependent (the runner's, the repo root's) would otherwise have
-        # nowhere to put one when it acquires it.
-        self._explain = False
-        self._detail = QLabel(detail or "")
-        self._detail.setTextFormat(Qt.TextFormat.PlainText)
-        self._detail.setWordWrap(True)
-        self._detail.setStyleSheet(
-            muted(10) + " background-color: rgba(128,128,128,0.09);"
-            " border-radius: 6px; padding: 5px 7px;"
-        )
-        self._detail.setVisible(False)
-        col.addWidget(self._detail)
 
     def set_summary(self, text: str, *, color: str | None = None) -> None:
         """Rewrite the one-liner — for the rows whose summary reports live state
@@ -1624,31 +1577,3 @@ class SettingRow(QWidget):
 
     def summary(self) -> str:
         return self._summary.text()
-
-    def set_detail(self, text: str | None) -> None:
-        """Rewrite the paragraph — for the rows whose explanation depends on state
-        (which runner is chosen, whether the repo root resolves)."""
-        self._detail.setText(text or "")
-        self._detail.setVisible(bool(text) and self._explain)
-
-    def set_explain(self, on: bool) -> None:
-        self._explain = on
-        self._detail.setVisible(on and bool(self._detail.text()))
-
-
-def nested_settings(tint: str) -> tuple[QWidget, QVBoxLayout]:
-    """Settings that belong to the switch above them, indented behind a tinted rail
-    — so the dependency is drawn rather than left to be inferred from an indent,
-    which is all that distinguished the nested verdict policy before."""
-    host = QWidget()
-    row = QHBoxLayout(host)
-    row.setContentsMargins(1, 0, 0, 0)
-    row.setSpacing(9)
-    rail = QFrame()
-    rail.setFixedWidth(2)
-    rail.setStyleSheet(f"background-color: {tint_bg(tint, 0.4)}; border-radius: 1px;")
-    row.addWidget(rail)
-    col = QVBoxLayout()
-    col.setSpacing(9)
-    row.addLayout(col, 1)
-    return host, col

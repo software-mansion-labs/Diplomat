@@ -8,7 +8,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 "$HERE/uninstall-autoupdate.sh" 2>/dev/null || true
 "$HERE/uninstall-watchdog.sh" 2>/dev/null || true
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-rm -f "$HOME/Library/LaunchAgents/$LABEL.plist"
+"$HERE/uninstall-login-entry.sh"
 . "$HERE/agent-launcher.sh"
 rm -rf "$LAUNCHER"
 rmdir "$(dirname "$LAUNCHER")" 2>/dev/null || true

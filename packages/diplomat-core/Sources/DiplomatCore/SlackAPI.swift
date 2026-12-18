@@ -38,6 +38,15 @@ public struct SlackMatch: Equatable, Sendable {
     }
 
     public var id: String { "\(channel.id):\(ts)" }
+
+    /// The thread a reply is in, from its permalink's `thread_ts`; "" for a message that
+    /// is no reply.
+    public var threadTS: String {
+        guard let query = URLComponents(string: permalink)?.queryItems,
+              let t = query.first(where: { $0.name == "thread_ts" })?.value,
+              t != ts, CommsTS.number(t) != nil else { return "" }
+        return t
+    }
 }
 
 /// What `slack_read_user_profile` says about one user.
@@ -132,7 +141,8 @@ public enum SlackSearchPage {
             && Int(parts[2]) != nil && Int(parts[4]) != nil
     }
 
-    /// One result's lines: fields up to `Text:`, then the text, then the `---` rule.
+    /// One result's lines: fields up to `Text:`, then the text, then the `---` rule. The
+    /// server quotes the text, each line led by `>`; that quoting is not the sender's.
     private static func match(_ lines: [String]) -> SlackMatch? {
         guard let textAt = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "Text:" }) else {
             return nil
@@ -141,6 +151,9 @@ public enum SlackSearchPage {
         while let last = body.last, last.isEmpty { body.removeLast() }
         if body.last == "---" { body.removeLast() }
         while let last = body.last, last.isEmpty { body.removeLast() }
+        if !body.isEmpty, body.allSatisfy({ $0.isEmpty || $0.hasPrefix(">") }) {
+            body = body.map { $0.hasPrefix("> ") ? String($0.dropFirst(2)) : String($0.dropFirst()) }
+        }
         var channel = SlackMatch.Channel(id: "")
         var ts = "", user = "", name = "", permalink = "", bot = false
         for line in lines[..<textAt] {
@@ -186,9 +199,10 @@ public enum SlackSearchPage {
 /// Which matches become pings, and why. Pure.
 public enum CommsMatch {
     /// Read off the match, not the query that found it, so a message two queries find is
-    /// one ping with both reasons.
-    public static func reasons(for match: SlackMatch, me: CommsIdentity,
-                               keywords: [String]) -> (reasons: [CommsReason], keyword: String?) {
+    /// one ping with both reasons; `.thread` alone comes from the query (`inThread`), as
+    /// nothing on a reply says who else posted in its thread.
+    public static func reasons(for match: SlackMatch, me: CommsIdentity, keywords: [String],
+                               inThread: Bool = false) -> (reasons: [CommsReason], keyword: String?) {
         var out: [CommsReason] = []
         if match.channel.isDM { out.append(.dm) }
         if !me.userID.isEmpty,
@@ -197,6 +211,7 @@ public enum CommsMatch {
         }
         let keyword = keywords.first { containsWord(match.text, $0) }
         if keyword != nil { out.append(.keyword) }
+        if inThread, !match.threadTS.isEmpty { out.append(.thread) }
         return (out, keyword)
     }
 
@@ -215,19 +230,22 @@ public enum CommsMatch {
         }
     }
 
+    /// `inThread`: the thread query found it.
     public static func message(from match: SlackMatch, sender: SlackProfile?, me: CommsIdentity,
-                               settings: CommsSettings) -> CommsMessage? {
+                               settings: CommsSettings, inThread: Bool = false) -> CommsMessage? {
         guard CommsTS.number(match.ts) != nil, !match.channel.id.isEmpty,
               admit(match, sender: sender, me: me, allowlist: settings.senderAllowlist),
               let sender else { return nil }
-        let (reasons, keyword) = self.reasons(for: match, me: me, keywords: settings.keywords)
+        let (reasons, keyword) = self.reasons(for: match, me: me, keywords: settings.keywords,
+                                              inThread: inThread)
         guard !reasons.isEmpty else { return nil }
         return CommsMessage(id: match.id, channelID: match.channel.id,
                             channelName: match.channel.name, isDM: match.channel.isDM,
                             userID: match.user,
                             userName: sender.username.isEmpty ? match.displayName : sender.username,
                             teamID: sender.workspace, text: match.text, ts: match.ts,
-                            permalink: match.permalink, reasons: reasons, keyword: keyword)
+                            permalink: match.permalink, reasons: reasons, keyword: keyword,
+                            threadTS: match.threadTS)
     }
 
     /// Case-insensitive, with no letter or digit either side of `word`. A `*` in `word`
@@ -477,6 +495,38 @@ public struct SlackAPI {
         }
     }
 
+    /// `slack_get_reactions`' text: `:name: × n — user (Uxxx), …` lines, or a line
+    /// saying there are none.
+    public func reactions(channel: String, ts: String) throws -> String {
+        let obj = try toolJSON("slack_get_reactions", ["channel_id": channel, "message_ts": ts])
+        guard let text = obj["result"] as? String else { throw SlackError.badResponse }
+        return text
+    }
+
+    /// `emoji` without colons. Slack answers an emoji the workspace lacks with an error
+    /// (`invalid_name`), and a repeat with success.
+    public func addReaction(channel: String, ts: String, emoji: String) throws {
+        _ = try toolJSON("slack_add_reaction", ["channel_id": channel, "message_ts": ts,
+                                                 "emoji": emoji])
+    }
+
+    /// `slack_read_thread`'s text for the thread `ts` opens: its first message and replies.
+    public func thread(channel: String, ts: String, limit: Int) throws -> String {
+        let obj = try toolJSON("slack_read_thread", ["channel_id": channel, "message_ts": ts,
+                                                      "limit": limit])
+        guard let text = obj["messages"] as? String else { throw SlackError.badResponse }
+        return text
+    }
+
+    /// `slack_read_channel`'s text: up to `limit` messages at or before `latest`, newest
+    /// first.
+    public func history(channel: String, latest: String, limit: Int) throws -> String {
+        let obj = try toolJSON("slack_read_channel", ["channel_id": channel, "latest": latest,
+                                                       "limit": limit])
+        guard let text = obj["messages"] as? String else { throw SlackError.badResponse }
+        return text
+    }
+
     /// Results `from`... one per call, until `want` distinct ones or the end. A message
     /// posted meanwhile shifts every index by one, so a repeat asks one further.
     private func singles(_ query: CoreAssets.CommsModel.Query, after: Int, from: Int,
@@ -656,9 +706,8 @@ public struct SlackAPI {
     /// them; `-q` comes first so no `~/.curlrc` is read (a `verbose` would print the token, a
     /// `write-out` corrupt the answer).
     public static func curl(_ request: Request) throws -> (status: Int, headers: [String: String], body: Data) {
-        guard let curl = ["/usr/bin/curl", "/bin/curl"].first(where: {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }) ?? LoginShell.onPath("curl") else {
+        guard let curl = ["/usr/bin/curl", "/bin/curl"].first(where: LoginShell.isExecutable)
+                ?? LoginShell.onPath("curl") else {
             throw SlackError.transport("curl is not installed")
         }
         func quoted(_ s: String) -> String {

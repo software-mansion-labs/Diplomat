@@ -18,7 +18,7 @@ public enum PipelineGate {
         }
     }
 
-    /// A file the fast track never merges a change to.
+    /// A path whose change floors a PR at high risk.
     public static func isDenied(_ path: String, _ floor: CoreAssets.PipelineModel.Floor) -> Bool {
         let parts = path.split(separator: "/").map { $0.lowercased() }
         guard let name = parts.last else { return true }
@@ -53,17 +53,15 @@ public enum PipelineGate {
         return true
     }
 
-    /// The least rating a diff allows.
+    /// The least rating a diff allows, by `pipeline.json`'s floor.
     public static func floor(files: [ChangedFile], changedFiles: Int) -> PipelineRating {
-        floorWithReasons(files: files, changedFiles: changedFiles).rating
+        guard let f = (try? CoreAssets.pipeline())?.floor else { return PipelineRating(risk: .high, complexity: .high) }
+        return floorWithReasons(files: files, changedFiles: changedFiles, floor: f).rating
     }
 
-    /// `floor`, with the reason for each raise.
-    static func floorWithReasons(files: [ChangedFile], changedFiles: Int)
+    /// The least rating a diff allows by `f`, with the reason for each raise.
+    static func floorWithReasons(files: [ChangedFile], changedFiles: Int, floor f: CoreAssets.PipelineModel.Floor)
         -> (rating: PipelineRating, reasons: [String]) {
-        guard let f = (try? CoreAssets.pipeline())?.floor else {
-            return (PipelineRating(risk: .high, complexity: .high), ["assets/pipeline.json could not be read"])
-        }
         var risk = PipelineLevel.low, complexity = PipelineLevel.low
         var reasons: [String] = []
         func raise(_ level: inout PipelineLevel, to floor: PipelineLevel, _ why: String) {
@@ -78,7 +76,7 @@ public enum PipelineGate {
         }
         for file in files {
             if isDenied(file.path, f) {
-                raise(&risk, to: .high, "touches \(file.path), which the fast track never merges")
+                raise(&risk, to: .high, "touches \(file.path), a denied path")
             }
             // A name alone would let a new module called `test_*.py` pass as a test.
             let addedTest = file.changeType == "ADDED" && inTestDir(file.path, f)
@@ -109,16 +107,12 @@ public enum PipelineGate {
     }
 
     /// What the diff's text adds to `floor`. A moved submodule is high risk: GitHub lists it
-    /// as one modified line whatever it pulls in. So is what the rater cannot read: a diff past
-    /// its length, or a binary file's content; and a denied path renamed away, which the
-    /// files list names by its new path only.
-    static func diffFloor(_ diff: String, diffChars: Int) -> (rating: PipelineRating, reasons: [String]) {
+    /// as one modified line whatever it pulls in. So is what the rater cannot read: a binary
+    /// file's content, or a Git LFS file's, whose diff is its pointer; and a denied path
+    /// renamed away, which the files list names by its new path only.
+    static func diffFloor(_ diff: String) -> (rating: PipelineRating, reasons: [String]) {
         var rating = PipelineRating(risk: .low, complexity: .low)
         var reasons: [String] = []
-        if diff.count > diffChars {
-            rating.risk = .high
-            reasons.append("its diff is longer than the \(diffChars) characters the rater reads")
-        }
         let moved = diff.split(separator: "\n").contains {
             $0.hasPrefix("+Subproject commit ") || $0.hasPrefix("-Subproject commit ")
         }
@@ -130,6 +124,10 @@ public enum PipelineGate {
         if lines.contains(where: { $0.hasPrefix("Binary files ") && $0.hasSuffix(" differ") }) {
             rating.risk = .high
             reasons.append("changes a binary file")
+        }
+        if lines.contains(where: { $0.hasPrefix("+oid sha256:") }) {
+            rating.risk = .high
+            reasons.append("changes a Git LFS file")
         }
         if let f = (try? CoreAssets.pipeline())?.floor {
             for line in lines where line.hasPrefix("rename from ") {
@@ -407,7 +405,7 @@ public enum PipelineGate {
         if !c.trackLabels { return .offTrack }
         if let held = closes(c.fixesCandidate, c.closesUnwritable) { return held }
         if !c.takenOver && c.rating?.fits(c.limit) != true { return .rated(c.rating) }
-        if !c.takenOver && !c.floor.fits(c.limit) { return .floor(c.floor) }
+        if !c.takenOver && !c.floor.floorFits(c.limit) { return .floor(c.floor) }
         if c.mergeable == "CONFLICTING" { return .conflicting }
         if c.mergeable != "MERGEABLE" || ["", "UNKNOWN"].contains(c.mergeState) { return .mergeabilityUnknown }
         // `--admin` merges a PR behind its base without testing it against the base; GitHub

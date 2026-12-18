@@ -1321,10 +1321,6 @@ private extension NetworkTestRun {
                                          offeredAt: drawnAt.timeIntervalSince1970 - 600,
                                          now: drawnAt)
                     == "running on this machine · offered 10m ago")
-        check("Settings says under the switch where the rest is",
-              NetworkText.settingsExplanation == NetworkText.explanation
-                + " While it is on, no agent starts in a terminal on this machine. The pools "
-                + "and the hours a job may take are on the Network screen.")
     }
 
     func taskOf(_ n: Int) -> String {

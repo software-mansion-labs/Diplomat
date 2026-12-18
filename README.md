@@ -38,8 +38,8 @@ flowchart TB
 
 Every open issue of your GitHub and GitLab repos and Linear teams, and every open PR of yours, is rated
 for risk and complexity, kept on this machine and labelled where you choose. Outside GitLab, an issue
-within its repo's limit (low/low by default) gets a fix PR; that PR, within it too, is reviewed until clean, rated again at
-that head, and merged with your admin rights. Anything else is left to you, unless you hand it to
+within its repo's limit (low/low by default) gets a fix PR; that PR, within it too, is reviewed until clean, rated again
+if the review changed it, and merged with your admin rights. Anything else is left to you, unless you hand it to
 Diplomat whatever its rating. Issues, sub-issues, the PRs fixing them and the PRs stacked on those
 are drawn as one graph.
 Off by default, every repo and every step its own switch. [More](docs/pipeline.md)
@@ -48,7 +48,8 @@ Off by default, every repo and every step its own switch. [More](docs/pipeline.m
 
 ### Comms - Slack, handled before you read it
 
-A DM, an @-mention or a keyword becomes a ping. Triage turns a request into work: a review or fix is
+A DM, an @-mention, a keyword or a reply in a thread you are in becomes a ping, and each conversation's
+new pings are triaged together. Triage turns a request into work: a review or fix is
 queued, queued work is bumped, a bug report gets an agent reproducing it, and a sender trying to
 hijack an agent is banned. [More](docs/comms.md)
 
@@ -112,25 +113,30 @@ DIPLOMAT_SELF_REPO=~/dev/diplomat szpont   # use your own checkout (never pulled
 <details>
 <summary><b>Defaults</b> - the monitors open real terminal windows and push to your PR branches</summary>
 
-Everything here can be changed in Settings (⚙︎).
+Each row is a setting (⚙︎); [Settings](docs/settings.md) lists every one with its range.
 
 | Behaviour | Default |
 |---|---|
-| Fix my PRs: conflicts, failing CI and review threads | **on** |
+| Fix my PRs: conflicts, failing CI and review threads | **on**, 3 tries per conflicting commit |
 | Review PRs that request me | **on**, from any author (an allowlist narrows it) |
-| Depth of those reviews | **standard**; my own PRs **max** (a per-author table sets others) |
-| Submit approve / request-changes verdicts | **off**, a neutral `COMMENT` review |
-| Thank-you review (body only) on a perfectly clean PR | **on** |
-| Reproduce and fix new community issues | **on**, issues filed from then on |
+| Depth of those reviews | **standard**; my own PRs **max** (a per-author table sets others); replies to threads on my PRs **deep** |
+| Approve or request changes | **off**, a neutral `COMMENT` review |
+| Thank-you note on a clean PR (a comment, never an approval) | **on** |
 | Act on my `!Diplomat` comments on PRs and issues | **on**, any of the last 30 days without your 👀 |
-| Nudge agents stalled on API errors | **on** |
+| Start queued tasks automatically | **on** |
 | Automatic agents running at once | **2** (1-16) |
+| Check GitHub | every **3 minutes** |
 | Hold automatic work when the limit runs low | **on**: 95% confidence; until a task can be priced, keeps 20% of a window (or $1 of credit once Hermes has billed a task) |
-| Give up on an automatic run after 4 h | **on** |
-| Offer every job to the Diplomacy Network | **off** |
-| Agent runner | **Claude Code** (or OpenCode, Hermes) |
+| Hold automatic work below free memory / free disk | **20%** / **5 GiB**; stop the heaviest agent below **5%** memory |
+| Continue agents stalled on Claude API errors | **on** |
+| Count a silent agent as done | after **20 minutes** |
+| Give up on an automatic run | **on**, after **4 h** |
+| Agent | **Claude Code** (or OpenCode, Hermes), on the model it picks |
 | Where agents run | **a terminal window each** (or headless, in tmux) |
-| Comms (Slack watcher) | **off** |
+| Open at login, reopen after a crash, update daily at 06:00 | as installed; `install-autostart.sh` turns all three on |
+| Offer every job to the Diplomacy Network | **off** |
+| Watch Slack (Comms) | **off**; checks every 5 minutes once on |
+| Act on my `c.c. Diplomat` Slack messages, while Comms watches | **on**, any of the last 7 days without your `:diplomat-is-working-on-this:` |
 | Pipeline: rating, fix PRs, fast track, merges with admin rights | **off**, each switch |
 
 Agents use your full `gh` login unless you give them

@@ -25,7 +25,7 @@ import urllib.parse
 from diplomat_runtime import commands, core, gh, gitlab, glab
 from diplomat_runtime.autofix import (PRSnapshot, ReviewRequest, bases_needed,
                                       ci_base_commits, ci_base_ref, ci_read)
-from diplomat_runtime.models import (API, OpenIssue, complete_review_threads,
+from diplomat_runtime.models import (API, complete_review_threads,
                                      is_unanswered_run_finding, thread_owed)
 from diplomat_runtime.prref import LocalRepo, item_key
 
@@ -180,10 +180,15 @@ def react_to_command(root: LocalRepo, comment: commands.ForgeComment) -> None:
         raise gh.GHError(why)
 
 
-def fetch_open_issues(root: LocalRepo) -> list[OpenIssue]:
-    """The repo's newest open issues, the same read the panel lists them from, for
-    the new-community-issue monitor (:meth:`Store._poll_community_issues`)."""
-    return API.fetch_open_issues(root)
+def fetch_my_pr_comments(root: LocalRepo, number: int, me: str) -> list[str]:
+    """The bodies of ``me``'s conversation comments on PR ``number``, every page."""
+    rows = json.loads(gh.run(["api", f"repos/{root.slug}/issues/{number}/comments", "--paginate"]))
+    return [r.get("body") or "" for r in rows
+            if ((r.get("user") or {}).get("login") or "").lower() == me.lower()]
+
+
+def post_pr_comment(root: LocalRepo, number: int, body: str) -> None:
+    gh.run(["pr", "comment", str(number), "-R", root.slug, "--body", body])
 
 
 def _parse_review_requests(env: dict, me: str) -> list[ReviewRequest]:

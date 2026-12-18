@@ -6,7 +6,7 @@ import Foundation
 // operator's open PRs, is rated for risk and complexity, and one within its root's limit
 // outside GitLab goes down the fast track:
 // issue -> fix PR -> the PR rated on its own -> reviewed until clean -> rated again at that
-// head -> merged with no human review. Anything else is left to a human. The state is
+// head if the review changed it -> merged with no human review. Anything else is left to a human. The state is
 // `PipelineLog.dir`, the ratings included, the trackers' `diplomat:` labels, and Diplomat's
 // clean-marker reviews. The Linux front-end reaches `PipelineTick` through `diplomat-core
 // pipeline-tick`, never by reimplementing it.
@@ -29,10 +29,11 @@ public struct PipelineRating: Codable, Equatable, Sendable {
     }
 
     public static let low = PipelineRating(risk: .low, complexity: .low)
-    /// The highest limit a root may set: a high-risk item takes a takeover.
-    public static let maxLimit = PipelineRating(risk: .medium, complexity: .high)
 
     public func fits(_ limit: PipelineRating) -> Bool { risk <= limit.risk && complexity <= limit.complexity }
+
+    /// `fits`, for a PR's diff floor: a high-risk one (`PipelineGate`'s hard stops) fits no limit.
+    public func floorFits(_ limit: PipelineRating) -> Bool { risk < .high && fits(limit) }
 
     public func atLeast(_ floor: PipelineRating) -> PipelineRating {
         PipelineRating(risk: max(risk, floor.risk), complexity: max(complexity, floor.complexity))
@@ -57,7 +58,8 @@ public enum PipelineKind: String, Codable, Sendable { case issue, pr }
 /// Where an item stands. An issue: `unrated`, then `human` or `candidate` (within its limit, or
 /// taken over), or `fractured` into children; `fixing` once an open PR fixes it; `closed`. A PR:
 /// `unrated`, then `human` or `fast-track`; `clean` once a Diplomat clean marker names its
-/// head; `cleared` once this Diplomat rated it within its limit again at that head, or put `cleared`
+/// head; `cleared` once its rating at that head, this Diplomat's second or the one kept for a change
+/// the review left as it was, is within its limit, or Diplomat put `cleared`
 /// on it there for a takeover (its log or state says so:
 /// the `cleared` label alone, which anyone with triage rights can add, does not), and at a
 /// later head carrying that head's change unchanged; `merged` or `closed`.
@@ -360,7 +362,7 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
         public var repo: String
         public var path: String
         public var me: String
-        /// The highest rating its fast track takes, at most `PipelineRating.maxLimit`.
+        /// The highest rating its fast track takes.
         public let limit: PipelineRating
         /// A GitLab root's host; nil on GitHub.
         public var host: String?
@@ -374,8 +376,7 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
             self.repo = repo
             self.path = path
             self.me = me
-            self.limit = PipelineRating(risk: min(limit.risk, PipelineRating.maxLimit.risk),
-                                        complexity: min(limit.complexity, PipelineRating.maxLimit.complexity))
+            self.limit = limit
             self.host = host
         }
 
@@ -446,6 +447,41 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
         public var isEmpty: Bool { rate.isEmpty && fracture.isEmpty && takeover.isEmpty && revoke.isEmpty }
     }
 
+    /// The operator's policy, global to every root, overriding `pipeline.json` where set
+    /// (`CoreAssets.PipelineModel.applying`). A field missing or of another type is unset.
+    public struct Policy: Codable, Equatable, Sendable {
+        /// Override `rater.model` (rates and splits issues) and `rater.prModel`; blank keeps
+        /// the file's.
+        public var issueModel: String
+        public var prModel: String
+        /// Override each of `CoreAssets.PipelineModel.policyLimits`, by name; one outside its
+        /// `settingsRanges` range keeps the file's.
+        public var limits: [String: Int]
+        /// Override `triageLabels` and `stopLabels` whole, as typed: labels between commas or
+        /// new lines; none keeps the file's.
+        public var skipLabels: String
+        public var stopLabels: String
+
+        public init(issueModel: String = "", prModel: String = "", limits: [String: Int] = [:],
+                    skipLabels: String = "", stopLabels: String = "") {
+            self.issueModel = issueModel
+            self.prModel = prModel
+            self.limits = limits
+            self.skipLabels = skipLabels
+            self.stopLabels = stopLabels
+        }
+
+        private enum CodingKeys: String, CodingKey { case issueModel, prModel, limits, skipLabels, stopLabels }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            func text(_ key: CodingKeys) -> String { ((try? c.decodeIfPresent(String.self, forKey: key)) ?? nil) ?? "" }
+            self.init(issueModel: text(.issueModel), prModel: text(.prModel),
+                      limits: ((try? c.decodeIfPresent([String: Int].self, forKey: .limits)) ?? nil) ?? [:],
+                      skipLabels: text(.skipLabels), stopLabels: text(.stopLabels))
+        }
+    }
+
     public var roots: [Root]
     public var linearTeams: [LinearTeam]
     /// The `slug`s, lowercased, of the roots switched off: a Linear team mapped to one is not
@@ -473,12 +509,13 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
     /// The ids of the items the front-end holds a pipeline ask or attempt record for, which a
     /// sync reads even past a cap or once closed, so `read` can take each back.
     public var queued: [String]
+    public var policy: Policy
 
     public init(roots: [Root], linearTeams: [LinearTeam] = [], offRoots: [String] = [], rate: Bool = false,
                 mirrorGitHub: Bool = false, mirrorLinear: Bool = false, mirrorGitLab: Bool = false,
                 mirrorScope: PipelineMirrorScope = .prs,
                 fix: Bool = false, fastTrack: Bool = false, merge: Bool = false, fracture: Bool = false,
-                force: Force? = nil, queued: [String] = []) {
+                force: Force? = nil, queued: [String] = [], policy: Policy = Policy()) {
         self.roots = roots
         self.linearTeams = linearTeams
         self.offRoots = offRoots
@@ -493,14 +530,16 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
         self.fracture = fracture
         self.force = force
         self.queued = queued
+        self.policy = policy
     }
 
     private enum CodingKeys: String, CodingKey {
         case roots, linearTeams, offRoots, rate, mirrorGitHub, mirrorLinear, mirrorGitLab, mirrorScope, fix,
-             fastTrack, merge, fracture, force, queued
+             fastTrack, merge, fracture, force, queued, policy
     }
 
-    /// A missing field reads as empty, a missing switch as off, and a missing scope as `prs`.
+    /// A missing field reads as empty, a missing switch as off, a missing scope as `prs`, and a
+    /// missing or non-object policy as none.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func on(_ key: CodingKeys) throws -> Bool { try c.decodeIfPresent(Bool.self, forKey: key) ?? false }
@@ -513,7 +552,40 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
                   fix: try on(.fix), fastTrack: try on(.fastTrack),
                   merge: try on(.merge), fracture: try on(.fracture),
                   force: try c.decodeIfPresent(Force.self, forKey: .force),
-                  queued: try c.decodeIfPresent([String].self, forKey: .queued) ?? [])
+                  queued: try c.decodeIfPresent([String].self, forKey: .queued) ?? [],
+                  policy: ((try? c.decodeIfPresent(Policy.self, forKey: .policy)) ?? nil) ?? Policy())
+    }
+}
+
+extension CoreAssets.PipelineModel {
+    /// Each limit `PipelineSettings.Policy.limits` may override, by its key there.
+    static var policyLimits: [(name: String, path: WritableKeyPath<Self, Int>)] {
+        [("maxFiles", \.floor.maxFiles), ("maxSourceFiles", \.floor.maxSourceFiles),
+         ("maxSourceLines", \.floor.maxSourceLines), ("maxTestLines", \.floor.maxTestLines)]
+    }
+
+    /// The file's value of limit `name` (a `PipelineSettings.Policy.limits` key) and the range
+    /// an override is held to; nil for an unknown name or one without a valid range.
+    public func policyLimit(_ name: String) -> (value: Int, range: ClosedRange<Int>)? {
+        guard let path = Self.policyLimits.first(where: { $0.name == name })?.path,
+              let r = settingsRanges[name], r.count == 2, r[0] <= r[1] else { return nil }
+        return (self[keyPath: path], r[0]...r[1])
+    }
+
+    /// This model with `policy` overriding what it sets.
+    public func applying(_ policy: PipelineSettings.Policy) -> Self {
+        var m = self
+        let issue = policy.issueModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pr = policy.prModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !issue.isEmpty { m.rater.model = issue }
+        if !pr.isEmpty { m.rater.prModel = pr }
+        for (name, path) in Self.policyLimits {
+            if let v = policy.limits[name], policyLimit(name)?.range.contains(v) == true { m[keyPath: path] = v }
+        }
+        let skip = CommsSettings.keywordList(policy.skipLabels), stop = CommsSettings.keywordList(policy.stopLabels)
+        if !skip.isEmpty { m.triageLabels = skip }
+        if !stop.isEmpty { m.stopLabels = stop }
+        return m
     }
 }
 

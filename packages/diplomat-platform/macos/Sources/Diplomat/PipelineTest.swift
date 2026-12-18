@@ -103,7 +103,95 @@ private extension PipelineTestRun {
         store.pipelineDepths = [:]
         store.pipelineRoots = nil
         store.pipelineLinearTeamsRaw = "ENG=o/r"
+        filePolicy()
         store.pipelineForce = PipelineSettings.Force()
+    }
+
+    /// The policy unset: `pipeline.json`'s.
+    func filePolicy() {
+        store.pipelineIssueModel = ""
+        store.pipelinePRModel = ""
+        store.pipelineFloorFiles = Store.pipelinePolicyLimit(nil, "maxFiles")
+        store.pipelineFloorSourceFiles = Store.pipelinePolicyLimit(nil, "maxSourceFiles")
+        store.pipelineFloorSourceLines = Store.pipelinePolicyLimit(nil, "maxSourceLines")
+        store.pipelineFloorTestLines = Store.pipelinePolicyLimit(nil, "maxTestLines")
+        store.pipelineSkipLabels = ""
+        store.pipelineStopLabels = ""
+    }
+
+    /// A Store launched with `stored` in the argument domain, which outranks stored defaults
+    /// and never persists.
+    func launched(_ stored: [String: Any]) -> Store {
+        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        UserDefaults.standard.setVolatileDomain(arguments.merging(stored) { $1 }, forName: UserDefaults.argumentDomain)
+        defer { UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
+        return Store()
+    }
+
+    func policy() {
+        print("\npipeline: the policy a sync is run with")
+        check("unset, pipeline.json's limits and nothing else",
+              store.pipelineSettings.policy == PipelineSettings.Policy(
+                  limits: ["maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300]))
+        store.pipelineIssueModel = " haiku "
+        store.pipelinePRModel = "sonnet"
+        store.pipelineFloorFiles = 0
+        store.pipelineFloorSourceFiles = 51
+        store.pipelineFloorSourceLines = 12
+        store.pipelineFloorTestLines = 100
+        store.pipelineSkipLabels = "chore, docs"
+        store.pipelineStopLabels = "Hold"
+        check("each as it stands, a limit set past its range held to it",
+              store.pipelineFloorFiles == 1 && store.pipelineFloorSourceFiles == 50
+                  && store.pipelineSettings.policy == PipelineSettings.Policy(
+                      issueModel: " haiku ", prModel: "sonnet",
+                      limits: ["maxFiles": 1, "maxSourceFiles": 50, "maxSourceLines": 12, "maxTestLines": 100],
+                      skipLabels: "chore, docs", stopLabels: "Hold"))
+        let stored = launched(["pipelineIssueModel": "haiku", "pipelinePRModel": "sonnet", "pipelineFloorFiles": 9,
+                               "pipelineFloorSourceFiles": 0, "pipelineFloorSourceLines": "12",
+                               "pipelineFloorTestLines": 6.5,
+                               "pipelineSkipLabels": "chore", "pipelineStopLabels": "hold"])
+        check("a launch reads them stored, a limit that is no integer within its range as pipeline.json's",
+              stored.pipelineIssueModel == "haiku" && stored.pipelinePRModel == "sonnet"
+                  && stored.pipelineFloorFiles == 9 && stored.pipelineFloorSourceFiles == 2
+                  && stored.pipelineFloorSourceLines == 30 && stored.pipelineFloorTestLines == 300
+                  && stored.pipelineSkipLabels == "chore" && stored.pipelineStopLabels == "hold")
+
+        // A real sync, against a `gh` answering one read: #1 rated by the model set, #2 held by
+        // the stop label set, #3's `wip` no stop label once the list set replaces the file's.
+        func issue(_ n: Int, _ labels: [String]) -> String {
+            #"{"number":\#(n),"id":"I_\#(n)","title":"Issue \#(n)","body":"","url":"https://github.com/o/r/issues/\#(n)","#
+                + #""updatedAt":"2026-12-01T10:0\#(n):00Z","state":"OPEN","author":{"login":"reporter"},"#
+                + #""assignees":{"nodes":[]},"labels":{"totalCount":\#(labels.count),"nodes":["#
+                + labels.map { #"{"name":"\#($0)"}"# }.joined(separator: ",")
+                + #"]},"parent":null,"subIssues":{"nodes":[]},"issueType":null}"#
+        }
+        let repo = scratch.appendingPathComponent("policy-repo.json"), gh = scratch.appendingPathComponent("gh-policy")
+        try? (#"{"data":{"viewer":{"login":"latekvo"},"repository":{"nameWithOwner":"o/r","defaultBranchRef":{"name":"main"},"#
+              + #""squashMergeAllowed":true,"mergeCommitAllowed":true,"rebaseMergeAllowed":true,"#
+              + #""issues":{"pageInfo":{"hasNextPage":false,"endCursor":"3"},"nodes":["#
+              + [issue(1, []), issue(2, ["hold"]), issue(3, ["wip"])].joined(separator: ",")
+              + #"]},"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":"0"},"nodes":[]},"done":{"nodes":[]}}}}"#)
+            .write(to: repo, atomically: true, encoding: .utf8)
+        try? "#!/bin/sh\ncase \"$*\" in *operationName=Repo*) cat '\(repo.path)';; *) exit 1;; esac\n"
+            .write(to: gh, atomically: true, encoding: .utf8)
+        chmod(gh.path, 0o755)
+        let tripwire = ProcessInfo.processInfo.environment["DIPLOMAT_GH"]
+        setenv("DIPLOMAT_GH", gh.path, 1)
+        var settings = store.pipelineSettings
+        (settings.roots, settings.linearTeams) = (settings.roots.filter { $0.host == nil }, [])
+        let dir = scratch.appendingPathComponent("policy-sync")
+        let synced = PipelineTick.run(settings: settings, dir: dir)
+        if let tripwire { setenv("DIPLOMAT_GH", tripwire, 1) } else { unsetenv("DIPLOMAT_GH") }
+        let jobs = dir.appendingPathComponent("rate")
+        let models = ((try? FileManager.default.contentsOfDirectory(atPath: jobs.path)) ?? []).sorted()
+            .compactMap { try? Data(contentsOf: jobs.appendingPathComponent($0)) }
+            .compactMap { (try? JSONSerialization.jsonObject(with: $0) as? [String: Any])?["model"] as? String }
+        check("a real sync: #1 and #3 asked of the model set, #2 held by the stop label set",
+              synced.effects.map(\.url) == ["https://github.com/o/r/issues/3", "https://github.com/o/r/issues/1"]
+                  && models == ["haiku", "haiku"]
+                  && synced.items.first { $0.label == "#2" }?.rateRefused == "it carries the label hold")
+        filePolicy()
     }
 
     func feed(_ action: String) -> [String] {
@@ -169,8 +257,9 @@ private extension PipelineTestRun {
                   && Store.pipelineLimits(#"{"o/r": {"risk": "medium", "complexity": "high"}}"#) == ["o/r": raised]
                   && Store.pipelineLimits(nil).isEmpty && Store.pipelineLimits("not json").isEmpty
                   && Store.pipelineLimits("[]").isEmpty)
-        check("…a hand-edited one by its slug lowercased, low where it is no level, risk stopping at medium",
-              Store.pipelineLimits(#"{"O/R": {"risk": "high", "complexity": "high"}}"#) == ["o/r": raised]
+        check("…a hand-edited one by its slug lowercased, low where it is no level, high risk kept",
+              Store.pipelineLimits(#"{"O/R": {"risk": "high", "complexity": "high"}}"#)
+                  == ["o/r": PipelineRating(risk: .high, complexity: .high)]
                   && Store.pipelineLimits(#"{"o/r": {"risk": "severe", "complexity": 2}, "a/b": "medium", "c/d": {}}"#)
                       == ["o/r": .low, "a/b": .low, "c/d": .low]
                   && Store.pipelineLimits(#"{"o/r": {"complexity": "medium", "extra": "high"}}"#)
@@ -187,13 +276,6 @@ private extension PipelineTestRun {
         store.pipelineLimits = ["o/x": .low]
         check("…but not one put in at low/low", store.pipelineEpoch == epoch + 3)
         store.pipelineLimits = [:]
-        // The argument domain outranks every stored one and lives only in this process.
-        let arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        func launched(_ stored: [String: Any]) -> Store {
-            UserDefaults.standard.setVolatileDomain(arguments.merging(stored) { $1 }, forName: UserDefaults.argumentDomain)
-            defer { UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
-            return Store()
-        }
         let mirroredAll = launched(["pipelineMirrorGitHub": false, "pipelineMirrorLinear": true,
                                     "pipelineMirrorGitLab": true, "pipelineMirrorScope": "all"])
         let mirroredBad = launched(["pipelineMirrorGitHub": true, "pipelineMirrorLinear": false,
@@ -273,37 +355,26 @@ private extension PipelineTestRun {
                   && SettingsView.linearTeamsSummary(PipelineSettings.LinearTeam.parse(" ")) == "None: repo roots only"
                   && SettingsView.linearTeamsSummary(PipelineSettings.LinearTeam.parse("eng=o/r,ops=o/x"))
                       == "ENG → o/r · OPS → o/x")
-        check("Fast-track my PRs names only a PR closing only candidate issues, and off advances none",
-              SettingsView.pipelineFastTrackSummary
-                  == "Labels diplomat:fast-track each PR of yours within its repo's limit that closes a candidate "
-                  + "issue, or that you take over, and reviews it until clean"
-                  && SettingsView.pipelineFastTrackDetail.hasPrefix(
-                      "Only your own PRs from the repo itself into its default branch that close only "
-                          + "candidate issues: the fixes the pipeline asks for.")
-                  && SettingsView.pipelineFastTrackDetail.hasSuffix(
-                      " Off, no PR on the fast track is reviewed, cleared or merged."))
-        check("Rate issues and PRs says a rating is kept here, and labels can only raise it",
-              SettingsView.pipelineRateDetail.hasSuffix(" Each rating is kept on this machine, and goes on the "
-                  + "tracker as labels only where Mirror ratings says; someone else's PR is not rated. Labels "
-                  + "already on an item rate it, or raise the rating kept for it, never lower it; a PR's diff "
-                  + "can only raise one."))
-        check("Run the pipeline and Fast-track limits say what it does on a GitLab root",
-              SettingsView.pipelineSummary.hasSuffix(", the open issues and PRs of the GitHub and GitLab repo roots "
-                  + "and the Linear teams below")
-                  && SettingsView.pipelineDetail.contains(" everything else is read and shown. On a GitLab root it only "
-                  + "rates and labels. The agent work it asks for")
-                  && SettingsView.pipelineLimitsDetail.hasSuffix(" A Linear team's issues go by the repo it maps to. "
-                      + "On a GitLab root it only sorts issues into Fast and Human: nothing there is fixed, "
-                      + "fast-tracked or merged."))
+        func more(_ id: String) -> String { SettingsRegistry.row(id)?.more ?? "" }
+        check("Fast-track my PRs names only a PR closing only issues the pipeline asked to fix",
+              more("pipelineFastTrack").hasPrefix(
+                  "Only your own PRs from the repo itself into its default branch that close only "
+                      + "issues the Pipeline asked to fix."))
+        check("Rate issues and PRs says a label or a diff can only raise a rating",
+              more("pipelineRate").contains("Labels already on an item rate it, or raise its rating, never "
+                  + "lower it; a PR's diff can only raise one."))
+        check("Run the pipeline and Fast-track limits say what it does on a GitLab repo",
+              more("pipelineEnabled").contains(" On a GitLab repo it only rates and labels.")
+                  && more("pipelineLimits").hasSuffix(" A GitLab repo only sorts its issues into Fast and Human."))
         check("Merge cleared PRs points at every hold rather than listing some",
-              SettingsView.pipelineMergeDetail.hasPrefix(
-                  "A cleared PR is merged only while Fast-track my PRs is on and none of the holds in "
-                      + "docs/pipeline.md applies to it, checked again right before the merge. One behind "
-                      + "its base has the base merged into it first, one PR per repo at a time."))
-        let settingsWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: 800),
+              more("pipelineMerge").hasPrefix(
+                  "Only while Fast-track is on and none of the holds in docs/pipeline.md applies, checked "
+                      + "again right before the merge. A PR behind its base has the base merged into it "
+                      + "first, one PR per repo at a time."))
+        let settingsWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: 4000),
                                       styleMask: [.titled], backing: .buffered, defer: true)
         settingsWindow.isReleasedWhenClosed = false
-        settingsWindow.contentView = NSHostingView(rootView: SettingsView(isPresented: .constant(true))
+        settingsWindow.contentView = NSHostingView(rootView: SettingsView(isPresented: .constant(true), page: "pipeline")
             .environmentObject(store))
         func settle(_ window: NSWindow) {
             RunLoop.main.run(until: Date().addingTimeInterval(0.2))
@@ -314,25 +385,27 @@ private extension PipelineTestRun {
             store.pipelineMirrorLinear = linear
             store.pipelineMirrorGitLab = gitLab
             settle(settingsWindow)
-            return PipelineTest.segments(in: settingsWindow.contentView).contains(["My PRs", "My PRs and issues", "All rated items"])
+            return PipelineTest.segments(in: settingsWindow.contentView).contains(["My PRs", "My PRs and issues", "Everything rated"])
         }
         let scopeRows = [(false, false, false), (true, false, false), (false, true, false), (false, false, true),
                          (true, true, true)].map { scopeShown(github: $0.0, linear: $0.1, gitLab: $0.2) }
-        print("  Mirror onto shown with none, GitHub, Linear, GitLab, all mirrored: \(scopeRows)")
-        check("Settings draws Mirror onto, its three scopes, only while a mirror is on",
-              scopeRows == [false, true, true, true, true])
-        func switches() -> [NSSwitch] { PipelineTest.views(in: settingsWindow.contentView) }
+        print("  Label scopes shown with none, GitHub, Linear, GitLab, all mirrored: \(scopeRows)")
+        check("Settings draws the label scopes whichever mirrors are on", scopeRows == [true, true, true, true, true])
+        // SwiftUI draws a checkbox's label itself: the GitLab one is the checkbox that
+        // follows the setting.
+        func checkboxes() -> [NSButton] {
+            (PipelineTest.views(in: settingsWindow.contentView) as [NSButton]).filter { !($0 is NSPopUpButton) }
+        }
         store.pipelineMirrorGitLab = false
         settle(settingsWindow)
-        let shownStates = switches().map(\.state)
+        let unmirrored = checkboxes().map(\.state)
         store.pipelineMirrorGitLab = true
         settle(settingsWindow)
-        let flipped = zip(shownStates, switches()).filter { $0.0 != $0.1.state }.map(\.1)
-        flipped.first?.state = .off
-        flipped.first.map { _ = $0.sendAction($0.action, to: $0.target) }
-        settle(settingsWindow)
-        check("…and draws Mirror ratings to GitLab, the one switch Mirror ratings to GitLab turns, which turns it back",
-              flipped.count == 1 && !store.pipelineMirrorGitLab)
+        let drawnOn = zip(unmirrored, checkboxes()).filter { $0.0 != $0.1.state }.map(\.1.state)
+        print("  checkboxes following Mirror ratings to GitLab, drawn: \(drawnOn.map(\.rawValue))")
+        check("…and Mirror ratings to GitLab as the one checkbox it turns", drawnOn == [.on])
+        store.pipelineMirrorGitLab = true
+        func switches() -> [NSSwitch] { PipelineTest.views(in: settingsWindow.contentView) }
         let everyRootOn = switches().map(\.state)
         store.pipelineRoots = ["o/r"]
         settle(settingsWindow)
@@ -351,57 +424,66 @@ private extension PipelineTestRun {
         store.pinRoots(rootsShown + [PRRef.LocalRepo(owner: "g", repo: "third", path: scratch.path)])
         settle(settingsWindow)
         check("…one switch a root", switches().count == switchesShown + 1)
-        // A Complexity slider has three stops, a Risk one two, a Depth one four.
-        var written: [String] = []
-        for slider in PipelineTest.views(in: settingsWindow.contentView) as [NSSlider] where slider.numberOfTickMarks == 3 {
-            store.pipelineLimits = [:]
-            slider.doubleValue = 0.5
-            _ = slider.sendAction(slider.action, to: slider.target)
+        // Per root, a Complexity pop-up and a Risk one, then for a GitHub root a Depth one,
+        // after the sync's. SwiftUI fills a pop-up's menu only as it opens, so what is
+        // drawn is read off their titles, and a pick goes through the editor's bindings.
+        func popups() -> [String] {
             settle(settingsWindow)
+            return (PipelineTest.views(in: settingsWindow.contentView) as [NSPopUpButton]).map(\.title)
+        }
+        let roots = store.roots
+        store.pipelineLimits = [roots[1].key: PipelineRating(risk: .high, complexity: .medium)]
+        store.pipelineDepths = [roots[0].key: "max", roots[2].key: "quick"]
+        let drawn = popups()
+        print("  pop-ups drawn over o/r, gitlab.com/g/third and g/third: \(drawn)")
+        check("Fast-track limits: per root in their order its complexity and risk, and its depth on a GitHub root alone",
+              drawn.dropFirst() == ["Low", "Low", "Max", "Medium", "High", "Low", "Low", "Quick"])
+        store.pipelineLimits = [:]
+        store.pipelineDepths = [:]
+        var written: [String] = []
+        for row in SettingsView.pipelineLimitRows(roots) {
+            store.pipelineLimits = [:]
+            PipelineLimitsEditor.level(store, row, \.complexity).wrappedValue = .medium
             written += store.pipelineLimits.keys
         }
-        print("  a Complexity slider moved to medium writes: \(written)")
-        check("Fast-track limits: a Complexity slider per root, in their order, each writing its root's by its key",
+        print("  a Complexity pop-up set to medium writes: \(written)")
+        check("…each Complexity one writing its root's by its key",
               written == ["o/r", "gitlab.com/g/third", "g/third"]
                   && store.pipelineLimits == ["g/third": PipelineRating(risk: .low, complexity: .medium)])
-        var depthsWritten: [String] = []
-        for slider in PipelineTest.views(in: settingsWindow.contentView) as [NSSlider] where slider.numberOfTickMarks == 4 {
-            store.pipelineDepths = [:]
-            slider.doubleValue = 1.0 / 3
-            _ = slider.sendAction(slider.action, to: slider.target)
+        var asked: [String] = []
+        var answer = false
+        HighRiskLimit.confirm = { asked.append($0); return answer }
+        let orRow = SettingsView.pipelineLimitRows(roots)[0]
+        func setRisk(_ to: [PipelineLevel]) -> [String] {
+            for level in to { PipelineLimitsEditor.level(store, orRow, \.risk).wrappedValue = level }
+            let during = asked
             settle(settingsWindow)
-            depthsWritten += store.pipelineDepths.keys
+            return during
         }
-        print("  a Depth slider moved to standard writes: \(depthsWritten)")
-        check("…and a Depth slider per GitHub root alone", depthsWritten == ["o/r", "g/third"])
-        store.pipelineDepths = [:]
+        let mediumRisk = PipelineRating(risk: .medium, complexity: .low)
+        store.pipelineLimits = ["o/r": mediumRisk]
+        let askedDuring = setRisk([.high])
+        check("Fast-track limits: risk set to high asks once the pick is over, a no keeping it",
+              askedDuring.isEmpty && asked == ["o/r"] && store.pipelineLimits == ["o/r": mediumRisk])
+        answer = true
+        _ = setRisk([.high, .high, .high])
+        check("…a yes raising it, its complexity kept, asked once a change",
+              asked == ["o/r", "o/r"] && store.pipelineLimits == ["o/r": PipelineRating(risk: .high, complexity: .low)])
+        _ = setRisk([.low])
+        store.pipelineLimits = ["o/r": mediumRisk]
+        _ = setRisk([.high, .low])
+        check("…lowered with no question, nor one for high left before it was asked",
+              asked == ["o/r", "o/r"] && store.pipelineLimits == ["o/r": .low])
+        HighRiskLimit.confirm = HighRiskLimit.ask
+        store.pipelineLimits = [:]
         check("…each titled by its slug, a GitLab one sharing a GitHub one's by its host too",
               SettingsView.pipelineLimitRows([PRRef.LocalRepo(owner: "o", repo: "r", path: ""),
                                               PRRef.LocalRepo(owner: "o", repo: "r", path: "",
                                                               host: "gitlab.example.com")]).map(\.title)
                   == ["o/r", "gitlab.example.com/o/r"])
-        store.pipelineLimits = [:]
         store.pinRoots(rootsShown)
-        // SwiftUI's accessibility label does not reach the NSSlider: the Depth slider is the
-        // one that follows the root's depth. Its NSSlider runs 0...1 whatever the range.
-        func sliderPositions() -> [Double] {
-            settle(settingsWindow)
-            return (PipelineTest.views(in: settingsWindow.contentView) as [NSSlider]).map(\.doubleValue)
-        }
-        let atDeep = sliderPositions()
-        store.pipelineDepths = ["o/r": "max"]
-        let atMax = sliderPositions()
-        let depthMoved = atDeep.indices.filter { atMax.indices.contains($0) && atDeep[$0] != atMax[$0] }
-        print("  slider positions at deep \(atDeep), at max \(atMax)")
-        check("Settings draws one slider following the root's depth: deep at the third of four stops, max at the last",
-              depthMoved.count == 1 && atDeep.count == atMax.count
-                  && depthMoved.first.map { abs(atDeep[$0] - 2.0 / 3) < 1e-9 && atMax[$0] == 1 } == true)
-        if let at = depthMoved.first {
-            let depthSlider = (PipelineTest.views(in: settingsWindow.contentView) as [NSSlider])[at]
-            depthSlider.doubleValue = 1.0 / 3
-            depthSlider.sendAction(depthSlider.action, to: depthSlider.target)
-        }
-        check("…moving it writes that root's depth through, its limit untouched",
+        PipelineLimitsEditor.depth(store, roots[0]).wrappedValue = "standard"
+        check("…a Depth one writing that root's depth through, its limit untouched",
               store.pipelineDepths == ["o/r": "standard"] && store.pipelineLimits.isEmpty)
         store.pipelineDepths = [:]
         settingsWindow.close()
@@ -635,6 +717,24 @@ private extension PipelineTestRun {
         check("a concluded fix is not asked for again, hours later", ids().isEmpty)
         check("…and its record outlives the backoff ceiling while it is owed",
               store.loadPipelineAttempts()[fix.key]?.concludedAt == t1)
+        let card = store.pipelineShown?.items.first { $0.id == issue }
+        check("…and the screen shows its card held so, Start fix still on",
+              card?.hold == Store.pipelineFixAnswered
+                  && card.map { PipelineActions($0, in: store.pipelineShown!, store: store).fixEnabled } == true)
+        var fastTrack = items[1]
+        fastTrack.stage = .fastTrack
+        let reviewed = PipelineTickResult(at: Date(), items: [items[0], fastTrack], effects: [fix, review])
+        let reviewedAt = { (stamp: String, at: Date?) in
+            ReviewAttempt(requestedAt: stamp, lastDispatchedAt: t1, attempts: 1, concludedAt: at)
+        }
+        check("held: a fix or a review concluded at the stamp the sync owes, not one open or at another head",
+              Store.pipelineAnswered(reviewed, attempts: [fix.key: reviewedAt("fix", t1),
+                                                          review.key: reviewedAt("aaa111", t1)]).items.map(\.hold)
+                  == [Store.pipelineFixAnswered,
+                      "its review at aaa111 reported back or was cancelled, so no sync asks for another at that head"]
+                  && Store.pipelineAnswered(reviewed, attempts: [fix.key: reviewedAt("fix", nil),
+                                                                 review.key: reviewedAt("old000", t1)]).items.map(\.hold)
+                      == [nil, nil])
     }
 
     func keptRecords() async {
@@ -676,8 +776,9 @@ private extension PipelineTestRun {
         check("…as a sync saves them", store.loadPipelineAttempts().isEmpty)
         let closedNow = ReviewAttempt(requestedAt: "fix", lastDispatchedAt: t0, attempts: 1, concludedAt: later)
         // Runs while the pass awaits the review's in-flight probe.
-        Task { @MainActor in store.savePipelineAttempts([gone: closedNow]) }
+        Store.pipelineProbeGate = { self.store.savePipelineAttempts([self.gone: closedNow]) }
         await store.applyPipeline(result([review]), now: later)
+        Store.pipelineProbeGate = nil
         check("…onto the records a run concluded while its pass awaited",
               store.loadPipelineAttempts()[gone] == closedNow && store.loadPipelineAttempts()[review.key] != nil)
         clearQueue()
@@ -709,6 +810,11 @@ private extension PipelineTestRun {
         await store.applyPipeline(result([fix, review]), now: t3)
         await store.applyPipeline(result([fix, review]), now: t3.addingTimeInterval(60))
         check("…so no sync asks for either again, past every backoff", ids().isEmpty)
+        store.pipelineResult = result([fix, review])
+        let holds = store.pipelineShown?.items.reduce(into: [String: String]()) { $0[$1.id] = $1.hold }
+        check("…each card held, a cancel named beside a reported run",
+              holds?[issue] == "its fix run reported back or was cancelled, so no sync asks for another: Start fix does"
+                  && holds?[pr] == "its review at aaa111 reported back or was cancelled, so no sync asks for another at that head")
         let headMoved = PipelineEffect.review(repo: "o/r", number: 90011, url: pr, headSha: "ccc333",
                                               author: "latekvo")
         await store.applyPipeline(result([fix, headMoved]), now: t3)
@@ -724,15 +830,17 @@ private extension PipelineTestRun {
         clearQueue()
         store.savePipelineAttempts([:])
         // Each runs while the pass awaits the review's in-flight probe.
-        Task { @MainActor in store.cancelRequestedWork(fixKey) }
+        Store.pipelineProbeGate = { self.store.cancelRequestedWork(self.fixKey) }
         await store.applyPipeline(result([fix, review]), now: t2)
+        Store.pipelineProbeGate = nil
         await store.applyPipeline(result([fix, review]), now: t3)
         check("…a Cancel of an ask its sync's pass queued, while that pass awaits", ids() == [reviewKey])
         clearQueue()
         store.savePipelineAttempts([:])
         await store.applyPipeline(result([fix]), now: t2)
-        Task { @MainActor in store.cancelRequestedWork(fixKey) }
+        Store.pipelineProbeGate = { self.store.cancelRequestedWork(self.fixKey) }
         await store.applyPipeline(result([review, fix]), now: t3)
+        Store.pipelineProbeGate = nil
         check("…or of one queued before, while a later pass awaits", ids() == [reviewKey])
         clearQueue()
         store.savePipelineAttempts([:])
@@ -751,8 +859,9 @@ private extension PipelineTestRun {
               ids().isEmpty && store.loadPipelineAttempts()[movedFix.key]?.concludedAt != nil)
         clearQueue()
         store.savePipelineAttempts([:])
-        Task { @MainActor in store.pipelineFastTrack = false }
+        Store.pipelineProbeGate = { self.store.pipelineFastTrack = false }
         await store.applyPipeline(result([review]), now: t2)
+        Store.pipelineProbeGate = nil
         check("Fast track turned off while a pass awaits queues no review", ids().isEmpty)
         store.pipelineFastTrack = true
         clearQueue()
@@ -939,19 +1048,19 @@ private extension PipelineTestRun {
 
     func forces() async {
         print("\npipeline: forces")
-        store.forcePipeline(rate: pr)
-        store.forcePipeline(rate: pr, fracture: issue)
+        store.forcePipeline(rate: [pr])
+        store.forcePipeline(rate: [pr], fracture: [issue])
         // The sync each starts, turned away while the switch is off rather than run with
         // whatever stub a later check sets.
         await Task.yield()
         check("Rate now and Fracture are kept once each",
               store.pipelineForce == PipelineSettings.Force(rate: [pr], fracture: [issue]))
-        store.forcePipeline(takeover: linear)
-        store.forcePipeline(revoke: pr)
-        store.forcePipeline(takeover: issue)
-        store.forcePipeline(takeover: issue)
-        store.forcePipeline(revoke: linear)
-        store.forcePipeline(takeover: pr)
+        store.forcePipeline(takeover: [linear])
+        store.forcePipeline(revoke: [pr])
+        store.forcePipeline(takeover: [issue])
+        store.forcePipeline(takeover: [issue])
+        store.forcePipeline(revoke: [linear])
+        store.forcePipeline(takeover: [pr])
         await Task.yield()
         let forced = PipelineSettings.Force(rate: [pr], fracture: [issue], takeover: [issue, pr], revoke: [linear])
         check("Authorize and Revoke takeover too, each dropping the other asked of the same item",
@@ -985,6 +1094,27 @@ private extension PipelineTestRun {
         check("…which it takes, leaving what was forced during it",
               store.pipelineForce == PipelineSettings.Force(rate: [linear], revoke: [issue]))
         check("…and the master switch's settings", ticks.first.map { $0.rate && $0.fix && $0.roots.count == 2 } == true)
+        let left = store.pipelineForce
+        ticks = []
+        store.pipelineForce = PipelineSettings.Force()
+        Store.pipelineTickOverride = { settings in
+            self.ticks.append(settings)
+            return self.result([])
+        }
+        store.forcePipeline(rate: [pr, issue], takeover: [linear, issue])
+        for _ in 0..<250 where ticks.isEmpty || store.pipelineSyncing {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        check("several cards' asks: one sync, with each of them",
+              ticks.map(\.force) == [PipelineSettings.Force(rate: [issue, pr], takeover: [issue, linear])])
+        ticks = []
+        store.pipelineForce = PipelineSettings.Force()
+        _ = PipelineView.act(.rate, on: [item(pr, .pr, author: "bob"), item(issue, .issue, author: "bob")], store: store)
+        for _ in 0..<250 where ticks.isEmpty || store.pipelineSyncing {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        check("…as a group's button asks them", ticks.map(\.force) == [PipelineSettings.Force(rate: [issue, pr])])
+        store.pipelineForce = left
     }
 
     func syncsHeld() async {
@@ -1028,15 +1158,15 @@ private extension PipelineTestRun {
             return self.result([])
         }
         store.startPipelineMonitor()
-        store.pipelineTimedSyncEnded = Date().addingTimeInterval(-Store.pipelineSyncInterval)
+        store.pipelineTimedSyncEnded = Date().addingTimeInterval(-store.pipelineSyncInterval)
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
         for _ in 0..<250 where ticks.isEmpty || store.pipelineSyncing {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         check("a wake an interval after the last timed sync syncs at once, the loop's next an interval on",
-              ticks.count == 1 && store.pipelineSyncWait > Store.pipelineSyncInterval - 5)
+              ticks.count == 1 && store.pipelineSyncWait > store.pipelineSyncInterval - 5)
         check("…and while it runs the loop waits rather than syncing again",
-              waitDuring.map { $0 > Store.pipelineSyncInterval - 5 } == true)
+              waitDuring.map { $0 > store.pipelineSyncInterval - 5 } == true)
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
         try? await Task.sleep(nanoseconds: 500_000_000)
         check("…one sooner syncs nothing", ticks.count == 1)
@@ -1244,6 +1374,179 @@ private extension PipelineTestRun {
         check("…and one that does, with the pipeline off: off, saying so",
               [off.rateTip, off.fractureTip, off.fixTip, acts(human, enabled: false).takeoverTip,
                acts(taken, enabled: false).revokeTip] == Array(repeating: "The pipeline is off", count: 5))
+        check("Fracture and Start fix off for work on the card, or a split or revoke asked: each saying so",
+              [acts(badge: .agent).fractureTip, acts(badge: .queued).fixTip, acts(forcedFracture: true).fixTip,
+               acts(forcedRevoke: true).fixTip]
+                  == ["An agent is on it", "Its work is queued", "A split is asked for it", "A revoke is asked for it"])
+
+        print("\npipeline: several cards' actions")
+        let asked = acts(human, forcedTakeover: true)
+        let group = PipelineGroupActions(each: [acts(human), asked, shut])
+        let takeover = group.pick(.takeover)
+        check("each acts on every card it is on for, and says on how many",
+              takeover.items == [human] && takeover.text == "Authorize takeover · 1")
+        check("…its tooltip what it does, then why it skips the rest, alike ones counted together",
+              takeover.tip == "1 of 3: Hand it to Diplomat in a sync started now: a fix candidate whatever its rating or triage\n"
+                  + "1 skipped: already asked\n"
+                  + "1 skipped: Only for an open item Diplomat may write to, unrated or left to a person")
+        let nowhere = PipelineGroupActions(each: [shut, shut]).pick(.rate)
+        check("one on for none: off, its tooltip why, counted",
+              nowhere.items.isEmpty && nowhere.text == "Rate now"
+                  && nowhere.tip == "2 skipped: Only for your open PR, or an open issue whose code a sync can read")
+        let allAsked = PipelineGroupActions(each: [acts(human, forcedTakeover: true), asked, shut]).pick(.takeover)
+        check("…asked already for every card it applies to: saying so",
+              allAsked.items.isEmpty && allAsked.text == "Takeover asked")
+        check("…not where it is asked for only some",
+              PipelineGroupActions(each: [acts(human, enabled: false), asked]).pick(.takeover).text == "Authorize takeover")
+        let open = PipelineGroupActions(each: [acts(human), shut]).pick(.open)
+        check("Open: every card", open.items.count == 2 && open.text == "Open · 2"
+                  && open.tip == "Opens all 2 in the browser")
+        var pressed: [(PipelineAction, [PipelineItem])] = []
+        var both = PipelineGroupActions(each: [acts(human), acts(at(.candidate)), shut])
+        both.act = { pressed.append(($0, $1)) }
+        let rate = both.pick(.rate)
+        both.act(.rate, rate.items)
+        check("Rate now: once, with every card it is on for",
+              rate.text == "Rate now · 2" && pressed.count == 1 && pressed[0].1.map(\.id) == [issue, issue])
+        let fixed = at(.candidate)
+        var unfixed = fixed
+        unfixed.label = "#7"
+        check("Start fix: one card's answer as it is, several a line each by label",
+              PipelineView.fixErrors([(fixed, "An agent is already fixing it")]) == "An agent is already fixing it"
+                  && PipelineView.fixErrors([(fixed, nil), (unfixed, "Its fix is already queued")])
+                      == "#7: Its fix is already queued"
+                  && PipelineView.fixErrors([(fixed, nil), (unfixed, nil)]) == nil)
+    }
+
+    func severalCards() {
+        print("\npipeline: picking several cards")
+        let order = (1...5).map(gh)
+        var s = PipelineSelection()
+        s.click(gh(2), .plain, order: order)
+        check("a click picks its card alone, ranges running from it", s == PipelineSelection(ids: [gh(2)], anchor: gh(2)))
+        s.click(gh(4), .toggle, order: order)
+        check("a ⌘-click adds a card, ranges running from it", s.ids == [gh(2), gh(4)] && s.anchor == gh(4))
+        s.click(gh(2), .toggle, order: order)
+        check("…and drops one picked", s.ids == [gh(4)] && s.anchor == gh(2))
+        s.click(gh(5), .range, order: order)
+        check("a ⇧-click adds the run from the last one clicked to it, keeping where runs start",
+              s.ids == Set([2, 3, 4, 5].map(gh)) && s.anchor == gh(2))
+        var up = PipelineSelection(ids: [gh(5)], anchor: gh(4))
+        up.click(gh(1), .range, order: order)
+        check("…upward too, keeping what was picked", up.ids == Set(order) && up.anchor == gh(4))
+        var fresh = PipelineSelection()
+        fresh.click(gh(3), .range, order: order)
+        var gone = PipelineSelection(ids: [gh(1)], anchor: gh(9))
+        gone.click(gh(3), .range, order: order)
+        check("…with no run start shown, it adds its own card and runs from it",
+              fresh == PipelineSelection(ids: [gh(3)], anchor: gh(3)) && gone == PipelineSelection(ids: [gh(1), gh(3)], anchor: gh(3)))
+        up.click(gh(3), .plain, order: order)
+        check("a plain click among several picks its card alone", up == PipelineSelection(ids: [gh(3)], anchor: gh(3)))
+        var kept = PipelineSelection(ids: [gh(1), gh(2)], anchor: gh(2))
+        kept.keep([gh(1)])
+        check("a card gone from the sync leaves the pick, and as the run start", kept == PipelineSelection(ids: [gh(1)]))
+
+        let grid = graph([(gh(1), 0, 0), (gh(2), 1, 0), (gh(3), 0, 1), (gh(4), 1, 1), (gh(5), 2, 3)], [])
+        let f = Dictionary(uniqueKeysWithValues: grid.cards.map { ($0.item.id, $0.frame) })
+        func between(_ a: CGRect, _ b: CGRect) -> CGRect {
+            CGRect(x: a.midX, y: a.midY, width: b.midX - a.midX, height: b.midY - a.midY)
+        }
+        check("a band takes each card it touches, in reading order",
+              grid.hits(between(f[gh(4)]!, f[gh(1)]!).standardized) == [gh(1), gh(2), gh(3), gh(4)]
+                  && grid.hits(CGRect(x: f[gh(1)]!.maxX + 1, y: f[gh(1)]!.minY, width: 5, height: 300)).isEmpty)
+        let listed = PipelineTickResult(at: Date(), items: [5, 9, 2, 3, 1].map { item(gh($0), .issue, author: "bob") })
+        check("the cards picked are listed in reading order, any the graph does not show last",
+              PipelineView.chosen(listed, grid, PipelineSelection(ids: Set([1, 3, 5, 9].map(gh)))).map(\.id)
+                  == [1, 3, 5, 9].map(gh))
+
+        check("a wheel notch zooms by 10%, from 30% to 200%",
+              abs(PipelineZoom.zoomed(1, notches: 1) - 1.1) < 1e-9 && abs(PipelineZoom.zoomed(1.1, notches: -1) - 1) < 1e-9
+                  && PipelineZoom.zoomed(1, notches: 100) == 2 && PipelineZoom.zoomed(1, notches: -100) == 0.3)
+        check("a card whole from 80%, without its title from 50%, its stage alone below",
+              [2, 0.8, 0.79, 0.5, 0.49, 0.3].map(PipelineZoom.detail) == [.full, .full, .compact, .compact, .glance, .glance])
+        check("its chips keep their size on screen zoomed out, as far as its room lets them, and grow with it zoomed in",
+              [2, 0.8, 0.6, 0.5, 0.45, 0.3].map(PipelineZoom.pillScale) == [1, 1, 1 / 0.6, 1.8, 1 / 0.45, 2.4])
+        let steps = PipelineZoom.steps(1.8, down: 1)
+        check("a line too wide for its card shrinks ×0.85 a step, no further than its least",
+              steps.count == 5 && zip(steps, [1.8, 1.53, 1.3005, 1.105425, 1]).allSatisfy { abs($0 - $1) < 1e-9 }
+                  && PipelineZoom.steps(1, down: 1) == [1])
+        let step = pow(1.05, -18.0)
+        check("a card's chips and lines grow by 1 / zoom in 5% steps, set again only past one",
+              PipelineZoom.grow(2) == 1 && PipelineZoom.grow(1) == 1
+                  && abs(PipelineZoom.grow(step) - 1 / step) < 1e-9
+                  && PipelineZoom.grow(step * 0.99) == PipelineZoom.grow(step * 1.01)
+                  && PipelineZoom.grow(step * 1.03) < PipelineZoom.grow(step))
+        check("a card's queue badge is looked up by its item's id",
+              PipelineView.badges(grid, [Store.pipelineIdentity(gh(2)): .agent]) == [gh(2): .agent]
+                  && PipelineView.badges(grid, [:]).isEmpty)
+
+        let model = PipelineGraphModel()
+        model.room = CGSize(width: 300, height: 200)
+        let point = CGPoint(x: 120, y: 70)
+        let under = model.graphPoint(point)
+        model.zoom(to: 1.5, at: point, grid)
+        let still = model.graphPoint(point)
+        check("a zoom keeps the graph's point under the pointer where it is",
+              model.zoom == 1.5 && hypot(still.x - under.x, still.y - under.y) < 1e-9)
+        model.zoom(to: 0.3, at: point, grid)
+        check("…and a graph smaller than its room sits at its top-left", model.pan == .zero)
+        model.reset()
+        model.drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 90, y: 80), band: false, ended: false, grid)
+        model.drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 80, y: 60), band: false, ended: true, grid)
+        check("a drag pans with the pointer", model.pan == CGPoint(x: -20, y: -40))
+        model.drag(from: .zero, to: CGPoint(x: 9_999, y: 9_999), band: false, ended: true, grid)
+        check("…never past the graph's top-left", model.pan == .zero)
+        model.drag(from: .zero, to: CGPoint(x: -9_999, y: -9_999), band: false, ended: true, grid)
+        check("…nor its bottom-right",
+              model.pan == CGPoint(x: model.room.width - grid.size.width, y: model.room.height - grid.size.height))
+        model.reset()
+        model.reveal(gh(1), in: grid)
+        check("an arrow's card in view stays put", model.pan == .zero)
+        model.reveal(gh(3), in: grid)
+        let three = f[gh(3)]!.offsetBy(dx: model.pan.x, dy: model.pan.y)
+        check("…one out of view is panned to, with room around it",
+              model.pan.x == 0 && abs(three.maxY + PipelineView.scrollMargin - model.room.height) < 1e-9)
+        model.reveal(gh(5), in: grid)
+        check("…at the graph's far corner, as far as it goes",
+              CGRect(origin: .zero, size: model.room).contains(f[gh(5)]!.offsetBy(dx: model.pan.x, dy: model.pan.y))
+                  && model.pan == CGPoint(x: model.room.width - grid.size.width, y: model.room.height - grid.size.height))
+        model.reset()
+        check("the graph is drawn as far as its room shows it", model.shown(grid) == CGRect(x: 0, y: 0, width: 300, height: 200))
+        model.zoom(to: 2, at: .zero, grid)
+        model.drag(from: .zero, to: CGPoint(x: -100, y: -50), band: false, ended: true, grid)
+        check("…zoomed and panned, as the graph's unzoomed points", model.shown(grid) == CGRect(x: 50, y: 25, width: 150, height: 100))
+        model.room = .zero
+        check("…whole until the room is known", model.shown(grid) == CGRect(origin: .zero, size: grid.size))
+        model.room = CGSize(width: 300, height: 200)
+        model.reset()
+        model.selection = PipelineSelection(ids: [gh(5)], anchor: gh(5))
+        let a = CGPoint(x: f[gh(1)]!.midX, y: f[gh(1)]!.midY), b = CGPoint(x: f[gh(4)]!.midX, y: f[gh(4)]!.midY)
+        model.drag(from: a, to: b, band: true, ended: false, grid)
+        check("a ⇧-drag draws its band, the pick waiting for its end",
+              model.band == between(f[gh(1)]!, f[gh(4)]!) && model.selection.ids == [gh(5)] && model.pan == .zero)
+        model.drag(from: a, to: b, band: true, ended: true, grid)
+        check("…then adds each card it touched", model.band == nil
+                  && model.selection == PipelineSelection(ids: Set([1, 2, 3, 4, 5].map(gh)), anchor: gh(5)))
+        let gap = CGPoint(x: f[gh(1)]!.maxX + 2, y: f[gh(1)]!.midY)
+        model.click(at: gap, .toggle, grid)
+        model.click(at: gap, .range, grid)
+        check("a ⌘- or ⇧-click between cards keeps the pick", model.selection.ids.count == 5)
+        model.click(at: gap, .plain, grid)
+        check("…a plain one picks none", model.selection == PipelineSelection())
+        model.zoom(to: 0.5, at: .zero, grid)
+        model.click(at: CGPoint(x: f[gh(4)]!.midX * 0.5, y: f[gh(4)]!.midY * 0.5), .plain, grid)
+        check("a click picks the card drawn under it, whatever the zoom", model.selection.ids == [gh(4)])
+        model.zoom(to: 1.7, at: CGPoint(x: 200, y: 150), grid)
+        model.reset()
+        check("the zoom chip's reset: 100%, the graph's top-left in view", model.zoom == 1 && model.pan == .zero)
+        var gesture = false
+        func owns(_ over: Bool, _ phase: NSEvent.Phase = [], _ momentum: NSEvent.Phase = []) -> Bool {
+            PipelineMouseView.owns(over: over, phase: phase, momentum: momentum, gestureOver: &gesture)
+        }
+        check("a wheel's scroll is the graph's over it alone", owns(true) && !owns(false))
+        check("a trackpad scroll begun over the graph is its own to the end, off it, coasting too",
+              owns(true, .began) && owns(false, .changed) && owns(false, .ended) && owns(false, [], .changed))
+        check("…one begun beside it is not, over it", !owns(false, .mayBegin) && !owns(true, .changed) && !owns(true, [], .changed))
     }
 
     func graph(_ cells: [(String, Int, Int)], _ edges: [(String, String, PipelineGraph.EdgeKind)])
@@ -1512,31 +1815,31 @@ private extension PipelineTestRun {
         let order = ids()
         var contributors = IssueConfig(target: .contributors, me: "latekvo")
         contributors.home = store.roots[0]
-        let community = Store.RequestedWork(number: 90010, url: issue, author: "bob",
-                                            config: .issues(contributors.forIssue(90010)), repo: "o/r")
+        let sweptFix = Store.RequestedWork(number: 90010, url: issue, author: "bob",
+                                           config: .issues(contributors.forIssue(90010)), repo: "o/r")
         let sweptReview = Store.RequestedWork(number: 90011, url: pr, author: "",
                                               config: .review(ReviewConfig(target: .specific, me: "latekvo",
                                                                            specificPR: "90011")), repo: "o/r")
-        check("the community monitor's fix and a sweep's review take the place of the pipeline's asks",
-              store.requestOne(community) && store.requestOne(sweptReview) && ids() == order
-                  && store.requestedWork == [community, sweptReview]
+        check("a sweep's fix and a sweep's review take the place of the pipeline's asks",
+              store.requestOne(sweptFix) && store.requestOne(sweptReview) && ids() == order
+                  && store.requestedWork == [sweptFix, sweptReview]
                   && store.queuedTasks.map(\.job.counter) == [nil, nil])
         await store.applyPipeline(result([fix, review]), now: now)
-        check("…the pipeline, finding them queued, asks for no other", store.requestedWork == [community, sweptReview])
+        check("…the pipeline, finding them queued, asks for no other", store.requestedWork == [sweptFix, sweptReview])
         store.pipelineEnabled = false
         check("…its master switch off pauses neither", Set(store.drainableTasks.map(\.id)) == Set(order))
         store.pipelineEnabled = true
         await store.applyPipeline(result([]), now: now)
         store.pipelineFix = false
         store.pipelineFastTrack = false
-        check("…nor do a sync owing neither or its switches withdraw them", store.requestedWork == [community, sweptReview])
+        check("…nor do a sync owing neither or its switches withdraw them", store.requestedWork == [sweptFix, sweptReview])
         store.pipelineFix = true
         store.pipelineFastTrack = true
         clearQueue()
         store.savePipelineAttempts([:])
         await store.applyPipeline(result([fix]), now: now)
         if let task = store.queuedTasks.first { store.beginStarting(task) }
-        check("one starting stays the pipeline's", !store.requestOne(community) && store.queuedTasks.isEmpty)
+        check("one starting stays the pipeline's", !store.requestOne(sweptFix) && store.queuedTasks.isEmpty)
         store.endStarting(fixKey)
         clearQueue()
         store.savePipelineAttempts([:])
@@ -1552,7 +1855,7 @@ private extension PipelineTestRun {
                                            kind: task.job.kind, pipeline: task.job.counter == .pipeline)
             store.savePipelineAttempts(Store.pipelineConcluded(store.loadPipelineAttempts(), runs: [run], at: now))
         }
-        for (effect, other) in [(review, sweptReview), (fix, community)] {
+        for (effect, other) in [(review, sweptReview), (fix, sweptFix)] {
             await store.applyPipeline(result([effect]), now: now)
             store.requestOne(other)
             report(store.queuedTasks.first)
@@ -1576,7 +1879,7 @@ private extension PipelineTestRun {
               waited && store.queuedTasks.map(\.job.counter) == [.pipeline])
         clearQueue()
         store.savePipelineAttempts([:])
-        for (effect, other) in [(review, sweptReview), (fix, community)] {
+        for (effect, other) in [(review, sweptReview), (fix, sweptFix)] {
             await store.applyPipeline(result([effect]), now: now)
             store.requestOne(other)
             store.cancelRequestedWork(other.key)
@@ -1598,7 +1901,7 @@ private extension PipelineTestRun {
         zeroed[review.key]?.attempts = 0
         let marked = Store.pipelinePreempted(spread, by: store.pipelineAsk(review).map { [$0] } ?? [])
         check("a takeover sets only its item's open record to no attempts", marked == zeroed)
-        for (effect, other, off) in [(review, sweptReview, \Store.pipelineFastTrack), (fix, community, \Store.pipelineFix)] {
+        for (effect, other, off) in [(review, sweptReview, \Store.pipelineFastTrack), (fix, sweptFix, \Store.pipelineFix)] {
             await store.applyPipeline(result([effect]), now: now)
             if !store.requestedWork.isEmpty { store.requestedWork[0].offered = "task-1" }
             let taken = store.requestOne(other)
@@ -1611,7 +1914,7 @@ private extension PipelineTestRun {
             clearQueue()
             store.savePipelineAttempts([:])
         }
-        for (effect, other, off) in [(review, sweptReview, \Store.pipelineFastTrack), (fix, community, \Store.pipelineFix)] {
+        for (effect, other, off) in [(review, sweptReview, \Store.pipelineFastTrack), (fix, sweptFix, \Store.pipelineFix)] {
             for gone in ["died", "switched off", "died, then a wizard's"] {
                 await store.applyPipeline(result([effect]), now: now)
                 if gone == "switched off" {
@@ -1643,7 +1946,7 @@ private extension PipelineTestRun {
             store.recordQueuedAttempt(own)
             store.forgetRequested(own.id)
             store.dropQueuedTask(own.id)
-            store.requestOne(community)
+            store.requestOne(sweptFix)
             report(store.queuedTasks.first)
             report(own)
         }
@@ -2040,6 +2343,7 @@ private extension PipelineTestRun {
         let banSkips = feed("ban-skip").count
         var sweptFix = job(fixKey)
         sweptFix?.counter = nil
+        sweptFix?.swept = true
         if let first = ids().first { await store.executeQueuedTask(first) }
         await store.drainQueuedTasks(snaps: [], closed: [])
         let banRefusals = feed("ban-skip").dropFirst(banSkips)
@@ -2465,9 +2769,9 @@ private extension PipelineTestRun {
         let periodEnv = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_SECS"]
         setenv("DIPLOMAT_PIPELINE_SECS", "5", 1)
         let floorSecs = Double((try? CoreAssets.pipeline())?.minSyncSecs ?? 60)
-        check("the sync period is never under its floor", floorSecs > 5 && Store.pipelineSyncInterval == floorSecs)
+        check("the sync period is never under its floor", floorSecs > 5 && store.pipelineSyncInterval == floorSecs)
         setenv("DIPLOMAT_PIPELINE_SECS", "1e11", 1)
-        check("…nor over a day", Store.pipelineSyncInterval == 86_400)
+        check("…nor over a day", store.pipelineSyncInterval == 86_400)
         if let periodEnv { setenv("DIPLOMAT_PIPELINE_SECS", periodEnv, 1) } else { unsetenv("DIPLOMAT_PIPELINE_SECS") }
         let ghEnv = ProcessInfo.processInfo.environment["DIPLOMAT_GH"]
         setenv("DIPLOMAT_GH", "/usr/bin/false", 1)
@@ -2517,6 +2821,43 @@ private extension PipelineTestRun {
         store.pipelineRoots = nil
         store.pinRoots(ghRoots)
         Store.pipelineTickOverride = nil
+    }
+
+    func syncPeriod() async {
+        print("\npipeline: the sync period")
+        let env = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_SECS"]
+        unsetenv("DIPLOMAT_PIPELINE_SECS")
+        let kept = (store.pipelineSyncMinutes, store.pipelineTimedSyncEnded)
+        store.pipelineSyncMinutes = Store.pipelineSyncDefault
+        check("the sync is every pipeline.json syncSecs until its setting is set",
+              Store.pipelineSyncDefault == 5 && store.pipelineSyncInterval == 300)
+        store.pipelineSyncMinutes = 20
+        check("…and every pipelineSyncMinutes once it is, which the screen says",
+              store.pipelineSyncInterval == 1200
+                  && PipelineView.statusText(nil, store: store).contains(" · every 20m"))
+        store.pipelineSyncMinutes = 0
+        let low = store.pipelineSyncMinutes
+        store.pipelineSyncMinutes = 500
+        check("…held to 1-120 minutes", low == 1 && store.pipelineSyncMinutes == 120)
+        setenv("DIPLOMAT_PIPELINE_SECS", "90", 1)
+        check("DIPLOMAT_PIPELINE_SECS wins over it", store.pipelineSyncInterval == 90)
+        unsetenv("DIPLOMAT_PIPELINE_SECS")
+        store.pipelineSyncMinutes = 5
+        store.pipelineTimedSyncEnded = Date().addingTimeInterval(-120)
+        let before = store.pipelineSyncWait
+        store.pipelineSyncMinutes = 1
+        check("a shorter period is due from the last sync's end",
+              abs(before - 180) < 2 && store.pipelineSyncWait <= 0)
+        let sleeping = Task { () -> Date in
+            await store.pipelineSleep.sleep(30)
+            return Date()
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let changed = Date()
+        store.pipelineSyncMinutes = 2
+        check("…and a change wakes the loop's wait", await sleeping.value.timeIntervalSince(changed) < 1)
+        (store.pipelineSyncMinutes, store.pipelineTimedSyncEnded) = kept
+        if let env { setenv("DIPLOMAT_PIPELINE_SECS", env, 1) }
     }
 
     func screenContents() async {
@@ -2715,6 +3056,7 @@ enum PipelineTest {
         defer { run.finish() }
         run.setUp()
         run.syncSettings()
+        run.policy()
         await run.effectAsks()
         await run.sameStamp()
         await run.kindSwitches()
@@ -2731,6 +3073,7 @@ enum PipelineTest {
         await run.syncsHeld()
         run.startFix()
         run.screenActions()
+        run.severalCards()
         run.connectors()
         run.arrowKeys()
         run.identity()
@@ -2747,6 +3090,7 @@ enum PipelineTest {
         await run.ratingBay()
         await run.cancelledRating()
         await run.guards()
+        await run.syncPeriod()
         await run.screenContents()
         return run.pass
     }
@@ -2839,9 +3183,9 @@ enum PipelineTest {
             Store.linearLoginOverride = (open: { _ in false }, mcp: mcp(secs: 10),
                                          transport: linear(token: granted, revoke: revoke))
             var busy = false
-            await underWay({ await store.signOutOfLinear() }, busy: { store.linearSigningOut }) {
-                busy = store.linearSigningOut
-            }
+            Store.linearBusyGate = { busy = store.linearSigningOut }
+            await store.signOutOfLinear()
+            Store.linearBusyGate = nil
             return busy
         }
 
@@ -2991,10 +3335,12 @@ enum PipelineTest {
         store.linearKey = "  lin_api_selftest\n"
         sent = []
         var saving = false
-        await underWay({ await store.signInToLinearWithKey() }, busy: { store.linearSavingKey }) {
+        Store.linearBusyGate = {
             saving = store.linearSavingKey && store.linearLoginNote == nil && summary() == "Checking the key with Linear…"
             await store.signInToLinearWithKey()
         }
+        await store.signInToLinearWithKey()
+        Store.linearBusyGate = nil
         for _ in 0..<200 where ticks == 0 { try? await Task.sleep(nanoseconds: 10_000_000) }
         check("…a good one: busy until Linear answers, a second Save meanwhile asking nothing, then saved trimmed",
               saving && !store.linearSavingKey && sent.count == 1 && store.linearLoginNote == nil

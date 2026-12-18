@@ -767,17 +767,16 @@ def _account_ledger_lines() -> list[str]:
          "account": SWM},
         {"at": NOW - 1000, "ev": "done", "key": "review:h/o/r#61@b1", "tokens": 150_000.0,
          "runner": "claude", "account": SWM},
-        # Named the default account first: "" is a name, so the retry's does not stick.
-        {"at": NOW - 2500, "ev": "started", "key": "review:h/o/r#62@c1", "attempt": 1,
-         "account": ""},
+        # Its first attempt names no account; a retry's and a completion's do not stick.
+        {"at": NOW - 2500, "ev": "started", "key": "review:h/o/r#62@c1", "attempt": 1},
         {"at": NOW - 2200, "ev": "started", "key": "review:h/o/r#62@c1", "attempt": 2,
          "account": GMAIL},
         {"at": NOW - 2100, "ev": "done", "key": "review:h/o/r#62@c1", "tokens": 90_000.0,
          "account": GMAIL},
-        # Named on its completion alone.
-        {"at": T0 + 2000, "ev": "started", "key": "review:h/o/r#63@d1", "attempt": 1},
-        {"at": T0 + 2500, "ev": "done", "key": "review:h/o/r#63@d1", "tokens": 80_000.0,
+        # Started before its account's first reading.
+        {"at": T0 + 2000, "ev": "started", "key": "review:h/o/r#63@d1", "attempt": 1,
          "account": SWM},
+        {"at": T0 + 2500, "ev": "done", "key": "review:h/o/r#63@d1", "tokens": 80_000.0},
         # An account read nowhere in the range.
         {"at": NOW - 3000, "ev": "started", "key": "review:h/o/r#64@e1", "attempt": 1,
          "account": "/home/op/.claude-gone"},
@@ -851,8 +850,8 @@ def test_a_task_names_its_account_and_sits_on_its_line(accounts_both):
         "a task started before its account's first reading is clamped to it"
     )
     gone = spans[NOW - 3000]
-    assert gone["account"] == "/home/op/.claude-gone" and 60 < gone["startedPct"] < 64, (
-        "an account read nowhere sits on the first line"
+    assert gone["account"] == "/home/op/.claude-gone" and gone["startedPct"] is None, (
+        "an account read nowhere sits on another's line"
     )
 
 

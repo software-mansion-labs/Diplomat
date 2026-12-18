@@ -6,17 +6,18 @@ a real display by grabbing the widget's own pixels:
     DIPLOMAT_RENDER=panel DIPLOMAT_RENDER_OUT=/tmp/p.png \
         QT_QPA_PLATFORM=offscreen python -m diplomat_app
 
-what ∈ {panel, lookup, wizard, issues, conflicts, audit, settings[-explain],
+what ∈ {panel, lookup, wizard, issues, conflicts, audit, settings[-<page id>|-search],
 devices, devices-screen[-remote[-away]|-off], machines-screen[-idle|-off],
 network-screen[-starting|-failed|-down|-unsaved|-off], network-panel, telemetry, comms, comms-panel,
 comms-empty, pipeline}.
 With DIPLOMAT_RENDER_LIVE=1 it fetches real data first; otherwise it uses a small
-synthetic fixture.
+synthetic fixture. DIPLOMAT_RENDER_DARK=1 draws it in a dark palette.
 """
 
 from __future__ import annotations
 
 import os
+import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -53,30 +54,55 @@ def _fixture(store: Store) -> None:
     store.has_loaded = True
 
 
-def _settings_fixture(store: Store, *, explain: bool) -> None:
-    """Open Settings on the states its quiet rows never reach: an outstanding
-    review count (so the owed-reviews pill draws), a set author allowlist (so the
-    field draws a line rather than the blank placeholder), a typed per-author depth
-    row (so the table draws a login field beside the me row), auto-approvals on (so
-    the nested verdict policy is unfolded) and the Pipeline on with a Linear team (so
-    its switches unfold and, signed out, the Linear login line draws red). ``explain``
-    turns on the header switch,
-    the only state that draws the long-form paragraph under each row.
-
-    Mirrors ``Render.seedSettings`` on macOS. Writes through the real properties,
-    so it persists to whatever QSettings this process has — which in a render is
-    the scratch HOME the caller points it at, as it is for every other fixture."""
+def _settings_fixture(store: Store) -> None:
+    """Open Settings on the states its quiet rows never reach. Twin of
+    ``Render.seedSettings``. Settings, config.json and the Pipeline directory are scratch:
+    the operator's own are neither read into the picture nor written."""
+    scratch = _scratch_dir("diplomat-render-settings-")
+    os.environ["DIPLOMAT_CONFIG"] = os.path.join(scratch, "config.json")
+    os.environ["DIPLOMAT_PIPELINE_DIR"] = os.path.join(scratch, "pipeline")
+    _scratch_settings(store, scratch)
     store.review_requests_enabled = True
     store.review_allowlist_raw = "latekvo, @t0tl"
     store.auto_approve_enabled = True
     store.auto_review_overrides = [*autofix.AUTO_REVIEW_SEED,
                                    autofix.AutoReviewOverride("t0tl", "deep")]
-    store.community_issues_enabled = True
     store.review_requests_handled = 7
     store.unaddressed_reviews = 2
+    store.auto_budget_gate = True
     store.pipeline_enabled = True
     store.pipeline_linear_teams_raw = "ENG=latekvo/Diplomat"
-    store.settings_explain = explain
+    checkouts = []
+    for slug in ("software-mansion/argent", "latekvo/Diplomat", "latekvo/platform-docs"):
+        path = os.path.join(scratch, slug.split("/")[1])
+        for args in (["init", "-q", path],
+                     ["-C", path, "remote", "add", "origin", f"https://github.com/{slug}.git"]):
+            subprocess.run(["git", *args], check=True)
+        checkouts.append(path)
+    store.repo_root_paths = checkouts[:2]
+    store.other_repo_paths = checkouts[2:]
+
+
+def _dark(app: QApplication) -> None:
+    """For ``DIPLOMAT_RENDER_DARK=1``: offscreen Qt has no system theme to follow."""
+    from PySide6.QtGui import QColor, QPalette
+
+    roles = QPalette.ColorRole
+    palette = QPalette()
+    for role, color in ((roles.Window, "#1E1E1E"), (roles.WindowText, "#E8E8E8"),
+                        (roles.Base, "#2A2A2A"), (roles.AlternateBase, "#262626"),
+                        (roles.Text, "#E8E8E8"), (roles.Button, "#333333"),
+                        (roles.ButtonText, "#E8E8E8"), (roles.ToolTipBase, "#2A2A2A"),
+                        (roles.ToolTipText, "#E8E8E8"), (roles.PlaceholderText, "#8C8C8C"),
+                        (roles.Highlight, "#2F7BD8"), (roles.HighlightedText, "#FFFFFF"),
+                        (roles.Light, "#4A4A4A"), (roles.Midlight, "#3A3A3A"),
+                        (roles.Mid, "#2C2C2C"), (roles.Dark, "#151515"),
+                        (roles.Shadow, "#000000"), (roles.Link, "#5AA9FF")):
+        palette.setColor(role, QColor(color))
+    for role in (roles.WindowText, roles.Text, roles.ButtonText):
+        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#6E6E6E"))
+    palette.setColor(QPalette.ColorGroup.Disabled, roles.PlaceholderText, QColor("#555555"))
+    app.setPalette(palette)
 
 
 def _device_fixture(store: Store) -> None:
@@ -556,6 +582,12 @@ def _queue_fixture(store: Store) -> None:
         # One PR of a sweep the operator asked for: no "Auto · " on its label, and the
         # one kind of row that can be cancelled.
         task(503, "review", autofix.QUEUE_REVIEW_ACTION, "Review · #503 · deep", None),
+        autofix.QueuedTask(
+            id=autofix.queue_key(autofix.QUEUE_SLACK_ACTION, "D1/1800000000.000100"),
+            job=autofix.AgentJob(kind=autofix.QUEUE_SLACK_ACTION,
+                                 audit_action=autofix.QUEUE_SLACK_ACTION,
+                                 label="Slack · #dev-mobile · 14:02:11", prompt=""),
+            attempt=1),
         task(508, "conflicts", "conflicts", "Resolve · #508", "conflicts", attempt=2),
         # One issue of a Fix-issues sweep, behind the conflict fix and cancellable for
         # the same reason.
@@ -616,6 +648,17 @@ def _queue_fixture(store: Store) -> None:
     probes.gather = _fixed_probes
 
 
+def _scratch_dir(prefix: str) -> str:
+    """A fresh directory under the temp dir, removed when the process exits."""
+    import atexit
+    import shutil
+    import tempfile
+
+    path = tempfile.mkdtemp(prefix=prefix)
+    atexit.register(shutil.rmtree, path, ignore_errors=True)
+    return path
+
+
 def _agents_scratch() -> None:
     """Point the run registry at a scratch dir for the rest of this render.
 
@@ -634,10 +677,8 @@ def _agents_scratch() -> None:
     """
     global _agents_scratch_dir
 
-    import tempfile
-
     if _agents_scratch_dir is None:
-        _agents_scratch_dir = tempfile.mkdtemp(prefix="diplomat-render-agents-")
+        _agents_scratch_dir = _scratch_dir("diplomat-render-agents-")
     os.environ["DIPLOMAT_AGENTS_DIR"] = _agents_scratch_dir
 
 
@@ -655,12 +696,11 @@ def _telemetry_scratch() -> None:
     invented events to the operator's actual ledger — and the screen would fold
     their real one, putting real PR numbers and real spend into a PNG.
     """
-    import tempfile
     from pathlib import Path
 
     from diplomat_runtime import activity
 
-    scratch = Path(tempfile.mkdtemp(prefix="diplomat-render-telemetry-"))
+    scratch = Path(_scratch_dir("diplomat-render-telemetry-"))
     activity._dir = lambda: scratch
 
 
@@ -776,12 +816,11 @@ def _comms_fixture(store: Store, *, signed_in: bool) -> None:
     one, so the operator's real Slack login is never read; signed out, the error is the
     real core's answer to that."""
     import json
-    import tempfile
     from pathlib import Path
 
     from diplomat_runtime import comms
 
-    scratch = Path(tempfile.mkdtemp(prefix="diplomat-render-comms-"))
+    scratch = Path(_scratch_dir("diplomat-render-comms-"))
     os.environ["DIPLOMAT_COMMS_DIR"] = str(scratch / "comms")
     # The panel reads the ban list as it is built, and the screen draws its Slack half.
     os.environ["DA_BAN_DIR"] = str(scratch / "pr-monitor")
@@ -802,7 +841,7 @@ def _comms_fixture(store: Store, *, signed_in: bool) -> None:
     def message(n: int, *, dm: bool, user: str, text: str, reasons: list,
                 keyword: str | None = None) -> dict:
         ts = f"{int(at(0).timestamp()) - n * 600}.00{n:04d}"
-        channel = "D0RENDER" if dm else "C0GENERAL"
+        channel = f"D0{user.upper()}" if dm else "C0GENERAL"
         m = {"id": f"{channel}:{ts}", "channelID": channel,
              "channelName": "U0" + user.upper() if dm else "argent-dev", "isDM": dm,
              "userID": "U0" + user.upper(), "userName": user,
@@ -1085,13 +1124,12 @@ def _pipeline_fixture(store: Store) -> str:
     candidate's fix is being dispatched and one fast-track PR's review waits in the
     queue, so both badges draw. Returns the id of the card to select."""
     import json
-    import tempfile
     from pathlib import Path
 
     from diplomat_runtime import core
     from diplomat_runtime.prref import item_key
 
-    scratch = Path(tempfile.mkdtemp(prefix="diplomat-render-pipeline-"))
+    scratch = Path(_scratch_dir("diplomat-render-pipeline-"))
     os.environ["DIPLOMAT_PIPELINE_DIR"] = str(scratch / "pipeline")
     # The fixture switches the Pipeline on.
     _scratch_settings(store, scratch)
@@ -1130,8 +1168,23 @@ def _show_whole(app, panel: Panel, scroll) -> None:
                  panel.height() + max(0, want.height() - has.height()))
 
 
+def _show_whole_column(app, panel: Panel, scroll) -> None:
+    """Grow the window until ``scroll``, whose content wraps to its width, scrolls nothing."""
+    panel.show()
+    for _ in range(3):
+        app.processEvents()
+        content, has = scroll.widget(), scroll.viewport().height()
+        want = (content.heightForWidth(scroll.viewport().width()) if content.hasHeightForWidth()
+                else content.sizeHint().height())
+        if want <= has:
+            return
+        panel.resize(panel.width(), panel.height() + want - has)
+
+
 def run(what: str, out: str) -> int:
     app = QApplication.instance() or QApplication([])
+    if os.environ.get("DIPLOMAT_RENDER_DARK") == "1":
+        _dark(app)
     store = Store()
     if os.environ.get("DIPLOMAT_RENDER_LIVE") == "1":
         store.refresh()
@@ -1146,7 +1199,7 @@ def run(what: str, out: str) -> int:
 
     # Also before Panel(): Settings reads every one of these once, as it builds.
     if what.startswith("settings"):
-        _settings_fixture(store, explain=what.endswith("explain"))
+        _settings_fixture(store)
 
     # Also before Panel(): the Telemetry screen folds the ledger as it is built,
     # so a fixture written afterwards would only show up on the next repaint.
@@ -1175,6 +1228,13 @@ def run(what: str, out: str) -> int:
         panel._open_action("audit")
     elif what.startswith("settings"):
         panel._toggle_settings()
+        view, page = panel.settings_view, what.removeprefix("settings").removeprefix("-")
+        if page == "search":
+            view.search.setText("model")
+            _show_whole_column(app, panel, view.results)
+        else:
+            view.select(page or view.pages[0].id)
+            _show_whole_column(app, panel, view.page_views[view.page_id])
     elif what.startswith("devices-screen"):
         _devices_screen_fixture(store, what)
         store.devices_changed.emit()

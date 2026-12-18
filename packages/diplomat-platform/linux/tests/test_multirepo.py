@@ -18,7 +18,7 @@ import pytest
 from test_autofix import fake_probes, store  # noqa: F401 — fixture
 
 from diplomat_runtime import (
-    activity, appconfig, autofix, core, diskfloor, localrepos, review, telemetry, usagescan,
+    activity, appconfig, autofix, commands, diskfloor, localrepos, review, telemetry, usagescan,
 )
 from diplomat_runtime.autofix import PRSnapshot, ReviewRequest
 from diplomat_runtime.models import API, OpenIssue, OpenPR
@@ -45,9 +45,8 @@ def quiet(store, roots, monkeypatch):  # noqa: F811 — the shared Store fixture
     unless a test says otherwise."""
     store.pr_autofix_enabled = False
     store.review_requests_enabled = False
-    store.community_issues_enabled = False
     store.auto_task_limit = 4
-    for name in ("fetch_snapshots", "fetch_review_requests", "fetch_open_issues"):
+    for name in ("fetch_snapshots", "fetch_review_requests"):
         _by_repo(monkeypatch, name, {})
     monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
     return store
@@ -77,11 +76,6 @@ def _requested(root: LocalRepo, n: int) -> ReviewRequest:
                          author="bob", author_association="MEMBER", files=[],
                          requested_at="2026-01-02", my_last_review_at=None,
                          head_sha=f"{root.repo}-sha")
-
-
-def _issue(root: LocalRepo, n: int, at: datetime) -> OpenIssue:
-    return OpenIssue(n, f"Issue {n}", f"https://github.com/{root.slug}/issues/{n}",
-                     f"u{n}", "NONE", at, at, 0, [], [], False)
 
 
 # ---- the monitors -----------------------------------------------------------
@@ -140,78 +134,6 @@ def test_the_owed_ledger_keeps_every_roots_pending_work(quiet, monkeypatch):
     assert [k for k, t in tasks.items() if t.cleared_at is not None] == []
 
 
-def test_each_root_keeps_its_own_issue_mark_and_a_new_one_starts_now(quiet, monkeypatch):
-    quiet.community_issues_enabled = True
-    cfg = core.config()
-    monkeypatch.setattr(core, "config", lambda: {**cfg, "owner": "o", "repo": "r"})
-    # The one mark a single-repo build stored: the configured repo's.
-    quiet._settings.setValue("communityIssuesSince", (NOW - timedelta(hours=1)).isoformat())
-    _by_repo(monkeypatch, "fetch_open_issues", {
-        "o/r": [_issue(PRIMARY, 11, NOW - timedelta(minutes=30))],
-        "o/other": [_issue(SECOND, 21, NOW - timedelta(minutes=15))]})
-
-    quiet._poll_community_issues([PRIMARY, SECOND])
-
-    assert [(w.repo, w.number) for w in quiet.requested_work] == [("o/r", 11)]
-    marks = json.loads(quiet._settings.value("communityIssuesSince"))
-    assert set(marks) == {"o/r", "o/other"}
-    # Its backlog is baselined past, not queued.
-    assert datetime.fromisoformat(marks["o/other"]) == NOW - timedelta(minutes=15)
-
-    later = NOW + timedelta(hours=1)
-    _by_repo(monkeypatch, "fetch_open_issues", {
-        "o/r": [_issue(PRIMARY, 12, later)], "o/other": [_issue(SECOND, 22, later)]})
-    quiet._poll_community_issues([PRIMARY, SECOND])
-
-    assert [(w.repo, w.number) for w in quiet.requested_work] == [
-        ("o/r", 11), ("o/r", 12), ("o/other", 22)]
-
-
-def test_a_single_builds_mark_is_the_configured_repos_whatever_root_is_first(quiet,
-                                                                              monkeypatch):
-    """A single-repo build scanned the configured repo. A first root resolving to
-    another repo is baselined, not handed that repo's old mark."""
-    quiet.community_issues_enabled = True
-    quiet._settings.setValue("communityIssuesSince", (NOW - timedelta(hours=1)).isoformat())
-    _by_repo(monkeypatch, "fetch_open_issues", {
-        "o/r": [_issue(PRIMARY, 11, NOW - timedelta(minutes=30))]})
-
-    quiet._poll_community_issues([PRIMARY, SECOND])
-
-    assert quiet.requested_work == []
-
-
-def test_a_root_removed_and_added_back_queues_none_of_its_backlog(quiet, monkeypatch):
-    quiet.community_issues_enabled = True
-    _by_repo(monkeypatch, "fetch_open_issues", {
-        "o/r": [_issue(PRIMARY, 11, NOW - timedelta(minutes=30))],
-        "o/other": [_issue(SECOND, 21, NOW - timedelta(minutes=30))]})
-    quiet._poll_community_issues([PRIMARY, SECOND])
-    quiet._poll_community_issues([PRIMARY])
-    assert set(json.loads(quiet._settings.value("communityIssuesSince"))) == {"o/r"}
-
-    later = NOW + timedelta(hours=1)
-    _by_repo(monkeypatch, "fetch_open_issues", {
-        "o/other": [_issue(SECOND, n, later + timedelta(minutes=n)) for n in (22, 23, 24)]})
-    quiet._poll_community_issues([PRIMARY, SECOND])
-
-    assert quiet.requested_work == []
-
-
-def test_a_root_that_failed_to_resolve_keeps_its_issue_mark(quiet, monkeypatch):
-    quiet.community_issues_enabled = True
-    _by_repo(monkeypatch, "fetch_open_issues", {
-        "o/other": [_issue(SECOND, 21, NOW - timedelta(minutes=30))]})
-    quiet._poll_community_issues([PRIMARY, SECOND])
-    quiet._poll_community_issues([PRIMARY], complete=False)
-
-    filed = NOW + timedelta(minutes=5)
-    _by_repo(monkeypatch, "fetch_open_issues", {"o/other": [_issue(SECOND, 22, filed)]})
-    quiet._poll_community_issues([PRIMARY, SECOND])
-
-    assert [(w.repo, w.number) for w in quiet.requested_work] == [("o/other", 22)]
-
-
 def test_a_root_that_failed_to_resolve_keeps_its_concluded_reviews(quiet, monkeypatch):
     """A concluded record is kept only while its request is seen owed, and a root that
     did not resolve is not read."""
@@ -233,16 +155,15 @@ def test_a_root_that_failed_to_resolve_keeps_its_concluded_reviews(quiet, monkey
 def test_a_poll_goes_by_the_roots_reading_it_started_with(quiet, monkeypatch):
     """The roots are re-read on a timer, possibly during the poll's fetches: a root back
     by the end of the poll was still missing from the list it polled."""
-    quiet.community_issues_enabled = True
-    marks = {"o/r": NOW.isoformat(), "o/other": NOW.isoformat()}
-    quiet._settings.setValue("communityIssuesSince", json.dumps(marks))
+    mark = commands.CommandMark(commands.iso(NOW)).to_json()
+    quiet._settings.setValue("diplomatCommentReads", json.dumps({"o/r": mark, "o/other": mark}))
     monkeypatch.setattr(review, "repo_roots", lambda: [PRIMARY])
     readings = iter([False])
     monkeypatch.setattr(review, "roots_complete", lambda: next(readings, True))
 
     quiet._autofix_poll_once()
 
-    assert set(json.loads(quiet._settings.value("communityIssuesSince"))) == {"o/r", "o/other"}
+    assert set(json.loads(quiet._settings.value("diplomatCommentReads"))) == {"o/r", "o/other"}
 
 
 def test_a_queued_task_keeps_its_root_when_another_becomes_primary(quiet, monkeypatch):
@@ -276,13 +197,6 @@ def test_every_monitor_prompt_names_its_roots_repo(quiet, monkeypatch):
     assert quiet._dispatch_review_request(_requested(SECOND, 5))
     assert prompts == [("conflicts in other", "/src/other"), ("review in other", "/src/other"),
                        ("review in other", "/src/other")]
-
-    quiet.community_issues_enabled = True
-    _by_repo(monkeypatch, "fetch_open_issues", {"o/other": [_issue(SECOND, 21, NOW)]})
-    quiet._settings.setValue("communityIssuesSince", json.dumps(
-        {"o/other": (NOW - timedelta(hours=1)).isoformat()}))
-    quiet._poll_community_issues([PRIMARY, SECOND])
-    assert [w.config["home"]["repo"] for w in quiet.requested_work] == ["other"]
 
 
 def test_state_from_a_single_repo_build_names_the_primary_root(quiet):
@@ -685,6 +599,7 @@ def test_a_wizard_follows_the_picker(wizard_store):
 
 def test_a_link_to_another_root_is_deduped_by_its_number(wizard_store, dispatched):
     w = _review_wizard(wizard_store, "https://github.com/o/other/pull/9")
+    w._on_author_resolved("https://github.com/o/other/pull/9", "octocat", "alice")
     assert w.spawn_btn.isEnabled()
     w._spawn()
     w = _review_wizard(wizard_store, "https://github.com/o/r/pull/9")
@@ -784,26 +699,52 @@ def test_the_picker_names_a_gitlab_root_sharing_a_slug_by_its_host(make_panel):
     assert root_label(roots[1], [roots[1], roots[3]]) == "acme/widget"
 
 
-def test_settings_names_a_gitlab_root_sharing_a_slug_by_its_host(app, tmp_path,
-                                                                  monkeypatch):
-    from PySide6.QtWidgets import QLabel
-
+@pytest.fixture
+def repos_settings(app, monkeypatch):
     from diplomat_app.settingsview import SettingsView
     from diplomat_app.store import Store
 
     monkeypatch.delenv("DIPLOMAT_REPO", raising=False)
     monkeypatch.setattr(Store, "refresh_allocator_install_async", lambda self: None)
     monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
+    built = []
+
+    def build():
+        built.append(SettingsView(Store()))
+        built[-1].select("repos")
+        return built[-1]
+
+    yield build
+    for view in built:
+        view.deleteLater()
+
+
+def _root_lines(view) -> list:
+    """Each repo line's first label: the repo its path resolved to, or what is wrong with it."""
+    from PySide6.QtWidgets import QLabel
+
+    listed = view.row("repoRoots").editor._list
+    return [listed.itemAt(i).widget().findChildren(QLabel)[0] for i in range(listed.count())]
+
+
+def _click(host, name: str) -> None:
+    from PySide6.QtWidgets import QAbstractButton
+
+    (button,) = [b for b in host.findChildren(QAbstractButton)
+                 if name in (b.accessibleName(), b.text())]
+    button.click()
+
+
+def test_settings_names_a_gitlab_root_sharing_a_slug_by_its_host(repos_settings, tmp_path,
+                                                                  monkeypatch):
     roots = _one_slug_roots(str(tmp_path))
     for r in roots:
         (Path(r.path) / ".git").mkdir(parents=True)
     appconfig.set_repo_roots([r.path for r in roots])
     monkeypatch.setattr(review, "repo_roots", lambda: roots)
     monkeypatch.setattr(review, "roots_guessed", lambda: False)
-    view = SettingsView(Store())
-    assert [view._roots_list.itemAt(i).widget().findChildren(QLabel)[0].text()
-            for i in range(view._roots_list.count())] == ONE_SLUG_LABELS
-    view.deleteLater()
+    view = repos_settings()
+    assert [line.text() for line in _root_lines(view)] == ONE_SLUG_LABELS
 
 
 @pytest.fixture
@@ -862,65 +803,45 @@ def _checkout(tmp_path: Path, name: str) -> str:
     return str(where)
 
 
-def test_adding_a_root_with_none_listed_keeps_the_default_one(app, tmp_path, monkeypatch):
+def test_adding_a_root_with_none_listed_keeps_the_default_one(repos_settings, tmp_path,
+                                                              monkeypatch):
     """With none listed the agents work in the default root, which an added one joins
     rather than replaces."""
-    from PySide6.QtWidgets import QFileDialog
-
-    from diplomat_app.settingsview import SettingsView
-    from diplomat_app.store import Store
-
-    monkeypatch.delenv("DIPLOMAT_REPO", raising=False)
-    monkeypatch.setattr(Store, "refresh_allocator_install_async", lambda self: None)
-    monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
     appconfig.set_repo_roots([])
-    view = SettingsView(Store())
+    view = repos_settings()
     other = _checkout(tmp_path, "other")
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory", staticmethod(lambda *a: other))
-    view._add_root()
+    monkeypatch.setattr(view, "pick_directory", lambda *a: other)
+    _click(view.row("repoRoots").editor, "Add…")
     assert appconfig.repo_roots() == [review.default_repo_path(), other]
 
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory",
-                        staticmethod(lambda *a: review.default_repo_path()))
+    monkeypatch.setattr(view, "pick_directory", lambda *a: review.default_repo_path())
     appconfig.set_repo_roots([])
-    view._add_root()
+    _click(view.row("repoRoots").editor, "Add…")
     assert review.repo_root_paths() == [review.default_repo_path()]
-    view.deleteLater()
 
 
-def test_the_roots_list_adds_raises_and_removes_through_the_config(app, tmp_path,
+def test_the_roots_list_adds_raises_and_removes_through_the_config(repos_settings, tmp_path,
                                                                    monkeypatch):
-    from PySide6.QtWidgets import QFileDialog, QLabel
-
-    from diplomat_app.settingsview import SettingsView
-    from diplomat_app.store import Store
-
-    monkeypatch.delenv("DIPLOMAT_REPO", raising=False)
-    monkeypatch.setattr(Store, "refresh_allocator_install_async", lambda self: None)
-    monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
     first, second = _checkout(tmp_path, "r"), _checkout(tmp_path, "other")
     appconfig.set_repo_roots([first])
-    view = SettingsView(Store())
+    view = repos_settings()
 
     def names() -> list[str]:
-        return [view._roots_list.itemAt(i).widget().findChildren(QLabel)[0].text()
-                for i in range(view._roots_list.count())]
+        return [line.text() for line in _root_lines(view)]
 
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory",
-                        staticmethod(lambda *a: second))
-    view._add_root()
+    monkeypatch.setattr(view, "pick_directory", lambda *a: second)
+    _click(view.row("repoRoots").editor, "Add…")
     assert appconfig.repo_roots() == [first, second]
     assert names() == ["o/r", "o/other"]
 
-    view._raise_root(1)
+    _click(_root_lines(view)[1].parent(), f"Move up: {second}")
     assert appconfig.repo_roots() == [second, first]
     assert names() == ["o/other", "o/r"]
     assert review.repo_path() == second
 
-    view._remove_root(1)
+    _click(_root_lines(view)[1].parent(), f"Stop working on this repo: {first}")
     assert appconfig.repo_roots() == [second]
     assert names() == ["o/other"]
-    view.deleteLater()
 
 
 def test_a_comms_review_ask_matches_only_the_agent_on_its_own_repos_pr():
@@ -1003,36 +924,6 @@ def test_comms_waits_while_the_first_root_is_unresolved(store, remotes,  # noqa:
     assert [t["repos"] for t in ticks] == [["o/r", "o/other"]]
 
 
-def test_one_roots_unreadable_issues_hold_no_other_roots_work(quiet, monkeypatch):
-    """Nothing owed is read from the issues, and a repo gh cannot see would otherwise
-    hold every root's queue for as long as it stays listed."""
-    quiet.community_issues_enabled = True
-    _by_repo(monkeypatch, "fetch_snapshots", {"o/r": [_conflicting(PRIMARY, 5)]})
-
-    def issues(root, *a, **k):
-        if root.repo == "other":
-            raise RuntimeError("Could not resolve to a Repository")
-        return []
-
-    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_open_issues", issues)
-    logged: list[tuple[str, str]] = []
-    monkeypatch.setattr(activity, "log", lambda kind, event, text, *a, **k: (
-        logged.append((event, text))))
-
-    quiet._autofix_poll_once()
-    quiet._autofix_poll_once()
-
-    assert quiet.autofix_poll_error is None
-    assert [t.id for t in quiet.queued_tasks] == ["conflicts:o/r#5"]
-    assert [e for e in logged if e[0].startswith("root-read-")] == [
-        ("root-read-failed", "Issues of o/other unreadable, its work waits: "
-                             "Could not resolve to a Repository")]
-
-    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_open_issues", lambda *a, **k: [])
-    quiet._autofix_poll_once()
-    assert logged[-1] == ("root-read-recovered", "Issues of o/other readable again")
-
-
 def _unreadable(monkeypatch, name: str, table: dict, bad: str = "o/other") -> None:
     """``autofixmonitor.<name>`` answering from ``table``, and failing for ``bad``."""
     def fetch(root, *a, **k):
@@ -1091,8 +982,6 @@ def test_one_roots_unreadable_prs_hold_no_other_roots_work(quiet, monkeypatch):
     assert set(fingerprints) == {"o/r#5", "o/other#6"}
     _unreadable(monkeypatch, "fetch_snapshots", {"o/r": [_conflicting(PRIMARY, 7)]})
     asked = _by_repo(monkeypatch, "fetch_review_requests", {})
-    quiet.community_issues_enabled = True
-    issues_asked = _by_repo(monkeypatch, "fetch_open_issues", {})
     logged: list[tuple[str, str]] = []
     monkeypatch.setattr(activity, "log", lambda kind, event, text, *a, **k: (
         logged.append((event, text))))
@@ -1110,7 +999,6 @@ def test_one_roots_unreadable_prs_hold_no_other_roots_work(quiet, monkeypatch):
     assert set(quiet._load_attempts("myConflictAttempts")) >= {"o/other#6"}
     assert set(quiet._load_attempts("myReviewAttempts")) == {"o/other#6"}
     assert asked == ["o/r", "o/r"]
-    assert issues_asked == ["o/r", "o/r"]
     assert quiet._load_fingerprints()["o/other#6"] == fingerprints["o/other#6"]
     assert [e for e in logged if e[0].startswith("root-read-")] == [
         ("root-read-failed", "PRs of o/other unreadable, its work waits: "
@@ -1288,24 +1176,9 @@ def test_a_mixed_case_roots_failed_review_request_read_holds_it(quiet, monkeypat
     assert quiet._held("o/other#7")
 
 
-def test_a_community_issue_is_named_among_every_root_when_one_is_unread(quiet, monkeypatch):
-    quiet.community_issues_enabled = True
-    _by_repo(monkeypatch, "fetch_open_issues", {})
-    quiet._poll_community_issues([PRIMARY, SECOND])
-    _by_repo(monkeypatch, "fetch_open_issues", {
-        "o/r": [_issue(PRIMARY, 12, NOW + timedelta(hours=1))]})
-    logged: list[str] = []
-    monkeypatch.setattr(activity, "log", lambda kind, event, text, *a, **k: logged.append(text))
-
-    quiet._poll_community_issues([PRIMARY], complete=False)
-
-    assert any(t.startswith("Issue r#12 by @u12") for t in logged), logged
-
-
 def test_a_root_taken_out_and_added_back_logs_its_failed_read_again(quiet, monkeypatch):
-    quiet.community_issues_enabled = True
     _by_repo(monkeypatch, "fetch_snapshots", {})
-    _unreadable(monkeypatch, "fetch_open_issues", {})
+    _unreadable(monkeypatch, "fetch_review_requests", {})
     logged: list[str] = []
     monkeypatch.setattr(activity, "log", lambda kind, event, text, *a, **k: (
         logged.append(event)))
@@ -1333,25 +1206,28 @@ def test_the_drain_starts_no_investigation_asked_in_a_root_just_taken_out(quiet,
     assert started == []
 
 
-def test_a_guessed_root_is_shown_as_unresolved(app, tmp_path, monkeypatch):
+def test_a_guessed_root_is_shown_as_unresolved(repos_settings, tmp_path):
     """With several paths and none resolving, the first stands in for the configured
     repo; its row must not read as a checkout of it."""
+    from PySide6.QtGui import QPalette
     from PySide6.QtWidgets import QLabel
 
-    from diplomat_app.settingsview import SettingsView
-    from diplomat_app.store import Store
+    from diplomat_app.settingsbind import WARN
+    from diplomat_app.settingscustom import ink
 
-    monkeypatch.delenv("DIPLOMAT_REPO", raising=False)
-    monkeypatch.setattr(Store, "refresh_allocator_install_async", lambda self: None)
-    monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
     first, second = tmp_path / "a", tmp_path / "b"
     for where in (first, second):
         where.mkdir()
         subprocess.run(["git", "-C", str(where), "init", "-q"], check=True)
     appconfig.set_repo_roots([str(first), str(second)])
     assert review.roots_guessed()
-    view = SettingsView(Store())
+    view = repos_settings()
 
-    texts = [w.text() for w in view._roots_list.itemAt(0).widget().findChildren(QLabel)]
-    assert any("No GitHub or GitLab remote" in t for t in texts), texts
-    view.deleteLater()
+    lines = _root_lines(view)
+    assert [line.text() for line in lines] == [
+        "No GitHub or GitLab remote, or a repo listed above"] * 2
+    assert [line.palette().color(QPalette.ColorGroup.Active, QPalette.ColorRole.WindowText)
+            for line in lines] == [ink(QLabel(), WARN)] * 2
+    status = view.row("repoRoots").status_line
+    assert (status.text(), status.tone) == (
+        "A repo above is not a checkout Diplomat can work in: fix or remove it.", WARN)

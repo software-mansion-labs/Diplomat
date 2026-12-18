@@ -271,14 +271,13 @@ func pipelineGitLabSmoke() throws {
                                              + "| --- /dev/null\n| +++ b/src/new.swift\n") == true,
           "an added file reads as git prints one: \(g.rated["Add a module"] ?? "")")
     let mediumRisk = PipelineRating(risk: .medium, complexity: .low)
-    check(mr5?.rating == .low && r.items.first { $0.id == mrURL(8) }?.rating == mediumRisk,
+    check(mr5?.rating == .low && r.items.first { $0.id == mrURL(8) }.map { $0.rating == .low && $0.floor == mediumRisk } == true,
           "an added module floors its merge request's risk, as the compare tells: "
           + "\(String(describing: r.items.first { $0.id == mrURL(8) }))")
-    check(g.writes.filter { $0.hasPrefix("label ") }.sorted() == ["label complexity:low #5856D6", "label risk:low #5856D6",
-                                                                    "label risk:medium #5856D6"],
+    check(g.writes.filter { $0.hasPrefix("label ") }.sorted() == ["label complexity:low #5856D6", "label risk:low #5856D6"],
           "each rating label is made once in the project, in Diplomat's color: \(g.writes)")
     check(Set(g.writes.filter { !$0.hasPrefix("label ") }) == ["+risk:low #5", "+complexity:low #5", "+risk:low !5",
-                                                               "+complexity:low !5", "+risk:medium !8", "+complexity:low !8"],
+                                                               "+complexity:low !5", "+risk:low !8", "+complexity:low !8"],
           "the ratings Diplomat may write go on as labels, the merge request's apart from the issue's: \(g.writes)")
     check(g.issues.first { $0.iid == 6 }?.labels == [] && g.mrs.first { $0.iid == 7 }?.labels == [],
           "an item assigned to someone else, or someone else's, gets no label")
@@ -296,6 +295,7 @@ func pipelineGitLabSmoke() throws {
     let again = sync(g, all, dir("mirror"), t0.addingTimeInterval(600))
     check(g.writes.count == before && again.items.first { $0.id == issueURL(5) }?.ratedBy == "local",
           "labels already worn are not written again: \(g.writes.dropFirst(before))")
+    check(again.items.first { $0.id == mrURL(8) }?.floor == mediumRisk, "a merge request's floor, kept to the next sync")
 
     // ---- A patch GitLab leaves out, and a lower label a person put on ----
     let big = project()
@@ -303,8 +303,8 @@ func pipelineGitLabSmoke() throws {
     big.issues[0].labels = ["risk:low"]
     big.ratings["Typo in the footer"] = ("medium", "low")
     let br = sync(big, all, dir("big"), t0)
-    check(br.items.first { $0.id == mrURL(5) }?.rating == PipelineRating(risk: .high, complexity: .low)
-          && big.mrs[0].labels.contains("risk:high"),
+    check(br.items.first { $0.id == mrURL(5) }.map { $0.rating == .low && $0.floor == PipelineRating(risk: .high, complexity: .low) } == true
+          && big.mrs[0].labels.contains("risk:low"),
           "a file whose patch GitLab leaves out floors its merge request's risk high: "
           + "\(String(describing: br.items.first { $0.id == mrURL(5) }))")
     check(big.writes.contains("+risk:medium #5") && big.writes.contains("-risk:low #5")

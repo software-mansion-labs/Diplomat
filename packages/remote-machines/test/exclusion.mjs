@@ -3,7 +3,8 @@
 // probe already out when its machine is excluded for good does not bring it back, a pause
 // that runs out ends on time, a paused machine that stops answering stays listed as
 // paused, a pause holds every name of its machine, and an exclusion for good holds every
-// name across a restart until known_hosts accepts a different machine at one of them.
+// name across a restart until known_hosts accepts a different machine at one of them, and
+// a moment the settings cannot be read lets no machine back in.
 // Run: node test/exclusion.mjs
 
 import assert from 'node:assert/strict';
@@ -28,7 +29,7 @@ Object.assign(process.env, sb.env, {
 const { callDaemon, spawnDaemon } = await import('../src/ipc.js');
 const settings = (obj) => fs.writeFileSync(sb.env.DIPLOMAT_CONFIG, JSON.stringify(obj));
 const targets = (list) => list.map((m) => m.target).sort();
-async function until(ok, what, ms = 3000) {
+async function until(ok, what, ms = 20000) {
   const deadline = Date.now() + ms;
   let st;
   while (Date.now() < deadline) {
@@ -56,10 +57,16 @@ try {
   });
 
   await check('a machine let back in is read at once, not at the next scan', async () => {
+    // A probe round on a loaded machine takes seconds.
+    const h = JSON.parse(fs.readFileSync(sb.env.FAKE_SSH_HOSTS, 'utf8'));
+    h.quick.delayMs = 3000;
+    sb.setHosts(h);
     settings({});
     const st = await until((x) => x.machines.some((m) => m.target === 'quick'), 'quick back');
     assert.deepEqual(st.excluded, []);
     assert.ok(st.machines.find((m) => m.target === 'quick').aliases.includes('quick-ip'), 'one machine, two names');
+    delete h.quick.delayMs;
+    sb.setHosts(h);
   });
 
   await check('a pause that runs out ends on time, not at the next scan', async () => {
@@ -147,6 +154,22 @@ try {
     const st = await callDaemon('GET', '/state');
     assert.deepEqual(st.machines.filter((m) => m.target === 'quick-ip').map((m) => m.id), ['M-OTHER']);
     assert.deepEqual(st.excluded.map((m) => [m.id, m.target]), [['M-QUICK', 'quick']]);
+  });
+
+  await check('a settings file that cannot be read for a moment lets no machine back in', async () => {
+    const cfg = sb.env.DIPLOMAT_CONFIG;
+    settings({ remoteMachineExclude: ['slow'] });
+    await until((x) => x.excluded.some((m) => m.target === 'slow'), 'slow excluded');
+    await callDaemon('POST', '/scan', {}); // probes already out are logged
+    const before = sb.probed().length;
+    // A hand edit saved with a syntax error; an editor moving the file aside to write it.
+    for (const unreadable of [() => fs.writeFileSync(cfg, '{"remoteMachineExclude": ["slow"],'), () => fs.renameSync(cfg, `${cfg}~`)]) {
+      unreadable();
+      await delay(400);
+      settings({ remoteMachineExclude: ['slow'] });
+      await callDaemon('POST', '/scan', {});
+    }
+    assert.deepEqual(sb.probed().slice(before).filter((t) => t === 'slow'), []);
   });
 
   console.log(`EXCLUSION OK — ${checks} checks passed`);

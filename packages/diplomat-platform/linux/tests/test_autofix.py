@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import json
 import math
 import random
 import re
@@ -15,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from diplomat_app import bans, diplomacynetwork
-from diplomat_runtime import autofix, review, telemetry, tmuxwatch
+from diplomat_runtime import autofix, gh, review, telemetry, tmuxwatch
 from diplomat_runtime.autofix import (
     PRFingerprint,
     PRSnapshot,
@@ -659,6 +660,16 @@ def test_review_request_verdict_gating(store, monkeypatch):
     assert not configs[1]["finalPass"]
 
 
+def test_a_store_drops_the_community_issue_monitors_settings(store):
+    from diplomat_app.store import Store
+
+    keys = ("communityIssuesEnabled", "communityIssuesSince")
+    for key in keys:
+        store._settings.setValue(key, "1")
+    reopened = Store()
+    assert [k for k in keys if reopened._settings.contains(k)] == []
+
+
 def test_auto_review_depth_settings_start_at_standard_with_me_at_max(store):
     assert store.auto_review_default_depth == "standard"
     assert store.auto_review_overrides == [autofix.AutoReviewOverride(None, "max")]
@@ -1123,12 +1134,13 @@ def test_banned_author_blocks_both_interfaces(store, monkeypatch):
     store.dispatch_agent(_job(author="evil", action="review-req"), autofix.SOURCE_AUTO)
     from diplomat_runtime import activity
 
-    asked = "Review · #9 - the PR's author is banned (the ask is dropped, sweep again to re-queue it)"
+    asked = "Review · #9 - the PR's author is banned (the ask is dropped)"
     assert [e.detail for e in activity.read() if e.action == "ban-skip"] == [
         "Review · #9 - the PR's author is banned (un-ban to review)", asked, asked]
 
 
-def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, monkeypatch):
+@pytest.mark.parametrize("text", ["{", '{"banned": ["alice"]}'], ids=["torn", "bare-login"])
+def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, monkeypatch, text):
     """It could be banning anyone, so an author's job is refused, a find queued again,
     and no one is said to be banned. A job with no author is nobody's text, and runs."""
     from diplomat_app import bans, widgets
@@ -1136,7 +1148,7 @@ def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, mon
 
     calls = _spawn_recorder(monkeypatch, finish=True)
     bans.banned_path().parent.mkdir(parents=True)
-    bans.banned_path().write_text("{")
+    bans.banned_path().write_text(text)
     for src in (autofix.SOURCE_PANEL, autofix.SOURCE_AUTO):
         assert store.dispatch_agent(_job(author="alice"), src) == bans.VERDICT_UNREADABLE
     find = _job(number=11, author="alice", counter="my_reviews")
@@ -1153,11 +1165,13 @@ def test_an_unreadable_ban_list_holds_every_author_on_both_interfaces(store, mon
 
 def test_a_wizard_click_an_unreadable_ban_list_refuses_reaches_the_staging_and_is_dropped(
         store, monkeypatch):
-    """As ``_stage_queued`` and ``stageQueued`` say: the click owns no monitor."""
+    """As ``_stage_queued`` and ``stageQueued`` say, and the feed's line for the spell:
+    the click owns no monitor."""
     from PySide6.QtWidgets import QApplication
 
     from diplomat_app import bans
     from diplomat_app.wizardview import WizardView
+    from diplomat_runtime import activity
     from diplomat_runtime.prtarget import PRTarget
     from diplomat_runtime.review import SpecificAuthor
 
@@ -1168,6 +1182,11 @@ def test_a_wizard_click_an_unreadable_ban_list_refuses_reaches_the_staging_and_i
                         lambda job, attempt: (reached.append(job), stage(job, attempt)))
     bans.banned_path().parent.mkdir(parents=True)
     bans.banned_path().write_text("{")
+    store.refresh_activity()
+    note = (" could not be read: it could be banning anyone, so until it reads, work naming "
+            "an author waits, and a wizard press that starts such work at once is refused")
+    assert [e.detail for e in activity.read() if e.action == "warn"] == [
+        f"{bans.banned_path()}{note}"]
     w = WizardView(store)
     w.target.setCurrentIndex(w.target.findData(PRTarget.SPECIFIC))
     w.specific_pr.setText("455")
@@ -1176,9 +1195,13 @@ def test_a_wizard_click_an_unreadable_ban_list_refuses_reaches_the_staging_and_i
     assert w.status.text() == "The prompt-injection ban list could not be read."
     assert [(j.item, j.author_login, j.counter) for j in reached] == [
         (item(455), "octocat", None)]
-    assert store._staged_queue == []
-    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
-             / "Store.swift").read_text(encoding="utf-8")
+    assert (store._staged_queue, store.requested_work) == ([], [])
+    sources = Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+    ban_list = (sources / "BanList.swift").read_text(encoding="utf-8")
+    unread_note = ban_list[ban_list.index("static var unreadNote"):]
+    unread_note = unread_note[:unread_note.index("\n    }")]
+    assert "".join(re.findall(r'"([^"]*)"', unread_note)) == r"\(fileURL.path)" + note
+    swift = (sources / "Store.swift").read_text(encoding="utf-8")
     for source, guard in ((inspect.getsource(type(store)._stage_queued), "if job.item"),
                           (swift[swift.index("func stageQueued("):], "guard let item")):
         prose = " ".join(re.findall(r"(?m)^\s*(?:#|//) ?(.*)$", source[:source.index(guard)]))
@@ -2563,13 +2586,15 @@ def test_a_monitor_prs_node_reads_its_head_commits_failing_checks_and_no_others(
 
 def test_a_base_branchs_answer_reads_newest_first_and_a_gone_branch_has_none():
     env = {"data": {"repository": {"ref": {"target": {"history": {"nodes": [
-        {"statusCheckRollup": None},
-        {"statusCheckRollup": {"contexts": {"nodes": [
-            {"context": "ci/ext", "state": "FAILURE"}]}}}]}}}}}}
+        {"oid": "m2", "statusCheckRollup": None},
+        {"oid": "m1", "statusCheckRollup": {"contexts": {"nodes": [
+            {"context": "ci/ext", "state": "FAILURE"}]}}},
+        {"statusCheckRollup": None}]}}}}}}
     base = autofix.ci_base_commits(env)
-    assert [[(c.key, c.outcome) for c in commit] for commit in base] == [[], [("ci/ext", F)]]
+    assert [b.oid for b in base] == ["m2", "m1", ""]
+    assert [[(c.key, c.outcome) for c in b.checks] for b in base] == [[], [("ci/ext", F)], []]
     failing = autofix.ci_failing(autofix.ci_checks({"contexts": {"nodes": TIP_CHECKS}}))
-    assert autofix.ci_regressions(failing, base) == ["CI / build", "lint"]
+    assert autofix.ci_regressions(failing, [b.checks for b in base]) == ["CI / build", "lint"]
     assert autofix.ci_base_commits({"data": {"repository": {"ref": None}}}) == []
     with pytest.raises(ValueError):
         autofix.ci_base_commits({"data": None})
@@ -2579,15 +2604,89 @@ def test_a_base_branchs_answer_reads_newest_first_and_a_gone_branch_has_none():
 def test_a_snapshot_owes_a_fix_only_once_judged_against_its_base():
     unjudged = dataclasses.replace(_snap(4), head_sha="h", base_ref="main", ci_state="FAILURE",
                                    ci_failing=("CI / build", "ci/ext"))
-    base = [[_run("build", "SUCCESS"), autofix.ci_status("ci/ext", "FAILURE", None)]]
+    base = [autofix.CIBaseCommit("m2", []), autofix.CIBaseCommit("m1", [
+        _run("build", "SUCCESS"), autofix.ci_status("ci/ext", "FAILURE", None)])]
     assert unjudged.ci_regressions == ()
-    assert unjudged.judging_ci(base) == dataclasses.replace(unjudged,
-                                                           ci_regressions=("CI / build",))
+    assert unjudged.judging_ci(base) == dataclasses.replace(
+        unjudged, ci_regressions=("CI / build",), ci_shared_at="m1")
     passing = dataclasses.replace(_snap(5), base_ref="dev", ci_state="SUCCESS")
     no_base = dataclasses.replace(_snap(6), ci_failing=("x",))
     other = dataclasses.replace(_snap(7), base_ref="release", ci_failing=("x",))
     assert autofix.bases_needed([unjudged, passing, no_base, other, unjudged]) == [
         "main", "release"]
+
+
+# MARK: - The comment on a PR whose every failing check its base fails too
+#
+# PARITY: the smoke's cases after "The comment on a PR whose every failing check its base
+# fails too" assert the same of the Swift twins (CIRead.sharedComment, CIReconcile.rearmed).
+
+SHARED_BODY = (
+    "\\[[Diplomat](https://github.com/latekvo/Diplomat)\\]: This PR's CI is red at h7 "
+    "for reasons that are not its own: **CI / macos** fails on **main** as well, at m2.\n\n"
+    "Under this repository's standing order, Diplomat leaves such a failure alone and merges "
+    "**main** in once it passes there.")
+
+
+def _ci_snap(number, head, base, failing, shared_at=""):
+    return dataclasses.replace(_snap(number), head_sha=head, base_ref=base, ci_state="FAILURE",
+                               ci_failing=tuple(failing), ci_shared_at=shared_at)
+
+
+def _fails(key, oid, conclusion):
+    return autofix.CIBaseCommit(oid, [_run(key, conclusion)] if conclusion else [])
+
+
+MACOS_SHARED = _ci_snap(7, "h7", "main", ["CI / macos"]).judging_ci(
+    [_fails("macos", "m3", None), _fails("macos", "m2", "FAILURE"), _fails("macos", "m1", "SUCCESS")])
+
+
+def test_one_shared_failure_names_its_check_the_base_and_the_commit_that_decided_it():
+    assert (MACOS_SHARED.ci_regressions, MACOS_SHARED.ci_shared_at) == ((), "m2")
+    assert autofix.ci_shared_comment(MACOS_SHARED) == SHARED_BODY
+
+
+def test_several_shared_failures_are_listed_their_markup_dropped_the_newest_commit_named():
+    def failed(*keys):
+        return [autofix.CICheck(k, F, "") for k in keys]
+
+    several = _ci_snap(8, "h8", "dev", ["a", "b*`c", "d"]).judging_ci(
+        [autofix.CIBaseCommit("n2", failed("a")), autofix.CIBaseCommit("n1", failed("b*`c", "d"))])
+    assert several.ci_shared_at == "n2"
+    assert " **a**, **bc** and **d** fail on **dev** as well, at n2." in autofix.ci_shared_comment(
+        several)
+    many = _ci_snap(9, "h9", "main", [f"c{n}" for n in range(1, 13)], shared_at="m9")
+    assert "**c10** and 2 more fail on" in autofix.ci_shared_comment(many)
+
+
+def test_a_regression_an_unjudged_or_a_passing_pr_gets_no_comment():
+    judged = _ci_snap(4, "h", "main", ["CI / build", "ci/ext"]).judging_ci(
+        [autofix.CIBaseCommit("m1", [_run("build", "SUCCESS"),
+                                     autofix.ci_status("ci/ext", "FAILURE", None)])])
+    unjudged = _ci_snap(4, "h", "main", ["CI / build", "ci/ext"])
+    passing = dataclasses.replace(_ci_snap(10, "h10", "main", [], shared_at="m1"),
+                                  ci_state="SUCCESS")
+    assert [autofix.ci_shared_comment(s) for s in (judged, unjudged, passing)] == [None] * 3
+
+
+def test_the_comment_is_posted_once_per_head():
+    posted = autofix.ci_shared_posted
+    assert posted("h7", ["hi", SHARED_BODY])
+    assert not posted("h6", [SHARED_BODY])
+    assert not posted("h7", [])
+    assert not posted("", [SHARED_BODY])
+
+
+def test_a_head_its_base_fails_all_of_is_asked_again_on_the_ladder_another_heads_record_kept():
+    concluded = ReviewAttempt("h7", 0.0, 2, concluded_at=60.0)
+    rearmed = autofix.ci_rearmed(concluded, "h7")
+    assert (rearmed.rearmed, rearmed.attempts) == (True, 2)
+    assert autofix.ci_rearmed(concluded, "h6") == concluded
+    assert autofix.ci_decide(rearmed, "h7", False, 4 * 3600.0) == ("dispatch", 3)
+    concluded_later = autofix.conclude(
+        {"o/r#7": autofix.ci_rearmed(ReviewAttempt("h7", 0.0, 2), "h7")}, {"o/r#7"}, 60.0)["o/r#7"]
+    assert autofix.ci_decide(concluded_later, "h7", False, 4 * 3600.0) == ("dispatch", 3)
+    assert autofix.ci_decide(concluded, "h7", False, 4 * 3600.0)[0] == "concluded"
 
 
 # MARK: - CIReconcile.decide: when the CI reconciler asks again
@@ -2628,6 +2727,15 @@ def test_conflict_decide_asks_a_head_three_times_and_not_after_a_run_concluded_i
     assert autofix.conflict_decide(_ci_rec("a", 3), "a", False, 600 * 60.0) == ("exhausted", 0.0)
     assert autofix.conflict_decide(_ci_rec("a", 1, concluded=True), "a", False,
                                    600 * 60.0)[0] == "concluded"
+
+
+def test_conflict_decide_gives_a_head_the_runs_set_one_to_ten_of_them():
+    # PARITY: main.swift ConflictReconcile.
+    assert [autofix.conflict_attempts(n) for n in (None, "many", 0, 1, 4, 10, 11)] == [
+        3, 3, 1, 1, 4, 10, 10]
+    assert autofix.conflict_decide(_ci_rec("a", 3), "a", False, 600 * 60.0, 4) == ("dispatch", 4)
+    assert autofix.conflict_decide(_ci_rec("a", 1), "a", False, 600 * 60.0, 1) == (
+        "exhausted", 0.0)
 
 
 def test_conflict_decide_holds_a_new_head_an_hour_then_starts_over():
@@ -2687,7 +2795,7 @@ def test_an_investigation_is_asked_for_work_with_the_label_the_core_gave_it():
     assert work.key == "investigate:1508284197000015"
     assert work.label == "Investigate · Slack · alice · login page crashes"
     assert autofix.QUEUE_REQUESTED_ACTIONS == {"review", "issues", "investigate", "rate", "command",
-                                               "command-issue"}
+                                               "command-issue", "slack"}
     job = autofix.AgentJob(kind="investigate", audit_action="investigate", label=work.label,
                            prompt="p")
     assert job.requested
@@ -3363,6 +3471,44 @@ def test_execute_now_answers_the_press_before_the_worker_starts(store, monkeypat
     assert store.queued_tasks == [] and store.starting_tasks == [entry]
 
 
+def test_a_find_staged_while_execute_now_unstages_its_task_is_kept(store, monkeypatch):
+    """Execute now's worker rewrites the staging as its task starts, while the poll
+    stages a find on its own thread."""
+    import threading
+
+    _spawn_recorder(monkeypatch, finish=False)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    filtering, resume = threading.Event(), threading.Event()
+
+    class Offer:
+        """An earlier offer, whose read holds execute now mid-rewrite."""
+
+        @property
+        def id(self) -> str:
+            filtering.set()
+            resume.wait(5)
+            return "review-req:o/r#2"
+
+    def find(n: int) -> autofix.AgentJob:
+        return _job(n, counter="review_requests", action="review-req")
+
+    store._staged_queue = [Offer()]
+    entry = autofix.QueuedTask("review-req:o/r#3", find(3), 1)
+    store.queued_tasks = [entry]
+    store.execute_queued_task_async(entry.id)
+    assert filtering.wait(5)
+    store.auto_task_limit = 0  # so the poll's find is staged
+    poll = threading.Thread(target=store.dispatch_agent,
+                            args=(find(1), autofix.SOURCE_AUTO))
+    poll.start()
+    poll.join(0.3)
+    resume.set()
+    poll.join(5)
+    assert store.wait_for_background() == []
+
+    assert [e.id for e in store._staged_queue] == ["review-req:o/r#2", "review-req:o/r#1"]
+
+
 def test_a_task_being_started_stays_on_the_panel(store, monkeypatch):
     """Starting one takes seconds, and for all of them it is in neither list. Held in
     neither, "execute now" reads as the click DELETING the row: it goes on the press,
@@ -3752,6 +3898,45 @@ def test_a_window_still_at_twenty_minutes_of_stillness_is_closed(store, monkeypa
     store._settle_agents()
 
     assert killed == ["pts/70"]
+
+
+def test_the_operators_stillness_timeout_closes_a_window_sooner(store, monkeypatch):
+    import time as _time
+    from diplomat_runtime import appconfig
+
+    killed = _killed(monkeypatch)
+    now = _time.time()
+    register_run(701, pid=7001, tty="pts/71", dispatched_at=now - 4000)
+    fake_probes(monkeypatch, processes=agent_alive(7001, tty="pts/71", elapsed=4000),
+                tails={"pts/71": WORKING})
+    store._settle_agents()
+    _age_the_stillness(6 * 60)
+    store._settle_agents()
+    assert killed == []
+
+    store.agent_quiet_minutes = 5
+    store._settle_agents()
+
+    assert killed == ["pts/71"]
+
+
+def test_the_operators_longer_deadline_spares_a_run_the_default_would_end(store, monkeypatch):
+    from diplomat_runtime import agentregistry
+    from diplomat_runtime import agentstate as A
+
+    killed = _killed(monkeypatch)
+    store.run_deadline_hours = 8
+    register_run(512, pid=4242, tty="pts/3",
+                 dispatched_at=time.time() - (A.RUN_DEADLINE + 3600))
+    fake_probes(monkeypatch,
+                processes={4242: A.ProcInfo(tty="pts/3", elapsed=A.RUN_DEADLINE + 3600,
+                                            is_agent=True)},
+                live_prs={512}, tails={"pts/3": WORKING}, tokens=True)
+
+    store._settle_agents()
+
+    assert killed == []
+    assert [r.pr_number for r in agentregistry.load()] == [512]
 
 
 def test_the_terminals_own_clock_does_not_keep_a_window_open(store, monkeypatch):
@@ -4586,6 +4771,192 @@ def test_a_conclusion_landing_mid_pass_outlives_the_passs_own_records(store, mon
     assert (book[item(7)].concluded_at, book[item(8)].requested_at) == (5.0, "h8")
 
 
+# MARK: - The comment on a PR of mine whose base fails all its failing checks too
+
+
+def _gh_pr_comments(monkeypatch, comments=None, fail=()):
+    """Stub gh with each PR's conversation comments (number -> rows) and a post that
+    succeeds, raising for a call whose verb (``api`` or ``pr``) is in ``fail``; record
+    each call's argv."""
+    calls: list[list[str]] = []
+
+    def fake_run(args, timeout=60.0):
+        calls.append(args)
+        if args[0] in fail:
+            raise gh.GHError("gh exited 1: HTTP 502")
+        if args[0] == "api":
+            return json.dumps((comments or {}).get(int(args[1].split("/")[-2]), [])).encode()
+        return b"https://github.com/o/r/pull/7#issuecomment-1\n"
+
+    monkeypatch.setattr(gh, "run", fake_run)
+    return calls
+
+
+def _read(n):
+    return ["api", f"repos/o/r/issues/{n}/comments", "--paginate"]
+
+
+def _post(n, head="h7"):
+    return ["pr", "comment", str(n), "-R", "o/r", "--body", SHARED_BODY.replace("h7", head)]
+
+
+def _shared_only(n, head):
+    return dataclasses.replace(MACOS_SHARED, number=n, url=f"https://github.com/{SLUG}/pull/{n}",
+                               head_sha=head)
+
+
+def _mine(login, head):
+    return {"user": {"login": login}, "body": SHARED_BODY.replace("h7", head)}
+
+
+def test_a_pr_failing_only_what_its_base_fails_gets_one_comment(store, monkeypatch):
+    from diplomat_runtime import activity
+
+    calls = _gh_pr_comments(monkeypatch)
+    spawns = _spawn_recorder(monkeypatch)
+
+    store._poll_my_prs([MACOS_SHARED])
+
+    assert calls == [_read(7), _post(7)] and spawns == []
+    assert [e.detail for e in activity.read() if e.action == "ci-shared"] == [
+        "Commented on #7 that the checks failing at h7 fail on main too"]
+
+
+def test_a_head_is_commented_once_and_a_new_head_again(store, monkeypatch):
+    calls = _gh_pr_comments(monkeypatch)
+    store._poll_my_prs([MACOS_SHARED])
+    store._poll_my_prs([MACOS_SHARED])
+    assert calls == [_read(7), _post(7)], "the second poll reads nothing either"
+
+    store._poll_my_prs([_shared_only(7, "h8")])
+    assert calls[2:] == [_read(7), _post(7, "h8")]
+
+
+def test_my_comment_on_github_stands_for_one_posted_and_anothers_does_not(store, monkeypatch):
+    """A store with nothing remembered, as after a restart: GitHub is the record."""
+    store.me = "Alice"
+    calls = _gh_pr_comments(monkeypatch, comments={
+        7: [_mine("aLICE", "h7")], 8: [_mine("bob", "h8")], 9: [_mine("Alice", "h6")]})
+    snaps = [MACOS_SHARED, _shared_only(8, "h8"), _shared_only(9, "h9")]
+
+    store._poll_my_prs(snaps)
+    store._poll_my_prs(snaps)
+
+    assert calls == [_read(7), _read(8), _post(8, "h8"), _read(9), _post(9, "h9")]
+
+
+def test_only_a_pr_whose_base_fails_all_its_failing_checks_is_commented(store, monkeypatch):
+    from diplomat_app import autofixmonitor
+    from diplomat_runtime import gitlab
+
+    monkeypatch.setattr(review, "repo_roots",
+                        lambda: [ROOT, LocalRepo("g", "r", "/src/lab", host="gitlab.com")])
+    calls = _gh_pr_comments(monkeypatch)
+    _spawn_recorder(monkeypatch, finish=True)
+    regressed = _ci_snap(1, "h1", "main", ["CI / build", "CI / macos"]).judging_ci(
+        [_fails("macos", "m2", "FAILURE")])
+    (merge_request,) = autofixmonitor._parse_snapshots(gitlab.monitor_prs({"data": {"project": {
+        "mergeRequests": {"nodes": [{
+            "iid": "5", "title": "t", "webUrl": "https://gitlab.com/g/r/-/merge_requests/5",
+            "draft": False, "diffHeadSha": "g5", "conflicts": False,
+            "detailedMergeStatus": "MERGEABLE", "approved": False}]}}}}), "alice")
+    assert (regressed.ci_regressions, regressed.ci_shared_at) == (("CI / build",), "m2")
+    assert merge_request.item == "gitlab.com/g/r#5"
+
+    store._poll_my_prs([regressed, _failing(2, checks=(), state="SUCCESS"), merge_request,
+                        MACOS_SHARED])
+
+    assert calls == [_read(7), _post(7)]
+
+
+@pytest.mark.parametrize("switch", ["pr_autofix_enabled", "queue_auto_run"])
+def test_no_comment_while_fix_ci_agents_do_not_start_by_themselves(store, monkeypatch, switch):
+    calls = _gh_pr_comments(monkeypatch)
+    setattr(store, switch, False)
+    store._poll_my_prs([MACOS_SHARED])
+    assert calls == []
+
+    setattr(store, switch, True)
+    store._poll_my_prs([MACOS_SHARED])
+    assert calls == [_read(7), _post(7)]
+
+
+@pytest.mark.parametrize("verb", ["api", "pr"])
+def test_a_failed_read_or_post_is_tried_again_next_poll_and_said_once(store, monkeypatch, verb):
+    """Said like a root's failed read, and no poll failure: the drain and the queue go on."""
+    from diplomat_runtime import activity
+
+    calls = _gh_pr_comments(monkeypatch, fail=(verb,))
+    store._poll_my_prs([MACOS_SHARED])
+    store._poll_my_prs([MACOS_SHARED])
+    assert calls == ([_read(7)] + ([_post(7)] if verb == "pr" else [])) * 2
+    assert store._poll_error_this_cycle is None
+
+    calls = _gh_pr_comments(monkeypatch)
+    store._poll_my_prs([MACOS_SHARED])
+
+    assert calls == [_read(7), _post(7)]
+    assert [(e.action, e.detail) for e in reversed(activity.read())
+            if e.action in ("root-read-failed", "root-read-recovered", "ci-shared")] == [
+        ("root-read-failed", "CI comments of o/r unreadable, its work waits: gh exited 1: HTTP 502"),
+        ("ci-shared", "Commented on #7 that the checks failing at h7 fail on main too"),
+        ("root-read-recovered", "CI comments of o/r readable again")]
+
+
+def test_a_root_whose_ci_comments_failed_to_read_is_readable_again_only_once_read(
+        store, monkeypatch):
+    from diplomat_runtime import activity
+
+    _gh_pr_comments(monkeypatch)
+    store._poll_my_prs([MACOS_SHARED])
+    calls = _gh_pr_comments(monkeypatch, fail=("api",))
+    store._poll_my_prs([MACOS_SHARED, _shared_only(8, "h8")])
+    store._poll_my_prs([MACOS_SHARED])
+
+    assert calls == [_read(8)]
+    assert [e.action for e in activity.read() if e.action.startswith("root-read")] == [
+        "root-read-failed"]
+
+
+def test_a_concluded_head_its_base_came_to_fail_all_of_is_fixed_once_the_base_passes(
+        store, monkeypatch):
+    """The comment promises the base merged in once it passes: a run that concluded the
+    head before the base failed its checks too does not hold it."""
+    from diplomat_runtime import activity
+
+    _gh_pr_comments(monkeypatch)
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    now = time.time()
+    store._save_attempts("myCIAttempts", {
+        item(7): ReviewAttempt("h7", now - 4 * 3600, 2, concluded_at=now - 3 * 3600)})
+
+    store._poll_my_prs([MACOS_SHARED])
+    assert calls == [] and _ci_attempts(store)[item(7)].rearmed
+
+    store._poll_my_prs([_failing(7, checks=("CI / macos",), head="h7")])
+    assert [e.detail for e in activity.read() if e.action == "ci"] == [
+        "Auto · Fix CI · #7 · retry 3"]
+
+
+def test_a_run_concluding_after_its_base_came_to_fail_all_of_its_checks_does_not_hold_the_head(
+        store, monkeypatch):
+    """Its conclusion can rest on the base's failure even when it lands after the base
+    passes again."""
+    from diplomat_runtime import activity
+
+    _gh_pr_comments(monkeypatch)
+    _spawn_recorder(monkeypatch, finish=True)
+    now = time.time()
+    store._save_attempts("myCIAttempts", {item(7): ReviewAttempt("h7", now - 4 * 3600, 2)})
+
+    store._poll_my_prs([MACOS_SHARED])
+    store._save_attempts("myCIAttempts", autofix.conclude(_ci_attempts(store), {item(7)}, now))
+    store._poll_my_prs([_failing(7, checks=("CI / macos",), head="h7")])
+
+    assert [e.detail for e in activity.read() if e.action == "ci"] == [
+        "Auto · Fix CI · #7 · retry 3"]
+
+
 # MARK: - The conflict reconciler: one head's runs
 
 
@@ -4627,6 +4998,26 @@ def test_a_conflicting_head_gets_three_runs_at_most_and_none_after_one_reported_
     record = _conflict_attempts(store)[item(7)]
     assert (record.requested_at, record.attempts, record.concluded_at is not None) == (
         "h1", runs, ending == "reported")
+
+
+def test_a_conflicting_head_gets_the_runs_settings_sets(store, monkeypatch):
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    assert store.conflict_attempts == 3
+    store._save_attempts("myConflictAttempts",
+                         {item(7): ReviewAttempt("h1", time.time() - 24 * 3600, 3)})
+    store._poll_my_prs([_conflicting(7, head="h1")])
+    assert calls == []
+
+    store.conflict_attempts = 4
+    store._poll_my_prs([_conflicting(7, head="h1")])
+    assert len(calls) == 1
+    assert _conflict_attempts(store)[item(7)].attempts == 4
+    store.conflict_attempts = 0
+    assert store.conflict_attempts == 1
+    store.conflict_attempts = 99
+    assert store.conflict_attempts == 10
+    store._settings.setValue("conflictAttempts", "many")
+    assert store.conflict_attempts == 3
 
 
 def test_a_new_conflicting_head_waits_out_the_cooldown_then_starts_over(store, monkeypatch):
@@ -4766,3 +5157,70 @@ def test_the_drain_runs_a_queued_ci_fix_only_while_its_head_still_fails(
         fh.write("0")
     store._autofix_poll_once()
     assert len(calls) == 2, "the queue's dispatch starts the same backoff"
+
+
+# MARK: - Fix my PRs, kind by kind
+
+
+@pytest.mark.parametrize("switch, snap, queued", [
+    ("pr_autofix_conflicts", lambda: _snap(number=1, mergeable="CONFLICTING"),
+     "conflicts:o/r#1"),
+    ("pr_autofix_ci", lambda: _failing(1), "ci:o/r#1"),
+    ("pr_autofix_threads", lambda: _snap(number=1, unresolved=3, i_owe=1),
+     "review-reply:o/r#1"),
+])
+def test_a_kind_of_my_prs_work_switched_off_is_queued_not_started(
+        store, monkeypatch, switch, snap, queued):
+    """Held as the whole "Fix my PRs" switch holds its work."""
+    store.review_requests_enabled = False
+    setattr(store, switch, False)
+    calls = _spawn_recorder(monkeypatch, finish=False)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_snapshots",
+                        lambda *a, **k: [snap()])
+    monkeypatch.setattr("diplomat_app.autofixmonitor.fetch_review_requests",
+                        lambda *a, **k: [])
+
+    store._autofix_poll_once()
+    store._autofix_poll_once()
+    assert calls == []
+    assert [t.id for t in store.queued_tasks] == [queued]
+    assert store.drainable_tasks == []
+
+    setattr(store, switch, True)
+    store._autofix_poll_once()
+    assert len(calls) == 1 and store.queued_tasks == []
+
+
+def test_each_kind_switch_holds_its_kind_alone_and_only_under_the_whole_switch(store):
+    kinds = {"pr_autofix_conflicts": "conflicts", "pr_autofix_ci": "ci",
+             "pr_autofix_threads": "my_reviews"}
+    assert not any(store.is_paused(c) for c in kinds.values())
+    for switch, counter in kinds.items():
+        setattr(store, switch, False)
+        assert [c for c in kinds.values() if store.is_paused(c)] == [counter]
+        assert not store.is_paused("review_requests")
+        store.pr_autofix_enabled = False
+        setattr(store, switch, True)
+        assert all(store.is_paused(c) for c in kinds.values())
+        store.pr_autofix_enabled = True
+
+
+def test_the_run_answering_threads_on_my_prs_goes_at_the_set_depth(store, monkeypatch):
+    calls = _spawn_recorder(monkeypatch, finish=True)
+    monkeypatch.setattr("diplomat_app.bans.read", lambda: [])
+    monkeypatch.setattr("diplomat_runtime.promptcore.build_prompt",
+                        lambda cfg: f"PROMPT:{cfg.get('specificPR')}:{cfg.get('depth')}")
+
+    def run(n: int) -> str:
+        snap = PRSnapshot(number=n, title="t", url=f"https://github.com/o/r/pull/{n}",
+                          is_draft=False, mergeable="MERGEABLE", review_decision="",
+                          threads_unresolved=1, threads_i_owe=1, head_sha="beef")
+        assert store._dispatch_my_review(snap, 1) is True
+        return calls[-1]["prompt"]
+
+    assert store.autofix_threads_depth == "deep" and run(3) == "PROMPT:3:deep"
+    store.autofix_threads_depth = "quick"
+    assert store.autofix_threads_depth == "quick" and run(4) == "PROMPT:4:quick"
+    store.autofix_threads_depth = "severe"
+    assert store.autofix_threads_depth == "deep" and run(5) == "PROMPT:5:deep"

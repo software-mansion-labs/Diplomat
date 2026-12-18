@@ -58,7 +58,8 @@ public struct CommandMark: Codable, Equatable, Sendable {
         self.seen = seen
     }
 
-    /// The mark of a root not read yet: its first read goes back `Commands.lookback`.
+    /// The mark of a root not read yet: its first read goes back the whole lookback
+    /// (`Commands.windowStart`).
     public static let unread = CommandMark(since: "")
 }
 
@@ -70,8 +71,17 @@ public enum Commands {
     /// How far before `since` a read starts again: clock skew, and a comment written while
     /// the read before ran.
     public static let overlap: TimeInterval = 10 * 60
-    /// The oldest a comment can be and still run, so how far back a root's first read goes.
+    /// The oldest a comment can be and still run, so how far back a root's first read goes,
+    /// unless Settings sets another (`lookbackDays`).
     public static let lookback: TimeInterval = 30 * 24 * 60 * 60
+    public static let lookbackDaysRange = 1...30
+
+    /// The lookback in days for a Settings value, as `windowStart` takes it. Python twin:
+    /// `commands.lookback_days`.
+    public static func lookbackDays(_ setting: Int?) -> Int {
+        guard let setting else { return Int(lookback / 86_400) }
+        return min(max(setting, lookbackDaysRange.lowerBound), lookbackDaysRange.upperBound)
+    }
 
     /// `yyyy-MM-dd'T'HH:mm:ss'Z'` in UTC, the format GitHub gives and `GitLab` converts
     /// to, so times compare as strings.
@@ -99,9 +109,10 @@ public enum Commands {
     }
 
     /// The `since` the forge is asked with: `overlap` before the mark, but no further
-    /// back than `lookback`. An unreadable mark, `unread`'s included, reads as the lookback.
-    public static func windowStart(_ mark: CommandMark, now: Date) -> String {
-        let floor = now.addingTimeInterval(-lookback)
+    /// back than `days` (`lookbackDays`). An unreadable mark, `unread`'s included, reads
+    /// as the lookback.
+    public static func windowStart(_ mark: CommandMark, now: Date, days: Int? = nil) -> String {
+        let floor = now.addingTimeInterval(-TimeInterval(lookbackDays(days)) * 86_400)
         let from = CommsLog.parseISO(mark.since).map { $0.addingTimeInterval(-overlap) } ?? floor
         return iso(max(from, floor))
     }
@@ -111,8 +122,8 @@ public enum Commands {
     /// window (an old comment edited into a command never counts), without 👀, and not
     /// `seen`.
     public static func scan(_ comments: [ForgeComment], me: String, mark: CommandMark,
-                            now: Date) -> [ForgeComment] {
-        let start = windowStart(mark, now: now)
+                            now: Date, days: Int? = nil) -> [ForgeComment] {
+        let start = windowStart(mark, now: now, days: days)
         var taken = Set<String>()
         return comments.filter { c in
             isCommand(c.body) && isMe(c.author, me) && (c.editor.isEmpty || isMe(c.editor, me))

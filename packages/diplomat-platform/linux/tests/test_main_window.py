@@ -251,11 +251,13 @@ def _desktop_exec(entry: Path) -> list[str]:
 
 
 def _install(tmp_path: Path, core_builds: bool = True):
-    """Run the installer against a copy of the package whose launcher and helper
-    scripts are stubs; the launcher records whether it started in the background."""
+    """Run the installer and its login entry script against a copy of the package whose
+    launcher and other helper scripts are stubs; the launcher records whether it started
+    in the background."""
     pkg = tmp_path / "linux"
     (pkg / "install").mkdir(parents=True)
-    shutil.copy(LINUX / "install" / "install-autostart.sh", pkg / "install")
+    for script in ("install-autostart.sh", "install-login-entry.sh"):
+        shutil.copy(LINUX / "install" / script, pkg / "install")
     for helper in ("build-core.sh", "install-autoupdate.sh", "install-watchdog.sh"):
         status = 1 if helper == "build-core.sh" and not core_builds else 0
         (pkg / "install" / helper).write_text(f"#!/usr/bin/env bash\nexit {status}\n")

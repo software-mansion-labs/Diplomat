@@ -409,7 +409,9 @@ export async function startFakeForge() {
     return url.startsWith('/api/v3/') ? githubRest(method, url.slice('/api/v3'.length)) : { status: 404, json: { message: 'Not Found' } };
   };
 
-  const server = http.createServer((req, res) => {
+  // Past Node's default 5 s, a test's synchronous git calls can leave the requester in its
+  // process sending on a connection this is closing.
+  const server = http.createServer({ keepAliveTimeout: 600000 }, (req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', async () => {

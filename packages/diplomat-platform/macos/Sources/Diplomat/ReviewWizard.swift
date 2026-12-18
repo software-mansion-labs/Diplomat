@@ -85,7 +85,7 @@ enum SpawnTerminal: String, CaseIterable, Identifiable {
 /// prompt through nested shell + AppleScript quoting.
 enum AgentSpawner {
     /// The checkout an agent works in when its job names none: the primary of Settings →
-    /// REPO ROOTS (see `RepoPaths.agentRepo` for the full resolution). Read per spawn, so
+    /// Repositories (see `RepoPaths.agentRepo` for the full resolution). Read per spawn, so
     /// changing it takes effect on the next agent without a restart. The `cd` is best-effort
     /// (`;`, not `&&`) so `claude` still starts if the path is wrong.
     static var repoPath: String { RepoPaths.agentRepo }
@@ -352,13 +352,31 @@ enum AgentSpawner {
     /// self-test is refused a terminal (`refuseHeadless`), with `runDetachedSpawn` and
     /// `attach`. `restoreFocusTo` bounces focus back to
     /// that bundle id (background spawns) instead of activating the terminal.
+    /// `ownServer` false has iTerm and Terminal type `command` as it is (`typedCommand`).
     static func runSpawn(command: String, terminal term: SpawnTerminal,
-                         restoreFocusTo restoreBID: String? = nil) throws -> (String, String, String) {
+                         restoreFocusTo restoreBID: String? = nil,
+                         ownServer: Bool = true) throws -> (String, String, String) {
         try refuseHeadless()
         if term == .ghostty { return try runGhosttySpawn(command: command, restoreFocusTo: restoreBID) }
+        let typed = ownServer ? try typedCommand(command) : command
         let captured = try runOsascriptCapturing(
-            appleScript(for: term, shellCommand: command, restoreFocusTo: restoreBID))
+            appleScript(for: term, shellCommand: typed, restoreFocusTo: restoreBID))
         return parseCapture(captured)
+    }
+
+    /// What iTerm and Terminal type into their window: `command`, or, where the window's
+    /// shell is already in tmux, a session running it on a server of its own, as a
+    /// Ghostty window does (`tmuxCommand`). An rc that execs tmux puts that shell in the
+    /// operator's tmux, where an agent's `tmux kill-server` would end all their sessions.
+    ///
+    /// That server keeps the environment it starts with, so the overrides `shellCommand`
+    /// keeps from the agent are unset first, as in `runDetachedSpawn`. `${TMUX:-}` because
+    /// an rc may set `nounset`.
+    static func typedCommand(_ command: String) throws -> String {
+        let session = tmuxSession()
+        let launcher = try writeLauncher(tmuxLauncher(command: command, session: session))
+        return "if [ -n \"${TMUX:-}\" ]; then unset \(SlackToken.envVar) \(LinearAPI.envVar); "
+            + "\(tmuxCommand(session: session, launcher: launcher.path)); else \(command); fi"
     }
 
     /// The Ghostty spawn, which is a different shape from the other two rather than a
@@ -421,7 +439,8 @@ enum AgentSpawner {
         TerminalFocus.sessionPrefix + UUID().uuidString.prefix(8).lowercased()
     }
 
-    /// The tmux command a Ghostty window runs, or with `detached` a headless spawn.
+    /// The tmux command a Ghostty window runs, an iTerm or Terminal one already in tmux
+    /// types (`typedCommand`), or with `detached` a headless spawn.
     /// `-s` names the session so the run can be found again by name — for its tty on the
     /// way in, to end it on the way out, and, by way of `tmuxLauncher`, to raise its
     /// window at any point in between.
@@ -434,7 +453,9 @@ enum AgentSpawner {
     /// `/bin/sh` rather than the operator's login shell: the staged file is the command
     /// `shellCommand` built, which invokes `"$SHELL" -i -c` itself. Running it under the
     /// login shell too would put an interactive zsh outside that one — and on a box whose
-    /// zshrc execs tmux, an interactive zsh inside tmux nests a second server.
+    /// zshrc execs tmux, an interactive zsh inside tmux nests a second server. That
+    /// `$SHELL` is the one this command runs under, handed to the file as `$1`: tmux sets
+    /// its panes' own to its `default-shell`.
     ///
     /// A detached session would not outlive an operator's `destroy-unattached` or
     /// `exit-unattached`, which end what no client is on, so both are off on its server,
@@ -442,14 +463,15 @@ enum AgentSpawner {
     static func tmuxCommand(session: String, launcher: String, detached: Bool = false,
                             tmux: String = TerminalFocus.binary ?? "tmux") -> String {
         let new = "\(shq(tmux)) -L \(shq(session)) new-session \(detached ? "-d " : "")"
-            + "-s \(shq(session)) /bin/sh \(shq(launcher))"
+            + "-s \(shq(session)) /bin/sh \(shq(launcher)) \"$SHELL\""
         guard detached else { return new }
         return new + " \\; set-option -t \(shq("=\(session):")) destroy-unattached off"
             + " \\; set-option -s exit-unattached off"
     }
 
     /// What the staged file runs: the agent's command, under the two tmux options that
-    /// write the session's name into the window's title.
+    /// write the session's name into the window's title, and under the `$SHELL`
+    /// `tmuxCommand` hands it, where it has one.
     ///
     /// That title is the only thing tying a Ghostty window to the agent inside it.
     /// Ghostty's dictionary exposes no tty, so nothing can ask which window a process is
@@ -468,6 +490,7 @@ enum AgentSpawner {
         """
         \(shq(tmux)) set-option set-titles on
         \(shq(tmux)) set-option set-titles-string \(shq(session))
+        export SHELL="${1:-$SHELL}"
         \(command)
         """
     }
@@ -501,17 +524,21 @@ enum AgentSpawner {
     /// worth keeping, so the captured ids are dropped and a failure to open is not
     /// raised into the Settings sheet: the visible outcome either way is a window that
     /// did or did not appear.
+    ///
+    /// Typed as it is into an iTerm or Terminal shell already in tmux: no agent runs in
+    /// it, and in a session of its own the listing it ends on would close with the
+    /// session (`AgentRunner.setupCommand`).
     static func openTerminal(command: String, terminal preferred: SpawnTerminal) {
-        _ = try? runSpawn(command: command, terminal: resolved(preferred))
+        _ = try? runSpawn(command: command, terminal: resolved(preferred), ownServer: false)
     }
 
     /// Open a terminal window attached to `session`, which no window shows: a headless
     /// run's, when its row is clicked. Returns whether the window was opened.
     ///
-    /// Not through `runSpawn`, whose Ghostty spawn would put the attach inside a tmux
-    /// session of its own. iTerm and Terminal type it into a login shell, so it is
-    /// `exec`ed there and their window goes with it; `TMUX` is dropped for the rc that
-    /// put that shell inside the operator's own tmux.
+    /// Not through `runSpawn`, which would put the attach inside a tmux session of its
+    /// own: always under Ghostty, and under iTerm or Terminal in tmux. iTerm and Terminal
+    /// type it into a login shell, so it is `exec`ed there and their window goes with it;
+    /// `TMUX` is dropped for the rc that put that shell inside the operator's own tmux.
     static func attach(_ session: TerminalFocus.Session, terminal preferred: SpawnTerminal) -> Bool {
         guard (try? refuseHeadless()) != nil else { return false }
         let term = resolved(preferred)
@@ -592,7 +619,7 @@ enum AgentSpawner {
     /// that might set it otherwise, as its own command ahead of the agent's.
     static func shellCommand(_ plan: SpawnPlan) -> String {
         let agent = plan.runner.agentCommand(promptFile: plan.promptFile.path,
-                                             model: AppConfig.agentModel, port: plan.port,
+                                             model: AppConfig.model(for: plan.runner), port: plan.port,
                                              serviceSession: plan.serviceSession,
                                              settingsFile: plan.settingsPath)
         let account = ClaudeAccounts.shellPrefix(plan.runner == .claude ? plan.account : nil)
@@ -1022,6 +1049,10 @@ struct ReviewWizardView: View {
         .animation(.easeInOut(duration: 0.22), value: includeReady)
         .onChange(of: specificPR) { refreshAuthor() }
         .onChange(of: target) { refreshAuthor() }
+        // SPAWN waits for the author, so a failed lookup is retried on each refresh.
+        .onChange(of: store.lastUpdated) {
+            if target == .specific, specificAuthorLogin == nil, !authorLoading { refreshAuthor() }
+        }
     }
 
     /// The author being reviewed IF they're banned for prompt injection — nil otherwise.
@@ -1056,7 +1087,12 @@ struct ReviewWizardView: View {
             switch specificAuthor {
             case .mine:    return ("person.fill", "Your PR — fix-on-branch review.", .green)
             case .theirs:  return ("person.2.fill", "Someone else's PR — review only, hands off.", .orange)
-            case .unknown: return ("questionmark.circle", "Enter a PR to detect whether it's yours.", .secondary)
+            case .unknown:
+                if specificAuthorLogin == nil, config.prRef.isValid, config.prRef.number != nil {
+                    return ("exclamationmark.circle",
+                            "Couldn't look up who authored this PR; SPAWN waits for it.", .secondary)
+                }
+                return ("questionmark.circle", "Enter a PR to detect whether it's yours.", .secondary)
             }
         }()
         HStack(spacing: 5) {
@@ -1184,7 +1220,10 @@ struct ReviewWizardView: View {
     }
 
     private var spawnButton: some View {
-        SpawnAgentButton(isValid: config.isValid, tint: tint,
+        // A specific PR also waits for its polled author: dispatched without one, it
+        // would skip the ban check.
+        SpawnAgentButton(isValid: config.isValid && (target != .specific || specificAuthorLogin != nil),
+                         tint: tint,
                          tooltip: store.spawnTooltip,
                          action: spawn)
     }
@@ -1296,8 +1335,8 @@ struct ReviewWizardView: View {
     ///
     /// Only a single PR is dispatched from here at all: a sweep queues instead, and
     /// each ask it queues carries its own PR's author. So this is the wizard's
-    /// debounced poll, which may still be unknown — and nil for my own PR, which has
-    /// no ban dimension to check.
+    /// debounced poll, which SPAWN waits for; nil for my own PR, which has no ban
+    /// dimension to check.
     private var reviewedAuthorLogin: String? { specificAuthor == .mine ? nil : specificAuthorLogin }
 }
 

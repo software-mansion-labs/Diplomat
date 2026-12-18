@@ -24,7 +24,7 @@ enum AutofixMonitor {
                 try await GH.graphql("monitor-prs", repo: nil, variables: [("q", q)]),
                 path: ["data", "search", "nodes"],
                 page: { try await API.reviewThreadsPage(root, number: $0, after: $1) }), me: me)
-            var bases: [String: [[CICheck]]] = [:]
+            var bases: [String: [CIRead.BaseCommit]] = [:]
             for base in CIRead.basesNeeded(snaps) {
                 bases[base] = try CIRead.baseCommits(try await GH.graphql(
                     "base-checks", repo: (root.owner, root.repo), variables: [("ref", CIRead.baseRef(base))]))
@@ -47,7 +47,8 @@ enum AutofixMonitor {
                                     threadsUnresolved: s.threadsUnresolved,
                                     threadsIOwe: s.threadsIOwe, headSha: s.headSha,
                                     baseRef: s.baseRef, ciState: s.ciState,
-                                    ciFailing: s.ciFailing, ciRegressions: s.ciRegressions))
+                                    ciFailing: s.ciFailing, ciRegressions: s.ciRegressions,
+                                    ciSharedAt: s.ciSharedAt))
         }
         return snaps
     }
@@ -248,6 +249,20 @@ enum AutofixMonitor {
         let refusal = CommandRead.refusal(answer)
         guard refusal.isEmpty else { throw GHError.unanswered(refusal) }
     }
+
+    /// The bodies of `me`'s conversation comments on PR `number` of `root`, every page.
+    static func commentBodies(root: PRRef.LocalRepo, number: Int, by me: String) async throws -> [String] {
+        struct Comment: Decodable {
+            let user: User?
+            let body: String?
+            struct User: Decodable { let login: String? }
+        }
+        let data = try await GH.run(["api", "repos/\(root.owner)/\(root.repo)/issues/\(number)/comments",
+                                     "--paginate"])
+        return try JSONDecoder().decode([Comment].self, from: data)
+            .filter { $0.user?.login?.lowercased() == me.lowercased() }.compactMap(\.body)
+    }
+
     /// Decode the GraphQL search response into snapshots. Non-PR search nodes (no
     /// `number`) are skipped. `me` distinguishes threads I still owe a reply on from ones
     /// waiting on the reviewer — via the shared `ThreadTriage.owed` rule (same one the
@@ -320,18 +335,19 @@ extension Dump {
     /// Queues nothing and writes no mark.
     static func diplomatComments() async {
         let now = Date()
+        let days = Store.storedLookbackDays()
         let mark = CommandMark(since: ProcessInfo.processInfo.environment["DIPLOMAT_COMMANDS_SINCE"]
-            ?? Commands.iso(now.addingTimeInterval(-Commands.lookback)))
-        let start = Commands.windowStart(mark, now: now)
+            ?? Commands.iso(now.addingTimeInterval(-TimeInterval(days) * 86_400)))
+        let start = Commands.windowStart(mark, now: now, days: days)
         print("\n== !Diplomat comments since \(start) ==")
         for root in RepoPaths.roots {
             do {
                 let me = root.isGitLab ? try await API.fetchGitLabViewer(host: root.host)
                                        : try await API.fetchViewerLogin()
                 let read = try await AutofixMonitor.readDiplomatComments(root: root, me: me, since: start)
-                let found = Commands.scan(read.page.comments, me: me, mark: mark, now: now)
+                let found = Commands.scan(read.page.comments, me: me, mark: mark, now: now, days: days)
                 let reacted = Commands.scan(read.page.comments.filter(\.reacted)
-                    .map { var c = $0; c.reacted = false; return c }, me: me, mark: mark, now: now)
+                    .map { var c = $0; c.reacted = false; return c }, me: me, mark: mark, now: now, days: days)
                 print("\(root.host)/\(root.slug) as @\(me): \(read.rows) rows, \(read.candidates) candidates, "
                     + "\(found.count) commands, \(reacted.count) already 👀'd, heldAt \(read.page.heldAt ?? "-")")
                 for c in found {

@@ -143,6 +143,83 @@ def test_a_mirror_scope_the_core_has_no_case_for_reads_as_my_prs(stored):
     assert st.pipeline_settings_payload()["mirrorScope"] == "prs"
 
 
+#: ``pipeline.json``'s limits, which a policy unset hands on.
+FILE_LIMITS = {"maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300}
+POLICY_KEYS = ("pipelineIssueModel", "pipelinePRModel", "pipelineFloorFiles",
+               "pipelineFloorSourceFiles", "pipelineFloorSourceLines", "pipelineFloorTestLines",
+               "pipelineSkipLabels", "pipelineStopLabels")
+
+
+def test_unset_the_policy_is_pipeline_json_s():
+    assert Store().pipeline_settings_payload()["policy"] == {
+        "issueModel": "", "prModel": "", "limits": FILE_LIMITS, "skipLabels": "", "stopLabels": ""}
+
+
+def test_the_policy_persists_under_its_keys_each_limit_held_to_its_range():
+    st = Store()
+    st.pipeline_issue_model = " haiku "
+    st.pipeline_pr_model = "sonnet"
+    st.pipeline_floor_files = 0
+    st.pipeline_floor_source_files = 51
+    st.pipeline_floor_source_lines = 12
+    st.pipeline_floor_test_lines = 100
+    st.pipeline_skip_labels = "chore, docs"
+    st.pipeline_stop_labels = "Hold"
+    policy = {"issueModel": " haiku ", "prModel": "sonnet",
+              "limits": {"maxFiles": 1, "maxSourceFiles": 50, "maxSourceLines": 12,
+                         "maxTestLines": 100},
+              "skipLabels": "chore, docs", "stopLabels": "Hold"}
+    assert st.pipeline_settings_payload()["policy"] == policy
+    assert [str(app_settings().value(k)) for k in POLICY_KEYS] == [
+        " haiku ", "sonnet", "1", "50", "12", "100", "chore, docs", "Hold"]
+    assert Store().pipeline_settings_payload()["policy"] == policy
+
+
+@pytest.mark.parametrize("stored, read", [
+    ("9", 9), (9, 9), ("abc", 6), ("0", 6), ("101", 6), ("6.5", 6), (6.5, 6), (True, 6), ("", 6),
+    (" 9", 6),
+])
+def test_a_stored_limit_that_is_no_integer_within_its_range_reads_as_pipeline_json_s(stored,
+                                                                                      read):
+    app_settings().setValue("pipelineFloorFiles", stored)
+    assert Store().pipeline_floor_files == read
+
+
+@pytest.mark.skipif(not os.environ.get("DIPLOMAT_CORE_BIN"), reason="DIPLOMAT_CORE_BIN not set")
+def test_the_real_core_rates_and_holds_by_the_policy_handed(pipe, tmp_path, monkeypatch):
+    """#1 is asked of the model set, #2 held by the stop label set, and #3's ``wip`` is no
+    stop label once the list set replaces the file's."""
+    def issue(n: int, labels: list[str]) -> dict:
+        return {"number": n, "id": f"I_{n}", "title": f"Issue {n}", "body": "",
+                "url": f"https://github.com/o/r/issues/{n}", "updatedAt": f"2026-12-01T10:0{n}:00Z",
+                "state": "OPEN", "author": {"login": "reporter"}, "assignees": {"nodes": []},
+                "labels": {"totalCount": len(labels), "nodes": [{"name": x} for x in labels]},
+                "parent": None, "subIssues": {"nodes": []}, "issueType": None}
+    repo = tmp_path / "repo.json"
+    repo.write_text(json.dumps({"data": {"viewer": {"login": "carol"}, "repository": {
+        "nameWithOwner": "o/r", "defaultBranchRef": {"name": "main"}, "squashMergeAllowed": True,
+        "mergeCommitAllowed": True, "rebaseMergeAllowed": True,
+        "issues": {"pageInfo": {"hasNextPage": False, "endCursor": "3"},
+                   "nodes": [issue(1, []), issue(2, ["hold"]), issue(3, ["wip"])]},
+        "pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": "0"}, "nodes": []},
+        "done": {"nodes": []}}}}))
+    gh = tmp_path / "gh"
+    gh.write_text(f"#!/bin/sh\ncase \"$*\" in *operationName=Repo*) cat '{repo}';; *) exit 1;; esac\n")
+    gh.chmod(0o755)
+    monkeypatch.setenv("DIPLOMAT_GH", str(gh))
+    monkeypatch.setattr(review, "repo_roots", lambda: [LocalRepo("o", "r", str(tmp_path))])
+    pipe.pipeline_rate = True
+    pipe.pipeline_issue_model = " haiku "
+    pipe.pipeline_stop_labels = "Hold"
+    result = pipeline.tick(pipe.pipeline_settings_payload())
+    jobs = sorted((pipeline.pipeline_dir() / "rate").glob("*.job.json"))
+    assert [e["url"] for e in result["effects"]] == ["https://github.com/o/r/issues/3",
+                                                    "https://github.com/o/r/issues/1"]
+    assert [json.loads(j.read_text())["model"] for j in jobs] == ["haiku", "haiku"]
+    assert next(i for i in result["items"] if i["label"] == "#2")["rateRefused"] == (
+        "it carries the label hold")
+
+
 def test_only_mine_is_on_by_default_and_persists_and_is_the_screens_alone(pipe):
     """It redraws the screen; neither a sync nor a running one is handed it."""
     assert Store().pipeline_mine_only is True
@@ -166,12 +243,12 @@ def test_a_sync_is_handed_every_root_the_teams_and_the_switches(pipe, monkeypatc
     pipe.pipeline_mirror_linear = True
     pipe.pipeline_mirror_gitlab = True
     pipe.pipeline_mirror_scope = "all"
-    pipe.pipeline_force_now("rate", ISSUE)
-    pipe.pipeline_force_now("rate", PR)
-    pipe.pipeline_force_now("fracture", ISSUE)
-    pipe.pipeline_force_now("takeover", PR)
-    pipe.pipeline_force_now("takeover", ISSUE)
-    pipe.pipeline_force_now("revoke", LINEAR)
+    pipe.pipeline_force_now("rate", [ISSUE])
+    pipe.pipeline_force_now("rate", [PR])
+    pipe.pipeline_force_now("fracture", [ISSUE])
+    pipe.pipeline_force_now("takeover", [PR])
+    pipe.pipeline_force_now("takeover", [ISSUE])
+    pipe.pipeline_force_now("revoke", [LINEAR])
     lab = {"owner": "group/sub", "repo": "r", "path": "/src/lab", "me": "",
            "limit": {"risk": "low", "complexity": "low"}, "host": "gitlab.example.com"}
     assert pipe.pipeline_settings_payload() == {
@@ -182,6 +259,8 @@ def test_a_sync_is_handed_every_root_the_teams_and_the_switches(pipe, monkeypatc
         "mirrorScope": "all", "fix": True, "fastTrack": True, "merge": False, "fracture": False,
         "force": {"rate": [ISSUE, PR], "fracture": [ISSUE], "takeover": [ISSUE, PR],
                   "revoke": [LINEAR]}, "queued": [],
+        "policy": {"issueModel": "", "prModel": "", "limits": FILE_LIMITS, "skipLabels": "",
+                   "stopLabels": ""},
     }
     pipe._gitlab_me[LAB.host] = ("carol", localrepos.glab_host_entry(LAB.host))
     assert pipe.pipeline_settings_payload()["roots"][1] == {**lab, "me": "carol"}
@@ -196,26 +275,42 @@ def test_a_takeover_and_a_revoke_of_one_item_drop_each_others_ask(pipe, monkeypa
     def forced() -> tuple[frozenset, frozenset]:
         return pipe.pipeline_forced("takeover"), pipe.pipeline_forced("revoke")
 
-    pipe.pipeline_force_now("revoke", ISSUE)
-    pipe.pipeline_force_now("revoke", PR)
-    pipe.pipeline_force_now("takeover", ISSUE)
+    pipe.pipeline_force_now("revoke", [ISSUE])
+    pipe.pipeline_force_now("revoke", [PR])
+    pipe.pipeline_force_now("takeover", [ISSUE])
     assert forced() == ({ISSUE}, {PR})
-    pipe.pipeline_force_now("revoke", ISSUE)
+    pipe.pipeline_force_now("revoke", [ISSUE])
     assert forced() == (frozenset(), {ISSUE, PR})
     assert _control()["revoke"] == [ISSUE, PR]
-    pipe.pipeline_force_now("rate", ISSUE)
-    pipe.pipeline_force_now("takeover", ISSUE)
+    pipe.pipeline_force_now("rate", [ISSUE])
+    pipe.pipeline_force_now("takeover", [ISSUE])
     assert (pipe.pipeline_forced("rate"), *forced()) == ({ISSUE}, {ISSUE}, {PR})
     assert _control()["revoke"] == [PR]
-    pipe.pipeline_force_now("takeover", PR)
+    pipe.pipeline_force_now("takeover", [PR])
     assert "revoke" not in _control()
     assert len(syncs) == 7
+
+
+def test_a_groups_ask_is_one_sync_and_one_control_write(pipe, monkeypatch):
+    """Of any iterable of ids."""
+    syncs, writes = [], []
+    monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: syncs.append(1))
+    write = Store._write_pipeline_control
+    monkeypatch.setattr(Store, "_write_pipeline_control",
+                        lambda self: (writes.append(1), write(self)))
+    pipe.pipeline_force_now("takeover", [ISSUE, PR])
+    assert (len(syncs), len(writes), pipe.pipeline_forced("takeover")) == (1, 1, {ISSUE, PR})
+    pipe.pipeline_force_now("revoke", (i for i in (ISSUE, PR, LINEAR)))
+    assert (pipe.pipeline_forced("takeover"), pipe.pipeline_forced("revoke")) == (
+        frozenset(), {ISSUE, PR, LINEAR})
+    assert _control()["revoke"] == sorted([ISSUE, PR, LINEAR])
+    assert (len(syncs), len(writes)) == (2, 2)
 
 
 def test_a_revoke_no_sync_answered_before_a_quit_is_asked_again_at_launch(pipe, monkeypatch):
     # A sync would rewrite control.json after the corruption below.
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
-    pipe.pipeline_force_now("revoke", PR)
+    pipe.pipeline_force_now("revoke", [PR])
     assert Store().pipeline_forced("revoke") == {PR}
     (pipeline.pipeline_dir() / "control.json").write_text('{"revoke": "not a list"}')
     assert Store().pipeline_forced("revoke") == frozenset()
@@ -241,14 +336,13 @@ def test_each_repos_fast_track_limit_persists_by_its_lowercased_key():
     ("not json", {}),
     ("[]", {}),
     ('{"O/R": {"risk": "high", "complexity": "high"}}',
-     {"o/r": {"risk": "medium", "complexity": "high"}}),
+     {"o/r": {"risk": "high", "complexity": "high"}}),
     ('{"o/r": {"risk": "severe", "complexity": 2}, "a/b": "medium", "c/d": {}}',
      {"o/r": LOW, "a/b": LOW, "c/d": LOW}),
     ('{"o/r": {"complexity": "medium", "extra": "high"}}',
      {"o/r": {"risk": "low", "complexity": "medium"}}),
 ])
-def test_a_hand_edited_limit_reads_low_where_it_is_no_level_and_risk_stops_at_medium(
-        raw, limits):
+def test_a_hand_edited_limit_reads_low_where_it_is_no_level(raw, limits):
     app_settings().setValue("pipelineLimits", raw)
     assert Store().pipeline_limits == limits
 
@@ -659,6 +753,11 @@ def test_a_cancelled_ask_is_asked_for_again_only_at_another_stamp(pipe):
     for at in (later, later + 60):
         pipe._apply_pipeline_effects(_result(_fix(), _review("abc")), at)
         assert _keys(pipe) == []
+    held = pipe.pipeline_answered(_result(_fix(), _review("abc"), items=(
+        _item(), _item(PR, kind="pr", stage="fast-track"))))
+    assert [i["hold"] for i in held["items"]] == [
+        "its fix run reported back or was cancelled, so no sync asks for another: Start fix does",
+        "its review at abc reported back or was cancelled, so no sync asks for another at that head"]
     pipe._apply_pipeline_effects(_result(_fix(), _review("def")), later)
     assert _keys(pipe) == ["review:o/r#7"]
     records = pipe._load_attempts(PIPELINE_ATTEMPTS)
@@ -741,7 +840,7 @@ def test_a_pipeline_ask_refused_for_a_ban_names_no_sweep(pipe, rater, monkeypatc
     monkeypatch.setattr("diplomat_app.bans.read",
                         lambda: [bans.BannedAuthor("carol", "prompt injection")])
     first, *rest = pipe.queued_tasks
-    swept = dataclasses.replace(rest[0].job, counter=None)
+    swept = dataclasses.replace(rest[0].job, counter=None, swept=True)
     assert Store.ban_refusal(swept).partition(" is banned ")[2] == (
         "(the ask is dropped, sweep again to re-queue it)")
     pipe._execute_queued_task(first)
@@ -1123,7 +1222,7 @@ def test_a_failed_sync_keeps_the_last_result_and_the_forced_items(pipe, monkeypa
     monkeypatch.setattr(pipeline, "tick", tick)
     first = _result()
     pipe.pipeline_result = first
-    pipe.pipeline_force_now("rate", ISSUE)
+    pipe.pipeline_force_now("rate", [ISSUE])
     for _ in range(2):
         pipe._apply_pipeline_sync(pipe._pipeline_sync_once())
         assert pipe.pipeline_result is first
@@ -1131,7 +1230,7 @@ def test_a_failed_sync_keeps_the_last_result_and_the_forced_items(pipe, monkeypa
         assert pipe.pipeline_forced("rate") == {ISSUE}
     # Asked again while the third sync ran: kept for the next one.
     plan = pipe._pipeline_sync_once()
-    pipe.pipeline_force_now("rate", PR)
+    pipe.pipeline_force_now("rate", [PR])
     pipe._apply_pipeline_sync(plan)
     assert pipe.pipeline_result["effects"] == [_fix()]
     assert pipe.pipeline_error is None
@@ -1212,7 +1311,7 @@ def test_a_sync_asked_for_while_one_runs_follows_it(pipe, monkeypatch):
     QApplication.instance() or QApplication([])
     pipe.run_pipeline_sync_async()
     assert entered.wait(10)
-    pipe.pipeline_force_now("rate", ISSUE)
+    pipe.pipeline_force_now("rate", [ISSUE])
     gate.set()
     _land(pipe)
     assert handed == [[], [ISSUE]]
@@ -1241,9 +1340,9 @@ def test_a_sync_asked_for_while_one_runs_waits_for_its_plan_to_be_applied(pipe,
 
     monkeypatch.setattr(pipeline, "tick", tick)
     QApplication.instance() or QApplication([])
-    pipe.pipeline_force_now("rate", ISSUE)
+    pipe.pipeline_force_now("rate", [ISSUE])
     assert entered.wait(10)
-    pipe.pipeline_force_now("rate", PR)
+    pipe.pipeline_force_now("rate", [PR])
     gate.set()
     assert pipe.wait_for_background() == []
     assert (handed, pipe.pipeline_syncing) == ([[ISSUE]], True)
@@ -1546,17 +1645,24 @@ def test_a_record_of_a_merge_request_in_a_root_read_in_part_is_kept():
 # MARK: - The core's answer
 
 
-def test_sync_secs_is_held_between_the_floor_and_a_day(monkeypatch):
-    monkeypatch.delenv(pipeline.SECS_ENV, raising=False)
-    for asked, held in [(300, 300), (5, 60), (float("inf"), 300), (10**9, 86400)]:
+def test_the_sync_setting_defaults_to_sync_secs_in_whole_minutes(monkeypatch):
+    for asked, minutes in [(300, 5), (150, 2), (5, 1), (float("inf"), 5), (10**9, 120)]:
         monkeypatch.setattr(pipeline, "tunables",
                             lambda asked=asked: {"syncSecs": asked, "minSyncSecs": 60})
-        assert pipeline.sync_secs() == held
+        assert pipeline.default_sync_minutes() == minutes
+
+
+def test_the_sync_period_is_its_setting_unless_the_override_is_set(monkeypatch):
+    monkeypatch.setattr(pipeline, "tunables", lambda: {"syncSecs": 300, "minSyncSecs": 60})
+    monkeypatch.delenv(pipeline.SECS_ENV, raising=False)
+    assert [pipeline.sync_secs(m) for m in (1, 20, 120)] == [60.0, 1200.0, 7200.0]
+    monkeypatch.setenv(pipeline.SECS_ENV, "90")
+    assert pipeline.sync_secs(20) == 90.0
 
 
 @pytest.mark.parametrize("env, held", [
     ("120", 120.0), ("90.5", 90.5), ("1e3", 1000.0), ("5", 60.0), ("999999", 86400.0),
-    # Not a finite decimal number: the asset's period.
+    # Not a finite decimal number: the setting's period.
     ("inf", 300.0), ("nan", 300.0), ("1e999", 300.0), (" 120", 300.0), ("1_000", 300.0),
     ("", 300.0), ("soon", 300.0),
 ])
@@ -1565,7 +1671,7 @@ def test_the_sync_period_follows_its_environment_override(monkeypatch, env, held
     underscores, which ``float`` would."""
     monkeypatch.setattr(pipeline, "tunables", lambda: {"syncSecs": 300, "minSyncSecs": 60})
     monkeypatch.setenv(pipeline.SECS_ENV, env)
-    assert pipeline.sync_secs() == held
+    assert pipeline.sync_secs(5) == held
 
 
 def test_a_syncs_deadline_grows_with_what_it_may_do(monkeypatch):
@@ -1886,7 +1992,7 @@ def test_each_limit_is_written_where_a_running_sync_reads_it(pipe):
     """Every repo's, a hand-edited one as a sync would be handed it."""
     app_settings().setValue("pipelineLimits", '{"A/B": {"risk": "high"}}')
     pipe.set_pipeline_limit("o/r", {"risk": "medium", "complexity": "high"})
-    assert _control()["limits"] == {"a/b": {"risk": "medium", "complexity": "low"},
+    assert _control()["limits"] == {"a/b": {"risk": "high", "complexity": "low"},
                                     "o/r": {"risk": "medium", "complexity": "high"}}
 
 
@@ -2187,6 +2293,8 @@ def test_the_apps_sync_timer_is_armed_only_once_a_sync_ends(monkeypatch):
 
     class _Store(QObject):
         autofix_poll_started = Signal()
+        cadences_changed = Signal()
+        github_poll_minutes = comms_poll_minutes = pipeline_sync_minutes = 5
 
         def run_pipeline_sync_async(self, *, then=None):
             asked.append(then)
@@ -2220,7 +2328,7 @@ def test_the_apps_sync_timer_is_armed_only_once_a_sync_ends(monkeypatch):
         assert not timer.isActive()
         asked[-1]()
         assert timer.isActive()
-        assert timer.interval() == int(pipeline.sync_secs() * 1000)
+        assert timer.interval() == int(pipeline.sync_secs(5) * 1000)
     finally:
         for t in vars(app).values():
             if isinstance(t, QTimer):
@@ -2254,7 +2362,7 @@ def test_a_follow_up_sync_stops_once_the_pipeline_is_off(pipe, monkeypatch):
     QApplication.instance() or QApplication([])
     pipe.run_pipeline_sync_async()
     assert entered.wait(10)
-    pipe.pipeline_force_now("rate", ISSUE)
+    pipe.pipeline_force_now("rate", [ISSUE])
     pipe.pipeline_enabled = False
     gate.set()
     _land(pipe)
@@ -2269,7 +2377,7 @@ def test_a_sync_that_found_the_lock_held_retires_nothing(pipe, monkeypatch):
     """The core answers the last result again when tick.lock is held or cannot be
     opened: it read nothing, so the forces it was handed stand, and so do the queued asks."""
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
-    pipe.pipeline_force_now("rate", ISSUE)
+    pipe.pipeline_force_now("rate", [ISSUE])
     pipe._request([pipe.pipeline_work(_fix())])
     stale = _result(items=(_item(writable=False),), at="2026-11-20T10:00:00Z")
     monkeypatch.setattr(pipeline, "tick", lambda settings, started=None: stale)
@@ -2295,13 +2403,13 @@ def test_a_takeover_and_a_revoke_are_retired_only_by_a_sync_that_ran(pipe, monke
         return answers.pop(0)()
 
     monkeypatch.setattr(pipeline, "tick", tick)
-    pipe.pipeline_force_now("takeover", ISSUE)
-    pipe.pipeline_force_now("revoke", PR)
+    pipe.pipeline_force_now("takeover", [ISSUE])
+    pipe.pipeline_force_now("revoke", [PR])
     pipe._apply_pipeline_sync(pipe._pipeline_sync_once())
     assert (pipe.pipeline_forced("takeover"), pipe.pipeline_forced("revoke")) == ({ISSUE}, {PR})
     plan = pipe._pipeline_sync_once()
     # Asked while it ran: kept for the next.
-    pipe.pipeline_force_now("takeover", LINEAR)
+    pipe.pipeline_force_now("takeover", [LINEAR])
     pipe._apply_pipeline_sync(plan)
     assert (pipe.pipeline_forced("takeover"), pipe.pipeline_forced("revoke")) == (
         {LINEAR}, frozenset())
@@ -2315,8 +2423,8 @@ def test_the_real_core_is_handed_the_takeover_and_the_revoke_asked(pipe, tmp_pat
     over, and the sync, which ran, retires both asks."""
     _unread_lab(tmp_path, monkeypatch)
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
-    pipe.pipeline_force_now("takeover", ISSUE)
-    pipe.pipeline_force_now("revoke", PR)
+    pipe.pipeline_force_now("takeover", [ISSUE])
+    pipe.pipeline_force_now("revoke", [PR])
     pipe._apply_pipeline_sync(pipe._pipeline_sync_once())
     assert pipe.pipeline_error is None
     assert pipe.pipeline_result["notices"] == [
@@ -2492,7 +2600,7 @@ def test_a_locked_out_sync_with_no_last_result_is_not_shown(pipe, monkeypatch):
     monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
     pipe.pipeline_result = None
     _queued_fix(pipe)
-    pipe.pipeline_force_now("rate", ISSUE)
+    pipe.pipeline_force_now("rate", [ISSUE])
     held = {**_result(at=pipeline.NEVER, unread=("o/r",)), "notices": ["another sync held it"]}
     pipe._apply_pipeline_sync({"result": held, "forced": {"rate": [ISSUE]},
                                "started": time.time(), "epoch": pipe._pipeline_epoch})
@@ -2537,13 +2645,13 @@ def test_only_the_pipelines_asks_are_withdrawn(pipe):
 
 
 def _asked(effect: dict) -> autofix.RequestedWork:
-    """The community monitor's fix of the effect's issue, or a Review-PRs sweep's review of
+    """A Fix-issues sweep's fix of the effect's issue, or a Review-PRs sweep's review of
     its PR."""
     if effect["kind"] == "review":
         cfg = review.ReviewConfig(specific_pr="7", me="alice", home=ROOT).prompt_payload()
         return autofix.RequestedWork(number=7, url=PR, author="", config=cfg, repo="o/r")
     cfg = issues.IssueConfig(target=issues.Target.CONTRIBUTORS, me="alice", home=ROOT)
-    return autofix.RequestedWork(number=12, url=ISSUE, author="carol",
+    return autofix.RequestedWork(number=12, url=ISSUE, author="",
                                  config=cfg.for_issue(12).prompt_payload(), repo="o/r")
 
 
@@ -2778,6 +2886,23 @@ def test_a_concluded_record_is_kept_for_thirty_days(pipe):
     assert pipe._load_attempts(PIPELINE_ATTEMPTS) == {f"{other}1": concluded}
     pipe._apply_pipeline_effects(_result(_fix(1)), now)
     assert _keys(pipe) == []
+
+
+def test_a_fix_or_review_concluded_at_the_stamp_the_sync_owes_is_held_so():
+    """Not one whose record is open, nor a review concluded at another head."""
+    result = _result(_fix(), _review(), items=(_item(), _item(PR, kind="pr", stage="fast-track")))
+
+    def holds(fix: autofix.ReviewAttempt, review: autofix.ReviewAttempt) -> list:
+        return [i.get("hold") for i in pipeline.answered(result, {
+            f"pipeline-fix:{ISSUE}": fix, f"pipeline-review:{PR}": review})["items"]]
+
+    assert holds(autofix.ReviewAttempt("fix", 1.0, 1, concluded_at=2.0),
+                 autofix.ReviewAttempt("abc123", 1.0, 1, concluded_at=2.0)) == [
+        pipeline.FIX_ANSWERED,
+        "its review at abc123 reported back or was cancelled, so no sync asks for another at "
+        "that head"]
+    assert holds(autofix.ReviewAttempt("fix", 1.0, 1),
+                 autofix.ReviewAttempt("old000", 1.0, 1, concluded_at=2.0)) == [None, None]
 
 
 @pytest.mark.parametrize("teams, kept", [

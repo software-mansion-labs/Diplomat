@@ -308,27 +308,10 @@ struct WizardBanWarning: View {
 
 // MARK: - Settings chrome
 
-// Settings is a form, and a form is the same three shapes over and over: a titled
-// card, a named row with a control on its right, and a small status token. They live
-// here for the reason the atoms above do — and because the twin screen in
-// `settingsview.py` is built from the same three, so a change of shape has one
-// obvious counterpart on the other side rather than thirty scattered ones.
-
-/// Whether the rows are showing their long-form explanation. Set once by `SettingsView`
-/// from the header's *Explain* switch; read by every `SettingRow` beneath it, which is
-/// why it travels in the environment rather than through thirty initialisers.
-private struct SettingsExplainKey: EnvironmentKey { static let defaultValue = false }
-
-extension EnvironmentValues {
-    var settingsExplain: Bool {
-        get { self[SettingsExplainKey.self] }
-        set { self[SettingsExplainKey.self] = newValue }
-    }
-}
+// For the Devices, Machines and Network screens.
 
 /// A small state token: an optional glyph and a word, in a tint that carries the
-/// state on its own. Used for everything Settings reports rather than sets — the
-/// monitors' live/idle, the allocator's version.
+/// state on its own. Used for what a card reports rather than sets.
 struct StatusPill: View {
     let text: String
     let tint: Color
@@ -365,7 +348,7 @@ struct MarkChip: View {
     }
 }
 
-/// One block of Settings: a tinted glyph, a caps title, an optional state pill, and
+/// One card of settings: a tinted glyph, a caps title, an optional state pill, and
 /// the rows under them on a soft card.
 ///
 /// `pill` is a concrete optional rather than a second `@ViewBuilder` — one builder per
@@ -401,19 +384,14 @@ struct SettingsCard<Content: View>: View {
 }
 
 /// One setting: its name, the control that sets it, and — under both — an optional
-/// one-line summary. `detail` is the long-form paragraph, drawn only while the
-/// header's *Explain* switch is on, so the screen defaults to something you can scan
-/// and still holds every word of what a knob does.
+/// one-line summary.
 struct SettingRow<Control: View>: View {
     let title: String
     var summary: String? = nil
-    var detail: String? = nil
     /// Put the control under the title instead of beside it — for the wide ones
     /// (a text field, a segmented picker) that have no room in a trailing slot.
     var stacked: Bool = false
     @ViewBuilder var control: () -> Control
-
-    @Environment(\.settingsExplain) private var explain
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -435,60 +413,7 @@ struct SettingRow<Control: View>: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
-            if explain, let detail {
-                Text(detail).font(.system(size: 10)).foregroundStyle(.secondary)
-                    .padding(.horizontal, 7).padding(.vertical, 5)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.gray.opacity(0.09)))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
-    }
-}
-
-/// Settings that exist only while the switch above them is on, indented behind a
-/// tinted rail — so the dependency is drawn rather than left to be inferred from an
-/// indent, which is all that distinguished the nested verdict policy before.
-struct NestedSettings<Content: View>: View {
-    var tint: Color = .accentColor
-    @ViewBuilder var content: () -> Content
-
-    var body: some View {
-        // Overlay, not a sibling in an HStack: a Shape with only its width pinned takes
-        // any height it is offered, so one laid out beside the content stretches the
-        // whole block to fill a taller column — blank space under the last nested row.
-        VStack(alignment: .leading, spacing: 9) { content() }
-            .padding(.leading, 12)
-            .overlay(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 1).fill(tint.opacity(0.4))
-                    .frame(width: 2).padding(.leading, 1)
-            }
-    }
-}
-
-/// A capsule that fills with its tint while on — the multi-select counterpart of a
-/// switch, for a set of flags short enough to name in a word each.
-struct ToggleChip: View {
-    let label: String
-    @Binding var isOn: Bool
-    var tint: Color = .orange
-    var help: String = ""
-
-    var body: some View {
-        Button { isOn.toggle() } label: {
-            HStack(spacing: 4) {
-                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 9, weight: .bold))
-                Text(label).font(.system(size: 10, weight: .semibold))
-            }
-            .foregroundStyle(isOn ? tint : Color.secondary)
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Capsule().fill(tint.opacity(isOn ? 0.18 : 0.07)))
-            .overlay(Capsule().stroke(tint.opacity(isOn ? 0.7 : 0.22), lineWidth: 1))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .tooltip(help)
     }
 }
 

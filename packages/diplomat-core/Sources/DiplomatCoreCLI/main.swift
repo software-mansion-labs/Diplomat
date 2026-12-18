@@ -17,6 +17,7 @@ import Foundation
 //   diplomat-core comms-auth                         # who Claude Code's Slack login is
 //   diplomat-core comms-feed        [--limit N]      # the Comms screen's rows
 //   diplomat-core comms-effect      < request.json   # what a triaged ping makes a front-end do
+//   diplomat-core comms-react       < ask.json       # mark a started Slack ask taken (see CommsCommand)
 //   diplomat-core pipeline-tick     < settings.json  # one pipeline sync (see PipelineCommand)
 //   diplomat-core pipeline-last                      # the last pipeline sync's result
 //   diplomat-core pipeline-rate     < {"item","stamp"} # run (or cancel) one queued rating
@@ -26,12 +27,13 @@ import Foundation
 //   diplomat-core linear-logout                      # forget the login, revoking a sign-in
 //   diplomat-core linear-whoami                      # who the saved Linear login is
 //   diplomat-core opencode-session-model             # what an unpinned 2.x spawn names
+//   diplomat-core claude-login-refresh < {"dir", "timeoutSecs"} # have Claude Code refresh an account's login
 //
 // build-prompt: the JSON config's "kind" field ("review" | "conflicts" | "ci" | "audit" |
-// "issues" | "investigate" | "command" | "command-issue") selects the builder; remaining
-// fields mirror the Swift *Config structs (defaults applied when a field is absent),
-// "investigate" as `comms-effect` writes it and "command" / "command-issue" as
-// `CommandConfig` encodes itself; "issues" takes `linear` ({"identifier", "url", "text"})
+// "issues" | "investigate" | "command" | "command-issue" | "slack") selects the builder;
+// remaining fields mirror the Swift *Config structs (defaults applied when a field is
+// absent), "investigate" as `comms-effect` writes it, "command" / "command-issue" as
+// `CommandConfig` encodes itself and "slack" as `SlackAsk` does; "issues" takes `linear` ({"identifier", "url", "text"})
 // and `pipeline`, "review" `fastTrack`, "ci" `checks`. "comms-classifier" (CommsSettings
 // fields) prints the Comms triage instructions.
 //
@@ -88,12 +90,14 @@ func specificAuthor(_ s: String?) -> SpecificAuthor {
 let args = CommandLine.arguments
 guard args.count >= 2,
       ["build-prompt", "tool-data", "telemetry", "agent-state", "agent-registry", "network",
-       "comms-tick", "comms-auth", "comms-feed", "comms-effect", "pipeline-tick", "pipeline-last",
+       "comms-tick", "comms-auth", "comms-feed", "comms-effect", "comms-react", "pipeline-tick",
+       "pipeline-last",
        "pipeline-rate", "pipeline-teams", "linear-login", "linear-login-key", "linear-logout",
-       "linear-whoami", "opencode-session-model"].contains(args[1]) else {
+       "linear-whoami", "opencode-session-model", "claude-login-refresh"].contains(args[1]) else {
     die("usage: diplomat-core (build-prompt | tool-data | telemetry | agent-state"
-        + " | agent-registry | network | comms-tick | comms-effect | pipeline-tick | pipeline-rate"
-        + " | pipeline-teams | linear-login-key)"
+        + " | agent-registry | network | comms-tick | comms-effect | comms-react | pipeline-tick"
+        + " | pipeline-rate"
+        + " | pipeline-teams | linear-login-key | claude-login-refresh)"
         + "  (JSON on stdin)"
         + "\n       diplomat-core comms-feed [--limit N]"
         + "\n       diplomat-core comms-auth"
@@ -147,6 +151,11 @@ if args[1] == "comms-effect" {
     exit(0)
 }
 
+if args[1] == "comms-react" {
+    CommsCommand.react(input)
+    exit(0)
+}
+
 if args[1] == "pipeline-tick" {
     PipelineCommand.tick(input)
     exit(0)
@@ -164,6 +173,16 @@ if args[1] == "pipeline-teams" {
 
 if args[1] == "linear-login-key" {
     PipelineCommand.loginKey(obj)
+    exit(0)
+}
+
+// "dir": the account's CLAUDE_CONFIG_DIR, blank for the default directory.
+if args[1] == "claude-login-refresh" {
+    let dir = str("dir").trimmingCharacters(in: .whitespacesAndNewlines)
+    let account = ClaudeAccounts.parse([["dir": dir]]).first
+        ?? ClaudeAccount(id: "", name: "", dir: "")
+    let secs = (obj["timeoutSecs"] as? NSNumber)?.doubleValue ?? 60
+    ClaudeAccounts.refreshLogin(account, timeout: secs.isFinite && secs > 0 ? min(secs, 600) : 60)
     exit(0)
 }
 
@@ -281,11 +300,13 @@ case CommandConfig.prKind, CommandConfig.issueKind:
     }
     cfg.home = homeRepo
     prompt = cfg.buildPrompt()
+case SlackAsk.kind:
+    prompt = CommsCommand.slackAskPrompt(input)
 case "comms-classifier":
     prompt = CommsCommand.classifierPrompt(input)
 default:
     die("unknown kind \"\(kind)\" (expected review | conflicts | ci | audit | issues | investigate"
-        + " | command | command-issue | comms-classifier)", 1)
+        + " | command | command-issue | slack | comms-classifier)", 1)
 }
 
 if let failure = CoreAssets.firstFailure { die(failure, 1) }

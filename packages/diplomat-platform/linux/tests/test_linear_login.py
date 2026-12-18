@@ -23,7 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 import pytest
 from test_settings_view import _pipeline_view, app, make_view  # noqa: F401 — fixtures
 
-from diplomat_app import settingsview
+from diplomat_app import settingscustom
+from diplomat_app.settingsbind import BAD
 from diplomat_app.store import Store
 from diplomat_runtime import core, pipeline, review
 from diplomat_runtime.prref import LocalRepo
@@ -166,7 +167,7 @@ def visit():
 
 
 def _browser(monkeypatch, opens: bool = True, then=None) -> list[str]:
-    """``QDesktopServices.openUrl`` as settingsview reaches it, answering ``opens`` and
+    """``QDesktopServices.openUrl`` as the login row reaches it, answering ``opens`` and
     handing ``then`` the page. Returns the pages it was asked to open."""
     asked = []
 
@@ -176,7 +177,7 @@ def _browser(monkeypatch, opens: bool = True, then=None) -> list[str]:
             then(asked[-1])
         return opens
 
-    monkeypatch.setattr(settingsview.QDesktopServices, "openUrl", open_url)
+    monkeypatch.setattr(settingscustom.QDesktopServices, "openUrl", open_url)
     return asked
 
 
@@ -209,6 +210,13 @@ def _shown(probe, secs: float = 20):
 def _settle(view) -> None:
     assert _shown(lambda: view.store.wait_for_background(0.05) == [], 60)
     QApplication.processEvents()
+
+
+def _login(make_view, monkeypatch):
+    view, synced = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
+    view.select("pipeline")
+    row = view.row("linearLogin")
+    return view, row, row.editor, synced
 
 
 def test_a_sign_in_saves_the_login_and_a_sign_out_forgets_and_revokes_it(linear, visit):
@@ -312,12 +320,12 @@ def test_the_settings_row_signs_in_and_out_through_the_core(linear, make_view, m
                                                             visit):
     asked = _browser(monkeypatch, then=visit)
     _, pages, _ = _cores(monkeypatch)
-    view, synced = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
-    row, button = view._pipeline_login_row, view._linear_button
-    assert (row.summary(), button.text()) == ("Not signed in", "Sign in…")
+    view, row, ed, synced = _login(make_view, monkeypatch)
+    button = ed.button
+    assert (row.status_line.text(), button.text()) == ("Not signed in", "Sign in…")
     button.click()
     _settle(view)
-    assert (row.summary(), button.text()) == (
+    assert (row.status_line.text(), button.text()) == (
         "Signed in as Ada Lovelace (Ours) through Linear's MCP server", "Sign out")
     assert len(pages) == 1 and asked == pages
     # A switch turned on syncs at once; so does a sign-in.
@@ -326,27 +334,27 @@ def test_the_settings_row_signs_in_and_out_through_the_core(linear, make_view, m
     _Linear.revoke_status = 500
     button.click()
     _settle(view)
-    assert (row.summary(), button.text()) == (
+    assert (row.status_line.text(), button.text()) == (
         "Signed out, but Linear answered HTTP 500 to the revocation", "Sign in…")
     assert pipeline.linear_whoami() is None
     assert synced == [True]
 
 
 def test_the_settings_row_saves_a_key_through_the_core(linear, make_view, monkeypatch):
-    view, synced = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
-    row, line, save = view._pipeline_login_row, view._linear_key, view._linear_key_save
-    view._linear_key_button.click()
+    view, row, ed, synced = _login(make_view, monkeypatch)
+    line, save = ed.key, ed.key_save
+    ed.key_button.click()
     line.setText("lin_api_bad")
     save.click()
     _settle(view)
-    assert (row.summary(), line.isVisibleTo(view), line.text()) == (
+    assert (row.status_line.text(), line.isVisibleTo(view), line.text()) == (
         "Linear answered HTTP 401: Authentication required, not authenticated", True,
         "lin_api_bad")
     assert synced == []
     line.setText(KEY)
     save.click()
     _settle(view)
-    assert (row.summary(), view._linear_button.text(), line.isVisibleTo(view), line.text()) == (
+    assert (row.status_line.text(), ed.button.text(), line.isVisibleTo(view), line.text()) == (
         "Signed in as Ada Lovelace (Ours) with an API key", "Sign out", False, "")
     assert synced == [True]
     assert pipeline.linear_whoami() == {**ME, "method": "key"}
@@ -356,19 +364,19 @@ def test_a_page_no_browser_opened_is_copied_and_still_signs_in(linear, make_view
                                                                monkeypatch, visit):
     asked = _browser(monkeypatch, opens=False)
     _, pages, _ = _cores(monkeypatch)
-    view, synced = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
-    row, button, copy = view._pipeline_login_row, view._linear_button, view._linear_copy
+    view, row, ed, synced = _login(make_view, monkeypatch)
+    button, copy = ed.button, ed.copy
     button.click()
     assert _shown(copy.isEnabled)
     assert len(pages) == 1 and asked == pages
-    assert (row.summary(), button.text(), copy.isVisibleTo(view)) == (
+    assert (row.status_line.text(), button.text(), copy.isVisibleTo(view)) == (
         "No browser opened: Copy link and paste it into one", "Cancel", True)
     QGuiApplication.clipboard().clear()
     copy.click()
     assert QGuiApplication.clipboard().text() == pages[0]
     visit(QGuiApplication.clipboard().text())
     _settle(view)
-    assert (row.summary(), button.text(), copy.isVisibleTo(view)) == (
+    assert (row.status_line.text(), button.text(), copy.isVisibleTo(view)) == (
         "Signed in as Ada Lovelace (Ours) through Linear's MCP server", "Sign out", False)
     assert synced == [True]
 
@@ -384,25 +392,26 @@ def test_a_login_the_sync_forgets_is_signed_out_on_the_row(linear, make_view, mo
     monkeypatch.setattr(review, "roots_guessed", lambda: False)
     monkeypatch.setattr(review, "roots_complete", lambda: True)
     view = make_view(pipeline_enabled=True, pipeline_linear_teams_raw="ENG=o/r")
-    row = view._pipeline_login_row
-    assert row.summary() == "Signed in as Ada Lovelace (Ours) through Linear's MCP server"
+    view.select("pipeline")
+    row = view.row("linearLogin")
+    assert row.status_line.text() == "Signed in as Ada Lovelace (Ours) through Linear's MCP server"
     view.store.run_pipeline_sync_async()
     _settle(view)
     assert ("Linear was not read: Linear no longer accepts the login: sign in again "
             "(Settings → Pipeline → Linear login)") in view.store.pipeline_result["notices"]
-    assert (row.summary(), view._linear_button.text()) == ("Not signed in", "Sign in…")
-    assert "#FF3B30" in row._summary.styleSheet()
+    assert (row.status_line.text(), row.editor.button.text()) == ("Not signed in", "Sign in…")
+    assert row.status_line.tone == BAD
 
 
 def test_cancel_ends_the_wait_for_the_browser(linear, make_view, monkeypatch):
     """The core answers that it was cancelled and exits, its port free."""
     _browser(monkeypatch)
     procs, _, answers = _cores(monkeypatch)
-    view, synced = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
-    row, button, copy = view._pipeline_login_row, view._linear_button, view._linear_copy
+    view, row, ed, synced = _login(make_view, monkeypatch)
+    button, copy = ed.button, ed.copy
     port = linear["ports"][0]
     button.click()
-    assert (row.summary(), button.text()) == ("Waiting for the browser…", "Cancel")
+    assert (row.status_line.text(), button.text()) == ("Waiting for the browser…", "Cancel")
     assert _shown(copy.isEnabled)
     assert _listening(port)
     button.click()
@@ -412,7 +421,7 @@ def test_cancel_ends_the_wait_for_the_browser(linear, make_view, monkeypatch):
     assert time.monotonic() - began < 5
     assert answers == [(None, "Linear sign-in was cancelled")]
     assert [proc.returncode for proc in procs] == [0]
-    assert (row.summary(), button.text(), button.isEnabled(), copy.isVisibleTo(view)) == (
+    assert (row.status_line.text(), button.text(), button.isEnabled(), copy.isVisibleTo(view)) == (
         "Not signed in", "Sign in…", True, False)
     assert synced == []
     assert not _listening(port)
@@ -426,15 +435,15 @@ def test_a_cancel_once_the_browser_is_back_still_signs_in(linear, make_view, mon
     _Linear.exchange_secs = 2
     _browser(monkeypatch, then=visit)
     procs, _, answers = _cores(monkeypatch)
-    view, synced = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
-    row, button = view._pipeline_login_row, view._linear_button
+    view, row, ed, synced = _login(make_view, monkeypatch)
+    button = ed.button
     button.click()
     assert _shown(_Linear.exchanging.is_set)
     button.click()
     _settle(view)
     assert answers == [(ME, "")]
     assert [proc.returncode for proc in procs] == [0]
-    assert (row.summary(), button.text()) == (
+    assert (row.status_line.text(), button.text()) == (
         "Signed in as Ada Lovelace (Ours) through Linear's MCP server", "Sign out")
     assert synced == [True]
     assert pipeline.linear_whoami() == {**ME, "method": "mcp"}
@@ -449,8 +458,8 @@ def test_a_cancel_before_the_core_starts_cancels_it_as_it_does(linear, make_view
     real = pipeline.linear_login
     monkeypatch.setattr(pipeline, "linear_login",
                         lambda started, page: go.wait(10) and real(started, page))
-    view, synced = _pipeline_view(make_view, monkeypatch, pipeline_enabled=True)
-    row, button = view._pipeline_login_row, view._linear_button
+    view, row, ed, synced = _login(make_view, monkeypatch)
+    button = ed.button
     try:
         button.click()
         button.click()
@@ -459,8 +468,8 @@ def test_a_cancel_before_the_core_starts_cancels_it_as_it_does(linear, make_view
         # SIGTERM before the core handles it, or after.
         assert [proc.returncode for proc in procs] in ([-signal.SIGTERM], [0])
         assert asked == []
-        assert (row.summary(), button.text(), button.isEnabled()) == ("Not signed in",
-                                                                      "Sign in…", True)
+        assert (row.status_line.text(), button.text(), button.isEnabled()) == (
+            "Not signed in", "Sign in…", True)
     finally:
         for proc in procs:
             proc.kill()

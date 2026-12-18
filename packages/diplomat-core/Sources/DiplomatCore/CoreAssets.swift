@@ -97,12 +97,40 @@ public enum CoreAssets {
     public struct CI: Decodable {
         public let scope: [String: String]
         public let blocks: [String: String]
+        public let sharedComment: SharedComment
+        /// `CIRead.sharedComment`'s text, naming one check or several.
+        public struct SharedComment: Decodable {
+            public let one: String
+            public let many: String
+        }
     }
 
     /// `command.json`: the prompt of the agent the operator's `!Diplomat` comments queue.
     public struct Command: Decodable {
         public let scope: [String: String]
         public let blocks: [String: String]
+    }
+
+    public struct SlackAsksModel: Decodable {
+        public struct Queries: Decodable {
+            public let phrase: CommsModel.Query
+            public let emoji: CommsModel.Query
+        }
+        public struct Prompt: Decodable {
+            public let intro, mine, context, part, injection, work, slack, rules, summary,
+                       trailer, diplomatTag: String
+        }
+        public let phrase: String
+        public let emoji: String
+        public let takenReaction: String
+        public let lookbackDays: Int
+        public let maxSearchPages: Int
+        public let maxReactionReads: Int
+        public let contextMessages: Int
+        public let maxQuoted: Int
+        public let labelPrefix: String
+        public let queries: Queries
+        public let prompt: Prompt
     }
 
     public struct Issues: Decodable {
@@ -221,6 +249,7 @@ public enum CoreAssets {
         public struct Queries: Decodable {
             public let dm: Query
             public let mention: Query
+            public let thread: Query
             public let keyword: Query
             public let wildcard: Query
         }
@@ -244,12 +273,15 @@ public enum CoreAssets {
             public let instructions: String
             public let input: String
             public let contextLabel: String
+            public let untriagedLabel: String
             public let messageLabel: String
             public let repos: Repos
         }
         public struct Investigate: Decodable {
             public let intro: String
             public let message: String
+            /// One message of the conversation, after `message`.
+            public let part: String
             public let work: String
             public let injection: String
             public let rules: String
@@ -258,10 +290,8 @@ public enum CoreAssets {
         public let pollSecs: Int
         public let minPollSecs: Int
         public let maxPerTick: Int
-        public let batchSize: Int
-        public let batchSizes: [Int]
-        public let flushAfterSecs: Int
-        public let flushAfterChoices: [Int]
+        public let triageMaxChars: Int
+        public let triageBudgetSecs: Double
         public let maxTargets: Int
         public let contextMessages: Int
         public let contextHours: Int
@@ -277,7 +307,7 @@ public enum CoreAssets {
         public let maxProfileReads: Int
         public let model: String
         public let classifierTimeoutSecs: Double
-        public let classifierSecsPerMessage: Double
+        public let injectionSuspects: Int
         public let classifierRetrySecs: Double
         public let classifierRetryMaxSecs: Double
         public let classifierGiveUpSecs: Double
@@ -291,12 +321,12 @@ public enum CoreAssets {
         public internal(set) var schema: String = ""
 
         private enum CodingKeys: String, CodingKey {
-            case pollSecs, minPollSecs, maxPerTick, batchSize, batchSizes, flushAfterSecs,
-                 flushAfterChoices, maxTargets, contextMessages, contextHours,
+            case pollSecs, minPollSecs, maxPerTick, triageMaxChars, triageBudgetSecs,
+                 maxTargets, contextMessages, contextHours,
                  indexLagSecs, seenLimit, searchCount,
                  maxSearchPages, catchUpHours, httpTimeoutSecs, loginRefreshSecs,
                  loginRefreshTimeoutSecs, slackBudgetSecs, maxProfileReads, model, classifierTimeoutSecs,
-                 classifierSecsPerMessage, classifierRetrySecs, classifierRetryMaxSecs,
+                 injectionSuspects, classifierRetrySecs, classifierRetryMaxSecs,
                  classifierGiveUpSecs, maxLogBytes, labelSummaryMax, queries, classifier, investigate
         }
     }
@@ -321,6 +351,8 @@ public enum CoreAssets {
             public let fastTrack: String
             public let cleared: String
             public let fractured: String
+            /// The prefix of Diplomat's internal labels, kept in ratings.json, never on a tracker.
+            public let meta: String
             /// Hex digits, for the labels Diplomat creates.
             public let color: String
             /// The most kept ratings a sync mirrors as labels, past the ones it rates.
@@ -334,22 +366,23 @@ public enum CoreAssets {
             public let risk: PerLevel
         }
         public struct Floor: Decodable {
-            public let maxFiles: Int
-            public let maxSourceFiles: Int
-            public let maxSourceLines: Int
-            public let maxTestLines: Int
+            public internal(set) var maxFiles: Int
+            public internal(set) var maxSourceFiles: Int
+            public internal(set) var maxSourceLines: Int
+            public internal(set) var maxTestLines: Int
             public let deniedDirs: [String]
             public let deniedFiles: [String]
             public let testDirs: [String]
             public let testFiles: [String]
         }
         public struct Rater: Decodable {
-            public let model: String
-            public let prModel: String
+            public internal(set) var model: String
+            public internal(set) var prModel: String
             public let timeoutSecs: Double
             public let asks: Int
             public let bodyChars: Int
             public let diffChars: Int
+            public let wholeDiff: String
             public let instructions: [String]
         }
         public struct Fracture: Decodable {
@@ -389,12 +422,17 @@ public enum CoreAssets {
         public let githubPage: GitHubPage
         public let labels: Labels
         /// Labels keeping an issue off the fast track, matched by `PipelineSync.triageForms`.
-        public let triageLabels: [String]
+        public internal(set) var triageLabels: [String]
         /// Labels holding the item they are on, matched the same way.
-        public let stopLabels: [String]
+        public internal(set) var stopLabels: [String]
         public let levels: Levels
-        public let floor: Floor
-        public let rater: Rater
+        public internal(set) var floor: Floor
+        /// The version of how ratings are made, kept with each one.
+        public let scoring: Int
+        public internal(set) var rater: Rater
+        /// Each limit's inclusive `[least, most]` for a Settings override, keyed as in
+        /// `PipelineSettings.Policy.limits`.
+        public let settingsRanges: [String: [Int]]
         public let fracture: Fracture
         public struct MergeComment: Decodable {
             public let rated: String
@@ -412,7 +450,7 @@ public enum CoreAssets {
         private enum CodingKeys: String, CodingKey {
             case syncSecs, minSyncSecs, maxItems, maxEvents, maxLogBytes, httpTimeoutSecs,
                  linearAPI, linearMCP, linearMaxIssues, githubMaxItems, githubPage, labels, triageLabels, stopLabels, levels, floor,
-                 rater, fracture, blocks, cleanMarker, mergeComment, updateWaitSecs
+                 scoring, rater, settingsRanges, fracture, blocks, cleanMarker, mergeComment, updateWaitSecs
         }
 
         /// The labels that put a merged or closed item on the graph.
@@ -524,6 +562,7 @@ public enum CoreAssets {
     private static let _conflicts = try? loadJSON("conflicts.json", as: Conflicts.self)
     private static let _ci = try? loadJSON("ci.json", as: CI.self)
     private static let _command = try? loadJSON("command.json", as: Command.self)
+    private static let _slackAsks = try? loadJSON("slack-asks.json", as: SlackAsksModel.self)
     private static let _audit = try? loadJSON("audit.json", as: Audit.self)
     private static let _gitlab = try? loadJSON("gitlab.json", as: GitLabModel.self)
     private static let _issues = try? loadJSON("issues.json", as: Issues.self)
@@ -531,6 +570,7 @@ public enum CoreAssets {
     private static let _telemetry = try? loadJSON("telemetry.json", as: TelemetryModel.self)
     private static let _comms = try? loadComms()
     private static let _pipeline = try? loadPipeline()
+    private static let _settings = try? loadJSON("settings.json", as: SettingsModel.self)
 
     private static func loadPipeline() throws -> PipelineModel {
         var model = try loadJSON("pipeline.json", as: PipelineModel.self)
@@ -605,6 +645,11 @@ public enum CoreAssets {
         return c
     }
 
+    public static func slackAsks() throws -> SlackAsksModel {
+        guard let s = _slackAsks else { return try loadJSON("slack-asks.json", as: SlackAsksModel.self) }
+        return s
+    }
+
     public static func audit() throws -> Audit {
         guard let a = _audit else { return try loadJSON("audit.json", as: Audit.self) }
         return a
@@ -642,6 +687,12 @@ public enum CoreAssets {
     public static func pipeline() throws -> PipelineModel {
         guard let p = _pipeline else { return try loadPipeline() }
         return p
+    }
+
+    /// The Settings screen from `settings.json`, which the Linux front-end reads too.
+    public static func settings() throws -> SettingsModel {
+        guard let s = _settings else { return try loadJSON("settings.json", as: SettingsModel.self) }
+        return s
     }
 
     public static func graphql(_ name: String) throws -> String {

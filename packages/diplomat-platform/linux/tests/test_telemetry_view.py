@@ -337,9 +337,86 @@ def test_a_range_without_5_hour_readings_keys_only_the_week(store):
         telemetry.append({"at": now - ago, "ev": "sample", "weekLeft": week,
                           "repoTokens": 1000.0, "otherTokens": 1000.0})
     telemetry._reset_cache()
-    labels = _labels(_view(store))
-    assert "◼ 7-day 91.0%" in labels
-    assert not any(t.startswith("◼ 5-hour") for t in labels), labels
+    assert _quota_key(_view(store)) == [("◼ 7-day 91.0%", _TINT["quotaWeek"])]
+
+
+def _quota_key(view) -> list[tuple[str, str]]:
+    """The rate-limit card's key, in order, as ``(text, colour)``."""
+    from PySide6.QtWidgets import QLabel
+
+    col = view.quota_col
+    rows = [col.itemAt(i).layout() for i in range(col.count())]
+    keys = [[row.itemAt(i).widget() for i in range(row.count())]
+            for row in rows if row is not None]
+    (labels,) = [[w for w in ws if isinstance(w, QLabel)] for ws in keys
+                 if any(isinstance(w, QLabel) and w.text().startswith("◼ ") for w in ws)]
+    return [(w.text(), w.styleSheet().split("color: ")[1].split(";")[0].lower())
+            for w in labels]
+
+
+def _task(key: str, started: float, done: float | None) -> None:
+    telemetry.append({"at": started - 60, "ev": "queued", "key": key,
+                      "duty": "review", "pr": 1})
+    telemetry.append({"at": started, "ev": "started", "key": key, "attempt": 1})
+    if done is not None:
+        telemetry.append({"at": done, "ev": "done", "key": key, "tokens": 40_000.0})
+
+
+def test_the_rate_limit_key_names_the_task_markers_in_their_colours(store):
+    """The chart marks each task with a green start dot and a red finish dot, so the
+    key names both, after the 5-hour fill, in the exact colours the chart paints
+    them."""
+    from diplomat_app.telemetryview import QuotaChart
+
+    now = time.time()
+    day = 86_400.0
+    telemetry.append({"at": now - 9 * day, "ev": "sample", "sessionLeft": 0.60,
+                      "weekLeft": 0.99, "repoTokens": 1000.0, "otherTokens": 1000.0})
+    telemetry.append({"at": now - 300, "ev": "sample", "weekLeft": 0.91,
+                      "repoTokens": 2000.0, "otherTokens": 2000.0})
+    _task("review:h/o/r#2@b2", now - 2 * day, None)
+    _task("review:h/o/r#1@a1", now - 8 * day, now - 5 * day)
+    telemetry._reset_cache()
+    view = _view(store)
+    key = _quota_key(view)
+    assert key == [("◼ 7-day 91.0%", _TINT["quotaWeek"]), ("◼ 5-hour", _TINT["quotaLeft"]),
+                   ("◼ task started", "#33c759"), ("◼ task finished", "#ff453b")]
+
+    chart = view.findChild(QuotaChart)
+    chart.resize(400, 120)
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QImage, QRegion
+    from PySide6.QtWidgets import QWidget
+
+    image = QImage(chart.size(), QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    chart.render(image, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+    painted = {image.pixelColor(x, y).name() for x in range(image.width())
+               for y in range(image.height()) if image.pixelColor(x, y).alpha() == 255}
+    for text, colour in key[2:]:
+        assert colour in painted, f"{text!r} is keyed {colour}, a colour the chart never paints"
+
+
+def test_a_task_still_running_keys_no_finish(store):
+    now = time.time()
+    for ago, week in ((5 * 3600, 0.95), (300, 0.91)):
+        telemetry.append({"at": now - ago, "ev": "sample", "weekLeft": week,
+                          "repoTokens": 1000.0, "otherTokens": 1000.0})
+    _task("review:h/o/r#1@a1", now - 3600, None)
+    telemetry._reset_cache()
+    assert _quota_key(_view(store)) == [("◼ 7-day 91.0%", _TINT["quotaWeek"]),
+                                        ("◼ task started", "#33c759")]
+
+
+def test_one_reading_keys_the_week_alone(store):
+    """One reading draws no chart, so no fill and no task marker, and the key names
+    none of them."""
+    now = time.time()
+    telemetry.append({"at": now - 300, "ev": "sample", "sessionLeft": 0.60,
+                      "weekLeft": 0.91, "repoTokens": 1000.0, "otherTokens": 1000.0})
+    _task("review:h/o/r#1@a1", now - 3600, now - 600)
+    telemetry._reset_cache()
+    assert _quota_key(_view(store)) == [("◼ 7-day 91.0%", _TINT["quotaWeek"])]
 
 
 def test_the_render_fixture_shows_5_hour_history_and_a_weekly_only_present(store):
@@ -865,6 +942,14 @@ def _band_has(image, pred, y0, y1) -> bool:
                for x in range(4, 396) for y in range(y0, y1))
 
 
+def _green(c) -> bool:
+    return c.alpha() > 0 and c.green() > 150 and c.red() < 120
+
+
+def _red(c) -> bool:
+    return c.alpha() > 0 and c.red() > 180 and c.green() < 110 and c.blue() < 110
+
+
 def test_task_markers_sit_on_the_weekly_line(app):
     """Each marker sits at its instant's weekly-quota height, not on a floor lane: a
     dot given 90% paints near the top, one given 40% low, and the lane the overlay
@@ -872,13 +957,7 @@ def test_task_markers_sit_on_the_weekly_line(app):
     an unfinished one (``done`` None) is the green start alone — no finish, no line."""
     now = 1_785_000_000.0
     day = 86_400.0
-
-    def green(c):
-        return c.alpha() > 0 and c.green() > 150 and c.red() < 120
-
-    def red(c):
-        return (c.alpha() > 0 and c.red() > 180
-                and c.green() < 110 and c.blue() < 110)
+    green, red = _green, _red
 
     # 400x120 → pad_t 8, h 96, so y_of(pct) = 8 + 96 * (1 - pct/100): 90% → y≈18,
     # 40% → y≈66. The floor lane the overlay drops to without a reading is ≈ y 101.
@@ -900,6 +979,18 @@ def test_task_markers_sit_on_the_weekly_line(app):
     assert not _band_has(unfinished, red, *low), (
         "an unfinished task painted a finish dot — done=None must be a lone start"
     )
+
+
+def test_a_run_too_short_to_part_its_dots_shows_its_finish(app):
+    """Ten minutes is under a pixel of a fortnight's axis, so both dots land on one
+    spot; the finish dot is the one left showing, or the task reads as still
+    running."""
+    now = 1_785_000_000.0
+    start = now - 8 * 86_400.0
+    short = _quota_chart_with_spans([
+        telemetry.TaskSpan(started=start, done=start + 600,
+                           started_pct=90.0, done_pct=90.0)])
+    assert _band_has(short, _red, 13, 23), "a finished task's red dot is hidden"
 
 
 def test_both_split_bars_name_the_token_split_for_the_repo_not_diplomat():

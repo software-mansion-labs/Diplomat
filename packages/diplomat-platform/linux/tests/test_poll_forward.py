@@ -165,6 +165,8 @@ def test_the_poll_timer_restarts_on_every_poll(monkeypatch):
 
     class _Store(QObject):
         autofix_poll_started = Signal()
+        cadences_changed = Signal()
+        github_poll_minutes = comms_poll_minutes = pipeline_sync_minutes = 5
 
         def __getattr__(self, name):
             return lambda *args, **kwargs: None

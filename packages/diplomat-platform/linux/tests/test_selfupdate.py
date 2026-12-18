@@ -151,6 +151,38 @@ def test_a_failed_build_is_named_by_its_first_error(repos):
     assert str(failed.value) == "build-core.sh: Sources/Store.swift:3:5: error: cannot find x in scope"
 
 
+def test_every_update_needs_swift_as_the_readme_says(repos, tmp_path, monkeypatch):
+    """The merge is followed by the real ``build-core.sh``, prebuilt core or not."""
+    origin, _, _ = repos
+    linux = Path(__file__).resolve().parents[1]
+    shutil.copy(linux / "install" / "build-core.sh",
+                selfupdate.linux_package(origin) / "install" / "build-core.sh")
+    (origin / "packages" / "diplomat-core").mkdir()
+    (origin / "packages" / "diplomat-core" / "Package.swift").write_text("")
+    _advance_origin(origin)
+    no_swift = tmp_path / "no-swift"
+    no_swift.mkdir()
+    for tool in ("bash", "git", "dirname"):
+        (no_swift / tool).symlink_to(shutil.which(tool))
+    prebuilt = tmp_path / "prebuilt-core"
+    prebuilt.write_text("#!/bin/sh\n")
+    monkeypatch.setenv("PATH", str(no_swift))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DIPLOMAT_CORE_BIN", str(prebuilt))
+
+    selfupdate.pull()
+    with pytest.raises(selfupdate.UpdateError) as failed:
+        selfupdate.build_core()
+    assert str(failed.value) == ("build-core.sh: error: no 'swift' toolchain found. "
+                                 "Install one from https://swift.org/install")
+    readme = " ".join((linux / "README.md").read_text(encoding="utf-8").split())
+    core = readme.split("- The `diplomat-core` binary for prompt assembly — ", 1)[1]
+    assert core.split(" - ", 1)[0] == (
+        "build it with `./install/build-core.sh` (needs a Swift toolchain), or point "
+        "`DIPLOMAT_CORE_BIN` at a prebuilt one. Every update runs that build again, so "
+        "updating needs Swift either way")
+
+
 def test_pull_fast_forwards_to_origin(repos):
     origin, clone, _ = repos
     _advance_origin(origin)
@@ -952,13 +984,15 @@ def _click_update(qapp, store, view) -> str:
     def phase() -> str | None:
         return (store.update_state or {}).get("phase")
 
+    row = view.row("update")
     _pump_until(qapp, store, lambda: phase() == "idle", "the update check to land")
     assert store.update_state["behind"] == 1
-    _pump_until(qapp, store, lambda: view._update_btn.isEnabled(),
+    _pump_until(qapp, store, lambda: row.editor.update_btn.isEnabled(),
                 "the Update button to enable", 5.0)
-    assert view._update_pill.text() == "1 behind"
+    assert row.status_line.text() == \
+        f"1 behind · {store.update_state['commit']} on main · upstream origin/main"
 
-    view._update_btn.click()
+    row.editor.update_btn.click()
     _pump_until(qapp, store, lambda: phase() in ("restarting", "error"),
                 "the update to finish")
     return phase()
@@ -979,9 +1013,11 @@ def test_update_button_pulls_builds_and_relaunches(repos):
     while not (marker / "relaunched").exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert (marker / "relaunched").exists()
-    _pump_until(qapp, store, lambda: view._update_pill.text() == "restarting…",
+    line = view.row("update").status_line
+    _pump_until(qapp, store, lambda: line.text().startswith("Relaunched at "),
                 "the view to show the handover", 5.0)
-    assert "handing over" in view._update_row.summary()
+    assert line.text() == \
+        f"Relaunched at {store.update_state['commit']}; this window is handing over"
 
     view.deleteLater()
 
@@ -1002,8 +1038,13 @@ def test_update_button_reports_a_relaunched_applet_that_dies(repos):
     # Logged too: the view loses the reason once it is closed or the app restarts.
     assert _log()[-1] == \
         "update failed: the relaunched applet exited 3; this one is still the old build"
-    _pump_until(qapp, store, lambda: "exited 3" in view._update_row.summary(),
+    from diplomat_app.settingsbind import BAD
+
+    line = view.row("update").status_line
+    _pump_until(qapp, store, lambda: "exited 3" in line.text(),
                 "the view to show the failure", 5.0)
+    assert (line.text(), line.tone) == (
+        "the relaunched applet exited 3; this one is still the old build", BAD)
 
     view.deleteLater()
 
@@ -1025,15 +1066,17 @@ def test_a_failed_updates_error_copies_verbatim(repos):
     assert _click_update(qapp, store, view) == "error", store.update_state
     error = store.update_state["error"]
     assert error == "checkout has local changes — commit or stash them first"
-    _pump_until(qapp, store, lambda: view._update_copy.isVisible(),
+    row = view.row("update")
+    _pump_until(qapp, store, lambda: row.editor.copy.isVisible(),
                 "the view to offer Copy error", 5.0)
     clipboard = QGuiApplication.clipboard()
     clipboard.clear()
-    view._update_copy.click()
+    row.editor.copy.click()
     assert clipboard.text() == error
 
     clipboard.clear()
-    line, left = view._update_row._summary, Qt.MouseButton.LeftButton
+    line, left = row.status_line, Qt.MouseButton.LeftButton
+    assert line.text() == error
     end = QPoint(line.width() - 1, line.height() - 1)
     # Not (0, 0): QTest reads a null point as the widget's centre.
     QTest.mousePress(line, left, Qt.KeyboardModifier.NoModifier, QPoint(1, 1))
