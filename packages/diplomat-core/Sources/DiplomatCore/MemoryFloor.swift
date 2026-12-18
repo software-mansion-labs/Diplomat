@@ -127,8 +127,8 @@ public enum MemoryFloor {
     /// descendant of it by `ppid`, and every process in its pid's session unless that
     /// session id is 1 or less or `ownSid`, this app's: what an agent started and left
     /// behind when its parent exited is out of the tree, but keeps the session. `tagged` adds,
-    /// by run id, processes outside that tree and every descendant of each: an OpenCode 2.x
-    /// run's tool calls. A run whose pid is not in `table` has none. The first of equally
+    /// by run id, processes outside that tree: an OpenCode 2.x run's tool calls
+    /// (`toolCalls`). A run whose pid is not in `table` has none. The first of equally
     /// heavy runs wins.
     public static func heaviest(runs: [(id: String, pid: Int32)],
                                 table: [Int32: (ppid: Int32, sid: Int32, bytes: UInt64)],
@@ -143,19 +143,56 @@ public enum MemoryFloor {
         var best: (id: String, bytes: UInt64, pids: [Int32])?
         for run in runs {
             guard let root = table[run.pid] else { continue }
-            var pending = [run.pid] + (tagged[run.id] ?? []).filter { table[$0] != nil }
-            var members = Set(pending)
+            var members: Set<Int32> = [run.pid], pending = [run.pid]
             while let pid = pending.popLast() {
                 for child in children[pid] ?? [] where members.insert(child).inserted {
                     pending.append(child)
                 }
             }
             if root.sid > 1, root.sid != ownSid { members.formUnion(sessions[root.sid] ?? []) }
+            members.formUnion((tagged[run.id] ?? []).filter { table[$0] != nil })
             let bytes = members.reduce(UInt64(0)) { $0 + table[$1]!.bytes }
             guard bytes >= minBytes, best.map({ bytes > $0.bytes }) ?? true else { continue }
             best = (run.id, bytes, members.sorted())
         }
         return best
+    }
+
+    /// By run id, an OpenCode 2.x run's tool calls and what they started, pids ascending.
+    /// `table` is as in `heaviest`; `sessions` is OpenCode session to run id, `named` pid
+    /// to the session its environment names (`OPENCODE_SESSION_ID`), and `opencode`
+    /// OpenCode's own processes. A tool call of a session names it, is not OpenCode's, and
+    /// its nearest OpenCode ancestor by `ppid` does not name it: a service a call started
+    /// names the session, and so does what the service starts. Ancestors in between are
+    /// passed over whatever they name, as macOS withholds the environment of OpenCode's
+    /// shell. A call counts with its descendants short of an OpenCode process. Not
+    /// counted: what a call left running outside OpenCode, a daemon, and a subagent's
+    /// calls, which name the child session.
+    public static func toolCalls(table: [Int32: (ppid: Int32, sid: Int32, bytes: UInt64)],
+                                 sessions: [String: String], named: [Int32: String],
+                                 opencode: Set<Int32>) -> [String: [Int32]] {
+        var children: [Int32: [Int32]] = [:]
+        for (pid, row) in table { children[row.ppid, default: []].append(pid) }
+        var calls: [String: Set<Int32>] = [:]
+        for (pid, session) in named {
+            guard let run = sessions[session], let row = table[pid], !opencode.contains(pid)
+            else { continue }
+            var seen: Set<Int32> = [pid], up = row.ppid
+            while !opencode.contains(up), let parent = table[up], seen.insert(up).inserted {
+                up = parent.ppid
+            }
+            guard opencode.contains(up), named[up] != session else { continue }
+            var members = calls[run] ?? [], pending = [pid]
+            members.insert(pid)
+            while let p = pending.popLast() {
+                for child in children[p] ?? [] where !opencode.contains(child)
+                    && members.insert(child).inserted {
+                    pending.append(child)
+                }
+            }
+            calls[run] = members
+        }
+        return calls.mapValues { $0.sorted() }
     }
 
     #if canImport(Darwin)

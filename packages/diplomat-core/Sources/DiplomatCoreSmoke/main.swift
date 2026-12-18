@@ -289,9 +289,43 @@ do {
           "a session id of 1 or less adds nothing")
     check(pick([("gone", 77)]) == "none" && pick([]) == "none", "a pid not in the table has no processes")
     check(pick([("C", 30)]) == "none"
-          && pick([("C", 30)], tagged: ["C": [70, 999]]) == "C \(gib / 2 + gib + 1) [30, 70, 71]",
-          "a tagged process counts with its descendants, not its session: "
+          && pick([("C", 30)], tagged: ["C": [70, 999]]) == "C \(gib / 2 + gib) [30, 70]",
+          "a tagged process counts as given, not with its descendants or its session: "
           + pick([("C", 30)], tagged: ["C": [70, 999]]))
+}
+do {
+    // pid: (ppid, the session its environment names, whether it is OpenCode's). Pid 0 is
+    // its own parent, as macOS's ps lists it; 100 is an OpenCode service naming none.
+    typealias Row = (ppid: Int32, names: String?, opencode: Bool)
+    func calls(_ rows: [Int32: Row]) -> String {
+        let all = rows.merging([0: (0, nil, false), 1: (0, nil, false), 100: (1, nil, true)]) { a, _ in a }
+        return MemoryFloor.toolCalls(table: all.mapValues { (ppid: $0.ppid, sid: 0, bytes: 1) },
+                                     sessions: ["ses_a": "A", "ses_b": "B"],
+                                     named: all.compactMapValues(\.names),
+                                     opencode: Set(all.filter(\.value.opencode).keys))
+            .sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: "; ")
+    }
+    let a = calls([102: (100, "ses_a", false), 103: (102, "ses_a", false), 104: (103, nil, false),
+                   105: (102, "ses_a", true), 106: (105, "ses_a", false), 107: (100, "ses_c", false)])
+    check(a == "A [102, 103, 104]",
+          "a call under OpenCode counts with its descendants, not through an OpenCode process "
+          + "under it, nor a session no run has: " + a)
+    let b = calls([102: (100, "ses_a", false), 110: (1, "ses_a", false), 111: (110, "ses_a", false),
+                   112: (110, nil, false)])
+    check(b == "A [102]", "a daemon a call left behind, out of OpenCode's tree, is not a call, "
+          + "nor its children: " + b)
+    let c = calls([120: (1, "ses_a", true), 121: (120, "ses_a", true), 122: (121, "ses_a", false),
+                   123: (121, "ses_b", false), 124: (123, nil, false)])
+    check(c == "B [123, 124]", "a service naming A, its pty daemon and what inherits A from them "
+          + "are no call of A, while B's call under them is B's: " + c)
+    let d = calls([101: (100, nil, false), 108: (101, nil, false), 109: (108, "ses_a", false),
+                   113: (109, nil, false)])
+    check(d == "A [109, 113]", "ancestors between a call and OpenCode are skipped, "
+          + "hiding their environment as macOS's shells do: " + d)
+    let e = calls([140: (141, "ses_a", false), 141: (140, "ses_a", false), 150: (0, "ses_a", false),
+                   160: (160, "ses_a", false)])
+    check(e == "", "a ppid cycle, or pid 0 or any process its own parent, ends the walk "
+          + "with no call: " + e)
 }
 
 section("filters on synthetic fixture")
