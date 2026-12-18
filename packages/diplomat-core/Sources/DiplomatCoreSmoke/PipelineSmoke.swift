@@ -3044,6 +3044,73 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     try pipelineRules(base: base, root: root, t0: t0)
     try pipelineBaseSync(base: base, root: root, t0: t0)
     try pipelineUpdateQueue(base: base, root: root, t0: t0)
+    try pipelineScoring(base: base, root: root, t0: t0)
+}
+
+/// Each kept rating of my PRs the rater made under an older scoring is rated again, and the
+/// answer replaces it; the scoring label stays in ratings.json, never on a tracker.
+private func pipelineScoring(base: URL, root: PipelineSettings.Root, t0: Date) throws {
+    section("pipeline scoring")
+    let fm = FileManager.default
+    let model = try CoreAssets.pipeline()
+    let current = "diplomat-meta:scoring-v\(model.scoring)"
+    func dir(_ name: String) -> URL { base.appendingPathComponent("scoring-" + name) }
+    let rateOwn = PipelineSettings(roots: [root], rate: true)
+    /// #11 rated high/high at its head and so labelled, its kept rating wearing `labels`; or set
+    /// by hand, with no head.
+    func kept(_ name: String, _ labels: [String]?, set: Bool = false) throws -> Trackers {
+        let t = only([4, 11])
+        t.prs[0].labels = ["risk:high", "complexity:high"]
+        var entry: [String: Any] = ["rating": ["risk": "high", "complexity": "high"], "why": set ? "set by you" : "old"]
+        if !set {
+            entry["head"] = t.prs[0].head
+            entry["base"] = "main"
+        }
+        if let labels { entry["labels"] = labels }
+        try fm.createDirectory(at: dir(name), withIntermediateDirectories: true)
+        try json([prURL(11): entry]).write(to: dir(name).appendingPathComponent("ratings.json"))
+        return t
+    }
+    func keptLabels(_ name: String) -> [String]? {
+        let all = (try? Data(contentsOf: dir(name).appendingPathComponent("ratings.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        return (all?[prURL(11)] as? [String: Any])?["labels"] as? [String]
+    }
+    func labelled(_ s: Synced) -> [String] { s.writes.filter { $0.hasPrefix("+") || $0.hasPrefix("-") } }
+    let older = "diplomat-meta:scoring-v\(model.scoring - 1)"
+    for (name, labels, forged) in [("unversioned", nil, false), ("older", [older], false),
+                                   ("forged", nil, true)] as [(String, [String]?, Bool)] {
+        let t = try kept(name, labels)
+        // On the tracker, the label counts for nothing.
+        if forged { t.prs[0].labels.append(current) }
+        let s = sync(t, rateOwn, dir(name), t0)
+        let again = sync(t, rateOwn, dir(name), t0.addingTimeInterval(300))
+        check(s.claude == ["opus Fix the docs link"] && item(s.result, prURL(11))?.rating == low
+              && labelled(s) == ["+risk:low #11", "-risk:high #11", "+complexity:low #11", "-complexity:high #11"]
+              && keptLabels(name) == [current] && again.claude.isEmpty
+              && !(s.writes + again.writes).contains { $0.contains("diplomat-meta") },
+              "a rating \(name), rated again and replaced: \(s.claude) \(s.writes) \(keptLabels(name) ?? []) \(again.claude)")
+    }
+    for (name, labels, set) in [("current", [current], false), ("set", nil, true)] as [(String, [String]?, Bool)] {
+        let s = sync(try kept(name, labels, set: set), rateOwn, dir(name), t0)
+        check(s.claude.isEmpty && item(s.result, prURL(11))?.rating == rating(.high, .high) && labelled(s).isEmpty,
+              "a rating \(name), kept: \(s.claude) \(s.writes)")
+    }
+
+    // How ratings are made, pinned with its scoring: a change to it fails here until `scoring`
+    // is bumped, so each PR is rated again, and both are pinned anew.
+    let r = model.rater, f = model.floor
+    var made: [String] = [r.model, r.prModel, "\(r.bodyChars)", "\(r.diffChars)", r.wholeDiff]
+    made += r.instructions
+    made += PipelineLevel.allCases.flatMap { [model.levels.risk[$0], model.levels.complexity[$0]] }
+    made += [f.maxFiles, f.maxSourceFiles, f.maxSourceLines, f.maxTestLines].map { String($0) }
+    made += f.deniedDirs + f.deniedFiles + f.testDirs + f.testFiles
+    var h: UInt64 = 0xcbf2_9ce4_8422_2325
+    for b in made.joined(separator: "\u{0}").utf8 { h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01b3 }
+    let pinned = (scoring: 9, made: "6bb5aa487ee50fd1")
+    check(model.scoring == pinned.scoring && String(h, radix: 16) == pinned.made,
+          "ratings are made as \(String(h, radix: 16)) at scoring \(model.scoring), pinned as \(pinned): "
+          + "bump `scoring` in pipeline.json with any change to how they are made, then pin both")
 }
 
 /// A repo's update queue: of its cleared PRs behind their base, one at a time has the base
@@ -7796,7 +7863,7 @@ private func pipelineSetRating(base: URL, root: PipelineSettings.Root, t0: Date)
     let f1 = sync(refused, rateNow, dir("refused"), t0, mirror: nil)
     check(refused.claudeCalls.count == 1 && refused.prs[0].labels == ["risk:high", "complexity:high"]
           && item(f1.result, prURL(12))?.rating == medium && item(f1.result, prURL(12))?.floor == rating(.high, .low)
-          && kept("refused") == "medium medium base floor floorReasons head set: a parser",
+          && kept("refused") == "medium medium base floor floorReasons head labels set: a parser",
           "set, its labels refused, then rated: \(refused.claudeCalls.count) "
           + "\(String(describing: item(f1.result, prURL(12))?.rating)) \(kept("refused"))")
     // Set again once they are taken, past the wait two refusals left.
