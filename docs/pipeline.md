@@ -28,7 +28,7 @@ Every five minutes while it is on (**Sync every** in its settings), a **sync**:
 Labels, child issues and the merge are done by the sync itself, in code. The fix and review runs are
 agents and each rating a headless `claude -p` job, all queued like a sweep's asks: behind the [task cap](automation.md#autonomous-monitors), the
 [spending budget](automation.md#the-spending-budget) and the disk and memory floors, and held while the ban list cannot be
-read and, after a launch or the pipeline going on, until a sync since has judged their item. A run is asked for once (a review
+read and, after a launch, the pipeline going on or **Whose issues** changing, until a sync since has judged their item. A run is asked for once (a review
 once per head, a new head's no sooner than an hour after the last one was queued or, if it ran, began),
 retried on the monitors' backoff when a run dies, and taken off the queue when a later
 sync no longer owes it - one you started with Start fix only once a sync that read its repo in full
@@ -553,8 +553,8 @@ before every step it takes and every `claude` call.
   nearest ancestor the sync read that is no part, else by whose text it carries: yours as Mine, anyone
   else's as Everyone only. An issue [taken over](#takeover) is fixed whoever's it is, and **Start fix**
   fixes any `candidate` but a Linear one it leaves out. Changing it syncs at once; the fixes queued, but a
-  **Start fix**, and what the pipeline queues meanwhile wait for a sync begun after the change, which withdraws
-  those it leaves out.
+  **Start fix**, and anything queued meanwhile wait for a sync begun after the change, which withdraws the
+  fixes it leaves out.
 - **Fast-track my PRs** - `diplomat:fast-track` on each PR of yours rated within its limit
   that closes only `candidate` issues, or taken over, a review run per head until clean, and `diplomat:cleared` taken
   off a PR whose head no marker names and carries no cleared change unchanged. Off, no PR on the fast

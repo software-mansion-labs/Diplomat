@@ -704,7 +704,8 @@ class Store(QObject):
         self._pipeline_judged = False
         # The keys of the pipeline asks queued before that sync, each until a sync begun
         # since judged its item (:func:`pipeline.judged`): till then it may be stale, so it
-        # does not start (:meth:`is_held`). Filled once the stored asks can be read.
+        # does not start (:meth:`is_held`). Whose issues changing adds only the fixes queued
+        # but Start fix's. Filled once the stored asks can be read.
         self._pipeline_stale: set[str] = set()
         self._pipeline_synced.connect(self._apply_pipeline_sync)
         # The rating jobs running, by item link (:attr:`running_ratings`); replaced, never

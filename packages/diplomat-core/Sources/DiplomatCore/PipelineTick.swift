@@ -409,8 +409,8 @@ final class PipelineSync {
         var x = e
         var seen: Set<String> = []
         while x.isPart || lineage(x) != nil {
-            // A part not made a sub-issue names its parent only in its marker. A closed issue
-            // read only as a PR's closing reference has no node id, nor an author.
+            // A part not made a sub-issue names its parent in its marker. A closed issue read
+            // only as a PR's closing reference has no node id.
             guard seen.insert(x.id).inserted, let parent = x.parent ?? PipelineRead.markedParent(x.body),
                   let i = byURL[PipelineRead.norm(parent)], entries[i].nodeID != nil else { return nil }
             x = entries[i]
