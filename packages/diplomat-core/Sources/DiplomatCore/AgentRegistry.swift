@@ -44,7 +44,7 @@ public enum AgentRegistry {
     public static func agentsDir() -> URL {
         if let override = ProcessInfo.processInfo.environment["DIPLOMAT_AGENTS_DIR"],
            !override.isEmpty {
-            return URL(fileURLWithPath: override, isDirectory: true)
+            return URL(fileURLWithPath: PrivateFiles.expandingTilde(override), isDirectory: true)
         }
         return PrivateFiles.home
             .appendingPathComponent(".diplomat", isDirectory: true)

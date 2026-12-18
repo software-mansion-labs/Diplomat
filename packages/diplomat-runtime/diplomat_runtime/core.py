@@ -21,7 +21,7 @@ def _candidate_dirs() -> list[Path]:
     cands: list[Path] = []
     env = os.environ.get("DIPLOMAT_CORE")
     if env:
-        cands.append(Path(env))
+        cands.append(Path(os.path.expanduser(env)))
     # Monorepo layout: packages/diplomat-runtime/diplomat_runtime/core.py, so
     # parents[2] is packages/ and the assets are in the diplomat-core package.
     cands.append(Path(__file__).resolve().parents[2] / "diplomat-core" / "assets")

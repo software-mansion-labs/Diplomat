@@ -10,8 +10,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-export const BASE_DIR =
-  process.env.DA_BASE_DIR || path.join(os.homedir(), '.diplomat', 'device-allocator');
+const home = (p) => p.replace(/^~(?=$|\/)/, os.homedir());
+
+export const BASE_DIR = process.env.DA_BASE_DIR
+  ? home(process.env.DA_BASE_DIR)
+  : path.join(os.homedir(), '.diplomat', 'device-allocator');
 
 export const SOCKET_PATH = path.join(BASE_DIR, 'daemon.sock');
 export const DISCOVERY_PATH = path.join(BASE_DIR, 'daemon.json'); // {pid, identity, startedAt, socket}
@@ -24,14 +27,15 @@ export const REPAIRS_DIR = path.join(BASE_DIR, 'repairs');
 // Diplomat's cross-process settings (appconfig.py / AppConfig.swift), relocated by
 // the same DIPLOMAT_CONFIG they honour.
 export const CONFIG_PATH = process.env.DIPLOMAT_CONFIG
-  ? process.env.DIPLOMAT_CONFIG.replace(/^~(?=$|\/)/, os.homedir())
+  ? home(process.env.DIPLOMAT_CONFIG)
   : path.join(os.homedir(), '.diplomat', 'config.json');
 
 // Prompt-injection ban list + captured evidence. Lives under the pr-monitor dir
 // (a sibling of device-allocator) because the applet's PR-review monitor reads it
 // to skip banned authors. Overridable with DA_BAN_DIR for tests.
-export const BAN_DIR =
-  process.env.DA_BAN_DIR || path.join(os.homedir(), '.diplomat', 'pr-monitor');
+export const BAN_DIR = process.env.DA_BAN_DIR
+  ? home(process.env.DA_BAN_DIR)
+  : path.join(os.homedir(), '.diplomat', 'pr-monitor');
 export const BANNED_PATH = path.join(BAN_DIR, 'banned.json'); // the applet reads this
 export const INJECTIONS_DIR = path.join(BAN_DIR, 'injections'); // per-incident evidence
 export const AUDIT_PATH = path.join(BAN_DIR, 'audit.jsonl'); // shared action log the applet shows

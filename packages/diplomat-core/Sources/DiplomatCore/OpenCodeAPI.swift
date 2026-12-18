@@ -286,7 +286,7 @@ public enum OpenCodeAPI {
     /// The file a 2.x client writes when it starts the service, and reads to find it.
     public static func serviceFile(environment: [String: String], home: URL) -> URL {
         let root = environment["XDG_STATE_HOME"].flatMap { $0.isEmpty ? nil : $0 }
-            .map { URL(fileURLWithPath: $0) }
+            .map(PrivateFiles.verbatim)
             ?? home.appendingPathComponent(".local/state")
         return root.appendingPathComponent("opencode/service.json")
     }

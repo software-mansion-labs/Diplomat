@@ -59,7 +59,7 @@ def claude_dir() -> Path:
     """Claude Code's home. ``DIPLOMAT_CLAUDE_DIR`` overrides it, which is how the
     tests point the scanner at a fixture instead of the developer's real logs."""
     override = os.environ.get("DIPLOMAT_CLAUDE_DIR")
-    return Path(override) if override else Path.home() / ".claude"
+    return Path(os.path.expanduser(override)) if override else Path.home() / ".claude"
 
 
 def projects_dir() -> Path:

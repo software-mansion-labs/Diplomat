@@ -62,7 +62,7 @@ def db_path() -> Path:
     """Hermes' session store. ``DIPLOMAT_HERMES_DB`` overrides it, which is how the
     tests point the reader at a fixture instead of the developer's real sessions."""
     override = os.environ.get("DIPLOMAT_HERMES_DB")
-    return Path(override) if override else Path.home() / ".hermes" / "state.db"
+    return Path(os.path.expanduser(override)) if override else Path.home() / ".hermes" / "state.db"
 
 
 def _query(sql: str, params: tuple) -> list[tuple] | None:

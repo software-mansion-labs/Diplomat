@@ -477,7 +477,7 @@ public enum CoreAssets {
     private static func candidateDirs() -> [URL] {
         var dirs: [URL] = []
         if let env = ProcessInfo.processInfo.environment["DIPLOMAT_CORE"] {
-            dirs.append(URL(fileURLWithPath: env))
+            dirs.append(URL(fileURLWithPath: PrivateFiles.expandingTilde(env)))
         }
         if let res = Bundle.main.resourceURL {
             dirs.append(res.appendingPathComponent("assets"))

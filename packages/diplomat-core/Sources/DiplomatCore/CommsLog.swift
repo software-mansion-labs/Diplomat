@@ -79,7 +79,7 @@ public struct CommsItem: Codable, Equatable, Sendable {
 public enum CommsLog {
     public static var dir: URL {
         if let env = ProcessInfo.processInfo.environment["DIPLOMAT_COMMS_DIR"], !env.isEmpty {
-            return URL(fileURLWithPath: env, isDirectory: true)
+            return URL(fileURLWithPath: PrivateFiles.expandingTilde(env), isDirectory: true)
         }
         return PrivateFiles.home.appendingPathComponent(".diplomat/comms", isDirectory: true)
     }

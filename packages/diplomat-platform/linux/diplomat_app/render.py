@@ -579,8 +579,8 @@ def _queue_fixture(store: Store) -> None:
         task(512, "review", "review-req",
              "Review-req · #512 (@octocat) −verdict (auto-approvals off)",
              "review_requests"),
-        # One PR of a sweep the operator asked for: no "Auto · " on its label, and the
-        # one kind of row that can be cancelled.
+        # One PR of a sweep the operator asked for: no "Auto · " on its label, and
+        # cancellable, as every ask is.
         task(503, "review", autofix.QUEUE_REVIEW_ACTION, "Review · #503 · deep", None),
         autofix.QueuedTask(
             id=autofix.queue_key(autofix.QUEUE_SLACK_ACTION, "D1/1800000000.000100"),

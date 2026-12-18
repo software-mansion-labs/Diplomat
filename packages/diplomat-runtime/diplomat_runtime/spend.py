@@ -77,7 +77,7 @@ def _reset_cache() -> None:
 def env_path() -> Path:
     """Hermes' provider environment file, where its OpenRouter key is written."""
     override = os.environ.get("DIPLOMAT_HERMES_ENV")
-    return Path(override) if override else Path.home() / ".hermes" / ".env"
+    return Path(os.path.expanduser(override)) if override else Path.home() / ".hermes" / ".env"
 
 
 def api_key() -> str | None:
