@@ -2222,7 +2222,7 @@ private func refreshThrottleSmoke() throws {
     #!/bin/sh
     echo "$@" >> '\(log.path)'
     echo "${CLAUDE_CONFIG_DIR-unset}" >> '\(configDirs.path)'
-    if [ -f '\(next.path)' ]; then /bin/cp '\(next.path)' '\(creds.path)'; fi
+    if [ -f '\(next.path)' ]; then /bin/cp '\(next.path)' "$CLAUDE_CONFIG_DIR/.credentials.json"; fi
     """.write(to: claude, atomically: true, encoding: .utf8)
     chmod(claude.path, 0o755)
     let slack = StubSlack()
@@ -2248,9 +2248,8 @@ private func refreshThrottleSmoke() throws {
               && CommsState.load(in: comms).loginRefreshedAt == t,
               "a refused login has Claude Code refresh it (claude mcp list), and the tick fails: "
               + "\(String(describing: a.error)) \(lsLines(log))")
-        check(lsLines(configDirs) == ["unset"],
-              "…in Claude Code's default directory, whose login it reads, not the account in use: "
-              + "\(lsLines(configDirs))")
+        check(lsLines(configDirs) == [claudeDir.path],
+              "…in the directory whose login it reads, not the account in use: \(lsLines(configDirs))")
         let b = run(t + secs - 1)
         check(b.error == a.error && lsLines(log).count == 1 && CommsState.load(in: comms).loginRefreshedAt == t,
               "…a tick inside loginRefreshSecs fails without asking again: \(lsLines(log))")
@@ -2268,6 +2267,9 @@ private func refreshThrottleSmoke() throws {
         let none = run(t, in: unsigned)
         check(none.error == SlackError.notSignedIn.errorDescription && lsLines(log).count == 2,
               "with no login at all the tick says so and refreshes nothing: \(String(describing: none.error))")
+        withEnv(["DIPLOMAT_CLAUDE_DIR": nil]) { SlackToken.refresh(timeout: 10) }
+        check(lsLines(configDirs).last == "unset",
+              "…and without DIPLOMAT_CLAUDE_DIR in Claude Code's default directory: \(lsLines(configDirs))")
     }
 }
 
