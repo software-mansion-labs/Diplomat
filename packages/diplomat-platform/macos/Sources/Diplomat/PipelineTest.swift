@@ -1800,6 +1800,8 @@ private extension PipelineTestRun {
         await store.runPipelineSyncOnce()
         check("…till a sync begun since withdraws the fixes it leaves out and lets the rest start",
               Set(ids()) == [mineKey, reviewKey, hand.key, later.key] && drained() == Set(ids()))
+        store.pipelineFixScope = .mine
+        check("…and setting the one it holds holds none", drained() == Set(ids()))
 
         // What the live app's `runPipelineSyncOnce` does when a change asks for a sync during one.
         Store.pipelineSwitchedProbe = { if self.store.pipelineSyncing { self.store.pipelineSyncAgain = true } }

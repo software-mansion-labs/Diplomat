@@ -235,7 +235,6 @@ extension Store {
         pipelineTimedSyncEnded = Date()
     }
 
-    /// `fixScope`: Whose issues changed, so each fix queued but a Start fix may be owed no more.
     func pipelineCut(master: Bool = false, fixScope: Bool = false) {
         pipelineEpoch += 1
         if master || fixScope { pipelineJudged = false }
