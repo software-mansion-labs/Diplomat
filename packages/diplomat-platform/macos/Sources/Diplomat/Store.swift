@@ -1257,9 +1257,11 @@ final class Store: ObservableObject {
             pipelineSwitched(on: pipelineFix && !oldValue)
         }
     }
-    /// Any change syncs: the sync's result withdraws the fixes the new scope leaves out.
+    /// Any change syncs, holding each fix queued but Start fix's till a sync begun since
+    /// withdraws the ones the new scope leaves out (`pipelineCut`).
     @Published var pipelineFixScope: PipelineFixScope {
         didSet {
+            if pipelineFixScope != oldValue { pipelineCut(fixScope: true) }
             persist(pipelineFixScope.rawValue, forKey: Keys.pipelineFixScope)
             writePipelineControl()
             pipelineSwitched(on: pipelineFixScope != oldValue)
@@ -1418,15 +1420,15 @@ final class Store: ObservableObject {
     var pipelineTimedSyncEnded: Date?
     var pipelineTimedSyncing = false
     var pipelineSyncAgain = false
-    /// A sync begun before a bump (`pipelineCut`) may have been switched off midway,
-    /// emitting less than it owes, so its result withdraws and prunes nothing.
+    /// A sync begun before a bump (`pipelineCut`) may have been switched off or rescoped
+    /// midway, emitting other than it owes, so its result withdraws and prunes nothing.
     var pipelineEpoch = 0
-    /// A sync begun since launch or the master switch went on was applied: until then each
-    /// pipeline ask queued is stale (`pipelineStale`).
+    /// A sync begun since launch, the master switch went on or Whose issues changed was
+    /// applied: until then each pipeline ask queued is stale (`pipelineStale`).
     var pipelineJudged = false
     /// The keys of the pipeline asks queued before that sync, each until a sync begun since
     /// judged its item (`pipelineJudgedAsks`): till then it may be stale, so it does not
-    /// start (`isHeld`).
+    /// start (`isHeld`). Whose issues changing adds only the fixes queued but Start fix's.
     @Published var pipelineStale: Set<String> = []
     /// The rating jobs the queue dispatched that have not returned, each holding a bay of
     /// the task cap (`startPipelineRate`, in `PipelineMonitor.swift`). In memory only: a

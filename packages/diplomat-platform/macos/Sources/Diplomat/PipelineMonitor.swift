@@ -232,11 +232,16 @@ extension Store {
         pipelineTimedSyncEnded = Date()
     }
 
-    func pipelineCut(master: Bool = false) {
+    /// `fixScope`: Whose issues changed, so each fix queued but a Start fix may be owed no more.
+    func pipelineCut(master: Bool = false, fixScope: Bool = false) {
         pipelineEpoch += 1
+        if master || fixScope { pipelineJudged = false }
         if master {
-            pipelineJudged = false
             pipelineStale = Set(requestedWork.filter(\.config.isPipeline).map(\.key))
+        } else if fixScope {
+            pipelineStale.formUnion(requestedWork.filter {
+                $0.config.isPipeline && $0.config.action == AgentTaskQueue.issuesAction && !$0.byHand
+            }.map(\.key))
         }
     }
 
