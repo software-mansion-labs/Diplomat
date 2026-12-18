@@ -19,6 +19,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 
 import pytest
 
@@ -324,15 +325,17 @@ def test_the_opencode_session_is_read_off_the_environment(monkeypatch, environ, 
 
 @pytest.mark.skipif(not os.path.exists("/proc/self/environ"), reason="reads the real /proc")
 def test_a_childs_opencode_session_is_read_from_the_real_proc():
-    child = subprocess.Popen(["sleep", "30"],
+    child = subprocess.Popen([sys.executable, "-c", "print(flush=True); input()"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              env={**os.environ, "OPENCODE_SESSION_ID": "ses_diplomat_x"})
+    child.stdout.readline()  # just past exec, /proc lists an empty environment
     try:
         assert procscan.opencode_session(child.pid) == "ses_diplomat_x"
         assert procscan.opencode_session(os.getpid()) == os.environ.get(
             "OPENCODE_SESSION_ID", "")
     finally:
         child.kill()
-        child.wait()
+        child.communicate()
 
 
 @pytest.mark.skipif(not os.path.exists("/proc/self/exe"), reason="reads the real /proc")
