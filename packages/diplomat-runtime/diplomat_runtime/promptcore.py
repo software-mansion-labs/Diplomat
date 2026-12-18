@@ -106,13 +106,20 @@ def cli(args: list[str], *, stdin: object = None, timeout: float = 30,
 
 
 def stop(proc: subprocess.Popen) -> None:
-    """SIGKILL to the session ``proc`` (:func:`cli`'s ``started``) leads, not just its group:
-    Foundation's ``Process`` starts each of the core's children (``gh``, ``claude``) in a
-    process group of its own."""
+    """SIGKILL to the session ``proc`` (:func:`cli`'s ``started``) leads, not just its group,
+    and to each session a child of it leads: Foundation's ``Process`` starts each of the
+    core's children (``gh``, ``claude``) in a process group of its own, and a login-shell
+    probe (``SessionChild``) in a session of its own."""
+    with contextlib.suppress(OSError):
+        # Stopped, it starts no child while they are listed.
+        os.killpg(proc.pid, signal.SIGSTOP)
+    # A child that leads a session does so under its own pid, before or after its setsid.
+    sessions = {proc.pid, *(pid for pid, _state, ppid, _sid in _processes() if ppid == proc.pid)}
     with contextlib.suppress(OSError):
         os.killpg(proc.pid, signal.SIGKILL)
     for _ in range(50):
-        left = _session(proc.pid)
+        left = [pid for pid, state, _ppid, sid in _processes()
+                if sid in sessions and state not in ("Z", "X")]
         if not left:
             return
         for pid in left:
@@ -121,8 +128,8 @@ def stop(proc: subprocess.Popen) -> None:
         time.sleep(0.02)
 
 
-def _session(sid: int) -> list[int]:
-    """The live processes in session ``sid``; none without ``/proc``."""
+def _processes() -> list[tuple[int, str, int, int]]:
+    """``(pid, state, ppid, session)`` of each process; none without ``/proc``."""
     try:
         names = os.listdir("/proc")
     except OSError:
@@ -130,12 +137,12 @@ def _session(sid: int) -> list[int]:
     out = []
     for name in filter(str.isdigit, names):
         try:
-            with open(f"/proc/{name}/stat") as fh:
-                state, _ppid, _pgrp, session = fh.read().rpartition(")")[2].split()[:4]
+            # Bytes: the 15-byte name can cut a character in two.
+            with open(f"/proc/{name}/stat", "rb") as fh:
+                state, ppid, _pgrp, session = fh.read().rpartition(b")")[2].split()[:4]
+            out.append((int(name), state.decode(), int(ppid), int(session)))
         except (OSError, ValueError):
             continue
-        if state not in ("Z", "X") and int(session) == sid:
-            out.append(int(name))
     return out
 
 
