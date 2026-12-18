@@ -8262,8 +8262,9 @@ private func pipelineFixScope(base: URL, root: PipelineSettings.Root, team: Pipe
         "Do it.\n\nPart of \(parent)\n\n<!-- Diplomat: part 1 of \(parent) by \(who) -->"
     }
     // Each a low/low candidate: #30 mine, #32 a member's, #33 a contributor's, #34 one assigned
-    // to me, #36 my part of the contributor's #35, #37 and #38 parts of issues no read lists,
-    // a contributor's and mine; ENG-3 Linear's, ENG-9 mine there, ENG-10 my part of an unread one.
+    // to me, #36 my part of the contributor's #35 and #39 one not made its sub-issue, #37 and #38
+    // parts of issues no read lists, a contributor's and mine; ENG-3 Linear's, ENG-9 mine there,
+    // ENG-10 my part of an unread one.
     func mixed() -> Trackers {
         let t = only([])
         t.issues = [
@@ -8280,6 +8281,8 @@ private func pipelineFixScope(base: URL, root: PipelineSettings.Root, team: Pipe
                   updated: at("09:30"), parent: 90, author: opLogin, association: "MEMBER"),
             .init(number: 38, title: "Part of an unread one of mine", body: part(of: issueURL(91), by: opLogin),
                   labels: lowLow, updated: at("09:20"), parent: 91, author: opLogin, association: "MEMBER"),
+            .init(number: 39, title: "Unlinked part of the contributor's", body: part(of: issueURL(35), by: "reporter"),
+                  labels: lowLow, updated: at("09:10"), author: opLogin, association: "MEMBER"),
         ]
         var mine = fixture().tickets[2], minePart = mine
         (mine.id, mine.identifier, mine.title) = ("lin-9", "ENG-9", "Mine on Linear")
@@ -8303,9 +8306,9 @@ private func pipelineFixScope(base: URL, root: PipelineSettings.Root, team: Pipe
     func settings(_ scope: PipelineFixScope) -> PipelineSettings {
         PipelineSettings(roots: [root], linearTeams: [team], fix: true, fixScope: scope)
     }
-    let candidates: Set<String> = ["#30", "#32", "#33", "#34", "#36", "#37", "#38", "ENG-3", "ENG-9", "ENG-10"]
+    let candidates: Set<String> = ["#30", "#32", "#33", "#34", "#36", "#37", "#38", "#39", "ENG-3", "ENG-9", "ENG-10"]
     let mine: Set<String> = ["#30", "#34", "#38", "ENG-9", "ENG-10"]
-    let contributors: Set<String> = ["#33", "#34", "#36"]
+    let contributors: Set<String> = ["#33", "#34", "#36", "#39"]
     for (scope, want) in [(PipelineFixScope.all, candidates), (.mine, mine), (.contributors, contributors)] {
         let s = sync(mixed(), settings(scope), dir(scope.rawValue), t0, mirror: nil)
         let fixable = Set(s.result.fixable.compactMap { id in s.result.items.first { $0.id == id }?.label })
