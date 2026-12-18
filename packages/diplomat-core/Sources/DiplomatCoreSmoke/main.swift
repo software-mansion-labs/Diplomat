@@ -1654,8 +1654,9 @@ do {
     let home = fm.temporaryDirectory.appendingPathComponent("diplomat-smoke-home-\(UUID().uuidString)",
                                                             isDirectory: true)
     defer { try? fm.removeItem(at: home) }
-    let names = ["HOME", "SHELL", "ENV", "XDG_STATE_HOME", "DIPLOMAT_COMMS_DIR", "DIPLOMAT_AGENTS_DIR",
-                 "DIPLOMAT_CONFIG"]
+    let names = ["HOME", "SHELL", "ENV", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "DIPLOMAT_COMMS_DIR",
+                 "DIPLOMAT_AGENTS_DIR", "DIPLOMAT_PIPELINE_DIR", "DIPLOMAT_CONFIG", "DIPLOMAT_OPENCODE_CONFIG_DIR",
+                 "DIPLOMAT_CLAUDE_DIR", "CFFIXED_USER_HOME"]
     let saved = names.map { ($0, ProcessInfo.processInfo.environment[$0]) }
     defer { for (name, value) in saved { if let value { setenv(name, value, 1) } else { unsetenv(name) } } }
     for name in names { unsetenv(name) }
@@ -1681,6 +1682,52 @@ do {
     try pin("acme/moved-probe", in: home.appendingPathComponent("moved.json"))
     let moved = AgentModel.detectedAfresh()
     check(moved == "Moved Probe", "a ~ in an override: \(moved)")
+    setenv("DIPLOMAT_COMMS_DIR", "~/c", 1)
+    setenv("DIPLOMAT_AGENTS_DIR", "~/a", 1)
+    setenv("DIPLOMAT_PIPELINE_DIR", "~/p", 1)
+    check(CommsLog.dir.path == "\(home.path)/c", "a ~ in the Comms log's override: \(CommsLog.dir.path)")
+    check(AgentRegistry.agentsDir().path == "\(home.path)/a",
+          "a ~ in the run book's override: \(AgentRegistry.agentsDir().path)")
+    check(PipelineLog.dir.path == "\(home.path)/p", "a ~ in the Pipeline's override: \(PipelineLog.dir.path)")
+
+    // XDG roots are OpenCode's, which takes them verbatim: `~` is a directory in the working one.
+    let work = home.appendingPathComponent("work", isDirectory: true)
+    let xdgConfig = work.appendingPathComponent("~/x/opencode", isDirectory: true)
+    try fm.createDirectory(at: xdgConfig, withIntermediateDirectories: true)
+    try Data(#"{"model": "acme/verbatim-probe"}"#.utf8).write(to: xdgConfig.appendingPathComponent("opencode.json"))
+    try Data(#"{"agentRunner": "opencode"}"#.utf8).write(to: home.appendingPathComponent("moved.json"))
+    unsetenv("DIPLOMAT_OPENCODE_CONFIG_DIR")
+    setenv("XDG_CONFIG_HOME", "~/x", 1)
+    let cwd = fm.currentDirectoryPath
+    fm.changeCurrentDirectoryPath(work.path)
+    let verbatim = AgentModel.detectedAfresh()
+    let state = OpenCodeAPI.serviceFile(environment: ["XDG_STATE_HOME": "~/s"], home: home).path
+    let expected = "\(fm.currentDirectoryPath)/~/s/opencode/service.json"
+    fm.changeCurrentDirectoryPath(cwd)
+    check(verbatim == "Verbatim Probe", "a ~ in XDG_CONFIG_HOME: \(verbatim)")
+    check(state == expected, "a ~ in XDG_STATE_HOME: \(state)")
+
+    setenv("HOME", "", 1)
+    check(CommsLog.dir.path == "/c", "a ~ under an empty HOME: \(CommsLog.dir.path)")
+    unsetenv("DIPLOMAT_COMMS_DIR")
+    check(CommsLog.dir.path == "/.diplomat/comms", "an empty HOME: \(CommsLog.dir.path)")
+
+    // Claude Code and OpenCode run on Bun, whose home under an empty HOME is the account's:
+    // CFFIXED_USER_HOME stands in for it.
+    let account = home.appendingPathComponent("account", isDirectory: true)
+    setenv("CFFIXED_USER_HOME", account.path, 1)
+    unsetenv("XDG_CONFIG_HOME")
+    let accountConfig = account.appendingPathComponent(".config/opencode", isDirectory: true)
+    try fm.createDirectory(at: accountConfig, withIntermediateDirectories: true)
+    try Data(#"{"model": "acme/account-probe"}"#.utf8).write(to: accountConfig.appendingPathComponent("opencode.json"))
+    setenv("DIPLOMAT_CONFIG", home.appendingPathComponent("moved.json").path, 1)
+    let toolModel = AgentModel.detectedAfresh()
+    check(toolModel == "Account Probe", "OpenCode's config under an empty HOME: \(toolModel)")
+    let claude = ClaudeAccounts.all().map(\.home.path)
+    check(claude == ["\(account.path)/.claude"], "Claude Code's directory under an empty HOME: \(claude)")
+    let toolService = OpenCodeCLI.serviceFile(now: Date().addingTimeInterval(400_000)).path
+    check(toolService == "\(account.path)/.local/state/opencode/service.json",
+          "OpenCode's service file under an empty HOME: \(toolService)")
 }
 
 section("hermes sessions")

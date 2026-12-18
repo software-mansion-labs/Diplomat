@@ -59,7 +59,7 @@ _lock = threading.Lock()
 
 def agents_dir() -> Path:
     override = os.environ.get("DIPLOMAT_AGENTS_DIR")
-    return Path(override) if override else Path.home() / ".diplomat" / "agents"
+    return Path(os.path.expanduser(override)) if override else Path.home() / ".diplomat" / "agents"
 
 
 def runs_path() -> Path:
