@@ -2315,21 +2315,22 @@ private func profileWalkSmoke() {
                       Posted(ts: "\(w + 2).000100", text: "a workflow", user: "U00", name: "", channel: "D2"),
                       Posted(ts: "\(w + 3).000100", text: "from eve", user: "UEVE", name: "Eve", channel: "D3")]
     slack.profiles = stubProfiles
-    slack.profileErrors = ["U00": "execution_failed: user_not_found"]
-    CommsState(watermark: "\(w).000000", me: slackMe).save(in: unknown)
-    let skipped = run(w + 3_600, in: unknown)
-    check(skipped.error == nil && skipped.pings.map(\.text) == ["from alice", "from eve"]
-          && slack.profileReads.contains("U00"),
-          "a sender Slack has no profile of is not pinged, and those around it are: "
-          + "\(String(describing: skipped.error)) \(skipped.pings.map(\.text))")
-    check(CommsState.load(in: unknown).watermark.flatMap(CommsTS.number) ?? 0 > CommsTS.number("\(w + 3).000100")!,
-          "…and the watermark passes it: \(String(describing: CommsState.load(in: unknown).watermark))")
+    for code in ["user_not_found", "user_not_visible"] {
+        slack.profileErrors = ["U00": "execution_failed: \(code)"]
+        CommsState(watermark: "\(w).000000", me: slackMe).save(in: unknown)
+        let skipped = run(w + 3_600, in: unknown)
+        check(skipped.error == nil && skipped.pings.map(\.text) == ["from alice", "from eve"]
+              && slack.profileReads.contains("U00"),
+              "a sender Slack answers \(code) for is not pinged, and those around it are: "
+              + "\(String(describing: skipped.error)) \(skipped.pings.map(\.text))")
+        check(CommsState.load(in: unknown).watermark.flatMap(CommsTS.number) ?? 0 > CommsTS.number("\(w + 3).000100")!,
+              "…and the watermark passes it: \(String(describing: CommsState.load(in: unknown).watermark))")
+    }
     slack.profileErrors = ["U00": "execution_failed: invalid_auth"]
     CommsState(watermark: "\(w).000000", me: slackMe).save(in: unknown)
     check(run(w + 3_600, in: unknown).error == "Slack: execution_failed: invalid_auth"
           && CommsState.load(in: unknown).watermark == "\(w).000000",
           "any other profile error is still the tick's, and the watermark stays")
-    slack.profileErrors = [:]
 }
 
 private func forgedHeadingSmoke() {
