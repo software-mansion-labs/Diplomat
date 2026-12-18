@@ -7,8 +7,14 @@ enum PrivateFiles {
     /// Foundation reads the password database, and the two could find different
     /// `~/.diplomat`s.
     static var home: URL {
-        if let env = ProcessInfo.processInfo.environment["HOME"] {
-            return URL(fileURLWithPath: env.isEmpty ? "/" : env, isDirectory: true)
+        ProcessInfo.processInfo.environment["HOME"] == "" ? URL(fileURLWithPath: "/", isDirectory: true) : toolHome
+    }
+
+    /// Where Claude Code and OpenCode keep their own files: `$HOME`, an empty one meaning the
+    /// password database's, as Bun's `os.homedir()` reads it.
+    static var toolHome: URL {
+        if let env = ProcessInfo.processInfo.environment["HOME"], !env.isEmpty {
+            return URL(fileURLWithPath: env, isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser
     }

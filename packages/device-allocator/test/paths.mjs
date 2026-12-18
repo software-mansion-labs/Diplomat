@@ -60,7 +60,7 @@ ok('ANDROID_SDK_ROOT is used when ANDROID_HOME is unset',
 
 console.log('paths: a leading ~ in DA_BASE_DIR / DA_BAN_DIR');
 
-// $HOME's, as the Linux app and the core read the same variables.
+// $HOME's, as the Linux app reads both and the core DA_BAN_DIR.
 const tilde = resolvePaths({ HOME: '/tmp/da-home', DA_BASE_DIR: '~/d', DA_BAN_DIR: '~/b' });
 ok('DA_BASE_DIR ~/d is $HOME/d', tilde.BASE_DIR === '/tmp/da-home/d');
 ok('DA_BAN_DIR ~/b is $HOME/b', tilde.BAN_DIR === '/tmp/da-home/b');

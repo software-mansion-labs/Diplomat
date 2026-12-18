@@ -62,7 +62,7 @@ public enum OpenCodeCLI {
         var environment = ProcessInfo.processInfo.environment
         if let state = current(now: now).stateHome { environment["XDG_STATE_HOME"] = state }
         return OpenCodeAPI.serviceFile(environment: environment,
-                                       home: PrivateFiles.home)
+                                       home: PrivateFiles.toolHome)
     }
 
     private static func current(now: Date) -> Resolution {

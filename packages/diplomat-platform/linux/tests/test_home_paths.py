@@ -1,5 +1,5 @@
-"""A leading ``~`` in a path override the built ``diplomat-core`` also reads is
-``$HOME``'s on both sides, so the two read and write the same files."""
+"""A leading ``~`` in a Diplomat path override is ``$HOME``'s: where the built
+``diplomat-core`` reads the same override, the two read and write the same files."""
 from __future__ import annotations
 
 import json
@@ -13,7 +13,8 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from diplomat_runtime import agentregistry, comms, core, pipeline, promptcore, usagescan  # noqa: E402
+from diplomat_runtime import (  # noqa: E402
+    agentregistry, comms, core, hermesstore, pipeline, promptcore, spend, usagescan)
 
 CORE_BIN = os.environ.get("DIPLOMAT_CORE_BIN")
 
@@ -91,3 +92,10 @@ def test_the_shared_assets(home, monkeypatch):
 def test_the_claude_dir(home, monkeypatch):
     monkeypatch.setenv("DIPLOMAT_CLAUDE_DIR", "~/cl")
     assert usagescan.claude_dir() == home / "cl"
+
+
+def test_the_hermes_files(home, monkeypatch):
+    monkeypatch.setenv("DIPLOMAT_HERMES_DB", "~/h/state.db")
+    monkeypatch.setenv("DIPLOMAT_HERMES_ENV", "~/h/.env")
+    assert hermesstore.db_path() == home / "h" / "state.db"
+    assert spend.env_path() == home / "h" / ".env"

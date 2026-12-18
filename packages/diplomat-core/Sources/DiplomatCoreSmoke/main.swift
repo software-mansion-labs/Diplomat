@@ -1562,7 +1562,8 @@ do {
                                                             isDirectory: true)
     defer { try? fm.removeItem(at: home) }
     let names = ["HOME", "SHELL", "ENV", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "DIPLOMAT_COMMS_DIR",
-                 "DIPLOMAT_AGENTS_DIR", "DIPLOMAT_PIPELINE_DIR", "DIPLOMAT_CONFIG", "DIPLOMAT_OPENCODE_CONFIG_DIR"]
+                 "DIPLOMAT_AGENTS_DIR", "DIPLOMAT_PIPELINE_DIR", "DIPLOMAT_CONFIG", "DIPLOMAT_OPENCODE_CONFIG_DIR",
+                 "DIPLOMAT_CLAUDE_DIR"]
     let saved = names.map { ($0, ProcessInfo.processInfo.environment[$0]) }
     defer { for (name, value) in saved { if let value { setenv(name, value, 1) } else { unsetenv(name) } } }
     for name in names { unsetenv(name) }
@@ -1617,6 +1618,15 @@ do {
     check(CommsLog.dir.path == "/c", "a ~ under an empty HOME: \(CommsLog.dir.path)")
     unsetenv("DIPLOMAT_COMMS_DIR")
     check(CommsLog.dir.path == "/.diplomat/comms", "an empty HOME: \(CommsLog.dir.path)")
+
+    // Claude Code and OpenCode run on Bun, whose home under an empty HOME is the account's.
+    let account = fm.homeDirectoryForCurrentUser.path
+    setenv("DIPLOMAT_CONFIG", home.appendingPathComponent("none.json").path, 1)
+    let claude = ClaudeAccounts.all().map(\.home.path)
+    check(claude == ["\(account)/.claude"], "Claude Code's directory under an empty HOME: \(claude)")
+    let toolService = OpenCodeCLI.serviceFile(now: Date().addingTimeInterval(400_000)).path
+    check(toolService == "\(account)/.local/state/opencode/service.json",
+          "OpenCode's service file under an empty HOME: \(toolService)")
 }
 
 section("hermes sessions")
