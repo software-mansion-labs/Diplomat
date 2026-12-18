@@ -517,8 +517,7 @@ disabled while the pipeline is off, and **Rate now**, **Fracture** and
 All of them are on the **Pipeline** page of Settings, every switch but a repo's **default off**; the rows under
 the master switch are dimmed while it is off. A switch turned on syncs at once. One turned off (a repo's too),
 or **Label** narrowed, also stops a sync already running, which reads the switches again (`control.json`)
-before every step it takes and every `claude` call, and asks fixes only of the issues both the **Whose issues** it
-began with and the new one take in.
+before every step it takes and every `claude` call.
 
 - **Run the Pipeline** - the sync itself. With every switch below off it only
   reads: no label, no `claude` call, but for **Rate now**, **Fracture** and taking back a split's
@@ -549,9 +548,9 @@ began with and the new one take in.
   [Fix-issues](actions.md#fix-issues) wizard; never a Linear issue). A [part](#fracturing) goes by its
   nearest ancestor the sync read that is no part, else by whose text it carries: yours as Mine, anyone
   else's as Everyone only. An issue [taken over](#takeover) is fixed whoever's it is, and **Start fix**
-  fixes any `candidate` but a Linear one it leaves out. Changing it syncs at once. A sync begun before the change
-  withdraws nothing, and a fix the pipeline queues (not a **Start fix**) waits until a sync begun after it has
-  judged its issue, then runs or is withdrawn.
+  fixes any `candidate` but a Linear one it leaves out. Changing it syncs at once; the fixes queued, but a
+  **Start fix**, and what the pipeline queues meanwhile wait for a sync begun after the change, which withdraws
+  those it leaves out.
 - **Fast-track my PRs** - `diplomat:fast-track` on each PR of yours rated within its limit
   that closes only `candidate` issues, or taken over, a review run per head until clean, and `diplomat:cleared` taken
   off a PR whose head no marker names and carries no cleared change unchanged. Off, no PR on the fast
