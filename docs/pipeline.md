@@ -344,7 +344,7 @@ the Fractured lane, its children joined to it; they enter `unrated`, and each on
 under it. An issue that would not split is not tried again unless you press Fracture; a
 split that stops after filing a part, linked as a sub-issue or not, keeps the label and is never
 tried again.
-Either way, why is its hold, unless it is a `candidate`, whose fix is asked for instead. A call that fails, a label the tracker refuses, or a split that files
+Either way, why is its hold, unless it is a `candidate`, whose fix is asked for instead if **Whose issues** takes it in. A call that fails, a label the tracker refuses, or a split that files
 nothing takes the label off again, even if a switch went off meanwhile, once a read right before
 shows Diplomat may still write to the issue, and is tried again 1, 2, 4 ... syncs later, a day at
 most. The model's answer is saved before the first part is filed: a sync stopped mid-split (the app
@@ -516,8 +516,9 @@ disabled while the pipeline is off, and **Rate now**, **Fracture** and
 
 All of them are on the **Pipeline** page of Settings, every switch but a repo's **default off**; the rows under
 the master switch are dimmed while it is off. A switch turned on syncs at once. One turned off (a repo's too),
-or **Label** narrowed or **Whose issues** changed, also stops a sync already running, which reads the switches again (`control.json`)
-before every step it takes and every `claude` call.
+or **Label** narrowed, also stops a sync already running, which reads the switches again (`control.json`)
+before every step it takes and every `claude` call, and asks fixes only of the issues both the **Whose issues** it
+began with and the new one take in.
 
 - **Run the Pipeline** - the sync itself. With every switch below off it only
   reads: no label, no `claude` call, but for **Rate now**, **Fracture** and taking back a split's
@@ -548,7 +549,9 @@ before every step it takes and every `claude` call.
   [Fix-issues](actions.md#fix-issues) wizard; never a Linear issue). A [part](#fracturing) goes by its
   nearest ancestor the sync read that is no part, else by whose text it carries: yours as Mine, anyone
   else's as Everyone only. An issue [taken over](#takeover) is fixed whoever's it is, and **Start fix**
-  fixes any `candidate` but a Linear one it leaves out. Changing it syncs at once.
+  fixes any `candidate` but a Linear one it leaves out. Changing it syncs at once. A sync begun before the change
+  withdraws nothing, and a fix the pipeline queues (not a **Start fix**) waits until a sync begun after it has
+  judged its issue, then runs or is withdrawn.
 - **Fast-track my PRs** - `diplomat:fast-track` on each PR of yours rated within its limit
   that closes only `candidate` issues, or taken over, a review run per head until clean, and `diplomat:cleared` taken
   off a PR whose head no marker names and carries no cleared change unchanged. Off, no PR on the fast
