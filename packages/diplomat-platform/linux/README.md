@@ -144,7 +144,8 @@ or the work **you** ask for by sweeping your PRs in the Review
 wizard or your issues in the Fix-issues wizard, which queues one task per PR or
 issue instead of handing them all to a single agent. Nothing on GitHub records that a PR was swept, so those asks are remembered
 (`QSettings`, beside the arrangement) and re-offered every poll until each is
-dispatched, they carry your own label rather than `Auto · `, and each row has a
+dispatched (or the Pipeline no longer owes one of its own), they carry your own
+label rather than `Auto · `, and each row has a
 **cancel** beside *execute now* — short of a ban on the author, nothing else retires
 a swept one while its PR is open, nor a swept fix at all. They wait in bands behind
 the monitors' finds - requested reviews and ratings ahead of the conflict and CI

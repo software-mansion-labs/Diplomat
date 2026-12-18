@@ -1057,7 +1057,8 @@ def dispatch_bumps_counter(source: str, attempt: int) -> bool:
 # GitHub has nothing to re-offer them from — a PR does not record that someone wanted it
 # reviewed, nor an issue that someone swept it — so that ask is the front-end's own list
 # (``Store.requested_work``), and it is the front-end that offers one task per item on
-# each poll until each is dispatched.
+# each poll until each is dispatched, or the Pipeline no longer owes one of its own
+# (``pipeline.withdrawn``).
 
 
 def queue_key(audit_action: str, item: str) -> str:

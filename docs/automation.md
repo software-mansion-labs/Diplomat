@@ -424,7 +424,8 @@ an [investigation](comms.md) or the work **you** ask for by sweeping - a review 
 PR, or a fix per issue (see [Review PRs](actions.md#review-prs) and [Fix
 issues](actions.md#fix-issues)): nothing on GitHub records that a PR or an issue was
 swept, so those are remembered instead of re-derived, offered on every poll until
-each is dispatched, wear your own label rather than `Auto · `, and carry a
+each is dispatched (or the Pipeline no longer owes one of its own), wear your own
+label rather than `Auto · `, and carry a
 **cancel** button beside *execute now* because otherwise only a ban on the author
 would retire a swept one while the PR is open - and nothing at all would retire a
 swept fix. They

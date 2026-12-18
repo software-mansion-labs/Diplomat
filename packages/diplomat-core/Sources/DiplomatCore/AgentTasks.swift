@@ -98,7 +98,8 @@ public enum AgentTaskStatus: Int, Comparable, CaseIterable {
 /// nothing to re-offer them from — a PR does not record that someone wanted it
 /// reviewed, nor an issue that someone swept it — so that ask is the front-end's own
 /// list, and it is the front-end that offers one task per item on each poll until each
-/// is dispatched.
+/// is dispatched, or the Pipeline no longer owes one of its own
+/// (`Store.pipelineWithdrawn`).
 public enum AgentTaskQueue {
     /// A queued task's identity, stable across polls and applet restarts: the
     /// verb plus the item it is about. Not the ledger key - that one is
