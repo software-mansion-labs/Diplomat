@@ -306,7 +306,7 @@ do {
             .sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: "; ")
     }
     let a = calls([102: (100, "ses_a", false), 103: (102, "ses_a", false), 104: (103, nil, false),
-                   105: (102, "ses_a", true), 106: (105, "ses_a", false), 107: (100, "ses_c", false)])
+                   105: (102, nil, true), 106: (105, nil, false), 107: (100, "ses_c", false)])
     check(a == "A [102, 103, 104]",
           "a call under OpenCode counts with its descendants, not through an OpenCode process "
           + "under it, nor a session no run has: " + a)
@@ -326,6 +326,13 @@ do {
                    160: (160, "ses_a", false)])
     check(e == "", "a ppid cycle, or pid 0 or any process its own parent, ends the walk "
           + "with no call: " + e)
+    // A call of A started a TUI (172) under tmux (171) whose service (173) took over the
+    // daemon (170), which names none; the service hands A to what it runs for any session.
+    let f = calls([170: (1, nil, true), 171: (1, "ses_a", false), 172: (171, "ses_a", true),
+                   173: (172, "ses_a", true), 174: (170, "ses_a", false), 175: (174, "ses_a", false),
+                   176: (170, "ses_a", false), 177: (170, "ses_b", false), 178: (177, nil, false)])
+    check(f == "B [177, 178]", "a session an OpenCode process names has no calls, even under a "
+          + "daemon naming none, while B's call there is B's: " + f)
 }
 
 section("filters on synthetic fixture")

@@ -161,27 +161,28 @@ public enum MemoryFloor {
     /// By run id, an OpenCode 2.x run's tool calls and what they started, pids ascending.
     /// `table` is as in `heaviest`; `sessions` is OpenCode session to run id, `named` pid
     /// to the session its environment names (`OPENCODE_SESSION_ID`), and `opencode`
-    /// OpenCode's own processes. A tool call of a session names it, is not OpenCode's, and
-    /// its nearest OpenCode ancestor by `ppid` does not name it: a service a call started
-    /// names the session, and so does what the service starts. Ancestors in between are
-    /// passed over whatever they name, as macOS withholds the environment of OpenCode's
-    /// shell. A call counts with its descendants short of an OpenCode process. Not
-    /// counted: what a call left running outside OpenCode, a daemon, and a subagent's
+    /// OpenCode's own processes. A session an OpenCode process names has no calls: a
+    /// service a call started names it, and hands it down to what it starts for every
+    /// session. Otherwise a tool call of a session names it and has an OpenCode ancestor by
+    /// `ppid`, those in between passed over, as macOS withholds the environment of
+    /// OpenCode's shell. A call counts with its descendants short of an OpenCode process.
+    /// Not counted: what a call left running outside OpenCode, a daemon, and a subagent's
     /// calls, which name the child session.
     public static func toolCalls(table: [Int32: (ppid: Int32, sid: Int32, bytes: UInt64)],
                                  sessions: [String: String], named: [Int32: String],
                                  opencode: Set<Int32>) -> [String: [Int32]] {
         var children: [Int32: [Int32]] = [:]
         for (pid, row) in table { children[row.ppid, default: []].append(pid) }
+        let claimed = Set(opencode.compactMap { named[$0] })
         var calls: [String: Set<Int32>] = [:]
         for (pid, session) in named {
-            guard let run = sessions[session], let row = table[pid], !opencode.contains(pid)
+            guard let run = sessions[session], let row = table[pid], !claimed.contains(session)
             else { continue }
             var seen: Set<Int32> = [pid], up = row.ppid
             while !opencode.contains(up), let parent = table[up], seen.insert(up).inserted {
                 up = parent.ppid
             }
-            guard opencode.contains(up), named[up] != session else { continue }
+            guard opencode.contains(up) else { continue }
             var members = calls[run] ?? [], pending = [pid]
             members.insert(pid)
             while let p = pending.popLast() {

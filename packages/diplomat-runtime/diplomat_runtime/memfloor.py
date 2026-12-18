@@ -165,26 +165,27 @@ def tool_calls(table: dict[int, tuple[int, int, int]], sessions: dict[str, str],
     """By run id, an OpenCode 2.x run's tool calls and what they started, pids ascending.
     ``table`` is as in :func:`heaviest`; ``sessions`` is OpenCode session → run id,
     ``named`` pid → the session its environment names (``OPENCODE_SESSION_ID``), and
-    ``opencode`` OpenCode's own processes. A tool call of a session names it, is not
-    OpenCode's, and its nearest OpenCode ancestor by ppid does not name it: a service a
-    call started names the session, and so does what the service starts. Ancestors in
-    between are passed over whatever they name, as macOS withholds the environment of
-    OpenCode's shell. A call counts with its descendants short of an OpenCode process.
-    Not counted: what a call left running outside OpenCode, a daemon, and a subagent's
-    calls, which name the child session."""
+    ``opencode`` OpenCode's own processes. A session an OpenCode process names has no
+    calls: a service a call started names it, and hands it down to what it starts for
+    every session. Otherwise a tool call of a session names it and has an OpenCode
+    ancestor by ppid, those in between passed over, as macOS withholds the environment
+    of OpenCode's shell. A call counts with its descendants short of an OpenCode
+    process. Not counted: what a call left running outside OpenCode, a daemon, and a
+    subagent's calls, which name the child session."""
     children: dict[int, list[int]] = {}
     for pid, (ppid, _, _) in table.items():
         children.setdefault(ppid, []).append(pid)
+    claimed = {named[p] for p in opencode if p in named}
     found: dict[str, set[int]] = {}
     for pid, session in named.items():
         run_id = sessions.get(session)
-        if run_id is None or pid in opencode:
+        if run_id is None or session in claimed:
             continue
         up, seen = table[pid][0], {pid}
         while up in table and up not in opencode and up not in seen:
             seen.add(up)
             up = table[up][0]
-        if up not in opencode or named.get(up) == session:
+        if up not in opencode:
             continue
         calls, queue = found.setdefault(run_id, set()), [pid]
         while queue:

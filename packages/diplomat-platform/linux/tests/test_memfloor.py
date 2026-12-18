@@ -318,12 +318,12 @@ _OPENCODE = {500, 501}
 
 def test_a_call_under_the_daemon_counts_with_what_it_started_short_of_opencode():
     """502 is run a's call and 503 its build, 504 a child whose environment is hidden.
-    505 is an OpenCode client the call ran, and 506 what that started. 507 is a
-    subagent's call, and 508 names a session no run has."""
+    505 is an OpenCode client the call ran with the session cleared from its
+    environment, and 506 what that started. 507 is a subagent's call, and 508 names a
+    session no run has."""
     table = {**_SERVICE, 502: (501, 502, 0), 503: (502, 502, 0), 504: (503, 502, 0),
              505: (503, 502, 0), 506: (505, 502, 0), 507: (501, 507, 0), 508: (501, 508, 0)}
-    named = {502: "ses_a", 503: "ses_a", 505: "ses_a", 506: "ses_a",
-             507: "ses_child", 508: "ses_other"}
+    named = {502: "ses_a", 503: "ses_a", 507: "ses_child", 508: "ses_other"}
     assert memfloor.tool_calls(table, {"ses_a": "a"}, named, {*_OPENCODE, 505}) == {
         "a": [502, 503, 504]}
 
@@ -349,6 +349,21 @@ def test_a_service_a_call_started_counts_for_no_run_and_another_runs_call_under_
              705: "ses_b", 706: "ses_a"}
     assert memfloor.tool_calls(table, {"ses_a": "a", "ses_b": "b"}, named, {700, 701}) == {
         "b": [704, 705]}
+
+
+def test_a_session_an_opencode_process_names_has_no_calls():
+    """A call of run a ran another OpenCode version's TUI under tmux (810, 811), which
+    replaced the service with its own (812) and took over the pty daemon (800), left
+    under init naming no session. The new service names a's session and hands it down
+    to what it starts for any session: the operator's command through the API (820,
+    with 821) and a's own call (822). b's call (830, with 831) is b's."""
+    table = {1: (0, 1, 0), 800: (1, 800, 0), 810: (1, 810, 0), 811: (810, 811, 0),
+             812: (811, 811, 0), 820: (800, 820, 0), 821: (820, 820, 0),
+             822: (800, 822, 0), 830: (800, 830, 0), 831: (830, 830, 0)}
+    named = {810: "ses_a", 811: "ses_a", 812: "ses_a", 820: "ses_a", 821: "ses_a",
+             822: "ses_a", 830: "ses_b"}
+    assert memfloor.tool_calls(table, {"ses_a": "a", "ses_b": "b"}, named,
+                               {800, 811, 812}) == {"b": [830, 831]}
 
 
 def test_an_ancestor_whose_environment_is_hidden_is_passed_over():

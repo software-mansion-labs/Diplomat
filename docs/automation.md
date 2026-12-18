@@ -284,10 +284,12 @@ most once a minute, and the feed says which and how much in a `low-memory-stop` 
 Panel runs are never stopped. An OpenCode 2.x run's tool calls run under the shared
 OpenCode server, not its agent, and count as its own, with what they start, by the session
 OpenCode (2.0.19 on) names in their environment. A subagent's calls name its own session
-and are not counted, nor is what a call leaves running outside OpenCode, such as a daemon;
-on macOS the OS's own programs, such as `/bin/zsh` and `xcodebuild`, withhold their
-environment, so only what they start is counted. Both floors are in
-`config.json` (`minFreeMemoryPct`, `memoryStopPct`), replaced by Settings →
+and are not counted, nor is what a call leaves running outside OpenCode, such as a daemon.
+A run whose session one of OpenCode's own processes names, as a service a call started
+does, has none of its calls counted. On macOS the OS's own programs, such as `/bin/zsh` and
+`xcodebuild`, withhold their environment: one under a counted call counts with it, but one
+that runs a call, as OpenCode's `/bin/zsh` does, is not counted, though what it starts is.
+Both floors are in `config.json` (`minFreeMemoryPct`, `memoryStopPct`), replaced by Settings →
 [This Mac](settings.md#this-mac) → **Don't start agents below** and **Stop the heaviest agent
 below** (the same keys in `~/.diplomat/config.json`, 0-90 and 0-50), and overridable over both with
 `DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT`; 0 turns one off. While the
