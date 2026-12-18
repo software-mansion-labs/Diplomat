@@ -15,6 +15,7 @@ export function startFarm(devices) {
     devices: devices.map((d) => ({ host_id: 'h1', lease_id: null, ...d })),
     leases: new Map(), // id -> {device, token, watches: Set<socket>, tunnels: Set<socket>}
     requests: [], // "METHOD /path" per REST call
+    leaseBodies: [], // the parsed body of each POST /v1/leases
     refuseLease: new Set(), // device ids whose next lease is refused with 409, as if taken meanwhile
     token: API_TOKEN,
   };
@@ -37,7 +38,9 @@ export function startFarm(devices) {
       if (req.headers.authorization !== `Bearer ${farm.token}`) { send(401, { error: 'bad api token' }); return; }
       if (req.method === 'GET' && u.pathname === '/v1/devices') { send(200, { devices: farm.devices }); return; }
       if (req.method === 'POST' && u.pathname === '/v1/leases') {
-        const { devices: ids, ttl_s: ttl } = JSON.parse(raw || '{}');
+        const body = JSON.parse(raw || '{}');
+        farm.leaseBodies.push(body);
+        const { devices: ids, ttl_s: ttl } = body;
         if (!Array.isArray(ids) || !ids.length) { send(400, { error: '`devices` must be a non-empty list of device ids' }); return; }
         const unknown = ids.find((id) => !farm.devices.some((x) => x.id === id));
         if (unknown) { send(404, { error: `unknown device ${unknown}` }); return; }
