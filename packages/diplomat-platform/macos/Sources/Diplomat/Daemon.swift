@@ -11,9 +11,8 @@ enum Daemon {
     /// The ones launchd starts between logins.
     static let scheduledAgents = ["\(label).autoupdate", "\(label).watchdog"]
 
-    /// The account's home, whatever `HOME` says: launchd reads agents from it and starts
-    /// them under it, so what the app shares with them (plists, launcher, quit mark, logs)
-    /// stays here.
+    /// The account's home, whatever `HOME` says: launchd loads agents from it and runs them
+    /// under it, so what the app shares with them stays here.
     static var launchdHome: URL { FileManager.default.homeDirectoryForCurrentUser }
 
     static func plist(_ label: String) -> URL {
