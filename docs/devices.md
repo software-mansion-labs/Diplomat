@@ -22,8 +22,8 @@ back, and installs, uninstalls, starts and restarts of the allocator, failed one
 
 ## Allocator
 
-The daemon (running or not, its pid and socket), the same install controls as **Settings → Device
-allocator (MCP)**, **Start daemon** (an agent's first request would also start it), and the two
+The daemon (running or not, its pid and socket), the same install controls as **Settings → Devices
+→ Device allocator**, **Start daemon** (an agent's first request would also start it), and the two
 idle limits, shared with Settings. The limits are `config.json` keys too, re-read while the screen
 is open, and a change that cannot be written there says so.
 

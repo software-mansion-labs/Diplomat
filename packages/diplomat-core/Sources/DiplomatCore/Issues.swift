@@ -46,7 +46,7 @@ public struct IssueConfig: Codable, Equatable {
     public var specificIssue: String
 
     /// The local checkouts besides the home repo that a pasted link may name
-    /// (Settings → OTHER REPOS). Optional so a queued config stored without it decodes.
+    /// (Settings → Other checkouts). Optional so a queued config stored without it decodes.
     public var localRepos: [PRRef.LocalRepo]?
 
     /// The repo a bare number and a sweep target, and where the agent works: nil for

@@ -351,6 +351,8 @@ public enum CoreAssets {
             public let fastTrack: String
             public let cleared: String
             public let fractured: String
+            /// The prefix of Diplomat's internal labels, kept in ratings.json, never on a tracker.
+            public let meta: String
             /// Hex digits, for the labels Diplomat creates.
             public let color: String
             /// The most kept ratings a sync mirrors as labels, past the ones it rates.
@@ -364,22 +366,23 @@ public enum CoreAssets {
             public let risk: PerLevel
         }
         public struct Floor: Decodable {
-            public let maxFiles: Int
-            public let maxSourceFiles: Int
-            public let maxSourceLines: Int
-            public let maxTestLines: Int
+            public internal(set) var maxFiles: Int
+            public internal(set) var maxSourceFiles: Int
+            public internal(set) var maxSourceLines: Int
+            public internal(set) var maxTestLines: Int
             public let deniedDirs: [String]
             public let deniedFiles: [String]
             public let testDirs: [String]
             public let testFiles: [String]
         }
         public struct Rater: Decodable {
-            public let model: String
-            public let prModel: String
+            public internal(set) var model: String
+            public internal(set) var prModel: String
             public let timeoutSecs: Double
             public let asks: Int
             public let bodyChars: Int
             public let diffChars: Int
+            public let wholeDiff: String
             public let instructions: [String]
         }
         public struct Fracture: Decodable {
@@ -419,12 +422,17 @@ public enum CoreAssets {
         public let githubPage: GitHubPage
         public let labels: Labels
         /// Labels keeping an issue off the fast track, matched by `PipelineSync.triageForms`.
-        public let triageLabels: [String]
+        public internal(set) var triageLabels: [String]
         /// Labels holding the item they are on, matched the same way.
-        public let stopLabels: [String]
+        public internal(set) var stopLabels: [String]
         public let levels: Levels
-        public let floor: Floor
-        public let rater: Rater
+        public internal(set) var floor: Floor
+        /// The version of how ratings are made, kept with each one.
+        public let scoring: Int
+        public internal(set) var rater: Rater
+        /// Each limit's inclusive `[least, most]` for a Settings override, keyed as in
+        /// `PipelineSettings.Policy.limits`.
+        public let settingsRanges: [String: [Int]]
         public let fracture: Fracture
         public struct MergeComment: Decodable {
             public let rated: String
@@ -442,7 +450,7 @@ public enum CoreAssets {
         private enum CodingKeys: String, CodingKey {
             case syncSecs, minSyncSecs, maxItems, maxEvents, maxLogBytes, httpTimeoutSecs,
                  linearAPI, linearMCP, linearMaxIssues, githubMaxItems, githubPage, labels, triageLabels, stopLabels, levels, floor,
-                 rater, fracture, blocks, cleanMarker, mergeComment, updateWaitSecs
+                 scoring, rater, settingsRanges, fracture, blocks, cleanMarker, mergeComment, updateWaitSecs
         }
 
         /// The labels that put a merged or closed item on the graph.
@@ -562,6 +570,7 @@ public enum CoreAssets {
     private static let _telemetry = try? loadJSON("telemetry.json", as: TelemetryModel.self)
     private static let _comms = try? loadComms()
     private static let _pipeline = try? loadPipeline()
+    private static let _settings = try? loadJSON("settings.json", as: SettingsModel.self)
 
     private static func loadPipeline() throws -> PipelineModel {
         var model = try loadJSON("pipeline.json", as: PipelineModel.self)
@@ -678,6 +687,12 @@ public enum CoreAssets {
     public static func pipeline() throws -> PipelineModel {
         guard let p = _pipeline else { return try loadPipeline() }
         return p
+    }
+
+    /// The Settings screen from `settings.json`, which the Linux front-end reads too.
+    public static func settings() throws -> SettingsModel {
+        guard let s = _settings else { return try loadJSON("settings.json", as: SettingsModel.self) }
+        return s
     }
 
     public static func graphql(_ name: String) throws -> String {

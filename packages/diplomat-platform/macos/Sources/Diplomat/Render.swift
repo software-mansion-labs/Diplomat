@@ -38,8 +38,8 @@ enum Render {
         // page of empty placeholder boxes where every switch, picker and field is.
         if what.lowercased().hasPrefix("window-") {
             let mode = String(what.dropFirst("window-".count))
-            let size = mode.lowercased().hasPrefix("pipeline")
-                ? NSSize(width: MainRoot.width + 20, height: appWindowSize.height) : nil
+            let fills = ["pipeline", "settings"].contains { mode.lowercased().hasPrefix($0) }
+            let size = fills ? NSSize(width: MainRoot.width + 20, height: settingsHeight + 20) : nil
             runWindow(what: mode, out: out, root: chrome(view(for: mode, store: store), store: store), size: size)
             return false
         }
@@ -129,6 +129,9 @@ enum Render {
         }
     }
 
+    /// The Settings and Pipeline screens' height in a snapshot.
+    private static var settingsHeight: CGFloat { appWindowSize.height - 20 }
+
     /// The app window's size in the `app` and `live` modes.
     private static var appWindowSize: NSSize {
         let h = ProcessInfo.processInfo.environment["DIPLOMAT_RENDER_HEIGHT"].flatMap(Double.init) ?? 800
@@ -212,37 +215,24 @@ enum Render {
             let _ = seedAutofix(store)
             ContentView(seedMutedAudit: w == "activity-filtered" ? [.review, .system] : [])
                 .frame(height: 580)
-        case "settings-live":
-            // The whole panel with Settings open AND sessions + devices seeded —
-            // proves both are hidden while Settings is shown (regression guard).
-            let _ = seedProcessesIfNeeded("procs", store: store)
-            let _ = seedDeviceState(store)
-            ContentView(showSettings: true)
-        case "settings-repos":
-            // OTHER REPOS with a checkout it resolved and one it could not.
-            let _ = seedSettings(store, explain: false)
-            let _ = seedListedRepos(store)
-            SettingsView(isPresented: .constant(true))
-        case "settings-accounts":
-            // Three Claude Code accounts under the runner, one signed out.
-            let _ = seedSettings(store, explain: false)
-            let _ = seedClaudeAccounts(store)
-            SettingsView(isPresented: .constant(true))
-        case "settings", "settings-explain", "settings-comms-error", "settings-unsaved":
-            // Seed an outstanding review count so the "2 owed" pill renders on the
-            // review-requests row. No fixed height: the two-column form sizes to its
-            // natural content (a fixed frame taller than the content centers it and
-            // pads the snapshot with dead whitespace).
-            //
-            // `-explain` opens it with the header's Explain switch on, which is the
-            // only state that draws the long-form paragraph under each row — the rest
-            // of this file's rows are one line each and never exercise that layout.
-            let _ = seedSettings(store, explain: w.hasSuffix("explain"))
-            // `-comms-error` draws the Comms card's pill over a failing poll.
-            let _ = w.hasSuffix("comms-error") ? seedCommsError(store) : false
-            // `-unsaved` draws the warning over a change config.json refused.
-            let _ = w.hasSuffix("unsaved") ? seedUnsaved(store) : false
-            SettingsView(isPresented: .constant(true))
+        case let s where s.hasPrefix("settings"):
+            // "settings" draws the General page and "settings-<page>" any page of
+            // settings.json, over the live states its rows report (`seedSettings`);
+            // "settings-search" what a search for $DIPLOMAT_RENDER_QUERY ("memory" unless
+            // set) finds; "settings-unsaved" General under a change config.json refused.
+            let page = s == "settings" || s == "settings-unsaved" ? "general" : String(s.dropFirst("settings-".count))
+            let _ = seedSettings(store, page: page)
+            let _ = s == "settings-unsaved" ? seedUnsaved(store) : false
+            Group {
+                if page == "search" {
+                    SettingsView(isPresented: .constant(true),
+                                 query: ProcessInfo.processInfo.environment["DIPLOMAT_RENDER_QUERY"] ?? "memory")
+                } else {
+                    SettingsView(isPresented: .constant(true), page: page)
+                }
+            }
+            // The screen fills its window: unframed, it has no height to lay a page out in.
+            .frame(height: settingsHeight)
         case let s where s.hasPrefix("telemetry"):
             // The Telemetry screen over a synthetic ledger (the macOS analogue of
             // the Linux render.py `_telemetry_ledger_fixture`). "telemetry-panel"
@@ -319,7 +309,7 @@ enum Render {
             // Suffix-driven states: "wizard" (mine), "-other" (someone else's →
             // handle field), "-specific" (specific PR → PR field), "-wrong"
             // (specific PR with a URL pointing at another repo → warning), "-listed"
-            // (a URL to a repo listed under OTHER REPOS → accepted).
+            // (a URL to a repo listed under Other checkouts → accepted).
             let wrong = s.contains("wrong")
             let banned = s.contains("banned")
             let listed = s.contains("listed")
@@ -343,12 +333,13 @@ enum Render {
                              seedSpecificPR: specific ? pr : nil,
                              seedUsername: other ? "octocat" : nil,
                              seedSpecificAuthor: seedAuthor,
-                             seedSpecificAuthorLogin: banned ? "foobar" : nil)
+                             seedSpecificAuthorLogin: banned ? "foobar"
+                                 : seedAuthor.map { $0 == .mine ? "me" : "octocat" })
                 .frame(height: 560)
         case let s where s.hasPrefix("conflicts"):
             // Same suffix states as the review wizard: "-other" (someone else's →
             // handle field), "-specific" (PR field), "-wrong" (repo-mismatch warning),
-            // "-listed" (a PR in a repo listed under OTHER REPOS).
+            // "-listed" (a PR in a repo listed under Other checkouts).
             let wrong = s.contains("wrong")
             let listed = s.contains("listed")
             let specific = wrong || listed || s.contains("specific") || s.contains("single")
@@ -366,7 +357,7 @@ enum Render {
             // Suffix-driven states, matching the other wizards: "-other" (someone
             // else's → handle field), "-specific" (issue field), "-wrong" (repo-
             // mismatch warning), "-features" (the escalation ticked), "-listed" (an
-            // issue in a repo listed under OTHER REPOS).
+            // issue in a repo listed under Other checkouts).
             let wrong = s.contains("wrong")
             let listed = s.contains("listed")
             let specific = wrong || listed || s.contains("specific") || s.contains("single")
@@ -1221,11 +1212,9 @@ enum Render {
         ]
     }
 
-    /// Seed the review-requests settings so the owed-reviews pill renders, the
-    /// per-author depth table has a typed row beside the me one, and the nested author
-    /// allowlist + verdict policy and the pipeline's rows are open (DIPLOMAT_RENDER=settings).
+    /// Live states for the Settings rows to report in a render.
     @MainActor
-    private static func seedSettings(_ store: Store, explain: Bool) {
+    private static func seedSettings(_ store: Store, page: String) {
         store.reviewRequestsEnabled = true
         store.reviewAllowlistRaw = "latekvo, @t0tl"   // a set list, so the row shows its count
         store.reviewRequestsHandled = 7
@@ -1242,7 +1231,21 @@ enum Render {
         store.pipelineLimits = store.roots.first
             .map { [$0.key: PipelineRating(risk: .medium, complexity: .medium)] } ?? [:]
         store.pipelineRoots = nil
-        store.settingsExplain = explain
+        switch page {
+        case "agents":
+            seedClaudeAccounts(store)
+        case "repos":
+            _ = seedListedRepos(store)
+            store.repoRootPaths = store.roots.map(\.path) + ["/nonexistent/argent"]
+        case "work":
+            seedAutofix(store)
+            store.autofixPollError = "gh: HTTP 502 Bad Gateway"
+            store.autofixPollErrorAt = Date().addingTimeInterval(-25 * 60)
+        case "slack":
+            _ = seedCommsError(store)
+        default:
+            break
+        }
     }
 
     /// A LIVE auto-fix heartbeat so the top-of-panel status pill renders "active".
@@ -1253,7 +1256,7 @@ enum Render {
             updatedAt: Date(), watching: 28, conflictsHandled: 3, ciHandled: 0, reviewsHandled: 2)
     }
 
-    /// OTHER REPOS holding a scratch checkout whose `upstream` is software-mansion/radon,
+    /// Other checkouts holding a scratch checkout whose `upstream` is software-mansion/radon,
     /// and a directory that is no checkout. Resolved before the render, which would
     /// otherwise draw ahead of the store's own background read.
     @MainActor

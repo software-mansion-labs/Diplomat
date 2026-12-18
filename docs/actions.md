@@ -9,7 +9,7 @@ opens where the PR lists normally render; dial in a few choices and hit **SPAWN
 AGENT**.
 
 A **specific PR** is one agent: a fresh terminal window (the
-[Spawn terminal](settings.md#spawn-terminal) picked in Settings, or the first that can be
+[Terminal](settings.md#spawn-terminal) picked in Settings → Agents, or the first that can be
 driven when that one can't - Ghostty needs tmux) running a detached review session in
 the **repo root** of the PR's repo (Settings; the one picked
 in the header for a bare number, default `~/dev/<repo>`) that you watch and steer yourself. The prompt is staged to
@@ -72,7 +72,8 @@ Contextual controls (the action checkboxes, the someone-else's handle field, and
 single-PR field) **appear only where they apply** - for a specific PR the wizard
 polls the author first and hides the toggles that don't fit (mine → fix-on-branch,
 theirs → review-only; while the poll is still in flight all four stay offered, and
-banned authors get a flashing warning instead).
+banned authors get a flashing warning instead). SPAWN stays grey until the poll names
+the author.
 
 > Preview the exact assembled prompt without launching anything:
 > ```bash

@@ -629,6 +629,26 @@ def test_a_triage_call_that_fails_is_made_again(tmp_path, slack, monkeypatch):
     assert row["decision"]["number"] == 12
 
 
+def test_an_answer_json_cannot_write_back_is_a_none(tmp_path, slack, monkeypatch):
+    """Foundation on macOS reads ``-1e400`` as -infinity, which JSON cannot write back."""
+    answer = ('[{"type":"result","is_error":false,"result":"{\\"action\\":\\"review\\",'
+              '\\"number\\":-1e400,\\"summary\\":\\"s\\",\\"reason\\":\\"r\\"}"}]')
+    stub = tmp_path / "bin" / "infinite"
+    stub.parent.mkdir(exist_ok=True)
+    stub.write_text(f"#!/bin/sh\ncat > /dev/null\nprintf '%s' '{answer}'\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("DIPLOMAT_CLAUDE", str(stub))
+    settings = {}
+    secs = _first_tick(settings)
+    _Slack.messages = [_message(f"{secs + 5}.000100", "UALICE", "can you review PR 12?")]
+
+    out = _core("comms-tick", stdin=settings)
+    assert out.returncode == 0, out.stderr
+    [item] = json.loads(out.stdout)["items"]
+    assert (item["decision"]["action"], item["decision"]["reason"]) == (
+        "none", "the classifier's answer was not a JSON object")
+
+
 def test_one_message_asking_for_two_kinds_is_a_row_and_an_effect_for_each(tmp_path, slack,
                                                                           monkeypatch):
     """"review #12 and fix issue #34": the review and the fix are each their own item, kind

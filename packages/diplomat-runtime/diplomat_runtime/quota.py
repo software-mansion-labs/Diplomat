@@ -33,9 +33,11 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
-from . import claudeaccounts
+from . import claudeaccounts, promptcore
 from .claudeaccounts import Account, Reading
+from .comms import _LOGIN_SHELL_SECS
 
 _USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 _BETA = "oauth-2025-04-20"
@@ -73,6 +75,10 @@ _probes_lock = threading.Lock()
 #: How long a last-good reading keeps answering through failures, for a caller that
 #: does not insist, before the probe admits it doesn't know.
 _KEEP_SECS = 1800.0
+#: How often an insisting caller may have Claude Code refresh one account's expired
+#: login (:func:`_refresh_if_expired`), and how long one refresh may take.
+_LOGIN_REFRESH_SECS = 3600.0
+_LOGIN_REFRESH_TIMEOUT_SECS = 60.0
 
 
 def probe_enabled() -> bool:
@@ -97,16 +103,30 @@ def _claude_dir():
     return claude_dir()
 
 
-def _token_in(raw: object) -> str | None:
-    """The ``claudeAiOauth.accessToken`` inside a credentials blob."""
+class Credential(NamedTuple):
+    """One stored OAuth credential, and when Claude Code wrote that it expires (epoch
+    seconds)."""
+
+    token: str
+    expires_at: float | None
+
+
+def _credential_in(raw: object) -> Credential | None:
+    """The ``claudeAiOauth`` access token and expiry (epoch milliseconds) inside a
+    credentials blob."""
     if not isinstance(raw, dict):
         return None
-    token = (raw.get("claudeAiOauth") or {}).get("accessToken")
-    return token if isinstance(token, str) and token else None
+    oauth = raw.get("claudeAiOauth") or {}
+    token = oauth.get("accessToken")
+    if not isinstance(token, str) or not token:
+        return None
+    expires = oauth.get("expiresAt")
+    timed = isinstance(expires, (int, float)) and not isinstance(expires, bool)
+    return Credential(token, expires / 1000 if timed else None)
 
 
 def _oauth_tokens() -> list[str]:
-    """The default account's tokens (:func:`_tokens_in`)."""
+    """The default account's tokens (:func:`_credentials_in`)."""
     return _tokens_in(_claude_dir(), "Claude Code-credentials")
 
 
@@ -114,6 +134,13 @@ def _account_tokens(account: Account) -> list[str]:
     if account.is_default:
         return _oauth_tokens()
     return _tokens_in(account.home, account.keychain_service)
+
+
+def login_expired(account: Account, now: float | None = None) -> bool:
+    """Whether every credential ``account`` holds is past its expiry."""
+    held = _credentials_in(account.home, account.keychain_service)
+    now = time.time() if now is None else now
+    return bool(held) and all(c.expires_at is not None and c.expires_at <= now for c in held)
 
 
 def signed_in(account: Account) -> bool:
@@ -124,7 +151,11 @@ def signed_in(account: Account) -> bool:
 
 
 def _tokens_in(home: Path, service: str) -> list[str]:
-    """Claude Code's OAuth access tokens to try, in order: the credentials file it
+    return [c.token for c in _credentials_in(home, service)]
+
+
+def _credentials_in(home: Path, service: str) -> list[Credential]:
+    """Claude Code's OAuth credentials to try, in order: the credentials file it
     writes (Linux, and any explicit ``DIPLOMAT_CLAUDE_DIR`` sandbox), then the macOS
     login Keychain. Re-read per probe because Claude Code refreshes them as it runs.
 
@@ -139,12 +170,12 @@ def _tokens_in(home: Path, service: str) -> list[str]:
     The file stays FIRST, so pointing ``DIPLOMAT_CLAUDE_DIR`` at a fixture decides the
     probe's answer rather than being shadowed by the real login Keychain.
     """
-    out: list[str] = []
+    out: list[Credential] = []
     try:
         raw = json.loads((home / ".credentials.json").read_text(encoding="utf-8"))
-        token = _token_in(raw)
-        if token:
-            out.append(token)
+        found = _credential_in(raw)
+        if found:
+            out.append(found)
     except (OSError, ValueError, AttributeError):
         pass
     if sys.platform == "darwin":
@@ -157,16 +188,16 @@ def _tokens_in(home: Path, service: str) -> list[str]:
                     ["security", "find-generic-password", *scope,
                      "-s", service, "-w"],
                     capture_output=True, text=True, timeout=_TIMEOUT_SECS, check=False)
-                token = _token_in(json.loads(proc.stdout.strip() or "{}"))
-                if token and token not in out:
-                    out.append(token)
+                found = _credential_in(json.loads(proc.stdout.strip() or "{}"))
+                if found and all(c.token != found.token for c in out):
+                    out.append(found)
             except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
                 pass
     return out
 
 
 #: What :func:`_fetch` answers for a token the endpoint refused, which it will refuse
-#: again: an expired one, which only Claude Code refreshes, on the account's next run.
+#: again: an expired one, which only a refresh renews (:func:`_refresh_if_expired`).
 REFUSED = "refused"
 
 
@@ -233,7 +264,8 @@ def _first() -> Account:
 def _cache_of(account: Account) -> dict:
     # "final": the last attempt failed in a way no retry can fix.
     return _caches.setdefault(account.id, {"attempt": 0.0, "good": 0.0, "week": None,
-                                           "resets": None, "final": False})
+                                           "resets": None, "final": False,
+                                           "login_refresh": 0.0})
 
 
 def _attempt(now: float, account: Account | None = None) -> bool:
@@ -270,6 +302,22 @@ def _attempt(now: float, account: Account | None = None) -> bool:
     return False
 
 
+def _refresh_if_expired(cache: dict, account: Account, now: float) -> None:
+    """An account no agent has run on for hours holds an expired token, which Claude
+    Code renews only when it next runs there: have it refresh the login, at most once
+    per :data:`_LOGIN_REFRESH_SECS`. Silent on failure; the attempt after it tells."""
+    if now - cache["login_refresh"] < _LOGIN_REFRESH_SECS or not login_expired(account):
+        return
+    cache["login_refresh"] = now
+    ask = {"dir": "" if account.is_default else account.dir,
+           "timeoutSecs": _LOGIN_REFRESH_TIMEOUT_SECS}
+    try:
+        promptcore.cli(["claude-login-refresh"], stdin=ask,
+                       timeout=_LOGIN_REFRESH_TIMEOUT_SECS + _LOGIN_SHELL_SECS + 5)
+    except RuntimeError:
+        pass
+
+
 def _fresh(cache: dict, now: float) -> bool:
     return cache["week"] is not None and now - cache["good"] < _TTL_SECS
 
@@ -302,7 +350,8 @@ def reading(account: Account, *, insist: bool = False,
 
     ``insist`` keeps trying (:data:`_INSIST_ATTEMPTS`) after a throttled or failed
     attempt, so the call blocks for up to two and a half minutes of waits plus the
-    attempts, each connect and read up to :data:`_TIMEOUT_SECS`; a refused token or
+    attempts, each connect and read up to :data:`_TIMEOUT_SECS`, and before them a
+    refresh of an expired login (:func:`_refresh_if_expired`); a refused token or
     an answer without the window ends it at once. It is for a
     caller with its own long cadence and nobody waiting on it — the telemetry sample,
     which gets one turn every 15 minutes and leaves a hole in the ledger if it comes
@@ -321,6 +370,9 @@ def reading(account: Account, *, insist: bool = False,
     interval = _TTL_SECS if cache["week"] is not None else _RETRY_SECS
     if probe and ((insist and not _fresh(cache, now)) or cache["attempt"] == 0.0
                   or now - cache["attempt"] >= interval):
+        if insist:
+            _refresh_if_expired(cache, account, now)
+            now = time.time()
         # No token, and every token refused or answered, are what retrying cannot fix.
         if not _attempt(now, account) and insist and not cache["final"]:
             for _ in range(_INSIST_ATTEMPTS):

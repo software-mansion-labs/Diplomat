@@ -1499,6 +1499,9 @@ def refusals(monkeypatch):
     a test costs nothing to run."""
     monkeypatch.setenv("DIPLOMAT_QUOTA_PROBE", "1")
     monkeypatch.setattr(quota, "_oauth_tokens", lambda: ["oat-test"])
+    # Whether the login expired is read from the credentials file alone, not the real
+    # Keychain.
+    monkeypatch.setattr(quota.sys, "platform", "linux")
     monkeypatch.setattr(quota.time, "sleep", lambda _: None)
     quota._reset_cache()
 

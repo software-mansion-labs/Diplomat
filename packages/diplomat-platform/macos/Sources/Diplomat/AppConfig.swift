@@ -6,16 +6,19 @@ import DiplomatCore
 /// Almost every setting belongs in this app's UserDefaults, and stays there. A few
 /// can't: the repo root every spawn `cd`s into, the cap on how many automatic agents
 /// may run here at once, the three knobs of the rate-limit budget those agents are
-/// started against, which agent CLI a spawn runs (with the model it is pinned to, and
+/// started against, which agent CLI a spawn runs (with the models it is pinned to, and
 /// whether it opens a window), and
 /// where that agent's GitHub token is read from. The Linux front-end keeps each under
 /// the same key, and the runner and its model are
 /// read by the shared core as well (`AgentModel`), which that front-end reaches only as
 /// a separate process.
 ///
-/// One more sits with them without needing to: how long a run may go on before the
-/// resolver calls it over, which belongs beside the cap it hands bays back to and is
-/// read by the Linux `DIPLOMAT_AGENTS` dump, a front-end-free path with no store of its own.
+/// Two more sit with them without needing to: how long a run may go on before the
+/// resolver calls it over, and how long its screen may sit still before it does, which
+/// belong beside the cap they hand bays back to and are read by the Linux
+/// `DIPLOMAT_AGENTS` dump, a front-end-free path with no store of its own. The memory and
+/// disk floors are here because the core reads them (`MemoryFloor`, `DiskFloor`) in every
+/// process that gates work.
 /// And four are for the device-allocator daemon, a Node process: the terminal spawns
 /// resolve to, published rather than set here, for it to open its repair agents in,
 /// the two idle limits it shuts devices down and takes them back by, and the module
@@ -44,15 +47,22 @@ enum AppConfig {
     static let autoBudgetFloorPctKey = "autoBudgetFloorPct"
     /// The same, in dollars, for an account billed in money.
     static let autoBudgetReserveUsdKey = "autoBudgetReserveUsd"
-    /// Whether a run that has gone on past `AgentState.runDeadline` is called over
-    /// regardless of what its own evidence says. Same key on the Linux side.
+    /// Whether a run that has gone on past the run deadline is called over regardless of
+    /// what its own evidence says. Same key on the Linux side.
     static let runDeadlineKey = "runDeadline"
+    /// The deadline's length in whole hours. Same key on the Linux side.
+    static let runDeadlineHoursKey = "runDeadlineHours"
+    /// Whole minutes a run's screen may sit still before it is called over. Same key on
+    /// the Linux side.
+    static let agentQuietMinutesKey = "agentQuietMinutes"
     /// Which agent CLI a spawn runs — see `AgentRunner`. Same key on the Linux side.
     static let agentRunnerKey = "agentRunner"
-    /// The model the selected runner is pinned to; "" lets that runner pick. A model id,
+    /// The model OpenCode and Hermes are pinned to; "" lets that runner pick. A model id,
     /// never a credential: those stay in the runner's own provider store.
     /// Same key on the Linux side.
     static let agentModelKey = "agentModel"
+    /// The same for Claude Code, passed as `--model`. Same key on the Linux side.
+    static let claudeModelKey = "claudeModel"
     /// Whether a spawn runs its agent in a detached tmux session rather than a terminal
     /// window. Same key on the Linux side.
     static let agentHeadlessKey = "agentHeadless"
@@ -81,8 +91,13 @@ enum AppConfig {
     /// The runner every spawn on this machine uses.
     static var agentRunner: AgentRunner { AgentRunner.from(string(agentRunnerKey)) }
 
-    /// The model the selected runner is pinned to, or "" for that runner's own choice.
+    /// The model OpenCode and Hermes are pinned to, or "" for that runner's own choice.
     static var agentModel: String { string(agentModelKey) }
+
+    /// As stored, before `AgentRunner.claudePin` vets it.
+    static var claudeModel: String { string(claudeModelKey) }
+
+    static func model(for runner: AgentRunner) -> String { string(runner.modelKey) }
 
     /// Whether spawns are asked to run headless; `AgentSpawner.detaches` decides whether
     /// one can.
@@ -301,7 +316,8 @@ enum AppConfig {
     private static func write(_ obj: [String: Any]) -> Bool {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                  withIntermediateDirectories: true)
-        guard let data = try? JSONSerialization.data(withJSONObject: obj,
+        guard JSONSerialization.isValidJSONObject(obj),
+              let data = try? JSONSerialization.data(withJSONObject: obj,
                                                     options: [.prettyPrinted, .sortedKeys])
         else { return false }
         return (try? data.write(to: url, options: .atomic)) != nil
@@ -383,15 +399,50 @@ enum AppConfig {
         return write(obj)
     }
 
+    /// `fallback` unless `key` holds a whole number within `range` (2.0 counts, 2.5
+    /// doesn't). Python twin: `appconfig._whole`.
+    static func whole(_ key: String, in range: ClosedRange<Int>, fallback: Int) -> Int {
+        let value = double(key, fallback: .nan)
+        guard value == value.rounded(), Double(range.lowerBound) <= value,
+              value <= Double(range.upperBound) else { return fallback }
+        return Int(value)
+    }
+
+    static let runDeadlineHoursRange = 1...72
+
+    static var runDeadlineHours: Int {
+        whole(runDeadlineHoursKey, in: runDeadlineHoursRange,
+              fallback: Int(AgentState.runDeadline / 3600))
+    }
+
     /// How long a run this device executes may go on before the resolver calls it over
     /// whatever else it sees, or nil when the operator has that backstop switched off
-    /// (Settings → STALLED AGENTS).
+    /// (Settings → Agents → When an agent stalls).
     ///
-    /// The knob is a switch and the duration is `AgentState.runDeadline`; resolving the
-    /// two into one answer here is what keeps every caller from pairing them differently.
+    /// The knob is a switch and the duration is `runDeadlineHours`; resolving the two
+    /// into one answer here is what keeps every caller from pairing them differently.
     static var runDeadline: TimeInterval? {
-        bool(runDeadlineKey, fallback: true) ? AgentState.runDeadline : nil
+        bool(runDeadlineKey, fallback: true) ? Double(runDeadlineHours) * 3600 : nil
     }
+
+    static let agentQuietMinutesRange = 5...240
+
+    static var agentQuietMinutes: Int {
+        whole(agentQuietMinutesKey, in: agentQuietMinutesRange,
+              fallback: Int(AgentState.quietTimeout / 60))
+    }
+
+    static var agentQuiet: TimeInterval { Double(agentQuietMinutes) * 60 }
+
+    /// As set, else the shared default; the environment override is left out.
+    static var minFreeMemoryPct: Int { MemoryFloor.floor(env: [:]) ?? 0 }
+
+    /// Read as `minFreeMemoryPct` is, so not capped at the dispatch floor as the stop in
+    /// effect is (`MemoryFloor.read`).
+    static var memoryStopPct: Int { MemoryFloor.stopFloor(env: [:]) ?? 0 }
+
+    /// Read as `minFreeMemoryPct` is.
+    static var minFreeDiskGiB: Double { Double(DiskFloor.floor(env: [:]) ?? 0) / Double(1 << 30) }
 
     /// Whether automatic work is held back when the rate-limit window is too low to
     /// afford it.

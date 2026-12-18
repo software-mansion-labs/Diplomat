@@ -335,18 +335,19 @@ extension Dump {
     /// Queues nothing and writes no mark.
     static func diplomatComments() async {
         let now = Date()
+        let days = Store.storedLookbackDays()
         let mark = CommandMark(since: ProcessInfo.processInfo.environment["DIPLOMAT_COMMANDS_SINCE"]
-            ?? Commands.iso(now.addingTimeInterval(-Commands.lookback)))
-        let start = Commands.windowStart(mark, now: now)
+            ?? Commands.iso(now.addingTimeInterval(-TimeInterval(days) * 86_400)))
+        let start = Commands.windowStart(mark, now: now, days: days)
         print("\n== !Diplomat comments since \(start) ==")
         for root in RepoPaths.roots {
             do {
                 let me = root.isGitLab ? try await API.fetchGitLabViewer(host: root.host)
                                        : try await API.fetchViewerLogin()
                 let read = try await AutofixMonitor.readDiplomatComments(root: root, me: me, since: start)
-                let found = Commands.scan(read.page.comments, me: me, mark: mark, now: now)
+                let found = Commands.scan(read.page.comments, me: me, mark: mark, now: now, days: days)
                 let reacted = Commands.scan(read.page.comments.filter(\.reacted)
-                    .map { var c = $0; c.reacted = false; return c }, me: me, mark: mark, now: now)
+                    .map { var c = $0; c.reacted = false; return c }, me: me, mark: mark, now: now, days: days)
                 print("\(root.host)/\(root.slug) as @\(me): \(read.rows) rows, \(read.candidates) candidates, "
                     + "\(found.count) commands, \(reacted.count) already 👀'd, heldAt \(read.page.heldAt ?? "-")")
                 for c in found {

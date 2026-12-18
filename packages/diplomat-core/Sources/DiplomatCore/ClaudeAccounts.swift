@@ -170,6 +170,15 @@ public enum ClaudeAccounts {
         return out
     }
 
+    /// Has Claude Code refresh `account`'s OAuth login, which it otherwise does only when
+    /// it next runs there: `claude mcp list` renews an expired one on the way (`claude auth
+    /// status` does not). Bounded, and silent on failure; the next read tells.
+    public static func refreshLogin(_ account: ClaudeAccount, timeout: TimeInterval) {
+        guard let claude = CommsClassifier.binary() else { return }
+        _ = CommsClassifier.execute(claude, ["mcp", "list"], input: Data(), timeout: timeout,
+                                    environment: apply(account, to: CommsClassifier.childEnvironment))
+    }
+
     // MARK: - The account in use
 
     /// Where the front-ends publish the account their last pick chose, for the `claude
@@ -250,7 +259,8 @@ public enum ClaudeAccounts {
         projects[key] = entry
         state["projects"] = projects
         state["hasCompletedOnboarding"] = true
-        guard let out = try? JSONSerialization.data(withJSONObject: state,
+        guard JSONSerialization.isValidJSONObject(state),
+              let out = try? JSONSerialization.data(withJSONObject: state,
                                                     options: [.prettyPrinted, .withoutEscapingSlashes])
         else { return }
         PrivateFiles.writeWhole(out, to: file)

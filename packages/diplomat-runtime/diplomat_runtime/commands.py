@@ -24,8 +24,10 @@ from .prref import LocalRepo
 #: How far before ``since`` a read starts again: clock skew, and a comment written while
 #: the read before ran.
 OVERLAP = timedelta(minutes=10)
-#: The oldest a comment can be and still run, so how far back a root's first read goes.
+#: The oldest a comment can be and still run, so how far back a root's first read goes,
+#: while Settings sets none, and the range in days it may set.
 LOOKBACK = timedelta(days=30)
+LOOKBACK_DAYS_RANGE = range(1, 31)
 #: GitHub's REST page size, which the reads ask for: a page this long may have more.
 GITHUB_PAGE = 100
 #: The most pages one read of a root follows on, each from the last one's ``held_at``; a
@@ -108,7 +110,7 @@ class CommandMark:
         return CommandMark(since, dict(seen))
 
 
-#: The mark of a root not read yet: its first read goes back :data:`LOOKBACK`.
+#: The mark of a root not read yet: its first read goes back the whole lookback.
 UNREAD = CommandMark("")
 
 
@@ -142,11 +144,21 @@ def is_command(body: str) -> bool:
     return not (category[0] == "L" or category == "Nd" or after in "_-")
 
 
-def window_start(mark: CommandMark, now: datetime) -> str:
+def lookback_days(setting) -> int:
+    """A setting of the lookback in days as the window takes it. Twin of
+    ``Commands.lookbackDays``."""
+    try:
+        n = int(setting)
+    except (TypeError, ValueError):
+        return LOOKBACK.days
+    return min(max(n, LOOKBACK_DAYS_RANGE[0]), LOOKBACK_DAYS_RANGE[-1])
+
+
+def window_start(mark: CommandMark, now: datetime, days: int | None = None) -> str:
     """The ``since`` the forge is asked with: :data:`OVERLAP` before the mark, but no
-    further back than :data:`LOOKBACK`. An unreadable mark, :data:`UNREAD`'s included,
-    reads as the lookback."""
-    floor = now - LOOKBACK
+    further back than ``days`` (:func:`lookback_days`). An unreadable mark,
+    :data:`UNREAD`'s included, reads as the lookback."""
+    floor = now - timedelta(days=lookback_days(days))
     since = _parse(mark.since)
     return iso(max(since - OVERLAP, floor) if since is not None else floor)
 
@@ -157,12 +169,12 @@ def _is_me(login: str, me: str) -> bool:
 
 
 def scan(comments: list[ForgeComment], me: str, mark: CommandMark,
-         now: datetime) -> list[ForgeComment]:
+         now: datetime, days: int | None = None) -> list[ForgeComment]:
     """The commands among ``comments`` to queue, oldest first (then by id), each once:
     authored by ``me`` and edited by nobody else, both case-insensitively, created in the
     window (an old comment edited into a command never counts), without 👀, and not
     ``seen``."""
-    start = window_start(mark, now)
+    start = window_start(mark, now, days)
     taken: set[str] = set()
     out = []
     for c in comments:

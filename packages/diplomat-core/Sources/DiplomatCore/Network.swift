@@ -374,7 +374,7 @@ public enum NetworkPools {
             + "does not: the pool goes by another checkout of it"
     }
 
-    /// Every linked repository as a pool: the roots, then what the OTHER REPOS
+    /// Every linked repository as a pool: the roots, then what the Other
     /// checkouts name that no root does (`others`). A repository on a host without
     /// rules (`hasRules`) is no pool, and is named; so is one a remote names on another
     /// port (`LocalRepo.webPort`), or it is named as not counted where another checkout

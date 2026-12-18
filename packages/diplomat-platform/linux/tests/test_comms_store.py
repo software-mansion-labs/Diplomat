@@ -23,10 +23,12 @@ import pytest
 from test_autofix import _spawn_recorder, store  # noqa: F401 — fixture
 from test_comms_core import _first_tick, _Slack, _stub_claude, slack  # noqa: F401 — fixture
 from test_comms_core import _message as _slack_message
-from test_network_wiring import daemon, offer, on, snapshot, takes_offers  # noqa: F401 - fixtures
+from test_network_wiring import (  # noqa: F401 - fixtures
+    PEER, daemon, numbers_tasks, offer, on, pipeline_sync, snapshot, takes_offers)
+from test_requested_work import _poll
 
 from diplomat_app import bans, issues
-from diplomat_app.store import Store, app_settings
+from diplomat_app.store import NetworkRun, Store, app_settings
 from diplomat_runtime import activity, autofix, comms, core, gh, review
 from diplomat_runtime.models import OpenIssue, OpenPR
 from diplomat_runtime.prref import LocalRepo
@@ -1545,6 +1547,86 @@ def test_a_ping_whose_network_run_used_its_attempts_reads_that_it_failed(
     assert comms_store.requested_work == [], "the ask ended with the run"
 
 
+def _carried(store, monkeypatch, daemon, kind: str, state: str):
+    """The Pipeline's review of bob's #12, or its fix of issue #7, offered to the network as
+    ``t1`` and ``state`` there; the stand-in daemon."""
+    if kind == "review":
+        url = f"https://github.com/{PRIMARY}/pull/12"
+        effect = {"kind": "review", "repo": PRIMARY, "number": 12, "url": url,
+                  "headSha": "abc123", "key": f"pipeline-review:{url}", "stamp": "abc123"}
+    else:
+        url = f"https://github.com/{PRIMARY}/issues/7"
+        effect = {"kind": "fixIssue", "repo": PRIMARY, "number": 7, "url": url,
+                  "author": "carol", "key": f"pipeline-fix:{url}", "stamp": "fix"}
+    d = daemon(numbers_tasks())
+    _spawn_recorder(monkeypatch)
+    store.pipeline_enabled = store.pipeline_fix = True
+    store.pipeline_fast_track = True
+    pipeline_sync(store, effect)
+    _poll(store, monkeypatch)
+    assert [(w.pipeline, w.offered) for w in store.requested_work] == [(True, "t1")]
+    d.state = snapshot(offers=[offer("t1", state, executor=PEER if state == "claimed" else "")])
+    store._network_cycle()
+    store._settle_agents()
+    assert len(store.running_tasks) == 1
+    return d
+
+
+@needs_core
+@pytest.mark.parametrize("state", ["pooled", "claimed"])
+def test_an_ask_for_a_review_whose_pipeline_ask_the_network_carries_outlives_its_withdrawal(
+        comms_store, on, daemon, monkeypatch, state):
+    """It takes the place of the Pipeline's ask, as a sweep's does, so Fast track going off
+    leaves it standing."""
+    d = _carried(comms_store, monkeypatch, daemon, "review", state)
+    message, decision = _ask(1, "review", 12)
+    _tick(comms_store, monkeypatch, (message, decision))
+    assert [(e["kind"], e.get("outcome"), e.get("queueKey")) for e in _events()] == [
+        ("action", "review of #12 queued, at the front of its band", qkey("review", 12))]
+    assert [(w.key, w.pipeline, w.offered) for w in comms_store.requested_work] == [
+        (qkey("review", 12), False, "")]
+
+    comms_store.pipeline_fast_track = False
+    assert comms_store.wait_for_background() == []
+    assert [w.key for w in comms_store.requested_work] == [qkey("review", 12)]
+
+    d.state = snapshot(offers=[offer("t1", "done", executor=PEER, outcome={"ok": True})])
+    comms_store._network_cycle()
+    comms_store._network_cycle()
+    comms_store._settle_agents()
+    _poll(comms_store, monkeypatch)
+    assert [w.offered for w in comms_store.requested_work] == ["t2"]
+    assert _kinds_by_id()[message["id"]] == ["action", "started"]
+
+
+@needs_core
+@pytest.mark.parametrize("state", ["pooled", "claimed"])
+def test_an_ask_for_a_fix_the_network_runs_for_the_pipeline_follows_that_run(
+        comms_store, on, daemon, monkeypatch, state):
+    """Stored, it would be offered beside that run (#157)."""
+    d = _carried(comms_store, monkeypatch, daemon, "fix", state)
+    _tick(comms_store, monkeypatch, _ask(1, "fix_issue", 7))
+    assert [(e["kind"], e.get("outcome")) for e in _events()] == [
+        ("action", "already running"), ("started", None)]
+    _poll(comms_store, monkeypatch)
+    assert [(w.pipeline, w.offered) for w in comms_store.requested_work] == [(True, "t1")]
+    assert len(d.sent("offer")) == 1
+
+
+@needs_core
+def test_a_network_run_of_another_askers_ask_is_followed(comms_store, monkeypatch):
+    """Only the Pipeline takes back an ask the network carries."""
+    cfg = review.ReviewConfig(specific_pr="12", me="alice", home=review.repo_roots()[0])
+    comms_store.requested_work = [autofix.RequestedWork(
+        number=12, url=f"https://github.com/{PRIMARY}/pull/12", author="",
+        config=cfg.prompt_payload(), repo=PRIMARY, offered="t1")]
+    _rows(monkeypatch, [NetworkRun(12, "Review · #12 · deep", "review", True,
+                                   started_at=DISPATCHED, item=_item(12), task="t1")])
+    _tick(comms_store, monkeypatch, _ask(1, "review", 12))
+    assert [(e["kind"], e.get("outcome")) for e in _events()] == [
+        ("action", "already running"), ("started", None)]
+
+
 @pytest.mark.parametrize("key, waiting", [(qkey("review-req", 12), True), (qkey("review", 12), False)])
 def test_only_a_monitors_find_that_left_the_queue_starts_from_the_rows(comms_store,
                                                                        monkeypatch, key,
@@ -1823,7 +1905,7 @@ def test_the_docs_name_exactly_the_comms_json_keys_linux_reads(monkeypatch):
     monkeypatch.setattr(comms, "tunables", lambda: Recording(core.comms()))
     monkeypatch.setattr("diplomat_runtime.promptcore.core_bin", lambda: "/bin/core")
     monkeypatch.setattr("subprocess.Popen", _answering_core([]))
-    comms.poll_secs(), comms.tick({}), comms.auth()
+    comms.poll_secs(comms.default_poll_minutes()), comms.tick({}), comms.auth()
     comms.default_model()
     readme = (core.assets_dir() / "README.md").read_text(encoding="utf-8")
     row = next(r for r in readme.splitlines() if r.startswith("| `comms.json` |"))
@@ -1834,10 +1916,26 @@ def test_the_docs_name_exactly_the_comms_json_keys_linux_reads(monkeypatch):
 @pytest.mark.parametrize("raw", ["inf", "1e12", "-inf", "nan"])
 def test_an_extreme_period_is_held_to_one_a_timer_can_take(monkeypatch, raw):
     monkeypatch.setenv("DIPLOMAT_COMMS_SECS", raw)
-    secs = comms.poll_secs()
+    secs = comms.poll_secs(5)
     assert comms.tunables()["minPollSecs"] <= secs <= comms.MAX_POLL_SECS
     # What app.py hands QTimer.setInterval, an int32 of milliseconds.
     assert int(secs * 1000) < 2 ** 31
+
+
+def test_the_poll_setting_defaults_to_poll_secs_in_whole_minutes(monkeypatch):
+    assert comms.default_poll_minutes() == 5
+    for asked, minutes in [(150, 2), (20, 1), (float("inf"), 1), (10**9, 60)]:
+        monkeypatch.setattr(comms, "tunables", lambda asked=asked: {"pollSecs": asked})
+        assert comms.default_poll_minutes() == minutes
+
+
+def test_the_poll_period_is_its_setting_unless_the_override_is_set(monkeypatch):
+    monkeypatch.delenv("DIPLOMAT_COMMS_SECS", raising=False)
+    assert [comms.poll_secs(m) for m in (1, 20, 60)] == [60.0, 1200.0, 3600.0]
+    monkeypatch.setenv("DIPLOMAT_COMMS_SECS", "90")
+    assert comms.poll_secs(20) == 90.0
+    monkeypatch.setenv("DIPLOMAT_COMMS_SECS", "nan")
+    assert comms.poll_secs(20) == 1200.0
 
 
 # MARK: - the log's file
@@ -1875,3 +1973,16 @@ def test_an_append_waits_for_the_log_lock():
 def test_the_report_dir_follows_the_comms_dir():
     assert comms.reports_dir() == Path(os.environ["DIPLOMAT_COMMS_DIR"]) / "reports"
     assert comms.events_path() == Path(os.environ["DIPLOMAT_COMMS_DIR"]) / "events.jsonl"
+
+
+@needs_core
+def test_a_comms_review_and_fix_go_at_the_comms_depth(comms_store, monkeypatch):
+    assert comms_store.comms_depth == ""
+    comms_store.comms_depth = "quick"
+    comms_store.issues = [_issue(7)]
+    _tick(comms_store, monkeypatch, _ask(1, "review", 13))
+    _tick(comms_store, monkeypatch, (_message(2, "please fix #7"), _decision("fix_issue", 7)))
+    assert {r.key: r.config["depth"] for r in comms_store.requested_work} == {
+        qkey("review", 13): "quick", qkey("issues", 7): "quick"}
+    comms_store.comms_depth = "severe"
+    assert comms_store.comms_depth == ""

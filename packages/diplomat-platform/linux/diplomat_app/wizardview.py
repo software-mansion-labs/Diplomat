@@ -50,7 +50,8 @@ class WizardView(SpawnWizard):
         # resolved off the UI thread - mirrors ReviewWizardView's @State in Swift.
         self._specific_author = SpecificAuthor.UNKNOWN
         # The polled author login itself (macOS: specificAuthorLogin) - the
-        # pipeline's ban dimension; only read while the THEIRS disposition holds.
+        # pipeline's ban dimension, which SPAWN waits for; passed on unless the
+        # disposition is MINE.
         self._specific_author_login: str | None = None
         self._author_loading = False
         # The PR text the in-flight poll was launched for (debounce/supersede guard).
@@ -243,6 +244,9 @@ class WizardView(SpawnWizard):
             icon, text, color = "●", "Your PR - fix-on-branch review.", "#2e9e4f"
         elif self._specific_author == SpecificAuthor.THEIRS:
             icon, text, color = "◑", "Someone else's PR - review only, hands off.", "#e08a2f"
+        elif self._author_pending is not None and self._specific_author_login is None:
+            icon, text, color = ("!", "Couldn't look up who authored this PR; SPAWN waits for it.",
+                                 "palette(mid)")
         else:
             icon, text, color = "?", "Enter a PR to detect whether it's yours.", "palette(mid)"
         self.author_hint.setText(f"{icon}  {text}")
@@ -280,6 +284,7 @@ class WizardView(SpawnWizard):
         self._author_pending = pending
         self._author_loading = True
         self._specific_author = SpecificAuthor.UNKNOWN  # offer all toggles while resolving
+        self._specific_author_login = None
 
         def work() -> None:
             # Debounce keystrokes: pause, then bail if newer input already superseded
@@ -350,8 +355,15 @@ class WizardView(SpawnWizard):
 
         Only a single PR reaches the base class's dispatch at all: a sweep queues
         instead, and each ask it queues carries its own PR's author. So this is the
-        debounced poll's answer, trusted only while its THEIRS disposition holds - my
-        own PRs have no ban dimension to check."""
-        if self._specific_author == SpecificAuthor.THEIRS:
-            return self._specific_author_login
-        return None
+        debounced poll's answer; None for my own PR, which has no ban dimension to
+        check. An UNKNOWN disposition (my login unresolved) still passes it."""
+        if self._specific_author == SpecificAuthor.MINE:
+            return None
+        return self._specific_author_login
+
+    def _can_spawn(self) -> bool:
+        """A specific PR also waits for its polled author: dispatched without one, it
+        would skip the ban check."""
+        return super()._can_spawn() and (
+            self.target.currentData() != PRTarget.SPECIFIC
+            or self._specific_author_login is not None)

@@ -1,10 +1,11 @@
 """The memory below which this machine starts no automatic agent, and the lower
 mark at which it stops one. Each agent builds and tests, and on 2026-12-08 four of
 them at once took a 48 GB Mac to its out-of-memory dialog. The floors are
-``minFreeMemoryPct`` and ``memoryStopPct`` in ``assets/config.json``, shared with the
-Swift twin ``MemoryFloor``; ``DIPLOMAT_MIN_FREE_MEMORY_PCT`` and
-``DIPLOMAT_MEMORY_STOP_PCT`` override them. A floor of 0, or none, is off, pressure
-included. Work waits under the stop floor too.
+``minFreeMemoryPct`` and ``memoryStopPct``: the operator's in ``~/.diplomat/config.json``,
+else the defaults in ``assets/config.json``, shared with the Swift twin ``MemoryFloor``;
+``DIPLOMAT_MIN_FREE_MEMORY_PCT`` and ``DIPLOMAT_MEMORY_STOP_PCT`` override both. A floor
+of 0, or none, is off, pressure included. Work waits under the stop floor too, and while
+the dispatch floor is on, the stop floor in effect is at most the dispatch floor.
 
 What the stop weighs is a run's process tree and its terminal session, and an OpenCode
 2.x run's tool calls, which run under the shared OpenCode server (:func:`heaviest`).
@@ -20,10 +21,15 @@ import math
 import os
 from dataclasses import dataclass
 
-from . import core
+from . import appconfig, core
 
 FLOOR_OVERRIDE = "DIPLOMAT_MIN_FREE_MEMORY_PCT"
 STOP_OVERRIDE = "DIPLOMAT_MEMORY_STOP_PCT"
+FLOOR_KEY = "minFreeMemoryPct"
+STOP_KEY = "memoryStopPct"
+#: The most an operator's setting may be.
+FLOOR_SETTING_MAX = 90
+STOP_SETTING_MAX = 50
 MEMINFO = "/proc/meminfo"
 _INT_MAX = (1 << 63) - 1  # Swift's Int.max, which an oversized floor is clamped to
 
@@ -52,30 +58,31 @@ class Reading:
                                       or self.pressure == "critical")
 
 
-def _pct(override: str, key: str, env: dict[str, str] | None) -> int | None:
+def _pct(override: str, key: str, most: int, env: dict[str, str] | None) -> int | None:
     raw = (os.environ if env is None else env).get(override)
     if raw is not None and raw.isascii() and raw.isdigit():
         return min(int(raw), _INT_MAX)
+    # Available is a whole percentage, so a fractional floor holds from the next one up.
+    setting = appconfig.get_float(key, math.nan)
+    if 0 <= setting <= most:
+        return math.ceil(setting)
     try:
         pct = core.config().get(key)
     except core.CoreError:
         return None
     if isinstance(pct, bool) or not isinstance(pct, (int, float)) or not 0 <= pct < float("inf"):
         return None
-    # Available is a whole percentage, so a fractional floor holds from the next one up.
     return min(math.ceil(pct), _INT_MAX)
 
 
 def floor(env: dict[str, str] | None = None) -> int | None:
-    """The dispatch floor in percent, or None when neither the override nor the asset
-    names one."""
-    return _pct(FLOOR_OVERRIDE, "minFreeMemoryPct", env)
+    """The dispatch floor in percent, or None when nothing names one."""
+    return _pct(FLOOR_OVERRIDE, FLOOR_KEY, FLOOR_SETTING_MAX, env)
 
 
 def stop_floor(env: dict[str, str] | None = None) -> int | None:
-    """The stop floor in percent, or None when neither the override nor the asset
-    names one."""
-    return _pct(STOP_OVERRIDE, "memoryStopPct", env)
+    """The stop floor in percent, read as :func:`floor` is."""
+    return _pct(STOP_OVERRIDE, STOP_KEY, STOP_SETTING_MAX, env)
 
 
 def available(meminfo: str) -> int | None:
@@ -104,7 +111,8 @@ def read(env: dict[str, str] | None = None) -> Reading | None:
         return None
     if pct is None:
         return None
-    return Reading(pct, None, floor(env) or 0, stop_floor(env) or 0)
+    floor_pct, stop_pct = floor(env) or 0, stop_floor(env) or 0
+    return Reading(pct, None, floor_pct, min(stop_pct, floor_pct) if floor_pct else stop_pct)
 
 
 def describe(r: Reading) -> str:

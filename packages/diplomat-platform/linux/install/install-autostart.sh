@@ -8,12 +8,11 @@ set -euo pipefail
 LINUX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LAUNCHER="${LINUX_DIR}/diplomat"
 AUTOSTART_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
-DESKTOP="${AUTOSTART_DIR}/diplomat.desktop"
 APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 MENU_ENTRY="${APPS_DIR}/diplomat.desktop"
 
 chmod +x "$LAUNCHER"
-mkdir -p "$AUTOSTART_DIR" "$APPS_DIR"
+mkdir -p "$APPS_DIR"
 
 # Build the Swift core (diplomat-core) the app shells out to. Soft-fail: the UI
 # still runs without it.
@@ -23,21 +22,7 @@ if ! "${LINUX_DIR}/install/build-core.sh"; then
     echo "         install/build-core.sh." >&2
 fi
 
-# DIPLOMAT_BACKGROUND=1: a login start shows no window and takes no focus.
-# diplomat_app/migrate.py brings an existing install to these same two entries.
-cat > "$DESKTOP" <<EOF
-[Desktop Entry]
-Type=Application
-Name=Diplomat
-Comment=software-mansion/argent triage tools
-Exec=env DIPLOMAT_BACKGROUND=1 ${LAUNCHER}
-Icon=applications-development
-Terminal=false
-Categories=Development;Utility;
-X-GNOME-Autostart-enabled=true
-EOF
-
-echo "Installed autostart entry: ${DESKTOP}"
+"${LINUX_DIR}/install/install-login-entry.sh"
 
 cat > "$MENU_ENTRY" <<EOF
 [Desktop Entry]
@@ -55,7 +40,7 @@ echo "Installed application-menu entry: ${MENU_ENTRY}"
 # Retire the pre-rename (Argent Utils) autostart entry, if still present.
 rm -f "${AUTOSTART_DIR}/argent-utils.desktop"
 
-# Also schedule the daily 6AM self-update (soft-fail: the app and the manual
+# Also schedule the daily self-update (soft-fail: the app and the manual
 # Update button work without it; only the unattended schedule needs systemd).
 if ! "${LINUX_DIR}/install/install-autoupdate.sh"; then
     echo "warning: daily auto-update timer not installed — update manually from" >&2

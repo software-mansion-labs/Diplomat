@@ -8,9 +8,11 @@ to real processes is test_memoryguard.py.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from diplomat_runtime import memfloor
+from diplomat_runtime import appconfig, memfloor
 
 _GIB = 1 << 30
 
@@ -78,6 +80,55 @@ def test_no_assets_is_no_floor(monkeypatch):
 
     monkeypatch.setattr(memfloor.core, "config", missing)
     assert (memfloor.floor({}), memfloor.stop_floor({})) == (None, None)
+
+
+# MARK: - The operator's floors
+
+
+def _settings(**values) -> None:
+    """Writes the test's own ``~/.diplomat/config.json``."""
+    path = appconfig.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(values), encoding="utf-8")
+
+
+def test_the_keys_are_the_assets_and_the_swift_twins():
+    assert (memfloor.FLOOR_KEY, memfloor.STOP_KEY) == ("minFreeMemoryPct", "memoryStopPct")
+    assert (memfloor.FLOOR_SETTING_MAX, memfloor.STOP_SETTING_MAX) == (90, 50)
+
+
+def test_the_operators_floors_replace_the_assets_and_the_overrides_replace_both():
+    _settings(minFreeMemoryPct=30, memoryStopPct=12.5)
+    assert (memfloor.floor({}), memfloor.stop_floor({})) == (30, 13)
+    env = {memfloor.FLOOR_OVERRIDE: "35", memfloor.STOP_OVERRIDE: "0"}
+    assert (memfloor.floor(env), memfloor.stop_floor(env)) == (35, 0)
+
+
+@pytest.mark.parametrize("floor, stop", [(0, 0), (90, 50)])
+def test_each_end_of_a_settings_range_is_a_setting(floor, stop):
+    _settings(minFreeMemoryPct=floor, memoryStopPct=stop)
+    assert (memfloor.floor({}), memfloor.stop_floor({})) == (floor, stop)
+
+
+@pytest.mark.parametrize("junk", [-1, 90.5, 1e300, True, "30", None, [30]])
+def test_a_dispatch_floor_setting_that_is_none_leaves_the_asset(junk):
+    _settings(minFreeMemoryPct=junk, memoryStopPct=4)
+    assert (memfloor.floor({}), memfloor.stop_floor({})) == (20, 4)
+
+
+@pytest.mark.parametrize("junk", [-1, 50.5, False, "5"])
+def test_a_stop_floor_setting_that_is_none_leaves_the_asset(junk):
+    _settings(minFreeMemoryPct=30, memoryStopPct=junk)
+    assert (memfloor.floor({}), memfloor.stop_floor({})) == (30, 5)
+
+
+def test_a_stop_floor_above_the_dispatch_floor_stops_at_it(monkeypatch, tmp_path):
+    _settings(minFreeMemoryPct=40, memoryStopPct=50)
+    assert _reading_from(monkeypatch, tmp_path, _meminfo(1000, 450), {}) == (
+        memfloor.Reading(45, None, 40, 40))
+    alone = _reading_from(monkeypatch, tmp_path, _meminfo(1000, 450),
+                          {memfloor.FLOOR_OVERRIDE: "0"})
+    assert (alone, alone.critical) == (memfloor.Reading(45, None, 0, 50), True)
 
 
 # MARK: - Reading /proc/meminfo

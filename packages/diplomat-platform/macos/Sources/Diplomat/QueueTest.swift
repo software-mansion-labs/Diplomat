@@ -51,6 +51,7 @@ enum QueueTest {
         await run.pausedMonitorQueue()
         await run.pausedMonitorFinds()
         await run.queueSwitch()
+        run.myPRKinds()
         run.freeSlots()
         await run.startingTask()
         await run.drainRefresh()
@@ -76,11 +77,14 @@ enum QueueTest {
         await run.homelessAsks()
         await run.quotedSenderBans()
         await run.headlessDispatch()
+        await run.executeNowDuringBayCount()
         await run.failingCI()
+        await run.myPRThreadsDepth()
         await run.sharedCIComments()
         await run.reviewThreadPages()
         await run.diplomatComments()
         await run.liveExecuteNow()
+        await run.githubPollPeriod()
         run.scratchFeed()
         return run.pass
     }
@@ -378,6 +382,30 @@ private extension QueueTestRun {
         store.autoTaskLimit = 1
         store.queueAutoRun = true
         check("switched back on, the queue is the drain's again",
+              store.drainableTasks.map(\.id) == [key("review-req", 4), key("conflicts", 6)])
+    }
+
+    func myPRKinds() {
+        // 8c. "Fix my PRs" kind by kind.
+        let kinds: [(counter: Store.AutoCounter, on: ReferenceWritableKeyPath<Store, Bool>)] = [
+            (.conflicts, \.prAutofixConflicts), (.ci, \.prAutofixCI), (.myReviews, \.prAutofixThreads)]
+        let all = kinds.map(\.counter)
+        check("every kind is on by default", !all.contains { store.isPaused($0) })
+        for (counter, on) in kinds {
+            store[keyPath: on] = false
+            let alone = all.filter { store.isPaused($0) } == [counter] && !store.isPaused(.reviewRequests)
+            store.prAutofixEnabled = false
+            store[keyPath: on] = true
+            check("\(counter) switched off holds that kind alone, and the whole switch off holds every kind",
+                  alone && all.allSatisfy { store.isPaused($0) })
+            store.prAutofixEnabled = true
+        }
+        store.prAutofixConflicts = false
+        check("a queued conflict fix stays listed but is no longer the drain's to start",
+              store.queuedTasks.map(\.id) == [key("review-req", 4), key("conflicts", 6)]
+                  && store.drainableTasks.map(\.id) == [key("review-req", 4)])
+        store.prAutofixConflicts = true
+        check("…and is again once its kind is back on",
               store.drainableTasks.map(\.id) == [key("review-req", 4), key("conflicts", 6)])
     }
 
@@ -1002,9 +1030,9 @@ private extension QueueTestRun {
               early.map { $0.timeIntervalSince(due) < 3 } == true)
         check("three bays freed while it waited are one poll, not three",
               await pollNumber(3, within: 2 * floor + 1) == nil)
-        let tick = Date().addingTimeInterval(store.secondsUntilPoll(gap: Store.autofixPollInterval))
+        let tick = Date().addingTimeInterval(store.secondsUntilPoll(gap: store.autofixPollInterval))
         check("the loop's next tick is an interval after that poll, not after the one before",
-              early.map { abs(tick.timeIntervalSince($0) - Store.autofixPollInterval) < 1 } == true)
+              early.map { abs(tick.timeIntervalSince($0) - store.autofixPollInterval) < 1 } == true)
 
         // A loaded machine's settles outlast the floor.
         for n in 61...63 { bookAgent(n) }
@@ -2128,6 +2156,43 @@ private extension QueueTestRun {
         store.pinRoots([argent])
     }
 
+    func executeNowDuringBayCount() async {
+        // 34b. The drain's bay count is a suspension, and an "execute now" landing in it
+        //      starts the task there and then. An issue fix has no PR for the gate's
+        //      in-flight check to catch, so the drain has to find its row gone itself.
+        emptyBook()
+        store.requestedWork = []
+        store.queuedTasks = []
+        store.queueAutoRun = true
+        store.autoTaskLimit = 8
+        store.issues = [OpenIssue(number: 31, title: "issue 31",
+                                  url: "https://github.com/software-mansion/argent/issues/31",
+                                  author: "alice", authorAssociation: "MEMBER", createdAt: Date(),
+                                  updatedAt: Date(), commentCount: 0, assignees: [], labels: [],
+                                  memberResponded: false)]
+        _ = store.requestIssueSweep(IssueConfig(depth: "deep", me: "alice"))
+        let refusedBefore = AgentSpawner.refusedTerminals
+        let pressed = store.queuedTasks.first { $0.id == key("issues", 31) }
+        // Queued in this order on the main actor: the drain runs to its count, the click
+        // runs in it.
+        let drain = Task { await self.store.drainQueuedTasks(snaps: [], closed: []) }
+        let click = Task { await self.store.executeQueuedTask(self.key("issues", 31)) }
+        await drain.value
+        await click.value
+        check("an issue fix pressed while the drain counts its bays asks for one terminal: "
+              + "\(AgentSpawner.refusedTerminals - refusedBefore)",
+              AgentSpawner.refusedTerminals == refusedBefore + 1)
+        check("…and a drain reaching it once that start has ended takes nothing",
+              pressed.map { !store.beginStarting($0) } == true && store.startingTasks.isEmpty)
+        store.error = nil
+        store.queueAutoRun = autoRun
+        store.autoTaskLimit = 1
+        store.requestedWork = []
+        store.queuedTasks = []
+        store.issues = []
+        emptyBook()
+    }
+
     func argentPR(_ n: Int) -> String { "https://github.com/software-mansion/argent/pull/\(n)" }
 
     func search(_ nodes: [String]) -> String {
@@ -2371,6 +2436,14 @@ private extension QueueTestRun {
               + "\(newHead.map { "\($0.attemptNumber) \($0.job.attemptStamp)" } ?? "none")",
               fourth == nil && newHeadSoon == nil && newHead?.attemptNumber == 1
                   && newHead?.job.attemptStamp == "k2")
+        store.conflictAttempts = 4
+        let fourthSet = await conflictOffered("k1", at: third.addingTimeInterval(ReviewReconcile.retryMaxBackoff + 60))
+        store.conflictAttempts = 0
+        let attemptsFloor = store.conflictAttempts
+        store.conflictAttempts = 3
+        check("…but with four runs set it is, as the fourth; 0 set reads as 1: "
+              + "\(fourthSet.map { "\($0.attemptNumber)" } ?? "none") \(attemptsFloor)",
+              fourthSet?.attemptNumber == 4 && attemptsFloor == 1)
         store.headlessJSON?["myConflictAttempts"] = try? JSONEncoder().encode(
             [ciItem: ReviewAttempt(requestedAt: "k1", lastDispatchedAt: Date(), attempts: 1)])
         setenv("DIPLOMAT_CLAUDE_DIR", claude.path, 1)
@@ -2439,6 +2512,41 @@ private extension QueueTestRun {
         emptyBook()
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
         store.pinRoots([argent])
+    }
+
+    func myPRThreadsDepth() async {
+        // 35a. The run answering review threads on my PRs goes at `autofixThreadsDepth`.
+        //      At capacity, so finds queue with their prompts.
+        emptyBook()
+        store.requestedWork = []
+        store.queuedTasks = []
+        store.prAutofixEnabled = true
+        store.queueAutoRun = true
+        store.autoTaskLimit = 1
+        bookAgent(1, ahead: 86_400)
+        func depthsQueued(_ n: Int) async -> [String] {
+            store.queuedTasks = []
+            let s = PRSnapshot(number: n, title: "t", url: argentPR(n), isDraft: false,
+                               mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 1,
+                               threadsIOwe: 1, headSha: "t\(n)")
+            await store.reconcileMyReviews(snaps: [s], now: Date())
+            store.commitQueue()
+            let prompt = store.queuedTasks.first { $0.id == key("review-reply", n) }?.job.prompt ?? ""
+            return ["quick", "standard", "deep"].filter {
+                prompt.contains(ReviewCatalog.depth(id: $0).fragment.prefix(60))
+            }
+        }
+        let byDefault = await depthsQueued(95101)
+        store.autofixThreadsDepth = "quick"
+        let chosen = await depthsQueued(95102)
+        store.autofixThreadsDepth = "severe"
+        let unknown = store.autofixThreadsDepth
+        let fallback = await depthsQueued(95103)
+        check("the run answering threads on my PRs goes deep by default, at the depth set, and deep "
+              + "for one the ladder lacks: \(byDefault) \(chosen) \(unknown) \(fallback)",
+              byDefault == ["deep"] && chosen == ["quick"] && unknown == "deep" && fallback == ["deep"])
+        store.queuedTasks = []
+        emptyBook()
     }
 
     func sharedCIComments() async {
@@ -2754,6 +2862,26 @@ private extension QueueTestRun {
         try? FileManager.default.removeItem(at: heldLog)
         let lookbackAsk = key(CommandConfig.prKind, 96000)
         let monthOld = minutesAgo(20 * 24 * 60)
+        // Ten days set, the 20-day-old command is out of the first read. Argent's mark is
+        // dropped after, so the default's first read below starts afresh.
+        store.diplomatCommentsLookbackDays = 10
+        listed("issues", [convo("IC_0", 96000, by: "alice", "!Diplomat left before any read", at: monthOld)])
+        listed("pulls", [])
+        verifies([node("IC_0", by: "alice", "!Diplomat left before any read")])
+        let tenFrom = Commands.iso(Date().addingTimeInterval(-10 * 86_400))
+        await store.pollDiplomatComments([argent])
+        let tenTo = Commands.iso(Date().addingTimeInterval(-10 * 86_400))
+        let tenSince = cmdCalls().first.map { String($0.drop { $0 != "=" }.dropFirst()) } ?? ""
+        store.diplomatCommentsLookbackDays = 99
+        let tenClamped = store.diplomatCommentsLookbackDays
+        check("with ten days set a root's first read goes back ten, and a command of 20 days ago is none; "
+              + "99 set reads as 30: \(cmdCalls()) \(tenClamped)",
+              tenSince >= tenFrom && tenSince <= tenTo && askOf(lookbackAsk) == nil
+                  && newReactions().isEmpty && tenClamped == 30)
+        store.pinRoots([PRRef.LocalRepo(owner: "o", repo: "elsewhere", path: feed.appendingPathComponent("elsewhere").path)])
+        await store.pollDiplomatComments([])
+        store.pinRoots([argent])
+        try? FileManager.default.removeItem(at: heldLog)
         listed("issues", [convo("IC_0", 96000, by: "alice", "!Diplomat left before any read", at: monthOld),
                           convo("IC_0e", 96000, by: "alice", "!Diplomat taken already", at: monthOld)])
         listed("pulls", [])
@@ -3289,6 +3417,45 @@ private extension QueueTestRun {
         store.pinInFlight([])
         store.prAutofixEnabled = heldAsk.prAutofix
         store.reviewRequestsEnabled = heldAsk.reviewReqs
+    }
+
+    func githubPollPeriod() async {
+        // 39. The monitors' poll period.
+        let env = ProcessInfo.processInfo.environment["DIPLOMAT_AUTOFIX_SECS"]
+        unsetenv("DIPLOMAT_AUTOFIX_SECS")
+        let kept = store.githubPollMinutes
+        store.githubPollMinutes = Store.githubPollDefault
+        check("the GitHub poll is every 3 minutes until it is set", store.autofixPollInterval == 180)
+        store.githubPollMinutes = 10
+        check("…and every githubPollMinutes once it is", store.autofixPollInterval == 600)
+        store.githubPollMinutes = 0
+        let low = store.githubPollMinutes
+        store.githubPollMinutes = 500
+        check("…held to 1-60 minutes", low == 1 && store.githubPollMinutes == 60)
+        func stored(_ raw: Any?) -> Int { Store.storedMinutes(raw, Store.githubPollRange, fallback: 3) }
+        check("a stored value that is no whole number from 1 to 60 reads as 3",
+              ([nil, true, 0, 61, -5, 2.5, Double.nan, "7"] as [Any?]).map(stored).allSatisfy { $0 == 3 }
+                  && stored(7) == 7 && stored(7.0) == 7)
+        func period(_ value: String) -> TimeInterval {
+            setenv("DIPLOMAT_AUTOFIX_SECS", value, 1)
+            defer { unsetenv("DIPLOMAT_AUTOFIX_SECS") }
+            return store.autofixPollInterval
+        }
+        check("DIPLOMAT_AUTOFIX_SECS wins over it, held to a minute and a day",
+              period("90") == 90 && period("30") == 60 && period("1e12") == 86_400)
+        check("…and one that is no finite number is ignored",
+              [period("inf"), period("nan"), period("soon")].allSatisfy { $0 == 3600 })
+        let sleeping = Task { () -> Date in
+            await store.autofixSleep.sleep(30)
+            return Date()
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let changed = Date()
+        store.githubPollMinutes = 2
+        check("a changed period wakes the poll loop's wait",
+              await sleeping.value.timeIntervalSince(changed) < 1)
+        store.githubPollMinutes = kept
+        if let env { setenv("DIPLOMAT_AUTOFIX_SECS", env, 1) }
     }
 
     func scratchFeed() {

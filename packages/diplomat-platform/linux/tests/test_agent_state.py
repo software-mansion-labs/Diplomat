@@ -305,6 +305,10 @@ CASES = [
     ("a just-dispatched run whose pid the table has not caught up with is starting",
      rec(dispatched_at=T0 - 3), ev(processes={9999: proc()}),
      A.STARTING, "pid 4242 not in the process table yet"),
+    # A pass inside the inner shell's exec of the agent reads its argv as `[bash]`.
+    ("a just-dispatched run whose pid is still execing its agent is starting",
+     rec(dispatched_at=T0 - 3), ev(processes={4242: proc(elapsed=3, is_agent=False)}),
+     A.STARTING, "dispatched 3s ago, pid 4242 not an agent yet"),
     # --- a run with no pid to match ----------------------------------------
     # tty as `adopt_ttys` leaves it: for a pid-less run that is whatever tty the
     # prompt scan found its agent on, which is what makes its screen readable at all.
@@ -827,6 +831,21 @@ def test_a_window_that_would_not_close_leaves_its_run_counted():
     assert A.cap_load([kept], {"r1": again}) == {"r1"}
     assert A.in_flight([kept], {"r1": again}, item(337))
     assert not A.reapable([kept], {"r1": again}), "and nothing to close until it fires"
+
+
+def test_the_stillness_timeout_is_the_one_the_caller_passes():
+    """It times both stillness and the wait after a refused reap. Swift twin: the
+    smoke's ``quietAfter``."""
+    at_prompt = ev(processes={4242: proc(elapsed=1500)}, tails={"pts/3": AT_PROMPT})
+    still = rec(dispatched_at=T0 - 1500, quiet_digest=A.pane_digest(AT_PROMPT),
+                quiet_since=T0 - 6 * 60)
+    assert A.resolve_one(still, at_prompt, T0, quiet=5 * 60).wedged
+    assert not A.resolve_one(still, at_prompt, T0).wedged
+    refused = dataclasses.replace(still, quiet_since=T0 - 1500, reap_refused_at=T0 - 10 * 60)
+    assert A.resolve_one(refused, at_prompt, T0, quiet=5 * 60).wedged
+    assert not A.resolve_one(refused, at_prompt, T0).wedged
+    t = A.tick([still], at_prompt, T0, 2, quiet=5 * 60)
+    assert t.states["r1"].wedged and [r.run_id for r in t.reapable] == ["r1"]
 
 
 def test_a_refused_reap_never_silences_a_rung_above_the_backstops():

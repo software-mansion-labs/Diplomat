@@ -239,6 +239,13 @@ def test_looks_busy_ignores_the_hint_left_in_scrollback():
 # MARK: - next_backoff schedule
 
 
+def test_a_nudge_is_one_line_and_blank_is_the_default():
+    assert apiwatch.nudge("") == apiwatch.CONTINUE_MESSAGE
+    assert apiwatch.nudge(" \n \t") == apiwatch.CONTINUE_MESSAGE
+    assert apiwatch.nudge("  keep\ngoing now\x07  ") == "keep going now"
+    assert apiwatch.nudge("Weiter, bitte") == "Weiter, bitte"
+
+
 def test_next_backoff_doubles_and_caps():
     assert apiwatch.next_backoff(None) == apiwatch.APIWATCH_COOLDOWN  # 120
     assert apiwatch.next_backoff(120) == 240
@@ -591,6 +598,19 @@ def test_scan_prunes_recovered_pane(store, monkeypatch):
     # Exactly one nudge, on the second scan: the recovered pane must not draw
     # another. Without this the test passes even if the watcher never nudges.
     assert nudged == ["%0"]
+
+
+def test_scan_types_the_line_settings_holds(store, monkeypatch):
+    _panes(monkeypatch, [[_pane()]] * 4)
+    typed = []
+    monkeypatch.setattr(tmuxwatch, "send_continue",
+                        lambda pane, msg: typed.append(msg) or True)
+    store._apiwatch_scan_once()
+    store._apiwatch_scan_once()
+    store.api_watch_message = "Retry\nthat"
+    store._apiwatch_backoff.clear()
+    store._apiwatch_scan_once()
+    assert typed == [apiwatch.CONTINUE_MESSAGE, "Retry that"]
 
 
 def test_scan_noop_when_disabled(store, monkeypatch):

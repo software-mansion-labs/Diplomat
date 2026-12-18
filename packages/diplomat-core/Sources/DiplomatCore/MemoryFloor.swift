@@ -6,10 +6,11 @@ import Darwin
 /// The memory floors automatic agent work holds to. Below `minFreeMemoryPct` available,
 /// or while macOS reports memory pressure, no automatic agent starts; below
 /// `memoryStopPct`, or at critical pressure, none starts and the automatic agent whose
-/// processes hold the most is stopped. Both are in `assets/config.json`, shared with the
-/// Python twin `memfloor.py`; `DIPLOMAT_MIN_FREE_MEMORY_PCT` and
-/// `DIPLOMAT_MEMORY_STOP_PCT` override them. A floor of 0, or none, holds nothing,
-/// pressure included.
+/// processes hold the most is stopped. Each is its key in `~/.diplomat/config.json`, else
+/// in `assets/config.json`, shared with the Python twin `memfloor.py`;
+/// `DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT` override both. A floor
+/// of 0, or none, holds nothing, pressure included. While the dispatch floor is on, the
+/// stop floor is capped at it.
 ///
 /// Available is `kern.memorystatus_level` on macOS, the percentage its own memory-pressure
 /// machinery acts on, and `MemAvailable` of `MemTotal` on Linux, which reports no pressure.
@@ -47,28 +48,41 @@ public enum MemoryFloor {
 
     public static let envOverride = "DIPLOMAT_MIN_FREE_MEMORY_PCT"
     public static let stopEnvOverride = "DIPLOMAT_MEMORY_STOP_PCT"
+    /// Same keys as the asset's.
+    public static let settingKey = "minFreeMemoryPct"
+    public static let stopSettingKey = "memoryStopPct"
+    /// A setting outside its range is ignored.
+    public static let settingRange = 0...90
+    public static let stopSettingRange = 0...50
     /// The least a run's processes hold for it to be stopped: under it, stopping the run
     /// would not free what the machine is short of.
     public static let minStopBytes: UInt64 = 1 << 30
 
-    /// The dispatch floor in percent, or nil when neither the override nor the asset names one.
+    /// The dispatch floor in percent, or nil when none of the override, the setting and
+    /// the asset names one.
     public static func floor(env: [String: String] = ProcessInfo.processInfo.environment,
+                             setting: Double? = AgentModel.configNumber(settingKey),
                              asset: Double? = (try? CoreAssets.config())?.minFreeMemoryPct) -> Int? {
-        pct(env[envOverride], asset: asset)
+        pct(env[envOverride], setting: setting, range: settingRange, asset: asset)
     }
 
     /// The stop floor in percent, read as `floor` is.
     public static func stopFloor(env: [String: String] = ProcessInfo.processInfo.environment,
+                                 setting: Double? = AgentModel.configNumber(stopSettingKey),
                                  asset: Double? = (try? CoreAssets.config())?.memoryStopPct) -> Int? {
-        pct(env[stopEnvOverride], asset: asset)
+        pct(env[stopEnvOverride], setting: setting, range: stopSettingRange, asset: asset)
     }
 
-    private static func pct(_ raw: String?, asset: Double?) -> Int? {
+    private static func pct(_ raw: String?, setting: Double?, range: ClosedRange<Int>,
+                            asset: Double?) -> Int? {
         if let raw, !raw.isEmpty, raw.allSatisfy({ $0.isASCII && $0.isNumber }) {
             return Int(raw) ?? .max
         }
-        guard let pct = asset, pct.isFinite, pct >= 0 else { return nil }
         // Available is a whole percentage, so a fractional floor holds from the next one up.
+        if let pct = setting, Double(range.lowerBound) <= pct, pct <= Double(range.upperBound) {
+            return Int(pct.rounded(.up))
+        }
+        guard let pct = asset, pct.isFinite, pct >= 0 else { return nil }
         return Int(exactly: pct.rounded(.up)) ?? .max
     }
 
@@ -82,8 +96,9 @@ public enum MemoryFloor {
               let level = availablePct(meminfo: text) else { return nil }
         let pressure: Pressure? = nil
         #endif
-        return Reading(availablePct: level, pressure: pressure,
-                       floorPct: floor(env: env) ?? 0, stopPct: stopFloor(env: env) ?? 0)
+        let floorPct = floor(env: env) ?? 0, stopPct = stopFloor(env: env) ?? 0
+        return Reading(availablePct: level, pressure: pressure, floorPct: floorPct,
+                       stopPct: floorPct > 0 ? min(stopPct, floorPct) : stopPct)
     }
 
     /// `MemAvailable` as a whole percentage of `MemTotal`, rounded down.
