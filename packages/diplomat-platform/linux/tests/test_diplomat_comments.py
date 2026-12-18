@@ -129,6 +129,17 @@ def test_a_first_read_reads_the_lookback_and_queues_a_command_without_my_eyes(wa
     assert watched.reacted == [("o/r", c.id)]
 
 
+def test_a_first_read_goes_back_the_days_set_and_an_older_command_is_not_queued(watched):
+    watched.diplomat_comments_lookback_days = 10
+    watched.found[:] = [_comment(7, "IC_1", minutes=WEEKS_AGO), _comment(8, "IC_2", minutes=-60)]
+    now = datetime.now(timezone.utc)
+    watched._autofix_poll_once()
+
+    [(_, _, since)] = watched.reads
+    assert commands.iso(now - timedelta(days=10)) <= since < commands.iso(now - timedelta(days=9))
+    assert [a.key for a in watched.requested_work] == ["command:o/r#8"]
+
+
 def test_a_command_with_my_eyes_is_not_queued(watched):
     """An agent took it, on this machine or another."""
     watched.found[:] = [_comment(7, "IC_1", reacted=True), _comment(8, "IC_2")]

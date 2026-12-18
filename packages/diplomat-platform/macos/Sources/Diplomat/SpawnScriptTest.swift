@@ -422,7 +422,7 @@ enum SpawnScriptTest {
         check("…and refusing it names the item",
               AgentSpawner.SpawnError.noToken(item: "diplomat-agent-gh").errorDescription
                 == "no agent token in Keychain item 'diplomat-agent-gh'")
-        // A run on a repo listed under OTHER REPOS starts in that checkout.
+        // A run on a repo listed under Other checkouts starts in that checkout.
         let elsewhere = tokenDir.appendingPathComponent("other repo", isDirectory: true)
         try? FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
         let cwdSeen = tokenDir.appendingPathComponent("cwd")

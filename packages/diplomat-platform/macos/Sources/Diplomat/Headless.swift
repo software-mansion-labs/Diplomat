@@ -43,6 +43,7 @@ enum Headless {
         "DIPLOMAT_APPLOG_TEST": false,
         "DIPLOMAT_RELAUNCH_TEST": true,
         "DIPLOMAT_WINDOW_TEST": false,
+        "DIPLOMAT_SETTINGS_TEST": false,
     ]
 
     private static func turnsOn(_ name: String, _ value: String) -> Bool {

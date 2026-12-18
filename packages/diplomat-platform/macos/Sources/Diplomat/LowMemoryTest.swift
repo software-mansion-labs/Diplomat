@@ -146,7 +146,61 @@ enum LowMemoryTest {
         setenv(MemoryFloor.stopEnvOverride, "101", 1)
         check("under the stop floor alone, a job is held for memory too", await offer(9) == .lowMemory)
         setenv(MemoryFloor.stopEnvOverride, "0", 1)
+        await settings(check, store: store, offer: offer)
         AgentRegistry.forget(Set(AgentRegistry.load().map(\.runID)))
+    }
+
+    // MARK: the operator's floors
+
+    /// The floors as Settings writes them, read by the core with no override set.
+    @MainActor
+    private static func settings(_ check: Checks, store: Store,
+                                 offer: (Int) async -> Store.DispatchOutcome) async {
+        let overrides = [MemoryFloor.envOverride, MemoryFloor.stopEnvOverride]
+        let saved = overrides.map { ($0, ProcessInfo.processInfo.environment[$0]) }
+        overrides.forEach { unsetenv($0) }
+        store.writesConfig = true
+        defer {
+            store.writesConfig = false
+            try? FileManager.default.removeItem(at: AppConfig.url)
+            for (key, value) in saved {
+                if let value { setenv(key, value, 1) } else { unsetenv(key) }
+            }
+        }
+        func floors() -> String { String(describing: MemoryFloor.read()) }
+        check("with nothing set, the shared defaults",
+              store.minFreeMemoryPct == 20 && store.memoryStopPct == 5
+                  && MemoryFloor.read()?.floorPct == 20 && MemoryFloor.read()?.stopPct == 5,
+              "\(store.minFreeMemoryPct) \(store.memoryStopPct) \(floors())")
+        store.minFreeMemoryPct = 95
+        store.memoryStopPct = 70
+        let file = AppConfig.read()
+        func number(_ key: String) -> Double? { (file[key] as? NSNumber)?.doubleValue }
+        check("Settings writes each floor clamped to its range",
+              store.minFreeMemoryPct == 90 && store.memoryStopPct == 50
+                  && number(MemoryFloor.settingKey) == 90 && number(MemoryFloor.stopSettingKey) == 50,
+              "\(store.minFreeMemoryPct) \(store.memoryStopPct) \(file)")
+        store.minFreeMemoryPct = 30
+        store.memoryStopPct = 45
+        check("the core reads them, a stop above the dispatch floor in effect at it",
+              MemoryFloor.read()?.floorPct == 30 && MemoryFloor.read()?.stopPct == 30, floors())
+
+        func held() -> [AuditEntry] { AuditLog.read().filter { $0.action == "low-memory" } }
+        store.minFreeMemoryPct = 0
+        store.memoryStopPct = 0
+        check("floors set to 0 hold nothing", await offer(20) == .atCapacity)
+        store.minFreeMemoryPct = 90
+        guard MemoryFloor.read()?.low == true else {
+            print("SKIP — this machine reads above a 90% floor, the highest Settings offers")
+            return
+        }
+        let before = held().count
+        check("the operator's floor holds an auto job", await offer(21) == .lowMemory)
+        let prefix = "Deferring auto work — "
+        check("…naming that floor",
+              held().count == before + 1 && held().first.map { $0.detail.hasPrefix(prefix)
+                  && isReason($0.detail.dropFirst(prefix.count), floor: 90) } == true,
+              held().first?.detail ?? "none")
     }
 
     // MARK: the stop

@@ -221,7 +221,7 @@ final class PipelineSync {
         guard let model = try? CoreAssets.pipeline() else {
             return PipelineTickResult(at: now, notices: ["assets/pipeline.json could not be read"], unread: slugs)
         }
-        self.model = model
+        self.model = model.applying(settings.policy)
         if let blocked { notice("\(blocked), so this sync writes, splits and merges nothing") }
         state.syncs += 1
         for (id, heads) in state.rerated { rerates[id, default: [:]].merge(heads) { $1 } }
@@ -747,7 +747,7 @@ final class PipelineSync {
             e.item.floor = cache[e.id]?.floor
         }
         if e.item.kind == .pr, open(e), e.item.source == .github {
-            let floor = PipelineGate.floorWithReasons(files: e.files, changedFiles: e.changedFiles)
+            let floor = PipelineGate.floorWithReasons(files: e.files, changedFiles: e.changedFiles, floor: model.floor)
             e.item.floor = floor.rating.atLeast(cache[e.id]?.floor ?? .low)
             fileFloor[e.id] = floor
             let head = reviewed(e) ?? ""
@@ -1566,7 +1566,8 @@ final class PipelineSync {
         var floor = PipelineGate.diffFloor(compare.diff)
         // Its read's count of files, when that is more, as GitLab may stop listing them.
         let files = PipelineGate.floorWithReasons(
-            files: compare.files, changedFiles: max(compare.files.count, e.changedFiles == Int.max ? 0 : e.changedFiles))
+            files: compare.files, changedFiles: max(compare.files.count, e.changedFiles == Int.max ? 0 : e.changedFiles),
+            floor: model.floor)
         floor.rating = floor.rating.atLeast(files.rating)
         floor.reasons += files.reasons
         if !compare.unread.isEmpty {

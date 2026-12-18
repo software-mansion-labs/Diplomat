@@ -181,6 +181,22 @@ enum LowDiskTest {
         check("…and gets a line of its own", lowDiskLines().count == 2, "\(lowDiskLines())")
         check("drain again", volume("drain") == 0)
 
+        // No override: the volume is far below the 5 GiB default, so a job let through at 0
+        // shows 0 is off.
+        unsetenv(DiskFloor.envOverride)
+        store.writesConfig = true
+        store.minFreeDiskGiB = 0
+        check("the operator's floor of 0 lets an auto job through to the cap",
+              await offer(8) == .atCapacity)
+        store.minFreeDiskGiB = 1
+        check("the operator's floor in GiB holds one", await offer(9) == .lowDisk)
+        check("…naming it", lowDiskLines().count == 3
+                && lowDiskLines().first?.detail.hasSuffix("below the 1.0 GiB floor") == true,
+              "\(lowDiskLines())")
+        store.writesConfig = false
+        try? fm.removeItem(at: AppConfig.url)
+        setFloor(floorMiB)
+
         // MARK: the run book
 
         // What the floor lets through - a manual start - is still booked before it

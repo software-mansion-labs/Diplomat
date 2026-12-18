@@ -699,26 +699,52 @@ def test_the_picker_names_a_gitlab_root_sharing_a_slug_by_its_host(make_panel):
     assert root_label(roots[1], [roots[1], roots[3]]) == "acme/widget"
 
 
-def test_settings_names_a_gitlab_root_sharing_a_slug_by_its_host(app, tmp_path,
-                                                                  monkeypatch):
-    from PySide6.QtWidgets import QLabel
-
+@pytest.fixture
+def repos_settings(app, monkeypatch):
     from diplomat_app.settingsview import SettingsView
     from diplomat_app.store import Store
 
     monkeypatch.delenv("DIPLOMAT_REPO", raising=False)
     monkeypatch.setattr(Store, "refresh_allocator_install_async", lambda self: None)
     monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
+    built = []
+
+    def build():
+        built.append(SettingsView(Store()))
+        built[-1].select("repos")
+        return built[-1]
+
+    yield build
+    for view in built:
+        view.deleteLater()
+
+
+def _root_lines(view) -> list:
+    """Each repo line's first label: the repo its path resolved to, or what is wrong with it."""
+    from PySide6.QtWidgets import QLabel
+
+    listed = view.row("repoRoots").editor._list
+    return [listed.itemAt(i).widget().findChildren(QLabel)[0] for i in range(listed.count())]
+
+
+def _click(host, name: str) -> None:
+    from PySide6.QtWidgets import QAbstractButton
+
+    (button,) = [b for b in host.findChildren(QAbstractButton)
+                 if name in (b.accessibleName(), b.text())]
+    button.click()
+
+
+def test_settings_names_a_gitlab_root_sharing_a_slug_by_its_host(repos_settings, tmp_path,
+                                                                  monkeypatch):
     roots = _one_slug_roots(str(tmp_path))
     for r in roots:
         (Path(r.path) / ".git").mkdir(parents=True)
     appconfig.set_repo_roots([r.path for r in roots])
     monkeypatch.setattr(review, "repo_roots", lambda: roots)
     monkeypatch.setattr(review, "roots_guessed", lambda: False)
-    view = SettingsView(Store())
-    assert [view._roots_list.itemAt(i).widget().findChildren(QLabel)[0].text()
-            for i in range(view._roots_list.count())] == ONE_SLUG_LABELS
-    view.deleteLater()
+    view = repos_settings()
+    assert [line.text() for line in _root_lines(view)] == ONE_SLUG_LABELS
 
 
 @pytest.fixture
@@ -777,65 +803,45 @@ def _checkout(tmp_path: Path, name: str) -> str:
     return str(where)
 
 
-def test_adding_a_root_with_none_listed_keeps_the_default_one(app, tmp_path, monkeypatch):
+def test_adding_a_root_with_none_listed_keeps_the_default_one(repos_settings, tmp_path,
+                                                              monkeypatch):
     """With none listed the agents work in the default root, which an added one joins
     rather than replaces."""
-    from PySide6.QtWidgets import QFileDialog
-
-    from diplomat_app.settingsview import SettingsView
-    from diplomat_app.store import Store
-
-    monkeypatch.delenv("DIPLOMAT_REPO", raising=False)
-    monkeypatch.setattr(Store, "refresh_allocator_install_async", lambda self: None)
-    monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
     appconfig.set_repo_roots([])
-    view = SettingsView(Store())
+    view = repos_settings()
     other = _checkout(tmp_path, "other")
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory", staticmethod(lambda *a: other))
-    view._add_root()
+    monkeypatch.setattr(view, "pick_directory", lambda *a: other)
+    _click(view.row("repoRoots").editor, "Add…")
     assert appconfig.repo_roots() == [review.default_repo_path(), other]
 
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory",
-                        staticmethod(lambda *a: review.default_repo_path()))
+    monkeypatch.setattr(view, "pick_directory", lambda *a: review.default_repo_path())
     appconfig.set_repo_roots([])
-    view._add_root()
+    _click(view.row("repoRoots").editor, "Add…")
     assert review.repo_root_paths() == [review.default_repo_path()]
-    view.deleteLater()
 
 
-def test_the_roots_list_adds_raises_and_removes_through_the_config(app, tmp_path,
+def test_the_roots_list_adds_raises_and_removes_through_the_config(repos_settings, tmp_path,
                                                                    monkeypatch):
-    from PySide6.QtWidgets import QFileDialog, QLabel
-
-    from diplomat_app.settingsview import SettingsView
-    from diplomat_app.store import Store
-
-    monkeypatch.delenv("DIPLOMAT_REPO", raising=False)
-    monkeypatch.setattr(Store, "refresh_allocator_install_async", lambda self: None)
-    monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
     first, second = _checkout(tmp_path, "r"), _checkout(tmp_path, "other")
     appconfig.set_repo_roots([first])
-    view = SettingsView(Store())
+    view = repos_settings()
 
     def names() -> list[str]:
-        return [view._roots_list.itemAt(i).widget().findChildren(QLabel)[0].text()
-                for i in range(view._roots_list.count())]
+        return [line.text() for line in _root_lines(view)]
 
-    monkeypatch.setattr(QFileDialog, "getExistingDirectory",
-                        staticmethod(lambda *a: second))
-    view._add_root()
+    monkeypatch.setattr(view, "pick_directory", lambda *a: second)
+    _click(view.row("repoRoots").editor, "Add…")
     assert appconfig.repo_roots() == [first, second]
     assert names() == ["o/r", "o/other"]
 
-    view._raise_root(1)
+    _click(_root_lines(view)[1].parent(), f"Move up: {second}")
     assert appconfig.repo_roots() == [second, first]
     assert names() == ["o/other", "o/r"]
     assert review.repo_path() == second
 
-    view._remove_root(1)
+    _click(_root_lines(view)[1].parent(), f"Stop working on this repo: {first}")
     assert appconfig.repo_roots() == [second]
     assert names() == ["o/other"]
-    view.deleteLater()
 
 
 def test_a_comms_review_ask_matches_only_the_agent_on_its_own_repos_pr():
@@ -1200,25 +1206,28 @@ def test_the_drain_starts_no_investigation_asked_in_a_root_just_taken_out(quiet,
     assert started == []
 
 
-def test_a_guessed_root_is_shown_as_unresolved(app, tmp_path, monkeypatch):
+def test_a_guessed_root_is_shown_as_unresolved(repos_settings, tmp_path):
     """With several paths and none resolving, the first stands in for the configured
     repo; its row must not read as a checkout of it."""
+    from PySide6.QtGui import QPalette
     from PySide6.QtWidgets import QLabel
 
-    from diplomat_app.settingsview import SettingsView
-    from diplomat_app.store import Store
+    from diplomat_app.settingsbind import WARN
+    from diplomat_app.settingscustom import ink
 
-    monkeypatch.delenv("DIPLOMAT_REPO", raising=False)
-    monkeypatch.setattr(Store, "refresh_allocator_install_async", lambda self: None)
-    monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
     first, second = tmp_path / "a", tmp_path / "b"
     for where in (first, second):
         where.mkdir()
         subprocess.run(["git", "-C", str(where), "init", "-q"], check=True)
     appconfig.set_repo_roots([str(first), str(second)])
     assert review.roots_guessed()
-    view = SettingsView(Store())
+    view = repos_settings()
 
-    texts = [w.text() for w in view._roots_list.itemAt(0).widget().findChildren(QLabel)]
-    assert any("No GitHub or GitLab remote" in t for t in texts), texts
-    view.deleteLater()
+    lines = _root_lines(view)
+    assert [line.text() for line in lines] == [
+        "No GitHub or GitLab remote, or a repo listed above"] * 2
+    assert [line.palette().color(QPalette.ColorGroup.Active, QPalette.ColorRole.WindowText)
+            for line in lines] == [ink(QLabel(), WARN)] * 2
+    status = view.row("repoRoots").status_line
+    assert (status.text(), status.tone) == (
+        "A repo above is not a checkout Diplomat can work in: fix or remove it.", WARN)

@@ -23,6 +23,7 @@ enum CommsTest {
         await run.setUp()
         await run.reviewPing()
         await run.fixPing()
+        await run.commsDepthAsks()
         await run.bump()
         await run.investigate()
         await run.refusals()
@@ -41,14 +42,14 @@ enum CommsTest {
         await run.switchedOffMidTick()
         await run.hijackBan()
         await run.banHasNoSwitch()
+        run.banNoticesOff()
         run.banListPartlyUnreadable()
         run.banListSymlinked()
         await run.banListUnreadable()
         run.slackBanPlace()
         await run.daemonBanRecords()
         await run.slowGoneOrOldDaemon()
-        run.pollPeriod()
-        run.settingsPill()
+        await run.pollPeriod()
         run.agentEnvironment()
         await run.oneMessageSeveralAsks()
         await run.severalRepoRoots()
@@ -210,6 +211,10 @@ private extension CommsTestRun {
                                author: "latekvo", isOpen: true, state: "OPEN"),
             90020: CommsTarget(number: 90020, url: "https://github.com/o/r/issues/90020",
                                author: "bob", isOpen: true, state: "OPEN"),
+            90015: CommsTarget(number: 90015, url: "https://github.com/o/r/pull/90015",
+                               author: "uma", isOpen: true, state: "OPEN"),
+            90025: CommsTarget(number: 90025, url: "https://github.com/o/r/issues/90025",
+                               author: "uma", isOpen: true, state: "OPEN"),
             90030: CommsTarget(number: 90030, url: "https://github.com/o/r/pull/90030",
                                author: "Mallory", isOpen: true, state: "OPEN"),
             90031: CommsTarget(number: 90031, url: "https://github.com/o/r/issues/90031",
@@ -406,6 +411,24 @@ private extension CommsTestRun {
               ["review:o/r#90010", "issues:o/r#90020"].map { key in
                   store.queuedTasks.first { $0.id == key }.map { Store.banRemedy($0.job) }
               } == ["the ask is dropped", "the ask is dropped"])
+    }
+
+    func commsDepthAsks() async {
+        func depth(_ key: String) -> String {
+            store.requestedWork.first { $0.key == key }?.config.depth ?? "none"
+        }
+        let byDefault = [depth("review:o/r#90010"), depth("issues:o/r#90020")]
+        store.commsDepth = "quick"
+        await apply([item(.review, 90015), item(.fixIssue, 90025)])
+        let chosen = [depth("review:o/r#90015"), depth("issues:o/r#90025")]
+        store.commsDepth = "severe"
+        let unknown = store.commsDepth
+        for key in ["review:o/r#90015", "issues:o/r#90025"] { store.cancelRequestedWork(key) }
+        check("a Comms review and fix go at each prompt model's default, at the depth set, and "
+              + "the default again for one a ladder lacks: \(byDefault) \(chosen) '\(unknown)'",
+              byDefault == [ReviewCatalog.defaultDepthID(), IssueCatalog.defaultDepthID()]
+                  && chosen == ["quick", "quick"] && unknown == ""
+                  && !ids().contains("review:o/r#90015") && !ids().contains("issues:o/r#90025"))
     }
 
     // MARK: bump
@@ -1140,6 +1163,33 @@ private extension CommsTestRun {
         BanList.unban("slack:U0TRENT1")
     }
 
+    func banNoticesOff() {
+        let before = notified.count
+        let kept = try? Data(contentsOf: BanList.fileURL)
+        func write(_ logins: [String]) {
+            let entries = logins.enumerated().map { i, login in
+                #"{"login":"\#(login)","reason":"prompt injection","at":"2026-11-0\#(i + 1)T10:00:00.000Z"}"#
+            }
+            try? Data(#"{"banned":[\#(entries.joined(separator: ","))]}"#.utf8).write(to: BanList.fileURL)
+            store.refreshBanList()
+        }
+        store.notifyBans = false
+        write(["victor"])
+        let listedQuietly = BanList.isBanned("victor", in: store.bannedAuthors) && notified.count == before
+        store.notifyBans = true
+        store.refreshBanList()
+        let stillQuiet = notified.count == before
+        write(["victor", "wendy"])
+        check("with ban notices off a ban is listed and not notified, nor once they are back on; "
+              + "a later ban is: \(notified.dropFirst(before).map { $0.title })",
+              listedQuietly && stillQuiet && notified.count == before + 1
+                  && notified.last?.title.contains("wendy") == true)
+        store.notifyBans = false
+        if let kept { try? kept.write(to: BanList.fileURL) }
+        store.refreshBanList()
+        store.notifyBans = true
+    }
+
     // MARK: a ban list this app cannot read whole
     func banListPartlyUnreadable() {
         bansFile = banDir.appendingPathComponent("banned.json")
@@ -1564,25 +1614,41 @@ private extension CommsTestRun {
     }
 
     // MARK: the poll period
-    func pollPeriod() {
+    func pollPeriod() async {
         let model = try? CoreAssets.comms()
+        let kept = (store.commsPollMinutes, store.commsTimedPollEnded)
+        store.commsPollMinutes = Store.commsPollDefault
+        check("Slack is read every comms.json pollSecs until the setting is set",
+              Store.commsPollDefault == 5 && store.commsPollInterval == 300)
+        store.commsPollMinutes = 20
+        check("…and every commsPollMinutes once it is", store.commsPollInterval == 1200)
+        store.commsPollMinutes = 0
+        let low = store.commsPollMinutes
+        store.commsPollMinutes = 500
+        check("…held to 1-60 minutes", low == 1 && store.commsPollMinutes == 60)
         func period(_ value: String) -> TimeInterval {
             setenv("DIPLOMAT_COMMS_SECS", value, 1)
             defer { unsetenv("DIPLOMAT_COMMS_SECS") }
-            return Store.commsPollInterval
+            return store.commsPollInterval
         }
-        check("DIPLOMAT_COMMS_SECS is held to a day", period("1e12") == 86_400)
+        check("DIPLOMAT_COMMS_SECS wins over it, held to a day", period("90") == 90 && period("1e12") == 86_400)
         check("…a value that is no finite number is ignored",
-              [period("inf"), period("nan")].allSatisfy { $0 == Double(model?.pollSecs ?? 60) })
+              [period("inf"), period("nan")].allSatisfy { $0 == 3600 })
         check("…and the floor still holds", period("1") == Double(model?.minPollSecs ?? 20))
-    }
-
-    // MARK: the Settings pill
-    func settingsPill() {
-        let longError = SlackError.unauthorized.errorDescription ?? ""
-        check("the Settings pill reads the last error, cut to fit",
-              SettingsView.commsErrorPill("invalid_auth") == "invalid_auth"
-                && SettingsView.commsErrorPill(longError) == Store.snippet(longError, max: 48))
+        store.commsPollMinutes = 5
+        store.commsTimedPollEnded = Date().addingTimeInterval(-120)
+        let before = store.commsPollWait
+        store.commsPollMinutes = 1
+        check("a shorter period is due from the last tick's end", abs(before - 180) < 2 && store.commsPollWait <= 0)
+        let sleeping = Task { () -> Date in
+            await store.commsSleep.sleep(30)
+            return Date()
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let changed = Date()
+        store.commsPollMinutes = 2
+        check("…and a change wakes the loop's wait", await sleeping.value.timeIntervalSince(changed) < 1)
+        (store.commsPollMinutes, store.commsTimedPollEnded) = kept
     }
 
     // MARK: the agent's environment
@@ -1933,7 +1999,6 @@ private extension CommsTestRun {
         await banThatFailed()
         await strandedBeforeItsBan()
         await notifiedPerConversation()
-        settingsCard()
         screenConversations()
     }
 
@@ -2226,29 +2291,6 @@ private extension CommsTestRun {
             items: [], error: nil))
         check("…and none with notifications switched off", notified.count == quiet)
         if let kept { try? kept.write(to: bans) } else { try? FileManager.default.removeItem(at: bans) }
-    }
-
-    func settingsCard() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: MainRoot.width, height: 4000),
-                              styleMask: [.titled], backing: .buffered, defer: true)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: SettingsView(isPresented: .constant(true))
-            .environmentObject(store))
-        func sliders(in view: NSView?) -> Int {
-            guard let view else { return 0 }
-            return (view is NSSlider ? 1 : 0) + view.subviews.map { sliders(in: $0) }.reduce(0, +)
-        }
-        func drawn(watching: Bool) -> Int {
-            store.commsEnabled = watching
-            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-            window.contentView?.layoutSubtreeIfNeeded()
-            return sliders(in: window.contentView)
-        }
-        let off = drawn(watching: false)
-        let on = drawn(watching: true)
-        check("the Comms card draws no slider: Watch Slack on adds none to the \(off) Settings draws",
-              off > 0 && on == off)
-        window.close()
     }
 
     func screenConversations() {

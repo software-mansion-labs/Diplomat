@@ -54,11 +54,12 @@ _NO_SNAPSHOT = object()
 
 
 def _payload(records, evidence, now=T0, limit=LIMIT,
-             deadline=A.RUN_DEADLINE, snapshot=_NO_SNAPSHOT) -> dict:
+             deadline=A.RUN_DEADLINE, snapshot=_NO_SNAPSHOT, quiet=None) -> dict:
     return {
         "now": now,
         "limit": limit,
         "deadline": deadline,
+        **({} if quiet is None else {"quiet": quiet}),
         "records": [r.to_json() for r in records],
         "evidence": evidence.to_json(),
         **({} if snapshot is _NO_SNAPSHOT else {"networkSnapshot": snapshot}),
@@ -118,11 +119,11 @@ def _dump(s: N.Snapshot) -> dict:
 
 
 def _python(records, evidence, now=T0, limit=LIMIT,
-            deadline=A.RUN_DEADLINE, snapshot=_NO_SNAPSHOT) -> dict:
+            deadline=A.RUN_DEADLINE, snapshot=_NO_SNAPSHOT, quiet=A.QUIET_TIMEOUT) -> dict:
     parsed = N.Snapshot.from_json(snapshot) if isinstance(snapshot, dict) else None
     if snapshot is not _NO_SNAPSHOT:
         evidence = replace(evidence, network=N.tasks(parsed))
-    t = A.tick(records, evidence, now, limit, deadline)
+    t = A.tick(records, evidence, now, limit, deadline, quiet=quiet)
 
     def verdict(s: A.Resolution) -> dict:
         return {"state": s.state, "reason": s.reason, "wedged": s.wedged,
@@ -507,6 +508,19 @@ def test_the_deadline_being_off_agrees_too():
     payload = _payload(records, evidence, deadline=None)
     del payload["deadline"]  # absent, the way a front-end with the switch off sends it
     assert _swift(payload) == _python(records, evidence, deadline=None)
+
+
+def test_the_operators_stillness_timeout_agrees_too():
+    """The caller passes the timeout: a side that dropped it would wait out its own default."""
+    still = rec(run_id="still", dispatched_at=T0 - 1500, quiet_digest=A.pane_digest(AT_PROMPT),
+                quiet_since=T0 - 6 * 60)
+    evidence = ev(processes={4242: proc(elapsed=1500)}, tails={"pts/3": AT_PROMPT})
+    swift = _swift(_payload([still], evidence, quiet=5 * 60.0))
+    python = _python([still], evidence, quiet=5 * 60.0)
+    assert swift == python
+    assert python["states"]["still"]["wedged"] and python["reapable"] == ["still"]
+    assert not _python([still], evidence)["states"]["still"]["wedged"], \
+        "the default timeout must not end it, or this case pins nothing"
 
 
 def test_the_fixture_reaches_the_deadline_rung(mixed_results):

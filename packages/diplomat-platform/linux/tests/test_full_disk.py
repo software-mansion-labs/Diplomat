@@ -187,6 +187,7 @@ def test_the_applet_launches_on_a_full_disk(on_volume, quiet_poll, crashes, monk
 def test_a_setting_the_disk_refuses_says_so(on_volume, monkeypatch):
     """A Settings change that could not be saved has no effect, since everything reads
     the file; the screen has to say that rather than show the new value as taken."""
+    from diplomat_app.settingsbind import BAD
     from diplomat_app.settingsview import SettingsView
     from diplomat_app.store import Store
 
@@ -197,18 +198,22 @@ def test_a_setting_the_disk_refuses_says_so(on_volume, monkeypatch):
     monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
     st = Store()
     view = SettingsView(st)
+    view.select("budget")
+    row = view.row("autoBudgetGate")
     before = appconfig.auto_budget_gate()
     on_volume.fill()
-    view._sw_budget.setChecked(not before)
+    row.input.setChecked(not before)
     assert appconfig.auto_budget_gate() == before
-    assert not view._save_error.isHidden()
-    assert "Couldn't save" in view._save_error.text()
+    assert row.input.isChecked() == before
+    assert not row.note_line.isHidden()
+    assert (row.note_line.text(), row.note_line.tone) == (
+        "Couldn't save that change (No space left on device), so it has no effect. "
+        "Set it again once the disk has room.", BAD)
 
     on_volume.drain()
-    view._sw_budget.setChecked(before)
-    view._sw_budget.setChecked(not before)
+    row.input.setChecked(not before)
     assert appconfig.auto_budget_gate() == (not before)
-    assert view._save_error.isHidden()
+    assert row.note_line.isHidden() and row.note_line.text() == ""
     assert st.wait_for_background() == []
 
 

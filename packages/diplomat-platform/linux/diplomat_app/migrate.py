@@ -1,7 +1,8 @@
 """One-time startup migration of the login entry.
 
 :func:`migrate_autostart_entry` brings an installed login entry up to what
-``install/install-autostart.sh`` writes, since nothing re-runs the installer.
+``install/install-login-entry.sh`` and ``install/install-autostart.sh`` write, since
+nothing re-runs the installer.
 """
 
 from __future__ import annotations

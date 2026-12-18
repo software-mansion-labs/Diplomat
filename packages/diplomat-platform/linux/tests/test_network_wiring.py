@@ -3110,7 +3110,8 @@ def test_launch_retires_the_legacy_node_always_and_starts_the_daemon_only_when_o
             pass
 
     class _Store:
-        autofix_poll_started = _Anything()
+        autofix_poll_started = cadences_changed = _Anything()
+        github_poll_minutes = comms_poll_minutes = pipeline_sync_minutes = 5
         network_enabled = switch
 
         def __getattr__(self, name):

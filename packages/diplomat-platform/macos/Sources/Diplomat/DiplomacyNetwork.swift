@@ -167,9 +167,6 @@ extension NetworkSnapshot {
 enum NetworkText {
     static let explanation = "Every job is offered to a shared pool per repository and runs "
         + "in a docker container, possibly on another machine in the pool."
-    static let settingsExplanation = explanation + " While it is on, no agent starts in a "
-        + "terminal on this machine. The pools and the hours a job may take are on the "
-        + "Network screen."
     static let offering = "Offering to the pool…"
     static let offeringHelp = "The daemon has not answered this job's offer. Diplomat asks "
         + "it again until it does."

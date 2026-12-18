@@ -3044,7 +3044,132 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     try pipelineRules(base: base, root: root, t0: t0)
     try pipelineBaseSync(base: base, root: root, t0: t0)
     try pipelineUpdateQueue(base: base, root: root, t0: t0)
+    try pipelinePolicy(base: base, root: root, t0: t0)
     try pipelineScoring(base: base, root: root, t0: t0)
+}
+
+/// The operator's policy (`PipelineSettings.Policy`) in place of `pipeline.json`'s.
+private func pipelinePolicy(base: URL, root: PipelineSettings.Root, t0: Date) throws {
+    section("pipeline policy")
+    let model = try CoreAssets.pipeline()
+    func dir(_ name: String) -> URL { base.appendingPathComponent("policy-" + name) }
+    func rating(_ p: PipelineSettings.Policy) -> PipelineSettings { PipelineSettings(roots: [root], rate: true, policy: p) }
+    let names = ["maxFiles", "maxSourceFiles", "maxSourceLines", "maxTestLines", "diffChars", "bodyChars"]
+    let limits = names.map { n in model.policyLimit(n).map { "\(n) \($0.value) \($0.range)" } ?? "\(n) none" }
+    check(limits == ["maxFiles 6 1...100", "maxSourceFiles 2 1...50", "maxSourceLines 30 1...10000",
+                     "maxTestLines 300 1...100000", "diffChars none", "bodyChars none"],
+          "each limit a policy may set, and its range: \(limits)")
+
+    // Applied: models trimmed, limits only within range, label lists replacing the file's.
+    let none = model.applying(PipelineSettings.Policy())
+    check(none.rater.model == "sonnet" && none.rater.prModel == "opus" && none.floor.maxFiles == 6
+          && none.floor.maxSourceFiles == 2 && none.floor.maxSourceLines == 30 && none.floor.maxTestLines == 300
+          && none.triageLabels == model.triageLabels
+          && none.stopLabels == model.stopLabels, "no policy keeps the file's")
+    let set = model.applying(.init(issueModel: " haiku\n", prModel: "sonnet",
+                                   limits: ["maxFiles": 1, "maxSourceFiles": 50, "maxSourceLines": 0,
+                                            "maxTestLines": 100_001, "diffChars": 1000, "bodyChars": 5],
+                                   skipLabels: "chore,\n Needs Design ,chore", stopLabels: " ,\n"))
+    check(set.rater.model == "haiku" && set.rater.prModel == "sonnet" && set.floor.maxFiles == 1
+          && set.floor.maxSourceFiles == 50 && set.floor.maxSourceLines == 30 && set.floor.maxTestLines == 300
+          && set.rater.diffChars == model.rater.diffChars && set.rater.bodyChars == model.rater.bodyChars
+          && set.triageLabels == ["chore", "Needs Design"] && set.stopLabels == model.stopLabels,
+          "a policy applied: \(set.rater.model) \(set.floor) \(set.rater.diffChars) \(set.triageLabels) \(set.stopLabels)")
+
+    // Decoded as the Linux store hands it on; a field of another type is unset.
+    let full = PipelineSettings(roots: [root], policy: .init(issueModel: "haiku", prModel: "sonnet",
+                                                             limits: ["maxFiles": 3], skipLabels: "chore", stopLabels: "hold"))
+    check(try CommsLog.decoder.decode(PipelineSettings.self, from: CommsLog.encoder.encode(full)) == full,
+          "a policy round-trips")
+    func policy(_ json: String) throws -> PipelineSettings.Policy {
+        try CommsLog.decoder.decode(PipelineSettings.self, from: Data(#"{"roots": [], "policy": \#(json)}"#.utf8)).policy
+    }
+    check(try policy(#"{"issueModel": "", "prModel": "", "limits": {"maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300}, "skipLabels": "", "stopLabels": "chore"}"#)
+          == .init(limits: ["maxFiles": 6, "maxSourceFiles": 2, "maxSourceLines": 30, "maxTestLines": 300],
+                   stopLabels: "chore"), "the Linux store's shape")
+    check(try policy(#"{"issueModel": "haiku", "prModel": 7, "skipLabels": ["wip"], "stopLabels": null}"#)
+          == .init(issueModel: "haiku") && policy(#""haiku""#) == .init()
+          && policy(#"{"limits": {"maxFiles": "3", "maxTestLines": 300}}"#) == .init()
+          && policy(#"{"limits": {"maxFiles": 3.5}}"#) == .init(),
+          "a field of another type is unset, a policy that is no object none")
+
+    // The models: an issue's rating and split, a PR's rating.
+    func fix11() -> Trackers {
+        let t = only([4, 11])
+        t.prs[0].body = "Fixes #4."
+        return t
+    }
+    let issueBy = sync(only([1]), rating(.init()), dir("issue-file"), t0)
+    let issueSet = sync(only([1]), rating(.init(issueModel: "haiku", prModel: "sonnet")), dir("issue-set"), t0)
+    let prSet = sync(fix11(), rating(.init(issueModel: "haiku", prModel: "sonnet")), dir("pr-set"), t0)
+    let unsplit = only([3])
+    unsplit.fractures["Split the storage layer"] = ["parts": [Any](), "why": "one change"]
+    let split = sync(unsplit, PipelineSettings(roots: [root], fix: true, fracture: true, policy: .init(issueModel: "haiku")),
+                     dir("split"), t0)
+    check(issueBy.claude == ["sonnet Typo on the login button"] && issueSet.claude == ["haiku Typo on the login button"]
+          && prSet.claude == ["sonnet Fix the docs link"] && split.claude == ["haiku fracture Split the storage layer"],
+          "the models set: \(issueBy.claude) \(issueSet.claude) \(prSet.claude) \(split.claude)")
+
+    // A changed policy re-rates nothing kept, but rates the next ask.
+    let kept = only([1])
+    let k1 = sync(kept, rating(.init()), dir("kept"), t0, mirror: nil)
+    var upload = fixture().issues[1]
+    upload.assignees = []
+    kept.issues.append(upload)
+    let k2 = sync(kept, rating(.init(issueModel: "haiku", limits: ["maxSourceLines": 5])), dir("kept"),
+                  t0.addingTimeInterval(300), mirror: nil)
+    check(k1.claude == ["sonnet Typo on the login button"] && k2.claude == ["haiku Upload crashes on big files"]
+          && item(k2.result, issueURL(1))?.rating == low && item(k2.result, issueURL(1))?.ratedBy == "local",
+          "a changed policy re-rates nothing kept: \(k1.claude) then \(k2.claude)")
+
+    // Stop and triage labels: the policy's list replaces the file's.
+    func labelled(_ label: String) -> Trackers {
+        let t = only([1])
+        t.issues[0].labels = [label]
+        return t
+    }
+    let stopped = sync(labelled("Chore"), rating(.init(stopLabels: "chore")), dir("stop-set"), t0)
+    let unstopped = sync(labelled("WIP"), rating(.init(stopLabels: "chore")), dir("stop-replaced"), t0)
+    let fileStop = sync(labelled("WIP"), rating(.init()), dir("stop-file"), t0)
+    check(stopped.claude.isEmpty && item(stopped.result, issueURL(1))?.rateRefused == "it carries the label Chore"
+          && unstopped.claude == ["sonnet Typo on the login button"] && fileStop.claude.isEmpty
+          && item(fileStop.result, issueURL(1))?.rateRefused == "it carries the label WIP",
+          "stop labels: \(stopped.claude) \(unstopped.claude) \(fileStop.claude)")
+    let skipped = sync(labelled("type: Chore"), rating(.init(skipLabels: "chore")), dir("skip-set"), t0)
+    let unskipped = sync(labelled("enhancement"), rating(.init(skipLabels: "chore")), dir("skip-replaced"), t0)
+    let fileSkip = sync(labelled("enhancement"), rating(.init()), dir("skip-file"), t0)
+    check(stageOf(skipped.result, issueURL(1)) == "human/human (triaged as type: Chore)"
+          && stageOf(unskipped.result, issueURL(1)) == "candidate/fast"
+          && stageOf(fileSkip.result, issueURL(1)) == "human/human (triaged as enhancement)",
+          "triage labels: \(stageOf(skipped.result, issueURL(1))) \(stageOf(unskipped.result, issueURL(1))) "
+            + stageOf(fileSkip.result, issueURL(1)))
+
+    // The floor's limits, each the one deciding: 3 files, 2 of them source, 5 source lines, 10 test lines.
+    func spread() -> Trackers {
+        let t = fix11()
+        t.prs[0].files = [("src/a.swift", 3, 1, "MODIFIED"), ("src/b.swift", 1, 0, "MODIFIED"),
+                          ("tests/t_test.py", 10, 0, "MODIFIED")]
+        return t
+    }
+    let floors: [(String, Int, String?)] = [
+        ("maxFiles", 2, "changes 3 files (limit 2)"), ("maxFiles", 3, nil), ("maxFiles", 0, nil),
+        ("maxSourceFiles", 1, "changes 2 files outside tests (limit 1)"), ("maxSourceFiles", 2, nil),
+        ("maxSourceLines", 4, "changes 5 lines outside tests (limit 4)"), ("maxSourceLines", 5, nil),
+        ("maxSourceLines", 10_001, nil),
+        ("maxTestLines", 9, "changes 10 test lines (limit 9)"), ("maxTestLines", 10, nil),
+    ]
+    for (name, value, reason) in floors {
+        let s = sync(spread(), rating(.init(limits: [name: value])), dir("floor-\(name)-\(value)"), t0)
+        let rated = s.events.first { $0.kind == .rated && $0.item == prURL(11) }?.detail ?? "not rated"
+        check(item(s.result, prURL(11))?.floor == (reason == nil ? low : PipelineRating(risk: .low, complexity: .medium))
+              && rated.contains(reason ?? "a link and its test") && (reason != nil || !rated.contains("limit")),
+              "\(name) \(value): \(rated)")
+    }
+    let cited = spread()
+    _ = sync(cited, rating(.init(limits: ["maxSourceFiles": 3, "maxSourceLines": 40])), dir("cited"), t0)
+    check(cited.handed.contains { $0.contains("at most 3 source files and 40 source lines") }
+          && !cited.handed.contains { $0.contains("at most 2 source files") },
+          "the rater is told the limits set")
 }
 
 /// Each kept rating of my PRs the rater made under an older scoring is rated again, and the

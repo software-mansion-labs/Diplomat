@@ -113,24 +113,29 @@ DIPLOMAT_SELF_REPO=~/dev/diplomat szpont   # use your own checkout (never pulled
 <details>
 <summary><b>Defaults</b> - the monitors open real terminal windows and push to your PR branches</summary>
 
-Everything here can be changed in Settings (⚙︎).
+Each row is a setting (⚙︎); [Settings](docs/settings.md) lists every one with its range.
 
 | Behaviour | Default |
 |---|---|
-| Fix my PRs: conflicts, failing CI and review threads | **on** |
+| Fix my PRs: conflicts, failing CI and review threads | **on**, 3 tries per conflicting commit |
 | Review PRs that request me | **on**, from any author (an allowlist narrows it) |
-| Depth of those reviews | **standard**; my own PRs **max** (a per-author table sets others) |
-| Submit approve / request-changes verdicts | **off**, a neutral `COMMENT` review |
-| Thank-you review (body only) on a perfectly clean PR | **on** |
+| Depth of those reviews | **standard**; my own PRs **max** (a per-author table sets others); replies to threads on my PRs **deep** |
+| Approve or request changes | **off**, a neutral `COMMENT` review |
+| Thank-you note on a clean PR (a comment, never an approval) | **on** |
 | Act on my `!Diplomat` comments on PRs and issues | **on**, any of the last 30 days without your 👀 |
-| Nudge agents stalled on API errors | **on** |
+| Start queued tasks automatically | **on** |
 | Automatic agents running at once | **2** (1-16) |
+| Check GitHub | every **3 minutes** |
 | Hold automatic work when the limit runs low | **on**: 95% confidence; until a task can be priced, keeps 20% of a window (or $1 of credit once Hermes has billed a task) |
-| Give up on an automatic run after 4 h | **on** |
-| Offer every job to the Diplomacy Network | **off** |
-| Agent runner | **Claude Code** (or OpenCode, Hermes) |
+| Hold automatic work below free memory / free disk | **20%** / **5 GiB**; stop the heaviest agent below **5%** memory |
+| Continue agents stalled on Claude API errors | **on** |
+| Count a silent agent as done | after **20 minutes** |
+| Give up on an automatic run | **on**, after **4 h** |
+| Agent | **Claude Code** (or OpenCode, Hermes), on the model it picks |
 | Where agents run | **a terminal window each** (or headless, in tmux) |
-| Comms (Slack watcher) | **off** |
+| Open at login, reopen after a crash, update daily at 06:00 | as installed; `install-autostart.sh` turns all three on |
+| Offer every job to the Diplomacy Network | **off** |
+| Watch Slack (Comms) | **off**; checks every 5 minutes once on |
 | Act on my `c.c. Diplomat` Slack messages, while Comms watches | **on**, any of the last 7 days without your `:diplomat-is-working-on-this:` |
 | Pipeline: rating, fix PRs, fast track, merges with admin rights | **off**, each switch |
 

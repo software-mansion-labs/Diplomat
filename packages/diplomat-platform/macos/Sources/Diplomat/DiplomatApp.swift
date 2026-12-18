@@ -275,6 +275,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if env["DIPLOMAT_APPLOG_TEST"] == "1" {
             Task { @MainActor in exit(await AppLogTest.run() ? 0 : 1) }
         }
+        if env["DIPLOMAT_SETTINGS_TEST"] == "1" {
+            Task { @MainActor in exit(SettingsTest.run() ? 0 : 1) }
+        }
         // Reopen self-test: a window closed on Settings reopens on the panel, one closed
         // on another screen keeps it. Orders no window in. Exit code = pass/fail.
         if env["DIPLOMAT_REOPEN_TEST"] == "1" {
@@ -293,10 +296,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Task.detached { exit(RelaunchTest.run() ? 0 : 1) }
             }
         }
-        // App-window self-test: the launch mode and the window's shape. Orders no
-        // window in. Exit code = pass/fail.
+        // App-window self-test: the launch mode, the window's shape and the startup agents.
+        // Orders no window in. Exit code = pass/fail.
         if env["DIPLOMAT_WINDOW_TEST"] == "1" {
-            Task { @MainActor in exit(WindowTest.run() ? 0 : 1) }
+            Task { @MainActor in
+                let window = WindowTest.run()
+                exit(await WindowTest.startupAgents() && window ? 0 : 1)
+            }
         }
         // Revival self-test: who brings a dead app back and who leaves it closed, and
         // what a deliberate quit is. Every job step is a fixture and the quit mark a
@@ -937,7 +943,7 @@ enum Dump {
                 conflict.home = root
                 print(spawnable(conflict.buildPrompt()))
                 print("\n----- REVIEW prompt it would spawn (#\(s.number), Deep · known-mine · flags off/off/on) -----")
-                var review = ReviewConfig(depth: "deep", target: .specific, me: me,
+                var review = ReviewConfig(depth: Store.autofixThreadsDefaultDepth, target: .specific, me: me,
                                           markReady: false, leaveReviews: false, replyToReviews: true,
                                           specificPR: String(s.number), specificAuthor: .mine)
                 review.home = root

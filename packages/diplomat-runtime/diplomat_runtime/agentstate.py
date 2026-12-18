@@ -7,7 +7,7 @@ bug into the others, and the macOS front-end answered all four differently again
 
 Here they are one function and six projections of its result:
 
-    resolve(records, evidence, now, deadline) -> {run_id: Resolution}
+    resolve(records, evidence, now, deadline, quiet) -> {run_id: Resolution}
 
     in_flight(...)  cap_load(...)  rows(...)  retirable(...)  reapable(...)
     close_on_retire(...)
@@ -46,8 +46,8 @@ than letting it pass silently.
 The one deliberate exception is :data:`RUN_DEADLINE`, which ends a run on its age
 rather than on evidence about it — the outermost backstop, for the runs every other
 rung is structurally unable to end. It fires only when a caller passes one (the
-operator's switch, Settings → STALLED AGENTS) and only on a positive reading that
-the account still has tokens to spend.
+operator's switch, Settings → Give up on an automatic task) and only on a positive
+reading that the account still has tokens to spend.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import apiwatch, completion
 from .prref import LocalRepo, item_key_from_url, repo_of_key, split_item_key
@@ -276,7 +276,8 @@ FIRST_TURN_GRACE = 45.0
 #: dispatch stamp and the exec, plus ``etime`` rounding.
 PID_ADOPTION_SLACK = 30.0
 
-#: How long a run's screen may sit perfectly unchanged before it is called over.
+#: How long a run's screen may sit perfectly unchanged before it is called over,
+#: unless the operator set another length (:func:`appconfig.agent_quiet`).
 #:
 #: The backstop, for the runs the turn report cannot reach: a runner with no hooks, a
 #: spawn whose settings could not be staged, an agent wedged mid-turn with its status
@@ -294,7 +295,7 @@ QUIET_TIMEOUT = 20 * 60.0
 
 #: How long a run may go on before it is called over whatever else the evidence says -
 #: the outermost backstop, offered as a switch (:func:`appconfig.run_deadline`) rather
-#: than applied unconditionally.
+#: than applied unconditionally, and this long unless the operator set another length.
 #:
 #: Beneath :data:`QUIET_TIMEOUT` sits the same argument one rung further out. The
 #: stillness clock ends a wedged run by reading its screen, so it ends nothing on a run
@@ -799,7 +800,8 @@ def _reap_cooling(record: RunRecord, now: float, period: float) -> bool:
             and now - record.reap_refused_at < period)
 
 
-def went_quiet(record: RunRecord, now: float) -> float | None:
+def went_quiet(record: RunRecord, now: float,
+               timeout: float = QUIET_TIMEOUT) -> float | None:
     """How long this run's screen has been perfectly still, once that is long enough
     to call it over — ``None`` otherwise.
 
@@ -812,10 +814,10 @@ def went_quiet(record: RunRecord, now: float) -> float | None:
     Silent for one timeout after a reap this backstop asked for reached nothing; see
     :func:`_reap_cooling`.
     """
-    if record.quiet_since is None or _reap_cooling(record, now, QUIET_TIMEOUT):
+    if record.quiet_since is None or _reap_cooling(record, now, timeout):
         return None
     quiet = now - record.quiet_since
-    return quiet if quiet >= QUIET_TIMEOUT else None
+    return quiet if quiet >= timeout else None
 
 
 # MARK: - The resolver
@@ -842,13 +844,15 @@ def _reported(record: RunRecord, evidence: Evidence) -> tuple[str, float] | None
 
 
 def resolve(records: list[RunRecord], evidence: Evidence, now: float,
-            deadline: float | None = None) -> dict[str, Resolution]:
+            deadline: float | None = None,
+            quiet: float = QUIET_TIMEOUT) -> dict[str, Resolution]:
     """Every run's state, from one pass of evidence. Pure."""
-    return {r.run_id: resolve_one(r, evidence, now, deadline) for r in records}
+    return {r.run_id: resolve_one(r, evidence, now, deadline, quiet) for r in records}
 
 
 def resolve_one(record: RunRecord, evidence: Evidence, now: float,
-                deadline: float | None = None) -> Resolution:
+                deadline: float | None = None,
+                quiet: float = QUIET_TIMEOUT) -> Resolution:
     """One run's state, by a fixed ladder.
 
     The order is the precedence, and each rung is either positive evidence or an
@@ -904,7 +908,8 @@ def resolve_one(record: RunRecord, evidence: Evidence, now: float,
         return replace(done(FINISHED, _REPORTED_REASON[reported[0]]),
                        reported=reported[0] == completion.IDLE)
 
-    out = _resolve_local(record, evidence, now, done)
+    clocks = _Clocks(quiet, RUN_DEADLINE if deadline is None else deadline)
+    out = _resolve_local(record, evidence, now, clocks, done)
     if out.state != RUNNING and not (out.first_run is not None
                                      and out.state == AWAITING_INPUT):
         return out
@@ -1044,7 +1049,15 @@ def lapsed_for(record: RunRecord, now: float, deadline: float | None) -> float |
     return age if age >= deadline else None
 
 
-def _resolve_local(record: RunRecord, evidence: Evidence, now: float,
+class _Clocks(NamedTuple):
+    """The stillness backstop's timeout, and how long a first-run screen is exempt
+    from it."""
+
+    quiet: float
+    first_run_hold: float
+
+
+def _resolve_local(record: RunRecord, evidence: Evidence, now: float, clocks: _Clocks,
                    done) -> Resolution:
     """A run whose agent is a process on this machine.
 
@@ -1063,8 +1076,8 @@ def _resolve_local(record: RunRecord, evidence: Evidence, now: float,
 
     if record.pid is None:
         if record.untracked:
-            return _resolve_untracked(record, evidence, now, done)
-        return _resolve_without_pid(record, evidence, now, age, done)
+            return _resolve_untracked(record, evidence, now, clocks, done)
+        return _resolve_without_pid(record, evidence, now, age, clocks, done)
 
     proc = table.get(record.pid)
     if proc is None:
@@ -1091,7 +1104,7 @@ def _resolve_local(record: RunRecord, evidence: Evidence, now: float,
         return done(FINISHED,
                     f"pid {record.pid} is {proc.elapsed:.0f}s old but the run is "
                     f"{age:.0f}s old")
-    return _classify_activity(record, evidence, now, done,
+    return _classify_activity(record, evidence, now, clocks, done,
                               _released(record, f"pid {record.pid} alive"))
 
 
@@ -1102,7 +1115,7 @@ def _released(record: RunRecord, alive_reason: str) -> str:
 
 
 def _resolve_without_pid(record: RunRecord, evidence: Evidence, now: float,
-                         age: float, done) -> Resolution:
+                         age: float, clocks: _Clocks, done) -> Resolution:
     """A run this applet booked but has no pid for.
 
     Two things produce one. A spawn whose shell has not written its pid file yet -
@@ -1121,7 +1134,7 @@ def _resolve_without_pid(record: RunRecord, evidence: Evidence, now: float,
         return done(UNKNOWN,
                     f"no pid, and the agent scan {evidence.live_agents.reason or 'failed'}")
     if record.item is not None and record.item in evidence.live_agents.value:
-        return _classify_activity(record, evidence, now, done,
+        return _classify_activity(record, evidence, now, clocks, done,
                                   f"an agent is up on PR #{record.pr_number}")
     if age <= SPAWN_GRACE:
         return done(STARTING, f"dispatched {age:.0f}s ago, no pid yet")
@@ -1135,7 +1148,7 @@ def _resolve_without_pid(record: RunRecord, evidence: Evidence, now: float,
 
 
 def _resolve_untracked(record: RunRecord, evidence: Evidence, now: float,
-                       done) -> Resolution:
+                       clocks: _Clocks, done) -> Resolution:
     """A run synthesized from a sighting in the process table.
 
     It has no pid of its own and no dispatch stamp to be young against, so the scan
@@ -1151,13 +1164,13 @@ def _resolve_untracked(record: RunRecord, evidence: Evidence, now: float,
         return done(UNKNOWN,
                     f"the agent scan {evidence.live_agents.reason or 'failed'}")
     if record.item in evidence.live_agents.value:
-        return _classify_activity(record, evidence, now, done,
+        return _classify_activity(record, evidence, now, clocks, done,
                                   _released(record, "found in process table"))
     return done(FINISHED, "gone from the process table")
 
 
-def _classify_activity(record: RunRecord, evidence: Evidence, now: float, verdict,
-                       alive_reason: str) -> Resolution:
+def _classify_activity(record: RunRecord, evidence: Evidence, now: float,
+                       clocks: _Clocks, verdict, alive_reason: str) -> Resolution:
     """Working, or finished its turn and waiting at the prompt?
 
     An agent is spawned into an INTERACTIVE session, so finishing its work is not
@@ -1192,13 +1205,13 @@ def _classify_activity(record: RunRecord, evidence: Evidence, now: float, verdic
     frozen ``esc to interrupt`` of an agent that died mid-turn is the exact case that
     otherwise holds a bay until a human closes the window.
 
-    A first-run screen is exempt while it has been still for less than
-    :data:`RUN_DEADLINE`: it is still by nature, and ending its run hands the bay to the
-    next poll, whose agent stops at the same screen. A tick that cannot read the screen
-    goes by the last one read (:attr:`RunRecord.at_first_run`). Past
-    :data:`RUN_DEADLINE`, and at once for a released run, the backstop ends it after
-    all: the run deadline does not reach every run (an untracked or released one, one
-    started by hand, any while no token reading says there is room).
+    A first-run screen is exempt while it has been still for less than the run deadline
+    (:data:`RUN_DEADLINE` while that is off): it is still by nature, and ending its run
+    hands the bay to the next poll, whose agent stops at the same screen. A tick that
+    cannot read the screen goes by the last one read (:attr:`RunRecord.at_first_run`).
+    Past that, and at once for a released run, the backstop ends it after all: the run
+    deadline does not reach every run (an untracked or released one, one started by
+    hand, any while no token reading says there is room).
     """
     shown = evidence.tails.value.get(record.tty) if evidence.tails.ok and record.tty else None
     screen = apiwatch.first_run_screen(shown) if shown is not None else None
@@ -1208,8 +1221,8 @@ def _classify_activity(record: RunRecord, evidence: Evidence, now: float, verdic
     def done(state: str, reason: str) -> Resolution:
         return replace(verdict(state, reason), first_run=screen)
 
-    quiet = went_quiet(record, now)
-    if quiet is not None and not (held and quiet < RUN_DEADLINE):
+    quiet = went_quiet(record, now, clocks.quiet)
+    if quiet is not None and not (held and quiet < clocks.first_run_hold):
         # The one rung that stamps `wedged`; see :attr:`Resolution.wedged`.
         return replace(done(FINISHED, f"{alive_reason}; its screen has not changed in "
                                       f"{apiwatch.human_interval(quiet)}"), wedged=True)
@@ -1351,8 +1364,8 @@ def synthesize_untracked(records: list[RunRecord], live_agents: Observation,
 
 
 def release_ended(records: list[RunRecord], states: dict[str, Resolution],
-                  evidence: Evidence, now: float,
-                  deadline: float | None = None) -> list[tuple[RunRecord, Resolution]]:
+                  evidence: Evidence, now: float, deadline: float | None = None,
+                  quiet: float = QUIET_TIMEOUT) -> list[tuple[RunRecord, Resolution]]:
     """Released records, each with its resolution, for the runs this pass ended whose
     agent is still up.
 
@@ -1399,7 +1412,7 @@ def release_ended(records: list[RunRecord], states: dict[str, Resolution],
                          quiet_digest=r.quiet_digest, quiet_since=r.quiet_since,
                          reap_refused_at=r.reap_refused_at,
                          untracked=True, released=True)
-        verdict = resolve_one(heir, evidence, now, deadline)
+        verdict = resolve_one(heir, evidence, now, deadline, quiet)
         if verdict.state not in ENDED or verdict.wedged:
             taken.add(run_id)
             out.append((heir, verdict))
@@ -1580,7 +1593,8 @@ class Tick:
 
 
 def tick(records: list[RunRecord], evidence: Evidence, now: float, limit: int,
-         deadline: float | None = None, roots: tuple[LocalRepo, ...] = ()) -> Tick:
+         deadline: float | None = None, roots: tuple[LocalRepo, ...] = (),
+         quiet: float = QUIET_TIMEOUT) -> Tick:
     """Fold one pass of evidence into every answer, in the one order that is correct.
 
     The order is the reason this is a function rather than a convention each caller
@@ -1597,8 +1611,8 @@ def tick(records: list[RunRecord], evidence: Evidence, now: float, limit: int,
     records = adopt_ttys(records, evidence.processes, evidence.live_agents)
     records = observe_quiescence(records, evidence.tails, now)
     records = synthesize_untracked(records, evidence.live_agents, now, roots)
-    states = resolve(records, evidence, now, deadline)
-    for heir, verdict in release_ended(records, states, evidence, now, deadline):
+    states = resolve(records, evidence, now, deadline, quiet)
+    for heir, verdict in release_ended(records, states, evidence, now, deadline, quiet):
         records = records + [heir]
         states[heir.run_id] = verdict
     load = cap_load(records, states)

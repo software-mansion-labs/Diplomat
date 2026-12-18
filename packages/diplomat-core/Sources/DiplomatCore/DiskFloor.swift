@@ -8,8 +8,9 @@ import Glibc
 /// The free space below which this machine starts none of the disk-hungry work it
 /// starts on its own: no automatic agent (each makes a worktree and installs into it)
 /// and no scheduled self-update (a merge that hits ENOSPC halfway leaves a
-/// half-updated checkout). The floor is `minFreeDiskGiB` in `assets/config.json`,
-/// shared with the Python twin `diskfloor.py`; `DIPLOMAT_MIN_FREE_DISK_MIB` overrides it.
+/// half-updated checkout). The floor is `minFreeDiskGiB` in `~/.diplomat/config.json`,
+/// else in `assets/config.json`, shared with the Python twin `diskfloor.py`;
+/// `DIPLOMAT_MIN_FREE_DISK_MIB` overrides both.
 ///
 /// Free space is what `statfs` reports available to an unprivileged writer
 /// (`f_bavail`), the number `shutil.disk_usage` reads on the Python side. Not
@@ -31,16 +32,24 @@ public enum DiskFloor {
     }
 
     public static let envOverride = "DIPLOMAT_MIN_FREE_DISK_MIB"
+    /// Same key as the asset's.
+    public static let settingKey = "minFreeDiskGiB"
+    /// In GiB; a setting outside it is ignored.
+    public static let settingRange = 0.0...500.0
 
-    /// The floor in bytes, or nil when neither the override nor the asset names one.
-    /// `asset` is `minFreeDiskGiB` as `assets/config.json` gives it.
+    /// The floor in bytes, or nil when none of the override, the setting and the asset
+    /// names one. `setting` and `asset` are in GiB.
     public static func floor(env: [String: String] = ProcessInfo.processInfo.environment,
+                             setting: Double? = AgentModel.configNumber(settingKey),
                              asset: Double? = (try? CoreAssets.config())?.minFreeDiskGiB)
         -> Int64? {
         if let raw = env[envOverride], !raw.isEmpty, raw.allSatisfy({ $0.isASCII && $0.isNumber }) {
             // Digits only, as Python's `isdigit` reads it; past Int64 means no disk passes.
             let mib = min(Int64(raw) ?? .max, Int64.max >> 20)
             return mib << 20
+        }
+        if let gib = setting, settingRange.contains(gib) {
+            return Int64((gib * Double(1 << 30)).rounded(.down))
         }
         guard let gib = asset, gib.isFinite, gib >= 0 else { return nil }
         return Int64(exactly: (gib * Double(1 << 30)).rounded(.down)) ?? .max

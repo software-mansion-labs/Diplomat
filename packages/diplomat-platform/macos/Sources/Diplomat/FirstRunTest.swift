@@ -381,6 +381,40 @@ enum FirstRunTest {
                 && !TerminalFocus.pressKeys(tty: "ttys999", ["Down"], showing: { _ in true })
                 && untrusted.typed.isEmpty)
 
+        func stillness() async {
+            let busy = pane("still", "● Reading files…\n⏵⏵ bypass permissions on · esc to interrupt")
+            let id = book("Auto · still", account: work, folder: repo, busy)
+            agents.append(busy)
+            for _ in 0..<50 where !(tmuxRun(["capture-pane", "-p", "-t", "=still:"]) ?? "")
+                .contains("esc to interrupt") { usleep(100_000) }
+            usleep(5_500_000)
+            pin()
+            _ = await store.settleAgents()
+            AgentRegistry.update { book in
+                book.map { r in
+                    var r = r
+                    if r.runID == id { r.quietSince = r.quietSince.map { $0 - 360 } }
+                    return r
+                }
+            }
+            pin()
+            let kept = await store.agentTick()
+            store.writesConfig = true
+            store.agentQuietMinutes = 1
+            store.runDeadlineHours = 100
+            store.writesConfig = false
+            check("Settings writes the stillness timeout and the deadline's length clamped",
+                  AppConfig.agentQuietMinutes == 5 && AppConfig.runDeadline == 72 * 3600
+                    && store.agentQuietMinutes == 5 && store.runDeadlineHours == 72)
+            pin()
+            let cut = await store.agentTick()
+            check("a screen still six minutes is no wedge under the default stillness timeout",
+                  kept.tick.states[id].map { $0.state == .running && !$0.wedged } == true)
+            check("…and is one under the operator's five minutes",
+                  cut.tick.states[id]?.wedged == true && cut.tick.reapable.map(\.runID).contains(id))
+        }
+        await stillness()
+
         if let claude = ProcessInfo.processInfo.environment["DIPLOMAT_FIRSTRUN_CLAUDE"], !claude.isEmpty {
             // Claude Code itself, signed in nowhere but past its setup.
             let account = scratch.appendingPathComponent("real")

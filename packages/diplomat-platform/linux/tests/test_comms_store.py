@@ -1905,7 +1905,7 @@ def test_the_docs_name_exactly_the_comms_json_keys_linux_reads(monkeypatch):
     monkeypatch.setattr(comms, "tunables", lambda: Recording(core.comms()))
     monkeypatch.setattr("diplomat_runtime.promptcore.core_bin", lambda: "/bin/core")
     monkeypatch.setattr("subprocess.Popen", _answering_core([]))
-    comms.poll_secs(), comms.tick({}), comms.auth()
+    comms.poll_secs(comms.default_poll_minutes()), comms.tick({}), comms.auth()
     comms.default_model()
     readme = (core.assets_dir() / "README.md").read_text(encoding="utf-8")
     row = next(r for r in readme.splitlines() if r.startswith("| `comms.json` |"))
@@ -1916,10 +1916,26 @@ def test_the_docs_name_exactly_the_comms_json_keys_linux_reads(monkeypatch):
 @pytest.mark.parametrize("raw", ["inf", "1e12", "-inf", "nan"])
 def test_an_extreme_period_is_held_to_one_a_timer_can_take(monkeypatch, raw):
     monkeypatch.setenv("DIPLOMAT_COMMS_SECS", raw)
-    secs = comms.poll_secs()
+    secs = comms.poll_secs(5)
     assert comms.tunables()["minPollSecs"] <= secs <= comms.MAX_POLL_SECS
     # What app.py hands QTimer.setInterval, an int32 of milliseconds.
     assert int(secs * 1000) < 2 ** 31
+
+
+def test_the_poll_setting_defaults_to_poll_secs_in_whole_minutes(monkeypatch):
+    assert comms.default_poll_minutes() == 5
+    for asked, minutes in [(150, 2), (20, 1), (float("inf"), 1), (10**9, 60)]:
+        monkeypatch.setattr(comms, "tunables", lambda asked=asked: {"pollSecs": asked})
+        assert comms.default_poll_minutes() == minutes
+
+
+def test_the_poll_period_is_its_setting_unless_the_override_is_set(monkeypatch):
+    monkeypatch.delenv("DIPLOMAT_COMMS_SECS", raising=False)
+    assert [comms.poll_secs(m) for m in (1, 20, 60)] == [60.0, 1200.0, 3600.0]
+    monkeypatch.setenv("DIPLOMAT_COMMS_SECS", "90")
+    assert comms.poll_secs(20) == 90.0
+    monkeypatch.setenv("DIPLOMAT_COMMS_SECS", "nan")
+    assert comms.poll_secs(20) == 1200.0
 
 
 # MARK: - the log's file
@@ -1957,3 +1973,16 @@ def test_an_append_waits_for_the_log_lock():
 def test_the_report_dir_follows_the_comms_dir():
     assert comms.reports_dir() == Path(os.environ["DIPLOMAT_COMMS_DIR"]) / "reports"
     assert comms.events_path() == Path(os.environ["DIPLOMAT_COMMS_DIR"]) / "events.jsonl"
+
+
+@needs_core
+def test_a_comms_review_and_fix_go_at_the_comms_depth(comms_store, monkeypatch):
+    assert comms_store.comms_depth == ""
+    comms_store.comms_depth = "quick"
+    comms_store.issues = [_issue(7)]
+    _tick(comms_store, monkeypatch, _ask(1, "review", 13))
+    _tick(comms_store, monkeypatch, (_message(2, "please fix #7"), _decision("fix_issue", 7)))
+    assert {r.key: r.config["depth"] for r in comms_store.requested_work} == {
+        qkey("review", 13): "quick", qkey("issues", 7): "quick"}
+    comms_store.comms_depth = "severe"
+    assert comms_store.comms_depth == ""

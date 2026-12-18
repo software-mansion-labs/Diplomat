@@ -319,8 +319,7 @@ def idle_limit_rows(store: Store) -> list[tuple[ConfigSlider, SettingRow]]:
         (leased, SettingRow(
             "Take a held device back after", leased, stacked=True,
             summary="From its agent, once its screen stops changing. It then counts "
-                    "as free.",
-            detail="A change to either reaches the allocator within a minute.")),
+                    "as free.")),
     ]
 
 

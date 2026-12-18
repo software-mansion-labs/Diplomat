@@ -18,7 +18,7 @@ enum SelfUpdate {
     }
 
     /// Where the running build stands vs the checkout's upstream — the payload behind
-    /// the Settings "UPDATE" section. Mirrors `selfupdate.check`'s dict.
+    /// Settings → General → Updates. Mirrors `selfupdate.check`'s dict.
     struct CheckResult: Equatable {
         var commit: String?
         var branch: String?
