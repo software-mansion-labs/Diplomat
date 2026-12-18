@@ -149,6 +149,20 @@ enum UpdateTest {
               failed.error == "build-app.sh: x.swift:1:8: error: no such module 'X'", "\(failed)")
         stub(builds)
 
+        let staged = scratch.appendingPathComponent("staged")
+        let cleared = scratch.appendingPathComponent("cleared")
+        let assemble = scratch.appendingPathComponent("assemble")
+        try? "#!/bin/bash\ntrap \"mv '\(staged.path)' '\(cleared.path)'\" EXIT\ntouch '\(staged.path)'\nsleep 30\n"
+            .write(to: assemble, atomically: true, encoding: .utf8)
+        chmod(assemble.path, 0o755)
+        try? "".write(to: profile, atomically: true, encoding: .utf8)
+        stub("'\(assemble.path)'")
+        let stopped = rebuild(timeout: 2)
+        check("a build given up on at the timeout runs its scripts' exit traps",
+              stopped.error == "build-app.sh timed out after 2s" && fm.fileExists(atPath: cleared.path)
+                  && !fm.fileExists(atPath: staged.path), "\(stopped)")
+        stub(builds)
+
         try? "trap '' TERM\nsleep 30 &\necho $$ $! > '\(jobs.path)'\nwait\n"
             .write(to: profile, atomically: true, encoding: .utf8)
         let hung = rebuild(timeout: 2)
@@ -158,7 +172,7 @@ enum UpdateTest {
         let left = pids.filter { kill($0, 0) == 0 }
         left.forEach { kill($0, SIGKILL) }
         check("a profile that hangs and ignores a terminate is given up on at the timeout",
-              hung.error == "build-app.sh timed out after 2s" && hung.seconds < 10
+              hung.error == "build-app.sh timed out after 2s" && hung.seconds < 15
                   && !fm.fileExists(atPath: built.path), "\(hung)")
         check("…and killed with the job it started", pids.count == 2 && left.isEmpty,
               "\(pids), left \(left)")

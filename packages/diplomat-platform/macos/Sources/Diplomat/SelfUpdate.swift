@@ -152,8 +152,9 @@ enum SelfUpdate {
     ///
     /// The output goes to a file, not a pipe: a job the login profile leaves in the
     /// background would hold a pipe open past the build's exit. Past `timeout` (a cold
-    /// release build takes a while) the whole process group is killed, as a profile that
-    /// ignores SIGTERM outlives a terminate, and so do the jobs it starts.
+    /// release build takes a while) the whole process group gets SIGTERM, so the build
+    /// scripts' exit traps clear their staging, then SIGKILL after a 5 s grace, as a profile
+    /// that ignores SIGTERM outlives a terminate, and so do the jobs it starts.
     static func rebuild(timeout: TimeInterval = 1800) throws {
         let script = RepoPaths.installDir.appendingPathComponent("build-app.sh").path
         guard FileManager.default.fileExists(atPath: script) else {
@@ -182,7 +183,11 @@ enum SelfUpdate {
         }
         if exited.wait(timeout: .now() + timeout) == .timedOut {
             // `Process` makes the shell its group's leader.
-            kill(-p.processIdentifier, SIGKILL)
+            let group = -p.processIdentifier
+            kill(group, SIGTERM)
+            let grace = Date().addingTimeInterval(5)
+            while kill(group, 0) == 0, Date() < grace { usleep(50_000) }
+            kill(group, SIGKILL)
             throw UpdateError(message: "build-app.sh timed out after \(Int(timeout))s")
         }
         if p.terminationStatus != 0 {
