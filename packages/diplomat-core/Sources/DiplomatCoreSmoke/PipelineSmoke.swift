@@ -161,6 +161,8 @@ private final class Trackers {
         var archived = false
         /// Linear's `name` for it, the full name, is another: `<displayName> Smith`.
         var creator = (id: "U_REPORTER", displayName: "Reporter")
+        /// Filed by an integration: Linear names no creator.
+        var creatorless = false
         var url: String { linearPage(identifier, title) }
     }
     static let tested = [(path: "src/a.swift", add: 3, del: 1, type: "MODIFIED"),
@@ -818,6 +820,7 @@ private final class Trackers {
                                     "description": t.description, "url": t.url, "updatedAt": t.updated]
             n["assignee"] = t.assignee.map { ["id": $0.id, "name": $0.name] as Any } ?? NSNull()
             n["creator"] = ["id": t.creator.id, "displayName": t.creator.displayName, "name": t.creator.displayName + " Smith"]
+            if t.creatorless { n["creator"] = NSNull() }
             n["archivedAt"] = t.archived ? at("09:00") as Any : NSNull()
             n["labels"] = ["pageInfo": ["hasNextPage": t.moreLabels], "nodes": t.labels.map { ["id": $0, "name": name($0)] }] as [String: Any]
             n["parent"] = t.parent.map { ["url": $0] as Any } ?? NSNull()
@@ -8320,6 +8323,21 @@ private func pipelineFixScope(base: URL, root: PipelineSettings.Root, team: Pipe
               && s.result.unread == (rechecked.isEmpty ? [] : ["acme/app"]),
               "a failed recheck under \(scope): held \(held.sorted()), \(t.linearOps), unread \(s.result.unread)")
     }
+    // Under Mine, my part of a Linear issue filed by no one but assigned to me goes by that issue;
+    // a part of an issue read only as a merged PR's closing reference, by its own lineage.
+    let unfiled = only([])
+    var given = fixture().tickets[0]
+    (given.assignee, given.creatorless) = (("U_OP", "Op"), true)
+    unfiled.tickets = [given, .init(id: "lin-11", identifier: "ENG-11", title: "My part of an integration's",
+                                    description: part(of: linearURL("ENG-1"), by: ""), labels: ["lab-rl", "lab-cl"],
+                                    updated: at("09:00"), parent: given.url, creator: ("U_OP", "Op"))]
+    unfiled.issues = [.init(number: 40, title: "Part of a done one", body: part(of: issueURL(41), by: opLogin), labels: lowLow,
+                            updated: at("10:00"), parent: 41, author: opLogin, association: "MEMBER")]
+    unfiled.prs = [.init(number: 42, title: "Fix the done one", labels: ["risk:low"], updated: at("09:00"), state: "MERGED",
+                         headRef: "done", head: sha("42"), closes: [41])]
+    let unfiledMine = sync(unfiled, settings(.mine), dir("unfiled"), t0, mirror: nil)
+    check(fixed(unfiledMine) == ["#40", "ENG-11"] && unfiledMine.result.notices.isEmpty,
+          "parts of an integration's and a done issue under Mine: \(fixed(unfiledMine).sorted()) \(unfiledMine.result.notices)")
     // Out of scope, an issue is neither held nor withdrawn from Start fix; taken over, it is fixed.
     let left = sync(mixed(), settings(.mine), dir("left"), t0, mirror: nil)
     var taking = settings(.mine)
