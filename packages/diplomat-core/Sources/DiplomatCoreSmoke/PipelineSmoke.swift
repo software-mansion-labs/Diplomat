@@ -63,6 +63,7 @@ private final class Trackers {
         var parent: Int?
         var subs: [Int] = []
         var author = "reporter"
+        var association = "NONE"
         /// Labels past what one read lists.
         var moreLabels = 0
         var type: String?
@@ -160,6 +161,8 @@ private final class Trackers {
         var archived = false
         /// Linear's `name` for it, the full name, is another: `<displayName> Smith`.
         var creator = (id: "U_REPORTER", displayName: "Reporter")
+        /// Filed by an integration: Linear names no creator.
+        var creatorless = false
         var url: String { linearPage(identifier, title) }
     }
     static let tested = [(path: "src/a.swift", add: 3, del: 1, type: "MODIFIED"),
@@ -273,6 +276,9 @@ private final class Trackers {
     var nextIssue = 101
     var nextTicket = 4
     var onGH: (() -> Void)?
+    /// The text of the `gh api graphql` query being answered: an issue's author association
+    /// is answered only when it asks for it.
+    var query = ""
     /// Run before a Linear call answers, with its operation.
     var onLinear: ((String) -> Void)?
     /// The checks the base branch requires: by the protection rule as anyone but an admin
@@ -336,6 +342,7 @@ private final class Trackers {
 
         if args.starts(with: ["api", "graphql"]) {
             let query = field("query") ?? ""
+            self.query = query
             if query.contains("addSubIssue") {
                 if failSubIssue { return failed("Bad Gateway (HTTP 502)") }
                 guard let p = field("issueId").flatMap({ Int($0.dropFirst(2)) }),
@@ -706,6 +713,7 @@ private final class Trackers {
         var n: [String: Any] = ["number": i.number, "id": "I_\(i.number)", "title": i.title, "body": i.body,
                                 "url": issueURL(i.number), "updatedAt": i.updated, "state": "OPEN"]
         n["author"] = ["login": i.author]
+        if query.contains("authorAssociation") { n["authorAssociation"] = i.association }
         n["assignees"] = ["nodes": i.assignees.map { ["login": $0] }]
         n["labels"] = labels(i.labels, more: i.moreLabels)
         n["parent"] = i.parent.map { ["url": issueURL($0)] as Any } ?? NSNull()
@@ -816,6 +824,7 @@ private final class Trackers {
                                     "description": t.description, "url": t.url, "updatedAt": t.updated]
             n["assignee"] = t.assignee.map { ["id": $0.id, "name": $0.name] as Any } ?? NSNull()
             n["creator"] = ["id": t.creator.id, "displayName": t.creator.displayName, "name": t.creator.displayName + " Smith"]
+            if t.creatorless { n["creator"] = NSNull() }
             n["archivedAt"] = t.archived ? at("09:00") as Any : NSNull()
             n["labels"] = ["pageInfo": ["hasNextPage": t.moreLabels], "nodes": t.labels.map { ["id": $0, "name": name($0)] }] as [String: Any]
             n["parent"] = t.parent.map { ["url": $0] as Any } ?? NSNull()
@@ -1495,20 +1504,21 @@ func pipelineSmoke() throws {
         #"{"kind":"fixIssue","repo":"acme/app","number":1,"url":"\#(issueURL(1))"}"#.utf8))) == nil,
           "an effect without its author does not decode")
     let control = PipelineControl(enabled: true, rate: true, mirrorGitHub: true, mirrorLinear: false, mirrorGitLab: false, mirrorScope: .mine,
-                                  fix: false, fastTrack: true, merge: false, fracture: true)
+                                  fix: false, fixScope: .contributors, fastTrack: true, merge: false, fracture: true)
     let controlDir = FileManager.default.temporaryDirectory.appendingPathComponent("smoke-control-\(getpid())")
     defer { try? FileManager.default.removeItem(at: controlDir) }
     check(control.save(in: controlDir) && PipelineControl.read(in: controlDir) == control, "control.json round-trips")
-    check((try? String(contentsOf: controlDir.appendingPathComponent("control.json"), encoding: .utf8))
-          == #"{"enabled":true,"fastTrack":true,"fix":false,"fracture":true,"merge":false,"mirrorGitHub":true,"#
-          + #""mirrorGitLab":false,"mirrorLinear":false,"mirrorScope":"mine","rate":true}"#,
+    let controlShape = #"{"enabled":true,"fastTrack":true,"fix":false,"fixScope":"contributors","fracture":true,"merge":false,"#
+        + #""mirrorGitHub":true,"mirrorGitLab":false,"mirrorLinear":false,"mirrorScope":"mine","rate":true}"#
+    check((try? String(contentsOf: controlDir.appendingPathComponent("control.json"), encoding: .utf8)) == controlShape,
           "control.json's shape")
     try Data(#"{"enabled":true,"rate":true}"#.utf8).write(to: controlDir.appendingPathComponent("control.json"))
     check(PipelineControl.read(in: controlDir) == nil, "a control.json without every switch is no control")
-    try Data((#"{"enabled":true,"fastTrack":true,"fix":false,"fracture":true,"merge":false,"mirrorGitHub":true,"#
-              + #""mirrorGitLab":false,"mirrorLinear":false,"mirrorScope":"some","rate":true}"#).utf8)
-        .write(to: controlDir.appendingPathComponent("control.json"))
-    check(PipelineControl.read(in: controlDir) == nil, "a control.json with an unknown mirror scope is no control")
+    for (from, to, what) in [("\"mine\"", "\"some\"", "an unknown mirror scope"), ("\"contributors\"", "\"others\"", "an unknown fix scope"),
+                             (#""fixScope":"contributors","#, "", "no fix scope")] {
+        try Data(controlShape.replacingOccurrences(of: from, with: to).utf8).write(to: controlDir.appendingPathComponent("control.json"))
+        check(PipelineControl.read(in: controlDir) == nil, "a control.json with \(what) is no control")
+    }
     let proof = PipelineEvent(at: CommsLog.parseISO("2026-11-20T11:00:00Z")!, item: prURL(13), kind: .rerated,
                               detail: "d", head: sha("c3"), rating: low)
     let proofJSON = String(decoding: try CommsLog.encoder.encode(proof), as: UTF8.self)
@@ -1523,8 +1533,8 @@ func pipelineSmoke() throws {
     let bare = try CommsLog.decoder.decode(PipelineSettings.self, from: Data(
         #"{"roots":[{"owner":"acme","repo":"app","path":"/w","me":"op"}]}"#.utf8))
     check(bare == PipelineSettings(roots: [.init(owner: "acme", repo: "app", path: "/w", me: "op")])
-          && !bare.mirrorGitHub && !bare.mirrorLinear && bare.mirrorScope == .prs,
-          "a missing switch reads as off, and a missing mirror scope as my PRs")
+          && !bare.mirrorGitHub && !bare.mirrorLinear && bare.mirrorScope == .prs && bare.fixScope == .all,
+          "a missing switch reads as off, a missing mirror scope as my PRs, and a missing fix scope as everyone's")
     check(try CommsLog.decoder.decode(PipelineSettings.self, from: Data("{}".utf8)).roots.isEmpty)
 
     // A Linear fix names no GitHub issue, and is still a whole run with a link.
@@ -1886,6 +1896,7 @@ func pipelineSmoke() throws {
     try pipelineRatingPass2(base: base, root: root, t0: t0)
     try pipelineSecondRating(base: base, root: root, t0: t0)
     try pipelineMirror(base: base, root: root, team: team, t0: t0)
+    try pipelineFixScope(base: base, root: root, team: team, t0: t0)
     try pipelineSetRating(base: base, root: root, t0: t0)
     try pipelineRateJobs(base: base, root: root, t0: t0)
     try pipelineMCP(base: base, root: root, team: team, t0: t0)
@@ -7438,7 +7449,7 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
                                   fix: true, fastTrack: true, merge: true, fracture: true, limits: ["acme/app": mediumRisk])
     check(control.save(in: controlDir) && PipelineControl.read(in: controlDir) == control, "control.json's limits round-trip")
     let controlFile = controlDir.appendingPathComponent("control.json")
-    let switches = #""enabled":true,"rate":true,"mirrorGitHub":true,"mirrorLinear":true,"mirrorGitLab":true,"mirrorScope":"all","fix":true,"#
+    let switches = #""enabled":true,"rate":true,"mirrorGitHub":true,"mirrorLinear":true,"mirrorGitLab":true,"mirrorScope":"all","fix":true,"fixScope":"all","#
         + #""fastTrack":true,"merge":true,"fracture":true"#
     try Data(#"{\#(switches),"limits":{"acme/app":{"risk":"medium","complexity":"low"}}}"#.utf8).write(to: controlFile)
     let read = PipelineControl.read(in: controlDir)
@@ -8309,6 +8320,121 @@ private func pipelineMirror(base: URL, root: PipelineSettings.Root, team: Pipeli
           && stageOf(a2.result, prURL(11)) == "fast-track/fast"
           && lower.claude == ["sonnet Typo on the login button"] && item(lower.result, issueURL(1))?.rating == rating(.medium, .low),
           "rated again: \(a2.writes) \(stageOf(a2.result, prURL(11))) \(stageOf(lower.result, issueURL(1)))")
+}
+
+/// Whose candidate issues Open fix PRs asks a fix for: the scope in the settings and in the
+/// live switches, a part going by the issue it was split off.
+private func pipelineFixScope(base: URL, root: PipelineSettings.Root, team: PipelineSettings.LinearTeam,
+                              t0: Date) throws {
+    section("pipeline fix scope")
+    func dir(_ name: String) -> URL { base.appendingPathComponent("fix-scope-" + name) }
+    let lowLow = ["risk:low", "complexity:low"]
+    func part(of parent: String, by who: String) -> String {
+        "Do it.\n\nPart of \(parent)\n\n<!-- Diplomat: part 1 of \(parent) by \(who) -->"
+    }
+    // Each a low/low candidate: #30 mine, #32 a member's, #33 a contributor's, #34 one assigned
+    // to me, #36 my part of the contributor's #35, #39 one not made its sub-issue, #46 one made
+    // #30's since and #45 a part of #44, its part split again, #37 and #38 parts of issues no read
+    // lists, a contributor's and mine; ENG-3 Linear's, ENG-9 mine there, ENG-10 my part of an unread one.
+    func mixed() -> Trackers {
+        let t = only([])
+        t.issues = [
+            .init(number: 30, title: "Mine", labels: lowLow, updated: at("10:30"), author: opLogin, association: "MEMBER"),
+            .init(number: 32, title: "A member's", labels: lowLow, updated: at("10:20"), author: "alice", association: "MEMBER"),
+            .init(number: 33, title: "A contributor's", labels: lowLow, updated: at("10:10")),
+            .init(number: 34, title: "Given to me", assignees: [opLogin], labels: lowLow, updated: at("10:00"),
+                  association: "CONTRIBUTOR"),
+            .init(number: 35, title: "Split", labels: ["risk:low", "complexity:high", "diplomat:fractured"],
+                  updated: at("09:50"), subs: [36, 44]),
+            .init(number: 36, title: "Part of the contributor's", body: part(of: issueURL(35), by: "reporter"), labels: lowLow,
+                  updated: at("09:40"), parent: 35, author: opLogin, association: "MEMBER"),
+            .init(number: 37, title: "Part of an unread one", body: part(of: issueURL(90), by: "reporter"), labels: lowLow,
+                  updated: at("09:30"), parent: 90, author: opLogin, association: "MEMBER"),
+            .init(number: 38, title: "Part of an unread one of mine", body: part(of: issueURL(91), by: opLogin),
+                  labels: lowLow, updated: at("09:20"), parent: 91, author: opLogin, association: "MEMBER"),
+            .init(number: 39, title: "Unlinked part of the contributor's", body: part(of: issueURL(35), by: "reporter"),
+                  labels: lowLow, updated: at("09:10"), author: opLogin, association: "MEMBER"),
+            .init(number: 44, title: "Split part", body: part(of: issueURL(35), by: "reporter"),
+                  labels: ["risk:low", "complexity:high", "diplomat:fractured"], updated: at("09:05"), parent: 35,
+                  subs: [45], author: opLogin, association: "MEMBER"),
+            .init(number: 45, title: "Part of a part", body: part(of: issueURL(44), by: "reporter"), labels: lowLow,
+                  updated: at("09:00"), parent: 44, author: opLogin, association: "MEMBER"),
+            .init(number: 46, title: "Part moved under mine", body: part(of: issueURL(35), by: "reporter"), labels: lowLow,
+                  updated: at("08:55"), parent: 30, author: opLogin, association: "MEMBER"),
+        ]
+        var mine = fixture().tickets[2], minePart = mine
+        (mine.id, mine.identifier, mine.title) = ("lin-9", "ENG-9", "Mine on Linear")
+        mine.creator = (id: "U_OP", displayName: "Op")
+        (minePart.id, minePart.identifier, minePart.title) = ("lin-10", "ENG-10", "My part on Linear")
+        minePart.creator = mine.creator
+        minePart.parent = linearURL("ENG-90")
+        minePart.description = part(of: linearURL("ENG-90"), by: "Op")
+        t.tickets = [fixture().tickets[2], mine, minePart]
+        return t
+    }
+    func fixed(_ s: Synced) -> Set<String> {
+        Set(s.result.effects.compactMap {
+            switch $0 {
+            case .fixIssue(_, let n, _, _): return "#\(n)"
+            case .fixLinear(_, let id, _, _, _): return id
+            default: return nil
+            }
+        })
+    }
+    func settings(_ scope: PipelineFixScope) -> PipelineSettings {
+        PipelineSettings(roots: [root], linearTeams: [team], fix: true, fixScope: scope)
+    }
+    let candidates: Set<String> = ["#30", "#32", "#33", "#34", "#36", "#37", "#38", "#39", "#45", "#46", "ENG-3", "ENG-9",
+                                   "ENG-10"]
+    let mine: Set<String> = ["#30", "#34", "#38", "#46", "ENG-9", "ENG-10"]
+    let contributors: Set<String> = ["#33", "#34", "#36", "#39", "#45"]
+    for (scope, want) in [(PipelineFixScope.all, candidates), (.mine, mine), (.contributors, contributors)] {
+        let s = sync(mixed(), settings(scope), dir(scope.rawValue), t0, mirror: nil)
+        let fixable = Set(s.result.fixable.compactMap { id in s.result.items.first { $0.id == id }?.label })
+        check(fixed(s) == want && fixable == candidates && s.result.notices.isEmpty,
+              "fix scope \(scope): \(fixed(s).sorted()), fixable \(fixable.sorted()) \(s.result.notices)")
+    }
+    // Only the Linear candidates the scope takes in are read again before their fix is asked for.
+    for (scope, rechecked) in [(PipelineFixScope.contributors, Set<String>()), (.mine, ["ENG-9", "ENG-10"])] {
+        let t = mixed()
+        t.onLinear = { if $0 == "Recheck" { t.linearDown = true } }
+        let s = sync(t, settings(scope), dir("recheck-" + scope.rawValue), t0, mirror: nil)
+        let held = Set(s.result.items.filter { $0.hold == "it could not be read again right before its fix was asked for" }
+            .map(\.label))
+        check(held == rechecked && t.linearOps.contains("Recheck") == !rechecked.isEmpty
+              && s.result.unread == (rechecked.isEmpty ? [] : ["acme/app"]),
+              "a failed recheck under \(scope): held \(held.sorted()), \(t.linearOps), unread \(s.result.unread)")
+    }
+    // Under Mine, my part of a Linear issue filed by no one but assigned to me goes by that issue;
+    // a part of an issue read only as a merged PR's closing reference, by its own lineage.
+    let unfiled = only([])
+    var given = fixture().tickets[0]
+    (given.assignee, given.creatorless) = (("U_OP", "Op"), true)
+    unfiled.tickets = [given, .init(id: "lin-11", identifier: "ENG-11", title: "My part of an integration's",
+                                    description: part(of: linearURL("ENG-1"), by: ""), labels: ["lab-rl", "lab-cl"],
+                                    updated: at("09:00"), parent: given.url, creator: ("U_OP", "Op"))]
+    unfiled.issues = [.init(number: 40, title: "Part of a done one", body: part(of: issueURL(41), by: opLogin), labels: lowLow,
+                            updated: at("10:00"), parent: 41, author: opLogin, association: "MEMBER")]
+    unfiled.prs = [.init(number: 42, title: "Fix the done one", labels: ["risk:low"], updated: at("09:00"), state: "MERGED",
+                         headRef: "done", head: sha("42"), closes: [41])]
+    let unfiledMine = sync(unfiled, settings(.mine), dir("unfiled"), t0, mirror: nil)
+    check(fixed(unfiledMine) == ["#40", "ENG-11"] && unfiledMine.result.notices.isEmpty,
+          "parts of an integration's and a done issue under Mine: \(fixed(unfiledMine).sorted()) \(unfiledMine.result.notices)")
+    // Out of scope, an issue is neither held nor withdrawn from Start fix; taken over, it is fixed.
+    let left = sync(mixed(), settings(.mine), dir("left"), t0, mirror: nil)
+    var taking = settings(.mine)
+    taking.force = .init(takeover: [issueURL(33)])
+    let taken = sync(mixed(), taking, dir("taken"), t0, mirror: nil)
+    check(stageOf(left.result, issueURL(33)) == "candidate/fast" && fixed(taken) == mine.union(["#33"]),
+          "a contributor's issue under Mine: \(stageOf(left.result, issueURL(33))), taken over \(fixed(taken).sorted())")
+    // The live switches narrow a sync already running, and both scopes must take an issue in.
+    func live(_ name: String, _ set: PipelineFixScope, _ now: PipelineFixScope) -> Set<String> {
+        let t = mixed()
+        t.onGH = { _ = PipelineControl(settings: settings(now)).save(in: dir(name)) }
+        return fixed(sync(t, settings(set), dir(name), t0, mirror: nil))
+    }
+    let narrowed = live("narrowed", .all, .mine), crossed = live("crossed", .mine, .contributors)
+    check(narrowed == mine && crossed == ["#34"], "fix scope narrowed mid-sync: \(narrowed.sorted()) \(crossed.sorted())")
 }
 
 /// A first rating's fast track as decided when its answer is applied, and a rating kept for

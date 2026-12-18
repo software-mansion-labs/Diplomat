@@ -204,6 +204,21 @@ enum SettingsTest {
         print("  Pipeline page switches live with it off \(liveOff) of \(offSwitches.count), on \(onSwitches.filter(\.isEnabled).count) of \(onSwitches.count)")
         check("Pipeline off leaves only its own switch live; on, every one",
               liveOff == 1 && onSwitches.count > 1 && onSwitches.allSatisfy(\.isEnabled))
+        func fixScopes() -> [Bool] {
+            (views() as [NSSegmentedControl]).filter {
+                $0.segmentCount == 3 && (0..<3).map($0.label(forSegment:)) == ["Mine", "Contributors", "Everyone"]
+            }.map(\.isEnabled)
+        }
+        let fixWas = store.pipelineFix
+        store.pipelineFix = false
+        settle()
+        let scopeOff = fixScopes()
+        store.pipelineFix = true
+        settle()
+        let scopeOn = fixScopes()
+        check("Whose issues draws Mine, Contributors and Everyone, dimmed while Open fix PRs is off",
+              scopeOff == [false] && scopeOn == [true], "\(scopeOff), \(scopeOn)")
+        store.pipelineFix = fixWas
         store.pipelineEnabled = wasOn
 
         print("settings: the token agents use")

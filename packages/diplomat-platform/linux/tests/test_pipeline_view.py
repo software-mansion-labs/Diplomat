@@ -1889,7 +1889,8 @@ def test_start_fix_is_for_a_writable_candidate_whose_fix_is_known(store):
     view.select(linear)
     fix = view.buttons["fix"]
     assert (fix.isEnabled(), _tip(fix)) == (
-        False, "Diplomat has this Linear issue's text only while Open fix PRs is on")
+        False, "Diplomat has this Linear issue's text only while Open fix PRs is on and Whose "
+        "issues takes it in")
     # Held, the hold is why.
     store.pipeline_result["items"][-1]["hold"] = "Linear team ENG has no root to fix it in"
     store.pipeline_changed.emit()

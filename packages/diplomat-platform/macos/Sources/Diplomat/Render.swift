@@ -1227,6 +1227,8 @@ enum Render {
         store.pipelineMirrorLinear = false
         store.pipelineMirrorGitLab = false
         store.pipelineMirrorScope = .mine
+        store.pipelineFix = true   // Whose issues is dimmed without it
+        store.pipelineFixScope = .contributors
         store.pipelineLinearTeamsRaw = "ENG=software-mansion/argent"
         store.pipelineLimits = store.roots.first
             .map { [$0.key: PipelineRating(risk: .medium, complexity: .medium)] } ?? [:]

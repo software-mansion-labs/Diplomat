@@ -28,7 +28,7 @@ Every five minutes while it is on (**Sync every** in its settings), a **sync**:
 Labels, child issues and the merge are done by the sync itself, in code. The fix and review runs are
 agents and each rating a headless `claude -p` job, all queued like a sweep's asks: behind the [task cap](automation.md#autonomous-monitors), the
 [spending budget](automation.md#the-spending-budget) and the disk and memory floors, and held while the ban list cannot be
-read and, after a launch or the pipeline going on, until a sync since has judged their item. A run is asked for once (a review
+read and, after a launch, the pipeline going on or **Whose issues** changing, until a sync since has judged their item. A run is asked for once (a review
 once per head, a new head's no sooner than an hour after the last one was queued or, if it ran, began),
 retried on the monitors' backoff when a run dies, and taken off the queue when a later
 sync no longer owes it - one you started with Start fix only once a sync that read its repo in full
@@ -98,14 +98,15 @@ a Linear team was not read whole, no issue in the repo it maps to is fixed, spli
 
 ### The fast track
 
-1. A `candidate` issue gets a [Fix-issues](actions.md#fix-issues) run (**Open fix PRs**) at its
-   repo's [depth](#settings), told it is on the fast track: the smallest fix, a regression test that
-   fails on the base branch, and the closing reference kept so the PR links to the issue. The run
-   first reads the issue again and stops if it is closed, assigned to someone else, or an open PR
-   already fixes it. A Linear issue's run is not given the Linear login, so the sync reads the issue
-   again right before asking, and holds it if it is no longer a candidate or its links changed; the
-   run gets its text as that read found it, checks only for an open PR naming it, works in the root
-   its team names and puts `Fixes ENG-12` in its PR's description.
+1. A `candidate` issue gets a [Fix-issues](actions.md#fix-issues) run (**Open fix PRs**, of the
+   issues **Whose issues** takes in) at its repo's [depth](#settings), told it is on the fast track:
+   the smallest fix, a regression test that fails on the base branch, and the closing reference kept
+   so the PR links to the issue. The run first reads the issue again and stops if it is closed,
+   assigned to someone else, or an open PR already fixes it. A Linear issue's run is not given the
+   Linear login, so the sync reads the issue again right before asking, and holds it if it is no
+   longer a candidate or its links changed; the run gets its text as that read found it, checks only
+   for an open PR naming it, works in the root its team names and puts `Fixes ENG-12` in its PR's
+   description.
 2. The PR is rated on its own (**Rate issues and PRs**), from its text and diff; its
    [diff floor](#the-diff-floor) is kept beside the rating. Every open PR of yours is rated, not only the ones Diplomat opened.
 3. Rated within its limit, its diff floor too, and closing only `candidate` issues (the fast track is
@@ -151,9 +152,10 @@ the rating at the clean head.
 **Authorize takeover** on the screen hands Diplomat an item it leaves to a person, **whatever its
 rating, triage or diff floor**:
 
-- An issue becomes a `candidate`: its fix is asked for as any candidate's (**Open fix PRs**, else
-  **Start fix**), and it is split only if you press **Fracture**. The PR that fix opens is rated on
-  its own, and goes down the fast track only if within its limit or taken over itself.
+- An issue becomes a `candidate`: its fix is asked for as any candidate's (**Open fix PRs**, whatever
+  **Whose issues** says, else **Start fix**), and it is split only if you press **Fracture**. The PR
+  that fix opens is rated on its own, and goes down the fast track only if within its limit or taken
+  over itself.
 - A PR of yours, with **Fast-track my PRs** on, is labelled `diplomat:fast-track` and reviewed until
   clean. It may close no issue, and each it closes counts as taken over, but must be one Diplomat may
   fix. It is cleared at its clean head with no second rating, and so merges (**Merge cleared PRs**)
@@ -346,7 +348,7 @@ the Fractured lane, its children joined to it; they enter `unrated`, and each on
 under it. An issue that would not split is not tried again unless you press Fracture; a
 split that stops after filing a part, linked as a sub-issue or not, keeps the label and is never
 tried again.
-Either way, why is its hold, unless it is a `candidate`, whose fix is asked for instead. A call that fails, a label the tracker refuses, or a split that files
+Either way, why is its hold, unless it is a `candidate`, whose fix is asked for instead if **Whose issues** takes it in. A call that fails, a label the tracker refuses, or a split that files
 nothing takes the label off again, even if a switch went off meanwhile, once a read right before
 shows Diplomat may still write to the issue, and is tried again 1, 2, 4 ... syncs later, a day at
 most. The model's answer is saved before the first part is filed: a sync stopped mid-split (the app
@@ -504,8 +506,8 @@ team's repo, and each group with no card in any root, whole.
     split the same way, whatever its rating.
   - **Start fix** (a `candidate` issue no hold stops, or held only as its fix run reported back
     or was cancelled) - its fix queued at once, past its attempt record, to wait for a bay like
-    every ask. A Linear issue's only while **Open fix PRs** is on, since its text reaches the fix
-    run through the sync.
+    every ask. A Linear issue's only while **Open fix PRs** is on and **Whose issues** takes it in,
+    since its text reaches the fix run through the sync.
   - **Authorize takeover** (an open item Diplomat may write to, unrated or a person's) - a
     [takeover](#takeover) by a sync started at once; **Revoke takeover** once it is taken over or
     asked.
@@ -542,7 +544,17 @@ before every step it takes and every `claude` call.
 - **Label** - of the items Diplomat [may write to](#who-diplomat-may-write-to), **My PRs** (the
   default), **My PRs and issues** (also the issues you opened or are assigned; on Linear, created by
   or assigned to the Linear login's user) or **Everything rated**.
-- **Open fix PRs** - a Fix-issues run for each `candidate` issue no open PR fixes.
+- **Open fix PRs** - a Fix-issues run for each `candidate` issue **Whose issues** takes in that no
+  open PR fixes.
+- **Whose issues** - **Everyone** (the default), **Mine** (opened by or assigned to you; on Linear,
+  created by or assigned to the Linear login's user) or **Contributors** (a GitHub issue whose author
+  association is neither `OWNER` nor `MEMBER`, `filters.json`'s `orgAssociations`, as in the
+  [Fix-issues](actions.md#fix-issues) wizard; never a Linear issue). A [part](#fracturing) goes by its
+  nearest ancestor the sync read that is no part, else by whose text it carries: yours as Mine, anyone
+  else's as Everyone only. An issue [taken over](#takeover) is fixed whoever's it is, and **Start fix**
+  fixes any `candidate` but a Linear one it leaves out. Changing it syncs at once; the fixes queued, but a
+  **Start fix**, and anything queued meanwhile wait for a sync begun after the change, which withdraws the
+  fixes it leaves out.
 - **Fast-track my PRs** - `diplomat:fast-track` on each PR of yours rated within its limit
   that closes only `candidate` issues, or taken over, a review run per head until clean, and `diplomat:cleared` taken
   off a PR whose head no marker names and carries no cleared change unchanged. Off, no PR on the fast
@@ -576,7 +588,7 @@ The whole fast track, issue to merge, takes **Rate issues and PRs**, **Open fix 
 **Fast-track my PRs** and **Merge cleared PRs**. These settings are in UserDefaults (macOS) and
 QSettings (Linux) under the same keys: `pipelineEnabled`, `pipelineSyncMinutes`, `pipelineRoots` (a
 JSON list of the roots switched on, missing until one is switched off), `pipelineRate`, `pipelineMirrorGitHub`,
-`pipelineMirrorLinear`, `pipelineMirrorGitLab`, `pipelineMirrorScope`, `pipelineFix`,
+`pipelineMirrorLinear`, `pipelineMirrorGitLab`, `pipelineMirrorScope`, `pipelineFix`, `pipelineFixScope`,
 `pipelineFastTrack`, `pipelineMerge`, `pipelineFracture`, `pipelineLinearTeams`, `pipelineLimits`
 and `pipelineDepths` (JSON, each root's limit or depth by its `owner/repo`, on GitLab
 `host/owner/repo`, lowercased). So is the policy each sync is handed, global to every root:
@@ -668,7 +680,7 @@ trackers' labels, this is what a sync needs:
   cannot be read leaves every sync reading and showing only, with a notice.
 - `rate/` - each rating asked for: the call its job makes, a diff past its cut whole, and the
   answer it leaves for the next sync, until the sync no longer asks for it.
-- `control.json` - the switches, the roots switched on, **Label** and the limits as the app has them, and the revokes
+- `control.json` - the switches, the roots switched on, **Label**, **Whose issues** and the limits as the app has them, and the revokes
   asked that no sync has answered, rewritten whenever one changes, a takeover or revoke is asked, and
   before each sync.
 - `linear-login.json` - the [Linear login](#linear): its key or tokens, and who it is.
