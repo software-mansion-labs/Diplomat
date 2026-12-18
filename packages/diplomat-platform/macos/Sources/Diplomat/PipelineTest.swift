@@ -1079,6 +1079,15 @@ private extension PipelineTestRun {
         store.pipelineForce = PipelineSettings.Force(revoke: [issue])
         store.restorePipelineRevokes()
         check("…and asked again at launch, as a quit left them", store.pipelineForce.revoke == [issue, linear])
+        let control = PipelineLog.dir.appendingPathComponent("control.json")
+        var older = (try? Data(contentsOf: control))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        older["fixScope"] = nil
+        older["revoke"] = [pr, 7] as [Any]
+        try? JSONSerialization.data(withJSONObject: older).write(to: control)
+        store.pipelineForce = PipelineSettings.Force()
+        store.restorePipelineRevokes()
+        check("…from a control.json with no fixScope too, each string it lists", store.pipelineForce.revoke == [pr])
         store.pipelineForce = pressed
         store.pipelineForce.rate.insert(linear, at: 0)
         store.pipelineForce.takeover.insert(linear, at: 0)

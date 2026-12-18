@@ -106,11 +106,14 @@ extension Store {
     }
 
     /// The revokes `control.json` holds that no sync answered before the app quit, asked
-    /// again so the first sync applies them. Read only where `writePipelineControl` writes.
+    /// again so the first sync applies them. Read only where `writePipelineControl` writes,
+    /// whatever its other keys hold. Twin of `pipeline.control_revokes`.
     func restorePipelineRevokes() {
         let env = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_DIR"] ?? ""
         guard !Headless.active || !env.isEmpty else { return }
-        for id in PipelineControl.read()?.revoke ?? [] where !pipelineForce.revoke.contains(id) {
+        let control = (try? Data(contentsOf: PipelineLog.dir.appendingPathComponent("control.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        for case let id as String in control?["revoke"] as? [Any] ?? [] where !pipelineForce.revoke.contains(id) {
             pipelineForce.revoke.append(id)
         }
     }
