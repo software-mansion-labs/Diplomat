@@ -208,8 +208,9 @@ exec /bin/sh "$@"
   assert.deepEqual(monitor.devices, [], 'nothing on the hung probe');
   const [orphan, waited] = fs.readFileSync(PID, 'utf8').trim().split('\n').map(Number);
   assert.ok(gone(waited), 'a job in a group of its own outlived its probe');
-  if (process.platform === 'linux') assert.ok(gone(orphan), 'an orphaned job in a group of its own outlived its probe');
-  console.log('ok   hung rc under set -m: its jobs\' groups killed too');
+  const linux = process.platform === 'linux';
+  if (linux) assert.ok(gone(orphan), 'an orphaned job in a group of its own outlived its probe');
+  console.log(`ok   hung rc under set -m: ${linux ? "its jobs' groups" : "the waited job's group"} killed too`);
 
   for (const SHELL of [path.join(BASE, 'no-such-shell'), path.join(ADB, 'sh')]) {
     assert.deepEqual(launchd({ SHELL }).devices, [], `SHELL=${SHELL}`);

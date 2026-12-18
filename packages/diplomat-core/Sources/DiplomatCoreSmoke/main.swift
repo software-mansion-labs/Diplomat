@@ -1499,6 +1499,17 @@ do {
     monitored.forEach { kill($0, SIGKILL) }
     check(monitored.count == 3 && monitoredGone,
           "…and killed with the jobs that lead groups of their own: \(monitored)")
+    // One that exits without the answer while a job holds its group open is waited on only
+    // to the deadline.
+    check(OpenCodeCLI.run("/bin/sh", ["-c", "sleep 60 & echo $! > '\(jobs.path).a'"], within: 1,
+                          anyStatus: true, answered: { _ in false }) == nil,
+          "a shell gone without its answer is given up on")
+    let unanswered = ((try? String(contentsOfFile: jobs.path + ".a", encoding: .utf8)) ?? "")
+        .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
+    let unansweredGone = allGone(unanswered)
+    unanswered.forEach { kill($0, SIGKILL) }
+    check(unanswered.count == 1 && unansweredGone,
+          "…and killed with the job it left in its group: \(unanswered)")
 
     // The process-wide resolution, through a shell whose PATH head a check can move.
     let pick = fx.appendingPathComponent("pick")

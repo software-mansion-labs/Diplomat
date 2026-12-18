@@ -4,10 +4,10 @@ import Glibc
 #endif
 
 /// A command in a session of its own, stdin and stderr on /dev/null, so a timeout can kill
-/// all it started: an rc can give a job a group of its own (bash's `set -m`; an
-/// interactive zsh that took the terminal), and only a process that calls `setsid` itself
-/// leaves the session. `Process` keeps this process's session. The Linux runtime's twin is
-/// `promptcore.stop`.
+/// all it started: an rc can give a job a group of its own (bash's `set -m`), and only a
+/// process that calls `setsid` itself leaves the session. The session has no terminal, so an
+/// interactive zsh cannot take one and give its jobs groups of their own. `Process` keeps
+/// this process's session. The Linux runtime's twin is `promptcore.stop`.
 final class SessionChild {
     let pid: pid_t
     /// The wait status once it has exited; -1 when it could not be waited on.
@@ -44,18 +44,21 @@ final class SessionChild {
         posix_spawn_file_actions_adddup2(&actions, stdout, 1)
         posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
         #if !canImport(Darwin)
-        // What Darwin's POSIX_SPAWN_CLOEXEC_DEFAULT does: nothing else is inherited.
+        // What Darwin's POSIX_SPAWN_CLOEXEC_DEFAULT does, but for a descriptor another thread
+        // opens before the spawn.
         let open = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/fd")) ?? []
         for fd in open.compactMap({ Int32($0) }) where fd > 2 {
             posix_spawn_file_actions_addclose(&actions, fd)
         }
         #endif
-        let env = (environment ?? ProcessInfo.processInfo.environment).map { "\($0.key)=\($0.value)" }
         let argv = ([executable] + arguments).map { strdup($0) } + [nil]
-        let envp = env.map { strdup($0) } + [nil]
-        defer { (argv + envp).forEach { free($0) } }
+        let envp = environment.map { $0.map { strdup("\($0.key)=\($0.value)") } + [nil] }
+        defer { (argv + (envp ?? [])).forEach { free($0) } }
         var pid: pid_t = 0
-        guard posix_spawn(&pid, executable, &actions, &attr, argv, envp) == 0 else { return nil }
+        // `environ` as it is: ProcessInfo's copy loses bytes that are not UTF-8.
+        let spawned = if let envp { posix_spawn(&pid, executable, &actions, &attr, argv, envp) }
+                      else { posix_spawn(&pid, executable, &actions, &attr, argv, environ) }
+        guard spawned == 0 else { return nil }
         self.pid = pid
     }
 
@@ -101,8 +104,11 @@ final class SessionChild {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? []
         return names.compactMap { name in
             guard let pid = pid_t(name),
-                  let stat = try? String(contentsOfFile: "/proc/\(name)/stat", encoding: .utf8),
-                  let paren = stat.lastIndex(of: ")") else { return nil }
+                  let data = try? Data(contentsOf: URL(fileURLWithPath: "/proc/\(name)/stat"))
+            else { return nil }
+            // Not UTF-8 when the 15-byte name cut a character in two.
+            let stat = String(decoding: data, as: UTF8.self)
+            guard let paren = stat.lastIndex(of: ")") else { return nil }
             // state, ppid, pgrp, session
             let fields = stat[stat.index(after: paren)...].split(separator: " ")
             guard fields.count >= 4, !["Z", "X"].contains(fields[0]), pid_t(fields[3]) == sid else {
