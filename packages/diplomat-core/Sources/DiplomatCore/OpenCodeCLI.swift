@@ -223,7 +223,7 @@ public enum OpenCodeCLI {
     }
 
     /// Run a command and return its stdout — nil if it could not be started, overran
-    /// `timeout` (its whole process group is then killed), or exited non-zero without
+    /// `timeout` (its whole session is then killed), or exited non-zero without
     /// `anyStatus`.
     ///
     /// stdout goes to a temp file, as in `GH.run`: a full 64K pipe blocks the child, and
@@ -245,28 +245,24 @@ public enum OpenCodeCLI {
             try? sink.close()
             try? FileManager.default.removeItem(at: url)
         }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: executable)
-        proc.arguments = arguments
-        if let environment { proc.environment = environment }
-        proc.standardOutput = sink
-        proc.standardError = FileHandle.nullDevice
-        // A profile or rc that reads stdin would otherwise wait on an inherited terminal.
-        proc.standardInput = FileHandle.nullDevice
-        guard (try? proc.run()) != nil else { return nil }
+        guard let child = SessionChild(executable, arguments, environment: environment,
+                                       stdout: sink.fileDescriptor) else { return nil }
+        defer { child.reap() }
         let deadline = Date().addingTimeInterval(timeout)
-        while proc.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
-        guard !proc.isRunning else {
-            // `Process` makes the child its group's leader, and what a hung rc started
-            // outlives its shell.
-            kill(-proc.processIdentifier, SIGKILL)
+        while !child.hasExited, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        guard child.hasExited else {
+            child.killSession()
             return nil
         }
-        guard anyStatus || proc.terminationStatus == 0 else { return nil }
-        // `Process` makes the child its group's leader, and what it started stays in the group.
+        guard anyStatus || child.succeeded == true else { return nil }
+        // The child leads its group, which holds what it started bar a job the rc gave a
+        // group of its own.
         while let answered, !answered((try? Data(contentsOf: url)) ?? Data()),
-              kill(-proc.processIdentifier, 0) == 0 {
-            guard Date() < deadline else { return nil }
+              child.groupHasOthers {
+            guard Date() < deadline else {
+                child.killSession()
+                return nil
+            }
             Thread.sleep(forTimeInterval: 0.05)
         }
         return try? Data(contentsOf: url)

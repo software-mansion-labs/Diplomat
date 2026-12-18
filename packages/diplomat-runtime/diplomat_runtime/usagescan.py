@@ -674,8 +674,9 @@ def _shell_probe() -> tuple[str | None, str | None]:
     finally:
         proc.stdout.close()
         if text is None or proc.poll() is None:
-            # The whole session: what an rc started outlives its shell.
-            promptcore.stop(proc)
+            # The whole session, as SessionChild's timeout: what an rc started outlives its
+            # shell, bar what it detached with setsid.
+            promptcore.stop(proc, child_sessions=False)
         proc.wait()
     lines = _ESCAPE_SEQUENCE.sub("", text).splitlines()
     marks = [i for i, line in enumerate(lines) if line.startswith(_STATE_MARKER)]

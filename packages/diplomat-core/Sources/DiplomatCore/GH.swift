@@ -104,12 +104,9 @@ public enum GH {
 
     /// stdout is a file rather than a pipe: a job the profile leaves in the
     /// background keeps a pipe open after the shell exits, and reading it to the
-    /// end would wait for that job. The wait is on the deadline rather than
-    /// `waitUntilExit`: corelibs sees a process exit only once every descendant
-    /// holding its end of the launch socketpair has, so that job would hold the
-    /// wait. Past the exit, the wait is for the answer or for nothing the shell started
-    /// to be left, as in `OpenCodeCLI.run`: a filter an rc put on stdout passes the
-    /// answer on after the shell exits.
+    /// end would wait for that job. Past the exit, the wait is for the answer or for
+    /// nothing the shell started to be left, as in `OpenCodeCLI.run`: a filter an rc put
+    /// on stdout passes the answer on after the shell exits.
     private static func ask(_ shell: String, _ arguments: [String],
                             until deadline: DispatchTime) throws -> String? {
         let outURL = FileManager.default.temporaryDirectory
@@ -120,26 +117,22 @@ public enum GH {
             try? outHandle.close()
             try? FileManager.default.removeItem(at: outURL)
         }
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: shell)
-        proc.arguments = arguments
-        proc.standardOutput = outHandle
-        proc.standardError = FileHandle.nullDevice
-        // A profile or rc that reads stdin would otherwise wait on an inherited terminal.
-        proc.standardInput = FileHandle.nullDevice
-        let exited = DispatchSemaphore(value: 0)
-        proc.terminationHandler = { _ in exited.signal() }
-        do { try proc.run() } catch { proc.terminationHandler = nil; return nil }
+        guard let child = SessionChild(shell, arguments, environment: nil,
+                                       stdout: outHandle.fileDescriptor) else { return nil }
+        defer { child.reap() }
         func stalled() -> GHError {
-            // The whole group, as `OpenCodeCLI.run` kills it: what a hung profile or rc
-            // started outlives the shell.
-            kill(-proc.processIdentifier, SIGKILL)
+            child.killSession()
             return GHError.loginShellStalled(shell: shell, seconds: lookupTimeout)
         }
-        if exited.wait(timeout: deadline) == .timedOut { throw stalled() }
+        while !child.hasExited {
+            guard DispatchTime.now() < deadline else { throw stalled() }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
         func out() -> Data { (try? Data(contentsOf: outURL)) ?? Data() }
+        // The shell leads its group, which holds what it started bar a job the rc gave a
+        // group of its own.
         while !LoginShell.answered(out(), marker: LoginShell.locateMarker),
-              kill(-proc.processIdentifier, 0) == 0 {
+              child.groupHasOthers {
             guard DispatchTime.now() < deadline else { throw stalled() }
             Thread.sleep(forTimeInterval: 0.05)
         }
