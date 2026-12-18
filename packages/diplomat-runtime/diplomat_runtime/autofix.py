@@ -711,7 +711,7 @@ SOURCE_PANEL = "panel"
 SOURCE_AUTO = "auto"
 
 VERDICT_PROCEED = "proceed"
-VERDICT_IN_FLIGHT = "in_flight"  # an agent already works this PR - whoever asks
+VERDICT_IN_FLIGHT = "in_flight"  # an agent already works this PR or fixes this issue - whoever asks
 VERDICT_BANNED = "banned"  # prompt-injection ban on the author - whoever asks
 VERDICT_AT_CAPACITY = "at_capacity"  # this device already runs its cap (auto only)
 VERDICT_UNAFFORDABLE = "unaffordable"  # not enough rate limit left (auto only)

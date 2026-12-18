@@ -6532,13 +6532,12 @@ class Store(QObject):
         return self._fixing(work.url)
 
     def _fixing(self, url: str) -> bool:
-        """Whether an agent, not a released one, runs a fix of the issue ``url`` links.
-        Twin of ``Store.fixing``."""
+        """Whether an agent runs a fix of the issue ``url`` links. Twin of
+        ``Store.fixing``."""
         item = item_key_from_url(url)
         named = (item_label(item, len(review.repo_roots())) if item
                  else pipeline.identity(url).removeprefix(autofix.linear_item("")))
-        rows = [a for a in self.running_tasks if not a.released]
-        return self._fix_of(rows, item, named) is not None
+        return self._fix_of(self.running_tasks, item, named) is not None
 
     def pipeline_badges(self) -> dict[str, str]:
         """``agent`` or ``queued`` by item id, for the items something is on now: an

@@ -723,14 +723,6 @@ def test_a_fix_running_under_a_linear_label_is_in_flight(pipe, monkeypatch):
     assert _keys(pipe) == []
 
 
-def test_a_released_fix_holds_no_fix_of_its_issue(pipe, monkeypatch):
-    row = autofix.RunningAgent(pr_number=0, label="Auto · Issues · #12 · quick", kind="issues",
-                               tracked=True, item="o/r#12", released=True)
-    monkeypatch.setattr(Store, "running_tasks", property(lambda self: [row]))
-    pipe._apply_pipeline_effects(_result(_fix()), time.time())
-    assert _keys(pipe) == ["issues:o/r#12"]
-
-
 def test_a_review_waits_while_an_agent_is_on_its_pr(pipe, monkeypatch):
     monkeypatch.setattr(Store, "_in_flight", lambda self, url: url == PR)
     pipe._apply_pipeline_effects(_result(_review()), time.time())

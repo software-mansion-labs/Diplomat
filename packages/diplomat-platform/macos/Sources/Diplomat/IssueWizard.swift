@@ -254,7 +254,7 @@ struct IssueWizardView: View {
         }
         // The SAME pipeline the auto-monitor rides - ban check, tracking - only the
         // trigger (this click) and its policies (foreground, none of the automatic-work
-        // gates) differ. An issue run is not PR-scoped: the gate holds it while an agent
+        // gates) differ. An issue run is not PR-scoped: the gate refuses it while an agent
         // fixes the issue (`Store.fixing`), and the assign-to-me claim keeps one on another
         // machine off it. See `AgentDispatchGate`. Nor is there an author to ban-check: whoever
         // filed a hand-named issue is not the handle typed into the scope picker, and

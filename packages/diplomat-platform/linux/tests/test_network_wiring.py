@@ -1028,18 +1028,20 @@ def test_another_ask_in_the_place_of_an_offered_pipeline_ask_runs_after_its_run(
 
 def test_a_fix_of_the_issue_an_offered_pipeline_fix_is_on_waits_for_its_run(
         piped, daemon, monkeypatch):
-    d = daemon(numbers_tasks())
+    d = daemon({"/offer": lambda body: (200, {"taskId": body["item"]})})
     calls = _spawn_recorder(monkeypatch)
     effect = _pipeline_effect("fix")
     _pipeline_sync(piped, effect)
     _poll(piped, monkeypatch)
     assert piped.request_one(_asked_too(effect))
     _poll(piped, monkeypatch)
-    assert [(r.network, r.pipeline) for r in agentregistry.load()] == [("t1", True)]
+    assert len(d.sent("offer")) == 1
+    assert [(r.network, r.pipeline) for r in agentregistry.load()] == [("issue-12", True)]
     assert [(w.pipeline, w.offered) for w in piped.requested_work] == [(False, "")]
-    _ended(piped, d, "t1")
+    _ended(piped, d, "issue-12")
     _poll(piped, monkeypatch)
-    assert [(r.network, r.pipeline) for r in agentregistry.load()] == [("t2", False)]
+    assert len(d.sent("offer")) == 2
+    assert [(r.network, r.pipeline) for r in agentregistry.load()] == [("issue-12", False)]
     assert calls == []
 
 

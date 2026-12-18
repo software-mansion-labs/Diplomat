@@ -128,7 +128,7 @@ every issue in that fetch already.
 - **Assign each issue to me while working it** - *(on by default)* claim the issue
   on GitHub *before* the work starts, and hand it back if the run abandons it.
   A fix is deliberately not PR-scoped, so the dispatch pipeline's PR dedup does not
-  apply: it holds a fix while an agent of this machine, or its offer to the
+  apply: it starts no fix while an agent of this machine, or its offer to the
   [Diplomacy Network](network.md), fixes that issue, and the assignee is the claim
   that keeps one on another machine off it.
 - **Open a draft PR per fix** - *(on by default)* one focused draft PR per fix,
