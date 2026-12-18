@@ -276,6 +276,9 @@ private final class Trackers {
     var nextIssue = 101
     var nextTicket = 4
     var onGH: (() -> Void)?
+    /// The text of the `gh api graphql` query being answered: an issue's author association
+    /// is answered only when it asks for it.
+    var query = ""
     /// Run before a Linear call answers, with its operation.
     var onLinear: ((String) -> Void)?
     /// The checks the base branch requires: by the protection rule as anyone but an admin
@@ -339,6 +342,7 @@ private final class Trackers {
 
         if args.starts(with: ["api", "graphql"]) {
             let query = field("query") ?? ""
+            self.query = query
             if query.contains("addSubIssue") {
                 if failSubIssue { return failed("Bad Gateway (HTTP 502)") }
                 guard let p = field("issueId").flatMap({ Int($0.dropFirst(2)) }),
@@ -709,7 +713,7 @@ private final class Trackers {
         var n: [String: Any] = ["number": i.number, "id": "I_\(i.number)", "title": i.title, "body": i.body,
                                 "url": issueURL(i.number), "updatedAt": i.updated, "state": "OPEN"]
         n["author"] = ["login": i.author]
-        n["authorAssociation"] = i.association
+        if query.contains("authorAssociation") { n["authorAssociation"] = i.association }
         n["assignees"] = ["nodes": i.assignees.map { ["login": $0] }]
         n["labels"] = labels(i.labels, more: i.moreLabels)
         n["parent"] = i.parent.map { ["url": issueURL($0)] as Any } ?? NSNull()
@@ -8262,9 +8266,9 @@ private func pipelineFixScope(base: URL, root: PipelineSettings.Root, team: Pipe
         "Do it.\n\nPart of \(parent)\n\n<!-- Diplomat: part 1 of \(parent) by \(who) -->"
     }
     // Each a low/low candidate: #30 mine, #32 a member's, #33 a contributor's, #34 one assigned
-    // to me, #36 my part of the contributor's #35 and #39 one not made its sub-issue, #37 and #38
-    // parts of issues no read lists, a contributor's and mine; ENG-3 Linear's, ENG-9 mine there,
-    // ENG-10 my part of an unread one.
+    // to me, #36 my part of the contributor's #35, #39 one not made its sub-issue and #45 a part of
+    // #44, its part split again, #37 and #38 parts of issues no read lists, a contributor's and mine;
+    // ENG-3 Linear's, ENG-9 mine there, ENG-10 my part of an unread one.
     func mixed() -> Trackers {
         let t = only([])
         t.issues = [
@@ -8274,7 +8278,7 @@ private func pipelineFixScope(base: URL, root: PipelineSettings.Root, team: Pipe
             .init(number: 34, title: "Given to me", assignees: [opLogin], labels: lowLow, updated: at("10:00"),
                   association: "CONTRIBUTOR"),
             .init(number: 35, title: "Split", labels: ["risk:low", "complexity:high", "diplomat:fractured"],
-                  updated: at("09:50"), subs: [36]),
+                  updated: at("09:50"), subs: [36, 44]),
             .init(number: 36, title: "Part of the contributor's", body: part(of: issueURL(35), by: "reporter"), labels: lowLow,
                   updated: at("09:40"), parent: 35, author: opLogin, association: "MEMBER"),
             .init(number: 37, title: "Part of an unread one", body: part(of: issueURL(90), by: "reporter"), labels: lowLow,
@@ -8283,6 +8287,11 @@ private func pipelineFixScope(base: URL, root: PipelineSettings.Root, team: Pipe
                   labels: lowLow, updated: at("09:20"), parent: 91, author: opLogin, association: "MEMBER"),
             .init(number: 39, title: "Unlinked part of the contributor's", body: part(of: issueURL(35), by: "reporter"),
                   labels: lowLow, updated: at("09:10"), author: opLogin, association: "MEMBER"),
+            .init(number: 44, title: "Split part", body: part(of: issueURL(35), by: "reporter"),
+                  labels: ["risk:low", "complexity:high", "diplomat:fractured"], updated: at("09:05"), parent: 35,
+                  subs: [45], author: opLogin, association: "MEMBER"),
+            .init(number: 45, title: "Part of a part", body: part(of: issueURL(44), by: "reporter"), labels: lowLow,
+                  updated: at("09:00"), parent: 44, author: opLogin, association: "MEMBER"),
         ]
         var mine = fixture().tickets[2], minePart = mine
         (mine.id, mine.identifier, mine.title) = ("lin-9", "ENG-9", "Mine on Linear")
@@ -8306,9 +8315,9 @@ private func pipelineFixScope(base: URL, root: PipelineSettings.Root, team: Pipe
     func settings(_ scope: PipelineFixScope) -> PipelineSettings {
         PipelineSettings(roots: [root], linearTeams: [team], fix: true, fixScope: scope)
     }
-    let candidates: Set<String> = ["#30", "#32", "#33", "#34", "#36", "#37", "#38", "#39", "ENG-3", "ENG-9", "ENG-10"]
+    let candidates: Set<String> = ["#30", "#32", "#33", "#34", "#36", "#37", "#38", "#39", "#45", "ENG-3", "ENG-9", "ENG-10"]
     let mine: Set<String> = ["#30", "#34", "#38", "ENG-9", "ENG-10"]
-    let contributors: Set<String> = ["#33", "#34", "#36", "#39"]
+    let contributors: Set<String> = ["#33", "#34", "#36", "#39", "#45"]
     for (scope, want) in [(PipelineFixScope.all, candidates), (.mine, mine), (.contributors, contributors)] {
         let s = sync(mixed(), settings(scope), dir(scope.rawValue), t0, mirror: nil)
         let fixable = Set(s.result.fixable.compactMap { id in s.result.items.first { $0.id == id }?.label })
