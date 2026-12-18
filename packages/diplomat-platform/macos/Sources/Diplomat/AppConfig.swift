@@ -112,9 +112,9 @@ enum AppConfig {
     /// Overridable so a self-test can point at a scratch file instead of the real one.
     static var url: URL {
         if let env = ProcessInfo.processInfo.environment["DIPLOMAT_CONFIG"], !env.isEmpty {
-            return URL(fileURLWithPath: (env as NSString).expandingTildeInPath)
+            return URL(fileURLWithPath: PrivateFiles.expandingTilde(env))
         }
-        return FileManager.default.homeDirectoryForCurrentUser
+        return PrivateFiles.home
             .appendingPathComponent(".diplomat/config.json")
     }
 

@@ -131,7 +131,7 @@ struct ClaudeAccountsEditor: View {
     private func add() {
         let dirs = SettingsPanels.folders(message: "Choose Claude Code config folders you have signed in under",
                                           prompt: "Add", multiple: true, hidden: true,
-                                          from: FileManager.default.homeDirectoryForCurrentUser.path)
+                                          from: PrivateFiles.home.path)
         if let entries = SettingsView.addingClaudeAccounts(dirs, to: store.claudeAccounts) {
             store.claudeAccounts = entries
         }
@@ -139,7 +139,7 @@ struct ClaudeAccountsEditor: View {
 
     private func replace(_ i: Int) {
         let from = i < store.claudeAccounts.count && !store.claudeAccounts[i].dir.isEmpty
-            ? store.claudeAccounts[i].dir : FileManager.default.homeDirectoryForCurrentUser.path
+            ? store.claudeAccounts[i].dir : PrivateFiles.home.path
         guard let dir = SettingsPanels.folders(message: "Choose the Claude Code config folder this account signs in under",
                                                prompt: "Use", multiple: false, hidden: true, from: from).first,
               i < store.claudeAccounts.count else { return }

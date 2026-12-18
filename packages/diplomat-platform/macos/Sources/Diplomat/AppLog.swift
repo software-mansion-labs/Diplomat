@@ -24,7 +24,7 @@ enum AppLog {
     static var dir: URL {
         if let dirOverride { return dirOverride }
         if let envDir { return URL(fileURLWithPath: envDir) }
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs")
+        return Daemon.launchdHome.appendingPathComponent("Library/Logs")
     }
     private static var envDir: String? {
         ProcessInfo.processInfo.environment["DIPLOMAT_LOG_DIR"].flatMap { $0.isEmpty ? nil : $0 }

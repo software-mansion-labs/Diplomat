@@ -1,3 +1,4 @@
+import DiplomatCore
 import Foundation
 
 // A lightweight, cross-process action log shown in the panel. Every action — whether the
@@ -37,9 +38,9 @@ enum AuditLog {
         if let dirOverride { return dirOverride }
         if let override = ProcessInfo.processInfo.environment["DIPLOMAT_AUDIT_DIR"],
            !override.isEmpty {
-            return URL(fileURLWithPath: override)
+            return URL(fileURLWithPath: PrivateFiles.expandingTilde(override))
         }
-        return FileManager.default.homeDirectoryForCurrentUser
+        return PrivateFiles.home
             .appendingPathComponent(".diplomat/pr-monitor")
     }
     static var fileURL: URL { dir.appendingPathComponent("audit.jsonl") }

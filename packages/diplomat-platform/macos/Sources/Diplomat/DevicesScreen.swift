@@ -213,7 +213,7 @@ struct DevicesScreen: View {
     private var providerSummary: String {
         let p = storedProvider
         if p.isEmpty { return "Blank = no remote pool: agents get this machine's devices only." }
-        let path = (p as NSString).expandingTildeInPath
+        let path = RepoRoots.expand(p)
         if !FileManager.default.fileExists(atPath: path) { return "⚠ No file at \(path)." }
         return "Tried before local devices. The allocator re-reads this on every request."
     }

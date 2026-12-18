@@ -11,8 +11,12 @@ enum Daemon {
     /// The ones launchd starts between logins.
     static let scheduledAgents = ["\(label).autoupdate", "\(label).watchdog"]
 
+    /// The account's home, whatever `HOME` says: launchd loads agents from it and runs them
+    /// under it, so what the app shares with them stays here.
+    static var launchdHome: URL { FileManager.default.homeDirectoryForCurrentUser }
+
     static func plist(_ label: String) -> URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/LaunchAgents/\(label).plist")
+        launchdHome.appendingPathComponent("Library/LaunchAgents/\(label).plist")
     }
     static var plistPath: String { plist(label).path }
     static var isInstalled: Bool {
@@ -86,7 +90,7 @@ enum Daemon {
     /// What the agents start a bundle's binary through, as `install/agent-launcher.sh`
     /// makes it: a link to `/usr/bin/env`, outside every checkout.
     static var launcher: URL {
-        URL(fileURLWithPath: NSHomeDirectory())
+        launchdHome
             .appendingPathComponent("Library/Application Support/Diplomat/Diplomat")
     }
 
@@ -206,7 +210,7 @@ enum Daemon {
         var launchctl: ([String]) -> (status: Int32, out: String)
 
         static var live: Site {
-            Site(home: URL(fileURLWithPath: NSHomeDirectory()), installDir: RepoPaths.installDir,
+            Site(home: Daemon.launchdHome, installDir: RepoPaths.installDir,
                  bin: nil, launchctl: Daemon.launchctl)
         }
 

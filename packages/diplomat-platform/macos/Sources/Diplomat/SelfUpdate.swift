@@ -409,7 +409,7 @@ enum SelfUpdate {
     /// Append a timestamped line to the auto-update log (best-effort).
     static func schedLog(_ message: String) {
         AppLog.log("update", message)
-        let dir = FileManager.default.homeDirectoryForCurrentUser
+        let dir = Daemon.launchdHome
             .appendingPathComponent("Library/Logs")
         let url = dir.appendingPathComponent("diplomat-autoupdate.log")
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
