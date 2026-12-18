@@ -4,7 +4,7 @@
 // (https://agfleet.swmtest.xyz/llms.txt) directly:
 //
 //   GET    /v1/devices                 {devices: [{id, platform, model, os, state, ...}]}
-//   POST   /v1/leases {device, ttl_s}  {lease: {id, token, expires_at}}; 404/409 when it can't be had
+//   POST   /v1/leases {devices, ttl_s, wait}  {lease: {id, token, expires_at}}; 404/409 when it can't be had
 //   DELETE /v1/leases/<id>             204, or 404 once it is gone
 //   WS     /v1/lease/watch             "OK <transport>", then "ping"/"pong"; closes with the end reason
 //   WS     /v1/tunnel                  "OK <transport>", then the phone's raw adb transport;
@@ -131,7 +131,7 @@ async function acquire(req, exclude) {
     return why(`no ${req.version !== 'any' ? `Android ${req.version} ` : 'Android '}phone is free on Argent Fleet`);
   }
   for (const d of free) {
-    const r = await call(s, 'POST', '/v1/leases', { device: d.fleetId, ttl_s: FLEET_LEASE_TTL_S });
+    const r = await call(s, 'POST', '/v1/leases', { devices: [d.fleetId], ttl_s: FLEET_LEASE_TTL_S, wait: false });
     if (r.offline) return why(r.reason);
     const l = r.data.lease;
     if (r.status === 200 && l?.token) {
