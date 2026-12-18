@@ -21,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 from test_autofix import _spawn_recorder, fake_probes, store  # noqa: F401 — fixture
 
-from diplomat_app import bans, issues
+from diplomat_app import bans, issues, settingsbind
 from diplomat_app.store import PIPELINE_ATTEMPTS, PIPELINE_COUNTER, Store, app_settings
 from diplomat_runtime import (activity, appconfig, autofix, diskfloor, localrepos, pipeline,
                               promptcore, review)
@@ -1138,6 +1138,77 @@ def test_a_launch_starts_no_old_ask_until_a_sync_judged_its_item(pipe):
     assert _free(again) == []
     _sync(again, _result(_fix(), _review()))
     assert _free(again) == ["issues:o/r#12", "review:o/r#7"]
+
+
+@pytest.mark.parametrize("through_settings", [True, False])
+def test_whose_issues_changed_holds_each_queued_unasked_fix_till_a_sync_since_judges_it(
+        pipe, monkeypatch, through_settings):
+    """One the new scope leaves out would start before that sync withdraws it. A Start fix
+    and a review stay free."""
+    monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
+    thirteen = _item("https://github.com/o/r/issues/13", label="#13")
+    _sync(pipe, _result(_fix(), _fix(40), _review(), items=(thirteen,)))
+    assert pipe.pipeline_start_fix(thirteen) is None
+    assert _free(pipe) == ["issues:o/r#12", "issues:o/r#13", "issues:o/r#40", "review:o/r#7"]
+    if through_settings:
+        assert settingsbind.write(pipe, "pipelineFixScope", "contributors") == ""
+    else:
+        pipe.pipeline_fix_scope = "contributors"
+    assert _free(pipe) == ["issues:o/r#13", "review:o/r#7"]
+    _sync(pipe, _result(_fix(40), _review(), fixable=(thirteen["id"],)))
+    assert _free(pipe) == sorted(_keys(pipe)) == [
+        "issues:o/r#13", "issues:o/r#40", "review:o/r#7"]
+
+
+def test_a_fix_a_sync_begun_before_whose_issues_changed_queues_waits_for_one_begun_since(
+        pipe, monkeypatch):
+    """The first may have taken the old scope in; the next withdraws what the new one
+    leaves out."""
+    monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
+    _sync(pipe, _result())
+
+    def tick(settings, started=None):
+        pipe.pipeline_fix_scope = "contributors"
+        return _result(_fix(), _fix(40))
+
+    monkeypatch.setattr(pipeline, "tick", tick)
+    pipe._apply_pipeline_sync(pipe._pipeline_sync_once())
+    assert (sorted(_keys(pipe)), _free(pipe)) == (["issues:o/r#12", "issues:o/r#40"], [])
+    _sync(pipe, _result(_fix(40)))
+    assert (_keys(pipe), _free(pipe)) == (["issues:o/r#40"], ["issues:o/r#40"])
+
+
+def test_a_sync_begun_before_whose_issues_changed_withdraws_no_fix(pipe, monkeypatch):
+    """It may have left out one the new scope takes in."""
+    monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
+    _sync(pipe, _result(_fix(), _fix(40)))
+    pipe.pipeline_fix_scope = "contributors"
+
+    def tick(settings, started=None):
+        pipe.pipeline_fix_scope = "all"
+        return _result(_fix(40))
+
+    monkeypatch.setattr(pipeline, "tick", tick)
+    pipe._apply_pipeline_sync(pipe._pipeline_sync_once())
+    assert (sorted(_keys(pipe)), _free(pipe)) == (["issues:o/r#12", "issues:o/r#40"], [])
+    _sync(pipe, _result(_fix(), _fix(40)))
+    assert _free(pipe) == ["issues:o/r#12", "issues:o/r#40"]
+
+
+def test_whose_issues_set_to_the_scope_it_holds_cuts_nothing(pipe):
+    _sync(pipe, _result(_fix()))
+    epoch = pipe._pipeline_epoch
+    pipe.pipeline_fix_scope = "all"
+    pipe._apply_pipeline_effects(_result(_fix(40)), time.time())
+    assert (pipe._pipeline_epoch, _free(pipe)) == (epoch, ["issues:o/r#12", "issues:o/r#40"])
+
+
+def test_whose_issues_changed_frees_no_ask_held_stale(pipe):
+    _sync(pipe, _result(_review()))
+    pipe.pipeline_enabled = False
+    pipe.pipeline_enabled = True
+    pipe.pipeline_fix_scope = "mine"
+    assert (_keys(pipe), _free(pipe)) == (["review:o/r#7"], [])
 
 
 def test_a_sync_is_told_the_items_asks_and_attempt_records_are_held_for(pipe):
