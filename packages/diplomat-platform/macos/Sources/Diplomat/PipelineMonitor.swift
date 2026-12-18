@@ -470,11 +470,20 @@ extension Store {
     }
 
     func withdrawPipelineAsks(_ result: PipelineTickResult?, handed: Set<String>? = nil) {
-        let gone = Set(Store.pipelineWithdrawn(requestedWork, by: result, handed: handed, fix: pipelineFix,
-                                               fastTrack: pipelineFastTrack, rate: pipelineRate,
-                                               off: pipelineRootsOff))
-            .subtracting(startingTasks.map(\.id))
+        let unowed = { (asks: [RequestedWork]) in
+            Set(Store.pipelineWithdrawn(asks, by: result, handed: handed, fix: self.pipelineFix,
+                                        fastTrack: self.pipelineFastTrack, rate: self.pipelineRate,
+                                        off: self.pipelineRootsOff))
+        }
+        let starting = Set(startingTasks.map(\.id))
+        let gone = unowed(requestedWork).subtracting(starting)
+        // A starting one may have booked its own offer under the displaced one's task id.
+        let displaced = unowed(requestedWork.filter { !starting.contains($0.key) }.flatMap(\.displaced))
         var carried = Set<String>()
+        for at in requestedWork.indices where displaced.contains(requestedWork[at].key) {
+            carried.formUnion(requestedWork[at].displaced.map(\.offered))
+            requestedWork[at].displaced = []
+        }
         for entry in requestedWork where gone.contains(entry.key) {
             forgetRequested(entry.key)
             dropQueuedTask(entry.key)

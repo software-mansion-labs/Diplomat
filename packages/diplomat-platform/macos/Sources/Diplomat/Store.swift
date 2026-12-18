@@ -4877,6 +4877,12 @@ final class Store: ObservableObject {
         var byHand = false
         /// Queued by a Review-PRs or Fix-issues sweep, which sweeping again asks for anew.
         var swept = false
+        /// The Pipeline ask the network carries that this one took the place of (`request`),
+        /// whose offer a sync that no longer owes it takes back (`withdrawPipelineAsks`).
+        /// Dropped once this one is offered, which waits for the Pipeline's run to leave the
+        /// book and may reuse its task id. At most one: an array because a struct cannot hold
+        /// itself.
+        var displaced: [RequestedWork] = []
 
         /// This ask's identity everywhere it has one: the queued task's id, the row
         /// the panel draws it as, and what `forgetRequested` drops it by.
@@ -4928,7 +4934,7 @@ final class Store: ObservableObject {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case number, url, author, action, config, repo, offered, byHand, swept
+            case number, url, author, action, config, repo, offered, byHand, swept, displaced
         }
 
         /// `repo` nil reads it off `url`.
@@ -4954,6 +4960,7 @@ final class Store: ObservableObject {
             offered = try c.decodeIfPresent(String.self, forKey: .offered) ?? ""
             byHand = try c.decodeIfPresent(Bool.self, forKey: .byHand) ?? false
             swept = try c.decodeIfPresent(Bool.self, forKey: .swept) ?? false
+            displaced = (try? c.decode(RequestedWork.self, forKey: .displaced)).map { [$0] } ?? []
             // No verb means a row written while this list held reviews alone, whose
             // `config` is the bare `ReviewConfig` it was stored as.
             let action = try c.decodeIfPresent(String.self, forKey: .action)
@@ -4982,6 +4989,7 @@ final class Store: ObservableObject {
             if !offered.isEmpty { try c.encode(offered, forKey: .offered) }
             if byHand { try c.encode(byHand, forKey: .byHand) }
             if swept { try c.encode(swept, forKey: .swept) }
+            if let held = displaced.first { try c.encode(held, forKey: .displaced) }
             switch config {
             case .review(let cfg): try c.encode(cfg, forKey: .config)
             case .issues(let cfg): try c.encode(cfg, forKey: .config)
@@ -5087,8 +5095,9 @@ final class Store: ObservableObject {
     /// pressing SPAWN twice, or sweeping a scope that overlaps an earlier one,
     /// idempotent rather than a way to double up. Any other ask takes the place of a
     /// Pipeline ask nothing has started, which the Pipeline's switches would withdraw or
-    /// pause. Unless the network carries that ask, whose run stays the Pipeline's, the
-    /// Pipeline's next ask for that item is a first attempt (`pipelinePreempted`).
+    /// pause. Unless the network carries that ask, whose run stays the Pipeline's (the new
+    /// ask keeps it as `displaced`), the Pipeline's next ask for that item is a first attempt
+    /// (`pipelinePreempted`).
     private func request(_ asks: [RequestedWork]) -> (queued: Int, already: Int) {
         let starting = Set(startingTasks.map(\.id))
         let fresh = asks.filter { ask in
@@ -5102,8 +5111,13 @@ final class Store: ObservableObject {
         if !replaced.isEmpty {
             savePipelineAttempts(Store.pipelinePreempted(loadPipelineAttempts(), by: replaced))
         }
-        requestedWork = requestedWork.filter { !taken.contains($0.key) } + fresh
-        publishRequested(fresh)
+        let placed = fresh.map { ask in
+            var ask = ask
+            ask.displaced = requestedWork.filter { $0.key == ask.key && !$0.offered.isEmpty }
+            return ask
+        }
+        requestedWork = requestedWork.filter { !taken.contains($0.key) } + placed
+        publishRequested(placed)
         bringPollForward(capLoad: autoTasksMeasured)
         return (fresh.count, asks.count - fresh.count)
     }
@@ -5258,6 +5272,7 @@ final class Store: ObservableObject {
     private func markOffered(_ key: String, task: String) {
         guard let at = requestedWork.firstIndex(where: { $0.key == key }) else { return }
         requestedWork[at].offered = task
+        if !task.isEmpty { requestedWork[at].displaced = [] }
     }
 
     /// Drop the ask the network carried as `task`: its run is over, or the operator
