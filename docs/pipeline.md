@@ -209,9 +209,13 @@ of the four slots meanwhile.
 Each answer is kept on this machine as it arrives, so it is not paid for again, and labels can only
 raise it; on an item with none kept, labels for both dimensions are its rating (two of one dimension:
 the higher). A rated item is not rated again but for the fast track's second rating, a first rating
-pushed past (below) or when you ask. A PR's new rating at a head or base other than the one its kept
-rating was made at rates another diff, so it replaces that rating, lower too: only levels a person
-labelled above the kept rating raise it, and where mirrored its labels are written over. Any other
+pushed past (below), a PR rated under an older scoring, or when you ask. A PR's new rating at a head
+or base other than the one its kept rating was made at rates another diff, so it replaces that
+rating, lower too: only levels a person labelled above the kept rating raise it, and where mirrored
+its labels are written over. So does a rating of your PR made under an older `scoring` (the
+version of how ratings are made, in `pipeline.json`): each rating keeps it as the internal label
+`diplomat-meta:scoring-v<N>` in `ratings.json`, and no `diplomat-meta:` label is written to a tracker
+or read from one. A rating you set is never rated again for it. Any other
 new rating is the higher of the labels already there, the model's answer and the rating kept, a
 dimension at a time. One a sync could not
 apply holds a PR off the fast track, and an issue from its fix, until a later sync does, tried again
@@ -659,7 +663,7 @@ trackers' labels, this is what a sync needs:
 - `log.jsonl` - every step a sync took or saw, which the traversals are drawn from and whose
   re-rates and clears back `state.json`'s; trimmed to its newest half past 2 MB.
 - `last.json` - the last sync's result, which the screen shows until the next one.
-- `ratings.json` - the ratings Diplomat made, each with the rater's sentence and a PR's diff floor, and those you set.
+- `ratings.json` - the ratings Diplomat made, each with the rater's sentence, a PR's diff floor and its scoring label, and those you set.
 - `set/` - the ratings you [set](#setting-a-rating) that no sync has taken yet.
 - `state.json` - the labels made per repo, the items taken over, and the guards against repeating a step: each PR's
   re-rates by head, which prove a `cleared` label this Diplomat's own, and the head it was cleared

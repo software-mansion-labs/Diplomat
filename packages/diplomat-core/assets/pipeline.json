@@ -30,6 +30,7 @@
     "fastTrack": "diplomat:fast-track",
     "cleared": "diplomat:cleared",
     "fractured": "diplomat:fractured",
+    "meta": "diplomat-meta:",
     "color": "5856D6",
     "mirrorPerSync": 10,
     "fastTrackPerSync": 10
@@ -92,6 +93,8 @@
     "testDirs": ["test", "tests", "__tests__", "testdata"],
     "testFiles": ["test_*", "*_test.*", "*.test.*", "*_spec.*", "*.spec.*"]
   },
+  "_scoringComment": "The version of how ratings and PR diff floors are made: the rater's models, prompt and cuts, the levels and the floor, here and in PipelineRater / PipelineGate. Bump it with any change to them. A rating keeps the version it was made under as the label `labels.meta` + `scoring-v` + version, in ratings.json alone: a `labels.meta` label is never written to a tracker, nor read from one. Each kept rating of the operator's PRs the rater made under an older version is rated again, and the answer replaces it.",
+  "scoring": 9,
   "rater": {
     "_modelComment": "`model` rates issues; `prModel` rates PRs, whose rating decides a merge. At most `asks` ratings past the ones the operator forced wait in the queue at once, each call bounded by timeoutSecs; a sync makes at most one fracture call past the forced ones.",
     "model": "sonnet",
