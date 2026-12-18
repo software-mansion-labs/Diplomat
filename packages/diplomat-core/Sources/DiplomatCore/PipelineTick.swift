@@ -2897,10 +2897,10 @@ final class PipelineSync {
     /// logged `asked` once per stamp.
     func owed() -> [PipelineEffect] {
         let fix = may(.fix), review = may(.fastTrack)
-        if fix { recheckLinear() }
+        let c = control()
+        if fix { recheckLinear(c) }
         lateRevokes()
         var out = rateAsked()
-        let c = control()
         for i in entries.indices.sorted(by: newer) {
             let e = entries[i]
             guard e.item.hold == nil else { continue }
@@ -2970,9 +2970,10 @@ final class PipelineSync {
     /// Holds each Linear candidate about to be asked a fix for that a fresh read finds no
     /// longer a candidate, linked to other URLs, or unreadable: its fix run cannot read
     /// Linear, and gets the text this read finds.
-    func recheckLinear() {
+    func recheckLinear(_ c: PipelineControl) {
         let picks = entries.indices.filter {
             entries[$0].item.source == .linear && entries[$0].item.stage == .candidate && entries[$0].item.hold == nil
+                && fixes(entries[$0], c)
         }
         guard !picks.isEmpty, let api = linear else { return }
         var fresh: [String: PipelineEntry] = [:]

@@ -8309,6 +8309,17 @@ private func pipelineFixScope(base: URL, root: PipelineSettings.Root, team: Pipe
         check(fixed(s) == want && fixable == candidates && s.result.notices.isEmpty,
               "fix scope \(scope): \(fixed(s).sorted()), fixable \(fixable.sorted()) \(s.result.notices)")
     }
+    // Only the Linear candidates the scope takes in are read again before their fix is asked for.
+    for (scope, rechecked) in [(PipelineFixScope.contributors, Set<String>()), (.mine, ["ENG-9", "ENG-10"])] {
+        let t = mixed()
+        t.onLinear = { if $0 == "Recheck" { t.linearDown = true } }
+        let s = sync(t, settings(scope), dir("recheck-" + scope.rawValue), t0, mirror: nil)
+        let held = Set(s.result.items.filter { $0.hold == "it could not be read again right before its fix was asked for" }
+            .map(\.label))
+        check(held == rechecked && t.linearOps.contains("Recheck") == !rechecked.isEmpty
+              && s.result.unread == (rechecked.isEmpty ? [] : ["acme/app"]),
+              "a failed recheck under \(scope): held \(held.sorted()), \(t.linearOps), unread \(s.result.unread)")
+    }
     // Out of scope, an issue is neither held nor withdrawn from Start fix; taken over, it is fixed.
     let left = sync(mixed(), settings(.mine), dir("left"), t0, mirror: nil)
     var taking = settings(.mine)
