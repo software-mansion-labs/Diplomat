@@ -16,8 +16,10 @@ exercise its identity matchers; these exercise the scan itself.
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
+import sys
 
 import pytest
 
@@ -309,3 +311,47 @@ def test_the_table_reads_this_process_from_the_real_proc():
     ppid, sid, held = procscan.memory_table()[os.getpid()]
     assert (ppid, sid) == (os.getppid(), os.getsid(0))
     assert held > 10 << 20  # a Python with Qt loaded
+
+
+@pytest.mark.parametrize("environ, session", [
+    (b"A=1\0OPENCODE_SESSION_ID=ses_diplomat_x\0B=2\0", "ses_diplomat_x"),
+    (b"OPENCODE_SESSION_ID_OLD=ses_a\0XOPENCODE_SESSION_ID=ses_b\0", ""),
+    (b"", ""),
+])
+def test_the_opencode_session_is_read_off_the_environment(monkeypatch, environ, session):
+    monkeypatch.setattr(procscan, "environ_bytes", lambda pid: environ)
+    assert procscan.opencode_session(10) == session
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/environ"), reason="reads the real /proc")
+def test_a_childs_opencode_session_is_read_from_the_real_proc():
+    child = subprocess.Popen([sys.executable, "-c", "print(flush=True); input()"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             env={**os.environ, "OPENCODE_SESSION_ID": "ses_diplomat_x"})
+    child.stdout.readline()  # just past exec, /proc lists an empty environment
+    try:
+        assert procscan.opencode_session(child.pid) == "ses_diplomat_x"
+        assert procscan.opencode_session(os.getpid()) == os.environ.get(
+            "OPENCODE_SESSION_ID", "")
+    finally:
+        child.kill()
+        child.communicate()
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/exe"), reason="reads the real /proc")
+@pytest.mark.parametrize("name, opencode", [
+    ("opencode-pty", True), ("OpenCode", True), ("opencode/sleep", False), ("sleep", False)])
+def test_an_opencode_process_is_told_by_its_executables_file_name(tmp_path, name, opencode):
+    exe = tmp_path / name
+    exe.parent.mkdir(exist_ok=True)
+    shutil.copy("/bin/sleep", exe)
+    child = subprocess.Popen([str(exe), "30"])
+    try:
+        assert procscan.is_opencode(child.pid) is opencode
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_a_pid_whose_executable_cannot_be_read_is_not_opencode():
+    assert procscan.is_opencode(-1) is False
