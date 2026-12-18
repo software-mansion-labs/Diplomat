@@ -13,7 +13,8 @@ import Foundation
 /// an unbundled run's assets sit in, the checkout around the bundle, the checkout
 /// `build-app.sh` recorded in Info.plist, then `~/dev/diplomat`. Also how long a
 /// resolution of the repo roots is kept (`RepoPaths.rootsTTL`), what an Add in
-/// Settings stores (`RepoPaths.rootPaths(adding:to:)`), and that the app's `~` is `$HOME`.
+/// Settings stores (`RepoPaths.rootPaths(adding:to:)`), and which home the app's files
+/// are under: `$HOME`, or the account's for what launchd's jobs share.
 ///
 ///     DIPLOMAT_REPOPATHS_TEST=1 swift run Diplomat
 ///
@@ -238,8 +239,9 @@ enum RepoPathsTest {
         let same = RepoPaths.rootPaths(adding: [defaultRoot], to: [])
         check("…and picking the default over none lists it once", same == [defaultRoot], "got \(same)")
 
-        // Foundation's home ignores `HOME`, which the core, the daemon and Claude Code go by.
-        print("repopaths: ~ is $HOME")
+        // Foundation's home ignores `HOME`, which the core and the daemons the app starts go
+        // by; launchd and its jobs go by the account's.
+        print("repopaths: ~ is $HOME, launchd's the account's")
         let overrides = ["HOME", "DIPLOMAT_CONFIG", "DA_BAN_DIR", "DIPLOMAT_AUDIT_DIR", "DIPLOMAT_LOG_DIR",
                          "DIPLOMAT_HERMES_DB", "DIPLOMAT_HERMES_ENV", "DA_BASE_DIR", "DIPLOMAT_REPO"]
         let priorEnv = overrides.map { ($0, ProcessInfo.processInfo.environment[$0]) }
@@ -252,27 +254,41 @@ enum RepoPathsTest {
             ("the shared config", AppConfig.url.path, "/.diplomat/config.json"),
             ("the ban list", BanList.fileURL.path, "/.diplomat/pr-monitor/banned.json"),
             ("the feed", AuditLog.fileURL.path, "/.diplomat/pr-monitor/audit.jsonl"),
-            ("the app log", AppLog.url.path, "/Library/Logs/diplomat.log"),
-            ("the quit mark", OperatorQuit.url.path, "/.diplomat/operator-quit"),
             ("Hermes' store", HermesProbe.dbPath, "/.hermes/state.db"),
             ("Hermes' env file", Spend.envURL.path, "/.hermes/.env"),
             ("the allocator's socket", NodePackage.deviceAllocator.socketPath,
              "/.diplomat/device-allocator/daemon.sock"),
+            ("the default root", RepoPaths.defaultAgentRepo, "/dev/\(CoreAssets.repoCoordinates().repo)"),
+        ]
+        let account = FileManager.default.homeDirectoryForCurrentUser.path
+        let launchds: [(String, String, String)] = [
+            ("the quit mark", OperatorQuit.url.path, "/.diplomat/operator-quit"),
+            ("the app log", AppLog.url.path, "/Library/Logs/diplomat.log"),
             ("the login agent", Daemon.plistPath, "/Library/LaunchAgents/\(Daemon.label).plist"),
             ("the startup toggles' login agent", Daemon.Site.live.plist(Daemon.label).path,
              "/Library/LaunchAgents/\(Daemon.label).plist"),
             ("the agents' launcher", Daemon.launcher.path, "/Library/Application Support/Diplomat/Diplomat"),
-            ("the default root", RepoPaths.defaultAgentRepo, "/dev/\(CoreAssets.repoCoordinates().repo)"),
         ]
-        setenv("DIPLOMAT_CONFIG", "~/moved.json", 1)
-        setenv("DIPLOMAT_REPO", "~/repo", 1)
+        for (name, value) in ["DIPLOMAT_CONFIG": "~/moved.json", "DIPLOMAT_REPO": "~/repo", "DA_BAN_DIR": "~/bans",
+                              "DIPLOMAT_AUDIT_DIR": "~/feed", "DIPLOMAT_HERMES_DB": "~/hermes.db",
+                              "DIPLOMAT_HERMES_ENV": "~/hermes.env", "DA_BASE_DIR": "~/allocator"] {
+            setenv(name, value, 1)
+        }
         underHome += [("a ~ in DIPLOMAT_CONFIG", AppConfig.url.path, "/moved.json"),
-                      ("a ~ in DIPLOMAT_REPO", RepoPaths.agentRepoEnvOverride, "/repo")]
+                      ("a ~ in DIPLOMAT_REPO", RepoPaths.agentRepoEnvOverride, "/repo"),
+                      ("a ~ in DA_BAN_DIR", BanList.fileURL.path, "/bans/banned.json"),
+                      ("a ~ in DIPLOMAT_AUDIT_DIR", AuditLog.fileURL.path, "/feed/audit.jsonl"),
+                      ("a ~ in DIPLOMAT_HERMES_DB", HermesProbe.dbPath, "/hermes.db"),
+                      ("a ~ in DIPLOMAT_HERMES_ENV", Spend.envURL.path, "/hermes.env"),
+                      ("a ~ in DA_BASE_DIR", NodePackage.deviceAllocator.socketPath, "/allocator/daemon.sock")]
         for (name, got, want) in underHome {
             check("\(name) is under $HOME", got == envHome + want, "got \(got ?? "nil")")
         }
+        for (name, got, want) in launchds {
+            check("\(name) is under the account's home", got == account + want, "got \(got)")
+        }
         let other = LocalRepos.resolve(["~/plain"])
-        check("an OTHER REPOS path at ~/plain is found", other == [LocalRepos.Checkout(path: "~/plain", repos: [])],
+        check("an Other checkouts path at ~/plain is found", other == [LocalRepos.Checkout(path: "~/plain", repos: [])],
               "got \(other)")
 
         if failures.isEmpty { print("repopaths: all passed") }

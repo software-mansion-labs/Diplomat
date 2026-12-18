@@ -38,7 +38,7 @@ enum AuditLog {
         if let dirOverride { return dirOverride }
         if let override = ProcessInfo.processInfo.environment["DIPLOMAT_AUDIT_DIR"],
            !override.isEmpty {
-            return URL(fileURLWithPath: override)
+            return URL(fileURLWithPath: PrivateFiles.expandingTilde(override))
         }
         return PrivateFiles.home
             .appendingPathComponent(".diplomat/pr-monitor")
