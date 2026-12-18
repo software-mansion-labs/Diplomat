@@ -1419,7 +1419,8 @@ class Store(QObject):
 
         Off, nothing automatic starts on this machine: the monitors keep finding
         work and every find queues, and so does every ask — which the monitor toggles
-        do not speak for. Rows then move on "execute now" only."""
+        do not speak for, the Pipeline's own asks aside. Rows then move on "execute now"
+        only."""
         return self._settings.value("queueAutoRun", True, bool)
 
     @queue_auto_run.setter
@@ -4401,17 +4402,16 @@ class Store(QObject):
             return not (self.pr_autofix_enabled and self.pr_autofix_ci)
         if counter == PIPELINE_COUNTER:
             return not self.pipeline_enabled
-        # Any other ask, the community-issue monitor's fixes among them: no toggle speaks
-        # for it. Switching a monitor off says what this machine may go looking for, not
-        # that it should hold what it already took on — for an ask, that is what
-        # :attr:`queue_auto_run` says.
+        # Any other ask: no toggle speaks for it. Switching a monitor off says what this
+        # machine may go looking for, not that it should hold what it already took on —
+        # for an ask, that is what :attr:`queue_auto_run` says.
         return False
 
     @property
     def drainable_tasks(self) -> list[autofix.QueuedTask]:
         """The queued tasks the drain may start, in the operator's order — everything
         whose monitor is still on, plus the asks, which no monitor speaks for either
-        way, less what :meth:`is_held` holds.
+        way, the Pipeline's own aside, less what :meth:`is_held` holds.
 
         Empty while :attr:`queue_auto_run` is off, including the asks: that switch is
         over the queue itself, not over what fills it."""

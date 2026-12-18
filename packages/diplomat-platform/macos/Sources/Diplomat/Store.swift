@@ -582,7 +582,8 @@ final class Store: ObservableObject {
     ///
     /// Off, nothing automatic starts on this machine: the monitors keep finding work
     /// and every find queues, and so does every ask — which the monitor toggles do
-    /// not speak for. Rows then move on "execute now" only.
+    /// not speak for, the Pipeline's own asks aside. Rows then move on "execute now"
+    /// only.
     /// Persisted; kicks a poll on enable, since the drain runs at the top of one.
     @Published var queueAutoRun: Bool {
         didSet {
@@ -5307,17 +5308,16 @@ final class Store: ObservableObject {
         case .conflicts:      return !prAutofixEnabled || !prAutofixConflicts
         case .ci:             return !prAutofixEnabled || !prAutofixCI
         case .pipeline:       return !pipelineEnabled
-        // Any other ask, the community-issue monitor's fixes among them: no toggle speaks
-        // for it. Switching a monitor off says what this machine may go looking for, not
-        // that it should hold what it already took on — for an ask, that is what
-        // `queueAutoRun` says.
+        // Any other ask: no toggle speaks for it. Switching a monitor off says what this
+        // machine may go looking for, not that it should hold what it already took on —
+        // for an ask, that is what `queueAutoRun` says.
         case nil:             return false
         }
     }
 
     /// The queued tasks the drain may start, in the operator's order — everything
     /// whose monitor is still on, plus the asks, which no monitor speaks for either
-    /// way, less what `isHeld` holds. Empty while `queueAutoRun` is off, including the
+    /// way, the Pipeline's own aside, less what `isHeld` holds. Empty while `queueAutoRun` is off, including the
     /// asks: that switch is over the queue itself, not over what fills it.
     ///
     /// Not private: this is the seam the queue self-test drives. Asserting on the
