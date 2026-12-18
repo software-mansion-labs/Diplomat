@@ -1563,7 +1563,7 @@ do {
     defer { try? fm.removeItem(at: home) }
     let names = ["HOME", "SHELL", "ENV", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "DIPLOMAT_COMMS_DIR",
                  "DIPLOMAT_AGENTS_DIR", "DIPLOMAT_PIPELINE_DIR", "DIPLOMAT_CONFIG", "DIPLOMAT_OPENCODE_CONFIG_DIR",
-                 "DIPLOMAT_CLAUDE_DIR"]
+                 "DIPLOMAT_CLAUDE_DIR", "CFFIXED_USER_HOME"]
     let saved = names.map { ($0, ProcessInfo.processInfo.environment[$0]) }
     defer { for (name, value) in saved { if let value { setenv(name, value, 1) } else { unsetenv(name) } } }
     for name in names { unsetenv(name) }
@@ -1619,13 +1619,21 @@ do {
     unsetenv("DIPLOMAT_COMMS_DIR")
     check(CommsLog.dir.path == "/.diplomat/comms", "an empty HOME: \(CommsLog.dir.path)")
 
-    // Claude Code and OpenCode run on Bun, whose home under an empty HOME is the account's.
-    let account = fm.homeDirectoryForCurrentUser.path
-    setenv("DIPLOMAT_CONFIG", home.appendingPathComponent("none.json").path, 1)
+    // Claude Code and OpenCode run on Bun, whose home under an empty HOME is the account's:
+    // CFFIXED_USER_HOME stands in for it.
+    let account = home.appendingPathComponent("account", isDirectory: true)
+    setenv("CFFIXED_USER_HOME", account.path, 1)
+    unsetenv("XDG_CONFIG_HOME")
+    let accountConfig = account.appendingPathComponent(".config/opencode", isDirectory: true)
+    try fm.createDirectory(at: accountConfig, withIntermediateDirectories: true)
+    try Data(#"{"model": "acme/account-probe"}"#.utf8).write(to: accountConfig.appendingPathComponent("opencode.json"))
+    setenv("DIPLOMAT_CONFIG", home.appendingPathComponent("moved.json").path, 1)
+    let toolModel = AgentModel.detectedAfresh()
+    check(toolModel == "Account Probe", "OpenCode's config under an empty HOME: \(toolModel)")
     let claude = ClaudeAccounts.all().map(\.home.path)
-    check(claude == ["\(account)/.claude"], "Claude Code's directory under an empty HOME: \(claude)")
+    check(claude == ["\(account.path)/.claude"], "Claude Code's directory under an empty HOME: \(claude)")
     let toolService = OpenCodeCLI.serviceFile(now: Date().addingTimeInterval(400_000)).path
-    check(toolService == "\(account)/.local/state/opencode/service.json",
+    check(toolService == "\(account.path)/.local/state/opencode/service.json",
           "OpenCode's service file under an empty HOME: \(toolService)")
 }
 
