@@ -270,17 +270,15 @@ def test_a_session_of_one_or_less_adds_nothing(sid):
     assert memfloor.heaviest([("a", 10)], table, _OWN, min_bytes=1) == ("a", 1, [10])
 
 
-def test_a_tagged_process_is_counted_with_its_descendants_but_not_its_session():
-    """An OpenCode 2.x run: its TUI holds next to nothing, and its build runs under the
-    shared server (500), in a session of its own, beside another session's call."""
+def test_a_tagged_process_is_counted_as_given_but_not_its_session():
+    """An OpenCode 2.x run: its TUI holds next to nothing, and its calls, from
+    :func:`memfloor.tool_calls`, run in a session of their own."""
     table = {10: (1, 10, 1), 20: (1, 20, _GIB),
-             500: (1, 500, 2 * _GIB), 501: (500, 500, 1),
-             502: (501, 502, _GIB), 503: (502, 502, _GIB), 504: (1, 502, 4 * _GIB),
-             505: (501, 505, 9 * _GIB)}
+             502: (501, 502, _GIB), 503: (502, 502, _GIB), 504: (1, 502, 4 * _GIB)}
     runs = [("b", 20), ("a", 10)]
     assert memfloor.heaviest(runs, table, _OWN) == ("b", _GIB, [20])
     assert memfloor.heaviest(runs, table, _OWN, tagged={"a": [502, 999]}) == (
-        "a", 2 * _GIB + 1, [10, 502, 503])
+        "a", _GIB + 1, [10, 502])
     assert memfloor.heaviest(runs, table, _OWN, tagged={"a": [502, 503]}) == (
         "a", 2 * _GIB + 1, [10, 502, 503])
 
@@ -309,3 +307,64 @@ def test_a_cycle_in_the_table_is_walked_once():
              13: (13, 13, _GIB)}
     assert memfloor.heaviest([("a", 10)], table, _OWN) == ("a", 3 * _GIB, [10, 11, 12])
     assert memfloor.heaviest([("b", 13)], table, _OWN) == ("b", _GIB, [13])
+
+
+# MARK: - An OpenCode 2.x run's tool calls
+
+# The shared service (500) and its pty daemon (501), both OpenCode's, under init.
+_SERVICE = {1: (0, 1, 0), 500: (1, 500, 0), 501: (500, 500, 0)}
+_OPENCODE = {500, 501}
+
+
+def test_a_call_under_the_daemon_counts_with_what_it_started_short_of_opencode():
+    """502 is run a's call and 503 its build, 504 a child whose environment is hidden.
+    505 is an OpenCode client the call ran, and 506 what that started. 507 is a
+    subagent's call, and 508 names a session no run has."""
+    table = {**_SERVICE, 502: (501, 502, 0), 503: (502, 502, 0), 504: (503, 502, 0),
+             505: (503, 502, 0), 506: (505, 502, 0), 507: (501, 507, 0), 508: (501, 508, 0)}
+    named = {502: "ses_a", 503: "ses_a", 505: "ses_a", 506: "ses_a",
+             507: "ses_child", 508: "ses_other"}
+    assert memfloor.tool_calls(table, {"ses_a": "a"}, named, {*_OPENCODE, 505}) == {
+        "a": [502, 503, 504]}
+
+
+def test_a_daemon_a_call_left_outside_opencode_is_not_counted_nor_what_it_runs():
+    """A tmux server, adb server or Gradle daemon: it set up a session of its own and
+    was reparented to init, keeping the call's session in its environment."""
+    table = {**_SERVICE, 502: (501, 502, 0), 600: (1, 600, 0), 601: (600, 601, 0),
+             602: (601, 601, 0)}
+    named = {502: "ses_a", 600: "ses_a", 601: "ses_a"}
+    assert memfloor.tool_calls(table, {"ses_a": "a"}, named, _OPENCODE) == {"a": [502]}
+
+
+def test_a_service_a_call_started_counts_for_no_run_and_another_runs_call_under_it_does():
+    """A call of run a ran an OpenCode client, which started the service (700) and its
+    pty daemon (701): both inherited a's session, and so did the MCP server under the
+    service (702). Run b's call (704) under that daemon is b's; a's own (706) is passed
+    over."""
+    table = {1: (0, 1, 0), 700: (1, 700, 0), 701: (700, 700, 0), 702: (700, 700, 0),
+             703: (702, 700, 0), 704: (701, 704, 0), 705: (704, 704, 0),
+             706: (701, 706, 0)}
+    named = {700: "ses_a", 701: "ses_a", 702: "ses_a", 703: "ses_a", 704: "ses_b",
+             705: "ses_b", 706: "ses_a"}
+    assert memfloor.tool_calls(table, {"ses_a": "a", "ses_b": "b"}, named, {700, 701}) == {
+        "b": [704, 705]}
+
+
+def test_an_ancestor_whose_environment_is_hidden_is_passed_over():
+    """On macOS OpenCode runs each call under /bin/zsh (510), whose environment is
+    withheld."""
+    table = {**_SERVICE, 510: (501, 510, 0), 511: (510, 510, 0), 512: (511, 510, 0)}
+    named = {511: "ses_a", 512: "ses_a"}
+    assert memfloor.tool_calls(table, {"ses_a": "a"}, named, _OPENCODE) == {
+        "a": [511, 512]}
+
+
+def test_a_cycle_or_pid_0_as_its_own_parent_ends_the_walk_up():
+    """macOS ``ps`` lists pid 0 with ppid 0."""
+    table = {0: (0, 0, 0), 1: (0, 1, 0), 20: (1, 20, 0), 30: (31, 30, 0),
+             31: (30, 30, 0), 40: (41, 40, 0), 41: (40, 40, 0)}
+    named = {20: "ses_a", 30: "ses_a", 40: "ses_b"}
+    assert memfloor.tool_calls(table, {"ses_a": "a", "ses_b": "b"}, named, {41}) == {
+        "b": [40]}
+

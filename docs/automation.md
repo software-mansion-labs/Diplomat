@@ -282,8 +282,11 @@ critical pressure, the automatic agent whose processes hold the most memory (1 G
 least) is frozen and killed with every process of its tree and its terminal session, at
 most once a minute, and the feed says which and how much in a `low-memory-stop` line.
 Panel runs are never stopped. An OpenCode 2.x run's tool calls run under the shared
-OpenCode server, not its agent, and count as its own by the session OpenCode (2.0.19 on)
-names in their environment. Both floors are in
+OpenCode server, not its agent, and count as its own, with what they start, by the session
+OpenCode (2.0.19 on) names in their environment. A subagent's calls name its own session
+and are not counted, nor is what a call leaves running outside OpenCode, such as a daemon;
+on macOS the OS's own programs, such as `/bin/zsh` and `xcodebuild`, withhold their
+environment, so only what they start is counted. Both floors are in
 `config.json` (`minFreeMemoryPct`, `memoryStopPct`), replaced by Settings →
 [This Mac](settings.md#this-mac) → **Don't start agents below** and **Stop the heaviest agent
 below** (the same keys in `~/.diplomat/config.json`, 0-90 and 0-50), and overridable over both with

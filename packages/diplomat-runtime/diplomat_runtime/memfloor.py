@@ -7,8 +7,9 @@ else the defaults in ``assets/config.json``, shared with the Swift twin ``Memory
 of 0, or none, is off, pressure included. Work waits under the stop floor too, and while
 the dispatch floor is on, the stop floor in effect is at most the dispatch floor.
 
-What the stop weighs is a run's process tree and its terminal session, and an OpenCode
-2.x run's tool calls, which run under the shared OpenCode server (:func:`heaviest`).
+What the stop weighs is a run's process tree and its terminal session (:func:`heaviest`),
+and an OpenCode 2.x run's tool calls, which run under the shared OpenCode server
+(:func:`tool_calls`).
 
 Available memory is ``MemAvailable`` as a share of ``MemTotal`` in ``/proc/meminfo``:
 the kernel's estimate of what a new workload can have without swapping. Linux reports
@@ -134,8 +135,8 @@ def heaviest(runs: list[tuple[str, int]], table: dict[int, tuple[int, int, int]]
     its pid and every descendant of it by ppid, and every process in its pid's session
     when that session is above 1 and not ``own_sid``, the applet's: what an agent
     left behind once its parent shell exited. ``tagged`` adds, by run id, processes
-    outside that tree and every descendant of each: an OpenCode 2.x run's tool calls.
-    The first run listed wins a tie."""
+    outside that tree: an OpenCode 2.x run's tool calls (:func:`tool_calls`). The first
+    run listed wins a tie."""
     children: dict[int, list[int]] = {}
     for pid, (ppid, _, _) in table.items():
         children.setdefault(ppid, []).append(pid)
@@ -143,13 +144,13 @@ def heaviest(runs: list[tuple[str, int]], table: dict[int, tuple[int, int, int]]
     for run_id, root in runs:
         if root not in table:
             continue
-        queue = [root, *(p for p in (tagged or {}).get(run_id, ()) if p in table)]
-        found = set(queue)
+        found, queue = {root}, [root]
         while queue:
             for child in children.get(queue.pop(), ()):
                 if child not in found:
                     found.add(child)
                     queue.append(child)
+        found.update(p for p in (tagged or {}).get(run_id, ()) if p in table)
         sid = table[root][1]
         if sid > 1 and sid != own_sid:
             found.update(pid for pid, row in table.items() if row[1] == sid)
@@ -157,3 +158,37 @@ def heaviest(runs: list[tuple[str, int]], table: dict[int, tuple[int, int, int]]
         if held >= min_bytes and (best is None or held > best[1]):
             best = (run_id, held, sorted(found))
     return best
+
+
+def tool_calls(table: dict[int, tuple[int, int, int]], sessions: dict[str, str],
+               named: dict[int, str], opencode: set[int]) -> dict[str, list[int]]:
+    """By run id, an OpenCode 2.x run's tool calls and what they started, pids ascending.
+    ``table`` is as in :func:`heaviest`; ``sessions`` is OpenCode session → run id,
+    ``named`` pid → the session its environment names (``OPENCODE_SESSION_ID``), and
+    ``opencode`` OpenCode's own processes. A tool call of a session names it, is not
+    OpenCode's, and its nearest OpenCode ancestor by ppid does not name it: a service a
+    call started names the session, and so does what the service starts. Ancestors in
+    between are passed over whatever they name, as macOS withholds the environment of
+    OpenCode's shell. A call counts with its descendants short of an OpenCode process.
+    Not counted: what a call left running outside OpenCode, a daemon, and a subagent's
+    calls, which name the child session."""
+    children: dict[int, list[int]] = {}
+    for pid, (ppid, _, _) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    found: dict[str, set[int]] = {}
+    for pid, session in named.items():
+        run_id = sessions.get(session)
+        if run_id is None or pid in opencode:
+            continue
+        up, seen = table[pid][0], {pid}
+        while up in table and up not in opencode and up not in seen:
+            seen.add(up)
+            up = table[up][0]
+        if up not in opencode or named.get(up) == session:
+            continue
+        calls, queue = found.setdefault(run_id, set()), [pid]
+        while queue:
+            if (p := queue.pop()) not in calls:
+                calls.add(p)
+                queue.extend(c for c in children.get(p, ()) if c not in opencode)
+    return {run_id: sorted(pids) for run_id, pids in found.items()}

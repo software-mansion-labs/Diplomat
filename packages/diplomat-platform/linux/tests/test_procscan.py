@@ -16,6 +16,7 @@ exercise its identity matchers; these exercise the scan itself.
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 
@@ -332,3 +333,22 @@ def test_a_childs_opencode_session_is_read_from_the_real_proc():
     finally:
         child.kill()
         child.wait()
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/exe"), reason="reads the real /proc")
+@pytest.mark.parametrize("name, opencode", [
+    ("opencode-pty", True), ("OpenCode", True), ("opencode/sleep", False), ("sleep", False)])
+def test_an_opencode_process_is_told_by_its_executables_file_name(tmp_path, name, opencode):
+    exe = tmp_path / name
+    exe.parent.mkdir(exist_ok=True)
+    shutil.copy("/bin/sleep", exe)
+    child = subprocess.Popen([str(exe), "30"])
+    try:
+        assert procscan.is_opencode(child.pid) is opencode
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_a_pid_whose_executable_cannot_be_read_is_not_opencode():
+    assert procscan.is_opencode(-1) is False
