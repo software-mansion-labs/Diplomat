@@ -37,16 +37,20 @@ extension Store.RequestedConfig {
 }
 
 extension Store {
-    /// `DIPLOMAT_COMMS_SECS` (ignored unless finite), else `comms.json`'s `pollSecs`. Never
-    /// under `minPollSecs` (a tick is three searches plus one per keyword, and a profile read
-    /// per new sender), nor over a day (a huge value would overflow the nanosecond sleep).
-    static var commsPollInterval: TimeInterval {
-        let model = try? CoreAssets.comms()
-        let floor = Double(model?.minPollSecs ?? 20)
+    /// `DIPLOMAT_COMMS_SECS` (ignored unless finite), else `commsPollMinutes`. Never under
+    /// `minPollSecs` (a tick is three searches plus one per keyword, and a profile read per
+    /// new sender), nor over a day (a huge value would overflow the nanosecond sleep).
+    var commsPollInterval: TimeInterval {
+        let floor = Double((try? CoreAssets.comms())?.minPollSecs ?? 20)
         let secs = ProcessInfo.processInfo.environment["DIPLOMAT_COMMS_SECS"]
             .flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil }
-        return min(max(floor, secs ?? Double(model?.pollSecs ?? 60)), commsMaxPollInterval)
+        return min(max(floor, secs ?? Double(commsPollMinutes * 60)), Store.commsMaxPollInterval)
     }
+
+    static var commsPollDefault: Int {
+        heldMinutes(((try? CoreAssets.comms())?.pollSecs ?? 60) / 60, commsPollRange)
+    }
+    static let commsPollRange = 1...60
 
     static let commsMaxPollInterval: TimeInterval = 86_400
 
@@ -173,9 +177,13 @@ extension Store {
         guard commsMonitorTask == nil, !Headless.active else { return }
         commsMonitorTask = Task { [weak self] in
             while !Task.isCancelled {
-                await AppLog.timed("commsPoll") { await self?.runCommsPollOnce() }
-                let ns = UInt64(Store.commsPollInterval * 1_000_000_000)
-                try? await Task.sleep(nanoseconds: ns)
+                guard let wait = self?.commsPollWait else { return }
+                if wait > 0 {
+                    await self?.commsSleep.sleep(wait)
+                } else {
+                    await AppLog.timed("commsPoll") { await self?.runCommsPollOnce() }
+                    self?.commsTimedPollEnded = Date()
+                }
             }
         }
         // The loop's sleep pauses while the Mac sleeps; polling on wake catches up at once.
@@ -186,6 +194,11 @@ extension Store {
                 Task { await self?.runCommsPollOnce() }
             }
         }
+    }
+
+    /// Time left until the next tick, due an interval after the last one ended.
+    var commsPollWait: TimeInterval {
+        commsTimedPollEnded.map { min(commsPollInterval, commsPollInterval + $0.timeIntervalSinceNow) } ?? 0
     }
 
     /// Overlap-guarded: the timer, a wake and the enable switch can each kick a tick while
@@ -428,8 +441,8 @@ extension Store {
                 return refused("comms-review", who, "@\(pr.author) is banned, so "
                                + "\(Store.commsRef(n, in: root)) was not queued")
             }
-            var cfg = ReviewConfig(target: .specific, me: login, specificPR: String(n),
-                                   specificAuthor: mine ? .mine : .theirs)
+            var cfg = ReviewConfig(depth: commsDepth, target: .specific, me: login,
+                                   specificPR: String(n), specificAuthor: mine ? .mine : .theirs)
             cfg.home = root
             return queue(RequestedWork(number: n, url: pr.url, author: mine ? "" : pr.author,
                                        config: .review(cfg)),
@@ -448,7 +461,8 @@ extension Store {
                                + "\(Store.commsRef(n, in: root)) was not queued")
             }
             let login = (try? await me(for: root)) ?? ""
-            var cfg = IssueConfig(target: .specific, me: login, specificIssue: String(n))
+            var cfg = IssueConfig(depth: commsDepth, target: .specific, me: login,
+                                  specificIssue: String(n))
             cfg.home = root
             let mine = !login.isEmpty && issue.author.lowercased() == login.lowercased()
             return queue(RequestedWork(number: n, url: issue.url, author: mine ? "" : issue.author,
@@ -516,7 +530,14 @@ extension Store {
     /// follow the agent that does it.
     private func queue(_ ask: RequestedWork, verb: String, who: String,
                        front: Bool) -> CommsActResult {
-        if let row = commsRow(doing: ask.key) {
+        // Not a network run of a Pipeline review, which the Pipeline may still withdraw: the
+        // ask takes that one's place (`request`). A fix follows its run: the dispatch gate
+        // would offer a stored one beside it (#157).
+        let withdrawable = Set(requestedWork.filter {
+            $0.config.isPipeline && $0.config.action == AgentTaskQueue.reviewAction
+                && !$0.offered.isEmpty
+        }.map(\.offered))
+        if let row = commsRow(doing: ask.key, except: withdrawable) {
             let outcome = "already running"
             return CommsActResult(verb: verb, outcome: outcome, queueKey: ask.key,
                                   label: row.record.label,
@@ -563,8 +584,9 @@ extension Store {
 
     /// Any review agent on that PR (the dispatch gate treats every agent on a PR as that
     /// PR's), or a fix of that issue, each known by the link its run records; a linkless
-    /// fix (an older build's) by the "Issues · <item label> · " it wears.
-    private func commsRow(doing key: String) -> AgentRow? {
+    /// fix (an older build's) by the "Issues · <item label> · " it wears. Not a run of the
+    /// network tasks `network`.
+    private func commsRow(doing key: String, except network: Set<String> = []) -> AgentRow? {
         guard let parts = Store.commsKeyParts(key) else { return nil }
         let kind: String
         switch parts.verb {
@@ -574,7 +596,9 @@ extension Store {
         }
         let label = "Issues · \(itemLabel(parts.item)) · "
         return agentRows.first {
-            guard $0.record.kind == kind else { return false }
+            guard $0.record.kind == kind, !network.contains($0.record.network ?? "") else {
+                return false
+            }
             guard $0.record.prURL.isEmpty, kind == AgentTaskQueue.issuesAction else {
                 return PRRef.itemKey(url: $0.record.prURL) == parts.item
             }

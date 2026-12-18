@@ -115,6 +115,12 @@ def telemetry() -> dict:
 
 
 @functools.lru_cache(maxsize=1)
+def settings() -> dict:
+    """The Settings screen both front-ends draw; see assets/settings.json."""
+    return _read_json("settings.json")
+
+
+@functools.lru_cache(maxsize=1)
 def comms() -> dict:
     """Comms' tunables. The prompts, queries and schema in comms.json are read by the
     core alone (``diplomat-core comms-*``, :mod:`comms`)."""

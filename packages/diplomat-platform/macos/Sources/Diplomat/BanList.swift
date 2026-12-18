@@ -120,21 +120,21 @@ enum BanList {
         guard case .list(_, let entries) = file else { return [] }
         return entries.compactMap { raw in
             // A field JSON cannot write (macOS reads -1e400 as -infinity) reads as absent.
-            guard let obj = (raw as? [String: Any])?
-                      .filter({ JSONSerialization.isValidJSONObject([$0.value]) }),
-                  let data = try? JSONSerialization.data(withJSONObject: obj) else { return nil }
+            guard let data = try? JSONSerialization.data(
+                      withJSONObject: raw.filter { JSONSerialization.isValidJSONObject([$0.value]) })
+            else { return nil }
             return try? JSONDecoder().decode(BannedAuthor.self, from: data)
         }
     }
 
     enum File {
         case absent
-        /// Not known absent, but not a JSON object whose `banned` is an array (or absent): never
-        /// written over, since that would lift every ban in it.
+        /// Not known absent, but not a JSON object whose `banned` is an array of objects (or
+        /// absent): never written over, since that would lift every ban in it.
         case unreadable
         /// The whole object, and its `banned` entries as stored, including any `read`
         /// skips: a rewrite keeps every entry and key it does not change.
-        case list([String: Any], [Any])
+        case list([String: Any], [[String: Any]])
 
         var isUnreadable: Bool { if case .unreadable = self { true } else { false } }
     }
@@ -160,13 +160,13 @@ enum BanList {
         else { return .unreadable }
         switch root["banned"] {
         case nil: return .list(root, [])
-        case let entries as [Any]: return .list(root, entries)
+        case let entries as [[String: Any]]: return .list(root, entries)
         default: return .unreadable
         }
     }
 
-    private static func sameLogin(_ raw: Any, _ login: String) -> Bool {
-        ((raw as? [String: Any])?["login"] as? String)?.lowercased() == login.lowercased()
+    private static func sameLogin(_ raw: [String: Any], _ login: String) -> Bool {
+        (raw["login"] as? String)?.lowercased() == login.lowercased()
     }
 
     /// Whether `login` is banned (case-insensitive) in the given list.
@@ -247,16 +247,36 @@ enum BanList {
               let data = try? JSONSerialization.data(
                   withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         else { return false }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let tmp = fileURL.appendingPathExtension("tmp")
+        let file = linkTarget
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                 withIntermediateDirectories: true)
+        let tmp = file.appendingPathExtension("tmp")
         do {
             try data.write(to: tmp)
-            _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: tmp)
+            _ = try FileManager.default.replaceItemAt(file, withItemAt: tmp)
             return true
         } catch {
             try? FileManager.default.removeItem(at: tmp)
-            return (try? data.write(to: fileURL, options: .atomic)) != nil   // still atomic
+            return (try? data.write(to: file, options: .atomic)) != nil   // still atomic
         }
+    }
+
+    /// `fileURL` past every symlink, as the daemon's `writeAtomic` follows them: a rename
+    /// over a link replaces the link. Unlike `resolvingSymlinksInPath`, a dangling link
+    /// leads to the path it names.
+    private static var linkTarget: URL {
+        var url = fileURL
+        // A cycle reads as `.unreadable`, which is never written: the cap only ends the walk.
+        for _ in 0..<40 {
+            guard let to = try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)
+            else { break }
+            // From the link's real directory: under a symlinked one, `..` climbs out of the
+            // directory it points at.
+            let from = URL(fileURLWithPath: Store.physical(url.deletingLastPathComponent().path),
+                           isDirectory: true)
+            url = URL(fileURLWithPath: to, relativeTo: from).standardizedFileURL
+        }
+        return url
     }
 
     // MARK: banning a Slack sender
@@ -336,7 +356,7 @@ enum BanList {
     /// nothing was written, or nil.
     private static func banInFile(_ b: CommsBan, login: String, reportedBy: String) -> String? {
         var root: [String: Any] = [:]
-        var entries: [Any] = []
+        var entries: [[String: Any]] = []
         switch readFile() {
         case .absent: break
         case .unreadable: return leftUnread
@@ -360,8 +380,8 @@ enum BanList {
             "handle": b.handle.isEmpty ? NSNull() : b.handle,
             "place": b.place.isEmpty ? NSNull() : b.place,
         ]
-        if let i = entries.firstIndex(where: { sameLogin($0, login) }),
-           let existing = entries[i] as? [String: Any] {
+        if let i = entries.firstIndex(where: { sameLogin($0, login) }) {
+            let existing = entries[i]
             for key in ["handle", "place"] where entry[key] is NSNull {
                 entry[key] = existing[key] ?? NSNull()
             }

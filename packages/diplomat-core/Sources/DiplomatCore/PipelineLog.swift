@@ -271,6 +271,9 @@ struct PipelineCachedRating: Codable, Equatable {
     /// A PR's diff floor at `head`, and why: held beside the rating, never folded into it.
     var floor: PipelineRating?
     var floorReasons: [String]?
+    /// Diplomat's internal labels, never written to a tracker: `diplomat-meta:scoring-vN`, the
+    /// scoring the rating was made under.
+    var labels: [String]?
 
     static func url(in dir: URL) -> URL { dir.appendingPathComponent("ratings.json") }
 

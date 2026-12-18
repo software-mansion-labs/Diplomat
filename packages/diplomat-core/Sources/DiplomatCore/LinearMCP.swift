@@ -258,10 +258,11 @@ final class LinearMCP {
         return n
     }
 
-    /// Only under the login's lock and while it is saved, so a Sign out mid-sync leaves no
-    /// cache; skipped while the lock is held.
+    /// Only while the sync's login is the one saved, and under its lock, so a Sign out or
+    /// another sign-in mid-sync leaves no cache; skipped while the lock is held.
     private func save() {
-        guard let cache, let data = try? JSONEncoder().encode(complete ? kept.filter { touched.contains($0.key) } : kept)
+        guard let cache, (try? authorization()) != nil,
+              let data = try? JSONEncoder().encode(complete ? kept.filter { touched.contains($0.key) } : kept)
         else { return }
         let dir = cache.deletingLastPathComponent()
         _ = PrivateFiles.locked(LinearLogin.lock(in: dir), wait: false) {

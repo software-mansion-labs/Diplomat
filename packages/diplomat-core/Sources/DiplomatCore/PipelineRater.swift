@@ -28,12 +28,16 @@ enum PipelineRater {
         }
     }
 
-    static func ratePrompt(_ e: PipelineEntry, _ model: CoreAssets.PipelineModel) -> String {
+    static func ratePrompt(_ e: PipelineEntry, _ model: CoreAssets.PipelineModel, wholeDiff: String? = nil) -> String {
         var v = values(model)
         v["kind"] = e.item.kind == .issue ? "issue" : e.item.source == .gitlab ? "merge request" : "pull request"
         v["where"] = place(e)
         v["it"] = e.item.kind == .pr ? "this pull request makes" : "this issue needs"
-        return model.rater.instructions.map { CommsText.fill($0, v) }.joined(separator: "\n\n")
+        v["diffChars"] = String(model.rater.diffChars)
+        v["wholeDiff"] = wholeDiff
+        var parts = model.rater.instructions
+        if wholeDiff != nil { parts.insert(model.rater.wholeDiff, at: 1) }
+        return parts.map { CommsText.fill($0, v) }.joined(separator: "\n\n")
     }
 
     static func fracturePrompt(_ e: PipelineEntry, _ model: CoreAssets.PipelineModel) -> String {
@@ -75,10 +79,11 @@ enum PipelineRater {
     }
 
     /// No `--allowedTools`: it would let the tools read any path, while unlisted, `-p`
-    /// refuses them every path outside the checkout, having no one to ask.
+    /// refuses them every path outside the checkout and `readable`, having no one to ask.
     /// `--setting-sources ""` keeps the checkout's settings from allowing more.
-    static func arguments(model name: String, schema: String, prompt: String) -> [String] {
-        ["-p", "--model", name,
+    static func arguments(model name: String, schema: String, prompt: String, readable: String? = nil) -> [String] {
+        // `--add-dir` takes every argument up to the next flag, so it can't come last.
+        ["-p"] + (readable.map { ["--add-dir", $0] } ?? []) + ["--model", name,
          "--tools", tools,
          "--strict-mcp-config",
          "--disable-slash-commands",

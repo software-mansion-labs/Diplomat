@@ -44,6 +44,19 @@ public enum AgentRunner: String, CaseIterable, Sendable {
         AgentRunner(rawValue: raw.trimmingCharacters(in: .whitespaces)) ?? .claude
     }
 
+    /// This runner's model pin's key in `~/.diplomat/config.json`. Claude Code's is its own:
+    /// `opus` means nothing to OpenCode, `openrouter/…` nothing to Claude Code. Same keys
+    /// in `appconfig.py`.
+    public var modelKey: String { self == .claude ? "claudeModel" : "agentModel" }
+
+    /// `raw` trimmed of ASCII whitespace, as `--model` takes it; "" (Claude Code's own
+    /// choice) unless that is one printable ASCII word, as every Claude Code model id and
+    /// alias is. Python twin: `runner.claude_pin`.
+    public static func claudePin(_ raw: String) -> String {
+        let pin = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t\n\r\u{0B}\u{0C}"))
+        return pin.unicodeScalars.allSatisfy { (0x21...0x7E).contains($0.value) } ? pin : ""
+    }
+
     /// OpenCode 1.x's permission gate, opened for a spawned agent.
     ///
     /// Claude Code gets its autonomy from the user's own `claude` alias (that is what
@@ -75,9 +88,10 @@ public enum AgentRunner: String, CaseIterable, Sendable {
     /// property for OpenCode, which has no alias to expand. OpenCode 2.x's is a list of
     /// three, each of them starting with that word (`serviceCommand`).
     ///
-    /// `model` is a model id, or empty to let the runner use the one its own picker
-    /// already remembers — passing a guess would silently move the user off it. The
-    /// Claude runner takes no such flag here and ignores it.
+    /// `model` is a model id, as stored under this runner's `modelKey`, or empty to let
+    /// the runner pick its own - passing a guess would silently move the user off it.
+    /// Claude Code takes it as `--model` after the agent word, like `--settings`; the
+    /// others as `-m`.
     ///
     /// `port` puts an OpenCode 1.x run's own server on a port the applet already knows,
     /// which is what lets `OpenCodeAPI` ask the agent what it is doing instead of reading
@@ -109,7 +123,9 @@ public enum AgentRunner: String, CaseIterable, Sendable {
         switch self {
         case .claude:
             let hooks = settingsFile.map { " --settings \(Self.shq($0))" } ?? ""
-            return "claude\(hooks) \(prompt)"
+            let pin = Self.claudePin(model)
+            let pinned = pin.isEmpty ? "" : " --model \(Self.shq(pin))"
+            return "claude\(hooks)\(pinned) \(prompt)"
         case .hermes:
             // `--yolo` bypasses the approval prompts, the same autonomy the Claude
             // alias carries and `OPENCODE_PERMISSION` grants below. `-q` submits the

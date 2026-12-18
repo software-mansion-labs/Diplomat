@@ -348,18 +348,10 @@ class Panel(QWidget):
         self.pipeline_view.done.connect(lambda: self._set_screen("main"))
         self._screens["pipeline"] = self.body.addWidget(self.pipeline_view)
 
-        # Page: settings. Scrolled like the screens above, and for the same
-        # reason: its left column is a stack of toggles each carrying the paragraph
-        # that says what it does, and on a short window Qt buys the space back by
-        # squeezing those paragraphs into each other rather than by hiding anything.
+        # Page: settings. Its pages scroll on their own.
         self.settings_view = SettingsView(store)
         self.settings_view.done.connect(lambda: self._set_screen("main"))
-        settings_scroll = QScrollArea()
-        settings_scroll.setWidgetResizable(True)
-        settings_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        settings_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        settings_scroll.setWidget(self.settings_view)
-        self._screens["settings"] = self.body.addWidget(settings_scroll)
+        self._screens["settings"] = self.body.addWidget(self.settings_view)
 
         # Shortcuts
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self._focus_search)
@@ -929,7 +921,6 @@ class Panel(QWidget):
         """Switched back on, poll now: the drain runs at the top of a poll, so the
         queue would otherwise sit still for a whole period after the press."""
         self.store.queue_auto_run = on
-        self.store.tasks_changed.emit()
         if on:
             self.store.run_autofix_poll_async()
 
@@ -1133,6 +1124,8 @@ class Panel(QWidget):
             self.comms_view.open()
         if name == "pipeline":
             self.pipeline_view.open()
+        if name == "settings":
+            self.settings_view.opened()
         if name == "main":
             self._rebuild_grid()
             self._update_results()

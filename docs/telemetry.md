@@ -74,7 +74,10 @@ Two gatherers fill in what GitHub doesn't know:
 
 - **Quota** (`quota.py` / `Quota.swift`) - one GET against the OAuth usage endpoint
   with the token Claude Code already holds, i.e. the same data its `/usage` screen
-  shows. `DIPLOMAT_QUOTA_PROBE=0` turns it off.
+  shows. Claude Code renews that token only when it runs, so an account no agent has
+  used for hours holds an expired one: the sample first has Claude Code refresh it
+  (`claude mcp list` under that account), at most once an hour per account.
+  `DIPLOMAT_QUOTA_PROBE=0` turns it off.
 - **Token attribution** (`usagescan.py` / `UsageScan.swift`) - Claude Code appends
   every turn to `~/.claude/projects/**/*.jsonl` (each account's own directory's, with
   several [accounts](settings.md#claude-code-accounts)) with a `usage` block and the `cwd` it

@@ -9,11 +9,12 @@ volume, is test_lowdisk.py.
 
 from __future__ import annotations
 
+import json
 import tempfile
 
 import pytest
 
-from diplomat_runtime import diskfloor
+from diplomat_runtime import appconfig, diskfloor
 
 _GIB = 1 << 30
 
@@ -36,6 +37,29 @@ def test_an_override_that_is_not_a_whole_mib_count_falls_back(junk):
 @pytest.mark.parametrize("huge", ["9223372036854775807", "99999999999999999999999"])
 def test_an_override_past_what_int64_holds_is_a_floor_no_disk_passes(huge):
     assert diskfloor.floor({diskfloor.ENV_OVERRIDE: huge}) > 1 << 60
+
+
+def _settings(**values) -> None:
+    """Writes the test's own ``~/.diplomat/config.json``."""
+    path = appconfig.path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(values), encoding="utf-8")
+
+
+@pytest.mark.parametrize("gib, floor", [(2.5, 5 << 29), (0, 0), (500, 500 * _GIB)])
+def test_the_operators_floor_in_gib_replaces_the_asset(gib, floor):
+    assert diskfloor.KEY == "minFreeDiskGiB"
+    _settings(minFreeDiskGiB=gib)
+    assert diskfloor.floor({}) == floor
+    assert diskfloor.floor({diskfloor.ENV_OVERRIDE: "64"}) == 64 << 20, "the override wins"
+
+
+@pytest.mark.parametrize("junk", [-1, 500.5, True, "2", None])
+def test_a_setting_that_is_none_leaves_the_asset(junk):
+    _settings(minFreeDiskGiB=1)
+    assert diskfloor.floor({}) == _GIB
+    _settings(minFreeDiskGiB=junk)
+    assert diskfloor.floor({}) == 5 * _GIB
 
 
 def test_the_override_is_read_from_the_environment(monkeypatch):

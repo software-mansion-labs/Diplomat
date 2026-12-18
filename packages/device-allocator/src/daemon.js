@@ -896,15 +896,16 @@ function appendAudit(source, action, detail) {
 }
 
 // Read the ban list for `what` (a ban or an unban) as the applets do: only a missing
-// file is empty. One there but not an object whose `banned` is a list (or absent)
-// could be banning anyone, so the request fails and the file is left for the operator
-// to repair.
+// file is empty. One there but not an object whose `banned` is a list of objects (or
+// absent) could be banning anyone, so the request fails and the file is left for the
+// operator to repair.
 function readBanned(what) {
   let data;
   try { data = JSON.parse(fs.readFileSync(BANNED_PATH, 'utf8')); }
   catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return { banned: [] }; }
-  const listed = data != null && typeof data === 'object' && !Array.isArray(data)
-    && (data.banned === undefined || Array.isArray(data.banned));
+  const isObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
+  const listed = isObject(data)
+    && (data.banned === undefined || (Array.isArray(data.banned) && data.banned.every(isObject)));
   if (!listed) {
     const why = `${what} not recorded: banned.json could not be read`;
     log(why);
@@ -914,6 +915,9 @@ function readBanned(what) {
   data.banned ??= [];
   return data;
 }
+
+// An entry without a string `login` matches no one, as the applets skip it.
+const sameLogin = (b, login) => typeof b.login === 'string' && b.login.toLowerCase() === login.toLowerCase();
 
 // banned.json is the whole point of a ban or an unban, so a write that fails (a
 // full disk) fails the request, with nothing changed.
@@ -931,7 +935,7 @@ async function handleUnban(p) {
   return withLock(async () => {
     const data = readBanned(`unban of @${login}`);
     const before = data.banned.length;
-    data.banned = data.banned.filter((b) => (b.login || '').toLowerCase() !== login.toLowerCase());
+    data.banned = data.banned.filter((b) => !sameLogin(b, login));
     if (data.banned.length !== before) {
       writeBanned(data, `unban of @${login}`);
       appendAudit('panel', 'unban', `Un-banned @${login}`);
@@ -996,7 +1000,7 @@ async function handleReportInjection(p) {
       screenshot: cap.screenshotCaptured, ghCaptured: cap.ghCaptured,
       ...(source === 'slack' ? { source, handle, place } : {}),
     };
-    const existing = data.banned.find((b) => (b.login || '').toLowerCase() === login.toLowerCase());
+    const existing = data.banned.find((b) => sameLogin(b, login));
     // A repeat report that names no handle or channel keeps the ones already recorded.
     if (existing) {
       Object.assign(existing, entry, { firstAt: existing.firstAt || existing.at },

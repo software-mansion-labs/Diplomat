@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -55,7 +56,7 @@ const forge = await startFakeForge();
 // A second server that must never hear from the requester (a redirect's target), and
 // that plays a GitLab host whose token glab keeps only in its config file.
 const strangers = [];
-const stranger = http.createServer((req, res) => {
+const stranger = http.createServer({ keepAliveTimeout: 600000 }, (req, res) => {
   strangers.push({ url: req.url, headers: req.headers });
   res.writeHead(200, { 'content-type': 'application/json' }).end('{"id":1}');
 });
@@ -719,6 +720,19 @@ await check('the forge says whether a protection rule would cover a branch nothi
   } finally {
     for (const repo of ['o/r', 'me/r', lab]) for (const key of ['protected', 'rulesets', 'viewerPermission']) delete forge.data.repos[repo][key];
   }
+});
+
+await check('the stand-ins keep an idle connection open past Node\'s default keep-alive, which this file\'s synchronous git calls can outlast', async () => {
+  const statuses = (port) => new Promise((resolve) => {
+    let text = '';
+    const socket = net.connect(port, '127.0.0.1');
+    const done = () => { socket.destroy(); resolve(text.match(/^HTTP\/1\.1 \d+/gm)); };
+    socket.on('data', (d) => { text += d; if (text.match(/^HTTP\/1\.1 /gm)?.length === 2) done(); }).on('close', done).on('error', () => {});
+    const ask = () => socket.write('GET / HTTP/1.1\r\nhost: x\r\n\r\n');
+    ask();
+    setTimeout(ask, 6500);
+  });
+  assert.deepEqual(await Promise.all([statuses(forge.port), statuses(stranger.address().port)]), [['HTTP/1.1 404', 'HTTP/1.1 404'], ['HTTP/1.1 200', 'HTTP/1.1 200']]);
 });
 
 await check('a lookup the forge did not settle throws: only the forge\'s own "no such thing" reads as absent', async () => {

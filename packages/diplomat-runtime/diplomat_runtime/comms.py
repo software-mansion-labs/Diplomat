@@ -99,11 +99,23 @@ def tunables() -> dict:
 MAX_POLL_SECS = 86400.0
 
 
-def poll_secs() -> float:
-    """``DIPLOMAT_COMMS_SECS``, else ``pollSecs``; held between ``minPollSecs`` and a
-    day."""
+#: The Comms poll setting's bounds, in minutes. Twin of ``Store.commsPollRange``.
+POLL_MINUTES = (1, 60)
+
+
+def default_poll_minutes() -> int:
+    """The Comms poll setting until it is set: ``pollSecs`` in whole minutes. Twin of
+    ``Store.commsPollDefault``."""
+    secs = float(tunables().get("pollSecs", 60))
+    low, high = POLL_MINUTES
+    return min(high, max(low, int(secs if math.isfinite(secs) else 60) // 60))
+
+
+def poll_secs(minutes: int) -> float:
+    """``DIPLOMAT_COMMS_SECS``, else ``minutes`` (the Comms poll setting); held between
+    ``minPollSecs`` and a day. Twin of ``Store.commsPollInterval``."""
     t = tunables()
-    default = float(t.get("pollSecs", 60))
+    default = float(minutes * 60)
     floor = float(t.get("minPollSecs", 20))
     try:
         secs = float(os.environ.get("DIPLOMAT_COMMS_SECS") or default)
