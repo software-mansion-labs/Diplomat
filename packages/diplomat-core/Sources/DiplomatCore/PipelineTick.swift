@@ -1874,6 +1874,7 @@ final class PipelineSync {
                 continue
             }
             state.synced[e.id, default: [:]][head] = from
+            state.clearedOn[e.id] = e.baseTip
             // No `head`: a clear the log names at a head is one a person took off once gone.
             log(e.id, .cleared, "cleared at \(head.prefix(7)): its change against \(e.baseRef) is the one cleared at "
                 + from.prefix(7))

@@ -4042,6 +4042,22 @@ private func pipelineGatePass1(base: URL, root: PipelineSettings.Root, team: Pip
     check(tl.writes == ["merge #13 --squash \(sha("c3"))", "comment #13"] && !tl.events.contains { $0.kind == .cleared },
           "a clear with no tip recorded: \(tl.writes) \(trail(tl.events, tl.result))")
 
+    // Main moved on is merged into #13 and the clear carried to the head that made, then main is
+    // force-pushed back: that head has the commits the force-push took off.
+    let carried = only([13, 27])
+    let both = PipelineSettings(roots: [root], fastTrack: true, merge: true)
+    try seedRerate(dir("carried"), 13, sha("c3"), at: t0.addingTimeInterval(-3600))
+    _ = sync(carried, PipelineSettings(roots: [root], fastTrack: true), dir("carried"), t0)
+    (carried.baseTip, carried.prs[0].behind) = (sha("b2"), 1)
+    let cr2 = sync(carried, both, dir("carried"), t0.addingTimeInterval(300))
+    let cr3 = sync(carried, both, dir("carried"), t0.addingTimeInterval(600))
+    (carried.prs[0].ciState, carried.baseTip, carried.baseLost) = ("SUCCESS", sha("b1"), [sha("b2"): "behind"])
+    let cr4 = sync(carried, both, dir("carried"), t0.addingTimeInterval(900))
+    check(cr2.writes == ["update #13 \(sha("c3"))"] && cr3.events.contains { $0.kind == .cleared } && cr4.writes.isEmpty
+          && stageOf(cr4.result, prURL(13)) == "cleared/fast (\(lost))",
+          "main merged into #13, then force-pushed back: \(cr2.writes) \(trail(cr3.events, cr3.result)) \(cr4.writes) "
+            + stageOf(cr4.result, prURL(13)))
+
     // A recheck that failed judged no Linear issue it was to read.
     let blind = only([24])
     blind.tickets = [.init(id: "lin-9", identifier: "ENG-9", title: "Wrong margin", labels: ["lab-rl", "lab-cl"],
