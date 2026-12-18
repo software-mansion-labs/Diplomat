@@ -1500,16 +1500,45 @@ do {
     check(monitored.count == 3 && monitoredGone,
           "…and killed with the jobs that lead groups of their own: \(monitored)")
     // One that exits without the answer while a job holds its group open is waited on only
-    // to the deadline.
-    check(OpenCodeCLI.run("/bin/sh", ["-c", "sleep 60 & echo $! > '\(jobs.path).a'"], within: 1,
-                          anyStatus: true, answered: { _ in false }) == nil,
-          "a shell gone without its answer is given up on")
+    // to the deadline, and stays unreaped till then: its pid names its session.
+    let unansweredRun = Task.detached {
+        OpenCodeCLI.run("/bin/sh", ["-c", "echo $$ > '\(jobs.path).a'; sleep 60 & echo $! >> '\(jobs.path).a'"],
+                        within: 2, anyStatus: true, answered: { _ in false })
+    }
+    usleep(1_000_000)
     let unanswered = ((try? String(contentsOfFile: jobs.path + ".a", encoding: .utf8)) ?? "")
         .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
+    func unreaped(_ pid: Int32) -> Bool {
+        var info = siginfo_t()
+        return waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_signo == SIGCHLD
+    }
+    let heldUnreaped = unanswered.first.map(unreaped) ?? false
+    check(await unansweredRun.value == nil, "a shell gone without its answer is given up on")
+    check(heldUnreaped && !unreaped(unanswered[0]),
+          "…left unreaped while its answer is waited on, and reaped after: \(unanswered)")
     let unansweredGone = allGone(unanswered)
     unanswered.forEach { kill($0, SIGKILL) }
-    check(unanswered.count == 1 && unansweredGone,
+    check(unanswered.count == 2 && unansweredGone,
           "…and killed with the job it left in its group: \(unanswered)")
+    // One that leaves nothing behind is not waited on: what it printed is the answer.
+    let unheld = Date()
+    check(OpenCodeCLI.run("/bin/sh", ["-c", "true"], within: 5, anyStatus: true,
+                          answered: { _ in false }) == Data() && Date().timeIntervalSince(unheld) < 2,
+          "a shell gone without its answer or a job is let go at once")
+    // A job's name can be any bytes: one cut mid-character at the 15 Linux keeps, and one
+    // ending in a character that joins the `)` after it into one.
+    let names = fx.appendingPathComponent("names")
+    try? FileManager.default.createDirectory(at: names, withIntermediateDirectories: true)
+    let oddlyNamed = ["aaaaaaaaaaaaaa\u{17C}", "job\u{600}"].map { names.appendingPathComponent($0).path }
+    oddlyNamed.forEach { try? FileManager.default.createSymbolicLink(atPath: $0, withDestinationPath: "/bin/sleep") }
+    check(OpenCodeCLI.run("/bin/bash", ["-c", "set -m; for job; do \"$job\" 60 & echo $! >> '\(jobs.path).n'; done; wait",
+                                        "bash"] + oddlyNamed, within: 1) == nil,
+          "a shell under set -m whose jobs have odd names is given up on")
+    let odd = ((try? String(contentsOfFile: jobs.path + ".n", encoding: .utf8)) ?? "")
+        .split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
+    let oddGone = allGone(odd)
+    odd.forEach { kill($0, SIGKILL) }
+    check(odd.count == 2 && oddGone, "…and killed with those jobs: \(odd)")
 
     // The process-wide resolution, through a shell whose PATH head a check can move.
     let pick = fx.appendingPathComponent("pick")

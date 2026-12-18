@@ -2052,31 +2052,52 @@ def _core_that_waits(tmp_path, monkeypatch):
     ``Process`` starts ``gh`` and ``claude``."""
     child = ("import os, sys, time; os.setpgid(0, 0); "
              "open(sys.argv[1], 'w').write(f'{os.getppid()} {os.getpid()}'); time.sleep(300)")
-    return _core(tmp_path, monkeypatch, f"-c \"{child}\"")
+    return _core(tmp_path, monkeypatch, f"'{sys.executable}' -c \"{child}\" {tmp_path}/pids &\nwait")
 
 
 def _core_whose_probe_waits(tmp_path, monkeypatch):
     """A ``diplomat-core`` whose child leads a session of its own with its stdio on
     ``/dev/null``, as ``SessionChild`` starts a login-shell probe, and has a job in a group
-    of its own, as an rc under ``set -m`` starts one."""
+    of its own, as an rc under ``set -m`` starts one. Both are named past the 15 bytes the
+    kernel keeps, so their names are cut mid-character."""
     child = tmp_path / "probe.py"
     child.write_text("import os, sys, time\n"
                      "os.setsid()\n"
                      "for fd in (0, 1, 2):\n"
                      "    os.dup2(os.open(os.devnull, os.O_RDWR), fd)\n"
+                     "open('/proc/self/comm', 'wb').write('aaaaaaaaaaaaaa\\u017c'.encode())\n"
                      "job = os.fork()\n"
                      "if job == 0:\n"
                      "    os.setpgid(0, 0)\n"
                      "else:\n"
                      "    open(sys.argv[1], 'w').write(f'{os.getppid()} {os.getpid()} {job}')\n"
                      "time.sleep(300)\n")
-    return _core(tmp_path, monkeypatch, f"'{child}'")
+    return _core(tmp_path, monkeypatch, f"'{sys.executable}' '{child}' {tmp_path}/pids &\nwait")
 
 
-def _core(tmp_path, monkeypatch, child: str):
+def _core_holding_an_exited_probe(tmp_path, monkeypatch):
+    """A ``diplomat-core`` holding unreaped a probe that has exited, its job in a group of
+    its own running on, as ``SessionChild`` holds a shell while its answer is waited on."""
+    core = tmp_path / "core.py"
+    core.write_text("import os, sys, time\n"
+                    "if os.fork() == 0:\n"
+                    "    os.setsid()\n"
+                    "    for fd in (0, 1, 2):\n"
+                    "        os.dup2(os.open(os.devnull, os.O_RDWR), fd)\n"
+                    "    job = os.fork()\n"
+                    "    if job == 0:\n"
+                    "        os.setpgid(0, 0)\n"
+                    "        time.sleep(300)\n"
+                    "    else:\n"
+                    "        open(sys.argv[1], 'w').write(f'{os.getppid()} {os.getpid()} {job}')\n"
+                    "    os._exit(0)\n"
+                    "time.sleep(300)\n")
+    return _core(tmp_path, monkeypatch, f"exec '{sys.executable}' '{core}' {tmp_path}/pids")
+
+
+def _core(tmp_path, monkeypatch, run: str):
     core = tmp_path / "diplomat-core"
-    core.write_text(f"#!/bin/sh\n[ \"$1\" = pipeline-tick ] || exit 1\n"
-                    f"'{sys.executable}' {child} {tmp_path}/pids &\nwait\n")
+    core.write_text(f"#!/bin/sh\n[ \"$1\" = pipeline-tick ] || exit 1\n{run}\n")
     core.chmod(0o755)
     monkeypatch.setenv("DIPLOMAT_CORE_BIN", str(core))
     return tmp_path / "pids"
@@ -2084,8 +2105,9 @@ def _core(tmp_path, monkeypatch, child: str):
 
 #: Each kind of child a core leaves running.
 CORES = [_core_that_waits,
-         pytest.param(_core_whose_probe_waits, marks=pytest.mark.skipif(
-             not os.path.exists("/proc/self/stat"), reason="a session is listed from /proc"))]
+         *(pytest.param(core, marks=pytest.mark.skipif(
+             not os.path.exists("/proc/self/stat"), reason="a session is listed from /proc"))
+           for core in (_core_whose_probe_waits, _core_holding_an_exited_probe))]
 
 
 def _pids(pids_file) -> tuple[int, ...]:

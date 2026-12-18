@@ -247,17 +247,18 @@ public enum OpenCodeCLI {
         }
         guard let child = SessionChild(executable, arguments, environment: environment,
                                        stdout: sink.fileDescriptor) else { return nil }
+        defer { child.reap() }
         let deadline = Date().addingTimeInterval(timeout)
         while !child.hasExited, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
         guard child.hasExited else {
             child.killSession()
             return nil
         }
-        guard anyStatus || child.status == 0 else { return nil }
+        guard anyStatus || child.succeeded == true else { return nil }
         // The child leads its group, which holds what it started bar a job the rc gave a
         // group of its own.
         while let answered, !answered((try? Data(contentsOf: url)) ?? Data()),
-              kill(-child.pid, 0) == 0 {
+              child.groupHasOthers {
             guard Date() < deadline else {
                 child.killSession()
                 return nil

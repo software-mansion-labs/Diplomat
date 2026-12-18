@@ -105,16 +105,18 @@ def cli(args: list[str], *, stdin: object = None, timeout: float = 30,
     return out
 
 
-def stop(proc: subprocess.Popen) -> None:
+def stop(proc: subprocess.Popen, *, child_sessions: bool = True) -> None:
     """SIGKILL to the session ``proc`` (:func:`cli`'s ``started``) leads, not just its group,
-    and to each session a child of it leads: Foundation's ``Process`` starts each of the
-    core's children (``gh``, ``claude``) in a process group of its own, and a login-shell
-    probe (``SessionChild``) in a session of its own."""
-    with contextlib.suppress(OSError):
-        # Stopped, it starts no child while they are listed.
-        os.killpg(proc.pid, signal.SIGSTOP)
-    # A child that leads a session does so under its own pid, before or after its setsid.
-    sessions = {proc.pid, *(pid for pid, _state, ppid, _sid in _processes() if ppid == proc.pid)}
+    and with ``child_sessions`` to each session a child of it leads: Foundation's ``Process``
+    starts each of the core's children (``gh``, ``claude``) in a process group of its own,
+    and a login-shell probe (``SessionChild``) in a session of its own."""
+    sessions = {proc.pid}
+    if child_sessions:
+        with contextlib.suppress(OSError):
+            # Stopped, it starts no child while they are listed.
+            os.killpg(proc.pid, signal.SIGSTOP)
+        # A child leads its session under its own pid, even before its setsid or after its exit.
+        sessions.update(pid for pid, _state, ppid, _sid in _processes() if ppid == proc.pid)
     with contextlib.suppress(OSError):
         os.killpg(proc.pid, signal.SIGKILL)
     for _ in range(50):

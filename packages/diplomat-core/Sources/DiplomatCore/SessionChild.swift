@@ -10,8 +10,9 @@ import Glibc
 /// this process's session. The Linux runtime's twin is `promptcore.stop`.
 final class SessionChild {
     let pid: pid_t
-    /// The wait status once it has exited; -1 when it could not be waited on.
-    private(set) var status: Int32?
+    /// Whether it exited 0, once it has exited; false when it could not be waited on.
+    private(set) var succeeded: Bool?
+    private var reaped = false
 
     /// Nil when it could not be started. `environment`, when given, replaces this
     /// process's own.
@@ -62,18 +63,34 @@ final class SessionChild {
         self.pid = pid
     }
 
-    /// Whether it has exited, reaping it if so.
+    /// Whether it has exited. It stays unreaped until `reap()`, so its pid goes on naming its
+    /// session: no process takes the pid over, and `promptcore.stop` finds the session through
+    /// this process's child.
     var hasExited: Bool {
-        if status == nil {
-            var raw: Int32 = 0
-            var reaped: pid_t
-            repeat { reaped = waitpid(pid, &raw, WNOHANG) } while reaped == -1 && errno == EINTR
-            if reaped == pid { status = raw } else if reaped == -1 { status = -1 }
+        if succeeded == nil {
+            var info = siginfo_t()
+            var waited: Int32
+            repeat {
+                waited = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
+            } while waited == -1 && errno == EINTR
+            if waited == -1 {
+                succeeded = false
+            } else if info.si_signo == SIGCHLD {
+                #if canImport(Darwin)
+                let status = info.si_status
+                #else
+                let status = info._sifields._sigchld.si_status
+                #endif
+                succeeded = Int(info.si_code) == Int(CLD_EXITED) && status == 0
+            }
         }
-        return status != nil
+        return succeeded != nil
     }
 
-    /// SIGKILL to every process in its session, and its own reaping off this thread.
+    /// Whether a process other than it is left in its group.
+    var groupHasOthers: Bool { Self.members(of: pid, group: pid).contains { $0 != pid } }
+
+    /// SIGKILL to every process in its session.
     func killSession() {
         kill(-pid, SIGKILL)
         // A member can fork until it is killed.
@@ -83,37 +100,42 @@ final class SessionChild {
             left.forEach { kill($0, SIGKILL) }
             usleep(20_000)
         }
-        guard !hasExited else { return }
+    }
+
+    /// Reaps it, once: at once when it has exited, else off this thread when it does.
+    func reap() {
+        guard !reaped else { return }
+        reaped = true
         let leader = pid
-        DispatchQueue.global().async {
+        let wait = {
             var raw: Int32 = 0
             while waitpid(leader, &raw, 0) == -1 && errno == EINTR {}
         }
+        if hasExited { wait() } else { DispatchQueue.global().async(execute: wait) }
     }
 
-    /// The live processes in session `sid`.
-    static func members(of sid: pid_t) -> [pid_t] {
+    /// The live processes in session `sid`, and in `group` when one is given.
+    static func members(of sid: pid_t, group: pid_t? = nil) -> [pid_t] {
         #if canImport(Darwin)
         let count = proc_listallpids(nil, 0)
         guard count > 0 else { return [] }
         var pids = [pid_t](repeating: 0, count: Int(count) + 64)
         let listed = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
-        return pids.prefix(Int(max(listed, 0))).filter { $0 > 0 && getsid($0) == sid }
+        return pids.prefix(Int(max(listed, 0))).filter {
+            $0 > 0 && getsid($0) == sid && (group == nil || getpgid($0) == group)
+        }
         #else
         // A zombie no init reaps (a container's) is not live.
         let names = (try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? []
         return names.compactMap { name in
             guard let pid = pid_t(name),
-                  let data = try? Data(contentsOf: URL(fileURLWithPath: "/proc/\(name)/stat"))
-            else { return nil }
-            // Not UTF-8 when the 15-byte name cut a character in two.
-            let stat = String(decoding: data, as: UTF8.self)
-            guard let paren = stat.lastIndex(of: ")") else { return nil }
-            // state, ppid, pgrp, session
-            let fields = stat[stat.index(after: paren)...].split(separator: " ")
-            guard fields.count >= 4, !["Z", "X"].contains(fields[0]), pid_t(fields[3]) == sid else {
-                return nil
-            }
+                  let stat = try? Data(contentsOf: URL(fileURLWithPath: "/proc/\(name)/stat")),
+                  let paren = stat.lastIndex(of: UInt8(ascii: ")")) else { return nil }
+            // state, ppid, pgrp, session, as bytes: the name before them can be any.
+            let fields = stat[(paren + 1)...].split(separator: UInt8(ascii: " "))
+                .map { String(decoding: $0, as: UTF8.self) }
+            guard fields.count >= 4, !["Z", "X"].contains(fields[0]), pid_t(fields[3]) == sid,
+                  group == nil || pid_t(fields[2]) == group else { return nil }
             return pid
         }
         #endif

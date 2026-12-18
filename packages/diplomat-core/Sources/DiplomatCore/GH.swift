@@ -119,6 +119,7 @@ public enum GH {
         }
         guard let child = SessionChild(shell, arguments, environment: nil,
                                        stdout: outHandle.fileDescriptor) else { return nil }
+        defer { child.reap() }
         func stalled() -> GHError {
             child.killSession()
             return GHError.loginShellStalled(shell: shell, seconds: lookupTimeout)
@@ -131,7 +132,7 @@ public enum GH {
         // The shell leads its group, which holds what it started bar a job the rc gave a
         // group of its own.
         while !LoginShell.answered(out(), marker: LoginShell.locateMarker),
-              kill(-child.pid, 0) == 0 {
+              child.groupHasOthers {
             guard DispatchTime.now() < deadline else { throw stalled() }
             Thread.sleep(forTimeInterval: 0.05)
         }
