@@ -2,15 +2,18 @@
 automatic run whose processes hold the most of it is stopped and killed, at most once
 a minute, and nothing else is.
 
-The reading, the process tables and the kill are injected except in the last test,
-which kills a real process tree and the orphan it left in its session.
+The reading, the process tables and the kill are injected except in the last tests,
+which kill real processes: a run's tree and the orphan it left in its session, and an
+OpenCode 2.x run's build under a stand-in service, sparing a daemon the call left.
 """
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -196,6 +199,37 @@ def test_nothing_is_killed_while_ps_cannot_be_read():
     g = _Guard(processes=lambda: Observation.unavailable("exited 1"))
     assert g.guard.check(1000.0) is None
     assert g.killed == []
+
+
+def _opencode_2x(run_id: str, session: str) -> None:
+    agentregistry.run_dir(run_id).mkdir(parents=True, exist_ok=True)
+    agentregistry.runner_path(run_id).write_text("opencode")
+    agentregistry.bind_session(run_id, session)
+
+
+def test_an_opencode_2x_runs_tool_calls_under_the_shared_server_are_weighed_and_killed():
+    """Run 100's TUI holds 10 MB. Its build runs under the OpenCode server (500) and
+    its pty daemon (501): 502, tagged with the run's session, and 503, whose
+    environment is withheld. 504 is another session's call, and 600 a daemon a call
+    left running outside OpenCode, with 601 under it. Weighed by its tree alone, the
+    lighter run 200 would be the one stopped."""
+    agentregistry.save([_run("200", 200), _run("100", 100)])
+    _opencode_2x("100", "ses_diplomat_a")
+    table = {100: (1, 100, 10_000_000),
+             200: (1, 200, 10_000_000), 201: (200, 200, 1_200_000_000),
+             500: (1, 500, 1_300_000_000), 501: (500, 500, 50_000_000),
+             502: (501, 502, 2_000_000_000), 503: (502, 502, 1_000_000_000),
+             504: (501, 504, 9_000_000_000),
+             600: (1, 600, 9_000_000_000), 601: (600, 600, 1_000_000_000)}
+    tags = {502: "ses_diplomat_a", 504: "ses_operator", 600: "ses_diplomat_a",
+            601: "ses_diplomat_a"}
+    g = _Guard(table=lambda: table)
+    g.guard.session_of = lambda pid: tags.get(pid, "")
+    g.guard.is_opencode = lambda pid: pid in (500, 501)
+    assert g.guard.check(1000.0) == "100"
+    assert g.killed == _signals([100, 502, 503])
+    assert _stops() == [("auto", "Stopped Auto · Review · #100: its processes held 3.0 GB "
+                                 "while 3% of memory available, under the 5% floor")]
 
 
 def test_this_applet_is_never_signalled_from_a_tree_it_sits_in():
@@ -418,5 +452,133 @@ def test_a_real_run_and_the_orphan_it_left_in_its_session_are_killed(tmp_path):
             except OSError:
                 pass
         root.wait(10)
+        os.close(terminal)
+        os.close(tty)
+
+
+def _opencode_service(tmp_path, session: str, script) -> subprocess.Popen:
+    """A stand-in for the OpenCode service, in a session of its own: a shell whose
+    executable is named opencode, running ``script`` in the background as a tool call
+    of ``session``."""
+    exe = tmp_path / "opencode"
+    shutil.copy("/bin/sh", exe)
+    call = shlex.join([f"OPENCODE_SESSION_ID={session}", sys.executable, str(script)])
+    return subprocess.Popen([str(exe), "-c", f"{call} & sleep 120 & wait"],
+                            start_new_session=True)
+
+
+def _held_by(session: str, count: int) -> list[int]:
+    """The pids naming ``session`` that hold 250 MB, once ``count`` do or 30 s pass."""
+    deadline = time.monotonic() + 30
+    while True:
+        held = [p for p, row in procscan.memory_table().items()
+                if row[2] > 250 << 20 and procscan.opencode_session(p) == session]
+        if len(held) >= count or time.monotonic() > deadline:
+            return held
+        time.sleep(0.1)
+
+
+def _end(server: subprocess.Popen, tui: subprocess.Popen, pids: list[int]) -> None:
+    for pid in pids:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):
+        os.killpg(server.pid, signal.SIGKILL)
+    for p in [server, tui]:
+        p.kill()
+        p.wait(10)
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/environ"), reason="reads the real /proc")
+def test_a_real_opencode_2x_runs_build_under_the_server_is_killed_with_it(tmp_path):
+    """The run's TUI holds nothing; its build, 300 MB, is the child of the service and
+    carries the run's session in its environment."""
+    session = f"ses_diplomat_real_{os.getpid()}"
+    script = tmp_path / "hold.py"
+    script.write_text("import time\nb = b'x' * (300 << 20)\ntime.sleep(120)\n")
+    server = _opencode_service(tmp_path, session, script)
+    terminal, tty = os.openpty()
+    tui = subprocess.Popen(["sleep", "120"], stdin=tty, stdout=tty, stderr=tty,
+                           preexec_fn=_on_its_own_terminal)
+    builds: list[int] = []
+    try:
+        agentregistry.save([_run("real", tui.pid, tty=os.ttyname(tty).removeprefix("/dev/"))])
+        _opencode_2x("real", session)
+        builds = _held_by(session, 1)
+        assert len(builds) == 1, "the build never held 250 MB"
+        assert procscan.memory_table()[builds[0]][0] == server.pid
+
+        sent: list[tuple[int, int]] = []
+
+        def kill(pid: int, sig: int) -> None:
+            sent.append((pid, sig))
+            os.kill(pid, sig)
+
+        g = _Guard(table=procscan.memory_table, processes=probes.processes,
+                   min_bytes=250 << 20, kill=kill)
+        assert g.guard.check(1000.0) == "real"
+        assert sent == _signals(sorted([tui.pid, *builds]))
+        assert server.poll() is None, "the server is not the run's"
+        deadline = time.monotonic() + 10
+        while not _gone(builds[0]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert _gone(builds[0])
+    finally:
+        _end(server, tui, builds)
+        os.close(terminal)
+        os.close(tty)
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/environ"), reason="reads the real /proc")
+def test_a_real_daemon_a_tool_call_left_outside_opencode_is_spared(tmp_path):
+    """The call holds 300 MB and leaves a daemon holding 300 MB more, in a session of
+    its own and reparented away from OpenCode, still naming the run's session: a tmux
+    or adb server, a Gradle daemon."""
+    session = f"ses_diplomat_daemon_{os.getpid()}"
+    script = tmp_path / "call.py"
+    script.write_text(
+        "import os, time\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    os.setsid()\n"
+        "    if os.fork() == 0:\n"
+        "        b = b'x' * (300 << 20)\n"
+        "        time.sleep(120)\n"
+        "    os._exit(0)\n"
+        "os.waitpid(pid, 0)\n"
+        "b = b'x' * (300 << 20)\n"
+        "time.sleep(120)\n")
+    server = _opencode_service(tmp_path, session, script)
+    terminal, tty = os.openpty()
+    tui = subprocess.Popen(["sleep", "120"], stdin=tty, stdout=tty, stderr=tty,
+                           preexec_fn=_on_its_own_terminal)
+    held: list[int] = []
+    try:
+        agentregistry.save([_run("real", tui.pid, tty=os.ttyname(tty).removeprefix("/dev/"))])
+        _opencode_2x("real", session)
+        held = _held_by(session, 2)
+        assert len(held) == 2, "the call and its daemon never held 250 MB each"
+        rows = procscan.memory_table()
+        call = next(p for p in held if rows[p][0] == server.pid)
+        daemon = next(p for p in held if p != call)
+        assert rows[daemon][0] != call and rows[daemon][1] != rows[call][1]
+
+        sent: list[tuple[int, int]] = []
+
+        def kill(pid: int, sig: int) -> None:
+            sent.append((pid, sig))
+            os.kill(pid, sig)
+
+        g = _Guard(table=procscan.memory_table, processes=probes.processes,
+                   min_bytes=250 << 20, kill=kill)
+        assert g.guard.check(1000.0) == "real"
+        assert sent == _signals(sorted([tui.pid, call]))
+        deadline = time.monotonic() + 10
+        while not _gone(call) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert _gone(call)
+        assert not _gone(daemon), "the daemon is not the run's"
+    finally:
+        _end(server, tui, held)
         os.close(terminal)
         os.close(tty)
