@@ -160,6 +160,8 @@ const pass = (m) => { ok++; console.log(`  PASS ${m}`); };
   assert.equal(await roundTrip(r.deviceId, 'host:version'), 'host:version');
   assert.match(box.read('adb.log'), new RegExp(`connect ${r.deviceId}\\n-s ${r.deviceId} wait-for-device`));
   pass('android request leases a fleet phone and tunnels adb bytes through the farm');
+  assert.deepEqual(farm.leaseBodies, [{ devices: ['PIXEL'], ttl_s: 4 * 60 * 60, wait: false }]);
+  pass("the lease asks for that one phone for 4 h without queueing, the agfleet CLI's body");
 
   const st = await d.call('GET', '/state');
   assert.equal(st.remote.state, 'on');
