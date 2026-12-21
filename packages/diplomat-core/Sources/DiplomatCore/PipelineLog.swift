@@ -81,6 +81,9 @@ struct PipelineState: Codable, Equatable {
     var rerated: [String: [String: PipelineRating]] = [:]
     /// Per PR, the head Diplomat put `cleared` on at, until Diplomat takes it off.
     var cleared: [String: String] = [:]
+    /// Per PR in `cleared`, its base branch's tip when cleared or carried (`synced`) last: a merge
+    /// waits while the base lacks what the head shares with it.
+    var clearedOn: [String: String] = [:]
     /// Per PR, each head it moved to whose change is, file for file, the one cleared at another,
     /// and that other head: it carries that clear.
     var synced: [String: [String: String]] = [:]
@@ -121,8 +124,8 @@ struct PipelineState: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case merging, queued, updating
-        case labelsMade, decided, optedOut, takenOver, unsplit, splitting, parts, rerated, cleared, synced, retry,
-             trackRetry, syncs, lineage, seen, holds, clean, asked, rateAsks, rateSeq, declined, notices
+        case labelsMade, decided, optedOut, takenOver, unsplit, splitting, parts, rerated, cleared, clearedOn, synced,
+             retry, trackRetry, syncs, lineage, seen, holds, clean, asked, rateAsks, rateSeq, declined, notices
     }
 
     /// A field missing is empty; one there but not of its type fails the whole file.
@@ -137,6 +140,7 @@ struct PipelineState: Codable, Equatable {
         parts = try c.decodeIfPresent([String: PipelineParts].self, forKey: .parts) ?? [:]
         rerated = try c.decodeIfPresent([String: [String: PipelineRating]].self, forKey: .rerated) ?? [:]
         cleared = try c.decodeIfPresent([String: String].self, forKey: .cleared) ?? [:]
+        clearedOn = try c.decodeIfPresent([String: String].self, forKey: .clearedOn) ?? [:]
         synced = try c.decodeIfPresent([String: [String: String]].self, forKey: .synced) ?? [:]
         merging = try c.decodeIfPresent([String: PipelineMerge].self, forKey: .merging) ?? [:]
         queued = try c.decodeIfPresent([String: Date].self, forKey: .queued) ?? [:]
@@ -188,6 +192,7 @@ struct PipelineState: Codable, Equatable {
         parts = parts.filter { live($0.key) }
         rerated = rerated.filter { live($0.key) }
         cleared = cleared.filter { live($0.key) }
+        clearedOn = clearedOn.filter { live($0.key) }
         synced = synced.filter { live($0.key) }
         merging = merging.filter { $0.value.at >= cutoff }
         queued = queued.filter { live($0.key) }
