@@ -121,7 +121,8 @@ def _review_decision(mr: dict) -> str | None:
 def _threads(mr: dict) -> dict:
     """Resolvable discussions as GitHub review threads (asked ``comments(last: 1)``):
     the count of human notes and the last one. A system note (a push's "changed this
-    line") never answers a thread, but resolvability is read off the last note."""
+    line") never answers a thread, but resolvability is read off the last note. A reply's
+    ``replyTo`` names the discussion's first note (``opener``), as GitHub's does."""
     out = []
     for d in _nodes(mr.get("discussions")):
         if d.get("resolvable") is not True:
@@ -129,13 +130,16 @@ def _threads(mr: dict) -> dict:
         notes = _nodes(d.get("notes"))
         said = [n for n in notes if n.get("system") is not True]
         last = said[-1] if said else None
+        opener = next(iter(_nodes(d.get("opener"))), None) or (said[0] if said else None)
         out.append({
             "isResolved": bool(d.get("resolved")),
             "viewerCanResolve": (notes[-1].get("userPermissions") or {}).get("resolveNote")
             if notes else None,
             "comments": {
                 "totalCount": len(said),
-                "nodes": [{"author": _login(last.get("author")), "body": last.get("body")}]
+                "nodes": [{"author": _login(last.get("author")), "body": last.get("body"),
+                           "replyTo": {"author": _login(opener.get("author"))}
+                           if len(said) > 1 else None}]
                 if last else [],
             },
         })

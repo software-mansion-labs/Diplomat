@@ -4877,7 +4877,7 @@ def test_only_a_pr_whose_base_fails_all_its_failing_checks_is_commented(store, m
         "mergeRequests": {"nodes": [{
             "iid": "5", "title": "t", "webUrl": "https://gitlab.com/g/r/-/merge_requests/5",
             "draft": False, "diffHeadSha": "g5", "conflicts": False,
-            "detailedMergeStatus": "MERGEABLE", "approved": False}]}}}}), "alice")
+            "detailedMergeStatus": "MERGEABLE", "approved": False}]}}}}), "alice", True)
     assert (regressed.ci_regressions, regressed.ci_shared_at) == (("CI / build",), "m2")
     assert merge_request.item == "gitlab.com/g/r#5"
 

@@ -55,6 +55,7 @@ GITLAB_HOME = LocalRepo("group/sub", "proj", "/w/proj", host="gitlab.example.com
 # (AuditConfig dropped its dead `me` field on BOTH platforms.)
 GOLDEN_MODES: dict[str, object] = {
     "review-mine-max": lambda: ReviewConfig(depth="max", me=ME),
+    "review-mine-others": lambda: ReviewConfig(depth="max", me=ME, reply_to_reviews=True),
     "review-user-max": lambda: ReviewConfig(
         depth="max", target=PRTarget.SOMEONE, username="someuser", me=ME
     ),

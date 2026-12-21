@@ -125,6 +125,12 @@ def _held_minutes(value: int, bounds: tuple[int, int]) -> int:
     return min(high, max(low, int(value)))
 
 
+def others_threads_roots(settings: QSettings) -> set[str]:
+    """The ``LocalRepo.key``s of the roots where Diplomat may answer review threads
+    others started; unset, none. Twin of ``Store.othersThreadsRoots``."""
+    return pipeline.read_roots(str(settings.value("othersThreadsRoots", "", str) or "")) or set()
+
+
 def app_settings() -> QSettings:
     """This front-end's own preference store, the Linux analogue of UserDefaults.
 
@@ -1956,6 +1962,20 @@ class Store(QObject):
         roots = self.pipeline_roots
         return roots is None or key.lower() in roots
 
+    @property
+    def others_threads_roots(self) -> set[str]:
+        return others_threads_roots(self._settings)
+
+    def others_threads_on(self, key: str) -> bool:
+        return key.lower() in self.others_threads_roots
+
+    def set_others_threads(self, key: str, on: bool) -> None:
+        """Twin of ``Store.setOthersThreads``."""
+        was = self.others_threads_roots
+        new = was | {key.lower()} if on else was - {key.lower()}
+        self._settings.setValue("othersThreadsRoots", json.dumps(sorted(new)))
+        self.changed.emit()
+
     def _pipeline_off(self) -> set[str]:
         """The keys of the current roots the pipeline is switched off for."""
         return {r.key for r in review.repo_roots() if not self.pipeline_on(r.key)}
@@ -2463,7 +2483,8 @@ class Store(QObject):
         failed: list[tuple[LocalRepo, Exception]] = []
         for r in roots:
             try:
-                found = autofixmonitor.fetch_snapshots(r, self.me_for(r))
+                found = autofixmonitor.fetch_snapshots(r, self.me_for(r),
+                                                       self.others_threads_on(r.key))
                 gone = autofixmonitor.fetch_closed_prs(r)
             except Exception as exc:  # noqa: BLE001 — any failure leaves the root unread
                 failed.append((r, exc))
@@ -3253,7 +3274,7 @@ class Store(QObject):
             me=self.known_me(root),
             mark_ready=False,
             leave_reviews=False,
-            reply_to_reviews=True,
+            reply_to_reviews=self.others_threads_on(root.key),
             specific_pr=str(s.number),
             specific_author=review.SpecificAuthor.MINE,
             home=root,
@@ -3317,7 +3338,7 @@ class Store(QObject):
             me=me,
             mark_ready=False,
             leave_reviews=True,
-            reply_to_reviews=False,
+            reply_to_reviews=self.others_threads_on(home.key),
             specific_pr=str(number),
             automatic_verdict=verdict,
             soft_approve=self.soft_approve_enabled,
@@ -4007,7 +4028,8 @@ class Store(QObject):
         label = entry.label_among(len(roots))
         rating = entry.action == autofix.QUEUE_RATE_ACTION
         checkout = self._root_of(entry.repo).path if entry.repo else None
-        stamp = (entry.config, label, checkout)
+        others = self.others_threads_on(entry.repo or "")
+        stamp = (entry.config, label, checkout, others)
         cached = self._requested_tasks.get(entry.key)
         if cached is not None and cached[0] == stamp:
             return cached[1]
@@ -4028,7 +4050,8 @@ class Store(QObject):
         where = (entry.config.get("home") or {}).get("path") or entry.config.get("checkout")
         # A ``!Diplomat`` ask's config names no root: its prompt is built in its own.
         prompt = ("" if rating
-                  else commands.CommandConfig.from_json(entry.config, home=home).build_prompt()
+                  else dataclasses.replace(commands.CommandConfig.from_json(entry.config, home=home),
+                                           others_threads=others).build_prompt()
                   if command else promptcore.build_prompt(entry.config))
         parts = (entry.config.get("parts") or []
                  if entry.action == autofix.QUEUE_INVESTIGATE_ACTION else [])
@@ -6150,6 +6173,7 @@ class Store(QObject):
         mine = bool(me) and author.lower() == me.lower()
         cfg = review.ReviewConfig(
             depth=self.comms_depth, target=PRTarget.SPECIFIC, specific_pr=str(number), me=me,
+            reply_to_reviews=self.others_threads_on(root.key),
             specific_author=(review.SpecificAuthor.MINE if mine
                              else review.SpecificAuthor.THEIRS), home=root)
         return f"review of {ref}", autofix.RequestedWork(
@@ -6982,7 +7006,8 @@ class Store(QObject):
             number = int(effect["number"])
             config = review.ReviewConfig(
                 depth=depth, target=PRTarget.SPECIFIC, specific_pr=str(number),
-                me=me, specific_author=review.SpecificAuthor.MINE, home=root,
+                me=me, reply_to_reviews=self.others_threads_on(root.key),
+                specific_author=review.SpecificAuthor.MINE, home=root,
                 fast_track=True).prompt_payload()
         elif kind == "fixIssue":
             number = int(effect["number"])
@@ -8276,6 +8301,7 @@ class Store(QObject):
     # and diffs the rows, so a change to either has to be made to both.
     def _row_specs(self) -> dict:
         me = self.known_me(self.selected_repo)
+        others = self.others_threads_on(self.selected_repo.key)
         return {
             "skillPRs": (
                 lambda: sorted(Filters.skill_prs(self.prs), key=lambda p: -p.number),
@@ -8311,10 +8337,10 @@ class Store(QObject):
                 lambda p: None,
             ),
             "myUnaddressed": (
-                lambda: sorted(Filters.my_unaddressed_review_prs(self.prs, me),
+                lambda: sorted(Filters.my_unaddressed_review_prs(self.prs, me, others),
                                key=lambda p: -p.number),
                 lambda p: f"@{p.author} · {Fmt.age(p.created_at)} · "
-                          f"{_count(len(p.unaddressed_threads(me)), 'open thread')}",
+                          f"{_count(len(p.unaddressed_threads(me, others)), 'open thread')}",
                 lambda p: None,
             ),
         }

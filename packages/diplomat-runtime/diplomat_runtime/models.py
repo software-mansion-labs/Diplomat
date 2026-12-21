@@ -48,6 +48,8 @@ class ReviewThread:
     viewer_can_resolve: bool
     last_comment_author: str | None
     unanswered_run_finding: bool = False
+    #: Who wrote its first comment (:func:`thread_opener`), None when unknown.
+    opener: str | None = None
 
 
 @dataclass(frozen=True)
@@ -79,26 +81,47 @@ class OpenPR:
         """The PR has merge conflicts with its base branch."""
         return self.mergeable == "CONFLICTING"
 
-    def unaddressed_threads(self, me: str) -> list[ReviewThread]:
+    def unaddressed_threads(self, me: str, others_threads: bool) -> list[ReviewThread]:
         """Threads on *my* PR I still owe a response on (:func:`thread_owed`)."""
         return [
             t
             for t in self.review_threads
-            if thread_owed(t.is_resolved, t.viewer_can_resolve, t.last_comment_author, me,
-                           t.unanswered_run_finding)
+            if thread_owed(t.is_resolved, t.viewer_can_resolve, t.last_comment_author, t.opener,
+                           me, others_threads, t.unanswered_run_finding)
         ]
 
 
 def thread_owed(is_resolved: bool, viewer_can_resolve: bool | None,
-                last_comment_author: str | None, me: str,
-                unanswered_run_finding: bool) -> bool:
-    """Mirrors ThreadTriage.owed in Models.swift: unresolved, resolvable by me, and
-    either the latest comment isn't mine or the thread is a run's unanswered finding
-    (a run posts under my login). Login compare is case-insensitive (GitHub logins
-    are), and a missing viewer_can_resolve defaults to owed."""
+                last_comment_author: str | None, opener: str | None, me: str,
+                others_threads: bool, unanswered_run_finding: bool) -> bool:
+    """Mirrors ThreadTriage.owed in Models.swift: unresolved, resolvable by me, mine
+    unless ``others_threads`` (the repo answers threads others started), and either the
+    latest comment isn't mine or the thread is a run's unanswered finding (a run posts
+    under my login). Login compare is case-insensitive (GitHub logins are), and a missing
+    viewer_can_resolve defaults to owed."""
     if is_resolved or not (True if viewer_can_resolve is None else viewer_can_resolve):
         return False
+    if not others_threads and not thread_is_mine(opener, me):
+        return False
     return unanswered_run_finding or (last_comment_author or "").lower() != me.lower()
+
+
+def thread_is_mine(opener: str | None, me: str) -> bool:
+    """Mirrors ThreadTriage.isMine: an unknown opener is not me."""
+    return opener is not None and opener.lower() == me.lower()
+
+
+def thread_opener(thread: dict) -> str | None:
+    """Mirrors ThreadTriage.opener: who started a thread, read off its last comment. A
+    reply's ``replyTo`` is the thread's first comment, and a thread of one comment is its
+    own."""
+    comments = thread.get("comments") or {}
+    nodes = comments.get("nodes") or []
+    last = (nodes[-1] or {}) if nodes else {}
+    replied = ((last.get("replyTo") or {}).get("author") or {}).get("login")
+    if replied is not None:
+        return replied
+    return (last.get("author") or {}).get("login") if comments.get("totalCount") == 1 else None
 
 
 def is_unanswered_run_finding(thread: dict) -> bool:
@@ -191,10 +214,11 @@ class Filters:
         return [p for p in prs if p.author == me and p.review_decision == approved]
 
     @staticmethod
-    def my_unaddressed_review_prs(prs: list[OpenPR], me: str) -> list[OpenPR]:
+    def my_unaddressed_review_prs(prs: list[OpenPR], me: str,
+                                  others_threads: bool) -> list[OpenPR]:
         if not me:
             return []
-        return [p for p in prs if p.author == me and p.unaddressed_threads(me)]
+        return [p for p in prs if p.author == me and p.unaddressed_threads(me, others_threads)]
 
     @staticmethod
     def swept_prs(prs: list[OpenPR], author: str, include_drafts: bool,
@@ -380,6 +404,7 @@ class API:
                     viewer_can_resolve=t["viewerCanResolve"],
                     last_comment_author=_last_comment_author(t),
                     unanswered_run_finding=is_unanswered_run_finding(t),
+                    opener=thread_opener(t),
                 )
                 for t in n["reviewThreads"]["nodes"]
             ]

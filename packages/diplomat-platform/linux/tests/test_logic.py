@@ -58,7 +58,8 @@ def test_filters_select_expected_numbers():
     assert [p.number for p in Filters.stale_ready_prs(prs)] == [103]
     assert [i.number for i in Filters.unaddressed_external_issues(issues)] == [201]
     assert [p.number for p in Filters.my_approved_prs(prs, "latekvo")] == [104]
-    assert [p.number for p in Filters.my_unaddressed_review_prs(prs, "latekvo")] == [105]
+    assert [p.number for p in Filters.my_unaddressed_review_prs(prs, "latekvo", True)] == [105]
+    assert Filters.my_unaddressed_review_prs(prs, "latekvo", False) == []
 
 
 def test_fmt_duration_held_time():
@@ -75,7 +76,7 @@ def test_fmt_duration_held_time():
 def test_my_tools_empty_without_identity():
     prs = _prs()
     assert Filters.my_approved_prs(prs, "") == []
-    assert Filters.my_unaddressed_review_prs(prs, "") == []
+    assert Filters.my_unaddressed_review_prs(prs, "", True) == []
 
 
 def test_a_sweep_covers_one_authors_prs_in_the_scope_it_asked_for():
@@ -552,11 +553,11 @@ def test_unaddressed_threads_login_compare_is_case_insensitive():
     # owed by "alice". Mirrors ThreadTriage.owed in Models.swift.
     t = ReviewThread(is_resolved=False, viewer_can_resolve=True, last_comment_author="Alice")
     pr = OpenPR(1, "t", "u", False, "bob", NOW, None, [], None, [t])
-    assert pr.unaddressed_threads("alice") == []
+    assert pr.unaddressed_threads("alice", True) == []
     # a thread last-touched by someone else IS owed
     t2 = ReviewThread(is_resolved=False, viewer_can_resolve=True, last_comment_author="bob")
     pr2 = OpenPR(1, "t", "u", False, "bob", NOW, None, [], None, [t2])
-    assert len(pr2.unaddressed_threads("alice")) == 1
+    assert len(pr2.unaddressed_threads("alice", True)) == 1
 
 
 def test_a_runs_unanswered_finding_on_my_pr_is_owed():
@@ -580,12 +581,13 @@ def test_a_runs_unanswered_finding_on_my_pr_is_owed():
         thread("me", tag + "a finding", can_resolve=False),
     ]
     env = {"data": {"search": {"nodes": [{"number": 7, "reviewThreads": {"nodes": threads}}]}}}
-    assert _parse_snapshots(env, "ME")[0].threads_i_owe == 2
+    assert _parse_snapshots(env, "ME", True)[0].threads_i_owe == 2
 
     run_finding = ReviewThread(is_resolved=False, viewer_can_resolve=True,
-                               last_comment_author="me", unanswered_run_finding=True)
+                               last_comment_author="me", unanswered_run_finding=True,
+                               opener="me")
     pr = OpenPR(1, "t", "u", False, "me", NOW, None, [], None, [run_finding])
-    assert pr.unaddressed_threads("me") == [run_finding]
+    assert pr.unaddressed_threads("me", False) == [run_finding]
 
 
 def test_repo_path_resolution(tmp_path):
