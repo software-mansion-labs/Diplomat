@@ -20,9 +20,9 @@ enum HermesProbe {
     /// developer's real sessions.
     static var dbPath: String {
         if let env = ProcessInfo.processInfo.environment["DIPLOMAT_HERMES_DB"], !env.isEmpty {
-            return (env as NSString).expandingTildeInPath
+            return PrivateFiles.expandingTilde(env)
         }
-        return FileManager.default.homeDirectoryForCurrentUser
+        return PrivateFiles.home
             .appendingPathComponent(".hermes/state.db").path
     }
 

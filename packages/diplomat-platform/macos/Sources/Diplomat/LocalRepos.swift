@@ -19,7 +19,7 @@ enum LocalRepos {
     static func resolve(_ paths: [String]) -> [Checkout] {
         let hosts = GLab.configuredHosts()
         return paths.map { raw in
-            let path = (raw as NSString).expandingTildeInPath
+            let path = RepoRoots.expand(raw)
             guard FileManager.default.fileExists(atPath: path) else {
                 return Checkout(path: raw, read: false, repos: [])
             }

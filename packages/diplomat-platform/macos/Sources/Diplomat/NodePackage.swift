@@ -41,12 +41,12 @@ struct NodePackage {
         return RepoPaths.packages.appendingPathComponent(name).path
     }
 
-    private static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
+    private static var home: URL { PrivateFiles.home }
     var installJS: String { packageDir + "/src/install.js" }
     var nodeModulesDir: String { packageDir + "/node_modules" }
     var baseDir: URL {
         if let env = ProcessInfo.processInfo.environment[baseEnv], !env.isEmpty {
-            return URL(fileURLWithPath: (env as NSString).expandingTildeInPath)
+            return URL(fileURLWithPath: PrivateFiles.expandingTilde(env))
         }
         return Self.home.appendingPathComponent(".diplomat/\(stateDir ?? name)")
     }

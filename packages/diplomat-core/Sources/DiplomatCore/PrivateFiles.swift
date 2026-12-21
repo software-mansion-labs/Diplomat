@@ -2,11 +2,11 @@ import Foundation
 
 /// Owner-only files guarded by an exclusive `flock`: the primitives under Comms' log and
 /// state. Directories 0700, files 0600.
-enum PrivateFiles {
-    /// `$HOME`, an empty one meaning `/`, as the Linux front-end's `Path.home()` reads it:
-    /// Foundation reads the password database, and the two could find different
-    /// `~/.diplomat`s.
-    static var home: URL {
+public enum PrivateFiles {
+    /// `$HOME`, as the daemon and the Linux front-end's `Path.home()` read it, and `/` for an
+    /// empty one, as `Path.home()` does: Foundation reads the password database, which a set
+    /// `HOME` need not match.
+    public static var home: URL {
         ProcessInfo.processInfo.environment["HOME"] == "" ? URL(fileURLWithPath: "/", isDirectory: true) : toolHome
     }
 
@@ -19,7 +19,7 @@ enum PrivateFiles {
         return FileManager.default.homeDirectoryForCurrentUser
     }
 
-    static func expandingTilde(_ path: String) -> String {
+    public static func expandingTilde(_ path: String) -> String {
         if path == "~" { return home.path }
         guard path.hasPrefix("~/") else { return path }
         return home.appendingPathComponent(String(path.dropFirst(2))).path
