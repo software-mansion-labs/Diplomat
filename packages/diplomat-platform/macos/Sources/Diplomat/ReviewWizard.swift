@@ -970,7 +970,8 @@ struct ReviewWizardView: View {
     @State private var username = ""
     @State private var markReady = true
     @State private var leaveReviews = true
-    @State private var replyToReviews = true
+    /// The target repo's setting (`othersThreadsOn`) until toggled, again on a new target repo.
+    @State private var replyToReviews = false
     @State private var includeDrafts = true
     @State private var includeReady = true
     @State private var specificPR = ""
@@ -1049,6 +1050,9 @@ struct ReviewWizardView: View {
         .animation(.easeInOut(duration: 0.22), value: includeReady)
         .onChange(of: specificPR) { refreshAuthor() }
         .onChange(of: target) { refreshAuthor() }
+        .onChange(of: config.targetLocal?.key, initial: true) {
+            replyToReviews = config.targetLocal.map(store.othersThreadsOn) ?? false
+        }
         // SPAWN waits for the author, so a failed lookup is retried on each refresh.
         .onChange(of: store.lastUpdated) {
             if target == .specific, specificAuthorLogin == nil, !authorLoading { refreshAuthor() }

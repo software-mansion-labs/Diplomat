@@ -234,6 +234,8 @@ enum SettingsStatuses {
             return "\(n) author\(n == 1 ? "" : "s")"
         case .pipelineRepos:
             return "\(s.roots.filter(s.pipelineOn).count) of \(s.roots.count) on"
+        case .othersThreadsRepos:
+            return "\(s.roots.filter(s.othersThreadsOn).count) of \(s.roots.count) on"
         case .pipelineLimits, .slackLogin:
             return nil
         case .linearLogin:

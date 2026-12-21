@@ -1323,6 +1323,25 @@ final class Store: ObservableObject {
             if roots.contains(where: { !on(oldValue, $0) && on(pipelineRoots, $0) }) { pipelineSwitched(on: true) }
         }
     }
+    /// The `LocalRepo.key`s of the roots where Diplomat may answer review threads others
+    /// started (`othersThreadsOn`); none unless switched on. Twin of `others_threads_roots`.
+    @Published var othersThreadsRoots: Set<String> {
+        didSet {
+            guard othersThreadsRoots != oldValue else { return }
+            persist(Store.pipelineByRootJSON(othersThreadsRoots.sorted()), forKey: Keys.othersThreadsRoots)
+        }
+    }
+
+    func othersThreadsOn(_ root: PRRef.LocalRepo) -> Bool { othersThreadsRoots.contains(root.key) }
+
+    func setOthersThreads(_ root: PRRef.LocalRepo, on: Bool) {
+        if on { othersThreadsRoots.insert(root.key) } else { othersThreadsRoots.remove(root.key) }
+    }
+
+    nonisolated static func storedOthersThreadsRoots(_ defaults: UserDefaults = .standard) -> Set<String> {
+        pipelineRoots(defaults.string(forKey: Keys.othersThreadsRoots)) ?? []
+    }
+
     /// As typed: `ENG=owner/repo, OPS=owner/other` (`Store.pipelineTeams`).
     @Published var pipelineLinearTeamsRaw: String {
         didSet { persist(pipelineLinearTeamsRaw, forKey: Keys.pipelineLinearTeams) }
@@ -1605,6 +1624,7 @@ final class Store: ObservableObject {
         static let pipelineLimits = "pipelineLimits"
         static let pipelineDepths = "pipelineDepths"
         static let pipelineRoots = "pipelineRoots"
+        static let othersThreadsRoots = "othersThreadsRoots"
         static let pipelineLinearTeams = "pipelineLinearTeams"
         static let pipelineIssueModel = "pipelineIssueModel"
         static let pipelinePRModel = "pipelinePRModel"
@@ -1876,6 +1896,7 @@ final class Store: ObservableObject {
         pipelineLimits = Store.pipelineLimits(defaults.string(forKey: Keys.pipelineLimits))
         pipelineDepths = Store.pipelineDepths(defaults.string(forKey: Keys.pipelineDepths))
         pipelineRoots = Store.pipelineRoots(defaults.string(forKey: Keys.pipelineRoots))
+        othersThreadsRoots = Store.storedOthersThreadsRoots(defaults)
         pipelineLinearTeamsRaw = defaults.string(forKey: Keys.pipelineLinearTeams) ?? ""
         pipelineIssueModel = defaults.string(forKey: Keys.pipelineIssueModel) ?? ""
         pipelinePRModel = defaults.string(forKey: Keys.pipelinePRModel) ?? ""
@@ -3735,8 +3756,8 @@ final class Store: ObservableObject {
         var failed: [(root: PRRef.LocalRepo, error: Error)] = []
         for root in polled {
             do {
-                let found = try await AutofixMonitor.fetchSnapshots(root: root,
-                                                                    me: try await me(for: root))
+                let found = try await AutofixMonitor.fetchSnapshots(root: root, me: try await me(for: root),
+                                                                    othersThreads: othersThreadsOn(root))
                 let gone = try await AutofixMonitor.fetchClosedPRs(root: root)
                 snaps += found
                 closed.formUnion(gone)
@@ -5190,6 +5211,7 @@ final class Store: ObservableObject {
         case .command(var cfg):
             guard let root else { return nil }
             cfg.home = root
+            cfg.othersThreads = othersThreadsOn(root)
             config = .command(cfg)
         case .slack(var cfg):
             if let root { cfg.checkout = root.path }
@@ -6275,7 +6297,7 @@ final class Store: ObservableObject {
         let me = knownMe(for: root)
         var cfg = ReviewConfig(depth: autoReviewDepth(of: r.author, me: me),
                                target: .specific, me: me, markReady: false,
-                               leaveReviews: true, replyToReviews: false,
+                               leaveReviews: true, replyToReviews: othersThreadsOn(root),
                                specificPR: String(r.number),
                                softApprove: softApproveEnabled, specificAuthor: .theirs)
         cfg.automaticVerdict = verdict
@@ -6364,7 +6386,8 @@ final class Store: ObservableObject {
         let key = item(url: s.url, number: s.number)
         guard let root = root(ofItem: key) else { return false }
         var cfg = ReviewConfig(depth: autofixThreadsDepth, target: .specific, me: knownMe(for: root),
-                               markReady: false, leaveReviews: false, replyToReviews: true,
+                               markReady: false, leaveReviews: false,
+                               replyToReviews: othersThreadsOn(root),
                                specificPR: String(s.number), specificAuthor: .mine)
         cfg.home = root
         let job = AgentJob(kind: "review", auditAction: "review-reply",
@@ -6797,14 +6820,16 @@ final class Store: ObservableObject {
     // MARK: tool data (delegated to the shared core engine)
 
     func count(for kind: ToolKind) -> Int {
-        ToolData.count(for: kind, prs: prs, issues: issues, me: listedMe)
+        ToolData.count(for: kind, prs: prs, issues: issues, me: listedMe, othersThreads: listedOthersThreads)
     }
     func items(for kind: ToolKind) -> [DisplayItem] {
-        ToolData.items(for: kind, prs: prs, issues: issues, me: listedMe)
+        ToolData.items(for: kind, prs: prs, issues: issues, me: listedMe, othersThreads: listedOthersThreads)
     }
     func lookup(_ number: Int) -> LookupResult {
-        ToolData.lookup(number, prs: prs, issues: issues, me: listedMe, visible: visibleTools)
+        ToolData.lookup(number, prs: prs, issues: issues, me: listedMe, othersThreads: listedOthersThreads,
+                        visible: visibleTools)
     }
+    private var listedOthersThreads: Bool { roots.first { $0.key == listedKey }.map(othersThreadsOn) ?? false }
 }
 
 /// A monitor loop's sleep, which `wake()` ends early so the loop re-reads a period

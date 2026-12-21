@@ -442,7 +442,8 @@ extension Store {
                                + "\(Store.commsRef(n, in: root)) was not queued")
             }
             var cfg = ReviewConfig(depth: commsDepth, target: .specific, me: login,
-                                   specificPR: String(n), specificAuthor: mine ? .mine : .theirs)
+                                   replyToReviews: othersThreadsOn(root), specificPR: String(n),
+                                   specificAuthor: mine ? .mine : .theirs)
             cfg.home = root
             return queue(RequestedWork(number: n, url: pr.url, author: mine ? "" : pr.author,
                                        config: .review(cfg)),

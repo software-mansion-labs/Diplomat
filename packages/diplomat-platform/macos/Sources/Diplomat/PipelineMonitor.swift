@@ -617,8 +617,9 @@ extension Store {
             cfg.pipeline = true
             return RequestedWork(number: 0, url: url, author: author, config: .issues(cfg), repo: root.key)
         case .review(_, let number, let url, _, _):
-            var cfg = ReviewConfig(depth: depth, target: .specific,
-                                   me: me, specificPR: String(number), specificAuthor: .mine)
+            var cfg = ReviewConfig(depth: depth, target: .specific, me: me,
+                                   replyToReviews: othersThreadsOn(root), specificPR: String(number),
+                                   specificAuthor: .mine)
             cfg.home = root
             cfg.fastTrack = true
             return RequestedWork(number: number, url: url, author: author, config: .review(cfg),

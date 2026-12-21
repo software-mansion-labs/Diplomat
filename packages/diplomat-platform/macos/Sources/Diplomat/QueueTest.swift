@@ -82,6 +82,7 @@ enum QueueTest {
         await run.myPRThreadsDepth()
         await run.sharedCIComments()
         await run.reviewThreadPages()
+        await run.othersThreads()
         await run.diplomatComments()
         await run.liveExecuteNow()
         await run.githubPollPeriod()
@@ -212,6 +213,7 @@ private extension QueueTestRun {
         store.reviewRequestsEnabled = true
         store.reviewAllowlistRaw = ""       // every review-req offered below carries no author
         store.diplomatCommentsEnabled = false   // its reads have their own section (37)
+        store.othersThreadsRoots = [argent.key]  // switched off in its own section (36a)
 
         // The budget's own knobs come from the shared config file, so an operator who
         // raised their floor would otherwise change what this suite asserts. Left ON
@@ -1296,12 +1298,13 @@ private extension QueueTestRun {
         func recheckCalls() -> [String] {
             ((try? String(contentsOf: rechecks, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
         }
-        let graphqlOnly = ((try? AutofixMonitor.parse(GitLab.monitorPRs(Data(fixture("monitor-prs.input.json").utf8))))
+        let graphqlOnly = ((try? AutofixMonitor.parse(GitLab.monitorPRs(Data(fixture("monitor-prs.input.json").utf8)),
+                                                       othersThreads: true))
             ?? []).map { ($0.number, $0.mergeable) }
         let unchecked = graphqlOnly.filter { $0.1 == "UNKNOWN" }.map(\.0)
         glabRest(#"{"iid":0,"has_conflicts":true,"detailed_merge_status":"conflict"}"#)
         glabAnswers(fixture("monitor-prs.input.json"))
-        let snaps = (try? await AutofixMonitor.fetchSnapshots(root: onGitLab, me: "gl-me")) ?? []
+        let snaps = (try? await AutofixMonitor.fetchSnapshots(root: onGitLab, me: "gl-me", othersThreads: true)) ?? []
         check("a GitLab root's open merge requests are snapshotted: \(snaps.count)",
               !snaps.isEmpty && snaps.count == searchNodes("monitor-prs.expected.json")
                 && glabArgv().contains("path=g/sub/p") && glabArgv().contains("author=gl-me"))
@@ -1316,9 +1319,9 @@ private extension QueueTestRun {
                     ($0.0, $0.1 == "UNKNOWN" ? "CONFLICTING" : $0.1)
                 }, by: { $0 == $1 }))
         glabRest(#"{"iid":0,"has_conflicts":false,"detailed_merge_status":"checking"}"#)
-        let stillChecking = (try? await AutofixMonitor.fetchSnapshots(root: onGitLab, me: "gl-me")) ?? []
+        let stillChecking = (try? await AutofixMonitor.fetchSnapshots(root: onGitLab, me: "gl-me", othersThreads: true)) ?? []
         glabRest("", code: 1)
-        let recheckFailed = (try? await AutofixMonitor.fetchSnapshots(root: onGitLab, me: "gl-me")) ?? []
+        let recheckFailed = (try? await AutofixMonitor.fetchSnapshots(root: onGitLab, me: "gl-me", othersThreads: true)) ?? []
         check("…while one still checking, or whose recheck fails, reads unknown, the root read all the same",
               [stillChecking, recheckFailed].allSatisfy {
                   $0.map { ($0.number, $0.mergeable) }.elementsEqual(graphqlOnly, by: { $0 == $1 })
@@ -2264,7 +2267,7 @@ private extension QueueTestRun {
             passingIntoDev,
         ]))
         heldAnswer("base", "argent", baseAnswer([checkRun("build", "SUCCESS"), checkRun("lint", "FAILURE")]))
-        let ciSnaps = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) ?? []
+        let ciSnaps = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice", othersThreads: true)) ?? []
         let ciBaseCalls = baseCalls()
         check("a read of my PRs judges each failing check against its base branch: one the base passes "
               + "is owed, one it fails too is not: "
@@ -2277,19 +2280,19 @@ private extension QueueTestRun {
               ciBaseCalls == ["base-argent owner=software-mansion ref=refs/heads/main"])
         try? FileManager.default.removeItem(at: heldLog)
         heldAnswer("author", "argent", search([passingIntoDev]))
-        let passingRead = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) ?? []
+        let passingRead = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice", othersThreads: true)) ?? []
         check("…and no base branch with no PR failing a check: \(baseCalls())",
               passingRead.count == 1 && baseCalls().isEmpty)
         heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95005, "h1", base: "",
                                                     head: [checkRun("build", "FAILURE")])]))
-        let noBase = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice"))?.first
+        let noBase = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice", othersThreads: true))?.first
         check("…nor for a failing PR naming none, which stays unjudged: "
               + "\(noBase.map { "\($0.ciFailing) \($0.ciRegressions)" } ?? "none") \(baseCalls())",
               noBase?.ciFailing == ["CI / build"] && noBase?.ciRegressions == [] && baseCalls().isEmpty)
         heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95001, "c1",
                                                     head: [checkRun("build", "FAILURE")])]))
         heldFail("base", "argent", true)
-        let baseReadFailed = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) == nil
+        let baseReadFailed = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice", othersThreads: true)) == nil
         check("…while a base read that fails fails the read of the root's PRs", baseReadFailed)
         heldFail("base", "argent", false)
         /// The CI rows one cycle queues for this fetch of my PRs.
@@ -2302,7 +2305,7 @@ private extension QueueTestRun {
         try? FileManager.default.removeItem(at: heldLog)
         heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95006, "k2", tip: "k1",
                                                     head: [checkRun("build", "FAILURE")])]))
-        let lagging = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) ?? []
+        let lagging = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice", othersThreads: true)) ?? []
         let laggingRows = await ciRowsOf(lagging)
         check("checks read for a commit behind the head are not the head's: none fail, nothing is owed, "
               + "no base is read: \(lagging.map { "'\($0.ciState)' \($0.ciFailing)" }) \(laggingRows) \(baseCalls())",
@@ -2311,7 +2314,7 @@ private extension QueueTestRun {
         heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95007, "m1",
                                                     head: [checkRun("build", "CANCELLED"), checkRun("lint", "SUCCESS")])]))
         heldAnswer("base", "argent", baseAnswer([checkRun("build", "SUCCESS"), checkRun("lint", "SUCCESS")]))
-        let cancelled = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) ?? []
+        let cancelled = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice", othersThreads: true)) ?? []
         let cancelledRows = await ciRowsOf(cancelled)
         check("a check cancelled at the head that its base passes is owed a CI fix: "
               + "\(cancelled.map { "\($0.ciFailing) \($0.ciRegressions)" }) \(cancelledRows)",
@@ -2780,7 +2783,7 @@ private extension QueueTestRun {
             #"{"number":95021,"title":"t","url":"\#(argentPR(95021))","isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"APPROVED","headRefOid":"m1","reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"t1"},"nodes":[\#(threadNode("alice"))]}}"#,
         ]))
         heldAnswer("threads", "argent-t1", #"{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":"t2"},"nodes":[\#(threadNode("rev"))]}}}}}"#)
-        let paged = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice"))?.first
+        let paged = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice", othersThreads: true))?.first
         let threadCalls = ((try? String(contentsOf: heldLog, encoding: .utf8)) ?? "").split(separator: "\n")
             .map(String.init).filter { $0.hasPrefix("threads-") }
         check("a read of my PRs reads a PR's threads past the first page, so the one owed there is owed: "
@@ -2788,11 +2791,75 @@ private extension QueueTestRun {
               paged?.threadsUnresolved == 2 && paged?.threadsIOwe == 1
                   && threadCalls == ["threads-argent owner=software-mansion number=95021 after=t1"])
         heldFail("threads", "argent", true)
-        let threadsReadFailed = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice")) == nil
+        let threadsReadFailed = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice", othersThreads: true)) == nil
         check("…while a read of those threads that fails fails the read of the root's PRs", threadsReadFailed)
         heldFail("threads", "argent", false)
         heldAnswer("author", "argent", nil)
         heldAnswer("threads", "argent-t1", nil)
+        if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
+    }
+
+    func othersThreads() async {
+        // 36a. With a repo's othersThreads switch off, only review threads I started count,
+        //      whoever replied in one since, and the verdict (another's review) does not: a
+        //      poll queues an answer over a thread of mine alone, with the rule in its
+        //      prompt. At capacity, so finds queue.
+        func thread(_ count: Int, _ by: String, replyTo: String?, body: String = "b") -> String {
+            let reply = replyTo.map { #","replyTo":{"author":{"login":"\#($0)"}}"# } ?? ""
+            return #"{"isResolved":false,"viewerCanResolve":true,"comments":{"totalCount":\#(count),"nodes":[{"author":{"login":"\#(by)"},"body":"\#(body)"\#(reply)}]}}"#
+        }
+        let finding = thread(1, "alice", replyTo: nil, body: #"\\[[Diplomat](x)\\]: finding"#)
+        let theirs = thread(1, "rev", replyTo: nil)
+        let answeredInMine = thread(2, "rev", replyTo: "Alice")
+        func pr(_ n: Int, _ threads: [String]) -> String {
+            #"{"number":\#(n),"title":"t","url":"\#(argentPR(n))","isDraft":false,"mergeable":"MERGEABLE","reviewDecision":"CHANGES_REQUESTED","headRefOid":"o\#(n)","reviewThreads":{"nodes":[\#(threads.joined(separator: ","))]}}"#
+        }
+        let logins = (me: store.me, override: store.usernameOverride)
+        store.me = "alice"
+        store.usernameOverride = ""
+        store.requestedWork = []
+        store.prAutofixEnabled = true
+        store.queueAutoRun = true
+        store.autoTaskLimit = 1
+        setenv("DIPLOMAT_GH", heldStub.path, 1)
+        heldAnswer("author", "argent", search([pr(95031, [finding, theirs, answeredInMine]), pr(95032, [theirs])]))
+        func poll(on: Bool) async -> (snaps: [String], queued: [Int: String]) {
+            store.othersThreadsRoots = on ? [argent.key] : []
+            store.headlessJSON = [:]
+            store.queuedTasks = []
+            store.autofixPollError = nil
+            emptyBook()
+            bookAgent(1, ahead: 86_400)
+            let snaps = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice", othersThreads: on)) ?? []
+            await store.runAutofixPollOnce()
+            var queued: [Int: String] = [:]
+            for n in [95031, 95032] {
+                if let task = store.queuedTasks.first(where: { $0.id == key("review-reply", n) }) {
+                    queued[n] = task.job.prompt
+                }
+            }
+            return (snaps.map { "#\($0.number) \($0.threadsUnresolved)/\($0.threadsIOwe)/\($0.reviewDecision)" }, queued)
+        }
+        let rule = "Review threads others started are theirs to answer."
+        let off = await poll(on: false)
+        check("switch off, a read of my PRs counts only threads I started, and no verdict: \(off.snaps)",
+              off.snaps == ["#95031 2/2/", "#95032 0/0/"])
+        check("…and a poll queues an answer only for the PR with a thread of mine, its prompt carrying "
+              + "the rule: \(off.queued.keys.sorted()) \(store.autofixPollError ?? "")",
+              off.queued.keys.sorted() == [95031] && off.queued[95031]?.contains(rule) == true)
+        let on = await poll(on: true)
+        check("switch on, every thread and the verdict count: \(on.snaps)",
+              on.snaps == ["#95031 3/3/CHANGES_REQUESTED", "#95032 1/1/CHANGES_REQUESTED"])
+        check("…and a poll queues both PRs' answers, without the rule: \(on.queued.keys.sorted())",
+              on.queued.keys.sorted() == [95031, 95032] && on.queued.values.allSatisfy { !$0.contains(rule) })
+        heldAnswer("author", "argent", nil)
+        store.othersThreadsRoots = [argent.key]
+        store.me = logins.me
+        store.usernameOverride = logins.override
+        store.headlessJSON = nil
+        store.autofixPollError = nil
+        store.queuedTasks = []
+        emptyBook()
         if let realGH { setenv("DIPLOMAT_GH", realGH, 1) } else { unsetenv("DIPLOMAT_GH") }
     }
 
