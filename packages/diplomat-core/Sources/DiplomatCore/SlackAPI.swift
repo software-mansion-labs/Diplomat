@@ -479,8 +479,15 @@ public struct SlackAPI {
 
     public func authTest() throws -> CommsIdentity { try auth().identity }
 
+    /// nil for a user Slack has no profile of to show, such as the `U00` its search gives
+    /// a workflow's message.
     public func profile(_ userID: String) throws -> SlackProfile? {
-        SlackProfile.parse(try profileText(["user_id": userID]))
+        do {
+            return SlackProfile.parse(try profileText(["user_id": userID]))
+        } catch SlackError.api(let text) where text.split(whereSeparator: { !$0.isLetter && $0 != "_" })
+                    .contains(where: { ["user_not_found", "user_not_visible"].contains($0) }) {
+            return nil
+        }
     }
 
     private func profileText(_ args: [String: Any]) throws -> String {

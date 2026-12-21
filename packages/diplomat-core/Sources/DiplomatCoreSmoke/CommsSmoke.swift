@@ -127,6 +127,8 @@ private final class StubSlack {
     var eventStream = false
     var quotes = false
     var toolError: String?
+    /// `slack_read_user_profile`'s error text, by user.
+    var profileErrors: [String: String] = [:]
     var status = 200
     var headers: [String: String] = [:]
     var body: Data?
@@ -177,6 +179,9 @@ private final class StubSlack {
         let payload: [String: Any]
         switch tool {
         case "slack_read_user_profile":
+            if let error = profileErrors[args["user_id"] as? String ?? ""] {
+                return answer(id, ["content": [["type": "text", "text": error]], "isError": true])
+            }
             payload = ["result": profiles[args["user_id"] as? String ?? me] ?? "User not found."]
         case "slack_search_public_and_private":
             let all = matching(call)
@@ -2312,6 +2317,29 @@ private func profileWalkSmoke() {
     _ = run(w + 3_600, CommsSettings(maxPerTick: 2), in: few)
     check(Array(slack.profileReads.dropFirst()) == Array(users.prefix(3)),
           "with maxPerTick 2, the walk stops at the third ping's sender: \(slack.profileReads.dropFirst())")
+
+    let unknown = scratchDir("profiles-unknown")
+    defer { try? FileManager.default.removeItem(at: unknown) }
+    slack.messages = [dm("\(w + 1).000100", "from alice"),
+                      Posted(ts: "\(w + 2).000100", text: "a workflow", user: "U00", name: "", channel: "D2"),
+                      Posted(ts: "\(w + 3).000100", text: "from eve", user: "UEVE", name: "Eve", channel: "D3")]
+    slack.profiles = stubProfiles
+    for code in ["user_not_found", "user_not_visible"] {
+        slack.profileErrors = ["U00": "execution_failed: \(code)"]
+        CommsState(watermark: "\(w).000000", me: slackMe).save(in: unknown)
+        let skipped = run(w + 3_600, in: unknown)
+        check(skipped.error == nil && skipped.pings.map(\.text) == ["from alice", "from eve"]
+              && slack.profileReads.contains("U00"),
+              "a sender Slack answers \(code) for is not pinged, and those around it are: "
+              + "\(String(describing: skipped.error)) \(skipped.pings.map(\.text))")
+        check(CommsState.load(in: unknown).watermark.flatMap(CommsTS.number) ?? 0 > CommsTS.number("\(w + 3).000100")!,
+              "…and the watermark passes it: \(String(describing: CommsState.load(in: unknown).watermark))")
+    }
+    slack.profileErrors = ["U00": "execution_failed: invalid_auth"]
+    CommsState(watermark: "\(w).000000", me: slackMe).save(in: unknown)
+    check(run(w + 3_600, in: unknown).error == "Slack: execution_failed: invalid_auth"
+          && CommsState.load(in: unknown).watermark == "\(w).000000",
+          "any other profile error is still the tick's, and the watermark stays")
 }
 
 private func forgedHeadingSmoke() {
