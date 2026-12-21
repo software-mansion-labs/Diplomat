@@ -1840,6 +1840,7 @@ private extension NetworkTestRun {
                 && store.requestedWork.map(\.offered) == [later]
                 && store.requestedWork.first?.displaced == [])
         script.nameTasksByItem(false)
+        store.pipelineFix = true
         store.requestedWork = []
         store.savePipelineAttempts([:])
         _ = AgentRegistry.forget(Set(AgentRegistry.load().map(\.runID)))
@@ -1852,12 +1853,12 @@ private extension NetworkTestRun {
                                   author: "carol", authorAssociation: "CONTRIBUTOR",
                                   createdAt: Date(), updatedAt: Date(), commentCount: 0,
                                   assignees: [], labels: [], memberResponded: false)]
-        let sweptFix = store.requestIssueSweep(IssueConfig(depth: "deep", me: "LatekVO"))
+        let heldSweep = store.requestIssueSweep(IssueConfig(depth: "deep", me: "LatekVO"))
         store.offerRequestedWork()
         store.commitQueue()
         await store.drainQueuedTasks(snaps: [], closed: [])
         check("a sweep's fix of an issue the pipeline's offer is fixing is held, offering nothing",
-              sweptFix.queued == 1 && requests(NetworkRoute.offer).count == offersHeld
+              heldSweep.queued == 1 && requests(NetworkRoute.offer).count == offersHeld
                 && store.requestedWork.map { "\($0.number) \($0.offered)" } == ["90303 "])
         let wizards = Store.AgentJob(kind: "issues", auditAction: "issues",
                                      label: "Issues · #90303 · deep", prompt: "fix 90303",
