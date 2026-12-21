@@ -6,9 +6,8 @@
 // and all boot/shutdown/motion operations become controllable no-ops, so the
 // allocation logic can be exercised deterministically without real devices.
 
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,26 +15,102 @@ import os from 'node:os';
 import { ADB_BIN, EMULATOR_BIN, locateAndroidTools } from './paths.js';
 import { log } from './log.js';
 
-const pexec = promisify(execFile);
+// The command leads a process group of its own, and a timeout kills the group: Xcode's
+// simctl is a script, and killing it alone leaves what it started running. spawn, as
+// execFile ignores `detached`.
+function runGroup(cmd, args, { timeout = 30000, maxBuffer, buffer = false }) {
+  return new Promise((resolve) => {
+    const out = [];
+    const err = [];
+    let size = 0;
+    let error = null;
+    let done = false;
+    let child;
+    // Its pipes too: a process that left the group can hold them open.
+    const kill = () => {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
+    const timer = setTimeout(() => { error ??= new Error(`${cmd} timed out after ${timeout} ms`); kill(); }, timeout);
+    const settle = (code, signal) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (!error && code !== 0) error = new Error(`${cmd} ${signal ? `killed by ${signal}` : `exited ${code}`}`);
+      const text = (chunks) => (buffer ? Buffer.concat(chunks) : Buffer.concat(chunks).toString());
+      resolve({ ok: !error, stdout: text(out), stderr: text(err), error });
+    };
+    try { child = spawn(cmd, args, { detached: true }); } catch (e) { error = e; return settle(); }
+    const take = (chunks) => (d) => {
+      size += d.length;
+      if (size <= maxBuffer) chunks.push(d);
+      else { error ??= new Error(`${cmd} printed over ${maxBuffer} bytes`); kill(); }
+    };
+    // No stdio when spawn ran out of descriptors: 'error' follows.
+    child.stdout?.on('data', take(out));
+    child.stderr?.on('data', take(err));
+    child.on('error', (e) => { error ??= e; settle(); });
+    child.on('close', settle);
+  });
+}
 
-export async function run(cmd, args, opts = {}) {
-  try {
-    const { stdout, stderr } = await pexec(cmd, args, {
-      maxBuffer: 64 * 1024 * 1024, timeout: opts.timeout ?? 30000, ...opts,
-    });
-    return { ok: true, stdout: stdout ?? '', stderr: stderr ?? '' };
-  } catch (e) {
-    return { ok: false, stdout: e.stdout ?? '', stderr: e.stderr ?? '', error: e };
-  }
+export function run(cmd, args, opts = {}) {
+  return runGroup(cmd, args, { maxBuffer: 64 * 1024 * 1024, ...opts });
 }
 
 async function runBuf(cmd, args, opts = {}) {
-  try {
-    const { stdout } = await pexec(cmd, args, {
-      encoding: 'buffer', maxBuffer: 256 * 1024 * 1024, timeout: opts.timeout ?? 30000, ...opts,
-    });
-    return { ok: true, buf: stdout };
-  } catch (e) { return { ok: false, error: e }; }
+  const r = await runGroup(cmd, args, { maxBuffer: 256 * 1024 * 1024, buffer: true, ...opts });
+  return { ok: r.ok, buf: r.stdout, error: r.error };
+}
+
+// The last answer of checkXcodeFirstLaunch(), for callers that cannot wait on one.
+export let xcodeFirstLaunchPending = false;
+
+// After an Xcode update, its simctl script runs `xcodebuild -runFirstLaunch` before
+// anything else while the CoreSimulator framework is older than the version the script
+// names: an admin-password dialog that waits for someone to answer it. The script's own
+// check, read from it, so no simctl call here opens one.
+export async function checkXcodeFirstLaunch() {
+  let pending = false;
+  if (FAKE()) pending = process.env.DA_FAKE_FIRST_LAUNCH_PENDING === '1';
+  else {
+    const where = await run('xcrun', ['--find', 'simctl'], { timeout: 10000 });
+    let script = '';
+    try { if (where.ok) script = await fs.promises.readFile(where.stdout.trim(), 'utf8'); } catch {}
+    const want = /EXPECTED_VERSION="([^"]+)"/.exec(script)?.[1];
+    const plist = /PlistBuddy -c "Print :CFBundleVersion" "([^"]+)"/.exec(script)?.[1];
+    let text = null;
+    if (script.includes('-runFirstLaunch') && want && plist) {
+      try { text = await fs.promises.readFile(plist, 'utf8'); } catch {}
+    }
+    // No plist: PlistBuddy prints "File Doesn't Exist", which sorts after any version.
+    if (text != null) {
+      const have = /<key>CFBundleVersion<\/key>\s*<string>([^<]*)<\/string>/.exec(text)?.[1].trim();
+      pending = !have || versionOlder(have, want);
+    }
+  }
+  if (pending !== xcodeFirstLaunchPending) {
+    log(pending
+      ? 'Xcode first launch pending: simctl is not run until `sudo xcodebuild -runFirstLaunch`'
+      : 'Xcode first launch done: simctl runs again');
+  }
+  xcodeFirstLaunchPending = pending;
+  return pending;
+}
+
+function versionOlder(a, b) {
+  const x = a.split('.').map(Number);
+  const y = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
+  }
+  return false;
+}
+
+async function simctl(args, opts) {
+  if (await checkXcodeFirstLaunch()) return { ok: false, stdout: '', stderr: 'Xcode first launch pending' };
+  return run('xcrun', ['simctl', ...args], opts);
 }
 
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
@@ -88,7 +163,7 @@ export async function listApple() {
   const fake = fakeDevices();
   if (fake) return fake.filter((d) => isApplePlatform(d.platform));
 
-  const r = await run('xcrun', ['simctl', 'list', 'devices', '--json']);
+  const r = await simctl(['list', 'devices', '--json']);
   if (!r.ok) return [];
   let parsed;
   try { parsed = JSON.parse(r.stdout); } catch { return []; }
@@ -216,14 +291,14 @@ export async function bootIOS(udid) {
   if (FAKE()) return { ok: true, handle: udid };
   // No Simulator.app window: agents drive the device through argent, which streams the
   // screen itself, and `open` exits 0 even when the app then crashes on launch.
-  await run('xcrun', ['simctl', 'boot', udid], { timeout: 120000 }); // no-op if already booted
-  const r = await run('xcrun', ['simctl', 'bootstatus', udid], { timeout: 180000 });
+  await simctl(['boot', udid], { timeout: 120000 }); // no-op if already booted
+  const r = await simctl(['bootstatus', udid], { timeout: 180000 });
   return { ok: r.ok, handle: udid };
 }
 
 export async function shutdownIOS(udid) {
   if (FAKE()) return { ok: true };
-  return run('xcrun', ['simctl', 'shutdown', udid], { timeout: 60000 });
+  return simctl(['shutdown', udid], { timeout: 60000 });
 }
 
 export async function eraseIOS(udid) {
@@ -234,8 +309,8 @@ export async function eraseIOS(udid) {
     if (_d > 0) await new Promise((r) => setTimeout(r, _d));
     return { ok: true };
   }
-  await run('xcrun', ['simctl', 'shutdown', udid], { timeout: 60000 });
-  return run('xcrun', ['simctl', 'erase', udid], { timeout: 120000 });
+  await simctl(['shutdown', udid], { timeout: 60000 });
+  return simctl(['erase', udid], { timeout: 120000 });
 }
 
 export async function bootAndroid(avd, { wipe = false } = {}) {
@@ -341,7 +416,7 @@ export async function motionHash(dev) {
   try {
     if (isApplePlatform(dev.platform)) {
       const tmp = path.join(os.tmpdir(), `da-shot-${dev.udid}.bmp`);
-      const r = await run('xcrun', ['simctl', 'io', dev.udid, 'screenshot', '--type=bmp', tmp], { timeout: 20000 });
+      const r = await simctl(['io', dev.udid, 'screenshot', '--type=bmp', tmp], { timeout: 20000 });
       if (!r.ok) return null;
       const buf = fs.readFileSync(tmp);
       try { fs.unlinkSync(tmp); } catch {}
