@@ -7,7 +7,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
         pageInfo { hasNextPage endCursor }
         nodes {
           isResolved viewerCanResolve
-          comments(last: 1) { totalCount nodes { author { login } body } }
+          comments(last: 1) { totalCount nodes { author { login } body replyTo { author { login } } } }
         }
       }
     }

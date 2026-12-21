@@ -14,19 +14,21 @@ import Foundation
 ///
 /// Input (all dates ISO-8601 with a timezone):
 /// ```
-/// { "me": "octocat", "prs": [ … ], "issues": [ … ] }
+/// { "me": "octocat", "othersThreads": false, "prs": [ … ], "issues": [ … ] }
 /// ```
 /// Output: `{ "<toolKind>": [ {id, badge, title, url, line2, line3}, … ], … }`,
 /// serialised with sorted keys so the two sides can be compared byte-for-byte.
 enum ToolDataCommand {
     static func run(_ obj: [String: Any]) {
         let me = obj["me"] as? String ?? ""
+        let othersThreads = JSONInput.flag(obj["othersThreads"])
         let prs = (obj["prs"] as? [[String: Any]] ?? []).map(decodePR)
         let issues = (obj["issues"] as? [[String: Any]] ?? []).map(decodeIssue)
 
         var out: [String: Any] = [:]
         for kind in ToolKind.allCases {
-            out[kind.rawValue] = ToolData.items(for: kind, prs: prs, issues: issues, me: me)
+            out[kind.rawValue] = ToolData.items(for: kind, prs: prs, issues: issues, me: me,
+                                                othersThreads: othersThreads)
                 .map { item -> [String: Any] in
                     [
                         "id": item.id,
@@ -76,6 +78,7 @@ enum ToolDataCommand {
                 ReviewThread(isResolved: JSONInput.flag($0["isResolved"]),
                              viewerCanResolve: JSONInput.flag($0["viewerCanResolve"], true),
                              lastCommentAuthor: $0["lastCommentAuthor"] as? String,
+                             opener: $0["opener"] as? String,
                              unansweredRunFinding: JSONInput.flag($0["unansweredRunFinding"]))
             })
     }

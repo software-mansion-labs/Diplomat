@@ -385,6 +385,23 @@
         {
           "rows": [
             {
+              "id": "othersThreadsRoots",
+              "title": "Reply on others' review threads",
+              "help": "Off, agents reply on and resolve only threads you started, and list the rest for you to answer.",
+              "more": "Covers every agent: fixing your PRs, reviews, the Pipeline and !Diplomat comments. A thread is yours when its first comment is, whoever replied since. The Review wizard can turn it on for one run.",
+              "control": "custom",
+              "custom": "othersThreadsRepos",
+              "keywords": [
+                "review threads",
+                "reply",
+                "resolve"
+              ]
+            }
+          ]
+        },
+        {
+          "rows": [
+            {
               "id": "otherRepos",
               "title": "Other checkouts",
               "help": "A pasted PR or issue link to one of these starts its agent there. Nothing in them is watched.",

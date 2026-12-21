@@ -72,7 +72,9 @@ public enum ToolKind: String, CaseIterable, Identifiable {
 /// The pure tool engine: filtering + dense row formatting + reverse lookup,
 /// shared by the macOS Store. Mirrors the logic in the Linux store.items_for.
 public enum ToolData {
-    public static func items(for kind: ToolKind, prs: [OpenPR], issues: [OpenIssue], me: String) -> [DisplayItem] {
+    /// `othersThreads`: the listed repo answers review threads others started.
+    public static func items(for kind: ToolKind, prs: [OpenPR], issues: [OpenIssue], me: String,
+                             othersThreads: Bool) -> [DisplayItem] {
         switch kind {
         case .skillPRs:
             return Filters.skillPRs(prs).sorted { $0.number > $1.number }.map { p in
@@ -113,8 +115,9 @@ public enum ToolData {
                     line3: nil)
             }
         case .myUnaddressed:
-            return Filters.myUnaddressedReviewPRs(prs, me: me).sorted { $0.number > $1.number }.map { p in
-                let n = p.unaddressedThreads(me: me).count
+            let owing = Filters.myUnaddressedReviewPRs(prs, me: me, othersThreads: othersThreads)
+            return owing.sorted { $0.number > $1.number }.map { p in
+                let n = p.unaddressedThreads(me: me, othersThreads: othersThreads).count
                 return DisplayItem(
                     id: p.number, badge: "#\(p.number)", title: p.title, url: p.url,
                     line2: "@\(p.author) · \(Fmt.age(p.createdAt)) · \(n) open thread\(n == 1 ? "" : "s")",
@@ -123,16 +126,19 @@ public enum ToolData {
         }
     }
 
-    public static func count(for kind: ToolKind, prs: [OpenPR], issues: [OpenIssue], me: String) -> Int {
-        items(for: kind, prs: prs, issues: issues, me: me).count
+    public static func count(for kind: ToolKind, prs: [OpenPR], issues: [OpenIssue], me: String,
+                             othersThreads: Bool) -> Int {
+        items(for: kind, prs: prs, issues: issues, me: me, othersThreads: othersThreads).count
     }
 
     /// Reverse lookup: which of the `visible` lists does this number appear on?
     /// Pure, cache-only, reusing the exact `items` filters so it can never
     /// disagree with what the lists show.
-    public static func lookup(_ number: Int, prs: [OpenPR], issues: [OpenIssue], me: String, visible: [ToolKind]) -> LookupResult {
+    public static func lookup(_ number: Int, prs: [OpenPR], issues: [OpenIssue], me: String,
+                              othersThreads: Bool, visible: [ToolKind]) -> LookupResult {
         let onLists = visible.filter { kind in
-            items(for: kind, prs: prs, issues: issues, me: me).contains { $0.id == number }
+            items(for: kind, prs: prs, issues: issues, me: me, othersThreads: othersThreads)
+                .contains { $0.id == number }
         }
         if let pr = prs.first(where: { $0.number == number }) {
             return LookupResult(number: number, onLists: onLists,

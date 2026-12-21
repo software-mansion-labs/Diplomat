@@ -363,7 +363,7 @@ let issues: [OpenIssue] = [
 ]
 let me = "latekvo"
 for kind in ToolKind.allCases {
-    let ids = ToolData.items(for: kind, prs: prs, issues: issues, me: me).map { $0.id }
+    let ids = ToolData.items(for: kind, prs: prs, issues: issues, me: me, othersThreads: true).map { $0.id }
     print("\(kind.rawValue): \(ids)")
 }
 // Exact expected ids per tool — this section used to only print, so a filter that
@@ -374,7 +374,9 @@ check(Filters.installerPRs(prs).map { $0.number } == [102], "installer filter")
 check(Filters.staleReadyPRs(prs, now: now).map { $0.number } == [103], "stale-ready filter")
 check(Filters.unaddressedExternalIssues(issues).map { $0.number } == [201], "external-issues filter")
 check(Filters.myApprovedPRs(prs, me: me).map { $0.number } == [104], "my-approved filter")
-check(Filters.myUnaddressedReviewPRs(prs, me: me).map { $0.number } == [105], "my-unaddressed filter")
+check(Filters.myUnaddressedReviewPRs(prs, me: me, othersThreads: true).map { $0.number } == [105], "my-unaddressed filter")
+check(Filters.myUnaddressedReviewPRs(prs, me: me, othersThreads: false).isEmpty,
+      "with the repo's switch off, #105's thread, which someone else started, is not owed")
 check(Filters.myApprovedPRs(prs, me: "").isEmpty, "empty me → no approved PRs")
 // What a Review-PRs sweep expands into — one queued review per PR, so this decides
 // how many agents a single press eventually starts. #102 is bob's only draft; #101
@@ -396,26 +398,26 @@ check(Filters.isSkillFile("skills/foo/SKILL.md"))
 check(Filters.isSkillFile("any/dir/agent.skill.md"))
 check(!Filters.isSkillFile("docs/reskill.md"), "reskill.md is not a SKILL file")
 check(!Filters.isSkillFile("skill.md.bak"))
-let look = ToolData.lookup(101, prs: prs, issues: issues, me: me, visible: ToolKind.allCases)
+let look = ToolData.lookup(101, prs: prs, issues: issues, me: me, othersThreads: true, visible: ToolKind.allCases)
 print("lookup #101 on: \(look.onLists.map { $0.rawValue }) — \(look.presence)")
 check(look.onLists.map { $0.rawValue } == ["skillPRs"], "lookup #101 lists")
 
 section("thread triage (shared 'I owe a reply' rule)")
 // Case-insensitive me-comparison (GitHub logins are case-insensitive): a thread whose
 // last comment is mine — however my login is cased — is NOT owed.
-check(!ThreadTriage.owed(isResolved: false, viewerCanResolve: true, lastCommentAuthor: "LateKVO", me: "latekvo",
-                         unansweredRunFinding: false))
-check(ThreadTriage.owed(isResolved: false, viewerCanResolve: true, lastCommentAuthor: "reviewer", me: "latekvo",
-                        unansweredRunFinding: false))
-check(!ThreadTriage.owed(isResolved: true, viewerCanResolve: true, lastCommentAuthor: "reviewer", me: "latekvo",
-                         unansweredRunFinding: false))
-check(!ThreadTriage.owed(isResolved: false, viewerCanResolve: false, lastCommentAuthor: "reviewer", me: "latekvo",
-                         unansweredRunFinding: false))
+check(!ThreadTriage.owed(isResolved: false, viewerCanResolve: true, lastCommentAuthor: "LateKVO", opener: "rev", me: "latekvo",
+                         othersThreads: true, unansweredRunFinding: false))
+check(ThreadTriage.owed(isResolved: false, viewerCanResolve: true, lastCommentAuthor: "reviewer", opener: "rev", me: "latekvo",
+                        othersThreads: true, unansweredRunFinding: false))
+check(!ThreadTriage.owed(isResolved: true, viewerCanResolve: true, lastCommentAuthor: "reviewer", opener: "rev", me: "latekvo",
+                         othersThreads: true, unansweredRunFinding: false))
+check(!ThreadTriage.owed(isResolved: false, viewerCanResolve: false, lastCommentAuthor: "reviewer", opener: "rev", me: "latekvo",
+                         othersThreads: true, unansweredRunFinding: false))
 // Missing viewerCanResolve (older payloads) defaults to owed; nil author (deleted user) is owed.
-check(ThreadTriage.owed(isResolved: false, viewerCanResolve: nil, lastCommentAuthor: "reviewer", me: "latekvo",
-                        unansweredRunFinding: false))
-check(ThreadTriage.owed(isResolved: false, viewerCanResolve: true, lastCommentAuthor: nil, me: "latekvo",
-                        unansweredRunFinding: false))
+check(ThreadTriage.owed(isResolved: false, viewerCanResolve: nil, lastCommentAuthor: "reviewer", opener: "rev", me: "latekvo",
+                        othersThreads: true, unansweredRunFinding: false))
+check(ThreadTriage.owed(isResolved: false, viewerCanResolve: true, lastCommentAuthor: nil, opener: "rev", me: "latekvo",
+                        othersThreads: true, unansweredRunFinding: false))
 // A run posts its findings under my login, so its unanswered finding is owed although the
 // last comment is mine; once anyone replies, or the thread is resolved, it is not.
 let runFinding = #"\[[Diplomat](https://github.com/latekvo/Diplomat), Opus 5.5\]: a finding"#
@@ -426,11 +428,33 @@ check(!ThreadTriage.isUnansweredRunFinding(commentCount: 1, lastCommentBody: "a 
       "an untagged comment of mine is not a run's finding")
 check(!ThreadTriage.isUnansweredRunFinding(commentCount: nil, lastCommentBody: runFinding))
 check(ThreadTriage.owed(isResolved: false, viewerCanResolve: true, lastCommentAuthor: "latekvo",
-                        me: "latekvo", unansweredRunFinding: true), "a run's unanswered finding is owed")
+                        opener: "latekvo", me: "latekvo", othersThreads: false, unansweredRunFinding: true),
+      "a run's unanswered finding is owed")
 check(!ThreadTriage.owed(isResolved: true, viewerCanResolve: true, lastCommentAuthor: "latekvo",
-                         me: "latekvo", unansweredRunFinding: true), "a resolved run finding is not owed")
+                         opener: "latekvo", me: "latekvo", othersThreads: false, unansweredRunFinding: true),
+      "a resolved run finding is not owed")
 // OpenPR.unaddressedThreads flows through the same rule.
-check(prs[4].unaddressedThreads(me: "LATEKVO").count == 1, "unaddressedThreads is case-insensitive on me")
+check(prs[4].unaddressedThreads(me: "LATEKVO", othersThreads: true).count == 1,
+      "unaddressedThreads is case-insensitive on me")
+// With the repo's switch off only a thread I started is owed: whoever replied in it since,
+// and however my login is cased. An opener no read could tell is not mine.
+func owedOff(last: String?, opener: String?) -> Bool {
+    ThreadTriage.owed(isResolved: false, viewerCanResolve: true, lastCommentAuthor: last, opener: opener,
+                      me: "latekvo", othersThreads: false, unansweredRunFinding: false)
+}
+check(!owedOff(last: "rev", opener: "rev"), "someone else's thread is not owed with the switch off")
+check(owedOff(last: "rev", opener: "LateKVO"), "my thread someone replied in is owed")
+check(!owedOff(last: "latekvo", opener: "latekvo"), "…and not once I answered it")
+check(!owedOff(last: "rev", opener: nil), "a thread of unknown opener is not owed")
+check(ThreadTriage.owed(isResolved: false, viewerCanResolve: true, lastCommentAuthor: "rev", opener: "rev",
+                        me: "latekvo", othersThreads: true, unansweredRunFinding: false),
+      "…while with the switch on, someone else's thread is owed as before")
+// The opener read off a thread's last comment: a reply names the first comment's author.
+check(ThreadTriage.opener(commentCount: 3, lastAuthor: "rev", replyToAuthor: "latekvo") == "latekvo")
+check(ThreadTriage.opener(commentCount: 1, lastAuthor: "latekvo", replyToAuthor: nil) == "latekvo")
+check(ThreadTriage.opener(commentCount: 2, lastAuthor: "latekvo", replyToAuthor: nil) == nil,
+      "a reply whose first comment's author is gone has no opener, not the replier")
+
 print("thread-triage assertions passed")
 
 section("PR-reference parsing")
@@ -3826,6 +3850,7 @@ check(runs(spaced(nulls(8) + [0.4] + nulls(8), every: interval)) == [1],
       "a reading alone between two silences was dropped, or a silence drawn as a run")
 print("telemetry assertions passed")
 try claudeAccountsSmoke()
+try ownThreadsSmoke()
 
 // ---- known-mine single-PR review prompt (auto-fix monitor) ----
 section("known-mine review prompt")
@@ -4878,6 +4903,7 @@ let pipelineDirBefore = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_D
 setenv("DIPLOMAT_PIPELINE_DIR", "/home/op/.diplomat/pipeline", 1)
 let goldenModes: [(String, String)] = [
     ("review-mine-max", ReviewConfig(depth: "max", me: goldenMe).buildPrompt()),
+    ("review-mine-others", ReviewConfig(depth: "max", me: goldenMe, replyToReviews: true).buildPrompt()),
     ("review-user-max", ReviewConfig(depth: "max", target: .someone, username: "someuser",
                                      me: goldenMe).buildPrompt()),
     ("review-single-unknown", ReviewConfig(depth: "max", target: .specific, me: goldenMe,
@@ -5064,7 +5090,7 @@ do {
           "the last page ends the reading, got: \(two) after \(twoCalls)")
 
     func thread(_ by: String) -> String {
-        #"{"isResolved":false,"viewerCanResolve":true,"comments":{"totalCount":1,"nodes":[{"author":{"login":"\#(by)"},"body":"b"}]}}"#
+        #"{"isResolved":false,"viewerCanResolve":true,"comments":{"totalCount":1,"nodes":[{"author":{"login":"\#(by)"},"body":"b","replyTo":null}]}}"#
     }
     func threads(_ by: [String], next: String?) -> String {
         let info = next.map { #"{"hasNextPage":true,"endCursor":"\#($0)"}"# } ?? #"{"hasNextPage":false,"endCursor":"end"}"#
@@ -5092,8 +5118,10 @@ do {
           "a PR's threads past its first page are read on to the last, in order, got: \(authors)")
     check(pagedCalls == ["threads-", "threads-t1 #7", "threads-t2 #7"],
           "…asking pr-threads after each page's cursor, and only for the PR with more, got: \(pagedCalls)")
-    check(paged.first?.unaddressedThreads(me: "me").count == 2,
+    check(paged.first?.unaddressedThreads(me: "me", othersThreads: true).count == 2,
           "…so the threads owed a reply past the first page are counted")
+    check(paged.first?.reviewThreads.map { $0.opener ?? "-" } == ["me", "rev", "rev2"],
+          "…each knowing who started it")
     print("open PRs paged ok")
 }
 
@@ -5527,7 +5555,7 @@ if ProcessInfo.processInfo.environment["DIPLOMAT_DUMP"] == "1" {
     let realIssues = try await API.fetchOpenIssues(configured)
     print("viewer @\(viewer) · PRs \(realPRs.count) · issues \(realIssues.count)")
     for kind in ToolKind.allCases {
-        let c = ToolData.count(for: kind, prs: realPRs, issues: realIssues, me: viewer)
+        let c = ToolData.count(for: kind, prs: realPRs, issues: realIssues, me: viewer, othersThreads: false)
         print("\(kind.rawValue): \(c)")
     }
 }

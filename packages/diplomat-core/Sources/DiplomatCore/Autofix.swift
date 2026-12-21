@@ -19,11 +19,14 @@ public struct PRSnapshot: Equatable {
     public let url: String
     public let isDraft: Bool
     public let mergeable: String        // "MERGEABLE" / "CONFLICTING" / "UNKNOWN"
-    public let reviewDecision: String   // "" / "CHANGES_REQUESTED" / "APPROVED" / …
+    /// "" / "CHANGES_REQUESTED" / "APPROVED" / …; "" too where the repo answers no one else's
+    /// threads (its `othersThreads` switch off), a verdict being another's review.
+    public let reviewDecision: String
+    /// Unresolved threads the repo answers: every one, or with its switch off mine alone.
     public let threadsUnresolved: Int
     /// Unresolved threads I still OWE a reply on (`ThreadTriage.owed`) — the "My
     /// Unaddressed Reviews" signal. Drives the offline-review reconcile so we don't
-    /// dispatch a fix agent for a PR where the ball is with the reviewer. `threadsUnresolved` (raw count) still drives the edge-trigger.
+    /// dispatch a fix agent for a PR where the ball is with the reviewer. `threadsUnresolved` drives the edge-trigger.
     public let threadsIOwe: Int
     /// Head commit sha (`headRefOid`) - the "which push" part of the ledger key
     /// (`AutofixWork.ledgerKey`).

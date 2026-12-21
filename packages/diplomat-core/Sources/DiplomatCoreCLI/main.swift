@@ -34,7 +34,8 @@ import Foundation
 // remaining fields mirror the Swift *Config structs (defaults applied when a field is
 // absent), "investigate" as `comms-effect` writes it, "command" / "command-issue" as
 // `CommandConfig` encodes itself and "slack" as `SlackAsk` does; "issues" takes `linear` ({"identifier", "url", "text"})
-// and `pipeline`, "review" `fastTrack`, "ci" `checks`. "comms-classifier" (CommsSettings
+// and `pipeline`, "review" `fastTrack`, "review" and "command" `othersThreads` (the
+// root's switch, else the run's choice), "ci" `checks`. "comms-classifier" (CommsSettings
 // fields) prints the Comms triage instructions.
 //
 // tool-data: runs `ToolData.items` over a fixture of PRs/issues and prints one row
@@ -238,7 +239,7 @@ case "review":
         me: str("me"),
         markReady: flag("markReady", true),
         leaveReviews: flag("leaveReviews", true),
-        replyToReviews: flag("replyToReviews", true),
+        replyToReviews: flag("othersThreads", false),
         includeDrafts: flag("includeDrafts", true),
         includeReady: flag("includeReady", true),
         specificPR: str("specificPR"),
@@ -299,6 +300,7 @@ case CommandConfig.prKind, CommandConfig.issueKind:
         die("stdin is not a CommandConfig: \(error)", 1)
     }
     cfg.home = homeRepo
+    cfg.othersThreads = flag("othersThreads", false)
     prompt = cfg.buildPrompt()
 case SlackAsk.kind:
     prompt = CommsCommand.slackAskPrompt(input)
