@@ -581,8 +581,9 @@ final class Store: ObservableObject {
     /// Whether a free bay starts the next queued task by itself. On by default.
     ///
     /// Off, nothing automatic starts on this machine: the monitors keep finding work
-    /// and every find queues, including the reviews a sweep asked for — which the
-    /// monitor toggles do not speak for. Rows then move on "execute now" only.
+    /// and every find queues, and so does every ask — which the monitor toggles do
+    /// not speak for, the Pipeline's own asks aside. Rows then move on "execute now"
+    /// only.
     /// Persisted; kicks a poll on enable, since the drain runs at the top of one.
     @Published var queueAutoRun: Bool {
         didSet {
@@ -1483,12 +1484,13 @@ final class Store: ObservableObject {
     /// be a staler answer to a question already being re-asked, and would hand
     /// "execute now" a prompt assembled against a PR that has since moved on. What
     /// IS persisted is `queuedTaskOrder` — the operator's arrangement — and
-    /// `requestedWork`, the sweeps the operator asked for, both being things a
-    /// poll cannot reconstruct.
+    /// `requestedWork`, the work asked for, both being things a poll cannot
+    /// reconstruct.
     @Published var queuedTasks: [QueuedAgentTask] = []
 
-    /// The work the operator has asked for by sweeping a scope and nothing has
-    /// started yet, in the order their sweeps asked for it.
+    /// The reviews, issue fixes, investigations and ratings asked for, and the
+    /// `!Diplomat` and Slack asks, that nothing has started yet, in the order they were
+    /// asked for.
     ///
     /// Persisted, alone among the things the queue is built from, because it is the
     /// only one GitHub cannot answer for: a poll can always re-derive that a PR
@@ -2352,10 +2354,11 @@ final class Store: ObservableObject {
 
     func refresh() async { await AppLog.timed("refresh") { await load() } }
 
-    /// ↻: the lists, and a quota reading the Telemetry screen would otherwise wait up
-    /// to a sample interval for.
+    /// ↻: the lists, a poll (`pollByHand`), and a quota reading the Telemetry screen
+    /// would otherwise wait up to a sample interval for.
     func refreshByHand() async {
         runTelemetrySampleOnce(force: true)
+        pollByHand()
         await refresh()
     }
 
@@ -3538,8 +3541,9 @@ final class Store: ObservableObject {
         return autofixPollInFlight ? max(due, 1) : due
     }
 
-    /// Whether a freed bay or a fresh ask brings the next poll forward. Off in a headless
-    /// run, which polls nothing; the queue self-test turns it on over a stand-in `gh`.
+    /// Whether a freed bay or a fresh ask brings the next poll forward, and ↻ starts one.
+    /// Off in a headless run, which polls nothing; the queue self-test turns it on over a
+    /// stand-in `gh`.
     var pollsEarly = !Headless.active
 
     /// The least time from one poll's start to a poll brought forward. A poll is 15
@@ -3573,6 +3577,25 @@ final class Store: ObservableObject {
             await AppLog.timed("autofixPollEarly") { await self.runAutofixPollOnce() }
         }
     }
+
+    /// ↻'s poll, waiting for none of `bringPollForward`'s conditions: the operator is
+    /// refreshing for something asked on the forge since the last poll read it, a
+    /// `!Diplomat` comment or a review request. After a poll still running, which may have
+    /// read before the ask; one waiting covers every ↻ until it starts.
+    func pollByHand() {
+        guard pollsEarly, handPoll == nil else { return }
+        handPoll = Task { [weak self] in
+            while let wait = self?.secondsUntilPoll(gap: 0), wait > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            }
+            guard let self else { return }
+            handPoll = nil
+            await AppLog.timed("autofixPollByHand") { await self.runAutofixPollOnce() }
+        }
+    }
+
+    /// The poll ↻ asked for and not yet started.
+    private var handPoll: Task<Void, Never>?
 
     /// With the network on the room is the pool's, which has it whenever its daemon
     /// answers and the settings can be read; a rating's is this device's either way.
@@ -3674,8 +3697,8 @@ final class Store: ObservableObject {
             if let snaps { await pollMyPRs(snaps: snaps) }
             await pollReviewRequests(read, complete: complete)
             await pollDiplomatComments(read)
-            // Last, so the monitors' finds keep the places they were found in: the
-            // operator's own sweep bands behind them anyway, and a fifty-item ask
+            // Last, so the monitors' finds keep the places they were found in: every
+            // ask but a `!Diplomat` or Slack one bands behind them anyway, and a fifty-item ask
             // offered first would otherwise decide the arrangement of a queue it is
             // meant to wait in.
             offerRequestedWork()
@@ -4702,9 +4725,10 @@ final class Store: ObservableObject {
         // from spawning. Paused work is swept too — a switched-off monitor's row is
         // still a claim about what the PR owes.
         //
-        // A task with no PR to ask about stands: that is a Fix-issues ask, numbered
-        // in the issue space, and pricing issue #421 against the PRs closed this cycle
-        // would retire it for something that happened to the PR of the same number.
+        // A task with no PR number stands, which is every ask but a review or a PR's
+        // `!Diplomat` ask. A fix is numbered in the issue space, and pricing issue #421
+        // against the PRs closed this cycle would retire it for something that happened
+        // to the PR of the same number.
         let answered = queuedTasks.filter { entry in
             guard let item = entry.job.item, !outside(entry) else { return false }
             return !AgentTaskQueue.stillOwed(auditAction: entry.job.auditAction,
@@ -4763,7 +4787,7 @@ final class Store: ObservableObject {
         }
     }
 
-    // MARK: - the work the operator asks for
+    // MARK: - the work asked for
     //
     // A Review-PRs or Fix-issues sweep is expanded here into one queued task per PR /
     // per issue, rather than handed to a single agent as "review every draft PR of
@@ -4854,9 +4878,9 @@ final class Store: ObservableObject {
         }
     }
 
-    /// One PR to review, issue to fix or investigation to run that a sweep, a Slack
-    /// message or a `!Diplomat` comment asked for, or a Pipeline sync's ask, waiting for a
-    /// free slot.
+    /// One PR to review, issue to fix, investigation to run or item to rate that was
+    /// asked for, or one of the operator's `!Diplomat` or Slack asks, waiting for a free
+    /// slot.
     ///
     /// This is the only work in the queue the applet has to REMEMBER. Everything else
     /// there is a monitor's find, re-derived from GitHub on every poll — but a PR
@@ -4866,9 +4890,10 @@ final class Store: ObservableObject {
     /// from it when the task is offered, exactly as the wizard would have assembled it
     /// at the moment of the click.
     struct RequestedWork: Codable, Equatable {
-        /// The PR number, the issue number, or an investigation's Slack ts (`CommsTS`):
-        /// three numbering spaces, told apart by the verb in `key` and nowhere else. 0 for
-        /// a Linear issue's fix or rating, which `item` names by its identifier instead.
+        /// The PR number, the issue number, or the Slack ts (`CommsTS`) of an
+        /// investigation or of a Slack ask's first message: three numbering spaces, told
+        /// apart by the verb in `key` and nowhere else. 0 for a Linear issue's fix or
+        /// rating, which `item` names by its identifier instead.
         let number: Int
         let url: String
         /// Whose PR / issue — the pipeline's ban dimension. Empty where the sweep
@@ -5127,7 +5152,7 @@ final class Store: ObservableObject {
     ///
     /// Carries no `ledgerKey`, and no `counter` but the pipeline's: no monitor owns it (so
     /// no toggle pauses it and no auto-handled counter counts it), and the telemetry
-    /// ledger measures the monitors, not the operator. The pipeline's asks wait while its
+    /// ledger measures the monitors, not the asks. The pipeline's asks wait while its
     /// master switch is off (`AutoCounter.pipeline`).
     ///
     /// The prompt is rebuilt in the root the ask's repo is now, since the root path a
@@ -5160,7 +5185,8 @@ final class Store: ObservableObject {
         }
         // A fix is deliberately NOT PR-scoped (an issue link, no PR number): the dispatch
         // dedup keys on a PR number, so an issue number would collide with the PR sharing
-        // it. The assignee claim, visible to every machine, keeps two agents off one issue.
+        // it. The gate holds it while an agent fixes its issue (`fixing`); the assignee
+        // claim keeps one on another machine off it.
         // Nor is a rating, which runs no agent, nor a `!Diplomat` ask on an issue.
         let isPR: Bool = action == AgentTaskQueue.reviewAction || action == CommandConfig.prKind
         let linked: Bool = isPR || rating != nil || action == CommandConfig.issueKind
@@ -5280,10 +5306,10 @@ final class Store: ObservableObject {
     /// about, without starting it.
     ///
     /// A sweep is the one thing in this list that can be asked for by the fifty, and
-    /// the only one GitHub does not answer for: a monitor's row leaves when the work is
-    /// no longer owed, while an ask on a PR that is still open stands until it runs —
-    /// and a fix stands whatever happens to its issue, the poll reading PRs alone.
-    /// Without a way back out, a mis-aimed sweep is a day of agents nobody can call off.
+    /// asks are the rows GitHub does not answer for: a monitor's row leaves when the
+    /// work is no longer owed, while a swept PR that is still open stands until it
+    /// runs, and a swept issue whatever happens to it. Without a way back out, a
+    /// mis-aimed sweep is a day of agents nobody can call off.
     /// A pipeline ask's attempt record is concluded (`pipelineCancelled`), or its next sync
     /// would queue it again; a rating's job is cancelled instead, which its next sync
     /// reads as the operator's no (`PipelineRateJob.cancel`).
@@ -5317,19 +5343,17 @@ final class Store: ObservableObject {
         case .conflicts:      return !prAutofixEnabled || !prAutofixConflicts
         case .ci:             return !prAutofixEnabled || !prAutofixCI
         case .pipeline:       return !pipelineEnabled
-        // A review the operator asked for: no monitor owns it, so neither toggle
-        // speaks for it. Switching the monitors off says what this machine may go
-        // looking for, not that it should stop doing what it was told — for an ask,
-        // that is what `queueAutoRun` says.
+        // Any other ask: no toggle speaks for it. Switching a monitor off says what this
+        // machine may go looking for, not that it should hold what it already took on —
+        // for an ask, that is what `queueAutoRun` says.
         case nil:             return false
         }
     }
 
     /// The queued tasks the drain may start, in the operator's order — everything
-    /// whose monitor is still on, plus the reviews the operator asked for, which no
-    /// monitor speaks for either way, less what `isHeld` holds. Empty while
-    /// `queueAutoRun` is off, including the asks: that switch is over the queue
-    /// itself, not over what fills it.
+    /// whose monitor is still on, plus the asks, which no monitor speaks for either
+    /// way, the Pipeline's own aside, less what `isHeld` holds. Empty while `queueAutoRun` is off, including the
+    /// asks: that switch is over the queue itself, not over what fills it.
     ///
     /// Not private: this is the seam the queue self-test drives. Asserting on the
     /// list the drain walks is how the "a paused monitor's work is held, not run"
@@ -5495,7 +5519,7 @@ final class Store: ObservableObject {
     /// The queued row's "execute now": start this task immediately, past the holds that
     /// are the machine's own judgement.
     ///
-    /// It stays AUTO work - same `Auto · ` label, same auto-handled counter, and once
+    /// It stays AUTO work - the label and counter the queue would have given it, and once
     /// running it occupies a slot like any other automatic agent, so the rest of the
     /// queue waits behind it. Of the seven
     /// asymmetries the gate draws between a click and a monitor tick (focus, capacity,
@@ -5534,7 +5558,7 @@ final class Store: ObservableObject {
         case .failed:
             error = "\(entry.job.label) failed to spawn — see the activity log."
         case .inFlight:
-            error = "\(entry.job.label): an agent is already on this PR."
+            error = "\(entry.job.label): \(Store.onIt(entry.job))."
         case .banned:
             let who = BanList.refusedWho(entry.job)
             error = "\(entry.job.label): \(who) is banned (\(Store.banRemedy(entry.job)))."
@@ -5626,8 +5650,8 @@ final class Store: ObservableObject {
         /// level-triggered reconcilers.
         /// Carried on the job so a dispatch the *queue* runs later starts the same
         /// retry backoff the reconciler's own dispatch would have. Read only on that
-        /// path: a panel spawn keeps no attempt record, and a job with no monitor
-        /// behind it (the sweeps) has no stamp to carry.
+        /// path: a panel spawn keeps no attempt record, and an ask has no stamp to
+        /// carry.
         var attemptStamp: String
         /// The checkout the agent works in: its repo root, or the checkout of a repo
         /// listed under Settings → Repositories → Other checkouts. nil is the primary root.
@@ -5685,12 +5709,14 @@ final class Store: ObservableObject {
             init(audit cfg: AuditConfig) { readOnly = !cfg.openPRs }
         }
 
-        /// Whether the operator asked for this exact unit of work, as opposed to a
-        /// monitor having found it. Read off the verb, which already distinguishes
-        /// them: the monitors dispatch under `review-req` and `review-reply`, while a
-        /// plain `review` or `issues` is a wizard spawn — a click, or one item of the
-        /// sweep a click queued. It decides the label (`AgentDispatchGate.label`) and,
-        /// in the panel, which queued rows can be cancelled.
+        /// Whether this exact unit of work is an ask, as opposed to a find the monitors
+        /// re-derive every poll. Read off the verb, which already distinguishes them:
+        /// `review`, `issues`, `investigate`, `rate`, `command`, `command-issue` and
+        /// `slack` are asks — a Review or Fix-issues wizard click, or one of
+        /// `requestedWork` — while the monitors dispatch under `review-req`,
+        /// `review-reply`, `conflicts` and `ci`. It decides the label
+        /// (`AgentDispatchGate.label`) and, in the panel, which queued rows can be
+        /// cancelled.
         var requested: Bool { AgentTaskQueue.requestedActions.contains(auditAction) }
 
         /// The PR this job is about, as `RunRecord.item` reads the run it becomes.
@@ -5702,6 +5728,12 @@ final class Store: ObservableObject {
 
     /// `pipeline`: owned by its master switch rather than by a monitor, and tallied nowhere.
     enum AutoCounter { case reviewRequests, myReviews, conflicts, ci, pipeline }
+
+    /// What holds a job the gate found in flight (Linux `on_it`).
+    static func onIt(_ job: AgentJob) -> String {
+        job.kind == AgentTaskQueue.issuesAction ? "an agent is already fixing this issue"
+            : "an agent is already on this PR"
+    }
 
     /// What to do about a dispatch the ban gate refused. A monitor's find comes back by
     /// itself once the ban lifts; an ask is retired by the refusal (`settleRequested`), and
@@ -5826,8 +5858,16 @@ final class Store: ObservableObject {
         // holding drains, or is run by hand, after the list stopped covering its author.
         let outsideAllowlist = job.counter == .reviewRequests
             && !AuthorAllowlist.allows(job.authorLogin ?? "", in: reviewAllowlist)
+        // A fix has no PR number, and is held by an agent fixing its issue.
         var agentOnPR = false
-        if let item = job.item { agentOnPR = await inFlight(item) }
+        if let item = job.item {
+            agentOnPR = await inFlight(item)
+        } else if job.kind == AgentTaskQueue.issuesAction, let url = job.prURL {
+            let rows = await agentTick().tick.rows
+            agentOnPR = Store.fixing(url, rows.map {
+                AgentRow(record: $0.0, state: $0.1.state, reason: $0.1.reason)
+            })
+        }
         // With the network on the job runs in a container on whichever machine claims
         // it, so this device's disk, memory, cap and budget are not measured for it: they
         // shape what this machine admits from the pool instead (`runNetworkCycleOnce`).
@@ -5924,8 +5964,7 @@ final class Store: ObservableObject {
             // A monitor tick hitting a busy PR is routine (stays silent); a click
             // deserves an answer for why nothing opened.
             if source == .panel {
-                AuditLog.log("panel", "in-flight",
-                             "\(job.label) — an agent is already on this PR")
+                AuditLog.log("panel", "in-flight", "\(job.label) — \(Store.onIt(job))")
                 refreshAudit()
             }
             return .inFlight

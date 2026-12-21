@@ -153,8 +153,8 @@ public enum AutofixDiff {
 ///   against — a human spending their own last slice is their call (`decide`);
 /// - counters: only a monitor's FIRST dispatch counts as auto-handled work
 ///   (`bumpsCounter`);
-/// - label: rows a monitor found carry the "Auto · " prefix, retries are surfaced
-///   the same way on both (`label`).
+/// - label: auto work carries the "Auto · " prefix unless it is an ask, retries are
+///   surfaced the same way on both (`label`).
 ///
 /// Python twin: `autofix.dispatch_decide` etc. — keep byte-equivalent semantics
 /// (see the parity tests on both sides).
@@ -167,8 +167,8 @@ public enum AgentDispatchGate {
         /// Run it.
         case proceed
         /// An agent is already working this PR (`AgentState.inFlight`, which counts
-        /// every run that is not over, tracked or not) — never double-spawn, whoever
-        /// asks.
+        /// every run that is not over, tracked or not) or fixing this issue — never
+        /// double-spawn, whoever asks.
         case inFlight
         /// The author (a Slack sender, for an investigation) is on the prompt-injection
         /// ban list — never run an agent on their work, whoever asks. (Un-ban first if
@@ -514,12 +514,12 @@ public enum AgentDispatchGate {
     /// The activity/session label both interfaces produce: same core, the source
     /// prefix and retry suffix applied identically everywhere.
     ///
-    /// `requested` drops the prefix for work the operator asked for by name and the
-    /// queue merely chose the moment for — a review from a PR sweep. Such a job is
-    /// dispatched as `.auto` in every other respect (it waits for the cap, it holds a
-    /// bay while it runs), but "Auto · " answers *who decided there was work here*,
-    /// and for this one that was the operator. Without it a requested review of #12
-    /// and the review-reply monitor's own dispatch on #12 read as the same row.
+    /// `requested` drops the prefix for an ask (`Store.AgentJob.requested`). A review
+    /// from a PR sweep, say, is dispatched as `.auto` in every other respect (it waits
+    /// for the cap, it holds a bay while it runs), but "Auto · " would pass it off as a
+    /// monitor's find, and the operator asked for that one. Without the flag a
+    /// requested review of #12 and the review-reply monitor's own dispatch on #12 read
+    /// as the same row.
     public static func label(source: Source, core: String, attemptNumber: Int = 1,
                              requested: Bool = false) -> String {
         let retry = attemptNumber > 1 ? " · retry \(attemptNumber)" : ""

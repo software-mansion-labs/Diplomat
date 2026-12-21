@@ -391,10 +391,16 @@ public enum SlackToken {
 
     /// Has Claude Code refresh its logins: `claude mcp list` connects to every server it
     /// knows, refreshing an expired token on the way. Bounded, and silent on failure; the
-    /// next read tells.
+    /// next read tells. Run in the directory whose login `read` reads, Claude Code's
+    /// default one unless `DIPLOMAT_CLAUDE_DIR` moves it, not the account automatic work is
+    /// on: that one may reach Slack through claude.ai's connector and never touch this login.
     public static func refresh(timeout: TimeInterval) {
         guard let claude = CommsClassifier.binary() else { return }
-        _ = CommsClassifier.execute(claude, ["mcp", "list"], input: Data(), timeout: timeout)
+        var env = CommsClassifier.childEnvironment
+        let moved = !(ProcessInfo.processInfo.environment["DIPLOMAT_CLAUDE_DIR"] ?? "").isEmpty
+        env[ClaudeAccounts.configDirEnv] = moved ? AgentModel.claudeHomeURL().path : nil
+        _ = CommsClassifier.execute(claude, ["mcp", "list"], input: Data(), timeout: timeout,
+                                    environment: env)
     }
 }
 
@@ -473,8 +479,15 @@ public struct SlackAPI {
 
     public func authTest() throws -> CommsIdentity { try auth().identity }
 
+    /// nil for a user Slack has no profile of to show, such as the `U00` its search gives
+    /// a workflow's message.
     public func profile(_ userID: String) throws -> SlackProfile? {
-        SlackProfile.parse(try profileText(["user_id": userID]))
+        do {
+            return SlackProfile.parse(try profileText(["user_id": userID]))
+        } catch SlackError.api(let text) where text.split(whereSeparator: { !$0.isLetter && $0 != "_" })
+                    .contains(where: { ["user_not_found", "user_not_visible"].contains($0) }) {
+            return nil
+        }
     }
 
     private func profileText(_ args: [String: Any]) throws -> String {

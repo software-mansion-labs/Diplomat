@@ -265,8 +265,9 @@ do {
         40: (41, 40, gib), 41: (40, 40, gib), 50: (99, 50, 2 * gib), 60: (60, 60, 2 * gib),
         70: (1, 77, gib), 71: (70, 77, 1), 72: (1, 77, 5 * gib),
         80: (1, 1, gib), 81: (1, 1, 3 * gib), 90: (1, 0, gib), 91: (1, 0, 3 * gib)]
-    func pick(_ runs: [(id: String, pid: Int32)], own: Int32 = 999, min: UInt64 = gib) -> String {
-        MemoryFloor.heaviest(runs: runs, table: table, ownSid: own, minBytes: min)
+    func pick(_ runs: [(id: String, pid: Int32)], own: Int32 = 999, min: UInt64 = gib,
+              tagged: [String: [Int32]] = [:]) -> String {
+        MemoryFloor.heaviest(runs: runs, table: table, ownSid: own, minBytes: min, tagged: tagged)
             .map { "\($0.id) \($0.bytes) \($0.pids)" } ?? "none"
     }
     check(pick([("A", 10), ("B", 20)]) == "A \(gib + 10) [10, 11, 12, 13, 14]",
@@ -287,6 +288,51 @@ do {
     check(pick([("Z", 80)], own: 0) == "Z \(gib) [80]" && pick([("Z0", 90)], own: 1) == "Z0 \(gib) [90]",
           "a session id of 1 or less adds nothing")
     check(pick([("gone", 77)]) == "none" && pick([]) == "none", "a pid not in the table has no processes")
+    check(pick([("C", 30)]) == "none"
+          && pick([("C", 30)], tagged: ["C": [70, 999]]) == "C \(gib / 2 + gib) [30, 70]",
+          "a tagged process counts as given, not with its descendants or its session: "
+          + pick([("C", 30)], tagged: ["C": [70, 999]]))
+}
+do {
+    // pid: (ppid, the session its environment names, whether it is OpenCode's). Pid 0 is
+    // its own parent, as macOS's ps lists it; 100 is an OpenCode service naming none.
+    typealias Row = (ppid: Int32, names: String?, opencode: Bool)
+    func calls(_ rows: [Int32: Row]) -> String {
+        let all = rows.merging([0: (0, nil, false), 1: (0, nil, false), 100: (1, nil, true)]) { a, _ in a }
+        return MemoryFloor.toolCalls(table: all.mapValues { (ppid: $0.ppid, sid: 0, bytes: 1) },
+                                     sessions: ["ses_a": "A", "ses_b": "B"],
+                                     named: all.compactMapValues(\.names),
+                                     opencode: Set(all.filter(\.value.opencode).keys))
+            .sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: "; ")
+    }
+    let a = calls([102: (100, "ses_a", false), 103: (102, "ses_a", false), 104: (103, nil, false),
+                   105: (102, nil, true), 106: (105, nil, false), 107: (100, "ses_c", false)])
+    check(a == "A [102, 103, 104]",
+          "a call under OpenCode counts with its descendants, not through an OpenCode process "
+          + "under it, nor a session no run has: " + a)
+    let b = calls([102: (100, "ses_a", false), 110: (1, "ses_a", false), 111: (110, "ses_a", false),
+                   112: (110, nil, false)])
+    check(b == "A [102]", "a daemon a call left behind, out of OpenCode's tree, is not a call, "
+          + "nor its children: " + b)
+    let c = calls([120: (1, "ses_a", true), 121: (120, "ses_a", true), 122: (121, "ses_a", false),
+                   123: (121, "ses_b", false), 124: (123, nil, false)])
+    check(c == "B [123, 124]", "a service naming A, its pty daemon and what inherits A from them "
+          + "are no call of A, while B's call under them is B's: " + c)
+    let d = calls([101: (100, nil, false), 108: (101, nil, false), 109: (108, "ses_a", false),
+                   113: (109, nil, false)])
+    check(d == "A [109, 113]", "ancestors between a call and OpenCode are skipped, "
+          + "hiding their environment as macOS's shells do: " + d)
+    let e = calls([140: (141, "ses_a", false), 141: (140, "ses_a", false), 150: (0, "ses_a", false),
+                   160: (160, "ses_a", false)])
+    check(e == "", "a ppid cycle, or pid 0 or any process its own parent, ends the walk "
+          + "with no call: " + e)
+    // A call of A started a TUI (172) under tmux (171) whose service (173) took over the
+    // daemon (170), which names none; the service hands A to what it runs for any session.
+    let f = calls([170: (1, nil, true), 171: (1, "ses_a", false), 172: (171, "ses_a", true),
+                   173: (172, "ses_a", true), 174: (170, "ses_a", false), 175: (174, "ses_a", false),
+                   176: (170, "ses_a", false), 177: (170, "ses_b", false), 178: (177, nil, false)])
+    check(f == "B [177, 178]", "a session an OpenCode process names has no calls, even under a "
+          + "daemon naming none, while B's call there is B's: " + f)
 }
 
 section("filters on synthetic fixture")
@@ -1654,8 +1700,9 @@ do {
     let home = fm.temporaryDirectory.appendingPathComponent("diplomat-smoke-home-\(UUID().uuidString)",
                                                             isDirectory: true)
     defer { try? fm.removeItem(at: home) }
-    let names = ["HOME", "SHELL", "ENV", "XDG_STATE_HOME", "DIPLOMAT_COMMS_DIR", "DIPLOMAT_AGENTS_DIR",
-                 "DIPLOMAT_CONFIG"]
+    let names = ["HOME", "SHELL", "ENV", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "DIPLOMAT_COMMS_DIR",
+                 "DIPLOMAT_AGENTS_DIR", "DIPLOMAT_PIPELINE_DIR", "DIPLOMAT_CONFIG", "DIPLOMAT_OPENCODE_CONFIG_DIR",
+                 "DIPLOMAT_CLAUDE_DIR", "CFFIXED_USER_HOME"]
     let saved = names.map { ($0, ProcessInfo.processInfo.environment[$0]) }
     defer { for (name, value) in saved { if let value { setenv(name, value, 1) } else { unsetenv(name) } } }
     for name in names { unsetenv(name) }
@@ -1681,6 +1728,52 @@ do {
     try pin("acme/moved-probe", in: home.appendingPathComponent("moved.json"))
     let moved = AgentModel.detectedAfresh()
     check(moved == "Moved Probe", "a ~ in an override: \(moved)")
+    setenv("DIPLOMAT_COMMS_DIR", "~/c", 1)
+    setenv("DIPLOMAT_AGENTS_DIR", "~/a", 1)
+    setenv("DIPLOMAT_PIPELINE_DIR", "~/p", 1)
+    check(CommsLog.dir.path == "\(home.path)/c", "a ~ in the Comms log's override: \(CommsLog.dir.path)")
+    check(AgentRegistry.agentsDir().path == "\(home.path)/a",
+          "a ~ in the run book's override: \(AgentRegistry.agentsDir().path)")
+    check(PipelineLog.dir.path == "\(home.path)/p", "a ~ in the Pipeline's override: \(PipelineLog.dir.path)")
+
+    // XDG roots are OpenCode's, which takes them verbatim: `~` is a directory in the working one.
+    let work = home.appendingPathComponent("work", isDirectory: true)
+    let xdgConfig = work.appendingPathComponent("~/x/opencode", isDirectory: true)
+    try fm.createDirectory(at: xdgConfig, withIntermediateDirectories: true)
+    try Data(#"{"model": "acme/verbatim-probe"}"#.utf8).write(to: xdgConfig.appendingPathComponent("opencode.json"))
+    try Data(#"{"agentRunner": "opencode"}"#.utf8).write(to: home.appendingPathComponent("moved.json"))
+    unsetenv("DIPLOMAT_OPENCODE_CONFIG_DIR")
+    setenv("XDG_CONFIG_HOME", "~/x", 1)
+    let cwd = fm.currentDirectoryPath
+    fm.changeCurrentDirectoryPath(work.path)
+    let verbatim = AgentModel.detectedAfresh()
+    let state = OpenCodeAPI.serviceFile(environment: ["XDG_STATE_HOME": "~/s"], home: home).path
+    let expected = "\(fm.currentDirectoryPath)/~/s/opencode/service.json"
+    fm.changeCurrentDirectoryPath(cwd)
+    check(verbatim == "Verbatim Probe", "a ~ in XDG_CONFIG_HOME: \(verbatim)")
+    check(state == expected, "a ~ in XDG_STATE_HOME: \(state)")
+
+    setenv("HOME", "", 1)
+    check(CommsLog.dir.path == "/c", "a ~ under an empty HOME: \(CommsLog.dir.path)")
+    unsetenv("DIPLOMAT_COMMS_DIR")
+    check(CommsLog.dir.path == "/.diplomat/comms", "an empty HOME: \(CommsLog.dir.path)")
+
+    // Claude Code and OpenCode run on Bun, whose home under an empty HOME is the account's:
+    // CFFIXED_USER_HOME stands in for it.
+    let account = home.appendingPathComponent("account", isDirectory: true)
+    setenv("CFFIXED_USER_HOME", account.path, 1)
+    unsetenv("XDG_CONFIG_HOME")
+    let accountConfig = account.appendingPathComponent(".config/opencode", isDirectory: true)
+    try fm.createDirectory(at: accountConfig, withIntermediateDirectories: true)
+    try Data(#"{"model": "acme/account-probe"}"#.utf8).write(to: accountConfig.appendingPathComponent("opencode.json"))
+    setenv("DIPLOMAT_CONFIG", home.appendingPathComponent("moved.json").path, 1)
+    let toolModel = AgentModel.detectedAfresh()
+    check(toolModel == "Account Probe", "OpenCode's config under an empty HOME: \(toolModel)")
+    let claude = ClaudeAccounts.all().map(\.home.path)
+    check(claude == ["\(account.path)/.claude"], "Claude Code's directory under an empty HOME: \(claude)")
+    let toolService = OpenCodeCLI.serviceFile(now: Date().addingTimeInterval(400_000)).path
+    check(toolService == "\(account.path)/.local/state/opencode/service.json",
+          "OpenCode's service file under an empty HOME: \(toolService)")
 }
 
 section("hermes sessions")
@@ -2340,8 +2433,8 @@ check(AgentTaskQueue.band("investigate:9") == 5 && AgentTaskQueue.band("issues:3
 check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1", "review:2",
                                      "review-req:3", "review-reply:4"], saved: [])
       == ["review-req:3", "review-reply:4", "review:2", "conflicts:1", "issues:5", "investigate:6"],
-      "what GitHub is owed runs before the reviews the operator asked for, which run before "
-      + "a conflict fix, which runs before an issue fix and an investigation")
+      "what GitHub is owed runs before the reviews asked for, which run before a conflict "
+      + "fix, which runs before an issue fix and an investigation")
 check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1"],
                            saved: ["investigate:6", "issues:5", "conflicts:1"])
       == ["conflicts:1", "issues:5", "investigate:6"],

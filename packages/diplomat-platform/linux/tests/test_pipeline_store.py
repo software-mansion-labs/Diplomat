@@ -20,8 +20,9 @@ from types import SimpleNamespace
 
 import pytest
 from test_autofix import _spawn_recorder, fake_probes, store  # noqa: F401 — fixture
+from test_requested_work import _poll
 
-from diplomat_app import bans, issues, settingsbind
+from diplomat_app import bans, issues, settingsbind, widgets
 from diplomat_app.store import PIPELINE_ATTEMPTS, PIPELINE_COUNTER, Store, app_settings
 from diplomat_runtime import (activity, appconfig, autofix, diskfloor, localrepos, pipeline,
                               promptcore, review)
@@ -2968,21 +2969,38 @@ def test_a_wizards_run_answers_none_of_the_pipelines_records(
     assert [t.job.counter for t in pipe.queued_tasks] == [PIPELINE_COUNTER]
 
 
-def test_another_askers_fix_beside_the_pipelines_running_one_asks_for_no_third(pipe, monkeypatch):
-    """A fix is no PR's, so the gate lets the other start while the Pipeline's runs, whose
-    report concludes the Pipeline's record."""
+def test_another_askers_fix_waits_for_the_pipelines_running_one_and_asks_for_no_third(
+        pipe, monkeypatch):
+    """A fix has no PR number, so the gate holds the other by its issue until the
+    Pipeline's run ends, whose report concludes the Pipeline's record."""
     from diplomat_runtime import agentregistry
 
-    _spawn_recorder(monkeypatch)
+    calls = _spawn_recorder(monkeypatch)
     _sync(pipe, _result(_fix()))
-    pipe._execute_queued_task(pipe.queued_tasks[0])
+    _poll(pipe, monkeypatch)
     assert pipe.request_one(_asked(_fix()))
-    pipe._execute_queued_task(pipe.queued_tasks[0])
-    runs = agentregistry.load()
-    assert len(runs) == 2, "both fixes must run, or this pins nothing"
-    fake_probes(monkeypatch, activity={r.run_id: ("idle", time.time() - 5) for r in runs})
+    _poll(pipe, monkeypatch)
+    (run,) = agentregistry.load()
+    assert (len(calls), run.pipeline, _keys(pipe)) == (1, True, ["issues:o/r#12"])
+    other = pipe.queued_tasks[0]
+    pipe._execute_queued_task(other)
+    assert pipe.error == f"{other.job.label}: an agent is already fixing this issue."
+    wizards = autofix.AgentJob(kind="issues", audit_action="issues", label="Issues · #12 · deep",
+                               prompt="p", pr_url=ISSUE)
+    assert pipe.dispatch_agent(wizards, autofix.SOURCE_PANEL) == autofix.VERDICT_IN_FLIGHT
+    assert _feed("in-flight") == ["Issues · #12 · deep - an agent is already fixing this issue"]
+    assert widgets.dispatch_status_text(autofix.VERDICT_IN_FLIGHT, "T", issue=True) == (
+        "An agent is already fixing this issue - see its session above.")
+    _poll(pipe, monkeypatch)
+    assert (len(calls), [t.id for t in pipe.queued_tasks]) == (1, ["issues:o/r#12"])
+    fake_probes(monkeypatch, activity={run.run_id: ("idle", time.time() - 5)})
     pipe._settle_agents()
     assert agentregistry.load() == []
+    _poll(pipe, monkeypatch)
+    (run,) = agentregistry.load()
+    assert (len(calls), run.pipeline, _keys(pipe)) == (2, False, [])
+    fake_probes(monkeypatch, activity={run.run_id: ("idle", time.time() - 5)})
+    pipe._settle_agents()
     pipe._apply_pipeline_effects(_result(_fix()), time.time() + autofix.RETRY_MAX_BACKOFF)
     assert pipe.queued_tasks == []
 

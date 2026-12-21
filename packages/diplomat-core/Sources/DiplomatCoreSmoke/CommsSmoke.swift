@@ -127,6 +127,8 @@ private final class StubSlack {
     var eventStream = false
     var quotes = false
     var toolError: String?
+    /// `slack_read_user_profile`'s error text, by user.
+    var profileErrors: [String: String] = [:]
     var status = 200
     var headers: [String: String] = [:]
     var body: Data?
@@ -177,6 +179,9 @@ private final class StubSlack {
         let payload: [String: Any]
         switch tool {
         case "slack_read_user_profile":
+            if let error = profileErrors[args["user_id"] as? String ?? ""] {
+                return answer(id, ["content": [["type": "text", "text": error]], "isError": true])
+            }
             payload = ["result": profiles[args["user_id"] as? String ?? me] ?? "User not found."]
         case "slack_search_public_and_private":
             let all = matching(call)
@@ -2214,11 +2219,15 @@ private func refreshThrottleSmoke() throws {
     try fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
     let creds = claudeDir.appendingPathComponent(".credentials.json")
     let next = dir.appendingPathComponent("next.json"), log = dir.appendingPathComponent("claude.log")
+    let configDirs = dir.appendingPathComponent("config-dirs.log")
+    let config = dir.appendingPathComponent("config.json")
+    try Data(#"{"claudeAccounts": [{"dir": "/accounts/swm"}]}"#.utf8).write(to: config)
     let claude = dir.appendingPathComponent("claude-stub")
     try """
     #!/bin/sh
     echo "$@" >> '\(log.path)'
-    if [ -f '\(next.path)' ]; then /bin/cp '\(next.path)' '\(creds.path)'; fi
+    echo "${CLAUDE_CONFIG_DIR-unset}" >> '\(configDirs.path)'
+    if [ -f '\(next.path)' ]; then /bin/cp '\(next.path)' "$CLAUDE_CONFIG_DIR/.credentials.json"; fi
     """.write(to: claude, atomically: true, encoding: .utf8)
     chmod(claude.path, 0o755)
     let slack = StubSlack()
@@ -2233,7 +2242,7 @@ private func refreshThrottleSmoke() throws {
     CommsState(watermark: "1793064600.000000", me: slackMe).save(in: comms)
     let t: TimeInterval = 1_793_068_200
     withEnv(["DIPLOMAT_CLAUDE_DIR": claudeDir.path, "DIPLOMAT_SLACK_API": base,
-             "DIPLOMAT_CLAUDE": claude.path, "DIPLOMAT_SLACK_TOKEN": nil]) {
+             "DIPLOMAT_CLAUDE": claude.path, "DIPLOMAT_SLACK_TOKEN": nil, "DIPLOMAT_CONFIG": config.path]) {
         func run(_ at: TimeInterval, in d: URL = comms) -> CommsTickResult {
             tickNewest(settings: CommsSettings(), now: Date(timeIntervalSince1970: at), dir: d) { _ in
                 .none("chat")
@@ -2244,6 +2253,8 @@ private func refreshThrottleSmoke() throws {
               && CommsState.load(in: comms).loginRefreshedAt == t,
               "a refused login has Claude Code refresh it (claude mcp list), and the tick fails: "
               + "\(String(describing: a.error)) \(lsLines(log))")
+        check(lsLines(configDirs) == [claudeDir.path],
+              "…in the directory whose login it reads, not the account in use: \(lsLines(configDirs))")
         let b = run(t + secs - 1)
         check(b.error == a.error && lsLines(log).count == 1 && CommsState.load(in: comms).loginRefreshedAt == t,
               "…a tick inside loginRefreshSecs fails without asking again: \(lsLines(log))")
@@ -2261,6 +2272,9 @@ private func refreshThrottleSmoke() throws {
         let none = run(t, in: unsigned)
         check(none.error == SlackError.notSignedIn.errorDescription && lsLines(log).count == 2,
               "with no login at all the tick says so and refreshes nothing: \(String(describing: none.error))")
+        withEnv(["DIPLOMAT_CLAUDE_DIR": nil]) { SlackToken.refresh(timeout: 10) }
+        check(lsLines(configDirs).last == "unset",
+              "…and without DIPLOMAT_CLAUDE_DIR in Claude Code's default directory: \(lsLines(configDirs))")
     }
 }
 
@@ -2303,6 +2317,29 @@ private func profileWalkSmoke() {
     _ = run(w + 3_600, CommsSettings(maxPerTick: 2), in: few)
     check(Array(slack.profileReads.dropFirst()) == Array(users.prefix(3)),
           "with maxPerTick 2, the walk stops at the third ping's sender: \(slack.profileReads.dropFirst())")
+
+    let unknown = scratchDir("profiles-unknown")
+    defer { try? FileManager.default.removeItem(at: unknown) }
+    slack.messages = [dm("\(w + 1).000100", "from alice"),
+                      Posted(ts: "\(w + 2).000100", text: "a workflow", user: "U00", name: "", channel: "D2"),
+                      Posted(ts: "\(w + 3).000100", text: "from eve", user: "UEVE", name: "Eve", channel: "D3")]
+    slack.profiles = stubProfiles
+    for code in ["user_not_found", "user_not_visible"] {
+        slack.profileErrors = ["U00": "execution_failed: \(code)"]
+        CommsState(watermark: "\(w).000000", me: slackMe).save(in: unknown)
+        let skipped = run(w + 3_600, in: unknown)
+        check(skipped.error == nil && skipped.pings.map(\.text) == ["from alice", "from eve"]
+              && slack.profileReads.contains("U00"),
+              "a sender Slack answers \(code) for is not pinged, and those around it are: "
+              + "\(String(describing: skipped.error)) \(skipped.pings.map(\.text))")
+        check(CommsState.load(in: unknown).watermark.flatMap(CommsTS.number) ?? 0 > CommsTS.number("\(w + 3).000100")!,
+              "…and the watermark passes it: \(String(describing: CommsState.load(in: unknown).watermark))")
+    }
+    slack.profileErrors = ["U00": "execution_failed: invalid_auth"]
+    CommsState(watermark: "\(w).000000", me: slackMe).save(in: unknown)
+    check(run(w + 3_600, in: unknown).error == "Slack: execution_failed: invalid_auth"
+          && CommsState.load(in: unknown).watermark == "\(w).000000",
+          "any other profile error is still the tick's, and the watermark stays")
 }
 
 private func forgedHeadingSmoke() {

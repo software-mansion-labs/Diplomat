@@ -311,7 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(WatchdogTest.run() ? 0 : 1)
         }
         // What the Update section and the 06:00 run compare with upstream, over a scratch
-        // checkout. Exit code = pass/fail.
+        // checkout, and how a rebuild ends. Exit code = pass/fail.
         if env["DIPLOMAT_UPDATE_TEST"] == "1" {
             exit(UpdateTest.run() ? 0 : 1)
         }
@@ -445,20 +445,27 @@ enum SingleInstance {
     /// A live process's environment; empty when the kernel withholds it (a platform
     /// binary's). KERN_PROCARGS2 lays out argc, the executable path, NUL padding, then
     /// the argv and environment strings, each NUL-terminated.
-    static func environment(of pid: pid_t) -> [String: String] {
+    static func environment(of pid: pid_t) -> [String: String] { launch(of: pid)?.environment ?? [:] }
+
+    /// The path a live process was executed by, which keeps a symlink's name where
+    /// `proc_pidpath` resolves it, and its environment, read as `environment` reads it.
+    /// The kernel gives a platform binary's path, though not its environment; nil when it
+    /// withholds both (another user's process) or the process is gone.
+    static func launch(of pid: pid_t) -> (path: String, environment: [String: String])? {
+        guard let args = procArgs(of: pid) else { return nil }
         var env: [String: String] = [:]
-        for entry in procArgs(of: pid)?.environment ?? [] {
+        for entry in args.environment {
             guard let eq = entry.firstIndex(of: "=") else { break }
             env[String(entry[..<eq])] = String(entry[entry.index(after: eq)...])
         }
-        return env
+        return (args.path, env)
     }
 
     /// nil when the kernel withholds it (another user's process, a platform binary's) or
     /// the process is gone.
     static func arguments(of pid: pid_t) -> [String]? { procArgs(of: pid)?.argv }
 
-    private static func procArgs(of pid: pid_t) -> (argv: [String], environment: [String])? {
+    private static func procArgs(of pid: pid_t) -> (path: String, argv: [String], environment: [String])? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
@@ -471,16 +478,19 @@ enum SingleInstance {
             defer { at = end + 1 }
             return String(decoding: buf[at..<end], as: UTF8.self)
         }
-        guard next() != nil else { return nil }
+        guard let path = next() else { return nil }
         while at < size, buf[at] == 0 { at += 1 }
         var argv: [String] = []
         for _ in 0..<argc {
             guard let arg = next() else { return nil }
             argv.append(arg)
         }
+        // A process that rewrote its title (node's `process.title`, npm) NUL-filled the rest
+        // of its argv.
+        while at < size, buf[at] == 0 { at += 1 }
         var environment: [String] = []
         while let entry = next() { environment.append(entry) }
-        return (argv, environment)
+        return (path, argv, environment)
     }
 
     private static func log(_ msg: String) {

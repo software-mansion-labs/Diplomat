@@ -531,8 +531,8 @@ class QueuedTaskRow(QFrame):
     It carries the things the rest of the panel has no use for: a ▶ to start it now
     regardless of what is holding it (``run_requested``), a drag grip that sets the
     order the queue drains in — drop this row on another and that one emits ``dropped``
-    with the dragged row's queue key — and, on a review the operator asked for, a ✕ to
-    call it off again (``cancel_requested``).
+    with the dragged row's queue key — and, on an ask, a ✕ to call it off again
+    (``cancel_requested``).
     """
 
     run_requested = Signal()
@@ -1037,11 +1037,11 @@ OFFERING_TEXT = "Offering to the pool…"
 
 
 def dispatch_status_text(verdict: str, terminal_title: str, *,
-                         network: bool = False) -> str:
+                         network: bool = False, issue: bool = False) -> str:
     """The wizard status line for one ``Store.dispatch_agent`` verdict - shared by
     all four wizards so refusals read identically everywhere (macOS twin:
-    ``statusText(for:terminal:)``). ``network``: the job went to the Diplomacy Network,
-    which opens no terminal."""
+    ``statusText(for:terminal:issue:)``). ``network``: the job went to the Diplomacy
+    Network, which opens no terminal. ``issue``: the job fixes an issue."""
     from datetime import datetime
 
     from diplomat_runtime import autofix
@@ -1058,7 +1058,8 @@ def dispatch_status_text(verdict: str, terminal_title: str, *,
         return (f"Offered to the pool · {Fmt.clock(datetime.now().astimezone())}" if network
                 else f"Launched {terminal_title}")
     if verdict == autofix.VERDICT_IN_FLIGHT:
-        return "An agent is already on this PR - see its session above."
+        return (f"An agent is already {'fixing this issue' if issue else 'on this PR'}"
+                " - see its session above.")
     if verdict == autofix.VERDICT_BANNED:
         return "Author is banned for prompt injection - un-ban to review."
     if verdict == bans.VERDICT_UNREADABLE:

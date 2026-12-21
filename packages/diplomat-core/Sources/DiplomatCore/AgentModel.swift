@@ -482,7 +482,7 @@ public enum AgentModel {
     /// Claude Code's own state directory, under the same `DIPLOMAT_CLAUDE_DIR` override
     /// the transcript-based token scans on both platforms already honour.
     static func claudeHomeURL() -> URL {
-        envPath("DIPLOMAT_CLAUDE_DIR") ?? homePath(".claude")
+        envPath("DIPLOMAT_CLAUDE_DIR") ?? PrivateFiles.toolHome.appendingPathComponent(".claude")
     }
 
     /// Hermes' own config, under `DIPLOMAT_HERMES_CONFIG` — the twin of the
@@ -526,9 +526,9 @@ public enum AgentModel {
     /// reads differently is a directory the run would not be started from.
     private static func xdgPath(_ key: String, under fallback: String) -> URL {
         if let env = ProcessInfo.processInfo.environment[key], !env.isEmpty {
-            return URL(fileURLWithPath: env)
+            return PrivateFiles.verbatim(env)
         }
-        return homePath(fallback)
+        return PrivateFiles.toolHome.appendingPathComponent(fallback)
     }
 
     /// One JSON object off disk, or `[:]` for anything that isn't one — an absent,

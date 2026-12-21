@@ -27,7 +27,7 @@ author waits in the queue, the [Review wizard](actions.md#review-prs) refuses a
 sweep, and a ban or un-ban fails rather than write over it.
 
 - **PR auto-fix** - polls my open PRs every 3 minutes (**Check GitHub every**), plus immediately on
-  toggle-enable and, on macOS, on wake from sleep. A PR that turns CONFLICTING
+  toggle-enable, on ↻ and, on macOS, on wake from sleep. A PR that turns CONFLICTING
   gets a Resolve-conflicts agent; one carrying review threads gets a
   fix-on-branch review agent; one whose CI fails a check its base branch does not
   gets a Fix-CI agent. It's a level-triggered reconciler, not just an
@@ -127,7 +127,7 @@ Poll failures (gh / auth / network) surface in Settings and the activity log
 rather than silently freezing stale counts. Rate-limit note: the GitHub GraphQL
 budget (5000 points/hr) is shared with the agent swarm and these searches aren't
 cheap - the 3-minute default cadence (**Check GitHub every**, 1-60 minutes) is deliberate;
-responsiveness comes from the immediate poll on wake/enable, not from a tight loop. Both
+responsiveness comes from the immediate poll on wake/enable/↻, not from a tight loop. Both
 cadences are overridable for tuning (`DIPLOMAT_AUTOFIX_SECS`, over that setting, floor 60s;
 `DIPLOMAT_APIWATCH_SECS`, floor 5s).
 
@@ -281,9 +281,15 @@ stop floor; the feed carries one `low-memory` line per episode. Under **5%**, or
 critical pressure, the automatic agent whose processes hold the most memory (1 GiB at
 least) is frozen and killed with every process of its tree and its terminal session, at
 most once a minute, and the feed says which and how much in a `low-memory-stop` line.
-Panel runs are never stopped. An OpenCode 2.x run's tool calls run in the shared
-OpenCode server, not under its agent, so its builds are not weighed. Both floors are in
-`config.json` (`minFreeMemoryPct`, `memoryStopPct`), replaced by Settings →
+Panel runs are never stopped. An OpenCode 2.x run's tool calls run under the shared
+OpenCode server, not its agent, and count as its own, with what they start, by the session
+OpenCode (2.0.19 on) names in their environment. A subagent's calls name its own session
+and are not counted, nor is what a call leaves running outside OpenCode, such as a daemon.
+A run whose session one of OpenCode's own processes names, as a service a call started
+does, has none of its calls counted. On macOS the OS's own programs, such as `/bin/zsh` and
+`xcodebuild`, withhold their environment: one under a counted call counts with it, but one
+that runs a call, as OpenCode's `/bin/zsh` does, is not counted, though what it starts is.
+Both floors are in `config.json` (`minFreeMemoryPct`, `memoryStopPct`), replaced by Settings →
 [This Mac](settings.md#this-mac) → **Don't start agents below** and **Stop the heaviest agent
 below** (the same keys in `~/.diplomat/config.json`, 0-90 and 0-50), and overridable over both with
 `DIPLOMAT_MIN_FREE_MEMORY_PCT` and `DIPLOMAT_MEMORY_STOP_PCT`; 0 turns one off. While the
@@ -419,22 +425,27 @@ the fix's own prompt re-reads the issue when its turn comes and stops if somebod
 closed it since.) The key order is remembered, so your
 arrangement survives the rebuild and a restart.
 
-The exception is the work **you** ask for by sweeping - a review per PR, or a
-fix per issue (see [Review PRs](actions.md#review-prs) and [Fix
+The exception is the work asked for, such as a [rating](pipeline.md#ratings),
+an [investigation](comms.md) or the work **you** ask for by sweeping - a review per
+PR, or a fix per issue (see [Review PRs](actions.md#review-prs) and [Fix
 issues](actions.md#fix-issues)): nothing on GitHub records that a PR or an issue was
 swept, so those are remembered instead of re-derived, offered on every poll until
-each is dispatched, wear your own label rather than `Auto · `, and carry a
+each is dispatched (or the Pipeline no longer owes one of its own), wear your own
+label rather than `Auto · `, and carry a
 **cancel** button beside *execute now* because otherwise only a ban on the author
-would retire one while the PR is open - and nothing at all would retire a fix. They
-wait in two bands of their own, both behind everything GitHub is already owed (a
-review requested of you, a thread waiting on your reply), swept reviews ahead of the
-conflict and CI fixes and swept issue fixes after them - so sweeping fifty drafts
-does not bury a review request behind them for a day, and sweeping fifty issues does
-not bury a swept review. A swept PR that lands before its turn comes is dropped and
-forgotten, with a line in the feed saying so - a row that vanished silently would
-read exactly like one that ran. A [`!Diplomat` comment's](#autonomous-monitors) ask is
-remembered the same way, since each comment is queued once, and carries **cancel** too,
-but waits in the first band.
+would retire a swept one while the PR is open - and nothing at all would retire a
+swept fix. They
+wait in bands of their own - requested reviews, then ratings, then requested issue
+fixes, then investigations - all behind everything GitHub is already owed (a review
+requested of you, a thread waiting on your reply), the reviews and ratings ahead of
+the conflict and CI fixes and the issue fixes and investigations after them - so
+sweeping fifty drafts does not bury a review request behind them for a day, and
+sweeping fifty issues does not bury a swept review. A swept PR that lands before its
+turn comes is dropped and forgotten, with a line in the feed saying so - a row that
+vanished silently would read exactly like one that ran. A [`!Diplomat`
+comment's](#autonomous-monitors) ask is remembered the same way, since each comment is
+queued once, and carries **cancel** too, but waits in the first band. So does your own
+[Slack ask](comms.md#your-own-asks-cc-diplomat).
 
 *Execute now* keeps the task automatic in every other respect:
 same label, same auto-handled counter - the cap, the free-disk and memory

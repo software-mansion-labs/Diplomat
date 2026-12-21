@@ -554,8 +554,8 @@ class Store(QObject):
         # be a staler answer to a question already being re-asked, and would hand
         # "execute now" a prompt assembled against a PR that has since moved on. What
         # IS persisted is `queued_task_order` — the operator's arrangement — and
-        # `requested_work`, the sweeps the operator asked for, both being things a
-        # poll cannot reconstruct. Always REPLACED, never mutated in place: the poll
+        # `requested_work`, the work asked for, both being things a poll cannot
+        # reconstruct. Always REPLACED, never mutated in place: the poll
         # worker writes it while the GUI thread reads it to draw the rows.
         self.queued_tasks: list[autofix.QueuedTask] = []
         # Queued work whose dispatch is under way: it has left the queue and its spawn
@@ -604,7 +604,8 @@ class Store(QObject):
         # When the last poll started (time.monotonic()), whatever started it.
         self._autofix_poll_started: float | None = None
         # Whether a freed bay or a fresh ask brings the next poll forward
-        # (:meth:`_bring_poll_forward`). Off unless the app's poll timer is running.
+        # (:meth:`_bring_poll_forward`), and Refresh starts one (:meth:`poll_by_hand`). Off
+        # unless the app's poll timer is running.
         self.polls_early = False
         # The least time from one poll's start to a poll brought forward. A poll is 15
         # GraphQL points per root (monitor-prs 13, closed-prs 1, review-requests 1), plus
@@ -612,8 +613,9 @@ class Store(QObject):
         # a PR's review threads past the first, so one a minute with one root is ~900 of the
         # 5000 an hour, beside the slow refresh's ~700.
         self.early_poll_floor = 60.0
-        # The poll brought forward and not yet started, and its guard.
+        # The poll brought forward and Refresh's, not yet started, and their guard.
         self._early_poll: threading.Timer | None = None
+        self._hand_poll: threading.Timer | None = None
         self._early_poll_lock = threading.Lock()
         # The bays held as of the last settle: a settle that finds fewer freed one.
         self._settled_load = 0
@@ -1420,8 +1422,9 @@ class Store(QObject):
         """Whether a free bay starts the next queued task by itself. On by default.
 
         Off, nothing automatic starts on this machine: the monitors keep finding
-        work and every find queues, including the reviews a sweep asked for — which
-        the monitor toggles do not speak for. Rows then move on "execute now" only."""
+        work and every find queues, and so does every ask — which the monitor toggles
+        do not speak for, the Pipeline's own asks aside. Rows then move on "execute now"
+        only."""
         return self._settings.value("queueAutoRun", True, bool)
 
     @queue_auto_run.setter
@@ -1431,8 +1434,9 @@ class Store(QObject):
 
     @property
     def requested_work(self) -> list[autofix.RequestedWork]:
-        """The work the operator has asked for by sweeping a scope and nothing has
-        started yet, in the order their sweeps asked for it.
+        """The reviews, issue fixes, investigations and ratings asked for, and the
+        ``!Diplomat`` and Slack asks, that nothing has started yet, in the order they were asked
+        for.
 
         Persisted, alone among the things the queue is built from, because it is the
         only one GitHub cannot answer for: a poll can always re-derive that a PR
@@ -2312,6 +2316,31 @@ class Store(QObject):
         if self._drain_has_room(len(self._agent_tick().cap_load)):
             self.run_autofix_poll_async()
 
+    def poll_by_hand(self) -> None:
+        """Refresh's poll, waiting for none of :meth:`_bring_poll_forward`'s conditions:
+        the operator is refreshing for something asked on the forge since the last poll
+        read it, a ``!Diplomat`` comment or a review request. After a poll still running,
+        which may have read before the ask; one waiting covers every Refresh until it
+        starts."""
+        with self._early_poll_lock:
+            if self.polls_early and self._hand_poll is None:
+                self._arm_hand_poll()
+
+    def _arm_hand_poll(self) -> None:
+        """Under ``_early_poll_lock``."""
+        self._hand_poll = threading.Timer(
+            1.0 if self._poll_lock.locked() else 0.0, self._hand_poll_due)
+        self._hand_poll.daemon = True
+        self._hand_poll.start()
+
+    def _hand_poll_due(self) -> None:
+        with self._early_poll_lock:
+            if self._poll_lock.locked():
+                self._arm_hand_poll()
+                return
+            self._hand_poll = None
+        self.run_autofix_poll_async()
+
     def _drain_has_room(self, load: int) -> bool:
         """``load`` is the agents' share of this device's cap; the rest is
         :attr:`_ratings_and_pool_runs`'s."""
@@ -2400,9 +2429,9 @@ class Store(QObject):
                 self._poll_review_requests(read, complete)
                 self._poll_diplomat_comments(read, complete)
                 # Last, so the monitors' finds keep the places they were found in:
-                # the operator's own sweep bands behind them anyway, and a fifty-item
-                # ask offered first would otherwise decide the arrangement of a queue
-                # it is meant to wait in.
+                # every ask but a ``!Diplomat`` or Slack one bands behind them anyway, and a
+                # fifty-item ask offered first would otherwise decide the arrangement of
+                # a queue it is meant to wait in.
                 self._offer_requested_work()
                 # A cycle that failed part-way knows what it fetched, not what is
                 # owed — committing then would drop every task the failing half would
@@ -2895,6 +2924,12 @@ class Store(QObject):
         return "the issue's author" if issue else "the PR's author"
 
     @staticmethod
+    def on_it(job: autofix.AgentJob) -> str:
+        """What holds a job the gate found in flight (macOS ``onIt``)."""
+        return ("an agent is already fixing this issue"
+                if job.kind == autofix.QUEUE_ISSUES_ACTION else "an agent is already on this PR")
+
+    @staticmethod
     def ban_refusal(job: autofix.AgentJob) -> str:
         """Who a dispatch refused for a ban is about, and what follows (macOS
         ``refusedWho`` and ``banRemedy``). A monitor's find comes back on its own once the
@@ -2977,8 +3012,11 @@ class Store(QObject):
             )
             # Keyed on the item, as the claim on ``_dispatching_prs`` above is: a job
             # with a link and no number is a PR of another checkout, which the dedup
-            # does not cover.
-            agent_on_pr = item is not None and self._in_flight(job.pr_url or "")
+            # does not cover. A fix has no number either, and is held by an agent
+            # fixing its issue.
+            agent_on_pr = (self._in_flight(job.pr_url or "") if item is not None
+                           else job.kind == autofix.QUEUE_ISSUES_ACTION
+                           and self._fixing(job.pr_url or ""))
             # Networked, the claiming machine answers for its own disk, memory, cap and
             # budget, so none of those is read here. A rating runs here either way.
             rating = job.kind == autofix.QUEUE_RATE_ACTION
@@ -3081,9 +3119,7 @@ class Store(QObject):
                 # A monitor tick hitting a busy PR is routine (stays silent); a
                 # click deserves an answer for why nothing opened.
                 if source == autofix.SOURCE_PANEL:
-                    activity.log(
-                        "panel", "in-flight", f"{job.label} - an agent is already on this PR"
-                    )
+                    activity.log("panel", "in-flight", f"{job.label} - {self.on_it(job)}")
                     self.refresh_activity()
                 return verdict
             # What this dispatch is called wherever it is named: the activity line it
@@ -3809,7 +3845,7 @@ class Store(QObject):
         return autofix.queue_order(keys + [e.id for e in self.starting_tasks],
                                    self.queued_task_order)
 
-    # MARK: - the work the operator asks for
+    # MARK: - the work asked for
     #
     # A Review-PRs or Fix-issues sweep is expanded here into one queued task per PR /
     # per issue, rather than handed to a single agent as "review every draft PR of
@@ -3973,8 +4009,9 @@ class Store(QObject):
         if cached is not None and cached[0] == stamp:
             return cached[1]
         # A fix carries its issue's link but no PR number: the dispatch dedup keys on a
-        # PR number, which an issue's would collide with. The assignee claim, which
-        # every machine sees, keeps two agents off one issue.
+        # PR number, which an issue's would collide with. The gate holds it while an
+        # agent fixes its issue (:meth:`_fixing`); the assignee claim keeps one on
+        # another machine off it.
         is_pr = entry.action in (autofix.QUEUE_REVIEW_ACTION, autofix.QUEUE_COMMAND_ACTION)
         command = entry.action in (autofix.QUEUE_COMMAND_ACTION,
                                    autofix.QUEUE_COMMAND_ISSUE_ACTION)
@@ -4018,9 +4055,9 @@ class Store(QObject):
         return task
 
     def _publish_requested(self, entries: list[autofix.QueuedTask]) -> None:
-        """Put freshly asked-for reviews into the queue there and then.
+        """Put freshly asked-for work into the queue there and then.
 
-        Without this they would appear on the next poll, up to a poll period after the
+        Without this it would appear on the next poll, up to a poll period after the
         press — and a press that leaves the panel exactly as it was reads as a press
         that did nothing. Re-arranged through the same :meth:`_arrangement` the commit
         uses, so the rows land in their band and in the operator's arrangement, not
@@ -4211,13 +4248,13 @@ class Store(QObject):
         about, without starting it.
 
         A sweep is the one thing in this list that can be asked for by the fifty, and
-        the only one GitHub does not answer for: a monitor's row leaves when the work
-        is no longer owed, while an ask on a PR that is still open stands until it
-        runs — and a fix stands whatever happens to its issue, the poll reading PRs
-        alone. Without a way back out, a mis-aimed sweep is a day of agents nobody can
-        call off. A pipeline ask's attempt record is concluded (:func:`pipeline.cancelled`),
-        or its next sync would queue it again; a rating, which keeps none, is cancelled in
-        the core instead, on a worker (:func:`pipeline.rate`)."""
+        asks are the rows GitHub does not answer for: a monitor's row leaves when the
+        work is no longer owed, while a swept PR that is still open stands until it
+        runs, and a swept issue whatever happens to it. Without a way back out, a
+        mis-aimed sweep is a day of agents nobody can call off. A pipeline ask's attempt
+        record is concluded (:func:`pipeline.cancelled`), or its next sync would queue it
+        again; a rating, which keeps none, is cancelled in the core instead, on a worker
+        (:func:`pipeline.rate`)."""
         entry = next((e for e in self.queued_tasks if e.id == task_id), None)
         if entry is None or not entry.job.requested:
             return
@@ -4311,10 +4348,10 @@ class Store(QObject):
         # from spawning. Paused work is swept too — a switched-off monitor's row is
         # still a claim about what the PR owes.
         for entry in list(self.queued_tasks):
-            # A task with no PR to ask about stands: that is a Fix-issues ask, numbered
-            # in the issue space, and pricing issue #421 against the PRs closed this
-            # cycle would retire it for something that happened to the PR of the same
-            # number.
+            # A task with no PR number stands, which is every ask but a review or a
+            # PR's ``!Diplomat`` ask. A fix is numbered in the issue space, and pricing
+            # issue #421 against the PRs closed this cycle would retire it for something
+            # that happened to the PR of the same number.
             if entry.job.item is None or outside(entry):
                 continue
             if autofix.still_owed(entry.job.audit_action, entry.job.item,
@@ -4425,17 +4462,16 @@ class Store(QObject):
             return not (self.pr_autofix_enabled and self.pr_autofix_ci)
         if counter == PIPELINE_COUNTER:
             return not self.pipeline_enabled
-        # A review the operator asked for: no monitor owns it, so neither toggle
-        # speaks for it. Switching the monitors off says what this machine may go
-        # looking for, not that it should stop doing what it was told — for an ask,
-        # that is what :attr:`queue_auto_run` says.
+        # Any other ask: no toggle speaks for it. Switching a monitor off says what this
+        # machine may go looking for, not that it should hold what it already took on —
+        # for an ask, that is what :attr:`queue_auto_run` says.
         return False
 
     @property
     def drainable_tasks(self) -> list[autofix.QueuedTask]:
         """The queued tasks the drain may start, in the operator's order — everything
-        whose monitor is still on, plus the reviews the operator asked for, which no
-        monitor speaks for either way, less what :meth:`is_held` holds.
+        whose monitor is still on, plus the asks, which no monitor speaks for either
+        way, the Pipeline's own aside, less what :meth:`is_held` holds.
 
         Empty while :attr:`queue_auto_run` is off, including the asks: that switch is
         over the queue itself, not over what fills it."""
@@ -4578,7 +4614,7 @@ class Store(QObject):
         """The queued row's "execute now": start this task immediately, past the
         holds that are the machine's own judgement.
 
-        It stays AUTO work - same ``Auto · `` label, same auto-handled counter, and once
+        It stays AUTO work - the label and counter the queue would have given it, and once
         running it occupies a slot like any other automatic agent, so the rest of the
         queue waits behind it. Of the six asymmetries the gate draws between a click
         and a monitor tick (capacity, disk, memory, budget, counters, label) this
@@ -4630,7 +4666,7 @@ class Store(QObject):
         elif verdict == "failed":
             self.error = f"{label} failed to spawn — see the activity log."
         elif verdict == autofix.VERDICT_IN_FLIGHT:
-            self.error = f"{label}: an agent is already on this PR."
+            self.error = f"{label}: {self.on_it(entry.job)}."
         elif verdict == autofix.VERDICT_BANNED:
             self.error = f"{label}: {self.ban_refusal(entry.job)}."
         elif verdict == bans.VERDICT_UNREADABLE:
@@ -6973,13 +7009,15 @@ class Store(QObject):
             return True
         if work.action == autofix.QUEUE_REVIEW_ACTION:
             return self._in_flight(work.url)
-        return self._pipeline_fix_running(work)
+        return self._fixing(work.url)
 
-    def _pipeline_fix_running(self, work: autofix.RequestedWork) -> bool:
-        """Whether an agent runs a fix of ``work``'s issue. Twin of
-        ``Store.pipelineFixRunning``."""
-        named = work.linear or item_label(work.item or "", len(review.repo_roots()))
-        return self._fix_of(self.running_tasks, item_key_from_url(work.url), named) is not None
+    def _fixing(self, url: str) -> bool:
+        """Whether an agent runs a fix of the issue ``url`` links. Twin of
+        ``Store.fixing``."""
+        item = item_key_from_url(url)
+        named = (item_label(item, len(review.repo_roots())) if item
+                 else pipeline.identity(url).removeprefix(autofix.linear_item("")))
+        return self._fix_of(self.running_tasks, item, named) is not None
 
     def pipeline_badges(self) -> dict[str, str]:
         """``agent`` or ``queued`` by item id, for the items something is on now: an
@@ -7101,7 +7139,7 @@ class Store(QObject):
             return (f"{effect.get('repo')} is no GitHub repo root here, so there is "
                     f"nowhere to fix it")
         work = dataclasses.replace(work, by_hand=True)
-        if self._pipeline_fix_running(work):
+        if self._fixing(work.url):
             return "An agent is already fixing it"
         try:
             fresh = self.request_one(work)
