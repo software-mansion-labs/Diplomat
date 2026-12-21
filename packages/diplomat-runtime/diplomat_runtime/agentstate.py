@@ -1143,8 +1143,27 @@ def _resolve_without_pid(record: RunRecord, evidence: Evidence, now: float,
     # file past the grace is the run's OWN report that its command never ran - not an
     # inference from what the terminal looks like, which is why it survives a terminal
     # that changes how it fails.
-    return done(FAILED, "its terminal never ran the command "
-                        f"(no pid file {age:.0f}s after dispatch)")
+    return done(FAILED, f"{NEVER_RAN} (no pid file {age:.0f}s after dispatch)")
+
+
+#: How the resolver begins the reason of a run whose command never ran.
+NEVER_RAN = "its terminal never ran the command"
+
+SCREEN_NOTE_LIMIT = 120
+
+
+def screen_note(screen: str) -> str:
+    """``screen``, captured off a run whose command never ran, as a clause to append to
+    the line saying so: its last two non-empty rows, where an rc waiting on input shows
+    what it is asking, cut to the last :data:`SCREEN_NOTE_LIMIT` characters. "" for a
+    blank screen. Twin of ``AgentState.screenNote``."""
+    rows = [" ".join(line.split()) for line in screen.split("\n")]
+    shown = " / ".join([r for r in rows if r][-2:])
+    if not shown:
+        return ""
+    if len(shown) > SCREEN_NOTE_LIMIT:
+        shown = "…" + shown[-(SCREEN_NOTE_LIMIT - 1):]
+    return f'; its screen showed "{shown}"'
 
 
 def _resolve_untracked(record: RunRecord, evidence: Evidence, now: float,

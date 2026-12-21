@@ -972,9 +972,27 @@ public enum AgentState {
         // file past the grace is the run's OWN report that its command never ran - not
         // an inference from what the terminal looks like, which is why it survives a
         // terminal that changes how it fails.
-        return done(.failed, "its terminal never ran the command "
-                             + "(no pid file \(secs(age)) after dispatch)")
+        return done(.failed, "\(neverRan) (no pid file \(secs(age)) after dispatch)")
     }
+
+    /// How the resolver begins the reason of a run whose command never ran.
+    static let neverRan = "its terminal never ran the command"
+
+    /// `screen`, captured off a run whose command never ran, as a clause to append to the
+    /// line saying so: its last two non-empty rows, where an rc waiting on input shows
+    /// what it is asking, cut to the last `screenNoteLimit` characters. "" for a blank
+    /// screen. Twin of `agentstate.screen_note`.
+    public static func screenNote(_ screen: String) -> String {
+        let rows = screen.components(separatedBy: "\n")
+            .map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+            .filter { !$0.isEmpty }
+        var shown = rows.suffix(2).joined(separator: " / ")
+        guard !shown.isEmpty else { return "" }
+        if shown.count > screenNoteLimit { shown = "…" + shown.suffix(screenNoteLimit - 1) }
+        return "; its screen showed \"\(shown)\""
+    }
+
+    static let screenNoteLimit = 120
 
     /// A run synthesized from a sighting in the process table.
     ///
