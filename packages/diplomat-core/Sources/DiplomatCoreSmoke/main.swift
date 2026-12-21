@@ -3842,6 +3842,7 @@ check(km.contains("Review PR #440"))
 check(km.contains("MINE") && km.contains("full authority"))
 check(km.contains("FIRST AND FOREMOST, resolve every reviewer finding"))
 check(km.contains(#""Fixed in <commit_hash>""#))
+check(km.contains("under that line in a collapsed block: `<details>`"), "a thread reply's details are collapsed")
 // The reviewer-findings step comes before the agent's own deep-review approach.
 check(km.range(of: "FIRST AND FOREMOST")!.lowerBound < km.range(of: "dispatch swarms of agents")!.lowerBound)
 check(km.contains("Keep dispatching swarms until"), "deep's on-branch loop")
