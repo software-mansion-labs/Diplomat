@@ -2265,20 +2265,70 @@ def _core_that_waits(tmp_path, monkeypatch):
     ``Process`` starts ``gh`` and ``claude``."""
     child = ("import os, sys, time; os.setpgid(0, 0); "
              "open(sys.argv[1], 'w').write(f'{os.getppid()} {os.getpid()}'); time.sleep(300)")
+    return _core(tmp_path, monkeypatch, f"'{sys.executable}' -c \"{child}\" {tmp_path}/pids &\nwait")
+
+
+def _core_whose_probe_waits(tmp_path, monkeypatch):
+    """A ``diplomat-core`` whose child leads a session of its own with its stdio on
+    ``/dev/null``, as ``SessionChild`` starts a login-shell probe, and has a job in a group
+    of its own, as an rc under ``set -m`` starts one. Both are named past the 15 bytes the
+    kernel keeps, so their names are cut mid-character."""
+    child = tmp_path / "probe.py"
+    child.write_text("import os, sys, time\n"
+                     "os.setsid()\n"
+                     "for fd in (0, 1, 2):\n"
+                     "    os.dup2(os.open(os.devnull, os.O_RDWR), fd)\n"
+                     "open('/proc/self/comm', 'wb').write('aaaaaaaaaaaaaa\\u017c'.encode())\n"
+                     "job = os.fork()\n"
+                     "if job == 0:\n"
+                     "    os.setpgid(0, 0)\n"
+                     "else:\n"
+                     "    open(sys.argv[1], 'w').write(f'{os.getppid()} {os.getpid()} {job}')\n"
+                     "time.sleep(300)\n")
+    return _core(tmp_path, monkeypatch, f"'{sys.executable}' '{child}' {tmp_path}/pids &\nwait")
+
+
+def _core_holding_an_exited_probe(tmp_path, monkeypatch):
+    """A ``diplomat-core`` holding unreaped a probe that has exited, its job in a group of
+    its own running on, as ``SessionChild`` holds a shell while its answer is waited on."""
+    core = tmp_path / "core.py"
+    core.write_text("import os, sys, time\n"
+                    "if os.fork() == 0:\n"
+                    "    os.setsid()\n"
+                    "    for fd in (0, 1, 2):\n"
+                    "        os.dup2(os.open(os.devnull, os.O_RDWR), fd)\n"
+                    "    job = os.fork()\n"
+                    "    if job == 0:\n"
+                    "        os.setpgid(0, 0)\n"
+                    "        time.sleep(300)\n"
+                    "    else:\n"
+                    "        open(sys.argv[1], 'w').write(f'{os.getppid()} {os.getpid()} {job}')\n"
+                    "    os._exit(0)\n"
+                    "time.sleep(300)\n")
+    return _core(tmp_path, monkeypatch, f"exec '{sys.executable}' '{core}' {tmp_path}/pids")
+
+
+def _core(tmp_path, monkeypatch, run: str):
     core = tmp_path / "diplomat-core"
-    core.write_text(f"#!/bin/sh\n[ \"$1\" = pipeline-tick ] || exit 1\n"
-                    f"'{sys.executable}' -c \"{child}\" {tmp_path}/pids &\nwait\n")
+    core.write_text(f"#!/bin/sh\n[ \"$1\" = pipeline-tick ] || exit 1\n{run}\n")
     core.chmod(0o755)
     monkeypatch.setenv("DIPLOMAT_CORE_BIN", str(core))
     return tmp_path / "pids"
 
 
-def _pids(pids_file) -> tuple[int, int]:
+#: Each kind of child a core leaves running.
+CORES = [_core_that_waits,
+         *(pytest.param(core, marks=pytest.mark.skipif(
+             not os.path.exists("/proc/self/stat"), reason="a session is listed from /proc"))
+           for core in (_core_whose_probe_waits, _core_holding_an_exited_probe))]
+
+
+def _pids(pids_file) -> tuple[int, ...]:
+    """The core's pid, then those of what it started."""
     deadline = time.time() + 10
     while not (pids_file.exists() and pids_file.read_text().strip()) and time.time() < deadline:
         time.sleep(0.05)
-    core, child = (int(x) for x in pids_file.read_text().split())
-    return core, child
+    return tuple(int(x) for x in pids_file.read_text().split())
 
 
 def _all_dead(*pids: int) -> bool:
@@ -2295,8 +2345,8 @@ def _alive(pid: int) -> bool:
         return False
     # A zombie is gone but for its parent's wait; one reaped mid-read shows X, or no entry.
     try:
-        with open(f"/proc/{pid}/stat") as fh:
-            return fh.read().split(") ")[-1][0] not in "ZX"
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            return fh.read().split(b") ")[-1][:1] not in b"ZX"
     except OSError:
         # No /proc: the kill answers.
         return not os.path.exists("/proc/self/stat")
@@ -2325,24 +2375,25 @@ def test_a_core_reaped_while_it_is_read_is_dead():
                 assert time.time() < deadline, "nothing reaped it"
 
 
+@pytest.mark.parametrize("waits", CORES)
 def test_stopping_the_sync_ends_its_core_and_what_the_core_started(pipe, tmp_path,
-                                                                   monkeypatch):
+                                                                   monkeypatch, waits):
     """Quitting the app: a sync inside the macOS app ends with it."""
-    pids_file = _core_that_waits(tmp_path, monkeypatch)
+    pids_file = waits(tmp_path, monkeypatch)
     monkeypatch.setattr(pipeline, "tick_timeout", lambda settings: 60)
     done = []
     worker = threading.Thread(target=lambda: done.append(pipe._pipeline_sync_once()),
                               daemon=True)
     worker.start()
-    core, child = _pids(pids_file)
+    pids = _pids(pids_file)
     try:
         pipe.stop_pipeline_sync()
         worker.join(10)
         assert not worker.is_alive()
         assert done[0]["error"].startswith("diplomat-core pipeline-tick failed")
-        assert _all_dead(core, child)
+        assert _all_dead(*pids)
     finally:
-        for pid in (core, child):
+        for pid in pids:
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGKILL)
     # And none starts after.
@@ -2351,20 +2402,21 @@ def test_stopping_the_sync_ends_its_core_and_what_the_core_started(pipe, tmp_pat
     assert pipe.wait_for_background() == []
 
 
-def test_a_core_past_its_deadline_is_ended_with_what_it_started(tmp_path, monkeypatch):
-    pids_file = _core_that_waits(tmp_path, monkeypatch)
+@pytest.mark.parametrize("waits", CORES)
+def test_a_core_past_its_deadline_is_ended_with_what_it_started(tmp_path, monkeypatch, waits):
+    pids_file = waits(tmp_path, monkeypatch)
     monkeypatch.setattr(pipeline, "tick_timeout", lambda settings: 2)
     done = []
     worker = threading.Thread(target=lambda: done.append(pipeline.tick({}, lambda proc: None)),
                               daemon=True)
     worker.start()
-    core, child = _pids(pids_file)
+    pids = _pids(pids_file)
     try:
         worker.join(15)
         assert done == [{"error": "diplomat-core pipeline-tick did not answer within 2s"}]
-        assert _all_dead(core, child)
+        assert _all_dead(*pids)
     finally:
-        for pid in (core, child):
+        for pid in pids:
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGKILL)
 
