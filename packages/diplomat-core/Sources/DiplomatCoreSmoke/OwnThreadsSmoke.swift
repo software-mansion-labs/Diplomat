@@ -54,7 +54,9 @@ func ownThreadsSmoke() throws {
     ask.othersThreads = true
     check(!ask.buildPrompt().contains(rule), "on, it carries no such rule")
     let stored = CommandConfig(number: ask.number, onPR: true, url: ask.url, comments: ask.comments)
-    check(try JSONEncoder().encode(ask) == (try JSONEncoder().encode(stored)),
+    let sorted = JSONEncoder()
+    sorted.outputFormatting = .sortedKeys
+    check(try sorted.encode(ask) == (try sorted.encode(stored)),
           "the switch is read when the prompt is built, never stored with the ask")
     print("own-threads assertions passed")
 }
