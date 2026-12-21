@@ -96,9 +96,9 @@ class IssueConfig(RepoConfig):
 
     # An issue run is deliberately NOT PR-scoped, so ``single_pr_number`` /
     # ``single_pr_url`` stay ``None`` (inherited from RepoConfig, as for the audit).
-    # The dispatch dedup keys on a PR number, which an issue's would collide with; what
-    # keeps two agents off one issue is ``assign_to_me``'s claim on its host, which every
-    # machine sees.
+    # The dispatch dedup keys on a PR number, which an issue's would collide with; the
+    # gate starts no fix while an agent fixes its issue (``Store._fixing``), and
+    # ``assign_to_me``'s claim on its host keeps one on another machine off it.
 
     @property
     def author_handle(self) -> str:

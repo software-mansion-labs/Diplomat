@@ -254,9 +254,9 @@ struct IssueWizardView: View {
         }
         // The SAME pipeline the auto-monitor rides - ban check, tracking - only the
         // trigger (this click) and its policies (foreground, none of the automatic-work
-        // gates) differ. An issue run is not PR-scoped, so there is no dedup key; what keeps
-        // two agents off one issue is the assign-to-me claim, which every machine can
-        // see. See `AgentDispatchGate`. Nor is there an author to ban-check: whoever
+        // gates) differ. An issue run is not PR-scoped: the gate refuses it while an agent
+        // fixes the issue (`Store.fixing`), and the assign-to-me claim keeps one on another
+        // machine off it. See `AgentDispatchGate`. Nor is there an author to ban-check: whoever
         // filed a hand-named issue is not the handle typed into the scope picker, and
         // this wizard never fetches it — a swept issue's ask carries its own author.
         let title = store.spawnTitle
@@ -269,7 +269,7 @@ struct IssueWizardView: View {
         status = store.dispatchingText(terminal: title)
         Task {
             status = statusText(for: await store.dispatchAgent(job, source: .panel),
-                                terminal: title)
+                                terminal: title, issue: true)
         }
     }
 

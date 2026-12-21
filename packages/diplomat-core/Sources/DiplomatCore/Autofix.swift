@@ -167,8 +167,8 @@ public enum AgentDispatchGate {
         /// Run it.
         case proceed
         /// An agent is already working this PR (`AgentState.inFlight`, which counts
-        /// every run that is not over, tracked or not) — never double-spawn, whoever
-        /// asks.
+        /// every run that is not over, tracked or not) or fixing this issue — never
+        /// double-spawn, whoever asks.
         case inFlight
         /// The author (a Slack sender, for an investigation) is on the prompt-injection
         /// ban list — never run an agent on their work, whoever asks. (Un-ban first if

@@ -2899,6 +2899,12 @@ class Store(QObject):
         return "the issue's author" if issue else "the PR's author"
 
     @staticmethod
+    def on_it(job: autofix.AgentJob) -> str:
+        """What holds a job the gate found in flight (macOS ``onIt``)."""
+        return ("an agent is already fixing this issue"
+                if job.kind == autofix.QUEUE_ISSUES_ACTION else "an agent is already on this PR")
+
+    @staticmethod
     def ban_refusal(job: autofix.AgentJob) -> str:
         """Who a dispatch refused for a ban is about, and what follows (macOS
         ``refusedWho`` and ``banRemedy``). A monitor's find comes back on its own once the
@@ -2981,8 +2987,11 @@ class Store(QObject):
             )
             # Keyed on the item, as the claim on ``_dispatching_prs`` above is: a job
             # with a link and no number is a PR of another checkout, which the dedup
-            # does not cover.
-            agent_on_pr = item is not None and self._in_flight(job.pr_url or "")
+            # does not cover. A fix has no number either, and is held by an agent
+            # fixing its issue.
+            agent_on_pr = (self._in_flight(job.pr_url or "") if item is not None
+                           else job.kind == autofix.QUEUE_ISSUES_ACTION
+                           and self._fixing(job.pr_url or ""))
             # Networked, the claiming machine answers for its own disk, memory, cap and
             # budget, so none of those is read here. A rating runs here either way.
             rating = job.kind == autofix.QUEUE_RATE_ACTION
@@ -3085,9 +3094,7 @@ class Store(QObject):
                 # A monitor tick hitting a busy PR is routine (stays silent); a
                 # click deserves an answer for why nothing opened.
                 if source == autofix.SOURCE_PANEL:
-                    activity.log(
-                        "panel", "in-flight", f"{job.label} - an agent is already on this PR"
-                    )
+                    activity.log("panel", "in-flight", f"{job.label} - {self.on_it(job)}")
                     self.refresh_activity()
                 return verdict
             # What this dispatch is called wherever it is named: the activity line it
@@ -3977,8 +3984,9 @@ class Store(QObject):
         if cached is not None and cached[0] == stamp:
             return cached[1]
         # A fix carries its issue's link but no PR number: the dispatch dedup keys on a
-        # PR number, which an issue's would collide with. The assignee claim, which
-        # every machine sees, keeps two agents off one issue.
+        # PR number, which an issue's would collide with. The gate holds it while an
+        # agent fixes its issue (:meth:`_fixing`); the assignee claim keeps one on
+        # another machine off it.
         is_pr = entry.action in (autofix.QUEUE_REVIEW_ACTION, autofix.QUEUE_COMMAND_ACTION)
         command = entry.action in (autofix.QUEUE_COMMAND_ACTION,
                                    autofix.QUEUE_COMMAND_ISSUE_ACTION)
@@ -4633,7 +4641,7 @@ class Store(QObject):
         elif verdict == "failed":
             self.error = f"{label} failed to spawn — see the activity log."
         elif verdict == autofix.VERDICT_IN_FLIGHT:
-            self.error = f"{label}: an agent is already on this PR."
+            self.error = f"{label}: {self.on_it(entry.job)}."
         elif verdict == autofix.VERDICT_BANNED:
             self.error = f"{label}: {self.ban_refusal(entry.job)}."
         elif verdict == bans.VERDICT_UNREADABLE:
@@ -6975,13 +6983,15 @@ class Store(QObject):
             return True
         if work.action == autofix.QUEUE_REVIEW_ACTION:
             return self._in_flight(work.url)
-        return self._pipeline_fix_running(work)
+        return self._fixing(work.url)
 
-    def _pipeline_fix_running(self, work: autofix.RequestedWork) -> bool:
-        """Whether an agent runs a fix of ``work``'s issue. Twin of
-        ``Store.pipelineFixRunning``."""
-        named = work.linear or item_label(work.item or "", len(review.repo_roots()))
-        return self._fix_of(self.running_tasks, item_key_from_url(work.url), named) is not None
+    def _fixing(self, url: str) -> bool:
+        """Whether an agent runs a fix of the issue ``url`` links. Twin of
+        ``Store.fixing``."""
+        item = item_key_from_url(url)
+        named = (item_label(item, len(review.repo_roots())) if item
+                 else pipeline.identity(url).removeprefix(autofix.linear_item("")))
+        return self._fix_of(self.running_tasks, item, named) is not None
 
     def pipeline_badges(self) -> dict[str, str]:
         """``agent`` or ``queued`` by item id, for the items something is on now: an
@@ -7102,7 +7112,7 @@ class Store(QObject):
             return (f"{effect.get('repo')} is no GitHub repo root here, so there is "
                     f"nowhere to fix it")
         work = dataclasses.replace(work, by_hand=True)
-        if self._pipeline_fix_running(work):
+        if self._fixing(work.url):
             return "An agent is already fixing it"
         try:
             fresh = self.request_one(work)
