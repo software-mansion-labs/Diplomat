@@ -22,7 +22,7 @@ import pytest
 from test_autofix import _spawn_recorder, fake_probes, store  # noqa: F401 — fixture
 from test_requested_work import _poll
 
-from diplomat_app import bans, issues, widgets
+from diplomat_app import bans, issues, settingsbind, widgets
 from diplomat_app.store import PIPELINE_ATTEMPTS, PIPELINE_COUNTER, Store, app_settings
 from diplomat_runtime import (activity, appconfig, autofix, diskfloor, localrepos, pipeline,
                               promptcore, review)
@@ -116,6 +116,7 @@ def test_every_pipeline_setting_defaults_off():
     assert [getattr(st, name) for name in SWITCHES] == [False] * len(SWITCHES)
     assert st.pipeline_linear_teams_raw == ""
     assert st.pipeline_mirror_scope == "prs"
+    assert st.pipeline_fix_scope == "all"
 
 
 def test_the_pipeline_settings_persist_under_their_keys():
@@ -124,14 +125,17 @@ def test_the_pipeline_settings_persist_under_their_keys():
         setattr(st, name, True)
     st.pipeline_linear_teams_raw = "ENG=o/r"
     st.pipeline_mirror_scope = "mine"
+    st.pipeline_fix_scope = "contributors"
     raw = app_settings()
     assert [raw.value(k, False, bool) for k in KEYS] == [True] * len(KEYS)
     assert raw.value("pipelineLinearTeams", "", str) == "ENG=o/r"
     assert raw.value("pipelineMirrorScope", "", str) == "mine"
+    assert raw.value("pipelineFixScope", "", str) == "contributors"
     again = Store()
     assert [getattr(again, name) for name in SWITCHES] == [True] * len(SWITCHES)
     assert again.pipeline_linear_teams_raw == "ENG=o/r"
     assert again.pipeline_mirror_scope == "mine"
+    assert again.pipeline_fix_scope == "contributors"
 
 
 @pytest.mark.parametrize("stored", ["bogus", "", "PRS", "Mine"])
@@ -142,6 +146,15 @@ def test_a_mirror_scope_the_core_has_no_case_for_reads_as_my_prs(stored):
     st = Store()
     assert st.pipeline_mirror_scope == "prs"
     assert st.pipeline_settings_payload()["mirrorScope"] == "prs"
+
+
+@pytest.mark.parametrize("stored", ["bogus", "", "Mine", "everyone", "contributor"])
+def test_a_fix_scope_the_core_has_no_case_for_reads_as_everyone(stored):
+    """``PipelineFixScope`` decodes its raw values exactly."""
+    app_settings().setValue("pipelineFixScope", stored)
+    st = Store()
+    assert st.pipeline_fix_scope == "all"
+    assert st.pipeline_settings_payload()["fixScope"] == "all"
 
 
 #: ``pipeline.json``'s limits, which a policy unset hands on.
@@ -244,6 +257,7 @@ def test_a_sync_is_handed_every_root_the_teams_and_the_switches(pipe, monkeypatc
     pipe.pipeline_mirror_linear = True
     pipe.pipeline_mirror_gitlab = True
     pipe.pipeline_mirror_scope = "all"
+    pipe.pipeline_fix_scope = "contributors"
     pipe.pipeline_force_now("rate", [ISSUE])
     pipe.pipeline_force_now("rate", [PR])
     pipe.pipeline_force_now("fracture", [ISSUE])
@@ -257,7 +271,8 @@ def test_a_sync_is_handed_every_root_the_teams_and_the_switches(pipe, monkeypatc
                    "limit": {"risk": "low", "complexity": "low"}}, lab],
         "linearTeams": [{"key": "ENG", "repo": "o/r"}, {"key": "OPS", "repo": "o/other"}],
         "offRoots": [], "rate": False, "mirrorGitHub": False, "mirrorLinear": True, "mirrorGitLab": True,
-        "mirrorScope": "all", "fix": True, "fastTrack": True, "merge": False, "fracture": False,
+        "mirrorScope": "all", "fix": True, "fixScope": "contributors", "fastTrack": True,
+        "merge": False, "fracture": False,
         "force": {"rate": [ISSUE, PR], "fracture": [ISSUE], "takeover": [ISSUE, PR],
                   "revoke": [LINEAR]}, "queued": [],
         "policy": {"issueModel": "", "prModel": "", "limits": FILE_LIMITS, "skipLabels": "",
@@ -1126,6 +1141,77 @@ def test_a_launch_starts_no_old_ask_until_a_sync_judged_its_item(pipe):
     assert _free(again) == ["issues:o/r#12", "review:o/r#7"]
 
 
+@pytest.mark.parametrize("through_settings", [True, False])
+def test_whose_issues_changed_holds_each_queued_unasked_fix_till_a_sync_since_judges_it(
+        pipe, monkeypatch, through_settings):
+    """One the new scope leaves out would start before that sync withdraws it. A Start fix
+    and a review stay free."""
+    monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
+    thirteen = _item("https://github.com/o/r/issues/13", label="#13")
+    _sync(pipe, _result(_fix(), _fix(40), _review(), items=(thirteen,)))
+    assert pipe.pipeline_start_fix(thirteen) is None
+    assert _free(pipe) == ["issues:o/r#12", "issues:o/r#13", "issues:o/r#40", "review:o/r#7"]
+    if through_settings:
+        assert settingsbind.write(pipe, "pipelineFixScope", "contributors") == ""
+    else:
+        pipe.pipeline_fix_scope = "contributors"
+    assert _free(pipe) == ["issues:o/r#13", "review:o/r#7"]
+    _sync(pipe, _result(_fix(40), _review(), fixable=(thirteen["id"],)))
+    assert _free(pipe) == sorted(_keys(pipe)) == [
+        "issues:o/r#13", "issues:o/r#40", "review:o/r#7"]
+
+
+def test_a_fix_a_sync_begun_before_whose_issues_changed_queues_waits_for_one_begun_since(
+        pipe, monkeypatch):
+    """The first may have taken the old scope in; the next withdraws what the new one
+    leaves out."""
+    monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
+    _sync(pipe, _result())
+
+    def tick(settings, started=None):
+        pipe.pipeline_fix_scope = "contributors"
+        return _result(_fix(), _fix(40))
+
+    monkeypatch.setattr(pipeline, "tick", tick)
+    pipe._apply_pipeline_sync(pipe._pipeline_sync_once())
+    assert (sorted(_keys(pipe)), _free(pipe)) == (["issues:o/r#12", "issues:o/r#40"], [])
+    _sync(pipe, _result(_fix(40)))
+    assert (_keys(pipe), _free(pipe)) == (["issues:o/r#40"], ["issues:o/r#40"])
+
+
+def test_a_sync_begun_before_whose_issues_changed_withdraws_no_fix(pipe, monkeypatch):
+    """It may have left out one the new scope takes in."""
+    monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
+    _sync(pipe, _result(_fix(), _fix(40)))
+    pipe.pipeline_fix_scope = "contributors"
+
+    def tick(settings, started=None):
+        pipe.pipeline_fix_scope = "all"
+        return _result(_fix(40))
+
+    monkeypatch.setattr(pipeline, "tick", tick)
+    pipe._apply_pipeline_sync(pipe._pipeline_sync_once())
+    assert (sorted(_keys(pipe)), _free(pipe)) == (["issues:o/r#12", "issues:o/r#40"], [])
+    _sync(pipe, _result(_fix(), _fix(40)))
+    assert _free(pipe) == ["issues:o/r#12", "issues:o/r#40"]
+
+
+def test_whose_issues_set_to_the_scope_it_holds_cuts_nothing(pipe):
+    _sync(pipe, _result(_fix()))
+    epoch = pipe._pipeline_epoch
+    pipe.pipeline_fix_scope = "all"
+    pipe._apply_pipeline_effects(_result(_fix(40)), time.time())
+    assert (pipe._pipeline_epoch, _free(pipe)) == (epoch, ["issues:o/r#12", "issues:o/r#40"])
+
+
+def test_whose_issues_changed_frees_no_ask_held_stale(pipe):
+    _sync(pipe, _result(_review()))
+    pipe.pipeline_enabled = False
+    pipe.pipeline_enabled = True
+    pipe.pipeline_fix_scope = "mine"
+    assert (_keys(pipe), _free(pipe)) == (["review:o/r#7"], [])
+
+
 def test_a_sync_is_told_the_items_asks_and_attempt_records_are_held_for(pipe):
     """An ask queued or not yet spawned, and a record open or concluded."""
     _sync(pipe, _result(_fix(), _linear(), _review()))
@@ -1474,7 +1560,8 @@ def test_start_fix_says_why_it_queued_nothing(pipe, monkeypatch):
     assert pipe.pipeline_start_fix(_item()) == "The pipeline is off"
     pipe.pipeline_enabled = True
     assert pipe.pipeline_start_fix(linear) == ("Diplomat has this Linear issue's text only "
-                                               "while Open fix PRs is on")
+                                               "while Open fix PRs is on and Whose issues "
+                                               "takes it in")
     assert pipe.pipeline_start_fix(held) == "Linear team OPS has no root to fix it in"
     assert pipe.pipeline_start_fix(elsewhere) == (
         "x/y is no GitHub repo root here, so there is nowhere to fix it")
@@ -1972,8 +2059,8 @@ def test_each_switch_is_written_where_a_running_sync_reads_it(pipe):
     stops the sync already running."""
     assert _control() == {"enabled": True, "rate": False, "mirrorGitHub": False,
                           "mirrorLinear": False, "mirrorGitLab": False, "mirrorScope": "prs",
-                          "fix": True, "fastTrack": True, "merge": False, "fracture": False,
-                          "limits": {}}
+                          "fix": True, "fixScope": "all", "fastTrack": True, "merge": False,
+                          "fracture": False, "limits": {}}
     for name, key in [("pipeline_merge", "merge"), ("pipeline_fracture", "fracture"),
                       ("pipeline_rate", "rate"), ("pipeline_mirror_github", "mirrorGitHub"),
                       ("pipeline_mirror_linear", "mirrorLinear"),
@@ -1982,6 +2069,8 @@ def test_each_switch_is_written_where_a_running_sync_reads_it(pipe):
         assert _control()[key] is True
     pipe.pipeline_mirror_scope = "mine"
     assert _control()["mirrorScope"] == "mine"
+    pipe.pipeline_fix_scope = "contributors"
+    assert _control()["fixScope"] == "contributors"
     pipe.pipeline_enabled = False
     assert _control()["enabled"] is False
     mode = stat.S_IMODE(os.stat(pipeline.pipeline_dir() / "control.json").st_mode)
@@ -2048,8 +2137,8 @@ def test_a_sync_writes_the_switches_before_it_starts(pipe, monkeypatch):
     (pipeline.pipeline_dir() / "control.json").unlink()
     pipe._pipeline_sync_once()
     assert seen == [{"enabled": True, "rate": False, "mirrorGitHub": False, "mirrorLinear": False,
-                     "mirrorGitLab": False, "mirrorScope": "prs", "fix": True, "fastTrack": True,
-                     "merge": False, "fracture": False, "limits": {}}]
+                     "mirrorGitLab": False, "mirrorScope": "prs", "fix": True, "fixScope": "all",
+                     "fastTrack": True, "merge": False, "fracture": False, "limits": {}}]
 
 
 def test_a_headless_store_writes_the_switches_only_into_a_named_dir(pipe, tmp_path,
@@ -2086,8 +2175,22 @@ def test_the_mirror_scope_is_written_as_a_case_the_core_decodes(switches, scope)
     pipeline.write_control({**switches, "limits": {}})
     assert _control() == {"enabled": False, "rate": False, "mirrorGitHub": False,
                           "mirrorLinear": False, "mirrorGitLab": False, "mirrorScope": scope,
-                          "fix": False, "fastTrack": False, "merge": False, "fracture": False,
-                          "limits": {}}
+                          "fix": False, "fixScope": "all", "fastTrack": False, "merge": False,
+                          "fracture": False, "limits": {}}
+
+
+@pytest.mark.parametrize("switches, scope", [
+    ({}, "all"),
+    ({"fixScope": "mine"}, "mine"),
+    ({"fixScope": "contributors"}, "contributors"),
+    ({"fixScope": "bogus"}, "all"),
+    ({"fixScope": "Mine"}, "all"),
+    ({"fixScope": True}, "all"),
+    ({"fixScope": ["mine"]}, "all"),
+])
+def test_the_fix_scope_is_written_as_a_case_the_core_decodes(switches, scope):
+    pipeline.write_control({**switches, "limits": {}})
+    assert _control()["fixScope"] == scope
 
 
 def _unread_lab(tmp_path, monkeypatch):
@@ -2132,6 +2235,29 @@ def test_the_real_core_takes_the_switches_written_as_its_control(pipe, tmp_path,
     assert pipe.pipeline_result["notices"] == [
         LAB_UNREAD, "Mirror is switched off, so this sync took no mirror step past that"]
     assert log.read_text().splitlines() == LAB_ASKED
+
+
+@pytest.mark.skipif(not os.environ.get("DIPLOMAT_CORE_BIN"), reason="DIPLOMAT_CORE_BIN not set")
+@pytest.mark.parametrize("scope", pipeline.FIX_SCOPES)
+def test_the_real_core_takes_each_fix_scope_in_the_settings_and_the_control(pipe, tmp_path,
+                                                                            monkeypatch, scope):
+    """Each a case ``PipelineFixScope`` decodes: a settings JSON with another is no sync, a
+    ``control.json`` none of its switches."""
+    _unread_lab(tmp_path, monkeypatch)
+    monkeypatch.setattr(Store, "run_pipeline_sync_async", lambda self: None)
+    real = pipeline.tick
+
+    def switched_off(settings, started=None):
+        pipe.pipeline_mirror_gitlab = False
+        return real(settings, started=started)
+
+    monkeypatch.setattr(pipeline, "tick", switched_off)
+    pipe.pipeline_mirror_gitlab = True
+    pipe.pipeline_fix_scope = scope
+    pipe._apply_pipeline_sync(pipe._pipeline_sync_once())
+    assert pipe.pipeline_error is None
+    assert pipe.pipeline_result["notices"] == [
+        LAB_UNREAD, "Mirror is switched off, so this sync took no mirror step past that"]
 
 
 def _core_that_waits(tmp_path, monkeypatch):

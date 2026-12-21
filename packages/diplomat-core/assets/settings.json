@@ -986,9 +986,35 @@
             {
               "id": "pipelineFix",
               "title": "Open fix PRs",
-              "help": "For each issue within its repo's limit, and each you take over.",
+              "help": "For issues within their repo's limit, and each you take over.",
               "control": "toggle",
               "enableIf": "pipelineEnabled"
+            },
+            {
+              "id": "pipelineFixScope",
+              "title": "Whose issues",
+              "help": "Mine: opened by or assigned to you. Contributors: filed from outside the org.",
+              "more": "Outside the org is an author association other than owner or member, as in the Fix issues wizard; a Linear issue is never a contributor's. An issue Diplomat split off another goes by that one, or, if that one was not read, by whose text it carries, never as a contributor's. An issue you take over is fixed whoever filed it.",
+              "control": "segmented",
+              "options": [
+                {
+                  "value": "mine",
+                  "label": "Mine"
+                },
+                {
+                  "value": "contributors",
+                  "label": "Contributors"
+                },
+                {
+                  "value": "all",
+                  "label": "Everyone"
+                }
+              ],
+              "nested": true,
+              "enableIf": [
+                "pipelineEnabled",
+                "pipelineFix"
+              ]
             },
             {
               "id": "pipelineFastTrack",

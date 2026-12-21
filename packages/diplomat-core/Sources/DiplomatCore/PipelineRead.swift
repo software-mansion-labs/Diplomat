@@ -32,6 +32,8 @@ struct PipelineEntry {
     var linksPast = false
     /// The operator opened it or is assigned it (on Linear, the login's user).
     var mine = false
+    /// A GitHub issue's author's association with its repository.
+    var authorAssociation: String?
     /// The operator's issue says it is a part Diplomat split off.
     var isPart = false
     /// Whose text that part carries, as its marker names it.
@@ -156,13 +158,18 @@ enum PipelineRead {
             + (answered.map { " at \($0)" } ?? "") + " -->"
     }
 
-    private static let marker = try! NSRegularExpression(pattern: #"<!-- Diplomat: part \d+ of \S+ by (\S*)(?: at \S+)? -->"#)
+    private static let marker = try! NSRegularExpression(pattern: #"<!-- Diplomat: part \d+ of (\S+) by (\S*)(?: at \S+)? -->"#)
 
     /// Whose text a part's `body` carries, as its marker names it; nil for none.
-    static func lineage(_ body: String) -> String? {
+    static func lineage(_ body: String) -> String? { marked(body, 2)?.removingPercentEncoding }
+
+    /// The issue a part's `body` says it was split off, as its marker names it; nil for none.
+    static func markedParent(_ body: String) -> String? { marked(body, 1) }
+
+    private static func marked(_ body: String, _ group: Int) -> String? {
         let ns = body as NSString
         guard let m = marker.matches(in: body, range: NSRange(location: 0, length: ns.length)).last else { return nil }
-        return ns.substring(with: m.range(at: 1)).removingPercentEncoding
+        return ns.substring(with: m.range(at: group))
     }
 
     private static let link = try! NSRegularExpression(pattern: #"https?://[^\s<>()\[\]]+"#)
@@ -268,6 +275,7 @@ enum PipelineRead {
         e.children = nodes(n, "subIssues").compactMap { $0["url"] as? String }
         e.issueType = (n["issueType"] as? [String: Any])?["name"] as? String
         e.mine = !me.isEmpty && ([login(n)] + assignees).contains { $0.lowercased() == me }
+        e.authorAssociation = n["authorAssociation"] as? String
         // Diplomat files a part as the operator: no one else's text names a lineage.
         if !me.isEmpty, e.item.author?.lowercased() == me {
             e.isPart = isPart(e.body, parent: e.parent)

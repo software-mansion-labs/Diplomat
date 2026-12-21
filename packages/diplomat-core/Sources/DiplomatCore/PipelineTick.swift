@@ -385,6 +385,39 @@ final class PipelineSync {
         }
     }
 
+    /// Whether a fix is asked for candidate issue `e` unprompted: it was taken over, or the
+    /// fix scope takes it in, in the settings and in `c`.
+    func fixes(_ e: PipelineEntry, _ c: PipelineControl) -> Bool {
+        if takenOver(e) { return true }
+        let owner = scopeOwner(e)
+        // Diplomat files a part as the operator, so its lineage is theirs when it names its author.
+        let mine = owner?.mine
+            ?? (lineage(e).map { !$0.isEmpty && $0.lowercased() == e.item.author?.lowercased() } == true)
+        let outside = owner?.authorAssociation.map { !Filters.orgAssociations.contains($0) } == true
+        return [settings.fixScope, c.fixScope].allSatisfy {
+            switch $0 {
+            case .mine: return mine
+            case .contributors: return outside
+            case .all: return true
+            }
+        }
+    }
+
+    /// Whose issue `e` is to the fix scope: its own, or for a part Diplomat split off, its
+    /// nearest ancestor this sync read that is not a part; nil when none was.
+    func scopeOwner(_ e: PipelineEntry) -> PipelineEntry? {
+        var x = e
+        var seen: Set<String> = []
+        while x.isPart || lineage(x) != nil {
+            // A part not made a sub-issue names its parent in its marker. A closed issue read
+            // only as a PR's closing reference has no node id.
+            guard seen.insert(x.id).inserted, let parent = x.parent ?? PipelineRead.markedParent(x.body),
+                  let i = byURL[PipelineRead.norm(parent)], entries[i].nodeID != nil else { return nil }
+            x = entries[i]
+        }
+        return x
+    }
+
     /// The prompt-injection ban list the front-ends read, lowercased. Empty when there is
     /// no file or it lists no `banned`; nil when it cannot be read or an entry is no object.
     static func bannedLogins() -> Set<String>? {
@@ -965,6 +998,7 @@ final class PipelineSync {
         entries[i].parent = fresh.parent
         entries[i].children = fresh.children
         entries[i].mine = fresh.mine
+        entries[i].authorAssociation = fresh.authorAssociation
         entries[i].isPart = fresh.isPart
         entries[i].lineage = fresh.lineage
         // A PR's `Item` read lists no closing references.
@@ -2912,7 +2946,8 @@ final class PipelineSync {
     /// logged `asked` once per stamp.
     func owed() -> [PipelineEffect] {
         let fix = may(.fix), review = may(.fastTrack)
-        if fix { recheckLinear() }
+        let c = control()
+        if fix { recheckLinear(c) }
         lateRevokes()
         var out = rateAsked()
         for i in entries.indices.sorted(by: newer) {
@@ -2923,11 +2958,11 @@ final class PipelineSync {
                 continue
             }
             switch (e.item.kind, e.item.stage, e.item.source) {
-            case (.issue, .candidate, .github) where fix:
+            case (.issue, .candidate, .github) where fix && fixes(e, c):
                 if let root = e.root, let n = e.number {
                     out.append(.fixIssue(repo: root.slug, number: n, url: e.id, author: banDimension(e)))
                 }
-            case (.issue, .candidate, .linear) where fix:
+            case (.issue, .candidate, .linear) where fix && fixes(e, c):
                 if let root = e.root {
                     out.append(.fixLinear(repo: root.slug, identifier: e.item.label, url: e.id,
                                           text: e.item.title + "\n\n" + PipelineRater.clip(e.body, model.rater.bodyChars),
@@ -2984,9 +3019,10 @@ final class PipelineSync {
     /// Holds each Linear candidate about to be asked a fix for that a fresh read finds no
     /// longer a candidate, linked to other URLs, or unreadable: its fix run cannot read
     /// Linear, and gets the text this read finds.
-    func recheckLinear() {
+    func recheckLinear(_ c: PipelineControl) {
         let picks = entries.indices.filter {
             entries[$0].item.source == .linear && entries[$0].item.stage == .candidate && entries[$0].item.hold == nil
+                && fixes(entries[$0], c)
         }
         guard !picks.isEmpty, let api = linear else { return }
         var fresh: [String: PipelineEntry] = [:]

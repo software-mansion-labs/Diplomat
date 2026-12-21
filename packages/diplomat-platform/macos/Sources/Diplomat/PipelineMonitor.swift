@@ -53,8 +53,8 @@ extension Store {
             linearTeams: Store.pipelineTeams(pipelineLinearTeamsRaw), offRoots: pipelineRootsOff.sorted(),
             rate: pipelineRate, mirrorGitHub: pipelineMirrorGitHub, mirrorLinear: pipelineMirrorLinear,
             mirrorGitLab: pipelineMirrorGitLab,
-            mirrorScope: pipelineMirrorScope, fix: pipelineFix, fastTrack: pipelineFastTrack,
-            merge: pipelineMerge, fracture: pipelineFracture,
+            mirrorScope: pipelineMirrorScope, fix: pipelineFix, fixScope: pipelineFixScope,
+            fastTrack: pipelineFastTrack, merge: pipelineMerge, fracture: pipelineFracture,
             force: force.isEmpty ? nil : force,
             queued: Store.pipelineQueued(requestedWork, attempts: loadPipelineAttempts()),
             policy: pipelinePolicy)
@@ -99,18 +99,21 @@ extension Store {
         let revoke = pipelineForce.revoke.sorted()
         PipelineControl(enabled: pipelineEnabled, rate: pipelineRate, mirrorGitHub: pipelineMirrorGitHub,
                         mirrorLinear: pipelineMirrorLinear, mirrorGitLab: pipelineMirrorGitLab,
-                        mirrorScope: pipelineMirrorScope, fix: pipelineFix,
+                        mirrorScope: pipelineMirrorScope, fix: pipelineFix, fixScope: pipelineFixScope,
                         fastTrack: pipelineFastTrack, merge: pipelineMerge, fracture: pipelineFracture,
                         revoke: revoke.isEmpty ? nil : revoke, limits: pipelineLimits,
                         roots: pipelineRoots.map { $0.sorted() }).save()
     }
 
     /// The revokes `control.json` holds that no sync answered before the app quit, asked
-    /// again so the first sync applies them. Read only where `writePipelineControl` writes.
+    /// again so the first sync applies them. Read only where `writePipelineControl` writes,
+    /// whatever its other keys hold. Twin of `pipeline.control_revokes`.
     func restorePipelineRevokes() {
         let env = ProcessInfo.processInfo.environment["DIPLOMAT_PIPELINE_DIR"] ?? ""
         guard !Headless.active || !env.isEmpty else { return }
-        for id in PipelineControl.read()?.revoke ?? [] where !pipelineForce.revoke.contains(id) {
+        let control = (try? Data(contentsOf: PipelineLog.dir.appendingPathComponent("control.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        for case let id as String in control?["revoke"] as? [Any] ?? [] where !pipelineForce.revoke.contains(id) {
             pipelineForce.revoke.append(id)
         }
     }
@@ -232,16 +235,28 @@ extension Store {
         pipelineTimedSyncEnded = Date()
     }
 
-    func pipelineCut(master: Bool = false) {
+    func pipelineCut(master: Bool = false, fixScope: Bool = false) {
         pipelineEpoch += 1
+        if master || fixScope { pipelineJudged = false }
         if master {
-            pipelineJudged = false
             pipelineStale = Set(requestedWork.filter(\.config.isPipeline).map(\.key))
+        } else if fixScope {
+            pipelineStale.formUnion(requestedWork.filter {
+                $0.config.isPipeline && $0.config.action == AgentTaskQueue.issuesAction && !$0.byHand
+            }.map(\.key))
         }
     }
 
+    /// The self-test's witness of each sync a setting asks for at once, which a headless Store
+    /// never runs.
+    static var pipelineSwitchedProbe: (@MainActor () -> Void)?
+
     func pipelineSwitched(on: Bool) {
-        guard on, !Headless.active else { return }
+        guard on else { return }
+        if Headless.active {
+            Store.pipelineSwitchedProbe?()
+            return
+        }
         Task { await runPipelineSyncOnce() }
     }
 
@@ -973,7 +988,7 @@ extension Store {
     func pipelineFixUnknown(_ item: PipelineItem) -> String {
         if !item.writable { return "It is assigned to someone else" }
         if let hold = item.hold { return hold }
-        return "Diplomat has this Linear issue's text only while Open fix PRs is on"
+        return "Diplomat has this Linear issue's text only while Open fix PRs is on and Whose issues takes it in"
     }
 
     /// Why a sync would rate, split and take over nothing: the ban list cannot be read. Twin of

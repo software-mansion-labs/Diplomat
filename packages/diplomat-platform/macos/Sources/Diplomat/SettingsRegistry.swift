@@ -197,6 +197,7 @@ enum SettingsRegistry {
         "pipelineMirrorLinear": .bool(\.pipelineMirrorLinear),
         "pipelineMirrorScope": .raw(\.pipelineMirrorScope),
         "pipelineFix": .bool(\.pipelineFix),
+        "pipelineFixScope": .raw(\.pipelineFixScope),
         "pipelineFastTrack": .bool(\.pipelineFastTrack),
         "pipelineMerge": .bool(\.pipelineMerge),
         "pipelineFracture": .bool(\.pipelineFracture),

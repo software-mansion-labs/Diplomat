@@ -68,9 +68,9 @@ def test_the_pipeline_options_are_live_only_while_it_runs(make_view, monkeypatch
 
     view.row("pipelineEnabled").input.setChecked(True)
     assert view.store.pipeline_enabled
-    # The models wait on Rate, the scope on a mirror.
+    # The models wait on Rate, the mirror scope on a mirror, the fix scope on Open fix PRs.
     assert _live(view) == [i for i in every if i not in (
-        "pipelineIssueModel", "pipelinePRModel", "pipelineMirrorScope")]
+        "pipelineIssueModel", "pipelinePRModel", "pipelineMirrorScope", "pipelineFixScope")]
     assert synced == [True]
     assert _state(view) == ("No sync yet", NORMAL, True)
 
@@ -131,7 +131,7 @@ def test_the_pipeline_rows_read_as_settings_json_has_them(make_view, monkeypatch
          "Risk and complexity, each by one model call with read-only tools, kept on this "
          "machine."),
         ("Open fix PRs", "Open fix PRs",
-         "For each issue within its repo's limit, and each you take over."),
+         "For issues within their repo's limit, and each you take over."),
         ("Fast-track my PRs", "Fast-track my PRs",
          "Reviews each fix PR until a review finds nothing, then marks it cleared."),
         ("Merge cleared PRs", "Merge cleared PRs",
@@ -147,6 +147,11 @@ def test_the_pipeline_rows_read_as_settings_json_has_them(make_view, monkeypatch
         "Write ratings as labels on", ["GitHub", "GitLab", "Linear"])
     assert [b.text() for b in view.row("pipelineMirrorScope").input._group.buttons()] == [
         "My PRs", "My PRs and issues", "Everything rated"]
+    fix_scope = view.row("pipelineFixScope")
+    assert (fix_scope.title.text(), _help(fix_scope),
+            [b.text() for b in fix_scope.input._group.buttons()]) == (
+        "Whose issues", "Mine: opened by or assigned to you. Contributors: filed from outside "
+        "the org.", ["Mine", "Contributors", "Everyone"])
     limits, login = view.row("pipelineLimits"), view.row("linearLogin")
     assert (limits.title.text(), _help(limits), login.title.text()) == (
         "Fast-track limits",
@@ -402,6 +407,38 @@ def test_the_mirror_scope_opens_on_the_stored_scope_and_a_wider_one_syncs(make_v
     assert (Store().pipeline_mirror_scope, synced) == ("prs", [True])
     scope._group.button(1).click()
     assert (Store().pipeline_mirror_scope, synced) == ("mine", [True, True])
+
+
+# MARK: fix scope
+
+
+def test_the_fix_scope_is_live_only_while_open_fix_prs_is_on(make_view, monkeypatch):
+    view, _ = _page(make_view, monkeypatch, pipeline_enabled=True)
+    row, fix = view.row("pipelineFixScope"), view.row("pipelineFix").input
+    assert row.isVisibleTo(view) and not row.isEnabled()
+    fix.setChecked(True)
+    assert row.isEnabled()
+    fix.setChecked(False)
+    assert not row.isEnabled()
+    for running in (True, False):
+        again, _ = _page(make_view, monkeypatch, pipeline_enabled=running, pipeline_fix=True)
+        assert again.row("pipelineFixScope").isEnabled() is running
+
+
+def test_the_fix_scope_opens_on_the_stored_scope_and_every_change_syncs(make_view,
+                                                                        monkeypatch):
+    view, synced = _page(make_view, monkeypatch, pipeline_enabled=True, pipeline_fix=True,
+                         pipeline_fix_scope="contributors")
+    scope = view.row("pipelineFixScope").input
+    assert scope.value() == "contributors"
+    scope._group.button(0).click()
+    assert (Store().pipeline_fix_scope, _control()["fixScope"], synced) == (
+        "mine", "mine", [True])
+    scope._group.button(1).click()
+    assert (Store().pipeline_fix_scope, synced) == ("contributors", [True, True])
+    scope._group.button(2).click()
+    assert (Store().pipeline_fix_scope, _control()["fixScope"], synced) == (
+        "all", "all", [True, True, True])
 
 
 # MARK: Linear

@@ -53,6 +53,12 @@ public enum PipelineMirrorScope: String, Codable, CaseIterable, Comparable, Send
     }
 }
 
+/// Whose candidate issues get a fix asked for unprompted: the operator's (opened by or assigned
+/// to them), those filed from outside the org (`filters.json` `orgAssociations`), or every one.
+public enum PipelineFixScope: String, Codable, CaseIterable, Sendable {
+    case mine, contributors, all
+}
+
 public enum PipelineKind: String, Codable, Sendable { case issue, pr }
 
 /// Where an item stands. An issue: `unrated`, then `human` or `candidate` (within its limit, or
@@ -497,8 +503,9 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
     public var mirrorLinear: Bool
     public var mirrorGitLab: Bool
     public var mirrorScope: PipelineMirrorScope
-    /// Ask for a fix PR for each candidate issue.
+    /// Ask for a fix PR for each candidate issue `fixScope` takes in.
     public var fix: Bool
+    public var fixScope: PipelineFixScope
     /// Label PRs within their root's limit `fastTrack` and ask for their reviews.
     public var fastTrack: Bool
     /// Merge cleared PRs past the review requirement, while `fastTrack` is on too.
@@ -514,7 +521,8 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
     public init(roots: [Root], linearTeams: [LinearTeam] = [], offRoots: [String] = [], rate: Bool = false,
                 mirrorGitHub: Bool = false, mirrorLinear: Bool = false, mirrorGitLab: Bool = false,
                 mirrorScope: PipelineMirrorScope = .prs,
-                fix: Bool = false, fastTrack: Bool = false, merge: Bool = false, fracture: Bool = false,
+                fix: Bool = false, fixScope: PipelineFixScope = .all,
+                fastTrack: Bool = false, merge: Bool = false, fracture: Bool = false,
                 force: Force? = nil, queued: [String] = [], policy: Policy = Policy()) {
         self.roots = roots
         self.linearTeams = linearTeams
@@ -525,6 +533,7 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
         self.mirrorGitLab = mirrorGitLab
         self.mirrorScope = mirrorScope
         self.fix = fix
+        self.fixScope = fixScope
         self.fastTrack = fastTrack
         self.merge = merge
         self.fracture = fracture
@@ -535,11 +544,11 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case roots, linearTeams, offRoots, rate, mirrorGitHub, mirrorLinear, mirrorGitLab, mirrorScope, fix,
-             fastTrack, merge, fracture, force, queued, policy
+             fixScope, fastTrack, merge, fracture, force, queued, policy
     }
 
-    /// A missing field reads as empty, a missing switch as off, a missing scope as `prs`, and a
-    /// missing or non-object policy as none.
+    /// A missing field reads as empty, a missing switch as off, a missing mirror scope as `prs`, a
+    /// missing fix scope as `all`, and a missing or non-object policy as none.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func on(_ key: CodingKeys) throws -> Bool { try c.decodeIfPresent(Bool.self, forKey: key) ?? false }
@@ -549,7 +558,9 @@ public struct PipelineSettings: Codable, Equatable, Sendable {
                   rate: try on(.rate), mirrorGitHub: try on(.mirrorGitHub), mirrorLinear: try on(.mirrorLinear),
                   mirrorGitLab: try on(.mirrorGitLab),
                   mirrorScope: try c.decodeIfPresent(PipelineMirrorScope.self, forKey: .mirrorScope) ?? .prs,
-                  fix: try on(.fix), fastTrack: try on(.fastTrack),
+                  fix: try on(.fix),
+                  fixScope: try c.decodeIfPresent(PipelineFixScope.self, forKey: .fixScope) ?? .all,
+                  fastTrack: try on(.fastTrack),
                   merge: try on(.merge), fracture: try on(.fracture),
                   force: try c.decodeIfPresent(Force.self, forKey: .force),
                   queued: try c.decodeIfPresent([String].self, forKey: .queued) ?? [],
@@ -605,6 +616,7 @@ public struct PipelineControl: Codable, Equatable, Sendable {
     public var mirrorGitLab: Bool
     public var mirrorScope: PipelineMirrorScope
     public var fix: Bool
+    public var fixScope: PipelineFixScope
     public var fastTrack: Bool
     public var merge: Bool
     public var fracture: Bool
@@ -618,7 +630,8 @@ public struct PipelineControl: Codable, Equatable, Sendable {
     public var roots: [String]?
 
     public init(enabled: Bool, rate: Bool, mirrorGitHub: Bool, mirrorLinear: Bool, mirrorGitLab: Bool,
-                mirrorScope: PipelineMirrorScope, fix: Bool, fastTrack: Bool, merge: Bool, fracture: Bool,
+                mirrorScope: PipelineMirrorScope, fix: Bool, fixScope: PipelineFixScope = .all,
+                fastTrack: Bool, merge: Bool, fracture: Bool,
                 revoke: [String]? = nil, limits: [String: PipelineRating]? = nil, roots: [String]? = nil) {
         self.enabled = enabled
         self.rate = rate
@@ -627,6 +640,7 @@ public struct PipelineControl: Codable, Equatable, Sendable {
         self.mirrorGitLab = mirrorGitLab
         self.mirrorScope = mirrorScope
         self.fix = fix
+        self.fixScope = fixScope
         self.fastTrack = fastTrack
         self.merge = merge
         self.fracture = fracture
@@ -638,7 +652,7 @@ public struct PipelineControl: Codable, Equatable, Sendable {
     public init(settings: PipelineSettings) {
         self.init(enabled: true, rate: settings.rate, mirrorGitHub: settings.mirrorGitHub,
                   mirrorLinear: settings.mirrorLinear, mirrorGitLab: settings.mirrorGitLab,
-                  mirrorScope: settings.mirrorScope, fix: settings.fix,
+                  mirrorScope: settings.mirrorScope, fix: settings.fix, fixScope: settings.fixScope,
                   fastTrack: settings.fastTrack, merge: settings.merge, fracture: settings.fracture,
                   limits: Dictionary(settings.roots.map { ($0.slug.lowercased(), $0.limit) }) { a, _ in a },
                   roots: settings.roots.map { $0.slug.lowercased() })

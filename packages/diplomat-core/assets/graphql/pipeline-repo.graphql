@@ -7,7 +7,7 @@
 # `itemTypes` says; `filteredCount` counts the ones it names.
 
 fragment Issue on Issue {
-  number id title body url updatedAt
+  number id title body url updatedAt authorAssociation
   author { login }
   assignees(first: 10) { nodes { login } }
   labels(first: 100) { totalCount nodes { name } }
