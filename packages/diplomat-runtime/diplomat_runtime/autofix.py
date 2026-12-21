@@ -1418,6 +1418,11 @@ class RequestedWork:
     by_hand: bool = False
     #: Queued by a Review-PRs or Fix-issues sweep, which sweeping again asks for anew.
     swept: bool = False
+    #: The Pipeline ask the network carries that this one took the place of
+    #: (``Store._request``), whose offer a sync that no longer owes it takes back
+    #: (``Store._withdraw_pipeline_asks``). Dropped once this one is offered, which waits
+    #: for the Pipeline's run to leave the book and may reuse its task id.
+    displaced: RequestedWork | None = None
 
     @property
     def linear(self) -> str:
@@ -1498,6 +1503,8 @@ class RequestedWork:
             row["byHand"] = True
         if self.swept:
             row["swept"] = True
+        if self.displaced:
+            row["displaced"] = self.displaced.to_json()
         return row
 
     @staticmethod
@@ -1515,12 +1522,15 @@ class RequestedWork:
             return None
         if not isinstance(config, dict):
             return None
+        displaced = obj.get("displaced")
         return RequestedWork(number=number, url=str(obj.get("url", "")),
                              author=str(obj.get("author", "")), config=config,
                              repo=str(obj.get("repo", "")),
                              offered=str(obj.get("offered", "")),
                              by_hand=obj.get("byHand") is True,
-                             swept=obj.get("swept") is True)
+                             swept=obj.get("swept") is True,
+                             displaced=(RequestedWork.from_json(displaced)
+                                        if isinstance(displaced, dict) else None))
 
 
 @dataclass(frozen=True)

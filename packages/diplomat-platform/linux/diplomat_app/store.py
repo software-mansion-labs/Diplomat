@@ -3895,8 +3895,9 @@ class Store(QObject):
         pressing SPAWN twice, or sweeping a scope that overlaps an earlier one,
         idempotent rather than a way to double up. Any other ask takes the place of a
         Pipeline ask nothing has started, which the Pipeline's switches would withdraw or
-        pause. Unless the network carries that ask, whose run stays the Pipeline's, the
-        Pipeline's next ask for that item is a first attempt (:func:`pipeline.preempted`)."""
+        pause. Unless the network carries that ask, whose run stays the Pipeline's (the new
+        ask keeps it as ``displaced``), the Pipeline's next ask for that item is a first
+        attempt (:func:`pipeline.preempted`)."""
         def fresh_of(candidates: list[autofix.RequestedWork]) -> list[autofix.RequestedWork]:
             held = {r.key: r.pipeline for r in self.requested_work}
             starting = {e.id for e in self.starting_tasks}
@@ -3924,6 +3925,8 @@ class Store(QObject):
                 if replaced:
                     self._save_attempts(PIPELINE_ATTEMPTS, pipeline.preempted(
                         self._load_attempts(PIPELINE_ATTEMPTS), replaced))
+                carried = {r.key: r for r in self.requested_work if r.offered}
+                fresh = [dataclasses.replace(a, displaced=carried.get(a.key)) for a in fresh]
                 self.requested_work = [r for r in self.requested_work
                                        if r.key not in taken] + fresh
                 # Under the lock too: queued_tasks is read-modify-written, so a press
@@ -4200,7 +4203,8 @@ class Store(QObject):
         """Mark the ask ``key`` as carried by network ``task`` ("" for none)."""
         with self._requested_lock:
             self.requested_work = [
-                dataclasses.replace(r, offered=task) if r.key == key else r
+                dataclasses.replace(r, offered=task, displaced=None if task else r.displaced)
+                if r.key == key else r
                 for r in self.requested_work]
 
     def _forget_offered(self, task: str) -> None:
@@ -6763,13 +6767,24 @@ class Store(QObject):
 
     def _withdraw_pipeline_asks(self, result: dict | None,
                                 handed: list[str] | None = None) -> None:
-        gone = set(pipeline.withdrawn(self.requested_work, result, fix=self.pipeline_fix,
-                                      fast_track=self.pipeline_fast_track,
-                                      rate=self.pipeline_rate, handed=handed,
-                                      off=self._pipeline_off()))
-        gone -= {e.id for e in self.starting_tasks}
+        def unowed(asks: list[autofix.RequestedWork]) -> set[str]:
+            return set(pipeline.withdrawn(asks, result, fix=self.pipeline_fix,
+                                          fast_track=self.pipeline_fast_track,
+                                          rate=self.pipeline_rate, handed=handed,
+                                          off=self._pipeline_off()))
+
+        starting = {e.id for e in self.starting_tasks}
+        gone = unowed(self.requested_work) - starting
         roots = len(review.repo_roots())
-        carried = set()
+        with self._requested_lock:
+            asks = self.requested_work
+            # A starting one may have booked its own offer under the displaced one's task id.
+            displaced = unowed([w.displaced for w in asks
+                                if w.displaced and w.key not in starting])
+            carried = {w.displaced.offered for w in asks if w.key in displaced}
+            if displaced:
+                self.requested_work = [dataclasses.replace(w, displaced=None)
+                                       if w.key in displaced else w for w in asks]
         for entry in [w for w in self.requested_work if w.key in gone]:
             self._forget_requested(entry.key)
             self._drop_queued_task(entry.key)
