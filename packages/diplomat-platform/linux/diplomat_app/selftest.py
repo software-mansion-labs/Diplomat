@@ -25,7 +25,7 @@ from diplomat_runtime import autofix, review, runner, usagescan
 from diplomat_runtime.models import API, Filters, Fmt
 from diplomat_runtime.prtarget import PRTarget
 from diplomat_runtime.review import ReviewConfig, repo_roots
-from .store import Store, tool_by_id
+from .store import Store, app_settings, others_threads_roots, tool_by_id
 
 
 def run_dump() -> int:
@@ -71,10 +71,11 @@ def run_dump() -> int:
     for p in t5:
         print(f"  #{p.number} @{p.author} [{'draft' if p.is_draft else 'ready'}] {Fmt.age(p.created_at)}")
 
-    t6 = sorted(Filters.my_unaddressed_review_prs(prs, me), key=lambda p: -p.number)
+    others = primary.key in others_threads_roots(app_settings())
+    t6 = sorted(Filters.my_unaddressed_review_prs(prs, me, others), key=lambda p: -p.number)
     print(f"\nTOOL 6 — my PRs w/ unaddressed reviews: {len(t6)}")
     for p in t6:
-        print(f"  #{p.number} @{p.author} {len(p.unaddressed_threads(me))} open thread(s)")
+        print(f"  #{p.number} @{p.author} {len(p.unaddressed_threads(me, others))} open thread(s)")
     return 0
 
 
@@ -144,7 +145,6 @@ def run_print_prompt(mode: str) -> int:
         me="latekvo",
         mark_ready=True,
         leave_reviews=True,
-        reply_to_reviews=True,
         specific_pr="337" if is_single else "",
         final_pass="final" in m,
     )

@@ -48,7 +48,7 @@ def _iso(dt) -> str:
     return dt.isoformat()
 
 
-def _fixture():
+def _fixture(others_threads: bool):
     """One fixture exercising every list, and the edges that shape a row.
 
     Returns ``(json_payload, prs, issues)`` — the same data twice, once in the
@@ -114,25 +114,29 @@ def _fixture():
                ready_for_review_at=None, files=["src/g.ts"],
                review_decision="APPROVED", review_threads=[]),
         # Mine with unaddressed threads: one owed, one resolved, one I answered
-        # last, one I cannot resolve, and a run's unanswered finding — the first and
-        # the last count, and the count is printed, so a triage disagreement shows up
-        # as a different row.
+        # last, one I cannot resolve, a run's unanswered finding, and one of mine a
+        # reviewer answered — the first only with others' threads on, the last two
+        # always; the count is printed, so a triage disagreement shows up as a
+        # different row.
         OpenPR(number=107, title="My reviewed PR", url="https://x/pull/107",
                is_draft=False, author=ME, created_at=created_9_5d,
                ready_for_review_at=None, files=["src/d.ts"],
                review_decision="CHANGES_REQUESTED",
                review_threads=[
                    ReviewThread(is_resolved=False, viewer_can_resolve=True,
-                                last_comment_author="reviewer"),
+                                last_comment_author="reviewer", opener="reviewer"),
                    ReviewThread(is_resolved=True, viewer_can_resolve=True,
-                                last_comment_author="reviewer"),
+                                last_comment_author="reviewer", opener=ME),
                    ReviewThread(is_resolved=False, viewer_can_resolve=True,
-                                last_comment_author=ME),
+                                last_comment_author=ME, opener=ME),
                    ReviewThread(is_resolved=False, viewer_can_resolve=False,
-                                last_comment_author="reviewer"),
+                                last_comment_author="reviewer", opener=ME),
                    # A run's unanswered finding, posted under my login: owed.
                    ReviewThread(is_resolved=False, viewer_can_resolve=True,
-                                last_comment_author=ME, unanswered_run_finding=True),
+                                last_comment_author=ME, unanswered_run_finding=True,
+                                opener=ME),
+                   ReviewThread(is_resolved=False, viewer_can_resolve=True,
+                                last_comment_author="reviewer", opener=ME.upper()),
                ]),
         # Mine, exactly ONE owed thread — the singular "1 open thread".
         OpenPR(number=108, title="One open thread", url="https://x/pull/108",
@@ -141,7 +145,16 @@ def _fixture():
                review_decision="CHANGES_REQUESTED",
                review_threads=[
                    ReviewThread(is_resolved=False, viewer_can_resolve=True,
-                                last_comment_author="reviewer"),
+                                last_comment_author="reviewer", opener=ME),
+               ]),
+        # Mine, owed only a thread someone else started: listed with others' threads on.
+        OpenPR(number=112, title="Their thread", url="https://x/pull/112",
+               is_draft=False, author=ME, created_at=created_3_5d,
+               ready_for_review_at=None, files=["src/h.ts"],
+               review_decision="CHANGES_REQUESTED",
+               review_threads=[
+                   ReviewThread(is_resolved=False, viewer_can_resolve=True,
+                                last_comment_author="carol", opener="reviewer"),
                ]),
         # An UPPERCASE variant of my own login on the last comment: GitHub logins
         # are case-insensitive, so this thread is mine and must NOT count.
@@ -185,6 +198,7 @@ def _fixture():
 
     payload = {
         "me": ME,
+        "othersThreads": others_threads,
         "prs": [
             {
                 "number": p.number, "title": p.title, "url": p.url,
@@ -197,7 +211,8 @@ def _fixture():
                     {"isResolved": t.is_resolved,
                      "viewerCanResolve": t.viewer_can_resolve,
                      "lastCommentAuthor": t.last_comment_author,
-                     "unansweredRunFinding": t.unanswered_run_finding}
+                     "unansweredRunFinding": t.unanswered_run_finding,
+                     "opener": t.opener}
                     for t in p.review_threads
                 ],
             }
@@ -229,8 +244,9 @@ def _swift_rows(payload: dict) -> dict:
     return json.loads(proc.stdout)
 
 
-def _python_rows(prs, issues) -> dict:
+def _python_rows(prs, issues, others_threads: bool) -> dict:
     store = Store()
+    store.others_threads_on = lambda _key: others_threads
     store.me = ME
     store.prs = prs
     store.issues = issues
@@ -246,10 +262,10 @@ def _python_rows(prs, issues) -> dict:
     return out
 
 
-@pytest.fixture(scope="module")
-def rows():
-    payload, prs, issues = _fixture()
-    return _swift_rows(payload), _python_rows(prs, issues)
+@pytest.fixture(scope="module", params=[False, True], ids=["own-threads", "others-threads"])
+def rows(request):
+    payload, prs, issues = _fixture(request.param)
+    return _swift_rows(payload), _python_rows(prs, issues, request.param)
 
 
 def test_both_platforms_cover_the_same_tools(rows):
@@ -298,3 +314,19 @@ def test_the_fixture_exercises_the_optional_third_line(rows):
     issues = python["unaddressedIssues"]
     assert any(row["line3"] is None for row in issues)
     assert any(row["line3"] is not None for row in issues)
+
+
+def test_others_threads_decide_which_of_my_prs_are_listed():
+    """Off, a PR owed only a thread someone else started drops, and a PR's count is of
+    threads I started."""
+    lists = {}
+    for others in (False, True):
+        payload, prs, issues = _fixture(others)
+        lists[others] = [(r["id"], r["line2"].rsplit(" · ", 1)[1])
+                         for r in _swift_rows(payload)["myUnaddressed"]]
+        python = _python_rows(prs, issues, others)["myUnaddressed"]
+        assert [(r["id"], r["line2"].rsplit(" · ", 1)[1]) for r in python] == lists[others]
+    assert lists == {
+        False: [(108, "1 open thread"), (107, "2 open threads")],
+        True: [(112, "1 open thread"), (108, "1 open thread"), (107, "3 open threads")],
+    }

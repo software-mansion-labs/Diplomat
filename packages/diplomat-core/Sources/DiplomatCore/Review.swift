@@ -92,7 +92,14 @@ public struct ReviewConfig: Codable, Equatable {
 
     public var markReady: Bool        // mark perfectly-clean PRs ready for review
     public var leaveReviews: Bool     // formal review — for OTHERS' PRs (and a specific PR)
-    public var replyToReviews: Bool   // reply to others' threads — on MY PRs (and a specific PR)
+    /// May post on, and resolve, threads and comments others started; off, the prompt
+    /// forbids it (`blocks.ownThreadsOnly`). Stored as `othersThreads`: a queued config
+    /// without that key reads as off.
+    public var replyToReviews: Bool {
+        get { othersThreads == true }
+        set { othersThreads = newValue }
+    }
+    private var othersThreads: Bool?
 
     public var includeDrafts: Bool
     public var includeReady: Bool
@@ -131,7 +138,7 @@ public struct ReviewConfig: Codable, Equatable {
 
     public init(depth: String = "", target: Target = .mine, username: String = "",
                 me: String = "", markReady: Bool = true, leaveReviews: Bool = true,
-                replyToReviews: Bool = true, includeDrafts: Bool = true,
+                replyToReviews: Bool = false, includeDrafts: Bool = true,
                 includeReady: Bool = true, specificPR: String = "", finalPass: Bool = false,
                 softApprove: Bool = true, specificAuthor: SpecificAuthor = .unknown,
                 fastTrack: Bool? = nil) {
@@ -141,7 +148,7 @@ public struct ReviewConfig: Codable, Equatable {
         self.me = me
         self.markReady = markReady
         self.leaveReviews = leaveReviews
-        self.replyToReviews = replyToReviews
+        self.othersThreads = replyToReviews
         self.includeDrafts = includeDrafts
         self.includeReady = includeReady
         self.specificPR = specificPR
@@ -301,6 +308,11 @@ public struct ReviewConfig: Codable, Equatable {
         return effSoftApprove ? blocks["softApprove"] : silent ? blocks["noVerdict"].map(fill) : nil
     }
 
+    /// The rule keeping this run off threads others started, unless it may answer them.
+    private func ownThreadsOnly(_ blocks: [String: String]) -> String? {
+        replyToReviews ? nil : blocks["ownThreadsOnly"].map(fill)
+    }
+
     /// A single-PR block with its placeholders filled.
     private func fill(_ s: String) -> String {
         let (owner, repo) = targetRepo
@@ -369,6 +381,7 @@ public struct ReviewConfig: Codable, Equatable {
         // for someone else's branch, which we don't touch.
         if !isReviewOnly, let b = blocks["noAttribution"] { out.append(b) }
         if let b = verdictClose(blocks) { out.append(b) }
+        if let b = ownThreadsOnly(blocks) { out.append(b) }
         // Every comment/review this run posts carries the Diplomat attribution tag.
         if let b = diplomatTag(blocks) { out.append(b) }
 
@@ -405,6 +418,7 @@ public struct ReviewConfig: Codable, Equatable {
         // No final verdict for my own PR — I don't approve my own work. The reviewer-
         // findings block above already covers others' threads (so the separate reply
         // block is redundant here).
+        if let b = ownThreadsOnly(blocks) { out.append(b) }
         // Thread replies this run posts carry the Diplomat attribution tag.
         if let b = diplomatTag(blocks) { out.append(b) }
         return out.filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -428,6 +442,7 @@ public struct ReviewConfig: Codable, Equatable {
         out += reviewBlocks(blocks)
         out.append(fill(specific["otherNoMarkReady"] ?? ""))
         if let b = verdictClose(blocks, silent: true) { out.append(b) }
+        if let b = ownThreadsOnly(blocks) { out.append(b) }
         // Every review/comment this run posts carries the Diplomat attribution tag.
         if let b = diplomatTag(blocks) { out.append(b) }
         return out.filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -457,6 +472,7 @@ public struct ReviewConfig: Codable, Equatable {
         out.append(chosen.fragment)
         if let bar = blocks["bar"] { out.append(bar) }
         if let b = diplomatTag(blocks) { out.append(b) }
+        if let b = ownThreadsOnly(blocks) { out.append(b) }
 
         // CASE A — it's mine: fix it on the branch.
         out.append(fill(specific["mineHeader"] ?? ""))

@@ -746,7 +746,8 @@ class PerAuthorDepth(Editor):
 # MARK: Pipeline
 
 
-class PipelineRepos(Editor):
+class RepoSwitches(Editor):
+    """One switch per repo root, reading ``_is_on`` and writing ``_set``."""
     spans = True
 
     def __init__(self, view, row: Row) -> None:
@@ -770,24 +771,45 @@ class PipelineRepos(Editor):
             self._grid.addWidget(text_label(named, 13, tone=PRIMARY, wrap=False), i, 0)
             switch = SwitchToggle(accent(self))
             switch.setAccessibleName(named)
-            switch.setChecked(self.store.pipeline_on(r.key))
+            switch.setChecked(self._is_on(r.key))
             switch.toggled.connect(lambda on, key=r.key: self._on(key, on))
             self._grid.addWidget(switch, i, 1)
             self.switches[r.key] = switch
 
     def _on(self, key: str, on: bool) -> None:
-        if self._syncing:
-            return
-        self.store.set_pipeline_root(key, on)
-        if on:
-            self.store.run_pipeline_sync_async()
+        if not self._syncing:
+            self._set(key, on)
 
     def refresh(self) -> None:
         # Not blockSignals: the knob moves on the switch's own toggled.
         self._syncing = True
         for key, switch in self.switches.items():
-            switch.setChecked(self.store.pipeline_on(key))
+            switch.setChecked(self._is_on(key))
         self._syncing = False
+
+    def _is_on(self, key: str) -> bool:
+        raise NotImplementedError
+
+    def _set(self, key: str, on: bool) -> None:
+        raise NotImplementedError
+
+
+class PipelineRepos(RepoSwitches):
+    def _is_on(self, key: str) -> bool:
+        return self.store.pipeline_on(key)
+
+    def _set(self, key: str, on: bool) -> None:
+        self.store.set_pipeline_root(key, on)
+        if on:
+            self.store.run_pipeline_sync_async()
+
+
+class OthersThreadsRepos(RepoSwitches):
+    def _is_on(self, key: str) -> bool:
+        return self.store.others_threads_on(key)
+
+    def _set(self, key: str, on: bool) -> None:
+        self.store.set_others_threads(key, on)
 
 
 class PipelineLimits(Editor):
@@ -1207,6 +1229,7 @@ EDITORS: dict[str, type[Editor]] = {
     "otherRepos": OtherRepos,
     "perAuthorDepth": PerAuthorDepth,
     "pipelineRepos": PipelineRepos,
+    "othersThreadsRepos": OthersThreadsRepos,
     "pipelineLimits": PipelineLimits,
     "linearLogin": LinearLogin,
     "slackLogin": SlackLogin,

@@ -25,21 +25,23 @@ import urllib.parse
 from diplomat_runtime import commands, core, gh, gitlab, glab
 from diplomat_runtime.autofix import (PRSnapshot, ReviewRequest, bases_needed,
                                       ci_base_commits, ci_base_ref, ci_read)
-from diplomat_runtime.models import (API, complete_review_threads,
-                                     is_unanswered_run_finding, thread_owed)
+from diplomat_runtime.models import (API, complete_review_threads, is_unanswered_run_finding,
+                                     thread_is_mine, thread_opener, thread_owed)
 from diplomat_runtime.prref import LocalRepo, item_key
 
 
-def _owed_thread(thread: dict, me: str) -> bool:
+def _owed_thread(thread: dict, me: str, others: bool) -> bool:
     """A review thread I still owe a reply on (:func:`models.thread_owed`)."""
     comments = (thread.get("comments") or {}).get("nodes") or []
     last = comments[-1] if comments else None
     login = ((last or {}).get("author") or {}).get("login") if last else None
-    return thread_owed(bool(thread.get("isResolved")), thread.get("viewerCanResolve"), login, me,
-                       is_unanswered_run_finding(thread))
+    return thread_owed(bool(thread.get("isResolved")), thread.get("viewerCanResolve"), login,
+                       thread_opener(thread), me, others, is_unanswered_run_finding(thread))
 
 
-def _parse_snapshots(env: dict, me: str) -> list[PRSnapshot]:
+def _parse_snapshots(env: dict, me: str, others: bool) -> list[PRSnapshot]:
+    """Twin of ``AutofixMonitor.parse``: ``others`` off, the review signals count only
+    threads I started."""
     nodes = ((env.get("data") or {}).get("search") or {}).get("nodes") or []
     out: list[PRSnapshot] = []
     for n in nodes:
@@ -48,9 +50,10 @@ def _parse_snapshots(env: dict, me: str) -> list[PRSnapshot]:
         number = n.get("number")
         if number is None:  # non-PR search node
             continue
-        threads = (n.get("reviewThreads") or {}).get("nodes") or []
-        unresolved = sum(1 for t in threads if t and not t.get("isResolved"))
-        i_owe = sum(1 for t in threads if t and _owed_thread(t, me))
+        threads = [t for t in (n.get("reviewThreads") or {}).get("nodes") or []
+                   if t and (others or thread_is_mine(thread_opener(t), me))]
+        unresolved = sum(1 for t in threads if not t.get("isResolved"))
+        i_owe = sum(1 for t in threads if _owed_thread(t, me, others))
         # GitLab's adapter carries no checks, so its merge requests owe no CI fix.
         ci_state, ci_failing = ci_read(n)
         out.append(
@@ -60,7 +63,8 @@ def _parse_snapshots(env: dict, me: str) -> list[PRSnapshot]:
                 url=n.get("url") or "",
                 is_draft=bool(n.get("isDraft")),
                 mergeable=n.get("mergeable") or "UNKNOWN",
-                review_decision=n.get("reviewDecision") or "",
+                # A verdict is always someone else's review.
+                review_decision=(n.get("reviewDecision") or "") if others else "",
                 threads_unresolved=unresolved,
                 threads_i_owe=i_owe,
                 head_sha=n.get("headRefOid") or "",
@@ -85,7 +89,7 @@ def _recheck(root: LocalRepo, number: int) -> str:
         return "UNKNOWN"
 
 
-def fetch_snapshots(root: LocalRepo, me: str) -> list[PRSnapshot]:
+def fetch_snapshots(root: LocalRepo, me: str, others: bool) -> list[PRSnapshot]:
     """One GraphQL search over my open, authored PRs (``assets/graphql/monitor-prs``);
     on GitHub, one read of each further page of a PR's review threads (``pr-threads``)
     and one of each base branch a PR failing a check targets (``base-checks``) to judge
@@ -97,12 +101,12 @@ def fetch_snapshots(root: LocalRepo, me: str) -> list[PRSnapshot]:
         for node in env["data"]["search"]["nodes"]:
             if node["mergeable"] == "UNKNOWN":
                 node["mergeable"] = _recheck(root, node["number"])
-        return _parse_snapshots(env, me)
+        return _parse_snapshots(env, me, others)
     q = f"repo:{root.slug} author:{me} is:pr is:open"
     env = gh.graphql("monitor-prs", variables={"q": q})
     complete_review_threads(env["data"]["search"]["nodes"],
                             lambda number, after: API.review_threads_page(root, number, after))
-    snaps = _parse_snapshots(env, me)
+    snaps = _parse_snapshots(env, me, others)
     bases = {b: ci_base_commits(gh.graphql("base-checks", repo=(root.owner, root.repo),
                                            variables={"ref": ci_base_ref(b)}))
              for b in bases_needed(snaps)}

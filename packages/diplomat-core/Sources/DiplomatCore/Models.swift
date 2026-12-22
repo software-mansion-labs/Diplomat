@@ -44,11 +44,11 @@ public struct OpenPR: Identifiable {
     }
 
     /// Review threads on *my* PR that I still owe a response on (`ThreadTriage.owed`).
-    public func unaddressedThreads(me: String) -> [ReviewThread] {
+    public func unaddressedThreads(me: String, othersThreads: Bool) -> [ReviewThread] {
         reviewThreads.filter {
             ThreadTriage.owed(isResolved: $0.isResolved, viewerCanResolve: $0.viewerCanResolve,
-                              lastCommentAuthor: $0.lastCommentAuthor, me: me,
-                              unansweredRunFinding: $0.unansweredRunFinding)
+                              lastCommentAuthor: $0.lastCommentAuthor, opener: $0.opener, me: me,
+                              othersThreads: othersThreads, unansweredRunFinding: $0.unansweredRunFinding)
         }
     }
 }
@@ -58,15 +58,28 @@ public struct OpenPR: Identifiable {
 /// with divergent semantics (one case-sensitive, one not) so the panel and the
 /// automation could disagree about the same thread.
 public enum ThreadTriage {
-    /// Owed = unresolved, resolvable by me, and either the latest comment isn't mine (so the
+    /// Owed = unresolved, resolvable by me, mine unless `othersThreads` (the repo answers
+    /// threads others started), and either the latest comment isn't mine (so the
     /// reviewer is waiting on me) or the thread is a run's unanswered finding: a run posts
     /// under my login, so its finding would otherwise read as answered. Login comparison is
     /// case-insensitive — GitHub logins are — and a missing `viewerCanResolve` defaults to owed.
     public static func owed(isResolved: Bool, viewerCanResolve: Bool?,
-                            lastCommentAuthor: String?, me: String,
-                            unansweredRunFinding: Bool) -> Bool {
-        guard !isResolved, viewerCanResolve ?? true else { return false }
+                            lastCommentAuthor: String?, opener: String?, me: String,
+                            othersThreads: Bool, unansweredRunFinding: Bool) -> Bool {
+        guard !isResolved, viewerCanResolve ?? true,
+              othersThreads || isMine(opener: opener, me: me) else { return false }
         return unansweredRunFinding || lastCommentAuthor?.lowercased() != me.lowercased()
+    }
+
+    /// A thread I started, whoever replied in it since. An unknown opener is not me.
+    public static func isMine(opener: String?, me: String) -> Bool {
+        opener?.lowercased() == me.lowercased()
+    }
+
+    /// Who started a thread, read off its last comment: a reply's `replyTo` is the thread's
+    /// first comment, and a thread of one comment is its own.
+    public static func opener(commentCount: Int?, lastAuthor: String?, replyToAuthor: String?) -> String? {
+        replyToAuthor ?? (commentCount == 1 ? lastAuthor : nil)
     }
 
     /// A thread that is one tagged comment and nothing else: a finding a run opened that
@@ -82,13 +95,16 @@ public struct ReviewThread {
     /// nil when the answer does not say (a GitLab discussion without notes).
     public let viewerCanResolve: Bool?
     public let lastCommentAuthor: String?
+    /// Who wrote its first comment (`ThreadTriage.opener`), nil when unknown.
+    public let opener: String?
     public let unansweredRunFinding: Bool
 
     public init(isResolved: Bool, viewerCanResolve: Bool?, lastCommentAuthor: String?,
-                unansweredRunFinding: Bool = false) {
+                opener: String? = nil, unansweredRunFinding: Bool = false) {
         self.isResolved = isResolved
         self.viewerCanResolve = viewerCanResolve
         self.lastCommentAuthor = lastCommentAuthor
+        self.opener = opener
         self.unansweredRunFinding = unansweredRunFinding
     }
 }
@@ -216,9 +232,9 @@ public enum Filters {
         let approved = cfg?.approvedDecision ?? "APPROVED"
         return prs.filter { $0.author == me && $0.reviewDecision == approved }
     }
-    public static func myUnaddressedReviewPRs(_ prs: [OpenPR], me: String) -> [OpenPR] {
+    public static func myUnaddressedReviewPRs(_ prs: [OpenPR], me: String, othersThreads: Bool) -> [OpenPR] {
         guard !me.isEmpty else { return [] }
-        return prs.filter { $0.author == me && !$0.unaddressedThreads(me: me).isEmpty }
+        return prs.filter { $0.author == me && !$0.unaddressedThreads(me: me, othersThreads: othersThreads).isEmpty }
     }
 
     /// The PRs one Review-PRs sweep covers: `author`'s open PRs, in whichever of the
@@ -393,10 +409,14 @@ public enum API {
                 reviewDecision: n.reviewDecision,
                 mergeable: n.mergeable ?? "UNKNOWN",
                 reviewThreads: n.reviewThreads.nodes.map { t in
-                    ReviewThread(
+                    let last = t.comments.nodes.last
+                    return ReviewThread(
                         isResolved: t.isResolved,
                         viewerCanResolve: t.viewerCanResolve,
-                        lastCommentAuthor: t.comments.nodes.last?.author?.login,
+                        lastCommentAuthor: last?.author?.login,
+                        opener: ThreadTriage.opener(commentCount: t.comments.totalCount,
+                                                    lastAuthor: last?.author?.login,
+                                                    replyToAuthor: last?.replyTo?.author?.login),
                         unansweredRunFinding: ThreadTriage.isUnansweredRunFinding(
                             commentCount: t.comments.totalCount,
                             lastCommentBody: t.comments.nodes.last?.body)
@@ -542,7 +562,8 @@ private struct PRResponse: Decodable {
     struct ThreadComments: Decodable {
         let totalCount: Int?
         let nodes: [ThreadComment]
-        struct ThreadComment: Decodable { let author: Author?; let body: String? }
+        struct ThreadComment: Decodable { let author: Author?; let body: String?; let replyTo: Reply? }
+        struct Reply: Decodable { let author: Author? }
     }
 }
 

@@ -292,6 +292,9 @@ public struct CommandConfig: Codable, Equatable {
     /// front-end sets it to the root when it builds the prompt, as the CLI does from the
     /// payload's `home`.
     public var home: PRRef.LocalRepo?
+    /// May post on, and resolve, threads others started (the root's switch); off, the
+    /// prompt forbids it. Never encoded, like `home`: set when the prompt is built.
+    public var othersThreads = false
 
     /// The most of a comment's body the prompt quotes.
     public static let maxQuoted = 4000
@@ -374,7 +377,9 @@ public struct CommandConfig: Codable, Equatable {
             }
         }
         let rating = ["url": url, "folder": PipelineSetRating.folder(PipelineLog.dir).path]
-        for name in [onPR ? "pr" : "issue", "rating", "reply", "bar", "summary", "trailer"] {
+        let names = [onPR ? "pr" : "issue", "rating", "reply"] + (othersThreads ? [] : ["ownThreadsOnly"])
+            + ["bar", "summary", "trailer"]
+        for name in names {
             if let b = blocks[name] { out.append(name == "rating" ? CommsText.fill(b, rating) : b) }
         }
         if let b = blocks["diplomatTag"] { out.append(AgentModel.fillTag(b, model: AgentModel.detected())) }

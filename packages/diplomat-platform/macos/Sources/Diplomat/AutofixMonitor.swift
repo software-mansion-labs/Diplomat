@@ -17,13 +17,15 @@ enum AutofixMonitor {
     /// failed read of a PR's review threads past the first page (`pr-threads`). GraphQL never
     /// makes GitLab check mergeability, so an unchecked merge request is re-read through
     /// `API.recheckedMergeable`, staying `UNKNOWN` if that has no definite answer.
-    static func fetchSnapshots(root: PRRef.LocalRepo, me: String) async throws -> [PRSnapshot] {
+    static func fetchSnapshots(root: PRRef.LocalRepo, me: String,
+                               othersThreads: Bool) async throws -> [PRSnapshot] {
         guard root.isGitLab else {
             let q = "repo:\(root.owner)/\(root.repo) author:\(me) is:pr is:open"
             let snaps = try parse(try await ReviewThreadPages.complete(
                 try await GH.graphql("monitor-prs", repo: nil, variables: [("q", q)]),
                 path: ["data", "search", "nodes"],
-                page: { try await API.reviewThreadsPage(root, number: $0, after: $1) }), me: me)
+                page: { try await API.reviewThreadsPage(root, number: $0, after: $1) }),
+                me: me, othersThreads: othersThreads)
             var bases: [String: [CIRead.BaseCommit]] = [:]
             for base in CIRead.basesNeeded(snaps) {
                 bases[base] = try CIRead.baseCommits(try await GH.graphql(
@@ -36,7 +38,7 @@ enum AutofixMonitor {
         var snaps: [PRSnapshot] = []
         for s in try parse(try GitLab.monitorPRs(try await GLab.graphql(
             "gitlab-monitor-prs", host: root.host,
-            variables: [("path", root.slug), ("author", me)])), me: me) {
+            variables: [("path", root.slug), ("author", me)])), me: me, othersThreads: othersThreads) {
             guard s.mergeable == "UNKNOWN",
                   let m = try? await API.recheckedMergeable(number: s.number, root: root) else {
                 snaps.append(s)
@@ -266,8 +268,9 @@ enum AutofixMonitor {
     /// Decode the GraphQL search response into snapshots. Non-PR search nodes (no
     /// `number`) are skipped. `me` distinguishes threads I still owe a reply on from ones
     /// waiting on the reviewer — via the shared `ThreadTriage.owed` rule (same one the
-    /// Tool 6 list uses). Failing checks are judged against the base by `fetchSnapshots`.
-    static func parse(_ data: Data, me: String = "") throws -> [PRSnapshot] {
+    /// Tool 6 list uses). `othersThreads` off, the review signals count only threads I
+    /// started. Failing checks are judged against the base by `fetchSnapshots`.
+    static func parse(_ data: Data, me: String = "", othersThreads: Bool) throws -> [PRSnapshot] {
         struct Resp: Decodable {
             let data: DataField
             struct DataField: Decodable { let search: Search }
@@ -291,17 +294,26 @@ enum AutofixMonitor {
                 let viewerCanResolve: Bool?
                 let comments: Comments?
                 struct Comments: Decodable { let totalCount: Int?; let nodes: [Comment] }
-                struct Comment: Decodable { let author: Author?; let body: String? }
+                struct Comment: Decodable { let author: Author?; let body: String?; let replyTo: Reply? }
+                struct Reply: Decodable { let author: Author? }
             }
         }
         let r = try JSONDecoder().decode(Resp.self, from: data)
         return r.data.search.nodes.compactMap { n -> PRSnapshot? in
             guard let number = n.number else { return nil }
-            let threads = n.reviewThreads?.nodes ?? []
+            func opener(_ t: Resp.Thread) -> String? {
+                let last = t.comments?.nodes.last
+                return ThreadTriage.opener(commentCount: t.comments?.totalCount, lastAuthor: last?.author?.login,
+                                           replyToAuthor: last?.replyTo?.author?.login)
+            }
+            let threads = (n.reviewThreads?.nodes ?? []).filter {
+                othersThreads || ThreadTriage.isMine(opener: opener($0), me: me)
+            }
             let unresolved = threads.filter { !$0.isResolved }.count
             let iOwe = threads.filter { t in
                 ThreadTriage.owed(isResolved: t.isResolved, viewerCanResolve: t.viewerCanResolve,
-                                  lastCommentAuthor: t.comments?.nodes.last?.author?.login, me: me,
+                                  lastCommentAuthor: t.comments?.nodes.last?.author?.login, opener: opener(t),
+                                  me: me, othersThreads: othersThreads,
                                   unansweredRunFinding: ThreadTriage.isUnansweredRunFinding(
                                       commentCount: t.comments?.totalCount,
                                       lastCommentBody: t.comments?.nodes.last?.body))
@@ -315,7 +327,8 @@ enum AutofixMonitor {
                 url: n.url ?? "",
                 isDraft: n.isDraft ?? false,
                 mergeable: n.mergeable ?? "UNKNOWN",
-                reviewDecision: n.reviewDecision ?? "",
+                // A verdict is always someone else's review.
+                reviewDecision: othersThreads ? n.reviewDecision ?? "" : "",
                 threadsUnresolved: unresolved,
                 threadsIOwe: iOwe,
                 headSha: head,

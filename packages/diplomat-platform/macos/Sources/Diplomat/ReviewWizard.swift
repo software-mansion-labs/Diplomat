@@ -147,8 +147,10 @@ enum AgentSpawner {
     enum SpawnError: LocalizedError {
         case write(String)
         case osascript(code: Int32, stderr: String)
-        /// `terminal` is nil for a headless spawn, which opened no window.
-        case neverStarted(terminal: String?, waited: TimeInterval, tokenItem: String = "")
+        /// `terminal` is nil for a headless spawn, which opened no window. `screen` is what
+        /// its tmux session showed (`abandon`).
+        case neverStarted(terminal: String?, waited: TimeInterval, tokenItem: String = "",
+                          screen: String = "")
         case noToken(item: String)
         case headless
         case network
@@ -164,14 +166,14 @@ enum AgentSpawner {
             case .osascript(let code, let stderr):
                 let s = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
                 return "osascript exited \(code): \(s.isEmpty ? "(no stderr)" : s)"
-            case .neverStarted(let terminal, let waited, let tokenItem):
+            case .neverStarted(let terminal, let waited, let tokenItem, let screen):
                 // The token gate stops the command before its pid file, and the window
                 // that showed why is closed with the failed spawn.
                 let token = tokenItem.isEmpty ? ""
                     : ", or no agent token could be read from Keychain item '\(tokenItem)'"
                 let opened = terminal.map { "\($0) opened a window" } ?? "tmux opened a session"
                 return "\(opened) but never ran the command "
-                    + "(no pid file after \(Int(waited))s\(token))"
+                    + "(no pid file after \(Int(waited))s\(token))" + AgentState.screenNote(screen)
             case .noToken(let item):
                 return "no agent token in Keychain item '\(item)'"
             case .detached:
@@ -312,18 +314,27 @@ enum AgentSpawner {
             tty = pane
         }
         guard started(plan.pidPath, by: deadline) else {
-            // The window or session exists and is empty — a Ghostty surface that failed to
-            // initialise still gets one, and it would otherwise sit there for good.
-            _ = AgentWindows.close(window)
-            // A 2.x turn runs in the shared service, not the window, so one the command
-            // started after the deadline would outlive the close.
-            if let session = plan.serviceSession { OpenCodeProbe.interrupt(sessionID: session) }
-            throw SpawnError.neverStarted(terminal: term?.title,
-                                          waited: AgentState.spawnGrace,
-                                          tokenItem: plan.tokenItem)
+            throw abandon(window, terminal: term, plan: plan)
         }
         return SpawnResult(terminal: term, window: window,
                            tty: AgentProbes.shortTTY(tty))
+    }
+
+    /// Close the window of a spawn whose command never ran, and say so. A tmux session's
+    /// screen is read first, while it is still there: an rc waiting on input shows there
+    /// what it is asking, and nothing else records it.
+    static func abandon(_ window: AgentWindows.Handle, terminal term: SpawnTerminal?,
+                        plan: SpawnPlan) -> SpawnError {
+        let inTmux = [AgentWindows.detached, SpawnTerminal.ghostty.rawValue].contains(window.terminal)
+        let screen = inTmux ? TerminalFocus.screen(session: window.sessionID) ?? "" : ""
+        // The window or session exists and is empty — a Ghostty surface that failed to
+        // initialise still gets one, and it would otherwise sit there for good.
+        _ = AgentWindows.close(window)
+        // A 2.x turn runs in the shared service, not the window, so one the command
+        // started after the deadline would outlive the close.
+        if let session = plan.serviceSession { OpenCodeProbe.interrupt(sessionID: session) }
+        return .neverStarted(terminal: term?.title, waited: AgentState.spawnGrace,
+                             tokenItem: plan.tokenItem, screen: screen)
     }
 
     /// Whether the spawned command ever ran, waiting until `deadline` for it to say so.
@@ -565,7 +576,7 @@ enum AgentSpawner {
         return url
     }
 
-    /// `cd '<repo>' 2>/dev/null; unset DIPLOMAT_SLACK_TOKEN DIPLOMAT_LINEAR_TOKEN; "$SHELL" -i -c 'printf %s $$ > <pid>; unset DIPLOMAT_SLACK_TOKEN DIPLOMAT_LINEAR_TOKEN; <agent>'; { printf %s $? > '<done>'; } 2>/dev/null || :`
+    /// `cd '<repo>' 2>/dev/null; unset DIPLOMAT_SLACK_TOKEN DIPLOMAT_LINEAR_TOKEN; DISABLE_AUTO_UPDATE=true "$SHELL" -i -c 'printf %s $$ > <pid>; unset DIPLOMAT_SLACK_TOKEN DIPLOMAT_LINEAR_TOKEN; <agent>'; { printf %s $? > '<done>'; } 2>/dev/null || :`
     ///
     /// `<agent>` is `AgentRunner.agentCommand` — `claude "$(cat '<promptfile>')"` or the
     /// OpenCode spelling of the same thing. Everything around it is identical for both,
@@ -624,12 +635,18 @@ enum AgentSpawner {
                                              settingsFile: plan.settingsPath)
         let account = ClaudeAccounts.shellPrefix(plan.runner == .claude ? plan.account : nil)
         let inner = "printf %s $$ > \(shq(plan.pidPath)); unset \(SlackToken.envVar) \(LinearAPI.envVar); \(account)\(agent)"
-        var body = "\"$SHELL\" -i -c \(shq(inner)); " + sentinel(plan.donePath)
+        var body = "\(omzUpdateOff) \"$SHELL\" -i -c \(shq(inner)); " + sentinel(plan.donePath)
         if let token = tokenExport(keychainItem: plan.tokenItem) {
             body = "\(token) && { \(body); }"
         }
         return "cd \(shq(plan.directory ?? repoPath)) 2>/dev/null; unset \(SlackToken.envVar) \(LinearAPI.envVar); " + body
     }
+
+    /// Turns off oh-my-zsh's update check, which in its default mode stops an interactive
+    /// shell on a tty at "Would you like to update? [Y/n]" every 13 days, before its `-c`
+    /// command runs. A `:omz:update mode` zstyle outranks it. Twin of
+    /// `review.OMZ_UPDATE_OFF`.
+    static let omzUpdateOff = "DISABLE_AUTO_UPDATE=true"
 
     /// Appended to the audit line of a run spawned behind `tokenExport`. Same text on
     /// the Linux side (`review.TOKEN_AUDIT_NOTE`).
@@ -970,7 +987,8 @@ struct ReviewWizardView: View {
     @State private var username = ""
     @State private var markReady = true
     @State private var leaveReviews = true
-    @State private var replyToReviews = true
+    /// The target repo's setting (`othersThreadsOn`) until toggled, again on a new target repo.
+    @State private var replyToReviews = false
     @State private var includeDrafts = true
     @State private var includeReady = true
     @State private var specificPR = ""
@@ -1049,6 +1067,9 @@ struct ReviewWizardView: View {
         .animation(.easeInOut(duration: 0.22), value: includeReady)
         .onChange(of: specificPR) { refreshAuthor() }
         .onChange(of: target) { refreshAuthor() }
+        .onChange(of: config.targetLocal?.key, initial: true) {
+            replyToReviews = config.targetLocal.map(store.othersThreadsOn) ?? false
+        }
         // SPAWN waits for the author, so a failed lookup is retried on each refresh.
         .onChange(of: store.lastUpdated) {
             if target == .specific, specificAuthorLogin == nil, !authorLoading { refreshAuthor() }

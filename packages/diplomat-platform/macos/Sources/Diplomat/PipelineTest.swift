@@ -323,6 +323,11 @@ private extension PipelineTestRun {
               Store.pipelineByRootJSON(["gitlab.com/g/third", "o/r"]) == #"["gitlab.com/g/third","o/r"]"#
                   && launched(["pipelineRoots": #"["O/R"]"#]).pipelineRoots == ["o/r"]
                   && launched(["pipelineRoots": ""]).pipelineRoots == nil)
+        let othersOn = launched(["othersThreadsRoots": Store.pipelineByRootJSON(["gitlab.com/g/third", "o/r"])])
+        check("Reply on others' review threads: unset, no root on; set, the array a launch reads back",
+              launched(["othersThreadsRoots": ""]).othersThreadsRoots == []
+                  && othersOn.othersThreadsRoots == ["o/r", "gitlab.com/g/third"]
+                  && othersOn.othersThreadsOn(PRRef.LocalRepo(owner: "O", repo: "R", path: "")))
         let rootsKept = store.roots
         let (lab, web) = (rootsKept[1], PRRef.LocalRepo(owner: "o", repo: "web", path: scratch.path))
         let rootsEpoch = store.pipelineEpoch

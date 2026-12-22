@@ -269,7 +269,7 @@ enum TrackTest {
            ]}}
         ]}}}
         """
-        let parsed = (try? AutofixMonitor.parse(Data(parseJSON.utf8), me: "me"))?.first
+        let parsed = (try? AutofixMonitor.parse(Data(parseJSON.utf8), me: "me", othersThreads: true))?.first
         check("parse counts all unresolved threads", parsed?.threadsUnresolved == 5)
         check("parse counts only threads I owe a reply on, a run's unanswered finding among them",
               parsed?.threadsIOwe == 2)

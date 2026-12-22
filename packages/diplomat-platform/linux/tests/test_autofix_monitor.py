@@ -10,6 +10,7 @@ needs.
 
 from __future__ import annotations
 
+import functools
 import json
 
 import pytest
@@ -74,7 +75,7 @@ def _flaky(monkeypatch, payload: bytes, failures: int):
 
 def test_snapshot_fetch_survives_a_transient_failure(monkeypatch):
     calls = _flaky(monkeypatch, SNAPSHOTS, failures=1)
-    snaps = autofixmonitor.fetch_snapshots(ROOT, "alice")
+    snaps = autofixmonitor.fetch_snapshots(ROOT, "alice", True)
     assert [s.number for s in snaps] == [7]
     assert snaps[0].mergeable == "CONFLICTING"
     assert len(calls) == 2
@@ -91,7 +92,7 @@ def test_review_request_fetch_survives_a_transient_failure(monkeypatch):
 @pytest.mark.parametrize(
     "fetch, payload",
     [
-        (autofixmonitor.fetch_snapshots, SNAPSHOTS),
+        (functools.partial(autofixmonitor.fetch_snapshots, others=True), SNAPSHOTS),
         (autofixmonitor.fetch_review_requests, REVIEW_REQUESTS),
     ],
 )
@@ -111,7 +112,7 @@ def test_a_failure_that_outlasts_the_retry_still_reaches_the_poll(
 
 def test_snapshot_fetch_searches_for_my_open_prs(monkeypatch):
     calls = _flaky(monkeypatch, SNAPSHOTS, failures=0)
-    autofixmonitor.fetch_snapshots(ARGENT, "latekvo")
+    autofixmonitor.fetch_snapshots(ARGENT, "latekvo", True)
     args = calls[0]
     assert args[:3] == ["api", "graphql", "-f"]
     assert "-f" in args and "q=repo:software-mansion/argent author:latekvo is:pr is:open" in args
@@ -199,7 +200,7 @@ def test_a_base_branch_is_read_once_for_the_failing_prs_that_target_it(monkeypat
         "base-checks": MAIN,
     })
 
-    snaps = autofixmonitor.fetch_snapshots(ROOT, "alice")
+    snaps = autofixmonitor.fetch_snapshots(ROOT, "alice", True)
 
     assert calls[1:] == [
         ("base-checks", {"owner": "o", "name": "r", "ref": "refs/heads/main"})]
@@ -221,7 +222,7 @@ def test_with_no_pr_failing_a_check_no_base_is_read(monkeypatch):
         "base-checks": MAIN,
     })
 
-    snaps = autofixmonitor.fetch_snapshots(ROOT, "alice")
+    snaps = autofixmonitor.fetch_snapshots(ROOT, "alice", True)
 
     assert [n for n, _ in calls] == ["monitor-prs"]
     assert [(s.ci_state, s.ci_failing, s.ci_regressions) for s in snaps] == [
@@ -237,7 +238,7 @@ def test_a_base_read_that_fails_fails_the_roots_read(monkeypatch):
     })
 
     with pytest.raises(gh.GHError, match="Something went wrong"):
-        autofixmonitor.fetch_snapshots(ROOT, "alice")
+        autofixmonitor.fetch_snapshots(ROOT, "alice", True)
     assert [n for n, _ in calls] == ["monitor-prs", "base-checks", "base-checks"]
 
 
@@ -489,7 +490,7 @@ def test_a_thread_owed_past_a_prs_first_page_is_counted(monkeypatch):
             "nodes": [_thread("bob")]}}}}}).encode(),
     })
 
-    snaps = autofixmonitor.fetch_snapshots(ROOT, "alice")
+    snaps = autofixmonitor.fetch_snapshots(ROOT, "alice", True)
 
     assert calls[1:] == [
         ("pr-threads", {"owner": "o", "name": "r", "after": "t1", "number": 7})]
@@ -504,5 +505,5 @@ def test_a_thread_page_read_that_fails_fails_the_roots_read(monkeypatch):
     })
 
     with pytest.raises(gh.GHError, match="Something went wrong"):
-        autofixmonitor.fetch_snapshots(ROOT, "alice")
+        autofixmonitor.fetch_snapshots(ROOT, "alice", True)
     assert [n for n, _ in calls] == ["monitor-prs", "pr-threads", "pr-threads"]

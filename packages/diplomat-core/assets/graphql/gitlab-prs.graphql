@@ -1,6 +1,7 @@
 # GitLab twin of prs.graphql (number = iid). System notes carry the ready-for-review
-# time; in a discussion they are not comments. A full page took a self-hosted GitLab
-# about 26 s (complexity 92 of its 250), inside glab's 60 s timeout.
+# time; in a discussion they are not comments. `opener` is a discussion's first note. A
+# full page took a self-hosted GitLab about 26 s (complexity 100 of its 250), inside
+# glab's 60 s timeout.
 query($path: ID!) {
   project(fullPath: $path) {
     mergeRequests(state: opened, first: 100, sort: CREATED_DESC) {
@@ -13,6 +14,7 @@ query($path: ID!) {
           nodes {
             resolvable resolved
             notes(last: 20) { nodes { system author { username } body userPermissions { resolveNote } } }
+            opener: notes(first: 1) { nodes { author { username } } }
           }
         }
         notes(last: 30, filter: ONLY_ACTIVITY) { nodes { createdAt body } }

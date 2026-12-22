@@ -4335,6 +4335,37 @@ def test_a_spawn_that_never_ran_is_dropped_without_being_priced(store, monkeypat
     assert killed == [], "there is no agent to close a window over"
 
 
+def test_a_spawn_that_never_ran_is_reported_with_what_its_shell_showed(store, monkeypatch):
+    """An rc waiting on input - oh-my-zsh's update prompt, a passphrase - stops a shell
+    before the command, and its session is the only place that says so. Read before
+    the session ends with the run, and only for a run that never ran."""
+    from diplomat_runtime import activity, tmuxwatch
+    from diplomat_runtime import agentstate as A
+
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(tmuxwatch, "session_screen", lambda name: calls.append(
+        ("read", name)) or "Last login: Mon\n[oh-my-zsh] Would you like to update? [Y/n] \n\n")
+    monkeypatch.setattr(tmuxwatch, "end_if_unattached",
+                        lambda name: calls.append(("end", name)) or True)
+    stuck = register_run(714, pid=None, label="Auto · Review · #714",
+                         dispatched_at=time.time() - (A.SPAWN_GRACE + 5))
+    done = register_run(715, pid=7015, label="Auto · Review · #715",
+                        dispatched_at=time.time() - 600)
+    fake_probes(monkeypatch)
+
+    store._settle_agents()
+
+    stuck_session = tmuxwatch.session_name(stuck.run_id)
+    assert [c for c in calls if c[0] == "read"] == [("read", stuck_session)], \
+        "a run whose agent ran and ended is not read"
+    assert calls.index(("read", stuck_session)) < calls.index(("end", stuck_session))
+    assert ("end", tmuxwatch.session_name(done.run_id)) in calls
+    assert [e.detail for e in activity.read() if e.action == "spawn-failed"] == [
+        "Auto · Review · #714 — its terminal never ran the command "
+        f"(no pid file {A.SPAWN_GRACE + 5:.0f}s after dispatch); its screen showed "
+        '"Last login: Mon / [oh-my-zsh] Would you like to update? [Y/n]"']
+
+
 def test_a_synthesized_run_gone_from_the_scan_is_not_reaped_either(store, monkeypatch):
     """The same trap through the other door. A synthesized run ends when the scan that
     made it stops finding it — "gone from the process table" — and it can carry a
@@ -4877,7 +4908,7 @@ def test_only_a_pr_whose_base_fails_all_its_failing_checks_is_commented(store, m
         "mergeRequests": {"nodes": [{
             "iid": "5", "title": "t", "webUrl": "https://gitlab.com/g/r/-/merge_requests/5",
             "draft": False, "diffHeadSha": "g5", "conflicts": False,
-            "detailedMergeStatus": "MERGEABLE", "approved": False}]}}}}), "alice")
+            "detailedMergeStatus": "MERGEABLE", "approved": False}]}}}}), "alice", True)
     assert (regressed.ci_regressions, regressed.ci_shared_at) == (("CI / build",), "m2")
     assert merge_request.item == "gitlab.com/g/r#5"
 

@@ -112,7 +112,10 @@ class ReviewConfig(PRSweepConfig):
 
     mark_ready: bool = True
     leave_reviews: bool = True
-    reply_to_reviews: bool = True
+    # May post on, and resolve, threads and comments others started; off, the prompt
+    # forbids it. Sent as ``othersThreads``, so a review queued before that key existed
+    # reads as off.
+    reply_to_reviews: bool = False
 
     include_drafts: bool = True
     include_ready: bool = True
@@ -241,7 +244,7 @@ class ReviewConfig(PRSweepConfig):
             "me": self.me,
             "markReady": self.mark_ready,
             "leaveReviews": self.leave_reviews,
-            "replyToReviews": self.reply_to_reviews,
+            "othersThreads": self.reply_to_reviews,
             "includeDrafts": self.include_drafts,
             "includeReady": self.include_ready,
             "specificPR": self.specific_pr,
@@ -527,6 +530,12 @@ def stage_opencode_session(prompt_file: str, checkout: str | None = None) -> str
 
 #: Secrets the applet's environment may carry that an agent must never hold.
 SECRET_ENVS = (comms.TOKEN_ENV, pipeline.TOKEN_ENV)
+
+#: Turns off oh-my-zsh's update check, which in its default mode stops an interactive
+#: shell on a tty at "Would you like to update? [Y/n]" every 13 days, before its ``-c``
+#: command runs. A ``:omz:update mode`` zstyle outranks it. Twin of
+#: ``AgentSpawner.omzUpdateOff``.
+OMZ_UPDATE_OFF = "DISABLE_AUTO_UPDATE=true"
 
 
 def user_shell() -> str:
@@ -822,8 +831,8 @@ def terminal_argv(command: str, session: str | None = None,
     shell = user_shell()
     # Handed to itself as $SHELL, for the agent and a trailing `exec "$SHELL"`: tmux
     # sets its panes' $SHELL to its default-shell, and DIPLOMAT_SHELL overrides the
-    # environment's.
-    run = ["env", f"SHELL={shell}", shell, "-i", "-c", command]
+    # environment's. OMZ_UPDATE_OFF reaches this shell and the agent's inner one.
+    run = ["env", f"SHELL={shell}", OMZ_UPDATE_OFF, shell, "-i", "-c", command]
     if shutil.which("tmux") is None:
         return run
     name = session or tmuxwatch.SESSION_PREFIX + uuid.uuid4().hex[:8]

@@ -44,7 +44,12 @@
                         "author": {
                           "login": "alice"
                         },
-                        "body": "Done."
+                        "body": "Done.",
+                        "replyTo": {
+                          "author": {
+                            "login": "bob"
+                          }
+                        }
                       }
                     ]
                   }
@@ -59,7 +64,8 @@
                         "author": {
                           "login": "bob"
                         },
-                        "body": "This leaks the handle."
+                        "body": "This leaks the handle.",
+                        "replyTo": null
                       }
                     ]
                   }
@@ -102,7 +108,8 @@
                         "author": {
                           "login": "bob"
                         },
-                        "body": "Nit."
+                        "body": "Nit.",
+                        "replyTo": null
                       }
                     ]
                   }
@@ -176,7 +183,8 @@
                         "author": {
                           "login": "alice"
                         },
-                        "body": "Why?"
+                        "body": "Why?",
+                        "replyTo": null
                       }
                     ]
                   }

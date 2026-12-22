@@ -209,6 +209,7 @@ enum SpawnScriptTest {
                   up && closed && !alive(), "up \(up), closed \(closed), alive \(alive())")
             hostileConfig(check)
             operatorTmux(check)
+            startupPrompts(check)
         }
         operatorShell(check)
 
@@ -505,7 +506,8 @@ enum SpawnScriptTest {
             pidPath: "/tmp/pid", runner: .claude, port: 0))
         check("a spawn with no item is the command it always was",
               !plain.contains("GH_TOKEN")
-                && plain.contains("2>/dev/null; unset DIPLOMAT_SLACK_TOKEN DIPLOMAT_LINEAR_TOKEN; \"$SHELL\" -i -c "))
+                && plain.contains("2>/dev/null; unset DIPLOMAT_SLACK_TOKEN DIPLOMAT_LINEAR_TOKEN; "
+                                  + "DISABLE_AUTO_UPDATE=true \"$SHELL\" -i -c "))
         let named = AgentSpawner.appleScript(
             for: .iterm, shellCommand: AgentSpawner.shellCommand(AgentSpawner.SpawnPlan(
                 promptFile: URL(fileURLWithPath: "/tmp/p.txt"), donePath: "/tmp/d",
@@ -624,6 +626,72 @@ enum SpawnScriptTest {
         // Where the operator may have given its agent more to do.
         check("…and outlives the window going", alive(watched), watched)
         _ = TerminalFocus.killSession(named: watched)
+    }
+
+    /// A headless spawn whose shell's rc waits on input before the command: oh-my-zsh's
+    /// update prompt, which the command keeps from being asked, and anything else, which
+    /// the refusal reads back off the session before ending it.
+    private static func startupPrompts(_ check: (String, Bool, String) -> Void) {
+        let fm = FileManager.default
+        // Short: a socket's path is capped at 104 bytes.
+        let home = fm.temporaryDirectory.appendingPathComponent("dx-\(UUID().uuidString.prefix(6))")
+        let bin = home.appendingPathComponent("bin")
+        try? fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: home) }
+        let agent = bin.appendingPathComponent("claude")
+        try? "#!/bin/sh\nsleep 60\n".write(to: agent, atomically: true, encoding: .utf8)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: agent.path)
+        let rc = home.appendingPathComponent(".zshrc")
+        let prior = ProcessInfo.processInfo.environment["TMUX_TMPDIR"]
+        setenv("TMUX_TMPDIR", home.path, 1)
+        defer { if let prior { setenv("TMUX_TMPDIR", prior, 1) } else { unsetenv("TMUX_TMPDIR") } }
+        let env = ["HOME": home.path, "ZDOTDIR": home.path, "TMUX_TMPDIR": home.path,
+                   "PATH": "\(bin.path):/usr/bin:/bin", "SHELL": "/bin/zsh"]
+        func spawn(_ name: String) -> (session: String, plan: AgentSpawner.SpawnPlan) {
+            let plan = AgentSpawner.SpawnPlan(
+                promptFile: home.appendingPathComponent("prompt"),
+                donePath: home.appendingPathComponent("\(name).done").path,
+                pidPath: home.appendingPathComponent("\(name).pid").path,
+                runner: .claude, port: 0, directory: home.path)
+            let s = AgentSpawner.tmuxSession()
+            let launcher = home.appendingPathComponent("\(name).sh")
+            try? AgentSpawner.tmuxLauncher(command: AgentSpawner.shellCommand(plan), session: s,
+                                           tmux: TerminalFocus.binary!)
+                .write(to: launcher, atomically: true, encoding: .utf8)
+            _ = OpenCodeCLI.run("/bin/sh", ["-c", AgentSpawner.tmuxCommand(
+                session: s, launcher: launcher.path, detached: true)], within: 10, environment: env)
+            return (s, plan)
+        }
+
+        // Asked the way oh-my-zsh decides to: on a tty, unless the environment says no.
+        let omz = "[[ $DISABLE_AUTO_UPDATE == true ]] || "
+            + "{ printf '[oh-my-zsh] Would you like to update? [Y/n] '; read -r -k 1 answer; }\n"
+        try? omz.write(to: rc, atomically: true, encoding: .utf8)
+        let updating = spawn("update")
+        check("the agent's shell runs past oh-my-zsh's update prompt",
+              AgentSpawner.started(updating.plan.pidPath, by: Date() + 10),
+              TerminalFocus.screen(session: updating.session) ?? "unread")
+        _ = TerminalFocus.killSession(named: updating.session)
+
+        try? "printf 'Enter passphrase for key: '; read -r answer\n"
+            .write(to: rc, atomically: true, encoding: .utf8)
+        let asking = spawn("ask")
+        var screen = ""
+        for _ in 0..<50 where !screen.contains("passphrase") {
+            usleep(100_000)
+            screen = TerminalFocus.screen(session: asking.session) ?? ""
+        }
+        let why = AgentSpawner.abandon(.init(terminal: AgentWindows.detached, windowID: "",
+                                             sessionID: asking.session),
+                                       terminal: nil, plan: asking.plan).errorDescription ?? ""
+        check("a spawn whose rc waits on anything else says what its screen showed",
+              why == "tmux opened a session but never ran the command (no pid file after "
+                + "\(Int(AgentState.spawnGrace))s); its screen showed \"Enter passphrase for key:\"",
+              why)
+        usleep(300_000)
+        check("…read before its session was ended",
+              !TerminalFocus.panes().values.contains { $0.session.name == asking.session },
+              asking.session)
     }
 
     /// What iTerm and Terminal type (`AgentSpawner.typedCommand`), typed into a shell an

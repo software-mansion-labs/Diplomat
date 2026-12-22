@@ -136,7 +136,8 @@ class WizardView(SpawnWizard):
         self.leave_reviews = QCheckBox("Leave per-line reviews")
         self.leave_reviews.setChecked(True)
         self.reply = QCheckBox("Reply to others' review threads")
-        self.reply.setChecked(True)
+        # Starts from the target repo's setting, again whenever the target repo changes.
+        self._reply_root: str | None = None
         # Soft-approve a perfectly-clean PR with a thank-you COMMENT review (no APPROVE
         # action). On by default; hidden for my own PRs (I don't thank myself).
         self.soft_approve = QCheckBox("Soft-approve clean PRs (thank-you review)")
@@ -195,6 +196,10 @@ class WizardView(SpawnWizard):
         self._refresh_author()
 
         cfg = self._config()
+        if cfg.target_root.key != self._reply_root:
+            self._reply_root = cfg.target_root.key
+            self.reply.setChecked(self.store.others_threads_on(self._reply_root))
+            cfg = self._config()
         depth = review.depth_by_id(cfg.depth)
         self.depth_title.setText(depth["title"])
         self.depth_blurb.setText(depth["blurb"])
