@@ -265,8 +265,11 @@ func commandsSmoke() throws {
     check(prompt(CommandComment(url: "u1", body: "!Diplomat", path: "a.ts", line: 9, createdAt: ""))
             .contains("Comment u1 on `a.ts` line 9:\n> !Diplomat\n\n"),
           "an inline comment on a line names it")
-    check(inline.contains("under that line in a collapsed block: `<details>`") && plain.contains("collapsed block"),
-          "a Fixed in or PR-link reply's details are collapsed")
+    check([inline, plain].allSatisfy {
+        $0.contains("reply with one line saying why instead of guessing. Unless the reply is the answer a comment asked for, "
+                        + "anything more")
+            && $0.contains("under that line in a collapsed block: `<details>`")
+    }, "a reply's details are collapsed, a dismissal's too, and an answer a comment asked for stays in view")
 
     section("!Diplomat comments: the queue, the feed and the network")
     check(AgentTaskQueue.band("command:o/r#1") == 0 && AgentTaskQueue.band("command-issue:o/r#1") == 0,
