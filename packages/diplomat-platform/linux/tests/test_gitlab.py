@@ -288,7 +288,7 @@ def test_the_monitor_reads_ask_for_me_by_username(monkeypatch):
     fake = FakeGlab(monkeypatch, monitor_prs=_fixture("monitor-prs", "input"),
                     review_requests=_fixture("review-requests-nofiles", "input"),
                     closed_prs=_fixture("closed-prs", "input"))
-    snaps = autofixmonitor.fetch_snapshots(LAB, "carol")
+    snaps = autofixmonitor.fetch_snapshots(LAB, "carol", True)
     reqs = autofixmonitor.fetch_review_requests(LAB, "carol")
     assert fake.asked[0][1]["author"] == "carol"
     assert fake.asked[1][1] == {"path": "group/sub/proj", "reviewer": "carol",
@@ -306,13 +306,13 @@ def test_an_undecided_merge_status_takes_the_answer_of_a_recheck(monkeypatch):
     path = "projects/group%2Fsub%2Fproj/merge_requests/{}?with_merge_status_recheck=true"
     fake.rest = {path.format(8): {"has_conflicts": True, "detailed_merge_status": "conflict"},
                  path.format(6): {"has_conflicts": False, "detailed_merge_status": "mergeable"}}
-    snaps = autofixmonitor.fetch_snapshots(LAB, "carol")
+    snaps = autofixmonitor.fetch_snapshots(LAB, "carol", True)
     assert fake.rest_asked == [path.format(8), path.format(6)]
     assert {s.number: s.mergeable for s in snaps} == {
         12: "CONFLICTING", 8: "CONFLICTING", 7: "MERGEABLE", 6: "MERGEABLE"}
 
     fake.rest = {path.format(8): {"has_conflicts": False, "detailed_merge_status": "checking"}}
-    snaps = autofixmonitor.fetch_snapshots(LAB, "carol")  # #6's recheck fails
+    snaps = autofixmonitor.fetch_snapshots(LAB, "carol", True)  # #6's recheck fails
     assert {s.number: s.mergeable for s in snaps}[8] == "UNKNOWN"
     assert {s.number: s.mergeable for s in snaps}[6] == "UNKNOWN"
 
@@ -1045,7 +1045,7 @@ def test_one_slug_on_github_and_on_gitlab_is_two_roots_with_two_of_everything(
 
     monkeypatch.setattr(review, "repo_roots", lambda: [TWIN_HUB, TWIN_LAB])
     FakeGlab(monkeypatch, viewer={"data": {"currentUser": {"username": "alice"}}})
-    monkeypatch.setattr(autofixmonitor, "fetch_snapshots", lambda root, me: [
+    monkeypatch.setattr(autofixmonitor, "fetch_snapshots", lambda root, me, others: [
         autofix.PRSnapshot(5, "t", root.link("pull", 5), False, "CONFLICTING", "", 0, 0,
                            head_sha="ab" * 20)])
     monkeypatch.setattr(autofixmonitor, "fetch_review_requests", lambda *a, **k: [])

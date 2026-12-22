@@ -294,10 +294,11 @@ struct AuthorDepthEditor: View {
     }
 }
 
-// MARK: pipeline
-
-struct PipelineReposEditor: View {
+/// One switch per repo root.
+struct RepoSwitchesEditor: View {
     @EnvironmentObject var store: Store
+    let isOn: (PRRef.LocalRepo) -> Bool
+    let set: (PRRef.LocalRepo, Bool) -> Void
 
     var body: some View {
         let roots = store.roots
@@ -306,13 +307,14 @@ struct PipelineReposEditor: View {
             HStack(spacing: 10) {
                 Text(verbatim: label).font(.system(size: 13))
                 Spacer(minLength: 12)
-                Toggle(label, isOn: Binding(get: { store.pipelineOn(root) },
-                                            set: { store.setPipelineRoot(root, on: $0) }))
+                Toggle(label, isOn: Binding(get: { isOn(root) }, set: { set(root, $0) }))
                     .toggleStyle(.switch).labelsHidden().controlSize(.small)
             }
         }
     }
 }
+
+// MARK: pipeline
 
 /// Each repo's fast-track limits, and the depth a GitHub repo's runs are asked at.
 struct PipelineLimitsEditor: View {

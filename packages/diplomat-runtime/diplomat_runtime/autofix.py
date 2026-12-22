@@ -30,7 +30,10 @@ class PRSnapshot:
     url: str
     is_draft: bool
     mergeable: str  # "MERGEABLE" / "CONFLICTING" / "UNKNOWN"
-    review_decision: str  # "" / "CHANGES_REQUESTED" / "APPROVED" / …
+    # "" / "CHANGES_REQUESTED" / "APPROVED" / …; "" too where the repo answers no one
+    # else's threads, a verdict being another's review.
+    review_decision: str
+    # Unresolved threads the repo answers: every one, or with its switch off mine alone.
     threads_unresolved: int
     threads_i_owe: int
     # Head commit sha (headRefOid) - the "which push" part of :func:`ledger_key`.

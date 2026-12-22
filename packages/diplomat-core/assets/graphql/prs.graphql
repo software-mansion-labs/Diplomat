@@ -1,7 +1,7 @@
 # Open PRs, newest first, 25 a page ($after: the previous page's endCursor); the callers
 # read 4 pages, the 100 newest. One page of 100 with these files and threads runs past
 # GitHub's ~10s GraphQL limit and fails with a 504. A PR with more than 50 threads has
-# the rest read through `pr-threads`.
+# the rest read through `pr-threads`. A reply's `replyTo` is its thread's first comment.
 query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, first: 25, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) {
@@ -17,7 +17,7 @@ query($owner: String!, $name: String!, $after: String) {
           pageInfo { hasNextPage endCursor }
           nodes {
             isResolved viewerCanResolve
-            comments(last: 1) { totalCount nodes { author { login } body } }
+            comments(last: 1) { totalCount nodes { author { login } body replyTo { author { login } } } }
           }
         }
       }

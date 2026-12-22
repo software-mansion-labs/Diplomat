@@ -49,14 +49,14 @@ struct SettingAccess {
 
 /// The bespoke editors `settings.json` names in a row's `custom`.
 enum SettingsCustom: String, CaseIterable {
-    case updateTime, update, claudeAccounts, agentToken, repoRoots, otherRepos, perAuthorDepth,
-         pipelineRepos, pipelineLimits, linearLogin, slackLogin, allocator, tools
+    case updateTime, update, claudeAccounts, agentToken, repoRoots, otherRepos, othersThreadsRepos,
+         perAuthorDepth, pipelineRepos, pipelineLimits, linearLogin, slackLogin, allocator, tools
 
     /// Lists and tables, drawn under the row's title rather than beside it.
     var spans: Bool {
         switch self {
-        case .claudeAccounts, .agentToken, .repoRoots, .otherRepos, .perAuthorDepth, .pipelineRepos,
-             .pipelineLimits, .tools: return true
+        case .claudeAccounts, .agentToken, .repoRoots, .otherRepos, .othersThreadsRepos, .perAuthorDepth,
+             .pipelineRepos, .pipelineLimits, .tools: return true
         case .updateTime, .update, .linearLogin, .slackLogin, .allocator: return false
         }
     }

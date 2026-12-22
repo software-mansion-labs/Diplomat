@@ -22,7 +22,12 @@
                       "author": {
                         "login": "bob"
                       },
-                      "body": "Still wrong."
+                      "body": "Still wrong.",
+                      "replyTo": {
+                        "author": {
+                          "login": "carol"
+                        }
+                      }
                     }
                   ]
                 }
@@ -37,7 +42,8 @@
                       "author": {
                         "login": "bob"
                       },
-                      "body": "This leaks the handle."
+                      "body": "This leaks the handle.",
+                      "replyTo": null
                     }
                   ]
                 }
@@ -60,7 +66,8 @@
                       "author": {
                         "login": "bob"
                       },
-                      "body": "Out of my hands."
+                      "body": "Out of my hands.",
+                      "replyTo": null
                     }
                   ]
                 }
@@ -88,7 +95,8 @@
                       "author": {
                         "login": "bob"
                       },
-                      "body": "Fine."
+                      "body": "Fine.",
+                      "replyTo": null
                     }
                   ]
                 }
@@ -114,7 +122,8 @@
                   "nodes": [
                     {
                       "author": null,
-                      "body": "A deleted user asked."
+                      "body": "A deleted user asked.",
+                      "replyTo": null
                     }
                   ]
                 }

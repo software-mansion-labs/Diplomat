@@ -104,5 +104,6 @@ def test_a_thread_past_a_prs_first_page_is_owed(monkeypatch):
     [pr] = API.fetch_open_prs(ROOT)
 
     assert calls[1:] == [("pr-threads", ("o", "r"), {"after": "t1"}, {"number": "1"})]
-    assert pr.review_threads == [ReviewThread(False, True, "me"), ReviewThread(False, True, "rev")]
-    assert pr.unaddressed_threads("me") == [ReviewThread(False, True, "rev")]
+    assert pr.review_threads == [ReviewThread(False, True, "me", opener="me"),
+                                 ReviewThread(False, True, "rev", opener="rev")]
+    assert pr.unaddressed_threads("me", True) == [ReviewThread(False, True, "rev", opener="rev")]

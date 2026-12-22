@@ -549,10 +549,11 @@ enum Dump {
                 print("  #\(p.number) @\(p.author) [\(p.isDraft ? "draft" : "ready")] \(Fmt.age(p.createdAt))")
             }
 
-            let t6 = Filters.myUnaddressedReviewPRs(prs, me: me).sorted { $0.number > $1.number }
+            let others = Store.storedOthersThreadsRoots().contains(root.key)
+            let t6 = Filters.myUnaddressedReviewPRs(prs, me: me, othersThreads: others).sorted { $0.number > $1.number }
             print("\nTOOL 6 — my PRs w/ unaddressed reviews: \(t6.count)")
             for p in t6 {
-                print("  #\(p.number) @\(p.author) \(p.unaddressedThreads(me: me).count) open thread(s)")
+                print("  #\(p.number) @\(p.author) \(p.unaddressedThreads(me: me, othersThreads: others).count) open thread(s)")
             }
         } catch {
             let msg = (error as? LocalizedError)?.errorDescription ?? "\(error)"
@@ -659,7 +660,6 @@ enum Dump {
             me: "latekvo",
             markReady: true,
             leaveReviews: true,
-            replyToReviews: true,
             includeDrafts: true,
             includeReady: true,
             specificPR: isSingle ? "337" : "",
@@ -908,8 +908,10 @@ enum Dump {
     static func autofixPoll() async {
         do {
             let (root, me) = try await Dump.primary()
-            let snaps = try await AutofixMonitor.fetchSnapshots(root: root, me: me)
-            print("== autofix poll: @\(me) · \(root.host)/\(root.slug) · \(snaps.count) open PRs ==\n")
+            let othersThreads = Store.storedOthersThreadsRoots().contains(root.key)
+            let snaps = try await AutofixMonitor.fetchSnapshots(root: root, me: me, othersThreads: othersThreads)
+            print("== autofix poll: @\(me) · \(root.host)/\(root.slug) · \(snaps.count) open PRs · "
+                + "others' threads \(othersThreads ? "on" : "off") ==\n")
             for s in snaps.sorted(by: { $0.number > $1.number }) {
                 print("  #\(s.number)  \(s.mergeable)  "
                     + "decision=\(s.reviewDecision.isEmpty ? "-" : s.reviewDecision)  "
@@ -952,9 +954,9 @@ enum Dump {
                 var conflict = ConflictConfig(target: .specific, me: me, specificPR: String(s.number))
                 conflict.home = root
                 print(spawnable(conflict.buildPrompt()))
-                print("\n----- REVIEW prompt it would spawn (#\(s.number), Deep · known-mine · flags off/off/on) -----")
+                print("\n----- REVIEW prompt it would spawn (#\(s.number), Deep · known-mine · flags off/off/\(othersThreads ? "on" : "off")) -----")
                 var review = ReviewConfig(depth: Store.autofixThreadsDefaultDepth, target: .specific, me: me,
-                                          markReady: false, leaveReviews: false, replyToReviews: true,
+                                          markReady: false, leaveReviews: false, replyToReviews: othersThreads,
                                           specificPR: String(s.number), specificAuthor: .mine)
                 review.home = root
                 print(spawnable(review.buildPrompt()))
@@ -1020,7 +1022,8 @@ enum Dump {
             print("\n----- REVIEW-REQUEST prompt (review-requested #\(sample), \(AutoReviewDepth.defaultDepth) · leave comments · "
                 + "\(sampleVerdict ? "→ VERDICT" : "→ NO verdict")) -----")
             var requested = ReviewConfig(depth: AutoReviewDepth.defaultDepth, target: .specific, me: me,
-                                         markReady: false, leaveReviews: true, replyToReviews: false,
+                                         markReady: false, leaveReviews: true,
+                                         replyToReviews: Store.storedOthersThreadsRoots().contains(root.key),
                                          specificPR: String(sample), specificAuthor: .theirs)
             requested.home = root
             requested.automaticVerdict = sampleVerdict

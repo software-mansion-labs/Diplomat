@@ -560,7 +560,7 @@ func gitlabSmoke() async throws {
         ]}}]}}}}
         """#
     let adaptedThreads = try canonical(try GitLab.monitorPRs(Data(systemNotes.utf8)))
-    check(adaptedThreads.contains(#""reviewThreads":{"nodes":[{"comments":{"nodes":[{"author":{"login":"bob"},"body":"Fix this."}],"totalCount":1},"isResolved":false,"viewerCanResolve":true},{"comments":{"nodes":[],"totalCount":0},"isResolved":false,"viewerCanResolve":true}]}"#),
+    check(adaptedThreads.contains(#""reviewThreads":{"nodes":[{"comments":{"nodes":[{"author":{"login":"bob"},"body":"Fix this.","replyTo":null}],"totalCount":1},"isResolved":false,"viewerCanResolve":true},{"comments":{"nodes":[],"totalCount":0},"isResolved":false,"viewerCanResolve":true}]}"#),
           "a thread's last comment and count leave its system notes out, its resolvability "
           + "read off its last note of any kind: \(adaptedThreads)")
 
@@ -656,6 +656,9 @@ func gitlabSmoke() async throws {
           "a GitLab root's open merge requests are read through glab and the PR parser: \(prs.count)")
     check(prs.flatMap(\.reviewThreads).contains { $0.viewerCanResolve == nil },
           "a discussion without notes is a thread whose resolvability the answer does not say")
+    let openers = prs.first { $0.number == 12 }?.reviewThreads.map { $0.opener ?? "-" }
+    check(openers == ["bob", "bob", "-"],
+          "a merge request's threads know who started each, a reply's from its first note: \(openers ?? [])")
     check(Array(args.prefix(4)) == ["api", "--hostname", "gitlab.example.com", "graphql"]
           && args.contains("path=group/sub/proj") && args.contains { $0.hasPrefix("query=") },
           "glab is asked on the root's host about its project: \(args.prefix(4))")

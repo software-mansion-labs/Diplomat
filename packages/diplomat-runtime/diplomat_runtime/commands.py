@@ -334,6 +334,9 @@ class CommandConfig:
     #: The root the item is in; ``None`` for ``assets/config.json``'s. Never in
     #: :meth:`to_json`.
     home: LocalRepo | None = None
+    #: May post on, and resolve, threads others started (the root's switch). Never in
+    #: :meth:`to_json`: set when the prompt is built.
+    others_threads: bool = False
 
     @staticmethod
     def from_comment(c: ForgeComment) -> CommandConfig:
@@ -367,7 +370,8 @@ class CommandConfig:
 
     def prompt_payload(self) -> dict:
         """The inputs the prompt is assembled from, as ``diplomat-core`` reads them."""
-        return {**self.to_json(), **listed_payload((), self.home)}
+        return {**self.to_json(), **listed_payload((), self.home),
+                "othersThreads": self.others_threads}
 
     def build_prompt(self) -> str:
         return promptcore.build_prompt(self.prompt_payload())

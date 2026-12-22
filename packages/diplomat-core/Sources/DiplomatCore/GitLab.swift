@@ -346,13 +346,16 @@ public enum GitLab {
     /// Resolvable discussions as review threads, the last non-system note standing for
     /// GitHub's `comments(last: 1)`: a system note ("changed this line in version 2 of the
     /// diff") is left by whoever pushed. `viewerCanResolve` is its last note's, of any kind.
+    /// A reply's `replyTo` names the discussion's first note (`opener`), as GitHub's does.
     private static func threads(_ mr: JSON) -> [JSON] {
         list(mr["discussions"]).filter { $0["resolvable"] as? Bool == true }.map { d in
             let notes = list(d["notes"])
             let said = notes.filter { $0["system"] as? Bool != true }
             let resolve = (notes.last?["userPermissions"] as? JSON)?["resolveNote"] as? Bool
+            let opener = (list(d["opener"]).first ?? said.first)?["author"]
             let comments: [JSON] = said.last.map {
-                [["author": login($0["author"]), "body": $0["body"] ?? NSNull()]]
+                [["author": login($0["author"]), "body": $0["body"] ?? NSNull(),
+                  "replyTo": said.count > 1 ? ["author": login(opener)] as Any : NSNull()]]
             } ?? []
             return ["isResolved": d["resolved"] as? Bool ?? false,
                     "viewerCanResolve": resolve.map { $0 as Any } ?? NSNull(),

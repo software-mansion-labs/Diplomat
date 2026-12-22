@@ -95,6 +95,15 @@
                         }
                       }
                     ]
+                  },
+                  "opener": {
+                    "nodes": [
+                      {
+                        "author": {
+                          "username": "bob"
+                        }
+                      }
+                    ]
                   }
                 },
                 {
@@ -110,6 +119,15 @@
                         "body": "changed this line in [version 2 of the diff](/group/sub/proj/-/merge_requests/12/diffs?diff_id=2&start_sha=1)",
                         "userPermissions": {
                           "resolveNote": true
+                        }
+                      }
+                    ]
+                  },
+                  "opener": {
+                    "nodes": [
+                      {
+                        "author": {
+                          "username": "alice"
                         }
                       }
                     ]
@@ -129,6 +147,15 @@
                           "resolveNote": true
                         },
                         "system": false
+                      }
+                    ]
+                  },
+                  "opener": {
+                    "nodes": [
+                      {
+                        "author": {
+                          "username": "alice"
+                        }
                       }
                     ]
                   }
@@ -199,12 +226,24 @@
                         "system": false
                       }
                     ]
+                  },
+                  "opener": {
+                    "nodes": [
+                      {
+                        "author": {
+                          "username": "bob"
+                        }
+                      }
+                    ]
                   }
                 },
                 {
                   "resolvable": true,
                   "resolved": false,
                   "notes": {
+                    "nodes": []
+                  },
+                  "opener": {
                     "nodes": []
                   }
                 }
@@ -289,6 +328,15 @@
                           "resolveNote": false
                         },
                         "system": false
+                      }
+                    ]
+                  },
+                  "opener": {
+                    "nodes": [
+                      {
+                        "author": {
+                          "username": "alice"
+                        }
                       }
                     ]
                   }

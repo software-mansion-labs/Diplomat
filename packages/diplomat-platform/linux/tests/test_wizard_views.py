@@ -191,6 +191,24 @@ def test_review_hides_toggles_that_do_not_apply_to_someone_elses_pr(store):
     assert not w.leave_reviews.isHidden()
 
 
+def test_review_answers_others_threads_as_the_target_repos_switch_says(store, monkeypatch):
+    """A tick is this run's alone; a new target repo starts over from its own switch."""
+    home, other = store.selected_repo, review.LocalRepo("o2", "r2", "/src/r2")
+    monkeypatch.setattr(review, "repo_roots", lambda: [home, other])
+    store.set_others_threads(other.key, True)
+    w = _review_wizard(store)
+    assert not w.reply.isChecked()
+    w.reply.setChecked(True)
+    w._sync()
+    assert w._config().reply_to_reviews and not store.others_threads_on(home.key)
+
+    w.specific_pr.setText("https://github.com/o2/r2/pull/5")
+    assert w._config().target_root.key == other.key and w._config().reply_to_reviews
+    w.reply.setChecked(False)
+    w.specific_pr.setText("455")
+    assert not w._config().reply_to_reviews and store.others_threads_on(other.key)
+
+
 # ---- Review wizard: dispatch ----------------------------------------------
 
 

@@ -112,7 +112,10 @@ class ReviewConfig(PRSweepConfig):
 
     mark_ready: bool = True
     leave_reviews: bool = True
-    reply_to_reviews: bool = True
+    # May post on, and resolve, threads and comments others started; off, the prompt
+    # forbids it. Sent as ``othersThreads``, so a review queued before that key existed
+    # reads as off.
+    reply_to_reviews: bool = False
 
     include_drafts: bool = True
     include_ready: bool = True
@@ -241,7 +244,7 @@ class ReviewConfig(PRSweepConfig):
             "me": self.me,
             "markReady": self.mark_ready,
             "leaveReviews": self.leave_reviews,
-            "replyToReviews": self.reply_to_reviews,
+            "othersThreads": self.reply_to_reviews,
             "includeDrafts": self.include_drafts,
             "includeReady": self.include_ready,
             "specificPR": self.specific_pr,
