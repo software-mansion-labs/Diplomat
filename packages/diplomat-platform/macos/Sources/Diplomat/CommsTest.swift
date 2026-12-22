@@ -9,7 +9,8 @@ import DiplomatCore
 /// straight to `applyComms`, so no Slack, `claude` or `gh` (`Store.commsGHOverride`).
 ///
 /// Starts no agent: the queue is drained only by the poll a headless Store never starts,
-/// and the one ask it dispatches is a banned sender's, which the ban gate refuses. It does
+/// and of the asks it dispatches the ban gate refuses a banned sender's and the terminal
+/// (`AgentSpawner.refuseHeadless`) a Slack ask. It does
 /// run processes: a spawn's shell command under `/bin/sh` with a stand-in `claude`, the
 /// real allocator daemon over fake devices, and `curl` against stand-in daemons. The feed,
 /// Comms' log, the ban list, the daemon's directory, the run book and the shared config
@@ -2535,6 +2536,25 @@ private extension CommsTestRun {
         check("a mark Slack refuses is said in the feed, naming the reaction and Slack's answer",
               failed.count == 1 && failed[0].detail.contains("\(first.label) started, but :diplomat-is-working-on-this:")
                 && failed[0].detail.contains("invalid_name"))
+
+        let otherKey = AgentTaskQueue.key(auditAction: AgentTaskQueue.slackAction, item: elsewhere.item)
+        marked = []
+        let spawnFailures = feed("spawn-failed").count
+        await store.executeQueuedTask(otherKey)
+        for _ in 0..<50 where marked.isEmpty { await Task.yield() }
+        check("an ask whose agent fails to start stays asked for, its messages unmarked",
+              feed("spawn-failed").dropFirst(spawnFailures).map(\.detail)
+                == ["\(elsewhere.label) failed to spawn: \(AgentSpawner.SpawnError.headless.localizedDescription)"]
+                && store.requestedWork.contains { $0.key == otherKey } && marked.isEmpty)
+        store.offerRequestedWork()
+        store.commitQueue()
+        check("…and the next poll queues it again", store.queuedTasks.contains { $0.id == otherKey })
+        store.cancelRequestedWork(otherKey)
+        store.offerRequestedWork()
+        store.commitQueue()
+        check("one cancelled by hand is not queued again",
+              !store.queuedTasks.contains { $0.id == otherKey }
+                && !store.requestedWork.contains { $0.key == otherKey })
     }
     func finish() {
         Notifier.sink = nil

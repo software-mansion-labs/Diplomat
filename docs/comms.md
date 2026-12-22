@@ -65,7 +65,8 @@ triage in between. Each poll reads your own such messages of the last 7 days and
 every conversation holding one without your `:diplomat-is-working-on-this:` reaction. Another ask in
 a thread whose agent still waits joins it; once that agent has started, the next one gets its own.
 The row, labelled `Slack · #channel · HH:MM:SS` or `Slack · DM · HH:MM:SS`, waits in the first band
-with the [`!Diplomat` asks](panel.md) and can be cancelled.
+with the [`!Diplomat` asks](panel.md) and can be cancelled; one whose agent fails to start is tried
+again on the next poll.
 
 When the agent starts, Diplomat adds `:diplomat-is-working-on-this:` to each of its messages: that
 reaction is what tells every machine, and you, that the ask was taken. Until then only this machine
