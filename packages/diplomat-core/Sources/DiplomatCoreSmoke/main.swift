@@ -2683,6 +2683,19 @@ do {
         mergedPRs: .present([]),
         liveAgents: .unavailable("ps could not be read"))) == .unknown,
       "...but a scan that failed ends nothing")
+    // What the shell of a run that never ran was showing: the rows an rc waiting on input
+    // leaves last. Same cases as test_agent_state.py's screen_note ones.
+    check(AgentState.screenNote("") == "" && AgentState.screenNote("  \n\n") == "",
+          "a blank screen adds nothing")
+    check(AgentState.screenNote("Last login: Mon\n[oh-my-zsh] Would you like to update? [Y/n] \n\n\n")
+            == "; its screen showed \"Last login: Mon / [oh-my-zsh] Would you like to update? [Y/n]\"",
+          "the last two non-empty rows, trimmed, past the pane's blank ones")
+    check(AgentState.screenNote("a\nb\n  c   d  ") == "; its screen showed \"b / c d\"",
+          "...no more than two, whitespace runs collapsed")
+    let longRow = String(repeating: "x", count: 200) + " Enter passphrase:"
+    check(AgentState.screenNote(longRow)
+            == "; its screen showed \"…" + String(longRow.suffix(119)) + "\"",
+          "a long screen keeps its end, where the question is")
     check(state(rec("h2", pid: nil, tty: "", age: 600),
                 AgentState.Evidence(
         processes: .present([:]), sentinels: .present([]),

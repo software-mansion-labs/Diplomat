@@ -327,6 +327,14 @@ def _window_on(tty: str) -> tuple[str | None, str] | None:
     return None
 
 
+def session_screen(name: str) -> str:
+    """What the session ``name`` shows, read off the server its spawn named after it;
+    "" when it cannot be read. Twin of ``TerminalFocus.screen(session:)``."""
+    if not name or shutil.which("tmux") is None:
+        return ""
+    return _run(_argv(name, "capture-pane", "-p", "-t", f"={name}:")) or ""
+
+
 def end_if_unattached(name: str) -> bool:
     """End the session ``name`` if no client is attached to it. One a window is on is
     left to whoever is at that window. False when it was not ended. Twin of

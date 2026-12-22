@@ -186,7 +186,7 @@ def test_the_agent_runs_under_an_interactive_shell_inside_its_own_tmux_session(
     # split is what that shell will do, so the whole command has to survive it intact.
     assert len(argv) == 7
     assert shlex.split(argv[6]) == [
-        "env", "SHELL=/usr/bin/zsh", "/usr/bin/zsh", "-i", "-c",
+        "env", "SHELL=/usr/bin/zsh", "DISABLE_AUTO_UPDATE=true", "/usr/bin/zsh", "-i", "-c",
         review.shell_command("/tmp/p.txt", "/tmp/done")
     ]
 
@@ -210,7 +210,7 @@ def test_a_named_session_is_the_runs_handle_on_its_own_window(
     # The command is still ONE argument after the name, for the default-shell's `-c`.
     assert len(argv) == 7
     assert shlex.split(argv[6]) == [
-        "env", "SHELL=/usr/bin/zsh", "/usr/bin/zsh", "-i", "-c",
+        "env", "SHELL=/usr/bin/zsh", "DISABLE_AUTO_UPDATE=true", "/usr/bin/zsh", "-i", "-c",
         review.shell_command("/tmp/p.txt", "/tmp/done")
     ]
 
@@ -244,7 +244,7 @@ def test_without_tmux_the_agent_runs_under_the_bare_interactive_shell(
     monkeypatch.setenv("DIPLOMAT_SHELL", "/usr/bin/zsh")
 
     assert review.agent_argv("/tmp/p.txt") == [
-        "env", "SHELL=/usr/bin/zsh", "/usr/bin/zsh", "-i", "-c",
+        "env", "SHELL=/usr/bin/zsh", "DISABLE_AUTO_UPDATE=true", "/usr/bin/zsh", "-i", "-c",
         review.shell_command("/tmp/p.txt")
     ]
 
@@ -328,7 +328,8 @@ def test_a_headless_spawn_opens_its_session_detached_with_no_terminal(
     assert argv[8:] == [";", "set-option", "-t", "=diplomat-17-abc:", "destroy-unattached",
                         "off", ";", "set-option", "-s", "exit-unattached", "off"]
     *shell, command = shlex.split(argv[7])
-    assert shell == ["env", "SHELL=/usr/bin/zsh", "/usr/bin/zsh", "-i", "-c"]
+    assert shell == ["env", "SHELL=/usr/bin/zsh", "DISABLE_AUTO_UPDATE=true", "/usr/bin/zsh",
+                     "-i", "-c"]
     assert _windowed_command() == command + 'exec "$SHELL" -i'
     assert "TMUX" not in kwargs["env"]
 
@@ -347,7 +348,8 @@ def test_a_spawn_not_asked_for_headless_opens_a_window(
     assert popen_spy[0][0][0] == [
         term.exec_name, *term.prefix, "tmux", "-L", "diplomat-17-abc", "new-session",
         "-s", "diplomat-17-abc",
-        f"env SHELL=/usr/bin/zsh /usr/bin/zsh -i -c {shlex.quote(_windowed_command())}"]
+        f"env SHELL=/usr/bin/zsh DISABLE_AUTO_UPDATE=true /usr/bin/zsh -i -c "
+        f"{shlex.quote(_windowed_command())}"]
 
 
 def test_headless_without_tmux_opens_windowed(popen_spy, spawn_paths, monkeypatch):
@@ -362,8 +364,8 @@ def test_headless_without_tmux_opens_windowed(popen_spy, spawn_paths, monkeypatc
 
     assert review.detaches() is False
     assert popen_spy[0][0][0] == [
-        term.exec_name, *term.prefix, "env", "SHELL=/usr/bin/zsh", "/usr/bin/zsh", "-i", "-c",
-        _windowed_command()]
+        term.exec_name, *term.prefix, "env", "SHELL=/usr/bin/zsh", "DISABLE_AUTO_UPDATE=true",
+        "/usr/bin/zsh", "-i", "-c", _windowed_command()]
 
 
 def test_the_provider_login_opens_a_window_even_headless(with_tmux, popen_spy, spawn_paths):
@@ -493,6 +495,45 @@ def test_a_headless_session_ends_with_its_agent(headless_spawn):
 
 
 @needs_tmux
+def test_a_headless_agent_runs_past_oh_my_zsh_s_update_prompt(
+        headless_spawn, monkeypatch, tmp_path):
+    """oh-my-zsh in its default mode stops an interactive shell on a tty at its update
+    prompt every 13 days, before the command and so before the pid file. The rc here
+    asks the way oh-my-zsh decides to, and both of the spawn's interactive shells read
+    it."""
+    rc = tmp_path / "rc.sh"
+    rc.write_text('[ "$DISABLE_AUTO_UPDATE" = true ] || '
+                  "{ printf '[oh-my-zsh] Would you like to update? [Y/n] '; read answer; }\n")
+    monkeypatch.setenv("ENV", str(rc))
+    name, paths = headless_spawn("sleep 120")
+    try:
+        _until(lambda: paths["pid_path"].exists() and paths["pid_path"].read_text(),
+               "wrote its pid")
+    finally:
+        _tmux(name, "kill-server")
+
+
+@needs_tmux
+def test_a_session_whose_shell_never_ran_the_command_is_read_for_why(
+        headless_spawn, monkeypatch, tmp_path):
+    """Any rc waiting on input, read off the session the run is retired with."""
+    from diplomat_runtime import agentstate, tmuxwatch
+
+    rc = tmp_path / "rc.sh"
+    rc.write_text("printf 'Enter passphrase for key: '; read answer\n")
+    monkeypatch.setenv("ENV", str(rc))
+    name, paths = headless_spawn("sleep 120")
+    try:
+        _until(lambda: "passphrase" in tmuxwatch.session_screen(name), "showed the question")
+        assert agentstate.screen_note(tmuxwatch.session_screen(name)) \
+            == '; its screen showed "Enter passphrase for key:"'
+        assert not paths["pid_path"].exists()
+    finally:
+        _tmux(name, "kill-server")
+    assert tmuxwatch.session_screen(name) == "", "and nothing once the session is gone"
+
+
+@needs_tmux
 def test_a_headless_session_outlives_a_tmux_conf_that_ends_what_no_client_is_on(
         headless_spawn, monkeypatch, tmp_path, no_host_window_closed):
     """And ends once its run is over, nothing being attached to it."""
@@ -611,7 +652,7 @@ def test_with_no_shell_set_the_agent_runs_under_the_bash_on_path_else_sh(
     monkeypatch.setenv("PATH", str(tmp_path))
 
     assert review.terminal_argv("claude x") == [
-        "env", f"SHELL={shell}", shell, "-i", "-c", "claude x"]
+        "env", f"SHELL={shell}", "DISABLE_AUTO_UPDATE=true", shell, "-i", "-c", "claude x"]
 
 
 @pytest.mark.parametrize("state, network, untracked, ends", [
@@ -640,3 +681,26 @@ def test_a_run_that_is_over_ends_its_session_if_nothing_is_attached(
                                             reported=False)})
     Store._retire_finished(Store(), tick)
     assert ended == ([tmuxwatch.session_name("r1")] if ends else [])
+
+
+@pytest.mark.parametrize("reason, read", [
+    ("its terminal never ran the command (no pid file 25s after dispatch)", True),
+    ("an agent is up on PR #7; its runner reported the turn failed", False),
+], ids=["never-ran", "turn-failed"])
+def test_only_a_run_that_never_ran_has_its_screen_read(monkeypatch, reason, read):
+    """A failed turn's screen is its agent's, which says nothing about a shell."""
+    import types
+
+    from diplomat_app.store import Store
+    from diplomat_runtime import agentstate, tmuxwatch
+
+    seen: list[str] = []
+    monkeypatch.setattr(tmuxwatch, "end_if_unattached", lambda name: False)
+    monkeypatch.setattr(tmuxwatch, "session_screen", lambda name: seen.append(name) or "")
+    record = agentstate.RunRecord(run_id="r1", dispatched_at=0.0)
+    tick = types.SimpleNamespace(
+        reapable=[], close_on_retire=[], retirable=[record], now=0.0,
+        states={"r1": types.SimpleNamespace(state="failed", reason=reason, spent=False,
+                                            reported=False)})
+    Store._retire_finished(Store(), tick)
+    assert seen == ([tmuxwatch.session_name("r1")] if read else [])

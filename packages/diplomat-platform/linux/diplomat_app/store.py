@@ -5192,6 +5192,11 @@ class Store(QObject):
                    if reviewaudit.checked_on_retire(r)
                    and (getattr(t.states.get(r.run_id), "state", None) == agentstate.FINISHED
                         or agentregistry.finished_at(r.run_id) is not None)]
+        # Read before their sessions end below: what a shell that never ran the command
+        # was left showing. macOS's spawn reads it itself, waiting on the same pid file.
+        screens = {r.run_id: tmuxwatch.session_screen(tmuxwatch.session_name(r.run_id))
+                   for r in gone if r.run_id in failed
+                   and t.states[r.run_id].reason.startswith(agentstate.NEVER_RAN)}
         self._end_finished_sessions(gone, t)
         # Before anything is said or priced, because a run the book still holds is
         # retired again next tick: nothing below may happen to one that stays, or it is
@@ -5230,7 +5235,8 @@ class Store(QObject):
                           agentstate.FAILED: network.AUDIT_FAILED}.get(verdict.state, action)
             activity.log(r.source, action,
                          f"{r.label or r.run_id} — "
-                         f"{verdict.reason if verdict else 'no verdict'}")
+                         f"{verdict.reason if verdict else 'no verdict'}"
+                         f"{agentstate.screen_note(screens.get(r.run_id, ''))}")
         for r, ok in closed:
             who = r.label or r.run_id
             activity.log("auto", "kill-device",

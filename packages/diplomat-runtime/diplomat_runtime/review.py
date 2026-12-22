@@ -531,6 +531,12 @@ def stage_opencode_session(prompt_file: str, checkout: str | None = None) -> str
 #: Secrets the applet's environment may carry that an agent must never hold.
 SECRET_ENVS = (comms.TOKEN_ENV, pipeline.TOKEN_ENV)
 
+#: Turns off oh-my-zsh's update check, which in its default mode stops an interactive
+#: shell on a tty at "Would you like to update? [Y/n]" every 13 days, before its ``-c``
+#: command runs. A ``:omz:update mode`` zstyle outranks it. Twin of
+#: ``AgentSpawner.omzUpdateOff``.
+OMZ_UPDATE_OFF = "DISABLE_AUTO_UPDATE=true"
+
 
 def user_shell() -> str:
     """The user's interactive login shell — so the spawned command sees the aliases
@@ -825,8 +831,8 @@ def terminal_argv(command: str, session: str | None = None,
     shell = user_shell()
     # Handed to itself as $SHELL, for the agent and a trailing `exec "$SHELL"`: tmux
     # sets its panes' $SHELL to its default-shell, and DIPLOMAT_SHELL overrides the
-    # environment's.
-    run = ["env", f"SHELL={shell}", shell, "-i", "-c", command]
+    # environment's. OMZ_UPDATE_OFF reaches this shell and the agent's inner one.
+    run = ["env", f"SHELL={shell}", OMZ_UPDATE_OFF, shell, "-i", "-c", command]
     if shutil.which("tmux") is None:
         return run
     name = session or tmuxwatch.SESSION_PREFIX + uuid.uuid4().hex[:8]

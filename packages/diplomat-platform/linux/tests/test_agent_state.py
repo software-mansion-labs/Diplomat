@@ -1800,3 +1800,20 @@ def test_the_tick_adopts_a_tty_before_it_classifies_activity():
                                  tails={"pts/9": AT_PROMPT}), T0, 2)
     assert t.states["r1"].state == A.AWAITING_INPUT
     assert t.records[0].tty == "pts/9", "and the tty is written back for the probe"
+
+
+# What the shell of a run that never ran was showing: the rows an rc waiting on input
+# leaves last. Same cases as DiplomatCoreSmoke's AgentState.screenNote ones.
+_LONG_ROW = "x" * 200 + " Enter passphrase:"
+
+
+@pytest.mark.parametrize("screen, note", [
+    ("", ""),
+    ("  \n\n", ""),
+    ("Last login: Mon\n[oh-my-zsh] Would you like to update? [Y/n] \n\n\n",
+     '; its screen showed "Last login: Mon / [oh-my-zsh] Would you like to update? [Y/n]"'),
+    ("a\nb\n  c   d  ", '; its screen showed "b / c d"'),
+    (_LONG_ROW, f'; its screen showed "…{_LONG_ROW[-119:]}"'),
+], ids=["blank", "blank-rows", "last-two-rows", "at-most-two", "long-keeps-its-end"])
+def test_screen_note(screen, note):
+    assert A.screen_note(screen) == note

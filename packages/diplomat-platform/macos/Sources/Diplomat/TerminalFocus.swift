@@ -535,6 +535,12 @@ enum TerminalFocus {
         return tmux(on: session, kill) != nil || tmux(on: nil, kill) != nil
     }
 
+    /// What `session` shows, read off the server its spawn named after it; nil when it
+    /// cannot be read. Twin of `tmuxwatch.session_screen`.
+    static func screen(session: String) -> String? {
+        tmux(on: session, ["capture-pane", "-p", "-t", "=\(session):"])
+    }
+
     /// End a session this applet named if no client is attached to it. One a window is on
     /// is left to whoever is at that window. False when it was not ended.
     @discardableResult
