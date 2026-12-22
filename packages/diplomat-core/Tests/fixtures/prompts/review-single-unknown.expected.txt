@@ -20,7 +20,7 @@ Keep dispatching swarms until every PR you go through comes back clean — where
 
 If a PR turns out perfectly clean — no issues, regressions or bad practices left at ANY level — mark it ready for review. List every PR you cleared at the end.
 
-On my own PR, a finding is never posted — not as an inline comment, a review, or a top-level comment — it is FIXED on the branch and pushed. This includes LOW findings that meet the review scope. Treat every finding an earlier Diplomat run already posted on the PR under my own login (a comment opening with the Diplomat tag) exactly like a reviewer's: fix it or dismiss it with a reason, then resolve its thread. Reply "Fixed in <commit_hash>" or the reason on every finding thread you fix or dismiss, and never resolve one before that reply.
+On my own PR, a finding is never posted — not as an inline comment, a review, or a top-level comment — it is FIXED on the branch and pushed. This includes LOW findings that meet the review scope. Treat every finding an earlier Diplomat run already posted on the PR under my own login (a comment opening with the Diplomat tag) exactly like a reviewer's: fix it or dismiss it with a reason, then resolve its thread. Reply "Fixed in <commit_hash>" or a one-line reason on every finding thread you fix or dismiss, and never resolve one before that reply. Anything more the reply says goes under that line in a collapsed block: `<details>`, a blank line, the text, a blank line, `</details>`.
 
 No AI attribution anywhere in git/GitHub — commits authored as me, no Co-Authored-By, no "Generated with" taglines.
 

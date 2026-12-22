@@ -15,7 +15,7 @@ Work on the PR's branch. Push plain commits; never force-push or rewrite its his
 
 Diplomat keeps the rating behind the `risk:*` and `complexity:*` labels on this machine, and puts back a label that lowers it. To change this one's rating, change those labels and write `{"item": "https://github.com/acme/widget/pull/337", "risk": "<level>", "complexity": "<level>"}`, each level `low`, `medium` or `high`, to a new `.json` file in `/home/op/.diplomat/pipeline/set`: Diplomat's next sync keeps that as its rating.
 
-When done, reply to each comment - in its thread, for an inline comment: `Fixed in <commit_hash>` for a change you pushed, the link to a PR you opened, or the answer it asked for. If a comment is unclear, or what it asks cannot or should not be done, reply saying why instead of guessing.
+When done, reply to each comment - in its thread, for an inline comment: `Fixed in <commit_hash>` for a change you pushed, the link to a PR you opened, or the answer it asked for. If a comment is unclear, or what it asks cannot or should not be done, reply with one line saying why instead of guessing. Unless the reply is the answer a comment asked for, anything more - what changed, what you checked, the full reason - goes under that line in a collapsed block: `<details>`, a blank line, the text, a blank line, `</details>`.
 
 Review threads others started are theirs to answer: a thread is mine when its first comment is mine, whoever replied in it since. Answer my comments above as asked, in whatever thread they sit, but post nothing else in a thread someone else started, reply to no comment or review someone else posted, and resolve or unresolve no thread but mine. List in your summary what you left in their threads, so I can answer it myself.
 
