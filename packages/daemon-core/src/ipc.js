@@ -6,6 +6,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+import { lastingNode } from './node-path.js';
 
 /// `label` names the daemon in errors ("device-allocator daemon failed to start").
 export function createDaemonClient({ socketPath, daemonJs, baseDir, logPath, label }) {
@@ -62,7 +63,7 @@ export function createDaemonClient({ socketPath, daemonJs, baseDir, logPath, lab
     try { out = fs.openSync(logPath, 'a'); } catch {}
     let child;
     try {
-      child = spawn(process.execPath, [daemonJs], { detached: true, stdio: ['ignore', out, out, 'ipc'] });
+      child = spawn(lastingNode(process.execPath), [daemonJs], { detached: true, stdio: ['ignore', out, out, 'ipc'] });
     } finally {
       // The child holds its own copy; a client outlives many spawns.
       if (out !== 'ignore') fs.closeSync(out);

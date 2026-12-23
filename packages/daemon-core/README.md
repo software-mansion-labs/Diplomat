@@ -13,6 +13,7 @@ packages import `src/*.js` by relative path.
 | [`src/ipc.js`](src/ipc.js) | the client side: call a daemon, check it is up, start one and wait for it to serve |
 | [`src/daemon-control.js`](src/daemon-control.js) | start, stop and replace a daemon from an installer, found by its socket or its daemon.json |
 | [`src/claude-install.js`](src/claude-install.js) | install into Claude Code at every layer an agent reads (MCP registration, rule, CLAUDE.md block, skill), and report drift from the checkout by content |
+| [`src/node-path.js`](src/node-path.js) | the path to start node by that an upgrade of node leaves working |
 | [`src/fsio.js`](src/fsio.js) | atomic writes, and pid liveness and identity |
 | [`src/log.js`](src/log.js) | the daemon log: a line a call, held to 16 MiB with the 16 MiB before them kept beside it as `<log>.1` |
 | [`src/test-runner.js`](src/test-runner.js), [`src/test-interrupt.js`](src/test-interrupt.js) | each package's `npm test`: every `test/*.mjs`, discovered rather than listed, and the cleanup a signal would otherwise skip |

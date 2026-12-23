@@ -116,7 +116,9 @@ which is the one distinction worth getting right
 The MCP registration is judged by *which file* it names rather than how the path is
 spelled: this checkout is reachable as both `~/dev/diplomat` and `~/dev/Diplomat` on
 a case-insensitive volume, and a string compare there is a permanent, self-inflicted
-"out of date" on every launch.
+"out of date" on every launch. It names Homebrew's node by its `<prefix>/opt/<formula>`
+link, which follows an upgrade: the real path is one version's, and `brew upgrade`
+deletes it ([`test/node-upgrade.mjs`](test/node-upgrade.mjs)).
 
 ## Reclaiming
 
