@@ -1,4 +1,4 @@
-# Swift (diplomat-core, diplomat-platform/macos)
+# Swift (diplomat-core, diplomat-ui, diplomat-platform/macos)
 .build/
 .swiftpm/
 *.xcodeproj

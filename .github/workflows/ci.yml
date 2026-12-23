@@ -52,8 +52,8 @@ jobs:
             python3 .github/scripts/ci_changes.py --all >> "$GITHUB_OUTPUT"
           fi
 
-  # The macOS app + the shared core it renders. Two packages, so two builds: the
-  # core (library, CLI and smoke binary) and the SwiftUI app that depends on it.
+  # The macOS app + the shared core it renders. Two builds: the core (library, CLI and
+  # smoke binary) and the SwiftUI app, which compiles diplomat-ui with it.
   # The smoke binary then asserts the shared core logic (filters, prompt assembly,
   # PR-reference parsing, conflict prompts).
   # macOS 26, the app's minimum, so its self-tests run; Xcode 26.0, the oldest compiler
@@ -81,7 +81,7 @@ jobs:
           key: swiftpm-macos-xcode26.0-${{ github.sha }}
           restore-keys: swiftpm-macos-xcode26.0-
       - name: Stamp sources' mtimes from their content
-        run: python3 .github/scripts/content_mtimes.py packages/diplomat-core packages/diplomat-platform/macos
+        run: python3 .github/scripts/content_mtimes.py packages/diplomat-core packages/diplomat-ui packages/diplomat-platform/macos
       - name: Build the shared core
         working-directory: packages/diplomat-core
         env:
@@ -292,9 +292,9 @@ jobs:
       # view was gone (#238). Tooltips go through `.tooltip`; a menu item's `.help`
       # (a `.tag(...)` before it) is its NSMenuItem's tooltip and stays.
       - name: No SwiftUI .help tooltips
-        working-directory: packages/diplomat-platform/macos/Sources/Diplomat
+        working-directory: packages
         run: |
-          found="$(grep -nE '\.help\(' *.swift | grep -vE '\.tag\([^)]*\)\.help\(' || true)"
+          found="$(grep -rnE '\.help\(' --include='*.swift' diplomat-platform/macos/Sources diplomat-ui/Sources | grep -vE '\.tag\([^)]*\)\.help\(' || true)"
           test -z "$found" || { echo "::error::use .tooltip(...), not .help(...):"; echo "$found"; exit 1; }
       # Every gh call is recorded and refused, so a self-test that reads GitHub fails
       # here instead of spending the operator's rate limit when run locally.

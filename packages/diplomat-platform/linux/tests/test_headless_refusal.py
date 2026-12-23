@@ -73,6 +73,7 @@ def _names_read_by_the_apps() -> set[str]:
         "diplomat-platform/macos/Sources",
         "diplomat-platform/linux/diplomat_app",
         "diplomat-core/Sources",
+        "diplomat-ui/Sources",
         "diplomat-runtime/diplomat_runtime",
     ]
     names: set[str] = set()

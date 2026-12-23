@@ -400,7 +400,7 @@ pytest installed, and
 [`diplomacy-network`](../packages/diplomacy-network/README.md) with nothing but Node.
 
 CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) is nine test jobs:
-`swift-macos` (build both Swift packages + the core smoke + headless panel and
+`swift-macos` (build the Swift packages + the core smoke + headless panel and
 telemetry renders + the helper self-tests), `swift-core-linux` (proves the core builds on
 Linux), `core-bin-linux` (a static `diplomat-core` binary), `python-linux` (pytest
 against that binary, so the golden-prompt parity is proven across languages),
@@ -466,6 +466,8 @@ packages/
         AgentState.swift           the one resolver: typed evidence -> a state per agent run,
                                    and its projections (dedup, cap, rows, retirement, reaping)
         AgentRegistry.swift        the durable run book both applets read/write (~/.diplomat/agents)
+        ProcessTable.swift         a `ps` listing read into the resolver's evidence
+        DevicePool.swift           the device allocator's snapshot (state.json), decoded
         ApiErrorMatch.swift        "is this a Claude API error?" matcher for the watcher
         AuditCategory.swift        audit action verb → activity-feed filter category (mirrors assets/audit-categories.json)
         Comms.swift                Comms (the Slack watcher): its types, the triage answer's validation, what
@@ -500,6 +502,12 @@ packages/
     Tests/fixtures/            ← test inputs and expected outputs, not shipped
       prompts/                   expected prompt outputs (`<mode>.expected.txt`), asserted byte-for-byte by BOTH platforms' tests
 
+  diplomat-ui/                 ← `DiplomatUI`, the SwiftUI pieces a macOS app here is drawn with (see its README)
+    Sources/DiplomatUI/
+      Components.swift           cards, headers, chips, badges, tooltips
+      Color+Hex.swift            Color ↔ "#RRGGBB"
+      HeadlessRender.swift       a view as a PNG, through ImageRenderer or an off-screen window
+
   diplomat-runtime/            ← the platform-neutral Python half: the twin of diplomat-core plus
                                  everything below the UI that has no Swift counterpart
     diplomat_runtime/            no Qt, no AppKit - the assets loader, PR triage, the run book, token
@@ -513,7 +521,8 @@ packages/
         MainWindow.swift           the one AppKit-owned window, its SwiftUI root, LaunchMode (unattended starts), the Dock icon
         Headless.swift             the single "are we a one-shot self-test?" env-var list
         ContentView.swift          two-column panel (left: monitoring lists, right: grid + wizards/results)
-        Components.swift           shared UI atoms (cards, chips, badges)
+        Exports.swift              re-exports DiplomatUI to every file here
+        WizardComponents.swift     what the wizards share beyond DiplomatUI: the whose-PRs picker, the ban warning
         ReviewWizard.swift         Review-PRs wizard + AgentSpawner (staged prompt file, done sentinel, Ghostty/iTerm/Terminal)
         IssueWizard.swift          the Fix-issues wizard
         ConflictWizard.swift / AuditWizard.swift   the Resolve-conflicts and Full-E2E-test wizards
@@ -536,12 +545,11 @@ packages/
         ApiWatchTest.swift         self-test of who the API-error watcher may type into (DIPLOMAT_APIWATCH_TEST)
         PublishTest.swift          self-test of what a resolved tick hands the panel (DIPLOMAT_PUBLISH_TEST)
         BanList.swift / AuditLog.swift   ban list (the daemon's banned.json) + the unified activity feed (audit.jsonl)
-        DeviceAllocator.swift      allocator daemon state reader + installer bridge
+        DeviceAllocator.swift      allocator daemon client + installer bridge
         DeviceFocus.swift          click an in-use device → focus the holding agent's terminal
         DevicesScreen.swift        the Devices screen: devices, allocator, remote pool
         Daemon.swift               first-run login-daemon opt-in (TTY Accept [y/N])
-        Render.swift               headless ImageRenderer snapshots for UI checks
-        Color+Hex.swift            Color ↔ "#RRGGBB" for persisted tint overrides
+        Render.swift               the headless snapshots' fixtures, for UI checks
         CommsMonitor.swift         the Slack watcher: the poll loop, applying each triage answer to the queue
         CommsView.swift            the Comms screen: conversations, the jobs they queued, the watcher's status
         CommsTest.swift            self-test of what each triage answer does to the queue (DIPLOMAT_COMMS_TEST)

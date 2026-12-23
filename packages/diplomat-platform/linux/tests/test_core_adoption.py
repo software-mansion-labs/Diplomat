@@ -58,6 +58,7 @@ RENAMED_TWINS = {
     "ReviewReconcile": "autofix",    # autofix.py:80
     "AuditCategory": "core",         # core.py:117 "Mirrors …/AuditCategory.swift"
     "AgentRunner": "runner",         # AgentRunner.swift:3
+    "DevicePool": "deviceallocator",  # deviceallocator.py:3
 }
 
 #: Swift comments and string literals, stripped before the search below: a type is adopted
