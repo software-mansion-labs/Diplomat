@@ -59,9 +59,15 @@ public enum PipelineGate {
         return floorWithReasons(files: files, changedFiles: changedFiles, floor: f).rating
     }
 
-    /// The least rating a diff allows by `f`, with each reason for the level it holds either at.
-    static func floorWithReasons(files: [ChangedFile], changedFiles: Int, floor f: CoreAssets.PipelineModel.Floor)
-        -> (rating: PipelineRating, reasons: [String]) {
+    /// The least rating a diff allows, and each reason for the level it holds either at.
+    struct Floor {
+        var rating: PipelineRating
+        var risk: [String]
+        var complexity: [String]
+        var reasons: [String] { risk + complexity }
+    }
+
+    static func floorWithReasons(files: [ChangedFile], changedFiles: Int, floor f: CoreAssets.PipelineModel.Floor) -> Floor {
         var rating = PipelineRating(risk: .low, complexity: .low)
         var raises: [(of: WritableKeyPath<PipelineRating, PipelineLevel>, to: PipelineLevel, why: String)] = []
         func raise(_ level: WritableKeyPath<PipelineRating, PipelineLevel>, to floor: PipelineLevel, _ why: String) {
@@ -104,7 +110,10 @@ public enum PipelineGate {
         if testLines > f.maxTestLines {
             raise(\.complexity, to: .medium, "changes \(testLines) test lines (limit \(f.maxTestLines))")
         }
-        return (rating, raises.filter { $0.to == rating[keyPath: $0.of] }.map(\.why))
+        func reasons(_ level: WritableKeyPath<PipelineRating, PipelineLevel>) -> [String] {
+            raises.filter { $0.of == level && $0.to == rating[keyPath: level] }.map(\.why)
+        }
+        return Floor(rating: rating, risk: reasons(\.risk), complexity: reasons(\.complexity))
     }
 
     /// `names`, past four the first three and how many more.

@@ -1278,15 +1278,12 @@ private func unfixable(_ label: String, _ why: String) -> String {
     "it closes \(label), which Diplomat may not fix: \(why)"
 }
 
-private let lowLimit = "past the limit of low risk, low complexity"
-private let mediumRated = "it is rated medium risk, low complexity, " + lowLimit
+private let mediumRated = "it is rated medium risk (limit low)"
+private let complexRated = "it is rated high complexity (limit low)"
 private let closesNone = "it closes no issue"
 private let takenOff = "diplomat:fast-track was taken off it"
 
-/// `floor`, high risk, and the diff's reasons for it.
-private func highDiff(_ why: String, _ floor: String = "high risk, low complexity") -> String {
-    "its diff allows no less than \(floor) (\(why)), and no limit takes in a high-risk diff"
-}
+private func highDiff(_ why: String) -> String { "its diff makes it high risk, which no limit takes in: \(why)" }
 
 private func only(_ keep: Set<Int>) -> Trackers {
     let t = fixture()
@@ -4599,7 +4596,7 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
         t.prs[0].closes = [27, 3]
     }
     check(!merged(two) && stageOf(two.result, prURL(13))
-          == "cleared/fast (\(unfixable("#3", "it is rated low risk, high complexity, \(lowLimit)")))",
+          == "cleared/fast (\(unfixable("#3", complexRated)))",
           "closes a candidate and a complex issue: \(stageOf(two.result, prURL(13)))")
     // Two PRs closing one candidate: the first merge closes it, and the second waits.
     let pair = only([13, 14, 27])
@@ -5381,7 +5378,7 @@ private func pipelinePinned(base: URL, root: PipelineSettings.Root, team: Pipeli
     let fl = sync(floored, tracking, dir("floored"), t0)
     check(stageOf(nf.result, prURL(17)) == offSaying("it closes no open issue")
           && stageOf(fl.result, prURL(17))
-            == offSaying("its diff allows no less than medium risk, low complexity (changes no test), \(lowLimit)"),
+            == offSaying("its diff makes it medium risk (limit low): changes no test"),
           "off the fast track: \(stageOf(nf.result, prURL(17))) \(stageOf(fl.result, prURL(17)))")
 
     // No fix is asked for while Open fix PRs is off, though the issue is one a fix may act on.
@@ -7252,7 +7249,7 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     _ = sync(control, track, dir("pr-control"), t0)
     marker(control, 11)
     let c1 = sync(control, track, dir("pr-control"), later(10))
-    let riskyWhy = ["it is rated high risk, medium complexity, \(lowLimit)", highDiff("touches package.json, a denied path")]
+    let riskyWhy = ["it is rated high risk (limit low) and medium complexity (limit low)", highDiff("touches package.json, a denied path")]
         .joined(separator: "; ")
     check(stageOf(c1.result, prURL(11)) == offSaying(riskyWhy) && c1.writes.isEmpty && c1.result.effects.isEmpty,
           "#11 not taken over, clean: \(stageOf(c1.result, prURL(11))) \(c1.writes)")
@@ -7320,7 +7317,7 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     let late3 = try lateIssue("issue-revoked", revoked: true)
     check(merged(kept3) && !merged(late3) && said(late3) == [revoked]
           && stageOf(late3.result, prURL(11))
-            == "cleared/fast (\(unfixable("#3", "it is rated medium risk, high complexity, \(lowLimit)")))",
+            == "cleared/fast (\(unfixable("#3", "it is rated medium risk (limit low) and high complexity (limit low)")))",
           "#11 fixing #3, whose takeover is revoked mid-sync: \(kept3.writes) \(late3.writes) \(stageOf(late3.result, prURL(11)))")
     _ = sync(only([3]), with(fixOnly, takeover: [issueURL(3)]), dir("issue-ask"), t0)
     PipelineControl(enabled: true, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
@@ -7847,7 +7844,7 @@ private func pipelineRules(base: URL, root: PipelineSettings.Root, t0: Date) thr
     let r2 = sync(raised, rateTrack(wide), dir("raised"), later(5))
     let r3 = sync(raised, rateTrack(), dir("raised"), later(10))
     let r4 = sync(raised, rateTrack(wide), dir("raised"), later(15))
-    let pastLow = offSaying("it is rated low risk, medium complexity, " + lowLimit)
+    let pastLow = offSaying("it is rated medium complexity (limit low)")
     check(!r1.writes.contains("+diplomat:fast-track #11") && stageOf(r1.result, prURL(11)) == pastLow
           && r2.claude.isEmpty && r2.writes.last == "+diplomat:fast-track #11" && stageOf(r2.result, prURL(11)) == tracked
           && r2.result.effects == [reviewFX(11, sha("a1"))]
@@ -7966,7 +7963,7 @@ private func pipelineRules(base: URL, root: PipelineSettings.Root, t0: Date) thr
     let revoked = try rerated("revoked", mediumLow, [takeover("taken over from the Pipeline screen, whatever its rating"),
                                                     takeover("takeover revoked from the Pipeline screen")], state: decided)
     let v1 = sync(revoked, both(medium), dir("revoked"), t0)
-    check(v1.writes.isEmpty && stageOf(v1.result, prURL(13)) == offSaying("Diplomat took it off the fast track", taken: true),
+    check(v1.writes.isEmpty && stageOf(v1.result, prURL(13)) == offSaying("takeover revoked from the Pipeline screen", taken: true),
           "revoked since: \(v1.writes) \(stageOf(v1.result, prURL(13)))")
 
     // Facts that stand: a person taking `fast-track` off, whatever the limit, until they put it
@@ -8924,8 +8921,8 @@ private func pipelineRatingPass2(base: URL, root: PipelineSettings.Root, t0: Dat
           && pf.result.notices.contains("#11: the rating kept for it is below what its diff allows now, so it was dropped")
           && pr.claude == ["opus Fix the docs link"] && item(pr.result, prURL(11))?.rating == low
           && item(pr.result, prURL(11))?.floor == rating(.low, .medium) && pr.result.effects.isEmpty
-          && stageOf(pr.result, prURL(11)) == offSaying("its diff allows no less than low risk, medium complexity "
-              + "(changes 40 lines outside tests (limit 30)), \(lowLimit)"),
+          && stageOf(pr.result, prURL(11)) == offSaying("its diff makes it medium complexity (limit low): "
+              + "changes 40 lines outside tests (limit 30)"),
           "pushed to a head floored higher: \(pf.claude) \(pf.result.notices) then \(pr.claude) \(pr.writes) "
             + stageOf(pr.result, prURL(11)))
     // Rated while it targets another branch, then retargeted to the default one at that head, the
@@ -9378,7 +9375,7 @@ private func pipelineRatingPass2(base: URL, root: PipelineSettings.Root, t0: Dat
     let rv2 = sync(revoked, rateTrack, dir("revoked"), later(15))
     check(tk.writes.last == "+diplomat:fast-track #11" && rv.writes == ["-diplomat:fast-track #11"]
           && rv2.writes.isEmpty && [rv, rv2].allSatisfy {
-              stageOf($0.result, prURL(11)) == offSaying("Diplomat took it off the fast track", taken: true)
+              stageOf($0.result, prURL(11)) == offSaying("takeover revoked from the Pipeline screen", taken: true)
           },
           "taken over, revoked: \(tk.writes) \(rv.writes) \(rv2.writes) \(stageOf(rv2.result, prURL(11)))")
     let none = fix()
@@ -9419,16 +9416,23 @@ private func pipelineSaysWhy(base: URL, root: PipelineSettings.Root, t0: Date) t
     let track = PipelineSettings(roots: [root], fastTrack: true)
     let my = sync(many, track, dir("many"), t0)
     check(stageOf(my.result, prURL(11)) == offSaying(
-              "it is rated low risk, medium complexity, " + lowLimit,
-              highDiff("changes 33 files (limit 6); touches .github/scripts/ci.py, package.json, denied paths; "
-                       + "changes 32 files outside tests (limit 2); changes 32 lines outside tests (limit 30)",
-                       "high risk, medium complexity"),
+              "it is rated medium complexity (limit low)", highDiff("touches .github/scripts/ci.py, package.json, denied paths"),
+              "its diff makes it medium complexity (limit low): changes 33 files (limit 6), changes 32 files outside tests "
+                  + "(limit 2), changes 32 lines outside tests (limit 30)",
               closesNone),
           "33 files: \(stageOf(my.result, prURL(11)))")
+    // Only what is past the limit is named.
+    let widest = PipelineSettings.Root(owner: root.owner, repo: root.repo, path: root.path, me: root.me,
+                                       limit: rating(.high, .high))
+    let wide = sync(many, PipelineSettings(roots: [widest], fastTrack: true), dir("many-widest"), t0)
+    check(stageOf(wide.result, prURL(11))
+          == offSaying(highDiff("touches .github/scripts/ci.py, package.json, denied paths"), closesNone),
+          "33 files at the widest limit: \(stageOf(wide.result, prURL(11)))")
     // Past four, the paths are counted.
     many.prs[0].files = (1...6).map { ("src/f\($0).swift", 0, 9, "DELETED") } + [("tests/aTests.swift", 1, 0, "MODIFIED")]
     let gone = sync(many, track, dir("deleted"), t0)
-    check(stageOf(gone.result, prURL(11)).contains("; deleted src/f1.swift, src/f2.swift, src/f3.swift and 3 more; "),
+    check(stageOf(gone.result, prURL(11)).contains(
+              "; its diff makes it medium risk (limit low): deleted src/f1.swift, src/f2.swift, src/f3.swift and 3 more; "),
           "6 files deleted: \(stageOf(gone.result, prURL(11)))")
 
     // How its last fix run ended: the newest comment of Diplomat's as the operator, its first

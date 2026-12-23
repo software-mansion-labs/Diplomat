@@ -170,7 +170,7 @@ final class PipelineSync {
     /// Linear labels by lowercased name, each with its team (nil for a workspace label).
     var linearLabels: [String: [(id: String, team: String?)]] = [:]
     /// Each open GitHub PR's floor from its files as read, and why.
-    var fileFloor: [String: (rating: PipelineRating, reasons: [String])] = [:]
+    var fileFloor: [String: PipelineGate.Floor] = [:]
     /// The effects an earlier sync asked for, by key.
     var fixAsked: Set<String> = []
     /// Per PR, each head this Diplomat rated it again at, and that rating: the state's, and
@@ -1150,7 +1150,7 @@ final class PipelineSync {
         if x.root == nil { return "it is in no root" }
         guard !lifted, !takenOver(x) else { return nil }
         guard let r = rating(x) else { return "it is unrated" }
-        guard r.fits(limit(x)) else { return "it is rated \(describe(r)), \(pastLimit(x))" }
+        guard r.fits(limit(x)) else { return ratedPast(r, x) }
         return triaged(x).map { "it is triaged as \($0)" }
     }
 
@@ -1162,7 +1162,14 @@ final class PipelineSync {
                 ? nil : "it is fixed in another root")
     }
 
-    func pastLimit(_ e: PipelineEntry) -> String { "past the limit of \(describe(limit(e)))" }
+    /// `r`, past `e`'s limit, by what is past it.
+    func ratedPast(_ r: PipelineRating, _ e: PipelineEntry) -> String {
+        let limit = limit(e)
+        return "it is rated " + [r.risk > limit.risk ? "\(r.risk.rawValue) risk (limit \(limit.risk.rawValue))" : nil,
+                                 r.complexity > limit.complexity
+                                     ? "\(r.complexity.rawValue) complexity (limit \(limit.complexity.rawValue))" : nil]
+            .compactMap { $0 }.joined(separator: " and ")
+    }
 
     func stops(_ e: PipelineEntry) -> [String] {
         let stop = Set(model.stopLabels.flatMap(Self.triageForms))
@@ -1207,16 +1214,24 @@ final class PipelineSync {
         var why = [e.unwritable, offTrack(e), optedOut ? "\(model.labels.fastTrack) was taken off it" : nil]
             .compactMap { $0 }
         if !takenOver(e) {
-            if let r = e.item.rating, !r.fits(limit(e)), pastLimitAtHead(e) == nil {
-                why.append("it is rated \(describe(r)), \(pastLimit(e))")
+            if let r = e.item.rating, !r.fits(limit(e)), pastLimit(e) == nil {
+                why.append(ratedPast(r, e))
             }
-            if let floor = e.item.floor, !floor.floorFits(limit(e)) {
-                let files = fileFloor[e.id]
-                let reasons = (files?.reasons ?? []) + (files?.rating == floor ? [] : cache[e.id]?.floorReasons ?? [])
-                    .filter { files?.reasons.contains($0) != true }
-                why.append("its diff allows no less than \(describe(floor))"
-                    + (reasons.isEmpty ? "" : " (" + reasons.joined(separator: "; ") + ")")
-                    + ", " + (floor.risk == .high ? "and no limit takes in a high-risk diff" : pastLimit(e)))
+            if let floor = e.item.floor {
+                let (files, limit) = (fileFloor[e.id], limit(e))
+                func because(_ reasons: [String]) -> String { reasons.isEmpty ? "" : ": " + reasons.joined(separator: ", ") }
+                if floor.risk == .high || floor.risk > limit.risk {
+                    // Kept with the rating: what the diff's text added.
+                    let reasons = files?.rating.risk == floor.risk ? files?.risk
+                        : cache[e.id]?.floorReasons?.filter { files?.reasons.contains($0) != true }
+                    why.append("its diff makes it \(floor.risk.rawValue) risk"
+                        + (floor.risk == .high ? ", which no limit takes in" : " (limit \(limit.risk.rawValue))")
+                        + because(reasons ?? []))
+                }
+                if floor.complexity > limit.complexity {
+                    why.append("its diff makes it \(floor.complexity.rawValue) complexity (limit \(limit.complexity.rawValue))"
+                        + because(files?.complexity ?? []))
+                }
             }
         }
         why += closesRefusals(e)
@@ -1874,13 +1889,13 @@ final class PipelineSync {
     /// Why my fast-track PR advances no further, neither reviewed, rated again, cleared nor
     /// merged: `untilTakenOver`, else the rules as they stand, until they take it in again.
     func offTrack(_ e: PipelineEntry) -> String? {
-        untilTakenOver(e) ?? (settings.fastTrack ? pastLimitAtHead(e) : "Fast-track my PRs is off")
+        untilTakenOver(e) ?? (settings.fastTrack ? pastLimit(e) : "Fast-track my PRs is off")
     }
 
     /// A re-rate of my PR past its limit at the head it was reviewed at; none counts for a PR
     /// taken over, whatever it is rated. One at an earlier head is replaced by the rating kept,
     /// which `fitsTrack` reads.
-    func pastLimitAtHead(_ e: PipelineEntry) -> String? {
+    func pastLimit(_ e: PipelineEntry) -> String? {
         guard !takenOver(e), let head = reviewed(e), let r = rerates[e.id]?[head], !r.fits(limit(e)) else { return nil }
         return "re-rated \(describe(r)) at this head"
     }
@@ -1893,7 +1908,8 @@ final class PipelineSync {
            let h = state.cleared[e.id] ?? (!takenOver(e) && clearsLogged.contains("\(e.id) \(head)") ? head : nil) {
             return "\(model.labels.cleared) came off it at \(h.prefix(7))"
         }
-        return state.decided.contains(e.id) ? "Diplomat took it off the fast track" : nil
+        guard state.decided.contains(e.id) else { return nil }
+        return lastStep[e.id].flatMap { $0.kind == .takeover ? $0.detail : nil } ?? "Diplomat took it off the fast track"
     }
 
     /// In `decided` for a re-rate past its limit, as versions that kept such a PR off for good
@@ -1933,7 +1949,7 @@ final class PipelineSync {
         }
         // Wearing it again: a person taking it off from here on counts.
         if reratedOff(e.id) { state.decided.removeAll { $0 == e.id } }
-        guard pastLimitAtHead(e) == nil, has(e, ft), let head = reviewed(e), e.item.cleanAt == head,
+        guard pastLimit(e) == nil, has(e, ft), let head = reviewed(e), e.item.cleanAt == head,
               takenOver(e) ? closesRefusals(e).isEmpty : rerates[e.id]?[head]?.fits(limit(e)) == true,
               !has(e, cl) || state.cleared[e.id] != head || state.clearedOn[e.id] == nil else { return }
         if !has(e, cl) {
@@ -3144,6 +3160,7 @@ final class PipelineSync {
              rating: PipelineRating? = nil) {
         let event = PipelineEvent(at: now, item: item, kind: kind, detail: detail, head: head, rating: rating)
         unsaved.append(event)
+        if kind == .takeover { lastStep[item] = event }
     }
 
     /// The re-rates and clears a logged event records, and each item's last of those or of its
