@@ -16,10 +16,11 @@ resolver calls it over, and how long its screen may sit still before it does, wh
 belong beside the cap they hand bays back to and are read by the ``DIPLOMAT_AGENTS``
 dump, a front-end-free path with no store of its own. The memory and disk floors are
 read by :mod:`memfloor` and :mod:`diskfloor`, in every process that gates work.
-The device-allocator daemon, a Node process, reads four more: the terminal spawns
+The device-allocator daemon, a Node process, reads more: the terminal spawns
 resolve to (published rather than set here), to open its repair agents in, the two
 idle limits after which it takes a device back from its agent or shuts down one no
-agent holds, and the module its remote device pool is lent through. The
+agent holds, how many devices it may have booted at once, and the module its remote
+device pool is lent through. The
 remote-machines daemon, also Node, reads the machines the operator took out of its
 pool, for good or until a time.
 
@@ -84,6 +85,12 @@ DEVICE_IDLE_FREE_MINUTES = "deviceIdleFreeMinutes"
 #: Minutes a device an agent holds may show no change on its screen before the daemon
 #: takes it back, after which it counts as free; 0 never does.
 DEVICE_IDLE_LEASED_MINUTES = "deviceIdleLeasedMinutes"
+#: The most simulators and the most emulators the daemon has booted at once, leased or not.
+DEVICE_MAX_SIMULATORS = "deviceMaxSimulators"
+DEVICE_MAX_EMULATORS = "deviceMaxEmulators"
+#: Whether the daemon also holds a boot back while this machine is busy
+#: (``device-allocator/src/limits.js``).
+DEVICE_LIMITS_FOLLOW_LOAD = "deviceLimitsFollowLoad"
 #: Path to the module that lends the device-allocator daemon devices from a remote
 #: device pool (``~`` allowed); absent = no remote pool. Re-read by the daemon on
 #: every request.
@@ -109,6 +116,9 @@ DEFAULT_DEVICE_IDLE_FREE_MINUTES = 5
 MAX_DEVICE_IDLE_FREE_MINUTES = 60
 DEFAULT_DEVICE_IDLE_LEASED_MINUTES = 30
 MAX_DEVICE_IDLE_LEASED_MINUTES = 240
+DEFAULT_DEVICE_MAX = 5
+MIN_DEVICE_MAX = 1
+MAX_DEVICE_MAX = 10
 DEFAULT_REMOTE_MACHINE_ARM_BIAS = 70
 MAX_REMOTE_MACHINE_ARM_BIAS = 100
 MIN_RUN_DEADLINE_HOURS = 1
@@ -495,6 +505,18 @@ def device_idle_leased_minutes() -> int:
     return _device_idle_minutes(DEVICE_IDLE_LEASED_MINUTES,
                                 DEFAULT_DEVICE_IDLE_LEASED_MINUTES,
                                 MAX_DEVICE_IDLE_LEASED_MINUTES)
+
+
+def device_max_simulators() -> int:
+    return _whole(DEVICE_MAX_SIMULATORS, DEFAULT_DEVICE_MAX, MIN_DEVICE_MAX, MAX_DEVICE_MAX)
+
+
+def device_max_emulators() -> int:
+    return _whole(DEVICE_MAX_EMULATORS, DEFAULT_DEVICE_MAX, MIN_DEVICE_MAX, MAX_DEVICE_MAX)
+
+
+def device_limits_follow_load() -> bool:
+    return get_bool(DEVICE_LIMITS_FOLLOW_LOAD, False)
 
 
 def clamp_remote_machine_arm_bias(value: float) -> int:

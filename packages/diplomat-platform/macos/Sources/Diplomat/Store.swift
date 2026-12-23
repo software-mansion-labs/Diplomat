@@ -871,8 +871,8 @@ final class Store: ObservableObject {
                                                      fallback: AppConfig.deviceIdleFreeDefault)
             if clamped != deviceIdleFreeMinutes { deviceIdleFreeMinutes = clamped }
             guard writesConfig, !readingConfig else { return }
-            deviceIdleSaveFailed = !AppConfig.setInt(AppConfig.deviceIdleFreeMinutesKey, clamped)
-            if deviceIdleSaveFailed { reloadDeviceConfig() }
+            deviceLimitSaveFailed = !AppConfig.setInt(AppConfig.deviceIdleFreeMinutesKey, clamped)
+            if deviceLimitSaveFailed { reloadDeviceConfig() }
         }
     }
 
@@ -883,8 +883,35 @@ final class Store: ObservableObject {
                                                      fallback: AppConfig.deviceIdleLeasedDefault)
             if clamped != deviceIdleLeasedMinutes { deviceIdleLeasedMinutes = clamped }
             guard writesConfig, !readingConfig else { return }
-            deviceIdleSaveFailed = !AppConfig.setInt(AppConfig.deviceIdleLeasedMinutesKey, clamped)
-            if deviceIdleSaveFailed { reloadDeviceConfig() }
+            deviceLimitSaveFailed = !AppConfig.setInt(AppConfig.deviceIdleLeasedMinutesKey, clamped)
+            if deviceLimitSaveFailed { reloadDeviceConfig() }
+        }
+    }
+
+    /// The daemon's ceilings on booted devices, in the shared file as the idle limits are.
+    @Published var deviceMaxSimulators: Int {
+        didSet { saveDeviceMax(\.deviceMaxSimulators, AppConfig.deviceMaxSimulatorsKey) }
+    }
+
+    @Published var deviceMaxEmulators: Int {
+        didSet { saveDeviceMax(\.deviceMaxEmulators, AppConfig.deviceMaxEmulatorsKey) }
+    }
+
+    private func saveDeviceMax(_ limit: ReferenceWritableKeyPath<Store, Int>, _ key: String) {
+        let range = AppConfig.deviceMaxRange
+        let clamped = min(max(self[keyPath: limit], range.lowerBound), range.upperBound)
+        if clamped != self[keyPath: limit] { self[keyPath: limit] = clamped }
+        guard writesConfig, !readingConfig else { return }
+        deviceLimitSaveFailed = !AppConfig.setInt(key, clamped)
+        if deviceLimitSaveFailed { reloadDeviceConfig() }
+    }
+
+    @Published var deviceLimitsFollowLoad: Bool {
+        didSet {
+            guard writesConfig, !readingConfig else { return }
+            deviceLimitSaveFailed = !AppConfig.setBool(AppConfig.deviceLimitsFollowLoadKey,
+                                                       deviceLimitsFollowLoad)
+            if deviceLimitSaveFailed { reloadDeviceConfig() }
         }
     }
 
@@ -920,8 +947,8 @@ final class Store: ObservableObject {
         configSaveFailed = !landed
         return landed
     }
-    /// The same for the idle limits, which the Devices screen sets.
-    @Published private(set) var deviceIdleSaveFailed = false
+    /// The same for the device limits, which the Devices screen sets.
+    @Published private(set) var deviceLimitSaveFailed = false
     /// Set while knobs are copied in from config.json, which is no change to write back.
     /// The observers re-enter on an assignment of their own, so `readBack` is how one
     /// puts its knob back.
@@ -946,7 +973,7 @@ final class Store: ObservableObject {
         return true
     }
 
-    /// Re-read the idle limits and the provider from config.json, which is also edited
+    /// Re-read the device limits and the provider from config.json, which is also edited
     /// by hand.
     func reloadDeviceConfig() {
         readingConfig = true
@@ -954,6 +981,11 @@ final class Store: ObservableObject {
         let free = AppConfig.deviceIdleFreeMinutes, leased = AppConfig.deviceIdleLeasedMinutes
         if free != deviceIdleFreeMinutes { deviceIdleFreeMinutes = free }
         if leased != deviceIdleLeasedMinutes { deviceIdleLeasedMinutes = leased }
+        let simulators = AppConfig.deviceMaxSimulators, emulators = AppConfig.deviceMaxEmulators
+        if simulators != deviceMaxSimulators { deviceMaxSimulators = simulators }
+        if emulators != deviceMaxEmulators { deviceMaxEmulators = emulators }
+        let follow = AppConfig.deviceLimitsFollowLoad
+        if follow != deviceLimitsFollowLoad { deviceLimitsFollowLoad = follow }
         let value = AppConfig.string(AppConfig.deviceRemoteProviderKey)
         if value != deviceRemoteProvider { deviceRemoteProvider = value }
     }
@@ -1829,6 +1861,9 @@ final class Store: ObservableObject {
         autoBudgetReserveUsd = AppConfig.autoBudgetReserveUsd
         deviceIdleFreeMinutes = AppConfig.deviceIdleFreeMinutes
         deviceIdleLeasedMinutes = AppConfig.deviceIdleLeasedMinutes
+        deviceMaxSimulators = AppConfig.deviceMaxSimulators
+        deviceMaxEmulators = AppConfig.deviceMaxEmulators
+        deviceLimitsFollowLoad = AppConfig.deviceLimitsFollowLoad
         remoteMachineArmBias = AppConfig.remoteMachineArmBias
         deviceRemoteProvider = AppConfig.string(AppConfig.deviceRemoteProviderKey)
         // Default ON (absent key ⇒ true): the pill only lights up on a live heartbeat,

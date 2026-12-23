@@ -1355,6 +1355,57 @@
           ]
         },
         {
+          "title": "How many run",
+          "rows": [
+            {
+              "id": "deviceMaxSimulators",
+              "title": "Simulators running at once",
+              "help": "Every booted one counts, in use or not. An agent that would need one more waits.",
+              "control": "slider",
+              "range": [
+                1,
+                10
+              ],
+              "step": 1,
+              "format": "at most {n}",
+              "minLabel": "1",
+              "maxLabel": "10",
+              "keywords": [
+                "iOS",
+                "limit"
+              ]
+            },
+            {
+              "id": "deviceMaxEmulators",
+              "title": "Emulators running at once",
+              "control": "slider",
+              "range": [
+                1,
+                10
+              ],
+              "step": 1,
+              "format": "at most {n}",
+              "minLabel": "1",
+              "maxLabel": "10",
+              "keywords": [
+                "Android",
+                "limit"
+              ]
+            },
+            {
+              "id": "deviceLimitsFollowLoad",
+              "title": "Run fewer while this computer is busy",
+              "help": "Devices boot one at a time, and the next waits while load is high or memory short. Nothing running is shut down.",
+              "control": "toggle",
+              "keywords": [
+                "CPU",
+                "RAM",
+                "load average"
+              ]
+            }
+          ]
+        },
+        {
           "title": "Idle devices",
           "rows": [
             {

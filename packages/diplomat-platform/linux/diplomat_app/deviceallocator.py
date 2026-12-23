@@ -209,6 +209,7 @@ def decode_state(raw) -> dict | None:
         "devices": [row for row in raw["devices"] if _row_readable(row)],
         "daemonPid": int(pid) if _is_number(pid) and math.isfinite(pid) else None,
         "remote": RemoteStatus.from_json(raw.get("remote")),
+        "limits": DeviceLimits.from_json(raw.get("limits")),
     }
 
 
@@ -291,6 +292,40 @@ class RemoteStatus:
             retry_at=retry_at,
             extras=tuple((k, json_text(v[k])) for k in sorted(v) if k not in known),
         )
+
+
+@dataclass(frozen=True)
+class DeviceLimits:
+    """The snapshot's ``limits``: how many devices the daemon has booted, and may, each as
+    ``(running, effective)``. ``loadPerCore`` is left out, as ``updatedAt`` is."""
+
+    simulators: tuple[int, int]
+    emulators: tuple[int, int]
+    #: Why the next boot waits, or None.
+    held: str | None = None
+
+    @classmethod
+    def from_json(cls, v) -> DeviceLimits | None:
+        """None from a daemon that has none."""
+        try:
+            pairs = [(v[f]["running"], v[f]["effective"]) for f in ("simulators", "emulators")]
+        except (KeyError, TypeError):
+            return None
+        if not all(_is_int(n) for pair in pairs for n in pair):
+            return None
+        return cls(*pairs, held=_string(v.get("held")))
+
+    @property
+    def text(self) -> str:
+        """Twin of ``DeviceLimits.text`` in DeviceAllocator.swift."""
+        (sims, most_sims), (emus, most_emus) = self.simulators, self.emulators
+        if self.held is None:
+            return f"{sims} of {most_sims} simulators and {emus} of {most_emus} emulators running."
+        if sims + emus == 0:
+            return f"Nothing running, so one device may still boot. The next waits: {self.held}."
+        return (f"{sims} simulator{'' if sims == 1 else 's'} and "
+                f"{emus} emulator{'' if emus == 1 else 's'} running. "
+                f"The next boot waits: {self.held}.")
 
 
 # MARK: daemon IPC (its unix socket)

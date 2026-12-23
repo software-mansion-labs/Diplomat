@@ -384,13 +384,20 @@ Notifications of new pings are under [General](#general).
   skill, rule, CLAUDE.md block or registration out from under an installed copy - the status then
   reads **Out of date** and names what drifted. An allocator you uninstall here stays uninstalled;
   only an existing install is ever refreshed.
+- **Simulators running at once** and **Emulators running at once** (**5** each; 1-10) - every booted
+  one counts, in use or not. An agent that would need one more waits (`deviceMaxSimulators`,
+  `deviceMaxEmulators`).
+- **Run fewer while this computer is busy** (**off**) - devices boot one at a time, and the next waits
+  while load is high or memory short. Nothing running is shut down (`deviceLimitsFollowLoad`; [the
+  rules](../packages/device-allocator/README.md#how-many-devices-run-at-once)). The line under it is
+  what runs now, and why the next boot waits.
 - **Shut down an unused device after** (**5 minutes**; 0-60, 0 never) - a booted device no agent
   holds (`deviceIdleFreeMinutes`).
 - **Take back an idle reserved device after** (**30 minutes**; 0-240, 0 never) - a device an agent
   holds, which then counts as free (`deviceIdleLeasedMinutes`).
 
-Both count minutes with nothing changing on the device's screen, and the daemon re-reads them every
-minute. The [Devices screen](devices.md) holds the same controls, the device list and the remote
+The last two count minutes with nothing changing on the device's screen, and the daemon re-reads them
+every minute. The [Devices screen](devices.md) holds the same controls, the device list and the remote
 device pool.
 
 ## Network
@@ -516,8 +523,8 @@ Every setting persists across launches: in UserDefaults (`com.ignacy.diplomat`) 
 [`appconfig.py`](../packages/diplomat-runtime/diplomat_runtime/appconfig.py)): the repo roots, the
 agent runner, both models, headless, the Claude Code accounts and their strategy, where the agent
 token is read from (never the token), the task cap, the budget's four settings, the run deadline and
-its length, the stillness timeout, the memory and disk floors, the device allocator's two idle
-limits and the Diplomacy Network's four settings. A value written there by hand outside its range is
+its length, the stillness timeout, the memory and disk floors, the device allocator's limits
+and the Diplomacy Network's four settings. A value written there by hand outside its range is
 held to it, or read as the default. The three startup switches are read off what is installed.
 
 ## Definitions / heuristics (where it's deliberately loose)

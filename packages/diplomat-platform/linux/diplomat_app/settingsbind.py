@@ -295,6 +295,11 @@ def _linear_teams(st: Store) -> Line | None:
     return Line(" · ".join(f"{t['key']} → {t['repo']}" for t in teams))
 
 
+def _device_limits(st: Store) -> Line | None:
+    limits = (st.device_state or {}).get("limits")
+    return Line(limits.text, WARN if limits.held else NORMAL) if limits else None
+
+
 def _hours(st: Store) -> Line | None:
     note = hours_note(st.network_required_minimum_h, st.network_maximum_accepted_h)
     return Line(note, WARN) if note and st.network_enabled else None
@@ -318,6 +323,7 @@ STATUS: dict[str, Callable[[Store], Line | None]] = {
     "commsEnabled": lambda st: (Line(st.comms_error, BAD)
                                 if st.comms_enabled and st.comms_error else None),
     "commsPollMinutes": _env_wins("DIPLOMAT_COMMS_SECS", lambda: comms.poll_secs(0)),
+    "deviceLimitsFollowLoad": _device_limits,
     "networkMaximumAcceptedH": _hours,
 }
 

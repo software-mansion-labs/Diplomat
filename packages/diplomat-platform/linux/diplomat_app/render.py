@@ -72,6 +72,7 @@ def _settings_fixture(store: Store) -> None:
     store.auto_budget_gate = True
     store.pipeline_enabled = True
     store.pipeline_linear_teams_raw = "ENG=latekvo/Diplomat"
+    store.device_limits_follow_load = True
     checkouts = []
     for slug in ("software-mansion/argent", "latekvo/Diplomat", "latekvo/platform-docs"):
         path = os.path.join(scratch, slug.split("/")[1])
@@ -129,6 +130,8 @@ def _device_fixture(store: Store) -> None:
             {"key": "android:FREE2", "platform": "android", "name": "Pixel_7_API_35",
              "version": "15", "handle": None, "status": "free", "owner": None},
         ],
+        "limits": {"simulators": {"running": 1, "effective": 5},
+                   "emulators": {"running": 1, "effective": 5}},
     }
 
 
@@ -1227,6 +1230,10 @@ def run(what: str, out: str) -> int:
     elif what == "audit":
         panel._open_action("audit")
     elif what.startswith("settings"):
+        from .deviceallocator import DeviceLimits
+        # After Panel(), which reads the daemon's own snapshot as it is built.
+        store.device_state = {"devices": [], "limits": DeviceLimits(
+            (2, 2), (0, 0), "load is 12.3 per core, above 2.0")}
         panel._toggle_settings()
         view, page = panel.settings_view, what.removeprefix("settings").removeprefix("-")
         if page == "search":

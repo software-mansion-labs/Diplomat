@@ -39,6 +39,7 @@ from .widgets import (
     Pill,
     SettingRow,
     SliderSetting,
+    SwitchToggle,
     muted,
     settings_card,
     tint_bg,
@@ -320,6 +321,27 @@ def idle_limit_rows(store: Store) -> list[tuple[ConfigSlider, SettingRow]]:
             "Take a held device back after", leased, stacked=True,
             summary="From its agent, once its screen stops changing. It then counts "
                     "as free.")),
+    ]
+
+
+def _ceiling_slider(store: Store, attr: str, label: str) -> ConfigSlider:
+    return ConfigSlider(store, attr, reload=store.device_config_reloaded,
+                        badge=lambda n: f"at most {n}", label=label,
+                        minimum=appconfig.MIN_DEVICE_MAX, maximum=appconfig.MAX_DEVICE_MAX,
+                        min_label=str(appconfig.MIN_DEVICE_MAX),
+                        max_label=str(appconfig.MAX_DEVICE_MAX), tint=_CYAN)
+
+
+def ceiling_rows(store: Store) -> list[tuple[ConfigSlider, SettingRow]]:
+    simulators, emulators = "Simulators running at once", "Emulators running at once"
+    sims = _ceiling_slider(store, "device_max_simulators", simulators)
+    emus = _ceiling_slider(store, "device_max_emulators", emulators)
+    return [
+        (sims, SettingRow(
+            simulators, sims, stacked=True,
+            summary="Every booted one counts, in use or not. An agent that would need one "
+                    "more waits.")),
+        (emus, SettingRow(emulators, emus, stacked=True)),
     ]
 
 
@@ -766,6 +788,9 @@ class DevicesView(QWidget):
                 self._devices_col.addWidget(_note(
                     "The daemon is not running, so this is its last snapshot, not the "
                     "pool now.", _ORANGE))
+        limits = (state or {}).get("limits")
+        if limits is not None:
+            self._devices_col.addWidget(_note(limits.text, _ORANGE if limits.held else None))
         remote = (state or {}).get("remote")
         provider = remote.provider if remote is not None else None
         limit = self._drawn_limit = self.store.device_idle_leased_minutes
@@ -822,11 +847,28 @@ class DevicesView(QWidget):
                              stacked=True)
         reserve.set_summary(summary, color=tint)
         body.addWidget(reserve)
+        self._ceilings = ceiling_rows(self.store)
         self._idle = idle_limit_rows(self.store)
+        for slider, row in self._ceilings:
+            slider.write.connect(self._save)
+            body.addWidget(row)
+        follow = "Run fewer while this computer is busy"
+        self.follow_load = SwitchToggle(_CYAN)
+        self.follow_load.setAccessibleName(follow)
+        self.follow_load.setChecked(self.store.device_limits_follow_load)
+        self.follow_load.clicked.connect(self._on_follow_load)
+        body.addWidget(SettingRow(
+            follow, self.follow_load,
+            summary="Devices boot one at a time, and the next waits while load is high or "
+                    "memory short. Nothing running is shut down."))
         for slider, row in self._idle:
             slider.write.connect(self._save)
             body.addWidget(row)
         return card
+
+    def _on_follow_load(self, on: bool) -> None:
+        self._save(lambda: setattr(self.store, "device_limits_follow_load", on))
+        self.store.changed.emit()
 
     def _daemon_summary(self) -> str:
         s = self.store.allocator_install
@@ -850,7 +892,8 @@ class DevicesView(QWidget):
         self._refresh_header()
 
     def _sync_limits(self) -> None:
-        """Idle time is coloured toward the leased limit, wherever that was moved."""
+        self.follow_load.setChecked(self.store.device_limits_follow_load)
+        # Idle time is coloured toward the leased limit, wherever that was moved.
         if self._drawn_limit != self.store.device_idle_leased_minutes:
             self._rebuild_devices()
 

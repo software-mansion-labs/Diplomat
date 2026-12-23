@@ -557,8 +557,8 @@ class SettingsView(QWidget):
 
         for signal in (store.changed, store.autofix_changed, store.apiwatch_changed,
                        store.comms_changed, store.network_changed, store.pipeline_changed,
-                       store.allocator_changed, store.update_changed, store.startup_changed,
-                       store.cadences_changed, store.local_repos_changed):
+                       store.allocator_changed, store.devices_changed, store.update_changed,
+                       store.startup_changed, store.cadences_changed, store.local_repos_changed):
             signal.connect(self.refresh)
         self.select(self.page_id)
         store.refresh_allocator_install_async()

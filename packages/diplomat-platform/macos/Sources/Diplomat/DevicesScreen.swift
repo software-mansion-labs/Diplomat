@@ -106,6 +106,9 @@ struct DevicesScreen: View {
                 note("The daemon is not running, so this is its last snapshot, not the pool now.",
                      tint: .orange)
             }
+            if let limits = store.deviceState?.limits {
+                note(limits.text, tint: limits.held == nil ? .secondary : .orange)
+            }
             if !inUse.isEmpty { group("In use", .green, $inUseExpanded, inUse) }
             if !free.isEmpty { group("Free", .secondary, $freeExpanded, free) }
         }
@@ -170,7 +173,7 @@ struct DevicesScreen: View {
                     AllocatorButtons(status: s, offersDaemon: true)
                 }
             }
-            AllocatorIdleLimits()
+            AllocatorLimits()
         }
     }
 
@@ -857,10 +860,22 @@ struct InstallerButtons: View {
     }
 }
 
-struct AllocatorIdleLimits: View {
+struct AllocatorLimits: View {
     @EnvironmentObject var store: Store
 
+    static let followTitle = "Run fewer while this computer is busy"
+
     var body: some View {
+        ceiling(title: "Simulators running at once",
+                summary: "Every booted one counts, in use or not. An agent that would need one more waits.",
+                value: $store.deviceMaxSimulators)
+        ceiling(title: "Emulators running at once", value: $store.deviceMaxEmulators)
+        SettingRow(title: Self.followTitle,
+                   summary: "Devices boot one at a time, and the next waits while load is high or "
+                       + "memory short. Nothing running is shut down.") {
+            Toggle(Self.followTitle, isOn: $store.deviceLimitsFollowLoad)
+                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }
         row(title: "Shut down a free device after",
             summary: "A booted device no agent holds, once its screen stops changing.",
             value: $store.deviceIdleFreeMinutes,
@@ -869,17 +884,31 @@ struct AllocatorIdleLimits: View {
             summary: "From its agent, once its screen stops changing. It then counts as free.",
             value: $store.deviceIdleLeasedMinutes,
             range: AppConfig.deviceIdleLeasedRange, step: 5)
-        if store.deviceIdleSaveFailed {
+        if store.deviceLimitSaveFailed {
             Text(AllocatorUI.saveError).font(.system(size: 10)).foregroundStyle(.red)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
+    private func ceiling(title: String, summary: String? = nil, value: Binding<Int>) -> some View {
+        let range = AppConfig.deviceMaxRange
+        return slider(title: title, summary: summary, value: value, range: range, step: 1,
+                      badge: "at most \(value.wrappedValue)",
+                      minLabel: "\(range.lowerBound)", maxLabel: "\(range.upperBound)")
+    }
+
     private func row(title: String, summary: String,
                      value: Binding<Int>, range: ClosedRange<Int>, step: Int) -> some View {
         let n = value.wrappedValue
-        let badge: String = n == 0 ? "never" : "\(n) min"
-        return SettingRow(title: title, summary: summary, stacked: true) {
+        return slider(title: title, summary: summary, value: value, range: range, step: step,
+                      badge: n == 0 ? "never" : "\(n) min",
+                      minLabel: "never", maxLabel: "\(range.upperBound) min")
+    }
+
+    private func slider(title: String, summary: String?, value: Binding<Int>,
+                        range: ClosedRange<Int>, step: Int, badge: String,
+                        minLabel: String, maxLabel: String) -> some View {
+        SettingRow(title: title, summary: summary, stacked: true) {
             SliderSetting(label: title,
                           value: Binding(
                               get: { Double(value.wrappedValue) },
@@ -888,7 +917,7 @@ struct AllocatorIdleLimits: View {
                           range: Double(range.lowerBound)...Double(range.upperBound),
                           step: Double(step),
                           badge: badge,
-                          minLabel: "never", maxLabel: "\(range.upperBound) min",
+                          minLabel: minLabel, maxLabel: maxLabel,
                           tint: .cyan)
         }
     }
