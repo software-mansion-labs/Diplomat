@@ -208,6 +208,6 @@ public enum AgentRunner: String, CaseIterable, Sendable {
                         : "opencode auth login; opencode auth list"
     }
 
-    /// Single-quote for the shell, the same way `ReviewWizard.shq` does.
-    static func shq(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+    /// Single-quote for the shell.
+    public static func shq(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 }

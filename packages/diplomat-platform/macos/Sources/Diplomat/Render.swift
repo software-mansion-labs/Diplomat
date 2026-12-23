@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import DiplomatCore
 
-/// Headless UI render: snapshot a view to a PNG with `ImageRenderer`, no app window
+/// Headless UI render: snapshot a view to a PNG with `HeadlessRender`, no app window
 /// required. A deterministic "headless UI check" in the spirit of the
 /// existing dump/lookup self-tests. Driven by `DIPLOMAT_RENDER=<what>` and
 /// `DIPLOMAT_RENDER_OUT=<path>` (defaults under the temp dir).
@@ -44,22 +44,10 @@ enum Render {
             return false
         }
 
-        var content = AnyView(chrome(view(for: what, store: store), store: store)
-            .environment(\.isImageRendering, true))
-        // `ImageRenderer` follows no `NSApp.appearance`: the theme reaches it as the colour scheme.
-        if let themed = NSApp.appearance {
-            content = AnyView(content.environment(\.colorScheme, themed.name == .aqua ? .light : .dark))
-        }
-        let renderer = ImageRenderer(content: content)
-        renderer.scale = 2
-        guard let cg = renderer.cgImage else { print("RENDER ERROR: nil cgImage"); return true }
-        let rep = NSBitmapImageRep(cgImage: cg)
-        guard let data = rep.representation(using: .png, properties: [:]) else {
-            print("RENDER ERROR: PNG encode failed"); return true
-        }
         do {
-            try data.write(to: URL(fileURLWithPath: out))
-            print("rendered \(what) -> \(out)  (\(cg.width)x\(cg.height))")
+            let png = try HeadlessRender.image(chrome(view(for: what, store: store), store: store))
+            try png.data.write(to: URL(fileURLWithPath: out))
+            print("rendered \(what) -> \(out)  (\(png.width)x\(png.height))")
         } catch {
             print("RENDER ERROR: \(error)")
         }
@@ -77,17 +65,7 @@ enum Render {
             .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    /// A window AppKit will leave where it is put. The default drags an ordered window
-    /// back onto the screen, which flashes it on the operator's display and leaves the
-    /// snapshot's controls drawn differently depending on where it landed.
-    private final class OffscreenWindow: NSWindow {
-        override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-            frameRect
-        }
-    }
-
-    /// Snapshot a root view in a live NSWindow (via `cacheDisplay`, no screen-recording
-    /// permission needed) instead of `ImageRenderer`. Two callers:
+    /// Snapshot a root view through `HeadlessRender.window`, then exit. Two callers:
     ///
     /// `DIPLOMAT_RENDER=app` passes the REAL window root at the width that shows the whole
     /// panel — the only mode that draws window-level AppKit chrome, notably the
@@ -99,28 +77,12 @@ enum Render {
     /// controls `ImageRenderer` leaves blank. A Pipeline mode gets `app`'s window size
     /// instead: that screen fills its window, so fitted to it, its graph has no height.
     private static func runWindow(what: String, out: String, root: some View, size: NSSize? = nil) {
-        let hosting = NSHostingController(rootView: root)
-        if size != nil { hosting.sizingOptions = [] }
-        let window = OffscreenWindow(contentViewController: hosting)
-        if let size { window.setContentSize(size) }
-        // Ordered, so AppKit lays the window out and commits it, but parked off-screen:
-        // `cacheDisplay` draws the hierarchy directly, so it never has to be visible.
-        window.setFrameOrigin(NSPoint(x: -4000, y: -4000))
-        window.orderFrontRegardless()
-        // Snapshot after the app runloop has run the layout passes, then exit
-        // ourselves — the caller has already returned without exiting.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-            guard let view = window.contentView,
-                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-                print("RENDER ERROR: no contentView"); exit(1)
-            }
-            view.cacheDisplay(in: view.bounds, to: rep)
-            guard let data = rep.representation(using: .png, properties: [:]) else {
-                print("RENDER ERROR: PNG encode failed"); exit(1)
-            }
+        HeadlessRender.window(root, size: size) { result in
+            let png: HeadlessRender.PNG
+            do { png = try result.get() } catch { print("RENDER ERROR: \(error)"); exit(1) }
             do {
-                try data.write(to: URL(fileURLWithPath: out))
-                print("rendered \(what) -> \(out)  (\(rep.pixelsWide)x\(rep.pixelsHigh), "
+                try png.data.write(to: URL(fileURLWithPath: out))
+                print("rendered \(what) -> \(out)  (\(png.width)x\(png.height), "
                       + "scroller: \(NSScroller.preferredScrollerStyle == .legacy ? "legacy" : "overlay"))")
             } catch {
                 print("RENDER ERROR: \(error)")

@@ -173,6 +173,7 @@ CI if the prompts drift apart.
 | Package | |
 |---|---|
 | [`diplomat-core`](packages/diplomat-core) | the shared assets, plus Foundation-only Swift that builds on macOS and Linux |
+| [`diplomat-ui`](packages/diplomat-ui/README.md) | the SwiftUI pieces a macOS app here is drawn with |
 | [`diplomat-runtime`](packages/diplomat-runtime/README.md) | the Python side of everything below the UI, with no Qt or AppKit |
 | [`diplomat-platform`](packages/diplomat-platform) | the macOS SwiftUI app and the Linux PySide6 applet |
 | [`device-allocator`](packages/device-allocator/README.md) | the one-device-per-agent MCP server and its daemon |

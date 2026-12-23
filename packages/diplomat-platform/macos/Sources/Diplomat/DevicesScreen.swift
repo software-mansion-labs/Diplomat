@@ -71,20 +71,10 @@ struct DevicesScreen: View {
     private var header: some View {
         let (dot, label) = daemonLight
         let counts: String? = store.deviceState.map { "\($0.allocatedCount) in use · \($0.freeCount) free" }
-        return HStack(spacing: 6) {
-            Image(systemName: "iphone.gen3").foregroundStyle(.secondary)
-            Text("Devices").font(.subheadline.bold())
-            if let counts {
-                Text(counts).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            Spacer()
+        return ScreenHeader(symbol: "iphone.gen3", title: "Devices", caption: counts,
+                            isPresented: $isPresented) {
             Circle().fill(dot).frame(width: 7, height: 7)
             Text(label).font(.caption2).foregroundStyle(.secondary)
-            Button { withAnimation(.easeInOut(duration: 0.15)) { isPresented = false } } label: {
-                Text("Done").bold()
-            }
-            .buttonStyle(.borderless)
-            .keyboardShortcut(.cancelAction)
         }
     }
 
