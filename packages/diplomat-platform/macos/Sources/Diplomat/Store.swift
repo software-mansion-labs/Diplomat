@@ -4707,11 +4707,12 @@ final class Store: ObservableObject {
     /// below on its first entry — that sit there longest.
     ///
     /// Capacity is re-counted per task because each spawn fills a slot. A spawn
-    /// failure stops the drain: it means terminal automation is broken, not that this
-    /// one task was unlucky (bar a prompt that lost an asset, which is that task's own),
-    /// and each entry is taken off the list before it is tried —
-    /// so walking the whole queue into the same failure would clear the panel of every
-    /// queued row at once, for a reason none of them caused. With the network on, a rating
+    /// failure holds every later task that would open a terminal here: it means terminal
+    /// automation is broken, not that this one task was unlucky (bar a prompt that lost
+    /// an asset, which is that task's own), and each entry is taken off the list before
+    /// it is tried — so walking the whole queue into the same failure would clear the
+    /// panel of every queued row at once, for a reason none of them caused. An offer to
+    /// the network and a rating open none, and go on. With the network on, a rating
     /// or a Slack ask still runs here (`offersToNetwork`), so the cap, the budget, the disk
     /// or memory holding one holds only those after it, and a silent daemon only the rest.
     ///
@@ -4773,15 +4774,17 @@ final class Store: ObservableObject {
         // Whether the tasks run here (true) or offered to the network (false) have met a
         // refusal every later one of them would meet too, and in which currencies
         // (`AutoBudget.inClaude`) a task run here was refused as unaffordable.
-        var stopped = Set<Bool>(), broke = Set<Bool>()
+        var stopped = Set<Bool>(), broke = Set<Bool>(), spawnFailed = false
         for entry in drainableTasks {
             let here = !offersToNetwork(entry.job.kind), claude = AutoBudget.inClaude(entry.job)
+            let spawns = here && entry.job.kind != AgentTaskQueue.rateAction
             // The list moves under this loop: it awaits a spawn per task and the bay
             // count below, and an "execute now" during either takes its row off the
             // queue and starts it there and then. A row gone by here costs no count; one
             // taken during the count is not dispatched again (`runQueuedTask`).
             guard queuedTasks.contains(where: { $0.id == entry.id }), !outside(entry),
-                  !stopped.contains(here), !(here && broke.contains(claude)) else { continue }
+                  !stopped.contains(here), !(here && broke.contains(claude)),
+                  !(spawns && spawnFailed) else { continue }
             // A job offered to the network takes no bay of this device's cap.
             if here, await agentTick().tick.capLoad.count + ratingsAndPoolRuns >= autoTaskLimit {
                 stopped.insert(here)
@@ -4793,7 +4796,9 @@ final class Store: ObservableObject {
             // saturate-and-drain episodes instead of one apiece.
             capacityLogged = false
             switch await runQueuedTask(entry, forced: false) {
-            case .failed where entry.job.promptFailure == nil: return
+            case .failed where entry.job.promptFailure == nil:
+                guard spawns else { return }  // an offer whose run could not be booked
+                spawnFailed = true
             // Every remaining entry run in the same place would be priced against the
             // same windows (one in the same currency), or the same disk or memory, or
             // offered to the same silent daemon, and get the same answer, and this one is

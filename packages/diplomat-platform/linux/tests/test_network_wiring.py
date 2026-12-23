@@ -1823,6 +1823,34 @@ def test_a_slack_ask_waits_for_a_bay_here_and_holds_no_offer_behind_it(store, on
     assert [b["item"] for b in d.sent("offer")] == ["pr-5"]
 
 
+@pytest.mark.parametrize("switch", [True, False])
+def test_a_failed_spawn_holds_only_what_would_open_a_terminal_here(store, on, daemon,
+                                                                   monkeypatch, switch):
+    appconfig.set_bool(network.ENABLED_KEY, switch)
+    d, spawns = daemon(takes_offers()), []
+
+    def no_terminal(*args, **kwargs):
+        spawns.append(args)
+        raise review.SpawnError("no terminal")
+
+    monkeypatch.setattr(review, "spawn", no_terminal)
+    monkeypatch.setattr(store, "start_background", lambda work, name=None: None)
+    store.queue_slack_asks([_ask(f"1800000000.000{n}", f"1800000000.000{n}", "c.c. Diplomat x")
+                            for n in (100, 300)])
+    url = "https://github.com/o/r/pull/7"
+    rating = autofix.AgentJob(kind=autofix.QUEUE_RATE_ACTION, prompt="", pr_url=url,
+                              audit_action=autofix.QUEUE_RATE_ACTION, label="Rating · #7")
+    store.queued_tasks = [*store.queued_tasks,
+                          autofix.QueuedTask("review-req:o/r#5", job(5), 1),
+                          autofix.QueuedTask("rate:o/r#7", rating, 1)]
+    store._drain_queued_tasks([], closed=set())
+    assert len(spawns) == 1 and len(store.requested_work) == 2
+    assert [b["item"] for b in d.sent("offer")] == (["pr-5"] if switch else [])
+    assert [t.id for t in store.queued_tasks] == [
+        "slack:DSELF/1800000000.000300", *([] if switch else ["review-req:o/r#5"])]
+    assert list(store._ratings) == [url]
+
+
 @pytest.mark.parametrize("action", sorted(autofix.QUEUE_REQUESTED_ACTIONS))
 def test_every_ask_the_network_has_no_kind_for_runs_here(store, on, action):
     assert store.offers_to_network(action) is (network.kind_for(action, False) is not None)

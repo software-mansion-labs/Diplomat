@@ -4350,10 +4350,11 @@ class Store(QObject):
         below on its first entry — that sit there longest.
 
         Capacity is re-counted per task because each spawn fills a slot. A spawn
-        failure stops the drain: it means terminal automation is broken, not that this
-        one task was unlucky, and each entry is taken off the list before it is tried —
-        so walking the whole queue into the same failure would clear the panel of every
-        queued row at once, for a reason none of them caused.
+        failure holds every later task that would open a terminal here: it means
+        terminal automation is broken, not that this one task was unlucky, and each
+        entry is taken off the list before it is tried — so walking the whole queue into
+        the same failure would clear the panel of every queued row at once, for a reason
+        none of them caused. An offer to the network and a rating open none, and go on.
 
         A task in a repo outside ``read`` (the roots this cycle read, by default every
         root) is neither priced nor started: nothing this cycle speaks for it, and a root
@@ -4407,8 +4408,10 @@ class Store(QObject):
         # (:func:`autobudget.in_claude`) a task run here was refused as unaffordable.
         stopped: set[bool] = set()
         broke: set[bool] = set()
+        spawn_failed = False
         for entry in self.drainable_tasks:
             here = not self.offers_to_network(entry.job.kind)
+            spawns = here and entry.job.kind != autofix.QUEUE_RATE_ACTION
             claude = autobudget.in_claude(entry.job)
             # The list moves under this loop: it waits on a spawn per task and on the bay
             # count below, and an "execute now" during either takes its row off the queue
@@ -4416,7 +4419,8 @@ class Store(QObject):
             # during the count is not dispatched again (:meth:`_run_queued_task`).
             if not any(e.id == entry.id for e in self.queued_tasks):
                 continue
-            if outside(entry) or here in stopped or (here and claude in broke):
+            if (outside(entry) or here in stopped or (here and claude in broke)
+                    or (spawns and spawn_failed)):
                 continue
             # A task offered to the network takes no bay of this machine's cap.
             if here and self._auto_tasks_running() >= self.auto_task_limit:
@@ -4429,7 +4433,9 @@ class Store(QObject):
             self._capacity_logged = False
             verdict = self._run_queued_task(entry, forced=False)
             if verdict == "failed":
-                return
+                if not spawns:  # an offer whose run could not be booked
+                    return
+                spawn_failed = True
             # Every remaining entry run in the same place would be priced against the
             # same windows (one in the same currency), or the same disk or memory, or
             # offered to the same silent or stopping daemon, and get the same answer, and

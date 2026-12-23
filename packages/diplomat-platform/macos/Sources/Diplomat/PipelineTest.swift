@@ -2748,6 +2748,18 @@ private extension PipelineTestRun {
         check("…and a spent balance one of its own, holding no rating dragged behind its work",
               feed("no-budget").count == budgetLines + 2 && tried.contains(rateKey))
         tried = []
+        store.offerRequestedWork()
+        store.commitQueue()
+        let unopened = [queuedReview(90025, by: "alice"), queuedReview(90026, by: "alice")]
+        store.queuedTasks = unopened + store.queuedTasks
+        AutoBudget.pinForSelfTest(AgentDispatchGate.Budget(affordable: true), claude: false)
+        let terminals = AgentSpawner.refusedTerminals
+        await store.drainQueuedTasks(snaps: [], closed: [])
+        store.queuedTasks.removeAll { row in unopened.contains { $0.id == row.id } }
+        check("…nor does a failed spawn, which holds only what would open a terminal behind it",
+              AgentSpawner.refusedTerminals == terminals + 1 && tried.contains(rateKey)
+                  && !tried.contains(unopened[1].id))
+        tried = []
         _ = AppConfig.set(AppConfig.agentRunnerKey, AgentRunner.claude.rawValue)
         store.offerRequestedWork()
         store.commitQueue()
