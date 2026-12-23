@@ -117,10 +117,11 @@ function allocatedByHandle(deviceId) {
       || a.key === deviceId || a.avd === deviceId);
 }
 
-// Local devices currently held by a live agent — these count toward the quota, which
-// guards this machine's CPU; a remote device runs elsewhere and is capped by its pool.
+// Local devices held by an agent or in repair, which keeps the broken one running — these
+// count toward the quota, which guards this machine's CPU; a remote device runs elsewhere
+// and is capped by its pool.
 function activeCount() {
-  return [...allocations.values()].filter((a) => a.ownerPid != null && a.source !== 'remote').length;
+  return [...allocations.values()].filter((a) => a.source !== 'remote').length;
 }
 
 function reqOf(p) {
@@ -167,8 +168,8 @@ function findOwned(ownerPid, deviceId) {
 
 async function handleRequest(p, exclude = new Set()) {
   // The owner PID is the ownership token everything else keys on: the reaper can
-  // only free leases whose owner is known-dead, and quota only counts owned leases.
-  // An ownerless lease would be unreclaimable and quota-invisible — reject it.
+  // only free leases whose owner is known-dead, so an ownerless lease would hold its
+  // quota slot forever — reject it.
   if (!p.ownerPid) throw httpError(400, 'ownerPid is required');
   const req = reqOf(p);
   let remoteSkipped = null;
@@ -439,8 +440,9 @@ async function handleBroken(p) {
     shutdownAlloc(old);
     log('remote: reported broken, lease returned', old.key, p.reason || '');
   } else if (old) {
-    // Quarantine: keep it in the table (so it can't be re-handed out) but flip
-    // it to 'repairing' and drop the owner so the reaper leaves it alone.
+    // Quarantine: keep it in the table (so it can't be re-handed out, and keeps its
+    // quota slot) but flip it to 'repairing' and drop the owner so the reaper leaves
+    // it alone.
     old.status = 'repairing';
     old.brokenReason = p.reason || '';
     old.ownerPid = null;
@@ -449,7 +451,8 @@ async function handleBroken(p) {
     publish();
     dispatchRepair(old);
   }
-  // Immediately hand the reporting agent a different device with the same needs.
+  // Hand the reporting agent a different device with the same needs. The repair holds the
+  // broken one's quota slot, so with every slot taken this is 'exhausted'.
   const exclude = new Set(old ? [old.key] : []);
   const next = await handleRequest({
     ownerPid: p.ownerPid,

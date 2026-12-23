@@ -2,8 +2,8 @@
 // Claude Code does, against a fake device pool. Proves: the handshake carries
 // the coercive `instructions`, request-device is advertised with the alwaysLoad
 // meta, a tools/call actually allocates a device through the daemon, starting
-// that daemon leaves the server holding none of its fds, and a daemon that cannot
-// start fails the call at once with its reason.
+// that daemon leaves the server holding none of its fds, a broken report at the quota
+// says it was taken, and a daemon that cannot start fails the call at once with its reason.
 // Run: node test/mcp-protocol.mjs
 
 import { spawn, execFileSync } from 'node:child_process';
@@ -135,6 +135,23 @@ try {
   } finally {
     pending.child.kill('SIGKILL');
     killDaemonsUnder(pendingBase);
+  }
+
+  // The repair holds the only slot, so there is no replacement: the agent is told both, or
+  // it would take the report for failed and make it again.
+  const fullBase = path.join(BASE, 'full');
+  const full = connect(fullBase, { DA_QUOTA: '1' });
+  try {
+    await full.rpc('initialize', INIT);
+    full.notify('notifications/initialized');
+    await full.rpc('tools/call', { name: 'request-device', arguments: { platform: 'ios' } });
+    const report = await full.rpc('tools/call', { name: 'report-device-broken', arguments: { deviceId: 'UDID-1' } });
+    assert.match(report.content?.[0]?.text || '',
+      /^Reported broken; a repair was dispatched\. The device pool is EXHAUSTED: .*\(1\/1 in use\).* Call await-device/);
+    pass('report-device-broken at the quota: the report is confirmed and the agent sent to await-device');
+  } finally {
+    full.child.kill('SIGKILL');
+    killDaemonsUnder(fullBase);
   }
 
   // A daemon that cannot start (its socket path is over 253 bytes, past what macOS or
