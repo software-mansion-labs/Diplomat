@@ -4,9 +4,10 @@ A peer-to-peer network of Diplomat machines, over Tor, that share the work on th
 they have in common. It is off by default. **Settings → Network → Offer every job to the
 Diplomacy Network** switches it on, and from then on it gates every job on this machine:
 
-- Diplomat starts no job in a terminal. Every job - a monitor's, the queue's, a wizard's - is
-  **offered** to the pool of its repository, but a [Pipeline rating](pipeline.md#ratings): no
-  agent, it runs on this machine, under its task cap.
+- Diplomat starts no job in a terminal but [your own Slack asks](comms.md#your-own-asks-cc-diplomat).
+  Every other job - a monitor's, the queue's, a wizard's - is **offered** to the pool of its
+  repository, except a [Pipeline rating](pipeline.md#ratings), which starts no agent. Those two run
+  on this machine, under its task cap.
 - Some machine in that pool with a free slot **takes** it. That may be this one.
 - Whoever takes it runs it in a **docker container**. Your own jobs on your own machine too.
 - Everything the agent does on GitHub or GitLab is done by the machine that offered the job,

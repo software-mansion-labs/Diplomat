@@ -2674,7 +2674,8 @@ private extension PipelineTestRun {
         await store.drainQueuedTasks(snaps: [], closed: [])
         check("…with the network on too: a rating is never offered, and runs under this cap",
               ids() == [rateKey] && store.networkOffering.isEmpty && !store.drainHasRoom(capLoad: 0)
-                  && job(rateKey).map(store.offersToNetwork) == false && store.offersToNetwork(sweepJob))
+                  && job(rateKey).map { store.offersToNetwork($0.kind) } == false
+                  && store.offersToNetwork(sweepJob.kind))
         store.pipelineRateRuns = []
         store.networkState = NetworkSnapshot(["runs": [["runId": "r1", "taskId": "x", "state": "running"]]])
         await store.drainQueuedTasks(snaps: [], closed: [])
@@ -2746,6 +2747,18 @@ private extension PipelineTestRun {
         store.queuedTasks.removeAll { $0.id == money.id }
         check("…and a spent balance one of its own, holding no rating dragged behind its work",
               feed("no-budget").count == budgetLines + 2 && tried.contains(rateKey))
+        tried = []
+        store.offerRequestedWork()
+        store.commitQueue()
+        let unopened = [queuedReview(90025, by: "alice"), queuedReview(90026, by: "alice")]
+        store.queuedTasks = unopened + store.queuedTasks
+        AutoBudget.pinForSelfTest(AgentDispatchGate.Budget(affordable: true), claude: false)
+        let terminals = AgentSpawner.refusedTerminals
+        await store.drainQueuedTasks(snaps: [], closed: [])
+        store.queuedTasks.removeAll { row in unopened.contains { $0.id == row.id } }
+        check("…nor does a failed spawn, which holds only what would open a terminal behind it",
+              AgentSpawner.refusedTerminals == terminals + 1 && tried.contains(rateKey)
+                  && !tried.contains(unopened[1].id))
         tried = []
         _ = AppConfig.set(AppConfig.agentRunnerKey, AgentRunner.claude.rawValue)
         store.offerRequestedWork()

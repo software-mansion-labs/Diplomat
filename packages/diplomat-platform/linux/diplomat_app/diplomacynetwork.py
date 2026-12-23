@@ -339,8 +339,8 @@ def legacy_retired_line(asked: int | None, removed: Path | None, link: bool,
 # MARK: display
 
 SWITCH_TITLE = "Offer every job to the Diplomacy Network"
-EXPLANATION = ("Every job is offered to a shared pool per repository and runs in a "
-               "docker container, possibly on another machine in the pool.")
+EXPLANATION = ("Every job but your own Slack asks is offered to a shared pool per repository "
+               "and runs in a docker container, possibly on another machine in the pool.")
 
 
 def short_key(pk: str) -> str:

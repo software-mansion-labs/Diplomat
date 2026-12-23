@@ -2368,10 +2368,18 @@ class Store(QObject):
         if not diplomacynetwork.enabled():
             return here and bool(self.drainable_tasks)
         # With the network on, the room is the pool's, not this device's cap, but for a
-        # rating, which runs here.
+        # job that runs here.
         pool = self.network_answered is not False and not diplomacynetwork.settings_unknown()
-        return any(here if t.job.kind == autofix.QUEUE_RATE_ACTION else pool
+        return any(pool if self.offers_to_network(t.job.kind) else here
                    for t in self.drainable_tasks)
+
+    @staticmethod
+    def offers_to_network(kind: str) -> bool:
+        """Whether a job of ``kind`` would go to the Diplomacy Network rather than run
+        here: with the network on, anything but a rating or a Slack ask. Twin of
+        ``Store.offersToNetwork``."""
+        return (kind not in (autofix.QUEUE_RATE_ACTION, autofix.QUEUE_SLACK_ACTION)
+                and diplomacynetwork.enabled())
 
     def _autofix_poll_once(self) -> None:
         self._poll_error_this_cycle = None
@@ -2974,9 +2982,9 @@ class Store(QObject):
         :class:`diplomacynetwork.Offered` (``"spawned"``) or a
         :class:`diplomacynetwork.Refused`. Only a paused monitor or queue then holds it:
         the cap, the disk, the memory and the budget are the claiming machine's
-        (:func:`network.admit`). A Pipeline rating is never offered: it starts no agent but
-        a headless job here (:meth:`_start_rating`), which this device's gates hold
-        whatever the network's switch.
+        (:func:`network.admit`). A Slack ask and a Pipeline rating are never offered
+        (:meth:`offers_to_network`): this device's gates hold them whatever the network's
+        switch, and a rating starts no agent but a headless job (:meth:`_start_rating`).
 
         In-flight evidence is the tracked list OR a live ``claude`` visible in
         ``ps`` - the ground-truth floor that also catches agents whose local
@@ -3039,9 +3047,9 @@ class Store(QObject):
                            else job.kind == autofix.QUEUE_ISSUES_ACTION
                            and self._fixing(job.pr_url or ""))
             # Networked, the claiming machine answers for its own disk, memory, cap and
-            # budget, so none of those is read here. A rating runs here either way.
+            # budget, so none of those is read here.
             rating = job.kind == autofix.QUEUE_RATE_ACTION
-            networked = diplomacynetwork.enabled() and not rating
+            networked = self.offers_to_network(job.kind)
             # The disk first: it outranks every other hold on auto work. Measured on
             # the fullest of the volumes an agent fills: the repo roots (its
             # worktree) and ~/.diplomat (the tool caches). Memory second, read whatever
@@ -3386,12 +3394,12 @@ class Store(QObject):
         ``checkout`` is where the agent works when that is not the repo root
         (:attr:`autofix.AgentJob.checkout`).
 
-        Refused while the Diplomacy Network is on: this is the one road to an agent on
-        this machine.
+        Refused for a job the Diplomacy Network is to be offered
+        (:meth:`offers_to_network`): this is the one road to an agent on this machine.
         """
-        if diplomacynetwork.enabled():
-            raise review.SpawnError("the Diplomacy Network is on, so no agent starts "
-                                    "on this machine")
+        if self.offers_to_network(kind):
+            raise review.SpawnError("the Diplomacy Network is on, so this job starts no "
+                                    "agent on this machine")
         if checkout == review.repo_path():
             checkout = None
         now = time.time()
@@ -4342,10 +4350,11 @@ class Store(QObject):
         below on its first entry — that sit there longest.
 
         Capacity is re-counted per task because each spawn fills a slot. A spawn
-        failure stops the drain: it means terminal automation is broken, not that this
-        one task was unlucky, and each entry is taken off the list before it is tried —
-        so walking the whole queue into the same failure would clear the panel of every
-        queued row at once, for a reason none of them caused.
+        failure holds every later task that would open a terminal here: it means
+        terminal automation is broken, not that this one task was unlucky, and each
+        entry is taken off the list before it is tried — so walking the whole queue into
+        the same failure would clear the panel of every queued row at once, for a reason
+        none of them caused. An offer to the network and a rating open none, and go on.
 
         A task in a repo outside ``read`` (the roots this cycle read, by default every
         root) is neither priced nor started: nothing this cycle speaks for it, and a root
@@ -4399,10 +4408,10 @@ class Store(QObject):
         # (:func:`autobudget.in_claude`) a task run here was refused as unaffordable.
         stopped: set[bool] = set()
         broke: set[bool] = set()
+        spawn_failed = False
         for entry in self.drainable_tasks:
-            # A rating is never offered.
-            here = (not diplomacynetwork.enabled()
-                    or entry.job.kind == autofix.QUEUE_RATE_ACTION)
+            here = not self.offers_to_network(entry.job.kind)
+            spawns = here and entry.job.kind != autofix.QUEUE_RATE_ACTION
             claude = autobudget.in_claude(entry.job)
             # The list moves under this loop: it waits on a spawn per task and on the bay
             # count below, and an "execute now" during either takes its row off the queue
@@ -4410,7 +4419,8 @@ class Store(QObject):
             # during the count is not dispatched again (:meth:`_run_queued_task`).
             if not any(e.id == entry.id for e in self.queued_tasks):
                 continue
-            if outside(entry) or here in stopped or (here and claude in broke):
+            if (outside(entry) or here in stopped or (here and claude in broke)
+                    or (spawns and spawn_failed)):
                 continue
             # A task offered to the network takes no bay of this machine's cap.
             if here and self._auto_tasks_running() >= self.auto_task_limit:
@@ -4423,7 +4433,9 @@ class Store(QObject):
             self._capacity_logged = False
             verdict = self._run_queued_task(entry, forced=False)
             if verdict == "failed":
-                return
+                if not spawns:  # an offer whose run could not be booked
+                    return
+                spawn_failed = True
             # Every remaining entry run in the same place would be priced against the
             # same windows (one in the same currency), or the same disk or memory, or
             # offered to the same silent or stopping daemon, and get the same answer, and
@@ -4682,8 +4694,7 @@ class Store(QObject):
         if verdict == "spawned":
             activity.log("panel", "queue-run",
                          f"{label} - offered for this machine to run at once"
-                         if diplomacynetwork.enabled()
-                         and entry.job.kind != autofix.QUEUE_RATE_ACTION
+                         if self.offers_to_network(entry.job.kind)
                          else f"{label} — started ahead of the task cap")
         # The rest are all logged by the step that decided them, but a feed line is
         # not an answer to a click: nothing opened, so say why in the panel, as the
