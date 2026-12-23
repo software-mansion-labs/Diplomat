@@ -968,12 +968,12 @@ extension Store {
 
     /// The last sync's fix effect for an issue Diplomat may act on, else a GitHub issue's
     /// from its link, by whoever wrote its text (`splitFrom`, else its author); a Linear
-    /// issue's text comes only with the emitted one. None for an issue held but by
+    /// issue's text comes only with the emitted one. None for an issue held but by a
     /// `pipelineFixAnswered`, or one assigned to someone else, which a fix would claim. Twin
     /// of `Store.pipeline_fix_effect`.
     func pipelineFixEffect(for item: PipelineItem) -> PipelineEffect? {
-        guard item.kind == .issue, item.writable, item.hold == nil || item.hold == Store.pipelineFixAnswered
-        else { return nil }
+        let answered = [nil, item.outcome?.text].map(Store.pipelineFixAnswered)
+        guard item.kind == .issue, item.writable, item.hold.map(answered.contains) ?? true else { return nil }
         let emitted = pipelineResult?.effects.first {
             switch $0 {
             case .review, .rate: return false
@@ -1017,10 +1017,12 @@ extension Store {
         }
     }
 
-    /// The hold `pipelineAnswered` puts on a candidate issue, which Start fix looks past. Twin
-    /// of `pipeline.FIX_ANSWERED`.
-    nonisolated static let pipelineFixAnswered =
-        "its fix run reported back or was cancelled, so no sync asks for another: Start fix does"
+    /// The hold `pipelineAnswered` puts on a candidate issue, which Start fix looks past: what
+    /// its fix run `said` on it, if anything. Twin of `pipeline.fix_answered`.
+    nonisolated static func pipelineFixAnswered(_ said: String?) -> String {
+        said.map { "its fix run ended with \"\($0)\", so no sync asks for another: Start fix does" }
+            ?? "its fix run reported back or was cancelled, so no sync asks for another: Start fix does"
+    }
 
     /// `result` with each item whose fix or review effect `attempts` concluded at the stamp the
     /// sync owes it (`ReviewReconcile.Decision.skipConcluded`) held, saying so: no sync asks
@@ -1028,6 +1030,7 @@ extension Store {
     nonisolated static func pipelineAnswered(_ result: PipelineTickResult,
                                              attempts: [String: ReviewAttempt]) -> PipelineTickResult {
         var holds: [String: String] = [:]
+        let outcomes = Dictionary(result.items.map { ($0.id, $0.outcome) }) { $1 }
         for effect in result.effects {
             guard let rec = attempts[effect.key], rec.concludedAt != nil, rec.requestedAt == effect.stamp
             else { continue }
@@ -1035,7 +1038,9 @@ extension Store {
                 holds[effect.url] = "its review at \(head.prefix(7)) reported back or was cancelled, "
                     + "so no sync asks for another at that head"
             } else {
-                holds[effect.url] = pipelineFixAnswered
+                // One from before the run is an earlier run's.
+                let outcome = outcomes[effect.url].flatMap { $0 }.flatMap { $0.at >= rec.lastDispatchedAt ? $0 : nil }
+                holds[effect.url] = pipelineFixAnswered(outcome?.text)
             }
         }
         var out = result

@@ -67,6 +67,7 @@ private final class Trackers {
         /// Labels past what one read lists.
         var moreLabels = 0
         var type: String?
+        var comments: [(login: String, body: String, at: String)] = []
     }
     struct PR {
         var number: Int
@@ -89,6 +90,8 @@ private final class Trackers {
         /// More of them, by name, and its commit statuses by context.
         var named: [String: String] = [:]
         var statuses: [String: String] = [:]
+        /// What GitHub annotates a check with, by its name.
+        var annotations: [String: String] = [:]
         /// Of those, the ones a check the base branch requires is named like but not
         /// required as, posted by another app.
         var notRequired: Set<String> = []
@@ -198,6 +201,7 @@ private final class Trackers {
     /// The folder each call's `--add-dir` lets it read, by title, and the files in it then.
     var readable: [String: (dir: String, files: [String: String])] = [:]
     var ghFails = false
+    var outcomesFail = false
     /// The read answers with its data and an `errors` array, as a GraphQL timeout on one
     /// field does.
     var ghPartial = false
@@ -430,6 +434,25 @@ private final class Trackers {
                     return failed("Could not resolve to an issue or pull request with the number of \(n).")
                 }
                 repository = ["defaultBranchRef": ["name": "main"], "issueOrPullRequest": node]
+            case "Checks"?:
+                guard let n = args.first(where: { $0.hasPrefix("number=") }).flatMap({ Int($0.dropFirst(7)) }),
+                      args.contains("-F"), let p = prs.first(where: { $0.number == n })
+                else { return failed("Variable $number was not provided") }
+                let contexts = checkNodes(p).map { c in
+                    c.merging(["annotations": ["nodes": p.annotations[c["name"] as? String ?? ""].map { [["message": $0]] } ?? []]]) { $1 }
+                }
+                repository = ["pullRequest": ["tip": ["nodes": [["commit": ["statusCheckRollup": ["contexts": ["nodes": contexts]]]]]]]]
+            case "Outcomes"?:
+                let ids = args.filter { $0.hasPrefix("ids[]=I_") }.compactMap { Int($0.dropFirst(8)) }
+                guard !ids.isEmpty else { return failed("Variable $ids was not provided") }
+                if outcomesFail { return failed("Bad Gateway (HTTP 502)") }
+                return ok(["data": ["repository": ["nameWithOwner": "acme/app"], "nodes": ids.map { n in
+                    issues.first { $0.number == n }.map { i -> Any in
+                        ["url": issueURL(n), "comments": ["nodes": i.comments.suffix(10).map {
+                            ["author": ["login": $0.login], "body": $0.body, "createdAt": $0.at]
+                        }]]
+                    } ?? NSNull()
+                }] as [String: Any]])
             case "Parts"?:
                 let me = field("me")?.lowercased() ?? ""
                 let mine = issues.filter { $0.author.lowercased() == me }.sorted { $0.number > $1.number }.prefix(50)
@@ -624,6 +647,14 @@ private final class Trackers {
         ["totalCount": names.count + more, "nodes": names.map { ["name": $0] }]
     }
 
+    func checkNodes(_ p: PR) -> [[String: Any]] {
+        let required = Set((requiredByRule ?? []) + (requiredByAdminRule ?? []) + requiredByRuleset)
+        func isRequired(_ name: String) -> Bool { required.contains(name) && !p.notRequired.contains(name) }
+        return p.checks.map { ["conclusion": $0] }
+            + p.named.sorted { $0.key < $1.key }.map { ["name": $0.key, "conclusion": $0.value, "isRequired": isRequired($0.key)] }
+            + p.statuses.sorted { $0.key < $1.key }.map { ["context": $0.key, "state": $0.value, "isRequired": isRequired($0.key)] }
+    }
+
     func prNode(_ p: PR, gate: Bool) -> [String: Any] {
         func person(_ login: String, _ bot: Bool) -> [String: Any] {
             ["__typename": bot ? "Bot" : "User", "login": login]
@@ -651,7 +682,8 @@ private final class Trackers {
                     "assignees": ["totalCount": assignees.count + (assigneesPast.contains(c) ? 1 : 0),
                                   "nodes": assignees.map { ["login": $0] }] as [String: Any]]
         }] as [String: Any]
-        n["files"] = ["nodes": p.files.map {
+        let listed = query.range(of: #"(?<=files\(first: )\d+"#, options: .regularExpression).flatMap { Int(query[$0]) } ?? 0
+        n["files"] = ["nodes": p.files.prefix(listed).map {
             ["path": $0.path, "additions": $0.add, "deletions": $0.del, "changeType": $0.type] as [String: Any]
         }]
         let rollup: Any = p.ciState.map { ["state": $0] as Any } ?? NSNull()
@@ -668,11 +700,7 @@ private final class Trackers {
             as [String: Any]
         if ghPartial { for field in p.lost { n[field] = NSNull() } }
         guard gate else { return n }
-        let required = Set((requiredByRule ?? []) + (requiredByAdminRule ?? []) + requiredByRuleset)
-        func isRequired(_ name: String) -> Bool { required.contains(name) && !p.notRequired.contains(name) }
-        let checkNodes: [[String: Any]] = p.checks.map { ["conclusion": $0] }
-            + p.named.sorted { $0.key < $1.key }.map { ["name": $0.key, "conclusion": $0.value, "isRequired": isRequired($0.key)] }
-            + p.statuses.sorted { $0.key < $1.key }.map { ["context": $0.key, "state": $0.value, "isRequired": isRequired($0.key)] }
+        let checkNodes = self.checkNodes(p)
         let contexts: Any = p.ciState == nil ? NSNull() : ["contexts": [
             "totalCount": checkNodes.count,
             "nodes": checkNodes,
@@ -1241,6 +1269,25 @@ private func stageOf(_ r: PipelineTickResult, _ id: String) -> String {
     return "\(i.stage.rawValue)/\(i.lane.rawValue)" + (i.hold.map { " (\($0))" } ?? "")
 }
 
+/// A PR off the fast track, each rule keeping it off said, as `stageOf` gives it.
+private func offSaying(_ why: String..., taken: Bool = false) -> String {
+    "human/human (off the fast track\(taken ? " until taken over" : ""): \(why.joined(separator: "; ")))"
+}
+
+private func unfixable(_ label: String, _ why: String) -> String {
+    "it closes \(label), which Diplomat may not fix: \(why)"
+}
+
+private let lowLimit = "past the limit of low risk, low complexity"
+private let mediumRated = "it is rated medium risk, low complexity, " + lowLimit
+private let closesNone = "it closes no issue"
+private let takenOff = "diplomat:fast-track was taken off it"
+
+/// `floor`, high risk, and the diff's reasons for it.
+private func highDiff(_ why: String, _ floor: String = "high risk, low complexity") -> String {
+    "its diff allows no less than \(floor) (\(why)), and no limit takes in a high-risk diff"
+}
+
 private func only(_ keep: Set<Int>) -> Trackers {
     let t = fixture()
     t.issues = t.issues.filter { keep.contains($0.number) }
@@ -1627,12 +1674,12 @@ func pipelineSmoke() throws {
         (issueURL(1), "unrated/unrated"), (issueURL(3), "fractured/fractured"), (issueURL(4), "fixing/fast"),
         (issueURL(5), "human/human"), (issueURL(6), "unrated/unrated"),
         (prURL(11), "fast-track/fast"),
-        (prURL(12), "human/human (off the fast track: its diff allows no less than high risk, low complexity)"),
+        (prURL(12), offSaying(highDiff("touches package.json, a denied path"), closesNone)),
         (prURL(13), "merged/done"),
         (prURL(14), "cleared/fast (CI still running)"), (prURL(15), "fast-track/fast"), (prURL(16), "unrated/unrated"),
         (prURL(17), "human/human (off the fast track: re-rated medium risk, low complexity at this head)"),
-        (prURL(18), "human/human (off the fast track: comes from a fork)"),
-        (prURL(19), "human/human (off the fast track: targets feat-a, not the default branch)"),
+        (prURL(18), offSaying("comes from a fork", closesNone)),
+        (prURL(19), offSaying("targets feat-a, not the default branch", closesNone)),
         (prURL(10), "merged/done"), (prURL(8), "closed/done"), (prURL(9), "absent"), (prURL(21), "merged/done"),
         (issueURL(20), "closed/done"), (issueURL(22), "absent"), ("https://github.com/acme/lib/issues/23", "absent"),
         (linearURL("ENG-1"), "unrated/unrated"), (linearURL("ENG-3"), "fixing/fast"),
@@ -1745,7 +1792,7 @@ func pipelineSmoke() throws {
           "each GitHub part names its parent, and is marked: \(t.issues.filter { $0.number > 100 }.map(\.body))")
     check(stage(s5.result, linearURL("ENG-1")) == "fractured/fractured" && stage(s5.result, prURL(15)) == "merged/done")
     check(s5.result.effects == [fixFX(1), fixFX(101), fixFX(102)], "sync 5 effects: \(s5.result.effects)")
-    check(stage(s5.result, prURL(11)) == "human/human", "taken off the fast track: \(stage(s5.result, prURL(11)))")
+    check(stage(s5.result, prURL(11)) == offSaying(takenOff, taken: true), "taken off the fast track: \(stage(s5.result, prURL(11)))")
 
     // Syncs 6 and 7: GitHub cannot be read, then can. Nothing it read before is forgotten
     // meanwhile, so nothing is asked or logged twice; and ENG-3, whose fix PR went
@@ -1914,6 +1961,7 @@ func pipelineSmoke() throws {
     try pipelineSetRating(base: base, root: root, t0: t0)
     try pipelineRateJobs(base: base, root: root, t0: t0)
     try pipelineMCP(base: base, root: root, team: team, t0: t0)
+    try pipelineSaysWhy(base: base, root: root, t0: t0)
 
     // The real gh and claude get neither token, and claude runs in the checkout.
     let stubs = base.appendingPathComponent("live-checkout")
@@ -1967,7 +2015,7 @@ private func pipelineMCP(base: URL, root: PipelineSettings.Root, team: PipelineS
         return (t, d)
     }
     let (key, keyDir) = try twin(false, "key"), (mcp, mcpDir) = try twin(true, "mcp")
-    let held = "would close the Linear issues linking it, the Linear issues linking #27, "
+    let held = "it would close the Linear issues linking it, the Linear issues linking #27, "
         + "which Diplomat did not read or may not write to"
     var tools: [[String]] = []
     var asked: [PipelineEffect] = []
@@ -2175,7 +2223,7 @@ private func pipelineMergeSync(base: URL, root: PipelineSettings.Root, team: Pip
                  PipelineEvent(at: before, item: prURL(31), kind: .rerated, detail: "", head: sha("d3"), rating: low))
         return (t, sync(t, PipelineSettings(roots: [root], fastTrack: true, merge: true), dir(name), t0))
     }
-    let notAFix = "cleared/fast (closes no issue, or one that is not a candidate Diplomat may act on)"
+    let notAFix = "cleared/fast (it closes no issue, or one that is not a candidate Diplomat may act on)"
     let (ut, unread) = try pair("unread") { t in
         var reads = 0
         t.onReread = { n in
@@ -2248,7 +2296,6 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
 
     // A hold on the first read, or on that last one.
     typealias Change = (inout Trackers.PR) -> Void
-    let notAFix = "closes no issue, or one that is not a candidate Diplomat may act on"
     let holds: [(String, Change, String)] = [
         ("more comments than a read lists", { $0.moreComments = 1 }, "has more reviews or comments than one read lists"),
         ("an unresolved thread", { $0.threads = 1 }, "has 1 unresolved review thread"),
@@ -2262,8 +2309,9 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
          "I commented on or reviewed it myself, not through Diplomat"),
         ("my own review", { $0.reviews.append(.init(login: opLogin, body: "Looks fine", oid: $0.head)) },
          "I commented on or reviewed it myself, not through Diplomat"),
-        ("an issue it closes that is not mine", { $0.closes.append(5) }, notAFix),
-        ("no candidate it fixes", { $0.closes = [] }, notAFix),
+        ("an issue it closes that is not mine", { $0.closes.append(5) },
+         unfixable("#5", "assigned to @op, @alice")),
+        ("no candidate it fixes", { $0.closes = [] }, closesNone),
         ("labels past the page", { $0.moreLabels = 1 }, "has more labels than one read lists"),
         ("a commit by another", { $0.commits.append(("bob", "bob")) }, "has commits by @bob"),
         ("a commit of mine committed by another", { $0.commits = [(opLogin, "bob")] }, "has commits by @bob"),
@@ -2279,15 +2327,15 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
         ("threads past the page", { $0.moreThreads = 1 }, "has 1 unresolved review thread"),
         ("commits past the page", { $0.moreCommits = 1 }, "has commits by someone other than me"),
         ("closing references past the page", { $0.moreCloses = 1 },
-         "would close issues past what one read lists, which Diplomat did not read or may not write to"),
+         "it would close issues past what one read lists, which Diplomat did not read or may not write to"),
         ("an unread issue it closes that is not mine", { $0.closes.append(22) },
-         "would close https://github.com/acme/app/issues/22, which Diplomat did not read or may not write to"),
+         "it would close https://github.com/acme/app/issues/22, which Diplomat did not read or may not write to"),
         ("an unread issue it closes, its assignees past the page", { $0.closes.append(29) },
-         "would close https://github.com/acme/app/issues/29, which Diplomat did not read or may not write to"),
+         "it would close https://github.com/acme/app/issues/29, which Diplomat did not read or may not write to"),
         ("a Linear issue of a team not read", { $0.body = "Fixes #27. Resolves: OPS-7." },
-         "would close OPS-7, which Diplomat did not read or may not write to"),
+         "it would close OPS-7, which Diplomat did not read or may not write to"),
         ("a Linear issue as a link", { $0.body = "Closes [the ticket](https://linear.app/acme/issue/eng-9/x)" },
-         "would close ENG-9, which Diplomat did not read or may not write to"),
+         "it would close ENG-9, which Diplomat did not read or may not write to"),
         ("its head behind its base", { $0.mergeState = "BEHIND" },
          "is behind its base branch; GitHub was asked to merge main into it"),
         ("its merge state unread", { $0.mergeState = nil }, "mergeability not computed yet"),
@@ -2309,13 +2357,13 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     let (_, mineAlone) = try cleared("assigned-to-me") { $0.prs[number($0, 13)].assignees = [opLogin] }
     check(merged(blocked) && merged(mineAlone), "blocked on reviews, or assigned to me alone: \(blocked.writes) \(mineAlone.writes)")
     let (_, triagedFix) = try cleared("closes-triaged") { $0.issues[issue($0, 27)].labels.append("wontfix") }
-    check(!merged(triagedFix) && stageOf(triagedFix.result, prURL(13)) == "cleared/fast (\(notAFix))",
+    check(!merged(triagedFix) && stageOf(triagedFix.result, prURL(13)) == "cleared/fast (\(unfixable("#27", "it is triaged as wontfix")))",
           "closes an issue triaged wontfix: \(triagedFix.writes) \(stageOf(triagedFix.result, prURL(13)))")
     try fm.createDirectory(at: dir("closes-raised"), withIntermediateDirectories: true)
     try Data(#"{"\#(issueURL(27))":{"rating":{"risk":"medium","complexity":"low"},"why":"x","unwritten":true}}"#.utf8)
         .write(to: dir("closes-raised").appendingPathComponent("ratings.json"))
     let (_, raisedFix) = try cleared("closes-raised")
-    check(!merged(raisedFix) && stageOf(raisedFix.result, prURL(13)) == "cleared/fast (\(notAFix))",
+    check(!merged(raisedFix) && stageOf(raisedFix.result, prURL(13)) == "cleared/fast (\(unfixable("#27", mediumRated)))",
           "closes an issue rated medium, its labels not written: \(stageOf(raisedFix.result, prURL(13)))")
     // An issue it closes that no read judged holds it, whoever it is assigned to.
     for (n, who) in [(28, "me alone"), (30, "no one")] {
@@ -2325,7 +2373,7 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
         }
         let url = n == 30 ? "https://github.com/acme/lib/issues/30" : issueURL(n)
         check(!merged(s) && stageOf(s.result, prURL(13))
-              == "cleared/fast (would close \(url), which Diplomat did not read or may not write to)",
+              == "cleared/fast (it would close \(url), which Diplomat did not read or may not write to)",
               "an unread issue it closes, assigned to \(who): \(s.writes) \(stageOf(s.result, prURL(13)))")
     }
     let late: [(String, Change, String)] = [
@@ -2457,7 +2505,8 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     optOut.prs[0].labels.removeAll { $0 == "diplomat:cleared" }
     try fm.removeItem(at: optDir.appendingPathComponent("state.json"))
     let o2 = sync(optOut, fastTrack, optDir, later(5))
-    check(o2.claude.isEmpty && o2.writes == ["-diplomat:fast-track #13"] && stageOf(o2.result, prURL(13)) == "human/human",
+    check(o2.claude.isEmpty && o2.writes == ["-diplomat:fast-track #13"]
+          && stageOf(o2.result, prURL(13)) == offSaying("diplomat:cleared came off it at c3c3c3c", taken: true),
           "cleared taken off: \(o2.claude) \(o2.writes) \(stageOf(o2.result, prURL(13)))")
     check(o2.events.map(\.detail) == ["-diplomat:fast-track: diplomat:cleared came off it at c3c3c3c, for a human"],
           "logged once: \(o2.events.map(\.detail))")
@@ -2471,7 +2520,8 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     optOut.prs = prs
     try fm.removeItem(at: optDir.appendingPathComponent("state.json"))
     let o4 = sync(optOut, fastTrack, optDir, later(20))
-    check(o4.writes.isEmpty && o4.claude.isEmpty && stageOf(o4.result, prURL(13)) == "human/human",
+    check(o4.writes.isEmpty && o4.claude.isEmpty
+          && stageOf(o4.result, prURL(13)) == offSaying("diplomat:cleared came off it at c3c3c3c", taken: true),
           "back on the fast track: \(o4.writes) \(stageOf(o4.result, prURL(13)))")
     // So is one a person took `fast-track` off before it was clean.
     let ftOff = only([13, 27])
@@ -2485,7 +2535,8 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     ftOff.prs[0].state = "OPEN"
     ftOff.prs[0].reviews = [.init(login: opLogin, body: "\(tag)Clean at \(sha("c3"))", oid: sha("c3"))]
     let f3 = sync(ftOff, fastTrack, dir("fast-track-off"), later(15))
-    check(f3.writes.isEmpty && f3.claude.isEmpty && f3.result.effects.isEmpty && stageOf(f3.result, prURL(13)) == "human/human",
+    check(f3.writes.isEmpty && f3.claude.isEmpty && f3.result.effects.isEmpty
+          && stageOf(f3.result, prURL(13)) == offSaying(takenOff, taken: true),
           "reopened: \(f3.writes) \(f3.claude) \(stageOf(f3.result, prURL(13)))")
     var forceRate = fastTrack
     forceRate.force = PipelineSettings.Force(rate: [prURL(13)])
@@ -2645,8 +2696,8 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     let ma = sync(midAsks, PipelineSettings(roots: [root], fix: true, fastTrack: true, merge: true), dir("ban-mid-asks"), t0)
     check(ma.result.effects.isEmpty && ma.writes.isEmpty
           && stageOf(ma.result, issueURL(1)) == "candidate/fast (@reporter is on the prompt-injection ban list)"
-          && stageOf(ma.result, prURL(14)) == "fast-track/fast (off the fast track: it "
-            + PipelineGate.Hold.notAFix.message + ")",
+          && stageOf(ma.result, prURL(14)) == "fast-track/fast (off the fast track: "
+            + unfixable("#24", "@reporter is on the prompt-injection ban list") + ")",
           "banned before the asks: \(ma.writes) \(ma.result.effects) \(stageOf(ma.result, prURL(14)))")
     let ninaBanned = "@nina is on the prompt-injection ban list"
     let splits = [("item", { (t: Trackers) in t.onItem = { _ in try? ban(["nina"]) } }),
@@ -2669,7 +2720,8 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
           "banned during a split: \(midSplits.map(\.claude)) \(midSplits.map(\.writes)) \(midSplits.map(\.result.notices))")
     try ban([])
     let (_, mm) = try cleared("ban-mid-merge") { t in t.onReread = { _ in try? ban(["reporter"]) } }
-    check(!merged(mm) && stageOf(mm.result, prURL(13)) == "cleared/fast (\(PipelineGate.Hold.notAFix.message))",
+    check(!merged(mm) && stageOf(mm.result, prURL(13))
+          == "cleared/fast (\(unfixable("#27", "@reporter is on the prompt-injection ban list")))",
           "banned before the merge: \(mm.writes) \(stageOf(mm.result, prURL(13)))")
     // ...and the rating labels a kept rating would change, the one it wants already on.
     try ban([])
@@ -2719,9 +2771,9 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     check(raisedRuns.allSatisfy { !merged($0) } && raisedRuns[0].claude == ["opus Clear the cache on logout"]
           && raisedRuns.dropFirst().allSatisfy { $0.claude.isEmpty } && raisedCalls == [1, 1, 0, 2]
           && raisedRuns[3].writes == ["+risk:medium #13", "-risk:low #13"]
-          && stageOf(raisedRuns[1].result, prURL(13)) == "human/human (off the fast track: it is rated medium risk, low complexity)"
+          && stageOf(raisedRuns[1].result, prURL(13)) == offSaying(mediumRated)
           && stageOf(raisedRuns[3].result, prURL(13))
-          == "human/human (off the fast track: it is rated medium risk, low complexity)",
+          == offSaying(mediumRated),
           "rated medium by hand, its labels refused: \(raisedRuns.map(\.writes)) \(raisedCalls) "
           + "\(raisedRuns.map { stageOf($0.result, prURL(13)) })")
     // ...nor an issue raised by hand asked to be fixed...
@@ -2812,7 +2864,7 @@ private func pipelineGuards(base: URL, root: PipelineSettings.Root, team: Pipeli
     floored.issues[0].labels = lowLow
     let f1 = sync(floored, PipelineSettings(roots: [root], rate: true, fastTrack: true), dir("floored"), t0)
     check(f1.writes == ["+risk:low #12", "+complexity:low #12"]
-          && stageOf(f1.result, prURL(12)) == "human/human (off the fast track: its diff allows no less than high risk, low complexity)",
+          && stageOf(f1.result, prURL(12)) == offSaying(highDiff("touches package.json, a denied path")),
           "floored above low/low: \(f1.writes) \(stageOf(f1.result, prURL(12)))")
     let stacked = only([19])
     stacked.prs[0].labels = lowLow + ["diplomat:cleared"]
@@ -3765,7 +3817,7 @@ private func pipelineJudged(base: URL, root: PipelineSettings.Root, team: Pipeli
     func later(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60) }
     func spot(_ t: Trackers, _ n: Int) -> Int { t.issues.firstIndex { $0.number == n }! }
     let lowLow = ["risk:low", "complexity:low"]
-    let notAFix = "cleared/fast (\(PipelineGate.Hold.notAFix.message))"
+    let notAFix = "cleared/fast (it \(PipelineGate.Hold.notAFix.message))"
     let banDir = dir("bans")
     try fm.createDirectory(at: banDir, withIntermediateDirectories: true)
     let banEnv = ProcessInfo.processInfo.environment["DA_BAN_DIR"]
@@ -3902,7 +3954,8 @@ private func pipelineJudged(base: URL, root: PipelineSettings.Root, team: Pipeli
         t.tickets = [.init(id: "lin-9", identifier: "ENG-9", title: "Names keep their spaces", labels: ["lab-rl", "lab-cl"],
                            updated: at("10:00"), attachments: [issueURL(27)])]
     }
-    check(!merged(closesSynced) && stageOf(closesSynced.result, prURL(13)) == notAFix,
+    check(!merged(closesSynced) && stageOf(closesSynced.result, prURL(13))
+          == "cleared/fast (\(unfixable("ENG-9", "it is tracked on GitHub as acme/app#27")))",
           "a PR closing a Linear issue synced with #27: \(closesSynced.writes) \(stageOf(closesSynced.result, prURL(13)))")
 
     // A ban list that cannot be read holds every item, and the sync takes no step.
@@ -4035,7 +4088,8 @@ private func pipelineClearsAndMerges(base: URL, root: PipelineSettings.Root, t0:
         t.prs[0].labels.removeAll { $0 == "diplomat:cleared" }
         let s2 = sync(t, ftOn, dir(kept), later(5))
         check(s1.writes.isEmpty && items == reads && s2.writes == ["-diplomat:fast-track #15"]
-              && s2.result.effects.isEmpty && stageOf(s2.result, prURL(15)) == "human/human",
+              && s2.result.effects.isEmpty
+              && stageOf(s2.result, prURL(15)) == offSaying("diplomat:cleared came off it at e0e0e0e", taken: true),
               "cleared \(kept), then taken off by a person: \(s1.writes) \(items) reads, then \(s2.writes) "
                 + "\(stageOf(s2.result, prURL(15)))")
     }
@@ -4405,7 +4459,7 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
     let lowLow = ["risk:low", "complexity:low"]
     let watch = PipelineSettings(roots: [root])
     let fastTrack = PipelineSettings(roots: [root], rate: true, fastTrack: true, merge: true)
-    let notAFix = "closes no issue, or one that is not a candidate Diplomat may act on"
+    let notAFix = "it closes no issue, or one that is not a candidate Diplomat may act on"
     func cleared(_ name: String, settings: PipelineSettings = PipelineSettings(roots: [root], fastTrack: true, merge: true),
                  _ change: (Trackers) -> Void = { _ in }) throws -> (Trackers, Synced) {
         let t = only([13, 27])
@@ -4425,7 +4479,7 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
         $0.prs[0].body = "fixes ENG-1, OPS-2 and #3. Resolves: [x](https://linear.app/a/issue/ENG-4/t) "
             + "Closes `web-5` & WEB-6; see ENG-7. Fixes #12: ISO-8601. Fixing UTF-8. Prefixes ENG-8. Linear issue ENG-9"
     }
-    check(!merged(refs) && stageOf(refs.result, prURL(13)) == "cleared/fast (would close ENG-1, OPS-2, ENG-4, WEB-5, "
+    check(!merged(refs) && stageOf(refs.result, prURL(13)) == "cleared/fast (it would close ENG-1, OPS-2, ENG-4, WEB-5, "
           + "WEB-6, UTF-8, ENG-9, which Diplomat did not read or may not write to)",
           "closing references: \(stageOf(refs.result, prURL(13)))")
     let (_, down) = try cleared("linear-down", settings: withLinear) { t in
@@ -4450,7 +4504,7 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
     let nk = sync(keyless, PipelineSettings(roots: [root], linearTeams: [.init(key: "ENG", repo: "acme/lib")], fastTrack: true, merge: true),
                   dir("linear-no-login"), t0, key: nil)
     check(!merged(nk) && stageOf(nk.result, prURL(13))
-          == "cleared/fast (would close the Linear issues linking it, the Linear issues linking #27, which Diplomat did not read or may not write to)",
+          == "cleared/fast (it would close the Linear issues linking it, the Linear issues linking #27, which Diplomat did not read or may not write to)",
           "Linear not read: \(stageOf(nk.result, prURL(13)))")
     // A team mapped to a root switched off is not read, yet still holds a merge so.
     let offLib = PipelineSettings(roots: [root], linearTeams: [.init(key: "ENG", repo: "acme/lib")], offRoots: ["acme/lib"],
@@ -4463,7 +4517,7 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
         t.tickets = [ticket("ENG-2")]
         t.tickets[0].moreAttachments = [prURL(13)]
     }
-    check(!merged(offLinked) && stageOf(offLinked.result, prURL(13)) == "cleared/fast (\(notAFix))"
+    check(!merged(offLinked) && stageOf(offLinked.result, prURL(13)) == "cleared/fast (it \(PipelineGate.Hold.notAFix.message))"
           && offLinked.result.notices.isEmpty && !offTrackers.linearOps.contains("Issues"),
           "linked to an issue of a team whose root is off: \(stageOf(offLinked.result, prURL(13))) "
           + "\(offLinked.result.notices) \(offTrackers.linearOps)")
@@ -4471,13 +4525,13 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
         t.prs[0].body = "Fixes #27. Fixes ENG-2."
         t.tickets = [ticket("ENG-2", assignee: ("U_ALICE", "Alice"))]
     }
-    check(!merged(unwritable) && stageOf(unwritable.result, prURL(13)) == "cleared/fast (\(notAFix))",
+    check(!merged(unwritable) && stageOf(unwritable.result, prURL(13)) == "cleared/fast (\(unfixable("ENG-2", "assigned to Alice")))",
           "closes a Linear issue of Alice's: \(stageOf(unwritable.result, prURL(13)))")
     let (_, attached) = try cleared("linear-attached", settings: withLinear) { t in
         t.tickets = [ticket("ENG-2", assignee: ("U_ALICE", "Alice"))]
         t.tickets[0].attachments = [prURL(13)]
     }
-    check(!merged(attached) && stageOf(attached.result, prURL(13)) == "cleared/fast (\(notAFix))",
+    check(!merged(attached) && stageOf(attached.result, prURL(13)) == "cleared/fast (\(unfixable("ENG-2", "assigned to Alice")))",
           "linked to a Linear issue of Alice's: \(stageOf(attached.result, prURL(13)))")
     let (_, hidden) = try cleared("linear-attached-late", settings: withLinear) { t in
         t.tickets = [ticket("ENG-2", assignee: ("U_ALICE", "Alice"))]
@@ -4499,7 +4553,7 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
           "attachments past the read: \(ct.result.effects) \(stageOf(ct.result, linearURL("ENG-3")))")
     let (_, crowded) = try cleared("linear-attached-more", settings: withLinear) { $0.attachedMore = true }
     check(!merged(crowded) && stageOf(crowded.result, prURL(13))
-          == "cleared/fast (would close the Linear issues linking it, the Linear issues linking #27, which Diplomat did not read or may not write to)",
+          == "cleared/fast (it would close the Linear issues linking it, the Linear issues linking #27, which Diplomat did not read or may not write to)",
           "linked past Linear's answer: \(stageOf(crowded.result, prURL(13)))")
     // Only a PR closing a candidate, and on Linear from its team's own root, is put on
     // the fast track.
@@ -4526,17 +4580,17 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
 
     // Every issue it closes is a candidate: low/low on its labels, writable, unsplit,
     // not of a banned author.
-    let candidates: [(String, (inout Trackers.Issue) -> Void)] = [
-        ("rated medium", { $0.labels = ["risk:medium", "complexity:low"] }),
-        ("someone else's", { $0.assignees = ["bob"] }),
-        ("split", { $0.labels.append("diplomat:fractured") }),
-        ("with parts", { $0.subs = [99] }),
-        ("unrated", { $0.labels = [] }),
-        ("of a banned author", { $0.author = "mallory" }),
+    let candidates: [(String, (inout Trackers.Issue) -> Void, String)] = [
+        ("rated medium", { $0.labels = ["risk:medium", "complexity:low"] }, mediumRated),
+        ("someone else's", { $0.assignees = ["bob"] }, "assigned to @bob"),
+        ("split", { $0.labels.append("diplomat:fractured") }, "it is split already"),
+        ("with parts", { $0.subs = [99] }, "it is split already"),
+        ("unrated", { $0.labels = [] }, "it is unrated"),
+        ("of a banned author", { $0.author = "mallory" }, "@mallory is on the prompt-injection ban list"),
     ]
-    for (k, (what, change)) in candidates.enumerated() {
+    for (k, (what, change, why)) in candidates.enumerated() {
         let (_, s) = try cleared("candidate-\(k)") { change(&$0.issues[0]) }
-        check(!merged(s) && stageOf(s.result, prURL(13)) == "cleared/fast (\(notAFix))",
+        check(!merged(s) && stageOf(s.result, prURL(13)) == "cleared/fast (\(unfixable("#27", why)))",
               "closes an issue \(what): \(stageOf(s.result, prURL(13)))")
     }
     let (_, two) = try cleared("closes-two") { t in
@@ -4544,7 +4598,8 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
                               updated: at("09:40")))
         t.prs[0].closes = [27, 3]
     }
-    check(!merged(two) && stageOf(two.result, prURL(13)) == "cleared/fast (\(notAFix))",
+    check(!merged(two) && stageOf(two.result, prURL(13))
+          == "cleared/fast (\(unfixable("#3", "it is rated low risk, high complexity, \(lowLimit)")))",
           "closes a candidate and a complex issue: \(stageOf(two.result, prURL(13)))")
     // Two PRs closing one candidate: the first merge closes it, and the second waits.
     let pair = only([13, 14, 27])
@@ -4555,7 +4610,8 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
              PipelineEvent(at: later(-60), item: prURL(14), kind: .rerated, detail: "", head: sha("d4"), rating: low))
     let both = sync(pair, PipelineSettings(roots: [root], fastTrack: true, merge: true), dir("pair"), t0)
     check(both.writes == ["merge #13 --squash \(sha("c3"))", "comment #13"]
-          && stageOf(both.result, prURL(14)) == "cleared/fast (\(notAFix))", "two fixes: \(both.writes)")
+          && stageOf(both.result, prURL(14)) == "cleared/fast (it closes no open issue)",
+          "two fixes: \(both.writes) \(stageOf(both.result, prURL(14)))")
 
     // A root read with errors is read and shown only: a field it lost reads as a person's
     // step, or no one's.
@@ -4623,7 +4679,7 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
     hand.prs[0].reviews = []
     let h1 = sync(hand, PipelineSettings(roots: [root], fastTrack: true), dir("hand-fast-track"), t0)
     check(h1.result.effects.isEmpty && stageOf(h1.result, prURL(17))
-          == "human/human (off the fast track: it is rated medium risk, low complexity)",
+          == offSaying(mediumRated),
           "a hand-added fast-track: \(h1.result.effects) \(stageOf(h1.result, prURL(17)))")
     // A `cleared` with no clean marker is taken off as such.
     let noMarker = only([13, 27])
@@ -4680,7 +4736,8 @@ private func pipelineFailClosed(base: URL, root: PipelineSettings.Root, team: Pi
                     .save(in: lateDir)
             }
             let lt = sync(late, PipelineSettings(roots: [root], rate: true, fastTrack: true), lateDir, t0)
-            let stage = body.contains("ENG-3") ? "human/human (\(unread))" : "human/human"
+            let stage = body.contains("ENG-3") ? "human/human (\(unread))"
+                : "human/human (off the fast track until a later sync puts diplomat:fast-track on)"
             let off = pipeline ? "the pipeline is switched off, so this sync took no step past that"
                 : "Fast track is switched off, so this sync took no fast track step past that"
             check(lt.writes == (pipeline && body.contains("ENG-3") ? [] : ["+risk:low #11", "+complexity:low #11"])
@@ -4725,8 +4782,8 @@ private func pipelineFreshReads(base: URL, root: PipelineSettings.Root, team: Pi
     let mergeOnly = PipelineSettings(roots: [root], fastTrack: true, merge: true)
     let split = PipelineSettings(roots: [root], fracture: true)
     let rateTrack = PipelineSettings(roots: [root], rate: true, fastTrack: true)
-    let notAFix = "closes no issue, or one that is not a candidate Diplomat may act on"
-    func unread(_ what: String) -> String { "would close \(what), which Diplomat did not read or may not write to" }
+    let notAFix = "it closes no issue, or one that is not a candidate Diplomat may act on"
+    func unread(_ what: String) -> String { "it would close \(what), which Diplomat did not read or may not write to" }
     func cleared(_ name: String, _ change: (Trackers) -> Void) throws -> Synced {
         let t = only([13, 27])
         change(t)
@@ -4867,7 +4924,7 @@ private func pipelineFreshReads(base: URL, root: PipelineSettings.Root, team: Pi
     let o2 = sync(once, rateTrack, dir("fast-track-once"), later(5))
     check(o1.writes.contains("+diplomat:fast-track #11") && o2.claude.isEmpty
           && o2.writes == ["+risk:low #11", "+complexity:low #11"] && o2.result.effects.isEmpty
-          && stageOf(o2.result, prURL(11)) == "human/human",
+          && stageOf(o2.result, prURL(11)) == offSaying(takenOff, taken: true),
           "labels cleared by a person: \(o2.claude) \(o2.writes) \(stageOf(o2.result, prURL(11)))")
     // So is one whose timeline shows the fast-track label, or whose label history a read cuts;
     // a rating label worn before is no person's taking it off the fast track.
@@ -4910,7 +4967,7 @@ private func pipelineFreshReads(base: URL, root: PipelineSettings.Root, team: Pi
     assignedPR.prs[0].assignees = ["bob"]
     let ap = sync(assignedPR, rateTrack, dir("pr-assigned"), t0)
     check(ap.claude == ["opus Fix the docs link"] && ap.writes.isEmpty
-          && stageOf(ap.result, prURL(11)) == "human/human (off the fast track: assigned to @bob)",
+          && stageOf(ap.result, prURL(11)) == offSaying("assigned to @bob", "it would close ENG-3, which Diplomat did not read or may not write to"),
           "my PR assigned to another, rated: \(ap.writes) \(stageOf(ap.result, prURL(11)))")
     let assignedReview = only([14, 24])
     assignedReview.prs[0].reviews = []
@@ -5087,7 +5144,7 @@ private func pipelinePinned(base: URL, root: PipelineSettings.Root, team: Pipeli
         try fm.createDirectory(at: dir(name), withIntermediateDirectories: true)
         try Data(json.utf8).write(to: dir(name).appendingPathComponent("state.json"))
     }
-    let linking = "cleared/fast (would close the Linear issues linking it, the Linear issues linking #27, which Diplomat did not read or may not write to)"
+    let linking = "cleared/fast (it would close the Linear issues linking it, the Linear issues linking #27, which Diplomat did not read or may not write to)"
 
     // Cleared only at the head this Diplomat rated low/low again, and still marked clean there at the merge.
     let moved = try cleared("moved") { t in
@@ -5288,7 +5345,7 @@ private func pipelinePinned(base: URL, root: PipelineSettings.Root, team: Pipeli
         t.onLinear = { op in if op == "Attached" { t.prs[0].messages = ["Fixes ENG-2"] } }
     }
     check(!merged(named2) && stageOf(named2.result, prURL(13))
-          == "cleared/fast (would close ENG-2, which Diplomat did not read or may not write to)",
+          == "cleared/fast (it would close ENG-2, which Diplomat did not read or may not write to)",
           "a Linear issue named while Linear is read: \(named2.writes) \(stageOf(named2.result, prURL(13)))")
 
     // A push past a cleared head puts the PR back on the fast track.
@@ -5311,7 +5368,7 @@ private func pipelinePinned(base: URL, root: PipelineSettings.Root, team: Pipeli
     let decided = try cleared("decided") { _ in _ = try? state("decided", #"{"decided":["\#(prURL(13))"]}"#) }
     check(merged(re) && !merged(decided)
           && decided.writes == ["-diplomat:fast-track #13", "-diplomat:cleared #13"]
-          && stageOf(decided.result, prURL(13)) == "human/human",
+          && stageOf(decided.result, prURL(13)) == offSaying("Diplomat took it off the fast track", taken: true),
           "re-rated past its limit before: \(re.writes) \(stageOf(re.result, prURL(13))) \(decided.writes) "
             + stageOf(decided.result, prURL(13)))
 
@@ -5322,9 +5379,9 @@ private func pipelinePinned(base: URL, root: PipelineSettings.Root, team: Pipeli
     let floored = only([17, 26])
     floored.prs[0].files = [("src/a.swift", 1, 1, "MODIFIED")]
     let fl = sync(floored, tracking, dir("floored"), t0)
-    check(stageOf(nf.result, prURL(17)) == "human/human (off the fast track: it closes no issue, "
-            + "or one that is not a candidate Diplomat may act on)"
-          && stageOf(fl.result, prURL(17)) == "human/human (off the fast track: its diff allows no less than medium risk, low complexity)",
+    check(stageOf(nf.result, prURL(17)) == offSaying("it closes no open issue")
+          && stageOf(fl.result, prURL(17))
+            == offSaying("its diff allows no less than medium risk, low complexity (changes no test), \(lowLimit)"),
           "off the fast track: \(stageOf(nf.result, prURL(17))) \(stageOf(fl.result, prURL(17)))")
 
     // No fix is asked for while Open fix PRs is off, though the issue is one a fix may act on.
@@ -5414,7 +5471,7 @@ private func pipelinePinned(base: URL, root: PipelineSettings.Root, team: Pipeli
     // The merge's re-read lists fewer closing references than the PR has.
     let past = try cleared("closes-past-reread") { t in t.onReread = { _ in t.prs[0].moreCloses = 1 } }
     check(!merged(past) && stageOf(past.result, prURL(13))
-          == "cleared/fast (would close issues past what one read lists, which Diplomat did not read or may not write to)",
+          == "cleared/fast (it would close issues past what one read lists, which Diplomat did not read or may not write to)",
           "closing references past the re-read: \(stageOf(past.result, prURL(13)))")
     // A Linear issue it closes cannot be read at the merge.
     let linIssue = try cleared("linear-issue-down", withLinear) { t in
@@ -5423,7 +5480,7 @@ private func pipelinePinned(base: URL, root: PipelineSettings.Root, team: Pipeli
         t.linearIssueDown = true
     }
     check(!merged(linIssue) && stageOf(linIssue.result, prURL(13))
-          == "cleared/fast (would close ENG-3, which Diplomat did not read or may not write to)",
+          == "cleared/fast (it would close ENG-3, which Diplomat did not read or may not write to)",
           "a Linear issue it closes unread at the merge: \(stageOf(linIssue.result, prURL(13)))")
     // Changed files past what the read lists floor the PR.
     let unlisted = only([4, 11])
@@ -5713,12 +5770,12 @@ private func pipelineKept(base: URL, root: PipelineSettings.Root, team: Pipeline
     let changed: [(String, (Trackers) -> Void, String)] = [
         ("completed", { $0.tickets[0].state = "completed" }, "it changed since this sync read it: closed"),
         ("canceled", { $0.tickets[0].state = "canceled" }, "it changed since this sync read it: closed"),
-        ("moved to triage", { $0.tickets[0].state = "triage" }, "it changed since this sync read it: it is no longer a candidate"),
+        ("moved to triage", { $0.tickets[0].state = "triage" }, "it changed since this sync read it: it is triaged as Triage"),
         ("marked a duplicate", { $0.tickets[0].state = "duplicate" },
-         "it changed since this sync read it: it is no longer a candidate"),
+         "it changed since this sync read it: it is triaged as Duplicate"),
         ("assigned", { $0.tickets[0].assignee = ("U_ALICE", "Alice") }, "it changed since this sync read it: assigned to Alice"),
         ("rated higher", { $0.tickets[0].labels.append("lab-rm") },
-         "it changed since this sync read it: it is no longer a candidate"),
+         "it changed since this sync read it: " + mediumRated),
         ("deleted", { $0.tickets = [] }, "it changed since this sync read it: it was not found"),
         ("linked", { $0.tickets[0].attachments = [prURL(40)] }, "it changed since this sync read it: its links changed"),
         ("linked past a read", { $0.tickets[0].moreAttachments = [prURL(40)] },
@@ -5835,8 +5892,7 @@ private func pipelineKept(base: URL, root: PipelineSettings.Root, team: Pipeline
     stopped.issues[0].labels.append("On Hold")
     try seedRerate(dir("stop-issue"), 13, sha("c3"), at: later(-60))
     let so = sync(stopped, PipelineSettings(roots: [root], fastTrack: true, merge: true), dir("stop-issue"), t0)
-    let notAFix = "closes no issue, or one that is not a candidate Diplomat may act on"
-    check(!merged(so) && stageOf(so.result, prURL(13)) == "cleared/fast (\(notAFix))",
+    check(!merged(so) && stageOf(so.result, prURL(13)) == "cleared/fast (\(unfixable("#27", "it carries the label On Hold")))",
           "a stop label on the issue a cleared PR closes: \(so.writes) \(stageOf(so.result, prURL(13)))")
     let blocked = only([3])
     blocked.issues[0].labels.append("blocked")
@@ -5995,7 +6051,7 @@ private func pipelineCoverage9(base: URL, root: PipelineSettings.Root, team: Pip
     let fm = FileManager.default
     func dir(_ name: String) -> URL { base.appendingPathComponent("cov9-" + name) }
     let lowLow = ["risk:low", "complexity:low"]
-    let notAFix = "cleared/fast (\(PipelineGate.Hold.notAFix.message))"
+    let notAFix = "cleared/fast (it \(PipelineGate.Hold.notAFix.message))"
     let banDir = dir("bans")
     try fm.createDirectory(at: banDir, withIntermediateDirectories: true)
     let banEnv = ProcessInfo.processInfo.environment["DA_BAN_DIR"]
@@ -6073,10 +6129,11 @@ private func pipelineCoverage9(base: URL, root: PipelineSettings.Root, team: Pip
         t.tickets[0].team = "OPS"
     }
     let untroubled = try cleared("twin-writable") { _ in }
-    check(!merged(assigned) && stageOf(assigned.result, prURL(13)) == notAFix
+    let closesTwin = "cleared/fast (\(unfixable("#27", "it is tracked on Linear as ENG-11: assigned to Alice")))"
+    check(!merged(assigned) && stageOf(assigned.result, prURL(13)) == closesTwin
           && !merged(assignedLate) && stageOf(assignedLate.result, prURL(13)) == notAFix
           && !merged(untracked) && stageOf(untracked.result, prURL(13))
-            == "cleared/fast (would close the Linear issues linking #27, which Diplomat did not read or may not write to)"
+            == "cleared/fast (it would close the Linear issues linking #27, which Diplomat did not read or may not write to)"
           && merged(untroubled),
           "a PR closing #27, tracked on Linear: \(stageOf(assigned.result, prURL(13))) "
           + "\(stageOf(assignedLate.result, prURL(13))) \(stageOf(untracked.result, prURL(13))) "
@@ -6093,7 +6150,7 @@ private func pipelineCoverage9(base: URL, root: PipelineSettings.Root, team: Pip
         }
     }
     check(!merged(closedLate) && stageOf(closedLate.result, prURL(13))
-            == "cleared/fast (would close the Linear issues linking #24, which Diplomat did not read or may not write to)",
+            == "cleared/fast (it would close the Linear issues linking #24, which Diplomat did not read or may not write to)",
           "a PR closing #24 too by its last read: \(stageOf(closedLate.result, prURL(13)))")
     let crowded = only([3, 24])
     crowded.tickets = (0..<302).map { .init(id: "lin-c\($0)", identifier: "ENG-\(100 + $0)", title: "Crowded \($0)",
@@ -6126,7 +6183,7 @@ private func pipelineCoverage9(base: URL, root: PipelineSettings.Root, team: Pip
         return stageOf(sync(t, PipelineSettings(roots: [root], linearTeams: [team], fastTrack: true), dir(name), t0).result,
                        prURL(13))
     }
-    check(judgedHolds == [notAFix, notAFix], "cleared PRs closing #27, held by Linear or past its cap: \(judgedHolds)")
+    check(judgedHolds == [closesTwin, "cleared/fast (\(unfixable("#27", unseen)))"], "cleared PRs closing #27, held by Linear or past its cap: \(judgedHolds)")
 
     // Model-written text is filed with no marker but Diplomat's own.
     let forged = only([3])
@@ -6453,7 +6510,7 @@ private func pipelinePins9(base: URL, root: PipelineSettings.Root, team: Pipelin
     let unread = kept("kept-diff-unread")
     unread.diffFails = true
     let du = sync(unread, rateTrack, dir("kept-diff-unread"), later(5))
-    let pendingHold = "human/human (off the fast track until a sync reads it again)"
+    let pendingHold = offSaying("it would close ENG-3, which Diplomat did not read or may not write to")
     check(hm.writes.isEmpty && du.writes.isEmpty
           && stageOf(hm.result, prURL(11)) == pendingHold && stageOf(du.result, prURL(11)) == pendingHold,
           "a kept rating as its head moved, and with its diff unread: \(hm.writes) \(du.writes) "
@@ -6483,7 +6540,7 @@ private func pipelinePins9(base: URL, root: PipelineSettings.Root, team: Pipelin
     archived.tickets[0].attachments = [prURL(13)]
     try seedRerate(dir("archived-attached"), 13, sha("c3"), at: hourAgo)
     let ar = sync(archived, PipelineSettings(roots: [root], linearTeams: [team], fastTrack: true, merge: true), dir("archived-attached"), t0)
-    check(!merged(ar) && stageOf(ar.result, prURL(13)) == "cleared/fast (\(PipelineGate.Hold.notAFix.message))",
+    check(!merged(ar) && stageOf(ar.result, prURL(13)) == "cleared/fast (it \(PipelineGate.Hold.notAFix.message))",
           "attached to archived ENG-1: \(ar.writes) \(stageOf(ar.result, prURL(13)))")
 
     let claimed = only([3])
@@ -6522,7 +6579,8 @@ private func pipelinePins9(base: URL, root: PipelineSettings.Root, team: Pipelin
     _ = sync(putBack, mergeOnly, dir("cleared-put-back"), t0)
     putBack.prs[0].labels.append("diplomat:cleared")
     let pb = sync(putBack, mergeOnly, dir("cleared-put-back"), later(5))
-    check(!merged(pb) && pb.writes == ["-diplomat:cleared #13"] && stageOf(pb.result, prURL(13)) == "human/human",
+    check(!merged(pb) && pb.writes == ["-diplomat:cleared #13"]
+          && stageOf(pb.result, prURL(13)) == offSaying("diplomat:cleared came off it at c3c3c3c", taken: true),
           "cleared put back on after Diplomat took it off: \(pb.writes) \(stageOf(pb.result, prURL(13)))")
 }
 
@@ -7194,7 +7252,9 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     _ = sync(control, track, dir("pr-control"), t0)
     marker(control, 11)
     let c1 = sync(control, track, dir("pr-control"), later(10))
-    check(stageOf(c1.result, prURL(11)) == "human/human" && c1.writes.isEmpty && c1.result.effects.isEmpty,
+    let riskyWhy = ["it is rated high risk, medium complexity, \(lowLimit)", highDiff("touches package.json, a denied path")]
+        .joined(separator: "; ")
+    check(stageOf(c1.result, prURL(11)) == offSaying(riskyWhy) && c1.writes.isEmpty && c1.result.effects.isEmpty,
           "#11 not taken over, clean: \(stageOf(c1.result, prURL(11))) \(c1.writes)")
     let pr = risky()
     let p1 = sync(pr, with(track, takeover: [prURL(11)]), dir("pr"), t0)
@@ -7259,7 +7319,8 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     let kept3 = try lateIssue("issue-kept", revoked: false)
     let late3 = try lateIssue("issue-revoked", revoked: true)
     check(merged(kept3) && !merged(late3) && said(late3) == [revoked]
-          && stageOf(late3.result, prURL(11)) == "cleared/fast (\(PipelineGate.Hold.notAFix.message))",
+          && stageOf(late3.result, prURL(11))
+            == "cleared/fast (\(unfixable("#3", "it is rated medium risk, high complexity, \(lowLimit)")))",
           "#11 fixing #3, whose takeover is revoked mid-sync: \(kept3.writes) \(late3.writes) \(stageOf(late3.result, prURL(11)))")
     _ = sync(only([3]), with(fixOnly, takeover: [issueURL(3)]), dir("issue-ask"), t0)
     PipelineControl(enabled: true, rate: false, mirrorGitHub: true, mirrorLinear: true, mirrorGitLab: false, mirrorScope: .all,
@@ -7314,10 +7375,13 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
           "#11 fixing #3, taken over: \(fx1.claude) \(fx1.writes) \(stageOf(fx1.result, prURL(11)))")
 
     // What took it off the fast track before stands no more.
-    for (name, event) in [("rerated", PipelineEvent(at: later(-60), item: prURL(11), kind: .rerated, detail: "",
-                                                     head: sha("a1"), rating: rating(.medium, .low))),
-                          ("cleared-off", PipelineEvent(at: later(-60), item: prURL(11), kind: .cleared, detail: "",
-                                                        head: sha("a1")))] {
+    for (name, event, stood) in [
+        ("rerated", PipelineEvent(at: later(-60), item: prURL(11), kind: .rerated, detail: "", head: sha("a1"),
+                                  rating: rating(.medium, .low)),
+         offSaying("re-rated medium risk, low complexity at this head")),
+        ("cleared-off", PipelineEvent(at: later(-60), item: prURL(11), kind: .cleared, detail: "", head: sha("a1")),
+         offSaying("diplomat:cleared came off it at a1a1a1a", taken: true)),
+    ] {
         let t = only([4, 11])
         t.prs[0].labels = ["risk:low", "complexity:low"]
         t.prs[0].body = "Fixes #4."
@@ -7325,7 +7389,7 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
         try seed(dir(name), event)
         let before = sync(t, trackOnly, dir(name), t0)
         let after = sync(t, with(trackOnly, takeover: [prURL(11)]), dir(name), later(10))
-        check(stageOf(before.result, prURL(11)) == "human/human"
+        check(stageOf(before.result, prURL(11)) == stood
               && after.writes.filter { !$0.hasPrefix("label ") } == ["+\(ft) #11", "+\(cl) #11"]
               && stageOf(after.result, prURL(11)) == "cleared/fast",
               "#11 \(name) at a1, then taken over: \(stageOf(before.result, prURL(11))) \(after.writes) \(stageOf(after.result, prURL(11)))")
@@ -7357,7 +7421,7 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     claimedLater.issues[0].assignees = ["alice"]
     marker(claimedLater, 11)
     let cl1 = sync(claimedLater, fastMerge, dir("closes-claimed"), later(10))
-    check(stageOf(cl1.result, prURL(11)) == "human/human (off the fast track: it \(PipelineGate.Hold.notAFix.message))"
+    check(stageOf(cl1.result, prURL(11)) == offSaying(unfixable("#3", "assigned to @alice"))
           && cl1.writes.isEmpty && cl1.result.effects.isEmpty,
           "#3 assigned to someone else after #11's takeover: \(stageOf(cl1.result, prURL(11))) \(cl1.writes)")
     let theirs = closing(2)
@@ -7383,7 +7447,7 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     unlabelled.prs[0].labels.removeAll { $0 == ft }
     let u1 = sync(unlabelled, trackOnly, dir("ft-removed"), later(10))
     check(said(u1) == ["takeover ended: \(ft) came off it"] && item(u1.result, prURL(11))?.takenOver == nil
-          && stageOf(u1.result, prURL(11)) == "human/human" && u1.result.effects.isEmpty && u1.writes.isEmpty,
+          && stageOf(u1.result, prURL(11)) == offSaying(riskyWhy) && u1.result.effects.isEmpty && u1.writes.isEmpty,
           "\(ft) taken off: \(said(u1)) \(stageOf(u1.result, prURL(11))) \(u1.writes)")
     // Its takeover put on the label once refused: that refusal says nothing of it after.
     let refusedOnce = only([4, 11])
@@ -7394,11 +7458,13 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     let ut0 = sync(refusedOnce, with(trackOnly, takeover: [prURL(11)]), dir("untracked"), t0)
     refusedOnce.prs[0].labels.removeAll { $0 == ft }
     let ut1 = sync(refusedOnce, trackOnly, dir("untracked"), later(10))
-    check(said(ut0) == [taken] && stageOf(ut1.result, prURL(11)) == "human/human",
+    check(said(ut0) == [taken] && stageOf(ut1.result, prURL(11))
+          == "human/human (off the fast track until a later sync puts diplomat:fast-track on)",
           "#11, once refused \(ft), taken over and then unlabelled: \(said(ut0)) \(stageOf(ut1.result, prURL(11)))")
     let back = cleared("revoked")
     let v1 = sync(back, with(trackOnly, revoke: [prURL(11)]), dir("revoked"), later(20))
-    check(v1.writes == ["-\(ft) #11", "-\(cl) #11"] && said(v1) == [revoked] && stageOf(v1.result, prURL(11)) == "human/human",
+    check(v1.writes == ["-\(ft) #11", "-\(cl) #11"] && said(v1) == [revoked]
+          && stageOf(v1.result, prURL(11)) == offSaying("diplomat:cleared came off it at a1a1a1a", riskyWhy, taken: true),
           "#11 revoked: \(v1.writes) \(said(v1)) \(stageOf(v1.result, prURL(11)))")
     let v2 = sync(back, with(trackOnly, takeover: [prURL(11)]), dir("revoked"), later(30))
     check(v2.writes == ["+\(ft) #11", "+\(cl) #11"] && stageOf(v2.result, prURL(11)) == "cleared/fast",
@@ -7407,7 +7473,8 @@ private func pipelineTakeover(base: URL, root: PipelineSettings.Root, team: Pipe
     uncleared.prs[0].labels.removeAll { $0 == cl }
     let x1 = sync(uncleared, trackOnly, dir("cl-removed"), later(20))
     check(x1.writes == ["-\(ft) #11"] && said(x1) == ["takeover ended: \(cl) came off it at \(sha("a1").prefix(7))"]
-          && stageOf(x1.result, prURL(11)) == "human/human" && item(x1.result, prURL(11))?.takenOver == nil,
+          && stageOf(x1.result, prURL(11)) == offSaying("diplomat:cleared came off it at a1a1a1a", riskyWhy, taken: true)
+          && item(x1.result, prURL(11))?.takenOver == nil,
           "\(cl) taken off: \(x1.writes) \(said(x1)) \(stageOf(x1.result, prURL(11)))")
     let pushed = cleared("pushed")
     pushed.prs[0].head = sha("a2")
@@ -7666,7 +7733,8 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
     let binaryAgain = sync(atClean(binary), PipelineSettings(roots: [riskier], rate: true, fastTrack: true, merge: true),
                            dir("rerate-binary"), t0)
     check(binaryAgain.claude == ["opus Clear the cache on logout"] && !merged(binaryAgain) && binaryAgain.writes.isEmpty
-          && stageOf(binaryAgain.result, prURL(13)) == "human/human (off the fast track: re-rated high risk, low complexity at this head)",
+          && stageOf(binaryAgain.result, prURL(13))
+            == offSaying("re-rated high risk, low complexity at this head", highDiff("changes a binary file")),
           "rated again past it by its diff: \(binaryAgain.claude) \(binaryAgain.writes) \(stageOf(binaryAgain.result, prURL(13)))")
     // A Git LFS file's diff is only its pointer: rated low at the default limit, it is held too.
     let lfs = only([13, 27])
@@ -7680,7 +7748,8 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
         + "+oid sha256:12fbb1ec2d2d70c8ebd21a290a348a4109447b98582af64c6f93b6526d5c8f35\n+size 664871060\n"
     let lfsAgain = sync(lfs, PipelineSettings(roots: [root], rate: true, fastTrack: true, merge: true), dir("rerate-lfs"), t0)
     check(lfsAgain.writes.isEmpty
-          && stageOf(lfsAgain.result, prURL(13)) == "human/human (off the fast track: re-rated high risk, low complexity at this head)"
+          && stageOf(lfsAgain.result, prURL(13))
+            == offSaying("re-rated high risk, low complexity at this head", highDiff("changes a Git LFS file"))
           && lfsAgain.events.contains { $0.detail.contains("(changes a Git LFS file)") },
           "a Git LFS file rated again: \(lfsAgain.writes) \(stageOf(lfsAgain.result, prURL(13))) \(lfsAgain.events.map(\.detail))")
     // At the widest limit, rated again high risk, it merges; held at high risk there by its
@@ -7695,14 +7764,14 @@ private func pipelineLimits(base: URL, root: PipelineSettings.Root, team: Pipeli
     let binaryWidest = sync(atClean(binary), PipelineSettings(roots: [widest], rate: true, fastTrack: true, merge: true),
                             dir("rerate-binary-widest"), t0)
     check(!merged(binaryWidest) && binaryWidest.writes.isEmpty && stageOf(binaryWidest.result, prURL(13))
-          == "human/human (off the fast track: its diff allows no less than high risk, low complexity)",
+          == offSaying(highDiff("changes a binary file")),
           "floored at high risk at the widest limit: \(binaryWidest.writes) \(stageOf(binaryWidest.result, prURL(13)))")
     let unlistedTrack = atClean()
     unlistedTrack.prs[0].moreFiles = 1
     let unlistedWidest = sync(unlistedTrack, PipelineSettings(roots: [widest], fastTrack: true, merge: true),
                               dir("unlisted-widest"), t0)
     check(unlistedWidest.writes.isEmpty && stageOf(unlistedWidest.result, prURL(13))
-          == "human/human (off the fast track: its diff allows no less than high risk, low complexity)",
+          == offSaying(highDiff("changes files the read did not list")),
           "a file unlisted before its re-rate: \(unlistedWidest.writes) \(stageOf(unlistedWidest.result, prURL(13)))")
     let clears = try cleared(riskier, "clears") { $0.prs[0].labels.removeAll { $0 == "diplomat:cleared" } }
     check(clears.writes == ["label diplomat:cleared exists", "+diplomat:cleared #13", "merge #13 --squash \(sha("c3"))", "comment #13"],
@@ -7778,11 +7847,12 @@ private func pipelineRules(base: URL, root: PipelineSettings.Root, t0: Date) thr
     let r2 = sync(raised, rateTrack(wide), dir("raised"), later(5))
     let r3 = sync(raised, rateTrack(), dir("raised"), later(10))
     let r4 = sync(raised, rateTrack(wide), dir("raised"), later(15))
-    check(!r1.writes.contains("+diplomat:fast-track #11") && stageOf(r1.result, prURL(11)) == "human/human"
+    let pastLow = offSaying("it is rated low risk, medium complexity, " + lowLimit)
+    check(!r1.writes.contains("+diplomat:fast-track #11") && stageOf(r1.result, prURL(11)) == pastLow
           && r2.claude.isEmpty && r2.writes.last == "+diplomat:fast-track #11" && stageOf(r2.result, prURL(11)) == tracked
           && r2.result.effects == [reviewFX(11, sha("a1"))]
           && r3.writes.isEmpty && r3.result.effects.isEmpty
-          && stageOf(r3.result, prURL(11)) == "human/human (off the fast track: it is rated low risk, medium complexity)"
+          && stageOf(r3.result, prURL(11)) == pastLow
           && r4.writes.isEmpty && r4.result.effects == [reviewFX(11, sha("a1"))],
           "the limit raised, lowered, raised: \(r1.writes) \(r2.writes) \(r2.result.effects) "
             + "\(stageOf(r3.result, prURL(11))) \(r3.result.effects) \(r4.result.effects)")
@@ -7896,7 +7966,7 @@ private func pipelineRules(base: URL, root: PipelineSettings.Root, t0: Date) thr
     let revoked = try rerated("revoked", mediumLow, [takeover("taken over from the Pipeline screen, whatever its rating"),
                                                     takeover("takeover revoked from the Pipeline screen")], state: decided)
     let v1 = sync(revoked, both(medium), dir("revoked"), t0)
-    check(v1.writes.isEmpty && stageOf(v1.result, prURL(13)) == "human/human",
+    check(v1.writes.isEmpty && stageOf(v1.result, prURL(13)) == offSaying("Diplomat took it off the fast track", taken: true),
           "revoked since: \(v1.writes) \(stageOf(v1.result, prURL(13)))")
 
     // Facts that stand: a person taking `fast-track` off, whatever the limit, until they put it
@@ -7912,7 +7982,8 @@ private func pipelineRules(base: URL, root: PipelineSettings.Root, t0: Date) thr
     let reads3 = itemReads(person, since: reads)
     person.prs[0].labels.append("diplomat:fast-track")
     let f4 = sync(person, rateTrack(wide), dir("person"), later(15))
-    check(f1.writes.last == "+diplomat:fast-track #11" && f2.writes.isEmpty && stageOf(f2.result, prURL(11)) == "human/human"
+    check(f1.writes.last == "+diplomat:fast-track #11" && f2.writes.isEmpty
+          && stageOf(f2.result, prURL(11)) == offSaying(takenOff, taken: true)
           && reads2 == 1 && f3.writes.isEmpty && reads3 == 0
           && stageOf(f4.result, prURL(11)) == tracked && f4.result.effects == [reviewFX(11, sha("a1"))],
           "a person took it off, then put it back: \(f2.writes) \(reads2) \(reads3) \(stageOf(f4.result, prURL(11)))")
@@ -8754,7 +8825,7 @@ private func pipelineRatingPass2(base: URL, root: PipelineSettings.Root, t0: Dat
     let ph = sync(higher, rateTrack, dir("pushed-higher"), later(5))
     check(ph.claude == ["opus Fix the docs link"]
           && ph.writes == ["label risk:medium exists", "+risk:medium #11", "+complexity:low #11"]
-          && ph.result.effects.isEmpty && stageOf(ph.result, prURL(11)) == "human/human",
+          && ph.result.effects.isEmpty && stageOf(ph.result, prURL(11)) == offSaying(mediumRated),
           "pushed to as it was applied, rated higher there: \(ph.writes) \(stageOf(ph.result, prURL(11)))")
     // Rated medium/low, pushed to as that was applied: finished at the new head, and rated again
     // there only when asked, which rates the new diff: that rating replaces the one kept.
@@ -8771,7 +8842,7 @@ private func pipelineRatingPass2(base: URL, root: PipelineSettings.Root, t0: Dat
         let replaced = ["+risk:low #11", "+complexity:low #11", "label diplomat:fast-track exists", "+diplomat:fast-track #11"]
         check(mp.claude == (forced ? ["opus Fix the docs link"] : []) && mp.writes == (forced ? replaced : kept)
               && mp.result.effects == (forced ? [reviewFX(11, sha("a2"))] : [])
-              && stageOf(mp.result, prURL(11)) == (forced ? "fast-track/fast" : "human/human"),
+              && stageOf(mp.result, prURL(11)) == (forced ? "fast-track/fast" : offSaying(mediumRated)),
               "rated medium/low, pushed to, Rate now \(forced): \(mp.claude) \(mp.writes) \(mp.result.effects) "
                 + stageOf(mp.result, prURL(11)))
     }
@@ -8853,7 +8924,8 @@ private func pipelineRatingPass2(base: URL, root: PipelineSettings.Root, t0: Dat
           && pf.result.notices.contains("#11: the rating kept for it is below what its diff allows now, so it was dropped")
           && pr.claude == ["opus Fix the docs link"] && item(pr.result, prURL(11))?.rating == low
           && item(pr.result, prURL(11))?.floor == rating(.low, .medium) && pr.result.effects.isEmpty
-          && stageOf(pr.result, prURL(11)) == "human/human (off the fast track: its diff allows no less than low risk, medium complexity)",
+          && stageOf(pr.result, prURL(11)) == offSaying("its diff allows no less than low risk, medium complexity "
+              + "(changes 40 lines outside tests (limit 30)), \(lowLimit)"),
           "pushed to a head floored higher: \(pf.claude) \(pf.result.notices) then \(pr.claude) \(pr.writes) "
             + stageOf(pr.result, prURL(11)))
     // Rated while it targets another branch, then retargeted to the default one at that head, the
@@ -8888,7 +8960,7 @@ private func pipelineRatingPass2(base: URL, root: PipelineSettings.Root, t0: Dat
     let unjudged = "off the fast track: it would close https://github.com/acme/lib/issues/40, which Diplomat did "
         + "not read or may not write to"
     for (what, closing, stage) in [
-        ("nothing", { (t: Trackers) in (t.prs[0].body, t.prs[0].closes) = ("", []) }, "human/human"),
+        ("nothing", { (t: Trackers) in (t.prs[0].body, t.prs[0].closes) = ("", []) }, offSaying(closesNone)),
         ("acme/lib#40 too", { (t: Trackers) in
             t.others[40] = ("Lib bug", "OPEN", "acme/lib")
             t.prs[0].closes = [4, 40]
@@ -9277,11 +9349,11 @@ private func pipelineRatingPass2(base: URL, root: PipelineSettings.Root, t0: Dat
     (rerated.ghFails, rerated.prs[0].head) = (false, sha("a2"))
     let rp = (1...3).map { sync(rerated, rateTrack, dir("rate-now-pushed"), later(Double(5 + 5 * $0)), mirror: nil) }
     check(rp.flatMap(\.claude).isEmpty && rp.allSatisfy { $0.writes.isEmpty && $0.result.effects.isEmpty }
-          && item(rp[2].result, prURL(11))?.rating == rating(.medium, .low) && stageOf(rp[2].result, prURL(11)) == "human/human",
+          && item(rp[2].result, prURL(11))?.rating == rating(.medium, .low) && stageOf(rp[2].result, prURL(11)) == offSaying(mediumRated),
           "Rate now left pending, pushed to: \(rp.map(\.claude)) \(rp.map(\.writes)) \(stageOf(rp[2].result, prURL(11)))")
 
     // Closing what no read judged keeps it off the fast track only while that holds, with a
-    // hold saying so; closing nothing is no hold.
+    // hold saying so.
     let lib = fix()
     lib.others[40] = ("Lib bug", "OPEN", "acme/lib")
     lib.prs[0].closes = [4, 40]
@@ -9305,13 +9377,15 @@ private func pipelineRatingPass2(base: URL, root: PipelineSettings.Root, t0: Dat
     let rv = sync(revoked, revoke, dir("revoked"), later(10))
     let rv2 = sync(revoked, rateTrack, dir("revoked"), later(15))
     check(tk.writes.last == "+diplomat:fast-track #11" && rv.writes == ["-diplomat:fast-track #11"]
-          && stageOf(rv.result, prURL(11)) == "human/human" && rv2.writes.isEmpty && stageOf(rv2.result, prURL(11)) == "human/human",
+          && rv2.writes.isEmpty && [rv, rv2].allSatisfy {
+              stageOf($0.result, prURL(11)) == offSaying("Diplomat took it off the fast track", taken: true)
+          },
           "taken over, revoked: \(tk.writes) \(rv.writes) \(rv2.writes) \(stageOf(rv2.result, prURL(11)))")
     let none = fix()
     (none.prs[0].body, none.prs[0].closes) = ("", [])
     let nc = sync(none, rateTrack, dir("closes-none"), t0)
     check(nc.writes == ["+risk:low #11", "+complexity:low #11"] && !nc.events.contains { $0.kind == .held }
-          && stageOf(nc.result, prURL(11)) == "human/human",
+          && stageOf(nc.result, prURL(11)) == offSaying(closesNone),
           "rated, closing nothing: \(nc.writes) \(stageOf(nc.result, prURL(11)))")
     // A state.json that kept a PR off at its first rating, or recorded its label refused there,
     // reads whole and keeps it off no more.
@@ -9328,4 +9402,80 @@ private func pipelineRatingPass2(base: URL, root: PipelineSettings.Root, t0: Dat
     check(ko.result.notices.isEmpty && ko.writes == ["label diplomat:fast-track exists", "+diplomat:fast-track #11"]
           && stageOf(ko.result, prURL(11)) == "fast-track/fast",
           "kept off by an older version: \(ko.result.notices) \(ko.writes) \(stageOf(ko.result, prURL(11)))")
+}
+
+/// What keeps an item off or on the fast track without moving, said in full.
+private func pipelineSaysWhy(base: URL, root: PipelineSettings.Root, t0: Date) throws {
+    section("pipeline says why")
+    func dir(_ name: String) -> URL { base.appendingPathComponent("why-" + name) }
+    func later(_ minutes: Double) -> Date { t0.addingTimeInterval(minutes * 60) }
+
+    // Every rule at once, each with all of its reasons: 33 files, all read, two of them denied.
+    let many = only([4, 11])
+    many.prs[0].labels = ["risk:low", "complexity:medium"]
+    many.prs[0].files = (1...30).map { ("src/f\($0).swift", 1, 0, "MODIFIED") }
+        + [(".github/scripts/ci.py", 1, 0, "MODIFIED"), ("package.json", 1, 0, "MODIFIED"), ("tests/aTests.swift", 1, 0, "MODIFIED")]
+    (many.prs[0].body, many.prs[0].closes) = ("", [])
+    let track = PipelineSettings(roots: [root], fastTrack: true)
+    let my = sync(many, track, dir("many"), t0)
+    check(stageOf(my.result, prURL(11)) == offSaying(
+              "it is rated low risk, medium complexity, " + lowLimit,
+              highDiff("changes 33 files (limit 6); touches .github/scripts/ci.py, package.json, denied paths; "
+                       + "changes 32 files outside tests (limit 2); changes 32 lines outside tests (limit 30)",
+                       "high risk, medium complexity"),
+              closesNone),
+          "33 files: \(stageOf(my.result, prURL(11)))")
+    // Past four, the paths are counted.
+    many.prs[0].files = (1...6).map { ("src/f\($0).swift", 0, 9, "DELETED") } + [("tests/aTests.swift", 1, 0, "MODIFIED")]
+    let gone = sync(many, track, dir("deleted"), t0)
+    check(stageOf(gone.result, prURL(11)).contains("; deleted src/f1.swift, src/f2.swift, src/f3.swift and 3 more; "),
+          "6 files deleted: \(stageOf(gone.result, prURL(11)))")
+
+    // How its last fix run ended: the newest comment of Diplomat's as the operator, its first
+    // paragraph on one line, read only once a fix was asked for.
+    let fixOnly = PipelineSettings(roots: [root], fix: true)
+    func outcomeReads(_ t: Trackers) -> Int { t.ghCalls.filter { $0.contains("operationName=Outcomes") }.count }
+    let answered = only([24, 27])
+    func number(_ n: Int) -> Int { answered.issues.firstIndex { $0.number == n }! }
+    answered.issues[number(24)].comments = [
+        (opLogin, tag + "An older run.", at("08:00")),
+        (opLogin, tag + "#398 already fixes it,\r\nso no PR was opened.\r\n\r\n**Cause:** the rc job.", at("09:00")),
+        (opLogin, "Thanks, me", at("09:10")), ("mallory", tag + "Forged.", at("09:20")),
+    ]
+    answered.issues[number(27)].comments = [(opLogin, tag + String(repeating: "x", count: 300), at("09:00"))]
+    let a1 = sync(answered, fixOnly, dir("outcome"), t0)
+    let asked = outcomeReads(answered)
+    let a2 = sync(answered, fixOnly, dir("outcome"), later(5))
+    check(a1.result.effects == [fixFX(24), fixFX(27)] && asked == 0 && item(a1.result, issueURL(24))?.outcome == nil
+          && a2.result.effects == a1.result.effects && outcomeReads(answered) == 1 && a2.result.notices.isEmpty
+          && item(a2.result, issueURL(24))?.outcome
+            == PipelineOutcome(text: "#398 already fixes it, so no PR was opened.", at: CommsLog.parseISO(at("09:00"))!)
+          && item(a2.result, issueURL(27))?.outcome?.text == String(repeating: "x", count: 240) + "…",
+          "fix runs' outcomes: \(a1.result.effects) \(asked) \(outcomeReads(answered)) \(a2.result.notices) "
+            + "\(String(describing: item(a2.result, issueURL(24))?.outcome))")
+    answered.outcomesFail = true
+    let a3 = sync(answered, fixOnly, dir("outcome"), later(10))
+    check(a3.result.effects == a1.result.effects && item(a3.result, issueURL(24))?.outcome == nil
+          && a3.result.notices == ["acme/app: how its fix runs ended could not be read: gh: Bad Gateway (HTTP 502)"],
+          "outcomes unread: \(a3.result.effects) \(a3.result.notices)")
+
+    // A cleared PR's failing CI names the checks, and why GitHub started none.
+    func failing(_ name: String, _ change: (inout Trackers.PR) -> Void) throws -> String {
+        let t = only([13, 27])
+        t.prs[0].ciState = "FAILURE"
+        change(&t.prs[0])
+        try seedRerate(dir(name), 13, sha("c3"), at: later(-60))
+        return stageOf(sync(t, PipelineSettings(roots: [root], fastTrack: true, merge: true), dir(name), t0).result, prURL(13))
+    }
+    let billing = "The job was not started because your account is locked due to a billing issue."
+    let red = try failing("ci-red") {
+        ($0.named, $0.statuses) = (["Lint": "FAILURE", "Docs": "SKIPPED"], ["ext": "ERROR"])
+        $0.annotations = ["Lint": "Process completed with exit code 1."]
+    }
+    let locked = try failing("ci-locked") {
+        $0.named = ["Changes": "FAILURE", "CI ok": "FAILURE"]
+        $0.annotations = ["Changes": billing, "CI ok": billing]
+    }
+    check([red, locked] == ["cleared/fast (CI failure: Lint, ext)", "cleared/fast (CI failure: CI ok, Changes (\(billing)))"],
+          "failing CI: \(red) \(locked)")
 }

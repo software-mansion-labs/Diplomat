@@ -171,6 +171,8 @@ final class PipelineSync {
     var linearLabels: [String: [(id: String, team: String?)]] = [:]
     /// Each open GitHub PR's floor from its files as read, and why.
     var fileFloor: [String: (rating: PipelineRating, reasons: [String])] = [:]
+    /// The effects an earlier sync asked for, by key.
+    var fixAsked: Set<String> = []
     /// Per PR, each head this Diplomat rated it again at, and that rating: the state's, and
     /// its log's `rerated` events.
     var rerates: [String: [String: PipelineRating]] = [:]
@@ -261,6 +263,7 @@ final class PipelineSync {
         if settings.merge { merge() }
         confirmMerges()
         let effects = owed()
+        readOutcomes(effects)
         for i in entries.indices {
             entries[i].item.rateRefused = rateRefusal(entries[i])
             entries[i].item.fractureRefused = fractureRefusal(entries[i])
@@ -820,7 +823,7 @@ final class PipelineSync {
     /// `e`'s first rating is to be rated again instead of finished (`PipelineCachedRating.first`).
     func rateAgain(_ e: PipelineEntry) -> Bool {
         guard pushedPast(e), let c = cache[e.id] else { return false }
-        return fitsLimit(c.rating, e) && closesHold(e) == nil
+        return fitsLimit(c.rating, e) && closesRefusals(e).isEmpty
     }
 
     /// `e`'s first rating waits to be rated again: Rate is on, as the sync started or since, or a
@@ -1139,18 +1142,27 @@ final class PipelineSync {
         r.fits(limit(e)) && e.item.floor?.floorFits(limit(e)) != false
     }
 
-    /// `lifted`: whatever its rating or triage, as when taken over.
-    func isCandidate(_ x: PipelineEntry, lifted: Bool = false) -> Bool {
-        x.item.kind == .issue && x.item.writable
-            && (lifted || takenOver(x) || rating(x)?.fits(limit(x)) == true && triaged(x) == nil)
-            && stops(x).isEmpty && onGitHub(x) == nil && twinHold(x) == nil && twinsUnread(x) == nil
-            && !has(x, model.labels.fractured) && x.children.isEmpty && banHold(x) == nil && x.root != nil
+    /// Why `x` is no candidate, nil for one. `lifted`: whatever its rating or triage, as when
+    /// taken over.
+    func candidateRefusal(_ x: PipelineEntry, lifted: Bool = false) -> String? {
+        if x.item.kind != .issue { return "it is a PR" }
+        if let why = fixRefusal(x) { return why }
+        if x.root == nil { return "it is in no root" }
+        guard !lifted, !takenOver(x) else { return nil }
+        guard let r = rating(x) else { return "it is unrated" }
+        guard r.fits(limit(x)) else { return "it is rated \(describe(r)), \(pastLimit(x))" }
+        return triaged(x).map { "it is triaged as \($0)" }
     }
 
-    /// An issue a PR taken over (`taken`, else as recorded) closes counts as taken over too.
-    func isCandidate(_ x: PipelineEntry, for pr: PipelineEntry, taken: Bool? = nil) -> Bool {
-        isCandidate(x, lifted: taken ?? takenOver(pr)) && (x.item.source == .github || x.root?.slug.lowercased() == pr.item.repo.lowercased())
+    /// `candidateRefusal` of an issue `pr` closes: a PR taken over (`taken`, else as recorded)
+    /// takes it over too.
+    func candidateRefusal(_ x: PipelineEntry, for pr: PipelineEntry, taken: Bool? = nil) -> String? {
+        candidateRefusal(x, lifted: taken ?? takenOver(pr))
+            ?? (x.item.source == .github || x.root?.slug.lowercased() == pr.item.repo.lowercased()
+                ? nil : "it is fixed in another root")
     }
+
+    func pastLimit(_ e: PipelineEntry) -> String { "past the limit of \(describe(limit(e)))" }
 
     func stops(_ e: PipelineEntry) -> [String] {
         let stop = Set(model.stopLabels.flatMap(Self.triageForms))
@@ -1161,7 +1173,8 @@ final class PipelineSync {
     func fixesCandidate(_ pr: PipelineEntry, taken: Bool? = nil) -> Bool {
         let taken = taken ?? takenOver(pr)
         let closing = fixed(by: pr).filter { open(entries[$0]) }
-        return (!closing.isEmpty || taken) && closing.allSatisfy { isCandidate(entries[$0], for: pr, taken: taken) }
+        return (!closing.isEmpty || taken)
+            && closing.allSatisfy { candidateRefusal(entries[$0], for: pr, taken: taken) == nil }
     }
 
     /// The issues `pr` would close that this sync did not read, so `fixesCandidate` did not
@@ -1172,9 +1185,75 @@ final class PipelineSync {
             + pr.closesLinear.filter { linearIssue[$0] == nil }
     }
 
-    /// The merge gate's hold on what `pr` would close, as this sync read it.
-    func closesHold(_ pr: PipelineEntry, taken: Bool? = nil) -> PipelineGate.Hold? {
-        PipelineGate.closes(fixesCandidate(pr, taken: taken), closesUnwritable(pr))
+    /// All that keeps `pr` off the fast track in what it would close, as this sync read it: empty
+    /// when the merge gate (`PipelineGate.closes`) holds none of it.
+    func closesRefusals(_ pr: PipelineEntry, taken: Bool? = nil) -> [String] {
+        let closing = fixed(by: pr).map { entries[$0] }.filter(open)
+        var out = closing.compactMap { x in
+            candidateRefusal(x, for: pr, taken: taken).map { "it closes \(x.item.label), which Diplomat may not fix: \($0)" }
+        }
+        let unread = closesUnwritable(pr)
+        if !unread.isEmpty { out.append("it " + PipelineGate.Hold.closesUnwritable(unread.joined(separator: ", ")).message) }
+        if closing.isEmpty && unread.isEmpty && !(taken ?? takenOver(pr)) {
+            out.append(pr.links.isEmpty ? "it closes no issue" : "it closes no open issue")
+        }
+        return out
+    }
+
+    /// Why my rated PR is off the fast track: each rule that keeps it off, not just the first.
+    /// Nil when none does.
+    func offRules(_ e: PipelineEntry) -> String? {
+        let optedOut = state.optedOut.contains(e.id) && !has(e, model.labels.fastTrack)
+        var why = [e.unwritable, offTrack(e), optedOut ? "\(model.labels.fastTrack) was taken off it" : nil]
+            .compactMap { $0 }
+        if !takenOver(e) {
+            if let r = e.item.rating, !r.fits(limit(e)), pastLimitAtHead(e) == nil {
+                why.append("it is rated \(describe(r)), \(pastLimit(e))")
+            }
+            if let floor = e.item.floor, !floor.floorFits(limit(e)) {
+                let files = fileFloor[e.id]
+                let reasons = (files?.reasons ?? []) + (files?.rating == floor ? [] : cache[e.id]?.floorReasons ?? [])
+                    .filter { files?.reasons.contains($0) != true }
+                why.append("its diff allows no less than \(describe(floor))"
+                    + (reasons.isEmpty ? "" : " (" + reasons.joined(separator: "; ") + ")")
+                    + ", " + (floor.risk == .high ? "and no limit takes in a high-risk diff" : pastLimit(e)))
+            }
+        }
+        why += closesRefusals(e)
+        guard !why.isEmpty else { return nil }
+        return "off the fast track" + (optedOut || untilTakenOver(e) != nil ? " until taken over" : "") + ": "
+            + why.joined(separator: "; ")
+    }
+
+    /// What my rated PR no rule keeps off the fast track waits for.
+    func offUntil(_ e: PipelineEntry) -> String {
+        let label = model.labels.fastTrack
+        if rerating(e) {
+            return state.declined.contains(e.id) ? "off the fast track until Rate now: a rating asked for it was cancelled"
+                : "off the fast track until it is rated again"
+        }
+        if cache[e.id]?.pending == true { return "off the fast track until a sync reads it again" }
+        return backingOff(e.id, \.trackRetry) ? "off the fast track until \(label) can be put on"
+            : "off the fast track until a later sync puts \(label) on"
+    }
+
+    /// `h` on cleared `e`, with what this sync read of it: what `e` closes, or the checks that failed.
+    func said(_ h: PipelineGate.Hold, _ e: PipelineEntry) -> String {
+        switch h {
+        case .closesUnwritable:
+            return "it " + h.message
+        case .notAFix:
+            let why = closesRefusals(e)
+            return why.isEmpty ? "it " + h.message : why.joined(separator: "; ")
+        case .ciFailing:
+            guard let root = e.root, let n = e.number,
+                  let response = graphql(root, "Checks", ["-F", "number=\(n)"]).response else { return h.message }
+            let (names, unstarted) = PipelineRead.failing(response)
+            return h.message + (names.isEmpty ? "" : ": " + PipelineGate.listed(names))
+                + (unstarted.map { " (\($0))" } ?? "")
+        default:
+            return h.message
+        }
     }
 
     /// What a cleared PR about to merge would close on Linear, read right before: the open
@@ -1271,7 +1350,7 @@ final class PipelineSync {
         }
         // One an earlier merge closed may still read open: GitHub and Linear close it a moment later.
         return ((!closing.isEmpty || takenOver(pr)) && closing.allSatisfy {
-            !closedHere.contains(PipelineRead.norm($0.id)) && isCandidate($0, for: pr)
+            !closedHere.contains(PipelineRead.norm($0.id)) && candidateRefusal($0, for: pr) == nil
                 && (linear.twins[PipelineRead.norm($0.id)] ?? nil) == nil
         }, unjudged)
     }
@@ -1795,13 +1874,13 @@ final class PipelineSync {
     /// Why my fast-track PR advances no further, neither reviewed, rated again, cleared nor
     /// merged: `untilTakenOver`, else the rules as they stand, until they take it in again.
     func offTrack(_ e: PipelineEntry) -> String? {
-        untilTakenOver(e) ?? (settings.fastTrack ? pastLimit(e) : "Fast-track my PRs is off")
+        untilTakenOver(e) ?? (settings.fastTrack ? pastLimitAtHead(e) : "Fast-track my PRs is off")
     }
 
     /// A re-rate of my PR past its limit at the head it was reviewed at; none counts for a PR
     /// taken over, whatever it is rated. One at an earlier head is replaced by the rating kept,
     /// which `fitsTrack` reads.
-    func pastLimit(_ e: PipelineEntry) -> String? {
+    func pastLimitAtHead(_ e: PipelineEntry) -> String? {
         guard !takenOver(e), let head = reviewed(e), let r = rerates[e.id]?[head], !r.fits(limit(e)) else { return nil }
         return "re-rated \(describe(r)) at this head"
     }
@@ -1828,7 +1907,7 @@ final class PipelineSync {
     /// ask of a PR on the fast track not taken over.
     func fitsTrack(_ e: PipelineEntry) -> Bool {
         guard let r = e.item.rating else { return false }
-        return fitsLimit(r, e) && closesHold(e) == nil
+        return fitsLimit(r, e) && closesRefusals(e).isEmpty
     }
 
     func track(_ i: Int) {
@@ -1854,8 +1933,8 @@ final class PipelineSync {
         }
         // Wearing it again: a person taking it off from here on counts.
         if reratedOff(e.id) { state.decided.removeAll { $0 == e.id } }
-        guard pastLimit(e) == nil, has(e, ft), let head = reviewed(e), e.item.cleanAt == head,
-              takenOver(e) ? closesHold(e) == nil : rerates[e.id]?[head]?.fits(limit(e)) == true,
+        guard pastLimitAtHead(e) == nil, has(e, ft), let head = reviewed(e), e.item.cleanAt == head,
+              takenOver(e) ? closesRefusals(e).isEmpty : rerates[e.id]?[head]?.fits(limit(e)) == true,
               !has(e, cl) || state.cleared[e.id] != head || state.clearedOn[e.id] == nil else { return }
         if !has(e, cl) {
             guard takenOver(e) || fitsTrack(e), recheck(i), entries[i].item.headSha == e.item.headSha,
@@ -2051,10 +2130,8 @@ final class PipelineSync {
         if let stop = stops(e).first { return "it carries the label \(stop)" }
         if e.item.kind == .pr {
             if !settings.fastTrack || !control().fastTrack { return "Fast-track my PRs is off" }
-            if let x = fixed(by: e).map({ entries[$0] }).first(where: { open($0) && !isCandidate($0, for: e, taken: true) }) {
-                return "it closes \(x.item.label), which Diplomat may not fix: " + (fixRefusal(x) ?? "it is fixed in another root")
-            }
-            return closesHold(e, taken: true).map { "it " + $0.message }
+            let why = closesRefusals(e, taken: true)
+            return why.isEmpty ? nil : why.joined(separator: "; ")
         }
         if has(e, model.labels.fractured) || !e.children.isEmpty { return "it is split already" }
         if !fixers(e).isEmpty { return "an open PR fixes it" }
@@ -2421,38 +2498,21 @@ final class PipelineSync {
             let atHead = !head.isEmpty && e.item.cleanAt == head
             var hold: String?
             let stage: PipelineStage
-            let floor = e.item.floor ?? PipelineRating(risk: .low, complexity: .low)
             if e.item.source == .gitlab {
                 stage = e.item.rating == nil ? .unrated : .human
             } else if !own(e) || !has(e, model.labels.fastTrack) {
                 stage = e.item.rating == nil ? .unrated : .human
-                if own(e), let r = e.item.rating, fitsLimit(r, e) {
-                    hold = e.unwritable.map { "off the fast track: \($0)" }
-                        ?? (rerating(e) ? (state.declined.contains(e.id)
-                                ? "off the fast track until Rate now: a rating asked for it was cancelled"
-                                : "off the fast track until it is rated again")
-                            : cache[e.id]?.pending == true ? "off the fast track until a sync reads it again"
-                            : backingOff(e.id, \.trackRetry) ? "off the fast track until \(model.labels.fastTrack) can be put on"
-                            : closesHold(e).flatMap { $0 == .notAFix ? nil : "off the fast track: it " + $0.message })
-                } else if own(e), let r = e.item.rating, r.fits(limit(e)) {
-                    hold = "off the fast track: " + PipelineGate.Hold.floor(floor).message
-                }
+                if own(e), stage == .human, settings.fastTrack { hold = offRules(e) ?? offUntil(e) }
             } else if let why = partial[e.item.repo] {
                 // Missing labels, reviews or comments would read as a person's step, or no one's.
                 stage = clearedByMe(e) ? .cleared : atHead ? .clean : .fastTrack
                 hold = why
                 if stage == .cleared { noteHold(i, "partial", why) }
-            } else if let why = offTrack(e) {
+            } else if offTrack(e) != nil || !takenOver(e) && e.item.rating.map({ fitsLimit($0, e) }) == false {
                 stage = .human
-                hold = "off the fast track" + (untilTakenOver(e) == nil ? "" : " until taken over") + ": \(why)"
+                hold = offRules(e)
             } else if !takenOver(e), e.item.rating == nil {
                 stage = .unrated
-            } else if !takenOver(e), let r = e.item.rating, !r.fits(limit(e)) {
-                stage = .human
-                hold = "off the fast track: it is " + PipelineGate.Hold.rated(r).message
-            } else if !takenOver(e), !floor.floorFits(limit(e)) {
-                stage = .human
-                hold = "off the fast track: " + PipelineGate.Hold.floor(floor).message
             } else if clearedByMe(e) {
                 stage = .cleared
                 let code: String?
@@ -2461,7 +2521,7 @@ final class PipelineSync {
                 } else if state.rateAsks[e.id] != nil {
                     (code, hold) = ("rating-asked", Self.ratingAsked)
                 } else if let h = mergeHold(e, fixes: fixesCandidate(e), unjudged: closesUnwritable(e)) {
-                    (code, hold) = (h.code, h.message)
+                    (code, hold) = (h.code, said(h, e))
                 } else if let why = e.unwritable {
                     (code, hold) = ("unwritable", why)
                 } else if mergeFlag(e) == nil {
@@ -2471,9 +2531,9 @@ final class PipelineSync {
                 }
                 // `merge` logs what it does with a draft.
                 if code == PipelineGate.Hold.draft.code { holdCodes[e.id] = code } else { noteHold(i, code, hold) }
-            } else if let h = closesHold(e) {
+            } else if !closesRefusals(e).isEmpty {
                 stage = .human
-                hold = "off the fast track: it " + h.message
+                hold = offRules(e)
             } else {
                 stage = atHead ? .clean : .fastTrack
                 hold = e.unwritable.map { "on the fast track, but \($0)" }
@@ -2723,7 +2783,7 @@ final class PipelineSync {
                         .flatMap { $0 == .draft || ($0 == .ciMissing && !inFlight) ? nil : ($0.code, $0.message) }
                         ?? fresh.unwritable.map { ("unwritable", $0) } ?? (flag == nil ? ("no-method", noMethod) : nil)
                 }
-                let gate = held.map { (code: $0.code, message: $0.message) }
+                let gate = held.map { (code: $0.code, message: said($0, fresh)) }
                 hold = gate.flatMap { $0.code == PipelineGate.Hold.draft.code ? nil : $0 }
                     ?? fresh.unwritable.map { ("unwritable", $0) }
                     ?? (flag == nil ? ("no-method", noMethod) : nil)
@@ -2969,8 +3029,8 @@ final class PipelineSync {
                                           author: banDimension(e)))
                 }
             case (.pr, .fastTrack, _) where review:
-                if let h = closesHold(e) {
-                    entries[i].item.hold = "off the fast track: it " + h.message
+                if !closesRefusals(e).isEmpty {
+                    entries[i].item.hold = offRules(e)
                     continue
                 }
                 if let root = e.root, let n = e.number, let head = e.item.headSha {
@@ -2980,6 +3040,7 @@ final class PipelineSync {
                 break
             }
         }
+        fixAsked = Set(state.asked.keys)
         for effect in out where state.asked[effect.key] != effect.stamp {
             let what: String
             switch effect {
@@ -2993,6 +3054,24 @@ final class PipelineSync {
             state.asked[effect.key] = effect.stamp
         }
         return out
+    }
+
+    /// How the last fix run of each GitHub candidate a fix is owed for ended, once one was asked for.
+    func readOutcomes(_ effects: [PipelineEffect]) {
+        for root in roots where root.host == nil {
+            let ids = effects.compactMap { effect -> String? in
+                guard case .fixIssue(root.slug, _, let url, _) = effect, fixAsked.contains(effect.key) else { return nil }
+                return pos[url].flatMap { entries[$0].nodeID }
+            }
+            for start in stride(from: 0, to: ids.count, by: 100) {
+                let r = graphql(root, "Outcomes", ids[start..<min(ids.count, start + 100)].flatMap { ["-f", "ids[]=\($0)"] })
+                if !r.why.isEmpty { notice("\(root.slug): how its fix runs ended could not be read: \(r.why)") }
+                for case let n as [String: Any] in (r.response?["data"] as? [String: Any])?["nodes"] as? [Any] ?? [] {
+                    guard let i = (n["url"] as? String).flatMap({ byURL[PipelineRead.norm($0)] }) else { continue }
+                    entries[i].item.outcome = PipelineRead.outcome(n, me: root.me)
+                }
+            }
+        }
     }
 
     /// Forced first, then oldest first.
@@ -3050,12 +3129,12 @@ final class PipelineSync {
                 entries[i].item.hold = "it changed since this sync read it: it was not found"
                 continue
             }
-            if isCandidate(x), !x.linksPast, Set(x.links) == Set(entries[i].links) {
+            let refusal = candidateRefusal(x)
+            if refusal == nil, !x.linksPast, Set(x.links) == Set(entries[i].links) {
                 (entries[i].item.title, entries[i].body) = (x.item.title, x.body)
                 continue
             }
-            entries[i].item.hold = "it changed since this sync read it: "
-                + (x.unwritable ?? (isCandidate(x) ? "its links changed" : "it is no longer a candidate"))
+            entries[i].item.hold = "it changed since this sync read it: " + (refusal ?? "its links changed")
         }
     }
 
