@@ -26,8 +26,9 @@ Never pick, boot, create, or squat a device you were not allocated.
   `127.0.0.1:<port>` adb serial (`source: "remote"`). It is shared hardware — never sign
   it into an account, set a passcode or change its Settings. Pass `source: "local"` when
   you need a simulator/emulator specifically. Special responses:
-  - **exhausted** — the concurrency quota is reached and other agents hold every slot.
-    Call `await-device`, then request again. Do **not** create your own device to bypass it.
+  - **exhausted** — the concurrency quota is reached: other agents or devices in repair
+    hold every slot. Call `await-device`, then request again. Do **not** create your own
+    device to bypass it.
   - **needs-create** — no matching device exists (there is no fixed pool). Create one to
     spec yourself, then call `request-device` again with `deviceId` set to the new
     device's id to claim it.
@@ -42,7 +43,8 @@ Never pick, boot, create, or squat a device you were not allocated.
 - **`change-device`** — release your current device and get a different one (platform /
   format / version) in one step.
 - **`report-device-broken`** — your device won't boot or misbehaves. It's pulled from the
-  pool, a repair is dispatched, and you're handed a different device immediately.
+  pool, a repair is dispatched, and you're handed a different device. The one in repair
+  keeps its slot, so with no other slot free you get **exhausted** instead.
 
 ## Typical flow
 
