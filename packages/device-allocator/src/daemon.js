@@ -83,8 +83,8 @@ function httpError(code, message) { return Object.assign(new Error(message), { s
 // ---- selection ------------------------------------------------------------
 
 async function currentPool() {
-  readings = await takeReadings();
   lastPool = [...await dev.listApple(), ...await dev.listAndroid()];
+  readings = await takeReadings();
   return lastPool;
 }
 
