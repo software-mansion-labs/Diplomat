@@ -1,4 +1,5 @@
 import Foundation
+import DiplomatCore
 import SwiftUI
 
 /// Self-test for the launch-time allocator decision — `DIPLOMAT_ALLOCATOR_TEST=1`.

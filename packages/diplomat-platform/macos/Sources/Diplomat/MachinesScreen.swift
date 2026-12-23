@@ -66,20 +66,10 @@ struct MachinesScreen: View {
     private var header: some View {
         let (dot, label) = daemonLight
         let counts: String? = snapshot.map(MachinesUI.counts)
-        return HStack(spacing: 6) {
-            Image(systemName: "server.rack").foregroundStyle(.secondary)
-            Text("Machines").font(.subheadline.bold())
-            if let counts {
-                Text(counts).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            Spacer()
+        return ScreenHeader(symbol: "server.rack", title: "Machines", caption: counts,
+                            isPresented: $isPresented) {
             Circle().fill(dot).frame(width: 7, height: 7)
             Text(label).font(.caption2).foregroundStyle(.secondary)
-            Button { withAnimation(.easeInOut(duration: 0.15)) { isPresented = false } } label: {
-                Text("Done").bold()
-            }
-            .buttonStyle(.borderless)
-            .keyboardShortcut(.cancelAction)
         }
     }
 

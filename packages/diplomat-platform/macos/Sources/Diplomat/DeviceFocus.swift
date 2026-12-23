@@ -1,4 +1,5 @@
 import Foundation
+import DiplomatCore
 import AppKit
 
 // Best-effort "click an in-use device → focus the terminal running the agent that

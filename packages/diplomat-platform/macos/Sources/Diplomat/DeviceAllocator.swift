@@ -3,185 +3,13 @@ import DiplomatCore
 
 /// Bridge to the local device-allocator daemon + installer (the Node package under
 /// `device-allocator/`). The applet is a *viewer* of the daemon's public state file
-/// and a *driver* of its installer — it never allocates devices itself.
+/// (`DeviceState`) and a *driver* of its installer — it never allocates devices itself.
 ///
-/// Three surfaces:
-///   - `readState()` decodes the daemon's `~/.diplomat/device-allocator/state.json`
-///     (the live pool + who holds what), polled by the Store.
+/// Two surfaces:
 ///   - `call()` and its wrappers ask the daemon, over its unix socket, to act on a
 ///     device or on the remote device pool.
 ///   - `check()`, `install()` and their siblings shell the package's `install.js` for
 ///     the Devices and Settings screens' install controls.
-
-// MARK: - state model (mirrors the daemon's public snapshot)
-
-struct DeviceOwner: Decodable, Equatable {
-    let agentName: String?
-    let ownerPid: Int?
-}
-
-struct DeviceAllocation: Decodable, Identifiable, Equatable {
-    let key: String
-    let platform: String
-    let name: String?
-    let version: String?
-    let apiVersion: String?
-    let handle: String?
-    let status: String
-    let owner: DeviceOwner?
-    let allocatedAt: Double?
-    let idleMs: Double?
-    let brokenReason: String?
-    let repairLog: String?
-    let format: String?
-    /// `local` or `remote`. A daemon without a remote pool writes none: its rows are all
-    /// local.
-    var source: String? = nil
-
-    var id: String { key }
-    var isAllocated: Bool { owner?.ownerPid != nil || status == "repairing" }
-    var isRemote: Bool { source == "remote" }
-}
-
-/// A JSON value of any shape, for the parts of the snapshot and of the daemon's
-/// replies whose keys a remote-pool provider defines rather than this app.
-enum JSONValue: Decodable, Equatable {
-    case string(String), number(Double), bool(Bool), null
-    case array([JSONValue]), object([String: JSONValue])
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.singleValueContainer()
-        if c.decodeNil() { self = .null }
-        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
-        else if let n = try? c.decode(Double.self) { self = .number(n) }
-        else if let s = try? c.decode(String.self) { self = .string(s) }
-        else if let a = try? c.decode([JSONValue].self) { self = .array(a) }
-        else { self = .object(try c.decode([String: JSONValue].self)) }
-    }
-
-    subscript(key: String) -> JSONValue? {
-        if case .object(let o) = self { return o[key] }
-        return nil
-    }
-
-    var string: String? {
-        if case .string(let s) = self, !s.isEmpty { return s }
-        return nil
-    }
-
-    /// Any value as one line: how a key this app does not know is shown.
-    var text: String {
-        switch self {
-        case .string(let s): return s
-        case .number(let n):
-            return n == n.rounded() && abs(n) < 1e15 ? String(Int64(n)) : String(n)
-        case .bool(let b): return b ? "true" : "false"
-        case .null: return "—"
-        case .array(let a): return a.map(\.text).joined(separator: ", ")
-        case .object(let o):
-            return o.keys.sorted().map { "\($0): \(o[$0]?.text ?? "")" }.joined(separator: ", ")
-        }
-    }
-}
-
-/// The snapshot's `remote`. Every key it does not name is kept, sorted, to be shown as
-/// it stands.
-struct RemoteStatus: Equatable {
-    struct Extra: Equatable, Hashable { let key: String; let value: String }
-
-    let provider: String?
-    /// `off`, `loading`, `error`, `on`, `signed-out`, `signing-in`,
-    /// `sign-in-unanswered`, or `unknown` when the snapshot names none.
-    let state: String
-    let reason: String?
-    let url: String?
-    let loginUrl: String?
-    /// With `sign-in-unanswered`: when sign-in prompts resume.
-    let retryAt: Date?
-    let extras: [Extra]
-
-    init(provider: String? = nil, state: String, reason: String? = nil, url: String? = nil,
-         loginUrl: String? = nil, retryAt: Date? = nil, extras: [Extra] = []) {
-        self.provider = provider
-        self.state = state
-        self.reason = reason
-        self.url = url
-        self.loginUrl = loginUrl
-        self.retryAt = retryAt
-        self.extras = extras
-    }
-
-    /// nil for `null`; any other non-object is an unreadable status, never an absent pool.
-    init?(json: JSONValue) {
-        guard case .object(let o) = json else {
-            if json == .null { return nil }
-            self.init(state: "unknown", extras: [Extra(key: "remote", value: json.text)])
-            return
-        }
-        var known: Set<String> = ["provider", "state", "reason", "url", "loginUrl"]
-        let retryAt = o["retryAt"].flatMap(RemoteStatus.date)
-        // An unparseable retryAt stays an extra, shown as it stands.
-        if retryAt != nil { known.insert("retryAt") }
-        self.init(provider: o["provider"]?.string,
-                  state: o["state"]?.string ?? "unknown",
-                  reason: o["reason"].flatMap { $0 == .null ? nil : $0.text },
-                  url: o["url"]?.string,
-                  loginUrl: o["loginUrl"]?.string,
-                  retryAt: retryAt,
-                  extras: o.keys.sorted().filter { !known.contains($0) }
-                      .map { Extra(key: $0, value: o[$0]?.text ?? "") })
-    }
-
-    /// An ISO-8601 instant or epoch milliseconds.
-    static func date(_ v: JSONValue) -> Date? {
-        switch v {
-        case .string(let s):
-            let f = ISO8601DateFormatter()
-            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let d = f.date(from: s) { return d }
-            f.formatOptions = [.withInternetDateTime]
-            return f.date(from: s)
-        case .number(let n) where n.isFinite && n > 0:
-            return Date(timeIntervalSince1970: n / 1000)
-        default:
-            return nil
-        }
-    }
-}
-
-struct DeviceState: Decodable, Equatable {
-    let devices: [DeviceAllocation]
-    /// `updatedAt` is left undecoded: it changes on every publish and would defeat the
-    /// Store's "publish only on change" guard.
-    var daemonPid: Int? = nil
-    var remote: RemoteStatus? = nil
-
-    init(devices: [DeviceAllocation], daemonPid: Int? = nil, remote: RemoteStatus? = nil) {
-        self.devices = devices
-        self.daemonPid = daemonPid
-        self.remote = remote
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        devices = try c.decode([Lossy<DeviceAllocation>].self, forKey: .devices)
-            .compactMap(\.value)
-        daemonPid = ((try? c.decodeIfPresent(Double.self, forKey: .daemonPid)) ?? nil)
-            .map(clampedInt)
-        remote = ((try? c.decodeIfPresent(JSONValue.self, forKey: .remote)) ?? nil)
-            .flatMap(RemoteStatus.init(json:))
-    }
-
-    private enum CodingKeys: String, CodingKey { case devices, daemonPid, remote }
-
-    private struct Lossy<T: Decodable>: Decodable {
-        let value: T?
-        init(from decoder: Decoder) throws { value = try? T(from: decoder) }
-    }
-
-    var allocatedCount: Int { devices.filter { $0.isAllocated }.count }
-    var freeCount: Int { devices.count - allocatedCount }
-}
 
 /// One device the remote pool lists (`POST /remote/devices`).
 struct RemotePoolDevice: Equatable, Identifiable {
@@ -283,7 +111,6 @@ enum DeviceAllocator {
     static let package = NodePackage.deviceAllocator
 
     static var packageDir: String { package.packageDir }
-    static var stateURL: URL { package.baseDir.appendingPathComponent("state.json") }
     static var socketPath: String { package.socketPath }
 
     /// Any HTTP status is an answer; nil is no answer at all.
@@ -379,13 +206,6 @@ enum DeviceAllocator {
     static var depsInstalled: Bool { package.depsInstalled }
     @discardableResult
     static func ensureDeps() -> Bool { package.ensureDeps() }
-
-    // MARK: state
-
-    static func readState() -> DeviceState? {
-        guard let data = try? Data(contentsOf: stateURL) else { return nil }
-        return try? JSONDecoder().decode(DeviceState.self, from: data)
-    }
 
     // MARK: installer (blocking — call off the main thread)
 

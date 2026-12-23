@@ -5,14 +5,17 @@ let package = Package(
     name: "Diplomat",
     platforms: [.macOS("26.0")],
     dependencies: [
-        // The shared core, from its own package in this monorepo.
         .package(path: "../../diplomat-core"),
+        .package(path: "../../diplomat-ui"),
     ],
     targets: [
         // The macOS SwiftUI app — a thin UI renderer over the core.
         .executableTarget(
             name: "Diplomat",
-            dependencies: [.product(name: "DiplomatCore", package: "diplomat-core")],
+            dependencies: [
+                .product(name: "DiplomatCore", package: "diplomat-core"),
+                .product(name: "DiplomatUI", package: "diplomat-ui"),
+            ],
             path: "Sources/Diplomat"
         ),
     ]

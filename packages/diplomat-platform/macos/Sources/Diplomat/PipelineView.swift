@@ -179,22 +179,14 @@ struct PipelineView: View {
     // MARK: - Header and status
 
     private func header(_ result: PipelineTickResult?) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: PipelineView.symbol).foregroundStyle(.secondary)
-            Text("Pipeline").font(.subheadline.bold())
-            PipelineCountPill(count: result?.items.count ?? 0)
-            Spacer()
-            PipelineActionChip(symbol: "arrow.triangle.2.circlepath",
-                               text: store.pipelineSyncing ? "Syncing…" : "Sync now",
-                               tint: .accentColor,
-                               enabled: store.pipelineEnabled && !store.pipelineSyncing) {
+        ScreenHeader(symbol: PipelineView.symbol, title: "Pipeline", count: result?.items.count ?? 0,
+                     isPresented: $isPresented) {
+            ActionChip(symbol: "arrow.triangle.2.circlepath",
+                       text: store.pipelineSyncing ? "Syncing…" : "Sync now",
+                       tint: .accentColor,
+                       enabled: store.pipelineEnabled && !store.pipelineSyncing) {
                 store.syncPipelineNow()
             }
-            Button { withAnimation(.easeInOut(duration: 0.15)) { isPresented = false } } label: {
-                Text("Done").bold()
-            }
-            .buttonStyle(.borderless)
-            .keyboardShortcut(.cancelAction)
         }
     }
 
@@ -865,8 +857,8 @@ private struct PipelineZoomChip: View {
     let graph: PipelineGraphModel
 
     var body: some View {
-        PipelineActionChip(symbol: "magnifyingglass", text: "\(Int((graph.zoom * 100).rounded()))%",
-                           tint: .secondary) { graph.reset() }
+        ActionChip(symbol: "magnifyingglass", text: "\(Int((graph.zoom * 100).rounded()))%",
+                   tint: .secondary) { graph.reset() }
             .tooltip(PipelineView.zoomTip)
     }
 }
@@ -1623,43 +1615,6 @@ private struct PipelineLaneChip: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-    }
-}
-
-/// A small button drawn by SwiftUI alone, so a headless `ImageRenderer` snapshot shows it.
-private struct PipelineActionChip: View {
-    let symbol: String?
-    let text: String
-    let tint: Color
-    var enabled = true
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 3) {
-                if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .semibold)) }
-                Text(text).font(.system(size: 10, weight: .semibold))
-            }
-            .foregroundStyle(tint)
-            .padding(.horizontal, 6).padding(.vertical, 2.5)
-            .background(RoundedRectangle(cornerRadius: 5).fill(tint.opacity(0.12)))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.45)
-        .fixedSize()
-    }
-}
-
-private struct PipelineCountPill: View {
-    let count: Int
-
-    var body: some View {
-        Text("\(count)").font(.system(size: 9).monospacedDigit())
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 5).padding(.vertical, 1)
-            .background(Capsule().fill(Color.gray.opacity(0.15)))
     }
 }
 
