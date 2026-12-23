@@ -122,7 +122,8 @@ assert.equal(got(await ask('ios', { version: '17' })), 'ios17b');
 assert.equal(got(await handleChange({ ownerPid: ME, version: '18' })), 'exhausted/simulators: 1 of 1 simulators are running');
 setConfig({});
 assert.equal(got(await handleChange({ ownerPid: ME, version: '18' })), 'ios18a');
-assert.equal(got(await ask('ios', { version: '17' })), 'ios17b', 'it is free at once, not shut down');
+assert.equal(got(await Promise.race([ask('ios', { version: '17' }), delay(3000).then(() => ({ outcome: 'stopping' }))])), 'ios17b',
+  'BUG: a device booted by hand was shut down by the change');
 ok('change-device works at the ceiling, unless the old device stays up');
 
 // 7. deviceLimitsFollowLoad: one boot at a time on the whole machine, then a settle window.

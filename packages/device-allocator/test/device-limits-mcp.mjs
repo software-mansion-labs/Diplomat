@@ -30,6 +30,7 @@ const child = spawn(process.execPath, [MCP], {
   env: {
     ...process.env, DA_BASE_DIR: BASE, DA_FAKE_DEVICES: file('fake.json'), DA_FAKE_LOAD: file('load.json'),
     DIPLOMAT_CONFIG: file('config.json'), DA_NO_SPAWN: '1', DA_POOL_INTERVAL_MS: '200', DA_BOOT_SETTLE_MS: '4000', DA_QUOTA: '2',
+    DA_AWAIT_TIMEOUT_MS: '30000',
   },
 });
 onInterrupt(() => { child.kill('SIGKILL'); killDaemonsUnder(BASE); });
