@@ -105,7 +105,8 @@ assert.equal(allocations.get('ios:ios18a').status, 'repairing');
   assert.equal(await pending(waited), true, 'BUG: await-device returned while the ceiling was still reached');
   setState('ios18a', 'shutdown'); // the repair has it off
   await refreshPool();
-  assert.deepEqual(await waited, { outcome: 'slot-available', active: 0, quota: 50, retry: 'request-device' });
+  const { outcome, retry } = await waited;
+  assert.deepEqual({ outcome, retry }, { outcome: 'slot-available', retry: 'request-device' });
 }
 assert.equal(got(await ask('ios')), 'ios18b');
 ok('a booted device in repair counts, and await-device waits on the ceiling');

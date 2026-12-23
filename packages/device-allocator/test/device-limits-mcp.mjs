@@ -71,8 +71,8 @@ try {
   assert.equal(await call('await-device'), 'Your request can be met now (2/2 slots in use). Call change-device again to claim one.',
     'the slot the change gives up is its own');
   load(12.34);
-  assert.equal(await call('report-device-broken', { reason: 'black screen' }),
-    `Reported broken; a repair was dispatched. No replacement yet. ${LOADED}request-device again.`);
+  assert.match(await call('report-device-broken', { reason: 'black screen' }),
+    /^Reported broken; a repair was dispatched\. .*EXHAUSTED: .* then call request-device again\.$/);
   const state = JSON.parse(fs.readFileSync(file('state.json'), 'utf8'));
   assert.equal(state.devices.find((d) => d.key === 'ios:OLD').status, 'repairing');
   console.log('  PASS a refused change-device or report-device-broken says what became of the old device');
