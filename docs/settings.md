@@ -397,9 +397,10 @@ device pool.
 
 The [Diplomacy Network](network.md), **off**.
 
-- **Offer every job to the Diplomacy Network** (**off**) - no agent is started in a terminal: every
-  job is offered to the pool of its repository and runs in a locked-down docker container, on this
-  machine or another in the pool. What it does on GitHub is still done by you (`networkEnabled`).
+- **Offer every job to the Diplomacy Network** (**off**) - no agent is started in a terminal, but
+  for [your own Slack asks](comms.md#your-own-asks-cc-diplomat): every other job is offered to the
+  pool of its repository and runs in a locked-down docker container, on this machine or another in
+  the pool. What it does on GitHub is still done by you (`networkEnabled`).
 - **Hours a job of yours may take** (**12 h**; 12 h to 30 days) - counted from when a machine takes
   it; only machines that take jobs this long run yours (`networkRequiredMinimumH`).
 - **Longest job this machine takes** (**12 h**; 12 h to 30 days) - a job that may take longer is

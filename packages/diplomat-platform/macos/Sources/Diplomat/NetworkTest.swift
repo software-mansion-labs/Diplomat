@@ -2176,6 +2176,26 @@ private extension NetworkTestRun {
               offeredItems(since: asked) == [item(90408)]
                 && store.networkJobRefusals
                     == ["Review-req · #90407": "the network runs no translate jobs"])
+        store.commitQueue()
+        store.queuedTasks = []
+        let ask = SlackAsk(channelID: "DSELF", isDM: true, rootTS: "1800000000.000100",
+                           messages: [.init(ts: "1800000000.000100", text: "c.c. Diplomat x",
+                                            permalink: "")],
+                           owner: "o", repo: "r", reportPath: "/tmp/cc.md")
+        store.queueSlackAsks([ask])
+        asked = requests(NetworkRoute.offer).count
+        let terminals = AgentSpawner.refusedTerminals
+        await store.drainQueuedTasks(snaps: [], closed: [])
+        check("a Slack ask is offered to no pool: its agent starts on this machine",
+              AgentSpawner.refusedTerminals == terminals + 1
+                && requests(NetworkRoute.offer).count == asked
+                && store.networkJobRefusals[ask.label] == nil)
+        check("…as every ask the network has no kind for does, and no other",
+              AgentTaskQueue.requestedActions.allSatisfy {
+                  store.offersToNetwork($0) == (NetworkOffer.kind(verb: $0, ownPR: false) != nil)
+              })
+        store.requestedWork.removeAll { $0.config.action == AgentTaskQueue.slackAction }
+        store.queuedTasks = []
         script.refuseOffer(item: item(90405), (409, noRules))
         queue(90405)
         await store.drainQueuedTasks(snaps: [], closed: [])

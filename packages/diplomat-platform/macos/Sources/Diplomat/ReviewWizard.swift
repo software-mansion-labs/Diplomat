@@ -161,7 +161,7 @@ enum AgentSpawner {
             case .headless:
                 return "a headless self-test opens no agent terminal"
             case .network:
-                return "the Diplomacy Network is on, so no agent starts on this machine"
+                return "the Diplomacy Network is on, so this job starts no agent on this machine"
             case .write(let m): return "Couldn't stage prompt: \(m)"
             case .osascript(let code, let stderr):
                 let s = stderr.trimmingCharacters(in: .whitespacesAndNewlines)

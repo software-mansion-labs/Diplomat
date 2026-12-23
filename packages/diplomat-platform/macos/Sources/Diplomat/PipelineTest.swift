@@ -2674,7 +2674,8 @@ private extension PipelineTestRun {
         await store.drainQueuedTasks(snaps: [], closed: [])
         check("…with the network on too: a rating is never offered, and runs under this cap",
               ids() == [rateKey] && store.networkOffering.isEmpty && !store.drainHasRoom(capLoad: 0)
-                  && job(rateKey).map(store.offersToNetwork) == false && store.offersToNetwork(sweepJob))
+                  && job(rateKey).map { store.offersToNetwork($0.kind) } == false
+                  && store.offersToNetwork(sweepJob.kind))
         store.pipelineRateRuns = []
         store.networkState = NetworkSnapshot(["runs": [["runId": "r1", "taskId": "x", "state": "running"]]])
         await store.drainQueuedTasks(snaps: [], closed: [])

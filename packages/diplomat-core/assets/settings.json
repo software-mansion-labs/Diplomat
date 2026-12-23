@@ -1399,7 +1399,7 @@
             {
               "id": "networkEnabled",
               "title": "Offer every job to the Diplomacy Network",
-              "help": "A job runs in a locked-down container, possibly on another machine. What it does on GitHub is still done by you.",
+              "help": "Every job but your own Slack asks runs in a locked-down container, possibly on another machine. What it does on GitHub is still done by you.",
               "control": "toggle",
               "keywords": [
                 "diplomacy",

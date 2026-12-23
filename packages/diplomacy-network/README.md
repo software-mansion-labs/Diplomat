@@ -7,9 +7,10 @@ every claimed task inside a docker container, and performs forge actions for the
 this machine asked for. The wire contract between two daemons is [PROTOCOL.md](PROTOCOL.md);
 this file is how one daemon is built.
 
-While the network is on it gates every job: Diplomat hands each job to this daemon as an
-offer and never spawns an agent itself. A job this machine asked for and this machine
-claimed still runs in a container, like anyone else's.
+While the network is on it gates every job but the operator's own Slack asks: Diplomat
+hands each job to this daemon as an offer and never spawns an agent for it itself. A job
+this machine asked for and this machine claimed still runs in a container, like anyone
+else's.
 
 ## Layout
 
