@@ -81,10 +81,9 @@ enum AppConfig {
     /// Minutes a device an agent holds may go the same way before the daemon takes it
     /// back, after which it counts as free; 0 = never. Same key on the Linux side.
     static let deviceIdleLeasedMinutesKey = "deviceIdleLeasedMinutes"
-    /// The most simulators and the most emulators the daemon has booted at once, leased or
-    /// not. Same keys on the Linux side.
-    static let deviceMaxSimulatorsKey = "deviceMaxSimulators"
-    static let deviceMaxEmulatorsKey = "deviceMaxEmulators"
+    /// The most devices the daemon has booted at once, simulators and emulators together,
+    /// leased or not. Same key on the Linux side.
+    static let deviceMaxRunningKey = "deviceMaxRunning"
     /// Whether the daemon also holds a boot back while this machine is busy
     /// (`device-allocator/src/limits.js`). Same key on the Linux side.
     static let deviceLimitsFollowLoadKey = "deviceLimitsFollowLoad"
@@ -362,15 +361,11 @@ enum AppConfig {
                          deviceIdleLeasedRange, fallback: deviceIdleLeasedDefault)
     }
 
-    static let deviceMaxDefault = 5
-    static let deviceMaxRange = 1...10
+    static let deviceMaxRunningDefault = 5
+    static let deviceMaxRunningRange = 1...10
 
-    static var deviceMaxSimulators: Int {
-        whole(deviceMaxSimulatorsKey, in: deviceMaxRange, fallback: deviceMaxDefault)
-    }
-
-    static var deviceMaxEmulators: Int {
-        whole(deviceMaxEmulatorsKey, in: deviceMaxRange, fallback: deviceMaxDefault)
+    static var deviceMaxRunning: Int {
+        whole(deviceMaxRunningKey, in: deviceMaxRunningRange, fallback: deviceMaxRunningDefault)
     }
 
     static var deviceLimitsFollowLoad: Bool { bool(deviceLimitsFollowLoadKey, fallback: false) }

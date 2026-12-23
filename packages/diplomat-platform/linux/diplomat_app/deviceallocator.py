@@ -296,11 +296,11 @@ class RemoteStatus:
 
 @dataclass(frozen=True)
 class DeviceLimits:
-    """The snapshot's ``limits``: how many devices the daemon has booted, and may, each as
-    ``(running, effective)``. ``loadPerCore`` is left out, as ``updatedAt`` is."""
+    """The snapshot's ``limits``: how many devices the daemon has booted, and may.
+    ``loadPerCore`` is left out, as ``updatedAt`` is."""
 
-    simulators: tuple[int, int]
-    emulators: tuple[int, int]
+    running: int
+    effective: int
     #: Why the next boot waits, or None.
     held: str | None = None
 
@@ -308,23 +308,21 @@ class DeviceLimits:
     def from_json(cls, v) -> DeviceLimits | None:
         """None from a daemon that has none."""
         try:
-            pairs = [(v[f]["running"], v[f]["effective"]) for f in ("simulators", "emulators")]
+            running, effective = v["running"], v["effective"]
         except (KeyError, TypeError):
             return None
-        if not all(_is_int(n) for pair in pairs for n in pair):
+        if not (_is_int(running) and _is_int(effective)):
             return None
-        return cls(*pairs, held=_string(v.get("held")))
+        return cls(running, effective, held=_string(v.get("held")))
 
     @property
     def text(self) -> str:
         """Twin of ``DeviceLimits.text`` in DeviceAllocator.swift."""
-        (sims, most_sims), (emus, most_emus) = self.simulators, self.emulators
         if self.held is None:
-            return f"{sims} of {most_sims} simulators and {emus} of {most_emus} emulators running."
-        if sims + emus == 0:
+            return f"{self.running} of {self.effective} devices running."
+        if self.running == 0:
             return f"Nothing running, so one device may still boot. The next waits: {self.held}."
-        return (f"{sims} simulator{'' if sims == 1 else 's'} and "
-                f"{emus} emulator{'' if emus == 1 else 's'} running. "
+        return (f"{self.running} device{'' if self.running == 1 else 's'} running. "
                 f"The next boot waits: {self.held}.")
 
 

@@ -130,8 +130,7 @@ def _device_fixture(store: Store) -> None:
             {"key": "android:FREE2", "platform": "android", "name": "Pixel_7_API_35",
              "version": "15", "handle": None, "status": "free", "owner": None},
         ],
-        "limits": {"simulators": {"running": 1, "effective": 5},
-                   "emulators": {"running": 1, "effective": 5}},
+        "limits": {"running": 2, "effective": 5},
     }
 
 
@@ -1233,7 +1232,7 @@ def run(what: str, out: str) -> int:
         from .deviceallocator import DeviceLimits
         # After Panel(), which reads the daemon's own snapshot as it is built.
         store.device_state = {"devices": [], "limits": DeviceLimits(
-            (2, 2), (0, 0), "load is 12.3 per core, above 2.0")}
+            2, 2, "load is 12.3 per core, above 2.0")}
         panel._toggle_settings()
         view, page = panel.settings_view, what.removeprefix("settings").removeprefix("-")
         if page == "search":

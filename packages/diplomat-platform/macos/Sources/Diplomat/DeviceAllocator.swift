@@ -152,24 +152,20 @@ struct RemoteStatus: Equatable {
 /// The snapshot's `limits`: how many devices the daemon has booted, and may.
 /// `loadPerCore` is left undecoded, as `updatedAt` is.
 struct DeviceLimits: Decodable, Equatable {
-    struct Family: Decodable, Equatable { let effective: Int; let running: Int }
-    let simulators: Family
-    let emulators: Family
+    let effective: Int
+    let running: Int
     /// Why the next boot waits, or nil.
     let held: String?
 
     /// Twin of `DeviceLimits.text` in deviceallocator.py.
     var text: String {
         guard let held else {
-            return "\(simulators.running) of \(simulators.effective) simulators and "
-                + "\(emulators.running) of \(emulators.effective) emulators running."
+            return "\(running) of \(effective) devices running."
         }
-        if simulators.running + emulators.running == 0 {
+        if running == 0 {
             return "Nothing running, so one device may still boot. The next waits: \(held)."
         }
-        func count(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
-        return "\(count(simulators.running, "simulator")) and \(count(emulators.running, "emulator")) "
-            + "running. The next boot waits: \(held)."
+        return "\(running) device\(running == 1 ? "" : "s") running. The next boot waits: \(held)."
     }
 }
 

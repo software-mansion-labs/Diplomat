@@ -1,4 +1,4 @@
-// The ceilings on booted simulators and emulators, and the holds of
+// The ceiling simulators and emulators share on how many are booted, and the holds of
 // deviceLimitsFollowLoad, driven through the real request/await/change/broken handlers
 // (DA_EXPOSE_TEST seam, no socket bound) over a fake pool and fake load readings. A fake
 // boot leaves the pool file alone, so a test flips a device to 'booted' itself.
@@ -59,46 +59,56 @@ async function scene(config, ids, up = [], load = {}) {
 const ask = (platform, extra = {}) => handleRequest({ ownerPid: ME, platform, ...extra });
 const got = (r) => (r.outcome === 'allocated' ? r.key.split(':')[1] : `${r.outcome}/${r.limit}: ${r.reason}`);
 
-// 1. A ceiling per family, over its phones and TVs alike.
-await scene({ deviceMaxSimulators: 2, deviceMaxEmulators: 1 }, ['ios18a', 'ios18b', 'tv18a', 'droid34a', 'dtv34a']);
+// 1. One ceiling over simulators and emulators, phones and TVs alike.
+await scene({ deviceMaxRunning: 4 }, ['ios18a', 'ios18b', 'tv18a', 'droid34a', 'droid34b', 'dtv34a']);
 assert.equal(got(await ask('ios')), 'ios18a');
+assert.equal(got(await ask('android')), 'droid34a');
 assert.equal(got(await ask('apple-tv')), 'tv18a');
+assert.equal(got(await ask('android-tv')), 'dtv34a');
 assert.deepEqual(await ask('ios'), {
-  outcome: 'exhausted', quota: 50, active: 2, limit: 'simulators', reason: '2 of 2 simulators are running',
+  outcome: 'exhausted', quota: 50, active: 4, limit: 'running', reason: '4 of 4 devices are running',
   requirements: { platform: 'ios', format: undefined, version: 'any', source: 'any' },
 });
-assert.equal(got(await ask('ios', { deviceId: 'ios18b' })), 'exhausted/simulators: 2 of 2 simulators are running',
+assert.equal(got(await ask('android')), 'exhausted/running: 4 of 4 devices are running');
+assert.equal(got(await ask('ios', { deviceId: 'ios18b' })), 'exhausted/running: 4 of 4 devices are running',
   'nor is a device claimed by id booted past it');
-assert.equal(got(await ask('android-tv')), 'dtv34a', 'full simulators do not stop an emulator');
-assert.equal(got(await ask('android')), 'exhausted/emulators: 1 of 1 emulators are running');
-ok('each family has its own ceiling');
+for (const [full, other] of [['android', 'ios'], ['ios', 'android']]) {
+  const ids = { ios: ['ios18a', 'ios18b'], android: ['droid34a', 'droid34b'] };
+  await scene({ deviceMaxRunning: 2 }, [...ids.ios, ...ids.android]);
+  await ask(full);
+  await ask(full);
+  assert.equal(got(await ask(other)), 'exhausted/running: 2 of 2 devices are running', `BUG: ${full} left room for ${other}`);
+}
+ok('simulators and emulators share one ceiling');
 
 // 2. Leasing what is booted adds no load; a device booted by hand still takes a place.
-await scene({ deviceMaxSimulators: 1 }, ['ios17a', 'ios17b', 'ios18a'], ['ios17a', 'ios17b']);
-assert.equal(got(await ask('ios', { version: '18' })), 'exhausted/simulators: 2 simulators are running, above the limit of 1');
+await scene({ deviceMaxRunning: 1 }, ['ios17a', 'droid34a', 'ios18a'], ['ios17a', 'droid34a']);
+assert.equal(got(await ask('ios', { version: '18' })), 'exhausted/running: 2 devices are running, above the limit of 1');
 assert.equal(got(await ask('ios')), 'ios17a');
-assert.equal(got(await ask('ios', { deviceId: 'ios17b' })), 'ios17b');
+assert.equal(got(await ask('android', { deviceId: 'droid34a' })), 'droid34a');
 ok('a booted device is handed out past the ceiling, and one booted by hand counts toward it');
 
-// 3. For any platform, the family with room is taken.
-await scene({ deviceMaxSimulators: 1 }, ['ios18a', 'ios18b', 'droid34a']);
-assert.equal(got(await ask('ios')), 'ios18a');
+// 3. For any platform, what is booted is taken before the ceiling is asked.
+await scene({ deviceMaxRunning: 1 }, ['ios18a', 'ios18b', 'droid34a'], ['droid34a']);
 assert.equal(got(await ask('any')), 'droid34a');
-ok('a request for any platform boots from the family that has room');
+assert.equal(got(await ask('any')), 'exhausted/running: 1 of 1 devices are running');
+ok('a request for any platform takes a booted device, and boots none past the ceiling');
 
 // 4. No agent is sent off to create a device that could not be booted.
-await scene({ deviceMaxSimulators: 1 }, ['ios18a'], ['ios18a']);
-assert.equal(got(await ask('ios', { version: '26' })), 'exhausted/simulators: 1 of 1 simulators are running');
+await scene({ deviceMaxRunning: 1 }, ['ios18a'], ['ios18a']);
+for (const [platform, version] of [['ios', '26'], ['android', 'any'], ['any', '26']]) {
+  assert.equal(got(await ask(platform, { version })), 'exhausted/running: 1 of 1 devices are running', platform);
+}
+setConfig({ deviceMaxRunning: 2 });
 assert.equal((await ask('android')).outcome, 'needs-create');
-assert.equal((await ask('any', { version: '26' })).outcome, 'needs-create', 'an emulator could be created');
 ok('needs-create waits for room too');
 
 // 5. A device in repair counts while it is booted, and await-device waits on what the
 //    replacement was refused on: the quota has room throughout.
-await scene({ deviceMaxSimulators: 1 }, ['ios18a', 'ios18b'], ['ios18a']);
+await scene({ deviceMaxRunning: 1 }, ['ios18a', 'ios18b'], ['ios18a']);
 assert.equal(got(await ask('ios')), 'ios18a');
 assert.equal(got(await handleBroken({ ownerPid: ME, deviceId: 'ios18a', reason: 'black screen' })),
-  'exhausted/simulators: 1 of 1 simulators are running');
+  'exhausted/running: 1 of 1 devices are running');
 assert.equal(allocations.get('ios:ios18a').status, 'repairing');
 {
   const waited = handleAwait({ ownerPid: ME });
@@ -112,14 +122,16 @@ assert.equal(got(await ask('ios')), 'ios18b');
 ok('a booted device in repair counts, and await-device waits on the ceiling');
 
 // 6. change-device at the ceiling: a device that is shut down leaves its place to the new one.
-await scene({ deviceMaxSimulators: 1 }, ['ios17a', 'ios18a']);
-assert.equal(got(await ask('ios', { version: '17' })), 'ios17a');
-setState('ios17a', 'booted');
-assert.equal(got(await handleChange({ ownerPid: ME, version: '18' })), 'ios18a');
-assert.deepEqual([...allocations.keys()], ['ios:ios18a']);
-await scene({ deviceMaxSimulators: 1 }, ['ios17b', 'ios18a'], ['ios17b']); // booted by hand: it stays up
+for (const [to, id] of [[{ version: '18' }, 'ios18a'], [{ platform: 'android', version: 'any' }, 'droid34a']]) {
+  await scene({ deviceMaxRunning: 1 }, ['ios17a', 'ios18a', 'droid34a']);
+  assert.equal(got(await ask('ios', { version: '17' })), 'ios17a');
+  setState('ios17a', 'booted');
+  assert.equal(got(await handleChange({ ownerPid: ME, ...to })), id);
+  assert.deepEqual([...allocations.values()].map((a) => a.name), [id]);
+}
+await scene({ deviceMaxRunning: 1 }, ['ios17b', 'ios18a'], ['ios17b']); // booted by hand: it stays up
 assert.equal(got(await ask('ios', { version: '17' })), 'ios17b');
-assert.equal(got(await handleChange({ ownerPid: ME, version: '18' })), 'exhausted/simulators: 1 of 1 simulators are running');
+assert.equal(got(await handleChange({ ownerPid: ME, version: '18' })), 'exhausted/running: 1 of 1 devices are running');
 setConfig({});
 assert.equal(got(await handleChange({ ownerPid: ME, version: '18' })), 'ios18a');
 assert.equal(got(await Promise.race([ask('ios', { version: '17' }), delay(3000).then(() => ({ outcome: 'stopping' }))])), 'ios17b',
@@ -142,7 +154,7 @@ assert.equal(got(await ask('android')), 'droid34a', 'handing out a booted device
 await scene(FOLLOW, ['ios18a', 'ios18b', 'droid34a']);
 const three = await Promise.all([ask('ios'), ask('ios'), ask('android')]);
 assert.deepEqual(three.map((r) => r.outcome), ['allocated', 'exhausted', 'exhausted'], 'BUG: requests at once boot at once');
-ok('one boot at a time across both families, and the next only once the last has settled');
+ok('one boot at a time, simulator or emulator, and the next only once the last has settled');
 
 // 8. Load holds a boot, and await-device wakes when it drops.
 await scene(FOLLOW, ['ios18a', 'ios18b'], ['ios18a'], { loadPerCore: 12.34 });
@@ -188,8 +200,7 @@ ok('short memory holds the next boot');
 await scene(FOLLOW, ['ios18a', 'droid34a'], [], { loadPerCore: 50, pressure: 4 });
 await refreshPool();
 assert.deepEqual(limits(), {
-  followLoad: true, simulators: { max: 5, effective: 1, running: 0 }, emulators: { max: 5, effective: 1, running: 0 },
-  held: 'load is 50.0 per core, above 2.0', loadPerCore: 50,
+  followLoad: true, max: 5, effective: 1, running: 0, held: 'load is 50.0 per core, above 2.0', loadPerCore: 50,
 });
 assert.equal(got(await ask('ios')), 'ios18a');
 await settled();
@@ -219,7 +230,8 @@ assert.equal(got(await handleChange({ ownerPid: ME, version: '18' })), 'ios18a')
 ok('a refused change-device keeps the old device, and await-device sends the agent back to it');
 
 // 12. Vega and remote devices are neither counted nor held.
-await scene({ ...FOLLOW, deviceMaxSimulators: 1, deviceMaxEmulators: 1 }, ['droid34a', 'ios18a'], ['ios18a'], { loadPerCore: 9 });
+await scene({ ...FOLLOW, deviceMaxRunning: 2 }, ['droid34a', 'ios18a'], ['ios18a'], { loadPerCore: 9 });
+assert.equal((await ask('vega')).outcome, 'needs-create', 'a vega device is created at any load');
 assert.equal(got(await ask('vega', { deviceId: 'stick' })), 'stick');
 setState('ios18a', 'shutdown');
 assert.equal(got(await ask('ios')), 'ios18a', 'a vega device alone is nothing booted');
@@ -229,37 +241,34 @@ await settled();
 allocations.set('remote:pixel', { key: 'remote:pixel', platform: 'android', source: 'remote', status: 'ready', ownerPid: ME });
 await refreshPool();
 assert.deepEqual(limits(), {
-  followLoad: true, simulators: { max: 1, effective: 1, running: 1 }, emulators: { max: 1, effective: 0, running: 0 },
-  held: 'load is 9.0 per core, above 2.0', loadPerCore: 9,
+  followLoad: true, max: 2, effective: 1, running: 1, held: 'load is 9.0 per core, above 2.0', loadPerCore: 9,
 });
 setLoad();
 assert.equal(got(await ask('android')), 'droid34a');
 ok('vega and remote devices are outside the limits');
 
-// 13. Off, the default: five of each at any load, all at once.
-const twelve = [1, 2, 3, 4, 5, 6].flatMap((n) => [`ios18${n}`, `droid34${n}`]);
-await scene({}, twelve, [], { loadPerCore: 99, availablePct: 1, pressure: 4 });
-const burst = await Promise.all(twelve.map((id) => ask(id.startsWith('ios') ? 'ios' : 'android')));
-assert.deepEqual(burst.map((r) => r.outcome), [...Array(10).fill('allocated'), 'exhausted', 'exhausted']);
+// 13. Off, the default: five in all at any load, all at once.
+const six = [1, 2, 3].flatMap((n) => [`ios18${n}`, `droid34${n}`]);
+await scene({}, six, [], { loadPerCore: 99, availablePct: 1, pressure: 4 });
+const burst = await Promise.all(six.map((id) => ask(id.startsWith('ios') ? 'ios' : 'android')));
+assert.deepEqual(burst.map((r) => r.outcome), [...Array(5).fill('allocated'), 'exhausted']);
 await refreshPool();
-assert.deepEqual(limits(), {
-  followLoad: false, simulators: { max: 5, effective: 5, running: 5 }, emulators: { max: 5, effective: 5, running: 5 },
-  held: null, loadPerCore: 99,
-});
+assert.deepEqual(limits(), { followLoad: false, max: 5, effective: 5, running: 5, held: null, loadPerCore: 99 });
 ok('switched off, load and memory hold nothing');
 
 // 14. Anything but a whole number from 1 to 10, or true, is the default.
 for (const junk of [0, 11, -1, 2.5, '3', true, null, [2]]) {
   assert.deepEqual(
-    limitSettings({ deviceMaxSimulators: junk, deviceMaxEmulators: 7, deviceLimitsFollowLoad: junk === true ? 1 : junk }),
-    { followLoad: false, max: { simulators: 5, emulators: 7 } }, `junk: ${JSON.stringify(junk)}`);
+    limitSettings({ deviceMaxRunning: junk, deviceLimitsFollowLoad: junk === true ? 1 : junk }),
+    { followLoad: false, max: 5 }, `junk: ${JSON.stringify(junk)}`);
 }
-assert.deepEqual(limitSettings({ deviceMaxSimulators: 1, deviceMaxEmulators: 10, deviceLimitsFollowLoad: true }),
-  { followLoad: true, max: { simulators: 1, emulators: 10 } });
+for (const max of [1, 10]) {
+  assert.deepEqual(limitSettings({ deviceMaxRunning: max, deviceLimitsFollowLoad: true }), { followLoad: true, max });
+}
 ok('a malformed setting reads as its default');
 
 // 15. A device being shut down gives up its place at once.
-await scene({ deviceMaxSimulators: 1 }, ['ios17a', 'ios18a']);
+await scene({ deviceMaxRunning: 1 }, ['ios17a', 'ios18a']);
 assert.equal(got(await ask('ios', { version: '17' })), 'ios17a');
 setState('ios17a', 'booted');
 await handleRelease({ ownerPid: ME });

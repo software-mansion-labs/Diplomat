@@ -324,25 +324,17 @@ def idle_limit_rows(store: Store) -> list[tuple[ConfigSlider, SettingRow]]:
     ]
 
 
-def _ceiling_slider(store: Store, attr: str, label: str) -> ConfigSlider:
-    return ConfigSlider(store, attr, reload=store.device_config_reloaded,
-                        badge=lambda n: f"at most {n}", label=label,
-                        minimum=appconfig.MIN_DEVICE_MAX, maximum=appconfig.MAX_DEVICE_MAX,
-                        min_label=str(appconfig.MIN_DEVICE_MAX),
-                        max_label=str(appconfig.MAX_DEVICE_MAX), tint=_CYAN)
-
-
-def ceiling_rows(store: Store) -> list[tuple[ConfigSlider, SettingRow]]:
-    simulators, emulators = "Simulators running at once", "Emulators running at once"
-    sims = _ceiling_slider(store, "device_max_simulators", simulators)
-    emus = _ceiling_slider(store, "device_max_emulators", emulators)
-    return [
-        (sims, SettingRow(
-            simulators, sims, stacked=True,
-            summary="Every booted one counts, in use or not. An agent that would need one "
-                    "more waits.")),
-        (emus, SettingRow(emulators, emus, stacked=True)),
-    ]
+def max_running_row(store: Store) -> tuple[ConfigSlider, SettingRow]:
+    title = "Devices running at once"
+    least, most = appconfig.MIN_DEVICE_MAX_RUNNING, appconfig.MAX_DEVICE_MAX_RUNNING
+    slider = ConfigSlider(store, "device_max_running", reload=store.device_config_reloaded,
+                          badge=lambda n: f"at most {n}", label=title,
+                          minimum=least, maximum=most,
+                          min_label=str(least), max_label=str(most), tint=_CYAN)
+    return slider, SettingRow(
+        title, slider, stacked=True,
+        summary="Simulators and emulators together, in use or not. An agent that would need "
+                "one more waits.")
 
 
 # MARK: - remote pool pieces
@@ -847,11 +839,10 @@ class DevicesView(QWidget):
                              stacked=True)
         reserve.set_summary(summary, color=tint)
         body.addWidget(reserve)
-        self._ceilings = ceiling_rows(self.store)
+        self._max_running, row = max_running_row(self.store)
         self._idle = idle_limit_rows(self.store)
-        for slider, row in self._ceilings:
-            slider.write.connect(self._save)
-            body.addWidget(row)
+        self._max_running.write.connect(self._save)
+        body.addWidget(row)
         follow = "Run fewer while this computer is busy"
         self.follow_load = SwitchToggle(_CYAN)
         self.follow_load.setAccessibleName(follow)

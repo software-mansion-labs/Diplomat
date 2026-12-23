@@ -100,14 +100,15 @@ function isStopping(d) {
   return false;
 }
 
-// The free devices of `all` that match, the one to hand out first.
-function candidates(all, req, exclude) {
+// The free device of `all` to hand out for `req`, or undefined.
+function selectDevice(all, req, exclude) {
   const free = all.filter(
     (d) => !taken(d.key) && !exclude.has(d.key) && !isStopping(d)
       && dev.matchesRequirements(d, req),
   );
   // Prefer a device that is already booted (cheaper, and "prefer running devices").
-  return free.sort((a, b) => (b.state === 'booted' ? 1 : 0) - (a.state === 'booted' ? 1 : 0));
+  free.sort((a, b) => (b.state === 'booted' ? 1 : 0) - (a.state === 'booted' ? 1 : 0));
+  return free[0];
 }
 
 // A specific device the agent named (e.g. one it just created) — for claiming it.
@@ -327,7 +328,7 @@ function decide({ p, req, exclude, leaving }, all) {
     // an Android lease reserved for a not-yet-running AVD keeps serial=null until
     // bootAndroid resolves (up to 180s, outside the lock), while findPoolDevice()
     // resolves the id via LIVE enumeration, which surfaces the emulator's serial much
-    // earlier. So mirror candidates()'s `!taken(d.key)` filter on the resolved
+    // earlier. So mirror selectDevice's `!taken(d.key)` filter on the resolved
     // key — otherwise reserve() would OVERWRITE the committed lease and hand one agent's
     // exclusive, actually-booted device to another (exclusivity violation + spurious 409
     // to the victim after its full boot wait).
@@ -349,23 +350,21 @@ function decide({ p, req, exclude, leaving }, all) {
       });
     }
     // The agent named a SPECIFIC device and it isn't visible: never silently hand
-    // out a DIFFERENT one (falling through to candidates() used to do exactly that
+    // out a DIFFERENT one (falling through to selectDevice used to do exactly that
     // — e.g. a vega claim without platform:'vega' got a random free iPhone while
     // the agent went on driving its vega box unallocated).
     return { outcome: 'needs-create', requirements: req, missingDeviceId: p.deviceId };
   }
-  // For 'any', a device of the other family may be bootable where the first is not.
-  const offers = candidates(all, req, exclude).map(offer);
-  if (offers.length) return offers.find((o) => o.device) ?? offers[0];
+  const chosen = selectDevice(all, req, exclude);
+  if (chosen) return offer(chosen);
   if (all.some((d) => !taken(d.key) && !exclude.has(d.key)
       && isStopping(d) && dev.matchesRequirements(d, req))) {
     return { outcome: 'stopping' };
   }
   // Nothing matches -> the agent must create a device to spec (there is NO fixed pool) and
   // then call request-device again. Not while the new device could not be booted either.
-  const platforms = req.platform === 'any' ? ['ios', 'android'] : [req.platform];
-  const refusals = platforms.map(refusal);
-  return refusals.every(Boolean) ? exhausted(req, refusals[0]) : { outcome: 'needs-create', requirements: req };
+  const why = refusal(req.platform);
+  return why ? exhausted(req, why) : { outcome: 'needs-create', requirements: req };
 }
 
 // Wait until the request last answered 'exhausted' would be answered otherwise.

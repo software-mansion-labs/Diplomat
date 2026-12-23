@@ -148,9 +148,9 @@ enum AllocatorSetupTest {
                   "got \(got), expected (\(wantFree), \(wantLeased))")
         }
 
-        // ---- its ceilings and the load switch, read as limits.js reads them ----
+        // ---- its ceiling and the load switch, read as limits.js reads them ----
 
-        // (case, value in the file for all three, expected ceilings, expected switch)
+        // (case, value in the file for both, expected ceiling, expected switch)
         let ceilingCases: [(String, String?, Int, Bool)] = [
             ("absent keys read as the defaults", nil, 5, false),
             ("an in-range number is kept", "3", 3, false),
@@ -162,11 +162,11 @@ enum AllocatorSetupTest {
             ("a string is neither", #""3""#, 5, false),
         ]
         for (name, raw, want, follow) in ceilingCases {
-            let keys = ["deviceMaxSimulators", "deviceMaxEmulators", "deviceLimitsFollowLoad"]
+            let keys = ["deviceMaxRunning", "deviceLimitsFollowLoad"]
             let json = "{" + (raw.map { v in keys.map { "\"\($0)\":\(v)" }.joined(separator: ",") } ?? "") + "}"
             try? json.write(to: AppConfig.url, atomically: true, encoding: .utf8)
-            let got = (AppConfig.deviceMaxSimulators, AppConfig.deviceMaxEmulators, AppConfig.deviceLimitsFollowLoad)
-            check("device ceilings: \(name)", got == (want, want, follow), "got \(got)")
+            let got = (AppConfig.deviceMaxRunning, AppConfig.deviceLimitsFollowLoad)
+            check("device ceiling: \(name)", got == (want, follow), "got \(got)")
         }
 
         // ---- the remote-machines ARM bias, from the same file ----
@@ -245,20 +245,19 @@ enum AllocatorSetupTest {
 
         // The daemon's `limits`, and the line both front-ends draw from it: the same cases
         // as test_devices_screen.py's.
-        func limits(_ sims: String, _ emus: String, _ held: String) -> DeviceLimits? {
-            snapshot(#"{"devices":[],"limits":{"followLoad":true,"simulators":\#(sims),"emulators":\#(emus),"held":\#(held),"loadPerCore":12.3}}"#)?.limits
-        }
-        let limitLines: [(String, String, String, String?)] = [
-            (#"{"max":5,"effective":5,"running":2}"#, #"{"max":3,"effective":3,"running":0}"#, "null",
-             "2 of 5 simulators and 0 of 3 emulators running."),
-            (#"{"max":5,"effective":2,"running":2}"#, #"{"max":5,"effective":1,"running":1}"#, #""load is 12.3 per core, above 2.0""#,
-             "2 simulators and 1 emulator running. The next boot waits: load is 12.3 per core, above 2.0."),
-            (#"{"max":5,"effective":1,"running":0}"#, #"{"max":5,"effective":1,"running":0}"#, #""load is 12.3 per core, above 2.0""#,
+        let limitLines: [(String, String?)] = [
+            (#""effective":5,"running":2,"held":null"#, "2 of 5 devices running."),
+            (#""effective":3,"running":3,"held":"load is 12.3 per core, above 2.0""#,
+             "3 devices running. The next boot waits: load is 12.3 per core, above 2.0."),
+            (#""effective":1,"running":1,"held":"load is 12.3 per core, above 2.0""#,
+             "1 device running. The next boot waits: load is 12.3 per core, above 2.0."),
+            (#""effective":1,"running":0,"held":"load is 12.3 per core, above 2.0""#,
              "Nothing running, so one device may still boot. The next waits: load is 12.3 per core, above 2.0."),
-            (#"{"max":5}"#, "null", "null", nil),
+            (#""held":null"#, nil),
         ]
-        for (sims, emus, held, want) in limitLines {
-            let got = limits(sims, emus, held)?.text
+        for (fields, want) in limitLines {
+            let got = snapshot(#"{"devices":[],"limits":{"followLoad":true,"max":5,"loadPerCore":12.3,\#(fields)}}"#)?
+                .limits?.text
             check("a limits line: \(want ?? "none from a snapshot it cannot read")", got == want, "got \(got ?? "nil")")
         }
 
@@ -471,19 +470,16 @@ enum AllocatorSetupTest {
         store.deviceIdleLeasedMinutes = 45
         check("…until a change lands", !store.deviceLimitSaveFailed && AppConfig.deviceIdleLeasedMinutes == 45)
 
-        store.deviceMaxSimulators = 0
-        store.deviceMaxEmulators = 2
+        store.deviceMaxRunning = 0
         store.deviceLimitsFollowLoad = true
         let limitsFile = AppConfig.read()
-        check("the ceilings and the load switch are written to the daemon's keys, clamped",
-              store.deviceMaxSimulators == 1 && limitsFile["deviceMaxSimulators"] as? Int == 1
-                && limitsFile["deviceMaxEmulators"] as? Int == 2
+        check("the ceiling and the load switch are written to the daemon's keys, clamped",
+              store.deviceMaxRunning == 1 && limitsFile["deviceMaxRunning"] as? Int == 1
                 && limitsFile["deviceLimitsFollowLoad"] as? Bool == true, "got \(limitsFile)")
-        try? #"{"deviceMaxSimulators":4,"deviceMaxEmulators":3}"#
-            .write(to: AppConfig.url, atomically: true, encoding: .utf8)
+        try? #"{"deviceMaxRunning":4}"#.write(to: AppConfig.url, atomically: true, encoding: .utf8)
         store.reloadDeviceConfig()
-        check("…and picked up when set by hand", store.deviceMaxSimulators == 4
-                && store.deviceMaxEmulators == 3 && !store.deviceLimitsFollowLoad)
+        check("…and picked up when set by hand",
+              store.deviceMaxRunning == 4 && !store.deviceLimitsFollowLoad)
 
         // ---- the ARM bias the Machines screen sets ----
 

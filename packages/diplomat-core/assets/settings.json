@@ -1358,9 +1358,9 @@
           "title": "How many run",
           "rows": [
             {
-              "id": "deviceMaxSimulators",
-              "title": "Simulators running at once",
-              "help": "Every booted one counts, in use or not. An agent that would need one more waits.",
+              "id": "deviceMaxRunning",
+              "title": "Devices running at once",
+              "help": "Simulators and emulators together, in use or not. An agent that would need one more waits.",
               "control": "slider",
               "range": [
                 1,
@@ -1372,22 +1372,6 @@
               "maxLabel": "10",
               "keywords": [
                 "iOS",
-                "limit"
-              ]
-            },
-            {
-              "id": "deviceMaxEmulators",
-              "title": "Emulators running at once",
-              "control": "slider",
-              "range": [
-                1,
-                10
-              ],
-              "step": 1,
-              "format": "at most {n}",
-              "minLabel": "1",
-              "maxLabel": "10",
-              "keywords": [
                 "Android",
                 "limit"
               ]

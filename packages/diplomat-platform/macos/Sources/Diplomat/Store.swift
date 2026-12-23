@@ -888,22 +888,16 @@ final class Store: ObservableObject {
         }
     }
 
-    /// The daemon's ceilings on booted devices, in the shared file as the idle limits are.
-    @Published var deviceMaxSimulators: Int {
-        didSet { saveDeviceMax(\.deviceMaxSimulators, AppConfig.deviceMaxSimulatorsKey) }
-    }
-
-    @Published var deviceMaxEmulators: Int {
-        didSet { saveDeviceMax(\.deviceMaxEmulators, AppConfig.deviceMaxEmulatorsKey) }
-    }
-
-    private func saveDeviceMax(_ limit: ReferenceWritableKeyPath<Store, Int>, _ key: String) {
-        let range = AppConfig.deviceMaxRange
-        let clamped = min(max(self[keyPath: limit], range.lowerBound), range.upperBound)
-        if clamped != self[keyPath: limit] { self[keyPath: limit] = clamped }
-        guard writesConfig, !readingConfig else { return }
-        deviceLimitSaveFailed = !AppConfig.setInt(key, clamped)
-        if deviceLimitSaveFailed { reloadDeviceConfig() }
+    /// The daemon's ceiling on booted devices, in the shared file as the idle limits are.
+    @Published var deviceMaxRunning: Int {
+        didSet {
+            let range = AppConfig.deviceMaxRunningRange
+            let clamped = min(max(deviceMaxRunning, range.lowerBound), range.upperBound)
+            if clamped != deviceMaxRunning { deviceMaxRunning = clamped }
+            guard writesConfig, !readingConfig else { return }
+            deviceLimitSaveFailed = !AppConfig.setInt(AppConfig.deviceMaxRunningKey, clamped)
+            if deviceLimitSaveFailed { reloadDeviceConfig() }
+        }
     }
 
     @Published var deviceLimitsFollowLoad: Bool {
@@ -981,9 +975,8 @@ final class Store: ObservableObject {
         let free = AppConfig.deviceIdleFreeMinutes, leased = AppConfig.deviceIdleLeasedMinutes
         if free != deviceIdleFreeMinutes { deviceIdleFreeMinutes = free }
         if leased != deviceIdleLeasedMinutes { deviceIdleLeasedMinutes = leased }
-        let simulators = AppConfig.deviceMaxSimulators, emulators = AppConfig.deviceMaxEmulators
-        if simulators != deviceMaxSimulators { deviceMaxSimulators = simulators }
-        if emulators != deviceMaxEmulators { deviceMaxEmulators = emulators }
+        let most = AppConfig.deviceMaxRunning
+        if most != deviceMaxRunning { deviceMaxRunning = most }
         let follow = AppConfig.deviceLimitsFollowLoad
         if follow != deviceLimitsFollowLoad { deviceLimitsFollowLoad = follow }
         let value = AppConfig.string(AppConfig.deviceRemoteProviderKey)
@@ -1861,8 +1854,7 @@ final class Store: ObservableObject {
         autoBudgetReserveUsd = AppConfig.autoBudgetReserveUsd
         deviceIdleFreeMinutes = AppConfig.deviceIdleFreeMinutes
         deviceIdleLeasedMinutes = AppConfig.deviceIdleLeasedMinutes
-        deviceMaxSimulators = AppConfig.deviceMaxSimulators
-        deviceMaxEmulators = AppConfig.deviceMaxEmulators
+        deviceMaxRunning = AppConfig.deviceMaxRunning
         deviceLimitsFollowLoad = AppConfig.deviceLimitsFollowLoad
         remoteMachineArmBias = AppConfig.remoteMachineArmBias
         deviceRemoteProvider = AppConfig.string(AppConfig.deviceRemoteProviderKey)

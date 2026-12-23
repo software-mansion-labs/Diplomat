@@ -99,16 +99,17 @@ def test_retry_at_in_epoch_milliseconds_and_without_milliseconds():
 LOADED = "load is 12.3 per core, above 2.0"
 
 
-@pytest.mark.parametrize("simulators,emulators,held,line", [
-    ({"max": 5, "effective": 5, "running": 2}, {"max": 3, "effective": 3, "running": 0}, None,
-     "2 of 5 simulators and 0 of 3 emulators running."),
-    ({"max": 5, "effective": 2, "running": 2}, {"max": 5, "effective": 1, "running": 1}, LOADED,
-     f"2 simulators and 1 emulator running. The next boot waits: {LOADED}."),
-    ({"max": 5, "effective": 1, "running": 0}, {"max": 5, "effective": 1, "running": 0}, LOADED,
+@pytest.mark.parametrize("counts,held,line", [
+    ({"effective": 5, "running": 2}, None, "2 of 5 devices running."),
+    ({"effective": 3, "running": 3}, LOADED,
+     f"3 devices running. The next boot waits: {LOADED}."),
+    ({"effective": 1, "running": 1}, LOADED,
+     f"1 device running. The next boot waits: {LOADED}."),
+    ({"effective": 1, "running": 0}, LOADED,
      f"Nothing running, so one device may still boot. The next waits: {LOADED}."),
-    ({"max": 5}, None, None, None),
+    ({}, None, None),
 ])
-def test_the_limits_line(app, simulators, emulators, held, line):
+def test_the_limits_line(app, counts, held, line):
     """The same cases as AllocatorSetupTest.swift's, then drawn on the screen."""
     from PySide6.QtWidgets import QLabel
 
@@ -117,8 +118,7 @@ def test_the_limits_line(app, simulators, emulators, held, line):
 
     store = Store()
     store.device_state = da.decode_state({"devices": [ROW], "limits": {
-        "followLoad": True, "simulators": simulators, "emulators": emulators,
-        "held": held, "loadPerCore": 12.3}})
+        "followLoad": True, "max": 5, **counts, "held": held, "loadPerCore": 12.3}})
     limits = store.device_state["limits"]
     assert (limits and limits.text) == line
     view = DevicesView(store, live=False)
@@ -822,23 +822,21 @@ def test_an_idle_limit_slider_writes_its_key_and_reads_zero_as_never(
     view.deleteLater()
 
 
-def test_the_ceilings_and_the_load_switch_write_their_keys_and_follow_a_hand_edit(
+def test_the_ceiling_and_the_load_switch_write_their_keys_and_follow_a_hand_edit(
         app, monkeypatch):
     from diplomat_app.devicesview import DevicesView
     from diplomat_app.store import Store
 
     view = DevicesView(Store(), live=False)
-    (sims, _), (emus, _) = view._ceilings
-    assert (sims.value(), sims.badge(), view.follow_load.isChecked()) == (5, "at most 5", False)
-    assert (sims.minimum(), sims.maximum()) == (1, 10)
-    sims._slider.setValue(1)
-    emus._slider.setValue(10)
+    most = view._max_running
+    assert (most.value(), most.badge(), view.follow_load.isChecked()) == (5, "at most 5", False)
+    assert (most.minimum(), most.maximum()) == (1, 10)
+    most._slider.setValue(10)
     view.follow_load.click()
-    assert appconfig.read() == {"deviceMaxSimulators": 1, "deviceMaxEmulators": 10,
-                                "deviceLimitsFollowLoad": True}
-    appconfig.path().write_text('{"deviceMaxSimulators": 3}', encoding="utf-8")
+    assert appconfig.read() == {"deviceMaxRunning": 10, "deviceLimitsFollowLoad": True}
+    appconfig.path().write_text('{"deviceMaxRunning": 3}', encoding="utf-8")
     view._install_timer.timeout.emit()
-    assert (sims.value(), emus.value(), view.follow_load.isChecked()) == (3, 5, False)
+    assert (most.value(), view.follow_load.isChecked()) == (3, False)
 
     def full(*_args):
         raise OSError(errno.ENOSPC, "No space left on device")

@@ -85,9 +85,9 @@ DEVICE_IDLE_FREE_MINUTES = "deviceIdleFreeMinutes"
 #: Minutes a device an agent holds may show no change on its screen before the daemon
 #: takes it back, after which it counts as free; 0 never does.
 DEVICE_IDLE_LEASED_MINUTES = "deviceIdleLeasedMinutes"
-#: The most simulators and the most emulators the daemon has booted at once, leased or not.
-DEVICE_MAX_SIMULATORS = "deviceMaxSimulators"
-DEVICE_MAX_EMULATORS = "deviceMaxEmulators"
+#: The most devices the daemon has booted at once, simulators and emulators together, leased
+#: or not.
+DEVICE_MAX_RUNNING = "deviceMaxRunning"
 #: Whether the daemon also holds a boot back while this machine is busy
 #: (``device-allocator/src/limits.js``).
 DEVICE_LIMITS_FOLLOW_LOAD = "deviceLimitsFollowLoad"
@@ -116,9 +116,9 @@ DEFAULT_DEVICE_IDLE_FREE_MINUTES = 5
 MAX_DEVICE_IDLE_FREE_MINUTES = 60
 DEFAULT_DEVICE_IDLE_LEASED_MINUTES = 30
 MAX_DEVICE_IDLE_LEASED_MINUTES = 240
-DEFAULT_DEVICE_MAX = 5
-MIN_DEVICE_MAX = 1
-MAX_DEVICE_MAX = 10
+DEFAULT_DEVICE_MAX_RUNNING = 5
+MIN_DEVICE_MAX_RUNNING = 1
+MAX_DEVICE_MAX_RUNNING = 10
 DEFAULT_REMOTE_MACHINE_ARM_BIAS = 70
 MAX_REMOTE_MACHINE_ARM_BIAS = 100
 MIN_RUN_DEADLINE_HOURS = 1
@@ -507,12 +507,9 @@ def device_idle_leased_minutes() -> int:
                                 MAX_DEVICE_IDLE_LEASED_MINUTES)
 
 
-def device_max_simulators() -> int:
-    return _whole(DEVICE_MAX_SIMULATORS, DEFAULT_DEVICE_MAX, MIN_DEVICE_MAX, MAX_DEVICE_MAX)
-
-
-def device_max_emulators() -> int:
-    return _whole(DEVICE_MAX_EMULATORS, DEFAULT_DEVICE_MAX, MIN_DEVICE_MAX, MAX_DEVICE_MAX)
+def device_max_running() -> int:
+    return _whole(DEVICE_MAX_RUNNING, DEFAULT_DEVICE_MAX_RUNNING, MIN_DEVICE_MAX_RUNNING,
+                  MAX_DEVICE_MAX_RUNNING)
 
 
 def device_limits_follow_load() -> bool:

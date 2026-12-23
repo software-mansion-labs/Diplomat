@@ -1248,8 +1248,7 @@ enum Render {
         case "devices":
             store.deviceLimitsFollowLoad = true
             store.deviceState = DeviceState(devices: [], limits: DeviceLimits(
-                simulators: .init(effective: 2, running: 2), emulators: .init(effective: 0, running: 0),
-                held: "load is 12.3 per core, above 2.0"))
+                effective: 2, running: 2, held: "load is 12.3 per core, above 2.0"))
         default:
             break
         }
@@ -1442,9 +1441,8 @@ enum Render {
         }
         guard mode.contains("remote"), let local = store.deviceState else {
             store.deviceState = store.deviceState.map {
-                DeviceState(devices: $0.devices, daemonPid: 51734, limits: DeviceLimits(
-                    simulators: .init(effective: 5, running: 1), emulators: .init(effective: 5, running: 1),
-                    held: nil))
+                DeviceState(devices: $0.devices, daemonPid: 51734,
+                            limits: DeviceLimits(effective: 5, running: 2, held: nil))
             }
             return true
         }

@@ -1307,26 +1307,16 @@ class Store(QObject):
         )
 
     @property
-    def device_max_simulators(self) -> int:
-        """:func:`appconfig.device_max_simulators`. Shared, as the next two are."""
-        return appconfig.device_max_simulators()
+    def device_max_running(self) -> int:
+        """:func:`appconfig.device_max_running`. Shared, as the next one is."""
+        return appconfig.device_max_running()
 
-    @device_max_simulators.setter
-    def device_max_simulators(self, value: int) -> None:
-        self._set_device_max(appconfig.DEVICE_MAX_SIMULATORS, value)
-
-    @property
-    def device_max_emulators(self) -> int:
-        return appconfig.device_max_emulators()
-
-    @device_max_emulators.setter
-    def device_max_emulators(self, value: int) -> None:
-        self._set_device_max(appconfig.DEVICE_MAX_EMULATORS, value)
-
-    @staticmethod
-    def _set_device_max(key: str, value: int) -> None:
-        appconfig.set_int(key, max(appconfig.MIN_DEVICE_MAX,
-                                   min(appconfig.MAX_DEVICE_MAX, int(value))))
+    @device_max_running.setter
+    def device_max_running(self, value: int) -> None:
+        appconfig.set_int(
+            appconfig.DEVICE_MAX_RUNNING,
+            max(appconfig.MIN_DEVICE_MAX_RUNNING,
+                min(appconfig.MAX_DEVICE_MAX_RUNNING, int(value))))
 
     @property
     def device_limits_follow_load(self) -> bool:

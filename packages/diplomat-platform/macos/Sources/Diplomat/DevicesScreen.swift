@@ -866,10 +866,13 @@ struct AllocatorLimits: View {
     static let followTitle = "Run fewer while this computer is busy"
 
     var body: some View {
-        ceiling(title: "Simulators running at once",
-                summary: "Every booted one counts, in use or not. An agent that would need one more waits.",
-                value: $store.deviceMaxSimulators)
-        ceiling(title: "Emulators running at once", value: $store.deviceMaxEmulators)
+        slider(title: "Devices running at once",
+               summary: "Simulators and emulators together, in use or not. An agent that would need "
+                   + "one more waits.",
+               value: $store.deviceMaxRunning, range: AppConfig.deviceMaxRunningRange, step: 1,
+               badge: "at most \(store.deviceMaxRunning)",
+               minLabel: "\(AppConfig.deviceMaxRunningRange.lowerBound)",
+               maxLabel: "\(AppConfig.deviceMaxRunningRange.upperBound)")
         SettingRow(title: Self.followTitle,
                    summary: "Devices boot one at a time, and the next waits while load is high or "
                        + "memory short. Nothing running is shut down.") {
@@ -890,13 +893,6 @@ struct AllocatorLimits: View {
         }
     }
 
-    private func ceiling(title: String, summary: String? = nil, value: Binding<Int>) -> some View {
-        let range = AppConfig.deviceMaxRange
-        return slider(title: title, summary: summary, value: value, range: range, step: 1,
-                      badge: "at most \(value.wrappedValue)",
-                      minLabel: "\(range.lowerBound)", maxLabel: "\(range.upperBound)")
-    }
-
     private func row(title: String, summary: String,
                      value: Binding<Int>, range: ClosedRange<Int>, step: Int) -> some View {
         let n = value.wrappedValue
@@ -905,7 +901,7 @@ struct AllocatorLimits: View {
                       minLabel: "never", maxLabel: "\(range.upperBound) min")
     }
 
-    private func slider(title: String, summary: String?, value: Binding<Int>,
+    private func slider(title: String, summary: String, value: Binding<Int>,
                         range: ClosedRange<Int>, step: Int, badge: String,
                         minLabel: String, maxLabel: String) -> some View {
         SettingRow(title: title, summary: summary, stacked: true) {

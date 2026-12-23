@@ -384,9 +384,8 @@ Notifications of new pings are under [General](#general).
   skill, rule, CLAUDE.md block or registration out from under an installed copy - the status then
   reads **Out of date** and names what drifted. An allocator you uninstall here stays uninstalled;
   only an existing install is ever refreshed.
-- **Simulators running at once** and **Emulators running at once** (**5** each; 1-10) - every booted
-  one counts, in use or not. An agent that would need one more waits (`deviceMaxSimulators`,
-  `deviceMaxEmulators`).
+- **Devices running at once** (**5**; 1-10) - simulators and emulators together, in use or not.
+  An agent that would need one more waits (`deviceMaxRunning`).
 - **Run fewer while this computer is busy** (**off**) - devices boot one at a time, and the next waits
   while load is high or memory short. Nothing running is shut down (`deviceLimitsFollowLoad`; [the
   rules](../packages/device-allocator/README.md#how-many-devices-run-at-once)). The line under it is

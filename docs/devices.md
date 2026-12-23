@@ -7,7 +7,7 @@ header (its badge counts the devices in use) or the **Devices** header in the le
 ## Devices
 
 Every device the allocator knows, **In use** first, then **Free**, under a line that counts the
-simulators and emulators running and says why the next boot waits, if it does. Each row shows the platform,
+devices running and says why the next boot waits, if it does. Each row shows the platform,
 name, version and form factor, where the device comes from (**local**, or **remote** and the
 pool's name), its state, the agent holding it, when it was taken and how long its screen has been
 still, and its handle (UDID, adb serial, or the remote device's local port).

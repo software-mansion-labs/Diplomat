@@ -135,13 +135,14 @@ one is exactly the thing that just died:
 
 Leases are capped at 5 across all agents (`DA_QUOTA`). The *pool* is unbounded - agents
 create devices on demand - so this caps how many are held at once, not how many exist.
-What may be booted has limits of its own.
+What may be booted has a limit of its own.
 
 ## How many devices run at once
 
-At most 5 simulators and 5 emulators are booted at once (`deviceMaxSimulators` and
-`deviceMaxEmulators` in `~/.diplomat/config.json`, whole numbers from 1 to 10, re-read on
-every request). Every booted one counts: leased, free, being repaired, or started by hand.
+At most 5 devices are booted at once, simulators and emulators together, as they share this
+machine's cores and memory (`deviceMaxRunning` in `~/.diplomat/config.json`, a whole number
+from 1 to 10, re-read on every request). Every booted one counts as one: leased, free, being
+repaired, or started by hand.
 
 With `deviceLimitsFollowLoad` on (off by default), a boot also waits while
 
@@ -162,8 +163,9 @@ A refused `request-device` answers `exhausted` with the `limit` that refused it 
 ```json
 "limits": {
   "followLoad": true,
-  "simulators": { "max": 5, "effective": 2, "running": 2 },
-  "emulators": { "max": 5, "effective": 1, "running": 1 },
+  "max": 5,
+  "effective": 3,
+  "running": 3,
   "held": "load is 12.3 per core, above 2.0",
   "loadPerCore": 12.3
 }
@@ -171,9 +173,9 @@ A refused `request-device` answers `exhausted` with the `limit` that refused it 
 
 * `max` is the setting and `running` what is booted or booting. `running` can be above `max`,
   as a lowered setting shuts nothing down.
-* `held` is why no device may boot now, or `null`. A family at its `max` is not `held`.
-* `effective` is how many may run now: `max`, or while `held` no more than are running. With
-  nothing booted that is 1 for each family, but one boot in all.
+* `held` is why no device may boot now, or `null`. Being at `max` is not `held`.
+* `effective` is how many may run now: `max`, or while `held` no more than are running, and 1
+  with nothing booted.
 * `loadPerCore` is the 1-minute load average over the number of cores, or `null` before the
   first reading.
 
