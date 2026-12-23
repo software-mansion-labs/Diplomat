@@ -1,8 +1,7 @@
 import Foundation
 
-/// The device allocator's pool as its daemon publishes it (`packages/device-allocator`):
-/// `state.json` decoded, for any program that shows who holds which device. Acting on a
-/// device is the daemon's, over its socket.
+// The device allocator's pool as its daemon publishes it (`packages/device-allocator`):
+// `state.json`, decoded.
 
 public struct DeviceOwner: Decodable, Equatable, Sendable {
     public let agentName: String?
@@ -204,7 +203,6 @@ public struct DeviceState: Decodable, Equatable, Sendable {
     public var allocatedCount: Int { devices.filter { $0.isAllocated }.count }
     public var freeCount: Int { devices.count - allocatedCount }
 
-    /// The daemon's `state.json`, in `$DA_BASE_DIR` when set.
     public static var fileURL: URL {
         PrivateFiles.daemonDir("device-allocator", env: "DA_BASE_DIR").appendingPathComponent("state.json")
     }

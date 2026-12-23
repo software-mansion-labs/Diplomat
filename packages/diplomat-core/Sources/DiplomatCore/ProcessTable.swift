@@ -1,7 +1,6 @@
 import Foundation
 
-/// The process table as `ps` prints it, read into `AgentState.Evidence.processes`. Running
-/// `ps` is the caller's.
+/// `ps` output, read into `AgentState.Evidence.processes`.
 public enum ProcessTable {
     /// Asks `ps` for `pid tty etime args…` lines.
     ///
