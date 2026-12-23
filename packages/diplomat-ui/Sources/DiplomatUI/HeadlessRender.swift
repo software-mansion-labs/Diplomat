@@ -4,7 +4,7 @@ import AppKit
 /// Snapshots of a view as a PNG, with nothing shown on screen.
 @MainActor
 public enum HeadlessRender {
-    public struct PNG {
+    public struct PNG: Sendable {
         public let data: Data
         public let width: Int
         public let height: Int
