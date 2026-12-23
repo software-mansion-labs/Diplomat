@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { lastingNode } from '../../daemon-core/src/node-path.js';
 import { sandbox } from './lib/sandbox.mjs';
 
 const INSTALL = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'install.js');
@@ -37,7 +38,7 @@ try {
     assert.equal(inst.daemonRunning, true);
     assert.deepEqual(inst.drift, []);
     const j = JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'));
-    assert.deepEqual(j.mcpServers['diplomat-remote-machines'], { type: 'stdio', command: process.execPath, args: [path.join(path.dirname(INSTALL), 'mcp.js')] });
+    assert.deepEqual(j.mcpServers['diplomat-remote-machines'], { type: 'stdio', command: lastingNode(process.execPath), args: [path.join(path.dirname(INSTALL), 'mcp.js')] });
     assert.deepEqual(j.mcpServers.other, { command: 'x' });
     assert.equal(j.theme, 'dark');
     const md = fs.readFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'utf8');
