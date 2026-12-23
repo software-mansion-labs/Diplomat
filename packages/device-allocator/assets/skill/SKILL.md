@@ -26,16 +26,17 @@ Never pick, boot, create, or squat a device you were not allocated.
   `127.0.0.1:<port>` adb serial (`source: "remote"`). It is shared hardware — never sign
   it into an account, set a passcode or change its Settings. Pass `source: "local"` when
   you need a simulator/emulator specifically. Special responses:
-  - **exhausted** — the concurrency quota is reached and other agents hold every slot.
-    Call `await-device`, then request again. Do **not** create your own device to bypass it.
+  - **exhausted** — other agents hold every slot, or this machine may not boot another
+    device now (`reason` says why). Call `await-device`, then request again. Do **not**
+    create your own device to bypass it.
   - **needs-create** — no matching device exists (there is no fixed pool). Create one to
     spec yourself, then call `request-device` again with `deviceId` set to the new
     device's id to claim it.
   - **xcode-first-launch** — no Apple simulator until the user runs
     `sudo xcodebuild -runFirstLaunch` after an Xcode update. Ask them to; never run `simctl`
     or `xcodebuild` yourself, as each call opens a password dialog on their screen.
-- **`await-device`** — blocks until a device slot frees when the pool was exhausted, then
-  tells you to call `request-device` again.
+- **`await-device`** — when the pool was exhausted, blocks until your request can be met,
+  then tells you to call `request-device` again.
 - **`free-device`** — you're done; releases the device (and shuts it down if the
   allocator booted it). Call it as soon as
   you finish.

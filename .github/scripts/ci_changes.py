@@ -43,7 +43,8 @@ INPUTS = {
     # test_launcher.py pins the npm twin's version and repository URL.
     "szpont": [SZPONT, SZPONT_NPM],
     "szpont-npm": [SZPONT, SZPONT_NPM],
-    "node-device-allocator": [ALLOCATOR, DAEMON_CORE, EXAMPLES, VOLUME_SH],
+    # readings.js reads the memory floors from the core's config.json.
+    "node-device-allocator": [ALLOCATOR, DAEMON_CORE, EXAMPLES, VOLUME_SH, CORE + "assets/config.json"],
     "node-remote-machines": [REMOTE, DAEMON_CORE],
     "node-diplomacy-network": [NETWORK, DAEMON_CORE],
 }

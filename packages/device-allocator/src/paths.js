@@ -203,6 +203,10 @@ const LOGIN_SHELL_RETRY_MS = Number(process.env.DA_LOGIN_SHELL_RETRY_MS) || 60 *
 // Max concurrent devices held across all agents. The device *pool* is unbounded
 // (agents create devices on demand), so this caps concurrency, not inventory.
 export const QUOTA = Number(process.env.DA_QUOTA) || 5;
+// While deviceLimitsFollowLoad is on (limits.js): how long after a boot the next one waits,
+// as the 1-min load average lags, and the load per core above which none starts.
+export const BOOT_SETTLE_MS = Number(process.env.DA_BOOT_SETTLE_MS) || 60 * 1000;
+export const MAX_LOAD_PER_CORE = Number(process.env.DA_MAX_LOAD_PER_CORE) || 2;
 export const AWAIT_TIMEOUT_MS = Number(process.env.DA_AWAIT_TIMEOUT_MS) || 15 * 60 * 1000;
 
 // How long a quarantined ('repairing') device may sit before the reaper returns it

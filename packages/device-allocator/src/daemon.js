@@ -45,7 +45,7 @@ import {
   LEASED_IDLE_DEFAULT_MIN, FREE_IDLE_DEFAULT_MIN, STOPPING_GRACE_MS,
   REAP_INTERVAL_MS, IDLE_INTERVAL_MS, POOL_INTERVAL_MS, ALLOC_GRACE_MS,
   QUOTA, AWAIT_TIMEOUT_MS, REPAIR_TTL_MS, BAN_DIR, BANNED_PATH, INJECTIONS_DIR, AUDIT_PATH,
-  ADB_BIN,
+  BOOT_SETTLE_MS, MAX_LOAD_PER_CORE, ADB_BIN,
 } from './paths.js';
 import {
   writeDiscovery, readDiscovery, writeState, writeLeases, readLeases, readConfig, pidAlive, ensureDirs,
@@ -55,12 +55,18 @@ import { log } from './log.js';
 import { NO_ROUTE, jsonServer, listenSingleton, socketHealthy } from '../../daemon-core/src/serve.js';
 import * as dev from './devices.js';
 import * as remote from './remote.js';
+import { bootRefusal, limitSettings, publicLimits, survey } from './limits.js';
+import { takeReadings } from './readings.js';
 import { openRepairWindow, shq } from './terminal.js';
 
 const allocations = new Map(); // device key -> allocation record
 const freeMotion = new Map(); // key of a booted, unallocated device -> {hash, lastMotionAt}
 const stopping = new Map(); // key -> deadline of a device this daemon is shutting down
-let lastPool = []; // cached enumeration, refreshed on a timer
+const swapping = new Set(); // keys change-device let go of, held for its caller until it has the replacement
+const refused = new Map(); // owner pid -> its last request answered 'exhausted', which await-device waits on
+let lastPool = []; // cached enumeration, refreshed on a timer and by every request
+let readings = { loadPerCore: null, memoryShort: null }; // taken with lastPool
+let lastBootAt = 0; // when a boot here last ended
 let lastState = { updatedAt: null, devices: [] };
 
 // Serialize selection + mutation so two concurrent /request calls can't pick
@@ -77,8 +83,12 @@ function httpError(code, message) { return Object.assign(new Error(message), { s
 // ---- selection ------------------------------------------------------------
 
 async function currentPool() {
-  return [...await dev.listApple(), ...await dev.listAndroid()];
+  readings = await takeReadings();
+  lastPool = [...await dev.listApple(), ...await dev.listAndroid()];
+  return lastPool;
 }
+
+const taken = (key) => allocations.has(key) || swapping.has(key);
 
 // Shut down but still enumerated as booted: handing it out would give an agent a
 // device that disappears under it.
@@ -90,21 +100,18 @@ function isStopping(d) {
   return false;
 }
 
-async function selectDevice(req, exclude = new Set()) {
-  const all = await currentPool();
+// The free devices of `all` that match, the one to hand out first.
+function candidates(all, req, exclude) {
   const free = all.filter(
-    (d) => !allocations.has(d.key) && !exclude.has(d.key) && !isStopping(d)
+    (d) => !taken(d.key) && !exclude.has(d.key) && !isStopping(d)
       && dev.matchesRequirements(d, req),
   );
-  if (!free.length) return null;
   // Prefer a device that is already booted (cheaper, and "prefer running devices").
-  free.sort((a, b) => (b.state === 'booted' ? 1 : 0) - (a.state === 'booted' ? 1 : 0));
-  return free[0];
+  return free.sort((a, b) => (b.state === 'booted' ? 1 : 0) - (a.state === 'booted' ? 1 : 0));
 }
 
 // A specific device the agent named (e.g. one it just created) — for claiming it.
-async function findPoolDevice(deviceId) {
-  const all = await currentPool();
+function findPoolDevice(all, deviceId) {
   return all.find(
     (d) => d.handle === deviceId || d.udid === deviceId || d.serial === deviceId
       || d.key === deviceId || d.avd === deviceId,
@@ -121,6 +128,15 @@ function allocatedByHandle(deviceId) {
 // guards this machine's CPU; a remote device runs elsewhere and is capped by its pool.
 function activeCount() {
   return [...allocations.values()].filter((a) => a.ownerPid != null && a.source !== 'remote').length;
+}
+
+function currentSurvey() {
+  return survey({
+    settings: limitSettings(readConfig()),
+    booted: lastPool.filter((d) => d.state === 'booted' && !isStopping(d)),
+    allocations: [...allocations.values()],
+    lastBootAt, now: Date.now(), readings, settleMs: BOOT_SETTLE_MS, maxLoad: MAX_LOAD_PER_CORE,
+  });
 }
 
 function reqOf(p) {
@@ -165,12 +181,14 @@ function findOwned(ownerPid, deviceId) {
 
 // ---- handlers -------------------------------------------------------------
 
-async function handleRequest(p, exclude = new Set()) {
+// `leaving` is the local lease change-device gives up for this one, `retry` the tool that asked.
+async function handleRequest(p, { exclude = new Set(), leaving = null, retry = 'request-device' } = {}) {
   // The owner PID is the ownership token everything else keys on: the reaper can
   // only free leases whose owner is known-dead, and quota only counts owned leases.
   // An ownerless lease would be unreclaimable and quota-invisible — reject it.
   if (!p.ownerPid) throw httpError(400, 'ownerPid is required');
   const req = reqOf(p);
+  refused.delete(p.ownerPid);
   let remoteSkipped = null;
   if (!p.deviceId && req.source !== 'local') {
     const r = await requestRemote(p, req, exclude);
@@ -178,7 +196,9 @@ async function handleRequest(p, exclude = new Set()) {
     if (req.source === 'remote') return { outcome: 'remote-unavailable', reason: r.reason, requirements: req };
     if (r.applies) remoteSkipped = r.reason;
   }
-  const local = await requestLocal(p, req, exclude);
+  const ask = { p, req, exclude, leaving, retry };
+  const local = await requestLocal(ask);
+  if (local.outcome === 'exhausted') refused.set(p.ownerPid, ask);
   return remoteSkipped ? { ...local, remoteSkipped } : local;
 }
 
@@ -230,14 +250,15 @@ function remoteLeaseEnded(alloc, why) {
   });
 }
 
-async function requestLocal(p, req, exclude) {
+async function requestLocal(ask) {
+  const { req } = ask;
   // A device this daemon is shutting down is waited out (STOPPING_GRACE_MS at most)
   // rather than answered with needs-create, which would send the agent off to create
   // a device it doesn't need.
   let reserved;
   do {
     if (reserved) await delay(1000);
-    reserved = await reserveFor(p, req, exclude);
+    reserved = await reserveFor(ask);
   } while (reserved.outcome === 'stopping');
   // While Xcode's first launch is pending the pool lists no Apple simulator, and creating
   // one would open its password dialog.
@@ -267,79 +288,109 @@ async function requestLocal(p, req, exclude) {
   return publicAlloc(reserved);
 }
 
-// The locked half of handleRequest: quota, then a claimed or selected device reserved.
-function reserveFor(p, req, exclude) {
+// The locked half of handleRequest: what the request gets from the pool, reserved.
+function reserveFor(ask) {
   return withLock(async () => {
     reapDeadOwners();
-    // Quota gate first. The pool is effectively unbounded (agents create devices
-    // on demand), so we cap CONCURRENCY, not inventory. Exhausted -> the agent is
-    // told to await a free slot; it is NOT free to squat a device on its own.
-    if (activeCount() >= QUOTA) {
-      return { outcome: 'exhausted', quota: QUOTA, active: activeCount(), requirements: req };
-    }
-    // Claim a specific device the agent created and named.
-    if (p.deviceId) {
-      if (allocatedByHandle(p.deviceId)) throw httpError(409, `device ${p.deviceId} is already allocated`);
-      const specific = await findPoolDevice(p.deviceId);
-      // allocatedByHandle() scans STORED lease fields and can miss an in-flight lease:
-      // an Android lease reserved for a not-yet-running AVD keeps serial=null until
-      // bootAndroid resolves (up to 180s, outside the lock), while findPoolDevice()
-      // resolves the id via LIVE enumeration, which surfaces the emulator's serial much
-      // earlier. So mirror selectDevice's `!allocations.has(d.key)` filter on the resolved
-      // key — otherwise reserve() would OVERWRITE the committed lease and hand one agent's
-      // exclusive, actually-booted device to another (exclusivity violation + spurious 409
-      // to the victim after its full boot wait).
-      if (specific && allocations.has(specific.key)) {
-        throw httpError(409, `device ${p.deviceId} is already allocated`);
-      }
-      if (specific && isStopping(specific)) return { outcome: 'stopping' };
-      if (specific && !exclude.has(specific.key)) return reserve(specific, p, req);
-      // Vega (Fire TV) has no enumeration CLI, so a created device can never show
-      // up in the pool — trust the claim and track it as an unmanaged allocation
-      // (no boot/shutdown/idle management; exclusivity bookkeeping only). Without
-      // this the documented create-then-claim flow loops on needs-create forever.
-      if (req.platform === 'vega' && !exclude.has(`vega:${p.deviceId}`)) {
-        return reserve({
-          key: `vega:${p.deviceId}`, platform: 'vega', name: p.deviceId,
-          handle: p.deviceId, udid: null, avd: null, serial: null,
-          version: req.version !== 'any' ? req.version : null, apiVersion: null,
-          format: null, state: 'booted', // agent boots it itself; never shut it down
-        }, p, req);
-      }
-      // The agent named a SPECIFIC device and it isn't visible: never silently hand
-      // out a DIFFERENT one (falling through to selectDevice used to do exactly that
-      // — e.g. a vega claim without platform:'vega' got a random free iPhone while
-      // the agent went on driving its vega box unallocated).
-      return { outcome: 'needs-create', requirements: req, missingDeviceId: p.deviceId };
-    }
-    const chosen = await selectDevice(req, exclude);
-    if (!chosen && (await currentPool()).some((d) => !allocations.has(d.key) && !exclude.has(d.key)
-        && isStopping(d) && dev.matchesRequirements(d, req))) {
-      return { outcome: 'stopping' };
-    }
-    if (!chosen) {
-      // Under quota but nothing matches -> the agent must create a device to spec
-      // (there is NO fixed pool) and then call request-device again.
-      return { outcome: 'needs-create', requirements: req };
-    }
-    return reserve(chosen, p, req);
-  
+    const got = quotaRefusal(ask) ?? decide(ask, await currentPool());
+    return got.device ? reserve(got.device, ask.p, ask.req) : got;
   });
 }
 
-// Wait for a concurrency slot to free (called by an agent after 'exhausted').
+function exhausted(req, why) {
+  return { outcome: 'exhausted', quota: QUOTA, active: activeCount(), ...why, requirements: req };
+}
+
+// The pool is effectively unbounded (agents create devices on demand), so we cap
+// CONCURRENCY, not inventory. Exhausted -> the agent is told to await a free slot; it is
+// NOT free to squat a device on its own.
+function quotaRefusal({ req, leaving }) {
+  const held = activeCount() - (leaving && allocations.get(leaving.key) === leaving ? 1 : 0);
+  if (held < QUOTA) return null;
+  return exhausted(req, { limit: 'quota', reason: `${held} of ${QUOTA} device slots are taken` });
+}
+
+// What a request under the quota gets from `all`: {device} to reserve, or the outcome that
+// answers it.
+function decide({ p, req, exclude, leaving }, all) {
+  const now = currentSurvey();
+  const refusal = (platform) => bootRefusal(now, platform, leaving?.bootedByUs ? leaving.key : null);
+  const offer = (d) => {
+    const why = d.state === 'booted' ? null : refusal(d.platform);
+    return why ? exhausted(req, why) : { device: d };
+  };
+  // Claim a specific device the agent created and named.
+  if (p.deviceId) {
+    if (allocatedByHandle(p.deviceId)) throw httpError(409, `device ${p.deviceId} is already allocated`);
+    const specific = findPoolDevice(all, p.deviceId);
+    // allocatedByHandle() scans STORED lease fields and can miss an in-flight lease:
+    // an Android lease reserved for a not-yet-running AVD keeps serial=null until
+    // bootAndroid resolves (up to 180s, outside the lock), while findPoolDevice()
+    // resolves the id via LIVE enumeration, which surfaces the emulator's serial much
+    // earlier. So mirror candidates()'s `!taken(d.key)` filter on the resolved
+    // key — otherwise reserve() would OVERWRITE the committed lease and hand one agent's
+    // exclusive, actually-booted device to another (exclusivity violation + spurious 409
+    // to the victim after its full boot wait).
+    if (specific && taken(specific.key)) {
+      throw httpError(409, `device ${p.deviceId} is already allocated`);
+    }
+    if (specific && isStopping(specific)) return { outcome: 'stopping' };
+    if (specific && !exclude.has(specific.key)) return offer(specific);
+    // Vega (Fire TV) has no enumeration CLI, so a created device can never show
+    // up in the pool — trust the claim and track it as an unmanaged allocation
+    // (no boot/shutdown/idle management; exclusivity bookkeeping only). Without
+    // this the documented create-then-claim flow loops on needs-create forever.
+    if (req.platform === 'vega' && !exclude.has(`vega:${p.deviceId}`)) {
+      return offer({
+        key: `vega:${p.deviceId}`, platform: 'vega', name: p.deviceId,
+        handle: p.deviceId, udid: null, avd: null, serial: null,
+        version: req.version !== 'any' ? req.version : null, apiVersion: null,
+        format: null, state: 'booted', // agent boots it itself; never shut it down
+      });
+    }
+    // The agent named a SPECIFIC device and it isn't visible: never silently hand
+    // out a DIFFERENT one (falling through to candidates() used to do exactly that
+    // — e.g. a vega claim without platform:'vega' got a random free iPhone while
+    // the agent went on driving its vega box unallocated).
+    return { outcome: 'needs-create', requirements: req, missingDeviceId: p.deviceId };
+  }
+  // For 'any', a device of the other family may be bootable where the first is not.
+  const offers = candidates(all, req, exclude).map(offer);
+  if (offers.length) return offers.find((o) => o.device) ?? offers[0];
+  if (all.some((d) => !taken(d.key) && !exclude.has(d.key)
+      && isStopping(d) && dev.matchesRequirements(d, req))) {
+    return { outcome: 'stopping' };
+  }
+  // Nothing matches -> the agent must create a device to spec (there is NO fixed pool) and
+  // then call request-device again. Not while the new device could not be booted either.
+  const platforms = req.platform === 'any' ? ['ios', 'android'] : [req.platform];
+  const refusals = platforms.map(refusal);
+  return refusals.every(Boolean) ? exhausted(req, refusals[0]) : { outcome: 'needs-create', requirements: req };
+}
+
+// Wait until the request last answered 'exhausted' would be answered otherwise.
 async function handleAwait(p) {
   const deadline = Date.now() + AWAIT_TIMEOUT_MS;
+  const ask = refused.get(p.ownerPid);
   for (;;) {
     await withLock(async () => { reapDeadOwners(); });
-    if (activeCount() < QUOTA) {
-      return { outcome: 'slot-available', active: activeCount(), quota: QUOTA };
+    const why = ask ? stillRefused(ask) : quotaRefusal({});
+    if (!why) {
+      return { outcome: 'slot-available', active: activeCount(), quota: QUOTA, retry: ask?.retry ?? 'request-device' };
     }
     if (Date.now() > deadline) {
-      return { outcome: 'await-timeout', active: activeCount(), quota: QUOTA };
+      return { outcome: 'await-timeout', active: activeCount(), quota: QUOTA, limit: why.limit, reason: why.reason };
     }
     await delay(2000);
   }
+}
+
+// Judged on the last enumeration: one per waiter every 2 s would itself be load.
+function stillRefused(ask) {
+  try {
+    const got = quotaRefusal(ask) ?? decide(ask, lastPool);
+    return got.outcome === 'exhausted' ? got : null;
+  } catch { return null; } // the device it named was taken meanwhile: the request says so
 }
 
 async function bootAlloc(alloc) {
@@ -362,6 +413,7 @@ async function bootAlloc(alloc) {
     log('boot error', alloc.key, String(e));
   }
   alloc.lastMotionAt = Date.now();
+  if (alloc.bootedByUs) lastBootAt = Date.now();
   // Released mid-boot (free-device / kill while we were waiting): the record is
   // gone from the table, so nobody will ever shut this device down — do it now.
   // But ONLY if nobody else claimed the device meanwhile: identity alone conflates
@@ -388,24 +440,28 @@ async function handleRelease(p, { shutdown = true } = {}) {
 
 async function handleChange(p) {
   const [old] = findOwned(p.ownerPid, p.deviceId);
-  const exclude = new Set(old ? [old.key] : []);
+  if (old) swapping.add(old.key);
+  try { return await swap(p, old); } finally { swapping.delete(old?.key); }
+}
+
+async function swap(p, old) {
   // Release WITHOUT shutdown first (frees the quota slot for the new request),
   // but keep the old record so we can restore it if no replacement materializes —
   // a needs-create/exhausted outcome must not leave the agent with nothing, its
-  // old device already torn down.
+  // old device already torn down. NOTE: another agent may have taken the slot by then,
+  // so the quota can transiently read one over — bounded, self-correcting, and better
+  // than stranding the agent with nothing.
   if (old) await handleRelease({ ownerPid: p.ownerPid, deviceId: old.handle }, { shutdown: false });
-  // Returns whether old was actually put back — the freed (booted!) device is
-  // exactly what a concurrent /request prefers, so it may already belong to
-  // someone else by the time we try. NOTE: when that happens the quota can
-  // transiently read one over (restore + the winner) — bounded, self-correcting,
-  // and better than stranding the agent with nothing.
+  // Returns whether old was actually put back.
   const restoreOld = () => withLock(async () => {
-    if (old?.ended) {
+    if (!old) return false;
+    if (old.ended) {
       if (!old.endAudited) appendAudit('daemon', 'remote-lease-ended', `${old.name} taken from ${old.agentName}: ${old.ended}`);
       return false;
     }
-    if (old && !allocations.has(old.key)) { allocations.set(old.key, old); publish(); return true; }
-    return false;
+    allocations.set(old.key, old);
+    publish();
+    return true;
   });
   let result;
   try {
@@ -416,18 +472,16 @@ async function handleChange(p) {
       format: p.format || old?.requirements?.format,
       version: p.version || old?.requirements?.version,
       source: p.source || old?.requirements?.source,
-    }, exclude);
+    }, {
+      exclude: new Set(old ? [old.key] : []),
+      leaving: old?.source === 'remote' ? null : old,
+      retry: 'change-device',
+    });
   } catch (e) { await restoreOld(); throw e; }
   if (result.outcome !== 'allocated') {
-    // Only claim keptDevice if the restore actually landed — reporting it when a
-    // concurrent request took the device would have two agents "owning" it.
-    const kept = await restoreOld();
-    return kept ? { ...result, keptDevice: old.handle } : result;
+    return await restoreOld() ? { ...result, keptDevice: old.handle } : result;
   }
-  // Shut the old device down ONLY if it's still unallocated: during our (possibly
-  // minutes-long) boot, the freed old device sat in the pool as booted-and-free —
-  // the first thing selectDevice hands to the next requester.
-  if (old && old.bootedByUs && !allocations.has(old.key)) shutdownAlloc(old);
+  if (old?.bootedByUs) shutdownAlloc(old);
   return result;
 }
 
@@ -458,7 +512,7 @@ async function handleBroken(p) {
     format: old?.requirements?.format || p.format,
     version: old?.requirements?.version || p.version,
     source: old?.requirements?.source || p.source,
-  }, exclude);
+  }, { exclude });
   return old?.source === 'remote' ? { ...next, returnedToPool: true } : next;
 }
 
@@ -610,6 +664,7 @@ function reapDeadOwners() {
       changed = true;
     }
   }
+  for (const pid of refused.keys()) if (!pidAlive(pid)) refused.delete(pid);
   if (changed) publish();
 }
 
@@ -657,7 +712,7 @@ async function idleSweep() {
 // a shutdown (the daemon didn't boot it), an emulator started by hand. No other path
 // ever stops these.
 async function sweepFreeDevices(limit) {
-  const free = lastPool.filter((d) => d.state === 'booted' && !allocations.has(d.key));
+  const free = lastPool.filter((d) => d.state === 'booted' && !taken(d.key));
   for (const key of freeMotion.keys()) {
     if (!free.some((d) => d.key === key)) freeMotion.delete(key);
   }
@@ -668,7 +723,7 @@ async function sweepFreeDevices(limit) {
     if (!m || m.hash !== h) { freeMotion.set(d.key, { hash: h, lastMotionAt: Date.now() }); continue; }
     if (!limit || Date.now() - m.lastMotionAt <= limit) continue;
     await withLock(async () => {
-      if (allocations.has(d.key)) return; // claimed during the screenshot
+      if (taken(d.key)) return; // claimed during the screenshot
       log('reap: idle free device >limit, shutting down', d.key, 'idleMs', Date.now() - m.lastMotionAt);
       freeMotion.delete(d.key);
       shutdownAlloc(d);
@@ -720,7 +775,7 @@ async function handleKill(p) {
 // ---- public snapshot ------------------------------------------------------
 
 async function refreshPool() {
-  try { lastPool = [...await dev.listIOS(), ...await dev.listAndroid()]; }
+  try { await currentPool(); }
   catch (e) { log('pool refresh error', String(e)); }
   publish();
 }
@@ -767,7 +822,7 @@ function publish() {
     const bucket = d.owner ? 'allocated' : (d.status === 'free' ? 'free' : 'free-running');
     m[bucket] = (m[bucket] || 0) + 1; return m;
   }, {});
-  lastState = { updatedAt: new Date().toISOString(), daemonPid: process.pid, counts, devices, remote: remote.status() };
+  lastState = { updatedAt: new Date().toISOString(), daemonPid: process.pid, counts, devices, limits: publicLimits(currentSurvey()), remote: remote.status() };
   persist(lastState);
 }
 
@@ -809,7 +864,10 @@ function rehydrateLeases() {
     // A lease caught mid-boot: the boot promise died with the old daemon. Treat
     // it as ready — exclusivity is what matters; a truly broken device gets
     // reported by its owner.
-    if (a.status === 'booting') a.status = 'ready';
+    if (a.status === 'booting') {
+      a.status = 'ready';
+      if (a.bootedByUs && a.source !== 'remote') lastBootAt = Date.now();
+    }
     a.motionHash = null; // stale screenshot hash must not trigger an instant idle reap
     a.lastMotionAt = Date.now();
     allocations.set(a.key, a);
@@ -1102,6 +1160,9 @@ async function start() {
 // Test seam: with DA_EXPOSE_TEST=1 the module can be imported to drive the real
 // handlers directly (deterministic concurrency tests) without binding the socket.
 // Unset in every real run, so production behavior is unchanged.
-export { allocations, idleSweep, handleBroken, dispatchRepair, handleRequest, refreshPool };
+export {
+  allocations, idleSweep, handleAwait, handleBroken, handleChange, handleRelease, dispatchRepair, handleRequest,
+  refreshPool,
+};
 
 if (process.env.DA_EXPOSE_TEST !== '1') start();

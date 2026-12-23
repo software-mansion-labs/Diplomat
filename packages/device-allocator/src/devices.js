@@ -188,9 +188,6 @@ export async function listApple() {
   return out;
 }
 
-// Back-compat alias (older callers / proofs).
-export const listIOS = listApple;
-
 export async function listAndroid() {
   const fake = fakeDevices();
   if (fake) return fake.filter((d) => isAndroidPlatform(d.platform));
