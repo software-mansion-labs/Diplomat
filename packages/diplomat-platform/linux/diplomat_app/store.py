@@ -7106,11 +7106,13 @@ class Store(QObject):
         last sync emitted for it; failing that, a GitHub issue's from its link, by whose
         text it carries (``splitFrom``, else its author). A Linear issue's text is
         Diplomat's read, so its fix is only the emitted one. None for an issue assigned to
-        someone else, which a fix would claim, or one held but by
-        :data:`pipeline.FIX_ANSWERED`. Twin of ``Store.pipelineFixEffect``."""
+        someone else, which a fix would claim, or one held but by a
+        :func:`pipeline.fix_answered`. Twin of ``Store.pipelineFixEffect``."""
         hold = item.get("hold")
+        answered = [pipeline.fix_answered(said)
+                    for said in (None, (item.get("outcome") or {}).get("text"))]
         if (item.get("kind") != "issue" or not item.get("writable")
-                or (hold and hold != pipeline.FIX_ANSWERED)):
+                or (hold and hold not in answered)):
             return None
         item_id = str(item.get("id") or "")
         emitted = next((e for e in (self.pipeline_result or {}).get("effects") or []

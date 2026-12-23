@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import core, promptcore
+from . import comms, core, promptcore
 from .autofix import (QUEUE_ISSUES_ACTION, QUEUE_RATE_ACTION, QUEUE_REVIEW_ACTION,
                       RETRY_MAX_BACKOFF, linear_item, merge_request)
 from .prref import item_key_from_url, repo_of_key, split_item_key
@@ -574,10 +574,19 @@ def concluded(attempts: dict, runs, now_ts: float) -> dict:
 
 CONCLUDED_KEEP_SECS = 30 * 86400.0
 
-#: The hold :func:`answered` puts on a candidate issue, which Start fix looks past. Twin of
-#: ``Store.pipelineFixAnswered``.
-FIX_ANSWERED = ("its fix run reported back or was cancelled, so no sync asks for another: "
-                "Start fix does")
+
+def fix_answered(said: str | None) -> str:
+    """The hold :func:`answered` puts on a candidate issue, which Start fix looks past: what
+    its fix run ``said`` on it, if anything. Twin of ``Store.pipelineFixAnswered``."""
+    ended = f'ended with "{said}"' if said else "reported back or was cancelled"
+    return f"its fix run {ended}, so no sync asks for another: Start fix does"
+
+
+def _said_since(item: dict, since: float) -> str | None:
+    """What the last fix run of ``item`` said on it, unless before ``since``: an earlier run's."""
+    outcome = item.get("outcome") or {}
+    at = comms.parse_iso(str(outcome.get("at") or ""))
+    return outcome.get("text") if at is not None and at.timestamp() >= since else None
 
 
 def answered(result: dict, attempts: dict) -> dict:
@@ -585,6 +594,7 @@ def answered(result: dict, attempts: dict) -> dict:
     stamp the sync owes it (:func:`autofix.decide`'s ``concluded``) held, saying so: no sync
     asks for that work again. Twin of ``Store.pipelineAnswered``."""
     holds = {}
+    items = {i.get("id"): i for i in result.get("items") or []}
     for e in result.get("effects") or []:
         a = attempts.get(str(e.get("key") or ""))
         if a is None or a.concluded_at is None or a.requested_at != str(e.get("stamp") or ""):
@@ -592,7 +602,7 @@ def answered(result: dict, attempts: dict) -> dict:
         holds[e.get("url")] = (
             f"its review at {str(e.get('headSha') or '')[:7]} reported back or was cancelled, "
             f"so no sync asks for another at that head" if e.get("kind") == "review"
-            else FIX_ANSWERED)
+            else fix_answered(_said_since(items.get(e.get("url")) or {}, a.last_dispatched_at)))
     return {**result, "items": [{**i, "hold": holds[i.get("id")]} if i.get("id") in holds else i
                                 for i in result.get("items") or []]}
 

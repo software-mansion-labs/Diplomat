@@ -81,6 +81,18 @@ public enum PipelineLane: String, Codable, CaseIterable, Sendable {
     case unrated, fast, human, fractured, done
 }
 
+/// How a fix run ended: the first paragraph of its comment on the issue, on one line, and when
+/// it was posted.
+public struct PipelineOutcome: Codable, Equatable, Sendable {
+    public var text: String
+    public var at: Date
+
+    public init(text: String, at: Date) {
+        self.text = text
+        self.at = at
+    }
+}
+
 public struct PipelineItem: Codable, Equatable, Sendable {
     /// Its URL: GitHub's or GitLab's issue or PR page; for Linear, its issue page without the
     /// title's slug, `https://linear.app/<workspace>/issue/<IDENTIFIER>`, so a retitle keeps it.
@@ -133,6 +145,8 @@ public struct PipelineItem: Codable, Equatable, Sendable {
     public var takeoverRefused: String?
     /// The operator opened it or is assigned it (on Linear, the signed-in user). Nil when not.
     public var mine: Bool?
+    /// A GitHub candidate's whose fix was asked for: the last comment of Diplomat's on it.
+    public var outcome: PipelineOutcome?
 
     public init(id: String, source: PipelineSource, kind: PipelineKind, label: String,
                 title: String, repo: String, state: String, author: String? = nil,
@@ -141,7 +155,8 @@ public struct PipelineItem: Codable, Equatable, Sendable {
                 stage: PipelineStage, lane: PipelineLane, hold: String? = nil,
                 headSha: String? = nil, cleanAt: String? = nil, updatedAt: Date? = nil,
                 splitFrom: String? = nil, rateRefused: String? = nil, fractureRefused: String? = nil,
-                takenOver: Bool? = nil, takeoverRefused: String? = nil, mine: Bool? = nil) {
+                takenOver: Bool? = nil, takeoverRefused: String? = nil, mine: Bool? = nil,
+                outcome: PipelineOutcome? = nil) {
         self.id = id
         self.source = source
         self.kind = kind
@@ -168,6 +183,7 @@ public struct PipelineItem: Codable, Equatable, Sendable {
         self.takenOver = takenOver
         self.takeoverRefused = takeoverRefused
         self.mine = mine
+        self.outcome = outcome
     }
 }
 
