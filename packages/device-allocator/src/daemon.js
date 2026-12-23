@@ -254,6 +254,9 @@ async function requestLocal(p, req, exclude) {
   if (allocations.get(reserved.key) !== reserved) {
     throw httpError(409, `device ${reserved.name || reserved.key} was released during boot`);
   }
+  if (reserved.status === 'repairing') {
+    throw httpError(409, `device ${reserved.name || reserved.key} was reported broken during boot`);
+  }
   if (reserved.status === 'error') {
     // Don't pin a device that failed to boot — return it to the pool and report,
     // so the agent can retry or report-device-broken rather than hold a zombie.
@@ -344,24 +347,27 @@ async function handleAwait(p) {
 }
 
 async function bootAlloc(alloc) {
+  let status = 'error';
   try {
     if (alloc.platform === 'vega') {
-      alloc.status = 'ready'; // unmanaged: the agent created and boots it itself
+      status = 'ready'; // unmanaged: the agent created and boots it itself
     } else if (dev.isApplePlatform(alloc.platform)) {
       const r = await dev.bootIOS(alloc.udid);
       alloc.handle = r.handle || alloc.udid;
-      alloc.status = r.ok ? 'ready' : 'error';
+      status = r.ok ? 'ready' : 'error';
     } else {
       const r = await dev.bootAndroid(alloc.avd, { wipe: false });
       alloc.serial = r.serial; alloc.handle = r.serial;
       // r.ok means boot COMPLETED; a serial alone means "registered with adb",
       // which a hung AVD reaches without ever becoming usable.
-      alloc.status = r.ok ? 'ready' : 'error';
+      status = r.ok ? 'ready' : 'error';
     }
   } catch (e) {
-    alloc.status = 'error';
     log('boot error', alloc.key, String(e));
   }
+  // Reported broken mid-boot: it stays in repair, however the boot went. 'ready' with no
+  // owner would hold its quota slot with neither /repaired nor the TTL able to free it.
+  if (alloc.status !== 'repairing') alloc.status = status;
   alloc.lastMotionAt = Date.now();
   // Released mid-boot (free-device / kill while we were waiting): the record is
   // gone from the table, so nobody will ever shut this device down — do it now.
@@ -454,15 +460,24 @@ async function handleBroken(p) {
   // Hand the reporting agent a different device with the same needs. The repair holds the
   // broken one's quota slot, so with every slot taken this is 'exhausted'.
   const exclude = new Set(old ? [old.key] : []);
-  const next = await handleRequest({
-    ownerPid: p.ownerPid,
-    agentName: p.agentName,
-    platform: old?.requirements?.platform || p.platform,
-    format: old?.requirements?.format || p.format,
-    version: old?.requirements?.version || p.version,
-    source: old?.requirements?.source || p.source,
-  }, exclude);
-  return old?.source === 'remote' ? { ...next, returnedToPool: true } : next;
+  let next;
+  try {
+    next = await handleRequest({
+      ownerPid: p.ownerPid,
+      agentName: p.agentName,
+      platform: old?.requirements?.platform || p.platform,
+      format: old?.requirements?.format || p.format,
+      version: old?.requirements?.version || p.version,
+      source: old?.requirements?.source || p.source,
+    }, exclude);
+  } catch (e) {
+    if (!old) throw e;
+    // The report stands: answered as an error, it would be made again.
+    log('broken: no replacement for', old.key, String(e));
+    next = { outcome: 'no-replacement', reason: e.message };
+  }
+  if (!old) return { ...next, notHeld: true };
+  return old.source === 'remote' ? { ...next, returnedToPool: true } : next;
 }
 
 // The repair agent (or the user, via curl) reports a quarantined device healthy

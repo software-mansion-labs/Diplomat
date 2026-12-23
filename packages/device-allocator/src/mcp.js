@@ -277,7 +277,7 @@ function formatResult(name, r) {
   } else if (name === 'report-device-broken') {
     human = r.deviceId
       ? `You have been reallocated ${allocatedText(r)}`
-      : 'No replacement device was available.';
+      : `No replacement device was available: ${r.reason}. Call request-device to get one.`;
   } else if (name === 'report-prompt-injection') {
     const banned = r.login && r.login.startsWith('slack:')
       ? `Slack user ${r.login.slice('slack:'.length)} is now BANNED from Comms: none of their messages will be triaged`
@@ -292,7 +292,10 @@ function formatResult(name, r) {
   }
   // Said whatever the replacement's outcome: an agent told only "exhausted" would report again.
   if (name === 'report-device-broken') {
-    human = `Reported broken; ${r.returnedToPool ? 'it went back to the remote pool to be reset' : 'a repair was dispatched'}. ${human}`;
+    const report = r.notHeld
+      ? 'Nothing was reported: you do not hold that device (already reported, or freed), so no repair was dispatched.'
+      : `Reported broken; ${r.returnedToPool ? 'it went back to the remote pool to be reset' : 'a repair was dispatched'}.`;
+    human = `${report} ${human}`;
   }
   return `${human}\n\n${JSON.stringify(r)}`;
 }
