@@ -1245,6 +1245,10 @@ enum Render {
             store.autofixPollErrorAt = Date().addingTimeInterval(-25 * 60)
         case "slack":
             _ = seedCommsError(store)
+        case "devices":
+            store.deviceLimitsFollowLoad = true
+            store.deviceState = DeviceState(devices: [], limits: DeviceLimits(
+                effective: 2, running: 2, held: "load is 12.3 per core, above 2.0"))
         default:
             break
         }
@@ -1436,7 +1440,10 @@ enum Render {
             return true
         }
         guard mode.contains("remote"), let local = store.deviceState else {
-            store.deviceState = store.deviceState.map { DeviceState(devices: $0.devices, daemonPid: 51734) }
+            store.deviceState = store.deviceState.map {
+                DeviceState(devices: $0.devices, daemonPid: 51734,
+                            limits: DeviceLimits(effective: 5, running: 2, held: nil))
+            }
             return true
         }
         let away = mode.contains("away")

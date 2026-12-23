@@ -209,6 +209,7 @@ def decode_state(raw) -> dict | None:
         "devices": [row for row in raw["devices"] if _row_readable(row)],
         "daemonPid": int(pid) if _is_number(pid) and math.isfinite(pid) else None,
         "remote": RemoteStatus.from_json(raw.get("remote")),
+        "limits": DeviceLimits.from_json(raw.get("limits")),
     }
 
 
@@ -291,6 +292,38 @@ class RemoteStatus:
             retry_at=retry_at,
             extras=tuple((k, json_text(v[k])) for k in sorted(v) if k not in known),
         )
+
+
+@dataclass(frozen=True)
+class DeviceLimits:
+    """The snapshot's ``limits``: how many devices the daemon has booted, and may.
+    ``loadPerCore`` is left out, as ``updatedAt`` is."""
+
+    running: int
+    effective: int
+    #: Why the next boot waits, or None.
+    held: str | None = None
+
+    @classmethod
+    def from_json(cls, v) -> DeviceLimits | None:
+        """None from a daemon that has none."""
+        try:
+            running, effective = v["running"], v["effective"]
+        except (KeyError, TypeError):
+            return None
+        if not (_is_int(running) and _is_int(effective)):
+            return None
+        return cls(running, effective, held=_string(v.get("held")))
+
+    @property
+    def text(self) -> str:
+        """Twin of ``DeviceLimits.text`` in DeviceAllocator.swift."""
+        if self.held is None:
+            return f"{self.running} of {self.effective} devices running."
+        if self.running == 0:
+            return f"Nothing running, so one device may still boot. The next waits: {self.held}."
+        return (f"{self.running} device{'' if self.running == 1 else 's'} running. "
+                f"The next boot waits: {self.held}.")
 
 
 # MARK: daemon IPC (its unix socket)

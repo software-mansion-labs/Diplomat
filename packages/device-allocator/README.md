@@ -48,7 +48,7 @@ clean up after itself.
 | tool | |
 |---|---|
 | `request-device` | reserve one exclusively — the call every other one presumes |
-| `await-device` | block until a slot frees, when the quota is reached |
+| `await-device` | block until a refused request could be met |
 | `free-device` | release it |
 | `change-device` | swap platform/format/version in one step |
 | `report-device-broken` | quarantine one that won't boot; a repair is dispatched and a replacement handed over |
@@ -133,9 +133,56 @@ one is exactly the thing that just died:
 * **a repair TTL** (2h) returns a quarantined device to the pool even if the repair
   agent never reports back — without it, one broken report shrinks the pool forever.
 
-Concurrency is capped at 5 devices across all agents (`DA_QUOTA`). The *pool* is
-unbounded — agents create devices on demand — so this caps how many run at once, not
-how many exist.
+Leases are capped at 5 across all agents (`DA_QUOTA`). The *pool* is unbounded - agents
+create devices on demand - so this caps how many are held at once, not how many exist.
+What may be booted has a limit of its own.
+
+## How many devices run at once
+
+At most 5 devices are booted at once, simulators and emulators together, as they share this
+machine's cores and memory (`deviceMaxRunning` in `~/.diplomat/config.json`, a whole number
+from 1 to 10, re-read on every request). Every booted one counts as one: leased, free, being
+repaired, or started by hand.
+
+With `deviceLimitsFollowLoad` on (off by default), a boot also waits while
+
+* another device is booting, or one booted less than 60 s ago (`DA_BOOT_SETTLE_MS`), since
+  the load average takes about that long to show it;
+* the 1-minute load average is above 2.0 per core (`DA_MAX_LOAD_PER_CORE`);
+* memory is short, by [the rule automatic agents start by](../../docs/automation.md#the-memory-floors).
+
+With nothing booted one boot is always allowed, so agents cannot wait forever on load that
+is not the devices'. Only boots are refused: a booted free device is handed out at any load,
+and nothing is shut down because of load. Vega and remote devices are outside all of this.
+
+A refused `request-device` answers `exhausted` with the `limit` that refused it and the
+`reason` in words, and `await-device` returns once that request could be met.
+
+`state.json` carries the same numbers, refreshed every 8 s (`DA_POOL_INTERVAL_MS`):
+
+```json
+"limits": {
+  "followLoad": true,
+  "max": 5,
+  "effective": 3,
+  "running": 3,
+  "held": "load is 12.3 per core, above 2.0",
+  "loadPerCore": 12.3
+}
+```
+
+* `max` is the setting and `running` what is booted or booting. `running` can be above `max`,
+  as a lowered setting shuts nothing down.
+* `held` is why no device may boot now, or `null`. Being at `max` is not `held`.
+* `effective` is how many may run now: `max`, or while `held` no more than are running, and 1
+  with nothing booted.
+* `loadPerCore` is the 1-minute load average over the number of cores, or `null` before the
+  first reading.
+
+To decide how many agents to start, start one while `effective` is above `running` and wait
+for its device to show in `running` before the next. `effective - running` is not a number to
+start at once: while following load, each boot can hold the one after it. Agents already
+waiting for a device are not in these numbers.
 
 ## Tests
 

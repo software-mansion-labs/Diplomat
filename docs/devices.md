@@ -6,7 +6,8 @@ header (its badge counts the devices in use) or the **Devices** header in the le
 
 ## Devices
 
-Every device the allocator knows, **In use** first, then **Free**. Each row shows the platform,
+Every device the allocator knows, **In use** first, then **Free**, under a line that counts the
+devices running and says why the next boot waits, if it does. Each row shows the platform,
 name, version and form factor, where the device comes from (**local**, or **remote** and the
 pool's name), its state, the agent holding it, when it was taken and how long its screen has been
 still, and its handle (UDID, adb serial, or the remote device's local port).
@@ -23,9 +24,9 @@ back, and installs, uninstalls, starts and restarts of the allocator, failed one
 ## Allocator
 
 The daemon (running or not, its pid and socket), the same install controls as **Settings → Devices
-→ Device allocator**, **Start daemon** (an agent's first request would also start it), and the two
-idle limits, shared with Settings. The limits are `config.json` keys too, re-read while the screen
-is open, and a change that cannot be written there says so.
+→ Device allocator**, **Start daemon** (an agent's first request would also start it), and the
+limits on how many run and how long they idle, shared with Settings. The limits are `config.json`
+keys too, re-read while the screen is open, and a change that cannot be written there says so.
 
 **Restart daemon**, while one runs, stops it and starts this checkout's. A daemon never exits by
 itself, and **Reinstall** / **Update** leave a running one alone, so after updating the checkout

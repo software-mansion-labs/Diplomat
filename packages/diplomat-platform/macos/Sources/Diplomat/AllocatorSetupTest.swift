@@ -148,6 +148,27 @@ enum AllocatorSetupTest {
                   "got \(got), expected (\(wantFree), \(wantLeased))")
         }
 
+        // ---- its ceiling and the load switch, read as limits.js reads them ----
+
+        // (case, value in the file for both, expected ceiling, expected switch)
+        let ceilingCases: [(String, String?, Int, Bool)] = [
+            ("absent keys read as the defaults", nil, 5, false),
+            ("an in-range number is kept", "3", 3, false),
+            ("both ends are in range", "10", 10, false),
+            ("0 is no ceiling, so the default", "0", 5, false),
+            ("past the range is the default", "11", 5, false),
+            ("a fraction is the default", "2.5", 5, false),
+            ("a bool turns only the switch on", "true", 5, true),
+            ("a string is neither", #""3""#, 5, false),
+        ]
+        for (name, raw, want, follow) in ceilingCases {
+            let keys = ["deviceMaxRunning", "deviceLimitsFollowLoad"]
+            let json = "{" + (raw.map { v in keys.map { "\"\($0)\":\(v)" }.joined(separator: ",") } ?? "") + "}"
+            try? json.write(to: AppConfig.url, atomically: true, encoding: .utf8)
+            let got = (AppConfig.deviceMaxRunning, AppConfig.deviceLimitsFollowLoad)
+            check("device ceiling: \(name)", got == (want, follow), "got \(got)")
+        }
+
         // ---- the remote-machines ARM bias, from the same file ----
 
         /// The key is spelled out, so it pins what the remote-machines daemon reads.
@@ -221,6 +242,24 @@ enum AllocatorSetupTest {
         check("an epoch-millisecond retryAt is read",
               snapshot(#"{"devices":[],"remote":{"state":"x","retryAt":1793124300000}}"#)?.remote?.retryAt
                 == Date(timeIntervalSince1970: 1_793_124_300))
+
+        // The daemon's `limits`, and the line both front-ends draw from it: the same cases
+        // as test_devices_screen.py's.
+        let limitLines: [(String, String?)] = [
+            (#""effective":5,"running":2,"held":null"#, "2 of 5 devices running."),
+            (#""effective":3,"running":3,"held":"load is 12.3 per core, above 2.0""#,
+             "3 devices running. The next boot waits: load is 12.3 per core, above 2.0."),
+            (#""effective":1,"running":1,"held":"load is 12.3 per core, above 2.0""#,
+             "1 device running. The next boot waits: load is 12.3 per core, above 2.0."),
+            (#""effective":1,"running":0,"held":"load is 12.3 per core, above 2.0""#,
+             "Nothing running, so one device may still boot. The next waits: load is 12.3 per core, above 2.0."),
+            (#""held":null"#, nil),
+        ]
+        for (fields, want) in limitLines {
+            let got = snapshot(#"{"devices":[],"limits":{"followLoad":true,"max":5,"loadPerCore":12.3,\#(fields)}}"#)?
+                .limits?.text
+            check("a limits line: \(want ?? "none from a snapshot it cannot read")", got == want, "got \(got ?? "nil")")
+        }
 
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../../..").standardized
@@ -426,10 +465,21 @@ enum AllocatorSetupTest {
                 && (try? String(contentsOf: AppConfig.url, encoding: .utf8)) == #"{"deviceIdleLeasedMinutes":999}"#)
         setenv("DIPLOMAT_CONFIG", blocker.appendingPathComponent("config.json").path, 1)
         store.deviceIdleLeasedMinutes = 60
-        check("an idle limit that cannot be saved says so", store.deviceIdleSaveFailed)
+        check("an idle limit that cannot be saved says so", store.deviceLimitSaveFailed)
         setenv("DIPLOMAT_CONFIG", scratch.appendingPathComponent("config.json").path, 1)
         store.deviceIdleLeasedMinutes = 45
-        check("…until a change lands", !store.deviceIdleSaveFailed && AppConfig.deviceIdleLeasedMinutes == 45)
+        check("…until a change lands", !store.deviceLimitSaveFailed && AppConfig.deviceIdleLeasedMinutes == 45)
+
+        store.deviceMaxRunning = 0
+        store.deviceLimitsFollowLoad = true
+        let limitsFile = AppConfig.read()
+        check("the ceiling and the load switch are written to the daemon's keys, clamped",
+              store.deviceMaxRunning == 1 && limitsFile["deviceMaxRunning"] as? Int == 1
+                && limitsFile["deviceLimitsFollowLoad"] as? Bool == true, "got \(limitsFile)")
+        try? #"{"deviceMaxRunning":4}"#.write(to: AppConfig.url, atomically: true, encoding: .utf8)
+        store.reloadDeviceConfig()
+        check("…and picked up when set by hand",
+              store.deviceMaxRunning == 4 && !store.deviceLimitsFollowLoad)
 
         // ---- the ARM bias the Machines screen sets ----
 

@@ -81,6 +81,12 @@ enum AppConfig {
     /// Minutes a device an agent holds may go the same way before the daemon takes it
     /// back, after which it counts as free; 0 = never. Same key on the Linux side.
     static let deviceIdleLeasedMinutesKey = "deviceIdleLeasedMinutes"
+    /// The most devices the daemon has booted at once, simulators and emulators together,
+    /// leased or not. Same key on the Linux side.
+    static let deviceMaxRunningKey = "deviceMaxRunning"
+    /// Whether the daemon also holds a boot back while this machine is busy
+    /// (`device-allocator/src/limits.js`). Same key on the Linux side.
+    static let deviceLimitsFollowLoadKey = "deviceLimitsFollowLoad"
     /// Path to the module that lends the device-allocator daemon devices from a remote
     /// device pool (`~` allowed); absent = no remote pool. Re-read by the daemon on
     /// every request.
@@ -354,6 +360,15 @@ enum AppConfig {
         clampIdleMinutes(int(deviceIdleLeasedMinutesKey, fallback: deviceIdleLeasedDefault),
                          deviceIdleLeasedRange, fallback: deviceIdleLeasedDefault)
     }
+
+    static let deviceMaxRunningDefault = 5
+    static let deviceMaxRunningRange = 1...10
+
+    static var deviceMaxRunning: Int {
+        whole(deviceMaxRunningKey, in: deviceMaxRunningRange, fallback: deviceMaxRunningDefault)
+    }
+
+    static var deviceLimitsFollowLoad: Bool { bool(deviceLimitsFollowLoadKey, fallback: false) }
 
     /// The remote-machines daemon's ARM bias, as it ranks by it. Read as a `double`
     /// because the daemon takes any finite number, a fractional or huge one included.

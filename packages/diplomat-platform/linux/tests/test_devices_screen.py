@@ -5,6 +5,7 @@ read one daemon the same way.
 
 from __future__ import annotations
 
+import errno
 import gc
 import json
 import os
@@ -38,7 +39,7 @@ def app():
 
 def test_a_snapshot_without_a_remote_pool():
     st = da.decode_state({"updatedAt": "x", "daemonPid": 812, "devices": [ROW]})
-    assert st == {"devices": [ROW], "daemonPid": 812, "remote": None}
+    assert st == {"devices": [ROW], "daemonPid": 812, "remote": None, "limits": None}
     assert da.is_remote(st["devices"][0]) is False
 
 
@@ -95,6 +96,39 @@ def test_retry_at_in_epoch_milliseconds_and_without_milliseconds():
     assert st["remote"].extras == (("retryAt", "2026-10-27"),)
 
 
+LOADED = "load is 12.3 per core, above 2.0"
+
+
+@pytest.mark.parametrize("counts,held,line", [
+    ({"effective": 5, "running": 2}, None, "2 of 5 devices running."),
+    ({"effective": 3, "running": 3}, LOADED,
+     f"3 devices running. The next boot waits: {LOADED}."),
+    ({"effective": 1, "running": 1}, LOADED,
+     f"1 device running. The next boot waits: {LOADED}."),
+    ({"effective": 1, "running": 0}, LOADED,
+     f"Nothing running, so one device may still boot. The next waits: {LOADED}."),
+    ({}, None, None),
+])
+def test_the_limits_line(app, counts, held, line):
+    """The same cases as AllocatorSetupTest.swift's, then drawn on the screen."""
+    from PySide6.QtWidgets import QLabel
+
+    from diplomat_app.devicesview import DevicesView
+    from diplomat_app.store import Store
+
+    store = Store()
+    store.device_state = da.decode_state({"devices": [ROW], "limits": {
+        "followLoad": True, "max": 5, **counts, "held": held, "loadPerCore": 12.3}})
+    limits = store.device_state["limits"]
+    assert (limits and limits.text) == line
+    view = DevicesView(store, live=False)
+    drawn = [w for w in view._devices_card.findChildren(QLabel) if "running." in w.text()
+             or "Nothing running" in w.text()]
+    assert [w.text() for w in drawn] == ([line] if line else [])
+    assert all(("#FF9500" in w.styleSheet()) == (held is not None) for w in drawn)
+    view.deleteLater()
+
+
 @pytest.mark.parametrize("raw", [None, [], {"devices": "x"}, {"remote": {"state": "on"}}])
 def test_without_a_device_list_there_is_no_snapshot(raw):
     assert da.decode_state(raw) is None
@@ -105,7 +139,7 @@ def test_the_state_file_is_read_from_da_base_dir(tmp_path):
     base.mkdir()
     (base / "state.json").write_text(json.dumps(
         {"updatedAt": "t", "devices": [ROW], "remote": {"state": "on", "provider": "p"}}))
-    assert da.read_state() == {"devices": [ROW], "daemonPid": None,
+    assert da.read_state() == {"devices": [ROW], "daemonPid": None, "limits": None,
                                "remote": da.RemoteStatus(state="on", provider="p")}
     assert da.socket_path() == base / "daemon.sock"
 
@@ -785,6 +819,32 @@ def test_an_idle_limit_slider_writes_its_key_and_reads_zero_as_never(
     control._slider.setValue(0)
     assert appconfig.read()[key] == 0
     assert control.badge() == "never"
+    view.deleteLater()
+
+
+def test_the_ceiling_and_the_load_switch_write_their_keys_and_follow_a_hand_edit(
+        app, monkeypatch):
+    from diplomat_app.devicesview import DevicesView
+    from diplomat_app.store import Store
+
+    view = DevicesView(Store(), live=False)
+    most = view._max_running
+    assert (most.value(), most.badge(), view.follow_load.isChecked()) == (5, "at most 5", False)
+    assert (most.minimum(), most.maximum()) == (1, 10)
+    most._slider.setValue(10)
+    view.follow_load.click()
+    assert appconfig.read() == {"deviceMaxRunning": 10, "deviceLimitsFollowLoad": True}
+    appconfig.path().write_text('{"deviceMaxRunning": 3}', encoding="utf-8")
+    view._install_timer.timeout.emit()
+    assert (most.value(), view.follow_load.isChecked()) == (3, False)
+
+    def full(*_args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(appconfig, "set_bool", full)
+    view.follow_load.click()
+    assert view.follow_load.isChecked() is False, "a switch that was not saved springs back"
+    assert "No space left on device" in view._save_error.text()
     view.deleteLater()
 
 

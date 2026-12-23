@@ -149,17 +149,41 @@ struct RemoteStatus: Equatable {
     }
 }
 
+/// The snapshot's `limits`: how many devices the daemon has booted, and may.
+/// `loadPerCore` is left undecoded, as `updatedAt` is.
+struct DeviceLimits: Decodable, Equatable {
+    let effective: Int
+    let running: Int
+    /// Why the next boot waits, or nil.
+    let held: String?
+
+    /// Twin of `DeviceLimits.text` in deviceallocator.py.
+    var text: String {
+        guard let held else {
+            return "\(running) of \(effective) devices running."
+        }
+        if running == 0 {
+            return "Nothing running, so one device may still boot. The next waits: \(held)."
+        }
+        return "\(running) device\(running == 1 ? "" : "s") running. The next boot waits: \(held)."
+    }
+}
+
 struct DeviceState: Decodable, Equatable {
     let devices: [DeviceAllocation]
     /// `updatedAt` is left undecoded: it changes on every publish and would defeat the
     /// Store's "publish only on change" guard.
     var daemonPid: Int? = nil
     var remote: RemoteStatus? = nil
+    /// nil from a daemon that has none.
+    var limits: DeviceLimits? = nil
 
-    init(devices: [DeviceAllocation], daemonPid: Int? = nil, remote: RemoteStatus? = nil) {
+    init(devices: [DeviceAllocation], daemonPid: Int? = nil, remote: RemoteStatus? = nil,
+         limits: DeviceLimits? = nil) {
         self.devices = devices
         self.daemonPid = daemonPid
         self.remote = remote
+        self.limits = limits
     }
 
     init(from decoder: Decoder) throws {
@@ -170,9 +194,10 @@ struct DeviceState: Decodable, Equatable {
             .map(clampedInt)
         remote = ((try? c.decodeIfPresent(JSONValue.self, forKey: .remote)) ?? nil)
             .flatMap(RemoteStatus.init(json:))
+        limits = (try? c.decodeIfPresent(DeviceLimits.self, forKey: .limits)) ?? nil
     }
 
-    private enum CodingKeys: String, CodingKey { case devices, daemonPid, remote }
+    private enum CodingKeys: String, CodingKey { case devices, daemonPid, remote, limits }
 
     private struct Lossy<T: Decodable>: Decodable {
         let value: T?

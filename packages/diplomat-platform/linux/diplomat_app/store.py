@@ -1307,6 +1307,26 @@ class Store(QObject):
         )
 
     @property
+    def device_max_running(self) -> int:
+        """:func:`appconfig.device_max_running`. Shared, as the next one is."""
+        return appconfig.device_max_running()
+
+    @device_max_running.setter
+    def device_max_running(self, value: int) -> None:
+        appconfig.set_int(
+            appconfig.DEVICE_MAX_RUNNING,
+            max(appconfig.MIN_DEVICE_MAX_RUNNING,
+                min(appconfig.MAX_DEVICE_MAX_RUNNING, int(value))))
+
+    @property
+    def device_limits_follow_load(self) -> bool:
+        return appconfig.device_limits_follow_load()
+
+    @device_limits_follow_load.setter
+    def device_limits_follow_load(self, on: bool) -> None:
+        appconfig.set_bool(appconfig.DEVICE_LIMITS_FOLLOW_LOAD, bool(on))
+
+    @property
     def remote_machine_arm_bias(self) -> int:
         """:func:`appconfig.remote_machine_arm_bias`, in the shared config because the
         remote-machines daemon is what reads it."""
