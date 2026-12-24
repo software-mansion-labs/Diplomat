@@ -19,6 +19,7 @@ threshold in one file and both platforms pick it up; the golden-prompt tests
 | `graphql/monitor-prs.graphql` | the PR auto-fix monitor's snapshot of my open PRs (search query in `$q`): mergeability, review verdict, per-thread resolution, base branch and the head's checks |
 | `graphql/pr-threads.graphql` | one PR's review threads after a cursor (`$owner`/`$name`/`$number`/`$after`), 100 a page: the rest of a PR whose `prs` or `monitor-prs` read holds only its first page |
 | `graphql/base-checks.graphql` | the checks of a base branch's 5 newest commits (`$owner`/`$name`, `$ref` as `refs/heads/<branch>`), read once per base branch that a PR failing a check targets |
+| `graphql/check-annotations.graphql` | the first annotation of each failed check run (`$ids`, node ids) in a `monitor-prs` or `base-checks` answer: what tells a job GitHub never started from one that failed |
 | `graphql/review-requests.graphql` | PRs requesting my review (`$q`), with the request/last-review timestamps; `$withFiles` optionally pulls changed paths for the verdict gate |
 | `graphql/my-reviews.graphql` | my reviews on one PR (`$owner`/`$name`/`$number`/`$me`), PENDING ones included: what the check a retiring review run gets reads |
 | `graphql/commands-verify.graphql` | the operator's `!Diplomat` comments a REST read of a GitHub root found (`$ids`, their node ids), read again for the author, last editor and body REST does not give, and for my 👀, which marks one an agent took (`../Sources/DiplomatCore/Commands.swift`) |

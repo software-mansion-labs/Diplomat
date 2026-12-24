@@ -36,7 +36,7 @@ query ($q: String!) {
                 state
                 contexts(first: 100) {
                   nodes {
-                    ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { workflow { name } } } }
+                    ... on CheckRun { id name status conclusion startedAt checkSuite { workflowRun { workflow { name } } } }
                     ... on StatusContext { context state createdAt }
                   }
                 }

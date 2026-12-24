@@ -171,7 +171,7 @@ public enum CommandRead {
     /// The most pages one read of a root follows on, each from the last one's `heldAt`; a
     /// read still held after them resumes there on the next poll.
     public static let maxPages = 25
-    /// The most ids one `commands-verify` asks for: GraphQL's `nodes(ids:)` limit.
+    /// The most ids one read asks for: GraphQL's `nodes(ids:)` limit.
     public static let verifyBatch = 100
 
     /// The two REST pages of a GitHub root (`issues/comments` and `pulls/comments`, each

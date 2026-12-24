@@ -2486,6 +2486,7 @@ def test_still_owed_retires_only_what_this_poll_can_answer():
 # same verdicts of the Swift twin (CIRead in CIFix.swift).
 
 P, F, C, U = autofix.CI_PASSED, autofix.CI_FAILED, autofix.CI_CANCELLED, autofix.CI_UNDECIDED
+N = autofix.CI_UNSTARTED
 
 
 def _run(name, conclusion, status="COMPLETED", workflow="CI", at="2026-01-01T00:00:00Z"):
@@ -2599,6 +2600,50 @@ def test_a_base_branchs_answer_reads_newest_first_and_a_gone_branch_has_none():
     with pytest.raises(ValueError):
         autofix.ci_base_commits({"data": None})
     assert autofix.ci_base_ref("release/1.0") == "refs/heads/release/1.0"
+
+
+def _failed_run(name, run_id):
+    return {"id": run_id, "name": name, "status": "COMPLETED", "conclusion": "FAILURE"}
+
+
+def test_a_run_github_never_started_is_no_failure_at_the_head_or_the_base():
+    """It ends FAILURE like any other; only its annotation differs."""
+    def annotated(run_id, *messages):
+        return {"id": run_id, "annotations": {"nodes": [{"message": m} for m in messages]}}
+
+    unstarted = autofix.ci_unstarted({"data": {"nodes": [
+        annotated("locked", "The job was not started because your account is locked due to a "
+                            "billing issue."),
+        annotated("budget", "The job was not started because an Actions budget is preventing "
+                            "further use."),
+        annotated("ran", "Process completed with exit code 1."),
+        annotated("silent"), None, {}]}})
+    assert unstarted == {"locked", "budget"}
+
+    passed = {"id": "p", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    rollup = {"contexts": {"nodes": [_failed_run("build", "locked"), _failed_run("lint", "ran"),
+                                     passed]}}
+    assert autofix.ci_failed_runs(rollup) == ["locked", "ran"]
+    assert [c.outcome for c in autofix.ci_checks(rollup, unstarted)] == [N, F, P]
+
+    base = {"data": {"repository": {"ref": {"target": {"history": {"nodes": [
+        {"oid": "m2", "statusCheckRollup": {"contexts": {"nodes": [
+            _failed_run("build", "locked")]}}},
+        {"oid": "m1", "statusCheckRollup": {"contexts": {"nodes": [passed]}}}]}}}}}}
+    assert autofix.ci_failed_runs(base) == ["locked"]
+    assert autofix.ci_regressions(
+        ["build"], [b.checks for b in autofix.ci_base_commits(base, unstarted)]) == ["build"], (
+        "the older pass decides")
+
+
+@pytest.mark.parametrize("outcomes,verdict", [
+    ((F, N), F), ((P, N), P), ((F, C, N), F), ((F, U, N), U),
+    ((C, N), N), ((N, F), F), ((N, C), C),
+])
+def test_a_run_github_never_started_replaces_only_a_cancelled_one(outcomes, verdict):
+    """One commit can hold several runs of a check, each from a workflow run of its own."""
+    runs = [autofix.CICheck("t", o, f"2026-01-01T0{i}:00:00Z") for i, o in enumerate(outcomes)]
+    assert autofix.ci_latest(runs) == autofix.ci_latest(runs[::-1]) == {"t": verdict}
 
 
 def test_a_snapshot_owes_a_fix_only_once_judged_against_its_base():

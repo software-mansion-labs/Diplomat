@@ -2225,8 +2225,8 @@ private extension QueueTestRun {
         #"{"data":{"search":{"nodes":["# + nodes.joined(separator: ",") + "]}}}"
     }
 
-    func checkRun(_ name: String, _ conclusion: String) -> String {
-        #"{"name":"\#(name)","status":"COMPLETED","conclusion":"\#(conclusion)","startedAt":"2026-12-01T00:00:00Z","checkSuite":{"workflowRun":{"workflow":{"name":"CI"}}}}"#
+    func checkRun(_ name: String, _ conclusion: String, id: String? = nil) -> String {
+        #"{\#(id.map { #""id":"\#($0)","# } ?? "")"name":"\#(name)","status":"COMPLETED","conclusion":"\#(conclusion)","startedAt":"2026-12-01T00:00:00Z","checkSuite":{"workflowRun":{"workflow":{"name":"CI"}}}}"#
     }
 
     /// A PR of mine into `base` as monitor-prs answers it, its head's checks `head`, read
@@ -2319,6 +2319,28 @@ private extension QueueTestRun {
         check("a check cancelled at the head that its base passes is owed a CI fix: "
               + "\(cancelled.map { "\($0.ciFailing) \($0.ciRegressions)" }) \(cancelledRows)",
               cancelled.map(\.ciRegressions) == [["CI / build"]] && cancelledRows == [key("ci", 95007)])
+        let verify = heldDir.appendingPathComponent("verify.json")
+        try? #"{"data":{"nodes":[{"id":"r1","annotations":{"nodes":[{"message":"The job was not started because your account is locked due to a billing issue."}]}},{"id":"r2","annotations":{"nodes":[{"message":"Process completed with exit code 1."}]}}]}}"#
+            .write(to: verify, atomically: true, encoding: .utf8)
+        heldAnswer("author", "argent", search([
+            ciPR("software-mansion/argent", 95008, "n1", head: [checkRun("build", "FAILURE", id: "r1")]),
+            ciPR("software-mansion/argent", 95009, "p1", head: [checkRun("build", "FAILURE", id: "r1"),
+                                                                checkRun("lint", "FAILURE", id: "r2")]),
+        ]))
+        let locked = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice", othersThreads: true)) ?? []
+        let lockedRows = await ciRowsOf(locked)
+        check("a check GitHub never started is owed no CI fix, one that ran and failed beside it is: "
+              + "\(locked.map { "\($0.ciFailing) \($0.ciRegressions)" }) \(lockedRows)",
+              locked.map(\.ciRegressions) == [[], ["CI / lint"]] && lockedRows == [key("ci", 95009)])
+        // b2 has no checks; b1's build never started, which is no failure to share.
+        heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95010, "q1",
+                                                    head: [checkRun("build", "FAILURE", id: "r2")])]))
+        heldAnswer("base", "argent", baseAnswer([checkRun("build", "FAILURE", id: "r1")]))
+        let lockedBase = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice", othersThreads: true)) ?? []
+        check("…and one never started on the base does not excuse the PR's own failure: "
+              + "\(lockedBase.map { "\($0.ciRegressions) '\($0.ciSharedAt)'" })",
+              lockedBase.map(\.ciRegressions) == [["CI / build"]] && lockedBase.map(\.ciSharedAt) == [""])
+        try? FileManager.default.removeItem(at: verify)
         store.queuedTasks = []
         heldAnswer("author", "argent", nil)
         heldAnswer("base", "argent", nil)
