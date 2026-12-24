@@ -10,8 +10,8 @@ public struct CICheck: Equatable {
         /// cancel): a head's still shows red, but a base's says nothing of its code, as a
         /// newer push cancels the run before it.
         case cancelled
-        /// Still running, or ended without a verdict on the code: skipped, stale, or
-        /// waiting on a person.
+        /// Still running, or ended without a verdict on the code: skipped, stale, waiting
+        /// on a person, or never started (`CIRead.unstarted`).
         case undecided
     }
 
@@ -70,6 +70,7 @@ public enum CIRead {
         struct Contexts: Decodable { let nodes: [Context?] }
         /// A `CheckRun` (`name`) or a `StatusContext` (`context`).
         struct Context: Decodable {
+            let id: String?
             let name: String?
             let status: String?
             let conclusion: String?
@@ -83,12 +84,15 @@ public enum CIRead {
             struct Workflow: Decodable { let name: String? }
         }
 
-        public var checks: [CICheck] {
+        /// `unstarted`: the ids of the check runs GitHub never started.
+        public func checks(unstarted: Set<String> = []) -> [CICheck] {
             (contexts?.nodes ?? []).compactMap { c -> CICheck? in
                 guard let c else { return nil }
                 if let name = c.name {
                     return CICheck(name: name, workflow: c.checkSuite?.workflowRun?.workflow?.name,
-                                   status: c.status, conclusion: c.conclusion, startedAt: c.startedAt)
+                                   status: c.status,
+                                   conclusion: unstarted.contains(c.id ?? "") ? nil : c.conclusion,
+                                   startedAt: c.startedAt)
                 }
                 return c.context.map { CICheck(context: $0, state: c.state, createdAt: c.createdAt) }
             }
@@ -122,7 +126,7 @@ public enum CIRead {
 
     /// `base-checks`' answer: the branch's newest commits, newest first; none for a branch
     /// that is gone.
-    public static func baseCommits(_ data: Data) throws -> [BaseCommit] {
+    public static func baseCommits(_ data: Data, unstarted: Set<String> = []) throws -> [BaseCommit] {
         struct Resp: Decodable {
             let data: D
             struct D: Decodable { let repository: Repo? }
@@ -134,8 +138,37 @@ public enum CIRead {
         }
         let r = try JSONDecoder().decode(Resp.self, from: data)
         return (r.data.repository?.ref?.target?.history?.nodes ?? []).map {
-            BaseCommit(oid: $0?.oid ?? "", checks: $0?.statusCheckRollup?.checks ?? [])
+            BaseCommit(oid: $0?.oid ?? "", checks: $0?.statusCheckRollup?.checks(unstarted: unstarted) ?? [])
         }
+    }
+
+    /// The ids of the failed check runs in a `monitor-prs` or `base-checks` answer: what
+    /// `check-annotations` is asked of.
+    public static func failedRuns(_ data: Data) throws -> [String] {
+        func ids(_ value: Any) -> [String] {
+            if let list = value as? [Any] { return list.flatMap(ids) }
+            guard let node = value as? [String: Any] else { return [] }
+            if node["conclusion"] as? String == "FAILURE", let id = node["id"] as? String { return [id] }
+            return node.values.flatMap(ids)
+        }
+        return ids(try JSONSerialization.jsonObject(with: data))
+    }
+
+    /// Of the check runs in a `check-annotations` answer, the ids of those GitHub never
+    /// started: the account locked over billing, a payment failed, a budget spent.
+    public static func unstarted(_ data: Data) throws -> Set<String> {
+        struct Resp: Decodable {
+            let data: D
+            struct D: Decodable { let nodes: [Run?] }
+            struct Run: Decodable { let id: String?; let annotations: Annotations? }
+            struct Annotations: Decodable { let nodes: [Annotation?] }
+            struct Annotation: Decodable { let message: String? }
+        }
+        return Set(try JSONDecoder().decode(Resp.self, from: data).data.nodes.compactMap { run in
+            (run?.annotations?.nodes ?? []).contains {
+                $0?.message?.hasPrefix("The job was not started because") == true
+            } ? run?.id : nil
+        })
     }
 
     /// `base-checks`' `$ref` for a base branch.

@@ -2601,6 +2601,40 @@ def test_a_base_branchs_answer_reads_newest_first_and_a_gone_branch_has_none():
     assert autofix.ci_base_ref("release/1.0") == "refs/heads/release/1.0"
 
 
+def _failed_run(name, run_id):
+    return {"id": run_id, "name": name, "status": "COMPLETED", "conclusion": "FAILURE"}
+
+
+def test_a_run_github_never_started_is_no_failure_at_the_head_or_the_base():
+    """It ends FAILURE like any other; only its annotation differs."""
+    def annotated(run_id, *messages):
+        return {"id": run_id, "annotations": {"nodes": [{"message": m} for m in messages]}}
+
+    unstarted = autofix.ci_unstarted({"data": {"nodes": [
+        annotated("locked", "The job was not started because your account is locked due to a "
+                            "billing issue."),
+        annotated("budget", "The job was not started because an Actions budget is preventing "
+                            "further use."),
+        annotated("ran", "Process completed with exit code 1."),
+        annotated("silent"), None, {}]}})
+    assert unstarted == {"locked", "budget"}
+
+    passed = {"id": "p", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    rollup = {"contexts": {"nodes": [_failed_run("build", "locked"), _failed_run("lint", "ran"),
+                                     passed]}}
+    assert autofix.ci_failed_runs(rollup) == ["locked", "ran"]
+    assert [c.outcome for c in autofix.ci_checks(rollup, unstarted)] == [U, F, P]
+
+    base = {"data": {"repository": {"ref": {"target": {"history": {"nodes": [
+        {"oid": "m2", "statusCheckRollup": {"contexts": {"nodes": [
+            _failed_run("build", "locked")]}}},
+        {"oid": "m1", "statusCheckRollup": {"contexts": {"nodes": [passed]}}}]}}}}}}
+    assert autofix.ci_failed_runs(base) == ["locked"]
+    assert autofix.ci_regressions(
+        ["build"], [b.checks for b in autofix.ci_base_commits(base, unstarted)]) == ["build"], (
+        "the older pass decides")
+
+
 def test_a_snapshot_owes_a_fix_only_once_judged_against_its_base():
     unjudged = dataclasses.replace(_snap(4), head_sha="h", base_ref="main", ci_state="FAILURE",
                                    ci_failing=("CI / build", "ci/ext"))

@@ -3390,9 +3390,9 @@ do {
     """#
     let tip = try JSONDecoder().decode(CIRead.Tip.self, from: Data(tipJSON.utf8))
     check(tip.rollup(at: "b2")?.state == "FAILURE"
-            && tip.rollup(at: "b2")?.checks.map(\.key) == ["CI / build", "lint", "ci/ext"],
+            && tip.rollup(at: "b2")?.checks().map(\.key) == ["CI / build", "lint", "ci/ext"],
           "monitor-prs' tip reads its last commit's checks, nulls and empty nodes skipped, got "
-          + "\(String(describing: tip.rollup(at: "b2")?.checks))")
+          + "\(String(describing: tip.rollup(at: "b2")?.checks()))")
     check(tip.rollup(at: "c3") == nil && tip.rollup(at: "a1") == nil && tip.rollup(at: "") == nil,
           "checks read for any commit but the head are none of the head's: a lagging index can serve the last push's")
     let baseJSON = #"""
@@ -3402,13 +3402,42 @@ do {
     """#
     let baseCommits = try CIRead.baseCommits(Data(baseJSON.utf8))
     check(baseCommits.map(\.oid) == ["m2", "m1"] && baseCommits[0].checks.isEmpty
-            && CIRead.regressions(failing: CIRead.failing(tip.rollup(at: "b2")?.checks ?? []),
+            && CIRead.regressions(failing: CIRead.failing(tip.rollup(at: "b2")?.checks() ?? []),
                                   base: baseCommits.map(\.checks))
             == ["CI / build", "lint"],
           "base-checks' answer decodes newest first, a commit with no checks empty, got \(baseCommits)")
     check(try CIRead.baseCommits(Data(#"{"data": {"repository": {"ref": null}}}"#.utf8)).isEmpty,
           "a base branch that is gone has no results to judge by")
     check(CIRead.baseRef("release/1.0") == "refs/heads/release/1.0", "a base is read as a branch, never a tag")
+
+    // A job GitHub never started ends FAILURE like any other; only its annotation differs.
+    func failed(_ name: String, _ id: String) -> String {
+        #"{"id": "\#(id)", "name": "\#(name)", "status": "COMPLETED", "conclusion": "FAILURE"}"#
+    }
+    let passed = #"{"id": "p", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"}"#
+    let unstarted = try CIRead.unstarted(Data(#"""
+    {"data": {"nodes": [
+        {"id": "locked", "annotations": {"nodes": [
+            {"message": "The job was not started because your account is locked due to a billing issue."}]}},
+        {"id": "budget", "annotations": {"nodes": [
+            {"message": "The job was not started because an Actions budget is preventing further use."}]}},
+        {"id": "ran", "annotations": {"nodes": [{"message": "Process completed with exit code 1."}]}},
+        {"id": "silent", "annotations": {"nodes": []}}, null, {}]}}
+    """#.utf8))
+    check(unstarted == ["locked", "budget"],
+          "the runs GitHub never started are told by their annotation, got \(unstarted.sorted())")
+    let lockedTip = Data(#"{"nodes": [{"commit": {"oid": "h", "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [\#(failed("build", "locked")), \#(failed("lint", "ran")), \#(passed)]}}}}]}"#.utf8)
+    let lockedRollup = try JSONDecoder().decode(CIRead.Tip.self, from: lockedTip).rollup(at: "h")
+    let asked = try CIRead.failedRuns(lockedTip)
+    check(asked == ["locked", "ran"], "only the failed runs are asked about, got \(asked)")
+    check(lockedRollup?.checks(unstarted: unstarted).map(\.outcome) == [.undecided, .failed, .passed],
+          "a run GitHub never started has no verdict, one that ran and failed is failed, got "
+          + "\(String(describing: lockedRollup?.checks(unstarted: unstarted)))")
+    let lockedBase = Data(#"{"data": {"repository": {"ref": {"target": {"history": {"nodes": [{"oid": "m2", "statusCheckRollup": {"contexts": {"nodes": [\#(failed("build", "locked"))]}}}, {"oid": "m1", "statusCheckRollup": {"contexts": {"nodes": [\#(passed)]}}}]}}}}}}"#.utf8)
+    let baseVerdict = CIRead.regressions(failing: ["build"],
+                                         base: try CIRead.baseCommits(lockedBase, unstarted: unstarted).map(\.checks))
+    check(try CIRead.failedRuns(lockedBase) == ["locked"] && baseVerdict == ["build"],
+          "a run GitHub never started on the base is no failure there: the older pass decides, got \(baseVerdict)")
 
     let unjudged = PRSnapshot(number: 4, title: "t", url: "https://github.com/o/r/pull/4", isDraft: false,
                               mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,

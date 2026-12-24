@@ -120,8 +120,8 @@ CI_FAILED = "failed"
 # a head's still shows red, but a base's says nothing of its code, as a newer push
 # cancels the run before it.
 CI_CANCELLED = "cancelled"
-# Still running, or ended without a verdict on the code: skipped, stale, or waiting on
-# a person.
+# Still running, or ended without a verdict on the code: skipped, stale, waiting on a
+# person, or never started (ci_unstarted).
 CI_UNDECIDED = "undecided"
 
 
@@ -162,9 +162,11 @@ def ci_status(context: str, state: str | None, created_at: str | None) -> CIChec
     return CICheck(context, outcome, created_at or "")
 
 
-def ci_checks(rollup: dict | None) -> list[CICheck]:
+def ci_checks(rollup: dict | None,
+              unstarted: set[str] | frozenset[str] = frozenset()) -> list[CICheck]:
     """A ``statusCheckRollup``'s checks: a ``CheckRun`` (``name``) or a ``StatusContext``
-    (``context``), any other node skipped. Twin of ``CIRead.Rollup.checks``."""
+    (``context``), any other node skipped. ``unstarted``: the ids of the check runs GitHub
+    never started. Twin of ``CIRead.Rollup.checks``."""
     out: list[CICheck] = []
     for c in ((rollup or {}).get("contexts") or {}).get("nodes") or []:
         if not c:
@@ -172,7 +174,8 @@ def ci_checks(rollup: dict | None) -> list[CICheck]:
         if c.get("name") is not None:
             wf = (((c.get("checkSuite") or {}).get("workflowRun") or {})
                   .get("workflow") or {}).get("name")
-            out.append(ci_check_run(c["name"], wf, c.get("status"), c.get("conclusion"),
+            conclusion = None if c.get("id") in unstarted else c.get("conclusion")
+            out.append(ci_check_run(c["name"], wf, c.get("status"), conclusion,
                                     c.get("startedAt")))
         elif c.get("context") is not None:
             out.append(ci_status(c["context"], c.get("state"), c.get("createdAt")))
@@ -211,16 +214,38 @@ def ci_regressions(failing: list[str] | tuple[str, ...],
     return [k for k in failing if base_verdict(k) != CI_FAILED]
 
 
-def ci_read(node: dict) -> tuple[str, tuple[str, ...]]:
+def ci_failed_runs(answer: object) -> list[str]:
+    """The ids of the failed check runs in a ``monitor-prs`` or ``base-checks`` answer:
+    what ``check-annotations`` is asked of. Twin of ``CIRead.failedRuns``."""
+    if isinstance(answer, list):
+        return [i for v in answer for i in ci_failed_runs(v)]
+    if not isinstance(answer, dict):
+        return []
+    if answer.get("conclusion") == "FAILURE" and answer.get("id"):
+        return [answer["id"]]
+    return [i for v in answer.values() for i in ci_failed_runs(v)]
+
+
+def ci_unstarted(env: dict) -> set[str]:
+    """Of the check runs in a ``check-annotations`` answer, the ids of those GitHub never
+    started: the account locked over billing, a payment failed, a budget spent. Twin of
+    ``CIRead.unstarted``."""
+    return {run["id"] for run in env["data"]["nodes"]
+            if any(((a or {}).get("message") or "").startswith("The job was not started because")
+                   for a in ((run or {}).get("annotations") or {}).get("nodes") or [])}
+
+
+def ci_read(node: dict, unstarted: set[str] | frozenset[str] = frozenset()
+            ) -> tuple[str, tuple[str, ...]]:
     """One ``monitor-prs`` PR node's head (``tip``) ``statusCheckRollup.state`` ("" with
     none) and :func:`ci_failing` checks; neither when the commit read is not the head
-    (``headRefOid``), as a lagging index can leave it behind a push. Twin of
-    ``CIRead.Tip.rollup(at:)``'s state and checks."""
+    (``headRefOid``), as a lagging index can leave it behind a push. ``unstarted`` as
+    :func:`ci_checks` takes it. Twin of ``CIRead.Tip.rollup(at:)``'s state and checks."""
     tip = (node.get("tip") or {}).get("nodes") or []
     commit = ((tip[-1] or {}).get("commit") or {}) if tip else {}
     head = node.get("headRefOid") or ""
     rollup = commit.get("statusCheckRollup") if head and commit.get("oid") == head else None
-    return (rollup or {}).get("state") or "", tuple(ci_failing(ci_checks(rollup)))
+    return (rollup or {}).get("state") or "", tuple(ci_failing(ci_checks(rollup, unstarted)))
 
 
 @dataclass(frozen=True)
@@ -231,16 +256,19 @@ class CIBaseCommit:
     checks: list[CICheck]
 
 
-def ci_base_commits(env: dict) -> list[CIBaseCommit]:
+def ci_base_commits(env: dict, unstarted: set[str] | frozenset[str] = frozenset()
+                    ) -> list[CIBaseCommit]:
     """``base-checks``' answer: the branch's newest commits, newest first; none for a
     branch that is gone. An answer with no ``data`` is a failed read, not a base with no
-    results. Twin of ``CIRead.baseCommits``."""
+    results. ``unstarted`` as :func:`ci_checks` takes it. Twin of
+    ``CIRead.baseCommits``."""
     data = env.get("data")
     if not isinstance(data, dict):
         raise ValueError("base-checks answered no data")
     ref = (data.get("repository") or {}).get("ref") or {}
     history = ((ref.get("target") or {}).get("history") or {}).get("nodes") or []
-    return [CIBaseCommit((c or {}).get("oid") or "", ci_checks((c or {}).get("statusCheckRollup")))
+    return [CIBaseCommit((c or {}).get("oid") or "",
+                         ci_checks((c or {}).get("statusCheckRollup"), unstarted))
             for c in history]
 
 

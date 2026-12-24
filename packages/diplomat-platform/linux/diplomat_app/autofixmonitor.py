@@ -8,13 +8,14 @@ qualifier rather than the owner/name form :func:`gh.graphql` fills in itself. A 
 root asks their ``gitlab-*`` twins through ``glab``, which :mod:`gitlab` adapts into the
 GitHub shape. Beside them, :func:`fetch_snapshots` reads the review threads past a PR's
 first page (``pr-threads``) and the checks of a base branch a failing PR targets
-(``base-checks``) in the owner/name form.
+(``base-checks``) in the owner/name form, and why check runs failed
+(``check-annotations``) by their ids.
 
 monitor-prs and review-requests are the heaviest requests the applet makes. They,
-pr-threads and base-checks are on the poll's hot path: one failing fails its root's
-read, and with every root's failed the queue drain stands down and nothing is committed
-until a cycle succeeds. So they go through :func:`gh.graphql` for its retry rather than
-issuing the request raw.
+pr-threads, base-checks and check-annotations are on the poll's hot path: one failing
+fails its root's read, and with every root's failed the queue drain stands down and
+nothing is committed until a cycle succeeds. So they go through :func:`gh.graphql` for
+its retry rather than issuing the request raw.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ import urllib.parse
 
 from diplomat_runtime import commands, core, gh, gitlab, glab
 from diplomat_runtime.autofix import (PRSnapshot, ReviewRequest, bases_needed,
-                                      ci_base_commits, ci_base_ref, ci_read)
+                                      ci_base_commits, ci_base_ref, ci_failed_runs, ci_read,
+                                      ci_unstarted)
 from diplomat_runtime.models import (API, complete_review_threads, is_unanswered_run_finding,
                                      thread_is_mine, thread_opener, thread_owed)
 from diplomat_runtime.prref import LocalRepo, item_key
@@ -39,9 +41,22 @@ def _owed_thread(thread: dict, me: str, others: bool) -> bool:
                        thread_opener(thread), me, others, is_unanswered_run_finding(thread))
 
 
-def _parse_snapshots(env: dict, me: str, others: bool) -> list[PRSnapshot]:
+def _unstarted_runs(env: dict) -> set[str]:
+    """Of the failed check runs in ``env`` (``monitor-prs``' or ``base-checks``' answer),
+    those GitHub never started (``check-annotations``)."""
+    ids = ci_failed_runs(env)
+    out: set[str] = set()
+    for i in range(0, len(ids), commands.VERIFY_BATCH):
+        batch = ids[i:i + commands.VERIFY_BATCH]
+        out |= ci_unstarted(gh.graphql("check-annotations",
+                                       variables=[("ids[]", c) for c in batch]))
+    return out
+
+
+def _parse_snapshots(env: dict, me: str, others: bool,
+                     unstarted: set[str] | frozenset[str] = frozenset()) -> list[PRSnapshot]:
     """Twin of ``AutofixMonitor.parse``: ``others`` off, the review signals count only
-    threads I started."""
+    threads I started; ``unstarted``, the ids of the check runs GitHub never started."""
     nodes = ((env.get("data") or {}).get("search") or {}).get("nodes") or []
     out: list[PRSnapshot] = []
     for n in nodes:
@@ -55,7 +70,7 @@ def _parse_snapshots(env: dict, me: str, others: bool) -> list[PRSnapshot]:
         unresolved = sum(1 for t in threads if not t.get("isResolved"))
         i_owe = sum(1 for t in threads if _owed_thread(t, me, others))
         # GitLab's adapter carries no checks, so its merge requests owe no CI fix.
-        ci_state, ci_failing = ci_read(n)
+        ci_state, ci_failing = ci_read(n, unstarted)
         out.append(
             PRSnapshot(
                 number=number,
@@ -91,11 +106,12 @@ def _recheck(root: LocalRepo, number: int) -> str:
 
 def fetch_snapshots(root: LocalRepo, me: str, others: bool) -> list[PRSnapshot]:
     """One GraphQL search over my open, authored PRs (``assets/graphql/monitor-prs``);
-    on GitHub, one read of each further page of a PR's review threads (``pr-threads``)
-    and one of each base branch a PR failing a check targets (``base-checks``) to judge
-    those checks by; on GitLab, a recheck of each merge request whose merge status is
-    undecided. monitor-prs, pr-threads or base-checks failing fails the root's read; a
-    recheck that fails leaves its merge status undecided."""
+    on GitHub, one read of each further page of a PR's review threads (``pr-threads``),
+    one of each base branch a PR failing a check targets (``base-checks``) to judge
+    those checks by, and one of why the check runs either names failed
+    (``check-annotations``); on GitLab, a recheck of each merge request whose merge status
+    is undecided. Any of these failing but the recheck fails the root's read; a recheck
+    that fails leaves its merge status undecided."""
     if root.is_gitlab:
         env = gitlab.monitor_prs(glab.project("gitlab-monitor-prs", root, {"author": me}))
         for node in env["data"]["search"]["nodes"]:
@@ -106,10 +122,12 @@ def fetch_snapshots(root: LocalRepo, me: str, others: bool) -> list[PRSnapshot]:
     env = gh.graphql("monitor-prs", variables={"q": q})
     complete_review_threads(env["data"]["search"]["nodes"],
                             lambda number, after: API.review_threads_page(root, number, after))
-    snaps = _parse_snapshots(env, me, others)
-    bases = {b: ci_base_commits(gh.graphql("base-checks", repo=(root.owner, root.repo),
-                                           variables={"ref": ci_base_ref(b)}))
-             for b in bases_needed(snaps)}
+    snaps = _parse_snapshots(env, me, others, _unstarted_runs(env))
+    bases = {}
+    for b in bases_needed(snaps):
+        env = gh.graphql("base-checks", repo=(root.owner, root.repo),
+                         variables={"ref": ci_base_ref(b)})
+        bases[b] = ci_base_commits(env, _unstarted_runs(env))
     return [s.judging_ci(bases[s.base_ref]) if s.base_ref in bases else s for s in snaps]
 
 
