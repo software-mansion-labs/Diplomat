@@ -2486,6 +2486,7 @@ def test_still_owed_retires_only_what_this_poll_can_answer():
 # same verdicts of the Swift twin (CIRead in CIFix.swift).
 
 P, F, C, U = autofix.CI_PASSED, autofix.CI_FAILED, autofix.CI_CANCELLED, autofix.CI_UNDECIDED
+N = autofix.CI_UNSTARTED
 
 
 def _run(name, conclusion, status="COMPLETED", workflow="CI", at="2026-01-01T00:00:00Z"):
@@ -2623,7 +2624,7 @@ def test_a_run_github_never_started_is_no_failure_at_the_head_or_the_base():
     rollup = {"contexts": {"nodes": [_failed_run("build", "locked"), _failed_run("lint", "ran"),
                                      passed]}}
     assert autofix.ci_failed_runs(rollup) == ["locked", "ran"]
-    assert [c.outcome for c in autofix.ci_checks(rollup, unstarted)] == [U, F, P]
+    assert [c.outcome for c in autofix.ci_checks(rollup, unstarted)] == [N, F, P]
 
     base = {"data": {"repository": {"ref": {"target": {"history": {"nodes": [
         {"oid": "m2", "statusCheckRollup": {"contexts": {"nodes": [
@@ -2633,6 +2634,16 @@ def test_a_run_github_never_started_is_no_failure_at_the_head_or_the_base():
     assert autofix.ci_regressions(
         ["build"], [b.checks for b in autofix.ci_base_commits(base, unstarted)]) == ["build"], (
         "the older pass decides")
+
+
+@pytest.mark.parametrize("outcomes,verdict", [
+    ((F, N), F), ((P, N), P), ((F, C, N), F), ((F, U, N), U),
+    ((C, N), N), ((N, F), F), ((N, C), C),
+])
+def test_a_run_github_never_started_replaces_only_a_cancelled_one(outcomes, verdict):
+    """One commit can hold several runs of a check, each from a workflow run of its own."""
+    runs = [autofix.CICheck("t", o, f"2026-01-01T0{i}:00:00Z") for i, o in enumerate(outcomes)]
+    assert autofix.ci_latest(runs) == autofix.ci_latest(runs[::-1]) == {"t": verdict}
 
 
 def test_a_snapshot_owes_a_fix_only_once_judged_against_its_base():

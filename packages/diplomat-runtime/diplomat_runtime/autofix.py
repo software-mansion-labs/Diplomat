@@ -120,9 +120,11 @@ CI_FAILED = "failed"
 # a head's still shows red, but a base's says nothing of its code, as a newer push
 # cancels the run before it.
 CI_CANCELLED = "cancelled"
-# Still running, or ended without a verdict on the code: skipped, stale, waiting on a
-# person, or never started (ci_unstarted).
+# Still running, or ended without a verdict on the code: skipped, stale, or waiting on
+# a person.
 CI_UNDECIDED = "undecided"
+# GitHub never started it (ci_unstarted).
+CI_UNSTARTED = "unstarted"
 
 
 @dataclass(frozen=True)
@@ -131,7 +133,7 @@ class CICheck:
     Twin of ``CICheck``."""
 
     key: str
-    outcome: str  # CI_PASSED / CI_FAILED / CI_CANCELLED / CI_UNDECIDED
+    outcome: str  # CI_PASSED / CI_FAILED / CI_CANCELLED / CI_UNDECIDED / CI_UNSTARTED
     # When it started (a check run) or was posted (a status), ISO8601: what tells a
     # re-run from the run before it. "" for a check run with no start time.
     at: str
@@ -174,9 +176,9 @@ def ci_checks(rollup: dict | None,
         if c.get("name") is not None:
             wf = (((c.get("checkSuite") or {}).get("workflowRun") or {})
                   .get("workflow") or {}).get("name")
-            conclusion = None if c.get("id") in unstarted else c.get("conclusion")
-            out.append(ci_check_run(c["name"], wf, c.get("status"), conclusion,
-                                    c.get("startedAt")))
+            run = ci_check_run(c["name"], wf, c.get("status"), c.get("conclusion"),
+                               c.get("startedAt"))
+            out.append(replace(run, outcome=CI_UNSTARTED) if c.get("id") in unstarted else run)
         elif c.get("context") is not None:
             out.append(ci_status(c["context"], c.get("state"), c.get("createdAt")))
     return out
@@ -184,14 +186,19 @@ def ci_checks(rollup: dict | None,
 
 def ci_latest(checks: list[CICheck]) -> dict[str, str]:
     """Each key's newest outcome among ``checks``: a re-run's, not the run it replaced,
-    and one with no start time's over any that has one; on a tie, the later-listed. Twin
-    of ``CIRead.latest``."""
-    newest: dict[str, CICheck] = {}
-    for c in checks:
-        prior = newest.get(c.key)
-        if prior is None or c.at == "" or (prior.at != "" and c.at >= prior.at):
-            newest[c.key] = c
-    return {k: c.outcome for k, c in newest.items()}
+    and one with no start time's over any that has one; on a tie, the later-listed. A run
+    GitHub never started replaces only cancelled ones: what an older run found still
+    stands. Twin of ``CIRead.latest``."""
+    def newest(checks: list[CICheck]) -> dict[str, str]:
+        kept: dict[str, CICheck] = {}
+        for c in checks:
+            prior = kept.get(c.key)
+            if prior is None or c.at == "" or (prior.at != "" and c.at >= prior.at):
+                kept[c.key] = c
+        return {k: c.outcome for k, c in kept.items()}
+
+    found = newest([c for c in checks if c.outcome not in (CI_UNSTARTED, CI_CANCELLED)])
+    return {k: found.get(k, o) if o == CI_UNSTARTED else o for k, o in newest(checks).items()}
 
 
 def ci_failing(checks: list[CICheck]) -> list[str]:

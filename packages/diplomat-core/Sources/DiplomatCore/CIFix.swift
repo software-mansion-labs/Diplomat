@@ -10,9 +10,11 @@ public struct CICheck: Equatable {
         /// cancel): a head's still shows red, but a base's says nothing of its code, as a
         /// newer push cancels the run before it.
         case cancelled
-        /// Still running, or ended without a verdict on the code: skipped, stale, waiting
-        /// on a person, or never started (`CIRead.unstarted`).
+        /// Still running, or ended without a verdict on the code: skipped, stale, or
+        /// waiting on a person.
         case undecided
+        /// GitHub never started it (`CIRead.unstarted`).
+        case unstarted
     }
 
     /// `<workflow> / <job>` for a GitHub Actions job, as two workflows may each name one
@@ -89,10 +91,10 @@ public enum CIRead {
             (contexts?.nodes ?? []).compactMap { c -> CICheck? in
                 guard let c else { return nil }
                 if let name = c.name {
-                    return CICheck(name: name, workflow: c.checkSuite?.workflowRun?.workflow?.name,
-                                   status: c.status,
-                                   conclusion: unstarted.contains(c.id ?? "") ? nil : c.conclusion,
-                                   startedAt: c.startedAt)
+                    let run = CICheck(name: name, workflow: c.checkSuite?.workflowRun?.workflow?.name,
+                                      status: c.status, conclusion: c.conclusion, startedAt: c.startedAt)
+                    return unstarted.contains(c.id ?? "")
+                        ? CICheck(key: run.key, outcome: .unstarted, at: run.at) : run
                 }
                 return c.context.map { CICheck(context: $0, state: c.state, createdAt: c.createdAt) }
             }
@@ -175,13 +177,18 @@ public enum CIRead {
     public static func baseRef(_ branch: String) -> String { "refs/heads/\(branch)" }
 
     /// Each key's newest result among `checks`: a re-run's, not the run it replaced, and one
-    /// with no start time's over any that has one.
+    /// with no start time's over any that has one. A run GitHub never started replaces only
+    /// cancelled ones: what an older run found still stands.
     public static func latest(_ checks: [CICheck]) -> [String: CICheck.Outcome] {
-        var newest: [String: CICheck] = [:]
-        for c in checks where newest[c.key].map({ c.at.isEmpty || (!$0.at.isEmpty && c.at >= $0.at) }) ?? true {
-            newest[c.key] = c
+        func newest(_ checks: [CICheck]) -> [String: CICheck.Outcome] {
+            var kept: [String: CICheck] = [:]
+            for c in checks where kept[c.key].map({ c.at.isEmpty || (!$0.at.isEmpty && c.at >= $0.at) }) ?? true {
+                kept[c.key] = c
+            }
+            return kept.mapValues(\.outcome)
         }
-        return newest.mapValues(\.outcome)
+        let found = newest(checks.filter { $0.outcome != .unstarted && $0.outcome != .cancelled })
+        return newest(checks).merging(found) { last, found in last == .unstarted ? found : last }
     }
 
     /// The checks whose newest result among `checks` failed or was cancelled, sorted.

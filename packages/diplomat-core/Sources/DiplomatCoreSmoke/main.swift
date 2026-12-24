@@ -3430,7 +3430,7 @@ do {
     let lockedRollup = try JSONDecoder().decode(CIRead.Tip.self, from: lockedTip).rollup(at: "h")
     let asked = try CIRead.failedRuns(lockedTip)
     check(asked == ["locked", "ran"], "only the failed runs are asked about, got \(asked)")
-    check(lockedRollup?.checks(unstarted: unstarted).map(\.outcome) == [.undecided, .failed, .passed],
+    check(lockedRollup?.checks(unstarted: unstarted).map(\.outcome) == [.unstarted, .failed, .passed],
           "a run GitHub never started has no verdict, one that ran and failed is failed, got "
           + "\(String(describing: lockedRollup?.checks(unstarted: unstarted)))")
     let lockedBase = Data(#"{"data": {"repository": {"ref": {"target": {"history": {"nodes": [{"oid": "m2", "statusCheckRollup": {"contexts": {"nodes": [\#(failed("build", "locked"))]}}}, {"oid": "m1", "statusCheckRollup": {"contexts": {"nodes": [\#(passed)]}}}]}}}}}}"#.utf8)
@@ -3438,6 +3438,18 @@ do {
                                          base: try CIRead.baseCommits(lockedBase, unstarted: unstarted).map(\.checks))
     check(try CIRead.failedRuns(lockedBase) == ["locked"] && baseVerdict == ["build"],
           "a run GitHub never started on the base is no failure there: the older pass decides, got \(baseVerdict)")
+    // One commit can hold several runs of a check, each from a workflow run of its own.
+    func verdict(_ outcomes: CICheck.Outcome...) -> [CICheck.Outcome?] {
+        let runs = outcomes.enumerated().map { CICheck(key: "t", outcome: $1, at: "2026-01-01T0\($0):00:00Z") }
+        return [CIRead.latest(runs)["t"], CIRead.latest(runs.reversed())["t"]]
+    }
+    check(verdict(.failed, .unstarted) == [.failed, .failed] && verdict(.passed, .unstarted) == [.passed, .passed]
+            && verdict(.failed, .cancelled, .unstarted) == [.failed, .failed]
+            && verdict(.failed, .undecided, .unstarted) == [.undecided, .undecided],
+          "a run GitHub never started leaves standing what an older run found, in whichever order they are listed")
+    check(verdict(.cancelled, .unstarted) == [.unstarted, .unstarted]
+            && verdict(.unstarted, .failed) == [.failed, .failed] && verdict(.unstarted, .cancelled) == [.cancelled, .cancelled],
+          "it replaces a run cancelled before it, and is itself replaced by any newer run")
 
     let unjudged = PRSnapshot(number: 4, title: "t", url: "https://github.com/o/r/pull/4", isDraft: false,
                               mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
