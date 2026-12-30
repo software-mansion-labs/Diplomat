@@ -18,11 +18,12 @@ machines best first, each with:
 - what it is: OS, CPU and cores, GPU, RAM, the toolchains on its login PATH, its home dir;
 - how loaded it is: load average now, over 5 minutes and since the last scan, spare
   cores, available RAM, swap, free disk;
+- a `NOTE` from the operator, on a machine that has one: what suits it and what does not;
 - `WARNING:` lines for what makes it a poor choice right now (overloaded, memory
   pressure, swap nearly full on Linux, low disk).
 
 Take the first machine without warnings that has the toolchain your job needs and the
-disk for its inputs and outputs. Load is re-read every minute; pass `refresh: true` only
+disk for its inputs and outputs, and whose note does not rule the job out. Load is re-read every minute; pass `refresh: true` only
 when you need a fresh read of everything (it takes a few seconds).
 
 ## 2. Run the work there

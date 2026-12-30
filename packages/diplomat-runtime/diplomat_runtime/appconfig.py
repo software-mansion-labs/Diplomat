@@ -94,6 +94,8 @@ REMOTE_MACHINE_EXCLUDE = "remoteMachineExclude"
 #: ``{name: ISO-8601 instant}``: machines the remote-machines daemon still reads but
 #: offers no agent until then.
 REMOTE_MACHINE_EXCLUDE_UNTIL = "remoteMachineExcludeUntil"
+#: ``{name: text}``: the operator's note on a machine, which agents read in ``list-machines``.
+REMOTE_MACHINE_NOTES = "remoteMachineNotes"
 #: ARM's share, in percent, of the remote-machines daemon's ranking weight: an ARM
 #: machine's spare cores count this much, any other's the rest. Only reorders machines.
 REMOTE_MACHINE_ARM_BIAS = "remoteMachineArmBias"

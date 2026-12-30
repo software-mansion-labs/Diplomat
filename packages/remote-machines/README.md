@@ -97,6 +97,17 @@ the daemon keeps the machine id each name last reached in `machine-ids.json`, wi
 host key known_hosts held then, so a different machine later accepted at one of those
 names is not taken for it.
 
+## Notes on machines
+
+`remoteMachineNotes` in `~/.diplomat/config.json` is `{name: text}`: a sentence on what a
+machine is good for or cannot do ("Termux on a phone: compiles fine, but Blender and QEMU
+do not run"). Diplomat's Machines screen shows and writes it, and an agent reads it on the
+machine's `NOTE` line in `list-machines`. It advises; it does not reorder or hide a machine.
+
+Entries name machines as the exclusion keys do, and are applied as promptly. Each machine in
+the snapshot carries `note: {text, by}` or null, `by` listing the entries that name it. When
+there are several, the first gives the text.
+
 ## Reading a machine
 
 [`src/probe.sh`](src/probe.sh) is fed to `ssh <target> sh -s` (and to a local `sh` for

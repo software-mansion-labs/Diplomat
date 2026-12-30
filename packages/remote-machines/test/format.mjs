@@ -2,7 +2,7 @@
 // on a non-22 port gets explicit `ssh -p` / `rsync -e` forms (rsync cannot parse an
 // ssh:// target), a changed host key is not reported as a never-accepted one, names
 // other machines chose for themselves are never shown, and the header points at a
-// login shell.
+// login shell, and the operator's note stands on the machine it is about.
 // Run: node test/format.mjs
 
 import assert from 'node:assert/strict';
@@ -20,7 +20,7 @@ const text = formatSnapshot({
   local: machine({ target: null }),
   machines: [
     machine({ target: 'ssh://box.local:2222', hostname: 'box.local', port: 2222 }),
-    machine({ target: 'alpha', hostname: 'alpha.local', port: 22, sources: ['ssh-config'] }),
+    machine({ target: 'alpha', hostname: 'alpha.local', port: 22, sources: ['ssh-config'], note: { text: 'No GPU driver', by: ['alpha'] } }),
   ],
   excluded: [
     machine({ target: 'paused', excluded: { until: '2026-11-09T13:30:00Z' } }),
@@ -55,6 +55,12 @@ check('machines the operator took out of the pool are named as not usable, never
   const at = new Date('2026-11-09T13:30:00Z').toTimeString().slice(0, 5);
   assert.ok(text.includes(`Not usable (6) - taken out of the pool by the operator: paused (until ${at}), banned;`), text);
   assert.ok(!/^\d+\. (paused|banned)/m.test(text), text);
+});
+
+check('a note stands on its own machine only', () => {
+  const [, alpha] = text.split(/^2\. /m);
+  assert.match(alpha, /^alpha - .*\n {3}Linux .*\n {3}NOTE from the operator: No GPU driver\n/);
+  assert.equal(text.match(/NOTE/g).length, 1, text);
 });
 
 check('the header points at a login shell', () => {

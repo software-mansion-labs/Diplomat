@@ -5504,6 +5504,26 @@ do {
     check(pauseEdits.count == 1
           && (pauseEdits[0](cfgIn)[MachineExclusions.untilKey] as? [String: String])?["b"]
              == "2026-11-09T13:00:00.000Z", "a pause writes only the pause map")
+    // A note replaces every entry of its machine and leaves the other machines' alone.
+    let notedJSON = #"""
+    {"id":"a","target":"a.local","aliases":["A2"],"status":"ok",
+     "note":{"text":"No GPU","by":["A2","10.0.0.21"]}}
+    """#
+    let noted = try JSONDecoder().decode(RemoteMachine.self, from: Data(notedJSON.utf8))
+    check(noted.note?.text == "No GPU" && snap.machines[0].note == nil, "a note is read, and its absence")
+    check(MachineNotes.key == "remoteMachineNotes" && MachineNotes.maxLength == 200,
+          "the note key and length match the Linux side's")
+    let noteCfg: [String: Any] = ["repoRoot": "/r", MachineNotes.key: ["a2": "x", "10.0.0.21": "y", "b": "z"]]
+    let renoted = MachineNotes.setting("  Slow,\n builds only ", on: noted, target: "a.local", in: noteCfg)
+    check(renoted[MachineNotes.key] as? [String: String] == ["b": "z", "a.local": "Slow, builds only"],
+          "a note replaces its machine's entries, on one line, got \(renoted)")
+    check(MachineNotes.setting(" \n", on: noted, target: "a.local", in: noteCfg)[MachineNotes.key]
+          as? [String: String] == ["b": "z"], "an empty note removes it")
+    let lastNote = MachineNotes.setting("", on: noted, target: "a.local", in: ["repoRoot": "/r", MachineNotes.key: ["a2": "x"]])
+    check(lastNote.keys.sorted() == ["repoRoot"], "the last note takes its key with it, got \(lastNote)")
+    check(MachineNotes.auditText(" No\nGPU", target: "a") == "Noted on a: No GPU"
+          && MachineNotes.auditText(" ", target: "a") == "Removed the note on a", "a note's audit lines match Linux's")
+
     // The ARM bias reads as the daemon's `settings()` + `byRank` do: default 70, clamped to 0-100.
     check(MachineArmBias.key == "remoteMachineArmBias", "the ARM bias key is the daemon's")
     let biasCases: [(Double, Int)] = [

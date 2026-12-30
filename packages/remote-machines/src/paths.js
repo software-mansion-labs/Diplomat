@@ -17,8 +17,8 @@ export const IDS_PATH = path.join(BASE_DIR, 'machine-ids.json'); // {candidate k
 export const LOG_PATH = path.join(BASE_DIR, 'daemon.log');
 
 // Diplomat's cross-process settings, relocated by the same DIPLOMAT_CONFIG the
-// applets honour: remoteMachineHosts, remoteMachineExclude, remoteMachineExcludeUntil and
-// remoteMachineArmBias.
+// applets honour: remoteMachineHosts, remoteMachineExclude, remoteMachineExcludeUntil,
+// remoteMachineNotes and remoteMachineArmBias.
 export const CONFIG_PATH = process.env.DIPLOMAT_CONFIG
   ? process.env.DIPLOMAT_CONFIG.replace(/^~(?=$|\/)/, os.homedir())
   : path.join(os.homedir(), '.diplomat', 'config.json');
