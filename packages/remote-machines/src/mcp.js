@@ -24,7 +24,8 @@ const INSTRUCTIONS =
   'many agents at once. For ANY task that produces an artifact - a build, a compiled binary or app ' +
   'bundle, a test or lint run, a package, a container image, a render or video, generated docs, a ' +
   'dataset, a benchmark - PREFER running it on a remote machine instead of this one. Before such ' +
-  'work, call list-machines and pick a machine without warnings and with spare cores, RAM and disk. ' +
+  'work, call list-machines and pick a machine without warnings, whose note does not rule the job out, ' +
+  'with spare cores, RAM and disk. ' +
   'Then copy the inputs there (`ssh <target> mkdir -p offload/<task>`, then `rsync -az --exclude ' +
   'node_modules --exclude .git <dir>/ <target>:offload/<task>/`, or `git clone`/`git fetch` of pushed ' +
   'work), and run the work through a login shell, which a plain `ssh <target> <command>` is not (its PATH ' +
@@ -42,7 +43,8 @@ const TOOLS = [
     description:
       'List the machines you can offload work to over SSH, best first, with what each can do (OS, CPU, ' +
       'GPU, RAM, toolchains) and how loaded it is right now (load average now, over 5 minutes and since ' +
-      'the last scan, free RAM, swap, free disk), plus this machine for comparison. Call it BEFORE any ' +
+      'the last scan, free RAM, swap, free disk) and the note its operator left on it, plus this machine ' +
+      'for comparison. Call it BEFORE any ' +
       'build, test run or other work that produces an artifact, and run that work on the best machine ' +
       'it lists. Load is re-read every minute; pass refresh: true to rediscover machines and re-read ' +
       'everything now (takes a few seconds).',

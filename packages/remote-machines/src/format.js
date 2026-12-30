@@ -38,6 +38,7 @@ function tools(m) {
 function machine(m, now) {
   const lines = [
     `   ${hardware(m)}`,
+    ...(m.note ? [`   NOTE from the operator: ${m.note.text}`] : []),
     `   ${loadLine(m)}`,
   ];
   if (m.target) lines.push(`   tools on the login PATH: ${tools(m)} · home ${m.home}`);

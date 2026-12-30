@@ -20,7 +20,8 @@
 // The operator can take a machine out of the pool in Diplomat's settings: for good
 // (remoteMachineExclude: it is not contacted at all) or until a time
 // (remoteMachineExcludeUntil: it is still read, so its load stays on show). Either is
-// applied within CONFIG_POLL_MS of the settings changing.
+// applied within CONFIG_POLL_MS of the settings changing, and so are the operator's notes
+// on machines (remoteMachineNotes), which agents read in list-machines.
 
 import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -58,12 +59,17 @@ function settings() {
     ? Object.entries(until).map(([name, at]) => [name, typeof at === 'string' ? Date.parse(at) : NaN])
       .filter(([name, at]) => name.trim() && at > Date.now())
     : [];
+  const noted = c?.remoteMachineNotes;
+  const notes = noted && typeof noted === 'object' && !Array.isArray(noted)
+    ? Object.entries(noted).map(([name, text]) => [name, typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : ''])
+      .filter(([name, text]) => name.trim() && text)
+    : [];
   const bias = c?.remoteMachineArmBias;
   const armBias = typeof bias === 'number' && Number.isFinite(bias) ? bias : ARM_BIAS_DEFAULT;
-  return { hosts: list(c?.remoteMachineHosts), exclude: list(c?.remoteMachineExclude), paused, armBias };
+  return { hosts: list(c?.remoteMachineHosts), exclude: list(c?.remoteMachineExclude), paused, notes, armBias };
 }
 
-// ---- exclusion --------------------------------------------------------------
+// ---- exclusion and notes ----------------------------------------------------
 
 // The status a candidate has before any probe.
 function baseStatus(c) {
@@ -93,28 +99,30 @@ function learnId(rec) {
   try { atomicWrite(IDS_PATH, Object.fromEntries(knownIds), 0o644); } catch (e) { log('ids write failed', String(e)); }
 }
 
-let exclusions = Promise.resolve(); // the last applyExclusions() call
+let marking = Promise.resolve(); // the last applySettings() call
 let nextExpiry = Infinity;
 
-/// Marks each record with the operator's exclusion, read from the settings once the calls
+/// Marks each record with the operator's exclusion and note, read from the settings once the calls
 /// before it are done: rec.excluded is {until: null} for good or {until: iso} for a while,
 /// with `by` the settings entries that name the machine, or null. A record excluded for
-/// good is not probed; one let back in is probed by the next scan.
-function applyExclusions() {
-  exclusions = exclusions.catch(() => {}).then(markExclusions);
-  return exclusions;
+/// good is not probed; one let back in is probed by the next scan. rec.note is likewise
+/// {text, by} or null; of several entries naming one machine, the first gives the text.
+function applySettings() {
+  marking = marking.catch(() => {}).then(markRecords);
+  return marking;
 }
 
-async function markExclusions() {
+async function markRecords() {
   const s = settings();
   const matcher = async (name) => ({ name, match: await nameMatcher([name]) });
-  const [forGood, paused] = await Promise.all([
+  const [forGood, paused, notes] = await Promise.all([
     Promise.all(s.exclude.map(matcher)),
     Promise.all(s.paused.map(async ([name, at]) => ({ ...(await matcher(name)), at }))),
+    Promise.all(s.notes.map(async ([name, text]) => ({ ...(await matcher(name)), text }))),
   ]);
   nextExpiry = Math.min(...paused.map((p) => p.at));
   const named = (list, rec) => list.filter((e) => e.match(rec));
-  // Entries that exclude a machine under one name hold all its other names too.
+  // Entries that name a machine by one of its names hold for all the others too.
   const byId = (list) => {
     const out = new Map();
     for (const rec of records.values()) {
@@ -124,12 +132,14 @@ async function markExclusions() {
     }
     return out;
   };
-  const [gone, held] = [byId(forGood), byId(paused)];
+  const [gone, held, noted] = [byId(forGood), byId(paused), byId(notes)];
   for (const rec of records.values()) {
     const id = machineIdOf(rec);
     const permanentBy = [...new Set([...named(forGood, rec), ...(gone.get(id) ?? [])].map((e) => e.name))];
     const pausedBy = [...new Set([...named(paused, rec), ...(held.get(id) ?? [])])];
     const by = [...new Set([...permanentBy, ...pausedBy.map((e) => e.name)])];
+    const notedBy = notes.filter((e) => e.match(rec) || noted.get(id)?.includes(e));
+    rec.note = notedBy.length ? { text: notedBy[0].text, by: notedBy.map((e) => e.name) } : null;
     const at = Math.max(...pausedBy.map((p) => p.at));
     const permanent = permanentBy.length > 0;
     rec.excluded = permanent ? { until: null, by } : at > 0 ? { until: new Date(at).toISOString(), by } : null;
@@ -148,7 +158,7 @@ function watchConfig() {
     // A pause that ran out lets its machine back in as promptly as a settings change.
     if (now === configStamp && Date.now() < nextExpiry) return;
     configStamp = now;
-    await applyExclusions();
+    await applySettings();
     publish();
     // A machine let back in is read now rather than at the next interval.
     if ([...records.values()].some((r) => r.status === 'new' && r.trusted)) scan();
@@ -221,7 +231,7 @@ async function scanOnce(discover) {
       if (c.proxied || !c.trusted) Object.assign(rec, baseStatus(c));
     }
   }
-  await applyExclusions();
+  await applySettings();
   // A machine that answered before and stopped is retried at every scan, not left
   // unreachable until the next discovery.
   const lost = (r) => r.status === 'unreachable' && r.info;
@@ -265,7 +275,7 @@ function view(rec) {
     ...(rec.latencyMs != null ? { latencyMs: rec.latencyMs } : {}),
     probedAt: rec.probedAt ?? null,
     capabilitiesAt: rec.capabilitiesAt ?? null,
-    ...(rec.target ? { excluded: rec.excluded ?? null } : {}),
+    ...(rec.target ? { excluded: rec.excluded ?? null, note: rec.note ?? null } : {}),
   };
   if (rec.status === 'ok') {
     m.spareCores = spareCores(rec);
