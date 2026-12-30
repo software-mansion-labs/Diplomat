@@ -18,6 +18,7 @@ from test_autofix import fake_probes
 from diplomat_app import bans, pipelineview
 from diplomat_app.pipelineview import EventRow, PipelineView, two_lines
 from diplomat_app.store import PIPELINE_ATTEMPTS, Store
+from diplomat_app.widgets import dim_color
 from diplomat_runtime import autofix, comms, review
 from diplomat_runtime.prref import LocalRepo
 from diplomat_runtime.models import Fmt
@@ -489,9 +490,11 @@ def test_the_painted_cards_show_the_dimming_and_the_lock(store):
     # #6 is unrated and #8 done: one grey stripe, and the done one painted faded.
     assert stripe(I6) == "#ff9aa0a6"
     assert stripe(I8) != stripe(I6)
-    mid = canvas.palette().color(QPalette.ColorRole.Mid).name(QColor.NameFormat.HexArgb)
-    assert lock(I7) == mid
-    assert lock(I6) != mid
+    dim, bare = dim_color(), QColor(lock(I6))
+    over = [round(d * dim.alphaF() + b * (1 - dim.alphaF())) for d, b in
+            zip(dim.getRgb()[:3], bare.getRgb()[:3], strict=True)]
+    assert QColor(lock(I7)).getRgb()[:3] == pytest.approx(over, abs=2)
+    assert lock(I7) != lock(I6)
 
 
 @pytest.mark.parametrize("family", ["DejaVu Sans", None])
