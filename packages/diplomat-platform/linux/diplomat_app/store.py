@@ -7454,7 +7454,7 @@ class Store(QObject):
             self._after_machines_action()
         self._machines_action(work)
 
-    def _machine_exclusion_async(self, action: str, write, what: str) -> None:
+    def _machine_setting_async(self, action: str, write, what: str) -> None:
         """``write(now)`` to the shared config, logged with what really happened. A
         daemon that is not running applies nothing, so an installed one is started; the
         socket says whether one runs, as ``daemonRunning`` may be 15 s old."""
@@ -7473,24 +7473,30 @@ class Store(QObject):
 
     def pause_machine_async(self, m: remotemachines.Machine, seconds: float) -> None:
         until = Fmt.clock(datetime.fromtimestamp(time.time() + seconds, tz=timezone.utc))
-        self._machine_exclusion_async(
+        self._machine_setting_async(
             "machine-pause", lambda now: remotemachines.pause(m, seconds, now),
             f"Paused {m.target} until {until}")
 
     def exclude_machine_async(self, m: remotemachines.Machine) -> None:
-        self._machine_exclusion_async(
+        self._machine_setting_async(
             "machine-exclude", lambda now: remotemachines.exclude(m, now),
             f"Excluded {m.target} from the pool")
 
     def resume_machine_async(self, m: remotemachines.Machine) -> None:
-        self._machine_exclusion_async(
+        self._machine_setting_async(
             "machine-resume", lambda now: remotemachines.resume(m, now),
             f"Resumed {m.target}")
 
     def include_machine_async(self, m: remotemachines.Machine) -> None:
-        self._machine_exclusion_async(
+        self._machine_setting_async(
             "machine-include", lambda now: remotemachines.include(m, now),
             f"Put {m.target} back in the pool")
+
+    def note_machine_async(self, m: remotemachines.Machine, text: str) -> None:
+        line = " ".join(text.split())
+        self._machine_setting_async(
+            "machine-note", lambda now: remotemachines.set_note(m, line),
+            f"Noted on {m.target}: {line}" if line else f"Removed the note on {m.target}")
 
     # MARK: the Diplomacy Network
     #

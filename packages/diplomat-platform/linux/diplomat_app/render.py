@@ -404,7 +404,7 @@ def _machines_screen_fixture(store: Store, mode: str) -> None:
     def machine(mid, target, user, host, *, os_name, arch, cpu, cores, total_gb,
                 load, avail_gb, ssh, disk_gb, aliases=(), port=22, gpus=(),
                 sources=("ssh-config",), warnings=(), excluded=None, pressure=None,
-                status="ok"):
+                status="ok", note=None):
         total, avail = total_gb * rm.GB, avail_gb * rm.GB
         m = {"id": mid, "target": target, "hostname": host, "user": user, "port": port,
              "sources": list(sources), "status": status, "machineName": target,
@@ -416,7 +416,8 @@ def _machines_screen_fixture(store: Store, mode: str) -> None:
              "gpus": [{"name": g} for g in gpus],
              "os": {"name": os_name, "kernel": "", "arch": arch},
              "cpu": {"model": cpu}, "probedAt": iso(at - 20),
-             "capabilitiesAt": iso(at - 180), "excluded": excluded}
+             "capabilitiesAt": iso(at - 180), "excluded": excluded,
+             "note": {"text": note, "by": [target]} if note else None}
         if aliases:
             m["aliases"] = list(aliases)
         if status == "ok":
@@ -436,7 +437,9 @@ def _machines_screen_fixture(store: Store, mode: str) -> None:
         machine("77fe-build-box", "build-box", "ci", "10.0.4.12", port=2222,
                 os_name="Ubuntu 24.04", arch="x86_64", cpu="AMD Ryzen 9 7950X", cores=32,
                 total_gb=64, load=9.6, avail_gb=37.8, ssh=3, disk_gb=812,
-                gpus=("NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 4090")),
+                gpus=("NVIDIA GeForce RTX 4090", "NVIDIA GeForce RTX 4090"),
+                note="Shared with the web team on weekdays, so keep renders to evenings. "
+                     "CUDA 12 only: anything built for 11 fails to load."),
         machine("5d02-mac-mini", "mac-mini", "ci", "mac-mini.lan", os_name="macOS 26.4",
                 arch="arm64", cpu="Apple M2", cores=8, total_gb=16, load=9.2,
                 avail_gb=3.5, ssh=2, disk_gb=14,
@@ -450,13 +453,14 @@ def _machines_screen_fixture(store: Store, mode: str) -> None:
         machine("9e41-old-laptop", "old-laptop", "ignacy", "old-laptop.local",
                 os_name="Ubuntu 22.04", arch="x86_64", cpu="Intel Core i7-8550U", cores=8,
                 total_gb=16, load=0.4, avail_gb=11, ssh=0, disk_gb=88,
-                excluded={"until": None, "by": ["old-laptop"]}, status="excluded"),
+                excluded={"until": None, "by": ["old-laptop"]}, status="excluded",
+                note="Battery is swollen, leave it off."),
     ]
     local = machine("local-mbp", None, None, None, os_name="macOS 27.0", arch="arm64",
                     cpu="Apple M3 Max", cores=14, total_gb=36, load=8.4, avail_gb=7.2,
                     ssh=0, disk_gb=402, sources=(), pressure="warning",
                     warnings=("memory pressure warning",))
-    for k in ("target", "hostname", "user", "port", "sources", "excluded"):
+    for k in ("target", "hostname", "user", "port", "sources", "excluded", "note"):
         local.pop(k)
     local["machineName"] = "ignacy-mbp"
 
