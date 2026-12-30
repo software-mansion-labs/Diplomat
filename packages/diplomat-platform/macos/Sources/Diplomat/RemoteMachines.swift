@@ -3,7 +3,7 @@ import DiplomatCore
 
 /// Bridge to the remote-machines MCP (`packages/remote-machines`): a viewer of its daemon's
 /// snapshot and history, a driver of its installer, and the writer of the operator's
-/// exclusions, which the daemon reads from config.json.
+/// exclusions and notes, which the daemon reads from config.json.
 enum RemoteMachines {
     static let package = NodePackage.remoteMachines
 
@@ -58,5 +58,10 @@ enum RemoteMachines {
         let current = MachineExclusions(config: AppConfig.read())
         let next = current.applying(action, target: target, names: names, now: now)
         return next.edits(from: current).allSatisfy(AppConfig.update)
+    }
+
+    /// Writes the operator's note on `machine` and says whether it landed.
+    static func applyNote(_ text: String, on machine: RemoteMachine, target: String) -> Bool {
+        AppConfig.update { MachineNotes.setting(text, on: machine, target: target, in: $0) }
     }
 }

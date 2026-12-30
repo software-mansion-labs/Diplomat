@@ -2,7 +2,7 @@ import Foundation
 
 /// The remote-machines daemon's files as the Machines screens read them
 /// (`packages/remote-machines`): the snapshot (`state.json`), the usage history
-/// (`history.json`), and the operator's exclusions and ARM bias in config.json. Decode
+/// (`history.json`), and the operator's exclusions, notes and ARM bias in config.json. Decode
 /// and pure logic only, so it is checked by the core smoke test on Linux too.
 
 // MARK: - state.json
@@ -47,6 +47,11 @@ public struct RemoteMachine: Decodable, Equatable, Identifiable {
 
         private enum CodingKeys: String, CodingKey { case until, by }
     }
+    /// The operator's note. `by`: the settings entries that name this machine for one.
+    public struct Note: Decodable, Equatable {
+        public let text: String
+        public let by: [String]?
+    }
     /// The fractions the daemon ranks and warns by: `cpu` is the 1-minute load per core
     /// (above 1 when overloaded), `memory` the share of RAM not available.
     public struct Usage: Decodable, Equatable {
@@ -75,6 +80,7 @@ public struct RemoteMachine: Decodable, Equatable, Identifiable {
     public let cpu: CPU?
     public let probedAt: String?
     public let excluded: Exclusion?
+    public let note: Note?
     /// Only while `status` is `ok`.
     public let spareCores: Double?
     public let usage: Usage?
@@ -391,6 +397,40 @@ public struct MachineExclusions: Equatable {
             MachinesSnapshot.date(at).map { $0 > now } ?? true
         }
         return next
+    }
+}
+
+// MARK: - notes (config.json)
+
+/// `remoteMachineNotes`: the operator's note on a machine (name -> text), which agents read
+/// in `list-machines`.
+public enum MachineNotes {
+    /// Same key and length on the Linux side.
+    public static let key = "remoteMachineNotes"
+    /// A sentence or two, as agents read every machine's.
+    public static let maxLength = 200
+
+    /// `text` on one line.
+    public static func line(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// `config` with `text` as the only note of `machine`, called `target`; without any
+    /// text, the machine has none. An emptied key is removed.
+    public static func setting(_ text: String, on machine: RemoteMachine, target: String,
+                               in config: [String: Any]) -> [String: Any] {
+        let ours = Set((machine.names + (machine.note?.by ?? []) + [target]).map { $0.lowercased() })
+        var notes = (config[key] as? [String: Any] ?? [:]).filter { !ours.contains($0.key.lowercased()) }
+        let line = line(text)
+        if !line.isEmpty { notes[target] = line }
+        var next = config
+        next[key] = notes.isEmpty ? nil : notes
+        return next
+    }
+
+    public static func auditText(_ text: String, target: String) -> String {
+        let line = line(text)
+        return line.isEmpty ? "Removed the note on \(target)" : "Noted on \(target): \(line)"
     }
 }
 

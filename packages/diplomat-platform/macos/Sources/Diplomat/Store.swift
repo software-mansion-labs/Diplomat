@@ -57,7 +57,7 @@ final class Store: ObservableObject {
     @Published private(set) var machinesBusy = false
     private var machinesActions = 0
     /// Whether the last exclusion change failed to reach config.json.
-    @Published private(set) var machineExclusionFailed = false
+    @Published private(set) var machineSettingFailed = false
 
     /// The daemon's last `GET /state` answer; nil while it does not answer, or the switch
     /// is off.
@@ -2323,20 +2323,10 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Writes the change to config.json, which a running daemon applies within a second.
-    /// One that is not running is started, or the screen would keep showing its last
-    /// snapshot, which predates the change.
     func setMachineExclusion(_ action: MachineExclusions.Action, for machine: RemoteMachine) {
         guard writesConfig, let target = machine.target else { return }
         let now = Date()
         let ok = RemoteMachines.applyExclusion(action, target: target, names: machine.names, now: now)
-        machineExclusionFailed = !ok
-        if ok, machinesInstall?.installed == true {
-            Task {
-                let listening = await Task.detached { RemoteMachines.listening() }.value
-                if !listening { await startMachinesDaemon() }
-            }
-        }
         let verb: String, what: String
         switch action {
         case .pause(let d):
@@ -2351,6 +2341,26 @@ final class Store: ObservableObject {
         case .include:
             verb = "machine-include"
             what = "Put \(target) back in the pool"
+        }
+        machineSettingWritten(ok, verb, what)
+    }
+
+    func setMachineNote(_ text: String, on machine: RemoteMachine) {
+        guard writesConfig, let target = machine.target else { return }
+        machineSettingWritten(RemoteMachines.applyNote(text, on: machine, target: target),
+                              "machine-note", MachineNotes.auditText(text, target: target))
+    }
+
+    /// Logs a change to config.json, which a running daemon applies within a second. One
+    /// that is not running is started, or the screen would keep showing its last snapshot,
+    /// which predates the change.
+    private func machineSettingWritten(_ ok: Bool, _ verb: String, _ what: String) {
+        machineSettingFailed = !ok
+        if ok, machinesInstall?.installed == true {
+            Task {
+                let listening = await Task.detached { RemoteMachines.listening() }.value
+                if !listening { await startMachinesDaemon() }
+            }
         }
         AuditLog.log("panel", verb, ok ? what : "\(what) FAILED: config.json was not written")
         refreshAudit()

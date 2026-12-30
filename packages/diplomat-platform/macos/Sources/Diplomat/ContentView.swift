@@ -1587,7 +1587,8 @@ struct AuditRow: View {
         case "repair-done":          return "wrench.and.screwdriver"
         case "allocator-install", "allocator-uninstall": return "shippingbox.fill"
         case "machine-pause", "machine-resume", "machine-exclude", "machine-include",
-             "machines-install", "machines-uninstall", MachinesScan.action: return "server.rack"
+             "machine-note", "machines-install", "machines-uninstall", MachinesScan.action:
+            return "server.rack"
         case NetworkAudit.offer, NetworkAudit.claimed, NetworkAudit.done, NetworkAudit.withdraw,
              NetworkAudit.join, NetworkAudit.invite, NetworkAudit.leave, NetworkAudit.start,
              NetworkAudit.stop:
