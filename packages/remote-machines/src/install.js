@@ -30,6 +30,10 @@ const CLAUDE_MD_BODY = [
   '(`ssh <target> \'$SHELL -l -s\' <<\'EOF\'`; a plain `ssh <target> <command>` misses Homebrew), copy',
   'back only the artifacts, and delete the remote directory when done.',
   '',
+  '**Declare what you put on a machine** with `declare-machine-use`, before you put it there: what is',
+  'yours and for how long. Call `update-machine-use` if you need longer, and `end-machine-use` once you',
+  'have removed it all. Past the declared time a cleanup agent removes everything you listed.',
+  '',
   'Stay on this machine when no remote machine is usable, when the work needs something only this',
   'machine has (simulators and devices, the GUI, local services, credentials that must not leave',
   'it), or when the remote lacks the toolchain. Never copy secrets to a remote, and leave nothing',
@@ -48,7 +52,8 @@ const claude = claudeCodeInstall({
   backupSuffix: 'bak-rm',
 });
 const { installed } = claude;
-// The daemon holds nothing worth waiting for: its table is rebuilt by the next scan.
+// The daemon holds nothing worth waiting for: its table is rebuilt by the next scan, and
+// manifests are on disk.
 const { startDaemon, stopDaemon, restartDaemon } = daemonControl({ client, discoveryPath: DISCOVERY_PATH, restartExitMs: 10000 });
 
 async function status() {

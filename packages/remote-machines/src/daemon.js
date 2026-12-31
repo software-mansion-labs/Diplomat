@@ -6,13 +6,17 @@
 //   POST /scan   {ownerPid, full} -> probe now (full: discover and re-read capabilities too);
 //                                    without ownerPid nothing is attached
 //   GET  /state                   -> the snapshot (after the first scan)
+//   POST /manifest/declare {machine, task, owns, minutes} -> the manifest (manifests.js)
+//   POST /manifest/update  {id, minutes?, owns?}
+//   POST /manifest/end     {id}
+//   POST /manifest/clean   {id}   -> takes a due cleanup, for the caller to start its agent
 //   GET  /health
 //
 // Every PROBE_INTERVAL_MS it re-reads the load of each machine that has answered, now or
 // before; every DISCOVERY_INTERVAL_MS it also re-discovers candidates (discovery.js),
 // re-reads capabilities and retries the ones that never answered. Each reading also goes into
-// history.json. It exits once no session it serves is alive for IDLE_EXIT_MS, so
-// nothing is probed for nobody.
+// history.json. It exits once no session it serves is alive for IDLE_EXIT_MS and no
+// manifest is open, so nothing is probed for nobody.
 //
 // The operator sets how strongly ARM machines are preferred to others in Diplomat's
 // settings (remoteMachineArmBias); it changes the order machines are listed in, nothing else.
@@ -29,10 +33,13 @@ import { atomicWrite, pidAlive, procIdentity, readJson, sweepDeadTmp } from '../
 import { createLog } from '../../daemon-core/src/log.js';
 import { NO_ROUTE, jsonServer, listenSingleton, socketHealthy } from '../../daemon-core/src/serve.js';
 import {
-  BASE_DIR, SOCKET_PATH, DISCOVERY_PATH, STATE_PATH, HISTORY_PATH, IDS_PATH, LOG_PATH, CONFIG_PATH,
+  BASE_DIR, SOCKET_PATH, DISCOVERY_PATH, STATE_PATH, HISTORY_PATH, IDS_PATH, MANIFESTS_PATH, LOG_PATH, CONFIG_PATH,
   PROBE_INTERVAL_MS, DISCOVERY_INTERVAL_MS, IDLE_EXIT_MS, CLIENT_CHECK_MS, LOAD_GAP_MIN_MS,
   HISTORY_MS, CONFIG_POLL_MS, RETRY_DELAY_MS, ARM_BIAS_DEFAULT,
 } from './paths.js';
+import {
+  declare, dropAbandoned, dueCleanups, end, isOverdue, openManifests, takeCleanup, update,
+} from './manifests.js';
 import { candidates, killAll, mapLimit, nameMatcher, SOURCES } from './discovery.js';
 import { probe, describe, byRank, meanLoadBetween, spareCores, usage, warnings } from './probe.js';
 
@@ -356,6 +363,9 @@ function publish() {
   const read = (list) => list.filter((m) => m.status === 'ok' && m.id !== localId);
   record([local, ...live, ...read(pausedViews)]);
   const rank = byRank(settings().armBias);
+  try {
+    for (const m of dropAbandoned()) log('manifest dropped, never cleaned up:', JSON.stringify(m));
+  } catch (e) { log('manifests write failed', String(e)); }
   snapshot = {
     updatedAt: new Date().toISOString(),
     discoveredAt: lastDiscoveryAt ? new Date(lastDiscoveryAt).toISOString() : null,
@@ -370,8 +380,29 @@ function publish() {
       ...[...forGood.values()].sort((a, b) => a.target.localeCompare(b.target)),
     ],
     unavailable: unavailable.sort((a, b) => a.status.localeCompare(b.status) || a.target.localeCompare(b.target)),
+    manifests: openManifests().map((m) => ({ ...m, overdue: isOverdue(m) })),
+    cleanups: dueCleanups(live),
   };
   try { atomicWrite(STATE_PATH, snapshot, 0o644); } catch (e) { log('state write failed', String(e)); }
+}
+
+// ---- manifests ----------------------------------------------------------------
+
+// The usable machine an agent names by its target, an alias or its host name.
+function usable(name) {
+  const n = String(name ?? '').trim().toLowerCase();
+  const found = snapshot.machines.find((m) => [m.target, m.hostname, ...(m.aliases ?? [])].some((x) => x.toLowerCase() === n));
+  if (found) return found;
+  const names = snapshot.machines.map((m) => m.target).join(', ') || 'none right now';
+  throw Object.assign(new Error(`no usable machine is called "${n}"; usable: ${names}`), { statusCode: 404 });
+}
+
+// `change`'s answer, with the snapshot already showing it.
+async function onManifests(change) {
+  await firstScan;
+  const result = change();
+  publish();
+  return result;
 }
 
 // ---- sessions ---------------------------------------------------------------
@@ -387,7 +418,7 @@ function checkClients() {
     // A pid reused by another process is not the session that attached.
     if (!pidAlive(pid) || (identity && procIdentity(pid) !== identity)) clients.delete(pid);
   }
-  if (clients.size) lastClientSeenAt = Date.now();
+  if (clients.size || openManifests().length) lastClientSeenAt = Date.now();
   else if (Date.now() - lastClientSeenAt >= IDLE_EXIT_MS) {
     log('no agent session for', IDLE_EXIT_MS / 1000, 's; exiting');
     bye();
@@ -402,6 +433,10 @@ const server = jsonServer(async (route, p) => {
     case 'GET /state': await firstScan; return snapshot;
     case 'POST /attach': attach(p.ownerPid); return { ok: true };
     case 'POST /scan': attach(p.ownerPid); await scan(!!p.full); return snapshot;
+    case 'POST /manifest/declare': return onManifests(() => declare(usable(p.machine), p));
+    case 'POST /manifest/update': return onManifests(() => update(p));
+    case 'POST /manifest/end': return onManifests(() => end(p));
+    case 'POST /manifest/clean': return onManifests(() => takeCleanup(p));
     default: return NO_ROUTE;
   }
 });
@@ -432,7 +467,7 @@ function bye() {
 async function start() {
   fs.mkdirSync(BASE_DIR, { recursive: true });
   if (await socketHealthy(SOCKET_PATH)) { log('another daemon is already live; exiting'); process.exit(0); }
-  for (const f of [DISCOVERY_PATH, STATE_PATH, HISTORY_PATH, IDS_PATH]) sweepDeadTmp(f);
+  for (const f of [DISCOVERY_PATH, STATE_PATH, HISTORY_PATH, IDS_PATH, MANIFESTS_PATH]) sweepDeadTmp(f);
   listenSingleton({ server, socketPath: SOCKET_PATH, log, onListening });
   process.on('SIGINT', bye);
   process.on('SIGTERM', bye);

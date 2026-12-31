@@ -23,8 +23,7 @@ Everything it owns lives under `~/.diplomat/remote-machines/` (`RM_BASE_DIR` red
 
 ## What an agent sees
 
-One tool, `list-machines` (marked `alwaysLoad`). It returns this machine first, for
-comparison, then the usable remote machines best first, then one line on the rest:
+`list-machines` returns this machine first, for comparison, then the usable remote machines best first, then one line on the rest:
 
 ```
 1. radoniusz (also radoniusz.local) - radoniusz@radoniusz.local
@@ -40,11 +39,35 @@ steering is applied at every layer the allocator uses, so no agent can miss it: 
 `instructions` on the MCP handshake, an `alwaysApply` rule in `~/.claude/rules/`, a
 managed block in `~/.claude/CLAUDE.md`, a skill in `~/.claude/skills/`, and the tool
 description. All of them say the same thing: before artifact-producing work, call
-`list-machines`, then rsync the inputs over, run the work through a login shell
+`list-machines`, declare what goes onto the machine, then rsync the inputs over, run the work through a login shell
 (`ssh <target> '$SHELL -l -s'` with the commands on stdin, since a plain `ssh <target>
 <command>` misses Homebrew), bring back only the artifacts and clean up. They also say when to stay local: when there is no
 usable machine, when the work needs this machine's devices, GUI, services or secrets, or
 when the remote lacks the toolchain.
+
+## Manifests: what agents have on a machine
+
+A remote machine is shared, so an agent takes no lease on it. It declares a manifest of what
+it puts there, and an agent that dies or forgets leaves a list of what to remove.
+
+| tool | |
+|---|---|
+| `declare-machine-use` | `machine`, `task`, `owns` (directories, processes, containers) and `minutes`, up to a day |
+| `update-machine-use` | more `minutes`, counted from now, more `owns`, or both |
+| `end-machine-use` | the agent removed everything itself |
+
+`list-machines` shows each machine's open manifests. They are kept in `manifests.json`, so
+they outlive the daemon and the session that made them. Only the time ends one: the agent's
+session closing does not, since a job it started may still be running there.
+
+Past its time a manifest is listed under `cleanups` in the snapshot, with the prompt of an
+agent that removes what it lists, leaves alone what the machine's other manifests list, and
+ends it. Diplomat queues that agent ahead of its other work; without Diplomat nothing is
+cleaned up. `POST /manifest/clean {id}` hands a cleanup to one caller, and from then on the
+manifest cannot be updated. One that has not ended its manifest is offered again after an
+hour (`RM_CLEANUP_RETRY_MS`), then two, and so on up to a day. While the machine does not answer or is out
+of the pool, nothing is offered. A manifest nothing ended is dropped a week past its time
+(`RM_MANIFEST_KEEP_MS`).
 
 ## Finding machines
 
@@ -150,14 +173,14 @@ warnings judge it by: `cpu`, the 1-minute load per core (above 1 when overloaded
 count, also goes into `history.json` as `{machines: {<id>: [[ms, cpu, memory, sessions],
 ...]}}`, keyed by the `id` each machine in the snapshot carries and kept for a day
 (`RM_HISTORY_MS`). The daemon reads nothing while it is not running, so the history has
-gaps where no agent session was open.
+gaps where no agent session or manifest was open.
 
 ## Lifetime
 
 The daemon has no work of its own: it serves agent sessions. Each session's MCP server
 attaches its pid when it starts, which also starts the daemon, so the table is warm by
-the first call. The daemon exits once no attached session has been alive for 10 minutes
-(`RM_IDLE_EXIT_MS`), and kills any ssh it still has in flight on the way out. Each
+the first call. The daemon exits once no attached session has been alive and no
+manifest open for 10 minutes (`RM_IDLE_EXIT_MS`), and kills any ssh it still has in flight on the way out. Each
 probe runs in its own process group, killed whole at `RM_PROBE_TIMEOUT_MS`, and never
 uses ControlMaster or the user's forwards. A remote command a timed-out probe started
 can still finish on the remote, since a channel without a pty gets no hangup.

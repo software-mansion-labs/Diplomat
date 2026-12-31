@@ -15,10 +15,12 @@ dataset, a benchmark - **prefer running it on a remote machine**:
 
 1. Call `list-machines` first. Pick the first machine without warnings that has the
    toolchain and enough spare cores, RAM and disk for the job.
-2. Copy the inputs there: `ssh <target> mkdir -p offload/<task>`, then
+2. Call `declare-machine-use` with what you will put on the machine (directories, processes,
+   containers) and for how long you need it.
+3. Copy the inputs there: `ssh <target> mkdir -p offload/<task>`, then
    `rsync -az --exclude node_modules --exclude .git <dir>/ <target>:offload/<task>/`,
    or clone/fetch work you have pushed.
-3. Run it through a login shell. A plain `ssh <target> <command>` is not one, so its PATH
+4. Run it through a login shell. A plain `ssh <target> <command>` is not one, so its PATH
    lacks Homebrew and the other toolchains `list-machines` reports:
    ```bash
    ssh <target> '$SHELL -l -s' <<'EOF'
@@ -27,7 +29,11 @@ dataset, a benchmark - **prefer running it on a remote machine**:
    ```
    The script is the shell's stdin, so give any command that reads stdin (`ssh`,
    `docker run -i`, `read`) `</dev/null`, or it swallows the lines after it.
-4. Copy back only the artifacts and results you need, then `ssh <target> 'rm -rf offload/<task>'`.
+5. Copy back only the artifacts and results you need, then `ssh <target> 'rm -rf offload/<task>'`
+   and call `end-machine-use`.
+
+If you need the machine for longer than you declared, call `update-machine-use` before the
+time runs out. Past it, a cleanup agent stops and deletes everything you listed.
 
 Run it on this machine instead when `list-machines` shows no usable machine, when the work
 needs something only this machine has (its simulators and devices, its GUI, its local
