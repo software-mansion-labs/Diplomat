@@ -407,9 +407,10 @@ its commits, its base branch and the checks it requires read only for a PR nothi
 - its base branch lost commits it had when the PR was cleared (a force-push) that the PR has too,
   which its merge would bring back unreviewed, or whether it did could not be read;
 - CI was read for an older commit, is still running, or failed; it has no checks (so a repo without
-  CI never merges), or every check was skipped. A failing check its base branch does not fail too
-  gets the [PR auto-fix](automation.md#autonomous-monitors) monitor's Fix-CI agent, and a head it
-  pushes is judged as any other;
+  CI never merges), or every check was skipped. Checks GitHub never started (the account locked over
+  billing, an Actions budget spent) read as failed, and are started again (below). A failing check
+  its base branch does not fail too gets the [PR auto-fix](automation.md#autonomous-monitors)
+  monitor's Fix-CI agent, and a head it pushes is judged as any other;
 - a status check its base branch requires (branch protection or a ruleset) has not succeeded on its
   head, a skipped or never reported one included, or those checks could not be read;
 - its base branch is locked, restricts pushes or requires deployments; requires linear history and the
@@ -435,19 +436,26 @@ cuts short, counts as a change. CI then runs at that head, and the PR merges onc
 its base merged in again whenever it falls behind first. A head carrying any other change takes
 `diplomat:cleared` off, for a review of it.
 
-Each repo's **update queue** has its base merged into one cleared PR at a time, so that each merge
-does not start every other cleared PR's CI over. Its cleared PRs line up by when a sync first found
-each cleared, then by number, and the first behind its base that nothing else would hold goes: the
-PR in flight, kept in `state.json`. The others behind their base wait, held `is behind its base
-branch; waits for #140 to merge first`, while it is open and cleared and what holds it is a step of
+A cleared PR held only by checks GitHub never started, each failed one's annotation opening `The job
+was not started because`, has them started again: by merging its base in, as above, when it is behind
+it, else by `gh api -X POST repos/<repo>/actions/runs/<run>/rerun-failed-jobs` for each of their
+workflow runs, logged `asked`. While GitHub still starts none they are asked again 1, 2, 4 ... syncs
+later, a day at most, until CI passes. One check that ran and failed holds the PR as any failure does.
+
+Each repo's **update queue** starts the checks of one cleared PR at a time, either way, so that each
+merge does not start every other cleared PR's CI over. Its cleared PRs line up by when a sync first
+found each cleared, then by number, and the first behind its base, or whose checks GitHub never
+started, that nothing else would hold goes: the PR in flight, kept in `state.json`. The others wait,
+held `is behind its base branch; waits for #140 to merge first`, while it is open and cleared and what holds it is a step of
 its merge: being behind (its base is merged in again), CI running, not reported yet or read for an
-older commit, mergeability not computed yet, its head moved since the sync read it, or what a read
+older commit, being a draft (marked ready once its CI passed), mergeability not computed yet, its
+head moved since the sync read it, or what a read
 could not tell (its compare, its base's rules or required checks, the PR itself, its repo read in
 part). Once it is merged or closed the next goes, in the same sync; anything else (CI failed, a
 conflict, a person's review or comment, a stop label, off the fast track, a head carrying another
 change) passes it over, logged `held`, and the next goes in that sync too. So do 3 hours
-(`pipeline.json` `updateWaitSecs`) since its base was last merged into it, unless it is behind again
-at the head that made. One passed over lines up again as if cleared then. A cleared PR up to date
+(`pipeline.json` `updateWaitSecs`) since its checks were last started, unless it is behind again
+at a head since. One passed over lines up again as if cleared then. A cleared PR up to date
 with nothing holding it merges whatever the queue: it starts no CI.
 
 A hold shows on the card and is logged each time it changes. A merge `gh` refuses (no admin rights, a
@@ -671,12 +679,12 @@ trackers' labels, this is what a sync needs:
   re-rates by head, which prove a `cleared` label this Diplomat's own, and the head it was cleared
   at, which alone does for a PR taken over; the later heads that carry
   that clear, their change the one cleared, and its base branch's tip at the clear or the latest carry; the PRs Diplomat took off the fast track, and those a person took its label off; the items
-  whose rating, its labels, fast-track label or split failed, and when to
+  whose rating, its labels, fast-track label, split or checks' start failed, and when to
   try again; the issues that would not split and why, and those being split with the parts the
   model answered and those filed so far; and the issues Diplomat filed as parts, with the ban each
   carries; the ratings asked for and not yet applied, and the items whose rating was cancelled in
   the queue; each repo's [update queue](#the-merge): when each cleared PR lined up, and the PR in
-  flight, with the head its base was merged into it at and when. An item missing from a read keeps these until it is read merged or closed, or goes 90 days unseen. Also each
+  flight, with the head its checks were started at and when. An item missing from a read keeps these until it is read merged or closed, or goes 90 days unseen. Also each
   merge asked of `gh` whose end no read after it saw, until one does or for 90 days, and what was last
   logged, so the log does not repeat itself. A `state.json` or `ratings.json` that is there but
   cannot be read leaves every sync reading and showing only, with a notice.

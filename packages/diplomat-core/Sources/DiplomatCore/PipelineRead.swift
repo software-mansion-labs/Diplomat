@@ -8,6 +8,9 @@ struct PipelineEntry {
         var ciRan = false
         var requiredChecks: [String]? = []
         var passedChecks: Set<String> = []
+        /// The workflow runs with a job GitHub never started, by id: none unless every check
+        /// that did not pass is such a job.
+        var unstarted: [Int] = []
         var baseRules: [String]? = []
         var behindBy: Int?
         var baseKept: Bool? = true
@@ -596,6 +599,7 @@ enum PipelineRead {
             g.unsignedCommits = true
         }
         let rollup = (nodes(n, "gateTip").first?["commit"] as? [String: Any])?["statusCheckRollup"] as? [String: Any]
+        g.unstarted = unstarted(rollup)
         for c in nodes(rollup, "contexts") {
             if bool(c["isRequired"], false), (c["conclusion"] ?? c["state"]) as? String == "SUCCESS",
                let name = (c["name"] ?? c["context"]) as? String { g.passedChecks.insert(name) }
@@ -612,6 +616,23 @@ enum PipelineRead {
             g.mergeFlags = g.mergeFlags.filter { flag in mergeFlags.contains { $0.flag == flag && allowed.contains($0.method) } }
         }
         return g
+    }
+
+    /// `Gate.unstarted` of a head's `rollup`.
+    static func unstarted(_ rollup: [String: Any]?) -> [Int] {
+        let checks = nodes(rollup, "contexts")
+        guard total(rollup, "contexts") <= checks.count else { return [] }
+        var runs = Set<Int>()
+        for c in checks {
+            let ended = (c["conclusion"] ?? c["state"]) as? String ?? ""
+            if ["SUCCESS", "SKIPPED", "NEUTRAL"].contains(ended) { continue }
+            let run = (c["checkSuite"] as? [String: Any])?["workflowRun"] as? [String: Any]
+            guard ended == "FAILURE", let id = run?["databaseId"] as? Int,
+                  (nodes(c, "annotations").first?["message"] as? String)?.hasPrefix("The job was not started because") == true
+            else { return [] }
+            runs.insert(id)
+        }
+        return runs.sorted()
     }
 
     /// The branch protection settings `PipelineGate.hold` weighs besides required checks.

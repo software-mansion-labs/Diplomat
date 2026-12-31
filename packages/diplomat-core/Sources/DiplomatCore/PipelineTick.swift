@@ -2664,33 +2664,43 @@ final class PipelineSync {
 
     /// The holds of the PR a repo's update queue waits on that keep it waiting: steps of its
     /// merge, and what a read could not tell.
-    static let progress = Set([PipelineGate.Hold.behind, .ciPending, .ciStale, .ciMissing, .mergeabilityUnknown,
+    static let progress = Set([PipelineGate.Hold.behind, .ciPending, .ciStale, .ciMissing, .draft, .mergeabilityUnknown,
                                .uncompared, .requiredUnread, .baseRulesUnread].map(\.code) + ["moved"])
 
-    /// Each cleared PR no hold stops but being a draft, behind its base or without checks, read
-    /// again: merged at exactly the head the sync read if nothing changed and nothing holds it
-    /// now; a draft never ready before is marked ready instead, and merged at a later sync once
-    /// nothing holds it. Of those behind their base that nothing else would hold, a repo's update queue
-    /// has its base merged into one at a time (`lineUp`), for a later sync to carry its clear
-    /// to the head that makes (`carrySyncs`).
+    static let ciFailing = PipelineGate.Hold.ciFailing("").code
+
+    /// The workflow runs to start again of `e`, read with `Gate`: none while it backs off.
+    func startable(_ e: PipelineEntry) -> [Int] {
+        backingOff(e.id, \.startRetry) ? [] : e.gate?.unstarted ?? []
+    }
+
+    /// Each cleared PR no hold stops but being a draft, behind its base, without checks or with
+    /// ones GitHub never started, read again: merged at exactly the head the sync read if nothing
+    /// changed and nothing holds it now; a draft never ready before is marked ready instead, and
+    /// merged at a later sync once nothing holds it. Of those behind their base, or whose checks
+    /// GitHub never started, that nothing else would hold, a repo's update queue starts the checks
+    /// of one at a time (`lineUp`), for a later sync to carry its clear to the head merging its
+    /// base in makes (`carrySyncs`).
     func merge() {
         for e in entries where e.item.kind == .pr && open(e) {
+            if e.item.stage != .cleared || e.ciState == "SUCCESS" { state.startRetry[e.id] = nil }
             if e.item.stage != .cleared {
                 state.queued[e.id] = nil
             } else if state.queued[e.id] == nil {
                 state.queued[e.id] = now
             }
         }
-        // Each cleared PR's hold as this sync last judged it, and those only being behind holds.
+        // Each cleared PR's hold as this sync last judged it.
         var codes = holdCodes
-        var behindOnly: [(i: Int, fresh: PipelineEntry)] = []
+        var stalled: [Stalled] = []
         for i in entries.indices where entries[i].item.stage == .cleared
             && [nil, PipelineGate.Hold.draft.code, PipelineGate.Hold.behind.code,
-                PipelineGate.Hold.ciMissing.code].contains(holdCodes[entries[i].id]) {
+                PipelineGate.Hold.ciMissing.code, Self.ciFailing].contains(holdCodes[entries[i].id]) {
             let e = entries[i]
             guard let root = e.root, let n = e.number, let head = e.item.headSha, may(.merge) else { continue }
             mergeRead.insert(e.id)
             guard let read = reread(e) else { continue }
+            if holdCodes[e.id] == Self.ciFailing && startable(read).isEmpty { continue }
             // Linear first, so GitHub's last read sees whatever changed on the PR meanwhile.
             let judged = linearJudged(read)
             // Right before the hold is judged: the ban list goes into it.
@@ -2700,8 +2710,9 @@ final class PipelineSync {
             let flag = mergeFlag(fresh)
             let noMethod = "the rules on its base branch allow none of the merge methods its repository allows"
             var hold: (code: String, message: String)?
-            // Behind: what would still hold it with its base merged in.
-            var isBehind = false
+            // Behind, or its checks never started: what would still hold it once neither is so.
+            let unstarted = startable(fresh)
+            var isStalled = false
             var upToDate: (code: String, message: String)?
             if fresh.item.headSha != head {
                 hold = ("moved", "its head moved to \((fresh.item.headSha ?? "").prefix(7)) since this sync read it")
@@ -2714,13 +2725,16 @@ final class PipelineSync {
                 fresh.gate?.baseKept = kept
                 let closes = freshCloses(fresh, linear: judged)
                 let held = mergeHold(fresh, fixes: closes.fixes, unjudged: closes.unjudged)
-                if held == .behind {
-                    isBehind = true
+                if held == .behind || held?.code == Self.ciFailing && !unstarted.isEmpty {
+                    isStalled = true
                     // No checks: merging its base in starts them, unless it just did not for the
                     // PR the queue waits on.
                     let inFlight = state.updating[e.item.repo]?.id == e.id
                     upToDate = mergeHold(fresh, fixes: closes.fixes, unjudged: closes.unjudged, upToDate: true)
-                        .flatMap { $0 == .draft || ($0 == .ciMissing && !inFlight) ? nil : ($0.code, $0.message) }
+                        .flatMap {
+                            $0 == .draft || ($0 == .ciMissing && !inFlight)
+                                || ($0.code == Self.ciFailing && !unstarted.isEmpty) ? nil : ($0.code, $0.message)
+                        }
                         ?? fresh.unwritable.map { ("unwritable", $0) } ?? (flag == nil ? ("no-method", noMethod) : nil)
                 }
                 let gate = held.map { (code: $0.code, message: $0.message) }
@@ -2730,8 +2744,8 @@ final class PipelineSync {
                     ?? gate
             }
             if let hold, hold.code != PipelineGate.Hold.draft.code {
-                if isBehind && upToDate == nil {
-                    behindOnly.append((i, fresh))
+                if isStalled && upToDate == nil {
+                    stalled.append((i, fresh, hold.code == Self.ciFailing ? unstarted : []))
                     continue
                 }
                 codes[e.id] = upToDate?.code ?? hold.code
@@ -2778,7 +2792,7 @@ final class PipelineSync {
             }
             persist()
         }
-        lineUp(behindOnly, codes)
+        lineUp(stalled, codes)
     }
 
     /// `ended` for each merge an earlier sync asked of gh that no read after it saw, as its PR
@@ -2854,16 +2868,35 @@ final class PipelineSync {
         return true
     }
 
+    /// Asks GitHub to run the failed jobs of `fresh`'s workflow `runs` again, logged `asked`; false,
+    /// with a notice, when it refused one.
+    func startChecks(_ fresh: PipelineEntry, _ runs: [Int]) -> Bool {
+        guard let root = fresh.root, let head = fresh.item.headSha else { return false }
+        let refused = runs.map {
+            io.gh(["api", "-X", "POST", "repos/\(root.name)/actions/runs/\($0)/rerun-failed-jobs"])
+        }.first { !$0.ok }
+        if let refused {
+            notice("\(fresh.item.label)'s checks were not started again: \(refused.why)")
+            return false
+        }
+        log(fresh.id, .asked, "asked GitHub to start its checks again at \(head.prefix(7))")
+        return true
+    }
+
+    /// `entries[i]`, a cleared PR read again that only waits for checks to be started: the
+    /// workflow `runs` to start again, none for one behind its base, as merging that in starts them.
+    typealias Stalled = (i: Int, fresh: PipelineEntry, runs: [Int])
+
     /// Each repo's update queue: the PR it waits on (`state.updating`) keeps it while open and
     /// cleared with a hold in `progress`, none this sync could tell (`codes`) or its repo read
-    /// in part, until `updateWaitSecs` pass since its base was merged into it, unless it is
-    /// behind again at a head since; else it is passed over. Then each of `behindOnly`, cleared PRs only behind
-    /// their base, in line, has its base merged into it, a draft marked ready first, while
+    /// in part, until `updateWaitSecs` pass since its checks were started, unless it is
+    /// behind again at a head since; else it is passed over. Then each of `stalled`, in line, has
+    /// its base merged into it, a draft marked ready first, or its `runs` started again, while
     /// the queue waits on no other PR, and waits for that one otherwise.
-    func lineUp(_ behindOnly: [(i: Int, fresh: PipelineEntry)], _ codes: [String: String]) {
+    func lineUp(_ stalled: [Stalled], _ codes: [String: String]) {
         for (repo, u) in state.updating.sorted(by: { $0.key < $1.key }) {
             let overdue = now.timeIntervalSince(u.at) >= model.updateWaitSecs
-            let late = "it did not merge within \(Int(model.updateWaitSecs / 60)) minutes of its base being merged into it"
+            let late = "it did not merge within \(Int(model.updateWaitSecs / 60)) minutes of its checks being started"
             guard let i = pos[u.id] else {
                 if overdue { passOver(repo, late) }
                 continue
@@ -2877,35 +2910,42 @@ final class PipelineSync {
             let code = partial[e.item.repo] != nil ? nil : e.item.stage == .cleared ? codes[e.id] : "not-cleared"
             if let code, !Self.progress.contains(code) {
                 passOver(repo, e.item.hold ?? "it is no longer cleared at its head")
-            } else if overdue, !behindOnly.contains(where: { $0.i == i && $0.fresh.item.headSha != u.head }) {
+            } else if overdue, !stalled.contains(where: { $0.i == i && $0.fresh.item.headSha != u.head }) {
                 passOver(repo, late)
             }
         }
-        for (i, fresh) in behindOnly.sorted(by: { inLine($0.i, before: $1.i) }) {
+        for (i, fresh, runs) in stalled.sorted(by: { inLine($0.i, before: $1.i) }) {
             let e = entries[i]
-            var message = PipelineGate.Hold.behind.message
+            var message = (runs.isEmpty ? PipelineGate.Hold.behind : .ciFailing(fresh.ciState)).message
             if let head = fresh.item.headSha, may(.merge), may(.fastTrack) {
                 let u = state.updating[e.item.repo]
                 let wait = "pipeline-wait:" + e.id
                 if let u, u.id != e.id {
                     message += "; waits for \(pos[u.id].map { entries[$0].item.label } ?? u.id) to merge first"
-                    // Held `behind` as `settle` notes it, so the two do not take turns in the log; its
-                    // wait is logged once per head and PR waited on.
+                    // Its wait is logged once per head and PR waited on.
                     if state.asked[wait] != "\(head) \(u.id)" {
                         state.asked[wait] = "\(head) \(u.id)"
                         state.holds[e.id] = nil
                     }
-                } else if !fresh.isDraft || markReady(i, fresh, "marked ready for review, before its base is merged into it"),
-                          syncBase(fresh) {
-                    message += "; GitHub was asked to merge \(fresh.baseRef) into it"
-                    state.updating[e.item.repo] = PipelineUpdate(id: e.id, head: head,
-                                                                 at: u?.head == head ? u?.at ?? now : now)
-                    state.asked[wait] = nil
-                    persist()
+                } else {
+                    if !startable(fresh).isEmpty { failed(e.id, \.startRetry) }
+                    // Started again, a draft's run is still a draft's: `merge` marks it ready after.
+                    let started = !runs.isEmpty ? startChecks(fresh, runs)
+                        : (!fresh.isDraft || markReady(i, fresh, "marked ready for review, before its base is merged into it"))
+                            && syncBase(fresh)
+                    if started {
+                        message += "; GitHub was asked to " + (runs.isEmpty ? "merge \(fresh.baseRef) into it" : "start its checks again")
+                        state.updating[e.item.repo] = PipelineUpdate(id: e.id, head: head,
+                                                                     at: u?.head == head ? u?.at ?? now : now)
+                        state.asked[wait] = nil
+                        persist()
+                    }
                 }
             }
             entries[i].item.hold = message
-            noteHold(i, PipelineGate.Hold.behind.code, message)
+            // Under the code `settle` noted, so the two do not take turns in the log.
+            let settled = holdCodes[e.id].flatMap { $0 == PipelineGate.Hold.draft.code ? nil : $0 }
+            noteHold(i, settled ?? PipelineGate.Hold.behind.code, message)
         }
     }
 

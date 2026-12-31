@@ -35,7 +35,8 @@ fragment PR on PullRequest {
 # Needed only to mark a PR ready or merge it. An admin reads the base's protection as
 # `branchProtectionRule`, anyone else, in part, as `refUpdateRule`. A required check that
 # never reported is missing from `contexts`; `isRequired` tells the required one from
-# another app's check of its name.
+# another app's check of its name. A job GitHub never started has the reason as its one
+# annotation, and reads as any other failure without it.
 fragment Gate on PullRequest {
   baseRef {
     compare(headRef: $head) { behindBy }
@@ -62,7 +63,11 @@ fragment Gate on PullRequest {
           contexts(first: 100) {
             totalCount
             nodes {
-              ... on CheckRun { name conclusion isRequired(pullRequestNumber: $number) }
+              ... on CheckRun {
+                name conclusion isRequired(pullRequestNumber: $number)
+                checkSuite { workflowRun { databaseId } }
+                annotations(first: 1) { nodes { message } }
+              }
               ... on StatusContext { context state isRequired(pullRequestNumber: $number) }
             }
           }
