@@ -374,7 +374,8 @@ and merged at a later sync once nothing holds it; or right before its base is me
 (below). The issues it would close are
 GitHub's closing references, each one a closing word names in its title or a commit message, and
 each Linear issue its title, body or a commit message closes or that links it. The holds (those on
-its commits, its base branch and the checks it requires read only for a PR nothing else holds):
+its commits, its base branch and the checks it requires read only for a PR nothing else holds but
+checks GitHub never started):
 
 - its repo's read returned errors this sync, on any page, or Linear was not read for a team mapped
   to it;

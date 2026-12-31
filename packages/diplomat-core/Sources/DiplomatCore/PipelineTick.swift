@@ -2585,6 +2585,21 @@ final class PipelineSync {
         }
     }
 
+    /// `noteHold` of a hold only `merge`'s read shows, under the code `settle` noted, if any, so
+    /// the two do not take turns in the log.
+    func noteRead(_ i: Int, _ code: String, _ message: String) {
+        let e = entries[i]
+        guard let settled = holdCodes[e.id], settled != PipelineGate.Hold.draft.code else {
+            return noteHold(i, code, message)
+        }
+        let key = "pipeline-wait:" + e.id, read = "\(e.item.headSha ?? "") \(code)"
+        if settled != code, state.asked[key] != read {
+            state.asked[key] = read
+            state.holds[e.id] = nil
+        }
+        noteHold(i, settled, message)
+    }
+
     /// `upToDate`: as it would be with its base merged into it.
     func mergeHold(_ e: PipelineEntry, fixes: Bool, unjudged: [String], upToDate: Bool = false) -> PipelineGate.Hold? {
         PipelineGate.hold(PipelineGate.Candidate(
@@ -2669,9 +2684,16 @@ final class PipelineSync {
 
     static let ciFailing = PipelineGate.Hold.ciFailing("").code
 
+    /// Whether GitHub has yet to make the merge of its base into `e`, read with `Gate`, that its
+    /// repo's update queue waits on.
+    func updateLags(_ e: PipelineEntry) -> Bool {
+        guard let u = state.updating[e.item.repo], u.id == e.id, u.head == e.item.headSha else { return false }
+        return e.mergeState == "BEHIND" || e.gate?.behindBy ?? 0 > 0
+    }
+
     /// The workflow runs to start again of `e`, read with `Gate`: none while it backs off.
     func startable(_ e: PipelineEntry) -> [Int] {
-        backingOff(e.id, \.startRetry) ? [] : e.gate?.unstarted ?? []
+        backingOff(e.id, \.startRetry) && !updateLags(e) ? [] : e.gate?.unstarted ?? []
     }
 
     /// Each cleared PR no hold stops but being a draft, behind its base, without checks or with
@@ -2745,6 +2767,7 @@ final class PipelineSync {
             }
             if let hold, hold.code != PipelineGate.Hold.draft.code {
                 if isStalled && upToDate == nil {
+                    codes[e.id] = hold.code
                     stalled.append((i, fresh, hold.code == Self.ciFailing ? unstarted : []))
                     continue
                 }
@@ -2752,7 +2775,7 @@ final class PipelineSync {
                 var message = hold.message
                 if let upToDate { message += "; " + upToDate.message }
                 entries[i].item.hold = message
-                noteHold(i, hold.code, message)
+                noteRead(i, hold.code, message)
                 continue
             }
             guard let flag else { continue }
@@ -2868,17 +2891,17 @@ final class PipelineSync {
         return true
     }
 
-    /// Asks GitHub to run the failed jobs of `fresh`'s workflow `runs` again, logged `asked`; false,
-    /// with a notice, when it refused one.
+    /// Asks GitHub to run the failed jobs of `fresh`'s workflow `runs` again, logged `asked`, with a
+    /// notice when it refused one; false when it refused all.
     func startChecks(_ fresh: PipelineEntry, _ runs: [Int]) -> Bool {
         guard let root = fresh.root, let head = fresh.item.headSha else { return false }
         let refused = runs.map {
             io.gh(["api", "-X", "POST", "repos/\(root.name)/actions/runs/\($0)/rerun-failed-jobs"])
-        }.first { !$0.ok }
-        if let refused {
-            notice("\(fresh.item.label)'s checks were not started again: \(refused.why)")
-            return false
+        }.filter { !$0.ok }
+        if let first = refused.first {
+            notice("\(fresh.item.label)'s checks were not \(refused.count < runs.count ? "all " : "")started again: \(first.why)")
         }
+        guard refused.count < runs.count else { return false }
         log(fresh.id, .asked, "asked GitHub to start its checks again at \(head.prefix(7))")
         return true
     }
@@ -2928,7 +2951,7 @@ final class PipelineSync {
                         state.holds[e.id] = nil
                     }
                 } else {
-                    if !startable(fresh).isEmpty { failed(e.id, \.startRetry) }
+                    if fresh.gate?.unstarted.isEmpty == false, !updateLags(fresh) { failed(e.id, \.startRetry) }
                     // Started again, a draft's run is still a draft's: `merge` marks it ready after.
                     let started = !runs.isEmpty ? startChecks(fresh, runs)
                         : (!fresh.isDraft || markReady(i, fresh, "marked ready for review, before its base is merged into it"))

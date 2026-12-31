@@ -225,9 +225,9 @@ private final class Trackers {
     var compareFull = false
     var updates = 0
     /// GitHub starts no job of any run, as with the account locked over billing; and why it
-    /// refuses to run one again.
+    /// refuses to run one again, by run.
     var startsNoJob = false
-    var rerunRefused: String?
+    var rerunRefused: [Int: String] = [:]
     /// GitHub takes the update but has not made its merge by the next read; and cuts a PR's
     /// trees short.
     var updateLags = false
@@ -628,7 +628,7 @@ private final class Trackers {
             guard args.count == 4, let run = number(rest[2]),
                   let i = prs.firstIndex(where: { $0.unstarted.contains(run) }) else { return failed("Not Found (HTTP 404)") }
             writes.append("rerun #\(prs[i].number) \(run)")
-            if let why = rerunRefused { return failed(why) }
+            if let why = rerunRefused[run] { return failed(why) }
             if !startsNoJob {
                 prs[i].unstarted.removeAll { $0 == run }
                 prs[i].ciState = "PENDING"
@@ -3531,6 +3531,22 @@ private func pipelineUnstartedChecks(base: URL, root: PipelineSettings.Root, t0:
         try seedRerate(dir(name), 13, c3, at: later(-60))
         return t
     }
+    /// #13 and #14, each cleared, one workflow run of each never started.
+    func pair(_ name: String, _ change: (Trackers) -> Void = { _ in }) throws -> Trackers {
+        let t = only([13, 14, 24, 27])
+        t.prs[1].labels.append("diplomat:cleared")
+        for k in 0..<2 { (t.prs[k].ciState, t.prs[k].unstarted) = ("FAILURE", [71 + k]) }
+        change(t)
+        try seed(dir(name), [(13, c3), (14, sha("d4"))].map { n, head in
+            PipelineEvent(at: later(-60), item: prURL(n), kind: .rerated, detail: "low risk, low complexity", head: head, rating: low)
+        })
+        return t
+    }
+
+    func retries(_ name: String) -> [String: Any]? {
+        (try? Data(contentsOf: dir(name).appendingPathComponent("state.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["startRetry"] as? [String: Any]
+    }
 
     // Up to date: its runs are started again, and it merges once they pass.
     let fresh = try locked("fresh")
@@ -3566,8 +3582,7 @@ private func pipelineUnstartedChecks(base: URL, root: PipelineSettings.Root, t0:
     let lifted = sync(refusing, both, dir("refusing"), later(35 + 1440))
     refusing.prs[0].ciState = "SUCCESS"
     let passed = sync(refusing, both, dir("refusing"), later(35 + 1445))
-    let kept = (try? Data(contentsOf: dir("refusing").appendingPathComponent("state.json")))
-        .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["startRetry"] as? [String: Any]
+    let kept = retries("refusing")
     check(day.writes.isEmpty && lifted.writes == ["rerun #13 71", "rerun #13 72"] && passed.writes == ["ready #13"]
           && kept?.isEmpty == true,
           "a day later: \(day.writes) \(lifted.writes) \(passed.writes) \(String(describing: kept))")
@@ -3601,21 +3616,68 @@ private func pipelineUnstartedChecks(base: URL, root: PipelineSettings.Root, t0:
         }
     }
 
+    // Held by what only the read before a merge step shows, too: logged once, not at every sync.
+    let shown: [(String, (Trackers) -> Void, String)] = [
+        ("another's commit", { $0.prs[0].commits.append(("alice", "alice")) }, "has commits by @alice"),
+        ("a failed compare", { $0.prs[0].behind = nil }, "could not be compared with its base branch"),
+        ("another's commit and no checks", {
+            ($0.prs[0].draft, $0.prs[0].ciState, $0.prs[0].unstarted) = (false, nil, [])
+            $0.prs[0].commits = [("alice", "alice")]
+        }, "has commits by @alice"),
+    ]
+    for (what, change, why) in shown {
+        let name = "shown-" + what.replacingOccurrences(of: " ", with: "-")
+        let t = try locked(name, change)
+        let s = (0..<3).map { sync(t, both, dir(name), later(Double($0) * 5)) }
+        check(details(s[0]).contains("#13 held: \(why)") && s[1...].allSatisfy { details($0).isEmpty }
+              && s.allSatisfy { $0.writes.isEmpty && stageOf($0.result, prURL(13)) == "cleared/fast (\(why))" },
+              "\(what): \(s.map(details)) \(s.map(\.writes)) \(stageOf(s[2].result, prURL(13)))")
+    }
+    let turned = try locked("turned") { $0.prs[0].behind = nil }
+    _ = sync(turned, both, dir("turned"), t0)
+    (turned.prs[0].behind, turned.prs[0].commits) = (0, [("alice", "alice")])
+    let turn = sync(turned, both, dir("turned"), later(5))
+    check(details(turn) == ["#13 held: has commits by @alice"], "held by another at the same head: \(details(turn))")
+
     // GitHub refusing to run one again: a notice, and no other PR waits on it.
-    let refused = try locked("refused") { $0.rerunRefused = "Unable to retry this workflow run (HTTP 403)" }
+    let refusal = "Unable to retry this workflow run (HTTP 403)"
+    let refused = try locked("refused") { $0.rerunRefused = [71: refusal, 72: refusal] }
     let x = sync(refused, both, dir("refused"), t0)
     check(x.writes == ["rerun #13 71", "rerun #13 72"] && stageOf(x.result, prURL(13)) == "cleared/fast (CI failure)"
           && x.result.notices == ["#13's checks were not started again: gh: Unable to retry this workflow run (HTTP 403)"],
           "refused: \(x.writes) \(stageOf(x.result, prURL(13))) \(x.result.notices)")
 
+    // Refusing one run of two: the other was started, so the next PR waits on #13.
+    let half = try pair("half") {
+        $0.prs[0].unstarted = [71, 73]
+        $0.rerunRefused = [73: refusal]
+    }
+    let half1 = sync(half, both, dir("half"), t0)
+    check(half1.writes == ["rerun #13 71", "rerun #13 73"]
+          && stageOf(half1.result, prURL(13)) == "cleared/fast (CI failure; GitHub was asked to start its checks again)"
+          && stageOf(half1.result, prURL(14)) == "cleared/fast (CI failure; waits for #13 to merge first)"
+          && half1.result.notices == ["#13's checks were not all started again: gh: \(refusal)"],
+          "one of two refused: \(half1.writes) \(stageOf(half1.result, prURL(13))) \(stageOf(half1.result, prURL(14))) "
+          + "\(half1.result.notices)")
+
+    // GitHub taking the merge of #13's base and not making it yet, after earlier refusals: #13
+    // keeps its place in the queue, asked again, which counts as one start.
+    let lags = try pair("lags") {
+        $0.updateLags = true
+        for k in 0..<2 { $0.prs[k].behind = 1 }
+    }
+    try Data(#"{"startRetry": {"\#(prURL(13))": {"failures": 3, "after": 0, "at": "2026-01-01T00:00:00Z"}}}"#.utf8)
+        .write(to: dir("lags").appendingPathComponent("state.json"))
+    let lagged = (0..<3).map { sync(lags, both, dir("lags"), later(Double($0) * 5)) }
+    check(lagged.allSatisfy { $0.writes == ["update #13 \(c3)"]
+              && stageOf($0.result, prURL(14)) == "cleared/fast (is behind its base branch; waits for #13 to merge first)" }
+          && !lagged.flatMap(details).contains { $0.contains("passed over") }
+          && (retries("lags")?[prURL(13)] as? [String: Any])?["failures"] as? Int == 4,
+          "update not made yet: \(lagged.map(\.writes)) \(lagged.map(details)) \(String(describing: retries("lags")))")
+
     // Two of them: one PR's at a time, the other's wait logged once; passed over once GitHub
     // starts none.
-    let two = only([13, 14, 24, 27])
-    two.prs[1].labels.append("diplomat:cleared")
-    for k in two.prs.indices { (two.prs[k].ciState, two.prs[k].unstarted) = ("FAILURE", [71 + k]) }
-    try seed(dir("two"), [(13, c3), (14, sha("d4"))].map { n, head in
-        PipelineEvent(at: later(-60), item: prURL(n), kind: .rerated, detail: "low risk, low complexity", head: head, rating: low)
-    })
+    let two = try pair("two")
     let w1 = sync(two, both, dir("two"), t0)
     let w2 = sync(two, both, dir("two"), later(5))
     (two.prs[0].ciState, two.prs[0].unstarted) = ("FAILURE", [71])
