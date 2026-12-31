@@ -9,7 +9,7 @@
 //   POST /manifest/declare {machine, task, owns, minutes} -> the manifest (manifests.js)
 //   POST /manifest/update  {id, minutes?, owns?}
 //   POST /manifest/end     {id}
-//   POST /manifest/clean   {id}   -> takes a due cleanup, for the caller to start its agent
+//   POST /manifest/clean   {id}   -> takes a due cleanup: the manifest, and its agent's prompt
 //   GET  /health
 //
 // Every PROBE_INTERVAL_MS it re-reads the load of each machine that has answered, now or
@@ -436,7 +436,7 @@ const server = jsonServer(async (route, p) => {
     case 'POST /manifest/declare': return onManifests(() => declare(usable(p.machine), p));
     case 'POST /manifest/update': return onManifests(() => update(p));
     case 'POST /manifest/end': return onManifests(() => end(p));
-    case 'POST /manifest/clean': return onManifests(() => takeCleanup(p));
+    case 'POST /manifest/clean': return onManifests(() => takeCleanup(p, snapshot.machines));
     default: return NO_ROUTE;
   }
 });

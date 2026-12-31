@@ -1,7 +1,8 @@
 // What agents have on remote machines, kept in manifests.json. An agent declares what it
 // puts on a machine and for how long, updates that when it needs longer, and ends it once it
 // has removed everything. A manifest whose time runs out first is due a cleanup: Diplomat
-// takes it with takeCleanup() and starts an agent on cleanupPrompt(), which ends it in turn.
+// takes it with takeCleanup() and starts an agent on the prompt it answers with, which ends
+// the manifest in turn.
 
 import { randomBytes } from 'node:crypto';
 import { atomicWrite, readJson } from '../../daemon-core/src/fsio.js';
@@ -101,25 +102,27 @@ function isDue(m, now) {
     || now >= Date.parse(m.cleanupAt) + Math.min(CLEANUP_RETRY_MS * 2 ** (m.cleanups - 1), DAY_MS));
 }
 
-/// The cleanups to start now. Only on `machines`, the ones agents can use: one that does not
-/// answer or that the operator took out of the pool is cleaned up once it is back.
+// Only on `machines`, the ones agents can use: one that does not answer or that the operator
+// took out of the pool is cleaned up once it is back.
+const machineOf = (m, machines) => machines.find((x) => x.id === m.machineId);
+
+/// The cleanups to start now.
 export function dueCleanups(machines, now = Date.now()) {
-  return manifests.filter((m) => isDue(m, now)).flatMap((m) => {
-    const machine = machines.find((x) => x.id === m.machineId);
-    return machine ? [{
-      id: m.id,
-      label: `Cleanup · ${m.task} on ${machine.target}`,
-      attempt: m.cleanups + 1,
-      prompt: cleanupPrompt(m, machine),
-    }] : [];
-  });
+  return manifests.filter((m) => isDue(m, now) && machineOf(m, machines)).map((m) => ({
+    id: m.id,
+    label: `Cleanup · ${m.task} on ${machineOf(m, machines).target}`,
+    attempt: m.cleanups + 1,
+  }));
 }
 
-/// Hands one due cleanup to the caller, and to no one else until it is due again.
-export function takeCleanup({ id }) {
+/// Hands one due cleanup to the caller, and to no one else until it is due again: the
+/// manifest, with the `prompt` for its agent.
+export function takeCleanup({ id }, machines) {
   const m = find(id);
-  if (!isDue(m, Date.now())) fail(409, `${id} is not due a cleanup`);
-  return replace({ ...m, cleanups: m.cleanups + 1, cleanupAt: new Date().toISOString() });
+  const machine = machineOf(m, machines);
+  if (!machine || !isDue(m, Date.now())) fail(409, `${id} is not due a cleanup`);
+  const taken = replace({ ...m, cleanups: m.cleanups + 1, cleanupAt: new Date().toISOString() });
+  return { ...taken, prompt: cleanupPrompt(taken, machine) };
 }
 
 /// Drops the manifests no cleanup has ended for MANIFEST_KEEP_MS past their time (a machine

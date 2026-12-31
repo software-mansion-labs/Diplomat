@@ -120,31 +120,29 @@ try {
     assert.deepEqual(await offered(), [left.id]);
   });
 
-  await check('its prompt names the machine, what to remove and what others there still use', async () => {
+  await check('it goes to one caller, told what to remove and what others there still use', async () => {
     const other = await declare({ machine: 'tower-ip', task: 'render', owns: ['offload/render'] });
     const elsewhere = await declare({ machine: 'mini', task: 'lint', owns: ['offload/lint'] });
-    const [c] = (await state()).cleanups;
-    assert.deepEqual([c.id, c.label, c.attempt], [left.id, 'Cleanup · build argent on tower', 1]);
-    const [remove, leave] = c.prompt.split('Other agents are using these');
+    assert.deepEqual((await state()).cleanups, [{ id: left.id, label: 'Cleanup · build argent on tower', attempt: 1 }]);
+    const taken = await Promise.allSettled([1, 2, 3].map(() => post('clean', { id: left.id })));
+    assert.deepEqual(taken.map((r) => r.status).sort(), ['fulfilled', 'rejected', 'rejected'], 'one caller gets it');
+    const { prompt, cleanups } = taken.find((r) => r.status === 'fulfilled').value;
+    assert.equal(cleanups, 1);
+    const [remove, leave] = prompt.split('Other agents are using these');
     assert.match(remove, /`ssh tower`/);
     assert.match(remove, /\n- offload\/argent\n- container pg\n/);
     assert.match(leave, /\n- offload\/render\n/);
-    assert.ok(!c.prompt.includes('offload/lint'));
+    assert.ok(!prompt.includes('offload/lint'));
     for (const m of [other, elsewhere]) await post('end', { id: m.id });
-    assert.ok(!(await state()).cleanups[0].prompt.includes('Other agents'));
   });
 
-  await check('a cleanup goes to one caller, shuts out updates, and is offered again when nothing came of it', async () => {
-    const taken = await Promise.allSettled([1, 2, 3].map(() => post('clean', { id: left.id })));
-    assert.deepEqual(taken.map((r) => r.status).sort(), ['fulfilled', 'rejected', 'rejected']);
+  await check('a started cleanup shuts out updates, and is offered again when nothing came of it', async () => {
     assert.deepEqual(await offered(), []);
     await refused(post('update', { id: left.id, minutes: 5 }), 409, /a cleanup agent is removing/);
-    const from = Date.now();
     await until(async () => (await offered()).length, 'the second offer');
-    assert.ok(Date.now() - from > RETRY_MS / 2, 'not at once');
     assert.equal((await state()).cleanups[0].attempt, 2);
     // Each further one waits twice as long.
-    await post('clean', { id: left.id });
+    assert.ok(!(await post('clean', { id: left.id })).prompt.includes('Other agents'));
     await delay(RETRY_MS * 1.3);
     assert.deepEqual(await offered(), []);
     await until(async () => (await offered()).length, 'the third offer');
@@ -153,6 +151,7 @@ try {
   await check('a machine that is down or out of the pool is cleaned up once it is back', async () => {
     sb.setHosts({ mini: HOSTS.mini });
     await until(async () => !(await offered()).length, 'the offer goes with the machine');
+    await refused(post('clean', { id: left.id }), 409, /not due a cleanup/);
     assert.equal((await state()).manifests.length, 1);
     sb.setHosts(HOSTS);
     await until(async () => (await offered()).length, 'the offer comes back');
@@ -163,7 +162,7 @@ try {
   });
 
   await check('the command in the prompt ends the manifest', async () => {
-    const command = (await state()).cleanups[0].prompt.split('\n').find((l) => l.startsWith('curl '));
+    const command = (await post('clean', { id: left.id })).prompt.split('\n').find((l) => l.startsWith('curl '));
     assert.equal(JSON.parse(execFileSync('sh', ['-c', command], { encoding: 'utf8' })).id, left.id);
     const st = await state();
     assert.deepEqual([st.manifests, st.cleanups], [[], []]);

@@ -23,7 +23,8 @@ Everything it owns lives under `~/.diplomat/remote-machines/` (`RM_BASE_DIR` red
 
 ## What an agent sees
 
-`list-machines` returns this machine first, for comparison, then the usable remote machines best first, then one line on the rest:
+`list-machines` returns this machine first, for comparison, then the usable remote machines
+best first, then one line on the rest:
 
 ```
 1. radoniusz (also radoniusz.local) - radoniusz@radoniusz.local
@@ -39,7 +40,7 @@ steering is applied at every layer the allocator uses, so no agent can miss it: 
 `instructions` on the MCP handshake, an `alwaysApply` rule in `~/.claude/rules/`, a
 managed block in `~/.claude/CLAUDE.md`, a skill in `~/.claude/skills/`, and the tool
 description. All of them say the same thing: before artifact-producing work, call
-`list-machines`, declare what goes onto the machine, then rsync the inputs over, run the work through a login shell
+`list-machines`, declare what goes onto the machine, rsync the inputs over, run the work through a login shell
 (`ssh <target> '$SHELL -l -s'` with the commands on stdin, since a plain `ssh <target>
 <command>` misses Homebrew), bring back only the artifacts and clean up. They also say when to stay local: when there is no
 usable machine, when the work needs this machine's devices, GUI, services or secrets, or
@@ -57,17 +58,17 @@ it puts there, and an agent that dies or forgets leaves a list of what to remove
 | `end-machine-use` | the agent removed everything itself |
 
 `list-machines` shows each machine's open manifests. They are kept in `manifests.json`, so
-they outlive the daemon and the session that made them. Only the time ends one: the agent's
-session closing does not, since a job it started may still be running there.
+they outlive the daemon and the session that made them: a job it started may still be
+running there.
 
-Past its time a manifest is listed under `cleanups` in the snapshot, with the prompt of an
-agent that removes what it lists, leaves alone what the machine's other manifests list, and
-ends it. Diplomat queues that agent ahead of its other work; without Diplomat nothing is
-cleaned up. `POST /manifest/clean {id}` hands a cleanup to one caller, and from then on the
-manifest cannot be updated. One that has not ended its manifest is offered again after an
-hour (`RM_CLEANUP_RETRY_MS`), then two, and so on up to a day. While the machine does not answer or is out
-of the pool, nothing is offered. A manifest nothing ended is dropped a week past its time
-(`RM_MANIFEST_KEEP_MS`).
+Past its time a manifest is listed under `cleanups` in the snapshot, and Diplomat queues an
+agent for it ahead of its other work; without Diplomat nothing is cleaned up. `POST
+/manifest/clean {id}` hands the cleanup to one caller, with a prompt to remove what the
+manifest lists, leave alone what the machine's other manifests list, and end it. From then
+on the manifest cannot be updated. A cleanup that has not ended its manifest is offered
+again after an hour (`RM_CLEANUP_RETRY_MS`), then two, and so on up to a day. While the
+machine does not answer or is out of the pool, nothing is offered. A manifest nothing ended
+is dropped a week past its time (`RM_MANIFEST_KEEP_MS`).
 
 ## Finding machines
 
