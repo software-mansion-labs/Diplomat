@@ -196,7 +196,7 @@ struct MachinesScreen: View {
 
     static let eventActions: Set<String> = [
         "machine-pause", "machine-resume", "machine-exclude", "machine-include", "machine-note",
-        "machines-install", "machines-uninstall", MachinesScan.action,
+        "machines-install", "machines-uninstall", MachinesScan.action, AgentTaskQueue.cleanupAction,
     ]
 
     private var eventsCard: some View {

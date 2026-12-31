@@ -1304,14 +1304,14 @@ def test_allowlist_speaks_only_for_the_review_monitors_finds(store, monkeypatch)
 
 
 def test_agent_job_counter_comment_names_the_pipeline_on_both_platforms():
-    """The Pipeline's counter is no monitor's and feeds no tally."""
+    """The Pipeline's counter and a cleanup's are no monitor's and feed no tally."""
     from diplomat_app import store as linux_store
 
     setters = set(re.findall(r'\bcounter="(\w+)"', inspect.getsource(linux_store)))
     above, line = re.search(r"(.*)\n(\s*counter: str\b.*)",
                             inspect.getsource(autofix.AgentJob)).groups()
     assert set(re.findall(r'"(\w+)"', above + line)) == (
-        setters | {linux_store.PIPELINE_COUNTER})
+        setters | {linux_store.PIPELINE_COUNTER, autofix.QUEUE_CLEANUP_ACTION})
     swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
              / "Store.swift").read_text(encoding="utf-8")
     comment = re.search(r"var counter: AutoCounter\?[ \t]*//(.*)", swift).group(1)
@@ -2837,15 +2837,15 @@ def test_the_queue_docs_bullet_the_bands_in_band_order(doc):
 
 
 def test_agent_job_kind_comment_names_every_kind_on_both_platforms():
-    """A queued ask's kind is its action; a conflict fix's, a CI fix's and an audit's are
-    their own."""
+    """A queued ask's kind is its action; a conflict fix's, a CI fix's, an audit's and a
+    cleanup's are their own."""
     swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
              / "Store.swift").read_text(encoding="utf-8")
     for source, field in ((inspect.getsource(autofix.AgentJob), "kind: str"),
                           (swift[swift.index("struct AgentJob"):], "var kind: String")):
         m = re.search(rf"(?m)^([ \t]*)((?:(?:#|//).*\n\1)*){field}\b(.*)", source)
         assert set(re.findall(r'"([\w-]+)"', m[2] + m[3])) == (
-            autofix.QUEUE_REQUESTED_ACTIONS | {"conflicts", "ci", "audit"}), field
+            autofix.QUEUE_REQUESTED_ACTIONS | {"conflicts", "ci", "audit", "cleanup"}), field
 
 
 def test_queue_reorder_can_reach_every_position():

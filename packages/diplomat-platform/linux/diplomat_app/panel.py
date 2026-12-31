@@ -77,6 +77,7 @@ _CI_TINT = "#A2845E"
 _AUDIT_TINT = "#5856D6"
 _COMMAND_TINT = "#AF52DE"
 _COMMS_TINT = "#007AFF"
+_CLEANUP_TINT = "#8E8E93"
 
 # The window's minimum and default width: what the two-pane body needs.
 _BASE_WIDTH = 1080
@@ -155,7 +156,7 @@ def _task_look(kind: str) -> tuple[str, str]:
     """The glyph and tint one agent task wears, from ``AgentJob.kind``. The same pair
     its action card carries in the grid, so a queued conflict fix reads as the
     Resolve-conflicts action it is; a CI fix, with no card, its activity category's; a
-    ``!Diplomat`` ask, on either verb, one of its own."""
+    ``!Diplomat`` ask, on either verb, one of its own; a cleanup the Machines screen's."""
     if kind == "conflicts":
         return glyphs.G_CONFLICT, _CONFLICT_TINT
     if kind == "ci":
@@ -168,6 +169,8 @@ def _task_look(kind: str) -> tuple[str, str]:
         return glyphs.G_COMMAND, _COMMAND_TINT
     if kind == autofix.QUEUE_SLACK_ACTION:
         return glyphs.G_COMMS, _COMMS_TINT
+    if kind == autofix.QUEUE_CLEANUP_ACTION:
+        return glyphs.G_MACHINES, _CLEANUP_TINT
     return glyphs.G_REVIEW, _REVIEW_TINT
 
 

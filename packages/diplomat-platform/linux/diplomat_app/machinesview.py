@@ -52,7 +52,7 @@ IDLE_NOTE = ("Idle, which is no fault: the daemon exits 10 min after its last ag
 #: The feed's remote-machines lines.
 EVENT_ACTIONS = frozenset({
     "machines-install", "machines-uninstall", "machines-scan", "machine-pause",
-    "machine-exclude", "machine-resume", "machine-include", "machine-note",
+    "machine-exclude", "machine-resume", "machine-include", "machine-note", "cleanup",
 })
 
 
