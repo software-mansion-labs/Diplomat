@@ -90,7 +90,9 @@ echo dropped
 chmod -R u+w .gone-* 2>/dev/null
 rm -rf .gone-*`;
     onMachine(machine, 'sh -s', { input, timeout: 10 * 60 * 1000 }).then((r) => {
-      if (!r.stdout.includes('dropped') && !templates.some(same(t.name, t.machineId))) save([...templates, t]);
+      if (r.stdout.includes('dropped') || templates.some(same(t.name, t.machineId))) return;
+      log('template', t.name, 'on', t.target, 'is still there:', r.stderr.trim());
+      save([...templates, t]);
     }).catch((e) => log('template', t.name, 'not put back', String(e)));
   }
 }

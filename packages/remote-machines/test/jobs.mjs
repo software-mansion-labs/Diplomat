@@ -408,7 +408,7 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
     // One that cannot be reached for it stays known, to be deleted later.
     sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { load1: '9' }, drop: '^sh -s$' }) });
     await meanwhile(null, () => edit('templates.json', (f) => ({ ...f, templates: f.templates.map((t) => ({ ...t, usedAt: '2026-01-01T00:00:00Z' })) })));
-    await until(async () => /template old on tower deleted/.test(fs.readFileSync(path.join(sb.env.RM_BASE_DIR, 'daemon.log'), 'utf8')), 'it tries');
+    await until(() => /template old on tower is still there/.test(fs.readFileSync(path.join(sb.env.RM_BASE_DIR, 'daemon.log'), 'utf8')), 'it tries');
     await until(async () => (await state()).templates.length === 2, 'it is still known');
     sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { load1: '9' } }) });
     await until(async () => (await state()).templates.length === 1, 'one goes');
