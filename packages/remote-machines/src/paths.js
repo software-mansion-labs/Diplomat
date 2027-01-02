@@ -65,6 +65,8 @@ export const CLEANUP_RETRY_MS = Number(process.env.RM_CLEANUP_RETRY_MS) || 60 * 
 export const MANIFEST_KEEP_MS = Number(process.env.RM_MANIFEST_KEEP_MS) || 7 * 24 * 60 * 60 * 1000;
 // While there are jobs, the machines they are on or wait for are read this often.
 export const JOB_POLL_MS = Number(process.env.RM_JOB_POLL_MS) || 15 * 1000;
+// The queue takes the average of a machine's readings over this long for its use.
+export const BUSY_MS = Number(process.env.RM_BUSY_MS) || 60 * 1000;
 // A machine a job could not be started on gets none for this long.
 export const JOB_RETRY_MS = Number(process.env.RM_JOB_RETRY_MS) || 60 * 1000;
 // A job whose supervisor is gone and wrote nothing for this many seconds is lost.

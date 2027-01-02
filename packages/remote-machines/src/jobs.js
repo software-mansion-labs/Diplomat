@@ -15,7 +15,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { atomicWrite, readJson } from '../../daemon-core/src/fsio.js';
 import { mapLimit } from './discovery.js';
 import { fields, onMachine } from './probe.js';
-import {
+import { BUSY_MS,
   INPUTS_MAX_BYTES, JOBS_DIR, JOBS_PATH, JOB_KEEP_MS, JOB_LOST_S, JOB_POLL_MS, JOB_RETRY_MS,
   MAX_MINUTES,
 } from './paths.js';
@@ -23,14 +23,13 @@ import { capacity, judge, pace, place, room, span } from './schedule.js';
 import { changingTemplates, noteTemplateUse, templatesOf, templatesOn } from './templates.js';
 
 const JOB_SH = fs.readFileSync(new URL('./job.sh', import.meta.url), 'utf8');
-const OUTSIDE_MS = 60 * 1000; // how long a reading of other work on a machine counts
 const PATIENCE_MS = 20 * 1000; // how long an agent's call waits for the round it set off
 const TAIL_BYTES = 50_000; // the most of a log's end that an agent is shown
 const COLLECTED_MS = 24 * 60 * 60 * 1000; // how long a fetched job is still known by its id
 
 const kept = readJson(JOBS_PATH)?.jobs;
 let jobs = Array.isArray(kept) ? kept : [];
-const readings = new Map(); // machine id -> {at, busy, load1, availableMb, freeMb, critical, others: [[ms, cores]]}
+const readings = new Map(); // machine id -> {at, peaks: [[ms, cores]], busy, load1, loadWaits, availableMb, freeMb, critical, busiest}
 const leftAlone = new Map(); // machine id -> until when, after a start failed there
 const sending = new Set(); // ids of the jobs being sent to their machine right now
 let why = new Map(); // job id -> why it did not start in the last round
@@ -86,7 +85,7 @@ function patterns(outputs) {
 }
 
 /// Puts a job in the queue, with its inputs packed as they are now.
-export async function submit({ task, command, machines: names, template, inputs, outputs, cores, memoryGb, minutes, gpu, vm, progress }) {
+export async function submit({ task, command, machines: names, template, inputs, outputs, cores, memoryGb, minutes, gpu, progress }) {
   if (!line(task)) fail(400, 'task is required: a few words on what the job does');
   if (typeof command !== 'string' || !command.trim()) fail(400, 'command is required');
   if (template !== undefined && !templatesOn(template).length) fail(404, `no template is called ${template}: set it up first with setup-template`);
@@ -122,7 +121,7 @@ export async function submit({ task, command, machines: names, template, inputs,
   const job = {
     id, task: line(task), command, template: template ?? null,
     machineIds: on.map((m) => m.id), machines: on.map((m) => m.target),
-    cores, memoryMb: Math.round(memoryGb * 1024), minutes, gpu: gpu === true, vm: vm === true,
+    cores, memoryMb: Math.round(memoryGb * 1024), minutes, gpu: gpu === true,
     progress: progress ? { command: progress.command, total: progress.total } : null,
     outputs: wanted, inputs: inputs !== undefined,
     state: 'waiting', submittedAt: new Date().toISOString(), limit: Math.round(minutes * 60), extended: 0,
@@ -241,15 +240,14 @@ function markSilent(job, answering) {
 
 // A machine as schedule.js reads it.
 function planned(m) {
-  const r = readings.get(m.id);
-  const cutoff = Date.now() - OUTSIDE_MS;
   return {
-    id: m.id, target: m.target, cores: m.cores, totalMb: totalMb(m),
-    reading: r ? { ...r, outside: Math.max(...r.others.filter(([at]) => at >= cutoff).map(([, c]) => c), 0) } : null,
+    id: m.id, target: m.target, cores: m.cores, totalMb: totalMb(m), share: m.share ?? 1,
+    reading: readings.get(m.id) ?? null,
     templates: templatesOf(m.id), changing: changingTemplates(m.id),
     running: jobs.filter((j) => isActive(j) && j.machineId === m.id).map((j) => ({
-      id: j.id, cores: j.cores, memoryMb: j.memoryMb, gpu: j.gpu,
-      minutesLeft: Math.max(0, (j.limit - (j.run?.used ?? 0)) / 60), usedCores: j.run?.cpu ?? 0, usedMb: j.run?.rssMb ?? 0,
+      id: j.id, cores: j.cores, memoryMb: j.memoryMb, gpu: j.gpu, ranS: j.run?.used ?? 0,
+      minutesLeft: Math.max(0, (j.limit - (j.run?.used ?? 0)) / 60),
+      usedCores: j.run?.cpu ?? 0, usedMb: j.run?.rssMb ?? 0, peakMb: j.run?.peakRssMb ?? 0,
     })),
   };
 }
@@ -274,18 +272,12 @@ async function read(m) {
   const load1 = machine.load1 ? Number(machine.load1) : null;
   // A second's peak is not the minute's use, which is never above the load.
   const busy = Math.min(Number(machine.busy), load1 ?? Infinity);
-  const own = jobs.filter((j) => isActive(j) && j.machineId === m.id).map((j) => ({ ...j, used: Math.max(j.run?.cpu ?? 0, j.run?.nowCpu ?? 0) }));
-  // What a `vm` job does not use itself, its container or virtual machine may.
-  const inVm = Number(machine.vm) || 0;
-  const oursInVm = Math.min(inVm, own.filter((j) => j.vm).reduce((n, j) => n + Math.max(0, j.cores - j.used), 0));
-  const ours = own.reduce((n, j) => n + j.used, oursInVm);
   const [, most, program] = /^([\d.]+) (.+)$/.exec(machine.busiest ?? '') ?? [];
-  const busiest = [{ name: program, cores: Number(most ?? 0) }, { name: 'containers and virtual machines', cores: inVm - oursInVm }]
-    .reduce((a, b) => (b.cores > a.cores ? b : a));
-  const others = (readings.get(m.id)?.others ?? []).filter(([at]) => at >= now - OUTSIDE_MS);
+  const peaks = [...(readings.get(m.id)?.peaks ?? []).filter(([at]) => at >= now - BUSY_MS), [now, busy]];
   readings.set(m.id, {
-    at: now, busy, load1, loadWaits: machine.load_waits === '1', availableMb: Number(machine.available_mb), freeMb: Number(machine.free_mb),
-    critical: machine.pressure === '4', busiest, others: [...others, [now, Math.max(0, busy - ours)]],
+    at: now, peaks, busy: peaks.reduce((n, [, c]) => n + c, 0) / peaks.length, load1, loadWaits: machine.load_waits === '1',
+    availableMb: Number(machine.available_mb), freeMb: Number(machine.free_mb), critical: machine.pressure === '4',
+    busiest: program ? { name: program, cores: Number(most) } : null,
   });
 }
 
@@ -576,7 +568,7 @@ export function roomOn(m) {
   const most = capacity(own);
   const r = room({ ...own, reading });
   return {
-    cores: r.cores, memoryMb: r.memoryMb, blocked: r.blocked, outsideCores: r.outsideCores,
+    cores: r.cores, memoryMb: r.memoryMb, blocked: r.blocked, outsideCores: r.outsideCores, inUseCores: r.inUse,
     mostCores: most.cores, mostMemoryMb: most.memoryMb,
     jobCores: own.running.reduce((n, j) => n + j.cores, 0), jobMemoryMb: own.running.reduce((n, j) => n + j.memoryMb, 0),
   };

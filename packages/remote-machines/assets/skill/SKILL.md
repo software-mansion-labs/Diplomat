@@ -63,8 +63,6 @@ never reaches the next. Use one that is there already if it fits.
   on the slowest machine you listed, and a margin. Ask for no more than that, as a smaller
   job starts sooner. Most tools take every core they see, so pass them `$DIPLOMAT_CORES`.
 - `gpu`: whether it keeps the GPU busy.
-- `vm`: whether its work runs in a container or virtual machine. Without it that CPU use counts
-  a second time, as other work, and fewer jobs start.
 - `progress`: for a long task, a command that prints how much is done, and the total.
   Without it the job can never be extended.
 

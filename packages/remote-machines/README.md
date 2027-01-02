@@ -54,7 +54,7 @@ So a machine is never planned past 100%, and a job that hangs ends at its own li
 
 | tool | |
 |---|---|
-| `submit-job` | `command`, `machines`, `template`, `inputs`, `outputs`, the quota (`cores`, `memoryGb`, `minutes`, `gpu`, `vm`) and, for a long task, `progress` |
+| `submit-job` | `command`, `machines`, `template`, `inputs`, `outputs`, the quota (`cores`, `memoryGb`, `minutes`, `gpu`) and, for a long task, `progress` |
 | `job-status` | why it waits, what it uses, how far it is, the end of its log |
 | `extend-job` | more time, if its progress earns it |
 | `get-job-results` | its outputs and log, into a folder here; the job's folder there is deleted |
@@ -64,14 +64,16 @@ So a machine is never planned past 100%, and a job that hangs ends at its own li
 ended (0 done, 1 anything else) or needs a look (3: it stalled, seems to hang, or has used
 80% of its time and can be extended).
 
-**Room** ([`src/schedule.js`](src/schedule.js)). Jobs never have the last 15% of a machine's
-cores or 10% of its memory (at least one core and 1 GB). Work from outside the queue counts
-at what it uses, for cores the most of the last minute but no more than the load, and takes that share up first. A
-running job counts at what it declared, whether it uses it or not. A machine takes no job
-while its load is above its core count (not on macOS, whose load counts threads that only
+**Room** ([`src/schedule.js`](src/schedule.js)). A machine gets jobs until 90% of its cores
+are in use, by its jobs and everything else, on average over the last minute. A job counts at
+what it declared for its first 90 seconds and then at what it uses, so together the jobs of a
+machine may declare up to 1.5 times its cores. Memory cannot be shared that way: a job counts
+there at 1.25 times its peak, at no less than half of what it declared, and 10% stays free (at
+least 1 GB). No single job gets the last 15% of the cores (at least one). A machine takes no
+job while its load is above its core count (not on macOS, whose load counts threads that only
 wait), its memory pressure is critical or under 10 GB of its disk is free, and one job at a
-time has its GPU. At most one job starts on a machine per round, which comes every 15 s
-(`RM_JOB_POLL_MS`) and after a job was submitted, started, extended or cancelled.
+time has its GPU. A round comes every 15 s (`RM_JOB_POLL_MS`) and after a job was submitted,
+started, extended or cancelled.
 
 **Order.** First come, first served. A job passes one that came before only if its own
 quota ends before the other could start anyway, if it takes another machine than the one
@@ -89,8 +91,7 @@ a job that uses over 1.25 times its cores for a minute (at least half a core mor
 command ends, what `outputs` names is kept and the rest is deleted.
 
 Two things get past it. A container is the container runtime's process, not the job's, so
-agents are told to give it limits of its own. With `vm` its CPU use at least counts as the
-job's when the queue looks for room. And where systemd does not run the processes, a
+agents are told to give it limits of its own. And where systemd does not run the processes, a
 program that leaves its parent within seconds and overwrites its environment (`redis-server
 --daemonize yes`) is not recognised as the job's.
 

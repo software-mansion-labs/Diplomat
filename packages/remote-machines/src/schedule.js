@@ -1,48 +1,69 @@
 // What the queue decides, without doing it: how much of a machine is free, which waiting job
 // starts where, and whether a job may run longer than it declared (jobs.js does the rest).
 //
-// A machine is never planned past 100%. Jobs count at what they declared, whether they use it
-// yet or not; everything else running there counts at what it was last measured to use. A
-// share is kept free, so the machine still answers with every job at its limit.
+// A machine gets jobs until 90% of its cores are in use. Most jobs use less than they declare,
+// so it goes by what is used, and by what a job declared only until that shows. Jobs that later
+// use more at once are slowed down together; memory cannot be shared like that, so there more
+// is kept.
 
 const GB = 1024; // in MB
 export const DISK_FLOOR_MB = 10 * GB;
+const FULL = 0.9;
+const ASKED_MOST = 1.5; // times its cores: what a machine's jobs declare together at most
+const SETTLED_S = 90; // a job's use is known after this long
 
-/// The most that jobs can have of a machine: {cores, memoryMb}.
-export function capacity({ cores, totalMb }) {
+/// The most that jobs can have of a machine: {cores, memoryMb}. `share` is the part of it they
+/// may have.
+export function capacity({ cores, totalMb, share = 1 }) {
   return {
-    cores: Math.max(1, cores - Math.max(1, Math.round(cores * 0.15))),
-    memoryMb: Math.max(0, Math.floor(totalMb - Math.max(GB, totalMb * 0.1))),
+    cores: Math.max(1, Math.min(cores - Math.max(1, Math.round(cores * 0.15)), Math.floor(cores * share))),
+    memoryMb: Math.max(0, Math.floor(Math.min(totalMb - Math.max(GB, totalMb * 0.1), totalMb * share))),
   };
 }
-
 const sum = (list, of) => list.reduce((n, x) => n + of(x), 0);
 const one = (n) => String(Math.round(n * 10) / 10);
 const gb = (mb) => `${one(mb / GB)} GB`;
+const between = (least, v, most) => Math.min(Math.max(least, v), most);
 
-/// What is left of `machine` for another job: {cores, memoryMb, outsideCores, blocked}, where
-/// `blocked` is why it takes no job at all, or null. `machine` is {cores, totalMb, running,
-/// reading}: `running` its jobs as {cores, memoryMb, usedCores, usedMb}, `reading` the last
-/// {busy, load1, availableMb, freeMb, critical, outside, busiest}, or null, `load1` null where
-/// it cannot be read. `outside` is the most cores other work used over the last minute; without
-/// it, what `busy` leaves after the jobs. `loadWaits`: the load counts threads that only wait,
-/// so it does not tell an overload. `busiest` is {name, cores} of what uses most of them.
-export function room({ cores, totalMb, running, reading }) {
-  const most = capacity({ cores, totalMb });
-  if (!reading) return { cores: 0, memoryMb: 0, outsideCores: null, blocked: 'it has not answered yet' };
-  const outsideCores = reading.outside ?? Math.max(0, reading.busy - sum(running, (j) => j.usedCores ?? 0));
+// What a running job counts at. Its cores are what it uses, once it ran long enough to show
+// that; its memory never less than half of what it declared, as builds need most at their end.
+const coresOf = (j) => (j.ranS < SETTLED_S ? j.cores : Math.min(j.cores, j.usedCores ?? 0));
+const memoryOf = (j) => (j.ranS < 2 * SETTLED_S ? j.memoryMb : between(j.memoryMb / 2, (j.peakMb ?? 0) * 1.25, j.memoryMb));
+
+/// What is left of `machine` for another job: {cores, memoryMb, inUse, kept, outsideCores,
+/// blocked}, where `inUse` is the cores all its work uses, `kept` those kept for jobs that just
+/// started, and `blocked` why it takes no job at all, or null. `machine` is {cores, totalMb,
+/// running, reading, share}: `running` its jobs as {cores, memoryMb, usedCores, peakMb, usedMb,
+/// ranS}, `reading` the last {busy, load1, loadWaits, availableMb, freeMb, critical, busiest},
+/// or null, `load1` null where it cannot be read. `loadWaits`: the load counts threads that only
+/// wait, so it does not tell an overload. `busiest` is {name, cores} of what uses most outside
+/// the queue. `share` is the part of the machine jobs may have, where that is not all of it.
+export function room({ cores, totalMb, running, reading, share = 1 }) {
+  const most = capacity({ cores, totalMb, share });
+  if (!reading) return { cores: 0, memoryMb: 0, inUse: null, kept: 0, outsideCores: null, blocked: 'it has not answered yet' };
+  const inUse = Math.min(cores, reading.busy);
+  const kept = sum(running, (j) => Math.max(0, coresOf(j) - (j.usedCores ?? 0)));
   const outsideMb = Math.max(0, totalMb - reading.availableMb - sum(running, (j) => j.usedMb ?? 0));
-  const free = {
-    cores: Math.max(0, Math.round((Math.min(most.cores, cores - outsideCores) - sum(running, (j) => j.cores)) * 10) / 10),
-    memoryMb: Math.max(0, Math.floor(Math.min(most.memoryMb, totalMb - outsideMb - GB / 2) - sum(running, (j) => j.memoryMb))),
-    outsideCores: Math.round(outsideCores * 10) / 10,
+  const left = {
+    cores: inUse + kept > cores * FULL ? 0 : Math.min(
+      most.cores,
+      cores - inUse - kept,
+      cores * share * ASKED_MOST - sum(running, (j) => j.cores),
+      cores * share - sum(running, coresOf),
+    ),
+    memoryMb: Math.min(most.memoryMb, totalMb - outsideMb - GB / 2) - sum(running, memoryOf),
   };
   const blocked = reading.load1 == null ? 'its load cannot be read'
     : reading.load1 > cores && !reading.loadWaits ? `it is overloaded: load ${one(reading.load1)} on ${cores} cores${named(reading)}`
       : reading.critical ? 'its memory pressure is critical'
         : reading.freeMb < DISK_FLOOR_MB ? `only ${gb(reading.freeMb)} of its disk is free`
           : null;
-  return { ...free, blocked };
+  return {
+    cores: Math.max(0, Math.round(left.cores * 10) / 10), memoryMb: Math.max(0, Math.floor(left.memoryMb)),
+    inUse: Math.round(inUse * 10) / 10, kept: Math.round(kept * 10) / 10,
+    outsideCores: Math.round(Math.max(0, inUse - sum(running, (j) => j.usedCores ?? 0)) * 10) / 10,
+    blocked,
+  };
 }
 
 const named = ({ busiest }) => (busiest?.cores >= 1 ? ` (most: ${busiest.name}, ${one(busiest.cores)})` : '');
@@ -54,8 +75,8 @@ function obstacle(job, m) {
   const r = room(m);
   if (r.blocked) return r.blocked;
   if (job.cores > r.cores) {
-    const jobs = sum(m.running, (j) => j.cores);
-    return `needs ${job.cores} ${job.cores === 1 ? 'core' : 'cores'}, ${one(r.cores)} free: jobs have ${jobs}, other work uses ${one(r.outsideCores)} of ${m.cores}${named(m.reading)}`;
+    const kept = r.kept ? `, ${one(r.kept)} more kept for jobs that just started` : '';
+    return `needs ${job.cores} ${job.cores === 1 ? 'core' : 'cores'}, ${one(r.cores)} free: ${one(r.inUse)} of ${m.cores} in use${named(m.reading)}${kept}`;
   }
   if (job.memoryMb > r.memoryMb) return `needs ${gb(job.memoryMb)} of memory, ${gb(r.memoryMb)} free`;
   if (job.gpu && m.running.some((j) => j.gpu)) return 'another job has its GPU';
@@ -70,8 +91,8 @@ function opensIn(job, m) {
   let { cores, memoryMb } = r;
   let gpu = m.running.filter((j) => j.gpu).length;
   for (const j of [...m.running].sort((a, b) => a.minutesLeft - b.minutesLeft)) {
-    cores += j.cores;
-    memoryMb += j.memoryMb;
+    cores += coresOf(j);
+    memoryMb += memoryOf(j);
     gpu -= j.gpu ? 1 : 0;
     if (job.cores <= cores && job.memoryMb <= memoryMb && !(job.gpu && gpu)) return j.minutesLeft;
   }
@@ -84,27 +105,25 @@ function opensIn(job, m) {
 /// job's `minutesLeft`, and the names of its `templates` and of those being set up (`changing`).
 ///
 /// The queue is strict: a job is passed only by one that will be done before it could start
-/// anyway. The machine where the passed one gets room first is kept for it. A machine takes one
-/// job per round, so the next round sees what the last one does to it.
-export function place(waiting, machines) {
+/// anyway. The machine where the passed one gets room first is kept for it.
+export function place(waiting, all) {
+  const machines = all.map((m) => ({ ...m }));
   const starts = [];
   const why = new Map();
   const kept = new Map(); // machine id -> {job, opens}
-  const taken = new Set();
   for (const job of waiting) {
     const reasons = [];
     const options = machines.filter((m) => job.machineIds.includes(m.id));
     const machine = options.find((m) => {
       const ahead = kept.get(m.id);
       const reason = obstacle(job, m)
-        ?? (taken.has(m.id) ? 'another job is starting there' : null)
         ?? (ahead && job.minutes > ahead.opens ? `${ahead.job.id} is ahead of it, and this one would hold it up` : null);
       if (reason) reasons.push({ target: m.target, reason });
       return !reason;
     });
     if (machine) {
       starts.push({ job, machine });
-      taken.add(machine.id);
+      machine.running = [...machine.running, { ...job, ranS: 0, minutesLeft: job.minutes }];
       continue;
     }
     why.set(job.id, reasons);

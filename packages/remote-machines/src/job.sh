@@ -89,8 +89,7 @@ fi
 
 # `sample` prints the cores busy over a second (without a /proc/stat that moves, as on Android,
 # the load average) and each process as "P pid parent cores name". `outside` adds to the first
-# what containers and virtual machines used, and the program that used most, both without the
-# processes of the jobs it is given.
+# the program that used most, without the processes of the jobs it is given.
 outside() {
   awk -v jobs="$(for id; do cat "$ROOT/jobs/$id/supervisor" 2>/dev/null; echo; done | tr '\n' ' ')" '
     BEGIN { n = split(jobs, a, " "); for (i = 1; i <= n; i++) job[a[i]] = 1 }
@@ -102,13 +101,12 @@ outside() {
         q = p
         for (i = 0; i < 64 && q > 1; i++) {
           if (q in job) { to = ""; break }
-          if (name[q] ~ /^(com\.apple\.Virtua|krunkit|containerd-shim|conmon)/) { to = ""; vm += cores[p]; break }
+          if (name[q] ~ /^(com\.apple\.Virtua|krunkit|containerd-shim|conmon)/) { to = "containers and virtual machines"; break }
           q = parent[q]
         }
         if (to != "") sum[to] += cores[p]
       }
       for (to in sum) if (sum[to] > most) { most = sum[to]; who = to }
-      printf "vm=%.2f\n", vm
       if (who != "") printf "busiest=%.2f %s\n", most, who
     }'
 }

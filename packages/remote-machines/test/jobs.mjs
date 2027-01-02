@@ -22,7 +22,7 @@ const sb = sandbox({
   hosts: HOSTS, sshConfig: 'Host tower mini\n', known: ['tower.local', 'mini.local'],
 });
 Object.assign(process.env, sb.env, {
-  RM_PROBE_INTERVAL_MS: '1000', RM_RETRY_DELAY_MS: '10', RM_CONFIG_POLL_MS: '50', RM_JOB_POLL_MS: '300',
+  RM_PROBE_INTERVAL_MS: '1000', RM_RETRY_DELAY_MS: '10', RM_CONFIG_POLL_MS: '50', RM_JOB_POLL_MS: '300', RM_BUSY_MS: '500',
   RM_CLIENT_CHECK_MS: '100', RM_WAIT_MS: '200', RM_JOB_LOST_S: '3', RM_JOB_RETRY_MS: '8000', RM_INPUTS_MAX_BYTES: '200000',
   DIPLOMAT_TICK: '1', DIPLOMAT_SAMPLE: '0.1', DIPLOMAT_PROGRESS_EVERY: '1', DIPLOMAT_WINDOW: '4',
 });
@@ -189,8 +189,8 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
     await reaches(third.id, 'running');
     const waiting = await until(async () => { const j = await job('status', { id: second.id }); return j.why[0]?.reason.startsWith('needs') && j; }, 'the reason');
     assert.equal(waiting.state, 'waiting');
-    assert.match(formatJob(waiting), /waiting, number 1 in the queue, for 2 cores, 512 MB and 5 min\. tower: needs 2 cores, 1 free: jobs have 2, other work uses 0\.?\d* of 4$/);
-    assert.match(formatSnapshot(await state()), /room for jobs now: 1 of 3 cores, .* · jobs: 1 running \(2 cores, 512 MB\), 1 waiting\n/);
+    assert.match(formatJob(waiting), /waiting, number 1 in the queue, for 2 cores, 512 MB and 5 min\. tower: needs 2 cores, 1\.\d free: 0\.?\d* of 4 in use, [12]\.?\d* more kept for jobs that just started$/);
+    assert.match(formatSnapshot(await state()), /room for jobs now: 1\.\d of 3 cores, .* · jobs: 1 running \(2 cores, 512 MB\), 1 waiting\n/);
     write(go, '');
     const [a, b] = [await reaches(first.id, 'ended'), await reaches(second.id, 'ended')];
     assert.ok(Date.parse(b.startedAt) >= Date.parse(a.endedAt), 'one after the other');
@@ -211,28 +211,11 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
   await check('a peak of a second counts no more than the load of the minute', async () => {
     sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { busy: '4.00', load1: '1.00' } }) });
     const { id } = await submit('sleep 3', { cores: 2 });
-    await until(async () => (await state()).machines.find((m) => m.target === 'tower').room.outsideCores >= 0.9, 'the reading');
-    const { outsideCores } = (await state()).machines.find((m) => m.target === 'tower').room;
-    assert.ok(outsideCores <= 1, `${outsideCores} cores`);
+    await until(async () => (await state()).machines.find((m) => m.target === 'tower').room.inUseCores >= 0.9, 'the reading');
+    const { inUseCores } = (await state()).machines.find((m) => m.target === 'tower').room;
+    assert.ok(inUseCores <= 1, `${inUseCores} cores`);
     sb.setHosts(HOSTS);
     await discard(id);
-  });
-
-  await check('what a job does in a container counts once, as its own', async () => {
-    const poll = { busy: '2.00', load1: '2.00', vm: '1.50' };
-    const loop = (target, vm) => submit('while [ ! -f go ]; do sleep 0.3; done', { machines: [target], cores: 2, vm });
-    const counted = await loop('tower', true);
-    const not = await loop('mini', false);
-    for (const { id } of [counted, not]) await reaches(id, 'running');
-    sb.setHosts({ tower: host('tower', { poll }), mini: host('mini', { poll }) });
-    await until(async () => (await state()).machines.every((m) => m.room.outsideCores > 0.2), 'the reading');
-    const waits = await submit('true', { machines: ['mini'] });
-    await discard((await submit('true')).id);
-    assert.match((await job('status', { id: waits.id })).why[0].reason, /^needs 1 core, 0(\.1)? free: jobs have 2, other work uses (1\.9|2) of 4 \(most: containers and virtual machines, 1\.5\)$/);
-    sb.setHosts(HOSTS);
-    write(at('tower', 'jobs', counted.id, 'work', 'go'), '');
-    write(at('mini', 'jobs', not.id, 'work', 'go'), '');
-    for (const { id } of [counted, not, waits]) await discard(id);
   });
 
   await check('a job over its time, memory or cores is killed, with everything it started', async () => {
@@ -456,6 +439,7 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
   console.log(`JOBS OK — ${checks} checks passed`);
 } catch (e) {
   console.error(fs.readFileSync(path.join(sb.env.RM_BASE_DIR, 'daemon.log'), 'utf8').split('\n').slice(-25).join('\n'));
+  console.error(e); // the cleanup below may fail too, and would hide it
   throw e;
 } finally {
   session.kill('SIGKILL');

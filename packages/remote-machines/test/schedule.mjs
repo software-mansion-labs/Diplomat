@@ -13,30 +13,51 @@ const idle = { busy: 0.5, load1: 0.5, availableMb: 44 * GB, freeMb: 100 * GB, cr
 const mac = (over = {}) => ({ id: 'MAC', target: 'mac', cores: 15, totalMb: 48 * GB, running: [], reading: idle, templates: new Set(), changing: new Set(), ...over });
 const mini = (over = {}) => ({ id: 'MINI', target: 'mini', cores: 4, totalMb: 8 * GB, running: [], reading: { ...idle, availableMb: 7 * GB }, templates: new Set(), changing: new Set(), ...over });
 const job = (id, over = {}) => ({ id, machineIds: ['MAC'], cores: 4, memoryMb: 4 * GB, minutes: 30, gpu: false, ...over });
-const on = (id, over = {}) => ({ ...job(id), minutesLeft: 30, usedCores: 0, usedMb: 0, ...over });
+const on = (id, over = {}) => ({ ...job(id), minutesLeft: 30, usedCores: 0, usedMb: 0, ranS: 0, ...over });
 const ids = ({ starts }) => starts.map(({ job: j, machine }) => `${j.id}@${machine.target}`);
 
-check('a share of every machine is kept free, and a small one still takes a job', () => {
+check('a share of every machine is out of reach of a single job, and a small one still takes one', () => {
   assert.deepEqual(capacity({ cores: 15, totalMb: 48 * GB }), { cores: 13, memoryMb: 44236 });
   assert.deepEqual(capacity({ cores: 4, totalMb: 4 * GB }), { cores: 3, memoryMb: 3 * GB });
   assert.equal(capacity({ cores: 1, totalMb: 4 * GB }).cores, 1);
 });
 
-check('jobs count at what they declared, other work at what it uses', () => {
+check('a job counts at what it declared until its use shows, then at that', () => {
+  const at = (busy, ...running) => room(mac({ running, reading: { ...idle, busy, load1: busy } }));
   assert.equal(room(mac()).cores, 13);
-  // Just started: it uses nothing yet.
-  assert.equal(room(mac({ running: [on('a', { cores: 8 })] })).cores, 5);
-  // Its own use is not counted a second time as other work.
-  assert.equal(room(mac({ running: [on('a', { cores: 8, usedCores: 7.5 })], reading: { ...idle, busy: 8, load1: 8 } })).cores, 5);
-  const busy = room(mac({ running: [on('a', { cores: 4, usedCores: 4 })], reading: { ...idle, busy: 10, load1: 10 } }));
-  assert.deepEqual([busy.cores, busy.outsideCores], [5, 6]);
-  // The most of the last minute, not a lull in it.
-  assert.equal(room(mac({ reading: { ...idle, busy: 1, outside: 9 } })).cores, 6);
+  assert.equal(at(0.5, on('a', { cores: 8 })).cores, 6.5);
+  // What it uses already is not kept a second time.
+  assert.equal(at(8, on('a', { cores: 8, usedCores: 7.5 })).cores, 6.5);
+  const settled = at(6, on('a', { cores: 8, usedCores: 1, ranS: 90 }));
+  assert.deepEqual([settled.cores, settled.outsideCores, settled.kept], [9, 5, 0]);
+  // Work of a container shows only in what the whole machine uses.
+  assert.equal(at(5, on('a', { cores: 4, ranS: 600 })).cores, 10);
 });
 
-check('memory is planned the same way', () => {
-  const full = mac({ running: [on('a', { memoryMb: 20 * GB, usedMb: 5 * GB })], reading: { ...idle, availableMb: 30 * GB } });
-  assert.equal(room(full).memoryMb, 48 * GB - 13 * GB - GB / 2 - 20 * GB);
+check('jobs are added until 90% is in use, and never so many that they could ask for over 1.5 times the cores', () => {
+  const quiet = (n) => Array.from({ length: n }, (_, i) => on(`r${i}`, { cores: 4, memoryMb: GB, ranS: 600 }));
+  const starts = (busy, n) => ids(place([job('a', { cores: 1 })], [mac({ running: quiet(n), reading: { ...idle, busy, load1: busy } })])).length;
+  assert.deepEqual([13.4, 13.6].map((busy) => starts(busy, 1)), [1, 0]);
+  assert.deepEqual([5, 6].map((n) => starts(1, n)), [1, 0]);
+});
+
+check('memory counts at the peak of a job and a quarter more, between half of what it declared and all of it', () => {
+  const left = (over) => room(mac({ running: [on('a', { memoryMb: 20 * GB, usedMb: 5 * GB, ranS: 600, ...over })], reading: { ...idle, availableMb: 30 * GB } })).memoryMb;
+  const before = 48 * GB - 13 * GB - GB / 2;
+  assert.equal(left({ peakMb: 5 * GB }), before - 10 * GB);
+  assert.equal(left({ peakMb: 12 * GB }), before - 15 * GB);
+  assert.equal(left({ peakMb: 19 * GB }), before - 20 * GB);
+  assert.equal(left({ peakMb: 5 * GB, ranS: 100 }), before - 20 * GB);
+});
+
+check('jobs use no more of a machine than their share of it', () => {
+  const half = (over) => room(mini({ share: 0.5, ...over }));
+  assert.deepEqual(capacity({ cores: 4, totalMb: 8 * GB, share: 0.5 }), { cores: 2, memoryMb: 4 * GB });
+  assert.deepEqual([half().cores, half().memoryMb], [2, 4 * GB]);
+  const one = half({ running: [on('a', { cores: 2, memoryMb: GB, usedCores: 1.5, ranS: 600 })], reading: { ...idle, busy: 2, load1: 2, availableMb: 6 * GB } });
+  assert.equal(one.cores, 0.5);
+  // The rest is not theirs even while nobody uses it, and what is used elsewhere comes off it too.
+  assert.equal(half({ reading: { ...idle, busy: 3, load1: 3, availableMb: 6 * GB } }).cores, 1);
 });
 
 check('an overloaded, critical or full machine takes nothing, and one not read neither', () => {
@@ -54,7 +75,7 @@ check('an overloaded, critical or full machine takes nothing, and one not read n
 check('the program that uses most outside the queue is named, if it uses much', () => {
   const why = (reading, over) => place([job('a', { cores: 8 })], [mac({ reading: { ...idle, ...reading }, ...over })]).why.get('a')[0].reason;
   assert.equal(why({ load1: 28, busiest: { name: 'rustc', cores: 9.13 } }), 'it is overloaded: load 28 on 15 cores (most: rustc, 9.1)');
-  assert.equal(why({ busy: 9, busiest: { name: 'rustc', cores: 9 } }), 'needs 8 cores, 6 free: jobs have 0, other work uses 9 of 15 (most: rustc, 9)');
+  assert.equal(why({ busy: 9, busiest: { name: 'rustc', cores: 9 } }), 'needs 8 cores, 6 free: 9 of 15 in use (most: rustc, 9)');
   assert.equal(why({ load1: 28, busiest: { name: 'rustc', cores: 0.9 } }), 'it is overloaded: load 28 on 15 cores');
 });
 
@@ -65,10 +86,10 @@ check('a job starts on the best of its machines with room, and only on one it li
   assert.deepEqual(ids(place([job('a', { cores: 3 })], [mac({ reading: { ...idle, load1: 40 } }), mini()])), []);
 });
 
-check('a machine takes one job a round', () => {
-  const { starts, why } = place([job('a'), job('b')], [mac()]);
-  assert.deepEqual(starts.map((s) => s.job.id), ['a']);
-  assert.deepEqual(why.get('b'), [{ target: 'mac', reason: 'another job is starting there' }]);
+check('as many start in a round as there is room for, each at what it declared', () => {
+  const { starts, why } = place([job('a'), job('b'), job('c'), job('d')], [mac()]);
+  assert.deepEqual(starts.map((s) => s.job.id), ['a', 'b', 'c']);
+  assert.deepEqual(why.get('d'), [{ target: 'mac', reason: 'needs 4 cores, 2.5 free: 0.5 of 15 in use, 12 more kept for jobs that just started' }]);
 });
 
 check('a waiting job is passed only by one that is done before it could start', () => {
@@ -76,7 +97,7 @@ check('a waiting job is passed only by one that is done before it could start', 
   const big = job('big', { cores: 12 });
   assert.deepEqual(ids(place([big, job('long', { minutes: 21 }), job('short', { minutes: 20 })], [m])), ['short@mac']);
   const { why } = place([big, job('long', { minutes: 21 })], [m]);
-  assert.match(why.get('big')[0].reason, /^needs 12 cores, 5 free: jobs have 8, other work uses 0 of 15$/);
+  assert.match(why.get('big')[0].reason, /^needs 12 cores, 7 free: 8 of 15 in use$/);
   assert.match(why.get('long')[0].reason, /^big is ahead of it/);
   // In the order they came, the long one is first.
   assert.deepEqual(ids(place([job('long', { minutes: 21 }), big], [m])), ['long@mac']);
@@ -84,7 +105,7 @@ check('a waiting job is passed only by one that is done before it could start', 
 
 check('the machine that opens first is kept for it, the others are not', () => {
   const either = { machineIds: ['MAC', 'MINI'], memoryMb: GB };
-  const both = (macLeft, miniLeft) => [mac({ running: [on('r', { cores: 11, minutesLeft: macLeft })] }), mini({ running: [on('s', { cores: 2, memoryMb: GB, minutesLeft: miniLeft })] })];
+  const both = (macLeft, miniLeft) => [mac({ running: [on('r', { cores: 12, minutesLeft: macLeft })] }), mini({ running: [on('s', { cores: 2, memoryMb: GB, minutesLeft: miniLeft })] })];
   const waiting = [job('big', { ...either, cores: 3 }), job('long', { ...either, cores: 1, minutes: 300 })];
   assert.deepEqual(ids(place(waiting, both(10, 60))), ['long@mini']);
   assert.deepEqual(ids(place(waiting, both(60, 10))), ['long@mac']);
@@ -95,7 +116,7 @@ check('it opens once enough of the jobs there are over, the soonest first', () =
   const big = job('big', { cores: 7 });
   assert.deepEqual(ids(place([big, job('a', { cores: 1, minutes: 10 })], [m])), ['a@mac']);
   assert.deepEqual(ids(place([big, job('a', { cores: 1, minutes: 11 })], [m])), []);
-  assert.deepEqual(ids(place([{ ...big, cores: 8 }, job('a', { cores: 1, minutes: 90 })], [m])), ['a@mac']);
+  assert.deepEqual(ids(place([{ ...big, cores: 9 }, job('a', { cores: 1, minutes: 90 })], [m])), ['a@mac']);
 });
 
 check('work from outside the queue holds a job up, but nothing is kept idle behind it', () => {

@@ -48,7 +48,7 @@ export function sandbox({ hosts = {}, sshConfig = '', known = [], settings = {} 
     probes: logged,
     probed: () => logged().map((args) => args.at(-2)),
     daemons: () => core.daemonsUnder(DAEMON_JS, 'RM_BASE_DIR', env.RM_BASE_DIR),
-    cleanup: () => { kill(); fs.rmSync(dir, { recursive: true, force: true }); },
+    cleanup: () => { kill(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); },
   };
 }
 
