@@ -87,7 +87,7 @@ try {
   });
 
   await check('a setup without an end, or on no usable machine, is refused, and nothing is recorded', async () => {
-    await refused(open({ machine: 'down' }), 404, /no usable machine is called "down"; usable: (mini, tower|tower, mini)$/);
+    await refused(open({ machine: 'down' }), 404, /no usable machine is called "down"; usable: (mini, tower|tower, mini), local$/);
     await refused(open({ machine: undefined }), 404, /no usable machine/);
     for (const minutes of [undefined, 0, -5, 1441, '30', null]) await refused(open({ minutes }), 400, /minutes must be a number from 1 to 1440/);
     assert.deepEqual((await state()).manifests, []);
