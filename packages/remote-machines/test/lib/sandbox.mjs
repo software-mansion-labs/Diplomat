@@ -37,7 +37,7 @@ export function sandbox({ hosts = {}, sshConfig = '', known = [], settings = {} 
   };
   // Jobs of this machine never reach the real systemd: what they ask of it is in systemctl.log.
   fs.mkdirSync(path.join(dir, 'own', 'bin'), { recursive: true });
-  for (const [name, does] of [['systemctl', `echo "$*" >> ${path.join(dir, 'systemctl.log')}`], ['loginctl', 'exit 1']]) {
+  if (process.platform === 'linux') for (const [name, does] of [['systemctl', `echo "$*" >> ${path.join(dir, 'systemctl.log')}`], ['loginctl', 'exit 1']]) {
     fs.writeFileSync(path.join(dir, 'own', 'bin', name), `#!/bin/sh\n${does}\n`, { mode: 0o755 });
   }
   // A probe may be writing its line while this reads: what follows the last newline is no probe yet.

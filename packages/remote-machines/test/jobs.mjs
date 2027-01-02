@@ -183,14 +183,14 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
   await check('jobs start in turn, when the quota of the ones before leaves room', async () => {
     const go = path.join(sb.dir, 'go');
     const held = `while [ ! -f ${go} ]; do sleep 0.2; done`;
-    const first = await submit(held, { cores: 2 });
+    const first = await submit(held, { cores: 3 });
     const second = await submit('sleep 1', { cores: 3 });
     const third = await submit(held, { cores: 2, machines: ['mini', 'tower'] });
     await reaches(third.id, 'running');
     const waiting = await until(async () => { const j = await job('status', { id: second.id }); return j.why[0]?.reason.startsWith('needs') && j; }, 'the reason');
     assert.equal(waiting.state, 'waiting');
-    assert.match(formatJob(waiting), /waiting, number 1 in the queue, for 3 cores, 512 MB and 5 min\. tower: needs 3 cores, 2\.\d free: 0\.?\d* of 4 in use, [12]\.?\d* more kept for jobs that just started$/);
-    assert.match(formatSnapshot(await state()), /room for jobs now: 2\.\d of 3 cores, .* · jobs: 1 running \(2 cores, 512 MB\), 1 waiting\n/);
+    assert.match(formatJob(waiting), /waiting, number 1 in the queue, for 3 cores, 512 MB and 5 min\. tower: needs 3 cores, 1\.\d free: 0\.?\d* of 4 in use, [23]\.?\d* more kept for jobs that just started$/);
+    assert.match(formatSnapshot(await state()), /room for jobs now: 1\.\d of 3 cores, .* · jobs: 1 running \(3 cores, 512 MB\), 1 waiting\n/);
     write(go, '');
     const [a, b] = [await reaches(first.id, 'ended'), await reaches(second.id, 'ended')];
     assert.ok(Date.parse(b.startedAt) >= Date.parse(a.endedAt), 'one after the other');
@@ -221,8 +221,9 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
   await check('this machine runs jobs too, held to the share its user set', async () => {
     const config = (share) => fs.writeFileSync(sb.env.DIPLOMAT_CONFIG, JSON.stringify({ remoteMachineLocalShare: share }));
     // Or it would wait for the machine the tests run on to have room.
-    const cut = path.join(sb.env.RM_LOCAL_HOME, 'bin', 'cut');
-    fs.writeFileSync(cut, '#!/bin/sh\ncase "$*" in *loadavg) echo 0.10 ;; *) PATH=/usr/bin:/bin exec cut "$@" ;; esac\n', { mode: 0o755 });
+    const [reads, says] = process.platform === 'darwin' ? ['sysctl', '{ 0.10 0.10 0.10 }'] : ['cut', '0.10'];
+    const fake = path.join(sb.env.RM_LOCAL_HOME, 'bin', reads);
+    fs.writeFileSync(fake, `#!/bin/sh\ncase "$*" in *loadavg) echo '${says}' ;; *) PATH=/usr/bin:/bin:/usr/sbin:/sbin exec ${reads} "$@" ;; esac\n`, { mode: 0o755 });
     const { cores } = (await state()).local;
     config(0);
     await until(async () => !(await state()).local.room, 'it takes none');
@@ -240,7 +241,7 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
       assert.ok(fs.readFileSync(path.join(sb.dir, 'systemctl.log'), 'utf8').includes(`--user set-property --runtime agents.slice CPUQuota=${Math.max(100, cores * 50)}% CPUWeight=10\n`));
     }
     await discard(id);
-    fs.rmSync(cut);
+    fs.rmSync(fake);
   });
 
   await check('a job over its time, memory or cores is killed, with everything it started', async () => {
