@@ -61,7 +61,7 @@ if [ "$os" = Darwin ]; then
     top -l 2 -s 1 -stats pid,ppid,cpu,command | awk -v n="$(sysctl -n hw.ncpu)" '
       /^CPU usage/ { idle = $7 + 0 }
       $1 == "PID" { on = 1; k = 0; next }
-      on && $1 + 0 { p = ($1 + 0) " " ($2 + 0) " " $3 / 100; $1 = $2 = $3 = ""; row[k++] = p $0 }
+      on && $1 ~ /^[0-9]/ { p = ($1 + 0) " " ($2 + 0) " " $3 / 100; $1 = $2 = $3 = ""; row[k++] = p $0 }
       END { printf "busy=%.2f\n", n * (100 - idle) / 100; for (i = 0; i < k; i++) print "P", row[i] }'
   }
 else
@@ -102,7 +102,7 @@ outside() {
         q = p
         for (i = 0; i < 64 && q > 1; i++) {
           if (q in job) { to = ""; break }
-          if (name[q] ~ /^(com\.apple\.Virtua|qemu-system|krunkit|containerd-shim|conmon)/) { to = ""; vm += cores[p]; break }
+          if (name[q] ~ /^(com\.apple\.Virtua|krunkit|containerd-shim|conmon)/) { to = ""; vm += cores[p]; break }
           q = parent[q]
         }
         if (to != "") sum[to] += cores[p]
