@@ -441,7 +441,7 @@ public enum CoreAssets {
         public let blocks: [String: String]
         public let cleanMarker: String
         public let mergeComment: MergeComment
-        /// How long a repo's update queue waits on the PR it last merged the base into.
+        /// How long a repo's update queue waits on the PR it last started the checks of.
         public let updateWaitSecs: Double
         /// The `--json-schema` arguments, filled by `loadPipeline`: free-form JSON, not decoded.
         public internal(set) var raterSchema: String = ""

@@ -92,13 +92,16 @@ struct PipelineState: Codable, Equatable {
     var merging: [String: PipelineMerge] = [:]
     /// Per cleared PR, when it joined its repo's update queue, or was passed over in it.
     var queued: [String: Date] = [:]
-    /// Per `owner/repo`, the cleared PR its update queue last had its base merged into, which
-    /// the others behind their base wait on.
+    /// Per `owner/repo`, the cleared PR its update queue last started the checks of, which the
+    /// others in line wait on.
     var updating: [String: PipelineUpdate] = [:]
     /// Per item, its failed ratings or splits: not tried again unforced before `after`.
     var retry: [String: PipelineRetry] = [:]
     /// Per PR, the fast-track labels the tracker refused: not tried again before `after`.
     var trackRetry: [String: PipelineRetry] = [:]
+    /// Per cleared PR, the starts asked of checks GitHub never started, until CI passes: none
+    /// is asked again before `after`.
+    var startRetry: [String: PipelineRetry] = [:]
     /// Syncs run, the clock `retry` counts in.
     var syncs = 0
     /// Per issue Diplomat filed as a split's part, the ban its text carries: its parent's.
@@ -125,7 +128,7 @@ struct PipelineState: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case merging, queued, updating
         case labelsMade, decided, optedOut, takenOver, unsplit, splitting, parts, rerated, cleared, clearedOn, synced,
-             retry, trackRetry, syncs, lineage, seen, holds, clean, asked, rateAsks, rateSeq, declined, notices
+             retry, trackRetry, startRetry, syncs, lineage, seen, holds, clean, asked, rateAsks, rateSeq, declined, notices
     }
 
     /// A field missing is empty; one there but not of its type fails the whole file.
@@ -147,6 +150,7 @@ struct PipelineState: Codable, Equatable {
         updating = try c.decodeIfPresent([String: PipelineUpdate].self, forKey: .updating) ?? [:]
         retry = try c.decodeIfPresent([String: PipelineRetry].self, forKey: .retry) ?? [:]
         trackRetry = try c.decodeIfPresent([String: PipelineRetry].self, forKey: .trackRetry) ?? [:]
+        startRetry = try c.decodeIfPresent([String: PipelineRetry].self, forKey: .startRetry) ?? [:]
         syncs = try c.decodeIfPresent(Int.self, forKey: .syncs) ?? 0
         lineage = try c.decodeIfPresent([String: String].self, forKey: .lineage) ?? [:]
         seen = try c.decodeIfPresent([String: Date].self, forKey: .seen) ?? [:]
@@ -199,6 +203,7 @@ struct PipelineState: Codable, Equatable {
         updating = updating.filter { live($0.value.id) }
         retry = retry.filter { live($0.key) }
         trackRetry = trackRetry.filter { live($0.key) }
+        startRetry = startRetry.filter { live($0.key) }
         lineage = lineage.filter { live($0.key) }
         rateAsks = rateAsks.filter { live($0.key) }
         declined.removeAll { !live($0) }
@@ -226,8 +231,8 @@ struct PipelineParts: Codable, Equatable {
     var sent: Bool?
 }
 
-/// An item's ratings, rating labels or splits failed in a row: the next is tried at sync
-/// `after`, 1, 2, 4 ... syncs on, and a day after `at` at the latest.
+/// An item's ratings, rating labels, splits or check starts failed in a row: the next is tried
+/// at sync `after`, 1, 2, 4 ... syncs on, and a day after `at` at the latest.
 struct PipelineRetry: Codable, Equatable {
     var failures: Int
     var after: Int
@@ -244,7 +249,8 @@ struct PipelineMerge: Codable, Equatable {
     var comment: String?
 }
 
-/// The PR `id`, its base merged into it at `head`, asked of GitHub at `at`.
+/// The PR `id`, its base merged into it or its checks started again at `head`, asked of
+/// GitHub at `at`.
 struct PipelineUpdate: Codable, Equatable {
     var id: String
     var head: String
