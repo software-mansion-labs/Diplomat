@@ -621,7 +621,7 @@ jobs:
 
   # The remote-machines MCP server + daemon, on the same shared daemon-core as the
   # allocator. Its tests stand in a fake ssh (test/lib/fake-ssh.mjs) for every host, so
-  # nothing reaches a real machine; probe.sh itself runs for real on the runner.
+  # nothing reaches a real machine; probe.sh and job.sh run for real on the runner.
   node-remote-machines:
     name: Node (remote machines) · discovery, probe, daemon + MCP tests
     needs: changes
