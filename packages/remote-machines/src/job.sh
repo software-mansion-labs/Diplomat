@@ -57,6 +57,13 @@ if [ "$os" = Darwin ]; then
     ps -A -E -o pid=,command= 2>/dev/null | awk -v v="DIPLOMAT_JOB=$1" -v d="$ROOT/jobs/$1" '{
       for (i = 2; i <= NF; i++) if ($i == v || ($i == "work" && $(i + 1) == d)) { print $1; next } }'
   }
+  sample() {
+    top -l 2 -s 1 -stats pid,ppid,cpu,command | awk -v n="$(sysctl -n hw.ncpu)" '
+      /^CPU usage/ { idle = $7 + 0 }
+      $1 == "PID" { on = 1; k = 0; next }
+      on && $1 + 0 { p = ($1 + 0) " " ($2 + 0) " " $3 / 100; $1 = $2 = $3 = ""; row[k++] = p $0 }
+      END { busy = n * (100 - idle) / 100; printf "busy=%.2f\nload1=%.2f\n", busy, busy; for (i = 0; i < k; i++) print "P", row[i] }'
+  }
 else
   hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
   page=$(($(getconf PAGESIZE 2>/dev/null || echo 4096) / 1024))
@@ -65,7 +72,47 @@ else
       pid = $1; sub(/^.*\) /, ""); print pid, $2, $3, $22 * page, ($12 + $13 + $14 + $15) / hz, $1 == "Z" }'
   }
   carrying() { grep -lzx "DIPLOMAT_JOB=$1" /proc/[0-9]*/environ 2>/dev/null | tr -cs '0-9\n' ' '; }
+  sample() {
+    { head -1 /proc/stat; cat /proc/uptime /proc/[0-9]*/stat; sleep "${DIPLOMAT_SAMPLE:-1}"
+      head -1 /proc/stat; cat /proc/uptime /proc/[0-9]*/stat; } 2>/dev/null |
+      awk -v n="$(nproc)" -v l="$(cut -d' ' -f1 /proc/loadavg)" -v hz="$hz" -v s="${DIPLOMAT_SAMPLE:-1}" '
+      $1 == "cpu" { t1 = t; i1 = idle; t = 0; for (i = 2; i <= 9; i++) t += $i; idle = $5 + $6; round++; next }
+      NF == 2 { up1 = up; up = $1; next }
+      { p = $1; c = $0; sub(/^[^(]*\(/, "", c); sub(/\)[^)]*$/, "", c); sub(/^.*\) /, "")
+        if (round < 2) was[p] = $12 + $13; else if (p in was) { parent[p] = $2; used[p] = $12 + $13 - was[p]; name[p] = c } }
+      END {
+        printf "busy=%.2f\n", (t > t1 ? n * (1 - (idle - i1) / (t - t1)) : l)
+        if (up > up1) s = up - up1
+        for (p in used) print "P", p, parent[p], used[p] / hz / s, name[p] }'
+  }
 fi
+
+# `sample` prints the cores busy over a second (without a /proc/stat that moves, as on Android,
+# the load average) and each process as "P pid parent cores name". On macOS they stand for the
+# load average too, which counts threads that only wait there. `outside` adds to the first
+# what containers and virtual machines used, and the program that used most, both without the
+# processes of the jobs it is given.
+outside() {
+  awk -v jobs="$(for id; do cat "$ROOT/jobs/$id/supervisor" 2>/dev/null; echo; done | tr '\n' ' ')" '
+    BEGIN { n = split(jobs, a, " "); for (i = 1; i <= n; i++) job[a[i]] = 1 }
+    $1 != "P" { print; next }
+    { p = $2; parent[p] = $3; cores[p] = $4; $1 = $2 = $3 = $4 = ""; sub(/^ +/, ""); sub(/ +$/, ""); name[p] = $0 }
+    END {
+      for (p in cores) if (cores[p] > 0) {
+        to = name[p]
+        q = p
+        for (i = 0; i < 64 && q > 1; i++) {
+          if (q in job) { to = ""; break }
+          if (name[q] ~ /^(com\.apple\.Virtua|qemu-system|krunkit|containerd-shim|conmon)/) { to = ""; vm += cores[p]; break }
+          q = parent[q]
+        }
+        if (to != "") sum[to] += cores[p]
+      }
+      for (to in sum) if (sum[to] > most) { most = sum[to]; who = to }
+      printf "vm=%.2f\n", vm
+      if (who != "") printf "busiest=%.2f %s\n", most, who
+    }'
+}
 
 # ---- a job's processes ----
 
@@ -370,17 +417,12 @@ S
 
 poll)
   echo __RM_BEGIN__
-  # Cores busy over a second. Without a /proc/stat that moves (Android), the load average.
   if [ "$os" = Darwin ]; then
-    ncpu=$(sysctl -n hw.ncpu)
-    echo "busy=$(top -l 2 -s 1 -n 0 | awk -v n="$ncpu" '/^CPU usage/ {idle = $7 + 0} END {printf "%.2f", n * (100 - idle) / 100}')"
-    echo "load1=$(sysctl -n vm.loadavg | awk '{print $2}')"
+    sample | outside "$@"
     echo "available_mb=$(($(sysctl -n hw.memsize) / 1048576 * $(sysctl -n kern.memorystatus_level) / 100))"
     echo "pressure=$(sysctl -n kern.memorystatus_vm_pressure_level)"
   else
-    { head -1 /proc/stat; sleep "${DIPLOMAT_SAMPLE:-1}"; head -1 /proc/stat; } 2>/dev/null | awk -v n="$(nproc)" -v l="$(cut -d' ' -f1 /proc/loadavg)" '
-      { t = 0; for (i = 2; i <= 9; i++) t += $i; idle = $5 + $6; if (NR == 1) { t1 = t; i1 = idle } }
-      END { printf "busy=%.2f\n", (t > t1 ? n * (1 - (idle - i1) / (t - t1)) : l) }'
+    sample | outside "$@"
     echo "load1=$(cut -d' ' -f1 /proc/loadavg)"
     awk '/^MemAvailable/ {print "available_mb=" int($2 / 1024)}' /proc/meminfo
   fi

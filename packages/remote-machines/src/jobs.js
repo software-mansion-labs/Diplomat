@@ -86,7 +86,7 @@ function patterns(outputs) {
 }
 
 /// Puts a job in the queue, with its inputs packed as they are now.
-export async function submit({ task, command, machines: names, template, inputs, outputs, cores, memoryGb, minutes, gpu, progress }) {
+export async function submit({ task, command, machines: names, template, inputs, outputs, cores, memoryGb, minutes, gpu, vm, progress }) {
   if (!line(task)) fail(400, 'task is required: a few words on what the job does');
   if (typeof command !== 'string' || !command.trim()) fail(400, 'command is required');
   if (template !== undefined && !templatesOn(template).length) fail(404, `no template is called ${template}: set it up first with setup-template`);
@@ -122,7 +122,7 @@ export async function submit({ task, command, machines: names, template, inputs,
   const job = {
     id, task: line(task), command, template: template ?? null,
     machineIds: on.map((m) => m.id), machines: on.map((m) => m.target),
-    cores, memoryMb: Math.round(memoryGb * 1024), minutes, gpu: gpu === true,
+    cores, memoryMb: Math.round(memoryGb * 1024), minutes, gpu: gpu === true, vm: vm === true,
     progress: progress ? { command: progress.command, total: progress.total } : null,
     outputs: wanted, inputs: inputs !== undefined,
     state: 'waiting', submittedAt: new Date().toISOString(), limit: Math.round(minutes * 60), extended: 0,
@@ -272,11 +272,18 @@ async function read(m) {
     if (j) { delete j.silentSince; await apply(j, s, m, Number(machine.now)); }
   }
   const busy = Number(machine.busy);
-  const ours = jobs.filter((j) => isActive(j) && j.machineId === m.id).reduce((n, j) => n + Math.max(j.run?.cpu ?? 0, j.run?.nowCpu ?? 0), 0);
+  const own = jobs.filter((j) => isActive(j) && j.machineId === m.id).map((j) => ({ ...j, used: Math.max(j.run?.cpu ?? 0, j.run?.nowCpu ?? 0) }));
+  // What a `vm` job does not use itself, its container or virtual machine may.
+  const inVm = Number(machine.vm) || 0;
+  const oursInVm = Math.min(inVm, own.filter((j) => j.vm).reduce((n, j) => n + Math.max(0, j.cores - j.used), 0));
+  const ours = own.reduce((n, j) => n + j.used, oursInVm);
+  const [, most, program] = /^([\d.]+) (.+)$/.exec(machine.busiest ?? '') ?? [];
+  const busiest = [{ name: program, cores: Number(most ?? 0) }, { name: 'containers and virtual machines', cores: inVm - oursInVm }]
+    .reduce((a, b) => (b.cores > a.cores ? b : a));
   const others = (readings.get(m.id)?.others ?? []).filter(([at]) => at >= now - OUTSIDE_MS);
   readings.set(m.id, {
     at: now, busy, load1: machine.load1 ? Number(machine.load1) : null, availableMb: Number(machine.available_mb), freeMb: Number(machine.free_mb),
-    critical: machine.pressure === '4', others: [...others, [now, Math.max(0, busy - ours)]],
+    critical: machine.pressure === '4', busiest, others: [...others, [now, Math.max(0, busy - ours)]],
   });
 }
 

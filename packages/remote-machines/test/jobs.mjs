@@ -198,7 +198,7 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
   });
 
   await check('an overloaded machine gets no job until it is not', async () => {
-    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { load1: '4.10' } }) });
+    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { load1: '4.10', busiest: '0.10 node' } }) });
     const { id } = await submit('true');
     await until(async () => /^it is overloaded: load 4.1 on 4 cores$/.test((await job('status', { id })).why[0]?.reason), 'the reason');
     await delay(1500);
@@ -206,6 +206,23 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
     sb.setHosts(HOSTS);
     assert.equal((await reaches(id, 'ended')).outcome, 'done');
     await fetched(id);
+  });
+
+  await check('what a job does in a container counts once, as its own', async () => {
+    const poll = { busy: '2.00', vm: '1.50' };
+    const loop = (target, vm) => submit('while [ ! -f go ]; do sleep 0.3; done', { machines: [target], cores: 2, vm });
+    const counted = await loop('tower', true);
+    const not = await loop('mini', false);
+    for (const { id } of [counted, not]) await reaches(id, 'running');
+    sb.setHosts({ tower: host('tower', { poll }), mini: host('mini', { poll }) });
+    await until(async () => (await state()).machines.every((m) => m.room.outsideCores > 0.2), 'the reading');
+    const waits = await submit('true', { machines: ['mini'] });
+    await discard((await submit('true')).id);
+    assert.match((await job('status', { id: waits.id })).why[0].reason, /^needs 1 core, 0(\.1)? free: jobs have 2, other work uses (1\.9|2) of 4 \(most: containers and virtual machines, 1\.5\)$/);
+    sb.setHosts(HOSTS);
+    write(at('tower', 'jobs', counted.id, 'work', 'go'), '');
+    write(at('mini', 'jobs', not.id, 'work', 'go'), '');
+    for (const { id } of [counted, not, waits]) await discard(id);
   });
 
   await check('a job over its time, memory or cores is killed, with everything it started', async () => {

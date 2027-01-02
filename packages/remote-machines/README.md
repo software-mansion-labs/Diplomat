@@ -54,7 +54,7 @@ So a machine is never planned past 100%, and a job that hangs ends at its own li
 
 | tool | |
 |---|---|
-| `submit-job` | `command`, `machines`, `template`, `inputs`, `outputs`, the quota (`cores`, `memoryGb`, `minutes`, `gpu`) and, for a long task, `progress` |
+| `submit-job` | `command`, `machines`, `template`, `inputs`, `outputs`, the quota (`cores`, `memoryGb`, `minutes`, `gpu`, `vm`) and, for a long task, `progress` |
 | `job-status` | why it waits, what it uses, how far it is, the end of its log |
 | `extend-job` | more time, if its progress earns it |
 | `get-job-results` | its outputs and log, into a folder here; the job's folder there is deleted |
@@ -68,8 +68,9 @@ ended (0 done, 1 anything else) or needs a look (3: it stalled, seems to hang, o
 cores or 10% of its memory (at least one core and 1 GB). Work from outside the queue counts
 at what it uses, for cores the most of the last minute, and takes that share up first. A
 running job counts at what it declared, whether it uses it or not. A machine takes no job
-while its load is above its core count, its memory pressure is critical or under 10 GB of its
-disk is free, and one job at a time has its GPU. At most one job starts on a machine per round, which comes every 15 s
+while its load is above its core count (not on macOS, whose load counts threads that only
+wait), its memory pressure is critical or under 10 GB of its disk is free, and one job at a
+time has its GPU. At most one job starts on a machine per round, which comes every 15 s
 (`RM_JOB_POLL_MS`) and after a job was submitted, started, extended or cancelled.
 
 **Order.** First come, first served. A job passes one that came before only if its own
@@ -88,7 +89,8 @@ a job that uses over 1.25 times its cores for a minute (at least half a core mor
 command ends, what `outputs` names is kept and the rest is deleted.
 
 Two things get past it. A container is the container runtime's process, not the job's, so
-agents are told to give it limits of its own. And where systemd does not run the processes, a
+agents are told to give it limits of its own. With `vm` its CPU use at least counts as the
+job's when the queue looks for room. And where systemd does not run the processes, a
 program that leaves its parent within seconds and overwrites its environment (`redis-server
 --daemonize yes`) is not recognised as the job's.
 

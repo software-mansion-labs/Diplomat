@@ -141,6 +141,7 @@ const TOOLS = [
         memoryGb: { type: 'number', minimum: 0.1, description: 'The most memory all its processes use together, in GB. Over it the job is killed.' },
         minutes: { ...MINUTES, description: 'The longest it runs, on the slowest machine you listed. Past it the job is killed.' },
         gpu: { type: 'boolean', description: 'Whether it keeps the GPU busy. One such job at a time runs on a machine.' },
+        vm: { type: 'boolean', description: 'Whether its work runs in a container or virtual machine there, whose CPU use then counts toward its quota and not as other work.' },
         progress: {
           type: 'object',
           description: 'For a long task, like a render: how to read how far it is. Without it, extend-job is refused.',

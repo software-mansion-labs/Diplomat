@@ -50,6 +50,13 @@ check('an overloaded, critical or full machine takes nothing, and one not read n
   assert.deepEqual(ids(place([job('a')], [mac({ reading: { ...idle, load1: 15 } })])), ['a@mac']);
 });
 
+check('the program that uses most outside the queue is named, if it uses much', () => {
+  const why = (reading, over) => place([job('a', { cores: 8 })], [mac({ reading: { ...idle, ...reading }, ...over })]).why.get('a')[0].reason;
+  assert.equal(why({ load1: 28, busiest: { name: 'rustc', cores: 9.13 } }), 'it is overloaded: load 28 on 15 cores (most: rustc, 9.1)');
+  assert.equal(why({ busy: 9, busiest: { name: 'rustc', cores: 9 } }), 'needs 8 cores, 6 free: jobs have 0, other work uses 9 of 15 (most: rustc, 9)');
+  assert.equal(why({ load1: 28, busiest: { name: 'rustc', cores: 0.9 } }), 'it is overloaded: load 28 on 15 cores');
+});
+
 check('a job starts on the best of its machines with room, and only on one it listed', () => {
   const both = { machineIds: ['MINI', 'MAC'], cores: 3, memoryMb: GB };
   assert.deepEqual(ids(place([job('a', both)], [mac(), mini()])), ['a@mac']);

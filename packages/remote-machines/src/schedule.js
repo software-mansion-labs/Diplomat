@@ -23,9 +23,9 @@ const gb = (mb) => `${one(mb / GB)} GB`;
 /// What is left of `machine` for another job: {cores, memoryMb, outsideCores, blocked}, where
 /// `blocked` is why it takes no job at all, or null. `machine` is {cores, totalMb, running,
 /// reading}: `running` its jobs as {cores, memoryMb, usedCores, usedMb}, `reading` the last
-/// {busy, load1, availableMb, freeMb, critical, outside}, or null, `load1` null where it cannot
-/// be read. `outside` is the most cores
-/// other work used over the last minute; without it, what `busy` leaves after the jobs.
+/// {busy, load1, availableMb, freeMb, critical, outside, busiest}, or null, `load1` null where
+/// it cannot be read. `outside` is the most cores other work used over the last minute; without
+/// it, what `busy` leaves after the jobs. `busiest` is {name, cores} of what uses most of them.
 export function room({ cores, totalMb, running, reading }) {
   const most = capacity({ cores, totalMb });
   if (!reading) return { cores: 0, memoryMb: 0, outsideCores: null, blocked: 'it has not answered yet' };
@@ -37,12 +37,14 @@ export function room({ cores, totalMb, running, reading }) {
     outsideCores: Math.round(outsideCores * 10) / 10,
   };
   const blocked = reading.load1 == null ? 'its load cannot be read'
-    : reading.load1 > cores ? `it is overloaded: load ${one(reading.load1)} on ${cores} cores`
+    : reading.load1 > cores ? `it is overloaded: load ${one(reading.load1)} on ${cores} cores${named(reading)}`
       : reading.critical ? 'its memory pressure is critical'
         : reading.freeMb < DISK_FLOOR_MB ? `only ${gb(reading.freeMb)} of its disk is free`
           : null;
   return { ...free, blocked };
 }
+
+const named = ({ busiest }) => (busiest?.cores >= 1 ? ` (most: ${busiest.name}, ${one(busiest.cores)})` : '');
 
 // Why `job` cannot start on `m` now, or null.
 function obstacle(job, m) {
@@ -52,7 +54,7 @@ function obstacle(job, m) {
   if (r.blocked) return r.blocked;
   if (job.cores > r.cores) {
     const jobs = sum(m.running, (j) => j.cores);
-    return `needs ${job.cores} ${job.cores === 1 ? 'core' : 'cores'}, ${one(r.cores)} free: jobs have ${jobs}, other work uses ${one(r.outsideCores)} of ${m.cores}`;
+    return `needs ${job.cores} ${job.cores === 1 ? 'core' : 'cores'}, ${one(r.cores)} free: jobs have ${jobs}, other work uses ${one(r.outsideCores)} of ${m.cores}${named(m.reading)}`;
   }
   if (job.memoryMb > r.memoryMb) return `needs ${gb(job.memoryMb)} of memory, ${gb(r.memoryMb)} free`;
   if (job.gpu && m.running.some((j) => j.gpu)) return 'another job has its GPU';
