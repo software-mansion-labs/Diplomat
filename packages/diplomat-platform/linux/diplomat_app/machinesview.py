@@ -706,7 +706,9 @@ class MachinesView(QWidget):
         self._install_timer.stop()
 
     def _tick(self) -> None:
-        self.store.refresh_machines_state()
+        # A redraw would close the Pause menu while it is being used.
+        if QApplication.activePopupWidget() is None:
+            self.store.refresh_machines_state()
         self.arm_bias.sync()
         self._refresh_ages()
 

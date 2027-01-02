@@ -1260,6 +1260,24 @@ def test_a_machines_templates_open_to_their_size_and_last_use(screen):
                                     "argent-node", "740 MB · used 5 h ago"]
 
 
+def test_the_poll_leaves_an_open_pause_menu_open(screen, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    from diplomat_app.store import Store
+
+    reads = []
+    monkeypatch.setattr(Store, "refresh_machines_state", lambda self: reads.append(1))
+    view = screen("machines-screen-jobs")
+    menu = _panels(view)[0].actions["Pause ▾"].menu()
+    menu.popup(view.mapToGlobal(view.rect().center()))
+    assert QApplication.activePopupWidget() is menu
+    view._tick()
+    assert reads == []
+    menu.close()
+    view._tick()
+    assert reads == [1]
+
+
 def test_an_idle_daemons_snapshot_is_shown_with_its_age(screen):
     view = screen("machines-screen-idle")
     texts = _texts(view)
