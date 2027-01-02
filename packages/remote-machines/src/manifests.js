@@ -125,7 +125,7 @@ function cleanupPrompt(m, machine) {
 Its own are:
 ${bullets(m.owns)}
 
-Reach the machine with \`ssh ${machine.target}\`. Relative paths are under ${machine.home}. Run commands through a login shell (\`ssh ${machine.target} '$SHELL -l -s' <<'EOF'\`), as a plain \`ssh ${machine.target} <command>\` lacks the PATH the agent had.
+${machine.local ? `It is this machine. Relative paths are under ${machine.home}.` : `Reach the machine with \`ssh ${machine.target}\`. Relative paths are under ${machine.home}. Run commands through a login shell (\`ssh ${machine.target} '$SHELL -l -s' <<'EOF'\`), as a plain \`ssh ${machine.target} <command>\` lacks the PATH the agent had.`}
 
 1. Look at what is left of each entry, and at the processes and containers still running from it.
 2. Stop those, then delete the files. Its time is up, so work still running is stopped too.

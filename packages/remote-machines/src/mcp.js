@@ -23,10 +23,10 @@ const OWNER_PID = process.pid;
 const CLI = path.join(__dirname, 'cli.js');
 
 const INSTRUCTIONS =
-  'Other machines on this network run jobs for the agents here, and this machine is shared by many agents at ' +
-  'once. For ANY task that produces an artifact - a build, a compiled binary or app bundle, a test or lint run, ' +
-  'a package, a container image, a render or video, generated docs, a dataset, a benchmark - PREFER submitting ' +
-  'it as a job instead of running it here. Jobs wait in one queue, and each starts once a machine has room for ' +
+  'This machine is its user\'s, and many agents share it. It and other machines on this network run jobs for ' +
+  'them. For ANY task that produces an artifact - a build, a compiled binary or app bundle, a test or lint run, ' +
+  'a package, a container image, a render or video, generated docs, a dataset, a benchmark - submit ' +
+  'it as a job instead of running it yourself. Jobs wait in one queue, and each starts once a machine has room for ' +
   'it, so nothing there is ever overloaded.\n' +
   '1. Call list-machines: what each machine can do, its operator\'s note, its templates and the room it has.\n' +
   '2. If no template there has what your job needs, call setup-template. It opens the machine to you over SSH for ' +
@@ -39,9 +39,8 @@ const INSTRUCTIONS =
   `4. Run \`node '${CLI}' wait <job id>\` in the background. It exits when the job has ended or needs a look. ` +
   'extend-job gives more time only to a job that declared progress and still makes it.\n' +
   '5. Call get-job-results, which brings back its outputs and log, and deletes the job there.\n' +
-  'Run it here instead when list-machines shows no machine that can do it, or when the work needs something only ' +
-  'this machine has (its simulators and devices, its GUI, its local services, credentials that must not leave ' +
-  'it). Never send secrets (.env files, keys, tokens) to a remote.';
+  'Work that only this machine can do (its files, its local services, credentials that must not leave it) is a job ' +
+  'too, on the machine "local", unless it needs the screen, a simulator or a device. Never send secrets (.env files, keys, tokens) to a remote.';
 
 const JOB_ID = { type: 'string', description: 'The id submit-job returned.' };
 const SETUP_ID = { type: 'string', description: 'The id setup-template returned.' };
@@ -52,8 +51,8 @@ const TOOLS = [
     name: 'list-machines',
     description:
       'List the machines that run jobs, best first: what each can do (OS, CPU, GPU, RAM, the common tools on ' +
-      'its PATH), its operator\'s note, its templates, and the room it has for jobs right now, plus this machine for ' +
-      'comparison. Call it BEFORE any build, test run or other work that produces an artifact, and submit that ' +
+      'its PATH), its operator\'s note, its templates, and the room it has for jobs right now. This machine is ' +
+      'one of them, as "local", with the share of it that its user gives to jobs. Call it BEFORE any build, test run or other work that produces an artifact, and submit that ' +
       'work with submit-job. Load is re-read every minute; pass refresh: true to rediscover machines and ' +
       're-read everything now (takes a few seconds).',
     inputSchema: {

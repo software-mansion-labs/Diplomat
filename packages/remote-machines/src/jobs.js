@@ -105,7 +105,7 @@ export async function submit({ task, command, machines: names, template, inputs,
   number(minutes, 'minutes', 1, MAX_MINUTES);
   for (const m of on) {
     if (m.load?.last1m == null) fail(400, `${m.target} runs no jobs: its load cannot be read`);
-    const most = capacity({ cores: m.cores, totalMb: totalMb(m) });
+    const most = capacity({ cores: m.cores, totalMb: totalMb(m), share: m.share });
     if (cores > most.cores || memoryGb * 1024 > most.memoryMb) {
       fail(400, `${m.target} can never run it: jobs there can have up to ${most.cores} cores and ${Math.floor(most.memoryMb / 102.4) / 10} GB`);
     }

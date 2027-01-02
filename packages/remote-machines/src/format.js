@@ -77,12 +77,15 @@ const LEAVE = "--exclude .git --exclude node_modules --exclude .env --exclude '.
 
 export function formatSetup(m) {
   const { ssh, rsync } = reach(m);
-  return `${m.target} is open to you until ${clock(m.until)}, as ${m.id}. ${m.existed ? 'The template is there already: change what you need.' : 'The template is empty.'}
-Work only in ~/${m.folder} there, through a login shell (a plain \`ssh <target> <command>\` lacks Homebrew and the other toolchains):
+  const where = m.target === 'local'
+    ? `Work only in ~/${m.folder}, on this machine.`
+    : `Work only in ~/${m.folder} there, through a login shell (a plain \`ssh <target> <command>\` lacks Homebrew and the other toolchains):
   ${ssh} '$SHELL -l -s' <<'EOF'
   cd ${m.folder} && ...
   EOF
-  ${rsync(m.folder)}
+  ${rsync(m.folder)}`;
+  return `${m.target} is open to you until ${clock(m.until)}, as ${m.id}. ${m.existed ? 'The template is there already: change what you need.' : 'The template is empty.'}
+${where}
 A job gets a copy of it as its folder, at another path. What cannot be moved, like a Python venv, it can use from the template itself, as $DIPLOMAT_TEMPLATE. Leave the project's own files out: a job's inputs bring them, and only add to what is here. Install and download only: builds, tests and renders are jobs.
 When it is ready, call save-template with id ${m.id}. Past ${clock(m.until)} it is deleted; extend-setup moves that.`;
 }
@@ -150,7 +153,7 @@ export function formatSnapshot(s, now = Date.now()) {
   const out = [];
   const local = s.local;
   out.push(local?.status === 'ok'
-    ? `This machine (${local.machineName}):\n${machine(local, now)}`
+    ? `This machine (${local.machineName})${local.room ? ', which runs jobs too, as "local"' : ''}:\n${machine(local.room ? { ...local, target: 'local' } : local, now, local.room ? s : undefined)}`
     : `This machine: could not be read (${local?.error ?? 'not probed yet'}).`);
   out.push('');
   if (s.machines.length) {
@@ -161,7 +164,7 @@ export function formatSnapshot(s, now = Date.now()) {
       out.push(machine(m, now, s));
     });
   } else {
-    out.push('No remote machine is reachable right now, so run the work on this machine.');
+    out.push(`No remote machine is reachable right now, so run the work on this machine${local?.room ? ', as a job on "local"' : ''}.`);
   }
   const groups = {};
   let stale = 0;

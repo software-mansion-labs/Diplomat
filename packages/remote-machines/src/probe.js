@@ -3,7 +3,7 @@
 
 import fs from 'node:fs';
 import { run, sshConfigArgs } from './discovery.js';
-import { SSH_BIN, PROBE_TIMEOUT_MS } from './paths.js';
+import { LOCAL_HOME, SSH_BIN, PROBE_TIMEOUT_MS } from './paths.js';
 
 const SCRIPT = fs.readFileSync(new URL('./probe.sh', import.meta.url), 'utf8');
 
@@ -39,9 +39,18 @@ export function classify(stderr, timedOut) {
   return { status: 'error', error: last };
 }
 
-/// Runs a shell command on `m`, a machine's view: run()'s {code, stdout, stderr}.
+// What a job here gets of this process's environment: not that of the agent that started the
+// daemon, nor the user's screen.
+const ownEnv = () => Object.fromEntries(Object.entries(process.env)
+  .filter(([k]) => !/^(CLAUDE|OPENCODE|AI_AGENT$|AGENT$|DISPLAY$|WAYLAND_DISPLAY$|XAUTHORITY$)/.test(k)));
+
+/// Runs a shell command in the home folder of `m`, a machine's view: run()'s {code, stdout,
+/// stderr}. `m.local`: this machine, whose `share` job.sh is told in percent.
 export function onMachine(m, command, opts) {
-  // Longer than a probe's: a job's machine is known to be there, if slow to answer.
+  if (m.local) {
+    const env = { ...ownEnv(), HOME: LOCAL_HOME, DIPLOMAT_SHARE: String(Math.round(m.share * 100)) };
+    return run('sh', ['-c', command], { ...opts, cwd: LOCAL_HOME, env });
+  }  // Longer than a probe's: a job's machine is known to be there, if slow to answer.
   return run(SSH_BIN, [...sshConfigArgs(), '-o', 'ConnectTimeout=10', ...SSH_OPTS, '--', m.target, command], opts);
 }
 

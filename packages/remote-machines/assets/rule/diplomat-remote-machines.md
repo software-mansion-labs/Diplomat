@@ -5,12 +5,12 @@ alwaysApply: true
 
 # Submit artifact-producing work to remote machines
 
-This machine is shared by many agents at once. Other machines on the network run jobs for
-them, from one queue: Diplomat starts each job once a machine has room for it.
+This machine is its user's, and many agents share it. It and other machines on the network run
+jobs for them, from one queue: Diplomat starts each job once a machine has room for it.
 
 **For any task that produces an artifact** - a build, a compiled binary or app bundle, a
 test or lint run, a package, a container image, a render or video, generated docs, a
-dataset, a benchmark - **prefer a job over running it here**:
+dataset, a benchmark - **submit a job, and do not run it yourself**:
 
 1. `list-machines`: what each machine can do, the templates on it and the room it has.
 2. If no template has what the job needs, `setup-template`, put the packages and caches in
@@ -25,9 +25,9 @@ dataset, a benchmark - **prefer a job over running it here**:
 render or other work runs over it: work that skips the queue overloads the machine for
 every job on it.
 
-Run it on this machine instead when no remote machine can do it, or when the work needs
-something only this machine has (its simulators and devices, its GUI, its local services,
-credentials that must not leave it).
+This machine is in the list as `local`, with the share its user gives to jobs: for work that
+needs its files, its local services or credentials that must not leave it. Only what needs the
+screen, a simulator or a device runs outside the queue.
 
 Never send secrets (`.env` files, keys, tokens) to a remote, and never install system-wide
 software there without being asked.

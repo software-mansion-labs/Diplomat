@@ -22,13 +22,18 @@ export const LOG_PATH = path.join(BASE_DIR, 'daemon.log');
 
 // Diplomat's cross-process settings, relocated by the same DIPLOMAT_CONFIG the
 // applets honour: remoteMachineHosts, remoteMachineExclude, remoteMachineExcludeUntil,
-// remoteMachineNotes and remoteMachineArmBias.
+// remoteMachineNotes, remoteMachineArmBias and remoteMachineLocalShare.
 export const CONFIG_PATH = process.env.DIPLOMAT_CONFIG
   ? process.env.DIPLOMAT_CONFIG.replace(/^~(?=$|\/)/, os.homedir())
   : path.join(os.homedir(), '.diplomat', 'config.json');
 
 // ARM's share, in percent, of the ranking's weight when remoteMachineArmBias is unset.
 export const ARM_BIAS_DEFAULT = 70;
+
+// Percent of this machine that jobs may use when remoteMachineLocalShare is unset.
+export const LOCAL_SHARE_DEFAULT = 50;
+// Where the jobs of this machine keep their offload/.
+export const LOCAL_HOME = process.env.RM_LOCAL_HOME || os.homedir();
 
 export const SSH_BIN = process.env.RM_SSH || 'ssh';
 export const SSH_KEYGEN_BIN = process.env.RM_SSH_KEYGEN || 'ssh-keygen';

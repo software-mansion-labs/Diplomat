@@ -10,6 +10,7 @@
 #
 # <dir> is ~/offload/jobs/<id>:
 #   spec       cores= memory_mb= template=          set by the daemon
+# On the user's own machine DIPLOMAT_SHARE is the percent of it that jobs may use.
 #   limit      seconds it may run, rewritten to extend it
 #   command    progress.command    outputs (one pattern a line)    inputs.tgz
 #   stop       written by the daemon to cancel it
@@ -157,6 +158,15 @@ finish() {
   done
 }
 
+# On the user's own machine all jobs run in one slice, held to their share of the cores and
+# yielding to the desktop. Agents moved into agents.slice are held to it with them.
+hold_share() {
+  [ -n "$DIPLOMAT_SHARE" ] && command -v systemctl >/dev/null 2>&1 || return 0
+  quota=$(($(nproc) * DIPLOMAT_SHARE))
+  [ $quota -ge 100 ] || quota=100
+  systemctl --user set-property --runtime agents.slice "CPUQuota=$quota%" CPUWeight=10 2>/dev/null
+}
+
 # ---- the command, as the agent's login shell would run it ----
 
 # $1: a file of commands, run by bash where there is one, stopping at the first that fails.
@@ -281,13 +291,14 @@ S
     { lingers || { loginctl enable-linger >/dev/null 2>&1 && lingers; }; } &&
       systemd-run --user --scope --collect -q -p OOMPolicy=continue -p MemoryMax=64M -p CPUQuota=100% true >/dev/null 2>&1 && scope=1
   fi
+  hold_share
   # A session of its own, so nothing it starts shares a process group with this supervisor.
   alone() {
     if command -v setsid >/dev/null 2>&1; then exec setsid "$@"
     else exec perl -e 'use POSIX; POSIX::setsid(); exec @ARGV' "$@"; fi
   }
   if [ -n "$scope" ]; then
-    alone systemd-run --user --scope --collect -q --unit="diplomat-$id" -p "MemoryMax=${memory_mb}M" -p MemorySwapMax=0 -p OOMPolicy=continue \
+    alone systemd-run --user --scope --collect -q --unit="diplomat-$id" ${DIPLOMAT_SHARE:+--slice=agents-jobs.slice} -p "MemoryMax=${memory_mb}M" -p MemorySwapMax=0 -p OOMPolicy=continue \
       -p "CPUQuota=$((cores * 100))%" sh "$SELF" work "$dir" </dev/null >> log 2>&1 &
   else
     alone sh "$SELF" work "$dir" </dev/null >> log 2>&1 &
@@ -413,6 +424,7 @@ S
   ;;
 
 poll)
+  hold_share
   echo __RM_BEGIN__
   if [ "$os" = Darwin ]; then
     sample | outside "$@"

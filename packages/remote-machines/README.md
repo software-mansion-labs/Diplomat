@@ -75,6 +75,11 @@ wait), its memory pressure is critical or under 10 GB of its disk is free, and o
 time has its GPU. A round comes every 15 s (`RM_JOB_POLL_MS`) and after a job was submitted,
 started, extended or cancelled.
 
+**This machine** is one of them, named `local` and ranked last. Its user sets how much of its
+cores and memory jobs may use (`remoteMachineLocalShare`, in percent; 0 for none). With systemd
+its jobs run in `agents-jobs.slice`, inside `agents.slice`, which the kernel holds to that
+share of the cores and lets the desktop go before.
+
 **Order.** First come, first served. A job passes one that came before only if its own
 quota ends before the other could start anyway, if it takes another machine than the one
 where the other can start first, or if what the other waits for is not a job.

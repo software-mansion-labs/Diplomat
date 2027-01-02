@@ -5,9 +5,9 @@ description: Submit builds, test runs, renders and any other artifact-producing 
 
 # Running work on remote machines
 
-**This machine is shared by many agents at once.** Anything that produces an artifact - a
+**This machine is its user's, and many agents share it.** Anything that produces an artifact - a
 build, a binary or app bundle, a test or lint run, a package, a container image, a render
-or video, generated docs, a dataset, a benchmark - should run as a job on a remote machine.
+or video, generated docs, a dataset, a benchmark - runs as a job.
 
 Jobs wait in one queue for all agents, and each starts once a machine has room for what it
 declared. You never run work over SSH yourself: SSH is for setting up a template.
@@ -86,11 +86,12 @@ hang or, if it can be extended, has used most of its time.
 `get-job-results` brings the outputs and the log into a folder here and deletes the job
 there. Do it for failed and killed jobs too: the log says why.
 
-## When to stay on this machine
+## Work that only this machine can do
 
-- `list-machines` lists no machine that can do it.
-- The work needs something only this machine has: its simulators and emulators (those go
-  through `request-device`), its GUI, its local services, credentials that must not leave it.
+This machine is in the list as `local`, last, with the share its user gives to jobs. Submit
+there what needs its files, its local services or credentials that must not leave it. A job
+there is limited like any other, and its template is set up without SSH. Outside the queue runs
+only what needs the screen, or a simulator or emulator (those go through `request-device`).
 
 ## Rules
 

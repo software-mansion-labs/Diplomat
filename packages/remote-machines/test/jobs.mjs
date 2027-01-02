@@ -218,6 +218,31 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
     await discard(id);
   });
 
+  await check('this machine runs jobs too, held to the share its user set', async () => {
+    const config = (share) => fs.writeFileSync(sb.env.DIPLOMAT_CONFIG, JSON.stringify({ remoteMachineLocalShare: share }));
+    // Or it would wait for the machine the tests run on to have room.
+    const cut = path.join(sb.env.RM_LOCAL_HOME, 'bin', 'cut');
+    fs.writeFileSync(cut, '#!/bin/sh\ncase "$*" in *loadavg) echo 0.10 ;; *) PATH=/usr/bin:/bin exec cut "$@" ;; esac\n', { mode: 0o755 });
+    const { cores } = (await state()).local;
+    config(0);
+    await until(async () => !(await state()).local.room, 'it takes none');
+    await refused(submit('true', { machines: ['local'] }), 404, /no usable machine is called "local"/);
+    config(100);
+    await until(async () => (await state()).local.room?.mostCores === Math.max(1, cores - Math.max(1, Math.round(cores * 0.15))), 'all of it');
+    config(50);
+    await until(async () => (await state()).local.room?.mostCores === Math.max(1, Math.floor(cores / 2)), 'half of it');
+    await refused(submit('true', { machines: ['local'], cores }), 400, /^local can never run it: jobs there can have up to/);
+    const { id } = await submit('echo "$PWD ${OPENCODE_SESSION_ID:-none} ${DISPLAY:-none}"', { machines: ['local'] });
+    const j = await reaches(id, 'ended');
+    assert.equal(j.outcome, 'done', formatJob(j));
+    assert.equal(j.log, `${path.join(sb.env.RM_LOCAL_HOME, 'offload', 'jobs', id, 'work')} none none\n`);
+    if (process.platform === 'linux') {
+      assert.ok(fs.readFileSync(path.join(sb.dir, 'systemctl.log'), 'utf8').includes(`--user set-property --runtime agents.slice CPUQuota=${Math.max(100, cores * 50)}% CPUWeight=10\n`));
+    }
+    await discard(id);
+    fs.rmSync(cut);
+  });
+
   await check('a job over its time, memory or cores is killed, with everything it started', async () => {
     const mark = `${process.pid}.${Date.now() % 1e6}`;
     const time = await submit(`perl -e 'use POSIX; POSIX::setsid(); exec @ARGV' sleep 9${mark} & sleep 9${mark}`);
