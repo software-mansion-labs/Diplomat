@@ -43,10 +43,12 @@ sweep, and a ban or un-ban fails rather than write over it.
     its base branch does not fail it too, judged by the newest pass or failure the
     check has across the base's five newest commits (the newest often has none yet):
     a check the base fails as well is the repo's own, and one that runs only on PRs
-    counts. A head whose every failing check the base fails too gets a comment saying
-    so, once. The agent reads the failed job's log, then fixes the change, merges the
-    base in where the base has fixed it since, or re-runs a flaky or cancelled job
-    (which an agent token needs Actions access for - see [the narrow
+    counts. A run GitHub never started (the account locked over billing, an Actions budget
+    spent) counts as a failure on neither, and what an older run of the check found at the
+    same commit still stands. A head whose every failing check the base fails too gets a
+    comment saying so, once. The agent reads the failed job's log, then fixes the change,
+    merges the base in where the base has fixed it since, or re-runs a flaky or cancelled
+    job (which an agent token needs Actions access for - see [the narrow
     token](settings.md#a-narrow-github-token-for-agents)). It is asked once per head:
     a run its CLI reported over is not retried at that head until the base has failed
     all its failing checks too and then passed one, and a new failing head

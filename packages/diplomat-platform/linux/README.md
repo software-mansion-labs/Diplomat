@@ -222,8 +222,8 @@ application-menu entry that opens the window.
 It also installs a **systemd user timer** (`diplomat-update.timer`) that fires
 daily at **06:00**, or at the time `install-autoupdate.sh --at=HH:MM` gave it (a run
 without `--at` keeps the installed time), and runs the launcher headless (`DIPLOMAT_SELF_UPDATE=1`):
-fetch, merge if behind, rebuild `diplomat-core`, and relaunch a running app
-onto it, window hidden - none of it while the checkout's volume is below the
+fetch, merge if behind, rebuild `diplomat-core` (also when it is missing), and relaunch a
+running app onto an update, window hidden - none of it while the checkout's volume is below the
 [free-disk floor](../../../docs/automation.md#the-free-disk-floor). `Persistent=true`, so a run missed while the machine was off
 runs at the next boot. A merge the launcher cannot start the two jobs from (a
 broken `PYTHONPATH`, a module that no longer imports) is rolled back before

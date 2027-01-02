@@ -1,20 +1,24 @@
 import SwiftUI
-import DiplomatCore
 
-// Small shared UI atoms. Each of these existed as 3-8 hand-copied blocks across
-// ContentView/SettingsView and the spawn wizards that had already started
-// drifting (font sizes, opacities, capsule colors); one definition freezes the drift.
+// Small shared UI atoms: one definition each, so two screens, or two apps, cannot drift
+// in font size, opacity or colour.
 
 /// The recurring rounded icon tile: a bold white SF Symbol on a tinted rounded
 /// rectangle. `size` 22 is the row variant (font 11 / radius 5); 26 is the grid-card
 /// variant (font 13 / radius 6); 15 is the one-line row variant (font 8 / radius 4).
 /// Pass any opacity baked into `tint`.
-struct IconBadge: View {
+public struct IconBadge: View {
     let symbol: String
     let tint: Color
-    var size: CGFloat = 22
+    let size: CGFloat
 
-    var body: some View {
+    public init(symbol: String, tint: Color, size: CGFloat = 22) {
+        self.symbol = symbol
+        self.tint = tint
+        self.size = size
+    }
+
+    public var body: some View {
         Image(systemName: symbol)
             .font(.system(size: size >= 26 ? 13 : size >= 22 ? 11 : 8, weight: .bold))
             .foregroundStyle(.white)
@@ -27,17 +31,27 @@ struct IconBadge: View {
 /// The collapsible-section header: chevron, optional leading glyph, caps title,
 /// count capsule, optional trailing caption. Tapping anywhere toggles `expanded`
 /// with the shared ease-in-out.
-struct SectionHeader: View {
+public struct SectionHeader: View {
     let title: String
     let count: Int
     @Binding var expanded: Bool
-    /// Tint for the count text/capsule; `.secondary` renders the neutral gray capsule.
-    var countTint: Color = .secondary
-    var icon: String? = nil
-    var iconTint: Color = .secondary
-    var caption: String? = nil
+    let countTint: Color
+    let icon: String?
+    let iconTint: Color
+    let caption: String?
 
-    var body: some View {
+    public init(title: String, count: Int, expanded: Binding<Bool>, countTint: Color = .secondary,
+                icon: String? = nil, iconTint: Color = .secondary, caption: String? = nil) {
+        self.title = title
+        self.count = count
+        self._expanded = expanded
+        self.countTint = countTint
+        self.icon = icon
+        self.iconTint = iconTint
+        self.caption = caption
+    }
+
+    public var body: some View {
         Button {
             withAnimation(.easeInOut(duration: 0.16)) { expanded.toggle() }
         } label: {
@@ -49,10 +63,7 @@ struct SectionHeader: View {
                 }
                 Text(title).font(.system(size: 9, weight: .bold))
                     .foregroundStyle(.secondary).kerning(0.5)
-                Text("\(count)").font(.system(size: 9).monospacedDigit())
-                    .foregroundStyle(countTint == .secondary ? Color.secondary : countTint)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Capsule().fill((countTint == .secondary ? Color.gray : countTint).opacity(0.15)))
+                CountPill(count: count, tint: countTint)
                 if let caption {
                     Text(caption).font(.system(size: 9)).foregroundStyle(.secondary)
                 }
@@ -64,13 +75,111 @@ struct SectionHeader: View {
     }
 }
 
-/// A left-to-right flow layout that wraps to the next line when the row is full — used
-/// for the Activity filter chips, whose count and width vary with the feed. SwiftUI has
-/// no built-in wrapping stack; this is the minimal `Layout` conformance (macOS 13+).
-struct FlowLayout: Layout {
-    var spacing: CGFloat = 4
+/// A count in a small capsule; `.secondary` renders the neutral gray one.
+public struct CountPill: View {
+    let count: Int
+    let tint: Color
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
+    public init(count: Int, tint: Color = .secondary) {
+        self.count = count
+        self.tint = tint
+    }
+
+    public var body: some View {
+        Text("\(count)").font(.system(size: 9).monospacedDigit())
+            .foregroundStyle(tint)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(Capsule().fill((tint == .secondary ? Color.gray : tint).opacity(0.15)))
+    }
+}
+
+/// A small button drawn by SwiftUI alone, so a headless `ImageRenderer` snapshot shows it.
+public struct ActionChip: View {
+    let symbol: String?
+    let text: String
+    let tint: Color
+    let enabled: Bool
+    let action: () -> Void
+
+    public init(symbol: String? = nil, text: String, tint: Color, enabled: Bool = true,
+                action: @escaping () -> Void) {
+        self.symbol = symbol
+        self.text = text
+        self.tint = tint
+        self.enabled = enabled
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .semibold)) }
+                Text(text).font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6).padding(.vertical, 2.5)
+            .background(RoundedRectangle(cornerRadius: 5).fill(tint.opacity(0.12)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .fixedSize()
+    }
+}
+
+/// A screen's heading: glyph, title, a count pill or a caption, the caller's `trailing`
+/// controls and, given an `isPresented` to clear, Done.
+public struct ScreenHeader<Trailing: View>: View {
+    let symbol: String
+    let title: String
+    let count: Int?
+    let caption: String?
+    let isPresented: Binding<Bool>?
+    let trailing: () -> Trailing
+
+    public init(symbol: String, title: String, count: Int? = nil, caption: String? = nil,
+                isPresented: Binding<Bool>? = nil,
+                @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }) {
+        self.symbol = symbol
+        self.title = title
+        self.count = count
+        self.caption = caption
+        self.isPresented = isPresented
+        self.trailing = trailing
+    }
+
+    public var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol).foregroundStyle(.secondary)
+            Text(title).font(.subheadline.bold())
+            if let count { CountPill(count: count) }
+            if let caption {
+                Text(caption).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            Spacer()
+            trailing()
+            if let isPresented {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { isPresented.wrappedValue = false }
+                } label: {
+                    Text("Done").bold()
+                }
+                .buttonStyle(.borderless)
+                .keyboardShortcut(.cancelAction)
+            }
+        }
+    }
+}
+
+/// A left-to-right flow layout that wraps to the next line when the row is full: SwiftUI
+/// has no built-in wrapping stack.
+public struct FlowLayout: Layout {
+    let spacing: CGFloat
+
+    public init(spacing: CGFloat = 4) { self.spacing = spacing }
+
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
         var rowWidth: CGFloat = 0, rowHeight: CGFloat = 0
         var totalWidth: CGFloat = 0, totalHeight: CGFloat = 0
@@ -91,7 +200,7 @@ struct FlowLayout: Layout {
         return CGSize(width: totalWidth, height: totalHeight)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
         var x = bounds.minX, y = bounds.minY, rowHeight: CGFloat = 0
         for view in subviews {
             let size = view.sizeThatFits(.unspecified)
@@ -109,19 +218,29 @@ struct FlowLayout: Layout {
 }
 
 /// One grid-cell card: icon badge, title/subtitle, and a caller-supplied trailing
-/// view (a count for tool cards, a chevron for action cards). A real Button — the
-/// cards used to be plain views with `.onTapGesture`, which gave the panel's primary
-/// navigation no keyboard focus, no VoiceOver button trait, and no pressed feedback.
-struct GridCard<Trailing: View>: View {
+/// view. A real Button, for keyboard focus, the VoiceOver button trait and pressed
+/// feedback.
+public struct GridCard<Trailing: View>: View {
     let systemImage: String
     let title: String
     let subtitle: String
     let tint: Color
     let selected: Bool
     let action: () -> Void
-    @ViewBuilder var trailing: () -> Trailing
+    let trailing: () -> Trailing
 
-    var body: some View {
+    public init(systemImage: String, title: String, subtitle: String, tint: Color, selected: Bool,
+                action: @escaping () -> Void, @ViewBuilder trailing: @escaping () -> Trailing) {
+        self.systemImage = systemImage
+        self.title = title
+        self.subtitle = subtitle
+        self.tint = tint
+        self.selected = selected
+        self.action = action
+        self.trailing = trailing
+    }
+
+    public var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
                 IconBadge(symbol: systemImage, tint: tint, size: 26)
@@ -149,22 +268,24 @@ struct GridCard<Trailing: View>: View {
 
 // MARK: - Spawn-wizard chrome
 
-// The Review / Fix-issues / Resolve-conflicts / Full-E2E wizards are four renderers over one
-// layout: title, contextual rows, a SPAWN button, a status line. Each
-// piece of that layout lives here once, so two wizards cannot disagree about it -
-// the kind of divergence that reads as a design choice and is not one. Each is a
-// concrete little View, deliberately not a generic scaffold: SwiftUI type-checks a
-// ViewBuilder
-// body as one expression, and the app target only compiles in macOS CI, so a
-// clever wrapper that builds locally can still time out there.
+// The pieces of a wizard's layout: a title, contextual rows, a SPAWN button, a status
+// line. Each is a concrete little View, deliberately not a generic scaffold: SwiftUI
+// type-checks a ViewBuilder body as one expression, so a clever wrapper that builds
+// locally can still time out on a CI runner.
 
 /// A wizard's heading: the tool's glyph in its tint, then the name.
-struct WizardTitle: View {
+public struct WizardTitle: View {
     let systemImage: String
     let title: String
     let tint: Color
 
-    var body: some View {
+    public init(systemImage: String, title: String, tint: Color) {
+        self.systemImage = systemImage
+        self.title = title
+        self.tint = tint
+    }
+
+    public var body: some View {
         HStack(spacing: 6) {
             Image(systemName: systemImage).foregroundStyle(tint)
             Text(title).font(.subheadline.bold())
@@ -174,12 +295,12 @@ struct WizardTitle: View {
 }
 
 /// The grey explainer paragraph under a wizard's heading or a toggle.
-struct WizardBlurb: View {
+public struct WizardBlurb: View {
     let text: String
 
-    init(_ text: String) { self.text = text }
+    public init(_ text: String) { self.text = text }
 
-    var body: some View {
+    public var body: some View {
         Text(text)
             .font(.system(size: 10))
             .foregroundStyle(.secondary)
@@ -188,12 +309,12 @@ struct WizardBlurb: View {
 }
 
 /// The monospaced line under SPAWN that reports what the click did.
-struct WizardStatusLine: View {
+public struct WizardStatusLine: View {
     let message: String
 
-    init(_ message: String) { self.message = message }
+    public init(_ message: String) { self.message = message }
 
-    var body: some View {
+    public var body: some View {
         Text(message)
             .font(.system(size: 10, design: .monospaced))
             .foregroundStyle(.secondary)
@@ -201,14 +322,19 @@ struct WizardStatusLine: View {
     }
 }
 
-/// One boxed text field with a leading glyph — the "github username" and
-/// "PR # or URL" inputs, which share a slot and never show together.
-struct WizardTextField: View {
+/// One boxed text field with a leading glyph.
+public struct WizardTextField: View {
     let systemImage: String
     let placeholder: String
     @Binding var text: String
 
-    var body: some View {
+    public init(systemImage: String, placeholder: String, text: Binding<String>) {
+        self.systemImage = systemImage
+        self.placeholder = placeholder
+        self._text = text
+    }
+
+    public var body: some View {
         HStack(spacing: 6) {
             Image(systemName: systemImage).font(.caption2).foregroundStyle(.secondary)
             TextField(placeholder, text: $text)
@@ -220,46 +346,29 @@ struct WizardTextField: View {
     }
 }
 
-/// The whose-PRs segmented picker, plus the @handle caption shown for "mine".
-/// Shared by the Review and Resolve-conflicts wizards, which sweep the same axis.
-struct WizardTargetPicker: View {
-    @Binding var target: PRTarget
-    /// The authenticated viewer login; the caption is omitted while it is empty.
-    let me: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Picker("", selection: $target) {
-                ForEach(PRTarget.allCases) { t in
-                    Text(t.title).tag(t)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-
-            if target == .mine, !me.isEmpty {
-                Text("PRs authored by @\(me)")
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
 /// A scope-escalating checkbox: highlighted because ticking it lets the swarm
 /// change code or GitHub state, well beyond the default read-only run. The box
 /// deepens and its border thickens while on.
 ///
-/// `fill` is the only per-wizard difference — the review's final pass reads yellow,
-/// the audit's escalations orange. The alphas are deliberately NOT a parameter: a
-/// toggle that reads fainter than its neighbour is drift, not design.
-struct EscalationToggle: View {
+/// `fill` is the only difference a wizard may make. The alphas are deliberately NOT a
+/// parameter: a toggle that reads fainter than its neighbour is drift, not design.
+public struct EscalationToggle: View {
     @Binding var isOn: Bool
     let systemImage: String
     let title: String
     let help: String
-    var fill: Color = .orange
+    let fill: Color
 
-    var body: some View {
+    public init(isOn: Binding<Bool>, systemImage: String, title: String, help: String,
+                fill: Color = .orange) {
+        self._isOn = isOn
+        self.systemImage = systemImage
+        self.title = title
+        self.help = help
+        self.fill = fill
+    }
+
+    public var body: some View {
         Toggle(isOn: $isOn) {
             HStack(spacing: 6) {
                 Image(systemName: systemImage).foregroundStyle(.orange)
@@ -276,48 +385,22 @@ struct EscalationToggle: View {
     }
 }
 
-/// The flashing red warning a wizard shows while the author it is aimed at is banned
-/// for prompt injection. Flashes for as long as the ban stands (it clears the instant
-/// they're un-banned). `detail` names what this particular wizard would do to their
-/// work, which is the only part that differs between them.
-struct WizardBanWarning: View {
-    let login: String
-    let detail: String
-
-    var body: some View {
-        TimelineView(.periodic(from: Date(), by: 0.5)) { ctx in
-            let on = Int(ctx.date.timeIntervalSince1970 * 2) % 2 == 0
-            HStack(spacing: 7) {
-                Image(systemName: "exclamationmark.octagon.fill")
-                    .font(.system(size: 13)).foregroundStyle(.white)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("@\(login) is BANNED for prompt injection")
-                        .font(.caption.bold()).foregroundStyle(.white)
-                    Text(detail)
-                        .font(.system(size: 10)).foregroundStyle(.white.opacity(0.92))
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(on ? 0.95 : 0.5)))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.red, lineWidth: on ? 2.5 : 0.5))
-        }
-    }
-}
-
 // MARK: - Settings chrome
-
-// For the Devices, Machines and Network screens.
 
 /// A small state token: an optional glyph and a word, in a tint that carries the
 /// state on its own. Used for what a card reports rather than sets.
-struct StatusPill: View {
+public struct StatusPill: View {
     let text: String
     let tint: Color
-    var symbol: String? = nil
+    let symbol: String?
 
-    var body: some View {
+    public init(text: String, tint: Color, symbol: String? = nil) {
+        self.text = text
+        self.tint = tint
+        self.symbol = symbol
+    }
+
+    public var body: some View {
         HStack(spacing: 3) {
             if let symbol {
                 Image(systemName: symbol).font(.system(size: 8, weight: .bold))
@@ -330,14 +413,17 @@ struct StatusPill: View {
     }
 }
 
-/// A ✓/✗ token for one part of a multi-part install — green when present, red when
-/// missing. The allocator's four pieces used to be one monospaced run of "MCP ✓ ·
-/// skill ✓ · rule ✗", which reads as a filename until you parse it word by word.
-struct MarkChip: View {
+/// A ✓/✗ token for one part of a whole: green when present, red when missing.
+public struct MarkChip: View {
     let label: String
     let ok: Bool
 
-    var body: some View {
+    public init(label: String, ok: Bool) {
+        self.label = label
+        self.ok = ok
+    }
+
+    public var body: some View {
         HStack(spacing: 2) {
             Image(systemName: ok ? "checkmark" : "xmark").font(.system(size: 7, weight: .black))
             Text(label).font(.system(size: 9, weight: .semibold))
@@ -354,21 +440,30 @@ struct MarkChip: View {
 /// `pill` is a concrete optional rather than a second `@ViewBuilder` — one builder per
 /// container is what keeps the SwiftUI type-checker inside its time budget on a CI
 /// runner, the same constraint the wizard chrome above is shaped by.
-struct SettingsCard<Content: View>: View {
+public struct SettingsCard<Content: View>: View {
     let symbol: String
     let title: String
-    var tint: Color = .secondary
-    var pill: StatusPill? = nil
-    @ViewBuilder var content: () -> Content
+    let tint: Color
+    let pill: StatusPill?
+    let content: () -> Content
 
-    var body: some View {
+    public init(symbol: String, title: String, tint: Color = .secondary, pill: StatusPill? = nil,
+                @ViewBuilder content: @escaping () -> Content) {
+        self.symbol = symbol
+        self.title = title
+        self.tint = tint
+        self.pill = pill
+        self.content = content
+    }
+
+    public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: symbol)
                     .font(.system(size: 9, weight: .bold)).foregroundStyle(tint)
                     .frame(width: 17, height: 17)
                     .background(RoundedRectangle(cornerRadius: 5).fill(tint.opacity(0.16)))
-                // Verbatim: a pool's id, the title here, comes from an invite.
+                // Verbatim: a title can be another party's text.
                 Text(verbatim: title).font(.system(size: 10, weight: .heavy)).kerning(0.6)
                     .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 6)
@@ -385,15 +480,23 @@ struct SettingsCard<Content: View>: View {
 
 /// One setting: its name, the control that sets it, and — under both — an optional
 /// one-line summary.
-struct SettingRow<Control: View>: View {
+public struct SettingRow<Control: View>: View {
     let title: String
-    var summary: String? = nil
-    /// Put the control under the title instead of beside it — for the wide ones
-    /// (a text field, a segmented picker) that have no room in a trailing slot.
-    var stacked: Bool = false
-    @ViewBuilder var control: () -> Control
+    let summary: String?
+    let stacked: Bool
+    let control: () -> Control
 
-    var body: some View {
+    /// `stacked` puts the control under the title instead of beside it — for the wide ones
+    /// (a text field, a segmented picker) that have no room in a trailing slot.
+    public init(title: String, summary: String? = nil, stacked: Bool = false,
+                @ViewBuilder control: @escaping () -> Control) {
+        self.title = title
+        self.summary = summary
+        self.stacked = stacked
+        self.control = control
+    }
+
+    public var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             if stacked {
                 Text(title).font(.system(size: 11, weight: .semibold))
@@ -418,23 +521,33 @@ struct SettingRow<Control: View>: View {
 }
 
 /// A slider with the value in a badge beside it and the two ends of the range named
-/// underneath. Replaces the steppers, which show a number without showing the range
-/// it lives in — so the only way to learn a cap of 16 existed was to click sixteen times.
-struct SliderSetting: View {
-    /// The row's title — drawn as separate text, so the slider has no name of its own.
+/// underneath.
+public struct SliderSetting: View {
     let label: String
     @Binding var value: Double
     let range: ClosedRange<Double>
-    /// The stops the setting is meaningful in, drawn as ticks: granularity you can
-    /// see, not only one the slider enforces.
     let step: Double
-    /// The current value, already formatted — "4 tasks", "20.0%".
     let badge: String
     let minLabel: String
     let maxLabel: String
-    var tint: Color = .accentColor
+    let tint: Color
 
-    var body: some View {
+    /// `label` is the row's title, drawn by the row, so the slider has no name of its own.
+    /// `step`: the stops the setting is meaningful in, drawn as ticks. `badge`: the current
+    /// value, already formatted — "4 tasks", "20.0%".
+    public init(label: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double,
+                badge: String, minLabel: String, maxLabel: String, tint: Color = .accentColor) {
+        self.label = label
+        self._value = value
+        self.range = range
+        self.step = step
+        self.badge = badge
+        self.minLabel = minLabel
+        self.maxLabel = maxLabel
+        self.tint = tint
+    }
+
+    public var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 8) {
                 // Held to its own height: a Slider takes any height it is offered, and
@@ -461,13 +574,20 @@ struct SliderSetting: View {
 
 /// A single horizontal bar split between two quantities: Telemetry's repo share of
 /// the machine's tokens, a machine's CPU and RAM use against what is left.
-struct SplitBar: View {
+public struct SplitBar: View {
     let left: Double
     let right: Double
     let leftColor: Color
     let rightColor: Color
 
-    var body: some View {
+    public init(left: Double, right: Double, leftColor: Color, rightColor: Color) {
+        self.left = left
+        self.right = right
+        self.leftColor = leftColor
+        self.rightColor = rightColor
+    }
+
+    public var body: some View {
         GeometryReader { geo in
             let total = max(0, left) + max(0, right)
             let split = total > 0 ? geo.size.width * max(0, left) / total : 0
@@ -483,30 +603,25 @@ struct SplitBar: View {
 /// Chart axis labels, one styling for every tick on every hand-drawn chart.
 /// `.foregroundColor` (not `.foregroundStyle`) so this stays a `Text`, which is what
 /// `GraphicsContext.draw(_:at:)` takes.
-func axisText(_ s: String) -> Text {
+public func axisText(_ s: String) -> Text {
     Text(s).font(.system(size: 8)).foregroundColor(Color(white: 0.55))
 }
 
 extension View {
-    /// The panel's card chrome: padded content on a soft rounded tint. Every grouped
-    /// block in the panel wears it — the activity feed, the ongoing-sessions list, the
-    /// device pool - so the corner radius and the tint
-    /// live in one place instead of once per card.
-    ///
-    /// `fill` is the whole colour, opacity included, because the one non-default card
-    /// (the ban list) differs in both hue and strength.
-    func cardChrome(fill: Color = .gray.opacity(0.07), padding: CGFloat = 7) -> some View {
+    /// The card around a grouped block: padded content on a soft rounded tint. `fill` is the
+    /// whole colour, opacity included.
+    public func cardChrome(fill: Color = .gray.opacity(0.07), padding: CGFloat = 7) -> some View {
         self.padding(padding)
             .background(RoundedRectangle(cornerRadius: 8).fill(fill))
     }
 
-    /// Wrap a wizard body in the results pane's ScrollView.
+    /// Wrap a wizard body in a ScrollView.
     ///
     /// `scrolls: false` is the headless renderer's escape hatch: `ImageRenderer`
     /// cannot render ScrollView content, so a snapshot of a scrolling wizard comes
     /// out blank.
     @ViewBuilder
-    func wizardScroll(_ scrolls: Bool) -> some View {
+    public func wizardScroll(_ scrolls: Bool) -> some View {
         Group {
             if scrolls { ScrollView { self } } else { self }
         }
@@ -514,14 +629,14 @@ extension View {
     }
 
     /// The hover tooltip, in place of SwiftUI's `.help`, which reads its text out of the
-    /// view graph on AppKit's hover timer and crashed the app once the hovered view was
+    /// view graph on AppKit's hover timer and crashes the app once the hovered view is
     /// gone (#238). An NSView's `toolTip` is a plain string that leaves with its view.
-    func tooltip(_ text: String) -> some View { modifier(Tooltip(text: text)) }
+    public func tooltip(_ text: String) -> some View { modifier(Tooltip(text: text)) }
 }
 
 extension EnvironmentValues {
     /// Set under `ImageRenderer`, which draws an AppKit-backed view as a placeholder box.
-    var isImageRendering: Bool {
+    public var isImageRendering: Bool {
         get { self[ImageRenderingKey.self] }
         set { self[ImageRenderingKey.self] = newValue }
     }
@@ -534,7 +649,7 @@ private struct ImageRenderingKey: EnvironmentKey {
 extension EnvironmentValues {
     /// The instant a render draws "now" at, so its ages and chart axes come out the same
     /// on every run; nil in the app.
-    var renderNow: Date? {
+    public var renderNow: Date? {
         get { self[RenderNowKey.self] }
         set { self[RenderNowKey.self] = newValue }
     }

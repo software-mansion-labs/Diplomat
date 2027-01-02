@@ -259,6 +259,8 @@ class UpdateStatus(Editor):
             return Line(s.get("error") or "unknown error", BAD)
         if s.get("error"):
             return Line(s["error"], WARN)
+        if s.get("core_missing"):
+            return Line("diplomat-core is not built; Update builds it", BAD)
         behind, ahead = s.get("behind") or 0, s.get("ahead") or 0
         where = f"{s.get('commit')} on {s.get('branch')}"
         if not (ahead or behind):

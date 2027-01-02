@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readJson, writeAtomic } from './fsio.js';
+import { lastingNode } from './node-path.js';
 
 // Every write is atomic (temp + rename): a concurrent reader (Claude Code rewrites
 // ~/.claude.json frequently) never sees a torn file, and neither a killed write nor a
@@ -71,7 +72,7 @@ export function claudeCodeInstall({ name, mcpJs, skillSrc, ruleSrc, claudeMd, ba
   const lines = claudeMd.split('\n');
   const begin = lines[0];
   const end = lines[lines.length - 1];
-  const node = process.execPath;
+  const node = lastingNode(process.execPath);
 
   function claudeMdText() {
     try { return fs.readFileSync(claudeMdPath, 'utf8'); } catch { return null; }
@@ -103,20 +104,21 @@ export function claudeCodeInstall({ name, mcpJs, skillSrc, ruleSrc, claudeMd, ba
 
   /// What no longer matches this checkout, as a list of names for the UI and the log.
   ///
-  /// The MCP entry is judged on its `args` and on whether its `command` still exists,
-  /// deliberately NOT on `command` matching the node running right now: Diplomat's two
-  /// front-ends, which both install the allocator, resolve node slightly differently, and
-  /// an equality check there would have each of them see the other's registration as
-  /// drift and reinstall on every launch, forever. A registration pointing at a deleted
-  /// node, or at another checkout's mcp.js, is the real breakage — and both of those
-  /// this catches.
+  /// The MCP entry is judged on its `args` and on whether its `command` exists and will
+  /// outlast an upgrade of node, deliberately NOT on `command` matching the node running
+  /// right now: Diplomat's two front-ends, which both install the allocator, resolve node
+  /// slightly differently, and an equality check there would have each of them see the
+  /// other's registration as drift and reinstall on every launch, forever. A registration
+  /// pointing at a deleted node, at one the next `brew upgrade` deletes, or at another
+  /// checkout's mcp.js, is the real breakage — and all of those this catches.
   function drift() {
     const stale = [];
     if (!sameBytes(skillSrc, path.join(skillDir, 'SKILL.md'))) stale.push('skill');
     if (!sameBytes(ruleSrc, ruleDest)) stale.push('rule');
     if (installedBlock() !== claudeMd) stale.push('claudeMd');
     const entry = readJson(claudeJson)?.mcpServers?.[name];
-    if (entry && (!sameFile(entry.args?.[0] ?? '', mcpJs) || !fs.existsSync(entry.command ?? ''))) {
+    const command = entry?.command ?? '';
+    if (entry && (!sameFile(entry.args?.[0] ?? '', mcpJs) || !fs.existsSync(command) || lastingNode(command) !== command)) {
       stale.push('mcp');
     }
     return stale;

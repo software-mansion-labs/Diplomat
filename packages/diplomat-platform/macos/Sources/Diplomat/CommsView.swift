@@ -56,16 +56,7 @@ struct CommsView: View {
     // MARK: - Header and status
 
     private var header: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "bubble.left.and.bubble.right.fill").foregroundStyle(.secondary)
-            Text("Comms").font(.subheadline.bold())
-            Spacer()
-            Button { withAnimation(.easeInOut(duration: 0.15)) { isPresented = false } } label: {
-                Text("Done").bold()
-            }
-            .buttonStyle(.borderless)
-            .keyboardShortcut(.cancelAction)
-        }
+        ScreenHeader(symbol: "bubble.left.and.bubble.right.fill", title: "Comms", isPresented: $isPresented)
     }
 
     private var statusLine: some View {
@@ -114,10 +105,7 @@ struct CommsView: View {
                     .foregroundStyle(.red)
                 Text("BANNED SENDERS").font(.system(size: 9, weight: .bold))
                     .foregroundStyle(.red).kerning(0.5)
-                Text("\(bans.count)").font(.system(size: 9).monospacedDigit())
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Capsule().fill(Color.red.opacity(0.15)))
+                CountPill(count: bans.count, tint: .red)
                 Text("prompt injection · their messages are not triaged · un-ban in the panel's Banned list")
                     .font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 0)
@@ -177,10 +165,7 @@ struct CommsView: View {
         HStack(spacing: 5) {
             Text(title).font(.system(size: 9, weight: .bold))
                 .foregroundStyle(.secondary).kerning(0.5)
-            Text("\(count)").font(.system(size: 9).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 5).padding(.vertical, 1)
-                .background(Capsule().fill(Color.gray.opacity(0.15)))
+            CountPill(count: count)
             if let caption {
                 Text(caption).font(.system(size: 9, weight: .bold)).foregroundStyle(CommsStyle.unread)
             }

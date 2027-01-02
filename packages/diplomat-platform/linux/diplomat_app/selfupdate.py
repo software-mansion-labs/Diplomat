@@ -104,6 +104,7 @@ def check() -> dict:
     The build is this process's code - HEAD when the GUI started (:func:`note_started`),
     else HEAD now - and the installed diplomat-core's commit (:func:`_core_commit`).
     ``commit``, ``ahead`` and ``behind`` are those of whichever is further behind.
+    ``core_missing``: there is no diplomat-core to compare.
 
     Never raises (same contract as ``deviceallocator.check``): an unreachable
     remote still yields the local commit plus an ``error`` string.
@@ -116,6 +117,7 @@ def check() -> dict:
         "upstream": None,
         "behind": None,
         "ahead": None,
+        "core_missing": promptcore.core_missing(),
         "error": None,
     }
     try:
@@ -533,12 +535,30 @@ def run_watchdog() -> int:
     return revive(quietly=True, tag="watchdog: ")
 
 
+def _build_core_logged() -> bool:
+    """:func:`build_core` for the headless job: whether it built, the failure logged
+    and a dead app brought back."""
+    try:
+        build_core()
+    except (UpdateError, OSError, subprocess.TimeoutExpired) as exc:
+        # A hung/overrunning swift build hits build_core's timeout (TimeoutExpired),
+        # or bash is missing (OSError) — neither is an UpdateError; catch them or the
+        # traceback aborts the headless job instead of logging a build failure.
+        _sched_log(f"build failed: {exc}")
+        # The app runs from the checkout with the last diplomat-core that built, so a
+        # failed build still leaves one to bring back.
+        revive(quietly=False)
+        return False
+    return True
+
+
 def run_scheduled() -> int:
     """Headless daily update for the 6AM timer. Never raises; returns an exit code.
 
     Fetches, and if the checkout or the installed diplomat-core is behind
     (:func:`check`), merges upstream and rebuilds diplomat-core, then relaunches a
-    running app onto the new build. On every other path an app that is not running
+    running app onto the new build. A diplomat-core that is not installed is built even
+    when nothing is behind; a running app finds it by itself. On every other path an app that is not running
     is launched unless the operator quit it (``revive``). A conflict or an
     unreachable origin is logged and left for a human rather than retried
     destructively.
@@ -558,6 +578,10 @@ def run_scheduled() -> int:
     if not st["behind"]:
         extra = f" ({st['ahead']} local ahead)" if st.get("ahead") else ""
         _sched_log(f"up to date at {st['commit']}{extra}")
+        if st["core_missing"]:
+            _sched_log("diplomat-core is not installed — building it")
+            if not _build_core_logged():
+                return 1
         return revive(quietly=False)
     try:
         tip = _git(repo_root(), "rev-parse", st["upstream"])
@@ -580,16 +604,7 @@ def run_scheduled() -> int:
         return revive(quietly=False)
 
     _sched_log(f"merged to {commit} — rebuilding diplomat-core")
-    try:
-        build_core()
-    except (UpdateError, OSError, subprocess.TimeoutExpired) as exc:
-        # A hung/overrunning swift build hits build_core's timeout (TimeoutExpired),
-        # or bash is missing (OSError) — neither is an UpdateError; catch them or the
-        # traceback aborts the headless job instead of logging a build failure.
-        _sched_log(f"build failed: {exc}")
-        # The app runs from the merged checkout with the last diplomat-core that
-        # built, so a failed build still leaves one to bring back.
-        revive(quietly=False)
+    if not _build_core_logged():
         return 1
 
     pid = SingleInstance.running_pid()

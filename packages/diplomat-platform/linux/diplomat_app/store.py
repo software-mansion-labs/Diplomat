@@ -617,7 +617,8 @@ class Store(QObject):
         self.polls_early = False
         # The least time from one poll's start to a poll brought forward. A poll is 15
         # GraphQL points per root (monitor-prs 13, closed-prs 1, review-requests 1), plus
-        # base-checks' 1 per base branch a failing PR targets and pr-threads' 1 per page of
+        # base-checks' 1 per base branch a failing PR targets, check-annotations' 1 for each
+        # of those two reads that holds a failed check run and pr-threads' 1 per page of
         # a PR's review threads past the first, so one a minute with one root is ~900 of the
         # 5000 an hour, beside the slow refresh's ~700.
         self.early_poll_floor = 60.0
@@ -2378,9 +2379,10 @@ class Store(QObject):
     @staticmethod
     def offers_to_network(kind: str) -> bool:
         """Whether a job of ``kind`` would go to the Diplomacy Network rather than run
-        here: with the network on, anything but a rating or a cleanup, which reaches its
-        machine with this one's SSH keys. Twin of ``Store.offersToNetwork``."""
-        return (kind not in (autofix.QUEUE_RATE_ACTION, autofix.QUEUE_CLEANUP_ACTION)
+        here: with the network on, anything but a rating, a Slack ask or a cleanup, which
+        reaches its machine with this one's SSH keys. Twin of ``Store.offersToNetwork``."""
+        return (kind not in (autofix.QUEUE_RATE_ACTION, autofix.QUEUE_SLACK_ACTION,
+                             autofix.QUEUE_CLEANUP_ACTION)
                 and diplomacynetwork.enabled())
 
     def _autofix_poll_once(self) -> None:
@@ -2985,9 +2987,10 @@ class Store(QObject):
         :class:`diplomacynetwork.Offered` (``"spawned"``) or a
         :class:`diplomacynetwork.Refused`. Only a paused monitor or queue then holds it:
         the cap, the disk, the memory and the budget are the claiming machine's
-        (:func:`network.admit`). A cleanup and a Pipeline rating are never offered
-        (:meth:`offers_to_network`): this device's gates hold them whatever the network's
-        switch, and a rating starts no agent but a headless job (:meth:`_start_rating`).
+        (:func:`network.admit`). A Slack ask, a cleanup and a Pipeline rating are never
+        offered (:meth:`offers_to_network`): this device's gates hold them whatever the
+        network's switch, and a rating starts no agent but a headless job
+        (:meth:`_start_rating`).
 
         A cleanup starts only once the remote-machines daemon hands it over
         (:func:`remotemachines.take_cleanup`), else the verdict is
@@ -4387,10 +4390,11 @@ class Store(QObject):
         below on its first entry — that sit there longest.
 
         Capacity is re-counted per task because each spawn fills a slot. A spawn
-        failure stops the drain: it means terminal automation is broken, not that this
-        one task was unlucky, and each entry is taken off the list before it is tried —
-        so walking the whole queue into the same failure would clear the panel of every
-        queued row at once, for a reason none of them caused.
+        failure holds every later task that would open a terminal here: it means
+        terminal automation is broken, not that this one task was unlucky, and each
+        entry is taken off the list before it is tried — so walking the whole queue into
+        the same failure would clear the panel of every queued row at once, for a reason
+        none of them caused. An offer to the network and a rating open none, and go on.
 
         A task in a repo outside ``read`` (the roots this cycle read, by default every
         root) is neither priced nor started: nothing this cycle speaks for it, and a root
@@ -4444,8 +4448,10 @@ class Store(QObject):
         # (:func:`autobudget.in_claude`) a task run here was refused as unaffordable.
         stopped: set[bool] = set()
         broke: set[bool] = set()
+        spawn_failed = False
         for entry in self.drainable_tasks:
             here = not self.offers_to_network(entry.job.kind)
+            spawns = here and entry.job.kind != autofix.QUEUE_RATE_ACTION
             claude = autobudget.in_claude(entry.job)
             # The list moves under this loop: it waits on a spawn per task and on the bay
             # count below, and an "execute now" during either takes its row off the queue
@@ -4453,7 +4459,8 @@ class Store(QObject):
             # during the count is not dispatched again (:meth:`_run_queued_task`).
             if not any(e.id == entry.id for e in self.queued_tasks):
                 continue
-            if outside(entry) or here in stopped or (here and claude in broke):
+            if (outside(entry) or here in stopped or (here and claude in broke)
+                    or (spawns and spawn_failed)):
                 continue
             # A task offered to the network takes no bay of this machine's cap.
             if here and self._auto_tasks_running() >= self.auto_task_limit:
@@ -4466,7 +4473,9 @@ class Store(QObject):
             self._capacity_logged = False
             verdict = self._run_queued_task(entry, forced=False)
             if verdict == "failed":
-                return
+                if not spawns:  # an offer whose run could not be booked
+                    return
+                spawn_failed = True
             # Every remaining entry run in the same place would be priced against the
             # same windows (one in the same currency), or the same disk or memory, or
             # offered to the same silent or stopping daemon, and get the same answer, and
@@ -7150,11 +7159,13 @@ class Store(QObject):
         last sync emitted for it; failing that, a GitHub issue's from its link, by whose
         text it carries (``splitFrom``, else its author). A Linear issue's text is
         Diplomat's read, so its fix is only the emitted one. None for an issue assigned to
-        someone else, which a fix would claim, or one held but by
-        :data:`pipeline.FIX_ANSWERED`. Twin of ``Store.pipelineFixEffect``."""
+        someone else, which a fix would claim, or one held but by a
+        :func:`pipeline.fix_answered`. Twin of ``Store.pipelineFixEffect``."""
         hold = item.get("hold")
+        answered = [pipeline.fix_answered(said)
+                    for said in (None, (item.get("outcome") or {}).get("text"))]
         if (item.get("kind") != "issue" or not item.get("writable")
-                or (hold and hold != pipeline.FIX_ANSWERED)):
+                or (hold and hold not in answered)):
             return None
         item_id = str(item.get("id") or "")
         emitted = next((e for e in (self.pipeline_result or {}).get("effects") or []

@@ -250,6 +250,29 @@ async function phase5() {
     const av = await awaitP;
     assert.equal(av.outcome, 'slot-available');
     pass('await-device unblocks when a slot frees');
+
+    // A device in repair is still running, so it keeps its slot: each report made at the
+    // quota is answered exhausted, not with one more device.
+    const inUse = async () => Object.fromEntries((await call('GET', '/state')).devices
+      .filter((x) => ['booting', 'ready', 'repairing'].includes(x.status)).map((x) => [x.key, x.status]));
+    const a3 = await call('POST', '/request', { ownerPid: ME, platform: 'ios' });
+    assert.deepEqual(await inUse(), { [a2.key]: 'ready', [a3.key]: 'ready' });
+    for (const [broken, left] of [[a3, { [a2.key]: 'ready', [a3.key]: 'repairing' }],
+      [a2, { [a2.key]: 'repairing', [a3.key]: 'repairing' }]]) {
+      const r = await call('POST', '/broken', { ownerPid: ME, deviceId: broken.deviceId, reason: 'hung' });
+      assert.equal(r.outcome, 'exhausted');
+      assert.equal(r.active, 2);
+      assert.deepEqual(await inUse(), left);
+    }
+    pass('a device in repair holds its slot: reports at the quota add no device');
+
+    const awaitRepair = call('POST', '/await', { ownerPid: ME }, 20000);
+    await delay(500);
+    await call('POST', '/repaired', { key: a3.key });
+    const repaired = await awaitRepair;
+    assert.equal(repaired.outcome, 'slot-available');
+    assert.equal(repaired.active, 1);
+    pass('/repaired frees the slot the repair held');
   } finally { await stop(d); await delay(300); }
 }
 

@@ -24,7 +24,7 @@ from test_requested_work import _poll
 
 from diplomat_app import bans, issues, settingsbind, widgets
 from diplomat_app.store import PIPELINE_ATTEMPTS, PIPELINE_COUNTER, Store, app_settings
-from diplomat_runtime import (activity, appconfig, autofix, diskfloor, localrepos, pipeline,
+from diplomat_runtime import (activity, appconfig, autofix, comms, diskfloor, localrepos, pipeline,
                               promptcore, review)
 from diplomat_runtime.prref import LocalRepo, item_key_from_url
 
@@ -3094,11 +3094,27 @@ def test_a_fix_or_review_concluded_at_the_stamp_the_sync_owes_is_held_so():
 
     assert holds(autofix.ReviewAttempt("fix", 1.0, 1, concluded_at=2.0),
                  autofix.ReviewAttempt("abc123", 1.0, 1, concluded_at=2.0)) == [
-        pipeline.FIX_ANSWERED,
+        pipeline.fix_answered(None),
         "its review at abc123 reported back or was cancelled, so no sync asks for another at "
         "that head"]
     assert holds(autofix.ReviewAttempt("fix", 1.0, 1),
                  autofix.ReviewAttempt("old000", 1.0, 1, concluded_at=2.0)) == [None, None]
+
+
+@pytest.mark.parametrize("dispatched, said", [
+    ("2026-12-14T23:00:00Z", 'ended with "#398 already fixes it."'),
+    # The comment is an earlier run's.
+    ("2026-12-14T23:30:00Z", "reported back or was cancelled"),
+])
+def test_a_concluded_fixs_hold_quotes_its_run_and_start_fix_looks_past_it(pipe, dispatched, said):
+    at = comms.parse_iso(dispatched).timestamp()
+    pipe._save_attempts(PIPELINE_ATTEMPTS, {f"pipeline-fix:{ISSUE}": autofix.ReviewAttempt(
+        "fix", at, 1, concluded_at=at + 60)})
+    item = _item(outcome={"text": "#398 already fixes it.", "at": "2026-12-14T23:20:42Z"})
+    held = pipe.pipeline_answered(_result(_fix(), items=(item,)))["items"][0]
+    assert held["hold"] == f"its fix run {said}, so no sync asks for another: Start fix does"
+    assert pipe.pipeline_fix_effect(held)["key"] == f"pipeline-fix:{ISSUE}"
+    assert pipe.pipeline_fix_effect({**held, "hold": "carries the label on hold"}) is None
 
 
 @pytest.mark.parametrize("teams, kept", [

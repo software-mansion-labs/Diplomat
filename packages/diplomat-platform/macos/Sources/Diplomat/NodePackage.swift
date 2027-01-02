@@ -44,12 +44,7 @@ struct NodePackage {
     private static var home: URL { PrivateFiles.home }
     var installJS: String { packageDir + "/src/install.js" }
     var nodeModulesDir: String { packageDir + "/node_modules" }
-    var baseDir: URL {
-        if let env = ProcessInfo.processInfo.environment[baseEnv], !env.isEmpty {
-            return URL(fileURLWithPath: PrivateFiles.expandingTilde(env))
-        }
-        return Self.home.appendingPathComponent(".diplomat/\(stateDir ?? name)")
-    }
+    var baseDir: URL { PrivateFiles.daemonDir(stateDir ?? name, env: baseEnv) }
     var socketPath: String { baseDir.appendingPathComponent("daemon.sock").path }
 
     // MARK: daemon socket

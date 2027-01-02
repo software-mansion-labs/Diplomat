@@ -32,6 +32,7 @@ from . import deviceallocator as da
 from . import glyphs
 from .store import RemoteCall, Store
 from .widgets import (
+    DIM,
     ActivityRow,
     ElidedLabel,
     GlyphLabel,
@@ -911,7 +912,7 @@ class DevicesView(QWidget):
         self.provider_clear = QToolButton()
         self.provider_clear.setText("✕")
         self.provider_clear.setToolTip("Clear: turn the remote pool off")
-        self.provider_clear.setStyleSheet("QToolButton { border: none; color: palette(mid); }")
+        self.provider_clear.setStyleSheet(f"QToolButton {{ border: none; color: {DIM}; }}")
         self.provider_clear.clicked.connect(self.clear_provider)
         row.addWidget(self.provider_clear)
         self.provider_apply = QPushButton("Apply")

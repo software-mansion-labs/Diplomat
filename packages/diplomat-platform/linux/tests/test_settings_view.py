@@ -924,6 +924,14 @@ def test_the_update_line_says_what_there_is_to_pull_or_keep(view, ahead, behind,
     assert _line(view.row("update")) == (line, NORMAL)
 
 
+def test_the_update_line_says_the_core_is_not_built_rather_than_up_to_date(view):
+    view.store.update_state = {**_UPDATE, "ahead": 0, "behind": 0, "core_missing": True}
+    view.store.update_changed.emit()
+    row = view.row("update")
+    assert _line(row) == ("diplomat-core is not built; Update builds it", BAD)
+    assert row.editor.update_btn.isEnabled()
+
+
 @pytest.mark.parametrize("state,copyable,tone", [
     ({"phase": "error", "error": "git merge: exit 1"}, True, BAD),
     ({"phase": "idle", "commit": "abc1234", "error": "git fetch: exit 128"}, True, WARN),

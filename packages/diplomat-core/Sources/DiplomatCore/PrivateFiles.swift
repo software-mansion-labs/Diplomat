@@ -25,6 +25,15 @@ public enum PrivateFiles {
         return home.appendingPathComponent(String(path.dropFirst(2))).path
     }
 
+    /// A Node package's state directory: `$env`, else `~/.diplomat/<name>`, as the package's
+    /// own `src/paths.js` resolves it.
+    public static func daemonDir(_ name: String, env: String) -> URL {
+        if let dir = ProcessInfo.processInfo.environment[env], !dir.isEmpty {
+            return URL(fileURLWithPath: expandingTilde(dir))
+        }
+        return home.appendingPathComponent(".diplomat/\(name)")
+    }
+
     /// `path` as given: `URL(fileURLWithPath:)` alone expands a leading `~` from the password
     /// database.
     static func verbatim(_ path: String) -> URL {
