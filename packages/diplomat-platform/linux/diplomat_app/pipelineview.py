@@ -45,7 +45,16 @@ from diplomat_runtime.models import Fmt
 from diplomat_runtime.prref import root_label, root_named
 from . import glyphs
 from .store import Store
-from .widgets import ElidedLabel, GlyphLabel, ToggleChip, _draw_glyph, muted, plain_tooltip, tint_bg
+from .widgets import (
+    ElidedLabel,
+    GlyphLabel,
+    ToggleChip,
+    _draw_glyph,
+    dim_color,
+    muted,
+    plain_tooltip,
+    tint_bg,
+)
 
 #: assets/pipeline.json → labels.color.
 TINT = "#5856D6"
@@ -755,7 +764,7 @@ class GraphCanvas(QWidget):
             font = QFont(p.font())
             font.setPixelSize(11)
             p.setFont(font)
-            p.setPen(self.palette().color(QPalette.ColorRole.Mid))
+            p.setPen(dim_color())
             p.drawText(QRectF(self.rect()),
                        int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
                        self.placeholder)
@@ -892,7 +901,7 @@ class GraphCanvas(QWidget):
                              right=True) + 4
         if face.locked:
             x -= 9
-            _paint_lock(p, QRectF(x, top + 1, 9, 12), palette.color(QPalette.ColorRole.Mid))
+            _paint_lock(p, QRectF(x, top + 1, 9, 12), dim_color())
             x -= 4
         if hold and face.hold:
             x -= 8
@@ -1550,8 +1559,7 @@ class PipelineView(QWidget):
         title = QLabel("ACTIONS")
         title.setStyleSheet(muted(10, bold=True))
         head.addWidget(title)
-        self.acting_label = _Acting(
-            "", 10, QApplication.palette().color(QPalette.ColorRole.Mid).name())
+        self.acting_label = _Acting("", 10, dim_color())
         head.addWidget(self.acting_label, 1)
         col.addLayout(head)
         grid = QGridLayout()

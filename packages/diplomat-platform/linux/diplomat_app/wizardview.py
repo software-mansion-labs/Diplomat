@@ -244,16 +244,16 @@ class WizardView(SpawnWizard):
             self.author_hint.setVisible(False)
             return
         if self._author_loading:
-            icon, text, color = "⧗", "Checking who authored this PR...", "palette(mid)"
+            icon, text, color = "⧗", "Checking who authored this PR...", widgets.DIM
         elif self._specific_author == SpecificAuthor.MINE:
             icon, text, color = "●", "Your PR - fix-on-branch review.", "#2e9e4f"
         elif self._specific_author == SpecificAuthor.THEIRS:
             icon, text, color = "◑", "Someone else's PR - review only, hands off.", "#e08a2f"
         elif self._author_pending is not None and self._specific_author_login is None:
             icon, text, color = ("!", "Couldn't look up who authored this PR; SPAWN waits for it.",
-                                 "palette(mid)")
+                                 widgets.DIM)
         else:
-            icon, text, color = "?", "Enter a PR to detect whether it's yours.", "palette(mid)"
+            icon, text, color = "?", "Enter a PR to detect whether it's yours.", widgets.DIM
         self.author_hint.setText(f"{icon}  {text}")
         self.author_hint.setStyleSheet(f"font-size: 10px; color: {color};")
         self.author_hint.setVisible(True)

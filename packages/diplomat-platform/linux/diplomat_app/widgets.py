@@ -5,14 +5,25 @@ from __future__ import annotations
 from PySide6.QtCore import (
     Property,
     QEasingCurve,
+    QLibraryInfo,
     QMimeData,
     QPointF,
     QPropertyAnimation,
     QRectF,
     Qt,
+    QVersionNumber,
     Signal,
 )
-from PySide6.QtGui import QColor, QDrag, QFont, QFontMetricsF, QIcon, QPainter, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QDrag,
+    QFont,
+    QFontMetricsF,
+    QIcon,
+    QPainter,
+    QPalette,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -37,6 +48,23 @@ def tint_bg(hex_color: str, alpha: float) -> str:
     return f"rgba({c.red()},{c.green()},{c.blue()},{alpha:.3f})"
 
 
+#: Secondary text, in a stylesheet. Not ``mid``: that is a bevel shade, which a dark
+#: theme puts next to the window's own colour. Qt's stylesheets know this role from
+#: 6.10; the grey reads on light and dark alike.
+DIM = ("palette(placeholder-text)" if QLibraryInfo.version() >= QVersionNumber(6, 10)
+       else "#888888")
+
+
+def dim_color() -> QColor:
+    """:data:`DIM` for a painter, which a stylesheet does not reach."""
+    return QApplication.palette().color(QPalette.ColorRole.PlaceholderText)
+
+
+def text_color() -> QColor:
+    """The theme's text colour, for a painter."""
+    return QApplication.palette().color(QPalette.ColorRole.WindowText)
+
+
 #: The panel's card fill - the soft neutral tint behind a grouped block.
 CARD_FILL = "rgba(128,128,128,0.07)"
 #: The ban list's card fill; the one block that is tinted rather than neutral.
@@ -44,7 +72,7 @@ CARD_FILL_ALERT = "rgba(255,59,48,0.06)"
 
 
 def card_host(*, fill: str = CARD_FILL, padding: int = 7,
-              spacing: int = 6) -> tuple[QWidget, QVBoxLayout]:
+              spacing: int = 6) -> tuple[QFrame, QVBoxLayout]:
     """A grouped block: padded content on a soft rounded card fill.
 
     Every such block on both screens (the device pool, the activity feed, the ban list)
@@ -54,16 +82,18 @@ def card_host(*, fill: str = CARD_FILL, padding: int = 7,
     Returns the host widget and its layout: add children to the layout, the host to
     the parent (callers set their own visibility and size policy).
     """
-    host = QWidget()
+    host = QFrame()
+    host.setObjectName("cardHost")
     layout = QVBoxLayout(host)
     layout.setContentsMargins(padding, padding, padding, padding)
     layout.setSpacing(spacing)
-    host.setStyleSheet(f"background-color: {fill}; border-radius: 8px;")
+    # Scoped: a bare declaration paints the fill again behind every descendant.
+    host.setStyleSheet(f"#cardHost {{ background-color: {fill}; border-radius: 8px; }}")
     return host, layout
 
 
 def muted(size: int = 10, *, mono: bool = False, bold: bool = False) -> str:
-    """The stylesheet for secondary text: dimmed to the theme's `palette(mid)`.
+    """The stylesheet for secondary text: dimmed to :data:`DIM`.
 
     Every screen carries captions, hints and status lines in this one style - the panel,
     Settings, the wizards - and Qt stylesheets have no variables to share it with.
@@ -76,7 +106,7 @@ def muted(size: int = 10, *, mono: bool = False, bold: bool = False) -> str:
     """
     family = " font-family: monospace;" if mono else ""
     weight = " font-weight: 700;" if bold else ""
-    return f"color: palette(mid);{weight}{family} font-size: {size}px;"
+    return f"color: {DIM};{weight}{family} font-size: {size}px;"
 
 
 # Reference size at which we measure a glyph's intrinsic ink extent before
@@ -166,7 +196,7 @@ class ElidedLabel(QLabel):
 
     elide = Qt.TextElideMode.ElideRight
 
-    def __init__(self, text: str, font_px: int, color: str,
+    def __init__(self, text: str, font_px: int, color: str | QColor,
                  mode: Qt.TextElideMode | None = None) -> None:
         super().__init__()
         self._full = text
@@ -201,7 +231,7 @@ class ElidedLabel(QLabel):
 
 
 def _elided_label(text: str) -> ElidedLabel:
-    return ElidedLabel(text, 9, "#9aa0a6")
+    return ElidedLabel(text, 9, dim_color())
 
 
 class IconChip(QLabel):
@@ -318,7 +348,7 @@ class ActionCard(_Tile):
                          hex_color=hex_color, selected=selected)
         chevron = QLabel("›")
         chevron.setStyleSheet(
-            f"color: {hex_color if selected else 'palette(mid)'};"
+            f"color: {hex_color if selected else DIM};"
             " font-size: 16px; font-weight: 700;"
         )
         self.row.addWidget(chevron)
@@ -588,7 +618,7 @@ class QueuedTaskRow(QFrame):
         col.setSpacing(1)
         line = QHBoxLayout()
         line.setSpacing(self._SPACING)
-        title = ElidedLabel(label, 10, "#d8dbde")
+        title = ElidedLabel(label, 10, text_color())
         # No wider than its text, so a hold reads as part of the label; it still
         # elides first when the row runs short.
         title.setMaximumWidth(title.fontMetrics().horizontalAdvance(label) + 1)
@@ -680,9 +710,7 @@ class QueuedTaskRow(QFrame):
         """Outline the row while a drop would land on it."""
         border = "palette(highlight)" if targeted else "transparent"
         self.setStyleSheet(
-            # Not unset: card_host's fill cascades to every descendant; the card is the fill.
-            f"QueuedTaskRow {{ background-color: transparent; border-radius: 6px;"
-            f" border: 1px solid {border}; }}"
+            f"QueuedTaskRow {{ border-radius: 6px; border: 1px solid {border}; }}"
         )
 
     def _dragged_key(self, event) -> str | None:
@@ -752,7 +780,7 @@ class RunningTaskRow(QFrame):
                       0, Qt.AlignmentFlag.AlignVCenter)
         col = QVBoxLayout()
         col.setSpacing(1)
-        col.addWidget(ElidedLabel(label, 10, "#d8dbde"))
+        col.addWidget(ElidedLabel(label, 10, text_color()))
         # The status line is where the two part: live blue is what the panel uses for
         # work in progress, and an agent waiting on a human is not that. Grey, against
         # the free bay now drawn beside it, is the pair the operator reads as "this
@@ -793,7 +821,7 @@ class NetworkTaskRow(ClickableFrame):
                       0, Qt.AlignmentFlag.AlignVCenter)
         col = QVBoxLayout()
         col.setSpacing(1)
-        col.addWidget(ElidedLabel(label, 10, "#d8dbde"))
+        col.addWidget(ElidedLabel(label, 10, text_color()))
         self.status = QLabel(f"{glyphs.G_NETWORK} {detail}")
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setStyleSheet(f"color: {glyphs.AGENT_LIVE}; font-size: 9px;")
@@ -851,7 +879,7 @@ class StartingTaskRow(QFrame):
                       0, Qt.AlignmentFlag.AlignVCenter)
         col = QVBoxLayout()
         col.setSpacing(1)
-        col.addWidget(ElidedLabel(label, 10, "#d8dbde"))
+        col.addWidget(ElidedLabel(label, 10, text_color()))
         self.status = QLabel(OFFERING_TEXT if offering else f"{glyphs.G_STARTING} starting")
         self.status.setStyleSheet(f"color: {glyphs.AGENT_LIVE}; font-size: 9px;")
         col.addWidget(self.status)
@@ -1364,7 +1392,7 @@ class ToggleChip(QPushButton):
     def _restyle(self) -> None:
         on = self.isChecked()
         self.setStyleSheet(
-            f"QPushButton {{ color: {self._tint if on else 'palette(mid)'};"
+            f"QPushButton {{ color: {self._tint if on else DIM};"
             f" background-color: {tint_bg(self._tint, 0.18 if on else 0.07)};"
             f" border: 1px solid {tint_bg(self._tint, 0.7 if on else 0.22)};"
             " border-radius: 9px; padding: 3px 9px;"
@@ -1497,7 +1525,7 @@ def settings_card(glyph: str, title: str, tint: str, *,
     badge.setStyleSheet(f"background-color: {tint_bg(tint, 0.16)}; border-radius: 5px;")
     head.addWidget(badge)
     if foreign_title:
-        label = ElidedLabel(title, 10, host.palette().mid().color().name(),
+        label = ElidedLabel(title, 10, dim_color(),
                             Qt.TextElideMode.ElideMiddle)
         font = label.font()
         font.setWeight(QFont.Weight.ExtraBold)
@@ -1508,7 +1536,7 @@ def settings_card(glyph: str, title: str, tint: str, *,
         label = QLabel(title)
         label.setTextFormat(Qt.TextFormat.PlainText)
         label.setStyleSheet(
-            "color: palette(mid); font-size: 10px; font-weight: 800; letter-spacing: 1px;"
+            f"color: {DIM}; font-size: 10px; font-weight: 800; letter-spacing: 1px;"
         )
         head.addWidget(label)
         head.addStretch(1)

@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -59,6 +60,7 @@ from .widgets import (
     ToolCard,
     UnbanConfirmRow,
     CARD_FILL_ALERT,
+    DIM,
     card_host,
     hline,
     muted,
@@ -578,7 +580,8 @@ class Panel(QWidget):
         layout.setSpacing(8)
 
         # Search (reverse lookup)
-        search_box = QWidget()
+        search_box = QFrame()
+        search_box.setObjectName("searchBox")
         sb = QHBoxLayout(search_box)
         sb.setContentsMargins(6, 2, 6, 2)
         sb.setSpacing(6)
@@ -590,7 +593,8 @@ class Panel(QWidget):
         self.search.textChanged.connect(lambda _: self._update_results())
         sb.addWidget(self.search, 1)
         search_box.setStyleSheet(
-            "background-color: rgba(128,128,128,0.10); border-radius: 6px;"
+            "#searchBox { background-color: rgba(128,128,128,0.10); border-radius: 6px; }"
+            "#searchBox QLineEdit { background: transparent; }"
         )
         layout.addWidget(search_box)
 
@@ -1025,7 +1029,7 @@ class Panel(QWidget):
         header.setText(f"{'▾' if expanded else '▸'}  {title.upper()}    {len(devices)}")
         header.setCursor(Qt.CursorShape.PointingHandCursor)
         header.setStyleSheet(
-            "QToolButton { border: none; color: palette(mid); font-weight: 700;"
+            f"QToolButton {{ border: none; color: {DIM}; font-weight: 700;"
             " font-size: 9px; padding: 2px 0; text-align: left; }"
             "QToolButton:hover { color: palette(text); }"
         )
@@ -1043,7 +1047,8 @@ class Panel(QWidget):
         status = dev.get("status", "free")
         badge_text, badge_color = deviceallocator.status_badge(dev)
 
-        row = QWidget()
+        row = QFrame()
+        row.setObjectName("deviceRow")
         rl = QHBoxLayout(row)
         rl.setContentsMargins(6, 6, 6, 6)
         rl.setSpacing(8)
@@ -1075,7 +1080,7 @@ class Panel(QWidget):
         detail = QLabel(_device_detail(dev, allocated, self._idle_limit))
         detail.setTextFormat(Qt.TextFormat.RichText)
         detail.setStyleSheet(
-            f"font-size: 9px; color: {'#AF52DE' if status == 'repairing' else (tint if allocated else 'palette(mid)')};"
+            f"font-size: 9px; color: {'#AF52DE' if status == 'repairing' else (tint if allocated else DIM)};"
         )
         text.addWidget(detail)
         rl.addLayout(text, 1)
@@ -1088,7 +1093,8 @@ class Panel(QWidget):
         )
         rl.addWidget(badge)
 
-        row.setStyleSheet("background-color: rgba(128,128,128,0.06); border-radius: 6px;")
+        row.setStyleSheet("#deviceRow { background-color: rgba(128,128,128,0.06);"
+                          " border-radius: 6px; }")
         return row
 
     # MARK: navigation
@@ -1278,7 +1284,7 @@ class Panel(QWidget):
             if on else "on no list"
         )
         status.setStyleSheet(
-            f"font-weight: 700; font-size: 10px; color: {'#34C759' if on else 'gray'};"
+            f"font-weight: 700; font-size: 10px; color: {'#34C759' if on else DIM};"
         )
         top.addWidget(status)
         top.addStretch(1)
@@ -1296,22 +1302,24 @@ class Panel(QWidget):
         for tool in self.store.visible_tools:
             is_on = tool.id in r.on_lists
             tint = self.store.tint(tool.id)
-            roww = QWidget()
+            roww = QFrame()
+            roww.setObjectName("lookupRow")
             rl = QHBoxLayout(roww)
             rl.setContentsMargins(7, 7, 7, 7)
             rl.setSpacing(8)
             rl.addWidget(IconChip(tool.glyph, tint, 22, active=is_on))
             name = QLabel(tool.title)
             name.setStyleSheet(
-                f"font-size: 11px; color: {'palette(text)' if is_on else 'palette(mid)'};"
+                f"font-size: 11px; color: {'palette(text)' if is_on else DIM};"
             )
             rl.addWidget(name)
             rl.addStretch(1)
             mark = QLabel("✓" if is_on else "—")
-            mark.setStyleSheet(f"color: {tint if is_on else 'gray'}; font-weight: 700;")
+            mark.setStyleSheet(f"color: {tint if is_on else DIM}; font-weight: 700;")
             rl.addWidget(mark)
             bg = tint_bg(tint, 0.12) if is_on else "rgba(128,128,128,0.05)"
-            roww.setStyleSheet(f"background-color: {bg}; border-radius: 6px;")
+            roww.setStyleSheet(
+                f"#lookupRow {{ background-color: {bg}; border-radius: 6px; }}")
             col.addWidget(roww)
 
         col.addStretch(1)
