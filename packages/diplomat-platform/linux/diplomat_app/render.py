@@ -1317,6 +1317,7 @@ def run(what: str, out: str) -> int:
         panel.machines_view.clock = lambda: MACHINES_NOW
         store.activity_changed.emit()
         panel._toggle_machines()
+        _show_whole_column(app, panel, panel.body.currentWidget())
     elif what.startswith("network-screen"):
         _network_screen_fixture(store, what)
         panel.network_view.clock = lambda: MACHINES_NOW
