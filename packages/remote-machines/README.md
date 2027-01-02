@@ -68,7 +68,7 @@ ended (0 done, 1 anything else) or needs a look (3: it stalled, seems to hang, o
 are in use, by its jobs and everything else, on average over the last minute. A job counts at
 what it declared for its first 90 seconds and then at what it uses. As most use less than they
 declare, a job starts if all would use up to 1.25 times the cores with it, and together the jobs
-of a machine may declare up to 1.5 times its cores. Memory cannot be shared that way: a job counts
+of a machine may declare up to 3 times its cores. Memory cannot be shared that way: a job counts
 there at 1.25 times its peak, at no less than half of what it declared, and 10% stays free (at
 least 1 GB). No single job gets the last 15% of the cores (at least one). The load
 average does not stop a machine from taking jobs, as it also counts threads that wait or are

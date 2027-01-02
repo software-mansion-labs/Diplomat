@@ -34,11 +34,11 @@ check('a job counts at what it declared until its use shows, then at that', () =
   assert.equal(at(8, on('a', { cores: 4, ranS: 600 })).cores, 10.8);
 });
 
-check('jobs are added until 90% is in use, and never so many that they could ask for over 1.5 times the cores', () => {
+check('jobs are added until 90% is in use, and never so many that they could ask for over 3 times the cores', () => {
   const quiet = (n) => Array.from({ length: n }, (_, i) => on(`r${i}`, { cores: 4, memoryMb: GB, ranS: 600 }));
   const starts = (busy, n) => ids(place([job('a', { cores: 1 })], [mac({ running: quiet(n), reading: { ...idle, busy, load1: busy } })])).length;
   assert.deepEqual([13.4, 13.6].map((busy) => starts(busy, 1)), [1, 0]);
-  assert.deepEqual([5, 6].map((n) => starts(1, n)), [1, 0]);
+  assert.deepEqual([11, 12].map((n) => starts(1, n)), [1, 0]);
   // One that declares a little more than is left starts too, as most use less.
   const three = (busy) => ids(place([job('a', { machineIds: ['MINI'], cores: 3, memoryMb: GB })], [mini({ reading: { ...idle, busy, load1: busy, availableMb: 7 * GB } })])).length;
   assert.deepEqual([2, 2.1].map(three), [1, 0]);
@@ -107,7 +107,7 @@ check('a waiting job is passed only by one that is done before it could start', 
 
 check('the machine that opens first is kept for it, the others are not', () => {
   const either = { machineIds: ['MAC', 'MINI'], memoryMb: GB };
-  const both = (macLeft, miniLeft) => [mac({ running: [on('r', { cores: 12, minutesLeft: macLeft }), on('q', { cores: 8, minutesLeft: 300, ranS: 600 })] }), mini({ running: [on('s', { cores: 2, memoryMb: GB, minutesLeft: miniLeft })] })];
+  const both = (macLeft, miniLeft) => [mac({ running: [on('r', { cores: 12, minutesLeft: macLeft }), ...[11, 10, 10].map((cores, i) => on(`q${i}`, { cores, minutesLeft: 300, ranS: 600 }))] }), mini({ running: [on('s', { cores: 2, memoryMb: GB, minutesLeft: miniLeft })] })];
   const waiting = [job('big', { ...either, cores: 3 }), job('long', { ...either, cores: 1, minutes: 300 })];
   assert.deepEqual(ids(place(waiting, both(10, 60))), ['long@mini']);
   assert.deepEqual(ids(place(waiting, both(60, 10))), ['long@mac']);

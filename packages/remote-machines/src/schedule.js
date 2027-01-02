@@ -9,7 +9,7 @@
 const GB = 1024; // in MB
 export const DISK_FLOOR_MB = 10 * GB;
 const FULL = 0.9;
-const ASKED_MOST = 1.5; // times its cores: what a machine's jobs declare together at most
+const ASKED_MOST = 3; // times its cores: what a machine's jobs declare together at most
 const OVER = 1.25; // times its cores: what may be in use if a job that starts uses all it declares
 const SETTLED_S = 90; // a job's use is known after this long
 
