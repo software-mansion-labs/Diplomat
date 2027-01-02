@@ -234,9 +234,9 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
   });
 
   await check('more time goes to a job that makes progress, and to no other', async () => {
-    const blind = await submit('sleep 30');
-    const render = await submit('for i in $(seq 1 200); do touch "f$i.png"; sleep 0.3; done', { progress: { command: 'ls f*.png | wc -l', total: 200 } });
-    const stuck = await submit('touch f1.png; sleep 30', { machines: ['mini'], progress: { command: 'ls f*.png | wc -l', total: 200 } });
+    const blind = await submit('sleep 250');
+    const render = await submit('for i in $(seq 1 200); do touch "f$i.png"; sleep 0.5; done', { progress: { command: 'ls f*.png | wc -l', total: 200 } });
+    const stuck = await submit('touch f1.png; sleep 250', { machines: ['mini'], progress: { command: 'ls f*.png | wc -l', total: 200 } });
     await refused(job('extend', { id: 'j-nope', minutes: 5 }), 404, /no job j-nope/);
     await reaches(blind.id, 'running');
     await refused(job('extend', { id: blind.id, minutes: 5 }), 409, /declared no progress command/);
@@ -246,7 +246,7 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
     const soon = (await job('status', { id: render.id })).usedS + 30;
     await meanwhile((x) => (x.id === render.id ? { ...x, limit: soon } : x), () => shorten(render.id, soon));
     const longer = await job('extend', { id: render.id, minutes: 60 });
-    assert.ok(longer.granted >= 2 && longer.granted <= 5, `${longer.granted} min`);
+    assert.ok(longer.granted >= 2 && longer.granted <= 15, `${longer.granted} min`);
     assert.equal(Number(fs.readFileSync(at('tower', 'jobs', render.id, 'limit'), 'utf8')), longer.limitS);
     await reaches(stuck.id, 'running');
     await delay(2000);

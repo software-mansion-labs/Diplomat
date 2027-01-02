@@ -389,8 +389,9 @@ poll)
   for id; do
     echo "job=$id"
     d=$ROOT/jobs/$id
-    [ -f "$d/status" ] && cat "$d/status" || echo "state=absent"
+    # Before its status, or one that ends in between would seem to have died.
     pid=$(cat "$d/supervisor" 2>/dev/null) && ps -p "$pid" -o args= 2>/dev/null | grep -q "$id" && echo alive=1
+    [ -f "$d/status" ] && cat "$d/status" || echo "state=absent"
   done
   echo __RM_END__
   ;;
