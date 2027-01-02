@@ -66,14 +66,15 @@ ended (0 done, 1 anything else) or needs a look (3: it stalled, seems to hang, o
 
 **Room** ([`src/schedule.js`](src/schedule.js)). A machine gets jobs until 90% of its cores
 are in use, by its jobs and everything else, on average over the last minute. A job counts at
-what it declared for its first 90 seconds and then at what it uses, so together the jobs of a
-machine may declare up to 1.5 times its cores. Memory cannot be shared that way: a job counts
+what it declared for its first 90 seconds and then at what it uses. As most use less than they
+declare, a job starts if all would use up to 1.25 times the cores with it, and together the jobs
+of a machine may declare up to 1.5 times its cores. Memory cannot be shared that way: a job counts
 there at 1.25 times its peak, at no less than half of what it declared, and 10% stays free (at
 least 1 GB). No single job gets the last 15% of the cores (at least one). The load
 average does not stop a machine from taking jobs, as it also counts threads that wait or are
 held back by a quota. A machine takes none while its memory pressure is critical or under 10 GB
-of its disk is free, and one job at a time has its GPU. A round comes every 15 s (`RM_JOB_POLL_MS`) and after a job was submitted,
-started, extended or cancelled.
+of its disk is free, and one job at a time has its GPU. A round comes every 15 s
+(`RM_JOB_POLL_MS`) and after a job was submitted, started, extended or cancelled.
 
 **This machine** is one of them, named `local` and ranked last. Its user sets how much of its
 cores and memory jobs may use (`remoteMachineLocalShare`, in percent; 0 for none). With systemd

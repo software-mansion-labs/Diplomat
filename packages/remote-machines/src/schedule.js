@@ -10,6 +10,7 @@ const GB = 1024; // in MB
 export const DISK_FLOOR_MB = 10 * GB;
 const FULL = 0.9;
 const ASKED_MOST = 1.5; // times its cores: what a machine's jobs declare together at most
+const OVER = 1.25; // times its cores: what may be in use if a job that starts uses all it declares
 const SETTLED_S = 90; // a job's use is known after this long
 
 /// The most that jobs can have of a machine: {cores, memoryMb}. `share` is the part of it they
@@ -46,9 +47,9 @@ export function room({ cores, totalMb, running, reading, share = 1 }) {
   const left = {
     cores: inUse + kept > cores * FULL ? 0 : Math.min(
       most.cores,
-      cores - inUse - kept,
+      cores * OVER - inUse - kept,
       cores * share * ASKED_MOST - sum(running, (j) => j.cores),
-      cores * share - sum(running, coresOf),
+      cores * share * OVER - sum(running, coresOf),
     ),
     memoryMb: Math.min(most.memoryMb, totalMb - outsideMb - GB / 2) - sum(running, memoryOf),
   };
