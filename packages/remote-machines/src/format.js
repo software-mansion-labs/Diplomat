@@ -48,23 +48,24 @@ export const size = (mb) => (mb < 1024 ? `${Math.round(mb)} MB` : `${one(mb / 10
 function jobState(j) {
   const quota = `${cores(j.cores)}, ${size(j.memoryMb)}${j.gpu ? ', the GPU' : ''}`;
   const time = `${mins(j.usedS)} of ${mins(j.limitS)}`;
+  const look = j.trouble ? `LOOK: ${j.trouble}` : null;
   if (j.state === 'waiting') {
-    const why = j.why.map((w) => `${w.target}: ${w.reason}`).join('; ') || 'its machines are being read';
+    const why = look ?? (j.why.map((w) => `${w.target}: ${w.reason}`).join('; ') || 'its machines are being read');
     return `waiting, number ${j.position} in the queue, for ${quota} and ${mins(j.limitS)}. ${why}`;
   }
-  if (j.state === 'starting') return `${j.stopping ? 'being stopped' : 'starting'} on ${j.target}`;
+  if (j.state === 'starting') return `${j.stopping ? 'being stopped' : 'starting'} on ${j.target}${look ? `, ${look}` : ''}`;
   if (j.state === 'ended') {
     const peak = j.peakCpu == null ? '' : ` It used up to ${one(j.peakCpu)} of ${cores(j.cores)} and ${size(j.peakRssMb)} of ${size(j.memoryMb)}.`;
     return `${j.outcome}${j.target ? ` on ${j.target} after ${mins(j.usedS)}` : ''}: ${j.detail}.${peak}`;
   }
-  if (j.preparing) return `copying its template and inputs on ${j.target}`;
+  if (j.preparing) return `copying its template and inputs on ${j.target}${look ? `, ${look}` : ''}`;
   const p = j.progress;
   return [
     `${j.stopping ? 'being stopped' : 'running'} on ${j.target}, ${time}`,
     `${one(j.cpu ?? 0)} of ${cores(j.cores)}`,
     `${size(j.rssMb ?? 0)} of ${size(j.memoryMb)}`,
     ...(p ? [`at ${p.value} of ${p.total}${p.etaMin == null ? '' : `, about ${span(p.etaMin)} to go`}`] : []),
-    ...(j.trouble ? [`LOOK: ${j.trouble}`] : []),
+    ...(look ? [look] : []),
   ].join(', ');
 }
 
@@ -89,7 +90,7 @@ When it is ready, call save-template with id ${m.id}. Past ${clock(m.until)} it 
 export function formatResults(r) {
   const many = r.files.length > 20 ? ` and ${r.files.length - 20} more` : '';
   return `${formatJob(r)}
-${r.files.length ? `In ${r.dest}: ${r.files.slice(0, 20).join(', ')}${many}.` : 'It left no outputs.'}${r.missing.length ? ` Nothing matched ${r.missing.map((p) => `"${p}"`).join(', ')}.` : ''}
+${r.files.length ? `In ${r.dest}: ${r.files.slice(0, 20).join(', ')}${many}.` : 'It left no outputs.'}${r.missing.length ? ` Nothing was kept for ${r.missing.map((p) => `"${p}"`).join(', ')}.` : ''}
 Its whole log is ${r.dest}/${r.id}.log. The end of it:
 ${r.log}`;
 }

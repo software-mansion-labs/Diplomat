@@ -2,6 +2,7 @@
 # it declared. POSIX sh. The daemon writes it into the job's folder and starts it detached,
 # so a job keeps its limits while the daemon's machine is asleep or offline.
 #
+#   sh job.sh launch <id>       starts `supervise` apart from this connection
 #   sh job.sh supervise <dir>   runs the job in <dir> to its end
 #   sh job.sh poll <id>...      prints this machine's readings and each job's status
 #   sh job.sh check <id>        runs a job's progress command now, prints its history
@@ -28,8 +29,13 @@ os=$(uname -s)
 TICK=${DIPLOMAT_TICK:-3}
 ROOT=$HOME/offload
 SELF=$0
+# Or a `cd` to a relative path could end up in a folder of the user's.
+unset CDPATH
 
 # ---- reading processes ----
+
+# `processes` prints one a line: pid, parent, group, memory in KB, CPU seconds with those of the
+# children it waited for, and 1 if it ended and its parent has not noticed yet.
 
 if [ "$os" = Darwin ]; then
   # ps has no time of finished children, without which a build of short-lived compilers would
@@ -37,14 +43,13 @@ if [ "$os" = Darwin ]; then
   # ticks, along with the memory footprint Activity Monitor shows.
   processes() {
     ps -A -o pid=,ppid=,pgid=,stat=,rss= | perl -ane 'BEGIN { chomp($hz = `sysctl -n hw.tbfrequency`) }
-      next if $F[3] =~ /^Z/;
       my $b = "\0" x 512;
       my ($kb, $s) = ($F[4], 0);
       if (syscall(336, 9, $F[0] + 0, 2, 0, $b, 0) == 0) {
         my @r = unpack "x16Q12", $b;
         ($kb, $s) = ($r[7] / 1024, ($r[0] + $r[1] + $r[10] + $r[11]) / $hz);
       }
-      printf "%d %d %d %d %.2f\n", @F[0 .. 2], $kb, $s;' 2>/dev/null
+      printf "%d %d %d %d %.2f %d\n", @F[0 .. 2], $kb, $s, $F[3] =~ /^Z/;' 2>/dev/null
   }
   # The environment of Apple's own programs is hidden, so the job's first process is known by
   # its arguments, and the rest as what came from it.
@@ -57,7 +62,7 @@ else
   page=$(($(getconf PAGESIZE 2>/dev/null || echo 4096) / 1024))
   processes() {
     cat /proc/[0-9]*/stat 2>/dev/null | awk -v hz="$hz" -v page="$page" '{
-      pid = $1; sub(/^.*\) /, ""); if ($1 != "Z") print pid, $2, $3, $22 * page, ($12 + $13 + $14 + $15) / hz }'
+      pid = $1; sub(/^.*\) /, ""); print pid, $2, $3, $22 * page, ($12 + $13 + $14 + $15) / hz, $1 == "Z" }'
   }
   carrying() { grep -lzx "DIPLOMAT_JOB=$1" /proc/[0-9]*/environ 2>/dev/null | tr -cs '0-9\n' ' '; }
 fi
@@ -65,8 +70,9 @@ fi
 # ---- a job's processes ----
 
 pids= groups= cg= scope= root= mine= total= rss=0 peak_rss=0
-# The job's live processes: pids, groups, rss (MB) and the CPU seconds that they and the
-# children they waited for used so far.
+# The job's live processes: pids, groups, rss (MB) and the CPU seconds the job used so far.
+# Ended ones count until their parent takes over their seconds, or it would seem to use them
+# all at once.
 look() {
   [ -z "$scope" ] || [ -n "$cg" ] || {
     cg=$(sed -n 's/^0:://p' "/proc/$root/cgroup" 2>/dev/null)
@@ -74,7 +80,7 @@ look() {
   }
   [ -z "$cg" ] || pids="$pids $(cat "$cg/cgroup.procs" 2>/dev/null | tr '\n' ' ')"
   set -- $(processes | awk -v pids="$pids" -v groups="$groups" -v me=$$ -v mine="$mine" '
-    { parent[$1] = $2; group[$1] = $3; kb[$1] = $4; secs[$1] = $5 }
+    { parent[$1] = $2; group[$1] = $3; kb[$1] = $4; secs[$1] = $5; dead[$1] = $6 }
     END {
       n = split(groups, a, ","); for (i = 1; i <= n; i++) if (a[i] != "") G[a[i]] = 1
       n = split(pids, a, " "); for (i = 1; i <= n; i++) if (a[i] in parent && a[i] != me) in_job[a[i]] = 1
@@ -83,7 +89,7 @@ look() {
         for (p in parent) if (!(p in in_job) && p != me && ((parent[p] in in_job) || (group[p] in G))) { in_job[p] = 1; more = 1 }
         for (p in in_job) if (group[p] != mine && !(group[p] in G)) { G[group[p]] = 1; more = 1 }
       } while (more)
-      for (p in in_job) { r += kb[p]; s += secs[p]; P = P " " p; if (group[p] != mine && !(group[p] in seen)) { seen[group[p]] = 1; Q = Q "," group[p] } }
+      for (p in in_job) { r += kb[p]; s += secs[p]; if (!dead[p]) P = P " " p; if (group[p] != mine && !(group[p] in seen)) { seen[group[p]] = 1; Q = Q "," group[p] } }
       printf "%d %.2f %s %s\n", r / 1024, s, (Q == "" ? "," : Q), P
     }')
   rss=$1 total=$2 groups=$3
@@ -126,11 +132,22 @@ quota_env() {
 load_job() {
   dir=$1
   id=${dir##*/}
-  cd "$dir" || exit 1
+  case $id in j-?*) cd "$dir" || exit 1 ;; *) exit 1 ;; esac
   . ./spec
 }
 
 case $mode in
+
+launch)
+  load_job "$ROOT/jobs/$1"
+  [ ! -f supervisor ] || exit 0
+  set -- sh "$dir/job.sh" supervise "$dir"
+  ! command -v setsid >/dev/null 2>&1 || set -- setsid "$@"
+  nohup "$@" >/dev/null 2>&1 </dev/null &
+  n=0
+  while [ ! -f status ] && [ $n -lt 20 ]; do n=$((n + 1)); sleep 1; done
+  [ -f status ]
+  ;;
 
 # The job's own process: fills work/, then runs the command.
 work)
@@ -161,27 +178,31 @@ work)
     # Read here: the scope and its counters are gone with this process.
     cg=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)
     case $cg in *"/diplomat-$id.scope") ! grep -q '^oom_kill [1-9]' "/sys/fs/cgroup$cg/memory.events" || : > oom ;; esac
-    echo $code > exit.new
   else
     : > unprepared
-    echo 1 > exit.new
+    code=1
   fi
-  mv -f exit.new exit
+  echo $code > exit.new
+  # Empty when the disk is full. The supervisor then has the code from this process.
+  [ ! -s exit.new ] || mv -f exit.new exit
+  exit $code
   ;;
 
 supervise)
   load_job "$1"
   echo $$ > supervisor
   : > log
-  state=preparing used=0 cpu=0 peak_cpu=0 quiet=0 code= reason= detail=
+  state=preparing used=0 cpu=0 now_cpu=0 peak_cpu=0 quiet=0 code= reason= detail=
   value= moved_at=0 moves=0 first_value= log_size=0
   began=$(date +%s)
   put() {
-    cat > status.new <<S
+    # The last one stays when the disk is full.
+    cat > status.new <<S && mv -f status.new status
 state=$state
 used=$used
 limit=$limit
 cpu=$cpu
+now_cpu=$now_cpu
 peak_cpu=$peak_cpu
 rss_mb=$rss
 peak_rss_mb=$peak_rss
@@ -198,9 +219,8 @@ exit=$code
 reason=$reason
 detail=$detail
 S
-    mv -f status.new status
   }
-  ended=
+  ended= told=
   read -r limit < limit
   put
   [ "$os" != Darwin ] || caffeinate -i -w $$ 2>/dev/null &
@@ -251,7 +271,11 @@ S
         value=$v
       fi
     elif [ $(($(date +%s) - checked_at)) -ge 30 ]; then
-      kill "$checking" 2>/dev/null
+      kill -KILL $(processes | awk -v top="$checking" '{ parent[$1] = $2 } END {
+        T[top] = 1
+        do { more = 0; for (p in parent) if (!(p in T) && (parent[p] in T)) { T[p] = 1; more = 1 } } while (more)
+        for (p in T) print p }') 2>/dev/null
+      mv -f want unanswered 2>/dev/null
     else
       return 0
     fi
@@ -273,7 +297,7 @@ S
     # Cores in use, evened out over about 10 s. A total that fell lost a process, not time.
     eval "$(awk -v t="$total" -v b="$before" -v dt="$dt" -v u="$cpu_used" -v c="$cpu" -v top="$peak_cpu" 'BEGIN {
       d = t > b ? t - b : 0; if (dt > 0) c = c * 0.7 + d / dt * 0.3
-      printf "cpu_used=%.2f cpu=%.2f peak_cpu=%.2f", u + d, c, (c > top ? c : top) }')"
+      printf "cpu_used=%.2f now_cpu=%.2f cpu=%.2f peak_cpu=%.2f", u + d, (dt > 0 ? d / dt : 0), c, (c > top ? c : top) }')"
     before=$total
     if [ "$state" = preparing ]; then
       [ -f started ] && state=running window=0 window_cpu=$cpu_used
@@ -299,14 +323,14 @@ S
       case " $pids " in *" $root "*) ;; *) [ -f exit ] || { wait "$root"; code=$?; } ;; esac
       [ -z "$cg" ] || ! grep -q '^oom_kill [1-9]' "$cg/memory.events" 2>/dev/null || reason=memory
       [ -n "$cg" ] || [ "$rss" -le "$memory_mb" ] || reason=memory
-      if [ $window -ge "${DIPLOMAT_WINDOW:-60}" ]; then
+      if [ -z "$cg" ] && [ $window -ge "${DIPLOMAT_WINDOW:-60}" ]; then
         over=$(awk -v s="$window_cpu" -v e="$cpu_used" -v w=$window -v n="$cores" 'BEGIN {
           c = (e - s) / w; most = n * 1.25; if (most < n + 0.5) most = n + 0.5; if (c > most) printf "%.1f", c }')
         [ -z "$over" ] || reason=cores detail="it used $over cores over a minute"
         window=0 window_cpu=$cpu_used
       fi
       [ "$used" -lt "$limit" ] || reason=time
-      [ $((ticks % 10)) -ne 0 ] || [ "$(df -Pk . | awk 'NR == 2 {print int($4 / 1048576)}')" -ge 3 ] || reason=disk detail="under 3 GB was left on the disk"
+      [ "$(df -Pk . | awk 'NR == 2 {print int($4 / 1048576)}')" -ge 3 ] || reason=disk detail="under 3 GB was left on the disk"
       [ ! -f stop ] && [ -f spec ] || reason=cancelled
     fi
     [ "$reason" != memory ] || [ -n "$detail" ] || detail="it reached the $memory_mb MB it asked for"
@@ -316,30 +340,32 @@ S
   finish
   [ -z "$scope" ] || systemctl --user stop "diplomat-$id.scope" >/dev/null 2>&1
 
-  if [ -d work ]; then
-    mkdir -p results
-    cd work
-    IFS='
+  # The command may have taken these away.
+  find work -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null
+  mkdir -p results
+  (
+    cd "$dir/work" || exit
+    nl='
 '
-    for pattern in $(cat ../outputs 2>/dev/null); do
-      found=
+    while IFS= read -r pattern; do
+      IFS=$nl kept=
       for f in $pattern; do
+        case ${f##*/} in . | ..) continue ;; esac
         [ -e "$f" ] || [ -L "$f" ] || continue
-        found=1
         into=../results/$(dirname "./$f")
-        mkdir -p "$into" && mv "./$f" "$into/"
+        # A folder of which an earlier pattern kept a part cannot be moved, but copied over it.
+        if mkdir -p "$into" && { mv -f "./$f" "$into/" || cp -Rp "./$f" "$into/"; } 2>/dev/null; then kept=${kept:-1}; else kept=0; fi
       done
-      [ -n "$found" ] || echo "$pattern" >> ../missing
-    done
-    unset IFS
-    cd ..
-  fi
+      [ "$kept" = 1 ] || [ -e "../results/$pattern" ] || echo "$pattern" >> ../missing
+    done < ../outputs
+  )
   log_size=$(($(wc -c < log)))
-  state=ended cpu=0 rss=0 ended=$(date +%s)
-  put
+  state=ended cpu=0 now_cpu=0 rss=0 ended=$(date +%s)
+  put && told=1
   # Package caches can be read-only.
-  chmod -R u+w work 2>/dev/null
-  rm -rf work inputs.tgz
+  chmod -R u+w "$dir/work" 2>/dev/null
+  rm -rf "$dir/work" "$dir/inputs.tgz"
+  [ -n "$told" ] || put
   ;;
 
 poll)
@@ -373,17 +399,18 @@ reap)
   load_job "$ROOT/jobs/$1"
   finish
   systemctl --user stop "diplomat-$id.scope" >/dev/null 2>&1
-  chmod -R u+w work 2>/dev/null
-  rm -rf work inputs.tgz
+  chmod -R u+w "$dir/work" 2>/dev/null
+  rm -rf "$dir/work" "$dir/inputs.tgz"
   ;;
 
 check)
   d=$ROOT/jobs/$1
+  rm -f "$d/unanswered"
   : > "$d/want"
   n=0
   while [ -f "$d/want" ] && [ -f "$d/status" ] && [ $n -lt 50 ]; do n=$((n + 1)); sleep 1; done
   echo __RM_BEGIN__
-  [ -f "$d/want" ] && echo unanswered=1
+  if [ -f "$d/want" ] || [ -f "$d/unanswered" ]; then echo unanswered=1; fi
   sed 's/^/at=/' "$d/progress" 2>/dev/null
   echo "job=$1"
   cat "$d/status" 2>/dev/null

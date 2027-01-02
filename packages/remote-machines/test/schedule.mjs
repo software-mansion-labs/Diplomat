@@ -103,6 +103,27 @@ check('one held up by other work keeps no machine from the one after it', () => 
   assert.match(why.get('long')[0].reason, /^big is ahead of it/);
 });
 
+check('one waiting for something else than a job keeps no machine', () => {
+  const m = mac({ running: [on('r', { cores: 10, minutesLeft: 20 })], templates: new Set(['node']), changing: new Set(['node']) });
+  const after = job('b', { cores: 2, minutes: 300 });
+  for (const template of ['gone', 'node']) assert.deepEqual(ids(place([job('a', { template }), after], [m])), ['b@mac']);
+  // Nor is a machine that takes no job the one where it starts first.
+  const full = mac({ running: [on('r', { cores: 10, minutesLeft: 5 })], reading: { ...idle, freeMb: 0 } });
+  const other = mini({ running: [on('s', { cores: 2, memoryMb: GB, minutesLeft: 60 })] });
+  const either = { machineIds: ['MAC', 'MINI'], memoryMb: GB };
+  assert.deepEqual(ids(place([job('a', { ...either, cores: 3 }), job('b', { ...either, cores: 1, minutes: 300 })], [full, other])), []);
+});
+
+check('each one that waits has a machine kept for it', () => {
+  const m = mac({ running: [on('r', { cores: 11, minutesLeft: 10 })] });
+  const n = mini({ running: [on('s', { cores: 2, memoryMb: GB, minutesLeft: 60 })] });
+  const either = { machineIds: ['MAC', 'MINI'], memoryMb: GB };
+  const waiting = [job('a', { cores: 12 }), job('b', { ...either, cores: 3 }), job('c', { ...either, cores: 1, minutes: 300 })];
+  const { starts, why } = place(waiting, [m, n]);
+  assert.deepEqual(starts, []);
+  assert.deepEqual(why.get('c').map((w) => w.reason.slice(0, 1)), ['a', 'b']);
+});
+
 check('one job at a time has the GPU', () => {
   const render = { gpu: true, cores: 2, memoryMb: GB };
   const m = mac({ running: [on('r', { ...render, minutesLeft: 5 })] });

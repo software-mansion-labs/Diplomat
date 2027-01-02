@@ -2,7 +2,7 @@
 // For an agent to run in the background, so that its own session is told when a job ends:
 //   node cli.js wait <job id>
 // It prints the job and exits: 0 when the job is done, 1 when it ended any other way, 3 when it
-// still runs but needs a look (it stalled, or most of its time is gone), 2 on a wrong call.
+// needs a look before that (it stalled, or most of its time is gone), 2 on a wrong call.
 // Run again, it waits past what it has just told.
 
 import { setTimeout as delay } from 'node:timers/promises';
@@ -18,7 +18,7 @@ if (verb !== 'wait' || !id) {
 const NEARLY_OVER = 0.8;
 // What a look would find now: a stall, or time running out on a job that can be extended.
 const needs = (j) => [
-  ...(j.state === 'running' && j.trouble ? ['trouble'] : []),
+  ...(j.state !== 'ended' && j.trouble ? ['trouble'] : []),
   ...(j.state === 'running' && j.canExtend && j.usedS >= NEARLY_OVER * j.limitS ? [`time of ${j.limitS}`] : []),
 ];
 

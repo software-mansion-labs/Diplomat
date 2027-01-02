@@ -67,19 +67,20 @@ if (h.behavior === 'hang') {
 // What the daemon runs for jobs and templates runs here too, in a home of the target's own.
 // Its loginctl says that nothing lingers, so job.sh keeps the limits itself and leaves this
 // user's systemd alone. `poll` replaces readings of job.sh's poll (busy, load1, free_mb, ...),
-// with `dropStarts` no job gets started, and with `slowStartMs` each start takes that long.
+// the connection breaks for a command that matches `drop`, each start of a job takes
+// `slowStartMs`, and with `cdpath` the home is in CDPATH.
 if (!isProbe) {
   const home = path.join(process.env.FAKE_SSH_HOMES, h.home ?? target);
   const bin = path.join(process.env.FAKE_SSH_HOMES, 'bin');
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, 'loginctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-  if (h.dropStarts && command === 'sh -s') process.exit(255);
-  if (h.slowStartMs && command === 'sh -s') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, h.slowStartMs);
+  if (h.drop && new RegExp(h.drop).test(command)) process.exit(255);
+  if (h.slowStartMs && / launch /.test(command)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, h.slowStartMs);
   const polling = command.startsWith('sh -s -- poll');
   const j = spawnSync('sh', ['-c', command], {
     cwd: home, stdio: ['inherit', polling ? 'pipe' : 'inherit', 'inherit'], encoding: 'utf8',
-    env: { ...process.env, HOME: home, SHELL: '/bin/sh', PATH: `${bin}:${process.env.PATH}` },
+    env: { ...process.env, ...(h.cdpath ? { CDPATH: home } : {}), HOME: home, SHELL: '/bin/sh', PATH: `${bin}:${process.env.PATH}` },
   });
   if (polling) {
     const [machine, ...jobs] = j.stdout.split(/^(?=job=)/m);

@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { atomicWrite, readJson } from '../../daemon-core/src/fsio.js';
 import { mapLimit } from './discovery.js';
@@ -24,6 +25,7 @@ import { changingTemplates, noteTemplateUse, templatesOf, templatesOn } from './
 const JOB_SH = fs.readFileSync(new URL('./job.sh', import.meta.url), 'utf8');
 const OUTSIDE_MS = 60 * 1000; // how long a reading of other work on a machine counts
 const PATIENCE_MS = 20 * 1000; // how long an agent's call waits for the round it set off
+const TAIL_BYTES = 50_000; // the most of a log's end that an agent is shown
 const COLLECTED_MS = 24 * 60 * 60 * 1000; // how long a fetched job is still known by its id
 
 const kept = readJson(JOBS_PATH)?.jobs;
@@ -137,40 +139,53 @@ async function pack(dir, id) {
   if (typeof dir !== 'string' || !path.isAbsolute(dir) || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
     fail(400, 'inputs must be the absolute path of a folder on this machine');
   }
+  if (!fs.readdirSync(dir).length) fail(400, `${dir} is empty`);
   fs.mkdirSync(folder(id), { recursive: true });
   const git = (args) => collect('git', ['-C', dir, 'ls-files', '-z', ...args]);
   const secret = (f) => /(^|\/)\.env(\.[^/]*)?$/.test(f);
+  // Gone ones are listed too, and a repository git was not told of as a folder, which tar would
+  // take whole.
+  const isFile = (f) => { try { return !fs.lstatSync(path.join(dir, f)).isDirectory(); } catch { return false; } };
   const tracked = await git(['-c', '--recurse-submodules']);
-  const args = ['-czf', path.join(folder(id), 'inputs.tgz'), '-C', dir];
-  let list = '';
+  const args = ['-czf', '-', '-C', dir];
+  let list = [];
   if (tracked.code === 0) {
     const files = [...tracked.stdout.split('\0'), ...(await git(['-o', '--exclude-standard'])).stdout.split('\0').filter((f) => !secret(f))];
-    // A repository git has not been told of is one entry, a folder, which tar would take whole.
-    list = [...new Set(files)].filter((f) => f && fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false })?.isDirectory() === false).join('\0');
-    args.push('--null', '-T', '-');
-  } else args.push('--exclude', 'node_modules', '--exclude', '.git', '--exclude', '.env', '--exclude', '.env.*', '.');
-  const r = await collect('tar', args, list);
-  if (r.code !== 0) fail(500, `could not pack ${dir}: ${r.stderr.trim().split('\n').pop()}`);
-  const { size } = fs.statSync(path.join(folder(id), 'inputs.tgz'));
-  if (size > INPUTS_MAX_BYTES) {
-    fail(413, `${dir} packs to ${Math.round(size / 2 ** 20)} MB, over the ${Math.round(INPUTS_MAX_BYTES / 2 ** 20)} MB a job can bring. Put what does not change in the template`);
+    list = [...new Set(files)].filter((f) => f && isFile(f));
   }
+  // Of a folder that git ignores it lists nothing: that one is packed like any other.
+  if (list.length) args.push('--null', '-T', '-');
+  else args.push('--exclude', 'node_modules', '--exclude', '.git', '--exclude', '.env', '--exclude', '.env.*', '.');
+  let size = 0;
+  const upToMost = async function* (chunks) {
+    for await (const c of chunks) {
+      if ((size += c.length) > INPUTS_MAX_BYTES) fail(413, `${dir} packs to over ${Math.round(INPUTS_MAX_BYTES / 2 ** 20)} MB, the most a job can bring. Put what does not change in the template`);
+      yield c;
+    }
+  };
+  const r = await collect('tar', args, {
+    input: list.join('\0'), to: (stdout) => pipeline(stdout, upToMost, fs.createWriteStream(path.join(folder(id), 'inputs.tgz'))),
+  });
+  if (r.code !== 0) fail(500, `could not pack ${dir}: ${r.stderr.trim().split('\n').pop()}`);
 }
 
-/// {code, stdout, stderr} of a local command, whatever its output's size.
-function collect(bin, args, input = '') {
-  return new Promise((resolve) => {
-    // Or macOS's tar adds a ._ file for each one with extended attributes.
-    const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, COPYFILE_DISABLE: '1' } });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.setEncoding('utf8').on('data', (c) => { stdout += c; });
-    child.stderr.setEncoding('utf8').on('data', (c) => { if (stderr.length < 10_000) stderr += c; });
-    child.on('error', (e) => resolve({ code: -1, stdout, stderr: String(e) }));
-    child.on('close', (code) => resolve({ code, stdout, stderr }));
-    child.stdin.on('error', () => {});
-    child.stdin.end(input);
+/// {code, stdout, stderr} of a local command, whatever its output's size. `to` takes its stdout
+/// instead.
+async function collect(bin, args, { input = '', to } = {}) {
+  // Or macOS's tar adds a ._ file for each one with extended attributes.
+  const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, COPYFILE_DISABLE: '1' } });
+  let stdout = '';
+  let stderr = '';
+  const closed = new Promise((resolve) => {
+    child.on('error', (e) => { stderr += e; resolve(-1); });
+    child.on('close', resolve);
   });
+  child.stderr.setEncoding('utf8').on('data', (c) => { if (stderr.length < 10_000) stderr += c; });
+  child.stdin.on('error', () => {});
+  child.stdin.end(input);
+  if (to) await to(child.stdout);
+  else child.stdout.setEncoding('utf8').on('data', (c) => { stdout += c; });
+  return { code: await closed, stdout, stderr };
 }
 
 // ---- the round --------------------------------------------------------------
@@ -257,7 +272,7 @@ async function read(m) {
     if (j) { delete j.silentSince; await apply(j, s, m, Number(machine.now)); }
   }
   const busy = Number(machine.busy);
-  const ours = jobs.filter((j) => isActive(j) && j.machineId === m.id).reduce((n, j) => n + (j.run?.cpu ?? 0), 0);
+  const ours = jobs.filter((j) => isActive(j) && j.machineId === m.id).reduce((n, j) => n + Math.max(j.run?.cpu ?? 0, j.run?.nowCpu ?? 0), 0);
   const others = (readings.get(m.id)?.others ?? []).filter(([at]) => at >= now - OUTSIDE_MS);
   readings.set(m.id, {
     at: now, busy, load1: machine.load1 ? Number(machine.load1) : null, availableMb: Number(machine.available_mb), freeMb: Number(machine.free_mb),
@@ -289,8 +304,7 @@ async function apply(job, s, m, now) {
     if (job.state === 'starting' && !job.arrived) {
       // Without its folder, a start that is merely late comes to nothing.
       if ((await forget(job, m)).code !== 0) return;
-      Object.assign(job, { state: 'waiting', machineId: undefined, target: undefined });
-      if (job.stopping) cancelWaiting(job);
+      requeue(job);
     } else {
       over(job, 'lost', `its folder on ${job.target} is gone`);
       job.fetchedTo = null;
@@ -300,7 +314,7 @@ async function apply(job, s, m, now) {
   const n = (k) => (s[k] === undefined || s[k] === '' ? null : Number(s[k]));
   const was = job.run;
   job.run = {
-    preparing: s.state === 'preparing', used: n('used') ?? 0, cpu: n('cpu') ?? 0, rssMb: n('rss_mb') ?? 0,
+    preparing: s.state === 'preparing', used: n('used') ?? 0, cpu: n('cpu') ?? 0, nowCpu: n('now_cpu') ?? 0, rssMb: n('rss_mb') ?? 0,
     peakCpu: n('peak_cpu') ?? 0, peakRssMb: n('peak_rss_mb') ?? 0, quiet: n('quiet') ?? 0, logBytes: n('log_bytes') ?? 0,
     value: n('value'), readings: was?.readings ?? [],
   };
@@ -342,10 +356,15 @@ async function start(job, m) {
   let problem;
   try {
     problem = await send(job, m);
+    // Nothing of it runs yet.
+    if (problem) { await forget(job, m); requeue(job); } else {
+      // Told that this failed, it may run all the same: the next round reads whether it does,
+      // and puts it back in the queue if not.
+      const r = await onMachine(m, `sh offload/jobs/${job.id}/job.sh launch ${job.id}`, { timeout: 60000 });
+      if (r.code !== 0) problem = r.stderr.trim() || 'it did not start';
+    }
   } catch (e) { problem = String(e); } finally { sending.delete(job.id); }
   if (problem) {
-    // It may have arrived all the same: the next round reads whether it did, and puts it back
-    // in the queue if not.
     set.log('job', job.id, 'not started on', m.target, problem);
     leftAlone.set(m.id, Date.now() + JOB_RETRY_MS);
   } else {
@@ -357,6 +376,12 @@ async function start(job, m) {
   tick();
 }
 
+function requeue(job) {
+  Object.assign(job, { state: 'waiting', machineId: undefined, target: undefined });
+  if (job.stopping) cancelWaiting(job);
+}
+
+/// Puts the job's files on `m`: null, or what went wrong.
 async function send(job, m) {
   const at = `offload/jobs/${job.id}`;
   const inputs = path.join(folder(job.id), 'inputs.tgz');
@@ -371,16 +396,10 @@ async function send(job, m) {
     input: `set -e
 mkdir -p "$HOME/${at}"
 cd "$HOME/${at}"
-[ ! -f supervisor ] || exit 0
 ${put('job.sh', JOB_SH)}${put('command', job.command)}${put('outputs', job.outputs.join('\n'))}${job.progress ? put('progress.command', job.progress.command) : ''}${put('spec', `cores=${job.cores}\nmemory_mb=${job.memoryMb}\ntemplate=${job.template ?? ''}`)}echo ${job.limit} > limit
-if command -v setsid >/dev/null 2>&1; then setsid nohup sh job.sh supervise "$PWD" >/dev/null 2>&1 </dev/null &
-else nohup sh job.sh supervise "$PWD" >/dev/null 2>&1 </dev/null & fi
-n=0
-while [ ! -f status ] && [ $n -lt 20 ]; do n=$((n + 1)); sleep 1; done
-[ -f status ]
 `,
   });
-  return r.code === 0 ? null : r.stderr.trim() || 'it did not start';
+  return r.code === 0 ? null : r.stderr.trim() || 'its files did not arrive';
 }
 
 // ---- while it runs, and after -----------------------------------------------
@@ -405,7 +424,7 @@ export async function extend({ id, minutes }) {
   const verdict = judge({ readings: moved, total: job.progress.total, used: Number(s.used), limit: job.limit, asked: minutes, most: MAX_MINUTES });
   if (!verdict.ok) fail(409, `not extended: ${verdict.text}. ${span((job.limit - s.used) / 60)} left`);
   const limit = Math.round(Number(s.used) + verdict.minutes * 60);
-  const w = await onMachine(machineOf(job), `cd offload/jobs/${id} && echo ${limit} > limit.new && mv limit.new limit`, { timeout: 30000 });
+  const w = await onMachine(machineOf(job), `cd ~/offload/jobs/${id} && echo ${limit} > limit.new && mv limit.new limit`, { timeout: 30000 });
   if (w.code !== 0) fail(503, `${job.target} did not take the new limit: ${w.stderr.trim()}`);
   Object.assign(job, { limit, extended: job.extended + 1 });
   save();
@@ -418,7 +437,7 @@ function cancelWaiting(job) {
   job.fetchedTo = null;
 }
 
-const stopCommand = (job) => `cd offload/jobs/${job.id} && : > stop`;
+const stopCommand = (job) => `cd ~/offload/jobs/${job.id} && : > stop`;
 
 export async function cancel({ id }) {
   const job = find(id);
@@ -436,13 +455,16 @@ export async function cancel({ id }) {
   return view(job);
 }
 
+// Lines as a terminal shows them: of one written over with \r, its end.
+const asShown = (text) => text.split('\n').map((l) => l.replace(/\r+$/, '').split('\r').at(-1)).join('\n');
+
 /// A job's state with the end of its log.
 export async function status({ id, lines = 40 }) {
   const job = find(id);
   if (!job.machineId || sending.has(id)) return { ...view(job), log: '' };
   const m = set.answering().find((x) => x.id === job.machineId);
-  const r = m && await onMachine(m, `tail -n ${Math.min(Math.max(1, Math.trunc(Number(lines)) || 40), 1000)} offload/jobs/${id}/log`, { timeout: 30000 });
-  return { ...view(job), log: r?.code === 0 ? r.stdout : '' };
+  const r = m && await onMachine(m, `tail -c ${TAIL_BYTES} offload/jobs/${id}/log | tail -n ${Math.min(Math.max(1, Math.trunc(Number(lines)) || 40), 1000)}`, { timeout: 30000 });
+  return { ...view(job), log: r?.code === 0 ? asShown(r.stdout) : '' };
 }
 
 /// Brings an ended job's outputs and its log into `dest`, then deletes the job's folder.
@@ -453,24 +475,26 @@ export async function results({ id, dest }) {
   const m = machineOf(job);
   fs.mkdirSync(folder(id), { recursive: true });
   const archive = path.join(folder(id), 'results.tgz');
-  const r = await onMachine(m, `cd offload/jobs/${id} && mkdir -p results && touch missing log && tar -czf - results missing log`, { outputFile: archive, timeout: 60 * 60 * 1000 });
+  const r = await onMachine(m, `cd ~/offload/jobs/${id} && mkdir -p results && touch missing log && tar -czf - results missing log`, { outputFile: archive, timeout: 60 * 60 * 1000 });
   if (r.code !== 0) fail(503, `could not fetch them: ${r.stderr.trim() || `${m.target} did not answer`}`);
   fs.mkdirSync(dest, { recursive: true });
   const open = await collect('tar', ['-xzf', archive, '-C', dest, '--strip-components=1', 'results']);
   if (open.code !== 0) fail(500, `could not unpack them into ${dest}: ${open.stderr.trim().split('\n').pop()}`);
-  const text = async (name) => (await collect('tar', ['-xOzf', archive, name])).stdout;
-  const log = await text('log');
-  fs.writeFileSync(path.join(dest, `${id}.log`), log);
+  const rest = await collect('tar', ['-xzf', archive, '-C', folder(id), 'log', 'missing']);
+  if (rest.code !== 0) fail(500, `could not unpack its log: ${rest.stderr.trim().split('\n').pop()}`);
+  const log = path.join(folder(id), 'log');
+  await fs.promises.copyFile(log, path.join(dest, `${id}.log`));
+  const end = await collect('tail', ['-c', String(TAIL_BYTES), log]);
   const listed = (await collect('tar', ['-tzf', archive, 'results'])).stdout.split('\n');
   const files = listed.filter((f) => f && !f.endsWith('/')).map((f) => f.slice('results/'.length));
-  const missing = (await text('missing')).split('\n').filter(Boolean);
+  const missing = fs.readFileSync(path.join(folder(id), 'missing'), 'utf8').split('\n').filter(Boolean);
   const shown = view(job);
   await forget(job, m);
   Object.assign(job, { fetchedTo: dest, fetchedAt: new Date().toISOString() });
   fs.rmSync(folder(id), { recursive: true, force: true });
   save();
   set.publish();
-  return { ...shown, dest, files, missing, log: log.split('\n').slice(-41).join('\n') };
+  return { ...shown, dest, files, missing, log: asShown(end.stdout).split('\n').slice(-41).join('\n') };
 }
 
 const forget = (job, m) => onMachine(m, `chmod -R u+w offload/jobs/${job.id}/work 2>/dev/null; rm -rf offload/jobs/${job.id}`, { timeout: 120000 });
@@ -490,9 +514,14 @@ function expire() {
 
 // ---- what is shown ----------------------------------------------------------
 
-// What may be wrong with a running job, or null.
+// What may be wrong with a job, or null.
 function trouble(j, p) {
+  if (j.state === 'waiting') {
+    const gone = j.template && j.machineIds.every((id) => !templatesOf(id).has(j.template) && !changingTemplates(id).has(j.template));
+    return gone ? `its template ${j.template} is gone: set it up again, or cancel the job` : null;
+  }
   if (j.silentSince) return `${j.target} ${set.isExcluded(j.machineId) ? 'is out of the pool and unread' : 'has not answered'} since ${new Date(j.silentSince).toTimeString().slice(0, 5)}`;
+  if (j.state !== 'running') return null;
   if (p?.stalled) return p.value == null ? 'no progress read yet' : `stalled: no progress for ${span(p.stalled / 60)}`;
   if (j.run && !j.progress && j.run.quiet >= 300) return `may hang: no CPU use and no output for ${span(j.run.quiet / 60)}`;
   return null;
@@ -510,7 +539,7 @@ function view(j) {
     preparing: j.run?.preparing ?? false,
     progress: p && { value: p.value ?? 0, total: j.progress.total, perMin: p.perMin, etaMin: Number.isFinite(p.etaMin) ? p.etaMin : null },
     canExtend: j.progress != null,
-    trouble: j.state === 'running' ? trouble(j, p) : null,
+    trouble: trouble(j, p),
     position: j.state === 'waiting' ? queued.indexOf(j) + 1 : null,
     why: j.state === 'waiting' ? why.get(j.id) ?? [] : [],
     outcome: j.outcome ?? null, detail: j.detail ?? null, exitCode: j.exitCode ?? null,

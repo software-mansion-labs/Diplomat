@@ -144,7 +144,32 @@ echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt" "$
     const big = path.join(sb.dir, 'big');
     write(path.join(big, 'x'), execFileSync('head', ['-c', '400000', '/dev/urandom']));
     await refused(submit('true', { inputs: big }), 413, /Put what does not change in the template/);
+    await refused(submit('true', { inputs: path.join(sb.dir, 'nothing') }), 400, /must be the absolute path/);
+    fs.mkdirSync(path.join(sb.dir, 'empty'));
+    await refused(submit('true', { inputs: path.join(sb.dir, 'empty') }), 400, /empty is empty$/);
     assert.deepEqual(fs.readdirSync(path.join(sb.env.RM_BASE_DIR, 'jobs')), []);
+  });
+
+  await check('a folder that git ignores is brought all the same', async () => {
+    const { id } = await submit('cat x', { inputs: path.join(sb.dir, 'src', 'build') });
+    assert.equal((await reaches(id, 'ended')).log, 'ignored\n');
+    await fetched(id);
+  });
+
+  await check('all that outputs names is kept, or said not to be, and nothing else is touched', async () => {
+    // A folder of the user's that a `cd work` would find first.
+    write(path.join(sb.home('tower'), 'work', 'thesis'), 'theirs\n');
+    sb.setHosts({ ...HOSTS, tower: host('tower', { cdpath: true }) });
+    const { id } = await submit(`mkdir -p dist/sub shut; echo a > dist/a; echo b > dist/sub/b; echo c > shut/c; echo d > ./-d.txt; echo e > e.txt; echo f > .f
+printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outputs: ['dist/a', 'dist', 'shut', 'shut/c', '*.txt', '.*', 'none'] });
+    const j = await reaches(id, 'ended');
+    assert.deepEqual([j.outcome, j.log], ['done', 'frame 3\n'], formatJob(j));
+    const r = await fetched(id);
+    sb.setHosts(HOSTS);
+    assert.deepEqual(r.files.sort(), ['-d.txt', '.f', 'dist/a', 'dist/sub/b', 'e.txt', 'shut/c']);
+    assert.deepEqual([r.missing, r.log], [['none'], 'frame 3\n']);
+    assert.equal(r.read(`${id}.log`), 'frame 1\rframe 2\rframe 3\n');
+    assert.equal(fs.readFileSync(path.join(sb.home('tower'), 'work', 'thesis'), 'utf8'), 'theirs\n');
   });
 
   await check('a command that fails stops there, and is told from one that was killed', async () => {
@@ -200,6 +225,14 @@ echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt" "$
     for (const { id } of [time, memory, cores]) await fetched(id);
   });
 
+  await check('a process whose end goes unnoticed for a while does not count as many at once', async () => {
+    const { id } = await submit(`exec perl -e 'pipe(R, W); if (!fork) { close R; 1 while (times)[0] < 7; exit } close W; <R>; sleep 2; wait; sleep 5'`);
+    const j = await reaches(id, 'ended', 120000);
+    assert.equal(j.outcome, 'done', formatJob(j));
+    assert.ok(j.peakCpu < 1.5, formatJob(j));
+    await fetched(id);
+  });
+
   await check('more time goes to a job that makes progress, and to no other', async () => {
     const blind = await submit('sleep 30');
     const render = await submit('for i in $(seq 1 200); do touch "f$i.png"; sleep 0.3; done', { progress: { command: 'ls f*.png | wc -l', total: 200 } });
@@ -210,7 +243,8 @@ echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt" "$
     await until(async () => (await job('status', { id: render.id })).progress?.value > 5, 'progress is read');
     await refused(job('extend', { id: render.id, minutes: 5 }), 409, /^not extended: it needs no more time: at \d+ of 200/);
     // As if it had been given too little.
-    await meanwhile((x) => (x.id === render.id ? { ...x, limit: 20 } : x), () => shorten(render.id, 20));
+    const soon = (await job('status', { id: render.id })).usedS + 30;
+    await meanwhile((x) => (x.id === render.id ? { ...x, limit: soon } : x), () => shorten(render.id, soon));
     const longer = await job('extend', { id: render.id, minutes: 60 });
     assert.ok(longer.granted >= 2 && longer.granted <= 5, `${longer.granted} min`);
     assert.equal(Number(fs.readFileSync(at('tower', 'jobs', render.id, 'limit'), 'utf8')), longer.limitS);
@@ -251,7 +285,7 @@ echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt" "$
     const src = path.join(sb.dir, 'plain');
     write(path.join(src, 'in.txt'), 'brought\n');
     write(path.join(src, 'node_modules', 'x'), 'left\n');
-    sb.setHosts({ ...HOSTS, tower: host('tower', { dropStarts: true }) });
+    sb.setHosts({ ...HOSTS, tower: host('tower', { drop: ' launch ' }) });
     const { id } = await submit(`ls; echo ran >> ${count}`, { inputs: src });
     const back = await until(async () => { const j = await job('status', { id }); return j.state === 'waiting' && j.why.length && j; }, 'it is back in the queue');
     assert.deepEqual(back.why, [{ target: 'tower', reason: 'a job could not be started there a moment ago' }]);
@@ -260,6 +294,15 @@ echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt" "$
     const j = await reaches(id, 'ended');
     assert.deepEqual([j.outcome, j.log], ['done', 'in.txt\n'], 'its inputs are still there for the second start');
     assert.equal(fs.readFileSync(count, 'utf8'), 'ran\n');
+    await fetched(id);
+  });
+
+  await check('a job whose machine goes as it is sent there starts on another', async () => {
+    sb.setHosts({ ...HOSTS, tower: host('tower', { drop: '^sh -s$' }) });
+    const { id } = await submit('echo here', { machines: ['tower', 'mini'] });
+    const j = await reaches(id, 'ended');
+    assert.deepEqual([j.target, j.log], ['mini', 'here\n']);
+    sb.setHosts(HOSTS);
     await fetched(id);
   });
 
@@ -317,6 +360,20 @@ echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt" "$
     await job('cancel', { id: slow.id });
     for (const { id } of [ok, bad, slow]) await discard(id);
     assert.equal((await wait(ok.id)).code, 1);
+    // One that waits for a template which is then deleted.
+    const s = await setup('open', { machine: 'tower', name: 'brief', minutes: 5 });
+    write(at('tower', 'templates', 'brief', 'x'), 'x');
+    await setup('save', { id: s.id });
+    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { load1: '9' } }) });
+    const stuck = await submit('cat x', { template: 'brief' });
+    assert.equal(stuck.state, 'waiting');
+    const told = wait(stuck.id);
+    await delay(1000);
+    await setup('save', { id: (await setup('open', { machine: 'tower', name: 'brief', minutes: 5 })).id, discard: true });
+    const d = await told;
+    assert.deepEqual([d.code, /LOOK: its template brief is gone: set it up again, or cancel the job/.test(d.out)], [3, true], d.out);
+    await job('cancel', { id: stuck.id });
+    sb.setHosts(HOSTS);
   });
 
   await check('a template in use is changed between jobs, and goes when its setup runs out', async () => {
@@ -347,7 +404,12 @@ echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt" "$
     }
     sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { load1: '9' } }) });
     const { id } = await submit('cat x', { template: 'wanted', machines: undefined });
+    // One that cannot be reached for it stays known, to be deleted later.
+    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { load1: '9' }, drop: '^sh -s$' }) });
     await meanwhile(null, () => edit('templates.json', (f) => ({ ...f, templates: f.templates.map((t) => ({ ...t, usedAt: '2026-01-01T00:00:00Z' })) })));
+    await until(async () => /template old on tower deleted/.test(fs.readFileSync(path.join(sb.env.RM_BASE_DIR, 'daemon.log'), 'utf8')), 'it tries');
+    await until(async () => (await state()).templates.length === 2, 'it is still known');
+    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { load1: '9' } }) });
     await until(async () => (await state()).templates.length === 1, 'one goes');
     await until(() => !fs.existsSync(at('tower', 'templates', 'old')), 'and its folder');
     sb.setHosts(HOSTS);

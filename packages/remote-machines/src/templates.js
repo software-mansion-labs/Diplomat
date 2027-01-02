@@ -83,6 +83,14 @@ export function dropUnused(machines, inUse, log) {
     if (!machine || inUse(t.name, t.machineId) || changingTemplates(t.machineId).has(t.name)) continue;
     log('template', t.name, 'on', t.target, 'deleted: no job started from it since', t.usedAt);
     dropTemplate(t.name, t.machineId);
-    onMachine(machine, `chmod -R u+w ${folder(t.name)} 2>/dev/null; rm -rf ${folder(t.name)}`, { timeout: 10 * 60 * 1000 });
+    // Out of the way first, so none is ever there by its name with a part of it gone.
+    const input = `mkdir -p ~/offload/templates && cd ~/offload/templates || exit 1
+[ ! -e ${t.name} ] || mv ${t.name} .gone-${Date.now()} || exit 1
+echo dropped
+chmod -R u+w .gone-* 2>/dev/null
+rm -rf .gone-*`;
+    onMachine(machine, 'sh -s', { input, timeout: 10 * 60 * 1000 }).then((r) => {
+      if (!r.stdout.includes('dropped') && !templates.some(same(t.name, t.machineId))) save([...templates, t]);
+    }).catch((e) => log('template', t.name, 'not put back', String(e)));
   }
 }

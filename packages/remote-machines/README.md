@@ -67,9 +67,9 @@ ended (0 done, 1 anything else) or needs a look (3: it stalled, seems to hang, o
 **Room** ([`src/schedule.js`](src/schedule.js)). Jobs never have the last 15% of a machine's
 cores or 10% of its memory (at least one core and 1 GB). Work from outside the queue counts
 at what it uses, for cores the most of the last minute, and takes that share up first. A
-running job counts at what it declared, whether it uses it or not. A machine takes no job while its load is above its core count, its
-memory pressure is critical or under 10 GB of its disk is free, and one job at a time has
-its GPU. At most one job starts on a machine per round, which comes every 15 s
+running job counts at what it declared, whether it uses it or not. A machine takes no job
+while its load is above its core count, its memory pressure is critical or under 10 GB of its
+disk is free, and one job at a time has its GPU. At most one job starts on a machine per round, which comes every 15 s
 (`RM_JOB_POLL_MS`) and after a job was submitted, started, extended or cancelled.
 
 **Order.** First come, first served. A job passes one that came before only if its own
@@ -79,17 +79,23 @@ where the other can start first, or if what the other waits for is not a job.
 **On the machine** ([`src/job.sh`](src/job.sh)). A job gets `~/offload/jobs/<id>/work`: a
 copy of its template (a clone on APFS, a reflink where the disk has them) with its inputs
 over it. Of the template only `.shared`, which the job knows as `$DIPLOMAT_CACHE`, is not
-copied: jobs keep build caches there. A supervisor there ends the job, with every process it started, when it goes over
-its time or memory, uses over 1.25 times its cores for a minute (at least half a core more),
-or leaves under 3 GB of disk. It needs nothing from this side, so the limits hold while the daemon or the network is
-down. Where systemd runs the user's processes, the kernel holds the job to its memory and
-cores as well; that needs lingering, which the supervisor turns on for its own user. When the
+copied: jobs keep build caches there. A supervisor there ends the job, with every process it
+started, when it goes over its time or memory or leaves under 3 GB of disk. It needs nothing
+from this side, so the limits hold while the daemon or the network is down. Where systemd runs
+the user's processes, the kernel holds the job to its memory and cores as well; that needs
+lingering, which the supervisor turns on for its own user. Elsewhere the supervisor also ends
+a job that uses over 1.25 times its cores for a minute (at least half a core more). When the
 command ends, what `outputs` names is kept and the rest is deleted.
+
+Two things get past it. A container is the container runtime's process, not the job's, so
+agents are told to give it limits of its own. And where systemd does not run the processes, a
+program that leaves its parent within seconds and overwrites its environment (`redis-server
+--daemonize yes`) is not recognised as the job's.
 
 **More time.** `extend-job` runs the job's progress command and judges what it printed so
 far: no extension for a job that stalled (no step for twice what a step takes it, and three
-minutes at least), slowed to under a quarter of its pace or needs over a day more. Otherwise it
-gets what it asks for, up to what it still needs at its pace and a quarter more.
+minutes at least), slowed to under a quarter of its pace or needs over a day more. Otherwise
+it gets what it asks for, up to what it still needs at its pace and a quarter more.
 
 Jobs are kept in `jobs.json`, with packed inputs in `jobs/` until they start. A job goes on
 while its machine does not answer or is paused by the operator. One whose folder, supervisor
@@ -118,6 +124,7 @@ the setup cannot be extended or saved. A cleanup that has not ended its manifest
 again after an hour (`RM_CLEANUP_RETRY_MS`), then two, and so on up to a day. While the
 machine does not answer or is out of the pool, nothing is offered. A manifest nothing ended
 is dropped a week past its time (`RM_MANIFEST_KEEP_MS`).
+
 ## Finding machines
 
 [`src/discovery.js`](src/discovery.js) collects candidates from four places, without

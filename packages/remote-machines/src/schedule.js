@@ -63,6 +63,7 @@ function obstacle(job, m) {
 // else there stays as it is. Infinity when that is not what it waits for.
 function opensIn(job, m) {
   const r = room(m);
+  if (r.blocked || (job.template && (m.changing.has(job.template) || !m.templates.has(job.template)))) return Infinity;
   let { cores, memoryMb } = r;
   let gpu = m.running.filter((j) => j.gpu).length;
   for (const j of [...m.running].sort((a, b) => a.minutesLeft - b.minutesLeft)) {
@@ -104,8 +105,8 @@ export function place(waiting, machines) {
       continue;
     }
     why.set(job.id, reasons);
-    const [first] = options.map((m) => ({ m, opens: opensIn(job, m) })).sort((a, b) => a.opens - b.opens);
-    if (first && first.opens < Infinity && !kept.has(first.m.id)) kept.set(first.m.id, { job, opens: first.opens });
+    const [first] = options.filter((m) => !kept.has(m.id)).map((m) => ({ m, opens: opensIn(job, m) })).sort((a, b) => a.opens - b.opens);
+    if (first && first.opens < Infinity) kept.set(first.m.id, { job, opens: first.opens });
   }
   return { starts, why };
 }
