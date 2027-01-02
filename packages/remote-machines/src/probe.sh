@@ -28,7 +28,12 @@ if [ "$os" = Darwin ]; then
   echo "machine_id=$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/ {print $4}')"
 else
   echo "loadavg=$(cut -d' ' -f1-3 /proc/loadavg)"
-  echo "ncpu=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+  # nproc would count only what the CPU quota of its own cgroup allows.
+  cpus() {
+    awk '/^Cpus_allowed_list/ { n = split($2, r, ","); for (i = 1; i <= n; i++) { k = split(r[i], e, "-"); c += (k > 1 ? e[2] - e[1] : 0) + 1 } }
+      END { if (!c) exit 1; print c }' /proc/self/status 2>/dev/null || nproc 2>/dev/null || getconf _NPROCESSORS_ONLN
+  }
+  echo "ncpu=$(cpus)"
   awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ {sub(":", "", $1); print "meminfo_" $1 "=" $2}' /proc/meminfo
   echo "boottime=$(awk '/^btime/ {print $2}' /proc/stat)"
   echo "machine_id=$(cat /etc/machine-id /var/lib/dbus/machine-id 2>/dev/null | head -1)"

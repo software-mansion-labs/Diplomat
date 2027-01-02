@@ -73,10 +73,15 @@ else
       pid = $1; sub(/^.*\) /, ""); print pid, $2, $3, $22 * page, ($12 + $13 + $14 + $15) / hz, $1 == "Z" }'
   }
   carrying() { grep -lzx "DIPLOMAT_JOB=$1" /proc/[0-9]*/environ 2>/dev/null | tr -cs '0-9\n' ' '; }
+  # nproc would count only what the CPU quota of its own cgroup allows.
+  cpus() {
+    awk '/^Cpus_allowed_list/ { n = split($2, r, ","); for (i = 1; i <= n; i++) { k = split(r[i], e, "-"); c += (k > 1 ? e[2] - e[1] : 0) + 1 } }
+      END { if (!c) exit 1; print c }' /proc/self/status 2>/dev/null || nproc 2>/dev/null || getconf _NPROCESSORS_ONLN
+  }
   sample() {
     { head -1 /proc/stat; cat /proc/uptime /proc/[0-9]*/stat; sleep "${DIPLOMAT_SAMPLE:-1}"
       head -1 /proc/stat; cat /proc/uptime /proc/[0-9]*/stat; } 2>/dev/null |
-      awk -v n="$(nproc)" -v l="$(cut -d' ' -f1 /proc/loadavg)" -v hz="$hz" -v s="${DIPLOMAT_SAMPLE:-1}" '
+      awk -v n="$(cpus)" -v l="$(cut -d' ' -f1 /proc/loadavg)" -v hz="$hz" -v s="${DIPLOMAT_SAMPLE:-1}" '
       $1 == "cpu" { t1 = t; i1 = idle; t = 0; for (i = 2; i <= 9; i++) t += $i; idle = $5 + $6; round++; next }
       NF == 2 { up1 = up; up = $1; next }
       { p = $1; c = $0; sub(/^[^(]*\(/, "", c); sub(/\)[^)]*$/, "", c); sub(/^.*\) /, "")
@@ -162,7 +167,7 @@ finish() {
 # yielding to the desktop. Agents moved into agents.slice are held to it with them.
 hold_share() {
   [ -n "$DIPLOMAT_SHARE" ] && command -v systemctl >/dev/null 2>&1 || return 0
-  quota=$(($(nproc) * DIPLOMAT_SHARE))
+  quota=$(($(cpus) * DIPLOMAT_SHARE))
   [ $quota -ge 100 ] || quota=100
   systemctl --user set-property --runtime agents.slice "CPUQuota=$quota%" CPUWeight=10 2>/dev/null
 }
