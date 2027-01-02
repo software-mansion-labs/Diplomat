@@ -35,7 +35,7 @@ const COERCION =
   'or free. Device allocation is MANDATORY: before you boot, run, install onto, screenshot, ' +
   'create, or otherwise interact with ANY simulator or emulator, you MUST first call ' +
   'request-device and then use ONLY the device id it returns. Never select, boot, or squat a ' +
-  'device you were not allocated. If request-device says the pool is exhausted (quota reached), ' +
+  'device you were not allocated. If request-device says the pool is exhausted, ' +
   'call await-device and wait — do NOT spin up your own device to get around it. If it says no ' +
   'matching device exists, create one to spec and then call request-device again to claim it. ' +
   'Call free-device when done, change-device to switch, report-device-broken if it will not ' +
@@ -86,10 +86,10 @@ const TOOLS = [
   {
     name: 'await-device',
     description:
-      'Wait for a device slot to free when request-device reported the pool EXHAUSTED (the ' +
-      'concurrency quota is reached: other agents or devices in repair hold every slot). Blocks ' +
-      'until a slot opens, then tells you to call request-device again. Do NOT create your own ' +
-      'device to bypass the quota — call this and wait.',
+      'Wait when request-device reported the pool EXHAUSTED (other agents or devices in repair hold ' +
+      'every slot, or this machine may not boot another device now). Blocks until your request can ' +
+      'be met, then tells you to call request-device again. Do NOT create your own device to bypass ' +
+      'the limit — call this and wait.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -128,8 +128,8 @@ const TOOLS = [
     description:
       'Report that the device you were allocated cannot be booted or is malfunctioning. It is ' +
       'taken out of the pool, a repair is dispatched automatically, and you are handed a ' +
-      'different device, or told to call await-device when no slot is free (the repair holds ' +
-      'one). Do not keep fighting a broken device — report it.',
+      'different device, or told to call await-device when none is to be had (the repair holds ' +
+      'its slot). Do not keep fighting a broken device — report it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -243,10 +243,14 @@ function formatResult(name, r) {
     human = `No remote device: ${r.reason}. Call request-device again without source: 'remote' `
       + `to get a local device instead.`;
   } else if (r && r.outcome === 'exhausted') {
-    human = `The device pool is EXHAUSTED: all ${r.quota} concurrent slots are held by OTHER agents `
-      + `or by devices in repair (${r.active}/${r.quota} in use) — you are NOT the only agent on this `
-      + `machine. Do NOT create or squat your own device to get around this. Call await-device to wait `
-      + `for a slot to free, then call request-device again.`;
+    const again = name === 'change-device' ? name : 'request-device';
+    human = (r.keptDevice ? `You still hold ${r.keptDevice}. ` : '')
+      + (r.limit && r.limit !== 'quota'
+        ? `The device pool is EXHAUSTED: this machine may not boot another device now, as ${r.reason}. `
+        : `The device pool is EXHAUSTED: all ${r.quota} concurrent slots are held by OTHER agents `
+          + `or by devices in repair (${r.active}/${r.quota} in use) — you are NOT the only agent on this machine. `)
+      + `Do NOT create, boot or squat your own device to get around this. Call await-device to wait, then call `
+      + `${again} again.`;
   } else if (r && r.outcome === 'needs-create') {
     human = r.missingDeviceId
       ? `The device id you passed (${r.missingDeviceId}) was not found, and no other device is `
@@ -264,9 +268,9 @@ function formatResult(name, r) {
       + `screen. Do NOT run simctl or xcodebuild yourself. Ask the user to run `
       + `\`sudo xcodebuild -runFirstLaunch\`, then call request-device again.`;
   } else if (r && r.outcome === 'slot-available') {
-    human = `A device slot has freed up (${r.active}/${r.quota} now in use). Call request-device again to claim one.`;
+    human = `Your request can be met now (${r.active}/${r.quota} slots in use). Call ${r.retry || 'request-device'} again to claim one.`;
   } else if (r && r.outcome === 'await-timeout') {
-    human = `Still exhausted after waiting (${r.active}/${r.quota} in use). Call await-device again to keep waiting, `
+    human = `Still exhausted after waiting (${r.reason || `${r.active}/${r.quota} in use`}). Call await-device again to keep waiting, `
       + `or open the Diplomat panel to see who holds the devices.`;
   } else if (name === 'request-device' || name === 'change-device') {
     human = r.deviceId

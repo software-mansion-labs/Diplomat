@@ -25,7 +25,8 @@ func devicePoolSmoke() throws {
         "owner":{"agentName":"e2e","ownerPid":42},"allocatedAt":1793124300000},
        {"key":"ios:B","platform":"ios","status":"free"},
        {"key":"ios:C","status":"free"}],
-     "remote":{"provider":"lab","state":"on","retryAt":"2026-10-27T18:05:00.000Z","zone":"b"}}
+     "remote":{"provider":"lab","state":"on","retryAt":"2026-10-27T18:05:00.000Z","zone":"b"},
+     "limits":{"followLoad":true,"max":5,"effective":3,"running":3,"held":"load is 12.3 per core","loadPerCore":12.3}}
     """#.utf8).write(to: base.appendingPathComponent("state.json"))
     let pool = DeviceState.read()
     check(pool?.devices.map(\.key) == ["ios:A", "ios:B"],
@@ -37,6 +38,8 @@ func devicePoolSmoke() throws {
                                        retryAt: Date(timeIntervalSince1970: 1_793_124_300),
                                        extras: [.init(key: "zone", value: "b")]),
           "the remote pool: \(String(describing: pool?.remote))")
+    check(pool?.limits == DeviceLimits(effective: 3, running: 3, held: "load is 12.3 per core"),
+          "how many run, and why the next waits: \(String(describing: pool?.limits))")
 
     try Data("{".utf8).write(to: base.appendingPathComponent("state.json"))
     check(DeviceState.read() == nil, "a torn snapshot is none")

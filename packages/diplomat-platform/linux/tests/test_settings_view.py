@@ -386,6 +386,18 @@ def test_the_api_watch_line_counts_its_continues_even_while_it_is_off(make_view)
     assert _line(row) == ("Watching 2 panes · 3 continued so far", NORMAL)
 
 
+def test_the_load_switch_says_what_runs_and_what_holds_the_next_boot(make_view):
+    from diplomat_app.deviceallocator import DeviceLimits
+
+    view, row = _on(make_view, "deviceLimitsFollowLoad")
+    assert _line(row) is None
+    for held, tone in ((None, NORMAL), ("load is 12.3 per core, above 2.0", WARN)):
+        limits = DeviceLimits(2, 5, held)
+        view.store.device_state = {"devices": [], "limits": limits}
+        view.store.devices_changed.emit()
+        assert _line(row) == (limits.text, tone)
+
+
 # MARK: reviews
 
 

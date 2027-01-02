@@ -22,9 +22,9 @@ ANY simulator or emulator, you MUST first call `request-device`** (from the
   **only when a specific OS version is genuinely required** — otherwise omit it and
   take whatever is available.
 - `request-device` → an exclusive device (UDID for Apple, adb serial for Android).
-- **Pool exhausted** (quota reached, every slot held by other agents or devices in repair)?
-  `request-device` tells you so — call **`await-device`** and wait for a slot to free,
-  then request again. Do **not** spin up your own device to dodge the quota.
+- **Pool exhausted** (every slot held by other agents or devices in repair, or no more
+  devices may boot now)? `request-device` tells you so — call **`await-device`** and wait,
+  then request again. Do **not** spin up your own device to dodge the limit.
 - **No matching device exists?** `request-device` tells you to create one — create it
   to spec (`xcrun simctl create`, `avdmanager create avd`, or an argent setup skill),
   then call `request-device` **again** with `deviceId` set to the new device's id to
@@ -33,7 +33,7 @@ ANY simulator or emulator, you MUST first call `request-device`** (from the
   allocator booted it for you).
 - `change-device` → swap for a different platform/format/version in one step.
 - `report-device-broken` → if it won't boot or misbehaves; a repair is dispatched
-  automatically and you get a replacement, or `exhausted` when no slot is free. Do not
+  automatically and you get a replacement, or `exhausted` when none is to be had. Do not
   keep fighting a broken device.
 
 This is not optional and applies to every device interaction, every time. If you are

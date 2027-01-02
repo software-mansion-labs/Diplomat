@@ -132,8 +132,15 @@ enum SettingsStatuses {
         return lines
     }
 
-    static func deviceIdle(_ s: Store) -> [SettingsStatus] {
-        s.deviceIdleSaveFailed ? [SettingsStatus(text: unmarked(AllocatorUI.saveError), tone: .bad)] : []
+    static func deviceLimit(_ s: Store) -> [SettingsStatus] {
+        s.deviceLimitSaveFailed ? [SettingsStatus(text: unmarked(AllocatorUI.saveError), tone: .bad)] : []
+    }
+
+    static func deviceLoad(_ s: Store) -> [SettingsStatus] {
+        let now = s.deviceState?.limits.map {
+            SettingsStatus(text: $0.text, tone: $0.held == nil ? .normal : .warn)
+        }
+        return deviceLimit(s) + (now.map { [$0] } ?? [])
     }
 
     static func network(_ s: Store) -> [SettingsStatus] {

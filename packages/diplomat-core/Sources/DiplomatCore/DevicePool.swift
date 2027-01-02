@@ -170,17 +170,47 @@ public struct RemoteStatus: Equatable, Sendable {
     }
 }
 
+/// The snapshot's `limits`: how many devices the daemon has booted, and may.
+/// `loadPerCore` is left undecoded, as `updatedAt` is.
+public struct DeviceLimits: Decodable, Equatable, Sendable {
+    public let effective: Int
+    public let running: Int
+    /// Why the next boot waits, or nil.
+    public let held: String?
+
+    public init(effective: Int, running: Int, held: String?) {
+        self.effective = effective
+        self.running = running
+        self.held = held
+    }
+
+    /// Twin of `DeviceLimits.text` in deviceallocator.py.
+    public var text: String {
+        guard let held else {
+            return "\(running) of \(effective) devices running."
+        }
+        if running == 0 {
+            return "Nothing running, so one device may still boot. The next waits: \(held)."
+        }
+        return "\(running) device\(running == 1 ? "" : "s") running. The next boot waits: \(held)."
+    }
+}
+
 public struct DeviceState: Decodable, Equatable, Sendable {
     public let devices: [DeviceAllocation]
     /// `updatedAt` is left undecoded: it changes on every publish and would defeat a
     /// reader's "publish only on change" guard.
     public var daemonPid: Int?
     public var remote: RemoteStatus?
+    /// nil from a daemon that has none.
+    public var limits: DeviceLimits?
 
-    public init(devices: [DeviceAllocation], daemonPid: Int? = nil, remote: RemoteStatus? = nil) {
+    public init(devices: [DeviceAllocation], daemonPid: Int? = nil, remote: RemoteStatus? = nil,
+                limits: DeviceLimits? = nil) {
         self.devices = devices
         self.daemonPid = daemonPid
         self.remote = remote
+        self.limits = limits
     }
 
     public init(from decoder: Decoder) throws {
@@ -191,9 +221,10 @@ public struct DeviceState: Decodable, Equatable, Sendable {
             .map(clampedInt)
         remote = ((try? c.decodeIfPresent(JSONValue.self, forKey: .remote)) ?? nil)
             .flatMap(RemoteStatus.init(json:))
+        limits = (try? c.decodeIfPresent(DeviceLimits.self, forKey: .limits)) ?? nil
     }
 
-    private enum CodingKeys: String, CodingKey { case devices, daemonPid, remote }
+    private enum CodingKeys: String, CodingKey { case devices, daemonPid, remote, limits }
 
     private struct Lossy<T: Decodable>: Decodable {
         let value: T?
