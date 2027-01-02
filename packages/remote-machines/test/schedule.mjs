@@ -75,16 +75,32 @@ check('a waiting job is passed only by one that is done before it could start', 
 });
 
 check('the machine that opens first is kept for it, the others are not', () => {
-  const m = mac({ running: [on('r', { cores: 10, minutesLeft: 10 })] });
-  const n = mini({ running: [on('s', { cores: 2, memoryMb: GB, minutesLeft: 60 })] });
-  const either = job('big', { machineIds: ['MAC', 'MINI'], cores: 3, memoryMb: GB });
-  const { starts } = place([{ ...either, cores: 3, memoryMb: 40 * GB, machineIds: ['MAC'] }, job('b', { cores: 1, memoryMb: GB, minutes: 300, machineIds: ['MAC', 'MINI'] })], [m, n]);
-  assert.deepEqual(starts.map((s) => s.machine.target), ['mini']);
+  const either = { machineIds: ['MAC', 'MINI'], memoryMb: GB };
+  const both = (macLeft, miniLeft) => [mac({ running: [on('r', { cores: 11, minutesLeft: macLeft })] }), mini({ running: [on('s', { cores: 2, memoryMb: GB, minutesLeft: miniLeft })] })];
+  const waiting = [job('big', { ...either, cores: 3 }), job('long', { ...either, cores: 1, minutes: 300 })];
+  assert.deepEqual(ids(place(waiting, both(10, 60))), ['long@mini']);
+  assert.deepEqual(ids(place(waiting, both(60, 10))), ['long@mac']);
+});
+
+check('it opens once enough of the jobs there are over, the soonest first', () => {
+  const m = mac({ running: [on('late', { cores: 6, minutesLeft: 90 }), on('soon', { cores: 6, minutesLeft: 10 })] });
+  const big = job('big', { cores: 7 });
+  assert.deepEqual(ids(place([big, job('a', { cores: 1, minutes: 10 })], [m])), ['a@mac']);
+  assert.deepEqual(ids(place([big, job('a', { cores: 1, minutes: 11 })], [m])), []);
+  assert.deepEqual(ids(place([{ ...big, cores: 8 }, job('a', { cores: 1, minutes: 90 })], [m])), ['a@mac']);
 });
 
 check('work from outside the queue holds a job up, but nothing is kept idle behind it', () => {
   const m = mac({ reading: { ...idle, busy: 9, load1: 9 } });
   assert.deepEqual(ids(place([job('big', { cores: 12 }), job('small', { minutes: 600 })], [m])), ['small@mac']);
+});
+
+check('one held up by other work keeps no machine from the one after it', () => {
+  const m = mac({ running: [on('r', { cores: 4, minutesLeft: 20, usedCores: 4 })], reading: { ...idle, busy: 9, load1: 9 } });
+  const waiting = [job('huge', { cores: 13 }), job('big', { cores: 8 }), job('long', { cores: 1, minutes: 300 })];
+  const { starts, why } = place(waiting, [m]);
+  assert.deepEqual(starts, []);
+  assert.match(why.get('long')[0].reason, /^big is ahead of it/);
 });
 
 check('one job at a time has the GPU', () => {
@@ -93,6 +109,9 @@ check('one job at a time has the GPU', () => {
   const { starts, why } = place([job('a', render), job('b', { cores: 2, minutes: 5 })], [m]);
   assert.equal(why.get('a')[0].reason, 'another job has its GPU');
   assert.deepEqual(starts.map((s) => s.job.id), ['b']);
+  // It opens when that one ends, not when there are cores.
+  const two = mac({ running: [on('x', { cores: 1, minutesLeft: 2 }), on('r', { ...render, minutesLeft: 5 })] });
+  assert.deepEqual(ids(place([job('a', render), job('b', { cores: 2, minutes: 5 })], [two])), ['b@mac']);
 });
 
 check('a template being changed, or gone, holds the jobs that start from it', () => {
@@ -121,6 +140,8 @@ check('a render that moves gets about the time it still needs, not what it asks 
   const short = ask(steady(30, 3600), { asked: 30 });
   assert.equal(short.minutes, 30);
   assert.match(short.text, /extend it again before then$/);
+  // Never less than it has.
+  assert.match(ask(steady(30, 3600), { asked: 3 }).text, /^it already has 5 min left: at 120 of 240/);
 });
 
 check('one that stopped moving gets none, however well it went before', () => {

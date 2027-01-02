@@ -130,8 +130,7 @@ def machines_summary() -> tuple[str, str | None]:
     if da.resolve_node() is None:
         return ("⚠ Node.js not found. Install Node (or set DIPLOMAT_NODE): the MCP "
                 "server and its daemon need it to run.", _ORANGE)
-    return ("Agents submit builds and tests as jobs, and each runs on a machine with "
-            "room for it.", None)
+    return "Agents submit builds and tests as jobs, which start where there is room.", None
 
 
 RESTART_HELP = ("Stop the running daemon and start this checkout's. Its table is "

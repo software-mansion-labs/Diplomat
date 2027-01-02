@@ -353,7 +353,7 @@ enum MachinesUI {
             return "⚠ Node.js not found. Install Node (or set DIPLOMAT_NODE): the MCP server "
                 + "and its daemon need it."
         }
-        return "Agents submit builds and tests as jobs, and each runs on a machine with room for it."
+        return "Agents submit builds and tests as jobs, which start where there is room."
     }
 
     static func ago(_ date: Date, now: Date) -> String {

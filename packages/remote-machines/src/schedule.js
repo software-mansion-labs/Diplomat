@@ -87,7 +87,6 @@ export function place(waiting, machines) {
   const why = new Map();
   const kept = new Map(); // machine id -> {job, opens}
   const taken = new Set();
-  machines = machines.map((m) => ({ ...m, running: [...m.running] }));
   for (const job of waiting) {
     const reasons = [];
     const options = machines.filter((m) => job.machineIds.includes(m.id));
@@ -102,7 +101,6 @@ export function place(waiting, machines) {
     if (machine) {
       starts.push({ job, machine });
       taken.add(machine.id);
-      machine.running.push({ ...job, minutesLeft: job.minutes });
       continue;
     }
     why.set(job.id, reasons);
