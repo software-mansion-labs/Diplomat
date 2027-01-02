@@ -62,7 +62,7 @@ if [ "$os" = Darwin ]; then
       /^CPU usage/ { idle = $7 + 0 }
       $1 == "PID" { on = 1; k = 0; next }
       on && $1 + 0 { p = ($1 + 0) " " ($2 + 0) " " $3 / 100; $1 = $2 = $3 = ""; row[k++] = p $0 }
-      END { busy = n * (100 - idle) / 100; printf "busy=%.2f\nload1=%.2f\n", busy, busy; for (i = 0; i < k; i++) print "P", row[i] }'
+      END { printf "busy=%.2f\n", n * (100 - idle) / 100; for (i = 0; i < k; i++) print "P", row[i] }'
   }
 else
   hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
@@ -88,8 +88,7 @@ else
 fi
 
 # `sample` prints the cores busy over a second (without a /proc/stat that moves, as on Android,
-# the load average) and each process as "P pid parent cores name". On macOS they stand for the
-# load average too, which counts threads that only wait there. `outside` adds to the first
+# the load average) and each process as "P pid parent cores name". `outside` adds to the first
 # what containers and virtual machines used, and the program that used most, both without the
 # processes of the jobs it is given.
 outside() {
@@ -419,6 +418,8 @@ poll)
   echo __RM_BEGIN__
   if [ "$os" = Darwin ]; then
     sample | outside "$@"
+    echo "load1=$(sysctl -n vm.loadavg | awk '{print $2}')"
+    echo load_waits=1 # it counts threads that only wait
     echo "available_mb=$(($(sysctl -n hw.memsize) / 1048576 * $(sysctl -n kern.memorystatus_level) / 100))"
     echo "pressure=$(sysctl -n kern.memorystatus_vm_pressure_level)"
   else

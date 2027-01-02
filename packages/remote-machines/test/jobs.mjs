@@ -208,8 +208,18 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
     await fetched(id);
   });
 
+  await check('a peak of a second counts no more than the load of the minute', async () => {
+    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { busy: '4.00', load1: '1.00' } }) });
+    const { id } = await submit('sleep 3', { cores: 2 });
+    await until(async () => (await state()).machines.find((m) => m.target === 'tower').room.outsideCores >= 0.9, 'the reading');
+    const { outsideCores } = (await state()).machines.find((m) => m.target === 'tower').room;
+    assert.ok(outsideCores <= 1, `${outsideCores} cores`);
+    sb.setHosts(HOSTS);
+    await discard(id);
+  });
+
   await check('what a job does in a container counts once, as its own', async () => {
-    const poll = { busy: '2.00', vm: '1.50' };
+    const poll = { busy: '2.00', load1: '2.00', vm: '1.50' };
     const loop = (target, vm) => submit('while [ ! -f go ]; do sleep 0.3; done', { machines: [target], cores: 2, vm });
     const counted = await loop('tower', true);
     const not = await loop('mini', false);

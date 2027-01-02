@@ -84,7 +84,7 @@ if (!isProbe) {
   });
   if (polling) {
     const [machine, ...jobs] = j.stdout.split(/^(?=job=)/m);
-    const said = { busy: '0.10', load1: '0.10', available_mb: '6000', free_mb: '100000', vm: '0', busiest: '0.10 node', ...h.poll };
+    const said = { busy: '0.10', load1: '0.10', load_waits: '0', available_mb: '6000', free_mb: '100000', vm: '0', busiest: '0.10 node', ...h.poll };
     process.stdout.write(machine.replace(/^(\w+)=.*$/gm, (line, k) => (k in said ? `${k}=${said[k]}` : line)) + jobs.join(''));
   }
   process.exit(j.status ?? 1);

@@ -271,7 +271,9 @@ async function read(m) {
     const j = here.find((x) => x.id === s.job);
     if (j) { delete j.silentSince; await apply(j, s, m, Number(machine.now)); }
   }
-  const busy = Number(machine.busy);
+  const load1 = machine.load1 ? Number(machine.load1) : null;
+  // A second's peak is not the minute's use, which is never above the load.
+  const busy = Math.min(Number(machine.busy), load1 ?? Infinity);
   const own = jobs.filter((j) => isActive(j) && j.machineId === m.id).map((j) => ({ ...j, used: Math.max(j.run?.cpu ?? 0, j.run?.nowCpu ?? 0) }));
   // What a `vm` job does not use itself, its container or virtual machine may.
   const inVm = Number(machine.vm) || 0;
@@ -282,7 +284,7 @@ async function read(m) {
     .reduce((a, b) => (b.cores > a.cores ? b : a));
   const others = (readings.get(m.id)?.others ?? []).filter(([at]) => at >= now - OUTSIDE_MS);
   readings.set(m.id, {
-    at: now, busy, load1: machine.load1 ? Number(machine.load1) : null, availableMb: Number(machine.available_mb), freeMb: Number(machine.free_mb),
+    at: now, busy, load1, loadWaits: machine.load_waits === '1', availableMb: Number(machine.available_mb), freeMb: Number(machine.free_mb),
     critical: machine.pressure === '4', busiest, others: [...others, [now, Math.max(0, busy - ours)]],
   });
 }

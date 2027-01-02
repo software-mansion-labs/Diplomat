@@ -25,7 +25,8 @@ const gb = (mb) => `${one(mb / GB)} GB`;
 /// reading}: `running` its jobs as {cores, memoryMb, usedCores, usedMb}, `reading` the last
 /// {busy, load1, availableMb, freeMb, critical, outside, busiest}, or null, `load1` null where
 /// it cannot be read. `outside` is the most cores other work used over the last minute; without
-/// it, what `busy` leaves after the jobs. `busiest` is {name, cores} of what uses most of them.
+/// it, what `busy` leaves after the jobs. `loadWaits`: the load counts threads that only wait,
+/// so it does not tell an overload. `busiest` is {name, cores} of what uses most of them.
 export function room({ cores, totalMb, running, reading }) {
   const most = capacity({ cores, totalMb });
   if (!reading) return { cores: 0, memoryMb: 0, outsideCores: null, blocked: 'it has not answered yet' };
@@ -37,7 +38,7 @@ export function room({ cores, totalMb, running, reading }) {
     outsideCores: Math.round(outsideCores * 10) / 10,
   };
   const blocked = reading.load1 == null ? 'its load cannot be read'
-    : reading.load1 > cores ? `it is overloaded: load ${one(reading.load1)} on ${cores} cores${named(reading)}`
+    : reading.load1 > cores && !reading.loadWaits ? `it is overloaded: load ${one(reading.load1)} on ${cores} cores${named(reading)}`
       : reading.critical ? 'its memory pressure is critical'
         : reading.freeMb < DISK_FLOOR_MB ? `only ${gb(reading.freeMb)} of its disk is free`
           : null;

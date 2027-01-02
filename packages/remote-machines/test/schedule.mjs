@@ -48,6 +48,7 @@ check('an overloaded, critical or full machine takes nothing, and one not read n
     assert.match(why.get('a')[0].reason, reason);
   }
   assert.deepEqual(ids(place([job('a')], [mac({ reading: { ...idle, load1: 15 } })])), ['a@mac']);
+  assert.deepEqual(ids(place([job('a')], [mac({ reading: { ...idle, load1: 40, loadWaits: true } })])), ['a@mac']);
 });
 
 check('the program that uses most outside the queue is named, if it uses much', () => {

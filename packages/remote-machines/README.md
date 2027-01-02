@@ -66,7 +66,7 @@ ended (0 done, 1 anything else) or needs a look (3: it stalled, seems to hang, o
 
 **Room** ([`src/schedule.js`](src/schedule.js)). Jobs never have the last 15% of a machine's
 cores or 10% of its memory (at least one core and 1 GB). Work from outside the queue counts
-at what it uses, for cores the most of the last minute, and takes that share up first. A
+at what it uses, for cores the most of the last minute but no more than the load, and takes that share up first. A
 running job counts at what it declared, whether it uses it or not. A machine takes no job
 while its load is above its core count (not on macOS, whose load counts threads that only
 wait), its memory pressure is critical or under 10 GB of its disk is free, and one job at a
