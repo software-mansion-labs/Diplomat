@@ -2376,9 +2376,10 @@ class Store(QObject):
     @staticmethod
     def offers_to_network(kind: str) -> bool:
         """Whether a job of ``kind`` would go to the Diplomacy Network rather than run
-        here: with the network on, anything but a rating or a Slack ask. Twin of
-        ``Store.offersToNetwork``."""
-        return (kind not in (autofix.QUEUE_RATE_ACTION, autofix.QUEUE_SLACK_ACTION)
+        here: with the network on, anything but a rating, a Slack ask or a cleanup, which
+        reaches its machine with this one's SSH keys. Twin of ``Store.offersToNetwork``."""
+        return (kind not in (autofix.QUEUE_RATE_ACTION, autofix.QUEUE_SLACK_ACTION,
+                             autofix.QUEUE_CLEANUP_ACTION)
                 and diplomacynetwork.enabled())
 
     def _autofix_poll_once(self) -> None:
@@ -2456,6 +2457,7 @@ class Store(QObject):
                     self._poll_my_prs(snaps)
                 self._poll_review_requests(read, complete)
                 self._poll_diplomat_comments(read, complete)
+                self._offer_cleanups()
                 # Last, so the monitors' finds keep the places they were found in:
                 # every ask but a ``!Diplomat`` or Slack one bands behind them anyway, and a
                 # fifty-item ask offered first would otherwise decide the arrangement of
@@ -2982,9 +2984,14 @@ class Store(QObject):
         :class:`diplomacynetwork.Offered` (``"spawned"``) or a
         :class:`diplomacynetwork.Refused`. Only a paused monitor or queue then holds it:
         the cap, the disk, the memory and the budget are the claiming machine's
-        (:func:`network.admit`). A Slack ask and a Pipeline rating are never offered
-        (:meth:`offers_to_network`): this device's gates hold them whatever the network's
-        switch, and a rating starts no agent but a headless job (:meth:`_start_rating`).
+        (:func:`network.admit`). A Slack ask, a cleanup and a Pipeline rating are never
+        offered (:meth:`offers_to_network`): this device's gates hold them whatever the
+        network's switch, and a rating starts no agent but a headless job
+        (:meth:`_start_rating`).
+
+        A cleanup starts only once the remote-machines daemon hands it over
+        (:func:`remotemachines.take_cleanup`), else the verdict is
+        :data:`remotemachines.VERDICT_NOT_DUE`.
 
         In-flight evidence is the tracked list OR a live ``claude`` visible in
         ``ps`` - the ground-truth floor that also catches agents whose local
@@ -3177,9 +3184,14 @@ class Store(QObject):
                 if not self._start_rating(job, row_label):
                     return autofix.VERDICT_IN_FLIGHT
             else:
+                prompt: str | None = job.prompt
+                if job.kind == autofix.QUEUE_CLEANUP_ACTION:
+                    prompt = remotemachines.take_cleanup(job.attempt_stamp)
+                    if prompt is None:
+                        return remotemachines.VERDICT_NOT_DUE
                 try:
                     spawned_on = self._spawn_tracked(
-                        job.prompt, job.pr_url, job.pr_number, source, job.ledger_key,
+                        prompt, job.pr_url, job.pr_number, source, job.ledger_key,
                         label=row_label, kind=job.kind, checkout=job.checkout,
                         pipeline=job.counter == PIPELINE_COUNTER)
                 except review.SpawnError as exc:
@@ -4158,6 +4170,31 @@ class Store(QObject):
             with self._staged_lock:
                 self._staged_queue = self._staged_queue + [task]
 
+    def _offer_cleanups(self) -> None:
+        """Queue a cleanup for each use of a remote machine that ran out of time. The
+        remote-machines daemon says which are due, so one its agent extends or ends is not
+        offered again. It publishes none while it is not running, so it is started for the
+        next poll."""
+        if not remotemachines.time_is_up(time.time()):
+            return
+        if not remotemachines.daemon_listening():
+            if (remotemachines.check() or {}).get("installed"):
+                self._machines_action(lambda: self._start_machines_daemon("auto"))
+            return
+        due = [self.cleanup_task(c.id, c.label, c.attempt) for c in remotemachines.cleanups()]
+        with self._staged_lock:
+            self._staged_queue = self._staged_queue + due
+
+    @staticmethod
+    def cleanup_task(manifest: str, label: str, attempt: int) -> autofix.QueuedTask:
+        """Its prompt comes from the daemon as it starts (:func:`remotemachines.take_cleanup`)."""
+        action = autofix.QUEUE_CLEANUP_ACTION
+        return autofix.QueuedTask(
+            id=autofix.queue_key(action, manifest),
+            job=autofix.AgentJob(kind=action, audit_action=action, label=label, prompt="",
+                                 counter=action, attempt_stamp=manifest),
+            attempt=attempt)
+
     def _note_unbuildable_ask(self, entry: autofix.RequestedWork, exc: Exception) -> None:
         """Say once, per ask, that its prompt would not assemble.
 
@@ -4709,6 +4746,8 @@ class Store(QObject):
             self.error = f"{label}: {self.ban_refusal(entry.job)}."
         elif verdict == bans.VERDICT_UNREADABLE:
             self.error = f"{label}: {bans.UNREADABLE}."
+        elif verdict == remotemachines.VERDICT_NOT_DUE:
+            self.error = f"{label}: not due any more, or the remote-machines daemon did not answer."
         elif verdict == autofix.VERDICT_NOT_ALLOWED:
             self.error = (f"{label}: the PR's author is not on the auto-review list "
                           "(add them, or review it from the wizard).")
@@ -7416,13 +7455,13 @@ class Store(QObject):
             self._after_machines_action()
         self._machines_action(work)
 
-    def _start_machines_daemon(self) -> None:
+    def _start_machines_daemon(self, source: str = "panel") -> None:
         result = remotemachines.start_daemon()
         self.machines_install = deviceallocator.with_install_status(
             result, self.machines_install)
         running = "true" if (result or {}).get("daemonRunning") else "false"
         error = (result or {}).get("error")
-        activity.log("panel", "machines-install",
+        activity.log(source, "machines-install",
                      f"Started the remote-machines daemon (ok: {running})"
                      + (f": {error}" if error else ""))
         self._after_machines_action()
@@ -7465,7 +7504,7 @@ class Store(QObject):
             self._after_machines_action()
         self._machines_action(work)
 
-    def _machine_exclusion_async(self, action: str, write, what: str) -> None:
+    def _machine_setting_async(self, action: str, write, what: str) -> None:
         """``write(now)`` to the shared config, logged with what really happened. A
         daemon that is not running applies nothing, so an installed one is started; the
         socket says whether one runs, as ``daemonRunning`` may be 15 s old."""
@@ -7484,24 +7523,30 @@ class Store(QObject):
 
     def pause_machine_async(self, m: remotemachines.Machine, seconds: float) -> None:
         until = Fmt.clock(datetime.fromtimestamp(time.time() + seconds, tz=timezone.utc))
-        self._machine_exclusion_async(
+        self._machine_setting_async(
             "machine-pause", lambda now: remotemachines.pause(m, seconds, now),
             f"Paused {m.target} until {until}")
 
     def exclude_machine_async(self, m: remotemachines.Machine) -> None:
-        self._machine_exclusion_async(
+        self._machine_setting_async(
             "machine-exclude", lambda now: remotemachines.exclude(m, now),
             f"Excluded {m.target} from the pool")
 
     def resume_machine_async(self, m: remotemachines.Machine) -> None:
-        self._machine_exclusion_async(
+        self._machine_setting_async(
             "machine-resume", lambda now: remotemachines.resume(m, now),
             f"Resumed {m.target}")
 
     def include_machine_async(self, m: remotemachines.Machine) -> None:
-        self._machine_exclusion_async(
+        self._machine_setting_async(
             "machine-include", lambda now: remotemachines.include(m, now),
             f"Put {m.target} back in the pool")
+
+    def note_machine_async(self, m: remotemachines.Machine, text: str) -> None:
+        line = " ".join(text.split())
+        self._machine_setting_async(
+            "machine-note", lambda now: remotemachines.set_note(m, line),
+            f"Noted on {m.target}: {line}" if line else f"Removed the note on {m.target}")
 
     # MARK: the Diplomacy Network
     #

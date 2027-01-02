@@ -12,12 +12,15 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QTextCursor
 from PySide6.QtWidgets import (
+    QApplication,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMenu,
+    QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -49,7 +52,7 @@ IDLE_NOTE = ("Idle, which is no fault: the daemon exits 10 min after its last ag
 #: The feed's remote-machines lines.
 EVENT_ACTIONS = frozenset({
     "machines-install", "machines-uninstall", "machines-scan", "machine-pause",
-    "machine-exclude", "machine-resume", "machine-include",
+    "machine-exclude", "machine-resume", "machine-include", "machine-note", "cleanup",
 })
 
 
@@ -244,6 +247,35 @@ class UsageChart(QWidget):
 
 # MARK: - one machine
 
+def edit_note(m: rm.Machine, store: Store) -> QInputDialog:
+    """A dialog of the window's, not of the panel's: a new scan replaces the panel."""
+    dialog = QInputDialog(QApplication.activeWindow())
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    dialog.setWindowTitle(f"Note on {m.target}")
+    dialog.setLabelText("What it suits and what it cannot do. Agents read this before "
+                        "they pick a machine.")
+    dialog.setOkButtonText("Save")
+    dialog.setOption(QInputDialog.InputDialogOption.UsePlainTextEditForTextInput)
+    dialog.setTextValue(m.note or "")
+    box = dialog.findChild(QPlainTextEdit)
+    box.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+    # A longer one written by hand in config.json is not cut by opening it.
+    limit = max(rm.NOTE_MAX, len(m.note or ""))
+
+    def cut() -> None:
+        if len(box.toPlainText()) > limit:
+            box.setPlainText(box.toPlainText()[:limit])
+            box.moveCursor(QTextCursor.MoveOperation.End)
+
+    box.textChanged.connect(cut)
+    dialog.textValueSelected.connect(lambda text: store.note_machine_async(m, text))
+    dialog.resize(480, 170)
+    dialog.open()
+    # It opens with the whole note selected, where one key would replace it.
+    box.moveCursor(QTextCursor.MoveOperation.End)
+    return dialog
+
+
 class MachinePanel(QWidget):
     """Everything about one machine. ``rank`` is its place in the pool, None out of it;
     ``local`` is this machine, which is never offloaded to and has no actions."""
@@ -264,6 +296,10 @@ class MachinePanel(QWidget):
         line = rm.specs(m)
         if line:
             col.addWidget(_plain(line, muted(9)))
+        if m.note:
+            note = _plain(m.note, "font-size: 12px;")
+            note.setWordWrap(True)
+            col.addWidget(note)
         if local:
             col.addWidget(_plain("Never offloaded to: the other machines are measured "
                                  "against it.", muted(9)))
@@ -354,6 +390,9 @@ class MachinePanel(QWidget):
     def _actions(self, m: rm.Machine, store: Store) -> QHBoxLayout:
         row = QHBoxLayout()
         row.setSpacing(4)
+        self._action(row, "Edit note" if m.note else "Add note", _BLUE,
+                     lambda: edit_note(m, store),
+                     "What agents should know about this machine before they pick it.")
         row.addStretch(1)
         if m.excluded_for_good:
             self._action(row, "Include", _GREEN, lambda: store.include_machine_async(m),

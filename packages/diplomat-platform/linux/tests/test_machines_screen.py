@@ -1,10 +1,11 @@
 """The Machines screen and what it stands on: the remote-machines snapshot and history
-as the daemon writes them, the exclusions and the ARM bias the screen writes to the
+as the daemon writes them, the exclusions, notes and ARM bias the screen writes to the
 shared config, and the one daemon route it calls.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import gc
 import json
 import os
@@ -97,6 +98,13 @@ def test_an_exclusion_is_named_by_the_entries_it_came_from_too():
     assert m.excluded_by == ("10.0.0.21",)
     assert m.names == ("radoniusz", "radoniusz.local", "10.0.0.21")
     assert rm.decode_machine(raw_machine(excluded={"until": None})).excluded_by == ()
+
+
+def test_a_note_is_read_with_the_entries_that_name_its_machine():
+    m = rm.decode_machine(raw_machine(note={"text": "No GPU", "by": ["10.0.0.21", 7]}))
+    assert (m.note, m.noted_by) == ("No GPU", ("10.0.0.21",))
+    for none in (None, "No GPU", {"text": ""}):
+        assert rm.decode_machine(raw_machine(note=none)).note is None
 
 
 def test_an_older_daemons_snapshot_has_no_daemon_and_nothing_excluded():
@@ -325,6 +333,15 @@ def test_an_include_takes_every_name_out_of_both_and_drops_keys_left_empty():
 REPO = Path(__file__).resolve().parents[4]
 
 
+def test_a_note_replaces_every_entry_of_its_machine_and_keeps_the_rest():
+    appconfig.set_value("remoteMachineNotes", {"STUDIO": "a", "10.0.0.21": "b", "other": "c"})
+    m = dataclasses.replace(MACHINE, noted_by=("STUDIO", "10.0.0.21"))
+    rm.set_note(m, "  No GPU,\n use it for  builds ")
+    assert config()["remoteMachineNotes"] == {"other": "c", "Studio": "No GPU, use it for builds"}
+    rm.set_note(m, " \n")
+    assert config()["remoteMachineNotes"] == {"other": "c"}
+
+
 def test_the_arm_bias_key_and_default_are_the_daemons():
     daemon = (REPO / "packages/remote-machines/src/daemon.js").read_text(encoding="utf-8")
     paths = (REPO / "packages/remote-machines/src/paths.js").read_text(encoding="utf-8")
@@ -479,12 +496,15 @@ def test_the_store_writes_off_the_gui_thread_and_logs_what_happened(app, monkeyp
     ("exclude_machine_async", "Excluded Studio from the pool"),
     ("resume_machine_async", "Resumed Studio"),
     ("include_machine_async", "Put Studio back in the pool"),
+    (("note_machine_async", "No GPU"), "Noted on Studio: No GPU"),
+    (("note_machine_async", " "), "Removed the note on Studio"),
 ])
-def test_each_exclusion_action_is_logged(app, method, line):
+def test_each_machine_action_is_logged(app, method, line):
     from diplomat_app.store import Store
 
     store = Store()
-    getattr(store, method)(MACHINE)
+    name, *args = (method,) if isinstance(method, str) else method
+    getattr(store, name)(MACHINE, *args)
     assert store.wait_for_background(5) == []
     assert activity.read()[0].detail == line
 
@@ -816,12 +836,12 @@ def test_an_overloaded_machine_fills_its_bar_and_says_by_how_much(screen):
 def test_each_kind_of_panel_offers_its_own_actions(screen):
     view = screen("machines-screen")
     pool, paused, gone, local = (_panels(view)[i] for i in (0, 3, 4, 5))
-    assert list(pool.actions) == ["Pause ▾", "Exclude"]
+    assert list(pool.actions) == ["Add note", "Pause ▾", "Exclude"]
     assert [a.text() for a in pool.actions["Pause ▾"].menu().actions()] == \
         ["1 hour", "4 hours", "24 hours"]
-    assert list(paused.actions) == ["Resume", "Exclude"]
+    assert list(paused.actions) == ["Add note", "Resume", "Exclude"]
     assert any(t.startswith("Paused until ") for t in _texts(paused))
-    assert list(gone.actions) == ["Include"]
+    assert list(gone.actions) == ["Edit note", "Include"]
     assert "Excluded" in _texts(gone)
     assert _texts(gone).count("not read while excluded") == 2
     assert local.actions == {} and "This machine" in _texts(local)
@@ -846,6 +866,50 @@ def test_the_panel_actions_reach_the_store_with_their_machine(screen, monkeypatc
                      ("exclude_machine_async", "build-box"),
                      ("resume_machine_async", "studio"),
                      ("include_machine_async", "old-laptop")]
+
+
+def test_a_note_shows_on_its_machine_and_is_edited_in_a_dialog(screen, monkeypatch):
+    from diplomat_app import machinesview
+    from diplomat_app.store import Store
+
+    saved, dialogs = [], []
+    monkeypatch.setattr(Store, "note_machine_async",
+                        lambda self, m, text: saved.append((m.target, text)))
+    real = machinesview.edit_note
+    monkeypatch.setattr(machinesview, "edit_note",
+                        lambda m, store: dialogs.append(real(m, store)))
+    view = screen("machines-screen")
+    plain, noted = _panels(view)[:2]
+    assert noted.machine.note in _texts(noted)
+    assert not [t for t in _texts(plain) if noted.machine.note in t]
+
+    noted.actions["Edit note"].click()
+    dialog = dialogs[0]
+    assert dialog.textValue() == noted.machine.note
+    # A new scan replaces the panel under the open dialog.
+    view.rebuild()
+    dialog.setTextValue("Evenings only")
+    dialog.accept()
+    plain = _panels(view)[0]
+    plain.actions["Add note"].click()
+    dialogs[1].reject()
+    assert saved == [("build-box", "Evenings only")]
+
+
+@pytest.mark.parametrize("written, limit", [(None, rm.NOTE_MAX), ("x" * 250, 250)])
+def test_a_note_takes_no_more_than_its_limit_and_opening_a_longer_one_does_not_cut_it(
+        screen, written, limit):
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    from diplomat_app import machinesview
+
+    view = screen("machines-screen")
+    m = dataclasses.replace(_panels(view)[0].machine, note=written)
+    dialog = machinesview.edit_note(m, view.store)
+    assert dialog.textValue() == (written or "")
+    dialog.findChild(QPlainTextEdit).insertPlainText("y" * 300)
+    assert dialog.textValue() == ((written or "") + "y" * 300)[:limit]
+    dialog.reject()
 
 
 def test_an_idle_daemons_snapshot_is_shown_with_its_age(screen):

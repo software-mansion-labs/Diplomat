@@ -1367,8 +1367,8 @@ struct ReviewWizardView: View {
 /// A wizard SPAWN is a `.panel` dispatch, and none of the automatic-task cap, the
 /// rate-limit budget, the free-disk floor and the memory floor applies to a human's
 /// click, so `.atCapacity`, `.unaffordable`, `.lowDisk` and `.lowMemory` are answers
-/// only a monitor gets - as is `.notAllowed`, which speaks for the review monitor's
-/// own finds.
+/// only a monitor gets - as are `.notAllowed`, which speaks for the review monitor's
+/// own finds, and `.notDue`, a cleanup's.
 /// They are spelled out rather than folded into a `default`, so adding an outcome
 /// keeps failing this switch until someone decides what the wizard should say about it.
 /// `issue`: the job fixes an issue.
@@ -1389,5 +1389,6 @@ func statusText(for outcome: Store.DispatchOutcome, terminal: String, issue: Boo
     case .offered: return "Offered to the pool · \(Fmt.clock(Date()))"
     case .offering: return NetworkText.offering
     case .networkRefused(let why), .networkDown(let why): return "Not offered: \(why)"
+    case .notDue: return Store.cleanupNotDue
     }
 }

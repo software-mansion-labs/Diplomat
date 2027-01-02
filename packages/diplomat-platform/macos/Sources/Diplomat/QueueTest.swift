@@ -86,6 +86,7 @@ enum QueueTest {
         await run.diplomatComments()
         await run.liveExecuteNow()
         await run.githubPollPeriod()
+        await run.machineCleanups()
         run.scratchFeed()
         return run.pass
     }
@@ -99,6 +100,7 @@ private final class QueueTestRun {
     @Late var feed: URL
     @Late var agents: URL
     @Late var bans: URL
+    @Late var machines: URL
     @Late var store: Store
     @Late var argent: PRRef.LocalRepo
     @Late var sweep: ReviewConfig
@@ -185,6 +187,9 @@ private extension QueueTestRun {
         // usage scan reads.
         setenv("DIPLOMAT_CONFIG", FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-queuetest-config-\(UUID().uuidString).json").path, 1)
+        // And the remote machines, whose overdue uses every poll queues a cleanup for.
+        machines = FileManager.default.temporaryDirectory.appendingPathComponent("rm-\(getpid())")
+        setenv(NodePackage.remoteMachines.baseEnv, machines.path, 1)
         // And the ban list, which every gate reads.
         bans = FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-queuetest-bans-\(UUID().uuidString)")
@@ -3548,6 +3553,66 @@ private extension QueueTestRun {
         if let env { setenv("DIPLOMAT_AUTOFIX_SECS", env, 1) }
     }
 
+    func machineCleanups() async {
+        // 40. What an agent left on a remote machine past the time it declared.
+        try? FileManager.default.createDirectory(at: machines, withIntermediateDirectories: true)
+        func published(endingIn seconds: Double, due: Bool) {
+            let until = MachinesSnapshot.isoString(Date().addingTimeInterval(seconds))
+            let cleanup = #"{"id":"m-1a2b3c4d","label":"Cleanup · build argent on tower","attempt":1}"#
+            try? Data(#"{"machines":[],"manifests":[{"until":"\#(until)"}],"cleanups":[\#(due ? cleanup : "")]}"#.utf8)
+                .write(to: RemoteMachines.stateURL)
+        }
+        func poll() async -> [String] {
+            await store.offerCleanups()
+            store.commitQueue()
+            return store.queuedTasks.map(\.id)
+        }
+        let limit = store.autoTaskLimit
+        let row = "cleanup:m-1a2b3c4d"
+        func daemon(_ status: Int, _ body: String) -> FakeDaemon? {
+            FakeDaemon(path: NodePackage.remoteMachines.socketPath, answering: true) { route, _ in
+                route.hasSuffix(MachineCleanups.takeEndpoint) ? (status, body) : (404, "{}")
+            }
+        }
+        guard let hands = daemon(200, #"{"id":"m-1a2b3c4d","prompt":"Remove offload/argent"}"#)
+        else { return check("a stand-in daemon listens", false) }
+        func taken() -> [String] {
+            hands.requests.filter { $0.0.hasSuffix(MachineCleanups.takeEndpoint) }.compactMap { $0.1["id"] as? String }
+        }
+        store.queuedTasks = []
+        store.autoTaskLimit = 2
+        published(endingIn: 600, due: false)
+        let early = await poll()
+        check("a use with time left queues nothing and asks the daemon nothing: \(early)",
+              early.isEmpty && hands.requests.isEmpty)
+        published(endingIn: -60, due: true)
+        let due = await poll()
+        check("one past its time is a row, which no monitor's switch holds: \(due)",
+              due == [row] && store.drainableTasks.map(\.id) == [row] && taken().isEmpty)
+
+        store.networkEnabled = true
+        let terminals = AgentSpawner.refusedTerminals
+        await store.drainQueuedTasks(snaps: [], closed: [])
+        check("it is taken from the daemon and started here, the network on or not: \(taken())",
+              taken() == ["m-1a2b3c4d"] && AgentSpawner.refusedTerminals == terminals + 1
+                  && store.queuedTasks.isEmpty && store.networkOffering.isEmpty)
+        store.networkEnabled = false
+
+        hands.stop()
+        let refuses = daemon(409, #"{"error":"m-1a2b3c4d is not due a cleanup"}"#)
+        _ = await poll()
+        store.error = nil
+        await store.executeQueuedTask(row)
+        check("one the daemon has not due any more starts nothing, says so and leaves the queue: "
+              + "\(store.error ?? "nil")",
+              store.error == "Cleanup · build argent on tower: \(Store.cleanupNotDue)"
+                  && AgentSpawner.refusedTerminals == terminals + 1 && store.queuedTasks.isEmpty)
+        store.error = nil
+        refuses?.stop()
+        store.autoTaskLimit = limit
+        store.commitQueue()
+    }
+
     func scratchFeed() {
         // 13. The redirect above is the only thing between a run of this test and the
         //    operator's real activity log, so prove it caught the writes.
@@ -3562,6 +3627,7 @@ private extension QueueTestRun {
         AgentProbes.pinDump(nil)
         try? FileManager.default.removeItem(at: bans)
         try? FileManager.default.removeItem(at: agents)
+        try? FileManager.default.removeItem(at: machines)
         try? FileManager.default.removeItem(at: feed)
     }
 }

@@ -1123,6 +1123,7 @@ enum Render {
                                      label: "Review-req · #497 (@hubot)",
                                      counter: .reviewRequests)
         store.queuedTasks = [
+            Store.cleanupTask(id: "m-1a2b3c4d", label: "Cleanup · build argent on radoniusz", attempt: 1),
             queuedFixture(number: 512, kind: "review", auditAction: "review-req",
                           label: "Review-req · #512 (@octocat) −verdict (auto-approvals off)",
                           counter: .reviewRequests),
@@ -1705,7 +1706,7 @@ enum Render {
                      ramGB: Double, freeRamGB: Double, pressure: String? = nil, diskGB: Double,
                      os: String, arch: String, cpu: String, gpus: [String] = [], ssh: Int,
                      warnings: [String] = [], excluded: Any = NSNull(),
-                     status: String = "ok", read: Bool = true) -> [String: Any] {
+                     status: String = "ok", read: Bool = true, note: String? = nil) -> [String: Any] {
             var m: [String: Any] = ["id": id, "status": status, "probedAt": at(last + 14_000)]
             if let target {
                 m["target"] = target
@@ -1714,6 +1715,7 @@ enum Render {
                 m["port"] = port
                 m["sources"] = ["ssh-config"]
                 m["excluded"] = excluded
+                if let note { m["note"] = ["text": note, "by": [target]] as [String: Any] }
                 if !aliases.isEmpty { m["aliases"] = aliases }
             }
             m["os"] = ["name": os, "arch": arch]
@@ -1745,7 +1747,9 @@ enum Render {
                             cores: 32, load: 37.6, ramGB: 128, freeRamGB: 40, diskGB: 14,
                             os: "Ubuntu 24.04.1 LTS", arch: "x86_64", cpu: "AMD Ryzen 9 7950X",
                             gpus: ["NVIDIA GeForce RTX 4090"], ssh: 5,
-                            warnings: ["overloaded: load 37.6 on 32 cores", "low disk: 14 GB free"])
+                            warnings: ["overloaded: load 37.6 on 32 cores", "low disk: 14 GB free"],
+                            note: "Shared with the web team on weekdays, so keep renders to evenings. "
+                                + "CUDA 12 only: anything built for 11 fails to load.")
         let paused = machine("gpu-id", "gpu-box.lan", user: "ml", cores: 16, load: 5.6,
                              ramGB: 256, freeRamGB: 122, diskGB: 3400, os: "Ubuntu 22.04.4 LTS",
                              arch: "x86_64", cpu: "AMD EPYC 7313P",

@@ -120,7 +120,7 @@ struct MachinesScreen: View {
             if let snap = snapshot, snap.daemon == nil {
                 note(MachinesText.daemonPredatesScreen, tint: .orange)
             }
-            if store.machineExclusionFailed {
+            if store.machineSettingFailed {
                 note(AllocatorUI.saveError, tint: .red)
             }
         }
@@ -195,8 +195,8 @@ struct MachinesScreen: View {
     // MARK: events
 
     static let eventActions: Set<String> = [
-        "machine-pause", "machine-resume", "machine-exclude", "machine-include",
-        "machines-install", "machines-uninstall", MachinesScan.action,
+        "machine-pause", "machine-resume", "machine-exclude", "machine-include", "machine-note",
+        "machines-install", "machines-uninstall", MachinesScan.action, AgentTaskQueue.cleanupAction,
     ]
 
     private var eventsCard: some View {
@@ -246,7 +246,8 @@ struct MachinesScreen: View {
         MachinePanel(machine: p.machine, rank: p.rank, isLocal: p.isLocal,
                      samples: store.machinesHistory?.machines[p.machine.id] ?? [],
                      intervalMs: store.machinesHistory?.intervalMs ?? 60_000, now: now,
-                     onAction: { action in store.setMachineExclusion(action, for: p.machine) })
+                     onAction: { action in store.setMachineExclusion(action, for: p.machine) },
+                     onNote: { machine, text in store.setMachineNote(text, on: machine) })
             .frame(width: MainRoot.columnWidth, alignment: .topLeading)
     }
 
@@ -416,6 +417,9 @@ struct MachinePanel: View {
     let intervalMs: Double
     let now: Date
     let onAction: (MachineExclusions.Action) -> Void
+    let onNote: (RemoteMachine, String) -> Void
+    /// The machine being noted: a scan can put another one in this panel meanwhile.
+    @State private var noting: RemoteMachine?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -423,6 +427,10 @@ struct MachinePanel: View {
             let specs = MachinesUI.specs(machine)
             if !specs.isEmpty {
                 Text(specs).font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let note = machine.note {
+                Text(note.text).font(.system(size: 12)).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let problem = machine.problem {
@@ -522,6 +530,13 @@ struct MachinePanel: View {
     private var actions: some View {
         if !isLocal {
             HStack(spacing: 6) {
+                button(machine.note == nil ? "Add note" : "Edit note", "square.and.pencil",
+                       "What agents should know about this machine before they pick it.") {
+                    noting = machine
+                }
+                .popover(item: $noting) { m in
+                    MachineNoteEditor(machine: m) { onNote(m, $0) }
+                }
                 Spacer(minLength: 0)
                 if machine.isExcludedForGood {
                     button("Include", "plus.circle", "Put it back in the pool.") { onAction(.include) }
@@ -557,6 +572,49 @@ struct MachinePanel: View {
         Button(action: action) { Label(title, systemImage: symbol) }
             .buttonStyle(.bordered).controlSize(.small)
             .tooltip(help)
+    }
+}
+
+private struct MachineNoteEditor: View {
+    let machine: RemoteMachine
+    let save: (String) -> Void
+    @State private var text: String
+    @Environment(\.dismiss) private var dismiss
+
+    init(machine: RemoteMachine, save: @escaping (String) -> Void) {
+        self.machine = machine
+        self.save = save
+        _text = State(initialValue: machine.note?.text ?? "")
+    }
+
+    /// A longer one written by hand in config.json is not cut by opening it.
+    private var limit: Int { max(MachineNotes.maxLength, machine.note?.text.count ?? 0) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Note on \(machine.target ?? machine.id)").font(.headline)
+            Text("What it suits and what it cannot do. Agents read this before they pick a machine.")
+                .font(.caption).foregroundStyle(.secondary)
+            TextField("Note", text: $text, axis: .vertical)
+                .lineLimit(2...5)
+                .textFieldStyle(.roundedBorder)
+                .onChange(of: text) { _, new in
+                    if new.count > limit { text = String(new.prefix(limit)) }
+                }
+                .onSubmit(done)
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save", action: done).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(12)
+        .frame(width: 340)
+    }
+
+    private func done() {
+        save(text)
+        dismiss()
     }
 }
 

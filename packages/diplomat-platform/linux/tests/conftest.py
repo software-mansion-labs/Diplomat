@@ -257,6 +257,13 @@ def isolated_activity_feed(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def isolated_remote_machines(tmp_path, monkeypatch):
+    """An empty remote-machines directory, or a poll would queue the cleanups the
+    operator's own daemon has due."""
+    monkeypatch.setenv("RM_BASE_DIR", str(tmp_path / "remote-machines"))
+
+
+@pytest.fixture(autouse=True)
 def isolated_claude_dir(tmp_path, monkeypatch):
     """Fence the telemetry gatherers off from the developer's own Claude Code state.
 

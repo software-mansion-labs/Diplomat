@@ -1,7 +1,8 @@
 // Drives the real stdio MCP server (src/mcp.js) over JSON-RPC, the way Claude Code does,
-// against fake hosts: the handshake carries the offloading instructions, list-machines
-// is advertised with alwaysLoad, a call answers with the table from the daemon,
-// a refresh rescans, and closing stdin ends the server.
+// against fake hosts: the handshake carries the offloading instructions, the tools
+// are advertised with alwaysLoad, a call answers with the table from the daemon,
+// a refresh rescans, a use of a machine is declared, updated and ended, and closing stdin
+// ends the server.
 // Run: node test/mcp-protocol.mjs
 
 import assert from 'node:assert/strict';
@@ -54,12 +55,13 @@ try {
     assert.equal(init.serverInfo.name, 'diplomat-remote-machines');
     assert.match(init.instructions, /For ANY task that produces an artifact/);
     assert.match(init.instructions, /call list-machines/);
+    for (const step of ['declare', 'update', 'end']) assert.ok(init.instructions.includes(`${step}-machine-use`), step);
   });
 
-  await check('list-machines is the one tool, always loaded', async () => {
+  await check('every tool is always loaded', async () => {
     const { tools } = await rpc('tools/list', {});
-    assert.deepEqual(tools.map((t) => t.name), ['list-machines']);
-    assert.equal(tools[0]._meta['anthropic/alwaysLoad'], true);
+    assert.deepEqual(tools.map((t) => t.name), ['list-machines', 'declare-machine-use', 'update-machine-use', 'end-machine-use']);
+    for (const t of tools) assert.equal(t._meta['anthropic/alwaysLoad'], true, t.name);
   });
 
   await check('a call answers with this machine, the usable ones and the rest', async () => {
@@ -78,6 +80,26 @@ try {
     const r = await rpc('tools/call', { name: 'list-machines', arguments: { refresh: true } });
     assert.match(r.content[0].text, /buildbox/);
     assert.ok(sb.probed().length > before, 'a refresh probes again');
+  });
+
+  await check('a use is declared, shown to every agent, updated and ended', async () => {
+    const call = async (name, args = {}) => {
+      const r = await rpc('tools/call', { name, arguments: args });
+      return { error: r.isError === true, text: r.content[0].text };
+    };
+    const declared = await call('declare-machine-use', { machine: 'buildbox', task: 'build argent', owns: ['offload/argent'], minutes: 30 });
+    const id = declared.text.match(/^Declared on buildbox: (m-\w+) until \d\d:\d\d, build argent: offload\/argent\n/)?.[1];
+    assert.ok(id, declared.text);
+    const updated = await call('update-machine-use', { id, owns: ['container pg'] });
+    assert.match(updated.text, /^Updated on buildbox: .*: offload\/argent; container pg$/);
+    assert.ok((await call('list-machines')).text.includes(`in use by an agent: ${id} until`));
+    assert.match((await call('end-machine-use', { id })).text, new RegExp(`^Ended ${id} on buildbox`));
+    assert.ok(!(await call('list-machines')).text.includes('in use by'));
+    assert.deepEqual(await call('end-machine-use', { id }), {
+      error: true,
+      text: `remote-machines error: no open manifest ${id}: it was ended, or what it listed was cleaned up`,
+    });
+    assert.deepEqual(await call('toString'), { error: true, text: 'remote-machines error: unknown tool toString' });
   });
 
   await check('closing stdin ends the server', async () => {

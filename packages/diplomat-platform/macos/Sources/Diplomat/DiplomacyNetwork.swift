@@ -165,8 +165,9 @@ extension NetworkSnapshot {
 }
 
 enum NetworkText {
-    static let explanation = "Every job but your own Slack asks is offered to a shared pool "
-        + "per repository and runs in a docker container, possibly on another machine in the pool."
+    static let explanation = "Every job but your own Slack asks and remote machine cleanups is "
+        + "offered to a shared pool per repository and runs in a docker container, possibly on "
+        + "another machine in the pool."
     static let offering = "Offering to the pool…"
     static let offeringHelp = "The daemon has not answered this job's offer. Diplomat asks "
         + "it again until it does."
