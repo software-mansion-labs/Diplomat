@@ -87,6 +87,7 @@ enum QueueTest {
         await run.liveExecuteNow()
         await run.githubPollPeriod()
         await run.machineCleanups()
+        await run.machineJobs()
         run.scratchFeed()
         return run.pass
     }
@@ -3611,6 +3612,84 @@ private extension QueueTestRun {
         refuses?.stop()
         store.autoTaskLimit = limit
         store.commitQueue()
+    }
+
+    func machineJobs() async {
+        // 41. The queue of jobs on the remote machines.
+        let now = MachinesSnapshot.date("2026-11-09T12:00:00Z")!
+        func decode<T: Decodable>(_ fields: [String: Any]) -> T {
+            try! JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        func fields(_ state: String, _ more: [String: Any]) -> [String: Any] {
+            ["id": "j-1", "task": "Render", "state": state, "cores": 8, "memoryMb": 16_384, "gpu": false,
+             "limitS": 5400, "usedS": 0, "extended": 0, "stopping": false, "preparing": false, "why": [],
+             "submittedAt": "2026-11-09T11:20:00.000Z"].merging(more) { $1 }
+        }
+        func job(_ state: String, _ more: [String: Any] = [:]) -> MachineJob { decode(fields(state, more)) }
+        func room(_ jobCores: Int, _ blocked: Any) -> String {
+            MachinesUI.room(decode(["cores": 4.5, "memoryMb": 20_480, "blocked": blocked, "jobCores": jobCores,
+                                    "jobMemoryMb": 16_384]))
+        }
+        let rooms = [room(0, NSNull()), room(1, NSNull()), room(0, "it is overloaded"), room(8, "it is overloaded")]
+        check("a machine's room says what jobs have and what is left, or why it takes none: \(rooms)",
+              rooms == ["4.5 cores, 20 GB free", "1 core, 16 GB taken · 4.5 cores, 20 GB free",
+                        "none now, it is overloaded", "8 cores, 16 GB taken · no more now, it is overloaded"])
+
+        let used: [String: Any] = ["target": "mac", "machineId": "m", "usedS": 2160, "cpu": 7.4, "rssMb": 9216,
+                                   "peakCpu": 7.9, "peakRssMb": 11_264, "startedAt": "2026-11-09T11:24:00.000Z"]
+        func going(_ more: [String: Any]) -> MachineJob { job("running", used.merging(more) { $1 }) }
+        let moving = going(["progress": ["value": 120, "total": 240, "etaMin": 36.4], "extended": 1, "gpu": true,
+                            "template": "blender"])
+        let killed = job("ended", used.merging(["outcome": "killed", "detail": "it ran out of its time",
+                                                "endedAt": "2026-11-09T11:50:00.000Z"]) { $1 })
+        let waiting = job("waiting", ["position": 1, "why": [["target": "a", "reason": "busy"], ["target": "b", "reason": "full"]]])
+        let lines = [waiting, job("starting"), going(["preparing": true]), going(["stopping": true]), going([:]), moving,
+                     going(["progress": ["value": 0, "total": 240, "etaMin": NSNull()]]), killed]
+            .map { MachinesUI.status($0, now: now) }
+        check("a job's line says how it is doing: \(lines)",
+              lines == ["submitted 40 min ago", "starting", "copying its files", "stopping", "36 min of 1 h 30 min",
+                        "36 min of 1 h 30 min · 50%, 36 min to go", "36 min of 1 h 30 min · 0%", "killed 10 min ago"])
+        func facts(_ j: MachineJob) -> [String] { MachinesUI.facts(j, now: now).map { "\($0.0): \($0.1)" } }
+        check("a running job opens to its use of its quota: \(facts(moving))",
+              facts(moving) == ["Progress: 120 of 240", "Time: 36 min of 1 h 30 min, extended 1×",
+                                "Cores: 7.4 of 8, peak 7.9", "Memory: 9.0 of 16 GB, peak 11 GB", "GPU: yes",
+                                "Template: blender", "Submitted: 40 min ago", "Started: 36 min ago", "Job: j-1"])
+        check("a waiting one to why it waits: \(facts(waiting))",
+              facts(waiting) == ["Why: a: busy\nb: full", "Time: 1 h 30 min", "Cores: 8", "Memory: 16 GB", "Job: j-1"]
+                  && facts(job("waiting")).first == "Why: its machines are being read")
+        check("a killed one to why it was: \(facts(killed))",
+              facts(killed) == ["Why: it ran out of its time", "Machine: mac", "Time: 36 min of 1 h 30 min",
+                                "Cores: 8, peak 7.9", "Memory: 16 GB, peak 11 GB", "Submitted: 40 min ago",
+                                "Started: 36 min ago", "Job: j-1"])
+
+        let snap: MachinesSnapshot = decode(["machines": [["id": "m", "status": "ok"]], "jobs": [
+            fields("running", ["id": "j-1", "machineId": "m"]), fields("running", ["id": "j-2", "machineId": "gone"]),
+            fields("waiting", ["id": "j-3"]), fields("ended", ["id": "j-4", "machineId": "m"]),
+        ]])
+        let groups = MachinesUI.jobGroups(snap).map { "\($0.0): \($0.1.map(\.id).joined(separator: " "))" }
+        check("a job running on a machine with no panel is listed with the queue: \(groups)",
+              groups == ["Running: j-2", "Waiting: j-3", "Results not fetched: j-4"])
+
+        func daemon(_ status: Int, _ body: String) -> FakeDaemon? {
+            FakeDaemon(path: NodePackage.remoteMachines.socketPath, answering: true) { _, _ in (status, body) }
+        }
+        func cancelled() -> [String] { AuditLog.read().filter { $0.action == "job-cancel" }.map(\.detail) }
+        let refuses = daemon(409, #"{"error":"j-1 has ended already: exit 0"}"#)
+        await store.cancelJob(moving)
+        check("a job the daemon will not cancel says why: \(store.jobRefusals)",
+              store.jobRefusals == ["j-1": "j-1 has ended already: exit 0"] && store.cancellingJobs.isEmpty
+                  && cancelled() == ["Cancelled Render on mac FAILED: j-1 has ended already: exit 0"])
+        refuses?.stop()
+        let takes = daemon(200, "{}")
+        await store.cancelJob(moving)
+        let asked = takes?.requests.map { "\($0.0) \($0.1["id"] as? String ?? "")" } ?? []
+        check("one it cancels clears that: \(asked)",
+              asked == ["job/cancel j-1"] && store.jobRefusals.isEmpty
+                  && cancelled().contains("Cancelled Render on mac"))
+        takes?.stop()
+        await store.cancelJob(moving)
+        check("no daemon to ask is a refusal too: \(store.jobRefusals)",
+              store.jobRefusals == ["j-1": "the daemon did not answer"])
     }
 
     func scratchFeed() {
