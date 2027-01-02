@@ -1050,7 +1050,7 @@ enum Dump {
         print("packageDir: \(DeviceAllocator.packageDir)")
         print("node: \(NodePackage.resolveNode() ?? "(not found)")")
         print("npm: \(NodePackage.resolveNpm() ?? "(not found)") deps=\(DeviceAllocator.depsInstalled)")
-        if let st = DeviceAllocator.readState() {
+        if let st = DeviceState.read() {
             print("state: devices=\(st.devices.count) "
                 + "· \(st.allocatedCount) in use · \(st.freeCount) free")
             for d in st.devices {

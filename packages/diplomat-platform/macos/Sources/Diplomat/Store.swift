@@ -2046,7 +2046,7 @@ final class Store: ObservableObject {
     /// Re-read the device-allocator's public state file (cheap) so the Devices
     /// section stays live. Off-main read; publish only on change to avoid redraws.
     func refreshDeviceState() async {
-        let next = await Task.detached(priority: .utility) { DeviceAllocator.readState() }.value
+        let next = await Task.detached(priority: .utility) { DeviceState.read() }.value
         if next != deviceState { deviceState = next }
     }
 
