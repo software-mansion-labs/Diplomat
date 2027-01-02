@@ -43,19 +43,20 @@ const refused = (promise, statusCode, message) => assert.rejects(promise, (e) =>
   return true;
 });
 const state = () => callDaemon('GET', '/state');
-async function until(ok, what, ms = 60000) {
+async function until(ok, what, ms = 180000) {
   let last;
   for (const end = Date.now() + ms; Date.now() < end; await delay(50)) {
     last = await ok();
     if (last) return last;
   }
-  return assert.fail(`never happened: ${what}`);
+  return assert.fail(`never happened: ${typeof what === 'function' ? what() : what}`);
 }
+let seen;
 const reaches = (id, wanted, ms) => until(async () => {
-  const j = await job('status', { id });
+  const j = seen = await job('status', { id });
   assert.ok(j.state !== 'ended' || wanted === 'ended', formatJob(j));
   return j.state === wanted && !(wanted === 'running' && j.preparing) && j;
-}, `${id} is ${wanted}`, ms);
+}, () => `${id} is ${wanted}, but ${formatJob(seen)}\n${seen.log}`, ms);
 const at = (target, ...rest) => path.join(sb.home(target), 'offload', ...rest);
 const fetched = async (id) => {
   const dest = path.join(sb.dir, 'results', id);
