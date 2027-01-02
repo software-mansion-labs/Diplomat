@@ -39,8 +39,9 @@ export function noteTemplateUse(name, machineId) {
 
 /// Opens `machine` to direct SSH for `minutes`, to make a template or change one.
 export async function setup(machine, { name, minutes }) {
-  if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)) fail(400, 'name must be lowercase letters, digits and dashes, like "argent-node"');
+  if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)) fail(400, 'name must be up to 40 lowercase letters, digits and dashes, like "argent-node"');
   const open = openManifests().find(same(name, machine.id));
+  if (open?.cleanups) fail(409, `the time of an earlier setup of ${name} ran out, and it is being deleted there: use another name`);
   if (open) fail(409, `${name} is being set up on ${machine.target} already, as ${open.id} until ${new Date(open.until).toTimeString().slice(0, 5)}`);
   const m = declare(machine, { template: name, owns: [folder(name)], minutes });
   const r = await onMachine(machine, `mkdir -p ${folder(name)}`, { timeout: 30000 });
@@ -51,7 +52,7 @@ export async function setup(machine, { name, minutes }) {
 /// Closes a setup: jobs can start from the template from now on. With `discard` it is deleted.
 export async function saveTemplate(machines, { id, discard }) {
   const m = find(id);
-  if (m.cleanups) fail(409, `the time of ${id} ran out and its template is being deleted. Set it up again`);
+  if (m.cleanups) fail(409, `the time of ${id} ran out and its template is being deleted. Set it up again under another name`);
   const machine = machines.find((x) => x.id === m.machineId) ?? fail(503, `${m.target} does not answer right now`);
   const dir = folder(m.template);
   const r = await onMachine(machine, discard === true ? `chmod -R u+w ${dir} 2>/dev/null; rm -rf ${dir}`

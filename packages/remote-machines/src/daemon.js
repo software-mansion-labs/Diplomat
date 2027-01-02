@@ -478,6 +478,7 @@ function onListening() {
   firstScan.then(() => openQueue({
     machines: () => snapshot.machines,
     answering: () => [...snapshot.machines, ...snapshot.excluded.filter((m) => m.status === 'ok')],
+    isExcluded: (id) => snapshot.excluded.some((m) => m.id === id && m.status === 'excluded'),
     resolve: usable, log, publish,
   }));
   watchConfig();

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The per-agent stdio MCP server. Claude Code launches one per session; it is a thin
 // forwarder to the shared remote-machines daemon, which it starts. Its pid tells the
-// daemon a session is still around (the daemon exits once none is).
+// daemon a session is still around.
 //
 // The steering lives in three places an agent cannot miss: the `instructions` on the
 // handshake (injected whenever the server is connected), `list-machines` marked
@@ -33,9 +33,9 @@ const INSTRUCTIONS =
   'the minutes you ask, ONLY to put packages, checkouts and caches into one folder, which every job then starts ' +
   'from a fresh copy of. Close it with save-template. SSH is for nothing else: no build, test, render or other ' +
   'work ever runs over it.\n' +
-  '3. Call submit-job with the command, the machines it can run on and its quota: cores, memory, minutes. A job ' +
-  'that goes over its quota is killed, so declare what it needs with some margin, but no more: a smaller job ' +
-  'starts sooner.\n' +
+  '3. Call submit-job with the command, the machines it can run on and its quota: cores, memory, minutes. Over its ' +
+  'memory or time a job is killed, over its cores it is slowed down to them or killed. Declare what it needs with ' +
+  'some margin, but no more: a smaller job starts sooner.\n' +
   `4. Run \`node '${CLI}' wait <job id>\` in the background. It exits when the job has ended or needs a look. ` +
   'extend-job gives more time only to a job that declared progress and still makes it.\n' +
   '5. Call get-job-results, which brings back its outputs and log, and deletes the job there.\n' +
@@ -51,8 +51,8 @@ const TOOLS = [
   {
     name: 'list-machines',
     description:
-      'List the machines that run jobs, best first: what each can do (OS, CPU, GPU, RAM, toolchains), its ' +
-      'operator\'s note, its templates, and the room it has for jobs right now, plus this machine for ' +
+      'List the machines that run jobs, best first: what each can do (OS, CPU, GPU, RAM, the common tools on ' +
+      'its PATH), its operator\'s note, its templates, and the room it has for jobs right now, plus this machine for ' +
       'comparison. Call it BEFORE any build, test run or other work that produces an artifact, and submit that ' +
       'work with submit-job. Load is re-read every minute; pass refresh: true to rediscover machines and ' +
       're-read everything now (takes a few seconds).',
@@ -70,12 +70,12 @@ const TOOLS = [
       'Open a machine to direct SSH for a limited time, to make a template or change one: a folder with the ' +
       'packages, checkouts and caches your jobs need, which each job starts from a copy of. Reuse one that ' +
       'list-machines shows when it fits. Install and download only; builds, tests and renders are jobs. Jobs ' +
-      'that start from it wait until you call save-template. If the time runs out first, the folder is deleted.',
+      'that start from a template wait while it is being changed. If the time runs out first, the folder is deleted.',
     inputSchema: {
       type: 'object',
       properties: {
         machine: { type: 'string', description: 'The machine, as list-machines names it.' },
-        name: { type: 'string', description: 'Lowercase letters, digits and dashes, after the project and what it is for: "argent-node".' },
+        name: { type: 'string', description: 'Up to 40 lowercase letters, digits and dashes, after the project and what it is for: "argent-node".' },
         minutes: { ...MINUTES, description: `How long you need, up to ${MAX_MINUTES}.` },
       },
       required: ['machine', 'name', 'minutes'],
@@ -106,8 +106,8 @@ const TOOLS = [
     description:
       'Queue a command to run on one of the machines you list, once one of them has room for the quota you ' +
       'declare. It runs in a folder of its own: a copy of the template with your inputs over it. That folder is ' +
-      'deleted when the command ends, except for what outputs names. Going over the quota kills it. Jobs start ' +
-      'in the order they came; a later one goes first only where that holds nobody up.',
+      'deleted when the command ends, except for what outputs names. Jobs start in the order they came; a later ' +
+      'one goes first only where that holds nobody up.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -116,8 +116,10 @@ const TOOLS = [
           type: 'string',
           description:
             'Shell commands, run with the login PATH and stopped at the first that fails. $DIPLOMAT_CORES is the ' +
-            'cores you declared: pass it to tools that would take all there are. $DIPLOMAT_TEMPLATE is the ' +
-            'template itself; write there only what later jobs may reuse, like a build cache.',
+            'cores you declared: pass it to tools that would take all there are. $DIPLOMAT_CACHE is a folder kept ' +
+            'with the template and not copied, for build caches that can take several jobs at once. ' +
+            '$DIPLOMAT_TEMPLATE is the template itself, only to be read. A container is outside the quota and ' +
+            'outlives the job: give docker run --rm, --cpus and --memory.',
         },
         machines: {
           type: 'array', items: { type: 'string' }, minItems: 1,
@@ -128,15 +130,16 @@ const TOOLS = [
           type: 'string',
           description:
             'The absolute path of a folder here, packed as it is now: in a git checkout the files git tracks or ' +
-            'would (no .git, nothing ignored), else all but node_modules.',
+            'would (no .git, nothing ignored), else all but .git, node_modules and .env files. They only add to ' +
+            'the template: a file deleted here is still there if the template has it.',
         },
         outputs: {
           type: 'array', items: { type: 'string' },
-          description: 'What to keep of the job\'s folder: paths or patterns, like "dist" or "out/*.png". Its log is always kept.',
+          description: 'What to keep of the job\'s folder: folders, kept whole, or files, like "dist" or "out/*.png". No ** or {a,b}. Its log is always kept.',
         },
-        cores: { type: 'integer', minimum: 1, description: 'The most cores it uses.' },
-        memoryGb: { type: 'number', minimum: 0.1, description: 'The most memory all its processes use together, in GB.' },
-        minutes: { ...MINUTES, description: 'The longest it runs, on the slowest machine you listed.' },
+        cores: { type: 'integer', minimum: 1, description: 'The most cores it uses. Over them it is slowed down, or killed where the machine cannot do that.' },
+        memoryGb: { type: 'number', minimum: 0.1, description: 'The most memory all its processes use together, in GB. Over it the job is killed.' },
+        minutes: { ...MINUTES, description: 'The longest it runs, on the slowest machine you listed. Past it the job is killed.' },
         gpu: { type: 'boolean', description: 'Whether it keeps the GPU busy. One such job at a time runs on a machine.' },
         progress: {
           type: 'object',

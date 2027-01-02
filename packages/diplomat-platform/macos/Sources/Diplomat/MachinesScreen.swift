@@ -335,7 +335,7 @@ enum MachinesUI {
     }
 
     static let idleNote = "Idle, which is not an error: the daemon exits 10 minutes after "
-        + "its last agent session and starts with the next one."
+        + "its last agent session and job, and starts with the next one."
 
     static let restartHelp = "Stop the running daemon and start this checkout's. Its table "
         + "is rebuilt by the next scan."
@@ -457,9 +457,9 @@ enum MachinesUI {
     static func status(_ j: MachineJob, now: Date) -> String {
         switch j.state {
         case .waiting: return "submitted \(ago(j.submittedAt, now: now))"
-        case .starting: return "starting"
         case .ended: return "\(j.outcome ?? "ended") \(ago(j.endedAt, now: now))"
-        case .running where j.stopping: return "stopping"
+        case .starting where j.stopping, .running where j.stopping: return "stopping"
+        case .starting: return "starting"
         case .running where j.preparing: return "copying its files"
         case .running: break
         }

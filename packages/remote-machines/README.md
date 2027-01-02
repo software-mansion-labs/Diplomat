@@ -62,30 +62,33 @@ So a machine is never planned past 100%, and a job that hangs ends at its own li
 
 `node src/cli.js wait <id>`, which an agent runs in the background, exits when a job has
 ended (0 done, 1 anything else) or needs a look (3: it stalled, seems to hang, or has used
-80% of its time).
+80% of its time and can be extended).
 
-**Room** ([`src/schedule.js`](src/schedule.js)). 15% of a machine's cores and 10% of its
-memory (at least one core and 1 GB) are kept free. Of the rest, a running job takes what it
-declared, whether it uses it or not, and work from outside the queue takes the most it used
-over the last minute. A machine takes no job while its load is above its core count, its
+**Room** ([`src/schedule.js`](src/schedule.js)). Jobs never have the last 15% of a machine's
+cores or 10% of its memory (at least one core and 1 GB). Work from outside the queue counts
+at what it uses, for cores the most of the last minute, and takes that share up first. A
+running job counts at what it declared, whether it uses it or not. A machine takes no job while its load is above its core count, its
 memory pressure is critical or under 10 GB of its disk is free, and one job at a time has
-its GPU. At most one job starts per machine and round (15 s, `RM_JOB_POLL_MS`).
+its GPU. At most one job starts on a machine per round, which comes every 15 s
+(`RM_JOB_POLL_MS`) and after a job was submitted, started, extended or cancelled.
 
 **Order.** First come, first served. A job passes one that came before only if its own
-quota ends before the other could start anyway, or if what the other waits for is not a job.
+quota ends before the other could start anyway, if it takes another machine than the one
+where the other can start first, or if what the other waits for is not a job.
 
 **On the machine** ([`src/job.sh`](src/job.sh)). A job gets `~/offload/jobs/<id>/work`: a
 copy of its template (a clone on APFS, a reflink where the disk has them) with its inputs
-over it. A supervisor there ends the job, with every process it started, when it goes over
-its time or memory, uses over 1.25 times its cores for a minute, or leaves under 3 GB of
-disk. It needs nothing from this side, so the limits hold while the daemon or the network is
+over it. Of the template only `.shared`, which the job knows as `$DIPLOMAT_CACHE`, is not
+copied: jobs keep build caches there. A supervisor there ends the job, with every process it started, when it goes over
+its time or memory, uses over 1.25 times its cores for a minute (at least half a core more),
+or leaves under 3 GB of disk. It needs nothing from this side, so the limits hold while the daemon or the network is
 down. Where systemd runs the user's processes, the kernel holds the job to its memory and
 cores as well; that needs lingering, which the supervisor turns on for its own user. When the
 command ends, what `outputs` names is kept and the rest is deleted.
 
 **More time.** `extend-job` runs the job's progress command and judges what it printed so
-far: no extension for a job that stalled (no step for three minutes, or for twice what a
-step takes it), slowed to under a quarter of its pace or needs over a day more. Otherwise it
+far: no extension for a job that stalled (no step for twice what a step takes it, and three
+minutes at least), slowed to under a quarter of its pace or needs over a day more. Otherwise it
 gets what it asks for, up to what it still needs at its pace and a quarter more.
 
 Jobs are kept in `jobs.json`, with packed inputs in `jobs/` until they start. A job goes on
@@ -185,8 +188,8 @@ averages, memory (macOS `kern.memorystatus_level` and pressure level, Linux
 `MemAvailable`), swap, free disk in `$HOME`, boot time, machine id, NVIDIA GPU usage and
 the number of SSH sessions open on it (other than the probe's own; on macOS, only those of
 the user it logs in as, since other users' process titles are hidden).
-A `full` probe adds the OS, CPU, GPUs, Xcode, and the toolchains on the login shell's
-PATH (the one agents are told to run work under).
+A `full` probe adds the OS, CPU, GPUs, Xcode, and which of a list of common tools are on the
+login shell's PATH (the one jobs run with).
 
 The daemon re-reads the load of every machine that has answered every minute
 (`RM_PROBE_INTERVAL_MS`), including one that has since stopped; a machine that answered

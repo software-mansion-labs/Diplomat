@@ -345,7 +345,7 @@ def test_a_machine_says_what_jobs_have_of_it_and_what_is_left(room, jobs, line):
      "0% · 36 min of 1 h 30 min"),
     ({"progress": None}, "36 min of 1 h 30 min"),
     ({"trouble": "stalled: no progress for 12 min"}, "36 min of 1 h 30 min"),
-    ({"preparing": True}, "starting"),
+    ({"preparing": True}, "copying its files"),
     ({"state": "starting"}, "starting"),
     ({"stopping": True}, "stopping")])
 def test_a_started_job_says_how_far_it_is(extra, status):

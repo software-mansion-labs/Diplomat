@@ -15,7 +15,8 @@
 #   status     key=value, rewritten every TICK seconds
 #   log        what the command prints
 #   progress   "<seconds run> <value>" a line
-#   work/      the command's folder: a copy of the template, the inputs over it. Deleted at the end
+#   work/      the command's folder: a copy of the template, but for its .shared, with the inputs
+#              over it. Deleted at the end
 #   results/   what `outputs` matched, moved out of work/
 #
 # A job is its command's process and everything that came from it: children, whatever shares
@@ -116,7 +117,7 @@ as_login() {
 
 quota_env() {
   export DIPLOMAT_JOB="$id" DIPLOMAT_WORK="$dir/work" DIPLOMAT_CORES="$cores"
-  [ -z "$template" ] || export DIPLOMAT_TEMPLATE="$ROOT/templates/$template"
+  [ -z "$template" ] || export DIPLOMAT_TEMPLATE="$ROOT/templates/$template" DIPLOMAT_CACHE="$ROOT/templates/$template/.shared"
   # How the common build tools are told their number of parallel jobs.
   export MAKEFLAGS="-j$cores" CMAKE_BUILD_PARALLEL_LEVEL="$cores" CARGO_BUILD_JOBS="$cores" \
     GOMAXPROCS="$cores" RAYON_NUM_THREADS="$cores" OMP_NUM_THREADS="$cores"
@@ -136,17 +137,21 @@ work)
   load_job "$1"
   quota_env
   prepare() {
+    mkdir -p work
     if [ -n "$template" ]; then
       from=$ROOT/templates/$template
       [ -d "$from" ] || { echo "the template $template is not on this machine"; return 1; }
-      # A clone where the disk can make one (it takes no room until something changes), else a copy.
-      if [ "$os" = Darwin ]; then
-        cp -cRp "$from" work 2>/dev/null || { rm -rf work; cp -Rp "$from" work; }
-      else
-        cp -a --reflink=auto "$from" work
-      fi || return 1
+      # Clones where the disk can make them (they take no room until something changes), else
+      # copies.
+      for f in "$from"/* "$from"/.[!.]* "$from"/..?*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        [ "${f##*/}" != .shared ] || continue
+        if [ "$os" = Darwin ]; then cp -cRp "$f" work/
+        else cp -a --reflink=auto "$f" work/
+        fi || return 1
+      done
+      mkdir -p "$from/.shared" || return 1
     fi
-    mkdir -p work
     [ ! -f inputs.tgz ] || { tar -xzf inputs.tgz -C work && rm -f inputs.tgz; }
   }
   if prepare >> log 2>&1; then
@@ -321,8 +326,8 @@ S
       for f in $pattern; do
         [ -e "$f" ] || [ -L "$f" ] || continue
         found=1
-        into=../results/$(dirname "$f")
-        mkdir -p "$into" && mv "$f" "$into/"
+        into=../results/$(dirname "./$f")
+        mkdir -p "$into" && mv "./$f" "$into/"
       done
       [ -n "$found" ] || echo "$pattern" >> ../missing
     done

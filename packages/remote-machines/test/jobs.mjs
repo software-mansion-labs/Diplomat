@@ -72,7 +72,7 @@ try {
   await until(async () => (await state()).machines.length === 2, 'both answer');
 
   await check('a template is made in a limited time, and is there for jobs once saved', async () => {
-    for (const name of ['Node', '../x', '', undefined]) await refused(setup('open', { machine: 'tower', name, minutes: 5 }), 400, /name must be lowercase/);
+    for (const name of ['Node', '../x', '', undefined]) await refused(setup('open', { machine: 'tower', name, minutes: 5 }), 400, /name must be up to 40 lowercase/);
     const s = await setup('open', { machine: 'tower', name: 'node', minutes: 5 });
     assert.deepEqual([s.folder, s.existed, s.target], ['offload/templates/node', false, 'tower']);
     await refused(setup('open', { machine: 'tower', name: 'node', minutes: 5 }), 409, new RegExp(`already, as ${s.id} until`));
@@ -97,6 +97,7 @@ try {
       [{ task: ' ' }, 400, /task is required/], [{ machines: [] }, 400, /machines must list/], [{ machines: ['nope'] }, 404, /no usable machine is called "nope"/],
       [{ machines: ['tower', 'mini'], template: 'node' }, 404, /node is not set up on mini/], [{ template: 'nope' }, 404, /no template is called nope/],
       [{ outputs: ['../secrets'] }, 400, /outputs must list/], [{ outputs: ['/etc/passwd'] }, 400, /outputs must list/], [{ outputs: ['$(id)'] }, 400, /outputs must list/],
+      [{ outputs: ['frames/**/*.png'] }, 400, /no \*\* and no/], [{ outputs: ['a.{js,css}'] }, 400, /no \*\* and no/], [{ outputs: ['./'] }, 400, /outputs must list/],
       [{ inputs: 'src' }, 400, /inputs must be the absolute path/], [{ progress: { command: 'echo 1' } }, 400, /progress needs/]]) {
       await refused(submit('true', over), code, message);
     }
@@ -113,9 +114,17 @@ try {
     write(path.join(src, 'app', '.env.local'), 'SECRET=1\n');
     execFileSync('sh', ['-c', 'git init -q && git add main.txt .gitignore'], { cwd: src });
     write(path.join(src, 'main.txt'), 'edited\n');
+    // A submodule, and a repository git was not told of.
+    for (const repo of ['sub', 'wt']) {
+      write(path.join(src, repo, `${repo}.txt`), 'a repository in it\n');
+      write(path.join(src, repo, '.env'), 'SECRET=1\n');
+      execFileSync('sh', ['-c', `git init -q && git add ${repo}.txt && git -c user.name=t -c user.email=t@t commit -qm t`], { cwd: path.join(src, repo) });
+    }
+    execFileSync('sh', ['-c', 'git -c protocol.file.allow=always submodule --quiet add ./sub sub 2>/dev/null'], { cwd: src });
+    write(at('tower', 'templates', 'node', '.shared', 'cache'), 'from a job before\n');
     const { id } = await submit(`find . -type f | sort; cat pkg/lib.txt main.txt; mkdir -p "out dir"
 echo made > "out dir/a.txt"; echo made > "out dir/b.log"; echo changed > pkg/lib.txt
-echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt"; echo problem >&2`, {
+echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt" "$DIPLOMAT_CACHE/cache"; echo problem >&2`, {
       template: 'node', inputs: src, outputs: ['out dir/*.txt', 'pkg/lib.txt', 'nothing/*'], cores: 2,
     });
     const ended = await reaches(id, 'ended');
@@ -124,7 +133,7 @@ echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt"; e
     const r = await fetched(id);
     assert.deepEqual([r.files.sort(), r.missing], [['out dir/a.txt', 'pkg/lib.txt'], ['nothing/*']]);
     assert.deepEqual([r.read('out dir/a.txt'), r.read('pkg/lib.txt')], ['made\n', 'changed\n']);
-    assert.equal(r.read(`${id}.log`), './.gitignore\n./main.txt\n./my file.txt\n./pkg/lib.txt\nfrom the template\nedited\ncores 2 -j2\nfrom the template\nproblem\n');
+    assert.equal(r.read(`${id}.log`), './.gitignore\n./.gitmodules\n./main.txt\n./my file.txt\n./pkg/lib.txt\n./sub/sub.txt\nfrom the template\nedited\ncores 2 -j2\nfrom the template\nfrom a job before\nproblem\n');
     assert.ok(!fs.existsSync(at('tower', 'jobs', id)), 'nothing is left there');
     assert.equal(fs.readFileSync(at('tower', 'templates', 'node', 'pkg', 'lib.txt'), 'utf8'), 'from the template\n');
     assert.deepEqual((await state()).jobs, []);
@@ -326,6 +335,7 @@ echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt"; e
     assert.match(taken.prompt, /\(template node\) and left without finishing/);
     assert.deepEqual((await state()).templates, []);
     await refused(setup('save', { id: left.id }), 409, /ran out and its template is being deleted/);
+    await refused(setup('open', { machine: 'tower', name: 'node', minutes: 5 }), 409, /is being deleted there: use another name/);
     await callDaemon('POST', '/manifest/end', { id: left.id });
   });
 

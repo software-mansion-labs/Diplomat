@@ -52,7 +52,7 @@ function jobState(j) {
     const why = j.why.map((w) => `${w.target}: ${w.reason}`).join('; ') || 'its machines are being read';
     return `waiting, number ${j.position} in the queue, for ${quota} and ${mins(j.limitS)}. ${why}`;
   }
-  if (j.state === 'starting') return `starting on ${j.target}`;
+  if (j.state === 'starting') return `${j.stopping ? 'being stopped' : 'starting'} on ${j.target}`;
   if (j.state === 'ended') {
     const peak = j.peakCpu == null ? '' : ` It used up to ${one(j.peakCpu)} of ${cores(j.cores)} and ${size(j.peakRssMb)} of ${size(j.memoryMb)}.`;
     return `${j.outcome}${j.target ? ` on ${j.target} after ${mins(j.usedS)}` : ''}: ${j.detail}.${peak}`;
@@ -71,6 +71,9 @@ function jobState(j) {
 /// One job on a line: "j-1a2b3c4d (render intro) running on mac, 12 min of 30 min, ...".
 export const formatJob = (j) => `${j.id} (${j.task}) ${jobState(j)}`;
 
+// What must not go along: secrets, and packages built for another machine.
+const LEAVE = "--exclude .git --exclude node_modules --exclude .env --exclude '.env.*'";
+
 export function formatSetup(m) {
   const { ssh, rsync } = reach(m);
   return `${m.target} is open to you until ${clock(m.until)}, as ${m.id}. ${m.existed ? 'The template is there already: change what you need.' : 'The template is empty.'}
@@ -79,7 +82,7 @@ Work only in ~/${m.folder} there, through a login shell (a plain \`ssh <target> 
   cd ${m.folder} && ...
   EOF
   ${rsync(m.folder)}
-A job gets a copy of it as its folder, at another path. What cannot be moved, like a Python venv, it can use from the template itself, as $DIPLOMAT_TEMPLATE. Install and download only: builds, tests and renders are jobs.
+A job gets a copy of it as its folder, at another path. What cannot be moved, like a Python venv, it can use from the template itself, as $DIPLOMAT_TEMPLATE. Leave the project's own files out: a job's inputs bring them, and only add to what is here. Install and download only: builds, tests and renders are jobs.
 When it is ready, call save-template with id ${m.id}. Past ${clock(m.until)} it is deleted; extend-setup moves that.`;
 }
 
@@ -115,8 +118,8 @@ function reach(m) {
   const port = /^ssh:\/\/(.+):(\d+)$/.exec(m.target);
   const at = port ? `${m.user}@${m.hostname}` : m.target;
   return port
-    ? { ssh: `ssh -p ${port[2]} ${at}`, rsync: (to) => `rsync -az -e 'ssh -p ${port[2]}' <dir>/ ${at}:${to}/` }
-    : { ssh: `ssh ${at}`, rsync: (to) => `rsync -az <dir>/ ${at}:${to}/` };
+    ? { ssh: `ssh -p ${port[2]} ${at}`, rsync: (to) => `rsync -az ${LEAVE} -e 'ssh -p ${port[2]}' <dir>/ ${at}:${to}/` }
+    : { ssh: `ssh ${at}`, rsync: (to) => `rsync -az ${LEAVE} <dir>/ ${at}:${to}/` };
 }
 
 function machine(m, now, s) {

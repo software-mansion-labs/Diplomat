@@ -16,7 +16,7 @@ dataset, a benchmark - **prefer a job over running it here**:
 2. If no template has what the job needs, `setup-template`, put the packages and caches in
    its folder over SSH, and `save-template`.
 3. `submit-job` with the command, every machine that can run it, and its quota: cores,
-   memory, minutes. Over its quota a job is killed.
+   memory, minutes. Over its memory or its time a job is killed.
 4. Run the wait command it answers with in the background. `extend-job` gives more time
    only to a job that declared progress and still makes it.
 5. `get-job-results`.

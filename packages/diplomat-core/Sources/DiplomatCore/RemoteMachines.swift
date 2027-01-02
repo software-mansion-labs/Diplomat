@@ -306,7 +306,7 @@ public struct MachineCleanups: Decodable, Equatable {
 
     /// The cleanups the daemon had due when it last published.
     public let due: [Cleanup]
-    /// When each declared use of a machine ends.
+    /// When each open setup of a template ends.
     private let ends: [Date]
 
     public init(from decoder: Decoder) throws {
@@ -322,7 +322,7 @@ public struct MachineCleanups: Decodable, Equatable {
 
     private enum CodingKeys: String, CodingKey { case cleanups, manifests }
 
-    /// Whether a declared use has run out of time. Read off the manifests, as a daemon that
+    /// Whether a template's setup has run out of time. Read off the manifests, as a daemon that
     /// is not running publishes no cleanup.
     public func timeIsUp(now: Date) -> Bool { ends.contains { $0 <= now } }
 

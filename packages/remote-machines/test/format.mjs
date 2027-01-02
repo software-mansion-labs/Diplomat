@@ -41,9 +41,9 @@ check('a non-22 port is spelled out for ssh and rsync', () => {
   const open = (target) => formatSetup({ id: 'm-1', target, hostname: 'box.local', user: 'b', folder: 'offload/templates/x', until: '2026-11-09T13:30:00Z', existed: false });
   const odd = open('ssh://box.local:2222');
   assert.ok(odd.includes("\n  ssh -p 2222 b@box.local '$SHELL -l -s' <<'EOF'\n"), odd);
-  assert.ok(odd.includes("\n  rsync -az -e 'ssh -p 2222' <dir>/ b@box.local:offload/templates/x/\n"), odd);
+  assert.ok(odd.includes("\n  rsync -az --exclude .git --exclude node_modules --exclude .env --exclude '.env.*' -e 'ssh -p 2222' <dir>/ b@box.local:offload/templates/x/\n"), odd);
   const plain = open('alpha');
-  assert.ok(plain.includes("\n  ssh alpha '$SHELL -l -s' <<'EOF'\n") && plain.includes('\n  rsync -az <dir>/ alpha:offload/templates/x/\n'), plain);
+  assert.ok(plain.includes("\n  ssh alpha '$SHELL -l -s' <<'EOF'\n") && plain.includes('\n  rsync -az --exclude .git --exclude node_modules --exclude .env --exclude \'.env.*\' <dir>/ alpha:offload/templates/x/\n'), plain);
 });
 
 check('a changed host key is told apart from a never-accepted one', () => {

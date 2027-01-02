@@ -27,7 +27,7 @@ const CLAUDE_MD_BODY = [
   'run, package, container image, render, video, generated docs, dataset, benchmark), **call',
   '`list-machines` first and prefer `submit-job` over running it here**: the command, every machine',
   'that can run it, and its quota in cores, memory and minutes. It starts once a machine has room, and',
-  'is killed when it goes over its quota. Run the wait command `submit-job` answers with in the',
+  'is killed when it goes over its memory or its time. Run the wait command `submit-job` answers with in the',
   'background, then call `get-job-results`. `extend-job` gives more time only to a job that declared',
   'progress and still makes it.',
   '',

@@ -402,7 +402,7 @@ def read_state() -> Snapshot | None:
 
 @dataclass(frozen=True)
 class Cleanup:
-    """What an agent left on a machine past the time it declared."""
+    """A template's setup on a machine that ran out of the time its agent declared."""
 
     id: str
     label: str
@@ -410,7 +410,7 @@ class Cleanup:
 
 
 #: ``dispatch_agent``'s answer for a cleanup the daemon no longer has due: its agent
-#: extended or ended the use, or the machine stopped answering.
+#: extended the setup or saved the template, or the machine stopped answering.
 VERDICT_NOT_DUE = "not-due"
 
 
@@ -424,7 +424,7 @@ def cleanups() -> tuple[Cleanup, ...]:
 
 
 def time_is_up(now: float) -> bool:
-    """Whether a declared use of a machine has run out of time. Read off the manifests, as
+    """Whether a template's setup has run out of time. Read off the manifests, as
     a daemon that is not running publishes no cleanup."""
     rows = _obj(_read_json(state_path())).get("manifests")
     ends = (da.parse_instant(_obj(m).get("until")) for m in (rows if isinstance(rows, list) else ()))
@@ -643,8 +643,10 @@ def job_status(j: Job) -> str:
     """Where a started job is, in a few words."""
     if j.stopping:
         return "stopping"
-    if j.state == "starting" or j.preparing:
+    if j.state == "starting":
         return "starting"
+    if j.preparing:
+        return "copying its files"
     time = f"{span(j.used_s)} of {span(j.limit_s)}"
     if j.progress is None or j.trouble:
         return time

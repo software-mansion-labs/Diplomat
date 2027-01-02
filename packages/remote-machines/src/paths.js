@@ -50,8 +50,8 @@ export const PROBE_TIMEOUT_MS = Number(process.env.RM_PROBE_TIMEOUT_MS) || 20 * 
 // Two load readings closer than this are dominated by which 5-second kernel tick each
 // fell after, so "load since the last scan" keeps its previous value instead.
 export const LOAD_GAP_MIN_MS = Number(process.env.RM_LOAD_GAP_MIN_MS) || 45 * 1000;
-// The daemon exits once no agent session has been connected for this long; the next
-// session's MCP server starts it again.
+// The daemon exits once there has been no agent session, open setup or unfinished job for this
+// long; the next session's MCP server starts it again.
 export const IDLE_EXIT_MS = Number(process.env.RM_IDLE_EXIT_MS) || 10 * 60 * 1000;
 // How far back history.json reaches.
 export const HISTORY_MS = Number(process.env.RM_HISTORY_MS) || 24 * 60 * 60 * 1000;

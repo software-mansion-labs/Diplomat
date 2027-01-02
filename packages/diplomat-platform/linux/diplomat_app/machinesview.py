@@ -58,7 +58,7 @@ OLD_DAEMON_NOTE = ("The daemon predates this screen; restart it to read usage an
                    "exclusions.")
 
 IDLE_NOTE = ("Idle, which is no fault: the daemon exits 10 min after its last agent "
-             "session and starts with the next one. Refresh starts it now.")
+             "session and job, and starts with the next one. Refresh starts it now.")
 
 #: The feed's remote-machines lines.
 EVENT_ACTIONS = frozenset({

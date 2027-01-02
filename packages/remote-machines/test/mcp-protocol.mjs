@@ -97,7 +97,7 @@ try {
     const id = opened.text.match(/^buildbox is open to you until \d\d:\d\d, as (m-\w+)\. The template is empty\.\n/)?.[1];
     assert.ok(id, opened.text);
     assert.match(opened.text, /\n {2}ssh buildbox '\$SHELL -l -s' <<'EOF'\n {2}cd offload\/templates\/argent && /);
-    assert.match(opened.text, /\n {2}rsync -az <dir>\/ buildbox:offload\/templates\/argent\/\n/);
+    assert.match(opened.text, /\n {2}rsync -az --exclude .+ <dir>\/ buildbox:offload\/templates\/argent\/\n/);
     assert.match((await call('extend-setup', { id, minutes: 60 })).text, /^Open until \d\d:\d\d\.$/);
     assert.match((await call('list-machines')).text, /being set up: argent \(until/);
     fs.writeFileSync(path.join(sb.home('buildbox'), 'offload', 'templates', 'argent', 'x'), 'from the template\n');

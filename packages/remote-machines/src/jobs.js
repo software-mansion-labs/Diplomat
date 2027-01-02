@@ -52,9 +52,10 @@ function find(id) {
   return j;
 }
 
-let set; // {machines, answering, resolve, log, publish}: what the daemon lends
+let set; // {machines, answering, isExcluded, resolve, log, publish}: what the daemon lends
 /// `machines()` are the usable ones, best first, and `answering()` also the paused ones, whose
-/// jobs are looked after to their end; `resolve(name)` finds a usable one or throws.
+/// jobs are looked after to their end; `isExcluded(id)` says which are out for good;
+/// `resolve(name)` finds a usable one or throws.
 export function openQueue(lent) {
   set = lent;
   for (const name of readdir(JOBS_DIR)) if (!jobs.some((j) => j.id === name)) fs.rmSync(folder(name), { recursive: true, force: true });
@@ -72,12 +73,13 @@ function number(v, name, least, most, whole = false) {
   return v;
 }
 
-// Relative to the job's folder and never out of it: they are moved on the machine, unquoted.
+// Relative to the job's folder, never out of it and not the folder itself: they are moved on
+// the machine, unquoted. sh has no ** and no {a,b}, and would take them for something else.
 function patterns(outputs) {
   const list = outputs === undefined ? [] : outputs;
-  const ok = Array.isArray(list) && list.every((p) => typeof p === 'string' && p.trim() && !/[\n\r`$\\]/.test(p)
+  const ok = Array.isArray(list) && list.every((p) => typeof p === 'string' && p.trim() && !/[\n\r`$\\{}]|\*\*/.test(p) && path.normalize(`${p.trim()}/`) !== './'
     && !p.startsWith('/') && !p.startsWith('~') && !p.split('/').includes('..'));
-  if (!ok) fail(400, 'outputs must list paths or patterns inside the job\'s folder, like "dist" or "out/*.png"');
+  if (!ok) fail(400, 'outputs must list paths inside the job\'s folder, like "dist" or "out/*.png", with no ** and no {a,b}: a folder is kept with all that is in it');
   return list.map((p) => p.trim());
 }
 
@@ -129,8 +131,8 @@ export async function submit({ task, command, machines: names, template, inputs,
   return view(job);
 }
 
-// Packs a folder: of a git checkout what git tracks or would, of any other everything but
-// what a machine makes for itself. Untracked .env files stay here.
+// Packs a folder: of a git checkout what git tracks or would, its submodules included, of any
+// other everything but what a machine makes for itself. Untracked .env files stay here.
 async function pack(dir, id) {
   if (typeof dir !== 'string' || !path.isAbsolute(dir) || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
     fail(400, 'inputs must be the absolute path of a folder on this machine');
@@ -138,12 +140,13 @@ async function pack(dir, id) {
   fs.mkdirSync(folder(id), { recursive: true });
   const git = (args) => collect('git', ['-C', dir, 'ls-files', '-z', ...args]);
   const secret = (f) => /(^|\/)\.env(\.[^/]*)?$/.test(f);
-  const tracked = await git(['-c']);
+  const tracked = await git(['-c', '--recurse-submodules']);
   const args = ['-czf', path.join(folder(id), 'inputs.tgz'), '-C', dir];
   let list = '';
   if (tracked.code === 0) {
     const files = [...tracked.stdout.split('\0'), ...(await git(['-o', '--exclude-standard'])).stdout.split('\0').filter((f) => !secret(f))];
-    list = [...new Set(files)].filter((f) => f && fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false })).join('\0');
+    // A repository git has not been told of is one entry, a folder, which tar would take whole.
+    list = [...new Set(files)].filter((f) => f && fs.lstatSync(path.join(dir, f), { throwIfNoEntry: false })?.isDirectory() === false).join('\0');
     args.push('--null', '-T', '-');
   } else args.push('--exclude', 'node_modules', '--exclude', '.git', '--exclude', '.env', '--exclude', '.env.*', '.');
   const r = await collect('tar', args, list);
@@ -383,7 +386,7 @@ while [ ! -f status ] && [ $n -lt 20 ]; do n=$((n + 1)); sleep 1; done
 // ---- while it runs, and after -----------------------------------------------
 
 const machineOf = (job) => set.answering().find((m) => m.id === job.machineId)
-  ?? fail(503, `${job.target} does not answer right now. The job goes on there without us`);
+  ?? fail(503, `${job.target} ${set.isExcluded(job.machineId) ? 'was taken out of the pool' : 'does not answer right now'}. ${job.state === 'ended' ? 'What the job left is still there' : 'The job goes on there'}`);
 
 /// More time for a job whose progress, read now, earns it (judge).
 export async function extend({ id, minutes }) {
@@ -489,7 +492,7 @@ function expire() {
 
 // What may be wrong with a running job, or null.
 function trouble(j, p) {
-  if (j.silentSince) return `${j.target} has not answered since ${new Date(j.silentSince).toTimeString().slice(0, 5)}`;
+  if (j.silentSince) return `${j.target} ${set.isExcluded(j.machineId) ? 'is out of the pool and unread' : 'has not answered'} since ${new Date(j.silentSince).toTimeString().slice(0, 5)}`;
   if (p?.stalled) return p.value == null ? 'no progress read yet' : `stalled: no progress for ${span(p.stalled / 60)}`;
   if (j.run && !j.progress && j.run.quiet >= 300) return `may hang: no CPU use and no output for ${span(j.run.quiet / 60)}`;
   return null;

@@ -64,7 +64,7 @@ export function declare(machine, { template, owns, minutes }) {
 /// Moves the end to `minutes` from now.
 export function update({ id, minutes }) {
   const m = find(id);
-  if (m.cleanups) fail(409, `the time of ${id} ran out and a cleanup agent is deleting its template. Set it up again`);
+  if (m.cleanups) fail(409, `the time of ${id} ran out and a cleanup agent is deleting its template. Set it up again under another name`);
   return replace({ ...m, until: untilIn(minutes) });
 }
 

@@ -5323,10 +5323,9 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Queue a cleanup for each use of a remote machine that ran out of time. The
-    /// remote-machines daemon says which are due, so one its agent extends or ends is not
-    /// offered again. It publishes none while it is not running, so it is started for the
-    /// next poll.
+    /// Queue a cleanup for each template's setup that ran out of time. The remote-machines
+    /// daemon says which are due, so one its agent extends or saves is not offered again. It
+    /// publishes none while it is not running, so it is started for the next poll.
     ///
     /// Not private: the queue self-test drives it.
     func offerCleanups() async {
@@ -5881,8 +5880,8 @@ final class Store: ObservableObject {
         case networkRefused(String)
         /// No daemon took the offer, and none takes any job while that lasts.
         case networkDown(String)
-        /// A cleanup the remote-machines daemon no longer has due: its agent extended or
-        /// ended the use, or the machine stopped answering.
+        /// A cleanup the remote-machines daemon no longer has due: its agent extended the
+        /// setup or saved the template, or the machine stopped answering.
         case notDue
         /// An agent launched, here or through the network: the signal to record the
         /// attempt and start the retry backoff. `.failed` deliberately does NOT count (a

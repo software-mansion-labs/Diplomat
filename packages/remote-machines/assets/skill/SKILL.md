@@ -35,8 +35,16 @@ never reaches the next. Use one that is there already if it fits.
 - A plain `ssh <target> <command>` is not a login shell: its PATH lacks Homebrew and other
   toolchains. Use `ssh <target> '$SHELL -l -s' <<'EOF'`, and give a command that reads stdin
   (`ssh`, `docker run -i`, `read`) `</dev/null`, or it swallows the lines after it.
-- A job's copy is at another path. What cannot be moved, like a Python venv, is used from
-  `$DIPLOMAT_TEMPLATE`, the template itself. A job can also keep a build cache there.
+- A job's copy is at another path each time. What cannot be moved, like a Python venv, is used
+  from `$DIPLOMAT_TEMPLATE`, the template itself, which jobs only read.
+- `$DIPLOMAT_CACHE` is a folder kept with the template and not copied, for what makes the next
+  build faster. Several jobs may use it at once, so put there only caches made for that
+  (ccache, sccache, Gradle, npm). A tool that rebuilds when its path changes needs its sources
+  there too: `rsync` them in and build there, under a lock.
+- Leave the project's own files out of the template. Inputs only add to it, so a file deleted
+  since would still be there.
+- Tests that need the git history: `git clone` the project into a folder of the template, and
+  have the command `git fetch` and `git checkout` the pushed commit in it.
 - To change a template, set it up again under the same name. Jobs that start from it wait.
 
 ## 3. Submit the job
@@ -48,19 +56,24 @@ never reaches the next. Use one that is there already if it fits.
 - `machines`: all that can run it. `template`: what it starts from.
 - `inputs`: a folder here, packed at once and laid over the template. In a git checkout
   that is what git tracks or would: no `.git`, nothing ignored.
-- `outputs`: what to keep, like `dist` or `out/*.png`. Everything else is deleted.
-- `cores`, `memoryGb`, `minutes`: **its quota. Over any of them it is killed.** Take the time
+- `outputs`: what to keep: folders, kept whole, or files, like `dist` or `out/*.png`. There is
+  no `**` and no `{a,b}`. Everything else is deleted.
+- `cores`, `memoryGb`, `minutes`: **its quota. Over its memory or its time it is killed**, over
+  its cores slowed down to them, or killed where the machine cannot do that. Take the time
   on the slowest machine you listed, and a margin. Ask for no more than that, as a smaller
   job starts sooner. Most tools take every core they see, so pass them `$DIPLOMAT_CORES`.
 - `gpu`: whether it keeps the GPU busy.
 - `progress`: for a long task, a command that prints how much is done, and the total.
   Without it the job can never be extended.
 
+A container the command starts is outside the quota and outlives the job, so give `docker run`
+`--rm`, `--cpus` and `--memory`.
+
 ## 4. Wait for it
 
 `submit-job` answers with a wait command. Run that in the background and go on with other
 work: it exits when the job has ended, and when it needs a look because it stalled, seems to
-hang or has used most of its time.
+hang or, if it can be extended, has used most of its time.
 
 - `job-status` shows what a job waits for, what it uses and the end of its log.
 - `extend-job` gives a running job more time, for a render that takes longer than planned. It
