@@ -184,13 +184,13 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
     const go = path.join(sb.dir, 'go');
     const held = `while [ ! -f ${go} ]; do sleep 0.2; done`;
     const first = await submit(held, { cores: 2 });
-    const second = await submit('sleep 1', { cores: 2 });
+    const second = await submit('sleep 1', { cores: 3 });
     const third = await submit(held, { cores: 2, machines: ['mini', 'tower'] });
     await reaches(third.id, 'running');
     const waiting = await until(async () => { const j = await job('status', { id: second.id }); return j.why[0]?.reason.startsWith('needs') && j; }, 'the reason');
     assert.equal(waiting.state, 'waiting');
-    assert.match(formatJob(waiting), /waiting, number 1 in the queue, for 2 cores, 512 MB and 5 min\. tower: needs 2 cores, 1\.\d free: 0\.?\d* of 4 in use, [12]\.?\d* more kept for jobs that just started$/);
-    assert.match(formatSnapshot(await state()), /room for jobs now: 1\.\d of 3 cores, .* · jobs: 1 running \(2 cores, 512 MB\), 1 waiting\n/);
+    assert.match(formatJob(waiting), /waiting, number 1 in the queue, for 3 cores, 512 MB and 5 min\. tower: needs 3 cores, 2\.\d free: 0\.?\d* of 4 in use, [12]\.?\d* more kept for jobs that just started$/);
+    assert.match(formatSnapshot(await state()), /room for jobs now: 2\.\d of 3 cores, .* · jobs: 1 running \(2 cores, 512 MB\), 1 waiting\n/);
     write(go, '');
     const [a, b] = [await reaches(first.id, 'ended'), await reaches(second.id, 'ended')];
     assert.ok(Date.parse(b.startedAt) >= Date.parse(a.endedAt), 'one after the other');
