@@ -29,7 +29,7 @@ const COLLECTED_MS = 24 * 60 * 60 * 1000; // how long a fetched job is still kno
 
 const kept = readJson(JOBS_PATH)?.jobs;
 let jobs = Array.isArray(kept) ? kept : [];
-const readings = new Map(); // machine id -> {at, peaks: [[ms, cores]], busy, load1, loadWaits, availableMb, freeMb, critical, busiest}
+const readings = new Map(); // machine id -> {at, peaks: [[ms, cores]], busy, load1, availableMb, freeMb, critical, busiest}
 const leftAlone = new Map(); // machine id -> until when, after a start failed there
 const sending = new Set(); // ids of the jobs being sent to their machine right now
 let why = new Map(); // job id -> why it did not start in the last round
@@ -275,7 +275,7 @@ async function read(m) {
   const [, most, program] = /^([\d.]+) (.+)$/.exec(machine.busiest ?? '') ?? [];
   const peaks = [...(readings.get(m.id)?.peaks ?? []).filter(([at]) => at >= now - BUSY_MS), [now, busy]];
   readings.set(m.id, {
-    at: now, peaks, busy: peaks.reduce((n, [, c]) => n + c, 0) / peaks.length, load1, loadWaits: machine.load_waits === '1',
+    at: now, peaks, busy: peaks.reduce((n, [, c]) => n + c, 0) / peaks.length, load1,
     availableMb: Number(machine.available_mb), freeMb: Number(machine.free_mb), critical: machine.pressure === '4',
     busiest: program ? { name: program, cores: Number(most) } : null,
   });

@@ -434,7 +434,6 @@ poll)
   if [ "$os" = Darwin ]; then
     sample | outside "$@"
     echo "load1=$(sysctl -n vm.loadavg | awk '{print $2}')"
-    echo load_waits=1 # it counts threads that only wait
     echo "available_mb=$(($(sysctl -n hw.memsize) / 1048576 * $(sysctl -n kern.memorystatus_level) / 100))"
     echo "pressure=$(sysctl -n kern.memorystatus_vm_pressure_level)"
   else

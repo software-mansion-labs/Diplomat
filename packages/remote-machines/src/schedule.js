@@ -34,10 +34,9 @@ const memoryOf = (j) => (j.ranS < 2 * SETTLED_S ? j.memoryMb : between(j.memoryM
 /// blocked}, where `inUse` is the cores all its work uses, `kept` those kept for jobs that just
 /// started, and `blocked` why it takes no job at all, or null. `machine` is {cores, totalMb,
 /// running, reading, share}: `running` its jobs as {cores, memoryMb, usedCores, peakMb, usedMb,
-/// ranS}, `reading` the last {busy, load1, loadWaits, availableMb, freeMb, critical, busiest},
-/// or null, `load1` null where it cannot be read. `loadWaits`: the load counts threads that only
-/// wait, so it does not tell an overload. `busiest` is {name, cores} of what uses most outside
-/// the queue. `share` is the part of the machine jobs may have, where that is not all of it.
+/// ranS}, `reading` the last {busy, load1, availableMb, freeMb, critical, busiest}, or null,
+/// `load1` null where it cannot be read. `busiest` is {name, cores} of what uses most outside the
+/// queue. `share` is the part of the machine jobs may have, where that is not all of it.
 export function room({ cores, totalMb, running, reading, share = 1 }) {
   const most = capacity({ cores, totalMb, share });
   if (!reading) return { cores: 0, memoryMb: 0, inUse: null, kept: 0, outsideCores: null, blocked: 'it has not answered yet' };
@@ -54,10 +53,9 @@ export function room({ cores, totalMb, running, reading, share = 1 }) {
     memoryMb: Math.min(most.memoryMb, totalMb - outsideMb - GB / 2) - sum(running, memoryOf),
   };
   const blocked = reading.load1 == null ? 'its load cannot be read'
-    : reading.load1 > cores && !reading.loadWaits ? `it is overloaded: load ${one(reading.load1)} on ${cores} cores${named(reading)}`
-      : reading.critical ? 'its memory pressure is critical'
-        : reading.freeMb < DISK_FLOOR_MB ? `only ${gb(reading.freeMb)} of its disk is free`
-          : null;
+    : reading.critical ? 'its memory pressure is critical'
+      : reading.freeMb < DISK_FLOOR_MB ? `only ${gb(reading.freeMb)} of its disk is free`
+        : null;
   return {
     cores: Math.max(0, Math.round(left.cores * 10) / 10), memoryMb: Math.max(0, Math.floor(left.memoryMb)),
     inUse: Math.round(inUse * 10) / 10, kept: Math.round(kept * 10) / 10,

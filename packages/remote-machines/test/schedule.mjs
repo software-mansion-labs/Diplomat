@@ -60,30 +60,29 @@ check('jobs use no more of a machine than their share of it', () => {
   assert.equal(half({ reading: { ...idle, busy: 3, load1: 3, availableMb: 6 * GB } }).cores, 1);
 });
 
-check('an overloaded, critical or full machine takes nothing, and one not read neither', () => {
+check('a busy, critical or full machine takes nothing, and one not read neither', () => {
   for (const [reading, reason] of [
-    [{ ...idle, load1: 15.1 }, /overloaded: load 15.1 on 15 cores/], [{ ...idle, critical: true }, /memory pressure is critical/],
+    [{ ...idle, busy: 15, load1: 40 }, /^needs 1 core, 0 free: 15 of 15 in use$/], [{ ...idle, critical: true }, /memory pressure is critical/],
     [{ ...idle, freeMb: 9 * GB }, /only 9 GB of its disk/], [null, /has not answered/], [{ ...idle, load1: null }, /its load cannot be read/]]) {
     const { starts, why } = place([job('a', { cores: 1 })], [mac({ reading })]);
     assert.deepEqual(starts, []);
     assert.match(why.get('a')[0].reason, reason);
   }
-  assert.deepEqual(ids(place([job('a')], [mac({ reading: { ...idle, load1: 15 } })])), ['a@mac']);
-  assert.deepEqual(ids(place([job('a')], [mac({ reading: { ...idle, load1: 40, loadWaits: true } })])), ['a@mac']);
+  // A load of threads that wait, or that a quota holds back.
+  assert.deepEqual(ids(place([job('a')], [mac({ reading: { ...idle, load1: 40 } })])), ['a@mac']);
 });
 
 check('the program that uses most outside the queue is named, if it uses much', () => {
   const why = (reading, over) => place([job('a', { cores: 8 })], [mac({ reading: { ...idle, ...reading }, ...over })]).why.get('a')[0].reason;
-  assert.equal(why({ load1: 28, busiest: { name: 'rustc', cores: 9.13 } }), 'it is overloaded: load 28 on 15 cores (most: rustc, 9.1)');
   assert.equal(why({ busy: 9, busiest: { name: 'rustc', cores: 9 } }), 'needs 8 cores, 6 free: 9 of 15 in use (most: rustc, 9)');
-  assert.equal(why({ load1: 28, busiest: { name: 'rustc', cores: 0.9 } }), 'it is overloaded: load 28 on 15 cores');
+  assert.equal(why({ busy: 9, busiest: { name: 'rustc', cores: 0.9 } }), 'needs 8 cores, 6 free: 9 of 15 in use');
 });
 
 check('a job starts on the best of its machines with room, and only on one it listed', () => {
   const both = { machineIds: ['MINI', 'MAC'], cores: 3, memoryMb: GB };
   assert.deepEqual(ids(place([job('a', both)], [mac(), mini()])), ['a@mac']);
-  assert.deepEqual(ids(place([job('a', both)], [mac({ reading: { ...idle, load1: 40 } }), mini()])), ['a@mini']);
-  assert.deepEqual(ids(place([job('a', { cores: 3 })], [mac({ reading: { ...idle, load1: 40 } }), mini()])), []);
+  assert.deepEqual(ids(place([job('a', both)], [mac({ reading: { ...idle, busy: 15 } }), mini()])), ['a@mini']);
+  assert.deepEqual(ids(place([job('a', { cores: 3 })], [mac({ reading: { ...idle, busy: 15 } }), mini()])), []);
 });
 
 check('as many start in a round as there is room for, each at what it declared', () => {

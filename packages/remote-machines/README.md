@@ -69,10 +69,10 @@ are in use, by its jobs and everything else, on average over the last minute. A 
 what it declared for its first 90 seconds and then at what it uses, so together the jobs of a
 machine may declare up to 1.5 times its cores. Memory cannot be shared that way: a job counts
 there at 1.25 times its peak, at no less than half of what it declared, and 10% stays free (at
-least 1 GB). No single job gets the last 15% of the cores (at least one). A machine takes no
-job while its load is above its core count (not on macOS, whose load counts threads that only
-wait), its memory pressure is critical or under 10 GB of its disk is free, and one job at a
-time has its GPU. A round comes every 15 s (`RM_JOB_POLL_MS`) and after a job was submitted,
+least 1 GB). No single job gets the last 15% of the cores (at least one). The load
+average does not stop a machine from taking jobs, as it also counts threads that wait or are
+held back by a quota. A machine takes none while its memory pressure is critical or under 10 GB
+of its disk is free, and one job at a time has its GPU. A round comes every 15 s (`RM_JOB_POLL_MS`) and after a job was submitted,
 started, extended or cancelled.
 
 **This machine** is one of them, named `local` and ranked last. Its user sets how much of its

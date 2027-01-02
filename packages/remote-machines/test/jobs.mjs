@@ -197,10 +197,10 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
     for (const { id } of [first, second, third]) await discard(id);
   });
 
-  await check('an overloaded machine gets no job until it is not', async () => {
-    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { load1: '4.10', busiest: '0.10 node' } }) });
+  await check('a busy machine gets no job until it is not', async () => {
+    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { busy: '4.00', load1: '4.10', busiest: '3.00 node' } }) });
     const { id } = await submit('true');
-    await until(async () => /^it is overloaded: load 4.1 on 4 cores$/.test((await job('status', { id })).why[0]?.reason), 'the reason');
+    await until(async () => /^needs 1 core, 0 free: [34]\.?\d* of 4 in use \(most: node, 3\)$/.test((await job('status', { id })).why[0]?.reason), 'the reason');
     await delay(1500);
     assert.equal((await job('status', { id })).state, 'waiting');
     sb.setHosts(HOSTS);
@@ -400,7 +400,7 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
     const s = await setup('open', { machine: 'tower', name: 'brief', minutes: 5 });
     write(at('tower', 'templates', 'brief', 'x'), 'x');
     await setup('save', { id: s.id });
-    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { load1: '9' } }) });
+    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { busy: '4.00', load1: '9' } }) });
     const stuck = await submit('cat x', { template: 'brief' });
     assert.equal(stuck.state, 'waiting');
     const told = wait(stuck.id);
@@ -438,14 +438,15 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
       write(at('tower', 'templates', name, 'x'), name);
       await setup('save', { id: s.id });
     }
-    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { load1: '9' } }) });
+    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { busy: '4.00', load1: '9' } }) });
     const { id } = await submit('cat x', { template: 'wanted', machines: undefined });
     // One that cannot be reached for it stays known, to be deleted later.
-    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { load1: '9' }, drop: '^sh -s$' }) });
+    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { busy: '4.00', load1: '9' }, drop: '^sh -s$' }) });
     await meanwhile(null, () => edit('templates.json', (f) => ({ ...f, templates: f.templates.map((t) => ({ ...t, usedAt: '2026-01-01T00:00:00Z' })) })));
     await until(() => /template old on tower is still there/.test(fs.readFileSync(path.join(sb.env.RM_BASE_DIR, 'daemon.log'), 'utf8')), 'it tries');
     await until(async () => (await state()).templates.length === 2, 'it is still known');
-    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { load1: '9' } }) });
+    sb.setHosts({ ...HOSTS, tower: host('tower', { poll: { busy: '4.00', load1: '9' } }) });
+    await callDaemon('POST', '/scan', { ownerPid: session.pid, full: true });
     await until(async () => (await state()).templates.length === 1, 'one goes');
     await until(() => !fs.existsSync(at('tower', 'templates', 'old')), 'and its folder');
     sb.setHosts(HOSTS);
