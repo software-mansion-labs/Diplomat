@@ -407,7 +407,7 @@ def _machines_jobs(at: float) -> dict:
                 progress={"value": 31, "total": 88, "perMin": 0.33, "etaMin": 172.7}),
             job(0x9c8d7e6f, "Render outro 4K", "waiting", 8, 12, 60, asked=22, gpu=True,
                 template="blender", why=[
-                    {"target": "radoniusz", "reason": "needs 8 cores and 1 are free: jobs "
+                    {"target": "radoniusz", "reason": "needs 8 cores, 1 free: jobs "
                      "have 8, other work uses 1 of 11"}, overloaded]),
             job(0x2b3c4d5e, "Build the argent app bundle", "waiting", 4, 8, 30, asked=9,
                 why=[overloaded]),

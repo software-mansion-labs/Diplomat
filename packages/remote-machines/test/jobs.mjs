@@ -223,6 +223,20 @@ echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt"; e
     assert.equal((await fetched(runs.id)).read('half.txt'), 'half\n');
   });
 
+  await check('a job cancelled while it is being sent is stopped once it is there, without waiting for that', async () => {
+    sb.setHosts({ ...HOSTS, tower: host('tower', { slowStartMs: 4000 }) });
+    const { id, state: at0 } = await submit('sleep 20');
+    assert.equal(at0, 'starting');
+    const asked = Date.now();
+    assert.equal((await job('cancel', { id })).stopping, true);
+    assert.ok(Date.now() - asked < 3500, 'it waited for the start');
+    sb.setHosts(HOSTS);
+    const j = await reaches(id, 'ended');
+    assert.equal(j.outcome, 'cancelled');
+    assert.ok(j.usedS < 10, formatJob(j));
+    await fetched(id);
+  });
+
   await check('a start that fails puts the job back in the queue, and it runs once', async () => {
     const count = path.join(sb.dir, 'count');
     const src = path.join(sb.dir, 'plain');

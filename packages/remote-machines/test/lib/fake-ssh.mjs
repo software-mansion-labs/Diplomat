@@ -67,7 +67,7 @@ if (h.behavior === 'hang') {
 // What the daemon runs for jobs and templates runs here too, in a home of the target's own.
 // Its loginctl says that nothing lingers, so job.sh keeps the limits itself and leaves this
 // user's systemd alone. `poll` replaces readings of job.sh's poll (busy, load1, free_mb, ...),
-// and with `dropStarts` no job gets started.
+// with `dropStarts` no job gets started, and with `slowStartMs` each start takes that long.
 if (!isProbe) {
   const home = path.join(process.env.FAKE_SSH_HOMES, h.home ?? target);
   const bin = path.join(process.env.FAKE_SSH_HOMES, 'bin');
@@ -75,6 +75,7 @@ if (!isProbe) {
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(path.join(bin, 'loginctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   if (h.dropStarts && command === 'sh -s') process.exit(255);
+  if (h.slowStartMs && command === 'sh -s') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, h.slowStartMs);
   const polling = command.startsWith('sh -s -- poll');
   const j = spawnSync('sh', ['-c', command], {
     cwd: home, stdio: ['inherit', polling ? 'pipe' : 'inherit', 'inherit'], encoding: 'utf8',

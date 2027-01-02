@@ -1712,7 +1712,7 @@ enum Render {
                 "submittedAt": at(22 * min), "why": [
                     ["target": "build-linux", "reason": overloaded],
                     ["target": "mac-studio.local",
-                     "reason": "needs 8 cores and 7.7 are free: jobs have 12, other work uses 4.3 of 24"],
+                     "reason": "needs 8 cores, 7.7 free: jobs have 12, other work uses 4.3 of 24"],
                 ],
             ]),
             waiting("j-16180339", "Lint the docs", 3, [

@@ -1195,7 +1195,7 @@ def test_a_job_opens_on_its_line_and_stays_open_across_a_redraw(screen):
     texts = _texts(again)
     why = texts.index("Why")
     assert texts[why + 1:why + 4] == [
-        "radoniusz: needs 8 cores and 1 are free: jobs have 8, other work uses 1 of 11", "",
+        "radoniusz: needs 8 cores, 1 free: jobs have 8, other work uses 1 of 11", "",
         "mac-mini: it is overloaded: load 9.2 on 8 cores"]
     assert texts[texts.index("Submitted") + 1] == "22 min ago"
     _click(again.head)

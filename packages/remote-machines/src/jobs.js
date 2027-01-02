@@ -285,7 +285,9 @@ async function apply(job, s, m, now) {
   if (s.state === 'absent') {
     if (job.state === 'starting' && !job.arrived) {
       // Without its folder, a start that is merely late comes to nothing.
-      if ((await forget(job, m)).code === 0) Object.assign(job, { state: 'waiting', machineId: undefined, target: undefined });
+      if ((await forget(job, m)).code !== 0) return;
+      Object.assign(job, { state: 'waiting', machineId: undefined, target: undefined });
+      if (job.stopping) cancelWaiting(job);
     } else {
       over(job, 'lost', `its folder on ${job.target} is gone`);
       job.fetchedTo = null;
@@ -408,20 +410,22 @@ export async function extend({ id, minutes }) {
   return { ...view(job), granted: verdict.minutes, because: verdict.text };
 }
 
+function cancelWaiting(job) {
+  over(job, 'cancelled', 'it was cancelled before it started');
+  job.fetchedTo = null;
+}
+
 const stopCommand = (job) => `cd offload/jobs/${job.id} && : > stop`;
 
 export async function cancel({ id }) {
   const job = find(id);
   if (job.state === 'ended') fail(409, `${id} has ended already: ${job.detail}`);
-  if (job.state === 'waiting') {
-    over(job, 'cancelled', 'it was cancelled before it started');
-    job.fetchedTo = null;
-  } else {
-    // While it is still being sent there is nothing to stop yet.
-    while (sending.has(id)) await delay(200);
-    // Told again in every round until it has ended, so a machine that is away is told later.
+  if (job.state === 'waiting') cancelWaiting(job);
+  else {
+    // Told again in every round until it has ended: a machine may be away, or still be
+    // receiving the job.
     job.stopping = true;
-    const m = set.answering().find((x) => x.id === job.machineId);
+    const m = !sending.has(id) && set.answering().find((x) => x.id === job.machineId);
     if (m) await onMachine(m, stopCommand(job), { timeout: 30000 });
   }
   save();
