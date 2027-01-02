@@ -1,12 +1,12 @@
 // What an agent reads: the commands it is told to run must work as printed. A machine
 // on a non-22 port gets explicit `ssh -p` / `rsync -e` forms (rsync cannot parse an
 // ssh:// target), a changed host key is not reported as a never-accepted one, names
-// other machines chose for themselves are never shown, and the header points at a
-// login shell, and the operator's note stands on the machine it is about.
+// other machines chose for themselves are never shown, the operator's note stands on the
+// machine it is about, and a job's line says what an agent would ask next.
 // Run: node test/format.mjs
 
 import assert from 'node:assert/strict';
-import { formatSnapshot } from '../src/format.js';
+import { formatJob, formatSetup, formatSnapshot } from '../src/format.js';
 
 const now = Date.parse('2026-11-09T12:00:00Z');
 const machine = (over) => ({
@@ -16,6 +16,7 @@ const machine = (over) => ({
   user: 'b', sources: ['mdns'], ...over,
 });
 const text = formatSnapshot({
+  manifests: [], templates: [], jobs: [],
   updatedAt: '2026-11-09T11:59:50Z', discoveredAt: '2026-11-09T11:58:00Z', probeIntervalMs: 60000,
   local: machine({ target: null }),
   machines: [
@@ -37,8 +38,12 @@ let checks = 0;
 const check = (name, fn) => { fn(); checks++; console.log(`  PASS ${name}`); };
 
 check('a non-22 port is spelled out for ssh and rsync', () => {
-  assert.ok(text.includes("port 2222: use `ssh -p 2222 b@box.local` and `rsync -e 'ssh -p 2222' ... b@box.local:offload/<task>/`"), text);
-  assert.equal(text.match(/^ {3}port \d+: /gm).length, 1, text);
+  const open = (target) => formatSetup({ id: 'm-1', target, hostname: 'box.local', user: 'b', folder: 'offload/templates/x', until: '2026-11-09T13:30:00Z', existed: false });
+  const odd = open('ssh://box.local:2222');
+  assert.ok(odd.includes("\n  ssh -p 2222 b@box.local '$SHELL -l -s' <<'EOF'\n"), odd);
+  assert.ok(odd.includes("\n  rsync -az -e 'ssh -p 2222' <dir>/ b@box.local:offload/templates/x/\n"), odd);
+  const plain = open('alpha');
+  assert.ok(plain.includes("\n  ssh alpha '$SHELL -l -s' <<'EOF'\n") && plain.includes('\n  rsync -az <dir>/ alpha:offload/templates/x/\n'), plain);
 });
 
 check('a changed host key is told apart from a never-accepted one', () => {
@@ -63,8 +68,16 @@ check('a note stands on its own machine only', () => {
   assert.equal(text.match(/NOTE/g).length, 1, text);
 });
 
-check('the header points at a login shell', () => {
-  assert.ok(text.includes("`ssh <target> '$SHELL -l -s' <<'EOF'`"), text);
+check('a job\'s line says how it does on its quota, and what is wrong', () => {
+  const j = {
+    id: 'j-1', task: 'render', state: 'running', target: 'alpha', cores: 8, memoryMb: 16384, limitS: 5400, usedS: 2160, cpu: 7.42, rssMb: 9216,
+    progress: { value: 120, total: 240, etaMin: 36.4 }, trouble: null,
+  };
+  assert.equal(formatJob(j), 'j-1 (render) running on alpha, 36 min of 1 h 30 min, 7.4 of 8 cores, 9 GB of 16 GB, at 120 of 240, about 36 min to go');
+  assert.equal(formatJob({ ...j, progress: { value: 120, total: 240, etaMin: null }, trouble: 'stalled: no progress for 12 min' }),
+    'j-1 (render) running on alpha, 36 min of 1 h 30 min, 7.4 of 8 cores, 9 GB of 16 GB, at 120 of 240, LOOK: stalled: no progress for 12 min');
+  assert.equal(formatJob({ ...j, state: 'ended', outcome: 'killed', detail: 'it ran out of its 1 h 30 min', peakCpu: 7.9, peakRssMb: 11264 }),
+    'j-1 (render) killed on alpha after 36 min: it ran out of its 1 h 30 min. It used up to 7.9 of 8 cores and 11 GB of 16 GB.');
 });
 
 console.log(`FORMAT OK — ${checks} checks passed`);

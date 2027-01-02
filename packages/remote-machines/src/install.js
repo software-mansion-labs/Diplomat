@@ -20,24 +20,24 @@ const ASSETS = path.join(PKG_DIR, 'assets');
 
 const CLAUDE_MD_BODY = [
   '<!-- diplomat-remote-machines (managed — remove via its installer, src/install.js --uninstall) -->',
-  '## Offload artifact-producing work to remote machines',
+  '## Submit artifact-producing work to remote machines',
   '',
-  'This machine is shared by many agents, and other machines on the network are reachable over',
-  'SSH. **For any task that produces an artifact** (a build, binary, app bundle, test or lint run,',
-  'package, container image, render, video, generated docs, dataset, benchmark), **call the',
-  '`list-machines` tool first and prefer running the work on the best remote machine it lists**:',
-  'rsync the inputs to `offload/<task>/` there, run it through a login shell',
-  '(`ssh <target> \'$SHELL -l -s\' <<\'EOF\'`; a plain `ssh <target> <command>` misses Homebrew), copy',
-  'back only the artifacts, and delete the remote directory when done.',
+  'This machine is shared by many agents, and other machines on the network run jobs for them from',
+  'one queue. **For any task that produces an artifact** (a build, binary, app bundle, test or lint',
+  'run, package, container image, render, video, generated docs, dataset, benchmark), **call',
+  '`list-machines` first and prefer `submit-job` over running it here**: the command, every machine',
+  'that can run it, and its quota in cores, memory and minutes. It starts once a machine has room, and',
+  'is killed when it goes over its quota. Run the wait command `submit-job` answers with in the',
+  'background, then call `get-job-results`. `extend-job` gives more time only to a job that declared',
+  'progress and still makes it.',
   '',
-  '**Declare what you put on a machine** with `declare-machine-use`, before you put it there: what is',
-  'yours and for how long. Call `update-machine-use` if you need longer, and `end-machine-use` once you',
-  'have removed it all. Past the declared time a cleanup agent removes everything you listed.',
+  '**SSH to these machines is for setting up a template and nothing else**: `setup-template` opens a',
+  'folder there for the packages and caches your jobs start from, `save-template` closes it. No build,',
+  'test, render or other work runs over SSH: it would overload the machine for every job on it.',
   '',
-  'Stay on this machine when no remote machine is usable, when the work needs something only this',
-  'machine has (simulators and devices, the GUI, local services, credentials that must not leave',
-  'it), or when the remote lacks the toolchain. Never copy secrets to a remote, and leave nothing',
-  'running there.',
+  'Stay on this machine when no remote machine can do the work, or when it needs something only this',
+  'machine has (simulators and devices, the GUI, local services, credentials that must not leave it).',
+  'Never send secrets to a remote.',
   '<!-- end diplomat-remote-machines -->',
 ].join('\n');
 
@@ -53,7 +53,7 @@ const claude = claudeCodeInstall({
 });
 const { installed } = claude;
 // The daemon holds nothing worth waiting for: its table is rebuilt by the next scan, and
-// manifests are on disk.
+// manifests, templates and jobs are on disk.
 const { startDaemon, stopDaemon, restartDaemon } = daemonControl({ client, discoveryPath: DISCOVERY_PATH, restartExitMs: 10000 });
 
 async function status() {

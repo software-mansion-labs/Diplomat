@@ -39,10 +39,10 @@ check('memory is planned the same way', () => {
   assert.equal(room(full).memoryMb, 48 * GB - 13 * GB - GB / 2 - 20 * GB);
 });
 
-check('an overloaded, critical or full machine takes nothing, and one not read yet neither', () => {
+check('an overloaded, critical or full machine takes nothing, and one not read neither', () => {
   for (const [reading, reason] of [
     [{ ...idle, load1: 15.1 }, /overloaded: load 15.1 on 15 cores/], [{ ...idle, critical: true }, /memory pressure is critical/],
-    [{ ...idle, freeMb: 9 * GB }, /only 9 GB of its disk/], [null, /has not answered/]]) {
+    [{ ...idle, freeMb: 9 * GB }, /only 9 GB of its disk/], [null, /has not answered/], [{ ...idle, load1: null }, /its load cannot be read/]]) {
     const { starts, why } = place([job('a', { cores: 1 })], [mac({ reading })]);
     assert.deepEqual(starts, []);
     assert.match(why.get('a')[0].reason, reason);
@@ -68,7 +68,7 @@ check('a waiting job is passed only by one that is done before it could start', 
   const big = job('big', { cores: 12 });
   assert.deepEqual(ids(place([big, job('long', { minutes: 21 }), job('short', { minutes: 20 })], [m])), ['short@mac']);
   const { why } = place([big, job('long', { minutes: 21 })], [m]);
-  assert.match(why.get('big')[0].reason, /^needs 12 cores and 5 are free: jobs have 8, other work uses 0 of 15$/);
+  assert.match(why.get('big')[0].reason, /^needs 12 cores, 5 free: jobs have 8, other work uses 0 of 15$/);
   assert.match(why.get('long')[0].reason, /^big is ahead of it/);
   // In the order they came, the long one is first.
   assert.deepEqual(ids(place([job('long', { minutes: 21 }), big], [m])), ['long@mac']);

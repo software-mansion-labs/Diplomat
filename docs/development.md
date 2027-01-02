@@ -432,7 +432,7 @@ packages/
   remote-machines/             ← the `diplomat-remote-machines` MCP server + daemon (see its README): the
                                  machines this one reaches over SSH (ssh config, mDNS, known_hosts; only
                                  hosts whose key is already trusted), their load re-read every minute and
-                                 capabilities every 5, and the steering that sends artifact-producing work to them
+                                 capabilities every 5, and the queue that runs artifact-producing work on them
 
   diplomacy-network/           ← the Diplomacy Network daemon (see its README): pools over Tor, jobs in
                                  containers, forge actions in the requester's name

@@ -123,12 +123,14 @@ sweep, and a ban or un-ban fails rather than write over it.
   those, whatever its status code: it holds until the window rolls over or an
   admin raises it.
 
-**Remote machine cleanups** go into the same queue, ahead of everything else. An agent that uses
-a [remote machine](../packages/remote-machines/README.md#manifests-what-agents-have-on-a-machine)
-declares what it puts there and for how long. When that time runs out and it has neither
-extended nor ended the use, a poll queues an agent on this machine that stops and deletes what
-was declared. One that leaves the use open is followed by another after an hour, then two, up
-to a day.
+**Remote machine cleanups** go into the same queue, ahead of everything else. An agent sets
+up a [template](../packages/remote-machines/README.md#templates-what-jobs-start-from) on a remote
+machine over SSH, for a time it declares. When that time runs out and it has neither extended
+the setup nor saved the template, a poll queues an agent on this machine that deletes the
+folder and stops what runs from it. One that leaves the setup open is followed by another after
+an hour, then two, up to a day. The work itself runs as
+[jobs](../packages/remote-machines/README.md#jobs-one-queue-for-every-machine), which end and
+are cleaned up on their own.
 
 Poll failures (gh / auth / network) surface in Settings and the activity log
 rather than silently freezing stale counts. Rate-limit note: the GitHub GraphQL

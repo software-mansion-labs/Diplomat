@@ -101,6 +101,7 @@ export async function submit({ task, command, machines: names, template, inputs,
   number(memoryGb, 'memoryGb', 0.1, 4096);
   number(minutes, 'minutes', 1, MAX_MINUTES);
   for (const m of on) {
+    if (m.load?.last1m == null) fail(400, `${m.target} runs no jobs: its load cannot be read`);
     const most = capacity({ cores: m.cores, totalMb: totalMb(m) });
     if (cores > most.cores || memoryGb * 1024 > most.memoryMb) {
       fail(400, `${m.target} can never run it: jobs there can have up to ${most.cores} cores and ${Math.floor(most.memoryMb / 102.4) / 10} GB`);
@@ -256,7 +257,7 @@ async function read(m) {
   const ours = jobs.filter((j) => isActive(j) && j.machineId === m.id).reduce((n, j) => n + (j.run?.cpu ?? 0), 0);
   const others = (readings.get(m.id)?.others ?? []).filter(([at]) => at >= now - OUTSIDE_MS);
   readings.set(m.id, {
-    at: now, busy, load1: Number(machine.load1), availableMb: Number(machine.available_mb), freeMb: Number(machine.free_mb),
+    at: now, busy, load1: machine.load1 ? Number(machine.load1) : null, availableMb: Number(machine.available_mb), freeMb: Number(machine.free_mb),
     critical: machine.pressure === '4', others: [...others, [now, Math.max(0, busy - ours)]],
   });
 }
@@ -523,8 +524,8 @@ export function roomOn(m) {
   const own = planned(m);
   const fresh = own.reading && Date.now() - own.reading.at < 3 * JOB_POLL_MS;
   const load = m.load?.last1m;
-  const reading = fresh ? own.reading : m.memory?.availableBytes == null || load == null ? null : {
-    busy: Math.min(m.cores, load), load1: load, availableMb: m.memory.availableBytes / 2 ** 20,
+  const reading = fresh ? own.reading : m.memory?.availableBytes == null ? null : {
+    busy: Math.min(m.cores, load ?? 0), load1: load ?? null, availableMb: m.memory.availableBytes / 2 ** 20,
     freeMb: (m.disk?.freeBytes ?? 0) / 2 ** 20, critical: m.memory.pressure === 'critical',
   };
   const most = capacity(own);

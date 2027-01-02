@@ -40,12 +40,13 @@ function tools(m) {
 // ---- jobs and templates -----------------------------------------------------
 
 const one = (n) => String(Math.round(n * 10) / 10);
-const mins = (s) => span(s / 60);
+const mins = (s) => (s < 60 ? `${s} s` : span(s / 60));
+const cores = (n) => `${n} ${n === 1 ? 'core' : 'cores'}`;
 /// A size in MB.
 export const size = (mb) => (mb < 1024 ? `${Math.round(mb)} MB` : `${one(mb / 1024)} GB`);
 
 function jobState(j) {
-  const quota = `${j.cores} ${j.cores === 1 ? 'core' : 'cores'}, ${size(j.memoryMb)}${j.gpu ? ', the GPU' : ''}`;
+  const quota = `${cores(j.cores)}, ${size(j.memoryMb)}${j.gpu ? ', the GPU' : ''}`;
   const time = `${mins(j.usedS)} of ${mins(j.limitS)}`;
   if (j.state === 'waiting') {
     const why = j.why.map((w) => `${w.target}: ${w.reason}`).join('; ') || 'its machines are being read';
@@ -53,14 +54,14 @@ function jobState(j) {
   }
   if (j.state === 'starting') return `starting on ${j.target}`;
   if (j.state === 'ended') {
-    const peak = j.peakCpu == null ? '' : ` It used up to ${one(j.peakCpu)} of ${j.cores} cores and ${size(j.peakRssMb)} of ${size(j.memoryMb)}.`;
+    const peak = j.peakCpu == null ? '' : ` It used up to ${one(j.peakCpu)} of ${cores(j.cores)} and ${size(j.peakRssMb)} of ${size(j.memoryMb)}.`;
     return `${j.outcome}${j.target ? ` on ${j.target} after ${mins(j.usedS)}` : ''}: ${j.detail}.${peak}`;
   }
   if (j.preparing) return `copying its template and inputs on ${j.target}`;
   const p = j.progress;
   return [
     `${j.stopping ? 'being stopped' : 'running'} on ${j.target}, ${time}`,
-    `${one(j.cpu ?? 0)} of ${j.cores} cores`,
+    `${one(j.cpu ?? 0)} of ${cores(j.cores)}`,
     `${size(j.rssMb ?? 0)} of ${size(j.memoryMb)}`,
     ...(p ? [`at ${p.value} of ${p.total}${p.etaMin == null ? '' : `, about ${span(p.etaMin)} to go`}`] : []),
     ...(j.trouble ? [`LOOK: ${j.trouble}`] : []),
@@ -97,10 +98,10 @@ function roomLines(m, s, now) {
   const here = s.jobs.filter((j) => j.machineId === m.id && (j.state === 'running' || j.state === 'starting'));
   const waiting = s.jobs.filter((j) => j.state === 'waiting' && j.machines.includes(m.target)).length;
   const taken = [
-    ...(here.length ? [`${here.length} running (${room.jobCores} cores, ${size(room.jobMemoryMb)})`] : []),
+    ...(here.length ? [`${here.length} running (${cores(room.jobCores)}, ${size(room.jobMemoryMb)})`] : []),
     ...(waiting ? [`${waiting} waiting`] : []),
   ].join(', ');
-  const now_ = room.blocked ? `none, ${room.blocked}` : `${one(room.cores)} of ${room.mostCores} cores, ${size(room.memoryMb)} of ${size(room.mostMemoryMb)}`;
+  const now_ = room.blocked ? `none, ${room.blocked}` : `${one(room.cores)} of ${cores(room.mostCores)}, ${size(room.memoryMb)} of ${size(room.mostMemoryMb)}`;
   const templates = s.templates.filter((t) => t.machineId === m.id).map((t) => `${t.name} (${size(t.sizeMb)}, used ${ago(t.usedAt, now)})`);
   const open = s.manifests.filter((x) => x.machineId === m.id)
     .map((x) => `${x.template ?? x.task} (${Date.parse(x.until) > now ? `until ${clock(x.until)}` : 'its time ran out, due a cleanup'})`);

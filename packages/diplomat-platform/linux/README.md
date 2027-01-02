@@ -74,8 +74,9 @@ slots**, then the **queue** that has no bay yet.
   honoured at the top of the next poll, *before* the monitors go looking for more
   work, so a slot that just freed goes to whatever you put first rather than to
   whichever PR GitHub happened to list first.
-- **Cleanups** - one row per use of a [remote machine](../../../docs/automation.md#autonomous-monitors)
-  that ran out of the time its agent declared - run ahead of everything else: what they
+- **Cleanups** - one row per template setup on a
+  [remote machine](../../../docs/automation.md#autonomous-monitors) that ran out of the time its
+  agent declared - run ahead of everything else: what they
   remove fills a machine every agent shares.
 - **Requested work** - the reviews and issue fixes asked for, such as one row per PR
   of a Review-PRs sweep or per issue of a Fix-issues sweep - runs after every auto-fix

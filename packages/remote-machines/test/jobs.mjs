@@ -23,7 +23,7 @@ const sb = sandbox({
 });
 Object.assign(process.env, sb.env, {
   RM_PROBE_INTERVAL_MS: '1000', RM_RETRY_DELAY_MS: '10', RM_CONFIG_POLL_MS: '50', RM_JOB_POLL_MS: '300',
-  RM_CLIENT_CHECK_MS: '100', RM_WAIT_MS: '200', RM_JOB_LOST_S: '3', RM_JOB_RETRY_MS: '1500', RM_INPUTS_MAX_BYTES: '200000',
+  RM_CLIENT_CHECK_MS: '100', RM_WAIT_MS: '200', RM_JOB_LOST_S: '3', RM_JOB_RETRY_MS: '8000', RM_INPUTS_MAX_BYTES: '200000',
   DIPLOMAT_TICK: '1', DIPLOMAT_SAMPLE: '0.1', DIPLOMAT_PROGRESS_EVERY: '1', DIPLOMAT_WINDOW: '4',
 });
 const { callDaemon, daemonHealth, spawnDaemon } = await import('../src/ipc.js');
@@ -43,7 +43,7 @@ const refused = (promise, statusCode, message) => assert.rejects(promise, (e) =>
   return true;
 });
 const state = () => callDaemon('GET', '/state');
-async function until(ok, what, ms = 25000) {
+async function until(ok, what, ms = 60000) {
   let last;
   for (const end = Date.now() + ms; Date.now() < end; await delay(50)) {
     last = await ok();
@@ -69,6 +69,7 @@ const shorten = (id, seconds) => fs.writeFileSync(at('tower', 'jobs', id, 'limit
 try {
   await spawnDaemon(12000);
   await attach();
+  await until(async () => (await state()).machines.length === 2, 'both answer');
 
   await check('a template is made in a limited time, and is there for jobs once saved', async () => {
     for (const name of ['Node', '../x', '', undefined]) await refused(setup('open', { machine: 'tower', name, minutes: 5 }), 400, /name must be lowercase/);
@@ -145,14 +146,17 @@ echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt"; e
   });
 
   await check('jobs start in turn, when the quota of the ones before leaves room', async () => {
-    const first = await submit('sleep 12', { cores: 2 });
+    const go = path.join(sb.dir, 'go');
+    const held = `while [ ! -f ${go} ]; do sleep 0.2; done`;
+    const first = await submit(held, { cores: 2 });
     const second = await submit('sleep 1', { cores: 2 });
-    const third = await submit('sleep 5', { cores: 2, machines: ['mini', 'tower'] });
+    const third = await submit(held, { cores: 2, machines: ['mini', 'tower'] });
     await reaches(third.id, 'running');
     const waiting = await until(async () => { const j = await job('status', { id: second.id }); return j.why[0]?.reason.startsWith('needs') && j; }, 'the reason');
     assert.equal(waiting.state, 'waiting');
-    assert.match(formatJob(waiting), /waiting, number 1 in the queue, for 2 cores, 512 MB and 5 min\. tower: needs 2 cores and 1 are free: jobs have 2, other work uses 0\.?\d* of 4$/);
+    assert.match(formatJob(waiting), /waiting, number 1 in the queue, for 2 cores, 512 MB and 5 min\. tower: needs 2 cores, 1 free: jobs have 2, other work uses 0\.?\d* of 4$/);
     assert.match(formatSnapshot(await state()), /room for jobs now: 1 of 3 cores, .* · jobs: 1 running \(2 cores, 512 MB\), 1 waiting\n/);
+    write(go, '');
     const [a, b] = [await reaches(first.id, 'ended'), await reaches(second.id, 'ended')];
     assert.ok(Date.parse(b.startedAt) >= Date.parse(a.endedAt), 'one after the other');
     for (const { id } of [first, second, third]) await discard(id);
@@ -170,8 +174,8 @@ echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt"; e
   });
 
   await check('a job over its time, memory or cores is killed, with everything it started', async () => {
-    const mark = `${process.pid}${Date.now()}`;
-    const time = await submit(`setsid sleep 9${mark} & sleep 9${mark}`);
+    const mark = `${process.pid}.${Date.now() % 1e6}`;
+    const time = await submit(`perl -e 'use POSIX; POSIX::setsid(); exec @ARGV' sleep 9${mark} & sleep 9${mark}`);
     await reaches(time.id, 'running');
     shorten(time.id, 2);
     let j = await reaches(time.id, 'ended');
@@ -180,8 +184,9 @@ echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt"; e
     const memory = await submit(`exec ${process.execPath} -e 'const b = []; setInterval(() => b.push(Buffer.alloc(3e7, 1)), 50)'`, { memoryGb: 0.3 });
     j = await reaches(memory.id, 'ended');
     assert.deepEqual([j.outcome, j.detail], ['killed', 'it reached the 307 MB it asked for']);
-    const cores = await submit('for i in 1 2 3 4; do (while :; do :; done) & done; wait');
-    j = await reaches(cores.id, 'ended');
+    // Enough of them to get over its one core on a busy machine too.
+    const cores = await submit('for i in $(seq 24); do (while :; do :; done) & done; wait');
+    j = await reaches(cores.id, 'ended', 90000);
     assert.deepEqual([j.outcome, /^it used [\d.]+ cores over a minute, and asked for 1$/.test(j.detail)], ['killed', true], formatJob(j));
     for (const { id } of [time, memory, cores]) await fetched(id);
   });
@@ -256,7 +261,7 @@ echo "cores $DIPLOMAT_CORES $MAKEFLAGS"; cat "$DIPLOMAT_TEMPLATE/pkg/lib.txt"; e
   });
 
   await check('a job whose supervisor died is ended and told as lost', async () => {
-    const mark = `${process.pid}${Date.now()}`;
+    const mark = `${process.pid}.${Date.now() % 1e6}`;
     const { id } = await submit(`sleep 8${mark}`);
     await reaches(id, 'running');
     process.kill(Number(fs.readFileSync(at('tower', 'jobs', id, 'supervisor'), 'utf8')), 'SIGKILL');

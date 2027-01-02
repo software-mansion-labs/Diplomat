@@ -45,7 +45,12 @@ if [ "$os" = Darwin ]; then
       }
       printf "%d %d %d %d %.2f\n", @F[0 .. 2], $kb, $s;' 2>/dev/null
   }
-  carrying() { ps -A -E -o pid=,command= 2>/dev/null | awk -v v="DIPLOMAT_JOB=$1" '{ for (i = 2; i <= NF; i++) if ($i == v) { print $1; next } }'; }
+  # The environment of Apple's own programs is hidden, so the job's first process is known by
+  # its arguments, and the rest as what came from it.
+  carrying() {
+    ps -A -E -o pid=,command= 2>/dev/null | awk -v v="DIPLOMAT_JOB=$1" -v d="$ROOT/jobs/$1" '{
+      for (i = 2; i <= NF; i++) if ($i == v || ($i == "work" && $(i + 1) == d)) { print $1; next } }'
+  }
 else
   hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
   page=$(($(getconf PAGESIZE 2>/dev/null || echo 4096) / 1024))

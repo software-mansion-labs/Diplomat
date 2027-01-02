@@ -176,7 +176,7 @@ CI if the prompts drift apart.
 | [`diplomat-runtime`](packages/diplomat-runtime/README.md) | the Python side of everything below the UI, with no Qt or AppKit |
 | [`diplomat-platform`](packages/diplomat-platform) | the macOS SwiftUI app and the Linux PySide6 applet |
 | [`device-allocator`](packages/device-allocator/README.md) | the one-device-per-agent MCP server and its daemon |
-| [`remote-machines`](packages/remote-machines/README.md) | the MCP server that lists the machines an agent can offload work to over SSH, and their live load |
+| [`remote-machines`](packages/remote-machines/README.md) | the MCP server that lists the machines reachable over SSH and their live load, and queues the jobs agents run on them |
 | [`diplomacy-network`](packages/diplomacy-network/README.md) | the Diplomacy Network daemon: pools over Tor, jobs in containers, forge actions in the requester's name |
 | [`daemon-core`](packages/daemon-core/README.md) | what those three share: the socket daemon and its client, and for the two MCP servers their install into Claude Code |
 | [`szpont`](packages/szpont/README.md) / [`szpont-npm`](packages/szpont-npm/README.md) | the `szpont` launcher on PyPI and npm |
