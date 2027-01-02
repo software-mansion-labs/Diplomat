@@ -437,6 +437,8 @@ class Store(QObject):
         self.machines_install: dict | None = None
         self._machines_gate = _InstallerGate()
         self.machines_scanning = False
+        #: The jobs whose cancel the daemon has not answered yet, by id.
+        self.jobs_cancelling: set[str] = set()
         # The Diplomacy Network daemon's last snapshot: None while it does not answer
         # or the switch is off. Replaced, never mutated.
         self.network_state: network.Snapshot | None = None
@@ -7487,14 +7489,29 @@ class Store(QObject):
             if reply == deviceallocator.UNREACHABLE:
                 self._start_machines_daemon()
                 return
-            if isinstance(reply, deviceallocator.DaemonReply):
-                why = "" if reply.ok else f": {reply.get('error') or f'HTTP {reply.status}'}"
-            else:
-                why = ": the daemon did not answer"
             activity.log("panel", "machines-scan",
-                         "Rescanned the remote machines" + (f" FAILED{why}" if why else ""))
+                         "Rescanned the remote machines" + self._machines_refusal(reply))
             self._after_machines_action()
         self._machines_action(work)
+
+    @staticmethod
+    def _machines_refusal(reply: deviceallocator.DaemonReply | str) -> str:
+        """What the feed adds to an action the remote-machines daemon did not do."""
+        if not isinstance(reply, deviceallocator.DaemonReply):
+            return " FAILED: the daemon did not answer"
+        return "" if reply.ok else f" FAILED: {reply.get('error') or f'HTTP {reply.status}'}"
+
+    def cancel_job_async(self, job: remotemachines.Job) -> None:
+        self.jobs_cancelling.add(job.id)
+
+        def work() -> None:
+            reply = remotemachines.cancel_job(job.id)
+            activity.log("panel", "job-cancel",
+                         f"Cancelled {job.task}" + self._machines_refusal(reply))
+            self._after_machines_action()
+            self.jobs_cancelling.discard(job.id)
+            self.machines_changed.emit()
+        self.start_background(work, name="job-cancel")
 
     def _machine_setting_async(self, action: str, write, what: str) -> None:
         """``write(now)`` to the shared config, logged with what really happened. A

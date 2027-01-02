@@ -1,6 +1,6 @@
 """The Machines screen and what it stands on: the remote-machines snapshot and history
 as the daemon writes them, the exclusions, notes and ARM bias the screen writes to the
-shared config, and the one daemon route it calls.
+shared config, and the daemon routes it calls.
 """
 
 from __future__ import annotations
@@ -131,6 +131,80 @@ def test_an_unreadable_row_costs_only_itself():
     assert (m.gpus, m.cores, m.usage_cpu) == ((), None, None)
 
 
+def raw_job(**extra) -> dict:
+    """As ``jobs.js`` writes one that runs."""
+    j = {"id": "j-1a2b3c4d", "task": "Render intro 4K", "state": "running",
+         "machines": ["radoniusz", "inspiron"], "target": "radoniusz",
+         "machineId": "id-radoniusz", "template": "blender", "cores": 8, "memoryMb": 16384,
+         "gpu": True, "minutes": 60, "limitS": 5400, "usedS": 2160, "extended": 1,
+         "stopping": False, "cpu": 7.4, "rssMb": 9210, "peakCpu": 7.9, "peakRssMb": 11020,
+         "preparing": False,
+         "progress": {"value": 120, "total": 240, "perMin": 3.3, "etaMin": 36.4},
+         "canExtend": True, "trouble": None, "position": None, "why": [], "outcome": None,
+         "detail": None, "exitCode": None, "submittedAt": "2026-11-09T11:20:00.000Z",
+         "startedAt": "2026-11-09T11:24:00.000Z", "endedAt": None}
+    j.update(extra)
+    return j
+
+
+def waiting_job(**extra) -> dict:
+    return raw_job(**{
+        "state": "waiting", "target": None, "machineId": None, "position": 1, "usedS": 0,
+        "cpu": None, "rssMb": None, "peakCpu": None, "peakRssMb": None, "progress": None,
+        "extended": 0, "limitS": 3600, "startedAt": None,
+        "why": [{"target": "radoniusz", "reason": "it is overloaded: load 68.2 on 15 cores"},
+                {"target": "inspiron", "reason": "another job has its GPU"}], **extra})
+
+
+def ended_job(**extra) -> dict:
+    return raw_job(**{
+        "state": "ended", "outcome": "killed", "detail": "it ran out of its 1 h 30 min",
+        "usedS": 5400, "cpu": 0, "rssMb": 0, "endedAt": "2026-11-09T11:50:00.000Z", **extra})
+
+
+def decoded(raw: dict) -> rm.Job:
+    return rm.decode_state(snapshot(jobs=[raw])).jobs[0]
+
+
+def test_a_job_is_read_with_every_field_its_row_shows():
+    assert decoded(raw_job()) == rm.Job(
+        id="j-1a2b3c4d", task="Render intro 4K", state="running", target="radoniusz",
+        machine_id="id-radoniusz", template="blender", cores=8, memory_mb=16384, gpu=True,
+        limit_s=5400, used_s=2160, extended=1, stopping=False, preparing=False, cpu=7.4,
+        rss_mb=9210, peak_cpu=7.9, peak_rss_mb=11020,
+        progress=rm.Progress(value=120, total=240, eta_min=36.4), trouble=None, why=(),
+        outcome=None, detail=None, submitted_at=1_794_223_200.0, started_at=1_794_223_440.0,
+        ended_at=None)
+    waiting = decoded(waiting_job())
+    assert waiting.why == (("radoniusz", "it is overloaded: load 68.2 on 15 cores"),
+                           ("inspiron", "another job has its GPU"))
+    assert (waiting.machine_id, waiting.peak_cpu, waiting.progress) == (None, None, None)
+    ended = decoded(ended_job())
+    assert (ended.outcome, ended.detail, ended.ended_at) == (
+        "killed", "it ran out of its 1 h 30 min", 1_794_225_000.0)
+
+
+def test_the_room_for_jobs_and_the_templates_are_read():
+    room = {"cores": 5, "memoryMb": 20480, "blocked": None, "outsideCores": 1.2,
+            "mostCores": 13, "mostMemoryMb": 44236, "jobCores": 8, "jobMemoryMb": 16384}
+    s = rm.decode_state(snapshot(
+        machines=[raw_machine(room=room),
+                  raw_machine("full", room={**room, "blocked": "it has not answered yet"})],
+        templates=[{"name": "argent-node", "machineId": "id-full", "target": "full",
+                    "savedAt": "2026-11-08T12:00:00.000Z",
+                    "usedAt": "2026-11-09T12:00:00.000Z", "sizeMb": 3276}]))
+    assert [m.room for m in s.machines] == [
+        rm.Room(cores=5, memory_mb=20480, blocked=None),
+        rm.Room(cores=5, memory_mb=20480, blocked="it has not answered yet")]
+    assert s.templates == (rm.Template("argent-node", "id-full", 3276, 1_794_225_600.0),)
+
+
+def test_an_older_daemons_snapshot_has_no_jobs_templates_or_room():
+    s = rm.decode_state(snapshot())
+    assert (s.jobs, s.templates, s.machines[0].room) == ((), (), None)
+
+
+
 def test_the_files_and_the_socket_are_under_rm_base_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("RM_BASE_DIR", str(tmp_path))
     (tmp_path / "state.json").write_text(json.dumps(snapshot()))
@@ -232,6 +306,67 @@ def test_the_unusable_line_counts_strangers_and_stale_addresses_and_never_names_
                     "answering; 1 other machines advertising SSH on the network, never "
                     "vetted.")
     assert rm.unavailable_line(()) is None
+
+
+# MARK: how a job reads
+
+@pytest.mark.parametrize("seconds, text", [
+    (0, "0 min"), (29, "0 min"), (30, "1 min"), (3569, "59 min"), (3600, "1 h"),
+    (5400, "1 h 30 min")])
+def test_spans_are_worded_as_the_daemon_words_them(seconds, text):
+    assert rm.span(seconds) == text
+
+
+@pytest.mark.parametrize("mb, text", [
+    (740.4, "740 MB"), (1023, "1023 MB"), (1024, "1.0 GB"), (16384, "16 GB")])
+def test_a_size_under_a_gigabyte_is_in_megabytes(mb, text):
+    assert rm.size(mb) == text
+
+
+OPEN_ROOM = rm.Room(cores=5, memory_mb=20480, blocked=None)
+BLOCKED = rm.Room(cores=5, memory_mb=20480, blocked="it is overloaded: load 68.2 on 15 cores")
+
+
+@pytest.mark.parametrize("room, jobs, line", [
+    (OPEN_ROOM, 0, "No jobs · 5 cores, 20 GB left"),
+    (OPEN_ROOM, 1, "1 job has 8 cores, 16 GB · 5 cores, 20 GB left"),
+    (rm.Room(1, 512, None), 2, "2 jobs have 16 cores, 32 GB · 1 core, 512 MB left"),
+    (BLOCKED, 0, "No jobs · takes none now, it is overloaded: load 68.2 on 15 cores"),
+    (BLOCKED, 1, "1 job has 8 cores, 16 GB · takes no more now, it is overloaded: load 68.2 "
+                 "on 15 cores"),
+    (None, 1, "1 job has 8 cores, 16 GB")])
+def test_a_machine_says_what_jobs_have_of_it_and_what_is_left(room, jobs, line):
+    assert rm.jobs_line(room, [decoded(raw_job())] * jobs) == line
+
+
+@pytest.mark.parametrize("extra, status", [
+    ({}, "50%, 36 min to go · 36 min of 1 h 30 min"),
+    ({"progress": {"value": 0, "total": 240, "perMin": 0, "etaMin": None}},
+     "0% · 36 min of 1 h 30 min"),
+    ({"progress": None}, "36 min of 1 h 30 min"),
+    ({"trouble": "stalled: no progress for 12 min"}, "36 min of 1 h 30 min"),
+    ({"preparing": True}, "starting"),
+    ({"state": "starting"}, "starting"),
+    ({"stopping": True}, "stopping")])
+def test_a_started_job_says_how_far_it_is(extra, status):
+    assert rm.job_status(decoded(raw_job(**extra))) == status
+
+
+def test_a_jobs_details():
+    assert rm.job_facts(decoded(raw_job())) == [
+        ("Progress", "120 of 240"), ("Cores", "7.4 of 8 · peak 7.9"),
+        ("Memory", "9.0 GB of 16 GB · peak 11 GB"), ("GPU", "yes"),
+        ("Time", "36 min of 1 h 30 min · extended 1×"), ("Template", "blender"),
+        ("ID", "j-1a2b3c4d")]
+    assert rm.job_facts(decoded(waiting_job(gpu=False, template=None))) == [
+        ("Why", "radoniusz: it is overloaded: load 68.2 on 15 cores"),
+        ("", "inspiron: another job has its GPU"), ("Cores", "8"), ("Memory", "16 GB"),
+        ("Time", "1 h"), ("ID", "j-1a2b3c4d")]
+    assert rm.job_facts(decoded(ended_job(gpu=False, template=None, progress=None,
+                                          extended=0))) == [
+        ("Result", "it ran out of its 1 h 30 min"), ("Cores", "peak 7.9 of 8"),
+        ("Memory", "peak 11 GB of 16 GB"), ("Time", "1 h 30 min of 1 h 30 min"),
+        ("ID", "j-1a2b3c4d")]
 
 
 # MARK: exclusions
@@ -680,6 +815,54 @@ def test_refresh_starts_a_daemon_that_does_not_answer(app, monkeypatch, install)
     assert activity.read()[0].detail == "Started the remote-machines daemon (ok: true)"
 
 
+@pytest.mark.parametrize("status, answer, line", [
+    (200, {"id": "j-1a2b3c4d", "state": "running", "stopping": True},
+     "Cancelled Render intro 4K"),
+    (409, {"error": "j-1a2b3c4d has ended already: exit 0"},
+     "Cancelled Render intro 4K FAILED: j-1a2b3c4d has ended already: exit 0"),
+])
+def test_cancelling_a_job_asks_the_daemon_and_says_what_it_answered(
+        app, daemon, monkeypatch, status, answer, line):
+    from PySide6.QtTest import QTest
+
+    from diplomat_app.machinesview import machine_events
+    from diplomat_app.store import Store
+
+    d = daemon({"/job/cancel": (status, answer)})
+    release, real = threading.Lock(), rm.cancel_job
+
+    def cancel_job(job):
+        with release:
+            return real(job)
+
+    monkeypatch.setattr(rm, "cancel_job", cancel_job)
+    store = Store()
+    published = []
+    store.machines_changed.connect(lambda: published.append(set(store.jobs_cancelling)))
+    release.acquire()
+    store.cancel_job_async(decoded(raw_job()))
+    assert store.jobs_cancelling == {"j-1a2b3c4d"}
+    release.release()
+    assert store.wait_for_background(10) == []
+    for _ in range(100):
+        if not published:
+            QTest.qWait(10)
+    assert published == [set()]
+    assert d.got == [("/job/cancel", {"id": "j-1a2b3c4d"})]
+    assert [e.detail for e in machine_events(activity.read())] == [line]
+
+
+def test_a_cancel_no_daemon_answers_says_so(app, tmp_path, monkeypatch):
+    from diplomat_app.store import Store
+
+    monkeypatch.setenv("RM_BASE_DIR", str(tmp_path))
+    store = Store()
+    store.cancel_job_async(decoded(raw_job()))
+    assert store.wait_for_background(5) == []
+    assert activity.read()[0].detail == ("Cancelled Render intro 4K FAILED: the daemon did "
+                                         "not answer")
+
+
 def test_the_install_controls_drive_the_remote_machines_installer(app, monkeypatch):
     from diplomat_app.store import Store
 
@@ -751,7 +934,7 @@ def _panels(view):
 
 @pytest.fixture
 def screen(app, monkeypatch):
-    """The screen as a render seeds it, for one of the three render modes."""
+    """The screen as a render seeds it, for one of the render modes."""
     from diplomat_app import render
     from diplomat_app.machinesview import MachinesView
     from diplomat_app.store import Store
@@ -910,6 +1093,189 @@ def test_a_note_takes_no_more_than_its_limit_and_opening_a_longer_one_does_not_c
     dialog.findChild(QPlainTextEdit).insertPlainText("y" * 300)
     assert dialog.textValue() == ((written or "") + "y" * 300)[:limit]
     dialog.reject()
+
+
+def _jobs(widget) -> dict:
+    """The job rows in ``widget``, by id, as they stand on screen."""
+    from diplomat_app.machinesview import JobRow
+
+    rows = sorted(widget.findChildren(JobRow), key=lambda r: r.mapTo(widget, r.pos()).y())
+    return {r.job.id: r for r in rows}
+
+
+def _line(row) -> list[str]:
+    """What the row's one line says, left to right, past its chevron."""
+    from diplomat_app.widgets import ElidedLabel
+
+    labels = [row.line.itemAt(i).widget() for i in range(1, row.line.count())]
+    return [w._full if isinstance(w, ElidedLabel) else w.text() for w in labels]
+
+
+def _click(widget) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
+
+
+def test_without_jobs_the_screen_says_nothing_about_them(screen):
+    view = screen("machines-screen")
+    assert all(m.room is not None for m in view.store.machines_state.machines)
+    assert view._jobs_card.isHidden() and _jobs(view) == {}
+    assert not [t for p in _panels(view) for t in _texts(p) if "job" in t or "template" in t]
+
+
+def test_a_machine_lists_the_jobs_it_runs_even_while_it_is_paused(screen):
+    view = screen("machines-screen-jobs")
+    radoniusz, build_box, mini, studio, gone, local = _panels(view)
+    assert "2 jobs have 8 cores, 11 GB · 1 core, 5.2 GB left" in _texts(radoniusz)
+    assert [_line(r) for r in _jobs(radoniusz).values()] == [
+        ["Render intro 4K", "50%, 36 min to go · 36 min of 1 h 30 min"],
+        ["Retrain the caption model on the September recordings and compare it with the "
+         "August checkpoint", "⚠ may hang: no CPU use and no output for 7 min",
+         "48 min of 2 h"]]
+    assert "No jobs · 22.4 cores, 37 GB left" in _texts(build_box)
+    assert ("No jobs · takes none now, it is overloaded: load 9.2 on 8 cores"
+            in _texts(mini))
+    assert "1 job has 8 cores, 16 GB" in _texts(studio)
+    assert list(_jobs(studio)) == ["j-0d1e2f3a"]
+    assert not [t for p in (gone, local) for t in _texts(p) if "job" in t]
+
+
+def test_the_queue_and_the_ended_jobs_have_a_card_of_their_own(screen):
+    from diplomat_app.machinesview import _clock
+
+    view = screen("machines-screen-jobs")
+    card = view._jobs_card
+    asked = [_clock(j.submitted_at) for j in view.store.machines_state.jobs[3:6]]
+    assert [t for t in _texts(card) if t.startswith(("RUN", "WAIT", "END"))] == [
+        "WAITING · 3", "ENDED · 2"]
+    assert [_line(r) for r in _jobs(card).values()] == [
+        ["Render outro 4K", f"since {asked[0]}"],
+        ["Build the argent app bundle", f"since {asked[1]}"],
+        ["Run the full end-to-end suite of the argent toolkit against every simulator",
+         f"since {asked[2]}"],
+        ["Lint and type-check argent", "done", "24 min ago"],
+        ["Bundle the landing page", "killed", "98 min ago"]]
+
+
+@pytest.mark.parametrize("outcome, tint", [
+    ("done", rm.GREEN), ("cancelled", rm.GREY), ("failed", rm.RED), ("killed", rm.RED),
+    ("lost", rm.RED)])
+def test_an_outcome_is_tinted_by_whether_the_job_did_its_work(app, outcome, tint):
+    from diplomat_app.machinesview import JobRow
+    from diplomat_app.store import Store
+
+    row = JobRow(decoded(ended_job(outcome=outcome)), store=Store(), ui={}, ages=[])
+    label = row.line.itemAt(2).widget()
+    assert label.text() == outcome and f"color: {tint};" in label.styleSheet()
+    row.deleteLater()
+
+
+def test_a_job_on_a_machine_with_no_panel_shows_in_the_jobs_card(screen):
+    view = screen("machines-screen-jobs")
+    state = view.store.machines_state
+    view.store.machines_state = dataclasses.replace(state, machines=state.machines[1:])
+    view.store.machines_changed.emit()
+    texts = _texts(view._jobs_card)
+    assert "RUNNING · 2" in texts
+    assert list(_jobs(view._jobs_card))[:2] == ["j-1a2b3c4d", "j-5e6f7a8b"]
+    assert texts[texts.index("Machine") + 1] == "radoniusz"
+
+
+def test_a_job_opens_on_its_line_and_stays_open_across_a_redraw(screen):
+    view = screen("machines-screen-jobs")
+    row = _jobs(view)["j-9c8d7e6f"]
+    assert row.details.isHidden() and "▸" in _texts(row)
+    _click(row.head)
+    assert not row.details.isHidden() and "▾" in _texts(row)
+    view.store.machines_changed.emit()
+    again = _jobs(view)["j-9c8d7e6f"]
+    assert again is not row and not again.details.isHidden()
+    texts = _texts(again)
+    why = texts.index("Why")
+    assert texts[why + 1:why + 4] == [
+        "radoniusz: needs 8 cores and 1 are free: jobs have 8, other work uses 1 of 11", "",
+        "mac-mini: it is overloaded: load 9.2 on 8 cores"]
+    assert texts[texts.index("Submitted") + 1] == "22 min ago"
+    _click(again.head)
+    view.store.machines_changed.emit()
+    assert _jobs(view)["j-9c8d7e6f"].details.isHidden()
+
+
+def test_a_job_is_cancelled_only_once_confirmed(screen, monkeypatch):
+    from diplomat_app.store import Store
+
+    asked = []
+    monkeypatch.setattr(Store, "cancel_job_async", lambda self, j: asked.append(j.id))
+    view = screen("machines-screen-jobs")
+    for jid, question in (
+            ("j-1a2b3c4d", "Cancel this job? It is stopped where it is."),
+            ("j-9c8d7e6f", "Cancel this job? It leaves the queue.")):
+        row = _jobs(view)[jid]
+        assert row._question.isHidden()
+        row.cancel.click()
+        assert asked == [] and row._actions.isHidden() and question in _texts(row._question)
+        row.keep.click()
+        assert asked == [] and row._question.isHidden() and not row._actions.isHidden()
+        row.cancel.click()
+        # A new snapshot replaces the row under the open question.
+        view.store.machines_changed.emit()
+        row = _jobs(view)[jid]
+        assert not row._question.isHidden()
+        row.confirm.click()
+        assert asked == [jid] and row._question.isHidden() and not row.cancel.isEnabled()
+        asked.clear()
+    assert not hasattr(_jobs(view)["j-5f607182"], "cancel")
+
+
+def test_a_job_being_stopped_cannot_be_cancelled(screen):
+    view = screen("machines-screen-jobs")
+    store = view.store
+    state = store.machines_state
+    first, second = state.jobs[:2]
+    _jobs(view)[first.id].cancel.click()
+    store.machines_state = dataclasses.replace(
+        state, jobs=(dataclasses.replace(first, stopping=True), *state.jobs[1:]))
+    store.jobs_cancelling.add(second.id)
+    store.machines_changed.emit()
+    rows = _jobs(view)
+    assert _line(rows[first.id])[1] == "stopping"
+    for jid in (first.id, second.id):
+        assert not rows[jid].cancel.isEnabled() and rows[jid]._question.isHidden()
+    assert rows["j-9c8d7e6f"].cancel.isEnabled()
+
+
+def test_a_machines_templates_open_to_their_size_and_last_use(screen):
+    from diplomat_app.machinesview import _Fold
+
+    view = screen("machines-screen-jobs")
+    folds = [f for f in view.findChildren(_Fold) if "2 templates" in _texts(f)]
+    assert len(folds) == 1 and folds[0].details.isHidden()
+    _click(folds[0].head)
+    view.store.machines_changed.emit()
+    fold = next(f for f in _panels(view)[0].findChildren(_Fold) if "2 templates" in _texts(f))
+    assert not fold.details.isHidden()
+    assert _texts(fold.details) == ["blender", "3.2 GB · used 36 min ago",
+                                    "argent-node", "740 MB · used 5 h ago"]
+
+
+def test_the_poll_leaves_an_open_pause_menu_open(screen, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    from diplomat_app.store import Store
+
+    reads = []
+    monkeypatch.setattr(Store, "refresh_machines_state", lambda self: reads.append(1))
+    view = screen("machines-screen-jobs")
+    menu = _panels(view)[0].actions["Pause ▾"].menu()
+    menu.popup(view.mapToGlobal(view.rect().center()))
+    assert QApplication.activePopupWidget() is menu
+    view._tick()
+    assert reads == []
+    menu.close()
+    view._tick()
+    assert reads == [1]
 
 
 def test_an_idle_daemons_snapshot_is_shown_with_its_age(screen):
@@ -1090,8 +1456,8 @@ def test_opening_the_screen_on_a_new_snapshot_opens_no_window_of_its_own(app, mo
         view.close()
 
 
-@pytest.mark.parametrize("mode", ["machines-screen", "machines-screen-idle",
-                                  "machines-screen-off"])
+@pytest.mark.parametrize("mode", ["machines-screen", "machines-screen-jobs",
+                                  "machines-screen-idle", "machines-screen-off"])
 def test_each_mode_renders_through_the_real_entry_and_touches_no_real_state(
         app, monkeypatch, tmp_path, mode):
     from diplomat_app import render

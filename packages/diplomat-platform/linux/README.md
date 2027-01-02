@@ -292,8 +292,9 @@ DIPLOMAT_RENDER=panel DIPLOMAT_RENDER_OUT=/tmp/p.png \
                                                        #   draws it in a dark palette)
                                                        #   devices-screen[-remote[-away]|-off] (the Devices
                                                        #   screen: no pool, signing in, away, daemon off)
-                                                       #   machines-screen[-idle|-off] (the Machines
-                                                       #   screen: daemon running, idle, not installed)
+                                                       #   machines-screen[-jobs|-idle|-off] (the
+                                                       #   Machines screen: daemon running, with jobs, idle,
+                                                       #   not installed)
                                                        #   network-screen[-starting|-failed|-down|-unsaved|-off]
                                                        #   (the Network screen: in pools, daemon coming up, no
                                                        #   tor and no docker, daemon not answering, a change
