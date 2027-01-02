@@ -52,6 +52,7 @@ from test_autofix import (  # noqa: F401 - fixtures
     store,
 )
 from test_requested_work import _poll, _sweep, swept_store  # noqa: F401 - fixture
+from test_slack_asks import _ask
 
 ME, PEER = "4be07d21c9aa", "9f3c1a7755e0"
 POOL = "github.com/o/r"
@@ -1785,6 +1786,74 @@ def test_no_road_to_a_spawn_is_open_with_the_switch_on(store, on, monkeypatch):
     with pytest.raises(review.SpawnError, match="the Diplomacy Network is on"):
         store._spawn_tracked("P", "https://github.com/o/r/pull/1", 1, autofix.SOURCE_PANEL)
     assert calls == [] and agentregistry.load() == []
+
+
+@pytest.mark.parametrize("start, feed", [
+    (_poll, []),
+    (lambda st, _: st._execute_queued_task(st.queued_tasks[0]),
+     ["Slack · DM · 000100 — started ahead of the task cap"]),
+])
+def test_a_slack_ask_starts_here_with_the_switch_on(store, on, daemon, monkeypatch, start, feed):
+    d = daemon(takes_offers())
+    calls, marked = _spawn_recorder(monkeypatch), []
+    monkeypatch.setattr(Store, "slack_ask_marker", staticmethod(lambda ask: marked.append(ask) or []))
+    monkeypatch.setattr(store, "start_background", lambda work, name=None: work())
+    ask = _ask("1800000000.000100", "1800000000.000100", "c.c. Diplomat x")
+    store.queue_slack_asks([ask])
+    start(store, monkeypatch)
+    assert len(calls) == 1 and marked == [ask]
+    assert [(r.kind, r.network) for r in agentregistry.load()] == [("slack", None)]
+    assert store.requested_work == [] and store.queued_tasks == []
+    assert d.sent("offer") == [] and lines("network-unavailable") == []
+    assert lines("queue-run") == feed
+
+
+def test_a_slack_ask_waits_for_a_bay_here_and_holds_no_offer_behind_it(store, on, daemon,
+                                                                       monkeypatch):
+    d = daemon(takes_offers())
+    calls = _spawn_recorder(monkeypatch)
+    store.auto_task_limit = 1
+    store.queue_slack_asks([_ask(f"1800000000.000{n}", f"1800000000.000{n}", "c.c. Diplomat x")
+                            for n in (100, 300)])
+    assert store._drain_has_room(1) is False
+    store.queued_tasks = [*store.queued_tasks, autofix.QueuedTask("review-req:o/r#5", job(5), 1)]
+    store._drain_queued_tasks([], closed=set())
+    assert len(calls) == 1
+    assert [t.id for t in store.queued_tasks] == ["slack:DSELF/1800000000.000300"]
+    assert [b["item"] for b in d.sent("offer")] == ["pr-5"]
+
+
+@pytest.mark.parametrize("switch", [True, False])
+def test_a_failed_spawn_holds_only_what_would_open_a_terminal_here(store, on, daemon,
+                                                                   monkeypatch, switch):
+    appconfig.set_bool(network.ENABLED_KEY, switch)
+    d, spawns = daemon(takes_offers()), []
+
+    def no_terminal(*args, **kwargs):
+        spawns.append(args)
+        raise review.SpawnError("no terminal")
+
+    monkeypatch.setattr(review, "spawn", no_terminal)
+    monkeypatch.setattr(store, "start_background", lambda work, name=None: None)
+    store.queue_slack_asks([_ask(f"1800000000.000{n}", f"1800000000.000{n}", "c.c. Diplomat x")
+                            for n in (100, 300)])
+    url = "https://github.com/o/r/pull/7"
+    rating = autofix.AgentJob(kind=autofix.QUEUE_RATE_ACTION, prompt="", pr_url=url,
+                              audit_action=autofix.QUEUE_RATE_ACTION, label="Rating · #7")
+    store.queued_tasks = [*store.queued_tasks,
+                          autofix.QueuedTask("review-req:o/r#5", job(5), 1),
+                          autofix.QueuedTask("rate:o/r#7", rating, 1)]
+    store._drain_queued_tasks([], closed=set())
+    assert len(spawns) == 1 and len(store.requested_work) == 2
+    assert [b["item"] for b in d.sent("offer")] == (["pr-5"] if switch else [])
+    assert [t.id for t in store.queued_tasks] == [
+        "slack:DSELF/1800000000.000300", *([] if switch else ["review-req:o/r#5"])]
+    assert list(store._ratings) == [url]
+
+
+@pytest.mark.parametrize("action", sorted(autofix.QUEUE_REQUESTED_ACTIONS))
+def test_every_ask_the_network_has_no_kind_for_runs_here(store, on, action):
+    assert store.offers_to_network(action) is (network.kind_for(action, False) is not None)
 
 
 @pytest.mark.parametrize("start", [

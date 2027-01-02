@@ -635,8 +635,8 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Whether every job is offered to its repository's pool on the Diplomacy Network
-    /// instead of spawned here (Settings → Network). In the shared file, written
+    /// Whether jobs are offered to their repository's pool on the Diplomacy Network
+    /// instead of spawned here (Settings → Network; `offersToNetwork`). In the shared file, written
     /// before the daemon is started or stopped: the daemon reads it, and exits while off.
     @Published var networkEnabled: Bool {
         didSet {
@@ -3631,7 +3631,7 @@ final class Store: ObservableObject {
     private var handPoll: Task<Void, Never>?
 
     /// With the network on the room is the pool's, which has it whenever its daemon
-    /// answers and the settings can be read; that of a job never offered is this device's.
+    /// answers and the settings can be read; that of a job that runs here is this device's.
     func drainHasRoom(capLoad: Int) -> Bool {
         let here = capLoad + ratingsAndPoolRuns < autoTaskLimit
         let pool = networkAnswered != false && networkSettingsUnknown.isEmpty
@@ -3639,10 +3639,11 @@ final class Store: ObservableObject {
     }
 
     /// Whether a job of `kind` would go to the Diplomacy Network rather than run here: with
-    /// the network on, anything but a rating or a cleanup, which reaches its machine with
-    /// this one's SSH keys.
+    /// the network on, anything but a rating, a Slack ask or a cleanup, which reaches its
+    /// machine with this one's SSH keys.
     func offersToNetwork(_ kind: String) -> Bool {
-        networkEnabled && kind != AgentTaskQueue.rateAction && kind != AgentTaskQueue.cleanupAction
+        networkEnabled && kind != AgentTaskQueue.rateAction && kind != AgentTaskQueue.slackAction
+            && kind != AgentTaskQueue.cleanupAction
     }
 
     /// Set when the last monitor poll cycle failed (gh/auth/network), so persistent
@@ -4723,13 +4724,15 @@ final class Store: ObservableObject {
     /// below on its first entry — that sit there longest.
     ///
     /// Capacity is re-counted per task because each spawn fills a slot. A spawn
-    /// failure stops the drain: it means terminal automation is broken, not that this
-    /// one task was unlucky (bar a prompt that lost an asset, which is that task's own),
-    /// and each entry is taken off the list before it is tried —
-    /// so walking the whole queue into the same failure would clear the panel of every
-    /// queued row at once, for a reason none of them caused. With the network on, a
-    /// rating or a cleanup still runs here (`offersToNetwork`), so the cap, the budget, the
-    /// disk or memory holding one holds only those after it, and a silent daemon only the rest.
+    /// failure holds every later task that would open a terminal here: it means terminal
+    /// automation is broken, not that this one task was unlucky (bar a prompt that lost
+    /// an asset, which is that task's own), and each entry is taken off the list before
+    /// it is tried — so walking the whole queue into the same failure would clear the
+    /// panel of every queued row at once, for a reason none of them caused. An offer to
+    /// the network and a rating open none, and go on. With the network on, a rating, a
+    /// Slack ask or a cleanup still runs here (`offersToNetwork`), so the cap, the budget,
+    /// the disk or memory holding one holds only those after it, and a silent daemon only
+    /// the rest.
     ///
     /// A task in a repo outside `read` (the roots this cycle read, by default every
     /// root) is neither priced nor started: nothing this cycle speaks for it, and a root
@@ -4789,15 +4792,17 @@ final class Store: ObservableObject {
         // Whether the tasks run here (true) or offered to the network (false) have met a
         // refusal every later one of them would meet too, and in which currencies
         // (`AutoBudget.inClaude`) a task run here was refused as unaffordable.
-        var stopped = Set<Bool>(), broke = Set<Bool>()
+        var stopped = Set<Bool>(), broke = Set<Bool>(), spawnFailed = false
         for entry in drainableTasks {
             let here = !offersToNetwork(entry.job.kind), claude = AutoBudget.inClaude(entry.job)
+            let spawns = here && entry.job.kind != AgentTaskQueue.rateAction
             // The list moves under this loop: it awaits a spawn per task and the bay
             // count below, and an "execute now" during either takes its row off the
             // queue and starts it there and then. A row gone by here costs no count; one
             // taken during the count is not dispatched again (`runQueuedTask`).
             guard queuedTasks.contains(where: { $0.id == entry.id }), !outside(entry),
-                  !stopped.contains(here), !(here && broke.contains(claude)) else { continue }
+                  !stopped.contains(here), !(here && broke.contains(claude)),
+                  !(spawns && spawnFailed) else { continue }
             // A job offered to the network takes no bay of this device's cap.
             if here, await agentTick().tick.capLoad.count + ratingsAndPoolRuns >= autoTaskLimit {
                 stopped.insert(here)
@@ -4809,7 +4814,9 @@ final class Store: ObservableObject {
             // saturate-and-drain episodes instead of one apiece.
             capacityLogged = false
             switch await runQueuedTask(entry, forced: false) {
-            case .failed where entry.job.promptFailure == nil: return
+            case .failed where entry.job.promptFailure == nil:
+                guard spawns else { return }  // an offer whose run could not be booked
+                spawnFailed = true
             // Every remaining entry run in the same place would be priced against the
             // same windows (one in the same currency), or the same disk or memory, or
             // offered to the same silent daemon, and get the same answer, and this one is
