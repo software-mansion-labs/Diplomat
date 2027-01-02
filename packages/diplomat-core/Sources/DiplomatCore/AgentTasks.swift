@@ -114,8 +114,8 @@ public enum AgentTaskQueue {
     /// one a key names.
     ///
     /// `item` is a `PRRef.itemKey`, a GitLab merge request's rating's `<root key>!<n>`, a
-    /// Linear issue's `linear:` item, an investigation's Slack ts or a Slack ask's
-    /// `SlackAsk.item`.
+    /// Linear issue's `linear:` item, an investigation's Slack ts, a Slack ask's
+    /// `SlackAsk.item` or a remote machine manifest's id.
     public static func key(auditAction: String, item: String) -> String {
         "\(auditAction):\(item)"
     }
@@ -146,6 +146,10 @@ public enum AgentTaskQueue {
                                                        investigateAction, rateAction,
                                                        commandAction, commandIssueAction,
                                                        slackAction]
+    /// Removing what an agent left on a remote machine past the time it declared, keyed by
+    /// the manifest's id. Not asked for: the remote-machines daemon offers it while it is
+    /// due (`MachineCleanups`).
+    public static let cleanupAction = "cleanup"
 
     /// The bands whose work waits behind the monitors' finds, nearest-first. Matched off
     /// the queue key, not the job: the operator's saved arrangement is a list of keys and
@@ -153,12 +157,16 @@ public enum AgentTaskQueue {
     public static let lastBands: [Set<String>] = [[reviewAction], [rateAction], ["conflicts", "ci"],
                                                   [issuesAction], [investigateAction]]
 
-    /// Which band of the queue a task waits in: 0 for the monitors' own finds, 1 for a
+    /// Which band of the queue a task waits in: -1 for a remote machine's cleanup, 0 for the
+    /// monitors' own finds, 1 for a
     /// requested review, 2 for a Pipeline rating, 3 for a conflict or CI fix, 4 for a
     /// requested issue fix, 5 for a Slack investigation. Bands outrank the operator's arrangement;
     /// within one, the arrangement decides.
     ///
-    /// A monitor's find is first because it is answering something GitHub is already
+    /// A cleanup is first because what it removes fills a machine every agent shares, and
+    /// it takes minutes.
+    ///
+    /// A monitor's find is next because it is answering something GitHub is already
     /// owed — a review requested of me, a thread on my PR waiting on a reply — and
     /// that debt is visible to other people. A requested review is next: someone
     /// else's PR is waiting on my read of it, close kin to the debt above but one the
@@ -184,6 +192,7 @@ public enum AgentTaskQueue {
     /// verb, and so do their own Slack asks: each is their explicit ask, made right now.
     public static func band(_ key: String) -> Int {
         let verb = String(key.prefix(while: { $0 != ":" }))
+        if verb == cleanupAction { return -1 }
         return (lastBands.firstIndex { $0.contains(verb) }.map { $0 + 1 }) ?? 0
     }
 
@@ -288,7 +297,7 @@ public enum AgentTaskQueue {
         // Banded by a stable partition rather than `sort`, which is not guaranteed
         // stable in the standard library: everything above keeps its place within
         // the band it lands in, and that order is the operator's arrangement.
-        return (0...lastBands.count).flatMap { b in out.filter { band($0) == b } }
+        return (-1...lastBands.count).flatMap { b in out.filter { band($0) == b } }
     }
 
     /// One drag: `moving` lands where it was dropped relative to `onto` — after it

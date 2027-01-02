@@ -14,6 +14,7 @@ export const DISCOVERY_PATH = path.join(BASE_DIR, 'daemon.json'); // {pid, ident
 export const STATE_PATH = path.join(BASE_DIR, 'state.json'); // the public snapshot
 export const HISTORY_PATH = path.join(BASE_DIR, 'history.json'); // each machine's usage over time
 export const IDS_PATH = path.join(BASE_DIR, 'machine-ids.json'); // {candidate key: machine id}
+export const MANIFESTS_PATH = path.join(BASE_DIR, 'manifests.json'); // what agents have on the machines
 export const LOG_PATH = path.join(BASE_DIR, 'daemon.log');
 
 // Diplomat's cross-process settings, relocated by the same DIPLOMAT_CONFIG the
@@ -53,4 +54,10 @@ export const IDLE_EXIT_MS = Number(process.env.RM_IDLE_EXIT_MS) || 10 * 60 * 100
 export const HISTORY_MS = Number(process.env.RM_HISTORY_MS) || 24 * 60 * 60 * 1000;
 // How often the settings file is checked for a changed exclusion.
 export const CONFIG_POLL_MS = Number(process.env.RM_CONFIG_POLL_MS) || 1000;
+// The longest an agent can declare a use of a machine for, and extend it by, in minutes.
+export const MAX_MINUTES = 24 * 60;
+// A started cleanup that has not ended its manifest is due again after this.
+export const CLEANUP_RETRY_MS = Number(process.env.RM_CLEANUP_RETRY_MS) || 60 * 60 * 1000;
+// A manifest no cleanup has ended is dropped this long past its time.
+export const MANIFEST_KEEP_MS = Number(process.env.RM_MANIFEST_KEEP_MS) || 7 * 24 * 60 * 60 * 1000;
 export const CLIENT_CHECK_MS = Number(process.env.RM_CLIENT_CHECK_MS) || 30 * 1000;

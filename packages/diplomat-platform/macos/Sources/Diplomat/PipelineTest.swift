@@ -732,7 +732,7 @@ private extension PipelineTestRun {
               store.loadPipelineAttempts()[fix.key]?.concludedAt == t1)
         let card = store.pipelineShown?.items.first { $0.id == issue }
         check("…and the screen shows its card held so, Start fix still on",
-              card?.hold == Store.pipelineFixAnswered
+              card?.hold == Store.pipelineFixAnswered(nil)
                   && card.map { PipelineActions($0, in: store.pipelineShown!, store: store).fixEnabled } == true)
         var fastTrack = items[1]
         fastTrack.stage = .fastTrack
@@ -743,11 +743,22 @@ private extension PipelineTestRun {
         check("held: a fix or a review concluded at the stamp the sync owes, not one open or at another head",
               Store.pipelineAnswered(reviewed, attempts: [fix.key: reviewedAt("fix", t1),
                                                           review.key: reviewedAt("aaa111", t1)]).items.map(\.hold)
-                  == [Store.pipelineFixAnswered,
+                  == [Store.pipelineFixAnswered(nil),
                       "its review at aaa111 reported back or was cancelled, so no sync asks for another at that head"]
                   && Store.pipelineAnswered(reviewed, attempts: [fix.key: reviewedAt("fix", nil),
                                                                  review.key: reviewedAt("old000", t1)]).items.map(\.hold)
                       == [nil, nil])
+        // Its comment on the issue, unless it is from before the run: an earlier run's.
+        let said = [0.0, -60].map { since -> PipelineItem in
+            var spoken = items[0]
+            spoken.outcome = PipelineOutcome(text: "#398 already fixes it.", at: t1.addingTimeInterval(since))
+            return Store.pipelineAnswered(PipelineTickResult(at: Date(), items: [spoken], effects: [fix]),
+                                          attempts: [fix.key: reviewedAt("fix", t1)]).items[0]
+        }
+        check("held: a fix quotes what its run said on the issue, and Start fix looks past that too",
+              said.map(\.hold) == ["its fix run ended with \"#398 already fixes it.\", so no sync asks for another: Start fix does",
+                                   Store.pipelineFixAnswered(nil)]
+                  && said.allSatisfy { store.pipelineFixEffect(for: $0) != nil })
     }
 
     func keptRecords() async {
@@ -2674,7 +2685,8 @@ private extension PipelineTestRun {
         await store.drainQueuedTasks(snaps: [], closed: [])
         check("…with the network on too: a rating is never offered, and runs under this cap",
               ids() == [rateKey] && store.networkOffering.isEmpty && !store.drainHasRoom(capLoad: 0)
-                  && job(rateKey).map(store.offersToNetwork) == false && store.offersToNetwork(sweepJob))
+                  && job(rateKey).map { store.offersToNetwork($0.kind) } == false
+                  && store.offersToNetwork(sweepJob.kind))
         store.pipelineRateRuns = []
         store.networkState = NetworkSnapshot(["runs": [["runId": "r1", "taskId": "x", "state": "running"]]])
         await store.drainQueuedTasks(snaps: [], closed: [])
@@ -2746,6 +2758,18 @@ private extension PipelineTestRun {
         store.queuedTasks.removeAll { $0.id == money.id }
         check("…and a spent balance one of its own, holding no rating dragged behind its work",
               feed("no-budget").count == budgetLines + 2 && tried.contains(rateKey))
+        tried = []
+        store.offerRequestedWork()
+        store.commitQueue()
+        let unopened = [queuedReview(90025, by: "alice"), queuedReview(90026, by: "alice")]
+        store.queuedTasks = unopened + store.queuedTasks
+        AutoBudget.pinForSelfTest(AgentDispatchGate.Budget(affordable: true), claude: false)
+        let terminals = AgentSpawner.refusedTerminals
+        await store.drainQueuedTasks(snaps: [], closed: [])
+        store.queuedTasks.removeAll { row in unopened.contains { $0.id == row.id } }
+        check("…nor does a failed spawn, which holds only what would open a terminal behind it",
+              AgentSpawner.refusedTerminals == terminals + 1 && tried.contains(rateKey)
+                  && !tried.contains(unopened[1].id))
         tried = []
         _ = AppConfig.set(AppConfig.agentRunnerKey, AgentRunner.claude.rawValue)
         store.offerRequestedWork()

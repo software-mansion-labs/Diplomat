@@ -4,7 +4,8 @@ The applet *views* the daemon's ``state.json`` (every machine it can offload to,
 first) and ``history.json`` (each one's usage over the last day), *drives* the Node
 installer (``remote-machines/src/install.js``) exactly as it drives the device
 allocator's, asks the daemon's socket for a fresh scan, and writes the operator's
-exclusions and notes to the shared config, which the daemon re-reads within a second.
+exclusions and notes to the shared config, which the daemon re-reads within a second. It
+also takes the cleanups the daemon has due, for the queue to start agents on.
 """
 
 from __future__ import annotations
@@ -268,6 +269,48 @@ def _read_json(path: Path):
 
 def read_state() -> Snapshot | None:
     return decode_state(_read_json(state_path()))
+
+
+# MARK: cleanups
+
+@dataclass(frozen=True)
+class Cleanup:
+    """What an agent left on a machine past the time it declared."""
+
+    id: str
+    label: str
+    attempt: int
+
+
+#: ``dispatch_agent``'s answer for a cleanup the daemon no longer has due: its agent
+#: extended or ended the use, or the machine stopped answering.
+VERDICT_NOT_DUE = "not-due"
+
+
+def cleanups() -> tuple[Cleanup, ...]:
+    """The cleanups the daemon had due when it last published."""
+    rows = _obj(_read_json(state_path())).get("cleanups")
+    return tuple(
+        Cleanup(id=c["id"], label=c["label"], attempt=int(_num(c.get("attempt")) or 1))
+        for c in (rows if isinstance(rows, list) else ())
+        if isinstance(c, dict) and _str(c.get("id")) and _str(c.get("label")))
+
+
+def time_is_up(now: float) -> bool:
+    """Whether a declared use of a machine has run out of time. Read off the manifests, as
+    a daemon that is not running publishes no cleanup."""
+    rows = _obj(_read_json(state_path())).get("manifests")
+    ends = (da.parse_instant(_obj(m).get("until")) for m in (rows if isinstance(rows, list) else ()))
+    return any(end is not None and end <= now for end in ends)
+
+
+def take_cleanup(manifest: str) -> str | None:
+    """Take one due cleanup, for the caller alone: its agent's prompt, or None when it is
+    not due or the daemon does not answer."""
+    reply = da.exchange("manifest/clean", {"id": manifest}, timeout_secs=10, sock=socket_path())
+    if not isinstance(reply, da.DaemonReply) or not reply.ok:
+        return None
+    return _str(reply.get("prompt"))
 
 
 #: One reading: (epoch seconds, cpu, memory, ssh sessions), any value possibly None.

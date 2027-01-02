@@ -17,7 +17,7 @@ import time
 
 import pytest
 
-from diplomat_runtime import autofix
+from diplomat_runtime import autofix, promptcore
 from diplomat_app import glyphs
 from diplomat_app.panel import Panel, _task_look
 from diplomat_app.store import Store
@@ -64,6 +64,7 @@ def panel(app, monkeypatch):
     # neither belongs in a test about the rows it draws.
     monkeypatch.setattr(Store, "refresh_allocator_install_async", lambda self: None)
     monkeypatch.setattr(Store, "refresh_update_status_async", lambda self: None)
+    monkeypatch.setattr(promptcore, "core_missing", lambda: False)
     fake_probes(monkeypatch)
     store = Store()
     store.me = "alice"
@@ -389,6 +390,20 @@ def test_the_list_says_what_of_the_network_does_not_work(panel):
         f"Diplomacy Network: {appconfig.path()} cannot be read as settings")
 
 
+def test_the_list_says_the_core_is_not_built_and_leads_to_the_update(panel, monkeypatch):
+    from diplomat_app.widgets import NoticeRow
+
+    monkeypatch.setattr(promptcore, "core_missing", lambda: True)
+    panel._tasks_expanded = False
+    panel._rebuild_agent_tasks()
+    [notice] = _rows(panel, NoticeRow)
+    assert notice.text._full == \
+        "diplomat-core is not built, so no agent can start: press Update in Settings"
+    panel.settings_view.select("agents")
+    notice.clicked.emit()
+    assert (panel._screen, panel.settings_view.page_id) == ("settings", "general")
+
+
 def test_a_pipeline_asks_cancel_says_what_asks_for_it_again(panel):
     from PySide6.QtWidgets import QPushButton
 
@@ -625,6 +640,17 @@ def _drop_event(key: str):
     event = QDropEvent(QPointF(1, 1), Qt.DropAction.MoveAction, mime,
                        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
     return event, mime
+
+
+def test_a_cleanup_wears_the_machines_glyph_and_cannot_be_cancelled(panel):
+    from PySide6.QtWidgets import QPushButton
+
+    panel.store.queued_tasks = [panel.store.cleanup_task("m-1", "Cleanup · build on tower", 1)]
+    panel._rebuild_agent_tasks()
+
+    [row] = _rows(panel, QueuedTaskRow)
+    assert _task_look("cleanup") == (glyphs.G_MACHINES, "#8E8E93")
+    assert [b.accessibleName() for b in row.findChildren(QPushButton)] == ["execute now"]
 
 
 def test_a_diplomat_comments_ask_wears_its_own_look_and_can_be_cancelled(panel):

@@ -81,20 +81,10 @@ struct NetworkScreen: View {
     private var header: some View {
         let (dot, label) = daemonLight
         let counts: String? = store.networkEnabled ? snapshot.map(NetworkText.counts) : nil
-        return HStack(spacing: 6) {
-            Image(systemName: NetworkText.symbol).foregroundStyle(.secondary)
-            Text("Network").font(.subheadline.bold())
-            if let counts {
-                Text(counts).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            Spacer()
+        return ScreenHeader(symbol: NetworkText.symbol, title: "Network", caption: counts,
+                            isPresented: $isPresented) {
             Circle().fill(dot).frame(width: 7, height: 7)
             Text(label).font(.caption2).foregroundStyle(.secondary)
-            Button { withAnimation(.easeInOut(duration: 0.15)) { isPresented = false } } label: {
-                Text("Done").bold()
-            }
-            .buttonStyle(.borderless)
-            .keyboardShortcut(.cancelAction)
         }
     }
 
@@ -471,7 +461,7 @@ struct NetworkPoolPanel: View {
                 Text(verbatim: t.title.isEmpty ? t.item : t.title).font(.system(size: 10))
                     .lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
-                StatusPill(text: t.kind, tint: DiplomatUI.agentTaskTint(t.kind))
+                StatusPill(text: t.kind, tint: AgentTaskUI.agentTaskTint(t.kind))
                 StatusPill(text: NetworkText.state(t.state), tint: stateTint(t.state))
             }
             HStack(spacing: 6) {

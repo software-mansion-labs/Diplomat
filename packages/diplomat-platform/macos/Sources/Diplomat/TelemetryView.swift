@@ -112,18 +112,10 @@ struct TelemetryView: View {
     // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "chart.bar.xaxis").foregroundStyle(.secondary)
-            Text("Telemetry").font(.subheadline.bold())
-            Spacer()
+        ScreenHeader(symbol: "chart.bar.xaxis", title: "Telemetry", isPresented: $isPresented) {
             ForEach(model?.ranges ?? [], id: \.days) { range in
                 rangeButton(range)
             }
-            Button { withAnimation(.easeInOut(duration: 0.15)) { isPresented = false } } label: {
-                Text("Done").bold()
-            }
-            .buttonStyle(.borderless)
-            .keyboardShortcut(.cancelAction)
         }
     }
 

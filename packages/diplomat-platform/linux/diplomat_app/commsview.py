@@ -18,9 +18,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QFont, QFontMetrics, QPalette
+from PySide6.QtGui import QDesktopServices, QFont, QFontMetrics
 from PySide6.QtWidgets import (
-    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -34,35 +33,19 @@ from diplomat_runtime import comms
 from diplomat_runtime.models import Fmt
 from . import bans, glyphs
 from .store import Store
-from .widgets import ElidedLabel, GlyphLabel, muted, plain_tooltip, tint_bg
+from .widgets import (
+    ElidedLabel,
+    GlyphLabel,
+    card_host,
+    muted,
+    plain_tooltip,
+    text_color,
+    tint_bg,
+)
 
 #: assets/audit-categories.json → comms.colorHex.
 TINT = "#007AFF"
 _RED, _GREEN, _ORANGE, _GREY = "#FF3B30", "#34C759", "#FF9500", glyphs.MUTED
-
-
-def _text_color() -> str:
-    """ElidedLabel paints with an explicit pen, which the theme does not reach."""
-    return QApplication.palette().color(QPalette.ColorRole.WindowText).name()
-
-
-def _secondary(size: int) -> str:
-    """Quieter than the text, yet readable on a row's tint, which ``muted`` is not."""
-    return f"color: {tint_bg(_text_color(), 0.6)}; font-size: {size}px;"
-
-
-def _card() -> tuple[QFrame, QVBoxLayout]:
-    """Not ``widgets.card_host``: its unscoped stylesheet paints the fill behind every
-    label inside too, and these cards hold rows with fills of their own."""
-    host = QFrame()
-    host.setObjectName("commsCard")
-    host.setStyleSheet("#commsCard { background-color: rgba(128,128,128,0.07);"
-                       " border-radius: 8px; }")
-    col = QVBoxLayout(host)
-    col.setContentsMargins(8, 8, 8, 8)
-    col.setSpacing(6)
-    return host, col
-
 
 _REASON_WORD = {"dm": "DM", "mention": "@mention", "thread": "thread reply"}
 _ACTION_WORD = {"review": "review", "fix_issue": "fix issue", "bump": "bump",
@@ -460,7 +443,7 @@ class ConversationRow(QFrame):
         text = _flat(readable(str(message.get("text", "")), self.me))
         if conv.names_sender:
             text = f"{Store.comms_sender(message)}: {text}"
-        self.text = ElidedLabel(text, 10, _text_color())
+        self.text = ElidedLabel(text, 10, text_color())
         line.addWidget(self.text, 1)
         line.addWidget(_clock_label(short_time(sent_at(newest))))
         return host
@@ -527,7 +510,7 @@ class ConversationRow(QFrame):
         said = triage_text(item)
         if said:
             words.addWidget(_wrapped(said, "font-size: 9px;", selectable=True))
-        words.addWidget(_wrapped(f"→ {item.get('outcome') or NOT_ACTED}", _secondary(9)))
+        words.addWidget(_wrapped(f"→ {item.get('outcome') or NOT_ACTED}", muted(9)))
         line.addLayout(words, 1)
         url = str(item["message"].get("permalink") or "")
         if url:
@@ -539,7 +522,7 @@ class ConversationRow(QFrame):
     def _target(self, item: dict, _show_sender: bool) -> QWidget:
         host, line = self._triage_host()
         line.addWidget(_chip(*action_chip(item)), 0, Qt.AlignmentFlag.AlignTop)
-        line.addWidget(_wrapped(f"→ {item.get('outcome') or NOT_ACTED}", _secondary(9)), 1)
+        line.addWidget(_wrapped(f"→ {item.get('outcome') or NOT_ACTED}", muted(9)), 1)
         return host
 
     def _day(self, item: dict, _show_sender: bool) -> QWidget:
@@ -548,7 +531,7 @@ class ConversationRow(QFrame):
         line.setContentsMargins(0, 4, 0, 0)
         line.setSpacing(6)
         label = _plain(day_text(sent_at(item).astimezone().date()))
-        label.setStyleSheet(_secondary(9) + " font-weight: 700;")
+        label.setStyleSheet(muted(9) + " font-weight: 700;")
         line.addWidget(label)
         rule = QFrame()
         rule.setFrameShape(QFrame.Shape.HLine)
@@ -558,7 +541,7 @@ class ConversationRow(QFrame):
 
     def _waiting(self, _item: None, _show_sender: bool) -> QWidget:
         label = _plain(WAITING)
-        label.setStyleSheet(_secondary(9) + " font-style: italic;")
+        label.setStyleSheet(muted(9) + " font-style: italic;")
         return label
 
     @staticmethod
@@ -592,7 +575,7 @@ class JobRow(QFrame):
         line.setContentsMargins(8, 3, 8, 3)
         line.setSpacing(6)
         self.label = ElidedLabel(str(item.get("label") or item.get("queueKey") or ""),
-                                 10, _text_color())
+                                 10, text_color())
         line.addWidget(self.label, 1)
 
         times = [f"asked {_clock(item.get('at'))}"]
@@ -635,7 +618,7 @@ class BannedSenderRow(QFrame):
         line.addWidget(when)
         why = ban.evidence or ban.reason or ""
         self.quote = ElidedLabel(f"“{_flat(why)}”" if ban.evidence else _flat(why), 9,
-                                 _text_color())
+                                 text_color())
         if why:
             self.quote.setToolTip(plain_tooltip(why))
         line.addWidget(self.quote, 1)
@@ -677,9 +660,7 @@ class CommsView(QWidget):
         )
         col.addWidget(self.error_banner)
 
-        self.bans_host, self.bans_col = _card()
-        self.bans_host.setStyleSheet(
-            f"#commsCard {{ background-color: {tint_bg(_RED, 0.07)}; border-radius: 8px; }}")
+        self.bans_host, self.bans_col = card_host(fill=tint_bg(_RED, 0.07), padding=8)
         col.addWidget(self.bans_host)
 
         self.empty = self._build_empty()
@@ -689,8 +670,8 @@ class CommsView(QWidget):
         body = QHBoxLayout(self.body)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(12)
-        self.conversations_host, self.conversations_col = _card()
-        self.jobs_host, self.jobs_col = _card()
+        self.conversations_host, self.conversations_col = card_host(padding=8)
+        self.jobs_host, self.jobs_col = card_host(padding=8)
         for host in (self.conversations_host, self.jobs_host):
             host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         left = QVBoxLayout()
@@ -732,7 +713,7 @@ class CommsView(QWidget):
     def _build_empty(self) -> QWidget:
         """Until a tick says who the login is. It holds the error, so the banner does
         not say it twice."""
-        host, col = _card()
+        host, col = card_host(padding=8)
         col.setContentsMargins(14, 14, 14, 14)
         col.setSpacing(8)
         head = QLabel("Comms reads Slack as you, through Claude Code's Slack login")

@@ -123,6 +123,8 @@ CI_CANCELLED = "cancelled"
 # Still running, or ended without a verdict on the code: skipped, stale, or waiting on
 # a person.
 CI_UNDECIDED = "undecided"
+# GitHub never started it (ci_unstarted).
+CI_UNSTARTED = "unstarted"
 
 
 @dataclass(frozen=True)
@@ -131,7 +133,7 @@ class CICheck:
     Twin of ``CICheck``."""
 
     key: str
-    outcome: str  # CI_PASSED / CI_FAILED / CI_CANCELLED / CI_UNDECIDED
+    outcome: str  # CI_PASSED / CI_FAILED / CI_CANCELLED / CI_UNDECIDED / CI_UNSTARTED
     # When it started (a check run) or was posted (a status), ISO8601: what tells a
     # re-run from the run before it. "" for a check run with no start time.
     at: str
@@ -162,9 +164,11 @@ def ci_status(context: str, state: str | None, created_at: str | None) -> CIChec
     return CICheck(context, outcome, created_at or "")
 
 
-def ci_checks(rollup: dict | None) -> list[CICheck]:
+def ci_checks(rollup: dict | None,
+              unstarted: set[str] | frozenset[str] = frozenset()) -> list[CICheck]:
     """A ``statusCheckRollup``'s checks: a ``CheckRun`` (``name``) or a ``StatusContext``
-    (``context``), any other node skipped. Twin of ``CIRead.Rollup.checks``."""
+    (``context``), any other node skipped. ``unstarted``: the ids of the check runs GitHub
+    never started. Twin of ``CIRead.Rollup.checks``."""
     out: list[CICheck] = []
     for c in ((rollup or {}).get("contexts") or {}).get("nodes") or []:
         if not c:
@@ -172,8 +176,9 @@ def ci_checks(rollup: dict | None) -> list[CICheck]:
         if c.get("name") is not None:
             wf = (((c.get("checkSuite") or {}).get("workflowRun") or {})
                   .get("workflow") or {}).get("name")
-            out.append(ci_check_run(c["name"], wf, c.get("status"), c.get("conclusion"),
-                                    c.get("startedAt")))
+            run = ci_check_run(c["name"], wf, c.get("status"), c.get("conclusion"),
+                               c.get("startedAt"))
+            out.append(replace(run, outcome=CI_UNSTARTED) if c.get("id") in unstarted else run)
         elif c.get("context") is not None:
             out.append(ci_status(c["context"], c.get("state"), c.get("createdAt")))
     return out
@@ -181,14 +186,19 @@ def ci_checks(rollup: dict | None) -> list[CICheck]:
 
 def ci_latest(checks: list[CICheck]) -> dict[str, str]:
     """Each key's newest outcome among ``checks``: a re-run's, not the run it replaced,
-    and one with no start time's over any that has one; on a tie, the later-listed. Twin
-    of ``CIRead.latest``."""
-    newest: dict[str, CICheck] = {}
-    for c in checks:
-        prior = newest.get(c.key)
-        if prior is None or c.at == "" or (prior.at != "" and c.at >= prior.at):
-            newest[c.key] = c
-    return {k: c.outcome for k, c in newest.items()}
+    and one with no start time's over any that has one; on a tie, the later-listed. A run
+    GitHub never started replaces only cancelled ones: what an older run found still
+    stands. Twin of ``CIRead.latest``."""
+    def newest(checks: list[CICheck]) -> dict[str, str]:
+        kept: dict[str, CICheck] = {}
+        for c in checks:
+            prior = kept.get(c.key)
+            if prior is None or c.at == "" or (prior.at != "" and c.at >= prior.at):
+                kept[c.key] = c
+        return {k: c.outcome for k, c in kept.items()}
+
+    found = newest([c for c in checks if c.outcome not in (CI_UNSTARTED, CI_CANCELLED)])
+    return {k: found.get(k, o) if o == CI_UNSTARTED else o for k, o in newest(checks).items()}
 
 
 def ci_failing(checks: list[CICheck]) -> list[str]:
@@ -211,16 +221,38 @@ def ci_regressions(failing: list[str] | tuple[str, ...],
     return [k for k in failing if base_verdict(k) != CI_FAILED]
 
 
-def ci_read(node: dict) -> tuple[str, tuple[str, ...]]:
+def ci_failed_runs(answer: object) -> list[str]:
+    """The ids of the failed check runs in a ``monitor-prs`` or ``base-checks`` answer:
+    what ``check-annotations`` is asked of. Twin of ``CIRead.failedRuns``."""
+    if isinstance(answer, list):
+        return [i for v in answer for i in ci_failed_runs(v)]
+    if not isinstance(answer, dict):
+        return []
+    if answer.get("conclusion") == "FAILURE" and answer.get("id"):
+        return [answer["id"]]
+    return [i for v in answer.values() for i in ci_failed_runs(v)]
+
+
+def ci_unstarted(env: dict) -> set[str]:
+    """Of the check runs in a ``check-annotations`` answer, the ids of those GitHub never
+    started: the account locked over billing, a payment failed, a budget spent. Twin of
+    ``CIRead.unstarted``."""
+    return {run["id"] for run in env["data"]["nodes"]
+            if any(((a or {}).get("message") or "").startswith("The job was not started because")
+                   for a in ((run or {}).get("annotations") or {}).get("nodes") or [])}
+
+
+def ci_read(node: dict, unstarted: set[str] | frozenset[str] = frozenset()
+            ) -> tuple[str, tuple[str, ...]]:
     """One ``monitor-prs`` PR node's head (``tip``) ``statusCheckRollup.state`` ("" with
     none) and :func:`ci_failing` checks; neither when the commit read is not the head
-    (``headRefOid``), as a lagging index can leave it behind a push. Twin of
-    ``CIRead.Tip.rollup(at:)``'s state and checks."""
+    (``headRefOid``), as a lagging index can leave it behind a push. ``unstarted`` as
+    :func:`ci_checks` takes it. Twin of ``CIRead.Tip.rollup(at:)``'s state and checks."""
     tip = (node.get("tip") or {}).get("nodes") or []
     commit = ((tip[-1] or {}).get("commit") or {}) if tip else {}
     head = node.get("headRefOid") or ""
     rollup = commit.get("statusCheckRollup") if head and commit.get("oid") == head else None
-    return (rollup or {}).get("state") or "", tuple(ci_failing(ci_checks(rollup)))
+    return (rollup or {}).get("state") or "", tuple(ci_failing(ci_checks(rollup, unstarted)))
 
 
 @dataclass(frozen=True)
@@ -231,16 +263,19 @@ class CIBaseCommit:
     checks: list[CICheck]
 
 
-def ci_base_commits(env: dict) -> list[CIBaseCommit]:
+def ci_base_commits(env: dict, unstarted: set[str] | frozenset[str] = frozenset()
+                    ) -> list[CIBaseCommit]:
     """``base-checks``' answer: the branch's newest commits, newest first; none for a
     branch that is gone. An answer with no ``data`` is a failed read, not a base with no
-    results. Twin of ``CIRead.baseCommits``."""
+    results. ``unstarted`` as :func:`ci_checks` takes it. Twin of
+    ``CIRead.baseCommits``."""
     data = env.get("data")
     if not isinstance(data, dict):
         raise ValueError("base-checks answered no data")
     ref = (data.get("repository") or {}).get("ref") or {}
     history = ((ref.get("target") or {}).get("history") or {}).get("nodes") or []
-    return [CIBaseCommit((c or {}).get("oid") or "", ci_checks((c or {}).get("statusCheckRollup")))
+    return [CIBaseCommit((c or {}).get("oid") or "",
+                         ci_checks((c or {}).get("statusCheckRollup"), unstarted))
             for c in history]
 
 
@@ -1068,8 +1103,8 @@ def queue_key(audit_action: str, item: str) -> str:
     """A queued task's identity, stable across polls and applet restarts: the
     verb plus the item it is about: an item key (:func:`prref.item_key`), a GitLab merge
     request's rating's ``<root key>!<n>`` (:func:`merge_request`), a Linear issue's
-    :func:`linear_item`, an investigation's Slack ts or a Slack ask's
-    :func:`slack_ask_item`. Not the ledger
+    :func:`linear_item`, an investigation's Slack ts, a Slack ask's
+    :func:`slack_ask_item` or a remote machine manifest's id. Not the ledger
     key (:func:`ledger_key`) - that one is scoped to a head sha, so a push during the
     wait would read as a different task and lose the operator's place for it.
 
@@ -1133,6 +1168,11 @@ QUEUE_REQUESTED_ACTIONS = frozenset(
     {QUEUE_REVIEW_ACTION, QUEUE_ISSUES_ACTION, QUEUE_INVESTIGATE_ACTION, QUEUE_RATE_ACTION,
      QUEUE_COMMAND_ACTION, QUEUE_COMMAND_ISSUE_ACTION, QUEUE_SLACK_ACTION})
 
+# Removing what an agent left on a remote machine past the time it declared, keyed by the
+# manifest's id. Not asked for: the remote-machines daemon offers it while it is due
+# (``remotemachines.cleanups``).
+QUEUE_CLEANUP_ACTION = "cleanup"
+
 # The bands whose work waits behind the rest, nearest-first — a requested review, then
 # a rating, then a conflict or CI fix, then a requested issue fix, then an investigation,
 # which waits behind everything. Matched off the queue key rather than the job, because
@@ -1148,12 +1188,16 @@ QUEUE_LAST_BANDS = (
 
 
 def queue_band(key: str) -> int:
-    """Which band of the queue a task waits in: 0 for the monitors' own finds, 1 for a
+    """Which band of the queue a task waits in: -1 for a remote machine's cleanup, 0 for the
+    monitors' own finds, 1 for a
     requested review, 2 for a Pipeline rating, 3 for a conflict or CI fix, 4 for a
     requested issue fix, 5 for an investigation somebody asked for in Slack. Bands
     outrank the operator's arrangement; within one, the arrangement decides.
 
-    A monitor's find is first because it is answering something GitHub is already owed
+    A cleanup is first because what it removes fills a machine every agent shares, and it
+    takes minutes.
+
+    A monitor's find is next because it is answering something GitHub is already owed
     — a review requested of me, a thread on my PR waiting on a reply — and that debt is
     visible to other people. A requested review is next: someone else's PR is waiting
     on my read of it, close kin to the debt above but one the operator chose the moment
@@ -1178,6 +1222,8 @@ def queue_band(key: str) -> int:
     The operator's ``!Diplomat`` comments band 0 with the monitors' finds, on either
     verb, and so do their own Slack asks: each is their explicit ask, made right now."""
     verb, _, _ = key.partition(":")
+    if verb == QUEUE_CLEANUP_ACTION:
+        return -1
     return next((i + 1 for i, band in enumerate(QUEUE_LAST_BANDS) if verb in band), 0)
 
 
@@ -1312,7 +1358,7 @@ class AgentJob:
     counters. Twin of Store.AgentJob on macOS."""
 
     # "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate" | "command"
-    # | "command-issue" | "slack"
+    # | "command-issue" | "slack" | "cleanup"
     kind: str
     audit_action: str  # activity-feed verb
     label: str  # label core (source prefix / retry suffix added by dispatch_label)
@@ -1330,7 +1376,7 @@ class AgentJob:
     # Telemetry ledger identity (see ledger_key). Set for auto jobs only: the screen
     # measures the MONITORS, and a wizard click is the operator's own doing.
     ledger_key: str = ""
-    # "review_requests" | "my_reviews" | "conflicts" | "ci" | "pipeline"
+    # "review_requests" | "my_reviews" | "conflicts" | "ci" | "pipeline" | "cleanup"
     counter: str | None = None
     # The stamp the monitor that owns this job records against the PR when an agent
     # launches (``ReviewAttempt.requested_at``) — the request timestamp for a review
@@ -1339,7 +1385,7 @@ class AgentJob:
     # Carried on the job so a dispatch the *queue* runs later starts the same retry
     # backoff the reconciler's own dispatch would have. Read only on that path: a
     # panel spawn keeps no attempt record, and an ask has no reconciler's stamp to
-    # carry. A rating's is instead the stamp its job runs at.
+    # carry. A rating's is instead the stamp its job runs at, a cleanup's its manifest's id.
     attempt_stamp: str = ""
     # The checkout the agent works in: a repo root's, or another one listed in Settings.
     # None is whichever root is primary at spawn time, so a monitor job, which can wait

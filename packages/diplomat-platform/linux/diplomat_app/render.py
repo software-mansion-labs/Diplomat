@@ -580,6 +580,7 @@ def _queue_fixture(store: Store) -> None:
     starting = task(497, "review", "review-req", "Review-req · #497 (@hubot)",
                     "review_requests")
     store.queued_tasks = [
+        Store.cleanup_task("m-1a2b3c4d", "Cleanup · build argent on radoniusz", 1),
         task(512, "review", "review-req",
              "Review-req · #512 (@octocat) −verdict (auto-approvals off)",
              "review_requests"),

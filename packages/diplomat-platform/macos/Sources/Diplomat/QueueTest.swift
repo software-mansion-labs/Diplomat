@@ -86,6 +86,7 @@ enum QueueTest {
         await run.diplomatComments()
         await run.liveExecuteNow()
         await run.githubPollPeriod()
+        await run.machineCleanups()
         run.scratchFeed()
         return run.pass
     }
@@ -99,6 +100,7 @@ private final class QueueTestRun {
     @Late var feed: URL
     @Late var agents: URL
     @Late var bans: URL
+    @Late var machines: URL
     @Late var store: Store
     @Late var argent: PRRef.LocalRepo
     @Late var sweep: ReviewConfig
@@ -185,6 +187,9 @@ private extension QueueTestRun {
         // usage scan reads.
         setenv("DIPLOMAT_CONFIG", FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-queuetest-config-\(UUID().uuidString).json").path, 1)
+        // And the remote machines, whose overdue uses every poll queues a cleanup for.
+        machines = FileManager.default.temporaryDirectory.appendingPathComponent("rm-\(getpid())")
+        setenv(NodePackage.remoteMachines.baseEnv, machines.path, 1)
         // And the ban list, which every gate reads.
         bans = FileManager.default.temporaryDirectory
             .appendingPathComponent("diplomat-queuetest-bans-\(UUID().uuidString)")
@@ -2225,8 +2230,8 @@ private extension QueueTestRun {
         #"{"data":{"search":{"nodes":["# + nodes.joined(separator: ",") + "]}}}"
     }
 
-    func checkRun(_ name: String, _ conclusion: String) -> String {
-        #"{"name":"\#(name)","status":"COMPLETED","conclusion":"\#(conclusion)","startedAt":"2026-12-01T00:00:00Z","checkSuite":{"workflowRun":{"workflow":{"name":"CI"}}}}"#
+    func checkRun(_ name: String, _ conclusion: String, id: String? = nil) -> String {
+        #"{\#(id.map { #""id":"\#($0)","# } ?? "")"name":"\#(name)","status":"COMPLETED","conclusion":"\#(conclusion)","startedAt":"2026-12-01T00:00:00Z","checkSuite":{"workflowRun":{"workflow":{"name":"CI"}}}}"#
     }
 
     /// A PR of mine into `base` as monitor-prs answers it, its head's checks `head`, read
@@ -2319,6 +2324,28 @@ private extension QueueTestRun {
         check("a check cancelled at the head that its base passes is owed a CI fix: "
               + "\(cancelled.map { "\($0.ciFailing) \($0.ciRegressions)" }) \(cancelledRows)",
               cancelled.map(\.ciRegressions) == [["CI / build"]] && cancelledRows == [key("ci", 95007)])
+        let verify = heldDir.appendingPathComponent("verify.json")
+        try? #"{"data":{"nodes":[{"id":"r1","annotations":{"nodes":[{"message":"The job was not started because your account is locked due to a billing issue."}]}},{"id":"r2","annotations":{"nodes":[{"message":"Process completed with exit code 1."}]}}]}}"#
+            .write(to: verify, atomically: true, encoding: .utf8)
+        heldAnswer("author", "argent", search([
+            ciPR("software-mansion/argent", 95008, "n1", head: [checkRun("build", "FAILURE", id: "r1")]),
+            ciPR("software-mansion/argent", 95009, "p1", head: [checkRun("build", "FAILURE", id: "r1"),
+                                                                checkRun("lint", "FAILURE", id: "r2")]),
+        ]))
+        let locked = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice", othersThreads: true)) ?? []
+        let lockedRows = await ciRowsOf(locked)
+        check("a check GitHub never started is owed no CI fix, one that ran and failed beside it is: "
+              + "\(locked.map { "\($0.ciFailing) \($0.ciRegressions)" }) \(lockedRows)",
+              locked.map(\.ciRegressions) == [[], ["CI / lint"]] && lockedRows == [key("ci", 95009)])
+        // b2 has no checks; b1's build never started, which is no failure to share.
+        heldAnswer("author", "argent", search([ciPR("software-mansion/argent", 95010, "q1",
+                                                    head: [checkRun("build", "FAILURE", id: "r2")])]))
+        heldAnswer("base", "argent", baseAnswer([checkRun("build", "FAILURE", id: "r1")]))
+        let lockedBase = (try? await AutofixMonitor.fetchSnapshots(root: argent, me: "alice", othersThreads: true)) ?? []
+        check("…and one never started on the base does not excuse the PR's own failure: "
+              + "\(lockedBase.map { "\($0.ciRegressions) '\($0.ciSharedAt)'" })",
+              lockedBase.map(\.ciRegressions) == [["CI / build"]] && lockedBase.map(\.ciSharedAt) == [""])
+        try? FileManager.default.removeItem(at: verify)
         store.queuedTasks = []
         heldAnswer("author", "argent", nil)
         heldAnswer("base", "argent", nil)
@@ -3548,6 +3575,66 @@ private extension QueueTestRun {
         if let env { setenv("DIPLOMAT_AUTOFIX_SECS", env, 1) }
     }
 
+    func machineCleanups() async {
+        // 40. What an agent left on a remote machine past the time it declared.
+        try? FileManager.default.createDirectory(at: machines, withIntermediateDirectories: true)
+        func published(endingIn seconds: Double, due: Bool) {
+            let until = MachinesSnapshot.isoString(Date().addingTimeInterval(seconds))
+            let cleanup = #"{"id":"m-1a2b3c4d","label":"Cleanup · build argent on tower","attempt":1}"#
+            try? Data(#"{"machines":[],"manifests":[{"until":"\#(until)"}],"cleanups":[\#(due ? cleanup : "")]}"#.utf8)
+                .write(to: RemoteMachines.stateURL)
+        }
+        func poll() async -> [String] {
+            await store.offerCleanups()
+            store.commitQueue()
+            return store.queuedTasks.map(\.id)
+        }
+        let limit = store.autoTaskLimit
+        let row = "cleanup:m-1a2b3c4d"
+        func daemon(_ status: Int, _ body: String) -> FakeDaemon? {
+            FakeDaemon(path: NodePackage.remoteMachines.socketPath, answering: true) { route, _ in
+                route.hasSuffix(MachineCleanups.takeEndpoint) ? (status, body) : (404, "{}")
+            }
+        }
+        guard let hands = daemon(200, #"{"id":"m-1a2b3c4d","prompt":"Remove offload/argent"}"#)
+        else { return check("a stand-in daemon listens", false) }
+        func taken() -> [String] {
+            hands.requests.filter { $0.0.hasSuffix(MachineCleanups.takeEndpoint) }.compactMap { $0.1["id"] as? String }
+        }
+        store.queuedTasks = []
+        store.autoTaskLimit = 2
+        published(endingIn: 600, due: false)
+        let early = await poll()
+        check("a use with time left queues nothing and asks the daemon nothing: \(early)",
+              early.isEmpty && hands.requests.isEmpty)
+        published(endingIn: -60, due: true)
+        let due = await poll()
+        check("one past its time is a row, which no monitor's switch holds: \(due)",
+              due == [row] && store.drainableTasks.map(\.id) == [row] && taken().isEmpty)
+
+        store.networkEnabled = true
+        let terminals = AgentSpawner.refusedTerminals
+        await store.drainQueuedTasks(snaps: [], closed: [])
+        check("it is taken from the daemon and started here, the network on or not: \(taken())",
+              taken() == ["m-1a2b3c4d"] && AgentSpawner.refusedTerminals == terminals + 1
+                  && store.queuedTasks.isEmpty && store.networkOffering.isEmpty)
+        store.networkEnabled = false
+
+        hands.stop()
+        let refuses = daemon(409, #"{"error":"m-1a2b3c4d is not due a cleanup"}"#)
+        _ = await poll()
+        store.error = nil
+        await store.executeQueuedTask(row)
+        check("one the daemon has not due any more starts nothing, says so and leaves the queue: "
+              + "\(store.error ?? "nil")",
+              store.error == "Cleanup · build argent on tower: \(Store.cleanupNotDue)"
+                  && AgentSpawner.refusedTerminals == terminals + 1 && store.queuedTasks.isEmpty)
+        store.error = nil
+        refuses?.stop()
+        store.autoTaskLimit = limit
+        store.commitQueue()
+    }
+
     func scratchFeed() {
         // 13. The redirect above is the only thing between a run of this test and the
         //    operator's real activity log, so prove it caught the writes.
@@ -3562,6 +3649,7 @@ private extension QueueTestRun {
         AgentProbes.pinDump(nil)
         try? FileManager.default.removeItem(at: bans)
         try? FileManager.default.removeItem(at: agents)
+        try? FileManager.default.removeItem(at: machines)
         try? FileManager.default.removeItem(at: feed)
     }
 }

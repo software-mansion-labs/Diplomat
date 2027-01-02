@@ -635,8 +635,8 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Whether every job is offered to its repository's pool on the Diplomacy Network
-    /// instead of spawned here (Settings → Network). In the shared file, written
+    /// Whether jobs are offered to their repository's pool on the Diplomacy Network
+    /// instead of spawned here (Settings → Network; `offersToNetwork`). In the shared file, written
     /// before the daemon is started or stopped: the daemon reads it, and exits while off.
     @Published var networkEnabled: Bool {
         didSet {
@@ -2046,7 +2046,7 @@ final class Store: ObservableObject {
     /// Re-read the device-allocator's public state file (cheap) so the Devices
     /// section stays live. Off-main read; publish only on change to avoid redraws.
     func refreshDeviceState() async {
-        let next = await Task.detached(priority: .utility) { DeviceAllocator.readState() }.value
+        let next = await Task.detached(priority: .utility) { DeviceState.read() }.value
         if next != deviceState { deviceState = next }
     }
 
@@ -2262,16 +2262,20 @@ final class Store: ObservableObject {
     /// One installer verb, logged with its outcome.
     private func runMachinesInstaller(_ run: @escaping @Sendable () -> AllocatorInstall,
                                       action: String,
+                                      source: AgentDispatchGate.Source = .panel,
                                       log: (AllocatorInstall) -> String) async {
         let result = await Task.detached(priority: .userInitiated) { run() }.value
         machinesInstall = result.installStatus(over: machinesInstall)
-        AuditLog.log("panel", action, log(result))
+        AuditLog.log(source.rawValue, action, log(result))
     }
 
     private func machinesInstaller(_ run: @escaping @Sendable () -> AllocatorInstall,
                                    action: String,
+                                   source: AgentDispatchGate.Source = .panel,
                                    log: (AllocatorInstall) -> String) async {
-        await whileMachinesBusy { await runMachinesInstaller(run, action: action, log: log) }
+        await whileMachinesBusy {
+            await runMachinesInstaller(run, action: action, source: source, log: log)
+        }
     }
 
     private static func startedLog(_ r: AllocatorInstall) -> String {
@@ -2293,9 +2297,9 @@ final class Store: ObservableObject {
         }
     }
 
-    func startMachinesDaemon() async {
+    func startMachinesDaemon(source: AgentDispatchGate.Source = .panel) async {
         await machinesInstaller({ RemoteMachines.startDaemon() }, action: "machines-install",
-                                log: Self.startedLog)
+                                source: source, log: Self.startedLog)
     }
 
     func restartMachinesDaemon() async {
@@ -2531,7 +2535,7 @@ final class Store: ObservableObject {
                       terminal preferred: SpawnTerminal,
                       restoreFocusTo restoreBID: String? = nil) async throws -> SpawnTerminal? {
         // Backstop for a caller that bypasses `dispatchAgent`'s network offer.
-        guard !networkEnabled else { throw AgentSpawner.SpawnError.network }
+        guard !offersToNetwork(kind) else { throw AgentSpawner.SpawnError.network }
         let now = Date().timeIntervalSince1970
         guard let record = AgentRegistry.createRun(
             AgentState.RunRecord(runID: AgentRegistry.newRunID(now: now), dispatchedAt: now,
@@ -3577,7 +3581,8 @@ final class Store: ObservableObject {
 
     /// The least time from one poll's start to a poll brought forward. A poll is 15
     /// GraphQL points per root (monitor-prs 13, closed-prs 1, review-requests 1), plus
-    /// base-checks' 1 per base branch a PR failing a check targets and pr-threads' 1 per
+    /// base-checks' 1 per base branch a PR failing a check targets, check-annotations' 1
+    /// for each of those two reads that holds a failed check run and pr-threads' 1 per
     /// page of a PR's review threads past the first, so one a minute with one root is
     /// ~900 of the 5000 an hour, beside the slow refresh's ~700.
     var earlyPollFloor: TimeInterval = 60
@@ -3627,17 +3632,19 @@ final class Store: ObservableObject {
     private var handPoll: Task<Void, Never>?
 
     /// With the network on the room is the pool's, which has it whenever its daemon
-    /// answers and the settings can be read; a rating's is this device's either way.
+    /// answers and the settings can be read; that of a job that runs here is this device's.
     func drainHasRoom(capLoad: Int) -> Bool {
         let here = capLoad + ratingsAndPoolRuns < autoTaskLimit
         let pool = networkAnswered != false && networkSettingsUnknown.isEmpty
-        return drainableTasks.contains { offersToNetwork($0.job) ? pool : here }
+        return drainableTasks.contains { offersToNetwork($0.job.kind) ? pool : here }
     }
 
-    /// Whether `job` would go to the Diplomacy Network rather than run here: with the
-    /// network on, anything but a rating.
-    func offersToNetwork(_ job: AgentJob) -> Bool {
-        networkEnabled && job.rating == nil
+    /// Whether a job of `kind` would go to the Diplomacy Network rather than run here: with
+    /// the network on, anything but a rating, a Slack ask or a cleanup, which reaches its
+    /// machine with this one's SSH keys.
+    func offersToNetwork(_ kind: String) -> Bool {
+        networkEnabled && kind != AgentTaskQueue.rateAction && kind != AgentTaskQueue.slackAction
+            && kind != AgentTaskQueue.cleanupAction
     }
 
     /// Set when the last monitor poll cycle failed (gh/auth/network), so persistent
@@ -3726,6 +3733,7 @@ final class Store: ObservableObject {
             if let snaps { await pollMyPRs(snaps: snaps) }
             await pollReviewRequests(read, complete: complete)
             await pollDiplomatComments(read)
+            await offerCleanups()
             // Last, so the monitors' finds keep the places they were found in: every
             // ask but a `!Diplomat` or Slack one bands behind them anyway, and a fifty-item ask
             // offered first would otherwise decide the arrangement of a queue it is
@@ -4717,13 +4725,15 @@ final class Store: ObservableObject {
     /// below on its first entry — that sit there longest.
     ///
     /// Capacity is re-counted per task because each spawn fills a slot. A spawn
-    /// failure stops the drain: it means terminal automation is broken, not that this
-    /// one task was unlucky (bar a prompt that lost an asset, which is that task's own),
-    /// and each entry is taken off the list before it is tried —
-    /// so walking the whole queue into the same failure would clear the panel of every
-    /// queued row at once, for a reason none of them caused. With the network on, a
-    /// rating still runs here (`offersToNetwork`), so the cap, the budget, the disk or
-    /// memory holding one holds only the ratings after it, and a silent daemon only the rest.
+    /// failure holds every later task that would open a terminal here: it means terminal
+    /// automation is broken, not that this one task was unlucky (bar a prompt that lost
+    /// an asset, which is that task's own), and each entry is taken off the list before
+    /// it is tried — so walking the whole queue into the same failure would clear the
+    /// panel of every queued row at once, for a reason none of them caused. An offer to
+    /// the network and a rating open none, and go on. With the network on, a rating, a
+    /// Slack ask or a cleanup still runs here (`offersToNetwork`), so the cap, the budget,
+    /// the disk or memory holding one holds only those after it, and a silent daemon only
+    /// the rest.
     ///
     /// A task in a repo outside `read` (the roots this cycle read, by default every
     /// root) is neither priced nor started: nothing this cycle speaks for it, and a root
@@ -4783,15 +4793,17 @@ final class Store: ObservableObject {
         // Whether the tasks run here (true) or offered to the network (false) have met a
         // refusal every later one of them would meet too, and in which currencies
         // (`AutoBudget.inClaude`) a task run here was refused as unaffordable.
-        var stopped = Set<Bool>(), broke = Set<Bool>()
+        var stopped = Set<Bool>(), broke = Set<Bool>(), spawnFailed = false
         for entry in drainableTasks {
-            let here = !offersToNetwork(entry.job), claude = AutoBudget.inClaude(entry.job)
+            let here = !offersToNetwork(entry.job.kind), claude = AutoBudget.inClaude(entry.job)
+            let spawns = here && entry.job.kind != AgentTaskQueue.rateAction
             // The list moves under this loop: it awaits a spawn per task and the bay
             // count below, and an "execute now" during either takes its row off the
             // queue and starts it there and then. A row gone by here costs no count; one
             // taken during the count is not dispatched again (`runQueuedTask`).
             guard queuedTasks.contains(where: { $0.id == entry.id }), !outside(entry),
-                  !stopped.contains(here), !(here && broke.contains(claude)) else { continue }
+                  !stopped.contains(here), !(here && broke.contains(claude)),
+                  !(spawns && spawnFailed) else { continue }
             // A job offered to the network takes no bay of this device's cap.
             if here, await agentTick().tick.capLoad.count + ratingsAndPoolRuns >= autoTaskLimit {
                 stopped.insert(here)
@@ -4803,7 +4815,9 @@ final class Store: ObservableObject {
             // saturate-and-drain episodes instead of one apiece.
             capacityLogged = false
             switch await runQueuedTask(entry, forced: false) {
-            case .failed where entry.job.promptFailure == nil: return
+            case .failed where entry.job.promptFailure == nil:
+                guard spawns else { return }  // an offer whose run could not be booked
+                spawnFailed = true
             // Every remaining entry run in the same place would be priced against the
             // same windows (one in the same currency), or the same disk or memory, or
             // offered to the same silent daemon, and get the same answer, and this one is
@@ -5304,6 +5318,37 @@ final class Store: ObservableObject {
         }
     }
 
+    /// Queue a cleanup for each use of a remote machine that ran out of time. The
+    /// remote-machines daemon says which are due, so one its agent extends or ends is not
+    /// offered again. It publishes none while it is not running, so it is started for the
+    /// next poll.
+    ///
+    /// Not private: the queue self-test drives it.
+    func offerCleanups() async {
+        guard let cleanups = RemoteMachines.readCleanups(), cleanups.timeIsUp(now: Date()) else { return }
+        guard await Task.detached(operation: { RemoteMachines.listening() }).value else {
+            if await Task.detached(operation: { RemoteMachines.check() }).value.installed {
+                await startMachinesDaemon(source: .auto)
+            }
+            return
+        }
+        stagedQueue += cleanups.due.map {
+            Store.cleanupTask(id: $0.id, label: $0.label, attempt: $0.attempt)
+        }
+    }
+
+    /// Its prompt comes from the daemon as it starts (`RemoteMachines.takeCleanup`).
+    static func cleanupTask(id: String, label: String, attempt: Int) -> QueuedAgentTask {
+        let action = AgentTaskQueue.cleanupAction
+        return QueuedAgentTask(
+            id: AgentTaskQueue.key(auditAction: action, item: id),
+            job: AgentJob(kind: action, auditAction: action, label: label, prompt: "",
+                          counter: .cleanup, attemptStamp: id),
+            attemptNumber: attempt)
+    }
+
+    nonisolated static let cleanupNotDue = "not due any more, or the remote-machines daemon did not answer."
+
     /// Take an ask off the list once its dispatch has answered for it.
     ///
     /// Started is the obvious one. A BAN is the other: the agent would refuse to run for as long as the ban stands, and a
@@ -5321,9 +5366,9 @@ final class Store: ObservableObject {
         case .spawned, .banned: forgetRequested(entry.id)
         // `.notAllowed` is listed only because the switch is exhaustive: an ask can
         // never draw it, since the allowlist answers for the review monitor's own
-        // finds and an ask is not one (`AgentJob.counter`).
+        // finds and an ask is not one (`AgentJob.counter`). Nor `.notDue`, a cleanup's.
         case .inFlight, .atCapacity, .unaffordable, .lowDisk, .lowMemory, .failed, .notAllowed,
-             .offering, .networkRefused, .networkDown, .banListUnreadable: break
+             .offering, .networkRefused, .networkDown, .banListUnreadable, .notDue: break
         }
     }
 
@@ -5391,7 +5436,7 @@ final class Store: ObservableObject {
         // Any other ask: no toggle speaks for it. Switching a monitor off says what this
         // machine may go looking for, not that it should hold what it already took on —
         // for an ask, that is what `queueAutoRun` says.
-        case nil:             return false
+        case .cleanup, nil:   return false
         }
     }
 
@@ -5558,6 +5603,7 @@ final class Store: ObservableObject {
         case .pipeline:
             savePipelineAttempts(Store.pipelineSpawned(loadPipelineAttempts(), job: entry.job,
                                                        at: record.lastDispatchedAt))
+        case .cleanup: break // the daemon counts them
         }
     }
 
@@ -5609,6 +5655,8 @@ final class Store: ObservableObject {
             error = "\(entry.job.label): \(who) is banned (\(Store.banRemedy(entry.job)))."
         case .banListUnreadable:
             error = "\(entry.job.label): \(BanList.unreadReason)."
+        case .notDue:
+            error = "\(entry.job.label): \(Store.cleanupNotDue)"
         case .notAllowed:
             error = "\(entry.job.label): the PR's author is not on the auto-review list "
                   + "(add them, or review it from the wizard)."
@@ -5659,7 +5707,7 @@ final class Store: ObservableObject {
         case .myReviews: autofixReviewsHandled += 1
         case .conflicts: autofixConflictsHandled += 1
         case .ci: autofixCIHandled += 1
-        case .pipeline, nil: break
+        case .pipeline, .cleanup, nil: break
         }
     }
 
@@ -5671,7 +5719,7 @@ final class Store: ObservableObject {
     /// a button click and a monitor tick cannot behave differently by accident.
     struct AgentJob: Equatable {
         /// "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate" |
-        /// "command" | "command-issue" | "slack"
+        /// "command" | "command-issue" | "slack" | "cleanup"
         var kind: String
         var auditAction: String     // activity-feed verb
         var label: String           // label core (source prefix / retry suffix added by the gate)
@@ -5696,7 +5744,7 @@ final class Store: ObservableObject {
         /// Carried on the job so a dispatch the *queue* runs later starts the same
         /// retry backoff the reconciler's own dispatch would have. Read only on that
         /// path: a panel spawn keeps no attempt record, and an ask has no stamp to
-        /// carry.
+        /// carry. A cleanup's is its manifest's id.
         var attemptStamp: String
         /// The checkout the agent works in: its repo root, or the checkout of a repo
         /// listed under Settings → Repositories → Other checkouts. nil is the primary root.
@@ -5772,7 +5820,8 @@ final class Store: ObservableObject {
     }
 
     /// `pipeline`: owned by its master switch rather than by a monitor, and tallied nowhere.
-    enum AutoCounter { case reviewRequests, myReviews, conflicts, ci, pipeline }
+    /// `cleanup`: owned by the remote-machines daemon, which no switch here pauses.
+    enum AutoCounter { case reviewRequests, myReviews, conflicts, ci, pipeline, cleanup }
 
     /// What holds a job the gate found in flight (Linux `on_it`).
     static func onIt(_ job: AgentJob) -> String {
@@ -5827,6 +5876,9 @@ final class Store: ObservableObject {
         case networkRefused(String)
         /// No daemon took the offer, and none takes any job while that lasts.
         case networkDown(String)
+        /// A cleanup the remote-machines daemon no longer has due: its agent extended or
+        /// ended the use, or the machine stopped answering.
+        case notDue
         /// An agent launched, here or through the network: the signal to record the
         /// attempt and start the retry backoff. `.failed` deliberately does NOT count (a
         /// transient spawn error retries next poll), and counting a deferral or a
@@ -5879,6 +5931,9 @@ final class Store: ObservableObject {
     /// and in place of a spawn starts its job headless (`startPipelineRate`): no
     /// terminal, run book record or telemetry.
     ///
+    /// A cleanup starts only once the remote-machines daemon hands it over, with its prompt
+    /// (`RemoteMachines.takeCleanup`), else the outcome is `.notDue`.
+    ///
     /// A job whose prompt lost an asset (`AgentJob.promptFailure`) passes the gates and
     /// then fails, starting and offering nothing.
     @discardableResult
@@ -5916,7 +5971,7 @@ final class Store: ObservableObject {
         // With the network on the job runs in a container on whichever machine claims
         // it, so this device's disk, memory, cap and budget are not measured for it: they
         // shape what this machine admits from the pool instead (`runNetworkCycleOnce`).
-        let network = offersToNetwork(job)
+        let network = offersToNetwork(job.kind)
         // First: a low disk, then low memory, holds the job whatever the cap or the budget
         // would say. The disk off the main actor, since a volume can be a network mount.
         var disk: DiskFloor.Reading?
@@ -6037,11 +6092,18 @@ final class Store: ObservableObject {
             if outcome.didSpawn { dropStarted(job) }
             return outcome
         }
+        var prompt = job.prompt
+        if job.kind == AgentTaskQueue.cleanupAction {
+            let manifest = job.attemptStamp
+            guard let taken = await Task.detached(operation: { RemoteMachines.takeCleanup(manifest) }).value
+            else { return .notDue }
+            prompt = taken
+        }
         do {
             let account = AppConfig.agentRunner == .claude ? await Store.spawnAccount() : nil
             let opened = try await spawnTracked(
                 kind: job.kind, label: rowLabel, prURL: job.prURL, prNumber: job.prNumber,
-                prompt: job.prompt, source: source.rawValue, auditAction: job.auditAction,
+                prompt: prompt, source: source.rawValue, auditAction: job.auditAction,
                 ledgerKey: source == .auto ? job.ledgerKey : "", pipeline: job.counter == .pipeline,
                 directory: job.directory, account: account, terminal: terminal,
                 restoreFocusTo: AgentDispatchGate.stealsFocus(source) ? nil : frontmostAppBundleID)
@@ -6508,11 +6570,11 @@ final class Store: ObservableObject {
         case .networkRefused(let why), .networkDown(let why):
             self.error = "Resolve \(label) was not offered: \(why)."
         case .spawned, .offered, .offering, .banned, .banListUnreadable, .atCapacity,
-             .unaffordable, .lowDisk, .lowMemory, .notAllowed:
+             .unaffordable, .lowDisk, .lowMemory, .notAllowed, .notDue:
             // `.atCapacity`, `.unaffordable`, `.lowDisk` and `.lowMemory` are answers only a
             // monitor gets - none of the automatic-task cap, the spending budget and the disk
             // and memory floors applies to a click - and `.notAllowed` speaks for the review
-            // monitor's finds, never a conflict.
+            // monitor's finds and `.notDue` for a cleanup, never a conflict.
             break
         }
     }

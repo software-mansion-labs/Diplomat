@@ -138,7 +138,7 @@ public struct MachinesSnapshot: Decodable, Equatable {
         case updatedAt, discoveredAt, probeIntervalMs, daemon, local, machines, excluded, unavailable
     }
 
-    private struct Lossy<T: Decodable>: Decodable {
+    fileprivate struct Lossy<T: Decodable>: Decodable {
         let value: T?
         init(from decoder: Decoder) throws { value = try? T(from: decoder) }
     }
@@ -205,6 +205,41 @@ public struct MachinesSnapshot: Decodable, Equatable {
         guard !parts.isEmpty else { return nil }
         return "Not usable (\(unavailable.count)) - " + parts.joined(separator: "; ") + "."
     }
+}
+
+/// What agents left on machines past the time they declared, off the same `state.json`.
+public struct MachineCleanups: Decodable, Equatable {
+    public struct Cleanup: Decodable, Equatable {
+        /// The manifest's.
+        public let id: String
+        public let label: String
+        public let attempt: Int
+    }
+    private struct Manifest: Decodable { let until: String }
+
+    /// The cleanups the daemon had due when it last published.
+    public let due: [Cleanup]
+    /// When each declared use of a machine ends.
+    private let ends: [Date]
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func rows<T: Decodable>(_ k: CodingKeys) -> [T] {
+            ((try? c.decodeIfPresent([MachinesSnapshot.Lossy<T>].self, forKey: k)) ?? nil)?
+                .compactMap(\.value) ?? []
+        }
+        due = rows(.cleanups)
+        let manifests: [Manifest] = rows(.manifests)
+        ends = manifests.compactMap { MachinesSnapshot.date($0.until) }
+    }
+
+    private enum CodingKeys: String, CodingKey { case cleanups, manifests }
+
+    /// Whether a declared use has run out of time. Read off the manifests, as a daemon that
+    /// is not running publishes no cleanup.
+    public func timeIsUp(now: Date) -> Bool { ends.contains { $0 <= now } }
+
+    public static let takeEndpoint = "manifest/clean"
 }
 
 /// The Machines screens' wording, rounding half up like the daemon's JS `Math.round`.

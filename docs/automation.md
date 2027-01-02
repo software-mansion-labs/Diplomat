@@ -43,10 +43,12 @@ sweep, and a ban or un-ban fails rather than write over it.
     its base branch does not fail it too, judged by the newest pass or failure the
     check has across the base's five newest commits (the newest often has none yet):
     a check the base fails as well is the repo's own, and one that runs only on PRs
-    counts. A head whose every failing check the base fails too gets a comment saying
-    so, once. The agent reads the failed job's log, then fixes the change, merges the
-    base in where the base has fixed it since, or re-runs a flaky or cancelled job
-    (which an agent token needs Actions access for - see [the narrow
+    counts. A run GitHub never started (the account locked over billing, an Actions budget
+    spent) counts as a failure on neither, and what an older run of the check found at the
+    same commit still stands. A head whose every failing check the base fails too gets a
+    comment saying so, once. The agent reads the failed job's log, then fixes the change,
+    merges the base in where the base has fixed it since, or re-runs a flaky or cancelled
+    job (which an agent token needs Actions access for - see [the narrow
     token](settings.md#a-narrow-github-token-for-agents)). It is asked once per head:
     a run its CLI reported over is not retried at that head until the base has failed
     all its failing checks too and then passed one, and a new failing head
@@ -84,8 +86,8 @@ sweep, and a ban or un-ban fails rather than write over it.
   runs it again (put 👀 on one yourself and it never runs). Any such comment of the last 30
   days (**Read comments from the last**, 1-30 days) runs: a root's first read goes back that far, and one after the machine or the
   switch was off goes back to the read before. A PR or issue gets one ask: a later comment on it while the ask
-  waits joins it, so one agent handles them in order. The ask waits in the queue's first
-  band, with the monitors' finds - an ask of the moment, not a backlog - labelled
+  waits joins it, so one agent handles them in order. The ask waits in the queue
+  with the monitors' finds - an ask of the moment, not a backlog - labelled
   `!Diplomat · #N` rather than `Auto · `, and cancellable. One on a PR that merges or closes
   before its turn is dropped. The agent does what each comment asks - on a PR it pushes
   plain commits to the branch, on an issue it opens a draft PR unless the comment asks for
@@ -122,6 +124,13 @@ sweep, and a ban or un-ban fails rather than write over it.
   tail. An org **budget cap** (`403 … budget limit exceeded`) counts as one of
   those, whatever its status code: it holds until the window rolls over or an
   admin raises it.
+
+**Remote machine cleanups** go into the same queue, ahead of everything else. An agent that uses
+a [remote machine](../packages/remote-machines/README.md#manifests-what-agents-have-on-a-machine)
+declares what it puts there and for how long. When that time runs out and it has neither
+extended nor ended the use, a poll queues an agent on this machine that stops and deletes what
+was declared. One that leaves the use open is followed by another after an hour, then two, up
+to a day.
 
 Poll failures (gh / auth / network) surface in Settings and the activity log
 rather than silently freezing stale counts. Rate-limit note: the GitHub GraphQL

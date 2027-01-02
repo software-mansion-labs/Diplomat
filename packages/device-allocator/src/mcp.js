@@ -87,9 +87,9 @@ const TOOLS = [
     name: 'await-device',
     description:
       'Wait for a device slot to free when request-device reported the pool EXHAUSTED (the ' +
-      'concurrency quota is reached and other agents hold every slot). Blocks until a slot opens, ' +
-      'then tells you to call request-device again. Do NOT create your own device to bypass the ' +
-      'quota — call this and wait.',
+      'concurrency quota is reached: other agents or devices in repair hold every slot). Blocks ' +
+      'until a slot opens, then tells you to call request-device again. Do NOT create your own ' +
+      'device to bypass the quota — call this and wait.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -127,8 +127,9 @@ const TOOLS = [
     name: 'report-device-broken',
     description:
       'Report that the device you were allocated cannot be booted or is malfunctioning. It is ' +
-      'taken out of the pool, a repair is dispatched automatically, and you are immediately ' +
-      'handed a different device. Do not keep fighting a broken device — report it.',
+      'taken out of the pool, a repair is dispatched automatically, and you are handed a ' +
+      'different device, or told to call await-device when no slot is free (the repair holds ' +
+      'one). Do not keep fighting a broken device — report it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -243,9 +244,9 @@ function formatResult(name, r) {
       + `to get a local device instead.`;
   } else if (r && r.outcome === 'exhausted') {
     human = `The device pool is EXHAUSTED: all ${r.quota} concurrent slots are held by OTHER agents `
-      + `(${r.active}/${r.quota} in use) — you are NOT the only agent on this machine. Do NOT create or `
-      + `squat your own device to get around this. Call await-device to wait for a slot to free, then call `
-      + `request-device again.`;
+      + `or by devices in repair (${r.active}/${r.quota} in use) — you are NOT the only agent on this `
+      + `machine. Do NOT create or squat your own device to get around this. Call await-device to wait `
+      + `for a slot to free, then call request-device again.`;
   } else if (r && r.outcome === 'needs-create') {
     human = r.missingDeviceId
       ? `The device id you passed (${r.missingDeviceId}) was not found, and no other device is `
@@ -275,9 +276,8 @@ function formatResult(name, r) {
     human = r.released ? `Released ${r.released} device(s).` : 'You held no device to release.';
   } else if (name === 'report-device-broken') {
     human = r.deviceId
-      ? `Reported broken; ${r.returnedToPool ? 'it went back to the remote pool to be reset' : 'a repair was dispatched'}. `
-        + `You have been reallocated ${allocatedText(r)}`
-      : 'Reported broken; no replacement device was available.';
+      ? `You have been reallocated ${allocatedText(r)}`
+      : `No replacement device was available: ${r.reason}. Call request-device to get one.`;
   } else if (name === 'report-prompt-injection') {
     const banned = r.login && r.login.startsWith('slack:')
       ? `Slack user ${r.login.slice('slack:'.length)} is now BANNED from Comms: none of their messages will be triaged`
@@ -289,6 +289,13 @@ function formatResult(name, r) {
       : 'Report not recorded.';
   } else {
     human = 'Done.';
+  }
+  // Said whatever the replacement's outcome: an agent told only "exhausted" would report again.
+  if (name === 'report-device-broken') {
+    const report = r.notHeld
+      ? 'Nothing was reported: you do not hold that device (already reported, or freed), so no repair was dispatched.'
+      : `Reported broken; ${r.returnedToPool ? 'it went back to the remote pool to be reset' : 'a repair was dispatched'}.`;
+    human = `${report} ${human}`;
   }
   return `${human}\n\n${JSON.stringify(r)}`;
 }

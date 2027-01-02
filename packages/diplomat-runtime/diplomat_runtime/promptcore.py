@@ -51,6 +51,14 @@ def core_bin() -> str:
     )
 
 
+def core_missing() -> bool:
+    try:
+        core_bin()
+    except CoreBinaryMissing:
+        return True
+    return False
+
+
 def cli(args: list[str], *, stdin: object = None, timeout: float = 30,
         started: Callable[[subprocess.Popen], None] | None = None,
         line: Callable[[str], None] | None = None) -> str:

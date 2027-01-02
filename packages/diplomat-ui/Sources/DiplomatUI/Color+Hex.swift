@@ -1,11 +1,10 @@
 import SwiftUI
 import AppKit
 
-/// Hex ↔ Color bridging so per-tool tint overrides can live in UserDefaults as
-/// "#RRGGBB" strings (sRGB, opacity dropped — the tints are always opaque).
+/// Hex ↔ Color bridging, for a colour kept as an "#RRGGBB" string (sRGB, opacity dropped).
 extension Color {
     /// "#7F3FBF" (sRGB, 8-bit per channel).
-    var hexRGB: String {
+    public var hexRGB: String {
         let ns = NSColor(self).usingColorSpace(.sRGB) ?? .gray
         let r = Int((ns.redComponent * 255).rounded())
         let g = Int((ns.greenComponent * 255).rounded())
@@ -14,7 +13,7 @@ extension Color {
     }
 
     /// Parses "#RRGGBB" / "RRGGBB"; nil on anything else.
-    init?(hex: String) {
+    public init?(hex: String) {
         var s = hex.trimmingCharacters(in: .whitespaces)
         if s.hasPrefix("#") { s.removeFirst() }
         guard s.count == 6, let v = Int(s, radix: 16) else { return nil }

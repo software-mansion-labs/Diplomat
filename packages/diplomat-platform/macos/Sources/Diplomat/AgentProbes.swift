@@ -139,11 +139,7 @@ enum AgentProbes {
 
     // MARK: - The process table
 
-    /// One `ps` pass, briefly cached, as `pid tty etime args…` lines.
-    ///
-    /// `etime` rather than Linux's `etimes`: BSD `ps` has no whole-seconds keyword and
-    /// exits non-zero with `keyword not found` when asked for one, so every tick would
-    /// resolve `unavailable` and every local run would sit at `unknown` holding its bay.
+    /// One `ps` pass, briefly cached, as `ProcessTable.psArguments` asks for it.
     private static func psDump(now: TimeInterval) -> Observation<String> {
         lock.lock()
         if let pinned = pinnedPS {
@@ -155,7 +151,7 @@ enum AgentProbes {
             return cached.dump
         }
         lock.unlock()
-        let out = run("/bin/ps", ["-axo", "pid=,tty=,etime=,command="])
+        let out = run("/bin/ps", ProcessTable.psArguments)
         let obs: Observation<String> = out.map(Observation.present)
             ?? .unavailable("could not be read")
         lock.lock()
@@ -164,22 +160,9 @@ enum AgentProbes {
         return obs
     }
 
-    /// pid → what the process table says about it.
-    ///
-    /// `etime` is what the resolver's pid-adoption guard compares against a run's age; the
-    /// argv decides `isAgent`, using the same loose "the line mentions a runner's CLI" test
-    /// the legacy scan used, because a wrapper shell and an agent both carrying the word is
-    /// exactly what the age half of the guard is for.
     static func processTable(_ dump: Observation<String>) -> Observation<[Int: AgentState.ProcInfo]> {
         guard let text = dump.value else { return .unavailable(dump.reason) }
-        var table: [Int: AgentState.ProcInfo] = [:]
-        for line in text.split(separator: "\n") {
-            guard let cols = columns(String(line)), let pid = Int(cols.pid),
-                  let elapsed = parseElapsed(cols.elapsed) else { continue }
-            table[pid] = AgentState.ProcInfo(tty: cols.tty, elapsed: elapsed,
-                                             isAgent: AgentRunner.isAgentLine(cols.args))
-        }
-        return .present(table)
+        return .present(ProcessTable.parse(text))
     }
 
     /// Every tty a nudge may be typed into: for each agent process on the box, its own
@@ -310,7 +293,7 @@ enum AgentProbes {
             let s = String(line)
             // Only a real agent process carries the phrase: the spawning shell's argv
             // holds the unexpanded `$(cat …)`, not the prompt text.
-            guard AgentRunner.isAgentLine(s), let cols = columns(s) else { continue }
+            guard AgentRunner.isAgentLine(s), let cols = ProcessTable.columns(s) else { continue }
             let session = OpenCodeAPI.attachedSession(cols.args)
             if let session {
                 attached.append(session)
@@ -333,36 +316,6 @@ enum AgentProbes {
         for (item, session) in heldSessions where out[item] == nil { sessions[item] = session }
         return (.present(held.merging(out) { _, own in own }), sessions, .present(attached),
                 byPID)
-    }
-
-    /// One `ps` line as its four columns. The command is whatever is left, so a path with
-    /// spaces in it stays whole.
-    private static func columns(_ line: String) -> (pid: String, tty: String, elapsed: String,
-                                                    args: String)? {
-        let parts = line.split(separator: " ", maxSplits: 3,
-                               omittingEmptySubsequences: true).map(String.init)
-        guard parts.count == 4 else { return nil }
-        // "??" is `ps` for "no controlling terminal", which is not a tty a screen can be
-        // read from — the empty string the resolver already treats as "no screen".
-        return (parts[0], parts[1] == "??" ? "" : parts[1], parts[2], parts[3])
-    }
-
-    /// Parse `ps` etime (`[[dd-]hh:]mm:ss`) into seconds; nil when malformed. `etime` is
-    /// used (not `lstart`) because its form is locale-independent.
-    static func parseElapsed(_ s: String) -> TimeInterval? {
-        let dayParts = s.split(separator: "-", omittingEmptySubsequences: false)
-        guard dayParts.count <= 2 else { return nil }
-        let days = dayParts.count == 2 ? Int(dayParts[0]) : 0
-        guard let days else { return nil }
-        let clock = dayParts.count == 2 ? dayParts[1] : dayParts[0]
-        let fields = clock.split(separator: ":", omittingEmptySubsequences: false)
-        guard (1...3).contains(fields.count) else { return nil }
-        var secs = 0
-        for f in fields {
-            guard let v = Int(f), v >= 0 else { return nil }
-            secs = secs * 60 + v
-        }
-        return TimeInterval(days * 86_400 + secs)
     }
 
     // MARK: - Screens

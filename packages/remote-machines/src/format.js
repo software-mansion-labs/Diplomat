@@ -35,7 +35,13 @@ function tools(m) {
   return names.length ? names.join(', ') : 'none found';
 }
 
-function machine(m, now) {
+/// One manifest: "m-1a2b3c4d until 14:32, build argent: offload/argent; container pg".
+export function formatManifest(m, now = Date.now()) {
+  const until = Date.parse(m.until) > now ? `until ${clock(m.until)}` : `ran out at ${clock(m.until)}, due a cleanup`;
+  return `${m.id} ${until}, ${m.task}: ${m.owns.join('; ')}`;
+}
+
+function machine(m, now, manifests = []) {
   const lines = [
     `   ${hardware(m)}`,
     ...(m.note ? [`   NOTE from the operator: ${m.note.text}`] : []),
@@ -48,6 +54,7 @@ function machine(m, now) {
     lines.push(`   port ${m.port}: use \`ssh -p ${m.port} ${at}\` and \`rsync -e 'ssh -p ${m.port}' ... ${at}:offload/<task>/\``);
   }
   if (m.warnings?.length) lines.push(`   WARNING: ${m.warnings.join('; ')}`);
+  lines.push(...manifests.filter((x) => x.machineId === m.id).map((x) => `   in use by an agent: ${formatManifest(x, now)}`));
   lines.push(`   load read ${ago(m.probedAt, now)}`);
   return lines.join('\n');
 }
@@ -74,7 +81,7 @@ export function formatSnapshot(s, now = Date.now()) {
     s.machines.forEach((m, i) => {
       const aka = m.aliases?.length ? ` (also ${m.aliases.join(', ')})` : '';
       out.push(`${i + 1}. ${m.target}${aka} - ${m.user}@${m.hostname}`);
-      out.push(machine(m, now));
+      out.push(machine(m, now, s.manifests));
     });
   } else {
     out.push('No remote machine is reachable right now, so run the work on this machine.');
