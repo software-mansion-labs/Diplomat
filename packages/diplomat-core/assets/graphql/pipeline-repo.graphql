@@ -24,7 +24,7 @@ fragment PR on PullRequest {
   assignees(first: 10) { nodes { login } }
   labels(first: 100) { totalCount nodes { name } }
   closingIssuesReferences(first: 10) { totalCount nodes { number url state } }
-  files(first: 20) { nodes { path additions deletions changeType } }
+  files(first: 100) { nodes { path additions deletions changeType } }
   tip: commits(last: 1) { nodes { commit { oid statusCheckRollup { state } } } }
   reviewRequests(first: 1) { totalCount }
   reviewThreads(first: 50) { totalCount nodes { isResolved } }
@@ -158,6 +158,36 @@ query Queued($owner: String!, $name: String!, $number: Int!) {
     issueOrPullRequest(number: $number) {
       ... on Issue { ...Issue state }
       ... on PullRequest { ...PR }
+    }
+  }
+}
+
+# How the last fix runs of issues ended, as each run's comment on its issue says.
+query Outcomes($owner: String!, $name: String!, $ids: [ID!]!) {
+  repository(owner: $owner, name: $name) { nameWithOwner }
+  nodes(ids: $ids) {
+    ... on Issue { url comments(last: 10) { nodes { author { login } body createdAt } } }
+  }
+}
+
+# An annotation on a check is where GitHub says why it never started the job.
+query Checks($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      tip: commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              contexts(first: 100) {
+                nodes {
+                  ... on CheckRun { name conclusion annotations(first: 1) { nodes { message } } }
+                  ... on StatusContext { context state }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

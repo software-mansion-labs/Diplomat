@@ -133,6 +133,9 @@ they leave out (**Fast-track my PRs** off, its rating, a re-rate or its diff flo
 issue it closes no longer a `candidate`) is held in the Human lane with its labels on, neither
 reviewed, rated again, cleared nor merged, until they take it in again.
 
+While **Fast-track my PRs** is on, a rated PR of yours off the fast track is held naming every rule
+that keeps it off, its diff floor with what in the diff raised it past the limit.
+
 A head no clean marker names, as after a push, takes `diplomat:cleared` off, and the PR goes back
 to `fast-track` for a review of that head, unless it carries the cleared change
 [unchanged](#the-merge). If `gh` fails to take it off and the read after cannot tell whether it went,
@@ -254,7 +257,7 @@ replaced by the **Safety floor** settings where set: `pipelineFloorFiles`, `pipe
 | The diff | Floor |
 |---|---|
 | a denied path: a directory such as `.github`, `.claude`, `fastlane`, `vendor` or `node_modules` anywhere in it, or a file such as `package.json`, a lockfile, `Dockerfile*`, `Makefile`, a CI or release config, a toolchain pin, `AndroidManifest.xml`, `*.plist`, `.env*`, `*.pem`, `CODEOWNERS` or `CLAUDE.md` | risk high |
-| a changed file the read did not list (it lists 20) | risk high |
+| a changed file the read did not list (it lists 100) | risk high |
 | no test file changed | risk medium |
 | a file added outside a test directory, deleted, renamed or copied (anything but modified) | risk medium |
 | a file with no changed lines (binary, or a mode change) | risk medium |
@@ -406,7 +409,8 @@ its commits, its base branch and the checks it requires read only for a PR nothi
   whether it can merge;
 - its base branch lost commits it had when the PR was cleared (a force-push) that the PR has too,
   which its merge would bring back unreviewed, or whether it did could not be read;
-- CI was read for an older commit, is still running, or failed; it has no checks (so a repo without
+- CI was read for an older commit, is still running, or failed (the hold names the checks, and why
+  GitHub started no job, as it says when billing locks an account); it has no checks (so a repo without
   CI never merges), or every check was skipped. A failing check its base branch does not fail too
   gets the [PR auto-fix](automation.md#autonomous-monitors) monitor's Fix-CI agent, and a head it
   pushes is judged as any other;
@@ -691,7 +695,8 @@ trackers' labels, this is what a sync needs:
 
 The fix and review asks' attempt records are the app's own (`pipelineAttempts`): a run of the
 pipeline's that reported back (a PR, a clean marker or nothing) concludes its ask, which is not made
-again while syncs owe it, its card held saying so, nor for 30 days after. Another asker's run, or one
+again while syncs owe it, its card held saying so (a fix's in the words of the run's comment on its
+GitHub issue, when it left one), nor for 30 days after. Another asker's run, or one
 started from a wizard, concludes none, so the pipeline still asks for its own. On Linux a sync is
 `diplomat-core pipeline-tick`, the same core, stopped when the app quits.
 
@@ -707,7 +712,7 @@ five by default) with 60 seconds to a day,
   root's later pages keep that size. A GitHub root renamed or moved is first read by its configured name,
   which GitHub follows; its later reads, writes and links use the name it answers. GitLab's read
   follows no rename: a moved GitLab project is read once its checkout's remote names it. Each GitHub
-  PR's first 20 files, last 40 reviews, last 40 comments, first 50 review threads and first 10
+  PR's first 100 files, last 40 reviews, last 40 comments, first 50 review threads and first 10
   closing references (more of any of the last four holds its merge), and when it is read again to
   merge, its first 100 commits and each review thread's first 50 comments (more holds it); and the 20
   merged or closed PRs updated last, with the closed issues of the repo they link to. On GitLab, the

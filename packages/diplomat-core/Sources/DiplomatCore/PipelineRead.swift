@@ -131,12 +131,45 @@ enum PipelineRead {
     /// the full `oid` the review was submitted at.
     static func names(_ body: String, marker: String, oid: String) -> Bool {
         guard !oid.isEmpty else { return false }
-        var text = Substring(body.trimmingCharacters(in: .whitespacesAndNewlines))
-        if text.hasPrefix(ReviewAudit.tag), let close = text.range(of: #"\]: "#) {
-            text = text[close.upperBound...]
-        }
+        let text = tagged(body) ?? body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.hasPrefix(marker + " ") else { return false }
         return text.dropFirst(marker.count + 1).prefix { $0.isHexDigit }.lowercased() == oid.lowercased()
+    }
+
+    /// `body` past the tag of Diplomat's it opens with, nil when it opens with none.
+    static func tagged(_ body: String) -> String? {
+        let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.hasPrefix(ReviewAudit.tag), let close = text.range(of: #"\]: "#) else { return nil }
+        return String(text[close.upperBound...])
+    }
+
+    /// The newest comment of Diplomat's on issue `n`, read with `Outcomes`, posted as `me`.
+    static func outcome(_ n: [String: Any], me: String) -> PipelineOutcome? {
+        for c in nodes(n, "comments").reversed() where !me.isEmpty && login(c).lowercased() == me.lowercased() {
+            guard let at = date(c["createdAt"]), let text = tagged(c["body"] as? String ?? "") else { continue }
+            let said = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }.drop(while: \.isEmpty).prefix { !$0.isEmpty }
+                .joined(separator: " ")
+            guard !said.isEmpty else { continue }
+            return PipelineOutcome(text: said.count > outcomeChars ? said.prefix(outcomeChars) + "…" : said, at: at)
+        }
+        return nil
+    }
+
+    static let outcomeChars = 240
+
+    /// The checks of a PR read with `Checks` that fail its CI, and why GitHub never started a
+    /// job of theirs, when it says so.
+    static func failing(_ response: [String: Any]) -> (names: [String], unstarted: String?) {
+        let repo = (response["data"] as? [String: Any])?["repository"] as? [String: Any]
+        let tip = nodes(repo?["pullRequest"] as? [String: Any], "tip").first?["commit"] as? [String: Any]
+        let failed = nodes(tip?["statusCheckRollup"] as? [String: Any], "contexts").filter {
+            ($0["conclusion"] ?? $0["state"]).flatMap { $0 as? String }
+                .map { !["SUCCESS", "NEUTRAL", "SKIPPED", "PENDING", "EXPECTED"].contains($0) } ?? false
+        }
+        return (failed.compactMap { ($0["name"] ?? $0["context"]) as? String },
+                failed.lazy.flatMap { nodes($0, "annotations") }.compactMap { $0["message"] as? String }
+                    .first { $0.contains("job was not started") })
     }
 
     /// Why an item whose labels run past the read's page may not be written: a rating
