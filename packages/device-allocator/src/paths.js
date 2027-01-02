@@ -200,14 +200,15 @@ export const ALLOC_GRACE_MS = Number(process.env.DA_ALLOC_GRACE_MS) || 20 * 1000
 const LOGIN_SHELL_TIMEOUT_MS = Number(process.env.DA_LOGIN_SHELL_TIMEOUT_MS) || 10 * 1000;
 const LOGIN_SHELL_RETRY_MS = Number(process.env.DA_LOGIN_SHELL_RETRY_MS) || 60 * 1000;
 
-// Max concurrent devices held across all agents. The device *pool* is unbounded
-// (agents create devices on demand), so this caps concurrency, not inventory.
+// Max concurrent devices held across all agents, those in repair included. The device
+// *pool* is unbounded (agents create devices on demand), so this caps concurrency, not
+// inventory.
 export const QUOTA = Number(process.env.DA_QUOTA) || 5;
 export const AWAIT_TIMEOUT_MS = Number(process.env.DA_AWAIT_TIMEOUT_MS) || 15 * 60 * 1000;
 
 // How long a quarantined ('repairing') device may sit before the reaper returns it
 // to the pool anyway. The repair agent is told to notify /repaired when done, but
-// it can die or forget — without a TTL a broken report shrinks the pool forever.
+// it can die or forget — without a TTL a broken report would hold its quota slot forever.
 export const REPAIR_TTL_MS = Number(process.env.DA_REPAIR_TTL_MS) || 2 * 60 * 60 * 1000;
 
 // How long a device the daemon just shut down is kept out of selection while it may
