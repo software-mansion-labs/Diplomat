@@ -14,7 +14,10 @@ export const DISCOVERY_PATH = path.join(BASE_DIR, 'daemon.json'); // {pid, ident
 export const STATE_PATH = path.join(BASE_DIR, 'state.json'); // the public snapshot
 export const HISTORY_PATH = path.join(BASE_DIR, 'history.json'); // each machine's usage over time
 export const IDS_PATH = path.join(BASE_DIR, 'machine-ids.json'); // {candidate key: machine id}
-export const MANIFESTS_PATH = path.join(BASE_DIR, 'manifests.json'); // what agents have on the machines
+export const MANIFESTS_PATH = path.join(BASE_DIR, 'manifests.json'); // who sets up a template, and until when
+export const TEMPLATES_PATH = path.join(BASE_DIR, 'templates.json');
+export const JOBS_PATH = path.join(BASE_DIR, 'jobs.json');
+export const JOBS_DIR = path.join(BASE_DIR, 'jobs'); // <job id>/: its packed inputs until it starts
 export const LOG_PATH = path.join(BASE_DIR, 'daemon.log');
 
 // Diplomat's cross-process settings, relocated by the same DIPLOMAT_CONFIG the
@@ -54,10 +57,22 @@ export const IDLE_EXIT_MS = Number(process.env.RM_IDLE_EXIT_MS) || 10 * 60 * 100
 export const HISTORY_MS = Number(process.env.RM_HISTORY_MS) || 24 * 60 * 60 * 1000;
 // How often the settings file is checked for a changed exclusion.
 export const CONFIG_POLL_MS = Number(process.env.RM_CONFIG_POLL_MS) || 1000;
-// The longest an agent can declare a use of a machine for, and extend it by, in minutes.
+// The longest a job or a template's setup can ask for, and be extended by, in minutes.
 export const MAX_MINUTES = 24 * 60;
 // A started cleanup that has not ended its manifest is due again after this.
 export const CLEANUP_RETRY_MS = Number(process.env.RM_CLEANUP_RETRY_MS) || 60 * 60 * 1000;
 // A manifest no cleanup has ended is dropped this long past its time.
 export const MANIFEST_KEEP_MS = Number(process.env.RM_MANIFEST_KEEP_MS) || 7 * 24 * 60 * 60 * 1000;
+// While there are jobs, the machines they are on or wait for are read this often.
+export const JOB_POLL_MS = Number(process.env.RM_JOB_POLL_MS) || 15 * 1000;
+// A machine a job could not be started on gets none for this long.
+export const JOB_RETRY_MS = Number(process.env.RM_JOB_RETRY_MS) || 60 * 1000;
+// A job whose supervisor is gone and wrote nothing for this many seconds is lost.
+export const JOB_LOST_S = Number(process.env.RM_JOB_LOST_S) || 120;
+// Results nobody fetched are deleted after this.
+export const JOB_KEEP_MS = Number(process.env.RM_JOB_KEEP_MS) || 3 * 24 * 60 * 60 * 1000;
+// A template no job started from is deleted after this.
+export const TEMPLATE_KEEP_MS = Number(process.env.RM_TEMPLATE_KEEP_MS) || 14 * 24 * 60 * 60 * 1000;
+// A job's inputs wait here, packed, until it starts.
+export const INPUTS_MAX_BYTES = Number(process.env.RM_INPUTS_MAX_BYTES) || 2 ** 30;
 export const CLIENT_CHECK_MS = Number(process.env.RM_CLIENT_CHECK_MS) || 30 * 1000;

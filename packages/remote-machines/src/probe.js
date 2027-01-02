@@ -39,6 +39,22 @@ export function classify(stderr, timedOut) {
   return { status: 'error', error: last };
 }
 
+/// Runs a shell command on `m`, a machine's view: run()'s {code, stdout, stderr}.
+export function onMachine(m, command, opts) {
+  // Longer than a probe's: a job's machine is known to be there, if slow to answer.
+  return run(SSH_BIN, [...sshConfigArgs(), '-o', 'ConnectTimeout=10', ...SSH_OPTS, '--', m.target, command], opts);
+}
+
+/// A remote script's `key=value` lines as [key, value] pairs in their order, or null when it
+/// did not get to its end.
+export function fields(stdout) {
+  const i = stdout.indexOf('__RM_BEGIN__\n');
+  const j = stdout.indexOf('__RM_END__', i);
+  if (i === -1 || j === -1) return null;
+  return stdout.slice(i + 13, j).split('\n').filter((line) => line.indexOf('=') > 0)
+    .map((line) => { const k = line.indexOf('='); return [line.slice(0, k), line.slice(k + 1).trim()]; });
+}
+
 /// {ok: true, fields, latencyMs} or {ok: false, status, error, timedOut}. `target` null probes
 /// this machine. `mode` is 'full' (capabilities and load) or 'load'.
 export async function probe(target, mode) {
@@ -47,15 +63,11 @@ export async function probe(target, mode) {
     ? ['sh', ['-s', '--', mode]]
     : [SSH_BIN, [...sshConfigArgs(), ...SSH_OPTS, '--', target, `sh -s -- ${mode} ssh`]];
   const r = await run(bin, args, { timeout: PROBE_TIMEOUT_MS, input: SCRIPT });
-  const i = r.stdout.indexOf('__RM_BEGIN__\n');
-  const j = r.stdout.indexOf('__RM_END__', i);
-  if (i === -1 || j === -1) return { ok: false, timedOut: r.code === null, ...classify(r.stderr, r.code === null) };
-  const fields = Object.create(null); // keys come from the remote: `__proto__=` is just a key
-  for (const line of r.stdout.slice(i + 13, j).split('\n')) {
-    const k = line.indexOf('=');
-    if (k > 0) (fields[line.slice(0, k)] ??= []).push(line.slice(k + 1).trim());
-  }
-  return { ok: true, fields, latencyMs: Date.now() - started };
+  const read = fields(r.stdout);
+  if (!read) return { ok: false, timedOut: r.code === null, ...classify(r.stderr, r.code === null) };
+  const byKey = Object.create(null); // keys come from the remote: `__proto__=` is just a key
+  for (const [k, v] of read) (byKey[k] ??= []).push(v);
+  return { ok: true, fields: byKey, latencyMs: Date.now() - started };
 }
 
 const num = (v) => (v == null || v === '' || Number.isNaN(Number(v)) ? null : Number(v));

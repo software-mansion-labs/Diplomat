@@ -1,4 +1,6 @@
-// The snapshot as an agent reads it: one block per machine, best first.
+// What agents read: the snapshot, one block per machine, best first, and jobs, a line each.
+
+import { span } from './schedule.js';
 
 const GB = 2 ** 30;
 const gb = (b) => (b == null ? '?' : `${(b / GB).toFixed(b < 10 * GB ? 1 : 0)} GB`);
@@ -6,11 +8,11 @@ const gb = (b) => (b == null ? '?' : `${(b / GB).toFixed(b < 10 * GB ? 1 : 0)} G
 function ago(iso, now) {
   if (!iso) return 'never';
   const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
-  return s < 120 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
+  return s < 120 ? `${s} s ago` : `${span(s / 60)} ago`;
 }
 
-// The local time of day, which is how the operator set it.
-const clock = (iso) => new Date(iso).toTimeString().slice(0, 5);
+/// The local time of day.
+export const clock = (iso) => new Date(iso).toTimeString().slice(0, 5);
 
 function hardware(m) {
   const cpu = m.cpu?.model ? `${m.cpu.model}, ${m.cores} cores${m.cpu.perfCores ? ` (${m.cpu.perfCores} performance)` : ''}` : `${m.cores} cores`;
@@ -35,26 +37,96 @@ function tools(m) {
   return names.length ? names.join(', ') : 'none found';
 }
 
-/// One manifest: "m-1a2b3c4d until 14:32, build argent: offload/argent; container pg".
-export function formatManifest(m, now = Date.now()) {
-  const until = Date.parse(m.until) > now ? `until ${clock(m.until)}` : `ran out at ${clock(m.until)}, due a cleanup`;
-  return `${m.id} ${until}, ${m.task}: ${m.owns.join('; ')}`;
+// ---- jobs and templates -----------------------------------------------------
+
+const one = (n) => String(Math.round(n * 10) / 10);
+const mins = (s) => span(s / 60);
+/// A size in MB.
+export const size = (mb) => (mb < 1024 ? `${Math.round(mb)} MB` : `${one(mb / 1024)} GB`);
+
+function jobState(j) {
+  const quota = `${j.cores} ${j.cores === 1 ? 'core' : 'cores'}, ${size(j.memoryMb)}${j.gpu ? ', the GPU' : ''}`;
+  const time = `${mins(j.usedS)} of ${mins(j.limitS)}`;
+  if (j.state === 'waiting') {
+    const why = j.why.map((w) => `${w.target}: ${w.reason}`).join('; ') || 'its machines are being read';
+    return `waiting, number ${j.position} in the queue, for ${quota} and ${mins(j.limitS)}. ${why}`;
+  }
+  if (j.state === 'starting') return `starting on ${j.target}`;
+  if (j.state === 'ended') {
+    const peak = j.peakCpu == null ? '' : ` It used up to ${one(j.peakCpu)} of ${j.cores} cores and ${size(j.peakRssMb)} of ${size(j.memoryMb)}.`;
+    return `${j.outcome}${j.target ? ` on ${j.target} after ${mins(j.usedS)}` : ''}: ${j.detail}.${peak}`;
+  }
+  if (j.preparing) return `copying its template and inputs on ${j.target}`;
+  const p = j.progress;
+  return [
+    `${j.stopping ? 'being stopped' : 'running'} on ${j.target}, ${time}`,
+    `${one(j.cpu ?? 0)} of ${j.cores} cores`,
+    `${size(j.rssMb ?? 0)} of ${size(j.memoryMb)}`,
+    ...(p ? [`at ${p.value} of ${p.total}${p.etaMin == null ? '' : `, about ${span(p.etaMin)} to go`}`] : []),
+    ...(j.trouble ? [`LOOK: ${j.trouble}`] : []),
+  ].join(', ');
 }
 
-function machine(m, now, manifests = []) {
+/// One job on a line: "j-1a2b3c4d (render intro) running on mac, 12 min of 30 min, ...".
+export const formatJob = (j) => `${j.id} (${j.task}) ${jobState(j)}`;
+
+export function formatSetup(m) {
+  const { ssh, rsync } = reach(m);
+  return `${m.target} is open to you until ${clock(m.until)}, as ${m.id}. ${m.existed ? 'The template is there already: change what you need.' : 'The template is empty.'}
+Work only in ~/${m.folder} there, through a login shell (a plain \`ssh <target> <command>\` lacks Homebrew and the other toolchains):
+  ${ssh} '$SHELL -l -s' <<'EOF'
+  cd ${m.folder} && ...
+  EOF
+  ${rsync(m.folder)}
+A job gets a copy of it as its folder, at another path. What cannot be moved, like a Python venv, it can use from the template itself, as $DIPLOMAT_TEMPLATE. Install and download only: builds, tests and renders are jobs.
+When it is ready, call save-template with id ${m.id}. Past ${clock(m.until)} it is deleted; extend-setup moves that.`;
+}
+
+export function formatResults(r) {
+  const many = r.files.length > 20 ? ` and ${r.files.length - 20} more` : '';
+  return `${formatJob(r)}
+${r.files.length ? `In ${r.dest}: ${r.files.slice(0, 20).join(', ')}${many}.` : 'It left no outputs.'}${r.missing.length ? ` Nothing matched ${r.missing.map((p) => `"${p}"`).join(', ')}.` : ''}
+Its whole log is ${r.dest}/${r.id}.log. The end of it:
+${r.log}`;
+}
+
+// What a machine has for jobs, and what has it.
+function roomLines(m, s, now) {
+  const { room } = m;
+  if (!room) return [];
+  const here = s.jobs.filter((j) => j.machineId === m.id && (j.state === 'running' || j.state === 'starting'));
+  const waiting = s.jobs.filter((j) => j.state === 'waiting' && j.machines.includes(m.target)).length;
+  const taken = [
+    ...(here.length ? [`${here.length} running (${room.jobCores} cores, ${size(room.jobMemoryMb)})`] : []),
+    ...(waiting ? [`${waiting} waiting`] : []),
+  ].join(', ');
+  const now_ = room.blocked ? `none, ${room.blocked}` : `${one(room.cores)} of ${room.mostCores} cores, ${size(room.memoryMb)} of ${size(room.mostMemoryMb)}`;
+  const templates = s.templates.filter((t) => t.machineId === m.id).map((t) => `${t.name} (${size(t.sizeMb)}, used ${ago(t.usedAt, now)})`);
+  const open = s.manifests.filter((x) => x.machineId === m.id)
+    .map((x) => `${x.template ?? x.task} (${Date.parse(x.until) > now ? `until ${clock(x.until)}` : 'its time ran out, due a cleanup'})`);
+  return [
+    `   room for jobs now: ${now_}${taken ? ` · jobs: ${taken}` : ''}`,
+    `   templates: ${templates.join(', ') || 'none'}${open.length ? ` · being set up: ${open.join(', ')}` : ''}`,
+  ];
+}
+// How to reach a machine with ssh and rsync, which reads `ssh://host:port:path` as host "ssh".
+function reach(m) {
+  const port = /^ssh:\/\/(.+):(\d+)$/.exec(m.target);
+  const at = port ? `${m.user}@${m.hostname}` : m.target;
+  return port
+    ? { ssh: `ssh -p ${port[2]} ${at}`, rsync: (to) => `rsync -az -e 'ssh -p ${port[2]}' <dir>/ ${at}:${to}/` }
+    : { ssh: `ssh ${at}`, rsync: (to) => `rsync -az <dir>/ ${at}:${to}/` };
+}
+
+function machine(m, now, s) {
   const lines = [
     `   ${hardware(m)}`,
     ...(m.note ? [`   NOTE from the operator: ${m.note.text}`] : []),
     `   ${loadLine(m)}`,
   ];
   if (m.target) lines.push(`   tools on the login PATH: ${tools(m)} · home ${m.home}`);
-  // rsync reads `ssh://host:port:path` as host "ssh", so spell out both forms.
-  if (m.target?.startsWith('ssh://')) {
-    const at = `${m.user}@${m.hostname}`;
-    lines.push(`   port ${m.port}: use \`ssh -p ${m.port} ${at}\` and \`rsync -e 'ssh -p ${m.port}' ... ${at}:offload/<task>/\``);
-  }
   if (m.warnings?.length) lines.push(`   WARNING: ${m.warnings.join('; ')}`);
-  lines.push(...manifests.filter((x) => x.machineId === m.id).map((x) => `   in use by an agent: ${formatManifest(x, now)}`));
+  if (s) lines.push(...roomLines(m, s, now));
   lines.push(`   load read ${ago(m.probedAt, now)}`);
   return lines.join('\n');
 }
@@ -77,11 +149,11 @@ export function formatSnapshot(s, now = Date.now()) {
     : `This machine: could not be read (${local?.error ?? 'not probed yet'}).`);
   out.push('');
   if (s.machines.length) {
-    out.push("Remote machines you can offload to, best first (run commands there through a login shell: `ssh <target> '$SHELL -l -s' <<'EOF'`):");
+    out.push('Machines that run jobs (submit-job), best first:');
     s.machines.forEach((m, i) => {
       const aka = m.aliases?.length ? ` (also ${m.aliases.join(', ')})` : '';
       out.push(`${i + 1}. ${m.target}${aka} - ${m.user}@${m.hostname}`);
-      out.push(machine(m, now, s.manifests));
+      out.push(machine(m, now, s));
     });
   } else {
     out.push('No remote machine is reachable right now, so run the work on this machine.');

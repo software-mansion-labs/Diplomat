@@ -31,6 +31,7 @@ export function sandbox({ hosts = {}, sshConfig = '', known = [], settings = {} 
     FAKE_KNOWN_HOSTS: file('known_hosts', known.map((h) => `${h} ${pub}\n`).join('')),
     FAKE_SSH_LOG: file('ssh.log', ''),
     FAKE_SSH_FAILS: dir,
+    FAKE_SSH_HOMES: path.join(dir, 'homes'),
   };
   // A probe may be writing its line while this reads: what follows the last newline is no probe yet.
   const logged = () => fs.readFileSync(env.FAKE_SSH_LOG, 'utf8').split('\n').slice(0, -1).map((l) => JSON.parse(l));
@@ -39,6 +40,7 @@ export function sandbox({ hosts = {}, sshConfig = '', known = [], settings = {} 
   return {
     dir,
     env,
+    home: (target) => path.join(env.FAKE_SSH_HOMES, target),
     setHosts: (h) => fs.writeFileSync(env.FAKE_SSH_HOSTS, JSON.stringify(h)),
     // The next `n` probes of `target` fail as a name that does not resolve.
     failNext: (target, n) => fs.writeFileSync(path.join(dir, target), String(n)),
