@@ -33,7 +33,7 @@ GITHUB_PAGE = 100
 #: The most pages one read of a root follows on, each from the last one's ``held_at``; a
 #: read still held after them resumes there on the next poll.
 MAX_PAGES = 25
-#: The most ids one ``commands-verify`` asks for: GraphQL's ``nodes(ids:)`` limit.
+#: The most ids one read asks for: GraphQL's ``nodes(ids:)`` limit.
 VERIFY_BATCH = 100
 
 #: The queue verbs, two so that a GitLab merge request and an issue of one number, which

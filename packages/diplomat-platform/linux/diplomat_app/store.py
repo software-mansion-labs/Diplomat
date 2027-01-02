@@ -615,7 +615,8 @@ class Store(QObject):
         self.polls_early = False
         # The least time from one poll's start to a poll brought forward. A poll is 15
         # GraphQL points per root (monitor-prs 13, closed-prs 1, review-requests 1), plus
-        # base-checks' 1 per base branch a failing PR targets and pr-threads' 1 per page of
+        # base-checks' 1 per base branch a failing PR targets, check-annotations' 1 for each
+        # of those two reads that holds a failed check run and pr-threads' 1 per page of
         # a PR's review threads past the first, so one a minute with one root is ~900 of the
         # 5000 an hour, beside the slow refresh's ~700.
         self.early_poll_floor = 60.0
