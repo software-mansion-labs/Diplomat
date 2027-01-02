@@ -1,8 +1,8 @@
-// What agents have on remote machines, kept in manifests.json. An agent declares what it
-// puts on a machine and for how long, updates that when it needs longer, and ends it once it
-// has removed everything. A manifest whose time runs out first is due a cleanup: Diplomat
-// takes it with takeCleanup() and starts an agent on the prompt it answers with, which ends
-// the manifest in turn.
+// Who has direct SSH use of a remote machine, and until when, kept in manifests.json: an agent
+// setting up a template there (templates.js). It extends that when it needs longer and ends it
+// by saving the template. One whose time runs out first is due a cleanup: Diplomat takes it
+// with takeCleanup() and starts an agent on the prompt it answers with, which ends the
+// manifest in turn.
 
 import { randomBytes } from 'node:crypto';
 import { atomicWrite, readJson } from '../../daemon-core/src/fsio.js';
@@ -11,8 +11,8 @@ import { CLEANUP_RETRY_MS, MANIFESTS_PATH, MANIFEST_KEEP_MS, MAX_MINUTES, SOCKET
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const kept = readJson(MANIFESTS_PATH)?.manifests;
-// {id, machineId, target, task, owns, declaredAt, until, cleanups, cleanupAt}; times are ISO,
-// `cleanups` counts the cleanups started and `cleanupAt` dates the last.
+// {id, machineId, target, template, task, owns, declaredAt, until, cleanups, cleanupAt}; times
+// are ISO, `cleanups` counts the cleanups started and `cleanupAt` dates the last.
 let manifests = Array.isArray(kept) ? kept : [];
 
 export const openManifests = () => manifests;
@@ -31,9 +31,9 @@ function replace(m) {
   return m;
 }
 
-function find(id) {
+export function find(id) {
   return manifests.find((m) => m.id === id)
-    ?? fail(404, `no open manifest ${id}: it was ended, or what it listed was cleaned up`);
+    ?? fail(404, `no setup ${id} is open: it was saved, discarded or cleaned up`);
 }
 
 function untilIn(minutes) {
@@ -43,26 +43,15 @@ function untilIn(minutes) {
   return new Date(Date.now() + minutes * 60000).toISOString();
 }
 
-// One line each: they are quoted in lists and in a cleanup agent's prompt.
-const line = (s) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : '');
-
-function entries(owns) {
-  const list = Array.isArray(owns) ? owns.map(line) : [];
-  if (!list.length || list.includes('')) {
-    fail(400, 'owns must list what you put on the machine: directories, processes, containers');
-  }
-  return list;
-}
-
 /// `machine` is the snapshot's view of the machine used.
-export function declare(machine, { task, owns, minutes }) {
-  if (!line(task)) fail(400, 'task is required: a few words on what you are doing there');
+export function declare(machine, { template, owns, minutes }) {
   const m = {
     id: `m-${randomBytes(4).toString('hex')}`,
     machineId: machine.id,
     target: machine.target,
-    task: line(task),
-    owns: [...new Set(entries(owns))],
+    template,
+    task: `template ${template}`,
+    owns,
     declaredAt: new Date().toISOString(),
     until: untilIn(minutes),
     cleanups: 0,
@@ -72,19 +61,11 @@ export function declare(machine, { task, owns, minutes }) {
   return m;
 }
 
-/// Moves the end to `minutes` from now, adds `owns`, or both.
-export function update({ id, minutes, owns }) {
+/// Moves the end to `minutes` from now.
+export function update({ id, minutes }) {
   const m = find(id);
-  if (m.cleanups) {
-    fail(409, `the time of ${id} ran out and a cleanup agent is removing what it listed. `
-      + 'Declare your use again for anything you still need there, and check what is left of it');
-  }
-  if (minutes === undefined && owns === undefined) fail(400, 'give minutes, owns, or both');
-  return replace({
-    ...m,
-    ...(minutes === undefined ? {} : { until: untilIn(minutes) }),
-    ...(owns === undefined ? {} : { owns: [...new Set([...m.owns, ...entries(owns)])] }),
-  });
+  if (m.cleanups) fail(409, `the time of ${id} ran out and a cleanup agent is deleting its template. Set it up again under another name`);
+  return replace({ ...m, until: untilIn(minutes) });
 }
 
 export function end({ id }) {
@@ -137,26 +118,22 @@ const shq = (s) => `'${s.replace(/'/g, "'\\''")}'`;
 const bullets = (list) => list.map((s) => `- ${s}`).join('\n');
 
 function cleanupPrompt(m, machine) {
-  const others = manifests.filter((x) => x.machineId === m.machineId && x.id !== m.id).flatMap((x) => x.owns);
   const done = `curl -sS --unix-socket ${shq(SOCKET_PATH)} -X POST http://localhost/manifest/end`
     + ` -H 'content-type: application/json' -d '${JSON.stringify({ id: m.id })}'`;
-  return `An agent used the remote machine ${machine.target} and left without cleaning up: the time it declared for "${m.task}" ran out at ${m.until}. Remove what it left there.
+  return `An agent was using the remote machine ${machine.target} over SSH (${m.task}) and left without finishing: its time ran out at ${m.until}. Remove what it left there.
 
-It declared these as its own:
+Its own are:
 ${bullets(m.owns)}
 
-Reach the machine with \`ssh ${machine.target}\`. Relative paths are under ${machine.home}. Run commands through a login shell (\`ssh ${machine.target} '$SHELL -l -s' <<'EOF'\`), as a plain \`ssh ${machine.target} <command>\` lacks the PATH the agent had.
+${machine.local ? `It is this machine. Relative paths are under ${machine.home}.` : `Reach the machine with \`ssh ${machine.target}\`. Relative paths are under ${machine.home}. Run commands through a login shell (\`ssh ${machine.target} '$SHELL -l -s' <<'EOF'\`), as a plain \`ssh ${machine.target} <command>\` lacks the PATH the agent had.`}
 
 1. Look at what is left of each entry, and at the processes and containers still running from it.
 2. Stop those, then delete the files. Its time is up, so work still running is stopped too.
 3. Look again to confirm that nothing of it is left.
 
-The machine is shared with other agents and people. Remove only what is listed above and what was clearly started from it. Leave an entry alone, and say so in your report, if it is a home or system directory or you cannot tell it from someone else's.${others.length ? `
+The machine is shared with other agents and people. Remove only what is listed above and what was clearly started from it. The other folders in offload/templates, and everything in offload/jobs, belong to others and are in use.
 
-Other agents are using these on the same machine, so leave them alone:
-${bullets(others)}` : ''}
-
-Do not declare a use of the machine yourself. When every entry is removed, or deliberately left, run this here, not on ${machine.target}:
+When every entry is removed, or deliberately left, run this here, not on ${machine.target}:
 
 ${done}
 

@@ -28,7 +28,12 @@ if [ "$os" = Darwin ]; then
   echo "machine_id=$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/ {print $4}')"
 else
   echo "loadavg=$(cut -d' ' -f1-3 /proc/loadavg)"
-  echo "ncpu=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+  # nproc would count only what the CPU quota of its own cgroup allows.
+  cpus() {
+    awk '/^Cpus_allowed_list/ { n = split($2, r, ","); for (i = 1; i <= n; i++) { k = split(r[i], e, "-"); c += (k > 1 ? e[2] - e[1] : 0) + 1 } }
+      END { if (!c) exit 1; print c }' /proc/self/status 2>/dev/null || nproc 2>/dev/null || getconf _NPROCESSORS_ONLN
+  }
+  echo "ncpu=$(cpus)"
   awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ {sub(":", "", $1); print "meminfo_" $1 "=" $2}' /proc/meminfo
   echo "boottime=$(awk '/^btime/ {print $2}' /proc/stat)"
   echo "machine_id=$(cat /etc/machine-id /var/lib/dbus/machine-id 2>/dev/null | head -1)"
@@ -59,13 +64,13 @@ if [ "$mode" = full ]; then
     [ -n "$nvidia" ] ||
       lspci 2>/dev/null | awk -F': ' '/VGA|3D controller/ {print "gpu=" $2}'
   fi
-  # Toolchains on the login shell's PATH, the one agents are told to run work under
-  # (`ssh host '$SHELL -l -s'`); a plain `ssh host cmd` PATH misses Homebrew. Marked:
+  # Toolchains on the login shell's PATH, the one jobs run with; a plain `ssh host cmd` PATH
+  # misses Homebrew. Marked:
   # a profile may print, then never run the command (a failing `exec tmux`).
   lpath=$("${SHELL:-/bin/sh}" -lc 'printf "\n__RM_PATH__=%s\n" "$PATH"' </dev/null 2>/dev/null |
     sed -n 's/^__RM_PATH__=//p')
   [ -n "$lpath" ] && PATH=$lpath
-  for t in git gh node npm pnpm yarn bun python3 uv docker podman swift cargo go java ffmpeg tart claude; do
+  for t in git gh node npm pnpm yarn bun python3 uv docker podman swift cargo cmake go java ffmpeg blender tart claude; do
     p=$(command -v "$t" 2>/dev/null) && echo "tool=$t $p"
   done
   command -v node >/dev/null 2>&1 && echo "node_version=$(node --version 2>/dev/null)"

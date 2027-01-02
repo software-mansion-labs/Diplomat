@@ -5520,6 +5520,46 @@ do {
     check(noUses.due.isEmpty && !noUses.timeIsUp(now: now), "an older daemon's snapshot holds none")
     let none = try JSONDecoder().decode(MachinesSnapshot.self, from: Data(#"{"machines":[]}"#.utf8))
     check(none.unavailableLine() == nil, "no unavailable line without unavailable machines")
+    check(none.jobs.isEmpty && none.templates.isEmpty && !none.hasOpenJobs && snap.machines[0].room == nil,
+          "an older daemon's snapshot has no jobs, templates or room")
+    let queue = try JSONDecoder().decode(MachinesSnapshot.self, from: Data(#"""
+    {"machines":[{"id":"a","target":"a.local","status":"ok","room":{"cores":4.5,"memoryMb":20480,
+                  "blocked":"only 3 GB of its disk is free","outsideCores":null,"mostCores":13,
+                  "mostMemoryMb":44236,"jobCores":8,"jobMemoryMb":16384}}],
+     "templates":[{"name":"blender","machineId":"a","target":"a.local","savedAt":"2026-11-09T10:00:00.000Z",
+                   "usedAt":"2026-11-09T11:00:00.000Z","sizeMb":3276}],
+     "jobs":[
+       {"id":"j-1","task":"Render","state":"running","machines":["a.local"],"target":"a.local","machineId":"a",
+        "template":"blender","cores":8,"memoryMb":16384,"gpu":true,"minutes":60,"limitS":5400,"usedS":2160,
+        "extended":1,"stopping":false,"cpu":7.4,"rssMb":9210,"peakCpu":7.9,"peakRssMb":11020,"preparing":false,
+        "progress":{"value":120,"total":240,"perMin":3.3,"etaMin":null},"canExtend":true,"trouble":null,
+        "position":null,"why":[],"outcome":null,"detail":null,"exitCode":null,
+        "submittedAt":"2026-11-09T11:00:00.000Z","startedAt":"2026-11-09T11:04:00.000Z","endedAt":null},
+       {"id":"j-2","state":"running"},
+       {"id":"j-3","task":"Build","state":"ended","machines":["a.local"],"target":"a.local","machineId":"a",
+        "template":null,"cores":1,"memoryMb":512,"gpu":false,"minutes":30,"limitS":1800,"usedS":60,
+        "extended":0,"stopping":false,"cpu":null,"rssMb":null,"peakCpu":null,"peakRssMb":null,"preparing":false,
+        "progress":null,"canExtend":false,"trouble":null,"position":null,"why":[],"outcome":"lost",
+        "detail":"a.local restarted","exitCode":null,"submittedAt":"2026-11-09T11:00:00.000Z",
+        "startedAt":null,"endedAt":"2026-11-09T11:30:00.000Z"}]}
+    """#.utf8))
+    check(queue.jobs.map(\.id) == ["j-1", "j-3"], "an unreadable job costs only itself, got \(queue.jobs.map(\.id))")
+    check(queue.hasOpenJobs && queue.jobs.map(\.isActive) == [true, false] && queue.jobs.map(\.wentWrong) == [false, true],
+          "a job is open until it ended, and a lost one went wrong")
+    let progress = queue.jobs[0].progress
+    check(progress?.value == 120 && progress?.total == 240 && progress?.etaMin == nil
+          && queue.jobs[0].peakRssMb == 11020 && queue.jobs[1].progress == nil && queue.jobs[1].cpu == nil,
+          "a job's use and progress are read, and their absence")
+    let template = queue.templates.first
+    check(queue.templates.count == 1 && template?.name == "blender" && template?.machineId == "a"
+          && template?.usedAt == "2026-11-09T11:00:00.000Z" && template?.sizeMb == 3276,
+          "a template is read, got \(queue.templates)")
+    let room = queue.machines[0].room
+    check(room?.cores == 4.5 && room?.memoryMb == 20480 && room?.blocked == "only 3 GB of its disk is free"
+          && room?.jobCores == 8 && room?.jobMemoryMb == 16384, "a machine's room is read")
+    check(queue.jobs[0].cancelAuditText(failure: nil) == "Cancelled Render on a.local"
+          && queue.jobs[0].cancelAuditText(failure: "HTTP 500") == "Cancelled Render on a.local FAILED: HTTP 500",
+          "a cancel's audit line names the job, its machine and why it failed")
     check(forGood.excluded?.by == [], "an exclusion without by names nothing")
     let byJSON = #"""
     {"id":"b","target":"build-linux","status":"excluded","error":"excluded in Diplomat",
@@ -5613,6 +5653,10 @@ do {
     ]
     for (s, want) in agoCases {
         check(MachinesText.ago(seconds: s) == want, "ago(\(s)) = \(MachinesText.ago(seconds: s)), want \(want)")
+    }
+    let spanCases: [(Double, String)] = [(-1, "0 min"), (0.5, "1 min"), (59.4, "59 min"), (59.5, "1 h"), (90, "1 h 30 min")]
+    for (m, want) in spanCases {
+        check(MachinesText.span(minutes: m) == want, "span(\(m)) = \(MachinesText.span(minutes: m)), want \(want)")
     }
     let pctCases: [(Double, String)] = [(0.125, "13%"), (0.994, "99%"), (-0.005, "0%"), (1.2, "120%")]
     for (v, want) in pctCases {

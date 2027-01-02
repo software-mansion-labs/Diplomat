@@ -58,6 +58,9 @@ final class Store: ObservableObject {
     private var machinesActions = 0
     /// Whether the last exclusion change failed to reach config.json.
     @Published private(set) var machineSettingFailed = false
+    /// The jobs the daemon is being asked to cancel, and why it refused, by id.
+    @Published private(set) var cancellingJobs: Set<String> = []
+    @Published private(set) var jobRefusals: [String: String] = [:]
 
     /// The daemon's last `GET /state` answer; nil while it does not answer, or the switch
     /// is off.
@@ -2325,6 +2328,16 @@ final class Store: ObservableObject {
                                            log: Self.startedLog)
             }
         }
+    }
+
+    func cancelJob(_ job: MachineJob) async {
+        cancellingJobs.insert(job.id)
+        let failure = await Task.detached(priority: .userInitiated) { RemoteMachines.cancel(job.id) }.value
+        jobRefusals[job.id] = failure
+        AuditLog.log("panel", MachineJob.cancelAction, job.cancelAuditText(failure: failure))
+        refreshAudit()
+        await refreshMachinesState()
+        cancellingJobs.remove(job.id)
     }
 
     func setMachineExclusion(_ action: MachineExclusions.Action, for machine: RemoteMachine) {
@@ -5318,10 +5331,9 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Queue a cleanup for each use of a remote machine that ran out of time. The
-    /// remote-machines daemon says which are due, so one its agent extends or ends is not
-    /// offered again. It publishes none while it is not running, so it is started for the
-    /// next poll.
+    /// Queue a cleanup for each template's setup that ran out of time. The remote-machines
+    /// daemon says which are due, so one its agent extends or saves is not offered again. It
+    /// publishes none while it is not running, so it is started for the next poll.
     ///
     /// Not private: the queue self-test drives it.
     func offerCleanups() async {
@@ -5876,8 +5888,8 @@ final class Store: ObservableObject {
         case networkRefused(String)
         /// No daemon took the offer, and none takes any job while that lasts.
         case networkDown(String)
-        /// A cleanup the remote-machines daemon no longer has due: its agent extended or
-        /// ended the use, or the machine stopped answering.
+        /// A cleanup the remote-machines daemon no longer has due: its agent extended the
+        /// setup or saved the template, or the machine stopped answering.
         case notDue
         /// An agent launched, here or through the network: the signal to record the
         /// attempt and start the retry backoff. `.failed` deliberately does NOT count (a

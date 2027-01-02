@@ -10,7 +10,8 @@
 //     otherwise probe.sh runs on this machine, after `delayMs` if set, with each
 //     `key=value` line whose key is in `overrides` replaced (machine_id, loadavg,
 //     disk_kb, ...) and `inject` lines added to its output.
-// Every probe appends its arguments, as one JSON line, to FAKE_SSH_LOG.
+// Every probe appends its arguments, as one JSON line, to FAKE_SSH_LOG. Any other command
+// runs in FAKE_SSH_HOMES/<target>.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -39,8 +40,9 @@ if (g !== -1) {
 
 // The target is the word before the remote command, which is the last argument.
 const target = args[args.length - 2];
-const probeArgs = args[args.length - 1].split(' ').slice(3); // after `sh -s --`
-fs.appendFileSync(process.env.FAKE_SSH_LOG, `${JSON.stringify(args)}\n`);
+const command = args[args.length - 1];
+const isProbe = /^sh -s -- (full|load) ssh$/.test(command);
+if (isProbe) fs.appendFileSync(process.env.FAKE_SSH_LOG, `${JSON.stringify(args)}\n`);
 const h = hosts[target] ?? {};
 // FAKE_SSH_FAILS/<target> holds how many more probes of it fail to resolve its name.
 const failsFile = path.join(process.env.FAKE_SSH_FAILS ?? '/nonexistent', target);
@@ -62,8 +64,33 @@ if (h.behavior === 'hang') {
   spawnSync('sh', ['-c', `sleep ${h.sleep ?? 60} & wait`], { stdio: ['ignore', 'ignore', 'inherit'] });
   process.exit(255);
 }
+// What the daemon runs for jobs and templates runs here too, in a home of the target's own.
+// Its loginctl says that nothing lingers, so job.sh keeps the limits itself and leaves this
+// user's systemd alone. `poll` replaces readings of job.sh's poll (busy, load1, free_mb, ...),
+// the connection breaks for a command that matches `drop`, each start of a job takes
+// `slowStartMs`, and with `cdpath` the home is in CDPATH.
+if (!isProbe) {
+  const home = path.join(process.env.FAKE_SSH_HOMES, h.home ?? target);
+  const bin = path.join(process.env.FAKE_SSH_HOMES, 'bin');
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'loginctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  if (h.drop && new RegExp(h.drop).test(command)) process.exit(255);
+  if (h.slowStartMs && / launch /.test(command)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, h.slowStartMs);
+  const polling = command.startsWith('sh -s -- poll');
+  const j = spawnSync('sh', ['-c', command], {
+    cwd: home, stdio: ['inherit', polling ? 'pipe' : 'inherit', 'inherit'], encoding: 'utf8',
+    env: { ...process.env, ...(h.cdpath ? { CDPATH: home } : {}), HOME: home, SHELL: '/bin/sh', PATH: `${bin}:${process.env.PATH}` },
+  });
+  if (polling) {
+    const [machine, ...jobs] = j.stdout.split(/^(?=job=)/m);
+    const said = { busy: '0.10', load1: '0.10', available_mb: '6000', free_mb: '100000', busiest: '0.10 node', ...h.poll };
+    process.stdout.write(machine.replace(/^(\w+)=.*$/gm, (line, k) => (k in said ? `${k}=${said[k]}` : line)) + jobs.join(''));
+  }
+  process.exit(j.status ?? 1);
+}
 if (h.delayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, h.delayMs);
-const r = spawnSync('sh', ['-s', '--', ...probeArgs], { input: fs.readFileSync(0), encoding: 'utf8' });
+const r = spawnSync('sh', ['-s', '--', ...command.split(' ').slice(3)], { input: fs.readFileSync(0), encoding: 'utf8' });
 const overrides = h.overrides ?? {};
 process.stdout.write(r.stdout.split('\n').map((line) => {
   const k = line.slice(0, line.indexOf('='));

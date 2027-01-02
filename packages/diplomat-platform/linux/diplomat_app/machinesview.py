@@ -1,7 +1,7 @@
 """The Machines screen, twin of the macOS one: the remote-machines MCP's status, one
 panel per machine it can offload work to (best first, as agents are told to pick
-them), the controls that take a machine out of that pool, and the ARM bias that
-orders it.
+them) with the jobs running on it, the controls that take a machine out of that pool,
+the ARM bias that orders it, and the queue of jobs.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QTextCursor
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPalette, QPen, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QGridLayout,
@@ -34,7 +34,18 @@ from . import remotemachines as rm
 from .devicesview import AllocatorControls, ConfigSlider, Installer, allocator_pill
 from .store import Store
 from .telemetryview import SplitBar, legend, qcolor
-from .widgets import ActivityRow, GlyphLabel, Pill, SettingRow, muted, settings_card, tint_bg
+from .widgets import (
+    ActivityRow,
+    ClickableFrame,
+    ElidedLabel,
+    GlyphLabel,
+    Pill,
+    SettingRow,
+    muted,
+    plain_tooltip,
+    settings_card,
+    tint_bg,
+)
 
 _TEAL, _BLUE, _PURPLE = "#30B0C7", "#0A84FF", "#AF52DE"
 _GREEN, _ORANGE, _RED, _GREY = rm.GREEN, rm.AMBER, rm.RED, rm.GREY
@@ -47,12 +58,13 @@ OLD_DAEMON_NOTE = ("The daemon predates this screen; restart it to read usage an
                    "exclusions.")
 
 IDLE_NOTE = ("Idle, which is no fault: the daemon exits 10 min after its last agent "
-             "session and starts with the next one. Refresh starts it now.")
+             "session and job, and starts with the next one. Refresh starts it now.")
 
 #: The feed's remote-machines lines.
 EVENT_ACTIONS = frozenset({
     "machines-install", "machines-uninstall", "machines-scan", "machine-pause",
     "machine-exclude", "machine-resume", "machine-include", "machine-note", "cleanup",
+    "job-cancel",
 })
 
 
@@ -95,6 +107,18 @@ def _chip(text: str, tint: str) -> QLabel:
                         " font-weight: 700;")
 
 
+def _button(title: str, tint: str, tip: str = "") -> QPushButton:
+    btn = QPushButton(title)
+    btn.setToolTip(tip)
+    btn.setStyleSheet(
+        f"QPushButton {{ color: {tint}; background-color: {tint_bg(tint, 0.14)};"
+        " border: none; border-radius: 5px; padding: 2px 9px; font-size: 9px;"
+        " font-weight: 700; }"
+        f"QPushButton:hover {{ background-color: {tint_bg(tint, 0.26)}; }}"
+        f"QPushButton:disabled {{ color: {_GREY}; }}")
+    return btn
+
+
 def machines_ready() -> bool:
     return rm.package_available() and da.resolve_node() is not None
 
@@ -106,8 +130,7 @@ def machines_summary() -> tuple[str, str | None]:
     if da.resolve_node() is None:
         return ("⚠ Node.js not found. Install Node (or set DIPLOMAT_NODE): the MCP "
                 "server and its daemon need it to run.", _ORANGE)
-    return ("So agents run builds and tests on the least loaded machine they can "
-            "reach over SSH.", None)
+    return "Agents submit builds and tests as jobs, which start where there is room.", None
 
 
 RESTART_HELP = ("Stop the running daemon and start this checkout's. Its table is "
@@ -245,6 +268,166 @@ class UsageChart(QWidget):
         painter.end()
 
 
+# MARK: - one job
+
+class _Fold(QWidget):
+    """A line that opens what is under it. ``ui``: whether it is open, kept by the screen
+    across a redraw."""
+
+    def __init__(self, ui: dict) -> None:
+        super().__init__()
+        self._ui = ui
+        self.setObjectName("fold")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet("#fold { background-color: rgba(128,128,128,0.06);"
+                           " border-radius: 5px; }")
+        col = QVBoxLayout(self)
+        col.setContentsMargins(6, 3, 6, 3)
+        col.setSpacing(4)
+        self.head = ClickableFrame()
+        self.head.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.head.clicked.connect(self._toggle)
+        self.line = QHBoxLayout(self.head)
+        self.line.setContentsMargins(0, 0, 0, 0)
+        self.line.setSpacing(6)
+        self._chevron = _plain("", muted(9))
+        self._chevron.setFixedWidth(8)
+        self.line.addWidget(self._chevron)
+        col.addWidget(self.head)
+        self.details = QWidget()
+        self.body = QVBoxLayout(self.details)
+        self.body.setContentsMargins(14, 2, 0, 3)
+        self.body.setSpacing(4)
+        col.addWidget(self.details)
+        self._show_details()
+
+    def _show_details(self) -> None:
+        opened = bool(self._ui.get("open"))
+        self._chevron.setText("▾" if opened else "▸")
+        self.details.setVisible(opened)
+
+    def _toggle(self) -> None:
+        self._ui["open"] = not self._ui.get("open")
+        self._show_details()
+
+
+def _elided(text: str, px: int, color: str) -> ElidedLabel:
+    label = ElidedLabel(text, px, color)
+    label.setToolTip(plain_tooltip(text))
+    return label
+
+
+class JobRow(_Fold):
+    """``machine``: where it runs or ran, for a row outside that machine's panel."""
+
+    def __init__(self, j: rm.Job, *, store: Store, ui: dict, ages: list,
+                 machine: str | None = None) -> None:
+        super().__init__(ui)
+        self.job, self._store = j, store
+        self.line.addWidget(
+            _elided(j.task, 10, self.palette().color(QPalette.ColorRole.WindowText).name()), 1)
+        if j.trouble:
+            trouble = _elided(f"⚠ {j.trouble}", 9, _ORANGE)
+            # No wider than its text, so the task has the rest of the line.
+            trouble.setMaximumWidth(
+                trouble.fontMetrics().horizontalAdvance(f"⚠ {j.trouble}") + 1)
+            self.line.addWidget(trouble, 3)
+        status = _plain("", muted(9))
+        if j.state == "ended":
+            tint = {"done": _GREEN, "cancelled": _GREY}.get(j.outcome, _RED)
+            self.line.addWidget(_plain(
+                j.outcome, f"color: {tint}; font-size: 9px; font-weight: 700;"))
+            ages.append((status.setText, lambda now: rm.ago(now - j.ended_at)))
+        else:
+            status.setText(f"since {_clock(j.submitted_at)}" if j.state == "waiting"
+                           else rm.job_status(j))
+        self.line.addWidget(status)
+
+        facts = QGridLayout()
+        facts.setHorizontalSpacing(10)
+        facts.setVerticalSpacing(3)
+        facts.setColumnStretch(1, 1)
+        rows = ([("Machine", machine)] if machine else []) + rm.job_facts(j)
+        for line, (key, text) in enumerate(rows):
+            value = _plain(text, "font-size: 10px;")
+            value.setWordWrap(True)
+            facts.addWidget(_plain(key, muted(10)), line, 0, Qt.AlignmentFlag.AlignTop)
+            facts.addWidget(value, line, 1)
+        for line, (key, at) in enumerate((("Submitted", j.submitted_at),
+                                          ("Started", j.started_at)), len(rows)):
+            if at is not None:
+                value = _plain("", "font-size: 10px;")
+                ages.append((value.setText, lambda now, at=at: rm.ago(now - at)))
+                facts.addWidget(_plain(key, muted(10)), line, 0)
+                facts.addWidget(value, line, 1)
+        self.body.addLayout(facts)
+        if j.state != "ended":
+            self._add_cancel(j.stopping or j.id in store.jobs_cancelling)
+
+    def _add_cancel(self, stopping: bool) -> None:
+        self._ui["asking"] = bool(self._ui.get("asking")) and not stopping
+        self._actions = QWidget()
+        actions = QHBoxLayout(self._actions)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.addStretch(1)
+        self.cancel = _button("Cancel job", _RED)
+        self.cancel.setEnabled(not stopping)
+        self.cancel.clicked.connect(self._ask)
+        actions.addWidget(self.cancel)
+        self.body.addWidget(self._actions)
+
+        self._question = QWidget()
+        question = QHBoxLayout(self._question)
+        question.setContentsMargins(0, 0, 0, 0)
+        question.setSpacing(6)
+        question.addWidget(_note("Cancel this job? " + (
+            "It leaves the queue." if self.job.state == "waiting"
+            else "It is stopped where it is.")), 1)
+        self.confirm = _button("Cancel job", _RED)
+        self.confirm.clicked.connect(self._cancel)
+        question.addWidget(self.confirm)
+        self.keep = _button("Keep", _GREY)
+        self.keep.clicked.connect(self._keep)
+        question.addWidget(self.keep)
+        self.body.addWidget(self._question)
+        self._show_question()
+
+    def _show_question(self) -> None:
+        self._actions.setVisible(not self._ui["asking"])
+        self._question.setVisible(self._ui["asking"])
+
+    def _ask(self) -> None:
+        self._ui["asking"] = True
+        self._show_question()
+
+    def _keep(self) -> None:
+        self._ui["asking"] = False
+        self._show_question()
+
+    def _cancel(self) -> None:
+        self._keep()
+        self.cancel.setEnabled(False)
+        self._store.cancel_job_async(self.job)
+
+
+def templates_fold(templates: list[rm.Template], ui: dict, ages: list) -> _Fold:
+    n = len(templates)
+    fold = _Fold(ui)
+    fold.line.addWidget(_plain(f"{n} template{'' if n == 1 else 's'}", "font-size: 10px;"))
+    fold.line.addStretch(1)
+    for t in templates:
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(_plain(t.name, "font-size: 10px;"))
+        row.addStretch(1)
+        used = _plain("", muted(9))
+        ages.append((used.setText,
+                     lambda now, t=t: f"{rm.size(t.size_mb)} · used {rm.ago(now - t.used_at)}"))
+        row.addWidget(used)
+        fold.body.addLayout(row)
+    return fold
+
+
 # MARK: - one machine
 
 def edit_note(m: rm.Machine, store: Store) -> QInputDialog:
@@ -278,11 +461,14 @@ def edit_note(m: rm.Machine, store: Store) -> QInputDialog:
 
 class MachinePanel(QWidget):
     """Everything about one machine. ``rank`` is its place in the pool, None out of it;
-    ``local`` is this machine, which is never offloaded to and has no actions."""
+    ``local`` is this machine, which is never offloaded to and has no actions. ``room``:
+    what it has left for jobs, None while there are none; ``ui``: what the operator has
+    open on the screen, by job id and machine id."""
 
     def __init__(self, m: rm.Machine, *, rank: int | None, local: bool,
                  history: tuple[rm.Reading, ...], interval_ms: float, now: float,
-                 store: Store, ages: list) -> None:
+                 store: Store, ages: list, room: rm.Room | None, jobs: list[rm.Job],
+                 templates: list[rm.Template], ui: dict[str, dict]) -> None:
         super().__init__()
         self.setObjectName("machinePanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -309,6 +495,14 @@ class MachinePanel(QWidget):
         col.addLayout(self._detail(m, ages))
         for w in m.warnings:
             col.addWidget(_note(f"⚠ {w}", _ORANGE))
+        if room is not None or jobs:
+            line = _plain(rm.jobs_line(room, jobs), muted(9))
+            line.setWordWrap(True)
+            col.addWidget(line)
+        for j in jobs:
+            col.addWidget(JobRow(j, store=store, ui=ui.setdefault(j.id, {}), ages=ages))
+        if templates:
+            col.addWidget(templates_fold(templates, ui.setdefault(m.id, {}), ages))
         col.addWidget(UsageChart(history, interval_ms, now))
         col.addLayout(legend([(_CPU, "CPU"), (_RAM, "RAM"), (_SSH, "SSH")]))
         self.actions: dict[str, QPushButton] = {}
@@ -450,6 +644,8 @@ class MachinesView(QWidget):
         self._ages: list[tuple[Callable[[str], None], Callable[[float], str]]] = []
         self._panel_ages: list[tuple[Callable[[str], None], Callable[[float], str]]] = []
         self._drawn_running: bool | None = None
+        #: What the operator has open, by job id, and by machine id for its templates.
+        self._ui: dict[str, dict] = {}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -471,6 +667,9 @@ class MachinesView(QWidget):
         right = QVBoxLayout()
         right.setSpacing(10)
         right.addWidget(self._build_status_card())
+        self._jobs_card, self._jobs_col, _ = settings_card(glyphs.G_TASKS, "JOBS", _TEAL)
+        self._jobs_col.setSpacing(6)
+        right.addWidget(self._jobs_card)
         events_card, self._events_col, _ = settings_card(glyphs.G_RECENT, "RECENT", _GREY)
         right.addWidget(events_card)
         right.addStretch(1)
@@ -506,7 +705,9 @@ class MachinesView(QWidget):
         self._install_timer.stop()
 
     def _tick(self) -> None:
-        self.store.refresh_machines_state()
+        # A redraw would close the Pause menu while it is being used.
+        if QApplication.activePopupWidget() is None:
+            self.store.refresh_machines_state()
         self.arm_bias.sync()
         self._refresh_ages()
 
@@ -592,6 +793,7 @@ class MachinesView(QWidget):
         state = self.store.machines_state
         self._pool_pill.set_state(f"{len(state.machines)} in the pool" if state else "",
                                   _GREEN if state and state.machines else _GREY)
+        self._rebuild_jobs(state)
         if state is None:
             self._panels_col.addWidget(_note(
                 "No snapshot yet: the remote-machines daemon has not run on this machine."))
@@ -606,12 +808,16 @@ class MachinesView(QWidget):
         history = self.store.machines_history
         interval = history.interval_ms if history else 60_000
         now = self.clock()
+        underway = [j for j in state.jobs if j.state != "ended"]
 
         def panel(m: rm.Machine, rank: int | None, local: bool = False) -> MachinePanel:
             rows = history.machines.get(m.id, ()) if history else ()
             return MachinePanel(m, rank=rank, local=local, history=rows,
                                 interval_ms=interval, now=now, store=self.store,
-                                ages=self._panel_ages)
+                                ages=self._panel_ages, room=m.room if underway else None,
+                                jobs=[j for j in underway if j.machine_id == m.id],
+                                templates=[t for t in state.templates
+                                           if t.machine_id == m.id], ui=self._ui)
 
         self._panels_col.addWidget(self._section("IN THE POOL", len(state.machines)))
         if not state.machines:
@@ -630,6 +836,25 @@ class MachinesView(QWidget):
         if line:
             self._panels_col.addWidget(_note(line))
         self._refresh_ages()
+
+    def _rebuild_jobs(self, state: rm.Snapshot | None) -> None:
+        """Every job that no machine's panel shows."""
+        _clear(self._jobs_col)
+        jobs = state.jobs if state else ()
+        panels = {m.id for m in state.machines + state.excluded} if state else set()
+        groups = (
+            ("RUNNING", [j for j in jobs if j.state in ("running", "starting")
+                         and j.machine_id not in panels]),
+            ("WAITING", [j for j in jobs if j.state == "waiting"]),
+            ("ENDED", [j for j in jobs if j.state == "ended"]))
+        for title, group in groups:
+            if group:
+                self._jobs_col.addWidget(self._section(title, len(group)))
+            for j in group:
+                self._jobs_col.addWidget(JobRow(
+                    j, store=self.store, ui=self._ui.setdefault(j.id, {}),
+                    ages=self._panel_ages, machine=j.target))
+        self._jobs_card.setVisible(any(group for _, group in groups))
 
     def _rebuild_events(self) -> None:
         _clear(self._events_col)

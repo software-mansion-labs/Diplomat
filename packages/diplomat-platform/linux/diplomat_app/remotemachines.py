@@ -5,7 +5,8 @@ first) and ``history.json`` (each one's usage over the last day), *drives* the N
 installer (``remote-machines/src/install.js``) exactly as it drives the device
 allocator's, asks the daemon's socket for a fresh scan, and writes the operator's
 exclusions and notes to the shared config, which the daemon re-reads within a second. It
-also takes the cleanups the daemon has due, for the queue to start agents on.
+also takes the cleanups the daemon has due, for the queue to start agents on, and cancels
+jobs of the daemon's own queue.
 """
 
 from __future__ import annotations
@@ -97,7 +98,21 @@ def daemon_listening() -> bool:
     return da.exchange("health", timeout_secs=2, sock=socket_path()) != da.UNREACHABLE
 
 
+def cancel_job(job: str) -> da.DaemonReply | str:
+    # The daemon tells the job's machine over SSH before it answers.
+    return da.exchange("job/cancel", {"id": job}, timeout_secs=60, sock=socket_path())
+
+
 # MARK: the snapshot
+
+@dataclass(frozen=True)
+class Room:
+    """What a machine has left for jobs, and why it takes none (``blocked``)."""
+
+    cores: float
+    memory_mb: float
+    blocked: str | None
+
 
 @dataclass(frozen=True)
 class Machine:
@@ -140,11 +155,67 @@ class Machine:
     usage_cpu: float | None = None
     usage_memory: float | None = None
     warnings: tuple[str, ...] = ()
+    #: None on a machine agents cannot use.
+    room: Room | None = None
 
     @property
     def names(self) -> tuple[str, ...]:
         """What the operator's exclusions may name this machine by."""
         return ((self.target,) if self.target else ()) + self.aliases + self.excluded_by
+
+
+@dataclass(frozen=True)
+class Template:
+    """A folder kept on a machine for jobs to start from."""
+
+    name: str
+    machine_id: str
+    size_mb: float
+    used_at: float | None
+
+
+@dataclass(frozen=True)
+class Progress:
+    value: float
+    total: float
+    #: None when its pace says nothing.
+    eta_min: float | None
+
+
+@dataclass(frozen=True)
+class Job:
+    """A job of the daemon's queue, as ``view`` in ``jobs.js`` writes it."""
+
+    id: str
+    task: str
+    #: ``running``, ``starting``, ``waiting`` or ``ended``.
+    state: str
+    target: str | None
+    machine_id: str | None
+    template: str | None
+    cores: float
+    memory_mb: float
+    gpu: bool
+    limit_s: float
+    used_s: float
+    extended: int
+    stopping: bool
+    preparing: bool
+    #: These four are None until it has run.
+    cpu: float | None
+    rss_mb: float | None
+    peak_cpu: float | None
+    peak_rss_mb: float | None
+    progress: Progress | None
+    trouble: str | None
+    #: While it waits: (machine, reason) pairs.
+    why: tuple[tuple[str, str], ...]
+    #: Once ended: ``done``, ``failed``, ``killed``, ``cancelled`` or ``lost``.
+    outcome: str | None
+    detail: str | None
+    submitted_at: float | None
+    started_at: float | None
+    ended_at: float | None
 
 
 @dataclass(frozen=True)
@@ -166,6 +237,9 @@ class Snapshot:
     #: Paused ones first, then those excluded for good.
     excluded: tuple[Machine, ...]
     unavailable: tuple[Machine, ...]
+    #: Running, starting, waiting in the queue's order, then ended, newest first.
+    jobs: tuple[Job, ...] = ()
+    templates: tuple[Template, ...] = ()
 
 
 def _num(v) -> float | None:
@@ -183,6 +257,51 @@ def _obj(v) -> dict:
 
 def _strings(v) -> tuple[str, ...]:
     return tuple(s for s in v if isinstance(s, str)) if isinstance(v, list) else ()
+
+
+def _dicts(v) -> list[dict]:
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def _decode_room(raw) -> Room | None:
+    if not isinstance(raw, dict):
+        return None
+    return Room(cores=_num(raw.get("cores")) or 0, memory_mb=_num(raw.get("memoryMb")) or 0,
+                blocked=_str(raw.get("blocked")))
+
+
+def _decode_job(raw: dict) -> Job:
+    p = raw.get("progress")
+    return Job(
+        id=raw["id"],
+        task=raw["task"],
+        state=raw["state"],
+        target=_str(raw.get("target")),
+        machine_id=_str(raw.get("machineId")),
+        template=_str(raw.get("template")),
+        cores=_num(raw.get("cores")) or 0,
+        memory_mb=_num(raw.get("memoryMb")) or 0,
+        gpu=raw.get("gpu") is True,
+        limit_s=_num(raw.get("limitS")) or 0,
+        used_s=_num(raw.get("usedS")) or 0,
+        extended=int(_num(raw.get("extended")) or 0),
+        stopping=raw.get("stopping") is True,
+        preparing=raw.get("preparing") is True,
+        cpu=_num(raw.get("cpu")),
+        rss_mb=_num(raw.get("rssMb")),
+        peak_cpu=_num(raw.get("peakCpu")),
+        peak_rss_mb=_num(raw.get("peakRssMb")),
+        progress=Progress(_num(p.get("value")) or 0, p["total"], _num(p.get("etaMin")))
+        if isinstance(p, dict) and _num(p.get("total")) else None,
+        trouble=_str(raw.get("trouble")),
+        why=tuple((w["target"], w["reason"]) for w in _dicts(raw.get("why"))
+                  if _str(w.get("target")) and _str(w.get("reason"))),
+        outcome=_str(raw.get("outcome")),
+        detail=_str(raw.get("detail")),
+        submitted_at=da.parse_instant(raw.get("submittedAt")),
+        started_at=da.parse_instant(raw.get("startedAt")),
+        ended_at=da.parse_instant(raw.get("endedAt")),
+    )
 
 
 def decode_machine(raw) -> Machine | None:
@@ -227,6 +346,7 @@ def decode_machine(raw) -> Machine | None:
         usage_cpu=_num(usage.get("cpu")),
         usage_memory=_num(usage.get("memory")),
         warnings=_strings(raw.get("warnings")),
+        room=_decode_room(raw.get("room")),
     )
 
 
@@ -236,8 +356,8 @@ def _machines(v) -> tuple[Machine, ...]:
 
 
 def decode_state(raw) -> Snapshot | None:
-    """None until the daemon has finished a first scan. ``daemon`` and ``excluded``
-    are absent from an older daemon's snapshot."""
+    """None until the daemon has finished a first scan. ``daemon``, ``excluded``,
+    ``jobs`` and ``templates`` are absent from an older daemon's snapshot."""
     if not isinstance(raw, dict) or not isinstance(raw.get("machines"), list):
         return None
     d = raw.get("daemon")
@@ -256,6 +376,13 @@ def decode_state(raw) -> Snapshot | None:
         machines=_machines(raw.get("machines")),
         excluded=_machines(raw.get("excluded")),
         unavailable=_machines(raw.get("unavailable")),
+        jobs=tuple(_decode_job(j) for j in _dicts(raw.get("jobs"))
+                   if all(_str(j.get(k)) for k in ("id", "task", "state"))),
+        templates=tuple(
+            Template(t["name"], t["machineId"], _num(t.get("sizeMb")) or 0,
+                     da.parse_instant(t.get("usedAt")))
+            for t in _dicts(raw.get("templates"))
+            if _str(t.get("name")) and _str(t.get("machineId"))),
     )
 
 
@@ -275,7 +402,7 @@ def read_state() -> Snapshot | None:
 
 @dataclass(frozen=True)
 class Cleanup:
-    """What an agent left on a machine past the time it declared."""
+    """A template's setup on a machine that ran out of the time its agent declared."""
 
     id: str
     label: str
@@ -283,7 +410,7 @@ class Cleanup:
 
 
 #: ``dispatch_agent``'s answer for a cleanup the daemon no longer has due: its agent
-#: extended or ended the use, or the machine stopped answering.
+#: extended the setup or saved the template, or the machine stopped answering.
 VERDICT_NOT_DUE = "not-due"
 
 
@@ -297,7 +424,7 @@ def cleanups() -> tuple[Cleanup, ...]:
 
 
 def time_is_up(now: float) -> bool:
-    """Whether a declared use of a machine has run out of time. Read off the manifests, as
+    """Whether a template's setup has run out of time. Read off the manifests, as
     a daemon that is not running publishes no cleanup."""
     rows = _obj(_read_json(state_path())).get("manifests")
     ends = (da.parse_instant(_obj(m).get("until")) for m in (rows if isinstance(rows, list) else ()))
@@ -478,6 +605,82 @@ def specs(m: Machine) -> str:
 def address(m: Machine) -> str:
     at = f"{m.user}@{m.hostname}" if m.user and m.hostname else (m.hostname or "")
     return f"{at}:{m.port}" if at and m.port not in (None, 22) else at
+
+
+# MARK: how a job reads
+
+def size(mb: float) -> str:
+    return f"{half_up(mb)} MB" if mb < 1024 else gb(mb * 2 ** 20)
+
+
+def span(seconds: float) -> str:
+    """As ``schedule.js`` words it, in the sentences shown beside these."""
+    m = half_up(seconds / 60)
+    if m < 60:
+        return f"{m} min"
+    return f"{m // 60} h" + (f" {m % 60} min" if m % 60 else "")
+
+
+def _share(cores: float, memory_mb: float) -> str:
+    return f"{number(cores)} core{'' if cores == 1 else 's'}, {size(memory_mb)}"
+
+
+def jobs_line(room: Room | None, jobs: list[Job]) -> str:
+    """What ``jobs`` have of their machine and what is left of it for more."""
+    n = len(jobs)
+    parts = ["No jobs"]
+    if jobs:
+        taken = _share(sum(j.cores for j in jobs), sum(j.memory_mb for j in jobs))
+        parts = [f"1 job has {taken}" if n == 1 else f"{n} jobs have {taken}"]
+    if room is not None and room.blocked:
+        parts.append(f"takes {'no more' if jobs else 'none'} now, {room.blocked}")
+    elif room is not None:
+        parts.append(f"{_share(room.cores, room.memory_mb)} left")
+    return " · ".join(parts)
+
+
+def job_status(j: Job) -> str:
+    """Where a started job is, in a few words."""
+    if j.stopping:
+        return "stopping"
+    if j.state == "starting":
+        return "starting"
+    if j.preparing:
+        return "copying its files"
+    time = f"{span(j.used_s)} of {span(j.limit_s)}"
+    if j.progress is None or j.trouble:
+        return time
+    done = percent(j.progress.value / j.progress.total)
+    eta = j.progress.eta_min
+    return f"{done}{'' if eta is None else f', {span(eta * 60)} to go'} · {time}"
+
+
+def job_facts(j: Job) -> list[tuple[str, str]]:
+    """What a job's details list, as (name, value)."""
+    def used(now: float, peak: float | None, quota: float, text) -> str:
+        if peak is None:
+            return text(quota)
+        if j.state == "ended":
+            return f"peak {text(peak)} of {text(quota)}"
+        return f"{text(now)} of {text(quota)} · peak {text(peak)}"
+
+    rows = [("" if i else "Why", f"{target}: {reason}")
+            for i, (target, reason) in enumerate(j.why)]
+    if j.detail:
+        rows.append(("Result", j.detail))
+    if j.progress:
+        rows.append(("Progress", f"{number(j.progress.value)} of {number(j.progress.total)}"))
+    rows += [("Cores", used(j.cpu, j.peak_cpu, j.cores, number)),
+             ("Memory", used(j.rss_mb, j.peak_rss_mb, j.memory_mb, size))]
+    if j.gpu:
+        rows.append(("GPU", "yes"))
+    rows.append(("Time", span(j.limit_s) if j.started_at is None
+                 else f"{span(j.used_s)} of {span(j.limit_s)}"
+                 + (f" · extended {j.extended}×" if j.extended else "")))
+    if j.template:
+        rows.append(("Template", j.template))
+    rows.append(("ID", j.id))
+    return rows
 
 
 #: As ``format.js`` words each status.

@@ -25,7 +25,7 @@ from diplomat_runtime.models import Fmt
 from . import diplomacynetwork as dn
 from . import glyphs
 from . import remotemachines as rm
-from .machinesview import _chip, _clear, _clock, _note, _plain
+from .machinesview import _button, _chip, _clear, _clock, _note, _plain
 from .store import Store
 from .widgets import (
     ActivityRow,
@@ -174,18 +174,6 @@ def place(task: network.PoolTask) -> str:
     if task.state == "claimed" and task.lease_until:
         parts.append(f"lease to {_clock(task.lease_until)}")
     return " · ".join(parts)
-
-
-def _button(title: str, tint: str, tip: str = "") -> QPushButton:
-    btn = QPushButton(title)
-    btn.setToolTip(tip)
-    btn.setStyleSheet(
-        f"QPushButton {{ color: {tint}; background-color: {tint_bg(tint, 0.14)};"
-        " border: none; border-radius: 5px; padding: 2px 9px; font-size: 9px;"
-        " font-weight: 700; }"
-        f"QPushButton:hover {{ background-color: {tint_bg(tint, 0.26)}; }}"
-        f"QPushButton:disabled {{ color: {_GREY}; }}")
-    return btn
 
 
 # MARK: - joining a pool

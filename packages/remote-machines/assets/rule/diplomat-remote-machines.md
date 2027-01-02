@@ -1,43 +1,33 @@
 ---
-description: Offload artifact-producing work (builds, tests, renders, packages) to the remote machines the diplomat-remote-machines MCP server lists.
+description: Submit artifact-producing work (builds, tests, renders, packages) as jobs to the remote machines the diplomat-remote-machines MCP server lists.
 alwaysApply: true
 ---
 
-# Offload artifact-producing work to remote machines
+# Submit artifact-producing work to remote machines
 
-This machine is shared by many agents at once, and other machines on the network are
-reachable over SSH. The `diplomat-remote-machines` MCP server keeps a live table of them:
-what each can do (OS, CPU, GPU, RAM, toolchains) and how loaded it is right now.
+This machine is its user's, and many agents share it. It and other machines on the network run
+jobs for them, from one queue: Diplomat starts each job once a machine has room for it.
 
 **For any task that produces an artifact** - a build, a compiled binary or app bundle, a
 test or lint run, a package, a container image, a render or video, generated docs, a
-dataset, a benchmark - **prefer running it on a remote machine**:
+dataset, a benchmark - **submit a job, and do not run it yourself**:
 
-1. Call `list-machines` first. Pick the first machine without warnings that has the
-   toolchain and enough spare cores, RAM and disk for the job.
-2. Call `declare-machine-use` with what you will put on the machine (directories, processes,
-   containers) and for how long you need it.
-3. Copy the inputs there: `ssh <target> mkdir -p offload/<task>`, then
-   `rsync -az --exclude node_modules --exclude .git <dir>/ <target>:offload/<task>/`,
-   or clone/fetch work you have pushed.
-4. Run it through a login shell. A plain `ssh <target> <command>` is not one, so its PATH
-   lacks Homebrew and the other toolchains `list-machines` reports:
-   ```bash
-   ssh <target> '$SHELL -l -s' <<'EOF'
-   cd offload/<task> && <command>
-   EOF
-   ```
-   The script is the shell's stdin, so give any command that reads stdin (`ssh`,
-   `docker run -i`, `read`) `</dev/null`, or it swallows the lines after it.
-5. Copy back only the artifacts and results you need, then `ssh <target> 'rm -rf offload/<task>'`
-   and call `end-machine-use`.
+1. `list-machines`: what each machine can do, the templates on it and the room it has.
+2. If no template has what the job needs, `setup-template`, put the packages and caches in
+   its folder over SSH, and `save-template`.
+3. `submit-job` with the command, every machine that can run it, and its quota: cores,
+   memory, minutes. Over its memory or its time a job is killed.
+4. Run the wait command it answers with in the background. `extend-job` gives more time
+   only to a job that declared progress and still makes it.
+5. `get-job-results`.
 
-If you need the machine for longer than you declared, call `update-machine-use` before the
-time runs out. Past it, a cleanup agent stops and deletes everything you listed.
+**SSH to these machines is for setting up a template and nothing else.** No build, test,
+render or other work runs over it: work that skips the queue overloads the machine for
+every job on it.
 
-Run it on this machine instead when `list-machines` shows no usable machine, when the work
-needs something only this machine has (its simulators and devices, its GUI, its local
-services, credentials that must not leave it), or when the remote lacks the toolchain.
+This machine is in the list as `local`, with the share its user gives to jobs: for work that
+needs its files, its local services or credentials that must not leave it. Only what needs the
+screen, a simulator or a device runs outside the queue.
 
-Never copy secrets (`.env` files, keys, tokens) to a remote, never install system-wide
-software there without being asked, and leave nothing running there when you finish.
+Never send secrets (`.env` files, keys, tokens) to a remote, and never install system-wide
+software there without being asked.

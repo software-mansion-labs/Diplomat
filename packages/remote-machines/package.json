@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Lists the machines on the local network an agent can reach over SSH, with their capabilities and live load, and steers agents to offload artifact-producing work onto them.",
+  "description": "Lists the machines on the local network that can be reached over SSH, with their capabilities and live load, and runs the jobs agents submit to them from one queue.",
   "bin": {
     "diplomat-remote-machines": "src/mcp.js"
   },

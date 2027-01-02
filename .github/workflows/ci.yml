@@ -188,11 +188,11 @@ jobs:
           done
       # The Machines screen: a running daemon with ranked, paused, excluded and local
       # machines and a day of history, the same snapshot under an idle daemon, one from a
-      # daemon older than the screen, and no install at all.
+      # daemon older than the screen, no install at all, and a job queue, closed and open.
       - name: Headless machines-screen render
         working-directory: packages/diplomat-platform/macos
         run: |
-          for mode in machines-screen machines-screen-idle machines-screen-old machines-screen-off; do
+          for mode in machines-screen machines-screen-idle machines-screen-old machines-screen-off machines-screen-jobs machines-screen-jobs-open; do
             DIPLOMAT_RENDER=$mode DIPLOMAT_RENDER_OUT="$RUNNER_TEMP/$mode.png" \
               swift run Diplomat
             test -s "$RUNNER_TEMP/$mode.png"
@@ -621,7 +621,7 @@ jobs:
 
   # The remote-machines MCP server + daemon, on the same shared daemon-core as the
   # allocator. Its tests stand in a fake ssh (test/lib/fake-ssh.mjs) for every host, so
-  # nothing reaches a real machine; probe.sh itself runs for real on the runner.
+  # nothing reaches a real machine; probe.sh and job.sh run for real on the runner.
   node-remote-machines:
     name: Node (remote machines) · discovery, probe, daemon + MCP tests
     needs: changes

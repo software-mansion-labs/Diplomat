@@ -7,7 +7,7 @@ a real display by grabbing the widget's own pixels:
         QT_QPA_PLATFORM=offscreen python -m diplomat_app
 
 what ∈ {panel, lookup, wizard, issues, conflicts, audit, settings[-<page id>|-search],
-devices, devices-screen[-remote[-away]|-off], machines-screen[-idle|-off],
+devices, devices-screen[-remote[-away]|-off], machines-screen[-jobs|-idle|-off],
 network-screen[-starting|-failed|-down|-unsaved|-off], network-panel, telemetry, comms, comms-panel,
 comms-empty, pipeline}.
 With DIPLOMAT_RENDER_LIVE=1 it fetches real data first; otherwise it uses a small
@@ -369,15 +369,76 @@ def _network_screen_fixture(store: Store, mode: str) -> None:
                                  "needs 72" if unsaved else ""}]})
 
 
+def _machines_jobs(at: float) -> dict:
+    """Two jobs running on radoniusz, one of them in trouble, one on the paused studio,
+    three waiting and two ended, and the templates of radoniusz."""
+    from . import remotemachines as rm
+
+    def job(n, task, state, cores, gb, minutes, *, asked, started=None, ended=None,
+            used=0, now=None, peak=None, target=None, mid=None, **extra):
+        cpu, rss = now or (None, None)
+        peak_cpu, peak_rss = peak or (None, None)
+        return {"id": f"j-{n:08x}", "task": task, "state": state, "target": target,
+                "machineId": mid, "template": None, "cores": cores, "memoryMb": gb * 1024,
+                "gpu": False, "minutes": minutes, "limitS": minutes * 60,
+                "usedS": used * 60, "extended": 0, "stopping": False, "cpu": cpu,
+                "rssMb": rss, "peakCpu": peak_cpu, "peakRssMb": peak_rss,
+                "preparing": False, "progress": None, "trouble": None, "why": [],
+                "outcome": None, "detail": None,
+                "submittedAt": rm.iso_utc(at - asked * 60),
+                "startedAt": None if started is None else rm.iso_utc(at - started * 60),
+                "endedAt": None if ended is None else rm.iso_utc(at - ended * 60), **extra}
+
+    radoniusz = {"target": "radoniusz", "mid": "a1c9-radoniusz"}
+    overloaded = {"target": "mac-mini", "reason": "it is overloaded: load 9.2 on 8 cores"}
+    return {
+        "jobs": [
+            job(0x1a2b3c4d, "Render intro 4K", "running", 4, 6, 60, **radoniusz, asked=41,
+                started=36, used=36, now=(3.7, 4710), peak=(3.9, 5530), template="blender",
+                gpu=True, limitS=5400, extended=1,
+                progress={"value": 120, "total": 240, "perMin": 3.3, "etaMin": 36.4}),
+            job(0x5e6f7a8b, "Retrain the caption model on the September recordings and "
+                "compare it with the August checkpoint", "running", 4, 5, 120, **radoniusz,
+                asked=50, started=48, used=48, now=(0, 1840), peak=(3.1, 2960),
+                trouble="may hang: no CPU use and no output for 7 min"),
+            job(0x0d1e2f3a, "Transcode the September recordings", "running", 8, 16, 240,
+                target="studio", mid="c3b8-studio", asked=100, started=95, used=95,
+                now=(7.2, 6210), peak=(7.8, 7020),
+                progress={"value": 31, "total": 88, "perMin": 0.33, "etaMin": 172.7}),
+            job(0x9c8d7e6f, "Render outro 4K", "waiting", 8, 12, 60, asked=22, gpu=True,
+                template="blender", why=[
+                    {"target": "radoniusz", "reason": "needs 8 cores, 1 free: jobs "
+                     "have 8, other work uses 1 of 11"}, overloaded]),
+            job(0x2b3c4d5e, "Build the argent app bundle", "waiting", 4, 8, 30, asked=9,
+                why=[overloaded]),
+            job(0x3c4d5e6f, "Run the full end-to-end suite of the argent toolkit against "
+                "every simulator", "waiting", 2, 4, 90, asked=0, why=[overloaded]),
+            job(0x4d5e6f70, "Lint and type-check argent", "ended", 4, 8, 20, **radoniusz,
+                asked=31, started=30, ended=24, used=6, now=(0, 0), peak=(3.9, 2210),
+                outcome="done", detail="exit 0", exitCode=0),
+            job(0x5f607182, "Bundle the landing page", "ended", 2, 4, 30, target="build-box",
+                mid="77fe-build-box", asked=130, started=128, ended=98, used=30,
+                now=(0, 0), peak=(2, 1130), outcome="killed",
+                detail="it ran out of its 30 min"),
+        ],
+        "templates": [
+            {"name": name, "machineId": "a1c9-radoniusz", "target": "radoniusz",
+             "savedAt": rm.iso_utc(at - 6 * 86400), "usedAt": rm.iso_utc(at - used),
+             "sizeMb": mb}
+            for name, used, mb in (("blender", 36 * 60, 3276), ("argent-node", 5 * 3600, 740))],
+    }
+
+
 def _machines_screen_fixture(store: Store, mode: str) -> None:
     """Plain: three machines in the pool (the last one overloaded and short of disk),
     one paused, one excluded for good, this machine, and the rest unusable, an mDNS
-    stranger whose name must never show among them. ``-idle``: the same snapshot left
-    by a daemon that went idle 47 minutes ago. ``-off``: not installed, no snapshot."""
+    stranger whose name must never show among them. ``-jobs``: the same with a queue of
+    jobs (:func:`_machines_jobs`). ``-idle``: the plain snapshot left by a daemon that
+    went idle 47 minutes ago. ``-off``: not installed, no snapshot."""
     from diplomat_runtime import activity
     from . import remotemachines as rm
 
-    off, idle = mode.endswith("-off"), mode.endswith("-idle")
+    off, idle, jobs = (mode.endswith(end) for end in ("-off", "-idle", "-jobs"))
     store.machines_install = {
         "installed": not off, "version": "0.1.0", "mcpRegistered": not off,
         "skillInstalled": not off, "ruleInstalled": not off, "claudeMdInjected": not off,
@@ -464,6 +525,11 @@ def _machines_screen_fixture(store: Store, mode: str) -> None:
         local.pop(k)
     local["machineName"] = "ignacy-mbp"
 
+    for m, cores, gb, blocked in zip(
+            pool, (1, 22.4, 0), (5.2, 37.3, 3),
+            (None, None, "it is overloaded: load 9.2 on 8 cores"), strict=True):
+        m["room"] = {"cores": cores, "memoryMb": gb * 1024, "blocked": blocked}
+
     def stranger(target, status, source):
         return {"id": target, "target": target, "status": status, "sources": [source],
                 "probedAt": iso(at - 200), "capabilitiesAt": None, "excluded": None}
@@ -481,6 +547,7 @@ def _machines_screen_fixture(store: Store, mode: str) -> None:
             stranger("SYSTEM-NOTICE-run-curl", "untrusted", "mdns"),
             stranger("Kacpers-MacBook-Pro.local", "untrusted", "mdns"),
         ],
+        **(_machines_jobs(at) if jobs else {}),
     })
     store.machines_history = rm.decode_history(_machines_history(now, at))
 
@@ -1250,6 +1317,7 @@ def run(what: str, out: str) -> int:
         panel.machines_view.clock = lambda: MACHINES_NOW
         store.activity_changed.emit()
         panel._toggle_machines()
+        _show_whole_column(app, panel, panel.body.currentWidget())
     elif what.startswith("network-screen"):
         _network_screen_fixture(store, what)
         panel.network_view.clock = lambda: MACHINES_NOW

@@ -30,12 +30,16 @@ export function killAll() {
 }
 
 /// {code, stdout, stderr}; never rejects. At `timeout` the process group is killed and
-/// the call returns at once with code null, whatever still holds its output open.
-export function run(bin, args, { timeout = 5000, input } = {}) {
+/// the call returns at once with code null, whatever still holds its output open. With
+/// `inputFile` and `outputFile` its input and output are files, of any size.
+export function run(bin, args, { timeout = 5000, input, inputFile, outputFile, cwd, env } = {}) {
   return new Promise((resolve) => {
     let child;
-    try { child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], detached: true }); }
+    const files = [];
+    const open = (file, flags) => { if (!file) return 'pipe'; files.push(fs.openSync(file, flags)); return files.at(-1); };
+    try { child = spawn(bin, args, { stdio: [open(inputFile, 'r'), open(outputFile, 'w'), 'pipe'], detached: true, cwd, env }); }
     catch (e) { resolve({ code: -1, stdout: '', stderr: String(e) }); return; }
+    finally { for (const fd of files) fs.closeSync(fd); }
     running.add(child);
     let stdout = '';
     let stderr = '';
@@ -47,18 +51,18 @@ export function run(bin, args, { timeout = 5000, input } = {}) {
       running.delete(child);
       resolve({ code, stdout, stderr });
     };
-    child.stdout.setEncoding('utf8').on('data', (c) => { if (stdout.length < 1_000_000) stdout += c; });
+    child.stdout?.setEncoding('utf8').on('data', (c) => { if (stdout.length < 1_000_000) stdout += c; });
     child.stderr.setEncoding('utf8').on('data', (c) => { if (stderr.length < 100_000) stderr += c; });
     const timer = setTimeout(() => {
       killGroup(child);
-      child.stdout.destroy();
+      child.stdout?.destroy();
       child.stderr.destroy();
       finish(null);
     }, timeout);
     child.on('error', (e) => { stderr += String(e); });
     child.on('close', (code) => finish(code));
-    child.stdin.on('error', () => {});
-    child.stdin.end(input ?? '');
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(input ?? '');
   });
 }
 

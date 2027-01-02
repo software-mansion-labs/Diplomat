@@ -14,6 +14,16 @@ struct MachinesScreen: View {
     @State private var onScreen = false
     /// Ticks with the snapshot poll, so the ages on screen keep moving.
     @State private var tick = Date()
+    /// The ids of the jobs opened, and of the machines whose templates are.
+    @State private var open: Set<String>
+    @State private var confirming: String?
+
+    /// `seedOpen` and `seedConfirming` are for a render only.
+    init(isPresented: Binding<Bool>, seedOpen: Set<String> = [], seedConfirming: String? = nil) {
+        _isPresented = isPresented
+        _open = State(initialValue: seedOpen)
+        _confirming = State(initialValue: seedConfirming)
+    }
 
     private var now: Date { renderNow ?? tick }
 
@@ -22,7 +32,11 @@ struct MachinesScreen: View {
             header
             HStack(alignment: .top, spacing: 12) {
                 statusCard.frame(width: MainRoot.columnWidth, alignment: .topLeading)
-                eventsCard.frame(width: MainRoot.columnWidth, alignment: .topLeading)
+                VStack(alignment: .leading, spacing: 12) {
+                    jobsCard
+                    eventsCard
+                }
+                .frame(width: MainRoot.columnWidth, alignment: .topLeading)
             }
             machines
         }
@@ -170,12 +184,25 @@ struct MachinesScreen: View {
     @ViewBuilder
     private var facts: some View {
         if let snap = snapshot {
-            let rows = MachinesUI.facts(snap, running: install?.daemonRunning == true, now: now)
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 3) {
-                ForEach(rows, id: \.0) { row in
-                    GridRow {
-                        Text(row.0).font(.system(size: 10)).foregroundStyle(.secondary)
-                        Text(row.1).font(.system(size: 10, weight: .medium).monospacedDigit())
+            FactGrid(rows: MachinesUI.facts(snap, running: install?.daemonRunning == true, now: now))
+        }
+    }
+
+    // MARK: jobs
+
+    private func list(_ jobs: [MachineJob]) -> JobList {
+        JobList(jobs: jobs, now: now, open: $open, confirming: $confirming)
+    }
+
+    @ViewBuilder
+    private var jobsCard: some View {
+        let groups = snapshot.map(MachinesUI.jobGroups) ?? []
+        if !groups.isEmpty {
+            SettingsCard(symbol: "list.number", title: "JOBS", tint: .teal) {
+                ForEach(groups, id: \.0) { group in
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(group.0).font(.system(size: 11, weight: .semibold))
+                        list(group.1)
                     }
                 }
             }
@@ -187,6 +214,7 @@ struct MachinesScreen: View {
     static let eventActions: Set<String> = [
         "machine-pause", "machine-resume", "machine-exclude", "machine-include", "machine-note",
         "machines-install", "machines-uninstall", MachinesScan.action, AgentTaskQueue.cleanupAction,
+        MachineJob.cancelAction,
     ]
 
     private var eventsCard: some View {
@@ -212,8 +240,8 @@ struct MachinesScreen: View {
                 let panels = MachinesUI.panels(snap)
                 ForEach(Array(stride(from: 0, to: panels.count, by: 2)), id: \.self) { i in
                     HStack(alignment: .top, spacing: 12) {
-                        panel(panels[i])
-                        if i + 1 < panels.count { panel(panels[i + 1]) } else { Spacer(minLength: 0) }
+                        panel(panels[i], snap)
+                        if i + 1 < panels.count { panel(panels[i + 1], snap) } else { Spacer(minLength: 0) }
                     }
                 }
                 unavailable(snap)
@@ -232,12 +260,17 @@ struct MachinesScreen: View {
         return "The daemon is idle, so these are its last readings, as of \(MachinesUI.ago(at, now: now))."
     }
 
-    private func panel(_ p: MachinesUI.Panel) -> some View {
-        MachinePanel(machine: p.machine, rank: p.rank, isLocal: p.isLocal,
-                     samples: store.machinesHistory?.machines[p.machine.id] ?? [],
-                     intervalMs: store.machinesHistory?.intervalMs ?? 60_000, now: now,
-                     onAction: { action in store.setMachineExclusion(action, for: p.machine) },
-                     onNote: { machine, text in store.setMachineNote(text, on: machine) })
+    private func panel(_ p: MachinesUI.Panel, _ snap: MachinesSnapshot) -> some View {
+        let id = p.machine.id
+        return MachinePanel(machine: p.machine, rank: p.rank, isLocal: p.isLocal,
+                            room: snap.hasOpenJobs ? p.machine.room : nil,
+                            jobs: list(snap.jobs.filter { $0.isActive && $0.machineId == id }),
+                            templates: snap.templates.filter { $0.machineId == id },
+                            templatesOpen: $open.contains(id),
+                            samples: store.machinesHistory?.machines[id] ?? [],
+                            intervalMs: store.machinesHistory?.intervalMs ?? 60_000, now: now,
+                            onAction: { action in store.setMachineExclusion(action, for: p.machine) },
+                            onNote: { machine, text in store.setMachineNote(text, on: machine) })
             .frame(width: MainRoot.columnWidth, alignment: .topLeading)
     }
 
@@ -285,17 +318,14 @@ enum MachinesUI {
     }
 
     static func facts(_ s: MachinesSnapshot, running: Bool, now: Date) -> [(String, String)] {
-        func age(_ iso: String?) -> String {
-            iso.flatMap(MachinesSnapshot.date).map { ago($0, now: now) } ?? "never"
-        }
         let sessions = running ? s.daemon?.sessions.map { String(clampedInt($0)) } ?? "—" : "—"
         let every = s.probeIntervalMs.map { "every \(number($0 / 1000)) s" } ?? "unknown"
-        return [("Agent sessions", sessions), ("Last scan", age(s.updatedAt)),
-                ("Last discovery", age(s.discoveredAt)), ("Load read", every)]
+        return [("Agent sessions", sessions), ("Last scan", ago(s.updatedAt, now: now)),
+                ("Last discovery", ago(s.discoveredAt, now: now)), ("Load read", every)]
     }
 
     static let idleNote = "Idle, which is not an error: the daemon exits 10 minutes after "
-        + "its last agent session and starts with the next one."
+        + "its last agent session and job, and starts with the next one."
 
     static let restartHelp = "Stop the running daemon and start this checkout's. Its table "
         + "is rebuilt by the next scan."
@@ -313,11 +343,15 @@ enum MachinesUI {
             return "⚠ Node.js not found. Install Node (or set DIPLOMAT_NODE): the MCP server "
                 + "and its daemon need it."
         }
-        return "Agents list these machines and run builds and tests on the least loaded one."
+        return "Agents submit builds and tests as jobs, which start where there is room."
     }
 
     static func ago(_ date: Date, now: Date) -> String {
         MachinesText.ago(seconds: now.timeIntervalSince(date))
+    }
+
+    static func ago(_ iso: String?, now: Date) -> String {
+        iso.flatMap(MachinesSnapshot.date).map { ago($0, now: now) } ?? "never"
     }
 
     /// At most two decimals, none when whole.
@@ -383,6 +417,80 @@ enum MachinesUI {
         return parts.joined(separator: " · ")
     }
 
+    // MARK: jobs
+
+    private static func megabytes(_ mb: Double, unit: Bool = true) -> String {
+        gigabytes(mb * 1_048_576, unit: unit)
+    }
+
+    static func room(_ r: RemoteMachine.Room) -> String {
+        func share(_ cores: Double, _ memoryMb: Double) -> String {
+            "\(number(cores)) \(cores == 1 ? "core" : "cores"), \(megabytes(memoryMb))"
+        }
+        let taken = r.jobCores > 0 ? "\(share(r.jobCores, r.jobMemoryMb)) taken · " : ""
+        if let why = r.blocked { return taken + (taken.isEmpty ? "none now, " : "no more now, ") + why }
+        return taken + "\(share(r.cores, r.memoryMb)) free"
+    }
+
+    static func template(_ t: MachineTemplate, now: Date) -> String {
+        "\(megabytes(t.sizeMb)) · used \(ago(t.usedAt, now: now))"
+    }
+
+    /// The jobs no panel shows, in the order they are listed.
+    static func jobGroups(_ s: MachinesSnapshot) -> [(String, [MachineJob])] {
+        let shown = Set(panels(s).map(\.machine.id))
+        return [("Running", s.jobs.filter { $0.isActive && !shown.contains($0.machineId ?? "") }),
+                ("Waiting", s.jobs.filter { $0.state == .waiting }),
+                ("Results not fetched", s.jobs.filter { $0.state == .ended })].filter { !$0.1.isEmpty }
+    }
+
+    static func status(_ j: MachineJob, now: Date) -> String {
+        switch j.state {
+        case .waiting: return "submitted \(ago(j.submittedAt, now: now))"
+        case .ended: return "\(j.outcome ?? "ended") \(ago(j.endedAt, now: now))"
+        case .starting where j.stopping, .running where j.stopping: return "stopping"
+        case .starting: return "starting"
+        case .running where j.preparing: return "copying its files"
+        case .running: break
+        }
+        guard let p = j.progress else { return time(j) }
+        let left = p.etaMin.map { ", \(MachinesText.span(minutes: $0)) to go" } ?? ""
+        return "\(time(j)) · \(MachinesText.percent(p.value / p.total))\(left)"
+    }
+
+    private static func time(_ j: MachineJob) -> String {
+        "\(MachinesText.span(minutes: j.usedS / 60)) of \(MachinesText.span(minutes: j.limitS / 60))"
+    }
+
+    static func facts(_ j: MachineJob, now: Date) -> [(String, String)] {
+        func quota(_ asked: String, _ used: String?, _ peak: String?) -> String {
+            (j.isActive ? used.map { "\($0) of " } ?? "" : "") + asked + (peak.map { ", peak \($0)" } ?? "")
+        }
+        let waits = j.why.isEmpty ? "its machines are being read"
+            : j.why.map { "\($0.target): \($0.reason)" }.joined(separator: "\n")
+        let waiting = j.state == .waiting
+        let extended = j.extended > 0 ? ", extended \(j.extended)×" : ""
+        let rows: [(String, String?)] = [
+            ("Why", waiting ? waits : j.wentWrong ? j.detail : nil),
+            ("Machine", j.state == .ended ? j.target : nil),
+            ("Progress", j.progress.map { "\(number($0.value)) of \(number($0.total))" }),
+            ("Time", (waiting ? MachinesText.span(minutes: j.limitS / 60) : time(j)) + extended),
+            ("Cores", quota(number(j.cores), j.cpu.map(number), j.peakCpu.map(number))),
+            ("Memory", quota(megabytes(j.memoryMb), j.rssMb.map { megabytes($0, unit: false) },
+                             j.peakRssMb.map { megabytes($0) })),
+            ("GPU", j.gpu ? "yes" : nil),
+            ("Template", j.template),
+            ("Submitted", waiting ? nil : ago(j.submittedAt, now: now)),
+            ("Started", j.startedAt.map { ago($0, now: now) }),
+            ("Job", j.id),
+        ]
+        return rows.compactMap { row in row.1.map { (row.0, $0) } }
+    }
+
+    static func cancelQuestion(_ j: MachineJob) -> String {
+        j.target.map { "Stop this job on \($0)?" } ?? "Take this job out of the queue?"
+    }
+
     static func color(_ tone: UsageTone) -> Color {
         switch tone {
         case .normal: return .green
@@ -403,6 +511,11 @@ struct MachinePanel: View {
     /// Its place in the pool; nil out of it.
     let rank: Int?
     let isLocal: Bool
+    let room: RemoteMachine.Room?
+    /// The ones running on it.
+    fileprivate let jobs: JobList
+    let templates: [MachineTemplate]
+    @Binding var templatesOpen: Bool
     let samples: [MachineHistory.Sample]
     let intervalMs: Double
     let now: Date
@@ -436,6 +549,7 @@ struct MachinePanel: View {
                 Label(w, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 10)).foregroundStyle(.orange)
             }
+            queue
             MachineHistoryChart(samples: samples, intervalMs: intervalMs, now: now)
             actions
         }
@@ -514,6 +628,35 @@ struct MachinePanel: View {
 
     private var unreadNote: String {
         machine.isExcludedForGood ? "not read while excluded" : "not read"
+    }
+
+    @ViewBuilder
+    private var queue: some View {
+        if let room {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Jobs").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                    .frame(width: 26, alignment: .leading)
+                Text(MachinesUI.room(room)).font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        if !jobs.jobs.isEmpty { jobs }
+        if !templates.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                SectionHeader(title: "Templates", count: templates.count, expanded: $templatesOpen)
+                if templatesOpen {
+                    ForEach(templates, id: \.name) { t in
+                        HStack(spacing: 5) {
+                            Text(t.name).font(.system(size: 10))
+                            Spacer(minLength: 4)
+                            Text(MachinesUI.template(t, now: now)).font(.system(size: 10).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.leading, 14)
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -605,6 +748,113 @@ private struct MachineNoteEditor: View {
     private func done() {
         save(text)
         dismiss()
+    }
+}
+
+// MARK: - jobs
+
+/// Jobs, a line each, those in `open` with their details.
+private struct JobList: View {
+    @EnvironmentObject var store: Store
+    let jobs: [MachineJob]
+    let now: Date
+    @Binding var open: Set<String>
+    /// The job whose cancelling is to be confirmed.
+    @Binding var confirming: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(jobs) { job in
+                let expanded = $open.contains(job.id)
+                VStack(alignment: .leading, spacing: 5) {
+                    line(job, expanded)
+                    if let trouble = job.trouble {
+                        Label(trouble, systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10)).foregroundStyle(.orange).padding(.leading, 14)
+                    }
+                    if expanded.wrappedValue { details(job).padding(.leading, 14) }
+                }
+            }
+        }
+    }
+
+    private func line(_ job: MachineJob, _ expanded: Binding<Bool>) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.16)) { expanded.wrappedValue.toggle() }
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary).frame(width: 9)
+                Text(job.position.map { "\($0). \(job.task)" } ?? job.task).font(.system(size: 10))
+                    .lineLimit(expanded.wrappedValue ? nil : 1).multilineTextAlignment(.leading)
+                    // Else a wrapped task's height never settles, and AppKit throws.
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Text(MachinesUI.status(job, now: now)).font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(job.wentWrong ? Color.red : .secondary).fixedSize()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func details(_ job: MachineJob) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            FactGrid(rows: MachinesUI.facts(job, now: now))
+            if job.state != .ended {
+                if confirming == job.id { confirmation(job) } else { cancelButton(job) }
+            }
+            if let refusal = store.jobRefusals[job.id] {
+                Text(refusal).font(.system(size: 10)).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func cancelButton(_ job: MachineJob) -> some View {
+        Button { confirming = job.id } label: { Text("Cancel job") }
+            .buttonStyle(.bordered).controlSize(.small)
+            .disabled(job.stopping || store.cancellingJobs.contains(job.id))
+    }
+
+    private func confirmation(_ job: MachineJob) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(MachinesUI.cancelQuestion(job)).font(.system(size: 10)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Button {
+                    confirming = nil
+                    Task { await store.cancelJob(job) }
+                } label: { Text("Cancel job").bold() }
+                .buttonStyle(.borderedProminent).controlSize(.small).tint(.red)
+                Button { confirming = nil } label: { Text("Keep") }
+                    .buttonStyle(.bordered).controlSize(.small)
+            }
+        }
+    }
+}
+
+private struct FactGrid: View {
+    let rows: [(String, String)]
+
+    var body: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 3) {
+            ForEach(rows, id: \.0) { row in
+                GridRow {
+                    Text(row.0).font(.system(size: 10)).foregroundStyle(.secondary)
+                    Text(row.1).font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+}
+
+private extension Binding<Set<String>> {
+    func contains(_ id: String) -> Binding<Bool> {
+        Binding<Bool>(get: { wrappedValue.contains(id) },
+                      set: { if $0 { wrappedValue.insert(id) } else { wrappedValue.remove(id) } })
     }
 }
 

@@ -99,7 +99,8 @@ def test_glyph_falls_back_to_category_glyph() -> None:
     # The Machines screen's own glyph, as macOS marks them all with server.rack.
     assert {activity.glyph_for(v) for v in (
         "machine-pause", "machine-resume", "machine-exclude", "machine-include",
-        "machines-install", "machines-uninstall", "machines-scan", "machine-note")} == {"⊞"}
+        "machines-install", "machines-uninstall", "machines-scan", "machine-note",
+        "job-cancel")} == {"⊞"}
 
 
 def test_read_absent_file_is_empty(tmp_path, monkeypatch) -> None:

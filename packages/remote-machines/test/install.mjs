@@ -43,7 +43,7 @@ try {
     assert.equal(j.theme, 'dark');
     const md = fs.readFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'utf8');
     assert.ok(md.startsWith('# Mine\n\nKeep this.\n\n<!-- diplomat-remote-machines'), md);
-    assert.match(md, /call the\n`list-machines` tool first/);
+    assert.match(md, /call\n`list-machines` first, then `submit-job`, and do not run it yourself/);
     assert.ok(fs.existsSync(path.join(home, '.claude', 'skills', 'diplomat-remote-machines', 'SKILL.md')));
   });
 
