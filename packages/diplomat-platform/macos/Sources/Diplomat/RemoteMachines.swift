@@ -45,9 +45,21 @@ enum RemoteMachines {
                             timeoutSecs: MachinesScan.timeoutSecs) {
         case .unreachable: return .unreachable
         case .unanswered: return .failed(MachinesScan.unanswered)
-        case .reply(let r) where (200..<300).contains(r.status): return .done
-        case .reply(let r): return .failed(r.json?["error"]?.string ?? "HTTP \(r.status)")
+        case .reply(let r): return refusal(r).map(Scanned.failed) ?? .done
         }
+    }
+
+    /// Why the daemon did not cancel the job, or nil when it did.
+    static func cancel(_ job: String) -> String? {
+        switch package.send(MachineJob.cancelEndpoint, body: ["id": job],
+                            timeoutSecs: MachineJob.cancelTimeoutSecs) {
+        case .unreachable, .unanswered: return MachinesScan.unanswered
+        case .reply(let r): return refusal(r)
+        }
+    }
+
+    private static func refusal(_ r: DaemonReply) -> String? {
+        (200..<300).contains(r.status) ? nil : r.json?["error"]?.string ?? "HTTP \(r.status)"
     }
 
     /// Whether a daemon answers on the socket at all, whatever the status.

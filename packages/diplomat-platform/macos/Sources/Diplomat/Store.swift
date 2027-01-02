@@ -58,6 +58,9 @@ final class Store: ObservableObject {
     private var machinesActions = 0
     /// Whether the last exclusion change failed to reach config.json.
     @Published private(set) var machineSettingFailed = false
+    /// The jobs the daemon is being asked to cancel, and why it refused, by id.
+    @Published private(set) var cancellingJobs: Set<String> = []
+    @Published private(set) var jobRefusals: [String: String] = [:]
 
     /// The daemon's last `GET /state` answer; nil while it does not answer, or the switch
     /// is off.
@@ -2325,6 +2328,16 @@ final class Store: ObservableObject {
                                            log: Self.startedLog)
             }
         }
+    }
+
+    func cancelJob(_ job: MachineJob) async {
+        cancellingJobs.insert(job.id)
+        let failure = await Task.detached(priority: .userInitiated) { RemoteMachines.cancel(job.id) }.value
+        jobRefusals[job.id] = failure
+        AuditLog.log("panel", MachineJob.cancelAction, job.cancelAuditText(failure: failure))
+        refreshAudit()
+        await refreshMachinesState()
+        cancellingJobs.remove(job.id)
     }
 
     func setMachineExclusion(_ action: MachineExclusions.Action, for machine: RemoteMachine) {

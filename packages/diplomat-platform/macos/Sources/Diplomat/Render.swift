@@ -387,6 +387,14 @@ enum Render {
             // daemon not running, no snapshot.
             let _ = seedDevicesScreen(s, store: store)
             ContentView(showDevices: true)
+        case "machines-screen-jobs-open":
+            // A job of each kind and a machine's templates open, one job's cancelling asked
+            // about.
+            let _ = seedMachinesScreen("machines-screen-jobs", store: store)
+            MachinesScreen(isPresented: .constant(true),
+                           seedOpen: ["j-1a2b3c4d", "j-5e6f7a8b", "j-27182818", "j-17320508", "studio-id"],
+                           seedConfirming: "j-1a2b3c4d")
+                .environment(\.renderNow, machinesNow)
         case let s where s.hasPrefix("machines-screen"):
             // Inside the panel, so the header's button is in the shot. Plain: three pool
             // machines (one overloaded and low on disk), two paused (one no longer
@@ -394,7 +402,7 @@ enum Render {
             // gap, and an unavailable line whose mDNS names must not show. "-idle": the
             // daemon gone idle over its last snapshot. "-old": a snapshot from a daemon
             // older than the screen, with no `daemon` key and no usage. "-off": not
-            // installed, no snapshot.
+            // installed, no snapshot. "-jobs": plain, with a queue (`seedJobs`).
             let _ = seedMachinesScreen(s, store: store)
             ContentView(showMachines: true).environment(\.renderNow, machinesNow)
         case "network-panel":
@@ -1658,11 +1666,87 @@ enum Render {
         return true
     }
 
+    /// Two jobs running on the best machine, one on a machine that stopped answering, three
+    /// waiting for an overloaded one, and two that ended.
+    private static func seedJobs(into snapshot: inout [String: Any], at: (Double) -> String) {
+        let min = 60_000.0
+        func job(_ id: String, _ task: String, _ state: String, _ more: [String: Any]) -> [String: Any] {
+            ["id": id, "task": task, "state": state, "cores": 8, "memoryMb": 16_384, "gpu": false,
+             "limitS": 5400, "usedS": 0, "extended": 0, "stopping": false, "preparing": false,
+             "why": [], "submittedAt": at(40 * min)].merging(more) { $1 }
+        }
+        func waiting(_ id: String, _ task: String, _ position: Int, _ more: [String: Any]) -> [String: Any] {
+            job(id, task, "waiting", ["position": position].merging(more) { $1 })
+        }
+        func ended(_ id: String, _ task: String, _ outcome: String, _ detail: String, _ ago: Double,
+                   _ more: [String: Any]) -> [String: Any] {
+            job(id, task, "ended", ["target": "mac-studio.local", "machineId": "studio-id", "outcome": outcome,
+                                    "detail": detail, "submittedAt": at(ago + 31 * min),
+                                    "startedAt": at(ago + 30 * min), "endedAt": at(ago)]
+                .merging(more) { $1 })
+        }
+        let overloaded = "it is overloaded: load 37.6 on 32 cores"
+        snapshot["jobs"] = [
+            job("j-1a2b3c4d", "Render intro 4K", "running", [
+                "target": "mac-studio.local", "machineId": "studio-id", "template": "blender", "gpu": true,
+                "usedS": 2160, "extended": 1, "cpu": 7.4, "rssMb": 9210, "peakCpu": 7.9, "peakRssMb": 11_020,
+                "progress": ["value": 120, "total": 240, "perMin": 3.3, "etaMin": 36.4],
+                "startedAt": at(36 * min),
+            ]),
+            job("j-5e6f7a8b", "Type-check and unit-test every package of the monorepo against the "
+                + "release candidate of the new toolchain, twice", "running", [
+                "target": "mac-studio.local", "machineId": "studio-id", "cores": 4, "memoryMb": 8192,
+                "limitS": 1800, "usedS": 720, "cpu": 0, "rssMb": 310, "peakCpu": 3.8, "peakRssMb": 2100,
+                "trouble": "may hang: no CPU use and no output for 7 min", "startedAt": at(12 * min),
+            ]),
+            job("j-9c0d1e2f", "Encode the trailer", "running", [
+                "target": "nas", "machineId": "nas", "usedS": 1500, "cpu": 6, "rssMb": 4000,
+                "peakCpu": 8, "peakRssMb": 4100, "trouble": "nas has not answered since 14:42",
+                "startedAt": at(43 * min),
+            ]),
+            waiting("j-31415926", "Train the ranking model", 1, [
+                "gpu": true, "cores": 24, "memoryMb": 65_536, "limitS": 14_400, "template": "cuda",
+                "why": [["target": "build-linux", "reason": overloaded]],
+            ]),
+            waiting("j-27182818", "Build argent for Android", 2, [
+                "submittedAt": at(22 * min), "why": [
+                    ["target": "build-linux", "reason": overloaded],
+                    ["target": "mac-studio.local",
+                     "reason": "needs 8 cores and 7.7 are free: jobs have 12, other work uses 4.3 of 24"],
+                ],
+            ]),
+            waiting("j-16180339", "Lint the docs", 3, [
+                "submittedAt": at(3 * min), "cores": 1, "memoryMb": 512, "limitS": 600,
+                "why": [["target": "build-linux", "reason": overloaded]],
+            ]),
+            ended("j-14142135", "Benchmark the parser", "done", "exit 0", 9 * min, [
+                "usedS": 1310, "peakCpu": 7.2, "peakRssMb": 3400, "exitCode": 0,
+            ]),
+            ended("j-17320508", "Simulate the year 2026", "killed", "it ran out of its 30 min", 65 * min, [
+                "limitS": 1800, "usedS": 1800, "peakCpu": 8, "peakRssMb": 15_900,
+                "progress": ["value": 212, "total": 365, "perMin": 7.1, "etaMin": NSNull()],
+            ]),
+        ]
+        snapshot["templates"] = [
+            ["name": "blender", "machineId": "studio-id", "usedAt": at(36 * min), "sizeMb": 3276],
+            ["name": "argent-node", "machineId": "studio-id", "usedAt": at(50 * 60 * min), "sizeMb": 812],
+            ["name": "cuda", "machineId": "linux-id", "usedAt": at(26 * 60 * min), "sizeMb": 14_950],
+        ]
+        let rooms: [String: [String: Any]] = [
+            "studio-id": ["cores": 7.7, "memoryMb": 98_304, "blocked": NSNull(), "jobCores": 12, "jobMemoryMb": 24_576],
+            "mini-id": ["cores": 2.2, "memoryMb": 5632, "blocked": NSNull(), "jobCores": 0, "jobMemoryMb": 0],
+            "linux-id": ["cores": 0, "memoryMb": 40_448, "blocked": overloaded, "jobCores": 0, "jobMemoryMb": 0],
+        ]
+        snapshot["machines"] = (snapshot["machines"] as? [[String: Any]])?.map { m in
+            m.merging(["room": rooms[m["id"] as? String ?? ""] as Any]) { $1 }
+        }
+    }
+
     /// The instant the machines-screen modes draw at, so their ages, pause times and
     /// chart axes are the same on every run.
     static let machinesNow = MachinesSnapshot.date("2026-11-09T15:00:00.000Z")!
 
-    /// `DIPLOMAT_RENDER=machines-screen[-idle|-old|-off]` — see the mode's case. Decoded from
+    /// `DIPLOMAT_RENDER=machines-screen[-idle|-old|-off|-jobs]` — see the mode's case. Decoded from
     /// JSON through the real readers' types; nothing is read from or written to
     /// `~/.diplomat`.
     @MainActor
@@ -1798,6 +1882,8 @@ enum Render {
                 snapshot[key] = (snapshot[key] as? [[String: Any]])?.map { $0.filter { $0.key != "usage" } }
             }
         }
+
+        if mode.contains("-jobs") { seedJobs(into: &snapshot, at: at) }
 
         // A day at one reading a minute, quiet for three hours overnight while no agent ran.
         var rng = SeededRandom(seed: 0x6D61_6368)

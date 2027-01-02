@@ -1590,7 +1590,7 @@ struct AuditRow: View {
         case "allocator-install", "allocator-uninstall": return "shippingbox.fill"
         case "machine-pause", "machine-resume", "machine-exclude", "machine-include",
              "machine-note", "machines-install", "machines-uninstall", MachinesScan.action,
-             AgentTaskQueue.cleanupAction:
+             AgentTaskQueue.cleanupAction, MachineJob.cancelAction:
             return "server.rack"
         case NetworkAudit.offer, NetworkAudit.claimed, NetworkAudit.done, NetworkAudit.withdraw,
              NetworkAudit.join, NetworkAudit.invite, NetworkAudit.leave, NetworkAudit.start,

@@ -59,6 +59,16 @@ public struct RemoteMachine: Decodable, Equatable, Identifiable {
         public let memory: Double?
     }
 
+    /// What its jobs have and what is left for more.
+    public struct Room: Decodable, Equatable {
+        public let cores: Double
+        public let memoryMb: Double
+        /// Why it takes no job at all.
+        public let blocked: String?
+        public let jobCores: Double
+        public let jobMemoryMb: Double
+    }
+
     public let id: String
     /// nil for this machine (the snapshot's `local`).
     public let target: String?
@@ -85,6 +95,8 @@ public struct RemoteMachine: Decodable, Equatable, Identifiable {
     public let spareCores: Double?
     public let usage: Usage?
     public let warnings: [String]?
+    /// Only on a machine agents can use, and nil from an older daemon.
+    public let room: Room?
 
     /// What the operator's exclusions match it by.
     public var names: [String] { (target.map { [$0] } ?? []) + (aliases ?? []) + (excluded?.by ?? []) }
@@ -95,6 +107,73 @@ public struct RemoteMachine: Decodable, Equatable, Identifiable {
     public var problem: String? {
         status == "ok" || status == "excluded" ? nil : "⚠ \(status): \(error ?? "not read")"
     }
+}
+
+/// A job of the queue, as `view` in `packages/remote-machines/src/jobs.js` writes it.
+public struct MachineJob: Decodable, Equatable, Identifiable {
+    public enum State: String, Decodable { case waiting, starting, running, ended }
+    public struct Progress: Decodable, Equatable {
+        public let value: Double
+        public let total: Double
+        public let etaMin: Double?
+    }
+    public struct Obstacle: Decodable, Equatable {
+        public let target: String
+        public let reason: String
+    }
+
+    public let id: String
+    public let task: String
+    public let state: State
+    /// nil while it waits.
+    public let target: String?
+    public let machineId: String?
+    public let template: String?
+    public let cores: Double
+    public let memoryMb: Double
+    public let gpu: Bool
+    public let limitS: Double
+    public let usedS: Double
+    public let extended: Int
+    public let stopping: Bool
+    public let cpu: Double?
+    public let rssMb: Double?
+    public let peakCpu: Double?
+    public let peakRssMb: Double?
+    /// Its template and inputs are being copied.
+    public let preparing: Bool
+    public let progress: Progress?
+    public let trouble: String?
+    public let position: Int?
+    /// Why it waits, per machine it can run on.
+    public let why: [Obstacle]
+    /// `done`, `failed`, `killed`, `cancelled` or `lost`.
+    public let outcome: String?
+    public let detail: String?
+    public let submittedAt: String
+    public let startedAt: String?
+    public let endedAt: String?
+
+    public var isActive: Bool { state == .starting || state == .running }
+    public var wentWrong: Bool { ["failed", "killed", "lost"].contains(outcome) }
+
+    public static let cancelEndpoint = "job/cancel"
+    /// As long as the daemon's own client waits.
+    public static let cancelTimeoutSecs = 180
+    public static let cancelAction = "job-cancel"
+
+    /// `failure` is why the daemon did not, or nil when it did.
+    public func cancelAuditText(failure: String?) -> String {
+        "Cancelled \(task)" + (target.map { " on \($0)" } ?? "") + (failure.map { " FAILED: \($0)" } ?? "")
+    }
+}
+
+/// A folder on a machine that jobs start from a copy of.
+public struct MachineTemplate: Decodable, Equatable {
+    public let name: String
+    public let machineId: String
+    public let usedAt: String
+    public let sizeMb: Double
 }
 
 public struct MachinesSnapshot: Decodable, Equatable {
@@ -116,12 +195,17 @@ public struct MachinesSnapshot: Decodable, Equatable {
     /// Paused machines first, then the ones excluded for good.
     public let excluded: [RemoteMachine]
     public let unavailable: [RemoteMachine]
+    /// Running, then waiting in queue order, then ended, newest first.
+    public let jobs: [MachineJob]
+    public let templates: [MachineTemplate]
+
+    public var hasOpenJobs: Bool { jobs.contains { $0.state != .ended } }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         func string(_ k: CodingKeys) -> String? { (try? c.decodeIfPresent(String.self, forKey: k)) ?? nil }
-        func rows(_ k: CodingKeys) -> [RemoteMachine] {
-            ((try? c.decodeIfPresent([Lossy<RemoteMachine>].self, forKey: k)) ?? nil)?
+        func rows<T: Decodable>(_ k: CodingKeys) -> [T] {
+            ((try? c.decodeIfPresent([Lossy<T>].self, forKey: k)) ?? nil)?
                 .compactMap(\.value) ?? []
         }
         updatedAt = string(.updatedAt)
@@ -132,10 +216,13 @@ public struct MachinesSnapshot: Decodable, Equatable {
         machines = rows(.machines)
         excluded = rows(.excluded)
         unavailable = rows(.unavailable)
+        jobs = rows(.jobs)
+        templates = rows(.templates)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case updatedAt, discoveredAt, probeIntervalMs, daemon, local, machines, excluded, unavailable
+        case updatedAt, discoveredAt, probeIntervalMs, daemon, local, machines, excluded, unavailable,
+             jobs, templates
     }
 
     fileprivate struct Lossy<T: Decodable>: Decodable {
@@ -253,6 +340,13 @@ public enum MachinesText {
         if s < 7200 { return "\(halfUp(Double(s) / 60)) min ago" }
         if s < 172_800 { return "\(halfUp(Double(s) / 3600)) h ago" }
         return "\(halfUp(Double(s) / 86400)) d ago"
+    }
+
+    /// `36 min`, `1 h 30 min`, as the daemon's `span` writes them.
+    public static func span(minutes: Double) -> String {
+        let m = max(0, halfUp(minutes))
+        if m < 60 { return "\(m) min" }
+        return "\(m / 60) h" + (m % 60 == 0 ? "" : " \(m % 60) min")
     }
 
     public static func percent(_ v: Double) -> String { "\(halfUp(v * 100))%" }
