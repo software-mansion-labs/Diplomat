@@ -5,8 +5,9 @@ they have in common. It is off by default. **Settings → Network → Offer ever
 Diplomacy Network** switches it on, and from then on it gates every job on this machine:
 
 - Diplomat starts no job in a terminal. Every job - a monitor's, the queue's, a wizard's - is
-  **offered** to the pool of its repository, but a [Pipeline rating](pipeline.md#ratings): no
-  agent, it runs on this machine, under its task cap.
+  **offered** to the pool of its repository, but two that run on this machine, under its task
+  cap: a [Pipeline rating](pipeline.md#ratings), which starts no agent, and a [remote machine's
+  cleanup](automation.md#autonomous-monitors), whose agent needs this machine's SSH keys.
 - Some machine in that pool with a free slot **takes** it. That may be this one.
 - Whoever takes it runs it in a **docker container**. Your own jobs on your own machine too.
 - Everything the agent does on GitHub or GitLab is done by the machine that offered the job,

@@ -2519,7 +2519,11 @@ check(AgentTaskQueue.band("investigate:9") == 5 && AgentTaskQueue.band("issues:3
       && AgentTaskQueue.band("review-req:4") == 0 && AgentTaskQueue.band("a") == 0,
       "an investigation bands last, behind a requested issue fix, which waits behind a "
       + "conflict fix, which waits behind a rating, which waits behind a requested review, "
-      + "all behind the monitors' own finds; everything else — including a verbless key — first")
+      + "all behind the monitors' own finds; everything else — including a verbless key — with those")
+check(AgentTaskQueue.order(offered: ["review-req:3", "slack:D/1", "cleanup:m-1"], saved: ["review-req:3"])
+      == ["cleanup:m-1", "review-req:3", "slack:D/1"]
+      && !AgentTaskQueue.requestedActions.contains("cleanup"),
+      "a remote machine's cleanup, which nobody asked for, runs ahead of everything")
 check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1", "review:2",
                                      "review-req:3", "review-reply:4"], saved: [])
       == ["review-req:3", "review-reply:4", "review:2", "conflicts:1", "issues:5", "investigate:6"],
@@ -5455,6 +5459,20 @@ do {
     check(snap.unavailableLine() == "Not usable (4) - not answering: 10.0.0.8; host key changed since "
           + "it was accepted: box; 1 old known_hosts addresses not answering; 1 other machines "
           + "advertising SSH on the network, never vetted.", "unavailable line, got \(snap.unavailableLine() ?? "nil")")
+    // PARITY: linux/tests/test_cleanups.py reads the same shapes.
+    func cleanups(_ json: String) throws -> MachineCleanups {
+        try JSONDecoder().decode(MachineCleanups.self, from: Data(json.utf8))
+    }
+    let left = try cleanups(#"""
+    {"cleanups":[null,{"id":1,"label":"x"},{"id":"m-1","label":"Cleanup · a on b","attempt":2}],
+     "manifests":[null,{"until":"soon"},{"id":"m-1","until":"2026-11-09T11:59:00.000Z"}]}
+    """#)
+    check(left.due.map(\.id) == ["m-1"] && left.due.first?.label == "Cleanup · a on b"
+          && left.due.first?.attempt == 2, "the cleanups due are read, got \(left.due)")
+    check(left.timeIsUp(now: now) && !left.timeIsUp(now: now.addingTimeInterval(-120)),
+          "a use's time is up from the moment it declared")
+    let noUses = try cleanups(#"{"machines":[],"cleanups":3}"#)
+    check(noUses.due.isEmpty && !noUses.timeIsUp(now: now), "an older daemon's snapshot holds none")
     let none = try JSONDecoder().decode(MachinesSnapshot.self, from: Data(#"{"machines":[]}"#.utf8))
     check(none.unavailableLine() == nil, "no unavailable line without unavailable machines")
     check(forGood.excluded?.by == [], "an exclusion without by names nothing")

@@ -1068,8 +1068,8 @@ def queue_key(audit_action: str, item: str) -> str:
     """A queued task's identity, stable across polls and applet restarts: the
     verb plus the item it is about: an item key (:func:`prref.item_key`), a GitLab merge
     request's rating's ``<root key>!<n>`` (:func:`merge_request`), a Linear issue's
-    :func:`linear_item`, an investigation's Slack ts or a Slack ask's
-    :func:`slack_ask_item`. Not the ledger
+    :func:`linear_item`, an investigation's Slack ts, a Slack ask's
+    :func:`slack_ask_item` or a remote machine manifest's id. Not the ledger
     key (:func:`ledger_key`) - that one is scoped to a head sha, so a push during the
     wait would read as a different task and lose the operator's place for it.
 
@@ -1133,6 +1133,11 @@ QUEUE_REQUESTED_ACTIONS = frozenset(
     {QUEUE_REVIEW_ACTION, QUEUE_ISSUES_ACTION, QUEUE_INVESTIGATE_ACTION, QUEUE_RATE_ACTION,
      QUEUE_COMMAND_ACTION, QUEUE_COMMAND_ISSUE_ACTION, QUEUE_SLACK_ACTION})
 
+# Removing what an agent left on a remote machine past the time it declared, keyed by the
+# manifest's id. Not asked for: the remote-machines daemon offers it while it is due
+# (``remotemachines.cleanups``).
+QUEUE_CLEANUP_ACTION = "cleanup"
+
 # The bands whose work waits behind the rest, nearest-first — a requested review, then
 # a rating, then a conflict or CI fix, then a requested issue fix, then an investigation,
 # which waits behind everything. Matched off the queue key rather than the job, because
@@ -1148,12 +1153,16 @@ QUEUE_LAST_BANDS = (
 
 
 def queue_band(key: str) -> int:
-    """Which band of the queue a task waits in: 0 for the monitors' own finds, 1 for a
+    """Which band of the queue a task waits in: -1 for a remote machine's cleanup, 0 for the
+    monitors' own finds, 1 for a
     requested review, 2 for a Pipeline rating, 3 for a conflict or CI fix, 4 for a
     requested issue fix, 5 for an investigation somebody asked for in Slack. Bands
     outrank the operator's arrangement; within one, the arrangement decides.
 
-    A monitor's find is first because it is answering something GitHub is already owed
+    A cleanup is first because what it removes fills a machine every agent shares, and it
+    takes minutes.
+
+    A monitor's find is next because it is answering something GitHub is already owed
     — a review requested of me, a thread on my PR waiting on a reply — and that debt is
     visible to other people. A requested review is next: someone else's PR is waiting
     on my read of it, close kin to the debt above but one the operator chose the moment
@@ -1178,6 +1187,8 @@ def queue_band(key: str) -> int:
     The operator's ``!Diplomat`` comments band 0 with the monitors' finds, on either
     verb, and so do their own Slack asks: each is their explicit ask, made right now."""
     verb, _, _ = key.partition(":")
+    if verb == QUEUE_CLEANUP_ACTION:
+        return -1
     return next((i + 1 for i, band in enumerate(QUEUE_LAST_BANDS) if verb in band), 0)
 
 
@@ -1312,7 +1323,7 @@ class AgentJob:
     counters. Twin of Store.AgentJob on macOS."""
 
     # "review" | "issues" | "conflicts" | "ci" | "audit" | "investigate" | "rate" | "command"
-    # | "command-issue" | "slack"
+    # | "command-issue" | "slack" | "cleanup"
     kind: str
     audit_action: str  # activity-feed verb
     label: str  # label core (source prefix / retry suffix added by dispatch_label)
@@ -1330,7 +1341,7 @@ class AgentJob:
     # Telemetry ledger identity (see ledger_key). Set for auto jobs only: the screen
     # measures the MONITORS, and a wizard click is the operator's own doing.
     ledger_key: str = ""
-    # "review_requests" | "my_reviews" | "conflicts" | "ci" | "pipeline"
+    # "review_requests" | "my_reviews" | "conflicts" | "ci" | "pipeline" | "cleanup"
     counter: str | None = None
     # The stamp the monitor that owns this job records against the PR when an agent
     # launches (``ReviewAttempt.requested_at``) — the request timestamp for a review
@@ -1339,7 +1350,7 @@ class AgentJob:
     # Carried on the job so a dispatch the *queue* runs later starts the same retry
     # backoff the reconciler's own dispatch would have. Read only on that path: a
     # panel spawn keeps no attempt record, and an ask has no reconciler's stamp to
-    # carry. A rating's is instead the stamp its job runs at.
+    # carry. A rating's is instead the stamp its job runs at, a cleanup's its manifest's id.
     attempt_stamp: str = ""
     # The checkout the agent works in: a repo root's, or another one listed in Settings.
     # None is whichever root is primary at spawn time, so a monitor job, which can wait

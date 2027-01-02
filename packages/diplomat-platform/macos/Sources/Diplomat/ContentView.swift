@@ -879,6 +879,7 @@ enum DiplomatUI {
         case "issues":    return "wrench.and.screwdriver.fill"
         case CommandConfig.prKind, CommandConfig.issueKind: return "exclamationmark.bubble.fill"
         case AgentTaskQueue.slackAction: return "bubble.left.and.bubble.right.fill"
+        case AgentTaskQueue.cleanupAction: return "server.rack"
         default:          return "checklist"
         }
     }
@@ -891,6 +892,7 @@ enum DiplomatUI {
         case "issues":    return .mint
         case CommandConfig.prKind, CommandConfig.issueKind: return .purple
         case AgentTaskQueue.slackAction: return .blue
+        case AgentTaskQueue.cleanupAction: return .gray
         default:          return .pink
         }
     }
@@ -1587,7 +1589,8 @@ struct AuditRow: View {
         case "repair-done":          return "wrench.and.screwdriver"
         case "allocator-install", "allocator-uninstall": return "shippingbox.fill"
         case "machine-pause", "machine-resume", "machine-exclude", "machine-include",
-             "machine-note", "machines-install", "machines-uninstall", MachinesScan.action:
+             "machine-note", "machines-install", "machines-uninstall", MachinesScan.action,
+             AgentTaskQueue.cleanupAction:
             return "server.rack"
         case NetworkAudit.offer, NetworkAudit.claimed, NetworkAudit.done, NetworkAudit.withdraw,
              NetworkAudit.join, NetworkAudit.invite, NetworkAudit.leave, NetworkAudit.start,

@@ -20,6 +20,20 @@ enum RemoteMachines {
         return try? JSONDecoder().decode(MachineHistory.self, from: data)
     }
 
+    static func readCleanups() -> MachineCleanups? {
+        guard let data = try? Data(contentsOf: stateURL) else { return nil }
+        return try? JSONDecoder().decode(MachineCleanups.self, from: data)
+    }
+
+    /// Take one due cleanup, for the caller alone: its agent's prompt, or nil when it is not
+    /// due or the daemon does not answer.
+    static func takeCleanup(_ manifest: String) -> String? {
+        guard case .reply(let r) = package.send(MachineCleanups.takeEndpoint, body: ["id": manifest],
+                                                timeoutSecs: 10),
+              (200..<300).contains(r.status) else { return nil }
+        return r.json?["prompt"]?.string
+    }
+
     enum Scanned: Equatable {
         case done
         case failed(String)

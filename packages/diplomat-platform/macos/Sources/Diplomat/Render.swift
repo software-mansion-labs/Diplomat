@@ -1123,6 +1123,7 @@ enum Render {
                                      label: "Review-req · #497 (@hubot)",
                                      counter: .reviewRequests)
         store.queuedTasks = [
+            Store.cleanupTask(id: "m-1a2b3c4d", label: "Cleanup · build argent on radoniusz", attempt: 1),
             queuedFixture(number: 512, kind: "review", auditAction: "review-req",
                           label: "Review-req · #512 (@octocat) −verdict (auto-approvals off)",
                           counter: .reviewRequests),

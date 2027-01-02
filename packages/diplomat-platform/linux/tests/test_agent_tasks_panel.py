@@ -627,6 +627,17 @@ def _drop_event(key: str):
     return event, mime
 
 
+def test_a_cleanup_wears_the_machines_glyph_and_cannot_be_cancelled(panel):
+    from PySide6.QtWidgets import QPushButton
+
+    panel.store.queued_tasks = [panel.store.cleanup_task("m-1", "Cleanup · build on tower", 1)]
+    panel._rebuild_agent_tasks()
+
+    [row] = _rows(panel, QueuedTaskRow)
+    assert _task_look("cleanup") == (glyphs.G_MACHINES, "#8E8E93")
+    assert [b.accessibleName() for b in row.findChildren(QPushButton)] == ["execute now"]
+
+
 def test_a_diplomat_comments_ask_wears_its_own_look_and_can_be_cancelled(panel):
     from PySide6.QtWidgets import QPushButton
 
