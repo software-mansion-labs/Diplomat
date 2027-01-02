@@ -101,6 +101,9 @@ def repos(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     # Where the build stamps the core, out of reach of the real install's stamp.
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.delenv("DIPLOMAT_CORE_BIN", raising=False)
+    (tmp_path / "data" / "diplomat").mkdir(parents=True)
+    promptcore.installed_bin().touch()
     # Isolate the singleton pidfile so running_pid() can't see a real tray, and the
     # /proc scan, which would.
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
@@ -267,7 +270,6 @@ def test_a_core_built_from_a_commit_this_checkout_lacks_is_not_compared(repos):
     skip every 06:00 run as an unreachable origin."""
     _origin, clone, _marker = repos
     stamp = promptcore.installed_bin().with_suffix(".commit")
-    stamp.parent.mkdir(parents=True)
     stamp.write_text("f" * 40 + "\n")
 
     s = selfupdate.check()
@@ -361,6 +363,31 @@ def test_run_scheduled_noop_when_current(repos):
     _origin, _clone, marker = repos
     assert selfupdate.run_scheduled() == 0
     assert not (marker / "built").exists()  # already current → no rebuild
+
+
+def test_run_scheduled_builds_a_core_that_was_never_installed(repos):
+    """With nothing to pull either: an install without Swift leaves the app without one."""
+    _origin, clone, marker = repos
+    promptcore.installed_bin().unlink()
+    assert selfupdate.check()["core_missing"] is True
+    assert selfupdate.run_scheduled() == 0
+    assert (marker / "built").exists()
+    assert _log()[:2] == [f"up to date at {_short(clone)}",
+                          "diplomat-core is not installed — building it"]
+
+
+def test_run_scheduled_says_why_a_missing_core_did_not_build(recorded_display, monkeypatch):
+    _origin, _clone, marker = recorded_display
+    promptcore.installed_bin().unlink()
+
+    def build_core():
+        raise selfupdate.UpdateError("build-core.sh: error: no 'swift' toolchain found")
+
+    monkeypatch.setattr(selfupdate, "build_core", build_core)
+    assert selfupdate.run_scheduled() == 1
+    _launched_env(marker)
+    assert _log()[-2:] == ["build failed: build-core.sh: error: no 'swift' toolchain found",
+                           "app not running: launched it"]
 
 
 def test_run_scheduled_launches_nothing_without_a_recorded_display(repos):

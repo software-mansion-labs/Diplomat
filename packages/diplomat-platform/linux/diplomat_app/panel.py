@@ -29,7 +29,7 @@ from PySide6.QtCore import QUrl
 import html
 import time
 
-from diplomat_runtime import activity, agentstate, autofix, network, review
+from diplomat_runtime import activity, agentstate, autofix, network, promptcore, review
 from diplomat_runtime.models import Fmt
 from diplomat_runtime.prref import root_label
 from . import deviceallocator, glyphs
@@ -820,7 +820,12 @@ class Panel(QWidget):
                                expanded=self._tasks_expanded)
         header.clicked.connect(self._toggle_tasks)
         self.tasks_col.addWidget(header)
-        # Drawn even when folded: every row below waits on this trouble.
+        # Drawn even when folded: every row below waits on these troubles.
+        if promptcore.core_missing():
+            notice = NoticeRow("diplomat-core is not built, so no agent can start: "
+                               "press Update in Settings")
+            notice.clicked.connect(self._open_update)
+            self.tasks_col.addWidget(notice)
         trouble = self.store.network_trouble
         if trouble:
             notice = NoticeRow(trouble)
@@ -1145,6 +1150,10 @@ class Panel(QWidget):
 
     def _toggle_network(self) -> None:
         self._set_screen("main" if self._screen == "network" else "network")
+
+    def _open_update(self) -> None:
+        self._set_screen("settings")
+        self.settings_view.select("general")
 
     def _open_network(self) -> None:
         self._set_screen("network")
