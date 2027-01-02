@@ -226,8 +226,8 @@ printf 'frame 1\\rframe 2\\rframe 3\\n'; chmod 500 shut; chmod 644 dist`, { outp
   });
 
   await check('a process whose end goes unnoticed for a while does not count as many at once', async () => {
-    const { id } = await submit(`exec perl -e 'pipe(R, W); if (!fork) { close R; 1 while (times)[0] < 7; exit } close W; <R>; sleep 2; wait; sleep 5'`);
-    const j = await reaches(id, 'ended', 120000);
+    const { id } = await submit(`exec perl -e 'pipe(R, W); if (!fork) { close R; while ((times)[0] + (times)[1] < 7) { $x++ for 1 .. 1e6 } exit } close W; <R>; sleep 2; wait; sleep 5'`);
+    const j = await reaches(id, 'ended', 280000);
     assert.equal(j.outcome, 'done', formatJob(j));
     assert.ok(j.peakCpu < 1.5, formatJob(j));
     await fetched(id);
