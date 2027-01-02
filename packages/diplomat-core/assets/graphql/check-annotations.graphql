@@ -1,0 +1,5 @@
+# What GitHub annotated each failed check run (`$ids`, node ids) that `monitor-prs` or
+# `base-checks` found. A job GitHub never started has the reason as its one annotation, and
+# reads as any other failure without it. Read apart: in `monitor-prs`, `annotations` would
+# more than triple its cost.
+query($ids: [ID!]!) { nodes(ids: $ids) { ... on CheckRun { id annotations(first: 1) { nodes { message } } } } }

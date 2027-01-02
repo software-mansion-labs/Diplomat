@@ -2,34 +2,37 @@ import Foundation
 import DiplomatCore
 
 // macOS side of the PR auto-fix monitor: fetch a snapshot of my open PRs (one GraphQL
-// call via `gh`, plus one per base branch a PR failing a check targets and one per page of
-// a PR's review threads past the first; one via `glab` on
-// a GitLab root) so the shared AutofixDiff can decide what changed. The diffing lives in
-// DiplomatCore; the spawn/track happens in Store. The queries live in `assets/graphql/`,
-// shared with the Linux monitor. A GitLab answer is put in its GitHub twin's shape
-// (`GitLab`), so one parser reads both.
+// call via `gh`, plus one per base branch a PR failing a check targets, one per page of
+// a PR's review threads past the first and one per 100 failed check runs in those answers;
+// one via `glab` on a GitLab root) so the shared AutofixDiff can decide what changed. The
+// diffing lives in DiplomatCore; the spawn/track happens in Store. The queries live in
+// `assets/graphql/`, shared with the Linux monitor. A GitLab answer is put in its GitHub
+// twin's shape (`GitLab`), so one parser reads both.
 enum AutofixMonitor {
     /// One GraphQL search over my open, authored PRs in `root`, with each PR's
     /// mergeability, review verdict, review-thread resolution and, on GitHub only, checks
     /// (`assets/graphql/monitor-prs`, `gitlab-monitor-prs` on GitLab). A PR failing a check
     /// is judged against its base branch's, read once per branch (`base-checks`), and left
     /// unjudged with no base branch read; that read failing fails the root's, as does a
-    /// failed read of a PR's review threads past the first page (`pr-threads`). GraphQL never
-    /// makes GitLab check mergeability, so an unchecked merge request is re-read through
-    /// `API.recheckedMergeable`, staying `UNKNOWN` if that has no definite answer.
+    /// failed read of a PR's review threads past the first page (`pr-threads`) or of why
+    /// check runs failed (`unstartedRuns`). GraphQL never makes GitLab check mergeability,
+    /// so an unchecked merge request is re-read through `API.recheckedMergeable`, staying
+    /// `UNKNOWN` if that has no definite answer.
     static func fetchSnapshots(root: PRRef.LocalRepo, me: String,
                                othersThreads: Bool) async throws -> [PRSnapshot] {
         guard root.isGitLab else {
             let q = "repo:\(root.owner)/\(root.repo) author:\(me) is:pr is:open"
-            let snaps = try parse(try await ReviewThreadPages.complete(
+            let mine = try await ReviewThreadPages.complete(
                 try await GH.graphql("monitor-prs", repo: nil, variables: [("q", q)]),
                 path: ["data", "search", "nodes"],
-                page: { try await API.reviewThreadsPage(root, number: $0, after: $1) }),
-                me: me, othersThreads: othersThreads)
+                page: { try await API.reviewThreadsPage(root, number: $0, after: $1) })
+            let snaps = try parse(mine, me: me, othersThreads: othersThreads,
+                                  unstarted: try await unstartedRuns(mine))
             var bases: [String: [CIRead.BaseCommit]] = [:]
             for base in CIRead.basesNeeded(snaps) {
-                bases[base] = try CIRead.baseCommits(try await GH.graphql(
-                    "base-checks", repo: (root.owner, root.repo), variables: [("ref", CIRead.baseRef(base))]))
+                let answer = try await GH.graphql(
+                    "base-checks", repo: (root.owner, root.repo), variables: [("ref", CIRead.baseRef(base))])
+                bases[base] = try CIRead.baseCommits(answer, unstarted: try await unstartedRuns(answer))
             }
             return snaps.map { s in
                 s.ciFailing.isEmpty ? s : bases[s.baseRef].map { s.judgingCI(base: $0) } ?? s
@@ -53,6 +56,19 @@ enum AutofixMonitor {
                                     ciSharedAt: s.ciSharedAt))
         }
         return snaps
+    }
+
+    /// Of the failed check runs in `answer` (`monitor-prs`' or `base-checks`'), those GitHub
+    /// never started (`check-annotations`).
+    private static func unstartedRuns(_ answer: Data) async throws -> Set<String> {
+        let ids = try CIRead.failedRuns(answer)
+        var out: Set<String> = []
+        for start in stride(from: 0, to: ids.count, by: CommandRead.verifyBatch) {
+            let batch = ids[start..<min(start + CommandRead.verifyBatch, ids.count)]
+            out.formUnion(try CIRead.unstarted(try await GH.graphql(
+                "check-annotations", repo: nil, variables: batch.map { ("ids[]", $0) })))
+        }
+        return out
     }
 
     /// The items (`PRRef.itemKey`) of the PRs this repo has recently merged or closed:
@@ -269,8 +285,10 @@ enum AutofixMonitor {
     /// `number`) are skipped. `me` distinguishes threads I still owe a reply on from ones
     /// waiting on the reviewer — via the shared `ThreadTriage.owed` rule (same one the
     /// Tool 6 list uses). `othersThreads` off, the review signals count only threads I
-    /// started. Failing checks are judged against the base by `fetchSnapshots`.
-    static func parse(_ data: Data, me: String = "", othersThreads: Bool) throws -> [PRSnapshot] {
+    /// started. `unstarted`: the ids of the check runs GitHub never started. Failing checks
+    /// are judged against the base by `fetchSnapshots`.
+    static func parse(_ data: Data, me: String = "", othersThreads: Bool,
+                      unstarted: Set<String> = []) throws -> [PRSnapshot] {
         struct Resp: Decodable {
             let data: DataField
             struct DataField: Decodable { let search: Search }
@@ -334,7 +352,7 @@ enum AutofixMonitor {
                 headSha: head,
                 baseRef: n.baseRefName ?? "",
                 ciState: rollup?.state ?? "",
-                ciFailing: CIRead.failing(rollup?.checks ?? []))
+                ciFailing: CIRead.failing(rollup?.checks(unstarted: unstarted) ?? []))
         }
     }
 }

@@ -6,13 +6,17 @@
 //   POST /scan   {ownerPid, full} -> probe now (full: discover and re-read capabilities too);
 //                                    without ownerPid nothing is attached
 //   GET  /state                   -> the snapshot (after the first scan)
+//   POST /manifest/declare {machine, task, owns, minutes} -> the manifest (manifests.js)
+//   POST /manifest/update  {id, minutes?, owns?}
+//   POST /manifest/end     {id}
+//   POST /manifest/clean   {id}   -> takes a due cleanup: the manifest, and its agent's prompt
 //   GET  /health
 //
 // Every PROBE_INTERVAL_MS it re-reads the load of each machine that has answered, now or
 // before; every DISCOVERY_INTERVAL_MS it also re-discovers candidates (discovery.js),
 // re-reads capabilities and retries the ones that never answered. Each reading also goes into
-// history.json. It exits once no session it serves is alive for IDLE_EXIT_MS, so
-// nothing is probed for nobody.
+// history.json. It exits once no session it serves is alive for IDLE_EXIT_MS and no
+// manifest is open, so nothing is probed for nobody.
 //
 // The operator sets how strongly ARM machines are preferred to others in Diplomat's
 // settings (remoteMachineArmBias); it changes the order machines are listed in, nothing else.
@@ -20,7 +24,8 @@
 // The operator can take a machine out of the pool in Diplomat's settings: for good
 // (remoteMachineExclude: it is not contacted at all) or until a time
 // (remoteMachineExcludeUntil: it is still read, so its load stays on show). Either is
-// applied within CONFIG_POLL_MS of the settings changing.
+// applied within CONFIG_POLL_MS of the settings changing, and so are the operator's notes
+// on machines (remoteMachineNotes), which agents read in list-machines.
 
 import fs from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -28,10 +33,13 @@ import { atomicWrite, pidAlive, procIdentity, readJson, sweepDeadTmp } from '../
 import { createLog } from '../../daemon-core/src/log.js';
 import { NO_ROUTE, jsonServer, listenSingleton, socketHealthy } from '../../daemon-core/src/serve.js';
 import {
-  BASE_DIR, SOCKET_PATH, DISCOVERY_PATH, STATE_PATH, HISTORY_PATH, IDS_PATH, LOG_PATH, CONFIG_PATH,
+  BASE_DIR, SOCKET_PATH, DISCOVERY_PATH, STATE_PATH, HISTORY_PATH, IDS_PATH, MANIFESTS_PATH, LOG_PATH, CONFIG_PATH,
   PROBE_INTERVAL_MS, DISCOVERY_INTERVAL_MS, IDLE_EXIT_MS, CLIENT_CHECK_MS, LOAD_GAP_MIN_MS,
   HISTORY_MS, CONFIG_POLL_MS, RETRY_DELAY_MS, ARM_BIAS_DEFAULT,
 } from './paths.js';
+import {
+  declare, dropAbandoned, dueCleanups, end, isOverdue, openManifests, takeCleanup, update,
+} from './manifests.js';
 import { candidates, killAll, mapLimit, nameMatcher, SOURCES } from './discovery.js';
 import { probe, describe, byRank, meanLoadBetween, spareCores, usage, warnings } from './probe.js';
 
@@ -58,12 +66,17 @@ function settings() {
     ? Object.entries(until).map(([name, at]) => [name, typeof at === 'string' ? Date.parse(at) : NaN])
       .filter(([name, at]) => name.trim() && at > Date.now())
     : [];
+  const noted = c?.remoteMachineNotes;
+  const notes = noted && typeof noted === 'object' && !Array.isArray(noted)
+    ? Object.entries(noted).map(([name, text]) => [name, typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : ''])
+      .filter(([name, text]) => name.trim() && text)
+    : [];
   const bias = c?.remoteMachineArmBias;
   const armBias = typeof bias === 'number' && Number.isFinite(bias) ? bias : ARM_BIAS_DEFAULT;
-  return { hosts: list(c?.remoteMachineHosts), exclude: list(c?.remoteMachineExclude), paused, armBias };
+  return { hosts: list(c?.remoteMachineHosts), exclude: list(c?.remoteMachineExclude), paused, notes, armBias };
 }
 
-// ---- exclusion --------------------------------------------------------------
+// ---- exclusion and notes ----------------------------------------------------
 
 // The status a candidate has before any probe.
 function baseStatus(c) {
@@ -93,28 +106,30 @@ function learnId(rec) {
   try { atomicWrite(IDS_PATH, Object.fromEntries(knownIds), 0o644); } catch (e) { log('ids write failed', String(e)); }
 }
 
-let exclusions = Promise.resolve(); // the last applyExclusions() call
+let marking = Promise.resolve(); // the last applySettings() call
 let nextExpiry = Infinity;
 
-/// Marks each record with the operator's exclusion, read from the settings once the calls
+/// Marks each record with the operator's exclusion and note, read from the settings once the calls
 /// before it are done: rec.excluded is {until: null} for good or {until: iso} for a while,
 /// with `by` the settings entries that name the machine, or null. A record excluded for
-/// good is not probed; one let back in is probed by the next scan.
-function applyExclusions() {
-  exclusions = exclusions.catch(() => {}).then(markExclusions);
-  return exclusions;
+/// good is not probed; one let back in is probed by the next scan. rec.note is likewise
+/// {text, by} or null; of several entries naming one machine, the first gives the text.
+function applySettings() {
+  marking = marking.catch(() => {}).then(markRecords);
+  return marking;
 }
 
-async function markExclusions() {
+async function markRecords() {
   const s = settings();
   const matcher = async (name) => ({ name, match: await nameMatcher([name]) });
-  const [forGood, paused] = await Promise.all([
+  const [forGood, paused, notes] = await Promise.all([
     Promise.all(s.exclude.map(matcher)),
     Promise.all(s.paused.map(async ([name, at]) => ({ ...(await matcher(name)), at }))),
+    Promise.all(s.notes.map(async ([name, text]) => ({ ...(await matcher(name)), text }))),
   ]);
   nextExpiry = Math.min(...paused.map((p) => p.at));
   const named = (list, rec) => list.filter((e) => e.match(rec));
-  // Entries that exclude a machine under one name hold all its other names too.
+  // Entries that name a machine by one of its names hold for all the others too.
   const byId = (list) => {
     const out = new Map();
     for (const rec of records.values()) {
@@ -124,12 +139,14 @@ async function markExclusions() {
     }
     return out;
   };
-  const [gone, held] = [byId(forGood), byId(paused)];
+  const [gone, held, noted] = [byId(forGood), byId(paused), byId(notes)];
   for (const rec of records.values()) {
     const id = machineIdOf(rec);
     const permanentBy = [...new Set([...named(forGood, rec), ...(gone.get(id) ?? [])].map((e) => e.name))];
     const pausedBy = [...new Set([...named(paused, rec), ...(held.get(id) ?? [])])];
     const by = [...new Set([...permanentBy, ...pausedBy.map((e) => e.name)])];
+    const notedBy = notes.filter((e) => e.match(rec) || noted.get(id)?.includes(e));
+    rec.note = notedBy.length ? { text: notedBy[0].text, by: notedBy.map((e) => e.name) } : null;
     const at = Math.max(...pausedBy.map((p) => p.at));
     const permanent = permanentBy.length > 0;
     rec.excluded = permanent ? { until: null, by } : at > 0 ? { until: new Date(at).toISOString(), by } : null;
@@ -148,7 +165,7 @@ function watchConfig() {
     // A pause that ran out lets its machine back in as promptly as a settings change.
     if (now === configStamp && Date.now() < nextExpiry) return;
     configStamp = now;
-    await applyExclusions();
+    await applySettings();
     publish();
     // A machine let back in is read now rather than at the next interval.
     if ([...records.values()].some((r) => r.status === 'new' && r.trusted)) scan();
@@ -221,7 +238,7 @@ async function scanOnce(discover) {
       if (c.proxied || !c.trusted) Object.assign(rec, baseStatus(c));
     }
   }
-  await applyExclusions();
+  await applySettings();
   // A machine that answered before and stopped is retried at every scan, not left
   // unreachable until the next discovery.
   const lost = (r) => r.status === 'unreachable' && r.info;
@@ -265,7 +282,7 @@ function view(rec) {
     ...(rec.latencyMs != null ? { latencyMs: rec.latencyMs } : {}),
     probedAt: rec.probedAt ?? null,
     capabilitiesAt: rec.capabilitiesAt ?? null,
-    ...(rec.target ? { excluded: rec.excluded ?? null } : {}),
+    ...(rec.target ? { excluded: rec.excluded ?? null, note: rec.note ?? null } : {}),
   };
   if (rec.status === 'ok') {
     m.spareCores = spareCores(rec);
@@ -346,6 +363,9 @@ function publish() {
   const read = (list) => list.filter((m) => m.status === 'ok' && m.id !== localId);
   record([local, ...live, ...read(pausedViews)]);
   const rank = byRank(settings().armBias);
+  try {
+    for (const m of dropAbandoned()) log('manifest dropped, never cleaned up:', JSON.stringify(m));
+  } catch (e) { log('manifests write failed', String(e)); }
   snapshot = {
     updatedAt: new Date().toISOString(),
     discoveredAt: lastDiscoveryAt ? new Date(lastDiscoveryAt).toISOString() : null,
@@ -360,8 +380,29 @@ function publish() {
       ...[...forGood.values()].sort((a, b) => a.target.localeCompare(b.target)),
     ],
     unavailable: unavailable.sort((a, b) => a.status.localeCompare(b.status) || a.target.localeCompare(b.target)),
+    manifests: openManifests().map((m) => ({ ...m, overdue: isOverdue(m) })),
+    cleanups: dueCleanups(live),
   };
   try { atomicWrite(STATE_PATH, snapshot, 0o644); } catch (e) { log('state write failed', String(e)); }
+}
+
+// ---- manifests ----------------------------------------------------------------
+
+// The usable machine an agent names by its target, an alias or its host name.
+function usable(name) {
+  const n = String(name ?? '').trim().toLowerCase();
+  const found = snapshot.machines.find((m) => [m.target, m.hostname, ...(m.aliases ?? [])].some((x) => x.toLowerCase() === n));
+  if (found) return found;
+  const names = snapshot.machines.map((m) => m.target).join(', ') || 'none right now';
+  throw Object.assign(new Error(`no usable machine is called "${n}"; usable: ${names}`), { statusCode: 404 });
+}
+
+// `change`'s answer, with the snapshot already showing it.
+async function onManifests(change) {
+  await firstScan;
+  const result = change();
+  publish();
+  return result;
 }
 
 // ---- sessions ---------------------------------------------------------------
@@ -377,7 +418,7 @@ function checkClients() {
     // A pid reused by another process is not the session that attached.
     if (!pidAlive(pid) || (identity && procIdentity(pid) !== identity)) clients.delete(pid);
   }
-  if (clients.size) lastClientSeenAt = Date.now();
+  if (clients.size || openManifests().length) lastClientSeenAt = Date.now();
   else if (Date.now() - lastClientSeenAt >= IDLE_EXIT_MS) {
     log('no agent session for', IDLE_EXIT_MS / 1000, 's; exiting');
     bye();
@@ -392,6 +433,10 @@ const server = jsonServer(async (route, p) => {
     case 'GET /state': await firstScan; return snapshot;
     case 'POST /attach': attach(p.ownerPid); return { ok: true };
     case 'POST /scan': attach(p.ownerPid); await scan(!!p.full); return snapshot;
+    case 'POST /manifest/declare': return onManifests(() => declare(usable(p.machine), p));
+    case 'POST /manifest/update': return onManifests(() => update(p));
+    case 'POST /manifest/end': return onManifests(() => end(p));
+    case 'POST /manifest/clean': return onManifests(() => takeCleanup(p, snapshot.machines));
     default: return NO_ROUTE;
   }
 });
@@ -422,7 +467,7 @@ function bye() {
 async function start() {
   fs.mkdirSync(BASE_DIR, { recursive: true });
   if (await socketHealthy(SOCKET_PATH)) { log('another daemon is already live; exiting'); process.exit(0); }
-  for (const f of [DISCOVERY_PATH, STATE_PATH, HISTORY_PATH, IDS_PATH]) sweepDeadTmp(f);
+  for (const f of [DISCOVERY_PATH, STATE_PATH, HISTORY_PATH, IDS_PATH, MANIFESTS_PATH]) sweepDeadTmp(f);
   listenSingleton({ server, socketPath: SOCKET_PATH, log, onListening });
   process.on('SIGINT', bye);
   process.on('SIGTERM', bye);

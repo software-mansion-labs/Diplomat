@@ -1,9 +1,10 @@
 """Bridge to the local device-allocator daemon + installer (Linux parity).
 
-Mirrors ``diplomat-platform/macos/Sources/Diplomat/DeviceAllocator.swift``: the applet is a *viewer*
-of the daemon's public ``~/.diplomat/device-allocator/state.json`` (the device pool
-+ who holds what), a *client* of its unix socket for the actions the Devices screen
-takes on a device or on the remote device pool, and a *driver* of the Node installer
+Mirrors ``diplomat-platform/macos/Sources/Diplomat/DeviceAllocator.swift`` and, for the
+snapshot, the core's ``DevicePool.swift``: the applet is a *viewer* of the daemon's
+public ``~/.diplomat/device-allocator/state.json`` (the device pool + who holds what), a
+*client* of its unix socket for the actions the Devices screen takes on a device or on
+the remote device pool, and a *driver* of the Node installer
 (``device-allocator/src/install.js``) for the install controls. It never allocates
 devices itself.
 """
@@ -317,7 +318,7 @@ class DeviceLimits:
 
     @property
     def text(self) -> str:
-        """Twin of ``DeviceLimits.text`` in DeviceAllocator.swift."""
+        """Twin of ``DeviceLimits.text`` in DevicePool.swift."""
         if self.held is None:
             return f"{self.running} of {self.effective} devices running."
         if self.running == 0:

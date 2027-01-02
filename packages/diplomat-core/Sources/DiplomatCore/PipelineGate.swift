@@ -59,51 +59,66 @@ public enum PipelineGate {
         return floorWithReasons(files: files, changedFiles: changedFiles, floor: f).rating
     }
 
-    /// The least rating a diff allows by `f`, with the reason for each raise.
-    static func floorWithReasons(files: [ChangedFile], changedFiles: Int, floor f: CoreAssets.PipelineModel.Floor)
-        -> (rating: PipelineRating, reasons: [String]) {
-        var risk = PipelineLevel.low, complexity = PipelineLevel.low
-        var reasons: [String] = []
-        func raise(_ level: inout PipelineLevel, to floor: PipelineLevel, _ why: String) {
-            if floor > level { level = floor; reasons.append(why) }
+    /// The least rating a diff allows, and each reason for the level it holds either at.
+    struct Floor {
+        var rating: PipelineRating
+        var risk: [String]
+        var complexity: [String]
+        var reasons: [String] { risk + complexity }
+    }
+
+    static func floorWithReasons(files: [ChangedFile], changedFiles: Int, floor f: CoreAssets.PipelineModel.Floor) -> Floor {
+        var rating = PipelineRating(risk: .low, complexity: .low)
+        var raises: [(of: WritableKeyPath<PipelineRating, PipelineLevel>, to: PipelineLevel, why: String)] = []
+        func raise(_ level: WritableKeyPath<PipelineRating, PipelineLevel>, to floor: PipelineLevel, _ why: String) {
+            rating[keyPath: level] = max(rating[keyPath: level], floor)
+            raises.append((level, floor, why))
         }
         if changedFiles > f.maxFiles {
-            raise(&complexity, to: .medium, "changes \(changedFiles) files (limit \(f.maxFiles))")
+            raise(\.complexity, to: .medium, "changes \(changedFiles) files (limit \(f.maxFiles))")
         }
         // High risk, as what the read did not list could be a denied path.
         if files.count < changedFiles {
-            raise(&risk, to: .high, "changes files the read did not list")
+            raise(\.risk, to: .high, "changes files the read did not list")
         }
-        for file in files {
-            if isDenied(file.path, f) {
-                raise(&risk, to: .high, "touches \(file.path), a denied path")
-            }
-            // A name alone would let a new module called `test_*.py` pass as a test.
-            let addedTest = file.changeType == "ADDED" && inTestDir(file.path, f)
-            if file.changeType != "MODIFIED" && !addedTest {
-                raise(&risk, to: .medium, "\(file.changeType.lowercased()) \(file.path)")
-            }
-            if file.additions + file.deletions == 0 {
-                raise(&risk, to: .medium, "changes \(file.path) with no lines (binary or mode)")
-            }
+        let denied = files.filter { isDenied($0.path, f) }.map(\.path)
+        if !denied.isEmpty {
+            raise(\.risk, to: .high, "touches \(listed(denied)), " + (denied.count == 1 ? "a denied path" : "denied paths"))
+        }
+        // A name alone would let a new module called `test_*.py` pass as a test.
+        let moved = files.filter { $0.changeType != "MODIFIED" && !($0.changeType == "ADDED" && inTestDir($0.path, f)) }
+        for (type, moved) in Dictionary(grouping: moved, by: \.changeType).sorted(by: { $0.key < $1.key }) {
+            raise(\.risk, to: .medium, "\(type.lowercased()) \(listed(moved.map(\.path)))")
+        }
+        let lineless = files.filter { $0.additions + $0.deletions == 0 }.map(\.path)
+        if !lineless.isEmpty {
+            raise(\.risk, to: .medium, "changes \(listed(lineless)) with no lines (binary or mode)")
         }
         let tests = files.filter { isTest($0.path, f) }
         let source = files.filter { !isTest($0.path, f) }
-        if tests.isEmpty { raise(&risk, to: .medium, "changes no test") }
+        if tests.isEmpty { raise(\.risk, to: .medium, "changes no test") }
         if source.count > f.maxSourceFiles {
-            raise(&complexity, to: .medium,
+            raise(\.complexity, to: .medium,
                   "changes \(source.count) files outside tests (limit \(f.maxSourceFiles))")
         }
         let sourceLines = source.reduce(0) { $0 + $1.additions + $1.deletions }
         if sourceLines > f.maxSourceLines {
-            raise(&complexity, to: .medium,
+            raise(\.complexity, to: .medium,
                   "changes \(sourceLines) lines outside tests (limit \(f.maxSourceLines))")
         }
         let testLines = tests.reduce(0) { $0 + $1.additions + $1.deletions }
         if testLines > f.maxTestLines {
-            raise(&complexity, to: .medium, "changes \(testLines) test lines (limit \(f.maxTestLines))")
+            raise(\.complexity, to: .medium, "changes \(testLines) test lines (limit \(f.maxTestLines))")
         }
-        return (PipelineRating(risk: risk, complexity: complexity), reasons)
+        func reasons(_ level: WritableKeyPath<PipelineRating, PipelineLevel>) -> [String] {
+            raises.filter { $0.of == level && $0.to == rating[keyPath: level] }.map(\.why)
+        }
+        return Floor(rating: rating, risk: reasons(\.risk), complexity: reasons(\.complexity))
+    }
+
+    /// `names`, past four the first three and how many more.
+    static func listed(_ names: [String]) -> String {
+        names.count > 4 ? names.prefix(3).joined(separator: ", ") + " and \(names.count - 3) more" : names.joined(separator: ", ")
     }
 
     /// What the diff's text adds to `floor`. A moved submodule is high risk: GitHub lists it
@@ -438,8 +453,7 @@ public enum PipelineGate {
         return nil
     }
 
-    /// The hold on what a PR would close, nil when that is only candidates: `hold`'s, and the
-    /// fast track's.
+    /// The hold on what a PR would close, nil when that is only candidates.
     static func closes(_ fixesCandidate: Bool, _ unwritable: [String]) -> Hold? {
         if !fixesCandidate { return .notAFix }
         return unwritable.isEmpty ? nil : .closesUnwritable(unwritable.joined(separator: ", "))

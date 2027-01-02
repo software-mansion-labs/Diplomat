@@ -3,7 +3,7 @@ import DiplomatCore
 
 /// Bridge to the remote-machines MCP (`packages/remote-machines`): a viewer of its daemon's
 /// snapshot and history, a driver of its installer, and the writer of the operator's
-/// exclusions, which the daemon reads from config.json.
+/// exclusions and notes, which the daemon reads from config.json.
 enum RemoteMachines {
     static let package = NodePackage.remoteMachines
 
@@ -18,6 +18,20 @@ enum RemoteMachines {
     static func readHistory() -> MachineHistory? {
         guard let data = try? Data(contentsOf: historyURL) else { return nil }
         return try? JSONDecoder().decode(MachineHistory.self, from: data)
+    }
+
+    static func readCleanups() -> MachineCleanups? {
+        guard let data = try? Data(contentsOf: stateURL) else { return nil }
+        return try? JSONDecoder().decode(MachineCleanups.self, from: data)
+    }
+
+    /// Take one due cleanup, for the caller alone: its agent's prompt, or nil when it is not
+    /// due or the daemon does not answer.
+    static func takeCleanup(_ manifest: String) -> String? {
+        guard case .reply(let r) = package.send(MachineCleanups.takeEndpoint, body: ["id": manifest],
+                                                timeoutSecs: 10),
+              (200..<300).contains(r.status) else { return nil }
+        return r.json?["prompt"]?.string
     }
 
     enum Scanned: Equatable {
@@ -58,5 +72,10 @@ enum RemoteMachines {
         let current = MachineExclusions(config: AppConfig.read())
         let next = current.applying(action, target: target, names: names, now: now)
         return next.edits(from: current).allSatisfy(AppConfig.update)
+    }
+
+    /// Writes the operator's note on `machine` and says whether it landed.
+    static func applyNote(_ text: String, on machine: RemoteMachine, target: String) -> Bool {
+        AppConfig.update { MachineNotes.setting(text, on: machine, target: target, in: $0) }
     }
 }

@@ -86,10 +86,10 @@ const TOOLS = [
   {
     name: 'await-device',
     description:
-      'Wait when request-device reported the pool EXHAUSTED (other agents hold every slot, or this ' +
-      'machine may not boot another device now). Blocks until your request can be met, ' +
-      'then tells you to call request-device again. Do NOT create your own device to bypass the ' +
-      'limit — call this and wait.',
+      'Wait when request-device reported the pool EXHAUSTED (other agents or devices in repair hold ' +
+      'every slot, or this machine may not boot another device now). Blocks until your request can ' +
+      'be met, then tells you to call request-device again. Do NOT create your own device to bypass ' +
+      'the limit — call this and wait.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -127,8 +127,9 @@ const TOOLS = [
     name: 'report-device-broken',
     description:
       'Report that the device you were allocated cannot be booted or is malfunctioning. It is ' +
-      'taken out of the pool, a repair is dispatched automatically, and you are immediately ' +
-      'handed a different device, or told to await one. Do not keep fighting a broken device — report it.',
+      'taken out of the pool, a repair is dispatched automatically, and you are handed a ' +
+      'different device, or told to call await-device when none is to be had (the repair holds ' +
+      'its slot). Do not keep fighting a broken device — report it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -234,8 +235,6 @@ function allocatedText(r) {
   return `${what}${skipped}`;
 }
 
-const brokenFate = (r) => (r.returnedToPool ? 'it went back to the remote pool to be reset' : 'a repair was dispatched');
-
 function formatResult(name, r) {
   let human;
   // Outcome-driven responses take priority over the tool name (request / change /
@@ -245,12 +244,11 @@ function formatResult(name, r) {
       + `to get a local device instead.`;
   } else if (r && r.outcome === 'exhausted') {
     const again = name === 'change-device' ? name : 'request-device';
-    human = (name === 'report-device-broken' ? `Reported broken; ${brokenFate(r)}. No replacement yet. ` : '')
-      + (r.keptDevice ? `You still hold ${r.keptDevice}. ` : '')
+    human = (r.keptDevice ? `You still hold ${r.keptDevice}. ` : '')
       + (r.limit && r.limit !== 'quota'
         ? `The device pool is EXHAUSTED: this machine may not boot another device now, as ${r.reason}. `
         : `The device pool is EXHAUSTED: all ${r.quota} concurrent slots are held by OTHER agents `
-          + `(${r.active}/${r.quota} in use) — you are NOT the only agent on this machine. `)
+          + `or by devices in repair (${r.active}/${r.quota} in use) — you are NOT the only agent on this machine. `)
       + `Do NOT create, boot or squat your own device to get around this. Call await-device to wait, then call `
       + `${again} again.`;
   } else if (r && r.outcome === 'needs-create') {
@@ -282,9 +280,8 @@ function formatResult(name, r) {
     human = r.released ? `Released ${r.released} device(s).` : 'You held no device to release.';
   } else if (name === 'report-device-broken') {
     human = r.deviceId
-      ? `Reported broken; ${brokenFate(r)}. `
-        + `You have been reallocated ${allocatedText(r)}`
-      : 'Reported broken; no replacement device was available.';
+      ? `You have been reallocated ${allocatedText(r)}`
+      : `No replacement device was available: ${r.reason}. Call request-device to get one.`;
   } else if (name === 'report-prompt-injection') {
     const banned = r.login && r.login.startsWith('slack:')
       ? `Slack user ${r.login.slice('slack:'.length)} is now BANNED from Comms: none of their messages will be triaged`
@@ -296,6 +293,13 @@ function formatResult(name, r) {
       : 'Report not recorded.';
   } else {
     human = 'Done.';
+  }
+  // Said whatever the replacement's outcome: an agent told only "exhausted" would report again.
+  if (name === 'report-device-broken') {
+    const report = r.notHeld
+      ? 'Nothing was reported: you do not hold that device (already reported, or freed), so no repair was dispatched.'
+      : `Reported broken; ${r.returnedToPool ? 'it went back to the remote pool to be reset' : 'a repair was dispatched'}.`;
+    human = `${report} ${human}`;
   }
   return `${human}\n\n${JSON.stringify(r)}`;
 }

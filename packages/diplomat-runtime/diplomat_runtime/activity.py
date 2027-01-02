@@ -101,7 +101,7 @@ _ACTION_GLYPH: dict[str, str] = {
     "allocator-install": "⧉", "allocator-uninstall": "⧉",
     "machine-pause": "⊞", "machine-resume": "⊞", "machine-exclude": "⊞",
     "machine-include": "⊞", "machines-install": "⊞", "machines-uninstall": "⊞",
-    "machines-scan": "⊞",
+    "machines-scan": "⊞", "machine-note": "⊞", "cleanup": "⊞",
     "merge-failed": "△", "spawn-failed": "△", "poll-failed": "△", "warn": "△",
     "poll-recovered": "✓",
     "comms-ping": "✉", "comms-review": "☑", "comms-fix": "⊙", "comms-bump": "↑",

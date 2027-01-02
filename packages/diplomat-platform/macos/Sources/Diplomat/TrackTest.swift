@@ -42,10 +42,10 @@ enum TrackTest {
         //    what the resolver's pid-adoption guard compares against a run's age — parsed
         //    wrong, every live agent would read as too young to be its own record's.
         check("etime parses mm:ss / hh:mm:ss / dd-hh:mm:ss",
-              AgentProbes.parseElapsed("03:07") == 187
-                && AgentProbes.parseElapsed("01:02:03") == 3723
-                && AgentProbes.parseElapsed("2-00:00:10") == 172_810
-                && AgentProbes.parseElapsed("junk") == nil)
+              ProcessTable.parseElapsed("03:07") == 187
+                && ProcessTable.parseElapsed("01:02:03") == 3723
+                && ProcessTable.parseElapsed("2-00:00:10") == 172_810
+                && ProcessTable.parseElapsed("junk") == nil)
         let dump = Observation.present("""
           701 ttys001    03:07 claude Review PR #436 in software-mansion/argent. Use the `gh` CLI.
           702 ttys002 01:02:03 claude Take PR #369 in software-mansion/argent. Use the `gh` CLI.

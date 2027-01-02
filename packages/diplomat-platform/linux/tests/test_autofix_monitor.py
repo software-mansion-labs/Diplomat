@@ -138,10 +138,11 @@ def test_review_request_fetch_types_the_with_files_flag(
 # MARK: - What a snapshot reads of CI
 
 
-def _check(name, conclusion, workflow="CI"):
-    return {"name": name, "status": "COMPLETED", "conclusion": conclusion,
-            "startedAt": "2026-01-01T00:00:00Z",
-            "checkSuite": {"workflowRun": {"workflow": {"name": workflow}}}}
+def _check(name, conclusion, workflow="CI", run_id=None):
+    run = {"name": name, "status": "COMPLETED", "conclusion": conclusion,
+           "startedAt": "2026-01-01T00:00:00Z",
+           "checkSuite": {"workflowRun": {"workflow": {"name": workflow}}}}
+    return {**run, "id": run_id} if run_id else run
 
 
 def _pr(number, base, state, *checks, tip=None):
@@ -166,7 +167,7 @@ MAIN = json.dumps({"data": {"repository": {"ref": {"target": {"history": {"nodes
 def _gh_by_query(monkeypatch, answers: dict):
     """Stub gh with an answer per shared query (bytes, or an exception to raise), and
     record each call as ``(query name, its other fields)``, a ``-F`` one typed as gh
-    types it."""
+    types it and a ``k[]`` one the list of its values."""
     from diplomat_runtime import core
 
     names = {core.read_graphql(n): n for n in answers}
@@ -177,7 +178,10 @@ def _gh_by_query(monkeypatch, answers: dict):
         for i, a in enumerate(args):
             if a in ("-f", "-F"):
                 k, v = args[i + 1].split("=", 1)
-                fields[k] = v if a == "-f" else json.loads(v)
+                if k.endswith("[]"):
+                    fields.setdefault(k, []).append(v)
+                else:
+                    fields[k] = v if a == "-f" else json.loads(v)
         name = names[fields.pop("query")]
         calls.append((name, fields))
         if isinstance(answers[name], Exception):
@@ -240,6 +244,69 @@ def test_a_base_read_that_fails_fails_the_roots_read(monkeypatch):
     with pytest.raises(gh.GHError, match="Something went wrong"):
         autofixmonitor.fetch_snapshots(ROOT, "alice", True)
     assert [n for n, _ in calls] == ["monitor-prs", "base-checks", "base-checks"]
+
+
+LOCKED = "The job was not started because your account is locked due to a billing issue."
+
+
+def _annotations(**messages) -> bytes:
+    return json.dumps({"data": {"nodes": [
+        {"id": i, "annotations": {"nodes": [{"message": m}]}} for i, m in messages.items()]}}).encode()
+
+
+def test_a_pr_whose_checks_github_never_started_owes_no_ci_fix(monkeypatch):
+    """#441 as GitHub answered it with the account locked: no base is read for it. #7 also
+    fails a check that ran, which alone is owed."""
+    calls = _gh_by_query(monkeypatch, {
+        "monitor-prs": _answer(
+            _pr(441, "main", "FAILURE", _check("Changes", "FAILURE", run_id="r1"),
+                _check("pytest", "SKIPPED", run_id="r2"), _check("CI ok", "FAILURE", run_id="r3")),
+            _pr(7, "main", "FAILURE", _check("Changes", "FAILURE", run_id="r4"),
+                _check("build", "FAILURE", run_id="r5"))),
+        "check-annotations": _annotations(
+            r1=LOCKED, r3=LOCKED, r4=LOCKED, r5="Process completed with exit code 1."),
+        "base-checks": MAIN,
+    })
+
+    snaps = autofixmonitor.fetch_snapshots(ROOT, "alice", True)
+
+    assert [(s.number, s.ci_state, s.ci_failing, s.ci_regressions) for s in snaps] == [
+        (441, "FAILURE", (), ()), (7, "FAILURE", ("CI / build",), ("CI / build",))]
+    assert calls[1:] == [
+        ("check-annotations", {"ids[]": ["r1", "r3", "r4", "r5"]}),
+        ("base-checks", {"owner": "o", "name": "r", "ref": "refs/heads/main"})]
+
+
+def test_a_check_github_never_started_on_the_base_leaves_the_prs_failure_its_own(monkeypatch):
+    base = json.dumps({"data": {"repository": {"ref": {"target": {"history": {"nodes": [
+        {"oid": oid, "statusCheckRollup": {"contexts": {"nodes": [check]}}} for oid, check in (
+            ("m2", _check("build", "FAILURE", run_id="b2")),
+            ("m1", _check("build", "SUCCESS", run_id="b1")))]}}}}}}).encode()
+    calls = _gh_by_query(monkeypatch, {
+        "monitor-prs": _answer(_pr(7, "main", "FAILURE", _check("build", "FAILURE", run_id="r1"))),
+        "check-annotations": _annotations(r1="Process completed with exit code 1.", b2=LOCKED),
+        "base-checks": base,
+    })
+
+    [snap] = autofixmonitor.fetch_snapshots(ROOT, "alice", True)
+
+    assert (snap.ci_regressions, snap.ci_shared_at) == (("CI / build",), "")
+    assert [f["ids[]"] for n, f in calls if n == "check-annotations"] == [["r1"], ["b2"]]
+
+
+def test_failed_runs_are_read_a_hundred_at_a_time_and_a_failed_read_fails_the_roots(monkeypatch):
+    prs = _answer(*(_pr(n, "main", "FAILURE", *(
+        _check(f"c{i}", "FAILURE", run_id=f"r{n}-{i}") for i in range(60))) for n in (1, 2)))
+    calls = _gh_by_query(monkeypatch, {
+        "monitor-prs": prs, "check-annotations": _annotations(), "base-checks": MAIN})
+    autofixmonitor.fetch_snapshots(ROOT, "alice", True)
+    assert [len(f["ids[]"]) for n, f in calls if n == "check-annotations"] == [100, 20]
+
+    calls = _gh_by_query(monkeypatch, {
+        "monitor-prs": prs, "check-annotations": gh.GHError("GraphQL: Something went wrong")})
+    with pytest.raises(gh.GHError, match="Something went wrong"):
+        autofixmonitor.fetch_snapshots(ROOT, "alice", True)
+    assert [n for n, _ in calls] == ["monitor-prs", "check-annotations", "check-annotations"]
 
 
 # MARK: - The !Diplomat comment read

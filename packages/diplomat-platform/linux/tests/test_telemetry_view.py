@@ -998,9 +998,9 @@ def test_both_split_bars_name_the_token_split_for_the_repo_not_diplomat():
     credited to Diplomat."""
     from diplomat_app.telemetryview import SplitBar
 
-    swift = (Path(__file__).resolve().parents[2] / "macos" / "Sources" / "Diplomat"
+    swift = (Path(__file__).resolve().parents[3] / "diplomat-ui" / "Sources" / "DiplomatUI"
              / "Components.swift").read_text(encoding="utf-8")
-    swift_doc = re.search(r"((?:^///.*\n)+)struct SplitBar\b", swift, re.M)[1]
+    swift_doc = re.search(r"((?:^///.*\n)+)public struct SplitBar\b", swift, re.M)[1]
     for doc in (swift_doc.replace("///", ""), SplitBar.__doc__):
         named = re.search(r"Telemetry(?: screen)?'s (.+?) share of (?:the|this) "
                           r"machine's tokens", " ".join(doc.split()))

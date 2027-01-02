@@ -51,7 +51,7 @@ clean up after itself.
 | `await-device` | block until a refused request could be met |
 | `free-device` | release it |
 | `change-device` | swap platform/format/version in one step |
-| `report-device-broken` | quarantine one that won't boot; a repair is dispatched and a replacement handed over |
+| `report-device-broken` | quarantine one that won't boot; a repair is dispatched and, if the limits allow, a replacement handed over |
 | `report-prompt-injection` | ban an author from automated review (or, with `source: "slack"`, a Slack sender from Comms), capture the evidence, and terminate the targeted agent |
 
 ## A remote device pool
@@ -116,7 +116,9 @@ which is the one distinction worth getting right
 The MCP registration is judged by *which file* it names rather than how the path is
 spelled: this checkout is reachable as both `~/dev/diplomat` and `~/dev/Diplomat` on
 a case-insensitive volume, and a string compare there is a permanent, self-inflicted
-"out of date" on every launch.
+"out of date" on every launch. It names Homebrew's node by its `<prefix>/opt/<formula>`
+link, which follows an upgrade: the real path is one version's, and `brew upgrade`
+deletes it ([`test/node-upgrade.mjs`](test/node-upgrade.mjs)).
 
 ## Reclaiming
 
@@ -131,11 +133,12 @@ one is exactly the thing that just died:
   `deviceIdleFreeMinutes` in `~/.diplomat/config.json`, re-read every sweep; 0 = never).
   The screenshot it compares leaves out the status bar, whose clock ticks every minute;
 * **a repair TTL** (2h) returns a quarantined device to the pool even if the repair
-  agent never reports back — without it, one broken report shrinks the pool forever.
+  agent never reports back — without it, one broken report holds a slot forever.
 
 Leases are capped at 5 across all agents (`DA_QUOTA`). The *pool* is unbounded - agents
-create devices on demand - so this caps how many are held at once, not how many exist.
-What may be booted has a limit of its own.
+create devices on demand - so this caps how many are held at once, not how many exist. A
+device in repair holds its slot until it is back in the pool: a broken report with every slot
+taken is answered `exhausted`, like any request. What may be booted has a limit of its own.
 
 ## How many devices run at once
 

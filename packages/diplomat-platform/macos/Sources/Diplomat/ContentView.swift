@@ -611,7 +611,7 @@ struct ContentView: View {
         }
     }
 
-    private func agentTaskTint(_ kind: String) -> Color { DiplomatUI.agentTaskTint(kind) }
+    private func agentTaskTint(_ kind: String) -> Color { AgentTaskUI.agentTaskTint(kind) }
 
     /// Click a row: focus its window. If focus fails the window is gone and the row is
     /// dismissed by the store - nothing more to do here.
@@ -870,7 +870,7 @@ struct ContentView: View {
 /// How an agent task's kind reads, wherever it is drawn. One mapping per axis, so a
 /// task does not change glyph or colour at the moment it stops being queued and
 /// starts being a session.
-enum DiplomatUI {
+enum AgentTaskUI {
     static func agentTaskIcon(_ kind: String) -> String {
         switch kind {
         case "conflicts": return "arrow.triangle.merge"
@@ -879,6 +879,7 @@ enum DiplomatUI {
         case "issues":    return "wrench.and.screwdriver.fill"
         case CommandConfig.prKind, CommandConfig.issueKind: return "exclamationmark.bubble.fill"
         case AgentTaskQueue.slackAction: return "bubble.left.and.bubble.right.fill"
+        case AgentTaskQueue.cleanupAction: return "server.rack"
         default:          return "checklist"
         }
     }
@@ -891,6 +892,7 @@ enum DiplomatUI {
         case "issues":    return .mint
         case CommandConfig.prKind, CommandConfig.issueKind: return .purple
         case AgentTaskQueue.slackAction: return .blue
+        case AgentTaskQueue.cleanupAction: return .gray
         default:          return .pink
         }
     }
@@ -904,7 +906,7 @@ private struct AgentRunRow: View {
     let onTap: () -> Void
     let onRemove: () -> Void
 
-    private var kindIcon: String { DiplomatUI.agentTaskIcon(row.record.kind) }
+    private var kindIcon: String { AgentTaskUI.agentTaskIcon(row.record.kind) }
 
     // Resolved out of the ViewBuilder, where a ternary over concatenations is what
     // tips this file past the type-checker's time limit on a CI runner.
@@ -1159,7 +1161,7 @@ private struct QueuedTaskRow: View {
     }
     private var cancelTip: String { Store.pipelineCancelHelp(task.job) ?? QueuedTaskRow.cancelHelp }
 
-    private var kindIcon: String { DiplomatUI.agentTaskIcon(task.job.kind) }
+    private var kindIcon: String { AgentTaskUI.agentTaskIcon(task.job.kind) }
 
     /// The label it will run under, not the bare core: a queued task should read on
     /// the panel exactly as its session will once it starts.
@@ -1264,7 +1266,7 @@ private struct StartingTaskRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            IconBadge(symbol: DiplomatUI.agentTaskIcon(task.job.kind), tint: tint)
+            IconBadge(symbol: AgentTaskUI.agentTaskIcon(task.job.kind), tint: tint)
             VStack(alignment: .leading, spacing: 1) {
                 Text(label).font(.caption).lineLimit(1)
                 AgentTaskStatusLabel(status: .starting)
@@ -1293,7 +1295,7 @@ private struct RatingTaskRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            IconBadge(symbol: DiplomatUI.agentTaskIcon(AgentTaskQueue.rateAction), tint: tint)
+            IconBadge(symbol: AgentTaskUI.agentTaskIcon(AgentTaskQueue.rateAction), tint: tint)
             VStack(alignment: .leading, spacing: 1) {
                 Text(run.label).font(.caption).lineLimit(1)
                 TimelineView(.periodic(from: Date(), by: 30)) { ctx in
@@ -1320,7 +1322,7 @@ private struct OfferingTaskRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            IconBadge(symbol: DiplomatUI.agentTaskIcon(held.job.kind), tint: tint)
+            IconBadge(symbol: AgentTaskUI.agentTaskIcon(held.job.kind), tint: tint)
             VStack(alignment: .leading, spacing: 1) {
                 Text(held.rowLabel).font(.caption).lineLimit(1)
                 Text(NetworkText.offering).font(.system(size: 9)).foregroundStyle(.secondary)
@@ -1587,7 +1589,9 @@ struct AuditRow: View {
         case "repair-done":          return "wrench.and.screwdriver"
         case "allocator-install", "allocator-uninstall": return "shippingbox.fill"
         case "machine-pause", "machine-resume", "machine-exclude", "machine-include",
-             "machines-install", "machines-uninstall", MachinesScan.action: return "server.rack"
+             "machine-note", "machines-install", "machines-uninstall", MachinesScan.action,
+             AgentTaskQueue.cleanupAction:
+            return "server.rack"
         case NetworkAudit.offer, NetworkAudit.claimed, NetworkAudit.done, NetworkAudit.withdraw,
              NetworkAudit.join, NetworkAudit.invite, NetworkAudit.leave, NetworkAudit.start,
              NetworkAudit.stop:

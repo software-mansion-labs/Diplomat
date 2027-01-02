@@ -12,6 +12,7 @@ A path under .github/, or under nothing below, needs every job.
 import sys
 
 CORE = "packages/diplomat-core/"
+UI = "packages/diplomat-ui/"
 MACOS = "packages/diplomat-platform/macos/"
 LINUX = "packages/diplomat-platform/linux/"
 RUNTIME = "packages/diplomat-runtime/"
@@ -30,13 +31,13 @@ VOLUME_PY = "scripts/full_volume.py"
 # The macOS app's self-tests and renders resolve the Node packages beside it in
 # the checkout (NodePackage.packageDir) and can run their installers.
 NODE = [DAEMON_CORE, ALLOCATOR, REMOTE, NETWORK]
-# The Linux suite reads the macOS and core sources, the core's fixtures and the
+# The Linux suite reads the macOS, UI and core sources, the core's fixtures and the
 # Node packages' sources, and runs some of that Node code. docs/ too: a test that
 # pins a doc's prose to the code has to run when the doc changes.
-PYTEST = [CORE, MACOS, LINUX, RUNTIME, *NODE, "docs/", VOLUME_SH, VOLUME_PY]
+PYTEST = [CORE, UI, MACOS, LINUX, RUNTIME, *NODE, "docs/", VOLUME_SH, VOLUME_PY]
 
 INPUTS = {
-    "swift-macos": [CORE, MACOS, *NODE, EXAMPLES, VOLUME_SH],
+    "swift-macos": [CORE, UI, MACOS, *NODE, EXAMPLES, VOLUME_SH],
     "swift-core-linux": [CORE],
     "core-bin-linux": PYTEST,
     "python-linux": PYTEST,

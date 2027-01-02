@@ -58,7 +58,7 @@ from PySide6.QtWidgets import (
 from diplomat_runtime import claudeaccounts, core, telemetry
 from . import glyphs
 from .store import Store
-from .widgets import GlyphLabel, card_host, muted, tint_bg
+from .widgets import DIM, GlyphLabel, card_host, muted, tint_bg
 
 #: Tints, read from the shared model so a figure reads the same colour on both
 #: platforms.
@@ -768,7 +768,7 @@ class TelemetryView(QWidget):
             btn.setStyleSheet(
                 "QToolButton { border: none; font-size: 9px; font-weight: 700;"
                 f" padding: 2px 7px; border-radius: 6px;"
-                f" color: {'palette(text)' if active else 'palette(mid)'};"
+                f" color: {'palette(text)' if active else DIM};"
                 f" background-color: {tint_bg('#8E8E93', 0.22) if active else 'transparent'}; }}"
             )
 

@@ -2519,7 +2519,11 @@ check(AgentTaskQueue.band("investigate:9") == 5 && AgentTaskQueue.band("issues:3
       && AgentTaskQueue.band("review-req:4") == 0 && AgentTaskQueue.band("a") == 0,
       "an investigation bands last, behind a requested issue fix, which waits behind a "
       + "conflict fix, which waits behind a rating, which waits behind a requested review, "
-      + "all behind the monitors' own finds; everything else — including a verbless key — first")
+      + "all behind the monitors' own finds; everything else — including a verbless key — with those")
+check(AgentTaskQueue.order(offered: ["review-req:3", "slack:D/1", "cleanup:m-1"], saved: ["review-req:3"])
+      == ["cleanup:m-1", "review-req:3", "slack:D/1"]
+      && !AgentTaskQueue.requestedActions.contains("cleanup"),
+      "a remote machine's cleanup, which nobody asked for, runs ahead of everything")
 check(AgentTaskQueue.order(offered: ["investigate:6", "issues:5", "conflicts:1", "review:2",
                                      "review-req:3", "review-reply:4"], saved: [])
       == ["review-req:3", "review-reply:4", "review:2", "conflicts:1", "issues:5", "investigate:6"],
@@ -3390,9 +3394,9 @@ do {
     """#
     let tip = try JSONDecoder().decode(CIRead.Tip.self, from: Data(tipJSON.utf8))
     check(tip.rollup(at: "b2")?.state == "FAILURE"
-            && tip.rollup(at: "b2")?.checks.map(\.key) == ["CI / build", "lint", "ci/ext"],
+            && tip.rollup(at: "b2")?.checks().map(\.key) == ["CI / build", "lint", "ci/ext"],
           "monitor-prs' tip reads its last commit's checks, nulls and empty nodes skipped, got "
-          + "\(String(describing: tip.rollup(at: "b2")?.checks))")
+          + "\(String(describing: tip.rollup(at: "b2")?.checks()))")
     check(tip.rollup(at: "c3") == nil && tip.rollup(at: "a1") == nil && tip.rollup(at: "") == nil,
           "checks read for any commit but the head are none of the head's: a lagging index can serve the last push's")
     let baseJSON = #"""
@@ -3402,13 +3406,54 @@ do {
     """#
     let baseCommits = try CIRead.baseCommits(Data(baseJSON.utf8))
     check(baseCommits.map(\.oid) == ["m2", "m1"] && baseCommits[0].checks.isEmpty
-            && CIRead.regressions(failing: CIRead.failing(tip.rollup(at: "b2")?.checks ?? []),
+            && CIRead.regressions(failing: CIRead.failing(tip.rollup(at: "b2")?.checks() ?? []),
                                   base: baseCommits.map(\.checks))
             == ["CI / build", "lint"],
           "base-checks' answer decodes newest first, a commit with no checks empty, got \(baseCommits)")
     check(try CIRead.baseCommits(Data(#"{"data": {"repository": {"ref": null}}}"#.utf8)).isEmpty,
           "a base branch that is gone has no results to judge by")
     check(CIRead.baseRef("release/1.0") == "refs/heads/release/1.0", "a base is read as a branch, never a tag")
+
+    // A job GitHub never started ends FAILURE like any other; only its annotation differs.
+    func failed(_ name: String, _ id: String) -> String {
+        #"{"id": "\#(id)", "name": "\#(name)", "status": "COMPLETED", "conclusion": "FAILURE"}"#
+    }
+    let passed = #"{"id": "p", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"}"#
+    let unstarted = try CIRead.unstarted(Data(#"""
+    {"data": {"nodes": [
+        {"id": "locked", "annotations": {"nodes": [
+            {"message": "The job was not started because your account is locked due to a billing issue."}]}},
+        {"id": "budget", "annotations": {"nodes": [
+            {"message": "The job was not started because an Actions budget is preventing further use."}]}},
+        {"id": "ran", "annotations": {"nodes": [{"message": "Process completed with exit code 1."}]}},
+        {"id": "silent", "annotations": {"nodes": []}}, null, {}]}}
+    """#.utf8))
+    check(unstarted == ["locked", "budget"],
+          "the runs GitHub never started are told by their annotation, got \(unstarted.sorted())")
+    let lockedTip = Data(#"{"nodes": [{"commit": {"oid": "h", "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [\#(failed("build", "locked")), \#(failed("lint", "ran")), \#(passed)]}}}}]}"#.utf8)
+    let lockedRollup = try JSONDecoder().decode(CIRead.Tip.self, from: lockedTip).rollup(at: "h")
+    let asked = try CIRead.failedRuns(lockedTip)
+    check(asked == ["locked", "ran"], "only the failed runs are asked about, got \(asked)")
+    check(lockedRollup?.checks(unstarted: unstarted).map(\.outcome) == [.unstarted, .failed, .passed],
+          "a run GitHub never started has no verdict, one that ran and failed is failed, got "
+          + "\(String(describing: lockedRollup?.checks(unstarted: unstarted)))")
+    let lockedBase = Data(#"{"data": {"repository": {"ref": {"target": {"history": {"nodes": [{"oid": "m2", "statusCheckRollup": {"contexts": {"nodes": [\#(failed("build", "locked"))]}}}, {"oid": "m1", "statusCheckRollup": {"contexts": {"nodes": [\#(passed)]}}}]}}}}}}"#.utf8)
+    let baseVerdict = CIRead.regressions(failing: ["build"],
+                                         base: try CIRead.baseCommits(lockedBase, unstarted: unstarted).map(\.checks))
+    check(try CIRead.failedRuns(lockedBase) == ["locked"] && baseVerdict == ["build"],
+          "a run GitHub never started on the base is no failure there: the older pass decides, got \(baseVerdict)")
+    // One commit can hold several runs of a check, each from a workflow run of its own.
+    func verdict(_ outcomes: CICheck.Outcome...) -> [CICheck.Outcome?] {
+        let runs = outcomes.enumerated().map { CICheck(key: "t", outcome: $1, at: "2026-01-01T0\($0):00:00Z") }
+        return [CIRead.latest(runs)["t"], CIRead.latest(runs.reversed())["t"]]
+    }
+    check(verdict(.failed, .unstarted) == [.failed, .failed] && verdict(.passed, .unstarted) == [.passed, .passed]
+            && verdict(.failed, .cancelled, .unstarted) == [.failed, .failed]
+            && verdict(.failed, .undecided, .unstarted) == [.undecided, .undecided],
+          "a run GitHub never started leaves standing what an older run found, in whichever order they are listed")
+    check(verdict(.cancelled, .unstarted) == [.unstarted, .unstarted]
+            && verdict(.unstarted, .failed) == [.failed, .failed] && verdict(.unstarted, .cancelled) == [.cancelled, .cancelled],
+          "it replaces a run cancelled before it, and is itself replaced by any newer run")
 
     let unjudged = PRSnapshot(number: 4, title: "t", url: "https://github.com/o/r/pull/4", isDraft: false,
                               mergeable: "MERGEABLE", reviewDecision: "", threadsUnresolved: 0,
@@ -4879,6 +4924,10 @@ print("pipeline assertions passed")
 try linearLoginSmoke()
 print("linear login assertions passed")
 
+try devicePoolSmoke()
+processTableSmoke()
+print("device pool and process table assertions passed")
+
 // The Settings line both front-ends parse (Linux through `diplomat-core pipeline-teams`).
 section("pipeline linear teams")
 do {
@@ -5455,6 +5504,20 @@ do {
     check(snap.unavailableLine() == "Not usable (4) - not answering: 10.0.0.8; host key changed since "
           + "it was accepted: box; 1 old known_hosts addresses not answering; 1 other machines "
           + "advertising SSH on the network, never vetted.", "unavailable line, got \(snap.unavailableLine() ?? "nil")")
+    // PARITY: linux/tests/test_cleanups.py reads the same shapes.
+    func cleanups(_ json: String) throws -> MachineCleanups {
+        try JSONDecoder().decode(MachineCleanups.self, from: Data(json.utf8))
+    }
+    let left = try cleanups(#"""
+    {"cleanups":[null,{"id":1,"label":"x"},{"id":"m-1","label":"Cleanup · a on b","attempt":2}],
+     "manifests":[null,{"until":"soon"},{"id":"m-1","until":"2026-11-09T11:59:00.000Z"}]}
+    """#)
+    check(left.due.map(\.id) == ["m-1"] && left.due.first?.label == "Cleanup · a on b"
+          && left.due.first?.attempt == 2, "the cleanups due are read, got \(left.due)")
+    check(left.timeIsUp(now: now) && !left.timeIsUp(now: now.addingTimeInterval(-120)),
+          "a use's time is up from the moment it declared")
+    let noUses = try cleanups(#"{"machines":[],"cleanups":3}"#)
+    check(noUses.due.isEmpty && !noUses.timeIsUp(now: now), "an older daemon's snapshot holds none")
     let none = try JSONDecoder().decode(MachinesSnapshot.self, from: Data(#"{"machines":[]}"#.utf8))
     check(none.unavailableLine() == nil, "no unavailable line without unavailable machines")
     check(forGood.excluded?.by == [], "an exclusion without by names nothing")
@@ -5504,6 +5567,26 @@ do {
     check(pauseEdits.count == 1
           && (pauseEdits[0](cfgIn)[MachineExclusions.untilKey] as? [String: String])?["b"]
              == "2026-11-09T13:00:00.000Z", "a pause writes only the pause map")
+    // A note replaces every entry of its machine and leaves the other machines' alone.
+    let notedJSON = #"""
+    {"id":"a","target":"a.local","aliases":["A2"],"status":"ok",
+     "note":{"text":"No GPU","by":["A2","10.0.0.21"]}}
+    """#
+    let noted = try JSONDecoder().decode(RemoteMachine.self, from: Data(notedJSON.utf8))
+    check(noted.note?.text == "No GPU" && snap.machines[0].note == nil, "a note is read, and its absence")
+    check(MachineNotes.key == "remoteMachineNotes" && MachineNotes.maxLength == 200,
+          "the note key and length match the Linux side's")
+    let noteCfg: [String: Any] = ["repoRoot": "/r", MachineNotes.key: ["a2": "x", "10.0.0.21": "y", "b": "z"]]
+    let renoted = MachineNotes.setting("  Slow,\n builds only ", on: noted, target: "a.local", in: noteCfg)
+    check(renoted[MachineNotes.key] as? [String: String] == ["b": "z", "a.local": "Slow, builds only"],
+          "a note replaces its machine's entries, on one line, got \(renoted)")
+    check(MachineNotes.setting(" \n", on: noted, target: "a.local", in: noteCfg)[MachineNotes.key]
+          as? [String: String] == ["b": "z"], "an empty note removes it")
+    let lastNote = MachineNotes.setting("", on: noted, target: "a.local", in: ["repoRoot": "/r", MachineNotes.key: ["a2": "x"]])
+    check(lastNote.keys.sorted() == ["repoRoot"], "the last note takes its key with it, got \(lastNote)")
+    check(MachineNotes.auditText(" No\nGPU", target: "a") == "Noted on a: No GPU"
+          && MachineNotes.auditText(" ", target: "a") == "Removed the note on a", "a note's audit lines match Linux's")
+
     // The ARM bias reads as the daemon's `settings()` + `byRank` do: default 70, clamped to 0-100.
     check(MachineArmBias.key == "remoteMachineArmBias", "the ARM bias key is the daemon's")
     let biasCases: [(Double, Int)] = [

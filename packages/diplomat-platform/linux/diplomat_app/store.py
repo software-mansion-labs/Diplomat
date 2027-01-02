@@ -615,7 +615,8 @@ class Store(QObject):
         self.polls_early = False
         # The least time from one poll's start to a poll brought forward. A poll is 15
         # GraphQL points per root (monitor-prs 13, closed-prs 1, review-requests 1), plus
-        # base-checks' 1 per base branch a failing PR targets and pr-threads' 1 per page of
+        # base-checks' 1 per base branch a failing PR targets, check-annotations' 1 for each
+        # of those two reads that holds a failed check run and pr-threads' 1 per page of
         # a PR's review threads past the first, so one a minute with one root is ~900 of the
         # 5000 an hour, beside the slow refresh's ~700.
         self.early_poll_floor = 60.0
@@ -2388,10 +2389,19 @@ class Store(QObject):
         if not diplomacynetwork.enabled():
             return here and bool(self.drainable_tasks)
         # With the network on, the room is the pool's, not this device's cap, but for a
-        # rating, which runs here.
+        # job that runs here.
         pool = self.network_answered is not False and not diplomacynetwork.settings_unknown()
-        return any(here if t.job.kind == autofix.QUEUE_RATE_ACTION else pool
+        return any(pool if self.offers_to_network(t.job.kind) else here
                    for t in self.drainable_tasks)
+
+    @staticmethod
+    def offers_to_network(kind: str) -> bool:
+        """Whether a job of ``kind`` would go to the Diplomacy Network rather than run
+        here: with the network on, anything but a rating, a Slack ask or a cleanup, which
+        reaches its machine with this one's SSH keys. Twin of ``Store.offersToNetwork``."""
+        return (kind not in (autofix.QUEUE_RATE_ACTION, autofix.QUEUE_SLACK_ACTION,
+                             autofix.QUEUE_CLEANUP_ACTION)
+                and diplomacynetwork.enabled())
 
     def _autofix_poll_once(self) -> None:
         self._poll_error_this_cycle = None
@@ -2468,6 +2478,7 @@ class Store(QObject):
                     self._poll_my_prs(snaps)
                 self._poll_review_requests(read, complete)
                 self._poll_diplomat_comments(read, complete)
+                self._offer_cleanups()
                 # Last, so the monitors' finds keep the places they were found in:
                 # every ask but a ``!Diplomat`` or Slack one bands behind them anyway, and a
                 # fifty-item ask offered first would otherwise decide the arrangement of
@@ -2994,9 +3005,14 @@ class Store(QObject):
         :class:`diplomacynetwork.Offered` (``"spawned"``) or a
         :class:`diplomacynetwork.Refused`. Only a paused monitor or queue then holds it:
         the cap, the disk, the memory and the budget are the claiming machine's
-        (:func:`network.admit`). A Pipeline rating is never offered: it starts no agent but
-        a headless job here (:meth:`_start_rating`), which this device's gates hold
-        whatever the network's switch.
+        (:func:`network.admit`). A Slack ask, a cleanup and a Pipeline rating are never
+        offered (:meth:`offers_to_network`): this device's gates hold them whatever the
+        network's switch, and a rating starts no agent but a headless job
+        (:meth:`_start_rating`).
+
+        A cleanup starts only once the remote-machines daemon hands it over
+        (:func:`remotemachines.take_cleanup`), else the verdict is
+        :data:`remotemachines.VERDICT_NOT_DUE`.
 
         In-flight evidence is the tracked list OR a live ``claude`` visible in
         ``ps`` - the ground-truth floor that also catches agents whose local
@@ -3059,9 +3075,9 @@ class Store(QObject):
                            else job.kind == autofix.QUEUE_ISSUES_ACTION
                            and self._fixing(job.pr_url or ""))
             # Networked, the claiming machine answers for its own disk, memory, cap and
-            # budget, so none of those is read here. A rating runs here either way.
+            # budget, so none of those is read here.
             rating = job.kind == autofix.QUEUE_RATE_ACTION
-            networked = diplomacynetwork.enabled() and not rating
+            networked = self.offers_to_network(job.kind)
             # The disk first: it outranks every other hold on auto work. Measured on
             # the fullest of the volumes an agent fills: the repo roots (its
             # worktree) and ~/.diplomat (the tool caches). Memory second, read whatever
@@ -3189,9 +3205,14 @@ class Store(QObject):
                 if not self._start_rating(job, row_label):
                     return autofix.VERDICT_IN_FLIGHT
             else:
+                prompt: str | None = job.prompt
+                if job.kind == autofix.QUEUE_CLEANUP_ACTION:
+                    prompt = remotemachines.take_cleanup(job.attempt_stamp)
+                    if prompt is None:
+                        return remotemachines.VERDICT_NOT_DUE
                 try:
                     spawned_on = self._spawn_tracked(
-                        job.prompt, job.pr_url, job.pr_number, source, job.ledger_key,
+                        prompt, job.pr_url, job.pr_number, source, job.ledger_key,
                         label=row_label, kind=job.kind, checkout=job.checkout,
                         pipeline=job.counter == PIPELINE_COUNTER)
                 except review.SpawnError as exc:
@@ -3406,12 +3427,12 @@ class Store(QObject):
         ``checkout`` is where the agent works when that is not the repo root
         (:attr:`autofix.AgentJob.checkout`).
 
-        Refused while the Diplomacy Network is on: this is the one road to an agent on
-        this machine.
+        Refused for a job the Diplomacy Network is to be offered
+        (:meth:`offers_to_network`): this is the one road to an agent on this machine.
         """
-        if diplomacynetwork.enabled():
-            raise review.SpawnError("the Diplomacy Network is on, so no agent starts "
-                                    "on this machine")
+        if self.offers_to_network(kind):
+            raise review.SpawnError("the Diplomacy Network is on, so this job starts no "
+                                    "agent on this machine")
         if checkout == review.repo_path():
             checkout = None
         now = time.time()
@@ -4170,6 +4191,31 @@ class Store(QObject):
             with self._staged_lock:
                 self._staged_queue = self._staged_queue + [task]
 
+    def _offer_cleanups(self) -> None:
+        """Queue a cleanup for each use of a remote machine that ran out of time. The
+        remote-machines daemon says which are due, so one its agent extends or ends is not
+        offered again. It publishes none while it is not running, so it is started for the
+        next poll."""
+        if not remotemachines.time_is_up(time.time()):
+            return
+        if not remotemachines.daemon_listening():
+            if (remotemachines.check() or {}).get("installed"):
+                self._machines_action(lambda: self._start_machines_daemon("auto"))
+            return
+        due = [self.cleanup_task(c.id, c.label, c.attempt) for c in remotemachines.cleanups()]
+        with self._staged_lock:
+            self._staged_queue = self._staged_queue + due
+
+    @staticmethod
+    def cleanup_task(manifest: str, label: str, attempt: int) -> autofix.QueuedTask:
+        """Its prompt comes from the daemon as it starts (:func:`remotemachines.take_cleanup`)."""
+        action = autofix.QUEUE_CLEANUP_ACTION
+        return autofix.QueuedTask(
+            id=autofix.queue_key(action, manifest),
+            job=autofix.AgentJob(kind=action, audit_action=action, label=label, prompt="",
+                                 counter=action, attempt_stamp=manifest),
+            attempt=attempt)
+
     def _note_unbuildable_ask(self, entry: autofix.RequestedWork, exc: Exception) -> None:
         """Say once, per ask, that its prompt would not assemble.
 
@@ -4362,10 +4408,11 @@ class Store(QObject):
         below on its first entry — that sit there longest.
 
         Capacity is re-counted per task because each spawn fills a slot. A spawn
-        failure stops the drain: it means terminal automation is broken, not that this
-        one task was unlucky, and each entry is taken off the list before it is tried —
-        so walking the whole queue into the same failure would clear the panel of every
-        queued row at once, for a reason none of them caused.
+        failure holds every later task that would open a terminal here: it means
+        terminal automation is broken, not that this one task was unlucky, and each
+        entry is taken off the list before it is tried — so walking the whole queue into
+        the same failure would clear the panel of every queued row at once, for a reason
+        none of them caused. An offer to the network and a rating open none, and go on.
 
         A task in a repo outside ``read`` (the roots this cycle read, by default every
         root) is neither priced nor started: nothing this cycle speaks for it, and a root
@@ -4419,10 +4466,10 @@ class Store(QObject):
         # (:func:`autobudget.in_claude`) a task run here was refused as unaffordable.
         stopped: set[bool] = set()
         broke: set[bool] = set()
+        spawn_failed = False
         for entry in self.drainable_tasks:
-            # A rating is never offered.
-            here = (not diplomacynetwork.enabled()
-                    or entry.job.kind == autofix.QUEUE_RATE_ACTION)
+            here = not self.offers_to_network(entry.job.kind)
+            spawns = here and entry.job.kind != autofix.QUEUE_RATE_ACTION
             claude = autobudget.in_claude(entry.job)
             # The list moves under this loop: it waits on a spawn per task and on the bay
             # count below, and an "execute now" during either takes its row off the queue
@@ -4430,7 +4477,8 @@ class Store(QObject):
             # during the count is not dispatched again (:meth:`_run_queued_task`).
             if not any(e.id == entry.id for e in self.queued_tasks):
                 continue
-            if outside(entry) or here in stopped or (here and claude in broke):
+            if (outside(entry) or here in stopped or (here and claude in broke)
+                    or (spawns and spawn_failed)):
                 continue
             # A task offered to the network takes no bay of this machine's cap.
             if here and self._auto_tasks_running() >= self.auto_task_limit:
@@ -4443,7 +4491,9 @@ class Store(QObject):
             self._capacity_logged = False
             verdict = self._run_queued_task(entry, forced=False)
             if verdict == "failed":
-                return
+                if not spawns:  # an offer whose run could not be booked
+                    return
+                spawn_failed = True
             # Every remaining entry run in the same place would be priced against the
             # same windows (one in the same currency), or the same disk or memory, or
             # offered to the same silent or stopping daemon, and get the same answer, and
@@ -4702,8 +4752,7 @@ class Store(QObject):
         if verdict == "spawned":
             activity.log("panel", "queue-run",
                          f"{label} - offered for this machine to run at once"
-                         if diplomacynetwork.enabled()
-                         and entry.job.kind != autofix.QUEUE_RATE_ACTION
+                         if self.offers_to_network(entry.job.kind)
                          else f"{label} — started ahead of the task cap")
         # The rest are all logged by the step that decided them, but a feed line is
         # not an answer to a click: nothing opened, so say why in the panel, as the
@@ -4718,6 +4767,8 @@ class Store(QObject):
             self.error = f"{label}: {self.ban_refusal(entry.job)}."
         elif verdict == bans.VERDICT_UNREADABLE:
             self.error = f"{label}: {bans.UNREADABLE}."
+        elif verdict == remotemachines.VERDICT_NOT_DUE:
+            self.error = f"{label}: not due any more, or the remote-machines daemon did not answer."
         elif verdict == autofix.VERDICT_NOT_ALLOWED:
             self.error = (f"{label}: the PR's author is not on the auto-review list "
                           "(add them, or review it from the wizard).")
@@ -7126,11 +7177,13 @@ class Store(QObject):
         last sync emitted for it; failing that, a GitHub issue's from its link, by whose
         text it carries (``splitFrom``, else its author). A Linear issue's text is
         Diplomat's read, so its fix is only the emitted one. None for an issue assigned to
-        someone else, which a fix would claim, or one held but by
-        :data:`pipeline.FIX_ANSWERED`. Twin of ``Store.pipelineFixEffect``."""
+        someone else, which a fix would claim, or one held but by a
+        :func:`pipeline.fix_answered`. Twin of ``Store.pipelineFixEffect``."""
         hold = item.get("hold")
+        answered = [pipeline.fix_answered(said)
+                    for said in (None, (item.get("outcome") or {}).get("text"))]
         if (item.get("kind") != "issue" or not item.get("writable")
-                or (hold and hold != pipeline.FIX_ANSWERED)):
+                or (hold and hold not in answered)):
             return None
         item_id = str(item.get("id") or "")
         emitted = next((e for e in (self.pipeline_result or {}).get("effects") or []
@@ -7425,13 +7478,13 @@ class Store(QObject):
             self._after_machines_action()
         self._machines_action(work)
 
-    def _start_machines_daemon(self) -> None:
+    def _start_machines_daemon(self, source: str = "panel") -> None:
         result = remotemachines.start_daemon()
         self.machines_install = deviceallocator.with_install_status(
             result, self.machines_install)
         running = "true" if (result or {}).get("daemonRunning") else "false"
         error = (result or {}).get("error")
-        activity.log("panel", "machines-install",
+        activity.log(source, "machines-install",
                      f"Started the remote-machines daemon (ok: {running})"
                      + (f": {error}" if error else ""))
         self._after_machines_action()
@@ -7474,7 +7527,7 @@ class Store(QObject):
             self._after_machines_action()
         self._machines_action(work)
 
-    def _machine_exclusion_async(self, action: str, write, what: str) -> None:
+    def _machine_setting_async(self, action: str, write, what: str) -> None:
         """``write(now)`` to the shared config, logged with what really happened. A
         daemon that is not running applies nothing, so an installed one is started; the
         socket says whether one runs, as ``daemonRunning`` may be 15 s old."""
@@ -7493,24 +7546,30 @@ class Store(QObject):
 
     def pause_machine_async(self, m: remotemachines.Machine, seconds: float) -> None:
         until = Fmt.clock(datetime.fromtimestamp(time.time() + seconds, tz=timezone.utc))
-        self._machine_exclusion_async(
+        self._machine_setting_async(
             "machine-pause", lambda now: remotemachines.pause(m, seconds, now),
             f"Paused {m.target} until {until}")
 
     def exclude_machine_async(self, m: remotemachines.Machine) -> None:
-        self._machine_exclusion_async(
+        self._machine_setting_async(
             "machine-exclude", lambda now: remotemachines.exclude(m, now),
             f"Excluded {m.target} from the pool")
 
     def resume_machine_async(self, m: remotemachines.Machine) -> None:
-        self._machine_exclusion_async(
+        self._machine_setting_async(
             "machine-resume", lambda now: remotemachines.resume(m, now),
             f"Resumed {m.target}")
 
     def include_machine_async(self, m: remotemachines.Machine) -> None:
-        self._machine_exclusion_async(
+        self._machine_setting_async(
             "machine-include", lambda now: remotemachines.include(m, now),
             f"Put {m.target} back in the pool")
+
+    def note_machine_async(self, m: remotemachines.Machine, text: str) -> None:
+        line = " ".join(text.split())
+        self._machine_setting_async(
+            "machine-note", lambda now: remotemachines.set_note(m, line),
+            f"Noted on {m.target}: {line}" if line else f"Removed the note on {m.target}")
 
     # MARK: the Diplomacy Network
     #

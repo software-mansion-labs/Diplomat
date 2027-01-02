@@ -2,8 +2,9 @@
 // Claude Code does, against a fake device pool. Proves: the handshake carries
 // the coercive `instructions`, request-device is advertised with the alwaysLoad
 // meta, a tools/call actually allocates a device through the daemon, starting
-// that daemon leaves the server holding none of its fds, and a daemon that cannot
-// start fails the call at once with its reason.
+// that daemon leaves the server holding none of its fds, a broken report says whether it
+// was taken even with no replacement, and a daemon that cannot start fails the call at
+// once with its reason.
 // Run: node test/mcp-protocol.mjs
 
 import { spawn, execFileSync } from 'node:child_process';
@@ -135,6 +136,54 @@ try {
   } finally {
     pending.child.kill('SIGKILL');
     killDaemonsUnder(pendingBase);
+  }
+
+  // The repair holds the only slot, so there is no replacement: the agent is told both, or
+  // it would take the report for failed and make it again.
+  const fullBase = path.join(BASE, 'full');
+  const full = connect(fullBase, { DA_QUOTA: '1' });
+  try {
+    await full.rpc('initialize', INIT);
+    full.notify('notifications/initialized');
+    await full.rpc('tools/call', { name: 'request-device', arguments: { platform: 'ios' } });
+    const report = await full.rpc('tools/call', { name: 'report-device-broken', arguments: { deviceId: 'UDID-1' } });
+    assert.match(report.content?.[0]?.text || '',
+      /^Reported broken; a repair was dispatched\. The device pool is EXHAUSTED: .*\(1\/1 in use\).* Call await-device/);
+    pass('report-device-broken at the quota: the report is confirmed and the agent sent to await-device');
+    const again = await full.rpc('tools/call', { name: 'report-device-broken', arguments: { deviceId: 'UDID-1' } });
+    assert.match(again.content?.[0]?.text || '', /^Nothing was reported: .* no repair was dispatched\. The device pool is EXHAUSTED: /);
+    pass('report-device-broken for a device the agent does not hold: no repair is claimed');
+  } finally {
+    full.child.kill('SIGKILL');
+    killDaemonsUnder(fullBase);
+  }
+
+  // The same when the replacement fails to boot: the real bootIOS, through a fake `xcrun`.
+  const failBase = path.join(BASE, 'replacement-fails');
+  const bin = path.join(failBase, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const sims = [['UP', 'Booted'], ['DOWN', 'Shutdown']].map(([udid, state]) => ({ udid, name: `iPhone ${udid}`, isAvailable: true, state }));
+  fs.writeFileSync(path.join(failBase, 'devices.json'), JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-18-5': sims } }));
+  fs.writeFileSync(path.join(bin, 'xcrun'), `#!/bin/sh
+case "$2 $3" in
+  "list "*) cat "${failBase}/devices.json" ;;
+  "bootstatus DOWN"|"io "*) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  for (const tool of ['adb', 'emulator']) fs.writeFileSync(path.join(bin, tool), '#!/bin/sh\n', { mode: 0o755 });
+  const failing = connect(failBase, { DA_FAKE_DEVICES: undefined, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    ADB_PATH: path.join(bin, 'adb'), EMULATOR_PATH: path.join(bin, 'emulator'), DIPLOMAT_CONFIG: path.join(failBase, 'config.json') });
+  try {
+    await failing.rpc('initialize', INIT);
+    failing.notify('notifications/initialized');
+    await failing.rpc('tools/call', { name: 'request-device', arguments: { platform: 'ios' } });
+    const report = await failing.rpc('tools/call', { name: 'report-device-broken', arguments: { deviceId: 'UP' } });
+    assert.match(report.content?.[0]?.text || '',
+      /^Reported broken; a repair was dispatched\. No replacement device was available: device iPhone DOWN failed to boot\. Call request-device/);
+    pass('report-device-broken whose replacement fails to boot: the report is confirmed');
+  } finally {
+    failing.child.kill('SIGKILL');
+    killDaemonsUnder(failBase);
   }
 
   // A daemon that cannot start (its socket path is over 253 bytes, past what macOS or
